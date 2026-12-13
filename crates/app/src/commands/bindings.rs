@@ -3,10 +3,10 @@
 
 use super::dialog;
 use super::{
-    resolve_scoped_binding, ChordContext, ChordMod, ChordScope, ChordSpec, ChordVerb, ConfirmVerb,
+    resolve_scoped_binding, ChordContext, ChordMod, ChordScope, ChordSpec, ConfirmVerb,
     FileHubExportVerb, FileHubSaveVerb, HelpVerb, InspectVerb, NormalScope, NormalSpec, NormalVerb,
     OverlayModeSet, OverlaySubMode, PropertyMove, PropertyVerb, ScopeSet, ScopedBinding,
-    SettingsVerb, Unscoped,
+    SettingsVerb, StudioCommand, Unscoped,
 };
 use crate::{DeckKind, KeyCode, KeyEvent, KeyModifiers};
 
@@ -45,9 +45,9 @@ const fn cbind(
     modifier: ChordMod,
     scope: ChordScope,
     key: KeyCode,
-    verb: ChordVerb,
+    verb: StudioCommand,
     repeatable: bool,
-) -> ScopedBinding<ChordSpec, ChordVerb> {
+) -> ScopedBinding<ChordSpec, StudioCommand> {
     ScopedBinding {
         scope: ChordSpec { modifier, scope },
         key,
@@ -69,38 +69,60 @@ const SHIFT: NormalSpec = NormalSpec {
     ..GLOBAL
 };
 
+/// The Go menu and direct keys share their ordered lens choices.
+pub(crate) fn direct_lenses() -> impl Iterator<Item = (char, DeckKind)> {
+    NORMAL_BINDINGS
+        .iter()
+        .filter_map(|binding| match (binding.key, binding.verb) {
+            (KeyCode::Char(key), NormalVerb::Studio(StudioCommand::GoDeck(kind))) => {
+                Some((key, kind))
+            }
+            _ => None,
+        })
+}
+
 pub(crate) const NORMAL_BINDINGS: &[ScopedBinding<NormalSpec, NormalVerb>] = &[
-    sbind(GLOBAL, ch('`'), NormalVerb::OpenPalette, false),
-    sbind(GLOBAL, ch('?'), NormalVerb::OpenHelp, false),
+    sbind(
+        GLOBAL,
+        ch('`'),
+        NormalVerb::Studio(StudioCommand::OpenPalette),
+        false,
+    ),
+    sbind(
+        GLOBAL,
+        ch('?'),
+        NormalVerb::Studio(StudioCommand::OpenHelp),
+        false,
+    ),
     sbind(GLOBAL, ch('/'), NormalVerb::OpenSearch, false),
     sbind(
         GLOBAL,
         ch('1'),
-        NormalVerb::FocusDeck(DeckKind::Arrange),
+        NormalVerb::Studio(StudioCommand::GoDeck(DeckKind::Arrange)),
         false,
     ),
     sbind(
         GLOBAL,
         ch('2'),
-        NormalVerb::FocusDeck(DeckKind::Pattern),
+        NormalVerb::Studio(StudioCommand::GoDeck(DeckKind::Pattern)),
         false,
     ),
     sbind(
         GLOBAL,
         ch('3'),
-        NormalVerb::FocusDeck(DeckKind::Rack),
+        NormalVerb::Studio(StudioCommand::GoDeck(DeckKind::Rack)),
         false,
     ),
     sbind(
         GLOBAL,
         ch('4'),
-        NormalVerb::FocusDeck(DeckKind::Mixer),
+        NormalVerb::Studio(StudioCommand::GoDeck(DeckKind::Mixer)),
         false,
     ),
     sbind(
         GLOBAL,
         ch('5'),
-        NormalVerb::FocusDeck(DeckKind::Sample),
+        NormalVerb::Studio(StudioCommand::GoDeck(DeckKind::Sample)),
         false,
     ),
     sbind(GLOBAL, KeyCode::Tab, NormalVerb::CycleFocusNext, true),
@@ -149,7 +171,12 @@ pub(crate) const NORMAL_BINDINGS: &[ScopedBinding<NormalSpec, NormalVerb>] = &[
     sbind(GLOBAL, KeyCode::Enter, NormalVerb::ActivateOrOpen, false),
     sbind(GLOBAL, ch(' '), NormalVerb::TogglePlay, false),
     sbind(SHIFT, ch(' '), NormalVerb::PlayFromTarget, false),
-    sbind(GLOBAL, ch('\\'), NormalVerb::ToggleSongLoop, false),
+    sbind(
+        GLOBAL,
+        ch('\\'),
+        NormalVerb::Studio(StudioCommand::ToggleLoop),
+        false,
+    ),
 ];
 
 pub(crate) fn resolve_normal_binding(
@@ -266,7 +293,7 @@ impl BloomMode {
 
 impl crate::App {
     pub(crate) fn bloom_input(&self) -> Option<BloomMode> {
-        self.workspace
+        self.lenses()
             .bloom()
             .mode()
             .filter(|_| self.is_compose_halo_active())
@@ -277,13 +304,27 @@ impl crate::App {
 // 2. Full CUA Standard Shortcuts (`Cmd` on macOS & `Ctrl` Cross-Platform)
 // ============================================================================
 
-pub(crate) const CHORD_BINDINGS: &[ScopedBinding<ChordSpec, ChordVerb>] = &[
+pub(crate) const CHORD_BINDINGS: &[ScopedBinding<ChordSpec, StudioCommand>] = &[
+    cbind(
+        ChordMod::Ctrl,
+        ChordScope::Overlay,
+        ch('c'),
+        StudioCommand::DismissOverlay,
+        false,
+    ),
+    cbind(
+        ChordMod::CtrlAny,
+        ChordScope::Jam,
+        ch('c'),
+        StudioCommand::LeaveJam,
+        false,
+    ),
     // Quit (`Cmd/Ctrl+Q`)
     cbind(
         ChordMod::CtrlAny,
         ChordScope::Any,
         ch('q'),
-        ChordVerb::Quit,
+        StudioCommand::Quit,
         false,
     ),
     // Undo & Redo (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z`, `Ctrl+Y`, `Ctrl+R`)
@@ -291,28 +332,28 @@ pub(crate) const CHORD_BINDINGS: &[ScopedBinding<ChordSpec, ChordVerb>] = &[
         ChordMod::Ctrl,
         ChordScope::WorkspaceOrSongProperties,
         ch('z'),
-        ChordVerb::Undo,
+        StudioCommand::Undo,
         false,
     ),
     cbind(
         ChordMod::CtrlShift,
         ChordScope::WorkspaceOrSongProperties,
         ch('z'),
-        ChordVerb::Redo,
+        StudioCommand::Redo,
         false,
     ),
     cbind(
         ChordMod::Ctrl,
         ChordScope::WorkspaceOrSongProperties,
         ch('y'),
-        ChordVerb::Redo,
+        StudioCommand::Redo,
         false,
     ),
     cbind(
         ChordMod::Ctrl,
         ChordScope::WorkspaceOrSongProperties,
         ch('r'),
-        ChordVerb::Redo,
+        StudioCommand::Redo,
         false,
     ),
     // Clipboard & Selection (`Cmd/Ctrl+X/C/V/A`)
@@ -320,35 +361,35 @@ pub(crate) const CHORD_BINDINGS: &[ScopedBinding<ChordSpec, ChordVerb>] = &[
         ChordMod::Ctrl,
         ChordScope::Workspace,
         ch('x'),
-        ChordVerb::Cut,
+        StudioCommand::Cut,
         false,
     ),
     cbind(
         ChordMod::Ctrl,
         ChordScope::Workspace,
         ch('c'),
-        ChordVerb::Copy,
+        StudioCommand::Copy,
         false,
     ),
     cbind(
         ChordMod::Ctrl,
         ChordScope::Workspace,
         ch('v'),
-        ChordVerb::Paste,
+        StudioCommand::Paste,
         false,
     ),
     cbind(
         ChordMod::CtrlShift,
         ChordScope::Workspace,
         ch('v'),
-        ChordVerb::PasteInPlace,
+        StudioCommand::PasteInPlace,
         false,
     ),
     cbind(
         ChordMod::Ctrl,
         ChordScope::Workspace,
         ch('a'),
-        ChordVerb::SelectAllContext,
+        StudioCommand::SelectAllContext,
         false,
     ),
     // Save & Save As (`Cmd/Ctrl+S`, `Cmd/Ctrl+Shift+S`)
@@ -356,21 +397,21 @@ pub(crate) const CHORD_BINDINGS: &[ScopedBinding<ChordSpec, ChordVerb>] = &[
         ChordMod::Ctrl,
         ChordScope::Settings,
         ch('s'),
-        ChordVerb::SaveConfig,
+        StudioCommand::SaveConfig,
         false,
     ),
     cbind(
         ChordMod::Ctrl,
         ChordScope::Workspace,
         ch('s'),
-        ChordVerb::SaveActive,
+        StudioCommand::SaveActive,
         false,
     ),
     cbind(
         ChordMod::CtrlShift,
         ChordScope::Workspace,
         ch('s'),
-        ChordVerb::OpenSaveAs,
+        StudioCommand::OpenSaveAs,
         false,
     ),
     // File Hub (`Cmd/Ctrl+F` & `Cmd/Ctrl+O`), Export (`Cmd/Ctrl+Shift+E`), New/Create (`Cmd/Ctrl+N`)
@@ -378,35 +419,35 @@ pub(crate) const CHORD_BINDINGS: &[ScopedBinding<ChordSpec, ChordVerb>] = &[
         ChordMod::CtrlAny,
         ChordScope::Workspace,
         ch('f'),
-        ChordVerb::OpenFileHubQuick,
+        StudioCommand::OpenFileHub(crate::FileHubTab::Quick),
         false,
     ),
     cbind(
         ChordMod::CtrlAny,
         ChordScope::Workspace,
         ch('o'),
-        ChordVerb::OpenFileHubQuick,
+        StudioCommand::OpenFileHub(crate::FileHubTab::Quick),
         false,
     ),
     cbind(
         ChordMod::CtrlShift,
         ChordScope::Workspace,
         ch('e'),
-        ChordVerb::OpenExport,
+        StudioCommand::OpenFileHub(crate::FileHubTab::Export),
         false,
     ),
     cbind(
         ChordMod::Ctrl,
         ChordScope::Workspace,
         ch('n'),
-        ChordVerb::BeginCreate,
+        StudioCommand::CreateNode,
         false,
     ),
     cbind(
         ChordMod::CtrlShift,
         ChordScope::Workspace,
         ch('n'),
-        ChordVerb::NewProject,
+        StudioCommand::NewProject,
         false,
     ),
     // Settings (`Cmd/Ctrl+,`), Song Properties (`Cmd/Ctrl+I`), Sample Browser (`Cmd/Ctrl+B`)
@@ -414,21 +455,21 @@ pub(crate) const CHORD_BINDINGS: &[ScopedBinding<ChordSpec, ChordVerb>] = &[
         ChordMod::CtrlAny,
         ChordScope::Workspace,
         ch(','),
-        ChordVerb::OpenSettings,
+        StudioCommand::OpenSettings,
         false,
     ),
     cbind(
         ChordMod::CtrlAny,
         ChordScope::Workspace,
         ch('i'),
-        ChordVerb::OpenSongProperties,
+        StudioCommand::OpenSongProperties,
         false,
     ),
     cbind(
         ChordMod::CtrlAny,
         ChordScope::Workspace,
         ch('b'),
-        ChordVerb::BrowseSamples,
+        StudioCommand::BrowseSamples,
         false,
     ),
     // Command Palette (`Cmd/Ctrl+K`) & Help (`Cmd/Ctrl+/`, `Cmd/Ctrl+?`)
@@ -436,21 +477,21 @@ pub(crate) const CHORD_BINDINGS: &[ScopedBinding<ChordSpec, ChordVerb>] = &[
         ChordMod::CtrlAny,
         ChordScope::WorkspaceOrJam,
         ch('k'),
-        ChordVerb::OpenPalette,
+        StudioCommand::OpenPalette,
         false,
     ),
     cbind(
         ChordMod::CtrlShift,
         ChordScope::WorkspaceOrJam,
         ch('p'),
-        ChordVerb::OpenPalette,
+        StudioCommand::OpenPalette,
         false,
     ),
     cbind(
         ChordMod::CtrlAny,
         ChordScope::WorkspaceJamOrHelp,
         ch('/'),
-        ChordVerb::ToggleHelp,
+        StudioCommand::ToggleHelp,
         false,
     ),
     // Live Jam Mode (`Cmd/Ctrl+J`, `Cmd/Ctrl+Shift+J`)
@@ -458,14 +499,14 @@ pub(crate) const CHORD_BINDINGS: &[ScopedBinding<ChordSpec, ChordVerb>] = &[
         ChordMod::Ctrl,
         ChordScope::WorkspaceJamOrPreview,
         ch('j'),
-        ChordVerb::ToggleJam,
+        StudioCommand::ToggleJam,
         false,
     ),
     cbind(
         ChordMod::CtrlShift,
         ChordScope::WorkspaceJamOrPreview,
         ch('j'),
-        ChordVerb::ToggleJam,
+        StudioCommand::ToggleJam,
         false,
     ),
     // View Zoom (`Cmd/Ctrl+=`, `Cmd/Ctrl+-`, `Cmd/Ctrl+0`)
@@ -473,28 +514,28 @@ pub(crate) const CHORD_BINDINGS: &[ScopedBinding<ChordSpec, ChordVerb>] = &[
         ChordMod::CtrlAny,
         ChordScope::Workspace,
         ch('='),
-        ChordVerb::ZoomIn,
+        StudioCommand::ZoomViewIn,
         true,
     ),
     cbind(
         ChordMod::CtrlAny,
         ChordScope::Workspace,
         ch('+'),
-        ChordVerb::ZoomIn,
+        StudioCommand::ZoomViewIn,
         true,
     ),
     cbind(
         ChordMod::CtrlAny,
         ChordScope::Workspace,
         ch('-'),
-        ChordVerb::ZoomOut,
+        StudioCommand::ZoomViewOut,
         true,
     ),
     cbind(
         ChordMod::CtrlAny,
         ChordScope::Workspace,
         ch('0'),
-        ChordVerb::ZoomReset,
+        StudioCommand::ZoomViewReset,
         false,
     ),
 ];
@@ -533,7 +574,7 @@ impl KeyEvent {
 pub(crate) fn resolve_chord_binding(
     ctx: ChordContext,
     key: KeyEvent,
-) -> Option<&'static ScopedBinding<ChordSpec, ChordVerb>> {
+) -> Option<&'static ScopedBinding<ChordSpec, StudioCommand>> {
     if !key.modifiers.contains(KeyModifiers::CONTROL) {
         return None;
     }

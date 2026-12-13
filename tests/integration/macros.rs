@@ -577,7 +577,7 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     assert_eq!(points[2].step, 8);
     assert!((points[2].value - 1.0).abs() < 1e-4);
     // Live audio compiled score immediately contains the mapped Rack Filter Cutoff & Delay Mix lanes!
-    assert!(app.audio_compiled().mod_lanes.iter().any(|l| {
+    assert!(app.audio_project().mod_lanes.iter().any(|l| {
         l.target
             == InstrumentParam::Module {
                 zone: 1,
@@ -585,7 +585,7 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
                 param: ModuleParam::Cutoff,
             }
     }));
-    assert!(app.audio_compiled().mixer.automations.iter().any(|a| {
+    assert!(app.audio_project().mixer.automations.iter().any(|a| {
         a.target
             == MixerParamTarget::Device {
                 device_id: delay_id,

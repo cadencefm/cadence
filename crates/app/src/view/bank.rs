@@ -153,7 +153,7 @@ impl App {
         bank: &'a crate::BankUiState,
         focused: bool,
     ) -> &'a crate::input::MaterialQuery {
-        self.overlays
+        self.overlays()
             .search_query()
             .filter(|_| focused)
             .unwrap_or_else(|| bank.query())
@@ -178,12 +178,8 @@ impl App {
         let project = self.project();
         let heard = self.song_step_heard();
         let heard_section = self.section_heard_at(heard);
-        let queued_section_start: Option<u64> = self
-            .session
-            .performance()
-            .pending()
-            .iter()
-            .find_map(|p| match p.change {
+        let queued_section_start: Option<u64> =
+            self.live().pending().iter().find_map(|p| match p.change {
                 Change::Timeline { segment } => Some(segment.song),
                 _ => None,
             });
@@ -239,11 +235,7 @@ impl App {
             let rack_name = self
                 .rack(lane.rack)
                 .map_or_else(|| "?".into(), |r| r.name.clone());
-            let overriding = self
-                .session
-                .performance()
-                .lane_state(lane_id)
-                .map(|s| s.entry);
+            let overriding = self.live().lane_state(lane_id).map(|s| s.entry);
             let staged_launch_entry = self.staged_launch_on_lane(lane_id);
             let staged_release = self.staged_release_on_lane(lane_id);
             let arranged = sheets
@@ -262,7 +254,7 @@ impl App {
                     .min(total_launches - window)
             } else {
                 let pending_idx = all_launch.iter().position(|slot| {
-                    self.session.performance().pending().iter().any(|p| {
+                    self.live().pending().iter().any(|p| {
                         matches!(p.change, Change::Launch { lane, entry } if lane == lane_id && entry == *slot)
                     })
                 });
@@ -284,7 +276,7 @@ impl App {
                 .skip(launch_window_start)
                 .take(window)
                 .map(|(n, slot)| {
-                    let pending = self.session.performance().pending().iter().find(|p| {
+                    let pending = self.live().pending().iter().find(|p| {
                         matches!(p.change, Change::Launch { lane, entry } if lane == lane_id && entry == *slot)
                     });
                     let status = if let Some(p) = pending {
@@ -388,7 +380,7 @@ impl App {
             material_follow_selection: bank.follows_material(),
             lane_scroll: bank.lane_scroll(),
             lane_follow_selection: bank.follows_lanes(),
-            search_query: (focused && self.overlays.search_query().is_some()
+            search_query: (focused && self.overlays().search_query().is_some()
                 || !query.as_str().is_empty())
             .then(|| query.as_str().to_owned()),
             section_bank,

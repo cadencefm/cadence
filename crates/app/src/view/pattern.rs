@@ -608,7 +608,7 @@ impl App {
         let material = state.material;
         let project = self.project();
         let context = self
-            .workspace
+            .lenses()
             .material_context_for(project, node_id, scope, Some(&material));
         let key_for_step = context.step_keys();
         let (key_root, key_scale) = key_for_step(cursor);
@@ -679,19 +679,19 @@ impl App {
             .ok()
         });
         let page = request.zip(projection.as_ref()).and_then(|(req, proj)| {
-            self.session
+            self.session()
                 .follow()
                 .pattern_page_from_projection(req, proj, cursor, visible_steps)
                 .ok()
         });
         // Only active Follow may move an unfocused, unpinned tile. Keep its
         // independent scroll origin intact when pinning or suspending Follow.
-        let follow_active = self.session.follow().active();
+        let follow_active = self.session().follow().active();
         let local_viewport = if focused {
             !follow_active
                 && free_pan
                 && Some(node.id) == self.selected_node()
-                && scope == self.workspace.pattern_scope()
+                && scope == self.scope()
         } else {
             pinned || !follow_active
         };
@@ -1209,63 +1209,6 @@ impl App {
         }
     }
 
-    /// Snapshot and freeze the active Pattern Notes vertical pitch viewport before a pointer
-    /// note edit so consecutive note placements stay pinned under the pointer without jumping.
-    pub(crate) fn lock_pattern_pitch_viewport_for_edit(&mut self, midi: Option<u8>) {
-        let Some(node_id) = self.selected_node() else {
-            return;
-        };
-        let scope = self.workspace.pattern_scope();
-        if let Some(bounds) = self
-            .workspace
-            .pattern_state()
-            .position
-            .locked_range(node_id, scope)
-        {
-            self.workspace
-                .lock_pitch_range(node_id, scope, bounds, midi);
-            return;
-        }
-        let project = self.project();
-        let context = self.material_context();
-        let (key_root, _) = context.key_at(self.cursor());
-        let length = context.length().max(1);
-        let visible_steps = self
-            .pattern_visible_steps_for_zoom(length, self.workspace.pattern_state().pattern_zoom());
-        let page_start = if self.workspace.pattern_state().pattern_free_pan {
-            self.workspace
-                .pattern_state()
-                .pattern_step_scroll
-                .min(length.saturating_sub(visible_steps))
-        } else {
-            ((self.cursor() / visible_steps) * visible_steps).min(length.saturating_sub(1))
-        };
-        let page_steps = visible_steps.min(length.saturating_sub(page_start)).max(1);
-        let mut min_midi = 127u8;
-        let mut max_midi = 0u8;
-        for step_index in page_start..page_start + page_steps {
-            for voice in context.voices_at(step_index) {
-                min_midi = min_midi.min(voice.midi);
-                max_midi = max_midi.max(voice.midi);
-            }
-        }
-        let node_rack = context.destination().ok().flatten();
-        let kit_layout = node_rack.and_then(|id| crate::navigation::kit_zone_layout(project, id));
-        if kit_layout.is_none() && self.workspace.bloom().ghosts_visible() {
-            let _ = self.collect_sibling_ghost_notes(
-                node_id,
-                scope,
-                self.workspace.material_state().occurrence,
-                page_start,
-                page_steps,
-                (&mut min_midi, &mut max_midi),
-            );
-        }
-        let (lo, hi) = resolve_notes_pitch_range(min_midi, max_midi, kit_layout.as_ref(), key_root);
-        self.workspace
-            .lock_pitch_range(node_id, scope, (lo, hi), midi);
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn build_material_rack_view<'a>(
         &self,
@@ -1337,7 +1280,7 @@ impl App {
             context_mode: ContextMode::Follow,
             sheet_owner: None,
             override_scope,
-            live_values: self.session.performance().live_values(),
+            live_values: self.live().live_values(),
         };
 
         // Follow every stage allowed by the material graph depth bound.
@@ -1637,7 +1580,7 @@ impl App {
                             played.instance,
                             played.from,
                             step,
-                            self.session.performance().live_values(),
+                            self.live().live_values(),
                             &mut notes,
                         )
                         .ok()?;
@@ -1798,11 +1741,8 @@ impl App {
         let prefers_flats = key_prefers_flats(key_root, key_scale);
 
         let (summary, stages) = if let Some(at) = material.occurrence {
-            let Ok(trace) = project.trace_step(
-                at.lane,
-                at.song_step,
-                self.session.performance().live_values(),
-            ) else {
+            let Ok(trace) = project.trace_step(at.lane, at.song_step, self.live().live_values())
+            else {
                 return (Some("Placement unavailable".into()), Vec::new());
             };
             let resolution = match trace.resolution {
@@ -2217,7 +2157,7 @@ impl App {
                         if !self.flags().lane_enabled(lane.id) {
                             return "Lane muted".into();
                         }
-                        if self.session.performance().lane_state(lane.id).is_some() {
+                        if self.live().lane_state(lane.id).is_some() {
                             return "Lane overridden".into();
                         }
                         return "Placed · idle here".into();
@@ -2312,9 +2252,10 @@ impl App {
                         {
                             return "Lane muted".into();
                         }
-                        if covering.iter().any(|&lane_id| {
-                            self.session.performance().lane_state(lane_id).is_some()
-                        }) {
+                        if covering
+                            .iter()
+                            .any(|&lane_id| self.live().lane_state(lane_id).is_some())
+                        {
                             return "Lane overridden".into();
                         }
                         if covering
@@ -2325,7 +2266,7 @@ impl App {
                         }
                         return "Placed · idle here".into();
                     }
-                    if self.session.performance().active().iter().any(|ov| {
+                    if self.live().active().iter().any(|ov| {
                         roots.contains(&ov.entry.node) && !self.flags().lane_enabled(ov.lane)
                     }) {
                         return "Lane muted".into();
@@ -2366,7 +2307,7 @@ impl App {
 
 /// Authoritative natural vertical pitch span `(lo, hi)` for a Pattern `Notes` page, shared by
 /// `build_pattern_view_for_tile` and `lock_pattern_pitch_viewport_for_edit` (SPOT).
-fn resolve_notes_pitch_range(
+pub(crate) fn resolve_notes_pitch_range(
     min_midi: u8,
     max_midi: u8,
     kit_layout: Option<&crate::navigation::KitZoneLayout>,

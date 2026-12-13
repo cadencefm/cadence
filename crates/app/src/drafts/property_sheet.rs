@@ -1,6 +1,6 @@
 //! Typed fields, focus and navigation for a single cancellable authoring sheet.
-use super::form::is_picker;
-use super::{Draft, DraftView, WorkflowDraft, CREATE_CHOICES};
+use super::pattern_choices::{Creation, CREATE_CHOICES};
+use super::{Draft, DraftView, WorkflowDraft};
 use crate::*;
 
 enum Fields {
@@ -98,13 +98,11 @@ impl PropertySheet {
     }
 
     pub(crate) fn focus_search(&mut self) {
-        let input = match &mut self.fields {
-            Fields::Material(draft) if draft.field.is_reference() => &mut draft.input,
-            Fields::Workflow(draft) if is_picker(draft.field) => &mut draft.input,
-            _ => return,
-        };
-        input.searching = true;
-        input.error = None;
+        match &mut self.fields {
+            Fields::Material(draft) => draft.input.focus_search(draft.field),
+            Fields::Workflow(draft) => draft.input.focus_search(draft.field),
+            Fields::Create(_) => {}
+        }
     }
 
     pub(crate) fn select_field(&mut self, project: &Project, index: usize) {
@@ -147,101 +145,62 @@ impl PropertySheet {
             Fields::Workflow(draft) => draft.select_candidate_row(project, row),
         }
     }
-}
 
-impl App {
-    pub(crate) fn begin_authoring(&mut self, draft: Draft) -> Result<Outcome> {
-        let origin = Some(self.navigation());
-        self.clear_browser();
-        self.input.enter_studio();
-        self.open_sheet_overlay(ActiveOverlay::Properties(PropertySheet::material(
-            draft, origin,
-        )));
-        Ok(self.release_held())
+    pub(crate) fn set_error(&mut self, error: String) {
+        match &mut self.fields {
+            Fields::Material(draft) => draft.set_error(error),
+            Fields::Workflow(draft) => draft.set_error(error),
+            Fields::Create(_) => {}
+        }
     }
 
-    /// Keep the same sheet on the stack through validation and sample selection.
-    /// Only acceptance or cancellation consumes its navigation origin.
-    pub(crate) fn handle_property_sheet(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let sheet = self
-            .overlays
-            .properties_mut()
-            .context("Property sheet missing")?;
-        sheet.scroll_offset = None;
-        match &mut sheet.fields {
+    pub(crate) fn handle_key(&mut self, project: &Project, key: KeyEvent) -> SheetAction {
+        self.scroll_offset = None;
+        match &mut self.fields {
             Fields::Create(cursor) => {
                 if key.kind != KeyEventKind::Press
                     || key
                         .modifiers
                         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
                 {
-                    return Ok(Outcome::default());
+                    return SheetAction::Continue;
                 }
-                let choice = match key.code {
+                match key.code {
                     crate::commands::dialog::NEXT => {
-                        *cursor = (*cursor + 1).min(CREATE_CHOICES.len() - 1);
-                        None
+                        *cursor = (*cursor + 1).min(CREATE_CHOICES.len() - 1)
                     }
-                    crate::commands::dialog::PREVIOUS => {
-                        *cursor = cursor.saturating_sub(1);
-                        None
+                    crate::commands::dialog::PREVIOUS => *cursor = cursor.saturating_sub(1),
+                    crate::commands::dialog::ACCEPT => {
+                        return SheetAction::Create(CREATE_CHOICES[*cursor].value)
                     }
-                    crate::commands::dialog::ACCEPT => Some(CREATE_CHOICES[*cursor].0),
-                    KeyCode::Char(c) => CREATE_CHOICES
-                        .iter()
-                        .find(|(k, _, _)| k.eq_ignore_ascii_case(&c))
-                        .map(|(k, _, _)| *k),
-                    crate::commands::dialog::CANCEL => {
-                        self.cancel_workflow_origin();
-                        None
-                    }
-                    _ => None,
-                };
-                if let Some(choice) = choice {
-                    self.choose_creation(choice);
-                }
-                Ok(Outcome::default())
-            }
-            Fields::Workflow(draft) => {
-                let outcome = draft.handle_key(self.doc.project(), key);
-                self.apply_workflow_outcome(outcome)
-            }
-            Fields::Material(draft) => match draft.handle_key(self.doc.project(), key) {
-                DraftOutcome::Continue => Ok(Outcome::default()),
-                DraftOutcome::Cancel => {
-                    self.cancel_workflow_origin();
-                    Ok(Outcome::default())
-                }
-                DraftOutcome::Submit(submission) => {
-                    let target = submission.target;
-                    match self.commit_authoring(submission) {
-                        Ok(outcome) => {
-                            self.overlays.close_properties();
-                            if let Some(id) = target {
-                                if self.focused_deck_kind() != Some(DeckKind::Pattern)
-                                    && !(self.graph_focused()
-                                        && self.workspace.graph().mode() == GraphMode::Composition)
-                                {
-                                    self.select_node(id)?;
-                                }
-                            }
-                            Ok(outcome)
-                        }
-                        Err(error) => {
-                            let message = format!("{error:#}");
-                            if let Some(PropertySheet {
-                                fields: Fields::Material(draft),
-                                ..
-                            }) = self.overlays.properties_mut()
-                            {
-                                draft.set_error(message.clone());
-                            }
-                            self.feedback.show(message);
-                            Ok(Outcome::default())
+                    crate::commands::dialog::CANCEL => return SheetAction::Cancel,
+                    KeyCode::Char(c) => {
+                        if let Some(choice) = CREATE_CHOICES
+                            .iter()
+                            .find(|item| item.key.eq_ignore_ascii_case(&c))
+                        {
+                            return SheetAction::Create(choice.value);
                         }
                     }
+                    _ => {}
                 }
+                SheetAction::Continue
+            }
+            Fields::Workflow(draft) => SheetAction::Workflow(draft.handle_key(project, key)),
+            Fields::Material(draft) => match draft.handle_key(project, key) {
+                DraftOutcome::Continue => SheetAction::Continue,
+                DraftOutcome::Cancel => SheetAction::Cancel,
+                DraftOutcome::Submit(submission) => SheetAction::Submit(submission),
             },
         }
     }
+}
+
+/// The sheet owns its fields. Only the requested session operation leaves it.
+pub(crate) enum SheetAction {
+    Continue,
+    Cancel,
+    Create(Creation),
+    Submit(super::DraftSubmission),
+    Workflow(super::WorkflowOutcome),
 }

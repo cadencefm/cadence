@@ -10,9 +10,8 @@ use std::{
 
 impl App {
     pub(crate) fn check_generated_output(&self, path: &Path) -> Result<()> {
-        self.io
-            .as_ref()
-            .check_generated_output(path, self.doc.current_save_path())
+        self.host_io()
+            .check_generated_output(path, self.document().current_save_path())
     }
 
     pub(crate) fn prepare_generated_wav(
@@ -22,7 +21,7 @@ impl App {
     ) -> Result<GeneratedSample> {
         self.check_generated_output(path)?;
         let sample = self
-            .io
+            .host_io()
             .load_sample_file(path, Some(locator.to_owned()))
             .with_context(|| format!("Loading generated WAV {}", path.display()))?;
         ensure!(
@@ -30,7 +29,7 @@ impl App {
             "Decoded sample does not match {}",
             path.display()
         );
-        GeneratedSample::new(self.doc.asset_base(), sample)
+        GeneratedSample::new(self.document().asset_base(), sample)
     }
 }
 

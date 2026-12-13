@@ -111,18 +111,18 @@ pub struct TakeBarSummary {
 
 impl App {
     pub(crate) fn take_bar_count(&self) -> usize {
-        self.session
+        self.session()
             .take_summary()
             .map_or(0, |summary| summary.bars.len())
     }
 
     pub(super) fn build_take_view(&self) -> TakeDeckView {
-        let take_armed = self.session.takes().armed;
+        let take_armed = self.takes().armed;
         let active_recording = self.take_recording().is_some();
         let take_capped = self.take_capped();
-        let visual_selecting = self.session.takes().visual_anchor.is_some();
+        let visual_selecting = self.takes().visual_anchor.is_some();
 
-        let Some(cached) = self.session.take_summary() else {
+        let Some(cached) = self.session().take_summary() else {
             return TakeDeckView {
                 take_armed,
                 active_recording,
@@ -141,14 +141,10 @@ impl App {
         };
 
         let total_bars = cached.bars.len();
-        let cursor_bar = self
-            .session
-            .takes()
-            .cursor_bar
-            .min(total_bars.saturating_sub(1));
+        let cursor_bar = self.takes().cursor_bar.min(total_bars.saturating_sub(1));
         let mark_range = clamp_take_mark_range(
-            self.session.takes().mark_start,
-            self.session.takes().mark_end,
+            self.takes().mark_start,
+            self.takes().mark_end,
             cursor_bar,
             total_bars,
         );

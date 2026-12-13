@@ -24,20 +24,15 @@ impl MaterialChoice {
     }
 }
 
-pub(super) struct MaterialOption {
+pub(super) struct Choice<T> {
     pub(super) key: char,
     pub(super) label: &'static str,
     pub(super) detail: &'static str,
-    pub(super) value: MaterialChoice,
+    pub(super) value: T,
 }
 
-impl MaterialOption {
-    const fn new(
-        key: char,
-        label: &'static str,
-        detail: &'static str,
-        value: MaterialChoice,
-    ) -> Self {
+impl<T> Choice<T> {
+    const fn new(key: char, label: &'static str, detail: &'static str, value: T) -> Self {
         Self {
             key,
             label,
@@ -45,59 +40,70 @@ impl MaterialOption {
             value,
         }
     }
+
+    pub(super) fn candidate(&self) -> super::DraftCandidate {
+        super::DraftCandidate {
+            id: None,
+            key: Some(self.key),
+            label: self.label.into(),
+            detail: self.detail.into(),
+        }
+    }
+}
+
+pub(super) type MaterialOption = Choice<MaterialChoice>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Creation {
+    Source(NewKind),
+    Derive,
+    Workflow(super::WorkflowKind),
+}
+
+// The Kind field and the creation menu offer identical source choices.
+// Keep each shortcut, description and payload together in both typed slices.
+macro_rules! creation_catalog {
+    ( $($key:literal, $label:literal, $detail:literal => $kind:ident;)+ ) => {
+        const SOURCES: &[MaterialOption] = &[
+            $(Choice::new($key, $label, $detail, MaterialChoice::Kind(NewKind::$kind)),)+
+        ];
+        pub(super) const CREATE_CHOICES: &[Choice<Creation>] = &[
+            Choice::new('p', "Placed lane", "Notes + Sound Rack + lane + placement", Workflow(PlacedLane)),
+            $(Choice::new($key, $label, $detail, Creation::Source(NewKind::$kind)),)+
+            Choice::new('a', "Derive node", "All 18 transforms + Variation", Creation::Derive),
+            Choice::new('i', "Sound Rack", "Synth, Sampler, Kit, or Modular Rack", Workflow(Rack)),
+            Choice::new('l', "Lane", "Arrangement lane targeting a Sound Rack", Workflow(Lane)),
+            Choice::new('o', "Placement", "Schedule a node on a lane", Workflow(Place)),
+            Choice::new('t', "Section", "Named section for the Score and live launches", Workflow(Section)),
+            Choice::new('c', "Bus / Return", "Stereo submix Bus or parallel FX Return Rack", Workflow(BusRack)),
+            Choice::new('f', "Effect", "Add any of the 8 studio FX to a Rack chain", Workflow(Effect)),
+            Choice::new('w', "Send", "Route Rack send to a Return Rack", Workflow(Send)),
+            Choice::new('u', "Duck", "Lane-triggered sidechain duck envelope", Workflow(Duck)),
+            Choice::new('y', "Modulation", "Modulate Rack, FX, Out, Macro, or Score", Workflow(Modulation)),
+        ];
+    };
+}
+
+use super::WorkflowKind::*;
+use Creation::Workflow;
+creation_catalog! {
+    'n', "Notes", "Literal notes/chords; starts empty" => Notes;
+    'r', "Rhythm", "Literal trigger steps; starts empty" => Rhythm;
+    'd', "Degrees", "Held scale-degree offsets; starts at zero" => Degrees;
+    'v', "Values", "Normalized 0–1 control points" => Values;
+    's', "Seeded values", "Deterministic normalized values" => Seed;
+    'g', "Seeded degrees", "Deterministic scale-degree offsets" => SeedDegrees;
+    'e', "Euclidean", "Bjorklund rhythm E(pulses, steps, rot)" => Euclidean;
+}
+
+pub(crate) fn creation_hints() -> impl Iterator<Item = (char, &'static str)> {
+    CREATE_CHOICES.iter().map(|entry| (entry.key, entry.label))
 }
 
 impl DraftField {
     pub(super) fn material_options(self) -> &'static [MaterialOption] {
         match self {
-            Self::Kind => {
-                const {
-                    &[
-                        MaterialOption::new(
-                            'n',
-                            "Notes",
-                            "Literal notes/chords; starts empty",
-                            MaterialChoice::Kind(NewKind::Notes),
-                        ),
-                        MaterialOption::new(
-                            'r',
-                            "Rhythm",
-                            "Literal trigger steps; starts empty",
-                            MaterialChoice::Kind(NewKind::Rhythm),
-                        ),
-                        MaterialOption::new(
-                            'd',
-                            "Degrees",
-                            "Held scale-degree offsets; starts at zero",
-                            MaterialChoice::Kind(NewKind::Degrees),
-                        ),
-                        MaterialOption::new(
-                            'v',
-                            "Values",
-                            "Normalized 0–1 control points",
-                            MaterialChoice::Kind(NewKind::Values),
-                        ),
-                        MaterialOption::new(
-                            's',
-                            "Seeded values",
-                            "Deterministic normalized values",
-                            MaterialChoice::Kind(NewKind::Seed),
-                        ),
-                        MaterialOption::new(
-                            'g',
-                            "Seeded degrees",
-                            "Deterministic scale-degree offsets",
-                            MaterialChoice::Kind(NewKind::SeedDegrees),
-                        ),
-                        MaterialOption::new(
-                            'e',
-                            "Euclidean",
-                            "Bjorklund rhythm E(pulses, steps, rot)",
-                            MaterialChoice::Kind(NewKind::Euclidean),
-                        ),
-                    ]
-                }
-            }
+            Self::Kind => SOURCES,
             Self::Operation => {
                 const {
                     &[

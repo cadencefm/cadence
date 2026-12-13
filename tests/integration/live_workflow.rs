@@ -229,7 +229,7 @@ fn edits_on_launch_timing_change_the_document_now_and_the_sound_on_the_bar() {
     );
     assert_eq!(app.live().pending().len(), 1);
     assert_eq!(app.live().pending()[0].at, 80);
-    let compiled = app.audio_compiled();
+    let compiled = app.audio_project();
     let saw = compiled.rack_index(1).unwrap();
     let reference = app.compiled_project();
     let mut checked = (false, false);
@@ -729,7 +729,7 @@ fn a_node_launched_while_the_song_plays_overrides_its_lane_over_the_arrangement(
         Some(motif_entry)
     );
     let origins = |app: &App, lane: Id, from: u32| -> Vec<Id> {
-        app.audio_compiled()
+        app.audio_project()
             .provenance
             .iter()
             .filter(|o| o.lane == lane && o.song_step >= from && o.song_step < from + 64)
@@ -1014,10 +1014,10 @@ fn layered_audition_leaves_other_instruments_untouched_and_never_records_or_keep
     ))
     .unwrap(); // Lead (Saw rack 1)
 
-    let baseline = app.audio_compiled().clone();
-    let bass_idx = app.audio_compiled().rack_index(2).unwrap();
-    let drums_idx = app.audio_compiled().rack_index(3).unwrap();
-    let lead_idx = app.audio_compiled().rack_index(1).unwrap();
+    let baseline = app.audio_project().clone();
+    let bass_idx = app.audio_project().rack_index(2).unwrap();
+    let drums_idx = app.audio_project().rack_index(3).unwrap();
+    let lead_idx = app.audio_project().rack_index(1).unwrap();
 
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     playing_live(&mut app);

@@ -283,7 +283,7 @@ impl App {
     ) -> MixerDeckView {
         let project = self.project();
         let solo_audition = self.is_solo_auditioning();
-        let (selected_index, window) = self.workspace.mixer_window(tile, project);
+        let (selected_index, window) = self.lenses().mixer_window(tile, project);
         let query_time = self.live_query_time(snapshot);
         let mut live_cache = super::live_params::LiveParamCache::for_snapshot(snapshot);
 
@@ -421,7 +421,7 @@ impl App {
             zoom: window.zoom(),
             racks,
             selected_index,
-            hovered_rack: self.workspace.hovered_mixer_rack(tile.id),
+            hovered_rack: self.lenses().hovered_mixer_rack(tile.id),
             bank_follow_selection: window.bank_follow(),
             detail_follow_selection: window.detail_follow(),
             hovered_chip_scroll: window.hovered_chip_scroll(),
@@ -431,10 +431,6 @@ impl App {
             pending: snapshot.pending,
             solo_audition,
         }
-    }
-
-    pub(crate) fn sync_mixer_scroll(&mut self) {
-        self.workspace.sync_mixer(self.doc.project());
     }
 }
 

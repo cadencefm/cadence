@@ -340,7 +340,7 @@ impl App {
         let origin = Some(self.navigation());
         let ctx = self.workflow_context();
         let draft =
-            drafts::WorkflowDraft::bounce(self.doc.project(), ctx, scope, target, self.presets());
+            drafts::WorkflowDraft::bounce(self.project(), ctx, scope, target, self.presets());
         self.open_workflow_draft(draft, origin);
         Ok(self.release_held())
     }
@@ -360,7 +360,7 @@ impl App {
     }
 
     pub(crate) fn default_bounce_scope(&self) -> Result<BounceScope> {
-        let project = self.doc.project();
+        let project = self.project();
         // Always honor an active Arrange loop range before focused deck/lane context so
         // bouncing from `gi → Zones` (or any other deck) respects the user's loop selection.
         let bar_map = project.bar_map();
@@ -394,11 +394,8 @@ impl App {
                 if let Some(lane_id) = self.focused_lane_id() {
                     return Ok(BounceScope::Lane(lane_id));
                 }
-                let bar = (bar_map
-                    .bar_at_step(u64::from(self.workspace.arrange().step))
-                    .bar
-                    + 1)
-                .clamp(1, project.bars.get());
+                let bar = (bar_map.bar_at_step(u64::from(self.arrange_ui().step)).bar + 1)
+                    .clamp(1, project.bars.get());
                 return Ok(BounceScope::Range {
                     start_bar: bar,
                     end_bar: bar,
@@ -424,7 +421,7 @@ impl App {
     }
 
     fn lane_for_node(&self, node_id: Id) -> Option<Id> {
-        let project = self.doc.project();
+        let project = self.project();
         if let Some(sel) = self.selected_lane() {
             if project
                 .lanes
@@ -445,7 +442,7 @@ impl App {
     /// Collect every existing top-level entity name in `project` so newly bounced/recorded
     /// racks, nodes, and lanes get collision-free names via `crate::unique_name_in`.
     pub(crate) fn existing_entity_names(&self) -> Vec<&str> {
-        let project = self.doc.project();
+        let project = self.project();
         project
             .racks
             .iter()
@@ -462,8 +459,8 @@ impl App {
         fallback_slug: &str,
     ) -> Result<(String, PathBuf)> {
         let slug = crate::slugify(rack_name, fallback_slug, Some(48));
-        let base = self.doc.asset_base();
-        let project = self.doc.project();
+        let base = self.document().asset_base();
+        let project = self.project();
         for suffix in 0usize..10_000 {
             let rel = if suffix == 0 {
                 format!("{subdir}/{slug}.wav")
@@ -471,7 +468,7 @@ impl App {
                 format!("{subdir}/{slug}-{}.wav", suffix + 1)
             };
             let abs = base.join(&rel);
-            if !self.io.exists(&abs) && !project.references_sample(&rel) {
+            if !self.host_io().exists(&abs) && !project.references_sample(&rel) {
                 self.check_generated_output(&abs)?;
                 return Ok((rel, abs));
             }
@@ -484,7 +481,7 @@ impl App {
         target: &BounceTarget,
         requested: &str,
     ) -> Result<(String, String)> {
-        let Some(zone) = target.resolve(self.doc.project())? else {
+        let Some(zone) = target.resolve(self.project())? else {
             let unique = crate::unique_name_in(requested, self.existing_entity_names());
             return Ok((unique.clone(), unique));
         };
@@ -524,7 +521,7 @@ impl App {
         create_lane: bool,
         target: Option<BounceTarget>,
     ) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.project();
         let target = target.unwrap_or_default();
         let scope = match scope {
             Some(s) => s,
@@ -583,7 +580,7 @@ impl App {
                         .node_period(entry.node)?
                         .clamp(1, material::MAX_LITERAL_STEPS as u64)
                         as u32;
-                    let next_id = self.doc.transaction_ids().allocate()?;
+                    let next_id = self.document().transaction_ids().allocate()?;
                     let spb = isolated.time_signature.steps_per_bar();
                     isolated.bars = (period as usize).div_ceil(spb).max(1).try_into()?;
                     isolated.end = EndRule::Stop;
@@ -640,7 +637,7 @@ impl App {
                     .clamp(1, material::MAX_LITERAL_STEPS as u64)
                     as u32;
                 let mut isolated = project.clone();
-                let mut ids = self.doc.transaction_ids();
+                let mut ids = self.document().transaction_ids();
                 let matching_lane = self
                     .lane_for_node(node_id)
                     .and_then(|id| project.lane(id))
@@ -659,7 +656,7 @@ impl App {
                         isolated.racks.push(Rack::voice(
                             synth_id,
                             "Bounce Preview",
-                            self.session.preview_patch(),
+                            self.session().preview_patch(),
                         ));
                         synth_id
                     };
@@ -724,7 +721,12 @@ impl App {
                 } else {
                     format!("Bars {start_bar}-{end_bar} Bounce")
                 };
-                (self.doc.compiled().clone(), start_step, steps, default_name)
+                (
+                    self.document().compiled().clone(),
+                    start_step,
+                    steps,
+                    default_name,
+                )
             }
         };
 
@@ -742,7 +744,7 @@ impl App {
 
         let request = BounceRequest {
             scope,
-            destination: SampleDestination::bind(target, &self.doc)?,
+            destination: SampleDestination::bind(target, self.document())?,
             audio: Arc::new(BounceAudio { score, samples }),
             start_step,
             steps,
@@ -752,7 +754,7 @@ impl App {
             rack_name,
             create_lane,
         };
-        self.feedback.show(format!(
+        self.set_status(format!(
             "Bouncing {} → {}…",
             request.rack_name, request.relative_path
         ));
@@ -796,9 +798,9 @@ impl App {
     /// audio recording) into a target `RackZone` or a brand-new `Sampler` Rack + optional
     /// trigger `Node`/`Lane` + optional arranged `Placement` in ONE atomic undoable commit.
     pub(crate) fn land_recorded_sample(&mut self, spec: SampleLandingSpec) -> Result<Outcome> {
-        spec.destination.check(&self.doc)?;
+        spec.destination.check(self.document())?;
         ensure!(
-            self.doc.asset_base().join(&spec.relative_path) == spec.output_path,
+            self.document().asset_base().join(&spec.relative_path) == spec.output_path,
             "Project directory changed. WAV saved at {}",
             spec.output_path.display()
         );
@@ -806,7 +808,7 @@ impl App {
     }
 
     fn install_recorded_sample(&mut self, spec: SampleLandingSpec) -> Result<Outcome> {
-        let landing = spec.destination.target().resolve(self.doc.project())?;
+        let landing = spec.destination.target().resolve(self.project())?;
         let stay_on_sample_deck = self.sample_deck_focused();
         let generated = self.prepare_generated_wav(&spec.output_path, &spec.relative_path)?;
         let sample = generated.decoded();
@@ -843,7 +845,7 @@ impl App {
                 ZoneSlot::Append(note) => {
                     let zname = zone_name
                         .map_or_else(|| format!("Take {}", note_name(note)), str::to_owned);
-                    let zid = self.doc.zone_ids(rack_id)?.allocate()?;
+                    let zid = self.document().zone_ids(rack_id)?.allocate()?;
                     let mut zone = RackZone::from_sample_metadata(
                         zid,
                         zname,
@@ -871,12 +873,12 @@ impl App {
 
             if stay_on_sample_deck {
                 self.open_sample_deck_for(rack_id, z_id, mod_id)?;
-                self.workspace.restart_sample();
+                self.restart_sample_viewport();
             } else {
                 self.open_rack(RackRef::Rack(rack_id))?;
                 self.select_zone_index(rack_id, z_idx, None);
             }
-            self.feedback.show(spec.status_summary);
+            self.set_status(spec.status_summary);
             return Ok(out);
         }
 
@@ -903,24 +905,23 @@ impl App {
         };
 
         let want_lane = (spec.create_lane || spec.place_in_arrange_at.is_some())
-            && self.doc.project().lanes.len() < material::MAX_LANES;
+            && self.project().lanes.len() < material::MAX_LANES;
         let want_placement = want_lane && spec.place_in_arrange_at.is_some();
         let id_count = 1
             + if want_lane { 2 } else { 0 } // trigger node + dedicated lane
             + usize::from(want_placement);
-        let ids = self.doc.fresh_ids(id_count)?;
+        let ids = self.document().fresh_ids(id_count)?;
         let rack_id = ids[0];
 
         let mut edits = Vec::new();
         let length_steps = (spec.steps.max(1)).min(material::MAX_LITERAL_STEPS as u64) as u32;
         if let Some(start_step) = spec.place_in_arrange_at.filter(|_| want_placement) {
             let needed_bars = self
-                .doc
                 .project()
                 .bar_map()
                 .bars_covering(u64::from(start_step) + u64::from(length_steps))
                 .min(material::MAX_BARS);
-            if needed_bars > self.doc.project().bars.get() {
+            if needed_bars > self.project().bars.get() {
                 edits.push(Edit::SetBars { bars: needed_bars });
             }
         }
@@ -988,21 +989,21 @@ impl App {
 
         let out = self.commit_generated_sample(edits, spec.status_summary.clone(), generated)?;
         if let Some(node_id) = created_node {
-            self.workspace.select_node(Some(node_id));
+            self.choose_node(Some(node_id));
         }
         if let Some(lane_id) = created_lane {
-            self.workspace.select_lane(Some(lane_id));
+            self.select_lane(Some(lane_id));
         }
         if let Some(placement_id) = created_placement {
-            self.workspace.select_placement(Some(placement_id));
+            self.set_selected_placement(Some(placement_id));
         }
         if stay_on_sample_deck {
             self.open_sample_deck_for(rack_id, z_id, mod_id)?;
-            self.workspace.restart_sample();
+            self.restart_sample_viewport();
         } else {
             self.open_rack(RackRef::Rack(rack_id))?;
         }
-        self.feedback.show(spec.status_summary);
+        self.set_status(spec.status_summary);
         Ok(out)
     }
 }

@@ -272,7 +272,7 @@ impl AssetCatalogs {
         &self.catalogs.grooves
     }
 
-    fn install_presets(&mut self, presets: PresetCatalog) {
+    pub(crate) fn install_presets(&mut self, presets: PresetCatalog) {
         self.catalogs.presets = Presets::Explicit(Arc::new(presets));
     }
 
@@ -280,7 +280,7 @@ impl AssetCatalogs {
         self.catalogs.groove_generation.clone()
     }
 
-    fn install_grooves(&mut self, catalog: FilterGrooveCatalog) {
+    pub(crate) fn install_grooves(&mut self, catalog: FilterGrooveCatalog) {
         self.catalogs.groove_generation.invalidate();
         self.catalogs.grooves = catalog;
     }
@@ -293,7 +293,7 @@ impl AssetCatalogs {
         self.catalogs = catalogs;
     }
 
-    fn refresh(
+    pub(crate) fn refresh(
         &mut self,
         reason: CatalogRefresh,
         io: &dyn HostIo,
@@ -426,49 +426,18 @@ impl AssetCatalogs {
 
 impl App {
     pub fn presets(&self) -> &PresetCatalog {
-        self.assets.current().presets()
+        self.assets().current().presets()
     }
 
     pub fn filter_grooves(&self) -> &FilterGrooveCatalog {
-        self.assets.filter_grooves()
-    }
-
-    /// Install the host's explicit instrument preset catalog.
-    pub fn set_preset_catalog(&mut self, presets: PresetCatalog) {
-        self.assets.install_presets(presets);
-    }
-
-    /// Publish one compiled bank to the document and the live mixer together.
-    pub fn set_filter_grooves(&mut self, catalog: FilterGrooveCatalog) {
-        self.assets.install_grooves(catalog);
-        self.publish_grooves();
-    }
-
-    fn publish_grooves(&mut self) {
-        let bank = self.filter_grooves().compiled_bank();
-        self.doc.set_filter_grooves_bank(Arc::clone(&bank));
-        self.session.set_filter_grooves(bank);
+        self.assets().filter_grooves()
     }
 
     pub(crate) fn filter_groove_search_roots(&self) -> Vec<PathBuf> {
-        self.assets
+        self.assets()
             .catalogs
             .presets
-            .groove_roots(self.doc.asset_base())
-    }
-
-    pub(crate) fn refresh_catalogs(&mut self, reason: CatalogRefresh) {
-        let previous = self.assets.groove_generation();
-        self.assets.refresh(
-            reason,
-            self.io.as_ref(),
-            self.doc.save_path(),
-            self.doc.asset_base(),
-            self.preferences.get(),
-        );
-        if self.assets.groove_generation() != previous {
-            self.publish_grooves();
-        }
+            .groove_roots(self.document().asset_base())
     }
 
     /// Rescan instrument presets without changing the active filter bank.

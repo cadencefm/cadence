@@ -1,13 +1,28 @@
-//! Static Action Palette commands and their operations.
+//! Studio operations and their searchable entries.
 use crate::drafts::WorkflowKind;
 use crate::layout::DeckKind;
 use crate::TransportCommand;
-use crate::{DevicesTab, FileHubTab, SampleEditOp};
+use crate::{DevicesTab, FileHubTab, SampleCommand, SampleEditOp};
 use cadence_core::config::ThemeId;
 
-/// Copyable static Action Palette operation declared directly on [`CommandSpec`].
+/// Commands shared by the chord map, palette and marking menus.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum StaticPaletteOp {
+pub enum StudioCommand {
+    ToggleJam,
+    DismissOverlay,
+    LeaveJam,
+    ToggleHelp,
+    OpenPalette,
+    OpenSongProperties,
+    OpenSaveAs,
+    SaveConfig,
+    SaveActive,
+    Cut,
+    Copy,
+    Paste,
+    PasteInPlace,
+    SelectAllContext,
+    ReviewStage,
     Transport(TransportCommand),
     ToggleForm,
     QuickAddLane,
@@ -16,11 +31,7 @@ pub(crate) enum StaticPaletteOp {
     ReloadPresets,
     ReloadSamples,
     BrowseSamples,
-    SampleAutoSlice,
-    SampleGridSlice,
-    SampleSliceToKit,
-    SampleWriteRiffMeta,
-    SampleProcess(SampleEditOp),
+    Sample(SampleCommand),
     Workflow(WorkflowKind),
     DiscardTake,
     ToggleLoop,
@@ -51,6 +62,7 @@ pub(crate) enum StaticPaletteOp {
     ZoomViewReset,
     NewProject,
     OpenFileHub(FileHubTab),
+    SaveTakeHub,
     SaveMidiProfileHub,
     LoadMidiProfileHub,
     KeepFocusedOverride,
@@ -79,7 +91,7 @@ pub(crate) struct CommandSpec {
     pub detail: &'static str,
     pub keywords: &'static str,
     pub priority: i32,
-    pub op: StaticPaletteOp,
+    pub op: StudioCommand,
 }
 
 const fn cmd(
@@ -88,7 +100,7 @@ const fn cmd(
     label: &'static str,
     detail: &'static str,
     keywords: &'static str,
-    op: StaticPaletteOp,
+    op: StudioCommand,
 ) -> CommandSpec {
     CommandSpec {
         id,
@@ -113,15 +125,15 @@ const fn lens(
         kind.lens_name(),
         detail,
         keywords,
-        StaticPaletteOp::GoDeck(kind),
+        StudioCommand::GoDeck(kind),
     )
 }
 
 impl CommandSpec {
     pub(crate) fn title(&self) -> String {
         match self.op {
-            StaticPaletteOp::GoDeck(_) => format!("Open {}", self.label),
-            StaticPaletteOp::SampleProcess(edit) => edit.command_label(self.label),
+            StudioCommand::GoDeck(_) => format!("Open {}", self.label),
+            StudioCommand::Sample(SampleCommand::Process(edit)) => edit.command_label(self.label),
             _ => self.label.into(),
         }
     }
@@ -136,7 +148,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Reload External Presets",
         "Rescan Rack preset directories and keep the active filter groove bank",
         "reload rescan refresh external rack presets catalog",
-        StaticPaletteOp::ReloadPresets,
+        StudioCommand::ReloadPresets,
     ),
     cmd(
         "sound.reload_samples",
@@ -144,7 +156,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Reload Project Samples",
         "Invalidate sample cache and reload all project audio files from disk",
         "reload rescan refresh project samples wav audio assets",
-        StaticPaletteOp::ReloadSamples,
+        StudioCommand::ReloadSamples,
     ),
     cmd(
         "sound.browse_samples",
@@ -152,7 +164,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Browse Sample Library",
         "Audition and assign audio samples",
         "samples browser audio wav kit",
-        StaticPaletteOp::BrowseSamples,
+        StudioCommand::BrowseSamples,
     ),
     cmd(
         "sample.auto_slice",
@@ -160,7 +172,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Auto-Slice Sample Transients",
         "Detect percussive onsets and place slice markers in Sample deck",
         "slice auto transient onset detect chop drum break beat",
-        StaticPaletteOp::SampleAutoSlice,
+        StudioCommand::Sample(SampleCommand::DetectHits),
     ),
     cmd(
         "sample.grid_slice",
@@ -168,7 +180,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Grid-Slice Sample Regions",
         "Divide cropped sample into equal zero-crossing-snapped slices",
         "slice grid equal divisions chop loop sample",
-        StaticPaletteOp::SampleGridSlice,
+        StudioCommand::Sample(SampleCommand::Grid),
     ),
     cmd(
         "sample.slice_to_kit",
@@ -176,7 +188,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Slice Sample to Rack Kit",
         "Convert slice markers into a chromatic multi-zone Rack Kit (+ optional Pattern)",
         "slice kit zones drum pads chop convert pattern",
-        StaticPaletteOp::SampleSliceToKit,
+        StudioCommand::Sample(SampleCommand::BuildKit),
     ),
     cmd(
         "sample.write_riff_meta",
@@ -184,7 +196,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Write Sample RIFF Cue/Loop Metadata",
         "Losslessly save slice cues and loop bounds into source WAV file",
         "sample riff cue labl smpl inst write save metadata wav",
-        StaticPaletteOp::SampleWriteRiffMeta,
+        StudioCommand::Sample(SampleCommand::WriteMetadata),
     ),
     cmd(
         "sample.trim",
@@ -192,7 +204,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Trim Sample Crop to New WAV",
         "Write cropped sample region into a new portable WAV in samples/ (undoable)",
         "sample trim crop cut export wav offline edit",
-        StaticPaletteOp::SampleProcess(SampleEditOp::Trim),
+        StudioCommand::Sample(SampleCommand::Process(SampleEditOp::Trim)),
     ),
     cmd(
         "sample.normalize",
@@ -200,7 +212,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Normalize Sample Peak",
         "Stereo-linked peak normalization into a new portable WAV in samples/",
         "sample normalize norm gain loud peak wav offline edit",
-        StaticPaletteOp::SampleProcess(SampleEditOp::DEFAULT_NORMALIZE),
+        StudioCommand::Sample(SampleCommand::Process(SampleEditOp::DEFAULT_NORMALIZE)),
     ),
     cmd(
         "sample.reverse",
@@ -208,7 +220,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Reverse Sample Audio & Slices",
         "Reverse audio frames, crop bounds, loop points, and slices into a new WAV",
         "sample reverse rev backwards flip wav offline edit",
-        StaticPaletteOp::SampleProcess(SampleEditOp::Reverse),
+        StudioCommand::Sample(SampleCommand::Process(SampleEditOp::Reverse)),
     ),
     cmd(
         "sample.fade_in",
@@ -216,7 +228,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Fade In Sample",
         "Apply raised-cosine (Hann) fade-in to active crop into a new portable WAV",
         "sample fade in ramp attack smooth wav offline edit",
-        StaticPaletteOp::SampleProcess(SampleEditOp::FadeIn { duration_ms: None }),
+        StudioCommand::Sample(SampleCommand::Process(SampleEditOp::FadeIn { duration_ms: None })),
     ),
     cmd(
         "sample.fade_out",
@@ -224,7 +236,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Fade Out Sample",
         "Apply raised-cosine (Hann) fade-out to active crop into a new portable WAV",
         "sample fade out tail decay smooth wav offline edit",
-        StaticPaletteOp::SampleProcess(SampleEditOp::FadeOut { duration_ms: None }),
+        StudioCommand::Sample(SampleCommand::Process(SampleEditOp::FadeOut { duration_ms: None })),
     ),
     cmd(
         "workflow.rack",
@@ -232,7 +244,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "New Voice Rack",
         "Create unified Sound Rack (Synth, Sampler, Kit, or Modular)",
         "new create rack instrument synth sampler kit modular",
-        StaticPaletteOp::Workflow(WorkflowKind::Rack),
+        StudioCommand::Workflow(WorkflowKind::Rack),
     ),
     // Transport & Recording
     cmd(
@@ -241,7 +253,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Stop & Return to Start",
         "Stop transport and reset playhead to bar 1",
         "stop reset home rewind",
-        StaticPaletteOp::Transport(TransportCommand::Stop),
+        StudioCommand::Transport(TransportCommand::Stop),
     ),
     cmd(
         "transport.discard_take",
@@ -249,7 +261,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Discard Active Take",
         "Clear current unsaved performance take",
         "discard take delete clear",
-        StaticPaletteOp::DiscardTake,
+        StudioCommand::DiscardTake,
     ),
     cmd(
         "transport.toggle_loop",
@@ -257,7 +269,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Toggle Loop Region",
         "Enable or disable song loop",
         "loop cycle repeat",
-        StaticPaletteOp::ToggleLoop,
+        StudioCommand::ToggleLoop,
     ),
     cmd(
         "transport.toggle_follow",
@@ -265,7 +277,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Toggle Follow Playhead",
         "Auto-scroll workspace with playback",
         "follow playhead scroll",
-        StaticPaletteOp::Transport(TransportCommand::ToggleFollow),
+        StudioCommand::Transport(TransportCommand::ToggleFollow),
     ),
     cmd(
         "transport.bounce",
@@ -273,7 +285,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Bounce Selection to Audio Sample",
         "Render selection offline into a Sampler instrument",
         "bounce resample wav freeze audio",
-        StaticPaletteOp::Transport(TransportCommand::OpenBounceDialog),
+        StudioCommand::Transport(TransportCommand::OpenBounceDialog),
     ),
     cmd(
         "transport.record_toggle",
@@ -281,7 +293,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Record Audio Input (Toggle Arm / Stop)",
         "Arm quantized audio input capture or stop & save 24-bit WAV",
         "record rec audio mic input sample capture",
-        StaticPaletteOp::Transport(TransportCommand::ToggleAudioRecord),
+        StudioCommand::Transport(TransportCommand::ToggleAudioRecord),
     ),
     cmd(
         "transport.record_dialog",
@@ -289,7 +301,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Record Audio Input Dialog",
         "Configure mode (quantized/count-in/free), bars, target, and name",
         "record rec audio dialog zone bars countin free",
-        StaticPaletteOp::Transport(TransportCommand::OpenRecordDialog),
+        StudioCommand::Transport(TransportCommand::OpenRecordDialog),
     ),
     cmd(
         "transport.input_monitor",
@@ -297,7 +309,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Cycle Audio Input Monitor (Off / Auto / On)",
         "Toggle live software input monitoring in the audio engine",
         "monitor input mic audio live listen",
-        StaticPaletteOp::Transport(TransportCommand::CycleInputMonitor),
+        StudioCommand::Transport(TransportCommand::CycleInputMonitor),
     ),
     cmd(
         "transport.cue_bar",
@@ -305,7 +317,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Cue Playback to Bar…",
         "Jump or cue transport playback directly to a 1-based bar number",
         "cue bar jump goto playhead transport",
-        StaticPaletteOp::Transport(TransportCommand::CueBar),
+        StudioCommand::Transport(TransportCommand::CueBar),
     ),
     // Authoring & Material Algebra
     cmd(
@@ -314,7 +326,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "New Node",
         "Create Notes, Rhythm, Values, or Euclidean material node",
         "new create node pattern notes rhythm values euclid",
-        StaticPaletteOp::CreateNode,
+        StudioCommand::CreateNode,
     ),
     cmd(
         "author.derive_node",
@@ -322,7 +334,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Derive Node",
         "Create derived node from existing material",
         "derive transform node pattern transpose mask arp swing velocity control",
-        StaticPaletteOp::DeriveNode,
+        StudioCommand::DeriveNode,
     ),
     cmd(
         "author.wrap_transform",
@@ -330,7 +342,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Wrap / Add Transform",
         "Insert a non-destructive transform onto the active Arrange, Bank, Lane, or Pattern chain",
         "wrap add transform chain derive transpose shift swing mask arp chance rangefold velocity control arrange bank pattern",
-        StaticPaletteOp::WrapTransform,
+        StudioCommand::WrapTransform,
     ),
     cmd(
         "author.add_control_transform",
@@ -338,7 +350,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Add Control Transform",
         "Attach a per-note normalized curve (TransformOp::Control) onto the active chain",
         "add control transform curve per-note parameter automation wrap chain",
-        StaticPaletteOp::AddControlTransform,
+        StudioCommand::AddControlTransform,
     ),
     cmd(
         "author.add_velocity_transform",
@@ -346,7 +358,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Add Velocity Transform",
         "Wrap the active chain with a Velocity dynamics stage (TransformOp::Velocity)",
         "add velocity transform dynamics scale wrap chain",
-        StaticPaletteOp::AddVelocityTransform,
+        StudioCommand::AddVelocityTransform,
     ),
     cmd(
         "author.toggle_transform_bypass",
@@ -354,7 +366,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Toggle Transform Bypass",
         "Bypass or re-enable the focused transform stage without removing it from the chain",
         "toggle transform bypass mute disable enable chain stage",
-        StaticPaletteOp::ToggleTransformBypass,
+        StudioCommand::ToggleTransformBypass,
     ),
     cmd(
         "author.vary_node",
@@ -362,7 +374,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Vary Node",
         "Create a Variation following the base node (untouched steps keep following base)",
         "vary variation node derive sparse override follow base",
-        StaticPaletteOp::VaryNode,
+        StudioCommand::VaryNode,
     ),
     cmd(
         "author.detach_node",
@@ -370,7 +382,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Detach Node",
         "Materialize a Variation or derived node into an independent literal copy",
         "detach node materialize decouple literal independent",
-        StaticPaletteOp::DetachNode,
+        StudioCommand::DetachNode,
     ),
     cmd(
         "score.new_lane",
@@ -378,7 +390,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "New Lane",
         "Add a lane and a playable synth in one edit",
         "new lane track instrument",
-        StaticPaletteOp::QuickAddLane,
+        StudioCommand::QuickAddLane,
     ),
     cmd(
         "workflow.place",
@@ -386,7 +398,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Place Material on Score",
         "Schedule a node onto a lane",
         "place node pattern arrangement clip",
-        StaticPaletteOp::Workflow(WorkflowKind::Place),
+        StudioCommand::Workflow(WorkflowKind::Place),
     ),
     cmd(
         "workflow.placed_lane",
@@ -394,7 +406,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "New Placed Lane",
         "Create Node, Instrument, Lane, and Score placement in one workflow",
         "new placed lane quick create track clip arrangement",
-        StaticPaletteOp::Workflow(WorkflowKind::PlacedLane),
+        StudioCommand::Workflow(WorkflowKind::PlacedLane),
     ),
     cmd(
         "author.rename_node",
@@ -402,7 +414,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Rename Node",
         "Edit the selected node's name and metadata",
         "rename edit node pattern material",
-        StaticPaletteOp::RenameNode,
+        StudioCommand::RenameNode,
     ),
     cmd(
         "author.rename_lane",
@@ -410,7 +422,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Rename Lane",
         "Rename the selected arrangement lane",
         "rename lane track",
-        StaticPaletteOp::RenameLane,
+        StudioCommand::RenameLane,
     ),
     cmd(
         "workflow.section",
@@ -418,7 +430,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "New Section",
         "Define a named musical section",
         "new section marker verse chorus drop",
-        StaticPaletteOp::Workflow(WorkflowKind::Section),
+        StudioCommand::Workflow(WorkflowKind::Section),
     ),
     cmd(
         "create.fork_node",
@@ -426,7 +438,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Fork Selected Node",
         "Duplicate the selected node into an independent copy keeping its upstream inputs",
         "fork node pattern clone duplicate material",
-        StaticPaletteOp::ForkNode,
+        StudioCommand::ForkNode,
     ),
     cmd(
         "create.freeze_node",
@@ -434,7 +446,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Freeze Node to Literal…",
         "Bake a derived, Variation, Euclidean, or Seeded node into editable steps",
         "freeze bake flatten literal node pattern",
-        StaticPaletteOp::FreezeNode,
+        StudioCommand::FreezeNode,
     ),
     cmd(
         "create.delete_node",
@@ -442,7 +454,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Delete Selected Node…",
         "Remove the selected node with dependency confirmation",
         "delete remove node pattern material",
-        StaticPaletteOp::DeleteNode,
+        StudioCommand::DeleteNode,
     ),
     // Mixer, Routing & Filter Grooves
     cmd(
@@ -451,7 +463,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Rename Effect",
         "Rename the focused or active insert effect device",
         "rename effect fx insert",
-        StaticPaletteOp::RenameEffect,
+        StudioCommand::RenameEffect,
     ),
     cmd(
         "workflow.bus_rack",
@@ -459,7 +471,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "New Bus / Return Rack",
         "Add a Bus or Return Sound Rack",
         "new rack channel bus group return",
-        StaticPaletteOp::Workflow(WorkflowKind::BusRack),
+        StudioCommand::Workflow(WorkflowKind::BusRack),
     ),
     cmd(
         "fx.fork_groove",
@@ -467,7 +479,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Fork Filter Groove to Pattern",
         "Extract active Filter groove into an editable project Pattern",
         "fork filter groove pattern extract edit values",
-        StaticPaletteOp::ForkFilterGroove,
+        StudioCommand::ForkFilterGroove,
     ),
     cmd(
         "fx.save_groove",
@@ -475,7 +487,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Save Filter Groove to Bank",
         "Export the current groove to a project bank without changing the Filter",
         "save export filter groove bank json custom share",
-        StaticPaletteOp::SaveFilterGroove,
+        StudioCommand::SaveFilterGroove,
     ),
     cmd(
         "fx.load_groove_bank",
@@ -483,7 +495,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Load Filter Groove Bank",
         "Choose a filter groove bank from a JSON file",
         "load import open filter groove bank json file picker custom",
-        StaticPaletteOp::LoadFilterGrooveBank,
+        StudioCommand::LoadFilterGrooveBank,
     ),
     cmd(
         "workflow.send",
@@ -491,7 +503,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Add Channel Send",
         "Route an audio/group channel to a Return bus",
         "send return aux reverb delay bus",
-        StaticPaletteOp::Workflow(WorkflowKind::Send),
+        StudioCommand::Workflow(WorkflowKind::Send),
     ),
     cmd(
         "workflow.duck",
@@ -499,7 +511,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Add Sidechain Duck",
         "Configure lane-triggered sidechain ducking",
         "duck sidechain pump kick lane",
-        StaticPaletteOp::Workflow(WorkflowKind::Duck),
+        StudioCommand::Workflow(WorkflowKind::Duck),
     ),
     cmd(
         "workflow.modulation",
@@ -507,7 +519,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Add Global Modulation",
         "Automate any Rack, FX, mixer, macro, or score parameter",
         "mod modulation automation curve node lane section song",
-        StaticPaletteOp::Workflow(WorkflowKind::Modulation),
+        StudioCommand::Workflow(WorkflowKind::Modulation),
     ),
     cmd(
         "mixer.clear_meters",
@@ -515,11 +527,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Clear Clipped Meters",
         "Clear peak and clip holds across all channels and Master",
         "clear clips meters peak hold hot reset mixer output",
-        StaticPaletteOp::Transport(TransportCommand::ClearMeters),
+        StudioCommand::Transport(TransportCommand::ClearMeters),
     ),
     // Score and lens navigation
     cmd("score.form", "VIEW", "Toggle § Form Rail", "Show or hide section order above the Score",
-        "form section overview arrange timeline", StaticPaletteOp::ToggleForm),
+        "form section overview arrange timeline", StudioCommand::ToggleForm),
     lens("deck.rack", DeckKind::Rack, "Inspect the selected voice or mix destination", "instrument channel rack patchbay effects"),
     lens("deck.orbit", DeckKind::Orbit, "Compare phases in the selected section", "orbit phase section cycles"),
     lens("deck.arrange", DeckKind::Arrange, "Arrange placements and inspect events", "arrange timeline song"),
@@ -536,7 +548,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Devices · Audio",
         "Configure audio output, input, sample rate, buffer size & engine health",
         "deck devices audio interface output input cue sample rate buffer latency health cpu xruns",
-        StaticPaletteOp::GoDevices(DevicesTab::Audio),
+        StudioCommand::GoDevices(DevicesTab::Audio),
     ),
     cmd(
         "deck.devices_midi",
@@ -544,7 +556,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Devices · MIDI",
         "Choose ports and configure a controller",
         "deck devices midi controller learn cc ports profile",
-        StaticPaletteOp::GoDevices(DevicesTab::Midi),
+        StudioCommand::GoDevices(DevicesTab::Midi),
     ),
     cmd(
         "midi.learn",
@@ -552,7 +564,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "MIDI Learn",
         "Assign the next hardware control to the focused parameter, macro or mapping",
         "midi controller learn mapping knob button cc",
-        StaticPaletteOp::MidiLearn,
+        StudioCommand::MidiLearn,
     ),
     cmd(
         "midi.record",
@@ -560,7 +572,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Toggle MIDI Note + CC Recording",
         "Write notes while stopped or capture notes and controller changes during playback",
         "midi record step entry overdub controller cc automation",
-        StaticPaletteOp::ToggleMidiRecord,
+        StudioCommand::ToggleMidiRecord,
     ),
     cmd(
         "audio.panic",
@@ -568,7 +580,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Audio Panic (Silence All)",
         "Immediately silence ringing voices & FX tails and clear overload latch",
         "audio panic silence all notes off reset overload stop tails",
-        StaticPaletteOp::AudioPanic,
+        StudioCommand::AudioPanic,
     ),
     cmd(
         "audio.restart",
@@ -576,7 +588,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Restart Audio Engine",
         "Reopen the active hardware audio stream with current device settings",
         "audio restart engine stream recover device interface",
-        StaticPaletteOp::RestartAudio,
+        StudioCommand::RestartAudio,
     ),
     cmd(
         "audio.rescan",
@@ -584,7 +596,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Rescan Audio & MIDI Devices",
         "Re-enumerate hot-plugged OS audio interfaces and MIDI ports",
         "audio midi rescan devices ports refresh hotplug",
-        StaticPaletteOp::RescanAudio,
+        StudioCommand::RescanAudio,
     ),
     cmd(
         "deck.output_monitor",
@@ -592,7 +604,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Toggle Output Monitor Scope",
         "Show or hide final output waveform & peak meters",
         "output monitor scope meter",
-        StaticPaletteOp::ToggleOutputMonitor,
+        StudioCommand::ToggleOutputMonitor,
     ),
     cmd(
         "layout.preset_1",
@@ -600,7 +612,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Layout: Compose",
         "Score + Material Rack",
         "layout workspace preset Layout: Compose",
-        StaticPaletteOp::LayoutPreset(1),
+        StudioCommand::LayoutPreset(1),
     ),
     cmd(
         "layout.preset_2",
@@ -608,7 +620,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Layout: Sound Design",
         "Material Rack + Sound Rack",
         "layout workspace preset Layout: Sound Design",
-        StaticPaletteOp::LayoutPreset(2),
+        StudioCommand::LayoutPreset(2),
     ),
     cmd(
         "layout.preset_3",
@@ -616,7 +628,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Layout: Mix",
         "Score + Mixer Console",
         "layout workspace preset Layout: Mix",
-        StaticPaletteOp::LayoutPreset(3),
+        StudioCommand::LayoutPreset(3),
     ),
     cmd(
         "layout.preset_4",
@@ -624,7 +636,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Layout: Song Map",
         "Song Graph + Score + Material Rack",
         "layout workspace preset Layout: Song Map",
-        StaticPaletteOp::LayoutPreset(4),
+        StudioCommand::LayoutPreset(4),
     ),
     cmd(
         "layout.zoom_deck",
@@ -632,7 +644,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Toggle Zoom Focused Deck",
         "Expand or restore active deck full-screen",
         "zoom fullscreen maximize deck",
-        StaticPaletteOp::ToggleZoom,
+        StudioCommand::ToggleZoom,
     ),
     cmd(
         "layout.zoom_in",
@@ -640,7 +652,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Zoom Timeline In",
         "Zoom in horizontal bars/steps in Score or Material Rack",
         "zoom in timeline bars steps arrange pattern overview roll",
-        StaticPaletteOp::ZoomViewIn,
+        StudioCommand::ZoomViewIn,
     ),
     cmd(
         "layout.zoom_out",
@@ -648,7 +660,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Zoom Timeline Out",
         "Zoom out horizontal bars/steps in Score or Material Rack",
         "zoom out timeline bars steps arrange pattern overview roll",
-        StaticPaletteOp::ZoomViewOut,
+        StudioCommand::ZoomViewOut,
     ),
     cmd(
         "layout.zoom_reset",
@@ -656,7 +668,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Reset Timeline Zoom (100%)",
         "Reset Score or Material Rack horizontal zoom back to 100%",
         "zoom reset default 100 timeline arrange pattern",
-        StaticPaletteOp::ZoomViewReset,
+        StudioCommand::ZoomViewReset,
     ),
     // Files, Live Overrides, Themes & App
     cmd(
@@ -665,7 +677,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "New Blank Project",
         "Create an empty Cadence project using Settings defaults",
         "new blank empty project start fresh",
-        StaticPaletteOp::NewProject,
+        StudioCommand::NewProject,
     ),
     cmd(
         "file.hub_quick",
@@ -673,7 +685,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Open File Hub (Quick Open / Recent)",
         "Start a blank project or open recent projects, examples, and takes",
         "file hub open project load recent examples quick takes",
-        StaticPaletteOp::OpenFileHub(FileHubTab::Quick),
+        StudioCommand::OpenFileHub(FileHubTab::Quick),
     ),
     cmd(
         "file.hub_browse",
@@ -681,7 +693,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Browse Files & Folders",
         "Navigate directories, portable bundles, projects, and external songs on disk",
         "browse files folders directory filesystem open bundle",
-        StaticPaletteOp::OpenFileHub(FileHubTab::Browse),
+        StudioCommand::OpenFileHub(FileHubTab::Browse),
     ),
     cmd(
         "file.hub_import",
@@ -689,7 +701,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Import… (Song / Preset / MIDI / Take)",
         "Open File Hub Import tab for external songs, Instrument Presets, Groove Banks, MIDI Profiles, or Takes",
         "import song rbs preset midi profile take file hub",
-        StaticPaletteOp::OpenFileHub(FileHubTab::Import),
+        StudioCommand::OpenFileHub(FileHubTab::Import),
     ),
     cmd(
         "file.hub_save",
@@ -697,7 +709,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Save Project / Save As / Bundle",
         "Save project, portable bundle, preset, or MIDI profile",
         "save as bundle write project",
-        StaticPaletteOp::OpenFileHub(FileHubTab::Save),
+        StudioCommand::OpenFileHub(FileHubTab::Save),
     ),
     cmd(
         "file.save_midi_profile",
@@ -705,7 +717,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Save Active MIDI Profile",
         "Export active controller profile and user MIDI Learn mappings to .midi.json",
         "save export midi profile custom controller json",
-        StaticPaletteOp::SaveMidiProfileHub,
+        StudioCommand::SaveMidiProfileHub,
     ),
     cmd(
         "file.load_midi_profile",
@@ -713,7 +725,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Load Custom MIDI Profile",
         "Import a custom .midi.json controller profile via File Hub",
         "load import midi profile custom controller json",
-        StaticPaletteOp::LoadMidiProfileHub,
+        StudioCommand::LoadMidiProfileHub,
     ),
     cmd(
         "file.hub_export",
@@ -721,7 +733,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Export WAV / Stems",
         "Render a 16-bit PCM master WAV with optional Voice Rack stems",
         "export wav stems render audio mixdown",
-        StaticPaletteOp::OpenFileHub(FileHubTab::Export),
+        StudioCommand::OpenFileHub(FileHubTab::Export),
     ),
     cmd(
         "live.keep_focused",
@@ -729,7 +741,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Keep Focused Live Override",
         "Commit the focused lane's live override (or Take selection) into the arrangement",
         "keep commit override focused lane live",
-        StaticPaletteOp::KeepFocusedOverride,
+        StudioCommand::KeepFocusedOverride,
     ),
     cmd(
         "live.keep_all",
@@ -737,7 +749,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Keep All Live Overrides",
         "Atomically commit all active live lane overrides into the arrangement",
         "keep all commit overrides live arrangement",
-        StaticPaletteOp::KeepAllOverrides,
+        StudioCommand::KeepAllOverrides,
     ),
     cmd(
         "live.release_focused",
@@ -745,7 +757,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Release Focused Lane Override",
         "Release the focused lane back to the authored arrangement",
         "release focused lane override live",
-        StaticPaletteOp::ReleaseFocusedLane,
+        StudioCommand::ReleaseFocusedLane,
     ),
     cmd(
         "live.release_all",
@@ -753,7 +765,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Release All Lane Overrides",
         "Release every live lane override back to the authored arrangement",
         "release all lanes overrides live",
-        StaticPaletteOp::ReleaseAllLanes,
+        StudioCommand::ReleaseAllLanes,
     ),
     cmd(
         "live.cancel_pending",
@@ -761,7 +773,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Cancel All Pending Live Changes",
         "Cancel every queued lane launch, release, flag, or section jump",
         "cancel pending live queue clear all",
-        StaticPaletteOp::Transport(TransportCommand::CancelAllPending),
+        StudioCommand::Transport(TransportCommand::CancelAllPending),
     ),
     cmd(
         "app.inspect",
@@ -769,7 +781,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Inspect Node Dependencies",
         "View full node dependency graph, consumers, and provenance",
         "inspect dependencies consumers material graph node pattern",
-        StaticPaletteOp::OpenInspect,
+        StudioCommand::OpenInspect,
     ),
     cmd(
         "app.settings",
@@ -777,7 +789,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Settings & Live Timing",
         "Configure theme, scale, library locations and recording preferences",
         "settings preferences config directories",
-        StaticPaletteOp::OpenSettings,
+        StudioCommand::OpenSettings,
     ),
     cmd(
         "theme.cadence_dark",
@@ -785,7 +797,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Theme: Cadence Dark",
         "Switch UI color theme immediately",
         "theme appearance color dark light neon Cadence Dark",
-        StaticPaletteOp::SetTheme(ThemeId::CadenceDark),
+        StudioCommand::SetTheme(ThemeId::CadenceDark),
     ),
     cmd(
         "theme.midnight_neon",
@@ -793,7 +805,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Theme: Midnight Neon",
         "Switch UI color theme immediately",
         "theme appearance color dark light neon Midnight Neon",
-        StaticPaletteOp::SetTheme(ThemeId::MidnightNeon),
+        StudioCommand::SetTheme(ThemeId::MidnightNeon),
     ),
     cmd(
         "theme.studio_light",
@@ -801,7 +813,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Theme: Studio Light",
         "Switch UI color theme immediately",
         "theme appearance color dark light neon Studio Light",
-        StaticPaletteOp::SetTheme(ThemeId::StudioLight),
+        StudioCommand::SetTheme(ThemeId::StudioLight),
     ),
     cmd(
         "app.help",
@@ -809,7 +821,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Keyboard Help & Cheatsheet",
         "Searchable reference of all decks, keys, mouse gestures, and commands",
         "help cheatsheet keys bindings mouse wheel pinch manual",
-        StaticPaletteOp::OpenHelp,
+        StudioCommand::OpenHelp,
     ),
     cmd(
         "app.assets",
@@ -817,7 +829,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Inspect Sample Assets & Readiness",
         "Audit sample paths and missing audio files",
         "assets samples readiness check missing",
-        StaticPaletteOp::OpenAssets,
+        StudioCommand::OpenAssets,
     ),
     cmd(
         "app.quit",
@@ -825,7 +837,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Quit Cadence",
         "Exit Cadence (prompts if unsaved changes exist)",
         "quit exit close leave bye q",
-        StaticPaletteOp::Quit,
+        StudioCommand::Quit,
     ),
     cmd(
         "edit.undo",
@@ -833,7 +845,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Undo Last Change",
         "Step backward in undo history",
         "undo revert",
-        StaticPaletteOp::Undo,
+        StudioCommand::Undo,
     ),
     cmd(
         "edit.redo",
@@ -841,7 +853,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Redo Change",
         "Step forward in redo history",
         "redo",
-        StaticPaletteOp::Redo,
+        StudioCommand::Redo,
     ),
 ];
 
@@ -1029,7 +1041,7 @@ mod tests {
     fn studio_actions_resolve_across_lenses() {
         for &scope in NormalScope::ALL {
             for (stroke, expected) in [
-                ("`", NormalVerb::OpenPalette),
+                ("`", NormalVerb::Studio(StudioCommand::OpenPalette)),
                 ("q", NormalVerb::OpenTargetPie),
                 ("g", NormalVerb::OpenLeader(crate::RadialLeader::Go)),
                 ("t", NormalVerb::OpenLeader(crate::RadialLeader::Transport)),

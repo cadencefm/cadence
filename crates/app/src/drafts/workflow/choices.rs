@@ -209,33 +209,10 @@ fn candidate_query_rank(candidate: &Candidate, query: &str) -> u8 {
 fn push_typed_nodes(
     project: &Project,
     want: NodeType,
-    type_tag: &str,
-    mut emit: impl FnMut(u64, String, String),
+    type_tag: &'static str,
+    emit: impl FnMut(Id, String, String),
 ) {
-    let counts = project.pointer_counts();
-    let mut named_or_shared = Vec::new();
-    let mut inline_nodes = Vec::new();
-    for n in &project.nodes {
-        if project.node_type(n.id).ok() != Some(want) {
-            continue;
-        }
-        let is_visible = crate::workspace::is_bank_material(n, &counts);
-        let label = n.display_name();
-        let period = project.node_period(n.id).unwrap_or(0);
-        let detail = if is_visible {
-            format!("{type_tag} · {period} steps · #{}", n.id)
-        } else {
-            format!("{type_tag} · {period} steps · inline · #{}", n.id)
-        };
-        if is_visible {
-            named_or_shared.push((n.id, label, detail));
-        } else {
-            inline_nodes.push((n.id, label, detail));
-        }
-    }
-    for (id, label, detail) in named_or_shared.into_iter().chain(inline_nodes) {
-        emit(id, label, detail);
-    }
+    crate::drafts::form::material_rows(project, |_, kind| (kind == want).then_some(type_tag), emit);
 }
 
 impl WorkflowDraft {
@@ -253,10 +230,7 @@ impl WorkflowDraft {
         let mut out = self.rows(project, field);
         if field == self.field && !self.input.query.trim().is_empty() {
             let trimmed = self.input.query.trim().to_lowercase();
-            out.retain(|c| {
-                let text = format!("{} {}", c.view.label, c.view.detail).to_lowercase();
-                trimmed.split_whitespace().all(|t| text.contains(t))
-            });
+            out.retain(|c| c.view.matches(&trimmed));
             out.sort_by_key(|c| candidate_query_rank(c, &trimmed));
         }
         out

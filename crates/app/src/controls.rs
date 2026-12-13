@@ -1,6 +1,8 @@
 //! Sound Rack, effect, lane, and placement control descriptors and edits.
 mod focus;
 use super::*;
+use crate::live_session::{MixFlag, SwitchIntent};
+use cadence_core::mixer::{normalize_duck_recovery_ms, DUCK_RECOVERY_MAX_MS, DUCK_RECOVERY_MIN_MS};
 use cadence_core::params::{resolve_control_for_rack, ControlResolveError};
 use std::collections::HashSet;
 
@@ -43,9 +45,10 @@ pub enum ControlTarget {
         site: crate::ChainSite,
     },
     RackOutput(Id),
-    Duck(Id),
-    DuckDepth(Id),
-    DuckRecovery(Id),
+    Duck {
+        id: Id,
+        field: Option<DuckField>,
+    },
     SamplerSource {
         rack: Id,
         zone: u16,
@@ -56,6 +59,111 @@ pub enum ControlTarget {
         field: ZoneControl,
     },
     Text,
+}
+
+/// A duck is a structural mixer connection. Only its depth and recovery
+/// have continuous controls, each addressed by the connection's stable ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DuckField {
+    Depth,
+    Recovery,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DuckEdit {
+    Set(f32),
+    Reset,
+    Nudge {
+        direction: i8,
+        coarse: bool,
+        coalesce: bool,
+    },
+}
+
+impl DuckField {
+    const ALL: [Self; 2] = [Self::Depth, Self::Recovery];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Depth => "Depth",
+            Self::Recovery => "Recovery",
+        }
+    }
+
+    fn read(self, duck: &Duck) -> f32 {
+        match self {
+            Self::Depth => duck.depth,
+            Self::Recovery => duck.recovery_ms,
+        }
+    }
+
+    pub(crate) fn format(self, value: f32) -> String {
+        match self {
+            Self::Depth => format!("{:.0}%", value * 100.0),
+            Self::Recovery => format!("{value:.0}ms"),
+        }
+    }
+
+    pub(crate) fn validate(self, value: f32) -> Result<()> {
+        match self {
+            Self::Depth => ensure!((0.0..=1.0).contains(&value), "Duck depth must be 0..1"),
+            Self::Recovery => ensure!(
+                (DUCK_RECOVERY_MIN_MS..=DUCK_RECOVERY_MAX_MS).contains(&value),
+                "Duck recovery must be {DUCK_RECOVERY_MIN_MS}..{DUCK_RECOVERY_MAX_MS} ms"
+            ),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn parse(self, text: &str) -> Result<f32> {
+        let value = match self {
+            Self::Depth => cadence_core::params::parse_percent(text)?,
+            Self::Recovery => cadence_core::params::parse_ms(text)?,
+        };
+        self.validate(value)?;
+        Ok(value)
+    }
+
+    fn nudge(self, current: f32, direction: i8, coarse: bool) -> f32 {
+        let direction = f32::from(direction);
+        match self {
+            Self::Depth => {
+                let percent = if coarse { 10.0 } else { 1.0 };
+                (((current * 100.0).round() + direction * percent) / 100.0).clamp(0.0, 1.0)
+            }
+            Self::Recovery => {
+                let ms = if coarse { 50.0 } else { 5.0 };
+                (current.round() + direction * ms).clamp(DUCK_RECOVERY_MIN_MS, DUCK_RECOVERY_MAX_MS)
+            }
+        }
+    }
+
+    fn control(self, duck: &Duck) -> Control {
+        let value = self.read(duck);
+        let normalized = match self {
+            Self::Depth => value,
+            Self::Recovery => normalize_duck_recovery_ms(value),
+        };
+        Control {
+            group: "DUCK",
+            label: format!("{} {}", duck.name, self.label()),
+            display: self.format(value),
+            normalized: Some(normalized),
+            target: ControlTarget::Duck {
+                id: duck.id,
+                field: Some(self),
+            },
+            controlled: false,
+        }
+    }
+
+    fn summary(duck: &Duck) -> String {
+        format!(
+            "{} / {}",
+            Self::Depth.format(duck.depth),
+            Self::Recovery.format(duck.recovery_ms)
+        )
+    }
 }
 
 impl ControlTarget {
@@ -80,9 +188,108 @@ pub struct Control {
     pub controlled: bool,
 }
 
+impl Control {
+    fn text(group: &'static str, label: &str, display: String, target: ControlTarget) -> Self {
+        Self {
+            group,
+            label: label.into(),
+            display,
+            normalized: None,
+            target,
+            controlled: false,
+        }
+    }
+
+    fn parameter(
+        app: &App,
+        address: ParamRef,
+        group: &'static str,
+        label: impl Into<String>,
+    ) -> Self {
+        let (display, normalized) = app.parameter_readout(address);
+        Self {
+            group,
+            label: label.into(),
+            display,
+            normalized,
+            target: ControlTarget::Param(address),
+            controlled: app.param_is_controlled(address),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LinkOwner {
+    Rack(RackRef),
+    Effect(Id),
+}
+
+impl LinkOwner {
+    /// Macro and modulation links agree on which rack or insert owns a target.
+    fn label(self, app: &App, address: ParamRef, modulation: Option<&str>) -> Option<String> {
+        let label = match (self, address) {
+            (Self::Effect(id), ParamRef::Effect { device, param }) if id == device => {
+                param.label().into()
+            }
+            (Self::Rack(owner), ParamRef::Out { rack, param }) if owner == rack => {
+                return Some(match modulation {
+                    None => format!("Out {}", param.label()),
+                    Some(_) => match param {
+                        OutParam::Pan => "Pan shape".into(),
+                        OutParam::Gain => "Level shape".into(),
+                    },
+                });
+            }
+            (Self::Rack(owner), ParamRef::Send { rack, target }) if owner == rack => {
+                return Some(format!("Send → {}", app.rack_name(RackRef::Rack(target))));
+            }
+            (Self::Rack(owner), address) => {
+                let (rack, param) = address
+                    .as_voice()
+                    .filter(|(rack, _)| owner.id() == Some(*rack))?;
+                app.format_voice_param_short(rack, param)
+            }
+            (Self::Effect(_), _) => return None,
+        };
+        Some(match modulation {
+            Some(name) => format!("Mod · {name} · {label}"),
+            None => label,
+        })
+    }
+
+    fn push_modulations(self, app: &App, result: &mut Vec<Control>) {
+        for link in &app.project().modulations {
+            if let Some(label) = self.label(app, link.target, Some(link.name.as_str())) {
+                result.push(Control::text(
+                    "LINKS",
+                    &label,
+                    app.node(link.node)
+                        .map_or_else(|| "Missing".into(), Node::display_name),
+                    ControlTarget::ModulationLink {
+                        id: link.id,
+                        node: link.node,
+                    },
+                ));
+            }
+        }
+    }
+
+    fn push_macros(self, app: &App, result: &mut Vec<Control>) {
+        let mut macros: Vec<_> = app.project().macros.iter().collect();
+        macros.sort_by_key(|m| m.index);
+        for mac in macros {
+            for (index, binding) in mac.bindings.iter().enumerate() {
+                if let Some(label) = self.label(app, binding.target, None) {
+                    result.push(app.macro_binding_link_control(mac, index, binding, &label));
+                }
+            }
+        }
+    }
+}
+
 impl App {
     pub fn rack_name(&self, rack: RackRef) -> &str {
-        self.doc.project().rack_name(rack).unwrap_or("Missing")
+        self.project().rack_name(rack).unwrap_or("Missing")
     }
 
     pub fn all_racks(&self) -> Vec<RackRef> {
@@ -97,10 +304,6 @@ impl App {
 
     pub fn mixer_slots_for(&self, rack: RackRef) -> Vec<MixerSlot> {
         workspace::mixer::slots(self.project(), rack)
-    }
-
-    pub(crate) fn clamp_mixer_slot(&mut self) {
-        self.workspace.repair_mixer_slot(self.doc.project());
     }
 
     /// Human-readable status readout for the currently focused Mixer strip row.
@@ -155,19 +358,13 @@ impl App {
             }
             MixerSlot::Duck(idx) => {
                 if let Some(duck) = self
-                    .doc
                     .project()
                     .ducks
                     .iter()
                     .filter(|d| d.target == rack_ref)
                     .nth(idx)
                 {
-                    format!(
-                        "{name} · Duck {} {:.0}% / {:.0}ms",
-                        duck.name,
-                        duck.depth * 100.0,
-                        duck.recovery_ms
-                    )
+                    format!("{name} · Duck {} {}", duck.name, DuckField::summary(duck))
                 } else {
                     format!("{name} · Duck {}", idx + 1)
                 }
@@ -176,7 +373,7 @@ impl App {
     }
 
     pub(crate) fn rack_chain(&self, rack: RackRef) -> &[EffectDevice] {
-        self.doc.project().rack_chain(rack).unwrap_or(&[])
+        self.project().rack_chain(rack).unwrap_or(&[])
     }
 
     /// Return the Effect device ID at `slot` inside `rack`'s post-fader FX chain, if present.
@@ -197,8 +394,7 @@ impl App {
     }
 
     pub(crate) fn mixer_focused_duck(&self, idx: usize) -> Option<Id> {
-        self.doc
-            .project()
+        self.project()
             .ducks
             .iter()
             .filter(|d| d.target == self.selected_rack())
@@ -209,7 +405,7 @@ impl App {
     /// All project nodes eligible as a Filter rhythmic envelope trigger source,
     /// matching `Project::validate()` and `Action::SetFilterEnvSource` (all non-Degree nodes).
     pub(crate) fn filter_env_node_candidates(&self) -> Vec<Id> {
-        let project = self.doc.project();
+        let project = self.project();
         let counts = project.pointer_counts();
         project
             .nodes
@@ -233,11 +429,11 @@ impl App {
     }
 
     pub fn effect(&self, id: Id) -> Option<(RackRef, &EffectDevice)> {
-        self.doc.project().device(id)
+        self.project().device(id)
     }
 
     pub(super) fn out_strip(&self, rack: RackRef) -> Option<&cadence_core::mixer::OutStrip> {
-        self.doc.project().rack_out(rack)
+        self.project().rack_out(rack)
     }
     pub(super) fn effect_edit(
         &self,
@@ -278,7 +474,7 @@ impl App {
         if let Some(pl) = lane.placements.first() {
             return Some((ChainSite::Placement(pl.id), pl.node));
         }
-        for item in self.doc.project().sheet_items() {
+        for item in self.project().sheet_items() {
             if item.lane() == lane_id {
                 if let Some(pl) = item.as_play() {
                     return Some((ChainSite::Placement(pl.id), pl.node));
@@ -368,7 +564,7 @@ impl App {
     /// Collect all `TransformOp::Control` stages reachable from lanes naming `rack_id`,
     /// recording lane provenance so duplicate `Control · <target>` rows can be disambiguated.
     pub(crate) fn rack_control_stages(&self, rack_id: Id) -> Vec<RackControlStage> {
-        let project = self.doc.project();
+        let project = self.project();
         let mut by_stage: std::collections::BTreeMap<Id, RackControlStage> =
             std::collections::BTreeMap::new();
         for lane in project.lanes.iter().filter(|l| l.rack == rack_id) {
@@ -409,31 +605,20 @@ impl App {
     /// Push all parameter, bypass, modulation link, macro binding, and routing descriptors for
     /// stereo insert effect `id` (shared by standalone `Detail::Effect` and inline Sound Rack FX).
     pub(crate) fn push_effect_controls(&self, id: Id, result: &mut Vec<Control>) {
-        let text = |group: &'static str, label: &str, display: String, target| Control {
-            group,
-            label: label.into(),
-            display,
-            normalized: None,
-            target,
-            controlled: false,
-        };
+        let text = Control::text;
         let Some((owner, device)) = self.effect(id) else {
             return;
         };
-        let is_filter = matches!(device.kind, cadence_core::mixer::EffectKind::Filter(_));
-        let custom_node_id = match device.kind {
-            cadence_core::mixer::EffectKind::Filter(p) => p.env_node_id,
+        let filter = match &device.kind {
+            cadence_core::mixer::EffectKind::Filter(filter) => Some(filter),
             _ => None,
         };
-        for p in device.parameter_descriptors_with(self.filter_grooves()) {
-            let is_env_param = matches!(
-                p.param,
-                EffectParam::EnvPattern | EffectParam::EnvAmount | EffectParam::EnvDecay
-            );
-            if is_filter && p.param == EffectParam::EnvPattern {
-                let src_display = match custom_node_id {
-                    Some(nid) => self.node(nid).map_or_else(
-                        || format!("Node #{nid}"),
+        let custom = filter.and_then(|filter| filter.env_node_id);
+        for &param in device.params() {
+            if param == EffectParam::EnvPattern && filter.is_some() {
+                let source = match custom {
+                    Some(id) => self.node(id).map_or_else(
+                        || format!("Node #{id}"),
                         |node| format!("Node: {}", node.display_name()),
                     ),
                     None => "Groove Bank".into(),
@@ -441,36 +626,23 @@ impl App {
                 result.push(text(
                     "ENVELOPE",
                     "Source",
-                    src_display,
+                    source,
                     ControlTarget::FilterEnvSource(id),
                 ));
             }
-            let group = if is_env_param {
-                "ENVELOPE"
-            } else if is_filter {
-                "FILTER"
-            } else {
-                "EFFECT"
+            let group = match param {
+                EffectParam::EnvPattern | EffectParam::EnvAmount | EffectParam::EnvDecay => {
+                    "ENVELOPE"
+                }
+                _ if filter.is_some() => "FILTER",
+                _ => "EFFECT",
             };
-            let label = p.param.label();
-            let formatted = self.format_effect_param_native(p.param, p.native_value);
-            let display = if p.param == EffectParam::EnvPattern && custom_node_id.is_some() {
-                format!("{formatted} (bank)")
-            } else {
-                formatted
-            };
-            let addr = ParamRef::Effect {
-                device: id,
-                param: p.param,
-            };
-            result.push(Control {
-                group,
-                label: label.into(),
-                display,
-                normalized: Some(p.normalized),
-                target: ControlTarget::Param(addr),
-                controlled: self.param_is_controlled(addr),
-            });
+            let address = ParamRef::Effect { device: id, param };
+            let mut control = Control::parameter(self, address, group, param.label());
+            if param == EffectParam::EnvPattern && custom.is_some() {
+                control.display.push_str(" (bank)");
+            }
+            result.push(control);
         }
         result.push(text(
             "STATE",
@@ -483,45 +655,9 @@ impl App {
             .into(),
             ControlTarget::Bypass(id),
         ));
-        for modulation in self
-            .doc
-            .project()
-            .modulations
-            .iter()
-            .filter(|m| matches!(m.target, ParamRef::Effect { device, .. } if device == id))
-        {
-            let param_label = match modulation.target {
-                ParamRef::Effect { param, .. } => param.label(),
-                _ => modulation.name.as_str(),
-            };
-            result.push(text(
-                "LINKS",
-                &format!("Mod · {} · {param_label}", modulation.name),
-                self.node(modulation.node)
-                    .map_or_else(|| "Missing".into(), Node::display_name),
-                ControlTarget::ModulationLink {
-                    id: modulation.id,
-                    node: modulation.node,
-                },
-            ));
-        }
-        let mut fx_macros: Vec<&cadence_core::macros::MacroControl> =
-            self.doc.project().macros.iter().collect();
-        fx_macros.sort_by_key(|m| m.index);
-        for mac in fx_macros {
-            for (b_idx, binding) in mac.bindings.iter().enumerate() {
-                if let ParamRef::Effect { device, param } = binding.target {
-                    if device == id {
-                        result.push(self.macro_binding_link_control(
-                            mac,
-                            b_idx,
-                            binding,
-                            param.label(),
-                        ));
-                    }
-                }
-            }
-        }
+        let links = LinkOwner::Effect(id);
+        links.push_modulations(self, result);
+        links.push_macros(self, result);
         let owner_chain = self.rack_chain(owner);
         let slot = owner_chain.iter().position(|d| d.id == id).unwrap_or(0);
         result.push(text(
@@ -554,42 +690,21 @@ impl App {
         };
         let group = m.kind.tag().short_badge();
         for &param in m.kind.params() {
-            let Some(norm) = m.kind.read_normalized(param) else {
-                continue;
-            };
-            let addr = ParamRef::RackMod {
+            let address = ParamRef::RackMod {
                 rack: rack_ref,
                 modulator: mod_id,
                 param,
             };
-            result.push(Control {
-                group,
-                label: param.label().into(),
-                display: param.format_normalized(norm, 0),
-                normalized: Some(norm),
-                target: ControlTarget::Param(addr),
-                controlled: self.param_is_controlled(addr),
-            });
+            result.push(Control::parameter(self, address, group, param.label()));
         }
         for link in rack_obj.mod_links.iter().filter(|l| l.from_mod == mod_id) {
-            let addr = ParamRef::RackModLink {
+            let address = ParamRef::RackModLink {
                 rack: rack_ref,
                 link: link.id,
             };
-            result.push(Control {
-                group: "LINKS",
-                label: crate::links_ui::format_rack_mod_target(
-                    self.project(),
-                    rack_ref,
-                    link.target,
-                ),
-                display: format!("{:+.0}%", link.amount * 100.0),
-                normalized: Some(cadence_core::mixer::RackModLink::normalize_amount(
-                    link.amount,
-                )),
-                target: ControlTarget::Param(addr),
-                controlled: self.param_is_controlled(addr),
-            });
+            let label =
+                crate::links_ui::format_rack_mod_target(self.project(), rack_ref, link.target);
+            result.push(Control::parameter(self, address, "LINKS", label));
         }
     }
 
@@ -607,14 +722,7 @@ impl App {
         detail: Detail,
         tile_ui: Option<&crate::RackUiState>,
     ) -> Vec<Control> {
-        let text = |group: &'static str, label: &str, display: String, target| Control {
-            group,
-            label: label.into(),
-            display,
-            normalized: None,
-            target,
-            controlled: false,
-        };
+        let text = Control::text;
         let mut result = Vec::new();
         match detail {
             Detail::Rack(rack_ref) => {
@@ -640,25 +748,38 @@ impl App {
                              group: &'static str,
                              label: String,
                              target: InstrumentParam| {
-                                let addr = ParamRef::from_voice(id, target);
-                                let frames = match target {
-                                    InstrumentParam::Module { zone, module, .. } => {
-                                        self.module_sample_frames(id, zone, module)
-                                    }
-                                    _ => 0,
-                                };
-                                let display = patch
-                                    .format_param(target, frames)
-                                    .unwrap_or_else(|| "—".into());
-                                let normalized = patch.read_param_normalized(target, frames);
-                                result.push(Control {
+                                result.push(Control::parameter(
+                                    self,
+                                    ParamRef::from_voice(id, target),
                                     group,
                                     label,
-                                    display,
-                                    normalized,
-                                    target: ControlTarget::Param(addr),
-                                    controlled: self.param_is_controlled(addr),
-                                });
+                                ));
+                            };
+                        let push_cable =
+                            |result: &mut Vec<Control>, zone: &RackZone, cable: u16, group| {
+                                if let Some(connection) = zone.cable(cable) {
+                                    let name = |module| {
+                                        zone.module(module).map_or_else(
+                                            || format!("m{module}"),
+                                            |item| item.name.clone(),
+                                        )
+                                    };
+                                    let label = format!(
+                                        "{} → {}.{}",
+                                        name(connection.from_module),
+                                        name(connection.to_module),
+                                        connection.to_port.slug()
+                                    );
+                                    push_param(
+                                        result,
+                                        group,
+                                        label,
+                                        InstrumentParam::Cable {
+                                            zone: zone.id,
+                                            cable,
+                                        },
+                                    );
+                                }
                             };
                         let push_module_controls =
                             |result: &mut Vec<Control>, zone: &RackZone, module_id: u16| {
@@ -703,25 +824,7 @@ impl App {
                                     );
                                 }
                                 for cid in crate::rack::module_attached_cables(zone, m.id) {
-                                    if let Some(c) = zone.cable(cid) {
-                                        let from_name = zone.module(c.from_module).map_or_else(
-                                            || format!("m{}", c.from_module),
-                                            |x| x.name.clone(),
-                                        );
-                                        let to_name = zone.module(c.to_module).map_or_else(
-                                            || format!("m{}", c.to_module),
-                                            |x| x.name.clone(),
-                                        );
-                                        push_param(
-                                            result,
-                                            "PATCH",
-                                            format!("{from_name} → {to_name}.{}", c.to_port.slug()),
-                                            InstrumentParam::Cable {
-                                                zone: zone.id,
-                                                cable: cid,
-                                            },
-                                        );
-                                    }
+                                    push_cable(result, zone, cid, "PATCH");
                                 }
                                 if m.kind.tag() == ModuleKindTag::Out {
                                     for param in ZoneParam::ALL {
@@ -791,28 +894,7 @@ impl App {
                             RackTab::Patchbay => {
                                 if let Some(zone) = patch.zones.get(zone_idx) {
                                     if let Some(cid) = rack_ui.patchbay_cable_id {
-                                        if let Some(c) = zone.cable(cid) {
-                                            let from_name = zone.module(c.from_module).map_or_else(
-                                                || format!("m{}", c.from_module),
-                                                |x| x.name.clone(),
-                                            );
-                                            let to_name = zone.module(c.to_module).map_or_else(
-                                                || format!("m{}", c.to_module),
-                                                |x| x.name.clone(),
-                                            );
-                                            push_param(
-                                                &mut result,
-                                                "CABLE",
-                                                format!(
-                                                    "{from_name} → {to_name}.{}",
-                                                    c.to_port.slug()
-                                                ),
-                                                InstrumentParam::Cable {
-                                                    zone: zone.id,
-                                                    cable: cid,
-                                                },
-                                            );
-                                        }
+                                        push_cable(&mut result, zone, cid, "CABLE");
                                     }
                                     if let Some(mod_id) = rack_ui.patchbay_module(zone) {
                                         push_module_controls(&mut result, zone, mod_id);
@@ -880,37 +962,17 @@ impl App {
                     // Unified terminal Out strip, stereo FX chain, routing, sends, links, and ducks
                     // shared across all Sound Rack roles (Voice, Bus, Return, Master).
                     let out_strip = &rack_obj.out;
-                    for (param, label, display, norm) in [
-                        (
-                            OutParam::Gain,
-                            "Gain",
-                            cadence_core::dsp::format_gain_db(out_strip.gain),
-                            OutParam::Gain.normalize(out_strip.gain),
-                        ),
-                        (
-                            OutParam::Pan,
-                            "Pan",
-                            cadence_core::params::format_pan(out_strip.pan),
-                            OutParam::Pan.normalize(out_strip.pan),
-                        ),
-                    ] {
-                        let addr = ParamRef::Out {
+                    for &param in OutParam::ALL {
+                        let address = ParamRef::Out {
                             rack: rack_ref,
                             param,
                         };
-                        result.push(Control {
-                            group: "OUT",
-                            label: label.into(),
-                            display,
-                            normalized: Some(norm),
-                            target: ControlTarget::Param(addr),
-                            controlled: self.param_is_controlled(addr),
-                        });
+                        result.push(Control::parameter(self, address, "OUT", param.label()));
                     }
                     result.push(text(
                         "OUT",
                         "Mute",
-                        if self.doc.flags().rack_muted(rack_ref) {
+                        if self.flags().rack_muted(rack_ref) {
                             "Muted"
                         } else {
                             "Off"
@@ -922,7 +984,7 @@ impl App {
                         result.push(text(
                             "OUT",
                             "Solo",
-                            if self.doc.flags().rack_solo(rack_ref) {
+                            if self.flags().rack_solo(rack_ref) {
                                 "Solo"
                             } else {
                                 "Off"
@@ -943,20 +1005,13 @@ impl App {
                             self.rack_name(out_strip.output).into(),
                             output_target,
                         ));
-                        for (target, explicit) in self.rack_send_targets(id) {
-                            let addr = ParamRef::Send {
+                        for (target, _) in self.rack_send_targets(id) {
+                            let address = ParamRef::Send {
                                 rack: rack_ref,
                                 target,
                             };
-                            let amt = explicit.unwrap_or(0.0);
-                            result.push(Control {
-                                group: "SENDS",
-                                label: format!("Send → {}", self.rack_name(RackRef::Rack(target))),
-                                display: format!("{:.0}%", amt * 100.0),
-                                normalized: Some(amt),
-                                target: ControlTarget::Param(addr),
-                                controlled: self.param_is_controlled(addr),
-                            });
+                            let label = format!("Send → {}", self.rack_name(RackRef::Rack(target)));
+                            result.push(Control::parameter(self, address, "SENDS", label));
                         }
                     }
                     for (slot, d) in rack_obj.chain.iter().enumerate() {
@@ -968,111 +1023,23 @@ impl App {
                         ));
                     }
 
-                    // Macro bindings & modulations targeting this Rack's voice, Out strip, or sends.
-                    let mut sorted_macros: Vec<&cadence_core::macros::MacroControl> =
-                        self.doc.project().macros.iter().collect();
-                    sorted_macros.sort_by_key(|m| m.index);
-                    for mac in sorted_macros {
-                        for (b_idx, binding) in mac.bindings.iter().enumerate() {
-                            let param_label = match binding.target {
-                                addr if rack_ref.id().is_some_and(|id| {
-                                    addr.as_voice().is_some_and(|(r, _)| r == id)
-                                }) =>
-                                {
-                                    let (rid, ip) = addr.as_voice().unwrap();
-                                    Some(self.format_voice_param_short(rid, ip))
-                                }
-                                ParamRef::Out { rack: r, param } if r == rack_ref => {
-                                    Some(format!("Out {}", param.label()))
-                                }
-                                ParamRef::Send { rack: r, target } if r == rack_ref => Some(
-                                    format!("Send → {}", self.rack_name(RackRef::Rack(target))),
-                                ),
-                                _ => None,
-                            };
-                            if let Some(param_label) = param_label {
-                                result.push(self.macro_binding_link_control(
-                                    mac,
-                                    b_idx,
-                                    binding,
-                                    &param_label,
-                                ));
-                            }
-                        }
-                    }
-                    for m in &self.doc.project().modulations {
-                        let label = match m.target {
-                            addr if rack_ref.id().is_some_and(|id| {
-                                addr.as_voice().is_some_and(|(r, _)| r == id)
-                            }) =>
-                            {
-                                let (rid, ip) = addr.as_voice().unwrap();
-                                Some(format!(
-                                    "Mod · {} · {}",
-                                    m.name,
-                                    self.format_voice_param_short(rid, ip)
-                                ))
-                            }
-                            ParamRef::Out {
-                                rack: r,
-                                param: OutParam::Pan,
-                            } if r == rack_ref => Some("Pan shape".to_string()),
-                            ParamRef::Out {
-                                rack: r,
-                                param: OutParam::Gain,
-                            } if r == rack_ref => Some("Level shape".to_string()),
-                            ParamRef::Send { rack: r, target } if r == rack_ref => {
-                                Some(format!("Send → {}", self.rack_name(RackRef::Rack(target))))
-                            }
-                            _ => None,
-                        };
-                        if let Some(label) = label {
-                            result.push(text(
-                                "LINKS",
-                                &label,
-                                self.node(m.node)
-                                    .map_or_else(|| "Missing".into(), Node::display_name),
-                                ControlTarget::ModulationLink {
-                                    id: m.id,
-                                    node: m.node,
-                                },
-                            ));
-                        }
-                    }
-                    for d in self
-                        .doc
-                        .project()
-                        .ducks
-                        .iter()
-                        .filter(|d| d.target == rack_ref)
-                    {
+                    let links = LinkOwner::Rack(rack_ref);
+                    links.push_macros(self, &mut result);
+                    links.push_modulations(self, &mut result);
+                    for d in self.project().ducks.iter().filter(|d| d.target == rack_ref) {
                         let src_name = self
                             .lane(d.source_lane)
                             .map_or("Missing", |l| l.name.as_str());
                         result.push(text(
                             "DUCK",
                             &format!("{} ← {src_name}", d.name),
-                            format!("{:.0}% / {:.0}ms", d.depth * 100.0, d.recovery_ms),
-                            ControlTarget::Duck(d.id),
+                            DuckField::summary(d),
+                            ControlTarget::Duck {
+                                id: d.id,
+                                field: None,
+                            },
                         ));
-                        result.push(Control {
-                            group: "DUCK",
-                            label: format!("{} Depth", d.name),
-                            display: format!("{:.0}%", d.depth * 100.0),
-                            normalized: Some(d.depth.clamp(0.0, 1.0)),
-                            target: ControlTarget::DuckDepth(d.id),
-                            controlled: false,
-                        });
-                        result.push(Control {
-                            group: "DUCK",
-                            label: format!("{} Recovery", d.name),
-                            display: format!("{:.0}ms", d.recovery_ms),
-                            normalized: Some(cadence_core::mixer::normalize_duck_recovery_ms(
-                                d.recovery_ms,
-                            )),
-                            target: ControlTarget::DuckRecovery(d.id),
-                            controlled: false,
-                        });
+                        result.extend(DuckField::ALL.map(|field| field.control(d)));
                     }
                 }
             }
@@ -1089,7 +1056,7 @@ impl App {
             ContextMode::Follow => "Follow (by time)".into(),
             ContextMode::Own => "Own (section)".into(),
             ContextMode::Instance(inst_id) => {
-                let project = self.doc.project();
+                let project = self.project();
                 match project
                     .instance(inst_id)
                     .and_then(|i| Some((i, project.section(i.section)?)))
@@ -1114,7 +1081,7 @@ impl App {
         if home != Home::Song {
             out.push(ContextMode::Own);
         }
-        let mut instances: Vec<&SectionInstance> = self.doc.project().instances.iter().collect();
+        let mut instances: Vec<&SectionInstance> = self.project().instances.iter().collect();
         instances.sort_by_key(|i| i.start_step);
         for inst in instances {
             out.push(ContextMode::Instance(inst.id));
@@ -1123,7 +1090,7 @@ impl App {
     }
 
     pub(crate) fn format_placement_starts(&self, start_step: i32, home: Home) -> String {
-        let project = self.doc.project();
+        let project = self.project();
         let bar_map = project.bar_map();
         let song_pos = if start_step < 0 {
             let steps = -start_step;
@@ -1193,7 +1160,7 @@ impl App {
     pub(crate) fn selected_control(&self) -> Option<Control> {
         self.control_descriptors()
             .into_iter()
-            .nth(self.workspace.control_cursor())
+            .nth(self.control_cursor())
     }
     pub(crate) fn nudge_control(
         &mut self,
@@ -1201,11 +1168,7 @@ impl App {
         coarse: bool,
         coalesce: bool,
     ) -> Result<Outcome> {
-        let Some(control) = self
-            .control_descriptors()
-            .get(self.workspace.control_cursor())
-            .cloned()
-        else {
+        let Some(control) = self.selected_control() else {
             return Ok(Outcome::default());
         };
         self.nudge_control_target(control.target, direction, coarse, coalesce)
@@ -1231,16 +1194,16 @@ impl App {
                 self.nudge_score_control(target, direction, coarse, coalesce)
             }
             ControlTarget::Mute(rack) => {
-                self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack))
+                self.switch_rack(rack, MixFlag::Mute, SwitchIntent::Toggle)
             }
             ControlTarget::Solo(rack) => {
-                self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack))
+                self.switch_rack(rack, MixFlag::Solo, SwitchIntent::Toggle)
             }
             ControlTarget::LaneMute(lane) => {
-                self.set_lane_muted(lane, !self.effective_lane_muted(lane))
+                self.switch_lane(lane, MixFlag::Mute, SwitchIntent::Toggle)
             }
             ControlTarget::LaneSolo(lane) => {
-                self.set_lane_solo(lane, !self.effective_lane_solo(lane))
+                self.switch_lane(lane, MixFlag::Solo, SwitchIntent::Toggle)
             }
             ControlTarget::Bypass(id) | ControlTarget::Effect(id) => self.apply_set_effect_bypass(
                 id,
@@ -1286,36 +1249,24 @@ impl App {
                     candidates[(pos + step).rem_euclid(candidates.len() as isize) as usize];
                 let position = self.rack_chain(next_rack).len();
                 let out = self.apply_move_effect(id, next_rack, position)?;
-                self.workspace.select_rack(next_rack);
+                self.set_selected_rack(next_rack);
                 Ok(out)
             }
             ControlTarget::EffectSlot(id) => {
                 self.reorder_effect_in_rack(id, if direction >= 0 { 1 } else { -1 })
             }
-            ControlTarget::DuckDepth(id) => self.nudge_duck_depth(id, direction, coarse, coalesce),
-            ControlTarget::DuckRecovery(id) => {
-                let mut duck = self
-                    .doc
-                    .project()
-                    .ducks
-                    .iter()
-                    .find(|d| d.id == id)
-                    .context("Duck missing")?
-                    .clone();
-                let step_ms = if coarse { 50.0 } else { 5.0 };
-                duck.recovery_ms = (duck.recovery_ms.round() + f32::from(direction) * step_ms)
-                    .clamp(
-                        cadence_core::mixer::DUCK_RECOVERY_MIN_MS,
-                        cadence_core::mixer::DUCK_RECOVERY_MAX_MS,
-                    );
-                let label = format!("{} recovery → {:.0}ms", duck.name, duck.recovery_ms);
-                self.commit_coalesced(
-                    vec![Edit::PutDuck { duck }],
-                    label,
-                    document::CoalesceKey::DuckRecovery(id),
+            ControlTarget::Duck {
+                id,
+                field: Some(field),
+            } => self.edit_duck_field(
+                id,
+                field,
+                DuckEdit::Nudge {
+                    direction,
+                    coarse,
                     coalesce,
-                )
-            }
+                },
+            ),
             _ => Ok(Outcome::default()),
         }
     }
@@ -1329,10 +1280,10 @@ impl App {
         let max_idx = chain.len().saturating_sub(1) as isize;
         let next = (pos as isize + delta).clamp(0, max_idx) as usize;
         if next == pos {
-            self.feedback.show(if delta < 0 {
-                "Effect is already first in chain".into()
+            self.set_status(if delta < 0 {
+                "Effect is already first in chain"
             } else {
-                "Effect is already last in chain".into()
+                "Effect is already last in chain"
             });
             return Ok(Outcome::default());
         }
@@ -1357,7 +1308,7 @@ impl App {
             return Ok(Outcome::default());
         };
         let current = r.out.output;
-        let targets = cadence_core::mixer::valid_output_targets(&self.doc.project().racks, id);
+        let targets = cadence_core::mixer::valid_output_targets(&self.project().racks, id);
         if targets.len() <= 1 {
             return Ok(Outcome::default());
         }
@@ -1368,85 +1319,100 @@ impl App {
         self.apply_set_rack_output(id, output)
     }
 
-    pub(super) fn nudge_duck_depth(
-        &mut self,
-        id: Id,
-        direction: i8,
-        coarse: bool,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        let mut duck = self
-            .doc
-            .project()
+    fn duck(&self, id: Id) -> Result<&Duck> {
+        self.project()
             .ducks
             .iter()
-            .find(|d| d.id == id)
-            .context("Duck missing")?
-            .clone();
-        let step_pct = if coarse { 10.0 } else { 1.0 };
-        duck.depth = (((duck.depth * 100.0).round() + f32::from(direction) * step_pct) / 100.0)
-            .clamp(0.0, 1.0);
-        let label = format!("{} depth → {:.0}%", duck.name, duck.depth * 100.0);
-        self.commit_coalesced(
-            vec![Edit::PutDuck { duck }],
-            label,
-            document::CoalesceKey::DuckDepth(id),
-            coalesce,
-        )
+            .find(|duck| duck.id == id)
+            .context("Duck missing")
+    }
+
+    pub(crate) fn duck_control(&self, id: Id, field: DuckField) -> Result<Control> {
+        Ok(field.control(self.duck(id)?))
+    }
+
+    pub(crate) fn reset_duck_depth(&mut self, id: Id) -> Result<Outcome> {
+        self.edit_duck_field(id, DuckField::Depth, DuckEdit::Reset)
+    }
+
+    pub(crate) fn edit_duck_field(
+        &mut self,
+        id: Id,
+        field: DuckField,
+        edit: DuckEdit,
+    ) -> Result<Outcome> {
+        let mut duck = self.duck(id)?.clone();
+        let value = match edit {
+            DuckEdit::Set(value) => value,
+            DuckEdit::Reset => match field {
+                DuckField::Depth => 0.0,
+                DuckField::Recovery => 120.0,
+            },
+            DuckEdit::Nudge {
+                direction, coarse, ..
+            } => field.nudge(field.read(&duck), direction, coarse),
+        };
+        match field {
+            DuckField::Depth => duck.depth = value,
+            DuckField::Recovery => duck.recovery_ms = value,
+        }
+        let prefix = if matches!(edit, DuckEdit::Reset) {
+            "Reset "
+        } else {
+            ""
+        };
+        let label = format!(
+            "{prefix}{} {} → {}",
+            duck.name,
+            field.label().to_ascii_lowercase(),
+            field.format(value)
+        );
+        let changes = vec![Edit::PutDuck { duck }];
+        match edit {
+            DuckEdit::Nudge { coalesce, .. } => self.commit_coalesced(
+                changes,
+                label,
+                document::CoalesceKey::DuckField(id, field),
+                coalesce,
+            ),
+            DuckEdit::Set(_) | DuckEdit::Reset => self.commit(changes, label),
+        }
     }
 
     /// Reset the currently focused object-deck control to its default value (`0` or `Alt+Click`).
     pub(crate) fn reset_focused_control(&mut self) -> Result<Outcome> {
-        let Some(control) = self
-            .control_descriptors()
-            .get(self.workspace.control_cursor())
-            .cloned()
-        else {
+        let Some(control) = self.selected_control() else {
             return Ok(Outcome::default());
         };
         match control.target {
             ControlTarget::Param(address) => self.reset_param_default(address),
             ControlTarget::Chain { node, .. } => {
-                if let Some(param) = self.node(node).and_then(|n| n.body.primary_node_param()) {
-                    return self.reset_param_default(ParamRef::Node { node, param });
+                if let Some(address) = self.primary_node_address(node) {
+                    return self.reset_param_default(address);
                 }
                 Ok(Outcome::default())
             }
             ControlTarget::ControlStage { stage, .. } => self.apply_set_node_bypass(stage, false),
             ControlTarget::Score(target) => self.reset_score_control(target),
-            ControlTarget::LaneMute(lane) => self.set_lane_muted(lane, false),
-            ControlTarget::LaneSolo(lane) => self.set_lane_solo(lane, false),
-            ControlTarget::Mute(rack) => self.set_rack_muted(rack, false),
-            ControlTarget::Solo(rack) => self.set_rack_solo(rack, false),
+            ControlTarget::LaneMute(lane) => {
+                self.switch_lane(lane, MixFlag::Mute, SwitchIntent::Set(false))
+            }
+            ControlTarget::LaneSolo(lane) => {
+                self.switch_lane(lane, MixFlag::Solo, SwitchIntent::Set(false))
+            }
+            ControlTarget::Mute(rack) => {
+                self.switch_rack(rack, MixFlag::Mute, SwitchIntent::Set(false))
+            }
+            ControlTarget::Solo(rack) => {
+                self.switch_rack(rack, MixFlag::Solo, SwitchIntent::Set(false))
+            }
             ControlTarget::Bypass(id) | ControlTarget::Effect(id) => {
                 self.apply_set_effect_bypass(id, false)
             }
-            ControlTarget::DuckDepth(id) => {
-                let mut duck = self
-                    .doc
-                    .project()
-                    .ducks
-                    .iter()
-                    .find(|d| d.id == id)
-                    .context("Duck missing")?
-                    .clone();
-                duck.depth = 0.0;
-                let label = format!("Reset {} depth → 0%", duck.name);
-                self.commit(vec![Edit::PutDuck { duck }], label)
-            }
-            ControlTarget::DuckRecovery(id) => {
-                let mut duck = self
-                    .doc
-                    .project()
-                    .ducks
-                    .iter()
-                    .find(|d| d.id == id)
-                    .context("Duck missing")?
-                    .clone();
-                duck.recovery_ms = 120.0;
-                let label = format!("Reset {} recovery → 120ms", duck.name);
-                self.commit(vec![Edit::PutDuck { duck }], label)
-            }
+            ControlTarget::Duck {
+                id,
+                field: Some(field),
+            } => self.edit_duck_field(id, field, DuckEdit::Reset),
             ControlTarget::Zone { rack, field } => {
                 let mut voice = self
                     .voice_patch(rack)

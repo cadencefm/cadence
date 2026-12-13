@@ -82,7 +82,7 @@ impl LiveSession {
         self.publish_mix(doc, mix);
         self.follow.clear_anchors();
         self.end_growth();
-        self.clear_staging();
+        self.staging.discard();
         self.transport.step = 0;
         self.transport.parked = None;
         Ok(warning)
@@ -119,10 +119,12 @@ impl LiveSession {
         Ok(())
     }
 
-    pub(crate) fn stop_score_audition(&mut self, doc: &Document) -> Result<Option<Audition>> {
-        let Some(audition) = self.perf.audition else {
-            return Ok(None);
-        };
+    /// Section jumps and explicit audition stop restore the same parked clock.
+    /// The caller publishes only after the resulting window has compiled.
+    pub(super) fn without_audition(
+        &self,
+        audition: Audition,
+    ) -> (cadence_core::live::Performance, Transport) {
         let mut performance = self.perf.clone();
         let mut transport = self.transport;
         performance.audition = None;
@@ -137,6 +139,14 @@ impl LiveSession {
             performance.playing = false;
             performance.set_segment(segment);
         }
+        (performance, transport)
+    }
+
+    pub(crate) fn stop_score_audition(&mut self, doc: &Document) -> Result<Option<Audition>> {
+        let Some(audition) = self.perf.audition else {
+            return Ok(None);
+        };
+        let (performance, transport) = self.without_audition(audition);
         let prepared = self.prepare_playback(
             doc.filter_grooves_bank(),
             doc.project(),

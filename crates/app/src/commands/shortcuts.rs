@@ -4,9 +4,9 @@
 use super::bindings::{self, CHORD_BINDINGS, NORMAL_BINDINGS};
 use super::{
     resolve_chord_binding, resolve_normal_binding, resolve_scoped_binding, BindingScope,
-    BloomAction, BloomMode, ChordContext, ChordMod, ChordVerb, ConfirmVerb, FileHubExportVerb,
+    BloomAction, BloomMode, ChordContext, ChordMod, ConfirmVerb, FileHubExportVerb,
     FileHubSaveVerb, HelpVerb, InspectVerb, NormalScope, NormalVerb, OverlaySubMode, PropertyVerb,
-    ScopedBinding, SettingsVerb, StaticPaletteOp, TransportCommand,
+    ScopedBinding, SettingsVerb, StudioCommand, TransportCommand,
 };
 use crate::{
     format_key_stroke, App, FileHubTab, KeyCode, KeyEvent, KeyModifiers, RadialCommand,
@@ -20,6 +20,7 @@ use crate::state::{ActiveOverlay, OverlayCard};
 pub(crate) struct ShortcutIndex {
     studio: Option<NormalScope>,
     context: ChordContext,
+    save_as: StudioCommand,
     bloom: Option<BloomMode>,
     modal: Option<Sheet>,
     pub(super) browser: Option<super::browser::BrowserScope>,
@@ -44,7 +45,7 @@ impl App {
         let modal = if self.top_overlay_captures_text() {
             None
         } else {
-            match self.overlays.top() {
+            match self.overlays().top() {
                 Some(ActiveOverlay::Confirm(_)) => self.confirm_choices().map(Sheet::Confirm),
                 Some(ActiveOverlay::Card {
                     kind: OverlayCard::Help,
@@ -74,6 +75,7 @@ impl App {
         ShortcutIndex {
             studio: (context == ChordContext::Workspace).then(|| self.normal_scope()),
             context,
+            save_as: self.save_as_command(),
             bloom: self.bloom_input(),
             modal,
             browser: super::browser::BrowserScope::active(self),
@@ -109,6 +111,7 @@ impl App {
         let mut index = ShortcutIndex {
             studio: Some(self.normal_scope()),
             context: ChordContext::Workspace,
+            save_as: self.save_as_command(),
             bloom: None,
             modal: None,
             browser: None,
@@ -138,12 +141,6 @@ impl ShortcutHint for NormalVerb {
     }
 }
 
-impl ShortcutHint for ChordVerb {
-    fn lookup(self, index: &ShortcutIndex) -> Option<String> {
-        index.chord(self)
-    }
-}
-
 impl ShortcutHint for RadialCommand {
     const ROUTES: bool = true;
     fn lookup(self, index: &ShortcutIndex) -> Option<String> {
@@ -154,12 +151,11 @@ impl ShortcutHint for RadialCommand {
 impl ShortcutHint for TransportCommand {
     const ROUTES: bool = true;
     fn lookup(self, index: &ShortcutIndex) -> Option<String> {
-        index.hint(RadialCommand::Transport(self))
+        index.hint(RadialCommand::Studio(StudioCommand::Transport(self)))
     }
 }
 
-impl ShortcutHint for StaticPaletteOp {
-    const ROUTES: bool = true;
+impl ShortcutHint for StudioCommand {
     fn lookup(self, index: &ShortcutIndex) -> Option<String> {
         let (direct, radial) = index.routes(self);
         direct.or_else(|| radial.map(str::to_owned))
@@ -269,7 +265,7 @@ pub(super) fn modal_hint<S: BindingScope, V: Copy + Eq>(
         .map(|b| key_label(b.key, KeyModifiers::NONE))
 }
 
-pub(super) fn chords(context: ChordContext, verb: ChordVerb) -> impl Iterator<Item = String> {
+pub(super) fn chords(context: ChordContext, verb: StudioCommand) -> impl Iterator<Item = String> {
     CHORD_BINDINGS
         .iter()
         .filter(move |b| b.verb == verb)
@@ -310,9 +306,9 @@ impl ShortcutIndex {
         if self.context == ChordContext::Jam {
             let command = match verb {
                 NormalVerb::TogglePlay => Jam::Play,
-                NormalVerb::ToggleSongLoop => Jam::ToggleLoop,
-                NormalVerb::OpenHelp => Jam::Help,
-                NormalVerb::OpenPalette => Jam::Palette,
+                NormalVerb::Studio(StudioCommand::ToggleLoop) => Jam::ToggleLoop,
+                NormalVerb::Studio(StudioCommand::OpenHelp) => Jam::Help,
+                NormalVerb::Studio(StudioCommand::OpenPalette) => Jam::Palette,
                 _ => return None,
             };
             return Some(command.label());
@@ -320,7 +316,7 @@ impl ShortcutIndex {
         self.keys(verb).next()
     }
 
-    pub(crate) fn chord(&self, verb: ChordVerb) -> Option<String> {
+    pub(crate) fn chord(&self, verb: StudioCommand) -> Option<String> {
         chords(self.context, verb).next()
     }
 
@@ -365,57 +361,24 @@ impl ShortcutIndex {
         }
     }
 
-    fn routes(&self, op: StaticPaletteOp) -> (Option<String>, Option<&str>) {
-        use super::{ChordVerb as C, NormalVerb as N, StaticPaletteOp as Op};
+    fn routes(&self, op: StudioCommand) -> (Option<String>, Option<&str>) {
+        use super::{NormalVerb as N, StudioCommand as Op};
         let direct = match op {
-            Op::GoDeck(kind) => self.key(N::FocusDeck(kind)),
-            Op::ToggleLoop => self.key(N::ToggleSongLoop),
-            Op::OpenHelp => self.key(N::OpenHelp),
+            Op::ReviewStage
+                if matches!(self.context, ChordContext::Workspace | ChordContext::Jam) =>
+            {
+                Some(super::performance::LiveVerb::Stage.label())
+            }
             Op::MidiLearn => self.key(N::MidiLearn),
-            Op::OpenFileHub(FileHubTab::Quick) => self.chord(C::OpenFileHubQuick),
-            Op::OpenFileHub(FileHubTab::Save) => self.chord(C::OpenSaveAs),
-            Op::OpenFileHub(FileHubTab::Export) => self.chord(C::OpenExport),
-            Op::BrowseSamples => self.chord(C::BrowseSamples),
-            Op::OpenSettings => self.chord(C::OpenSettings),
-            Op::NewProject => self.chord(C::NewProject),
-            Op::Quit => self.chord(C::Quit),
-            Op::Undo => self.chord(C::Undo),
-            Op::Redo => self.chord(C::Redo),
-            Op::CreateNode => self.chord(C::BeginCreate),
-            Op::ZoomViewIn => self.chord(C::ZoomIn),
-            Op::ZoomViewOut => self.chord(C::ZoomOut),
-            Op::ZoomViewReset => self.chord(C::ZoomReset),
-            _ => None,
+            target if target == self.save_as => self.chord(Op::OpenSaveAs),
+            _ => self.key(N::Studio(op)).or_else(|| self.chord(op)),
         };
-        let radial = match op {
-            Op::GoDeck(kind) => Some(RadialCommand::GoDeck(kind)),
-            Op::Transport(cmd) => Some(RadialCommand::Transport(cmd)),
-            Op::LayoutPreset(n) => Some(RadialCommand::WindowLayoutPreset(n)),
-            Op::ToggleOutputMonitor => Some(RadialCommand::ToggleOutputMonitor),
-            Op::ToggleZoom => Some(RadialCommand::WindowZoomActive),
-            Op::ZoomViewIn => Some(RadialCommand::WindowZoomView(1)),
-            Op::ZoomViewOut => Some(RadialCommand::WindowZoomView(-1)),
-            Op::ZoomViewReset => Some(RadialCommand::WindowZoomViewReset),
-            Op::OpenSettings => Some(RadialCommand::OpenSettings),
-            Op::OpenHelp => Some(RadialCommand::OpenHelp),
-            Op::BrowseSamples => Some(RadialCommand::BrowseSamples),
-            Op::OpenFileHub(FileHubTab::Quick) => Some(RadialCommand::OpenFileHub),
-            _ => None,
-        };
-        let path = radial.and_then(|cmd| self.path(cmd)).or_else(|| {
+        let path = self.path(RadialCommand::Studio(op)).or_else(|| {
             self.radial.iter().find_map(|(command, path)| {
                 use RadialCommand as R;
                 let matches = match (op, command) {
-                    (Op::SampleAutoSlice, R::SampleDetectTransients { .. })
-                    | (Op::SampleGridSlice, R::SampleEqualGridSlice { .. })
-                    | (Op::SampleSliceToKit, R::SampleBuildPadKit { .. })
-                    | (Op::SampleWriteRiffMeta, R::SampleWriteRiff { .. })
-                    | (Op::FreezeNode, R::FreezeNode { .. })
-                    | (Op::DiscardTake, R::DiscardTake)
-                    | (Op::RescanAudio, R::DevicesRescan)
-                    | (Op::RestartAudio, R::DevicesRestartAudio)
-                    | (Op::AudioPanic, R::DevicesAudioPanic) => true,
-                    (Op::SampleProcess(action), R::SampleProcess { op, .. }) => action == *op,
+                    (Op::Sample(action), R::Sample { command, .. }) => action == *command,
+                    (Op::FreezeNode, R::FreezeNode { .. }) => true,
                     (Op::GoDevices(tab), R::SetDevicesTab(active)) => tab == *active,
                     _ => false,
                 };
@@ -425,7 +388,7 @@ impl ShortcutIndex {
         (direct, path)
     }
 
-    pub(crate) fn label(&self, op: StaticPaletteOp) -> String {
+    pub(crate) fn label(&self, op: StudioCommand) -> String {
         match self.routes(op) {
             (Some(key), Some(path)) => format!("{key} · {path}"),
             (Some(key), None) => key,
@@ -533,7 +496,7 @@ mod tests {
                 let key = parse_key_stroke(stroke).unwrap();
                 assert_eq!(
                     resolve_chord_binding(context, key).unwrap().verb,
-                    ChordVerb::Quit
+                    StudioCommand::Quit
                 );
             }
         }
@@ -547,10 +510,10 @@ mod tests {
                 .with_command_modifier()
                 .is_none());
         }
-        assert!(chords(ChordContext::Settings, ChordVerb::SaveActive)
+        assert!(chords(ChordContext::Settings, StudioCommand::SaveActive)
             .next()
             .is_none());
-        assert!(chords(ChordContext::Settings, ChordVerb::SaveConfig)
+        assert!(chords(ChordContext::Settings, StudioCommand::SaveConfig)
             .next()
             .is_some());
     }
@@ -577,10 +540,10 @@ mod tests {
             N::OpenLeader(crate::RadialLeader::Go),
             N::OpenLeader(crate::RadialLeader::Transport),
             N::OpenLeader(crate::RadialLeader::Window),
-            N::FocusDeck(DeckKind::Arrange),
-            N::FocusDeck(DeckKind::Pattern),
-            N::FocusDeck(DeckKind::Rack),
-            N::FocusDeck(DeckKind::Mixer),
+            N::Studio(StudioCommand::GoDeck(DeckKind::Arrange)),
+            N::Studio(StudioCommand::GoDeck(DeckKind::Pattern)),
+            N::Studio(StudioCommand::GoDeck(DeckKind::Rack)),
+            N::Studio(StudioCommand::GoDeck(DeckKind::Mixer)),
             N::ExactValueEntry,
             N::FitFrameZoom,
         ] {
@@ -588,9 +551,9 @@ mod tests {
         }
         assert!(keys.hint(links.clone()).is_none());
         assert!(keys
-            .label(StaticPaletteOp::GoDeck(DeckKind::Graph))
+            .label(StudioCommand::GoDeck(DeckKind::Graph))
             .is_empty());
-        assert!(keys.hint(ChordVerb::Undo).is_some());
+        assert!(keys.hint(StudioCommand::Undo).is_some());
         for (c, verb) in [
             ('q', N::OpenTargetPie),
             ('v', N::OpenLeader(crate::RadialLeader::Lens)),
@@ -602,12 +565,16 @@ mod tests {
             assert!(app.workspace_pie_for_key(c).is_none());
         }
         assert_eq!(
-            keys.hint(N::FocusDeck(DeckKind::Sample)).as_deref(),
+            keys.hint(N::Studio(StudioCommand::GoDeck(DeckKind::Sample)))
+                .as_deref(),
             Some("5")
         );
         assert_eq!(keys.hint(N::DeriveTransform).as_deref(), Some("Shift+D"));
         app.press_keys(["/"]).unwrap();
-        assert_eq!(app.shortcut_hint(N::FocusDeck(DeckKind::Sample)), None);
+        assert_eq!(
+            app.shortcut_hint(N::Studio(StudioCommand::GoDeck(DeckKind::Sample))),
+            None
+        );
         assert!(app
             .binding_hints()
             .bloom_hints()
@@ -668,19 +635,19 @@ mod tests {
             ("4", DeckKind::Mixer),
             ("5", DeckKind::Sample),
         ] {
-            let label = studio.label(StaticPaletteOp::GoDeck(deck));
+            let label = studio.label(StudioCommand::GoDeck(deck));
             assert_eq!(label.split(" · ").next(), Some(key));
             assert!(decks.keys.contains(&format!("{key} {}", deck.lens_name())));
         }
-        let graph = StaticPaletteOp::GoDeck(DeckKind::Graph);
+        let graph = StudioCommand::GoDeck(DeckKind::Graph);
         assert_eq!(studio.label(graph), "G → E → 2");
         app.press_keys(["Cmd+j"]).unwrap();
         let jam = app.palette_shortcuts();
         assert!(jam.label(graph).is_empty());
         assert!(jam
-            .label(StaticPaletteOp::GoDeck(DeckKind::Arrange))
+            .label(StudioCommand::GoDeck(DeckKind::Arrange))
             .is_empty());
-        assert!(jam.chord(ChordVerb::ToggleJam).is_some());
-        assert!(jam.chord(ChordVerb::SaveActive).is_none());
+        assert!(jam.chord(StudioCommand::ToggleJam).is_some());
+        assert!(jam.chord(StudioCommand::SaveActive).is_none());
     }
 }

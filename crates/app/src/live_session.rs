@@ -1,7 +1,9 @@
 //! Encapsulated live performance, transport, staging, unified audition, and take session controller.
 
 mod changes;
-pub(crate) use changes::LiveBatch;
+pub(crate) use changes::{LiveUpdate, SectionRequest, StagedLanding};
+mod staging;
+pub(crate) use staging::{MixFlag, Review, SwitchIntent};
 mod clock;
 mod song;
 pub(crate) use song::{PreparedPlayback, Ride};
@@ -15,7 +17,7 @@ use crate::preview::{PreviewAuditionState, PreviewAuditionTarget};
 use crate::{ExportSummary, Transport};
 use cadence_core::filter_patterns::CompiledFilterPattern;
 use cadence_core::follow::FollowState;
-use cadence_core::live::{Performance, StagedChange};
+use cadence_core::live::Performance;
 use cadence_core::material::Audition;
 use cadence_core::runtime::AudioSnapshot;
 use cadence_core::score::ScoreWindow;
@@ -121,7 +123,7 @@ pub(crate) struct LiveSession {
     follow: FollowState,
     takes: TakeSession,
     audio_score: ScoreWindow,
-    staging: Option<Vec<StagedChange>>,
+    staging: staging::Staging,
     audition: AuditionController,
     from_here: bool,
     last_export: Option<ExportSummary>,
@@ -143,7 +145,7 @@ impl LiveSession {
             follow: FollowState::default(),
             takes: TakeSession::new(take_armed),
             audio_score,
-            staging: None,
+            staging: staging::Staging::default(),
             audition: AuditionController::default(),
             from_here: false,
             last_export: None,
@@ -171,13 +173,17 @@ impl LiveSession {
     /// Lifetimes of staging, pending forks and export telemetry end together
     /// when the session adopts a different project.
     pub(crate) fn reset_document_context(&mut self, prepared: PreparedPlayback) {
-        self.publish(prepared);
+        self.publish_recovery(prepared);
         self.follow.clear_anchors();
-        self.clear_staging();
         self.from_here = false;
         self.last_export = None;
-        self.end_growth();
         self.transport = Transport::default();
+    }
+
+    pub(crate) fn publish_recovery(&mut self, prepared: PreparedPlayback) {
+        self.publish(prepared);
+        self.staging.discard();
+        self.end_growth();
     }
 
     #[inline]
@@ -203,49 +209,6 @@ impl LiveSession {
     #[inline]
     pub(crate) fn set_filter_grooves(&mut self, bank: Arc<[CompiledFilterPattern]>) {
         self.audio_score.mixer.filter_grooves = bank;
-    }
-
-    #[inline]
-    pub(crate) fn is_staging(&self) -> bool {
-        self.staging.is_some()
-    }
-
-    #[inline]
-    pub(crate) fn staging(&self) -> Option<&[StagedChange]> {
-        self.staging.as_deref()
-    }
-
-    pub(crate) fn pop_staged(&mut self) -> Option<(StagedChange, usize)> {
-        let changes = self.staging.as_mut()?;
-        Some((changes.pop()?, changes.len()))
-    }
-
-    pub(crate) fn stage(&mut self, change: StagedChange) -> Option<usize> {
-        let staging = self.staging.as_mut()?;
-        // A later gesture for the same lane (or a newer section jump) replaces an earlier one of its kind.
-        let same = |a: &StagedChange, b: &StagedChange| match (a, b) {
-            (StagedChange::Mute { lane: x, .. }, StagedChange::Mute { lane: y, .. })
-            | (StagedChange::Solo { lane: x, .. }, StagedChange::Solo { lane: y, .. }) => x == y,
-            (
-                StagedChange::Launch { lane: x, .. } | StagedChange::Release { lane: x },
-                StagedChange::Launch { lane: y, .. } | StagedChange::Release { lane: y },
-            ) => x == y,
-            (StagedChange::JumpSection { .. }, StagedChange::JumpSection { .. }) => true,
-            _ => false,
-        };
-        staging.retain(|existing| !same(existing, &change));
-        staging.push(change);
-        Some(staging.len())
-    }
-
-    #[inline]
-    pub(crate) fn start_staging(&mut self) {
-        self.staging = Some(Vec::new());
-    }
-
-    #[inline]
-    pub(crate) fn clear_staging(&mut self) {
-        self.staging = None;
     }
 
     #[inline]

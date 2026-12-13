@@ -307,16 +307,6 @@ impl MixerForm {
             parse_percent(&self.send_amount)
         }
     }
-
-    fn recovery_ms(&self) -> Result<f32> {
-        use cadence_core::mixer::{DUCK_RECOVERY_MAX_MS, DUCK_RECOVERY_MIN_MS};
-        let ms = crate::param_ops::parse_ms(&self.duck_recovery)?;
-        ensure!(
-            (DUCK_RECOVERY_MIN_MS..=DUCK_RECOVERY_MAX_MS).contains(&ms),
-            "Duck recovery must be {DUCK_RECOVERY_MIN_MS}..{DUCK_RECOVERY_MAX_MS} ms"
-        );
-        Ok(ms)
-    }
 }
 
 fn validate_capture_range(project: &Project, start_bar: usize, end_bar: usize) -> Result<()> {
@@ -383,74 +373,89 @@ impl WorkflowDraft {
         }
     }
 
-    pub(super) fn validate_field(&self, project: &Project, field: DraftField) -> Result<()> {
-        if field == DraftField::Name
-            && matches!(self.kind, WorkflowKind::Bounce | WorkflowKind::Record)
-        {
-            let trimmed = self.name.trim();
-            if !trimmed.is_empty() {
-                let label = if self.kind == WorkflowKind::Record {
-                    "Recording"
-                } else {
-                    "Bounce"
-                };
-                validate_printable_name(label, trimmed, self.name_limit(field))?;
-            }
-            return Ok(());
-        }
-        if field == DraftField::Name && matches!(self.kind, WorkflowKind::SavePreset(_)) {
-            validate_printable_name("Preset", &self.name, self.name_limit(field))?;
-            return Ok(());
-        }
-        if is_name(field) {
-            let name = self.named_text(project, field);
-            let names: Vec<&str> = match field {
-                DraftField::Name => match self.kind {
-                    WorkflowKind::Rack | WorkflowKind::BusRack => {
-                        project.racks.iter().map(|r| r.name.as_str()).collect()
-                    }
-                    WorkflowKind::Lane | WorkflowKind::PlacedLane => {
-                        project.lanes.iter().map(|l| l.name.as_str()).collect()
-                    }
-                    WorkflowKind::FreezeNode(_) => {
-                        project.nodes.iter().filter_map(|n| n.name_str()).collect()
-                    }
-                    WorkflowKind::Section => {
-                        project.sections.iter().map(|s| s.name.as_str()).collect()
-                    }
-                    WorkflowKind::EditSection(edit_id) => project
-                        .sections
-                        .iter()
-                        .filter(|s| s.id != edit_id)
-                        .map(|s| s.name.as_str())
-                        .collect(),
-                    WorkflowKind::Duck => project.ducks.iter().map(|d| d.name.as_str()).collect(),
-                    WorkflowKind::EditDuck(edit_id) => project
-                        .ducks
-                        .iter()
-                        .filter(|d| d.id != edit_id)
-                        .map(|d| d.name.as_str())
-                        .collect(),
-                    WorkflowKind::Modulation => project
-                        .modulations
-                        .iter()
-                        .map(|m| m.name.as_str())
-                        .collect(),
-                    WorkflowKind::EditModulation(edit_id) => project
-                        .modulations
-                        .iter()
-                        .filter(|m| m.id != edit_id)
-                        .map(|m| m.name.as_str())
-                        .collect(),
-                    _ => project.lanes.iter().map(|l| l.name.as_str()).collect(),
-                },
-                DraftField::RackName | DraftField::ReturnName => {
-                    project.racks.iter().map(|r| r.name.as_str()).collect()
+    fn validate_name(&self, project: &Project, field: DraftField) -> Result<()> {
+        use WorkflowKind::*;
+        let name = self.named_text(project, field);
+        let limit = self.name_limit(field);
+        match (field, self.kind) {
+            (DraftField::Name, Bounce | Record) => {
+                if !name.trim().is_empty() {
+                    let label = if self.kind == Record {
+                        "Recording"
+                    } else {
+                        "Bounce"
+                    };
+                    validate_printable_name(label, &name, limit)?;
                 }
-                DraftField::LaneName => project.lanes.iter().map(|l| l.name.as_str()).collect(),
-                _ => Vec::new(),
-            };
-            validate_new_name(&name, names.into_iter(), self.name_limit(field))?;
+                Ok(())
+            }
+            (DraftField::Name, SavePreset(_)) => {
+                validate_printable_name("Preset", &name, limit)?;
+                Ok(())
+            }
+            (DraftField::RackName | DraftField::ReturnName, _)
+            | (DraftField::Name, Rack | BusRack) => {
+                validate_new_name(&name, project.racks.iter().map(|r| r.name.as_str()), limit)
+            }
+            (DraftField::Name, FreezeNode(_)) => validate_new_name(
+                &name,
+                project.nodes.iter().filter_map(|n| n.name_str()),
+                limit,
+            ),
+            (DraftField::Name, Section | EditSection(_)) => validate_new_name(
+                &name,
+                project
+                    .sections
+                    .iter()
+                    .filter(|s| self.kind != EditSection(s.id))
+                    .map(|s| s.name.as_str()),
+                limit,
+            ),
+            (DraftField::Name, Duck | EditDuck(_)) => validate_new_name(
+                &name,
+                project
+                    .ducks
+                    .iter()
+                    .filter(|d| self.kind != EditDuck(d.id))
+                    .map(|d| d.name.as_str()),
+                limit,
+            ),
+            (DraftField::Name, Modulation | EditModulation(_)) => validate_new_name(
+                &name,
+                project
+                    .modulations
+                    .iter()
+                    .filter(|m| self.kind != EditModulation(m.id))
+                    .map(|m| m.name.as_str()),
+                limit,
+            ),
+            (DraftField::LaneName, _) | (DraftField::Name, Lane | PlacedLane) => {
+                validate_new_name(&name, project.lanes.iter().map(|l| l.name.as_str()), limit)
+            }
+            _ => anyhow::bail!("No {} field in this workflow", self.field_label(field)),
+        }
+    }
+
+    fn validate_span(&self, project: &Project, start: u32) -> Result<()> {
+        let duration = self.duration_text().context("Missing duration field")?;
+        let length = parse_bar_duration_steps(duration, self.effective_meter(project, start))?;
+        let label = if self.section().is_some() {
+            "Section"
+        } else {
+            "Placement"
+        };
+        ensure!(
+            start
+                .checked_add(length)
+                .is_some_and(|end| end <= project.arrangement_steps() as u32),
+            "{label} must fit the arrangement; shorten its duration or extend the song first"
+        );
+        Ok(())
+    }
+
+    pub(super) fn validate_field(&self, project: &Project, field: DraftField) -> Result<()> {
+        if is_name(field) {
+            self.validate_name(project, field)?;
         } else {
             match field {
                 DraftField::NodeLength => {
@@ -483,26 +488,8 @@ impl WorkflowDraft {
                     }
                 }
                 DraftField::Duration => {
-                    let bar_map = project.bar_map();
-                    let raw_start = self.start_text().context("Missing start field")?;
-                    let raw_duration = self.duration_text().context("Missing duration field")?;
-                    let start = parse_position_in(raw_start, &bar_map)?;
-                    let meter = self.effective_meter(project, start);
-                    let length = parse_bar_duration_steps(raw_duration, meter)?;
-                    let label = if matches!(
-                        self.kind,
-                        WorkflowKind::Section | WorkflowKind::EditSection(_)
-                    ) {
-                        "Section"
-                    } else {
-                        "Placement"
-                    };
-                    ensure!(
-                        start
-                            .checked_add(length)
-                            .is_some_and(|end| end <= project.arrangement_steps() as u32),
-                        "{label} must fit the arrangement; shorten its duration or extend the song first"
-                    );
+                    let raw = self.start_text().context("Missing start field")?;
+                    self.validate_span(project, parse_position_in(raw, &project.bar_map())?)?;
                 }
                 DraftField::SectionKey => {
                     let section = self.section().context("Missing section form")?;
@@ -522,18 +509,9 @@ impl WorkflowDraft {
                 }
                 DraftField::SectionTimeSignature => {
                     let section = self.section().context("Missing section form")?;
-                    let ts = parse_section_time_signature(&section.time_signature)?;
-                    let bar_map = project.bar_map();
-                    if let Ok(start) = parse_position_in(&section.start, &bar_map) {
-                        let meter =
-                            ts.unwrap_or_else(|| project.time_signature_at(u64::from(start)));
-                        let length = parse_bar_duration_steps(&section.duration, meter)?;
-                        ensure!(
-                            start
-                                .checked_add(length)
-                                .is_some_and(|end| end <= project.arrangement_steps() as u32),
-                            "Section must fit the arrangement; shorten its duration or extend the song first"
-                        );
+                    parse_section_time_signature(&section.time_signature)?;
+                    if let Ok(start) = parse_position_in(&section.start, &project.bar_map()) {
+                        self.validate_span(project, start)?;
                     }
                 }
                 DraftField::Offset => {
@@ -546,11 +524,11 @@ impl WorkflowDraft {
                 }
                 DraftField::DuckDepth => {
                     let mixer = self.mixer().context("Missing mixer form")?;
-                    parse_percent(&mixer.duck_depth)?;
+                    crate::DuckField::Depth.parse(&mixer.duck_depth)?;
                 }
                 DraftField::DuckRecovery => {
                     let mixer = self.mixer().context("Missing mixer form")?;
-                    mixer.recovery_ms()?;
+                    crate::DuckField::Recovery.parse(&mixer.duck_recovery)?;
                 }
                 DraftField::Sample => {
                     let sound = self.sound().context("Missing sound form")?;
@@ -696,8 +674,8 @@ impl WorkflowDraft {
                         .duck_source
                         .context("Choose a sidechain trigger lane")?,
                     target: mixer.duck_target,
-                    depth: parse_percent(&mixer.duck_depth)?,
-                    recovery_ms: mixer.recovery_ms()?,
+                    depth: crate::DuckField::Depth.parse(&mixer.duck_depth)?,
+                    recovery_ms: crate::DuckField::Recovery.parse(&mixer.duck_recovery)?,
                 }
             }
             WorkflowKind::Modulation | WorkflowKind::EditModulation(_) => {
@@ -1212,19 +1190,8 @@ impl WorkflowPlan {
                     rack_chain_count(project, *target).is_some(),
                     "Duck target Rack no longer exists"
                 );
-                ensure!(
-                    depth.is_finite() && (0.0..=1.0).contains(depth),
-                    "Duck depth must be 0..1"
-                );
-                ensure!(
-                    recovery_ms.is_finite()
-                        && (cadence_core::mixer::DUCK_RECOVERY_MIN_MS
-                            ..=cadence_core::mixer::DUCK_RECOVERY_MAX_MS)
-                            .contains(recovery_ms),
-                    "Duck recovery must be {}..{} ms",
-                    cadence_core::mixer::DUCK_RECOVERY_MIN_MS,
-                    cadence_core::mixer::DUCK_RECOVERY_MAX_MS
-                );
+                crate::DuckField::Depth.validate(*depth)?;
+                crate::DuckField::Recovery.validate(*recovery_ms)?;
             }
             Self::Modulation {
                 id,

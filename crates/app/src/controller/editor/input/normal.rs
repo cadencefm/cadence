@@ -1,0 +1,1679 @@
+//! Modeless left-hand workspace key dispatch driven by the declarative [`crate::commands`] table.
+//!
+//! Single-key left-hand studio verbs (`W`, `S`, `E`, `0`, `R`, `A`, `D`, `F`, `X`, `Q`, `V`, `C`)
+//! resolve hover-first against [`crate::pointer::HoveredContext`] before falling back to the
+//! focused deck's active selection.
+use super::*;
+use crate::commands::{self as keymap, NormalScope, NormalVerb};
+use crate::live_session::{MixFlag, SwitchIntent};
+use crate::pointer::HoveredEntity;
+
+impl App {
+    fn delete_container_status(&self, message: &str, target: &str) -> String {
+        let mut message = message.to_owned();
+        if let Some(key) = self.shortcut_hint(NormalVerb::DeleteContainer) {
+            message.push_str(&format!(" · {key} deletes the {target}"));
+        }
+        message
+    }
+
+    /// Classify the currently focused workspace deck context into one canonical [`NormalScope`].
+    pub(crate) fn normal_scope(&self) -> NormalScope {
+        if self.take_focused() {
+            return NormalScope::Take;
+        }
+        if self.graph_focused() {
+            return match self.lenses().graph().mode() {
+                GraphMode::Signal => NormalScope::GraphSignal,
+                GraphMode::Composition => NormalScope::GraphComposition,
+            };
+        }
+        if self.devices_focused() {
+            return match self.devices().tab {
+                DevicesTab::Audio => NormalScope::DevicesAudio,
+                DevicesTab::Midi => NormalScope::DevicesMidi,
+            };
+        }
+        if self.macros_focused() {
+            return NormalScope::Macros;
+        }
+        if self.bank_focused() {
+            return NormalScope::Bank;
+        }
+        if self.sample_deck_focused() {
+            return NormalScope::Sample;
+        }
+        if self.deck_focused() {
+            return match self.detail() {
+                Detail::Orbit(_) => NormalScope::Orbit,
+                Detail::Effect(_) if self.is_filter_effect_detail() => {
+                    NormalScope::DetailFilterEffect
+                }
+                Detail::Effect(_) => NormalScope::DetailEffect,
+                Detail::Rack(rack) => {
+                    let is_voice =
+                        matches!(rack, RackRef::Rack(id) if self.voice_patch(id).is_some());
+                    if is_voice {
+                        match self.rack_ui().tab {
+                            RackTab::Panel => NormalScope::DetailRackPanel,
+                            RackTab::Patchbay => NormalScope::DetailRackPatchbay,
+                            RackTab::Zones => NormalScope::DetailRackZones,
+                        }
+                    } else {
+                        NormalScope::DetailRackBus
+                    }
+                }
+                Detail::None => NormalScope::Global,
+            };
+        }
+        if self.arrange_canvas_focused() {
+            return if self.arrange_ui().view == ArrangeView::Placements {
+                NormalScope::ArrangePlacements
+            } else {
+                NormalScope::ArrangeEvaluated
+            };
+        }
+        if self.mixer_canvas_focused() {
+            return NormalScope::Mixer;
+        }
+        if self.pattern_canvas_focused() {
+            if self.value_canvas() {
+                return NormalScope::PatternValues;
+            }
+            if self.can_edit_current_node_notes() {
+                return NormalScope::PatternNotes;
+            }
+            if self.scope() == EditScope::Definition {
+                if let Some(node) = self.selected_node_object() {
+                    return match &node.body {
+                        NodeBody::Rhythm { .. } => NormalScope::PatternRhythm,
+                        body if !body.sources().is_empty() => NormalScope::PatternDerived,
+                        _ => NormalScope::PatternGenerator,
+                    };
+                }
+            }
+            return NormalScope::PatternGenerator;
+        }
+        NormalScope::Global
+    }
+
+    /// Focus the hovered tile (without overriding the deck's cursor/selection).
+    pub(crate) fn focus_hovered_spot_for_action(&mut self) {
+        let Some(hov) = self.hovered_context() else {
+            return;
+        };
+        let target_tile = hov.tile.or_else(|| self.layout().find_kind(hov.deck?));
+        if let Some(tile_id) = target_tile {
+            self.focus_tile(tile_id);
+        }
+    }
+
+    /// Non-destructively focus the hovered pane and select the hovered entity before executing
+    /// a hover-first left-hand verb (preserving any active multi-selection on Pattern or Arrange).
+    /// Return `None` when a stale projected hit must consume the command,
+    /// preventing a fallback to an unrelated selection.
+    pub(crate) fn sync_hovered_selection_for_action(&mut self) -> Option<()> {
+        let Some(hov) = self.hovered_context() else {
+            return Some(());
+        };
+        if !matches!(hov.entity, Some(HoveredEntity::Lens(_))) {
+            self.focus_hovered_spot_for_action();
+        }
+        let Some(entity) = hov.entity else {
+            return Some(());
+        };
+        match entity {
+            HoveredEntity::ArrangePlacement {
+                lane_id,
+                placement_id,
+                start_step,
+            }
+            | HoveredEntity::OrbitPlacement(crate::layout::MaterialOccurrence {
+                lane: lane_id,
+                placement: placement_id,
+                song_step: start_step,
+                ..
+            }) => {
+                if !self.has_arrange_multi_selection() {
+                    self.select_arrange_placement(lane_id, placement_id, start_step);
+                }
+            }
+            HoveredEntity::ArrangeLane { lane_id } => {
+                if !self.has_arrange_multi_selection() {
+                    self.set_arrange_cursor(Some(lane_id), self.arrange_ui().step);
+                }
+            }
+            HoveredEntity::ArrangeSection { instance_id } => {
+                if !self.has_arrange_multi_selection() {
+                    if let Some(start) = self
+                        .project()
+                        .instance(instance_id)
+                        .map(|inst| inst.start_step)
+                    {
+                        self.set_arrange_cursor(None, start);
+                    }
+                }
+            }
+            HoveredEntity::ArrangeStep { step } => {
+                if !self.has_arrange_multi_selection() {
+                    self.set_arrange_cursor(None, step);
+                }
+            }
+            HoveredEntity::PatternNote {
+                node_id,
+                step,
+                voice,
+                ..
+            } => {
+                if self.selected_node() == Some(node_id) && !self.has_pattern_multi_selection() {
+                    self.focus_material_voice(step, voice);
+                }
+            }
+            HoveredEntity::PatternStep { node_id, step } => {
+                if self.selected_node() == Some(node_id) && !self.has_pattern_multi_selection() {
+                    self.set_cursor(step);
+                }
+            }
+            HoveredEntity::PatternSource { node_id } => {
+                if let Some(pos) = self
+                    .selected_node_object()
+                    .map(|n| n.body.sources())
+                    .and_then(|s| s.into_iter().position(|id| id == node_id))
+                {
+                    self.set_source_cursor(pos);
+                }
+            }
+            HoveredEntity::RackModule {
+                rack_id,
+                zone_id,
+                module_id,
+                panel_slot,
+                patchbay_pos,
+            } => {
+                if self.detail() == Detail::Rack(RackRef::Rack(rack_id)) {
+                    if let Some(zone) = self.active_rack_zone(rack_id).filter(|z| z.id == zone_id) {
+                        if panel_slot.is_some() {
+                            if let Some(index) = zone.modules.iter().position(|m| m.id == module_id)
+                            {
+                                self.set_rack_panel_slot(index + 1);
+                            }
+                        } else if patchbay_pos.is_some() {
+                            self.editor.workspace.reveal_patchbay_module(
+                                self.playback.project(),
+                                rack_id,
+                                zone_id,
+                                module_id,
+                            );
+                        }
+                    }
+                }
+            }
+            HoveredEntity::RackZone {
+                rack_id, zone_id, ..
+            } => {
+                if self.detail() == Detail::Rack(RackRef::Rack(rack_id)) {
+                    self.editor.workspace.select_zone(
+                        self.playback.project(),
+                        rack_id,
+                        crate::workspace::ZoneChoice::Id(zone_id),
+                        None,
+                    );
+                }
+            }
+            HoveredEntity::RackCable {
+                rack_id,
+                zone_id,
+                cable_id,
+            } => {
+                if self.detail() == Detail::Rack(RackRef::Rack(rack_id)) {
+                    self.editor.workspace.select_patchbay_cable(
+                        self.playback.project(),
+                        rack_id,
+                        zone_id,
+                        cable_id,
+                    );
+                }
+            }
+            HoveredEntity::ControlRow { row, .. } => {
+                self.set_control_cursor(row);
+            }
+            HoveredEntity::Effect { device_id, .. } => {
+                if let Some(pos) = self
+                    .control_descriptors()
+                    .iter()
+                    .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == device_id))
+                {
+                    self.set_control_cursor(pos);
+                }
+            }
+            HoveredEntity::MixerRack { rack, slot } => {
+                if self
+                    .editor
+                    .workspace
+                    .select_mixer_strip(self.playback.project(), rack)
+                {
+                    if let Some(slot) = slot {
+                        self.set_mixer_slot(slot);
+                    }
+                }
+            }
+            HoveredEntity::BankSection { index } => {
+                if let Some(section_id) = self.effective_bank_sections().get(index).copied() {
+                    self.open_section_detail(section_id, false);
+                }
+            }
+            HoveredEntity::BankSlot { lane_idx, slot_idx } => {
+                self.select_bank_slot(lane_idx, slot_idx);
+            }
+            HoveredEntity::BankMaterial { index } => {
+                self.editor
+                    .workspace
+                    .focus_bank_pane(crate::BankPane::Material);
+                if let Some(id) = self.visible_nodes().get(index).map(|n| n.id) {
+                    self.select_library_node(Some(id));
+                }
+            }
+            HoveredEntity::BankPane(pane) => {
+                self.editor.workspace.focus_bank_pane(pane);
+            }
+            HoveredEntity::MacroSlot { index, binding } => {
+                self.editor.workspace.focus_macro(
+                    self.playback.project(),
+                    usize::from(index),
+                    binding,
+                );
+            }
+            HoveredEntity::Lens(hit) => return hit.reveal(self, hov.tile),
+            HoveredEntity::TakeBar { bar_index } => {
+                self.move_take_cursor(bar_index);
+            }
+            HoveredEntity::DevicesRow { row } => {
+                self.select_device_row(crate::devices::Row::At(row))?;
+            }
+        }
+        Some(())
+    }
+
+    pub(super) fn handle_normal_key(&mut self, key: KeyEvent) -> Result<Outcome> {
+        let repeat = key.kind == KeyEventKind::Repeat;
+
+        if keymap::unlearns_midi(self.midi().learn_target().is_some(), key) {
+            return Ok(self.unlearn_midi_target(None));
+        }
+
+        if let Some(binding) = self.studio_binding(key) {
+            if repeat && !binding.repeatable {
+                return Ok(Outcome::default());
+            }
+            if self
+                .focused_canvas()
+                .is_some_and(|canvas| binding.verb.suspends_follow(canvas))
+            {
+                self.suspend_follow();
+            }
+            if let Some(result) = self.execute_normal_verb(binding.verb, repeat, key.modifiers) {
+                return result;
+            }
+        }
+
+        // Navigation and edits reconcile their own subjects. An unhandled
+        // key or a view-only command cannot reselect a musical object.
+        Ok(Outcome::default())
+    }
+
+    fn execute_normal_verb(
+        &mut self,
+        verb: NormalVerb,
+        repeat: bool,
+        modifiers: KeyModifiers,
+    ) -> Option<Result<Outcome>> {
+        match verb {
+            NormalVerb::Studio(command) => Some(command.execute(self)),
+            NormalVerb::OpenSearch => {
+                let origin = self.navigation();
+                self.show_deck(layout::Deck::song(layout::DeckKind::Bank));
+                self.editor
+                    .workspace
+                    .focus_bank_pane(crate::BankPane::Material);
+                self.open_sheet_overlay(crate::state::ActiveOverlay::Search {
+                    query: MaterialQuery::default(),
+                    origin,
+                });
+                None
+            }
+
+            NormalVerb::CycleFocusNext => {
+                self.cycle_focus();
+                None
+            }
+            NormalVerb::CycleFocusPrev => {
+                self.cycle_decks(false);
+                None
+            }
+
+            // ── Cursor Pie Radials (`Q`, `G`, `T`, `Z`, `V`) ──
+            NormalVerb::OpenTargetPie => Some(self.open_radial_from_focus()),
+            NormalVerb::OpenLeader(leader) => {
+                self.open_leader_radial(leader);
+                None
+            }
+
+            NormalVerb::TogglePlay => Some(self.toggle_play_or_stop_preview()),
+            NormalVerb::PlayFromTarget => {
+                let result = self.play_from_hovered_or_selected_target();
+                self.normalize_focus();
+                Some(result)
+            }
+
+            // ── Hover-First Left-Hand Studio Verbs ──
+            NormalVerb::MuteOrBypass => self.execute_hover_mute_or_bypass(repeat),
+            NormalVerb::SoloTarget => self.execute_hover_solo(),
+            NormalVerb::ExactValueEntry => self.execute_hover_exact_value(),
+            NormalVerb::ResetDefault => self.execute_hover_reset_default(),
+            NormalVerb::RenameOrProperties => self.execute_hover_rename_or_properties(),
+            NormalVerb::MidiLearn => {
+                if self.midi().learn_target().is_none() {
+                    let hovered = self.hovered_context().and_then(|h| h.param);
+                    self.sync_hovered_selection_for_action()?;
+                    if let Some(address) = hovered {
+                        return Some(self.arm_midi_learn_param(address));
+                    }
+                }
+                Some(Ok(self.toggle_midi_learn()))
+            }
+            NormalVerb::AuditionTarget => self.execute_hover_audition(),
+            NormalVerb::DuplicateOrDerive => self.execute_hover_duplicate_or_derive(false),
+            NormalVerb::DeriveTransform => self.execute_hover_duplicate_or_derive(true),
+            NormalVerb::FitFrameZoom => {
+                self.fit_view();
+                None
+            }
+            NormalVerb::DeleteOrClear => {
+                self.sync_hovered_selection_for_action()?;
+                let scope = self.normal_scope();
+                self.execute_delete_or_unlink(scope)
+            }
+            NormalVerb::DeleteContainer => self.execute_hover_delete_container(),
+            NormalVerb::ComposeOrCreate => self.execute_hover_compose_or_create(),
+            NormalVerb::ActivateOrOpen => self.execute_hover_activate_or_open(modifiers),
+            NormalVerb::GoBack => {
+                if self.pattern_canvas_focused() && self.has_pattern_multi_selection() {
+                    return Some(self.delete_pattern_multi_selection());
+                }
+                if self.arrange_canvas_focused() && self.has_arrange_multi_selection() {
+                    return Some(self.delete_arrange_multi_selection());
+                }
+                let has_pending_live = self
+                    .live()
+                    .pending()
+                    .iter()
+                    .any(|p| !matches!(p.change, cadence_core::live::Change::Song { .. }));
+                if has_pending_live {
+                    return Some(self.cancel_pending(false));
+                }
+                Some(self.back())
+            }
+        }
+    }
+
+    fn play_from_hovered_or_selected_target(&mut self) -> Result<Outcome> {
+        let hovered_entity = self.hovered_context().and_then(|h| h.entity);
+        if self.sync_hovered_selection_for_action().is_none() {
+            return Ok(Outcome::default());
+        }
+        let target_step: u32 = match hovered_entity {
+            Some(HoveredEntity::ArrangeStep { step }) => step,
+            Some(HoveredEntity::ArrangePlacement { start_step, .. }) => start_step,
+            Some(HoveredEntity::OrbitPlacement(at)) => at.song_step,
+            Some(HoveredEntity::ArrangeSection { instance_id }) => self
+                .project()
+                .instance(instance_id)
+                .map_or(self.arrange_ui().step, |i| i.start_step),
+            Some(HoveredEntity::TakeBar { bar_index }) => {
+                self.project().bar_map().bar_start(bar_index) as u32
+            }
+            _ if self.take_focused() => {
+                self.project().bar_map().bar_start(self.takes().cursor_bar) as u32
+            }
+            _ => self.arrange_ui().step,
+        };
+        let max_step = self.project().arrangement_steps().saturating_sub(1) as u32;
+        let step = target_step.min(max_step);
+        self.set_arrange_cursor(None, step);
+        self.cue_song(step as usize, true)
+    }
+
+    fn hovered_explicit_lane(&self, hovered_entity: Option<HoveredEntity>) -> Option<Id> {
+        let lane_id = match hovered_entity {
+            Some(
+                HoveredEntity::ArrangePlacement { lane_id, .. }
+                | HoveredEntity::ArrangeLane { lane_id },
+            ) => Some(lane_id),
+            Some(HoveredEntity::OrbitPlacement(at)) => Some(at.lane),
+            _ => None,
+        }?;
+        self.lane(lane_id).map(|l| l.id)
+    }
+
+    fn execute_hover_mute_or_bypass(&mut self, repeat: bool) -> Option<Result<Outcome>> {
+        if repeat {
+            return Some(Ok(Outcome::default()));
+        }
+        let hovered_entity = self.hovered_context().and_then(|h| h.entity);
+        if let Some(HoveredEntity::Effect { device_id, .. }) = hovered_entity {
+            return Some(self.toggle_effect_bypass(device_id));
+        }
+        if let Some(HoveredEntity::RackModule {
+            rack_id,
+            zone_id,
+            module_id,
+            ..
+        }) = hovered_entity
+        {
+            if let Some((bypassed, bypassable)) = self.voice_patch(rack_id).and_then(|p| {
+                let m = p.zone(zone_id)?.module(module_id)?;
+                Some((m.bypassed, m.kind.tag().is_bypassable()))
+            }) {
+                if bypassable {
+                    return Some(
+                        self.apply_rack_set_module_bypass(rack_id, zone_id, module_id, !bypassed),
+                    );
+                }
+                let rack = RackRef::Rack(rack_id);
+                return Some(self.switch_rack(rack, MixFlag::Mute, SwitchIntent::Toggle));
+            }
+        }
+        if let Some(HoveredEntity::RackZone {
+            rack_id, zone_id, ..
+        }) = hovered_entity
+        {
+            if let Some(muted) = self
+                .voice_patch(rack_id)
+                .and_then(|p| p.zone(zone_id))
+                .map(|z| z.muted)
+            {
+                return Some(self.apply_rack_set_zone_muted(rack_id, zone_id, !muted));
+            }
+        }
+        self.sync_hovered_selection_for_action()?;
+        if let Some(lane) = self.hovered_explicit_lane(hovered_entity) {
+            return Some(self.switch_lane(lane, MixFlag::Mute, SwitchIntent::Toggle));
+        }
+        let scope = self.normal_scope();
+        match scope {
+            NormalScope::Bank if !self.bank_target_is_material() => {
+                Some(self.bank_parts_toggle_flag(MixFlag::Mute))
+            }
+            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
+                let lane = self.selected_lane()?;
+                Some(self.switch_lane(lane, MixFlag::Mute, SwitchIntent::Toggle))
+            }
+            NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
+                let Detail::Effect(id) = self.detail() else {
+                    return None;
+                };
+                Some(self.toggle_effect_bypass(id))
+            }
+            NormalScope::DetailRackBus => {
+                if let Some(ControlTarget::Effect(device)) =
+                    self.selected_control().map(|c| c.target)
+                {
+                    return Some(self.toggle_effect_bypass(device));
+                }
+                let Detail::Rack(rack) = self.detail() else {
+                    return None;
+                };
+                Some(self.switch_rack(rack, MixFlag::Mute, SwitchIntent::Toggle))
+            }
+            NormalScope::Mixer => {
+                self.clamp_mixer_slot();
+                if let MixerSlot::Insert(idx) = self.mixer_ui().slot() {
+                    if let Some(device) = self.mixer_focused_insert(idx) {
+                        return Some(self.toggle_effect_bypass(device));
+                    }
+                }
+                let rack = self.selected_rack();
+                Some(self.switch_rack(rack, MixFlag::Mute, SwitchIntent::Toggle))
+            }
+            NormalScope::PatternDerived | NormalScope::GraphComposition => {
+                if let Some(node) = self.selected_node_object() {
+                    if matches!(node.body, NodeBody::Apply { .. }) {
+                        let id = node.id;
+                        let bypassed = node.body.is_bypassed();
+                        return Some(self.apply_set_node_bypass(id, !bypassed));
+                    }
+                }
+                None
+            }
+            NormalScope::DevicesMidi => {
+                if self.midi().cursor() == crate::midi::MidiDeckRow::Pickup.index() {
+                    Some(Ok(self.set_midi_pickup_choice(!self.config().midi_pickup)))
+                } else {
+                    self.toggle_focused_midi_mapping_invert();
+                    Some(Ok(Outcome::default()))
+                }
+            }
+            NormalScope::Macros => self.invert_macro_focused(),
+            NormalScope::DetailRackPanel
+            | NormalScope::DetailRackPatchbay
+            | NormalScope::DetailRackZones => {
+                if let Some(rack_id) = self.detail_voice_rack_id() {
+                    if self.rack_ui().tab == RackTab::Panel {
+                        if let Some(ctrl) = self.selected_control() {
+                            if let ControlTarget::Effect(device) = ctrl.target {
+                                return Some(self.toggle_effect_bypass(device));
+                            }
+                            if matches!(ctrl.group, "OUT" | "ROUTING" | "SENDS" | "CHAIN" | "DUCK")
+                            {
+                                let rack = RackRef::Rack(rack_id);
+                                return Some(self.switch_rack(
+                                    rack,
+                                    MixFlag::Mute,
+                                    SwitchIntent::Toggle,
+                                ));
+                            }
+                        }
+                    }
+                    if self.rack_ui().tab == RackTab::Zones || self.rack_ui().kit_grid {
+                        if let Some((zone_id, muted)) = self.voice_patch(rack_id).and_then(|p| {
+                            let idx = self.active_zone_index(rack_id, p);
+                            p.zones.get(idx).map(|z| (z.id, z.muted))
+                        }) {
+                            return Some(self.apply_rack_set_zone_muted(rack_id, zone_id, !muted));
+                        }
+                    } else if let Some((zone_id, module_id, bypassed)) =
+                        self.voice_patch(rack_id).and_then(|p| {
+                            let idx = self.active_zone_index(rack_id, p);
+                            let zone = p.zones.get(idx)?;
+                            let mid = self.rack_ui_for(rack_id).focused_module(zone)?;
+                            let m = zone.module(mid)?;
+                            m.kind
+                                .tag()
+                                .is_bypassable()
+                                .then_some((zone.id, mid, m.bypassed))
+                        })
+                    {
+                        return Some(
+                            self.apply_rack_set_module_bypass(
+                                rack_id, zone_id, module_id, !bypassed,
+                            ),
+                        );
+                    }
+                }
+                let rack = self.active_track_rack()?;
+                Some(self.switch_rack(rack, MixFlag::Mute, SwitchIntent::Toggle))
+            }
+            _ => {
+                let rack = self.active_track_rack()?;
+                Some(self.switch_rack(rack, MixFlag::Mute, SwitchIntent::Toggle))
+            }
+        }
+    }
+
+    fn execute_hover_solo(&mut self) -> Option<Result<Outcome>> {
+        let hovered_entity = self.hovered_context().and_then(|h| h.entity);
+        if let Some(HoveredEntity::RackZone {
+            rack_id, zone_id, ..
+        }) = hovered_entity
+        {
+            if let Some(solo) = self
+                .voice_patch(rack_id)
+                .and_then(|p| p.zone(zone_id))
+                .map(|z| z.solo)
+            {
+                return Some(self.apply_rack_set_zone_solo(rack_id, zone_id, !solo));
+            }
+        }
+        if let Some(HoveredEntity::RackModule { rack_id, .. }) = hovered_entity {
+            if self.rack(rack_id).is_some() {
+                let rack = RackRef::Rack(rack_id);
+                return Some(self.switch_rack(rack, MixFlag::Solo, SwitchIntent::Toggle));
+            }
+        }
+        self.sync_hovered_selection_for_action()?;
+        if let Some(lane) = self.hovered_explicit_lane(hovered_entity) {
+            return Some(self.switch_lane(lane, MixFlag::Solo, SwitchIntent::Toggle));
+        }
+        let scope = self.normal_scope();
+        match scope {
+            NormalScope::Bank if !self.bank_target_is_material() => {
+                Some(self.bank_parts_toggle_flag(MixFlag::Solo))
+            }
+            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
+                let lane = self.selected_lane()?;
+                Some(self.switch_lane(lane, MixFlag::Solo, SwitchIntent::Toggle))
+            }
+            NormalScope::Mixer => {
+                let rack = self.selected_rack();
+                Some(self.switch_rack(rack, MixFlag::Solo, SwitchIntent::Toggle))
+            }
+            NormalScope::DetailRackBus => {
+                let Detail::Rack(rack) = self.detail() else {
+                    return None;
+                };
+                Some(self.switch_rack(rack, MixFlag::Solo, SwitchIntent::Toggle))
+            }
+            NormalScope::DetailRackPanel
+            | NormalScope::DetailRackPatchbay
+            | NormalScope::DetailRackZones => {
+                if let Some(rack_id) = self.detail_voice_rack_id() {
+                    if self.rack_ui().tab == RackTab::Zones || self.rack_ui().kit_grid {
+                        if let Some((zone_id, solo)) = self.voice_patch(rack_id).and_then(|p| {
+                            let idx = self.active_zone_index(rack_id, p);
+                            p.zones.get(idx).map(|z| (z.id, z.solo))
+                        }) {
+                            return Some(self.apply_rack_set_zone_solo(rack_id, zone_id, !solo));
+                        }
+                    }
+                }
+                let rack = self.active_track_rack()?;
+                Some(self.switch_rack(rack, MixFlag::Solo, SwitchIntent::Toggle))
+            }
+            _ => {
+                let rack = self.active_track_rack()?;
+                Some(self.switch_rack(rack, MixFlag::Solo, SwitchIntent::Toggle))
+            }
+        }
+    }
+
+    fn execute_hover_exact_value(&mut self) -> Option<Result<Outcome>> {
+        let hovered_param = self.hovered_context().and_then(|h| h.param);
+        let hovered_entity = self.hovered_context().and_then(|h| h.entity);
+        self.sync_hovered_selection_for_action()?;
+
+        if let Some(address) = hovered_param {
+            if let ParamRef::Effect {
+                device,
+                param: EffectParam::EnvPattern,
+            } = address
+            {
+                return Some(self.open_groove_browser_for(device));
+            }
+            return Some(self.begin_param_value_input(address, String::new()));
+        }
+
+        let scope = self.normal_scope();
+        match scope {
+            NormalScope::Macros => Some(self.activate_macro_focused()),
+            NormalScope::PatternValues => Some(self.begin_value_input()),
+            NormalScope::PatternNotes => {
+                if let Some(node_id) = self.selected_node() {
+                    if self
+                        .notes_at_step_for_edit(self.cursor())
+                        .is_ok_and(|ev| !ev.is_empty())
+                    {
+                        return Some(self.begin_note_sculpt_value_input(
+                            node_id,
+                            self.cursor(),
+                            crate::radial::NoteSculptField::Velocity,
+                        ));
+                    }
+                }
+                Some(self.edit_selected_node())
+            }
+            NormalScope::PatternRhythm
+            | NormalScope::PatternDerived
+            | NormalScope::PatternGenerator => Some(self.edit_selected_node()),
+            NormalScope::Bank => {
+                if self.bank_target_is_material() {
+                    Some(self.edit_selected_node())
+                } else {
+                    Some(self.bank_parts_edit_part())
+                }
+            }
+            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
+                if matches!(hovered_entity, Some(HoveredEntity::ArrangeSection { .. })) {
+                    return Some(self.edit_arrange_target());
+                }
+                if let Some(pid) = self.selected_placement() {
+                    return Some(self.begin_placement_start_value_input(pid, String::new()));
+                }
+                Some(self.edit_arrange_target())
+            }
+            NormalScope::Sample => {
+                Some(self.begin_sample_toolbar_value_input(self.sample_ui().toolbar_field()))
+            }
+            NormalScope::DevicesAudio => Some(self.activate_audio_deck_row()),
+            NormalScope::DevicesMidi => Some(self.activate_midi_deck_row()),
+            NormalScope::GraphSignal => Some(self.edit_signal_graph_cable()),
+            NormalScope::GraphComposition => self.comp_graph_edit_node(),
+            NormalScope::DetailRackPatchbay => {
+                let id = self.detail_voice_rack_id()?;
+                self.rack_patchbay_edit_cable_amount(id)
+            }
+            _ => Some(self.open_current()),
+        }
+    }
+
+    fn execute_hover_reset_default(&mut self) -> Option<Result<Outcome>> {
+        let hovered_param = self.hovered_context().and_then(|h| h.param);
+        self.sync_hovered_selection_for_action()?;
+
+        if let Some(address) = hovered_param {
+            return Some(self.reset_param_default(address));
+        }
+
+        let scope = self.normal_scope();
+        match scope {
+            NormalScope::Mixer => {
+                self.clamp_mixer_slot();
+                match self.mixer_ui().slot() {
+                    MixerSlot::Fader => Some(self.reset_param_default(ParamRef::Out {
+                        rack: self.selected_rack(),
+                        param: OutParam::Gain,
+                    })),
+                    MixerSlot::Pan => Some(self.reset_param_default(ParamRef::Out {
+                        rack: self.selected_rack(),
+                        param: OutParam::Pan,
+                    })),
+                    MixerSlot::Send(idx) => {
+                        let (rack_id, target) = self.mixer_focused_send(idx)?;
+                        Some(self.reset_param_default(ParamRef::Send {
+                            rack: RackRef::Rack(rack_id),
+                            target,
+                        }))
+                    }
+                    MixerSlot::Insert(idx) => {
+                        let device = self.mixer_focused_insert(idx)?;
+                        Some(self.apply_set_effect_bypass(device, false))
+                    }
+                    MixerSlot::Duck(idx) => {
+                        let id = self.mixer_focused_duck(idx)?;
+                        Some(self.reset_duck_depth(id))
+                    }
+                    MixerSlot::Output => {
+                        let RackRef::Rack(id) = self.selected_rack() else {
+                            return None;
+                        };
+                        Some(self.apply_set_rack_output(id, RackRef::Master))
+                    }
+                }
+            }
+            NormalScope::Macros
+            | NormalScope::Sample
+            | NormalScope::DevicesAudio
+            | NormalScope::DevicesMidi
+            | NormalScope::DetailRackPatchbay => Some(self.handle_reset_focused()),
+            s if keymap::ScopeSet::ObjectDeck.matches(s) => Some(self.handle_reset_focused()),
+            NormalScope::PatternValues => Some(self.delete_value_point()),
+            NormalScope::PatternNotes
+                if matches!(self.scope(), EditScope::Placement(_))
+                    || self
+                        .selected_node()
+                        .and_then(|id| self.node(id))
+                        .is_some_and(|n| matches!(n.body, NodeBody::Variation { .. })) =>
+            {
+                Some(self.clear_placement_step_exception())
+            }
+            _ => {
+                self.zoom_view_reset();
+                None
+            }
+        }
+    }
+
+    fn execute_hover_rename_or_properties(&mut self) -> Option<Result<Outcome>> {
+        self.sync_hovered_selection_for_action()?;
+        let hovered = match self.hovered_context().and_then(|h| h.entity) {
+            Some(HoveredEntity::ArrangeLane { lane_id }) => Some(EntityRef::Lane(lane_id)),
+            Some(HoveredEntity::ArrangeSection { instance_id }) => self
+                .project()
+                .instance(instance_id)
+                .map(|visit| EntityRef::Section(visit.section)),
+            Some(HoveredEntity::RackZone {
+                rack_id, zone_id, ..
+            }) => Some(EntityRef::Zone {
+                rack: rack_id,
+                zone: zone_id,
+            }),
+            Some(HoveredEntity::RackModule {
+                rack_id,
+                zone_id,
+                module_id,
+                ..
+            }) => Some(EntityRef::Module {
+                rack: rack_id,
+                zone: zone_id,
+                module: module_id,
+            }),
+            Some(HoveredEntity::Effect { device_id, .. }) => Some(EntityRef::Effect(device_id)),
+            Some(HoveredEntity::MacroSlot { index, .. }) => Some(EntityRef::Macro(index)),
+            Some(HoveredEntity::PatternSource { node_id }) => Some(EntityRef::Node(node_id)),
+            Some(HoveredEntity::BankMaterial { index }) => self
+                .visible_nodes()
+                .get(index)
+                .map(|node| EntityRef::Node(node.id)),
+            _ => None,
+        };
+        if let Some(entity) = hovered {
+            return Some(self.begin_rename_entity(entity));
+        }
+        let scope = self.normal_scope();
+        match scope {
+            NormalScope::DetailRackPanel
+            | NormalScope::DetailRackPatchbay
+            | NormalScope::DetailRackZones => {
+                let id = self.detail_voice_rack_id()?;
+                Some(self.rename_focused_rack_item(id))
+            }
+            NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
+                let Detail::Effect(id) = self.detail() else {
+                    return None;
+                };
+                Some(self.begin_rename_entity(EntityRef::Effect(id)))
+            }
+            NormalScope::DetailRackBus => Some(self.rename_bus_rack_target()),
+            NormalScope::Mixer => Some(self.rename_mixer_target()),
+            NormalScope::Macros => {
+                let slot = self.macro_ui().slot();
+                Some(self.begin_rename_entity(EntityRef::Macro(slot)))
+            }
+            NormalScope::Sample => {
+                let (inst, zone, module) = self.focused_sample_target()?;
+                Some(self.begin_rename_active_slice(inst, zone, module))
+            }
+            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
+                Some(self.edit_arrange_target())
+            }
+            NormalScope::PatternNotes
+            | NormalScope::PatternValues
+            | NormalScope::PatternRhythm
+            | NormalScope::PatternDerived
+            | NormalScope::PatternGenerator => Some(self.edit_selected_node()),
+            NormalScope::Bank => {
+                if self.bank_target_is_material() {
+                    Some(self.edit_selected_node())
+                } else {
+                    Some(self.bank_parts_edit_part())
+                }
+            }
+            NormalScope::GraphSignal => self.signal_graph_route_output(),
+            NormalScope::GraphComposition => self.comp_graph_edit_node(),
+            NormalScope::DevicesAudio => Some(self.apply_rescan_audio()),
+            NormalScope::DevicesMidi => Some(Ok(self.rescan_midi_ports())),
+            _ => {
+                self.open_song_properties(song_props::SongPropRow::Title, false);
+                Some(Ok(Outcome::default()))
+            }
+        }
+    }
+
+    fn execute_hover_audition(&mut self) -> Option<Result<Outcome>> {
+        self.sync_hovered_selection_for_action()?;
+        if self.is_any_auditioning() {
+            return Some(self.stop_audition());
+        }
+        let scope = self.normal_scope();
+        match scope {
+            NormalScope::DetailRackPanel
+            | NormalScope::DetailRackPatchbay
+            | NormalScope::DetailRackZones => {
+                let id = self.detail_voice_rack_id()?;
+                Some(self.audition_rack_preview(id))
+            }
+            NormalScope::Sample => {
+                let (inst, zone, module) = self.focused_sample_target()?;
+                Some(self.audition_active_sample_slice(inst, zone, module))
+            }
+            NormalScope::Bank => {
+                if self.bank_target_is_material() {
+                    Some(self.audition_selected_node())
+                } else {
+                    Some(self.bank_parts_audition_part())
+                }
+            }
+            NormalScope::PatternNotes
+            | NormalScope::PatternValues
+            | NormalScope::PatternRhythm
+            | NormalScope::PatternDerived
+            | NormalScope::PatternGenerator => Some(self.audition_selected_node()),
+            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
+                if let Some(pid) = self.selected_placement() {
+                    Some(self.placement_audition(pid))
+                } else {
+                    self.selected_lane().map(|lid| self.lane_audition(lid))
+                }
+            }
+            _ => {
+                let rack_id = self.active_voice_rack_id()?;
+                Some(self.audition_rack_preview(rack_id))
+            }
+        }
+    }
+
+    fn execute_hover_duplicate_or_derive(&mut self, derive: bool) -> Option<Result<Outcome>> {
+        self.sync_hovered_selection_for_action()?;
+        let scope = self.normal_scope();
+        match scope {
+            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
+                if !derive && self.arrange_selection().has_placements() {
+                    return Some(self.duplicate_arrange_multi_selection());
+                }
+                Some(self.duplicate_selected_placement())
+            }
+            NormalScope::PatternNotes
+            | NormalScope::PatternValues
+            | NormalScope::PatternRhythm
+            | NormalScope::PatternDerived
+            | NormalScope::PatternGenerator => {
+                if !derive && self.has_pattern_multi_selection() {
+                    return Some(self.duplicate_pattern_multi_selection());
+                }
+                if derive {
+                    Some(self.begin_authoring(Draft::derive(self.selected_node())))
+                } else {
+                    Some(StudioCommand::ForkNode.execute(self))
+                }
+            }
+            NormalScope::Bank if self.bank_target_is_material() => {
+                if derive {
+                    Some(self.begin_authoring(Draft::derive(self.selected_node())))
+                } else {
+                    Some(StudioCommand::ForkNode.execute(self))
+                }
+            }
+            NormalScope::DetailRackZones => {
+                let id = self.detail_voice_rack_id()?;
+                Some(self.apply_zone_duplicate(Some(id), None))
+            }
+            NormalScope::DetailRackPatchbay => {
+                let id = self.detail_voice_rack_id()?;
+                self.rack_patchbay_connect(id)
+            }
+            NormalScope::DetailFilterEffect => Some(self.fork_active_filter_groove()),
+            _ => None,
+        }
+    }
+
+    fn execute_hover_delete_container(&mut self) -> Option<Result<Outcome>> {
+        self.sync_hovered_selection_for_action()?;
+        let scope = self.normal_scope();
+        match scope {
+            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
+                Some(self.delete_arrange_target())
+            }
+            NormalScope::PatternNotes
+            | NormalScope::PatternValues
+            | NormalScope::PatternRhythm
+            | NormalScope::PatternDerived
+            | NormalScope::PatternGenerator => {
+                let id = self.selected_node()?;
+                Some(self.request_delete_node(id))
+            }
+            NormalScope::Bank => {
+                if self.bank_target_is_material() {
+                    let id = self.selected_node()?;
+                    Some(self.request_delete_node(id))
+                } else {
+                    Some(self.bank_parts_drop_part())
+                }
+            }
+            NormalScope::Mixer
+            | NormalScope::DetailRackBus
+            | NormalScope::DetailRackPanel
+            | NormalScope::DetailRackPatchbay
+            | NormalScope::DetailRackZones => Some(self.delete_focused_rack()),
+            NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
+                let Detail::Effect(id) = self.detail() else {
+                    return None;
+                };
+                Some(self.request_delete_effect(id))
+            }
+            NormalScope::Take => Some(self.request_discard_take()),
+            NormalScope::Macros => {
+                let slot = self.macro_ui().slot();
+                Some(self.apply_clear_macro(slot))
+            }
+            NormalScope::Sample => {
+                let (inst, zone, module) = self.focused_sample_target()?;
+                Some(self.clear_sample_slices(inst, zone, module))
+            }
+            NormalScope::DevicesMidi => {
+                self.request_clear_midi_mappings();
+                Some(Ok(Outcome::default()))
+            }
+            NormalScope::GraphSignal => self.signal_graph_unlink_all(),
+            _ => None,
+        }
+    }
+
+    fn execute_hover_compose_or_create(&mut self) -> Option<Result<Outcome>> {
+        self.sync_hovered_selection_for_action()?;
+        let scope = self.normal_scope();
+        match scope {
+            NormalScope::PatternNotes => Some(self.toggle_phrase_bloom_halo(None)),
+            NormalScope::DetailRackPanel | NormalScope::DetailRackPatchbay => {
+                let id = self.detail_voice_rack_id()?;
+                Some(self.open_rack_add_module_picker(id))
+            }
+            NormalScope::DetailRackZones => {
+                let id = self.detail_voice_rack_id()?;
+                Some(self.open_rack_add_zone_picker(id))
+            }
+            NormalScope::Mixer | NormalScope::DetailRackBus => {
+                let rack = match self.detail() {
+                    Detail::Rack(r) if self.deck_focused() => r,
+                    _ => self.selected_rack(),
+                };
+                Some(self.open_mixer_add_picker(rack))
+            }
+            NormalScope::Bank if !self.bank_target_is_material() => Some(self.bank_parts_add()),
+            NormalScope::Bank => {
+                let origin = self
+                    .hovered_context()
+                    .map_or(RadialOrigin::Keyboard, |hover| RadialOrigin::Pointer {
+                        x: hover.cursor_pos[0],
+                        y: hover.cursor_pos[1],
+                    });
+                self.open_radial(RadialTarget::NewMaterial { tile: None }, origin);
+                Some(Ok(Outcome::default()))
+            }
+            NormalScope::ArrangePlacements if self.project().lanes.is_empty() => {
+                Some(self.quick_add_lane())
+            }
+            NormalScope::Macros => {
+                self.clamp_macro_binding_cursor();
+                let slot = self.macro_ui().slot();
+                Some(self.open_macro_bind_picker(slot))
+            }
+            NormalScope::GraphSignal => Some(self.open_graph_add_picker()),
+            NormalScope::GraphComposition => self.comp_graph_add_transform(),
+            NormalScope::DevicesMidi => Some(self.open_midi_add_mapping_picker()),
+            NormalScope::Sample => {
+                let (inst, zone, module) = self.focused_sample_target()?;
+                Some(self.split_sample_at_cursor(inst, zone, module))
+            }
+            _ => Some(self.begin_create()),
+        }
+    }
+
+    fn execute_hover_activate_or_open(
+        &mut self,
+        modifiers: KeyModifiers,
+    ) -> Option<Result<Outcome>> {
+        self.sync_hovered_selection_for_action()?;
+        let scope = self.normal_scope();
+        match scope {
+            NormalScope::Take => Some(self.keep_take_selection()),
+            NormalScope::GraphSignal | NormalScope::GraphComposition => {
+                let target = self.focused_graph_entity()?;
+                Some(self.open_graph_target(target))
+            }
+            NormalScope::DevicesAudio => Some(self.activate_audio_deck_row()),
+            NormalScope::DevicesMidi => Some(self.activate_midi_deck_row()),
+            NormalScope::Macros => Some(self.activate_macro_focused()),
+            NormalScope::Bank if !self.bank_target_is_material() => {
+                Some(self.bank_parts_launch(modifiers.contains(KeyModifiers::SHIFT)))
+            }
+            NormalScope::Sample => {
+                let (inst, zone, module) = self.focused_sample_target()?;
+                Some(self.handle_sample_deck_enter(inst, zone, module))
+            }
+            NormalScope::DetailRackPatchbay => {
+                let id = self.detail_voice_rack_id()?;
+                self.rack_patchbay_enter(id)
+            }
+            _ => Some(self.open_current()),
+        }
+    }
+
+    pub(crate) fn toggle_effect_bypass(&mut self, device: Id) -> Result<Outcome> {
+        let bypassed = !self.effect(device).context("Effect missing")?.1.bypassed;
+        self.apply_set_effect_bypass(device, bypassed)
+    }
+
+    pub(super) fn edit_selected_node(&mut self) -> Result<Outcome> {
+        if self.focused_deck_kind() == Some(DeckKind::Pattern) {
+            self.lenses()
+                .material_state()
+                .edit_scope
+                .ensure_stage_editable()?;
+        }
+        let id = self.selected_node().context("Select a node to edit")?;
+        self.begin_authoring(Draft::edit(self.project(), id)?)
+    }
+
+    fn audition_selected_node(&mut self) -> Result<Outcome> {
+        self.start_audition(self.selected_node().context("Select a note node")?, None)
+    }
+    pub(super) fn edit_arrange_target(&mut self) -> Result<Outcome> {
+        if let Some(sec) = self.section_at_cursor() {
+            return self.begin_workflow(WorkflowKind::EditSection(sec.section));
+        }
+        if let Some(lane_id) = self.selected_lane() {
+            return self.begin_rename_entity(EntityRef::Lane(lane_id));
+        }
+        bail!("No section or lane selected to edit");
+    }
+
+    fn delete_arrange_target(&mut self) -> Result<Outcome> {
+        if let Some(sec) = self.section_at_cursor() {
+            return self.request_delete_section(sec.section);
+        }
+        if let Some(lane_id) = self.selected_lane() {
+            return self.request_delete_lane(lane_id);
+        }
+        bail!("No section or lane selected to delete");
+    }
+
+    fn rename_mixer_target(&mut self) -> Result<Outcome> {
+        self.clamp_mixer_slot();
+        match self.mixer_ui().slot() {
+            MixerSlot::Insert(idx) => {
+                if let Some(device) = self.mixer_focused_insert(idx) {
+                    return self.begin_rename_entity(EntityRef::Effect(device));
+                }
+            }
+            MixerSlot::Duck(idx) => {
+                if let Some(id) = self.mixer_focused_duck(idx) {
+                    return self.begin_workflow(WorkflowKind::EditDuck(id));
+                }
+            }
+            _ => {}
+        }
+        let RackRef::Rack(id) = self.selected_rack() else {
+            bail!("Master Rack cannot be renamed");
+        };
+        self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(id)))
+    }
+
+    fn rename_bus_rack_target(&mut self) -> Result<Outcome> {
+        if let Some(rack) = self.detail_rack() {
+            if let RackChainFocus::Modulator(modulator) = self.rack_chain_focus(rack) {
+                return self.begin_rename_entity(EntityRef::RackMod { rack, modulator });
+            }
+        }
+        if let Some(ctrl) = self.control_descriptors().get(self.control_cursor()) {
+            match ctrl.target {
+                ControlTarget::Effect(device) => {
+                    return self.begin_rename_entity(EntityRef::Effect(device));
+                }
+                ControlTarget::Duck { id, .. } => {
+                    return self.begin_workflow(WorkflowKind::EditDuck(id));
+                }
+                _ => {}
+            }
+        }
+        let Detail::Rack(RackRef::Rack(id)) = self.detail() else {
+            bail!("Master Rack cannot be renamed");
+        };
+        self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(id)))
+    }
+
+    fn delete_focused_rack(&mut self) -> Result<Outcome> {
+        let rack = match self.detail() {
+            Detail::Rack(r) if self.deck_focused() => r,
+            _ => self.selected_rack(),
+        };
+        let RackRef::Rack(id) = rack else {
+            bail!("Master Rack cannot be deleted");
+        };
+        self.request_delete_rack(id)
+    }
+
+    pub(crate) fn execute_delete_or_unlink(
+        &mut self,
+        scope: NormalScope,
+    ) -> Option<Result<Outcome>> {
+        match scope {
+            NormalScope::Take => {
+                self.take_clear_marks();
+                Some(Ok(Outcome::default()))
+            }
+            NormalScope::GraphSignal => self.signal_graph_unlink_cable(),
+            NormalScope::GraphComposition => self.comp_graph_remove_transform(),
+            NormalScope::DevicesAudio => None,
+            NormalScope::DevicesMidi => {
+                self.delete_focused_midi_mapping();
+                Some(Ok(Outcome::default()))
+            }
+            NormalScope::Macros => Some(self.delete_or_clear_macro_focused()),
+            NormalScope::Bank => {
+                if self.bank_target_is_material() {
+                    let id = self.selected_node()?;
+                    Some(self.request_delete_node(id))
+                } else {
+                    Some(self.bank_parts_release_lane())
+                }
+            }
+            NormalScope::Sample => {
+                let (inst, zone, module) = self.focused_sample_target()?;
+                Some(self.delete_sample_slice_at_cursor(inst, zone, module))
+            }
+            NormalScope::DetailRackPanel => {
+                if let Some(result) = self.unlink_focused_control_link() {
+                    return Some(result);
+                }
+                let id = self.detail_voice_rack_id()?;
+                Some(self.delete_focused_panel_module(id))
+            }
+            NormalScope::DetailRackPatchbay => {
+                let id = self.detail_voice_rack_id()?;
+                self.rack_patchbay_delete_focused(id)
+            }
+            NormalScope::DetailRackZones => {
+                if let Some(result) = self.unlink_focused_control_link() {
+                    return Some(result);
+                }
+                let id = self.detail_voice_rack_id()?;
+                Some(self.delete_active_rack_zone(id))
+            }
+            NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
+                if let Some(result) = self.unlink_focused_control_link() {
+                    return Some(result);
+                }
+                self.set_status(
+                    self.delete_container_status("Choose Bypass to silence this effect", "effect"),
+                );
+                Some(Ok(Outcome::default()))
+            }
+            NormalScope::DetailRackBus => {
+                if let Some(result) = self.unlink_focused_control_link() {
+                    return Some(result);
+                }
+                if let Some(ctrl) = self
+                    .control_descriptors()
+                    .get(self.control_cursor())
+                    .cloned()
+                {
+                    match ctrl.target {
+                        ControlTarget::Effect(device) => {
+                            return Some(self.apply_delete_effect(device));
+                        }
+                        ControlTarget::Param(ParamRef::Send {
+                            rack: RackRef::Rack(rack_id),
+                            target,
+                        }) => {
+                            return Some(self.apply_set_rack_send(rack_id, target, None));
+                        }
+                        ControlTarget::Duck { id, .. } => {
+                            return Some(self.apply_delete_duck(id));
+                        }
+                        _ => {}
+                    }
+                }
+                None
+            }
+            NormalScope::Mixer => {
+                self.clamp_mixer_slot();
+                match self.mixer_ui().slot() {
+                    MixerSlot::Insert(idx) => {
+                        if let Some(device) = self.mixer_focused_insert(idx) {
+                            let res = self.apply_delete_effect(device);
+                            self.clamp_mixer_slot();
+                            return Some(res);
+                        }
+                    }
+                    MixerSlot::Send(idx) => {
+                        if let Some((rack_id, target)) = self.mixer_focused_send(idx) {
+                            let res = self.apply_set_rack_send(rack_id, target, None);
+                            self.clamp_mixer_slot();
+                            return Some(res);
+                        }
+                    }
+                    MixerSlot::Duck(idx) => {
+                        if let Some(id) = self.mixer_focused_duck(idx) {
+                            let res = self.apply_delete_duck(id);
+                            self.clamp_mixer_slot();
+                            return Some(res);
+                        }
+                    }
+                    MixerSlot::Fader | MixerSlot::Pan | MixerSlot::Output => {
+                        self.set_status(self.delete_container_status(
+                            "Select an insert, send or duck to remove it",
+                            "rack",
+                        ));
+                    }
+                }
+                Some(Ok(Outcome::default()))
+            }
+            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
+                if self.arrange_selection().has_placements() {
+                    return Some(self.delete_arrange_multi_selection());
+                }
+                if let Some(lane) = self.selected_lane() {
+                    if self.live().lane_state(lane).is_some()
+                        || self.live().pending_for_lane(lane).next().is_some()
+                        || self.staged_launch_on_lane(lane).is_some()
+                    {
+                        return Some(self.release_lane(lane, None));
+                    }
+                }
+                self.selected_placement()
+                    .map(|id| self.delete_placement(id))
+            }
+            NormalScope::PatternValues => {
+                if self.has_pattern_multi_selection() {
+                    return Some(self.delete_pattern_multi_selection());
+                }
+                Some(self.delete_value_point())
+            }
+            NormalScope::PatternNotes => {
+                if self.has_pattern_multi_selection() {
+                    return Some(self.delete_pattern_multi_selection());
+                }
+                Some(self.delete_selected_voice())
+            }
+            NormalScope::PatternDerived => {
+                self.set_status("Derived node · choose a source to edit");
+                Some(Ok(Outcome::default()))
+            }
+            NormalScope::PatternRhythm | NormalScope::PatternGenerator => {
+                if self.has_pattern_multi_selection() {
+                    return Some(self.delete_pattern_multi_selection());
+                }
+                Some(self.toggle_material())
+            }
+            _ => {
+                if self.deck_focused() {
+                    return self.unlink_focused_control_link();
+                }
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::Project;
+    use cadence_core::mixer::{EffectKind, RackRef};
+    use std::collections::HashSet;
+
+    #[test]
+    fn rename_prefers_the_hovered_lane_to_the_section_at_the_cursor() {
+        let mut app = App::new_in_memory(Project::demo(), "rename.json".into()).unwrap();
+        app.open_deck(DeckKind::Arrange).unwrap();
+        let lane_id = app.project().lanes[0].id;
+        let sections = app.project().sections.clone();
+        app.set_hovered_context(Some(crate::pointer::HoveredContext {
+            cursor_pos: [0.0, 0.0],
+            tile: app.layout().find_kind(DeckKind::Arrange),
+            deck: Some(DeckKind::Arrange),
+            entity: Some(HoveredEntity::ArrangeLane { lane_id }),
+            param: None,
+            radial_target: None,
+        }));
+        app.press_keys(["r"]).unwrap();
+        assert_eq!(app.value_input_view().unwrap().title, "RENAME · Lane");
+        app.press_keys([KeyStep::text("Lead take"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(app.lane(lane_id).unwrap().name, "Lead take");
+        assert_eq!(app.project().sections, sections);
+    }
+
+    #[test]
+    fn learn_key_prefers_the_hovered_parameter_and_rejects_key_repeat() {
+        let mut app = App::new_in_memory(Project::demo(), "learn.json".into()).unwrap();
+        let hovered = ParamRef::Song {
+            slot: ConductorSlotParam::Tempo,
+        };
+        app.set_hovered_context(Some(crate::pointer::HoveredContext {
+            cursor_pos: [0.0, 0.0],
+            tile: None,
+            deck: None,
+            entity: None,
+            param: Some(hovered),
+            radial_target: None,
+        }));
+        app.press_keys(["m"]).unwrap();
+        assert!(app.is_param_learning(hovered));
+        let mut repeat = KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE);
+        repeat.kind = KeyEventKind::Repeat;
+        app.handle_key(repeat).unwrap();
+        assert!(app.is_param_learning(hovered));
+        app.press_keys(["M"]).unwrap();
+        assert!(app.midi().learn_target().is_none());
+
+        app.set_hovered_context(None);
+        app.open_deck(DeckKind::Macros).unwrap();
+        app.press_keys(["m"]).unwrap();
+        assert!(app.is_macro_learning(0));
+        app.press_keys(["Esc"]).unwrap();
+        assert!(app.midi().learn_target().is_none());
+    }
+
+    #[test]
+    fn midi_record_palette_action_is_independent_of_audio_and_take_recording() {
+        let mut app = App::new_in_memory(Project::demo(), "midi-record.json".into()).unwrap();
+        let armed = app.takes().armed;
+        for expected in [true, false] {
+            app.open_palette_view("Toggle MIDI Note + CC Recording");
+            app.press_keys(["Enter"]).unwrap();
+            assert_eq!(app.midi().recording(), expected);
+            assert_eq!(app.takes().armed, armed);
+            assert!(!app.recording().is_active());
+        }
+    }
+
+    #[test]
+    fn normal_scope_classifies_all_27_scopes_cleanly() {
+        let mut app = App::new_in_memory(Project::demo(), PathBuf::from("scopes.json")).unwrap();
+
+        app.apply(Action::CreateNode {
+            name: Some("ScopeVal".into()),
+            body: NodeBody::Values {
+                unit: ValueUnit::Normalized,
+                period: 16,
+                mode: ValueMode::Hold,
+                points: vec![
+                    ValuePoint {
+                        step: 0,
+                        value: 0.2,
+                    },
+                    ValuePoint {
+                        step: 8,
+                        value: 0.8,
+                    },
+                ],
+            },
+        })
+        .unwrap();
+        let scope_val = app.selected_node().unwrap();
+        app.apply(Action::CreateNode {
+            name: Some("ScopeRhy".into()),
+            body: NodeBody::Rhythm {
+                steps: (0..16).map(|i| i % 2 == 0).collect(),
+            },
+        })
+        .unwrap();
+        let scope_rhy = app.selected_node().unwrap();
+        app.apply(Action::CreateNode {
+            name: Some("ScopeEuc".into()),
+            body: NodeBody::Euclidean {
+                pulses: 5,
+                steps: 16,
+                rotation: 0,
+            },
+        })
+        .unwrap();
+        let scope_euc = app.selected_node().unwrap();
+        app.apply(Action::CreateRack {
+            name: "ScopeKit".into(),
+            role: RackRole::Voice,
+            sound: Some(workflow::SoundChoice::Template(RackTemplate::Kit)),
+        })
+        .unwrap();
+        let scope_kit = app
+            .project()
+            .racks
+            .iter()
+            .find(|r| r.name == "ScopeKit")
+            .unwrap()
+            .id;
+        app.apply(Action::AddEffect {
+            rack: RackRef::Master,
+            kind: "filter".into(),
+        })
+        .unwrap();
+        app.apply(Action::AddEffect {
+            rack: RackRef::Master,
+            kind: "delay".into(),
+        })
+        .unwrap();
+        let _section_instance_id = app.project().instances[0].id;
+
+        let mut observed = HashSet::new();
+        let mut record = |app: &App, expected: NormalScope| {
+            let actual = app.normal_scope();
+            assert_eq!(
+                actual, expected,
+                "Expected scope {expected:?}, got {actual:?}"
+            );
+            observed.insert(actual);
+        };
+
+        // 1-2. ArrangePlacements & ArrangeEvaluated
+        app.press_keys(["1"]).unwrap();
+        app.editor
+            .workspace
+            .set_score_view(ArrangeView::Placements, None);
+        record(&app, NormalScope::ArrangePlacements);
+        app.editor
+            .workspace
+            .set_score_view(ArrangeView::Overview, None);
+        record(&app, NormalScope::ArrangeEvaluated);
+        app.editor
+            .workspace
+            .set_score_view(ArrangeView::Placements, None);
+
+        // 3-7. All 5 Pattern scopes
+        let motif_id = app
+            .project()
+            .nodes
+            .iter()
+            .find(|n| matches!(n.body, NodeBody::Notes { .. }))
+            .expect("literal notes node")
+            .id;
+        app.apply(Action::SelectNode { node: motif_id }).unwrap();
+        app.press_keys(["2"]).unwrap();
+        record(&app, NormalScope::PatternNotes);
+
+        app.apply(Action::SelectNode { node: scope_val }).unwrap();
+        app.press_keys(["2"]).unwrap();
+        record(&app, NormalScope::PatternValues);
+
+        app.apply(Action::SelectNode { node: scope_rhy }).unwrap();
+        app.press_keys(["2"]).unwrap();
+        record(&app, NormalScope::PatternRhythm);
+
+        let derived_id = app
+            .project()
+            .nodes
+            .iter()
+            .find(|n| matches!(n.body, NodeBody::Apply { .. }))
+            .expect("derived node")
+            .id;
+        app.apply(Action::SelectNode { node: derived_id }).unwrap();
+        app.press_keys(["2"]).unwrap();
+        record(&app, NormalScope::PatternDerived);
+
+        app.apply(Action::SelectNode { node: scope_euc }).unwrap();
+        app.press_keys(["2"]).unwrap();
+        record(&app, NormalScope::PatternGenerator);
+
+        // 8. Mixer
+        app.press_keys(["4"]).unwrap();
+        record(&app, NormalScope::Mixer);
+
+        // 9. Bank
+        app.go_to_deck(layout::Deck::song(layout::DeckKind::Bank))
+            .unwrap();
+        record(&app, NormalScope::Bank);
+
+        // 11. Take
+        app.go_to_deck(layout::Deck::song(layout::DeckKind::Take))
+            .unwrap();
+        record(&app, NormalScope::Take);
+
+        // 12-13. GraphSignal & GraphComposition
+        app.go_to_deck(layout::Deck::song(layout::DeckKind::Graph))
+            .unwrap();
+        app.set_graph_mode(GraphMode::Signal);
+        record(&app, NormalScope::GraphSignal);
+        app.set_graph_mode(GraphMode::Composition);
+        record(&app, NormalScope::GraphComposition);
+
+        // 14. Sample
+        app.open_rack(RackRef::Rack(scope_kit)).unwrap();
+        app.go_to_deck(layout::Deck::song(layout::DeckKind::Sample))
+            .unwrap();
+        record(&app, NormalScope::Sample);
+
+        // 15. Macros
+        app.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))
+            .unwrap();
+        record(&app, NormalScope::Macros);
+
+        // 16-17. DevicesAudio & DevicesMidi
+        app.open_devices_deck(DevicesTab::Audio);
+        record(&app, NormalScope::DevicesAudio);
+        app.open_devices_deck(DevicesTab::Midi);
+        record(&app, NormalScope::DevicesMidi);
+
+        // 18. DetailRackBus
+        app.open_rack(RackRef::Master).unwrap();
+        record(&app, NormalScope::DetailRackBus);
+
+        // 22-23. DetailEffect & DetailFilterEffect
+        let filter_id = app
+            .project()
+            .racks
+            .iter()
+            .flat_map(|r| r.chain.iter())
+            .chain(app.project().master.chain.iter())
+            .find(|d| matches!(d.kind, EffectKind::Filter(_)))
+            .expect("filter effect")
+            .id;
+        let delay_id = app
+            .project()
+            .racks
+            .iter()
+            .flat_map(|r| r.chain.iter())
+            .chain(app.project().master.chain.iter())
+            .find(|d| matches!(d.kind, EffectKind::Delay(_)))
+            .expect("delay effect")
+            .id;
+        app.show_detail(Detail::Effect(delay_id));
+        record(&app, NormalScope::DetailEffect);
+        app.show_detail(Detail::Effect(filter_id));
+        record(&app, NormalScope::DetailFilterEffect);
+
+        // 24-26. DetailRackPanel, DetailRackPatchbay, DetailRackZones
+        let voice_rack_id = app
+            .project()
+            .racks
+            .iter()
+            .find(|r| r.is_voice())
+            .unwrap()
+            .id;
+        app.open_rack(RackRef::Rack(voice_rack_id)).unwrap();
+        app.set_rack_tab(RackTab::Panel);
+        record(&app, NormalScope::DetailRackPanel);
+        app.set_rack_tab(RackTab::Patchbay);
+        record(&app, NormalScope::DetailRackPatchbay);
+        app.set_rack_tab(RackTab::Zones);
+        record(&app, NormalScope::DetailRackZones);
+
+        // Orbit Lens (opened by activating a section)
+        let first_inst = app.project().instances[0].id;
+        app.open_section_detail(first_inst, true);
+        record(&app, NormalScope::Orbit);
+
+        // Global (Output monitor)
+        app.go_to_deck(layout::Deck::song(layout::DeckKind::Output))
+            .unwrap();
+        record(&app, NormalScope::Global);
+
+        assert_eq!(
+            observed.len(),
+            NormalScope::ALL.len(),
+            "Every single NormalScope must be reachable; missing: {:?}",
+            NormalScope::ALL
+                .iter()
+                .filter(|s| !observed.contains(s))
+                .collect::<Vec<_>>()
+        );
+    }
+}

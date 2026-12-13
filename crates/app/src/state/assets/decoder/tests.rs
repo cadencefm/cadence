@@ -5,7 +5,7 @@ use cadence_core::sampler::SampleLibrary;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-fn fixture() -> (tempfile::TempDir, App) {
+fn fixture(worker: Option<BrowserLoader>) -> (tempfile::TempDir, App) {
     let folder = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(folder.path()).unwrap();
     let path = root.join("tone.wav");
@@ -27,12 +27,27 @@ fn fixture() -> (tempfile::TempDir, App) {
     let library = SampleLibrary::from_roots_only(std::slice::from_ref(&root), Some(&project));
     let io = Arc::new(crate::host_io::MemoryHostIo::new(&root));
     io.insert_file(&path, std::fs::read(&path).unwrap());
-    let app = App::with_host_io(
+    let preferences = crate::preferences::Preferences::default();
+    let catalogs = crate::state::PresetSearch::Directories(&[]).discover(
+        io.as_ref(),
+        &project,
+        &root,
+        preferences.get(),
+    );
+    let mut assets = AssetCatalogs::new(
+        library,
+        catalogs,
+        Vec::new(),
+        crate::SampleRoots::Configured(Vec::new()),
+    );
+    assets.decoder.worker = worker;
+    let app = App::with_assets(
         Project::empty(),
         cadence_core::mixer::LiveFlags::default(),
         crate::DocumentPath::Opened(project),
-        library,
+        assets,
         io,
+        preferences,
     )
     .unwrap();
     (folder, app)
@@ -74,9 +89,8 @@ fn assert_failed_without_edit(app: &App, text: &str) {
 
 #[test]
 fn decoder_panic_clears_pending_intents_and_worker_can_load_next_request() {
-    let (_folder, mut app) = fixture();
     let panic_once = AtomicBool::new(true);
-    app.assets.decoder.worker = Some(
+    let (_folder, mut app) = fixture(Some(
         BrowserLoader::with_decoder(move |job| {
             assert!(
                 !panic_once.swap(false, Ordering::Relaxed),
@@ -86,7 +100,7 @@ fn decoder_panic_clears_pending_intents_and_worker_can_load_next_request() {
                 .map_err(|error| format!("{error:#}"))
         })
         .unwrap(),
-    );
+    ));
     app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
     app.press_keys(["A", "Enter"]).unwrap();
     settle(&mut app);
@@ -100,18 +114,17 @@ fn decoder_panic_clears_pending_intents_and_worker_can_load_next_request() {
 
 #[test]
 fn disconnected_submitted_worker_clears_acceptance_and_retry_recreates_worker() {
-    let (_folder, mut app) = fixture();
     let (tx, jobs) = mpsc::sync_channel(1);
     let (results, rx) = mpsc::sync_channel(1);
-    app.assets.decoder.worker = Some(BrowserLoader {
+    let (_folder, mut app) = fixture(Some(BrowserLoader {
         tx,
         rx,
         active: Arc::new(AtomicU64::new(0)),
-    });
+    }));
     app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
     app.press_keys(["A", "Enter"]).unwrap();
     assert!(matches!(
-        app.assets.decoder.selection,
+        app.assets().decoder.selection,
         Selection::Decoding {
             submitted: true,
             ..
@@ -121,7 +134,7 @@ fn disconnected_submitted_worker_clears_acceptance_and_retry_recreates_worker() 
     drop(results);
     app.poll_browser_updates().unwrap();
     assert_failed_without_edit(&app, "disconnected");
-    assert!(app.assets.decoder.worker.is_none());
+    assert!(app.assets().decoder.worker.is_none());
     app.press_keys(["r"]).unwrap();
     settle(&mut app);
     assert!(app.browser_view().unwrap().sample.is_some());
@@ -130,16 +143,15 @@ fn disconnected_submitted_worker_clears_acceptance_and_retry_recreates_worker() 
 
 #[test]
 fn disconnected_enqueue_recovers_when_browser_reopens() {
-    let (_folder, mut app) = fixture();
     let (tx, jobs) = mpsc::sync_channel(1);
     let (results, rx) = mpsc::sync_channel(1);
     drop(jobs);
     drop(results);
-    app.assets.decoder.worker = Some(BrowserLoader {
+    let (_folder, mut app) = fixture(Some(BrowserLoader {
         tx,
         rx,
         active: Arc::new(AtomicU64::new(0)),
-    });
+    }));
     app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
     assert_failed_without_edit(&app, "disconnected");
     app.press_keys(["Esc", "Ctrl+b"]).unwrap();
@@ -150,14 +162,13 @@ fn disconnected_enqueue_recovers_when_browser_reopens() {
 
 #[test]
 fn late_decode_cannot_satisfy_another_request_for_the_same_path() {
-    let (_folder, mut app) = fixture();
     let (tx, jobs) = mpsc::sync_channel(1);
     let (results, rx) = mpsc::sync_channel(1);
-    app.assets.decoder.worker = Some(BrowserLoader {
+    let (_folder, mut app) = fixture(Some(BrowserLoader {
         tx,
         rx,
         active: Arc::new(AtomicU64::new(0)),
-    });
+    }));
     app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
     let obsolete = jobs.try_recv().unwrap();
     app.press_keys(["Enter", "Esc", "Ctrl+b"]).unwrap();
@@ -165,7 +176,7 @@ fn late_decode_cannot_satisfy_another_request_for_the_same_path() {
     assert_eq!(obsolete.path, current.path);
     assert_ne!(obsolete.token, current.token);
     app.press_keys(["A"]).unwrap();
-    let sample = app.io.load_sample_file(&current.path, None).unwrap();
+    let sample = app.host_io().load_sample_file(&current.path, None).unwrap();
     results
         .send(BrowserResult {
             job: obsolete,
@@ -174,7 +185,7 @@ fn late_decode_cannot_satisfy_another_request_for_the_same_path() {
         .unwrap();
     assert!(app.poll_browser_updates().unwrap().audition.is_none());
     assert!(app.browser_busy());
-    assert!(app.assets.prepared_sample().is_none());
+    assert!(app.assets().prepared_sample().is_none());
     app.press_keys(["/", "t", "Enter"]).unwrap();
     results
         .send(BrowserResult {
@@ -183,7 +194,7 @@ fn late_decode_cannot_satisfy_another_request_for_the_same_path() {
         })
         .unwrap();
     assert!(app.poll_browser_updates().unwrap().audition.is_none());
-    assert!(app.assets.prepared_sample().is_some());
+    assert!(app.assets().prepared_sample().is_some());
     assert!(!app.has_pending_or_active_audition());
     assert!(!app.dirty());
 }
@@ -191,7 +202,7 @@ fn late_decode_cannot_satisfy_another_request_for_the_same_path() {
 #[test]
 fn a_query_change_rejects_the_old_sample_hit_even_if_the_file_still_matches() {
     use crate::pointer::SheetOp;
-    let (_folder, mut app) = fixture();
+    let (_folder, mut app) = fixture(None);
     app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
     settle(&mut app);
     let hit = app

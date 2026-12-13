@@ -15,7 +15,7 @@ pub(super) enum BrowserScope {
 
 impl BrowserScope {
     pub(super) fn active(app: &App) -> Option<Self> {
-        match app.overlays.top()? {
+        match app.overlays().top()? {
             ActiveOverlay::Browser(browser) if !browser.input.searching() => Some(Self::Samples),
             ActiveOverlay::PresetBrowser(browser) if !browser.list.searching() => {
                 Some(Self::Presets)
@@ -23,7 +23,7 @@ impl BrowserScope {
             ActiveOverlay::GrooveBrowser(browser) if !browser.list.searching() => {
                 Some(Self::Grooves)
             }
-            ActiveOverlay::Picker(picker) if !picker.searching() && picker.supports_audition() => {
+            ActiveOverlay::Picker(_) if app.picker_supports_audition() => {
                 Some(Self::AuditionPicker)
             }
             ActiveOverlay::FileHub(hub)

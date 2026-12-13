@@ -460,11 +460,16 @@ impl LiveSession {
 mod tests {
     use crate::{Action, App, RadialCommand};
     use cadence_core::config::UserConfig;
-    use cadence_core::live::Change;
-    use cadence_core::material::Project;
+    use cadence_core::material::{Boundary, Launchable, Project};
     use cadence_core::take::{MemoryJournalSink, TakeJournal};
     use std::io::ErrorKind;
     use std::path::Path;
+
+    impl super::LiveSession {
+        pub(crate) fn install_test_journal(&mut self, journal: TakeJournal) {
+            self.takes.start_recording(journal);
+        }
+    }
 
     fn recording_on_full_disk() -> App {
         let mut app = App::new_in_memory(Project::demo(), "song.json".into()).unwrap();
@@ -483,10 +488,10 @@ mod tests {
             app.flags(),
             &[],
             0,
-            Some(app.session.performance().heard_segment()),
+            Some(app.live().heard_segment()),
         )
         .unwrap();
-        app.session.takes.start_recording(journal);
+        app.install_test_journal(journal);
         app.apply(Action::Play { playing: true }).unwrap();
         app.advance(8);
         app
@@ -495,10 +500,16 @@ mod tests {
     #[test]
     fn failed_seal_keeps_every_landed_event_once_until_save_and_rearm() {
         let mut app = recording_on_full_disk();
-        app.session
-            .perf
-            .enqueue(8, Change::ReleaseAll, "release".into());
-        app.session.set_clock(12, 12, true);
+        let lane = &app.project().lanes[0];
+        let entry = Launchable::new(lane.placements[0].node);
+        let label = app.lane_launch_label(lane.id, entry.node);
+        app.apply(Action::Launch {
+            lane: lane.id,
+            entry,
+            at: Some(Boundary::Now),
+        })
+        .unwrap();
+        app.set_unpolled_transport(12, 12, true);
         let before = app.config().clone();
         let visible = app.monitor_visible();
         let error = app
@@ -525,7 +536,7 @@ mod tests {
         assert!(app.apply(Action::Play { playing: true }).is_err());
         assert!(!app.playing());
         assert!(!app.request_quit().quit);
-        app.execute_radial_command(RadialCommand::DiscardTake)
+        app.execute_radial_command(RadialCommand::Studio(crate::StudioCommand::DiscardTake))
             .unwrap();
         assert!(app.in_confirm_mode());
         app.press_keys(["Esc"]).unwrap();
@@ -545,7 +556,7 @@ mod tests {
         assert_eq!(saved.events.len(), 1);
         assert_eq!(
             (saved.events[0].at, saved.events[0].label.as_str()),
-            (8, "release")
+            (8, label.as_str())
         );
         app.apply(Action::Play { playing: true }).unwrap();
         assert_eq!(app.take_recording(), Some((0, 0)));

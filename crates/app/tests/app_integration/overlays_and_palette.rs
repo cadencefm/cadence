@@ -176,7 +176,7 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
     );
     // Live audio_compiled() must reflect the previewed RackPatch immediately!
     let live_patch = app
-        .audio_compiled()
+        .audio_project()
         .racks
         .iter()
         .find(|r| r.id() == synth_id)

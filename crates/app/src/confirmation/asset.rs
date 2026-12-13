@@ -15,9 +15,8 @@ impl App {
     /// Resolve an asset or render destination without granting permission to replace it.
     /// The final name belongs to the output. A link at that name is never followed.
     pub fn resolve_output_path(&self, requested: &Path) -> Result<PathBuf> {
-        self.io
-            .as_ref()
-            .resolve_output_path(requested, self.doc.current_save_path())
+        self.host_io()
+            .resolve_output_path(requested, self.document().current_save_path())
     }
 }
 
@@ -201,7 +200,7 @@ impl App {
     fn profile_save(&self, path: &Path) -> Result<Save> {
         let target = self.resolve_output_path(path)?;
         let profile = self
-            .preferences
+            .preferences()
             .profile_for_save(self.active_midi_profile());
         profile.validate()?;
         Ok(Save {
@@ -209,14 +208,14 @@ impl App {
             target,
             stamp: self.durable_document().stamp(),
             content: Content::Profile {
-                generation: self.preferences.midi_generation(),
+                generation: self.preferences().midi_generation(),
                 profile,
             },
         })
     }
 
     fn draft_save(&self, rack: Id, name: &str, category: &str) -> Result<Save> {
-        let path = preset_destination(self.doc.asset_base(), name);
+        let path = preset_destination(self.document().asset_base(), name);
         self.preset_save(rack, Some((name, category)), &path)
     }
 
@@ -276,22 +275,22 @@ impl App {
         let save = match approved.plan().origin {
             Sheet::Hub => {
                 let hub = self
-                    .overlays
+                    .overlays()
                     .file_hub()
                     .filter(|hub| hub.tab == FileHubTab::Save)
                     .context("Return to File Hub to review this destination")?;
                 match (&approved.plan().save.content, hub.save_row()) {
                     (Content::Preset { .. }, Some(SaveRow::Preset)) => {
-                        self.active_preset_save(hub.path_for(SaveRow::Preset, &self.doc))?
+                        self.active_preset_save(hub.path_for(SaveRow::Preset, self.document()))?
                     }
                     (Content::Profile { .. }, Some(SaveRow::MidiProfile)) => {
-                        self.profile_save(hub.path_for(SaveRow::MidiProfile, &self.doc))?
+                        self.profile_save(hub.path_for(SaveRow::MidiProfile, self.document()))?
                     }
                     _ => bail!("Save selection changed. Review the destination again."),
                 }
             }
             Sheet::Draft => {
-                let draft = self.overlays.workflow().context("Preset draft closed")?;
+                let draft = self.overlays().workflow().context("Preset draft closed")?;
                 let WorkflowPlan::SavePreset {
                     rack,
                     name,
@@ -307,7 +306,7 @@ impl App {
     }
 
     fn publish_asset(&mut self, save: Save, authority: Authority) -> Result<Outcome> {
-        match save.publish(self.io.as_ref(), authority)? {
+        match save.publish(self.host_io(), authority)? {
             Publication::Confirm(plan) => {
                 self.open_confirm_overlay(ConfirmAction::ReplaceAsset(plan))
             }
@@ -323,7 +322,7 @@ impl App {
                 } else {
                     Outcome::default()
                 };
-                self.feedback.show(message);
+                self.set_status(message);
                 return Ok(outcome);
             }
             Publication::Profile { profile, target } => {
@@ -332,7 +331,7 @@ impl App {
                     &target,
                     format!("Saved MIDI profile → {}", target.display()),
                 );
-                self.feedback.show(message);
+                self.set_status(message);
             }
         }
         Ok(Outcome::default())

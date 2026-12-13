@@ -1,293 +1,130 @@
 //! Shared form field descriptors, input views, unit parsers, and validation helpers.
 use crate::ChainSite;
 use anyhow::{ensure, Context, Result};
-use cadence_core::material::{BarMap, Id, Key, NodeBody};
+use cadence_core::material::{BarMap, Id, Key, NodeBody, NodeType, Project, MAX_NODES};
 use cadence_core::music::TimeSignature;
 use cadence_core::params::ConductorSlotParam;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DraftField {
-    Kind,
-    Name,
-    Period,
-    Interpolation,
-    ValueUnit,
-    Pulses,
-    Rotation,
-    Seed,
-    Minimum,
-    Maximum,
-    Operation,
-    Notes,
-    Degrees,
-    Rhythm,
-    Source,
-    AltSource,
-    ExtraNodes,
-    VelocitySource,
-    GateSource,
-    ControlSource,
-    ControlTarget,
-    Semitones,
-    VelocityScale,
-    DegreeOffset,
-    Velocity,
-    Gate,
-    TimeNum,
-    TimeDen,
-    SwingAmount,
-    RatchetCount,
-    ShiftSteps,
-    Probability,
-    EveryInterval,
-    ArpMode,
-    ArpRate,
-    LowMidi,
-    HighMidi,
-    RackTemplate,
-    Preset,
-    KitSource,
-    Sample,
-    SampleFolder,
-    Node,
-    NodeLength,
-    Rack,
-    VoiceTranspose,
-    VoiceDynamics,
-    Lane,
-    Start,
-    Duration,
-    SectionKey,
-    SectionHarmony,
-    SectionTempo,
-    SectionFeel,
-    SectionTimeSignature,
-    Phase,
-    Offset,
-    RackName,
-    ReturnName,
-    LaneName,
-    RackRole,
-    RackOutput,
-    EffectKind,
-    EffectRack,
-    SendSource,
-    SendTarget,
-    SendAmount,
-    DuckSource,
-    DuckTarget,
-    DuckDepth,
-    DuckRecovery,
-    ModNode,
-    ModTarget,
-    ModParam,
-    PresetCategory,
-    BounceAction,
-    BounceScope,
-    BounceLane,
-    BounceNode,
-    BounceRange,
-    BounceTarget,
-    BounceZoneRack,
-    BounceZone,
-    BounceZoneMidi,
-    BounceCreateLane,
-    RecordAction,
-    RecordMode,
-    RecordBars,
+macro_rules! draft_fields {
+    ($($field:ident => $label:literal,)+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum DraftField { $($field,)+ }
+
+        impl DraftField {
+            #[cfg(test)]
+            pub(super) const ALL: &'static [Self] = &[$(Self::$field,)+];
+
+            pub const fn label(self) -> &'static str {
+                match self { $(Self::$field => $label,)+ }
+            }
+        }
+    };
+}
+
+draft_fields! {
+    Kind => "Kind",
+    Name => "Name",
+    Period => "Period / steps",
+    Interpolation => "Interpolation",
+    ValueUnit => "Value unit",
+    Pulses => "Pulses",
+    Rotation => "Rotation",
+    Seed => "Seed",
+    Minimum => "Minimum",
+    Maximum => "Maximum",
+    Operation => "Operation",
+    Notes => "Notes source",
+    Degrees => "Degree curve",
+    Rhythm => "Trigger source",
+    Source => "Source node",
+    AltSource => "Second / alt source",
+    ExtraNodes => "Additional nodes",
+    VelocitySource => "Velocity curve",
+    GateSource => "Gate curve",
+    ControlSource => "Control curve",
+    ControlTarget => "Control target",
+    Semitones => "Semitones",
+    VelocityScale => "Velocity scale",
+    DegreeOffset => "Degree offset",
+    Velocity => "Velocity",
+    Gate => "Gate / steps",
+    TimeNum => "Speed numerator",
+    TimeDen => "Speed denominator",
+    SwingAmount => "Swing amount",
+    RatchetCount => "Ratchet hits",
+    ShiftSteps => "Shift / steps",
+    Probability => "Probability",
+    EveryInterval => "Every N cycles",
+    ArpMode => "Arp order",
+    ArpRate => "Arp rate / step",
+    LowMidi => "Low note / MIDI",
+    HighMidi => "High note / MIDI",
+    RackTemplate => "Rack template",
+    Preset => "Preset",
+    KitSource => "Kit / Folder source",
+    Sample => "Sample",
+    SampleFolder => "Sample folder",
+    Node => "Note material",
+    NodeLength => "Note length / steps",
+    Rack => "Sound Rack",
+    VoiceTranspose => "Transpose / semitones",
+    VoiceDynamics => "Dynamics / velocity",
+    Lane => "Lane",
+    Start => "Start / bar or step",
+    Duration => "Duration / bars or steps",
+    SectionKey => "Key (blank=Song)",
+    SectionHarmony => "Harmony",
+    SectionTempo => "Tempo (blank=Song)",
+    SectionFeel => "Feel / swing (blank=Song)",
+    SectionTimeSignature => "Meter (blank=Song)",
+    Phase => "Clock phase",
+    Offset => "Offset / steps",
+    RackName => "New Rack name",
+    ReturnName => "New Return Rack",
+    LaneName => "New lane name",
+    RackRole => "Rack role",
+    RackOutput => "Output bus",
+    EffectKind => "Effect type",
+    EffectRack => "Target Rack",
+    SendSource => "Source Rack",
+    SendTarget => "Return Rack",
+    SendAmount => "Send level",
+    DuckSource => "Sidechain lane",
+    DuckTarget => "Target Rack",
+    DuckDepth => "Duck depth",
+    DuckRecovery => "Recovery / ms",
+    ModNode => "Value curve",
+    ModTarget => "Target",
+    ModParam => "Target parameter",
+    PresetCategory => "Preset category",
+    BounceAction => "Action",
+    BounceScope => "Bounce scope",
+    BounceLane => "Source lane",
+    BounceNode => "Source node",
+    BounceRange => "Bar range (A..B)",
+    BounceTarget => "Bounce target",
+    BounceZoneRack => "Target Rack",
+    BounceZone => "Target zone",
+    BounceZoneMidi => "Zone MIDI note",
+    BounceCreateLane => "Arrange lane",
+    RecordAction => "Action",
+    RecordMode => "Timing mode",
+    RecordBars => "Length (bars, blank=open)",
 }
 
 impl DraftField {
-    pub const ALL: [Self; 88] = [
-        Self::Kind,
-        Self::Name,
-        Self::Period,
-        Self::Interpolation,
-        Self::ValueUnit,
-        Self::Pulses,
-        Self::Rotation,
-        Self::Seed,
-        Self::Minimum,
-        Self::Maximum,
-        Self::Operation,
-        Self::Notes,
-        Self::Degrees,
-        Self::Rhythm,
-        Self::Source,
-        Self::AltSource,
-        Self::ExtraNodes,
-        Self::VelocitySource,
-        Self::GateSource,
-        Self::ControlSource,
-        Self::ControlTarget,
-        Self::Semitones,
-        Self::VelocityScale,
-        Self::DegreeOffset,
-        Self::Velocity,
-        Self::Gate,
-        Self::TimeNum,
-        Self::TimeDen,
-        Self::SwingAmount,
-        Self::RatchetCount,
-        Self::ShiftSteps,
-        Self::Probability,
-        Self::EveryInterval,
-        Self::ArpMode,
-        Self::ArpRate,
-        Self::LowMidi,
-        Self::HighMidi,
-        Self::RackTemplate,
-        Self::Preset,
-        Self::KitSource,
-        Self::Sample,
-        Self::SampleFolder,
-        Self::Node,
-        Self::NodeLength,
-        Self::Rack,
-        Self::VoiceTranspose,
-        Self::VoiceDynamics,
-        Self::Lane,
-        Self::Start,
-        Self::Duration,
-        Self::SectionKey,
-        Self::SectionHarmony,
-        Self::SectionTempo,
-        Self::SectionFeel,
-        Self::SectionTimeSignature,
-        Self::Phase,
-        Self::Offset,
-        Self::RackName,
-        Self::ReturnName,
-        Self::LaneName,
-        Self::RackRole,
-        Self::RackOutput,
-        Self::EffectKind,
-        Self::EffectRack,
-        Self::SendSource,
-        Self::SendTarget,
-        Self::SendAmount,
-        Self::DuckSource,
-        Self::DuckTarget,
-        Self::DuckDepth,
-        Self::DuckRecovery,
-        Self::ModNode,
-        Self::ModTarget,
-        Self::ModParam,
-        Self::PresetCategory,
-        Self::BounceAction,
-        Self::BounceScope,
-        Self::BounceLane,
-        Self::BounceNode,
-        Self::BounceRange,
-        Self::BounceTarget,
-        Self::BounceZoneRack,
-        Self::BounceZone,
-        Self::BounceZoneMidi,
-        Self::BounceCreateLane,
-        Self::RecordAction,
-        Self::RecordMode,
-        Self::RecordBars,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Kind => "Kind",
-            Self::Name => "Name",
-            Self::Period => "Period / steps",
-            Self::Interpolation => "Interpolation",
-            Self::ValueUnit => "Value unit",
-            Self::Pulses => "Pulses",
-            Self::Rotation => "Rotation",
-            Self::Seed => "Seed",
-            Self::Minimum => "Minimum",
-            Self::Maximum => "Maximum",
-            Self::Operation => "Operation",
-            Self::Notes => "Notes source",
-            Self::Degrees => "Degree curve",
-            Self::Rhythm => "Trigger source",
-            Self::Source => "Source node",
-            Self::AltSource => "Second / alt source",
-            Self::ExtraNodes => "Additional nodes",
-            Self::VelocitySource => "Velocity curve",
-            Self::GateSource => "Gate curve",
-            Self::ControlSource => "Control curve",
-            Self::ControlTarget => "Control target",
-            Self::Semitones => "Semitones",
-            Self::VelocityScale => "Velocity scale",
-            Self::DegreeOffset => "Degree offset",
-            Self::Velocity => "Velocity",
-            Self::Gate => "Gate / steps",
-            Self::TimeNum => "Speed numerator",
-            Self::TimeDen => "Speed denominator",
-            Self::SwingAmount => "Swing amount",
-            Self::RatchetCount => "Ratchet hits",
-            Self::ShiftSteps => "Shift / steps",
-            Self::Probability => "Probability",
-            Self::EveryInterval => "Every N cycles",
-            Self::ArpMode => "Arp order",
-            Self::ArpRate => "Arp rate / step",
-            Self::LowMidi => "Low note / MIDI",
-            Self::HighMidi => "High note / MIDI",
-            Self::RackTemplate => "Rack template",
-            Self::Preset => "Preset",
-            Self::KitSource => "Kit / Folder source",
-            Self::Sample => "Sample",
-            Self::SampleFolder => "Sample folder",
-            Self::Node => "Note material",
-            Self::NodeLength => "Note length / steps",
-            Self::Rack => "Sound Rack",
-            Self::VoiceTranspose => "Transpose / semitones",
-            Self::VoiceDynamics => "Dynamics / velocity",
-            Self::Lane => "Lane",
-            Self::Start => "Start / bar or step",
-            Self::Duration => "Duration / bars or steps",
-            Self::SectionKey => "Key (blank=Song)",
-            Self::SectionHarmony => "Harmony",
-            Self::SectionTempo => "Tempo (blank=Song)",
-            Self::SectionFeel => "Feel / swing (blank=Song)",
-            Self::SectionTimeSignature => "Meter (blank=Song)",
-            Self::Phase => "Clock phase",
-            Self::Offset => "Offset / steps",
-            Self::RackName => "New Rack name",
-            Self::ReturnName => "New Return Rack",
-            Self::LaneName => "New lane name",
-            Self::RackRole => "Rack role",
-            Self::RackOutput => "Output bus",
-            Self::EffectKind => "Effect type",
-            Self::EffectRack => "Target Rack",
-            Self::SendSource => "Source Rack",
-            Self::SendTarget => "Return Rack",
-            Self::SendAmount => "Send level",
-            Self::DuckSource => "Sidechain lane",
-            Self::DuckTarget => "Target Rack",
-            Self::DuckDepth => "Duck depth",
-            Self::DuckRecovery => "Recovery / ms",
-            Self::ModNode => "Value curve",
-            Self::ModTarget => "Target",
-            Self::ModParam => "Target parameter",
-            Self::PresetCategory => "Preset category",
-            Self::BounceAction => "Action",
-            Self::BounceScope => "Bounce scope",
-            Self::BounceLane => "Source lane",
-            Self::BounceNode => "Source node",
-            Self::BounceRange => "Bar range (A..B)",
-            Self::BounceTarget => "Bounce target",
-            Self::BounceZoneRack => "Target Rack",
-            Self::BounceZone => "Target zone",
-            Self::BounceZoneMidi => "Zone MIDI note",
-            Self::BounceCreateLane => "Arrange lane",
-            Self::RecordAction => "Action",
-            Self::RecordMode => "Timing mode",
-            Self::RecordBars => "Length (bars, blank=open)",
-        }
-    }
-
-    pub(super) fn workflow_input_kind(self) -> DraftInput {
+    pub(super) fn input_kind(self) -> DraftInput {
         if let Some(kind) = self.picker_input() {
             return kind;
         }
         match self {
-            Self::SampleFolder
+            field if field.is_reference() => DraftInput::Reference,
+            field if field.is_choice() => DraftInput::Choice,
+            field if is_name(field) => DraftInput::Text,
+            Self::ControlTarget
+            | Self::LowMidi
+            | Self::HighMidi
+            | Self::SampleFolder
             | Self::SectionKey
             | Self::SectionTempo
             | Self::SectionFeel
@@ -295,24 +132,17 @@ impl DraftField {
             | Self::BounceRange
             | Self::BounceZoneMidi
             | Self::RecordBars => DraftInput::Text,
-            name if is_name(name) => DraftInput::Text,
             _ => DraftInput::Number,
         }
     }
 
-    pub(super) fn pattern_input_kind(self) -> DraftInput {
-        if self.is_reference() {
-            DraftInput::Reference
-        } else if self.is_choice() {
-            DraftInput::Choice
-        } else if matches!(
-            self,
-            Self::Name | Self::ControlTarget | Self::LowMidi | Self::HighMidi
-        ) {
-            DraftInput::Text
-        } else {
-            DraftInput::Number
-        }
+    pub(super) fn searchable(self) -> bool {
+        self.is_reference() || self.picker_input().is_some()
+    }
+
+    pub(super) fn previous(self, fields: &[Self]) -> Option<Self> {
+        let index = fields.iter().position(|&field| field == self)?;
+        Some(fields[index.checked_sub(1)?])
     }
 }
 
@@ -328,59 +158,140 @@ pub(super) struct FormInputState {
     pub error: Option<String>,
 }
 
+pub(super) enum TextEdit {
+    Clear,
+    Backspace,
+    Insert(char),
+}
+
+/// The field owns input focus. Only navigation and domain work escape the editor.
+pub(super) enum FormAction {
+    Stay,
+    Cancel,
+    Commit,
+    Advance,
+    Back,
+    Refilter,
+    Move(isize),
+    Shortcut(char),
+    Edit(TextEdit),
+}
+
 impl FormInputState {
-    pub(super) fn push_query_char(&mut self, c: char) {
-        const MAX_QUERY_CHARS: usize = 120;
-        if self.query.chars().count() < MAX_QUERY_CHARS {
-            self.query.push(c);
-        }
-    }
-
-    pub(super) fn begin_search(&mut self) {
-        self.query.clear();
-        self.searching = true;
-        self.error = None;
-    }
-
     pub(super) fn clear_search(&mut self) {
         self.query.clear();
         self.searching = false;
         self.error = None;
     }
 
-    pub(super) fn clear_text(&mut self, text: &mut String, mark_name_edited: bool) {
-        text.clear();
-        self.replace_on_type = false;
-        if mark_name_edited {
-            self.name_edited = true;
-        }
-        self.error = None;
-    }
-
-    pub(super) fn backspace_text(&mut self, text: &mut String, mark_name_edited: bool) {
-        if self.replace_on_type {
-            text.clear();
-        } else {
-            text.pop();
-        }
-        if mark_name_edited {
-            self.name_edited = true;
-        }
-        self.replace_on_type = false;
-        self.error = None;
-    }
-
-    pub(super) fn push_text_char(&mut self, text: &mut String, c: char, max_chars: usize) {
-        if self.replace_on_type {
-            text.clear();
-        }
-        if text.chars().count() < max_chars {
-            text.push(c);
+    pub(super) fn focus_search(&mut self, field: DraftField) {
+        if field.searchable() {
+            self.searching = true;
             self.error = None;
-        } else {
-            self.error = Some(format!("Input is limited to {max_chars} characters"));
         }
-        self.replace_on_type = false;
+    }
+
+    pub(super) fn handle_key(&mut self, field: DraftField, key: crate::KeyEvent) -> FormAction {
+        use crate::commands::{dialog, CLEAR_TEXT, COMMIT_ENTRY};
+        use crate::{KeyCode, KeyEventKind, KeyModifiers};
+        use FormAction::*;
+
+        const MAX_QUERY_CHARS: usize = 120;
+        let repeat = key.kind == KeyEventKind::Repeat;
+        if key.kind == KeyEventKind::Release
+            || repeat && matches!(key.code, dialog::ACCEPT | dialog::BACK)
+        {
+            return Stay;
+        }
+        if key.code == dialog::CANCEL {
+            if self.searching || !self.query.is_empty() {
+                self.clear_search();
+                return Refilter;
+            }
+            return Cancel;
+        }
+        if key.code == dialog::BACK {
+            return Back;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            return match key.code {
+                COMMIT_ENTRY => {
+                    self.searching = false;
+                    Commit
+                }
+                CLEAR_TEXT if field.searchable() => {
+                    self.query.clear();
+                    self.focus_search(field);
+                    Refilter
+                }
+                CLEAR_TEXT => Edit(TextEdit::Clear),
+                _ => Stay,
+            };
+        }
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            return Stay;
+        }
+
+        let list = matches!(
+            field.input_kind(),
+            DraftInput::Reference | DraftInput::Choice
+        );
+        match key.code {
+            dialog::ACCEPT | dialog::ADVANCE if self.searching => {
+                self.searching = false;
+                Stay
+            }
+            dialog::ACCEPT => Advance,
+            dialog::NEXT if list => Move(1),
+            dialog::PREVIOUS if list => Move(-1),
+            KeyCode::Backspace if self.searching => {
+                self.query.pop();
+                self.error = None;
+                Refilter
+            }
+            KeyCode::Backspace if list => Back,
+            KeyCode::Backspace => Edit(TextEdit::Backspace),
+            KeyCode::Char(c) if self.searching && !c.is_control() => {
+                if self.query.chars().count() < MAX_QUERY_CHARS {
+                    self.query.push(c);
+                }
+                self.error = None;
+                Refilter
+            }
+            dialog::FILTER if field.searchable() => {
+                self.query.clear();
+                self.focus_search(field);
+                Refilter
+            }
+            KeyCode::Char(c) if !list && !c.is_control() => Edit(TextEdit::Insert(c)),
+            KeyCode::Char(c) if !repeat => Shortcut(c),
+            _ => Stay,
+        }
+    }
+
+    pub(super) fn edit(
+        &mut self,
+        field: DraftField,
+        text: &mut String,
+        edit: TextEdit,
+        limit: usize,
+    ) {
+        self.error = None;
+        if std::mem::take(&mut self.replace_on_type) {
+            text.clear();
+        }
+        match edit {
+            TextEdit::Clear => text.clear(),
+            TextEdit::Backspace => {
+                text.pop();
+            }
+            TextEdit::Insert(c) if text.chars().count() < limit => text.push(c),
+            TextEdit::Insert(_) => {
+                self.error = Some(format!("Input is limited to {limit} characters"))
+            }
+        }
+        self.name_edited |= field == DraftField::Name;
+        self.duration_edited |= field == DraftField::Duration;
     }
 }
 
@@ -405,6 +316,56 @@ pub struct DraftCandidate {
     pub key: Option<char>,
     pub label: String,
     pub detail: String,
+}
+
+impl DraftCandidate {
+    pub(super) fn matches(&self, lowercase_query: &str) -> bool {
+        if lowercase_query.is_empty() {
+            return true;
+        }
+        let text = format!("{} {}", self.label, self.detail).to_lowercase();
+        lowercase_query
+            .split_whitespace()
+            .all(|word| text.contains(word))
+    }
+}
+
+/// Keep Bank order, followed by compatible inline nodes in project order.
+/// Each caller chooses eligible inputs and supplies its own typed payload.
+pub(super) fn material_rows(
+    project: &Project,
+    describe: impl Fn(Id, NodeType) -> Option<&'static str>,
+    mut emit: impl FnMut(Id, String, String),
+) {
+    let counts = project.pointer_counts();
+    let mut inline = Vec::new();
+    for node in project.nodes.iter().take(MAX_NODES) {
+        let Ok(kind) = project.node_type(node.id) else {
+            continue;
+        };
+        let Some(tag) = describe(node.id, kind) else {
+            continue;
+        };
+        let Ok(period) = project.node_period(node.id) else {
+            continue;
+        };
+        if crate::workspace::is_bank_material(node, &counts) {
+            emit(
+                node.id,
+                node.display_name(),
+                format!("{tag} · {period} steps · #{}", node.id),
+            );
+        } else {
+            inline.push((node, tag, period));
+        }
+    }
+    for (node, tag, period) in inline {
+        emit(
+            node.id,
+            node.display_name(),
+            format!("{tag} · {period} steps · inline · #{}", node.id),
+        );
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -452,10 +413,7 @@ pub enum DraftOutcome {
 }
 
 pub(super) fn is_picker(field: DraftField) -> bool {
-    matches!(
-        field.workflow_input_kind(),
-        DraftInput::Choice | DraftInput::Reference
-    )
+    field.picker_input().is_some()
 }
 
 pub(super) fn is_name(field: DraftField) -> bool {
@@ -516,20 +474,23 @@ where
     Ok(value)
 }
 
-/// Parse a section key override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, or `"F major"` / `"D3 dorian"`).
+fn section_override(raw: &str) -> Option<&str> {
+    let text = raw.trim();
+    (!["", "song", "none", "inherit"]
+        .iter()
+        .any(|alias| text.eq_ignore_ascii_case(alias)))
+    .then_some(text)
+}
+
+/// A blank field inherits the song key. A note may include a scale name.
 pub(super) fn parse_section_key(
     raw: &str,
     default_scale: &[i8],
     custom_scale: Option<&[i8]>,
 ) -> Result<Option<Key>> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("song")
-        || trimmed.eq_ignore_ascii_case("none")
-        || trimmed.eq_ignore_ascii_case("inherit")
-    {
+    let Some(trimmed) = section_override(raw) else {
         return Ok(None);
-    }
+    };
     let mut parts = trimmed.splitn(2, char::is_whitespace);
     let root_tok = parts.next().unwrap_or("");
     let root_midi = cadence_core::music::parse_root_midi(root_tok).context(
@@ -549,46 +510,22 @@ pub(super) fn parse_section_key(
     Ok(Some(Key { root_midi, scale }))
 }
 
-/// Parse a section tempo override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, or BPM in `MIN_TEMPO_BPM..=MAX_TEMPO_BPM`).
 pub(super) fn parse_section_tempo(raw: &str) -> Result<Option<f64>> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("song")
-        || trimmed.eq_ignore_ascii_case("none")
-        || trimmed.eq_ignore_ascii_case("inherit")
-    {
-        return Ok(None);
-    }
-    Ok(Some(cadence_core::domain::Bpm::parse(trimmed)?.as_f64()))
+    use cadence_core::domain::Bpm;
+    section_override(raw)
+        .map(|text| Bpm::parse(text).map(Bpm::as_f64))
+        .transpose()
 }
 
-/// Parse a section feel/swing override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, `"straight"` -> `Some(0.0)`, or `0%..45%`).
 pub(super) fn parse_section_feel(raw: &str) -> Result<Option<f32>> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("song")
-        || trimmed.eq_ignore_ascii_case("none")
-        || trimmed.eq_ignore_ascii_case("inherit")
-    {
-        return Ok(None);
-    }
-    let amount = ConductorSlotParam::Feel
-        .parse_native(trimmed)
-        .context("Section feel must be 0%..45% (or 'straight', or blank for Song)")?;
-    Ok(Some(amount))
+    section_override(raw)
+        .map(|text| ConductorSlotParam::Feel.parse_native(text))
+        .transpose()
+        .context("Section feel must be 0%..45% (or 'straight', or blank for Song)")
 }
 
-/// Parse a section meter override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, or `N/D`).
 pub(super) fn parse_section_time_signature(raw: &str) -> Result<Option<TimeSignature>> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("song")
-        || trimmed.eq_ignore_ascii_case("none")
-        || trimmed.eq_ignore_ascii_case("inherit")
-    {
-        return Ok(None);
-    }
-    Ok(Some(TimeSignature::parse(trimmed)?))
+    section_override(raw).map(TimeSignature::parse).transpose()
 }
 
 fn parse_units(text: &str) -> Result<(u32, bool)> {

@@ -146,7 +146,7 @@ impl App {
             .collect();
         InteractionView {
             timeline: TimelineStamp {
-                document: self.doc.generation(),
+                document: self.document().generation(),
                 revision: self.revision(),
             },
             drag: self.pointer_drag_session(),
@@ -225,11 +225,14 @@ mod tests {
         let mut app = App::new_in_memory(project, "afterglow.json".into()).unwrap();
         app.apply_workspace_preset(WorkspacePreset::Compose);
         for deck in targets {
-            let tile = app
-                .workspace
-                .split_deck(app.layout().focus(), SplitAxis::Horizontal, deck)
+            app.split_tile(app.layout().focus(), SplitAxis::Horizontal, Some(deck.kind))
                 .unwrap();
-            app.toggle_tile_pin(tile).unwrap();
+            match deck.target {
+                Target::Rack(rack) => app.open_rack(rack).unwrap(),
+                Target::Effect(device) => app.open_effect(device).unwrap(),
+                _ => {}
+            }
+            app.toggle_tile_pin(app.layout().focus()).unwrap();
         }
         app.apply(Action::Play { playing: true }).unwrap();
         (
@@ -373,14 +376,9 @@ mod tests {
             .push(Rack::voice(3, "Voice", RackPatch::default_synth()));
         let mut app = App::new_in_memory(project, "shared-branches.json".into()).unwrap();
         let first = app.layout().find_kind(DeckKind::Pattern).unwrap();
-        let second = app
-            .workspace
-            .split_deck(
-                first,
-                SplitAxis::Horizontal,
-                Deck::new(DeckKind::Pattern, Target::Node(OUTPUT)),
-            )
+        app.split_tile(first, SplitAxis::Horizontal, Some(DeckKind::Pattern))
             .unwrap();
+        let second = app.layout().focus();
         for tile in [first, second] {
             app.apply_pointer_op(MaterialOp::SelectMaterialStage {
                 tile,

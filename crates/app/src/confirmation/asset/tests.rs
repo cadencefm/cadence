@@ -56,10 +56,10 @@ fn file_hub_preset_confirmation_is_bound_to_the_authorized_file_and_durable_rack
         .respond(SheetOp::ActivateButton(0));
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(
-        app.overlays
+        app.overlays()
             .file_hub()
             .unwrap()
-            .path_for(SaveRow::Preset, &app.doc),
+            .path_for(SaveRow::Preset, app.document()),
         Path::new(PRESET)
     );
     assert_eq!(io.read_file(PRESET).unwrap(), b"existing file");
@@ -102,16 +102,16 @@ fn save_preset_keeps_draft_and_origin_on_cancel_or_failed_replacement() {
         .unwrap();
     assert!(app.in_confirm_mode());
     app.press_keys(["Esc"]).unwrap();
-    let draft = app.overlays.workflow().unwrap().clone();
-    assert!(app.overlays.properties().unwrap().origin.is_some());
+    let draft = app.overlays().workflow().unwrap().clone();
+    assert!(app.overlays().properties().unwrap().origin.is_some());
     assert_eq!(io.saved_preset(PRESET).unwrap(), prior);
 
     app.press_keys(["Ctrl+Enter"]).unwrap();
     io.insert_file(PRESET, b"other writer");
     assert!(app.press_keys(["y"]).is_err());
     assert_eq!(io.read_file(PRESET).unwrap(), b"other writer");
-    assert_eq!(app.overlays.workflow(), Some(&draft));
-    assert!(app.overlays.properties().unwrap().origin.is_some());
+    assert_eq!(app.overlays().workflow(), Some(&draft));
+    assert!(app.overlays().properties().unwrap().origin.is_some());
     app.press_keys(["Ctrl+Enter", "y"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(io.saved_preset(PRESET).unwrap().name, "Night");
@@ -132,10 +132,10 @@ fn midi_confirmation_expires_on_profile_switch_even_when_the_original_is_restore
     assert!(title.contains("MIDI PROFILE") && message.contains("my-rig.midi.json"));
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(
-        app.overlays
+        app.overlays()
             .file_hub()
             .unwrap()
-            .path_for(SaveRow::MidiProfile, &app.doc),
+            .path_for(SaveRow::MidiProfile, app.document()),
         Path::new(PROFILE)
     );
     assert!(app.config().midi_profile_path.is_none());

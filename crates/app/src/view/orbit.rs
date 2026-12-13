@@ -179,7 +179,7 @@ impl App {
         let spb = meter.steps_per_bar().max(1) as u32;
         let spbt = meter.steps_per_beat().max(1) as u8;
         let sheets = project.sheets();
-        let live_values = self.session.performance().live_values();
+        let live_values = self.live().live_values();
 
         let smooth_pos = snapshot
             .playing
@@ -418,7 +418,7 @@ mod tests {
 
         assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
         assert_eq!(
-            app.workspace.score_state().inline_focus,
+            app.lenses().score_state().inline_focus,
             ScoreInlineFocus::Section(inst.section)
         );
 

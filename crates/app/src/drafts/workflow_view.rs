@@ -124,12 +124,7 @@ impl WorkflowDraft {
     }
 
     pub(super) fn named_text(&self, project: &Project, field: DraftField) -> String {
-        let value = match field {
-            DraftField::RackName => self.sound().map_or("", |s| s.rack_name.as_str()),
-            DraftField::ReturnName => self.mixer().map_or("", |m| m.return_name.as_str()),
-            DraftField::LaneName => self.placement().map_or("", |p| p.lane_name.as_str()),
-            _ => self.name.as_str(),
-        };
+        let value = self.text_for_field(field).unwrap_or_default();
         if value.is_empty() {
             self.name_default(project, field)
         } else {
@@ -388,7 +383,7 @@ impl WorkflowDraft {
                 .collect(),
             field: self.field,
             field_label: self.field_label(self.field).into(),
-            input: self.field.workflow_input_kind(),
+            input: self.field.input_kind(),
             text: self.text().unwrap_or("").into(),
             replace_on_type: self.input.replace_on_type,
             query: self.input.query.clone(),
@@ -457,71 +452,41 @@ impl WorkflowDraft {
         if is_name(field) {
             return self.named_text(project, field);
         }
-        match field {
-            DraftField::NodeLength => format!(
-                "{} steps",
-                self.placement().map_or("16", |p| p.node_length.as_str())
-            ),
-            DraftField::VoiceTranspose => format!(
-                "{} st",
-                self.placement().map_or("0", |p| p.voice_transpose.as_str())
-            ),
-            DraftField::VoiceDynamics => self
-                .placement()
-                .map_or_else(|| "100%".into(), |p| p.voice_dynamics.clone()),
-            DraftField::Start => self.start_text().unwrap_or("1").to_string(),
-            DraftField::Duration => self.duration_text().unwrap_or("1").to_string(),
-            DraftField::SectionKey => {
-                let key = self.section().map_or("", |s| s.key.as_str());
-                if key.trim().is_empty() {
-                    format!(
-                        "Song ({} {})",
-                        note_name(project.root_midi),
-                        scale_label(&project.scale)
-                    )
-                } else {
-                    key.to_string()
+        if let Some(text) = self.text_for_field(field) {
+            let empty = text.trim().is_empty();
+            return match field {
+                DraftField::NodeLength | DraftField::Offset => format!("{text} steps"),
+                DraftField::VoiceTranspose => format!("{text} st"),
+                DraftField::SectionKey if empty => format!(
+                    "Song ({} {})",
+                    note_name(project.root_midi),
+                    scale_label(&project.scale)
+                ),
+                DraftField::SectionTempo if empty => format!(
+                    "Song ({})",
+                    ConductorSlotParam::Tempo.format_native(project.bpm.as_f32())
+                ),
+                DraftField::SectionFeel if empty => match project.feel {
+                    Some(f) if f > 0.0001 => format!("Song ({:.0}%)", f * 100.0),
+                    _ => "Song (straight)".into(),
+                },
+                DraftField::SectionTimeSignature if empty => {
+                    format!("Song ({})", project.time_signature.label())
                 }
-            }
+                DraftField::SampleFolder if empty => "Enter folder path…".into(),
+                DraftField::RecordBars => self
+                    .capture()
+                    .map_or_else(String::new, |c| c.length_label()),
+                _ => text.to_owned(),
+            };
+        }
+        match field {
             DraftField::SectionHarmony => self
                 .section()
                 .and_then(|s| s.harmony)
                 .and_then(|id| project.node(id))
                 .map_or_else(|| "None (Song)".into(), |n| n.display_name()),
-            DraftField::SectionTempo => {
-                let tempo = self.section().map_or("", |s| s.tempo.as_str());
-                if tempo.trim().is_empty() {
-                    format!(
-                        "Song ({})",
-                        ConductorSlotParam::Tempo.format_native(project.bpm.as_f32())
-                    )
-                } else {
-                    tempo.to_string()
-                }
-            }
-            DraftField::SectionFeel => {
-                let feel = self.section().map_or("", |s| s.feel.as_str());
-                if feel.trim().is_empty() {
-                    match project.feel {
-                        Some(f) if f > 0.0001 => format!("Song ({:.0}%)", f * 100.0),
-                        _ => "Song (straight)".into(),
-                    }
-                } else {
-                    feel.to_string()
-                }
-            }
-            DraftField::SectionTimeSignature => {
-                let ts = self.section().map_or("", |s| s.time_signature.as_str());
-                if ts.trim().is_empty() {
-                    format!("Song ({})", project.time_signature.label())
-                } else {
-                    ts.to_string()
-                }
-            }
-            DraftField::Offset => format!(
-                "{} steps",
-                self.placement().map_or("0", |p| p.offset.as_str())
-            ),
+
             DraftField::RackTemplate => self
                 .sound()
                 .map_or(RackTemplate::Synth, |s| s.rack_template)
@@ -567,14 +532,7 @@ impl WorkflowDraft {
                 },
                 None => "Blank Sampler".into(),
             },
-            DraftField::SampleFolder => {
-                let folder = self.sound().map_or("", |s| s.sample_folder.as_str());
-                if folder.trim().is_empty() {
-                    "Enter folder path…".into()
-                } else {
-                    folder.to_string()
-                }
-            }
+
             DraftField::Phase => format!(
                 "{:?}",
                 self.placement().map_or(PhaseMode::Song, |p| p.phase)
@@ -596,9 +554,7 @@ impl WorkflowDraft {
                 || "Choose…".into(),
                 |id| rack_display_name(project, RackRef::Rack(id)),
             ),
-            DraftField::SendAmount => self
-                .mixer()
-                .map_or_else(|| "30%".into(), |m| m.send_amount.clone()),
+
             DraftField::DuckSource => self.mixer().and_then(|m| m.duck_source).map_or_else(
                 || "Choose…".into(),
                 |id| {
@@ -611,12 +567,7 @@ impl WorkflowDraft {
                 project,
                 self.mixer().map_or(RackRef::Master, |m| m.duck_target),
             ),
-            DraftField::DuckDepth => self
-                .mixer()
-                .map_or_else(|| "50%".into(), |m| m.duck_depth.clone()),
-            DraftField::DuckRecovery => self
-                .mixer()
-                .map_or_else(|| "160ms".into(), |m| m.duck_recovery.clone()),
+
             DraftField::ModTarget => self
                 .modulation()
                 .and_then(|m| m.target_node)
@@ -646,9 +597,7 @@ impl WorkflowDraft {
                 .and_then(|c| c.node)
                 .and_then(|id| project.node(id))
                 .map_or_else(|| "Choose…".into(), |n| n.display_name()),
-            DraftField::BounceRange => self
-                .capture()
-                .map_or_else(|| "1..1".into(), |c| c.range.clone()),
+
             DraftField::BounceTarget => match self.capture().map(|c| c.target_kind) {
                 Some(BounceTargetKind::ReplaceZone) => "Replace Zone".into(),
                 Some(BounceTargetKind::NewZoneMidi) => "New Zone + MIDI".into(),
@@ -669,9 +618,7 @@ impl WorkflowDraft {
                         .map(|z| format!("z{} · {}", z.id, z.name))
                 })
                 .unwrap_or_else(|| "Choose…".into()),
-            DraftField::BounceZoneMidi => self
-                .capture()
-                .map_or_else(|| "C4".into(), |c| c.zone_midi.clone()),
+
             DraftField::BounceCreateLane => {
                 if self.capture().is_some_and(|c| c.create_lane) {
                     if self.kind == WorkflowKind::Record {
@@ -690,9 +637,7 @@ impl WorkflowDraft {
                 .capture()
                 .map_or("Quantized", |c| c.record_mode.label())
                 .into(),
-            DraftField::RecordBars => self
-                .capture()
-                .map_or_else(String::new, |capture| capture.length_label()),
+
             reference => match self.reference(reference) {
                 Some(RefChoice::Existing(id)) => match reference {
                     DraftField::Node | DraftField::ModNode => project
@@ -851,7 +796,7 @@ mod tests {
         let mut total_shortcuts = 0usize;
         for kind in representative_kinds {
             let draft = WorkflowDraft::new(kind, &project, WorkflowContext::default(), &presets);
-            for field in DraftField::ALL {
+            for &field in DraftField::ALL {
                 let mut seen = HashSet::new();
                 for candidate in draft.choices(&project, field) {
                     if let Some(key) = candidate.view.key {

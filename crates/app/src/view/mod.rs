@@ -20,6 +20,7 @@ mod mixer;
 mod orbit;
 mod overlays;
 mod pattern;
+pub(crate) use pattern::resolve_notes_pitch_range;
 mod sample;
 mod take;
 mod text;
@@ -583,7 +584,7 @@ impl App {
         let jam_hud = self.is_jam().then(|| self.build_jam_hud());
         let lane_layer = self.build_lane_layer_hud();
         let overlay = self.build_overlay_view(snapshot);
-        let active_pat = self.workspace.pattern_state();
+        let active_pat = self.lenses().pattern_state();
         let deck_zoom = DeckZoomView {
             pattern_v: crate::state::sanitize_zoom(
                 active_pat.pattern_v_zoom(),
@@ -591,10 +592,10 @@ impl App {
                 crate::state::PATTERN_V_ZOOM_MAX,
             ),
             pattern_pitch_scroll: active_pat.pattern_pitch_scroll,
-            sample_v: self.workspace.sample().v_zoom(),
-            take_bar_scroll: self.session.takes().bar_scroll_offset,
-            devices_scroll: match self.capture.devices().tab {
-                crate::DevicesTab::Audio => self.capture.devices().scroll_offset,
+            sample_v: self.lenses().sample().v_zoom(),
+            take_bar_scroll: self.takes().bar_scroll_offset,
+            devices_scroll: match self.devices().tab {
+                crate::DevicesTab::Audio => self.devices().scroll_offset,
                 crate::DevicesTab::Midi => self.midi().scroll_offset(),
             },
         };
@@ -628,8 +629,7 @@ impl App {
         let bank = self.clamped_bank();
         let heard_section = self.section_heard_at(self.song_step_heard());
         let queued_section = self
-            .session
-            .performance()
+            .live()
             .pending()
             .iter()
             .find_map(|p| match p.change {
@@ -662,7 +662,7 @@ impl App {
                     LANE_KEYS[i],
                     lane.name.clone(),
                     focused == Some(id),
-                    self.session.performance().lane_state(id).is_some(),
+                    self.live().lane_state(id).is_some(),
                     self.flags().lane_muted(id),
                     self.flags().lane_solo(id),
                 ))
@@ -689,11 +689,7 @@ impl App {
         let bank_lanes = self.play_bank_lanes();
         let lane_index = bank_lanes.iter().position(|&id| id == lane_id).unwrap_or(0);
         let key_char = LANE_KEYS.get(lane_index).copied().unwrap_or('q');
-        let active_ov = self
-            .session
-            .performance()
-            .lane_state(lane_id)
-            .map(|s| s.entry.node);
+        let active_ov = self.live().lane_state(lane_id).map(|s| s.entry.node);
         let heard = self.song_step_heard();
         let arranged = self
             .project()
@@ -739,7 +735,7 @@ impl App {
     pub fn active_bpm(&self, snapshot: &AudioSnapshot) -> f64 {
         let song_step = self.observed_song_step(snapshot);
         self.project()
-            .tempo_at(song_step, self.session.performance().live_values())
+            .tempo_at(song_step, self.live().live_values())
     }
 
     /// Active heard time signature label at `snapshot`, honoring section overrides
@@ -786,9 +782,7 @@ impl App {
         let master_meter = snapshot.rack_meter(RackRef::Master);
         let master_clipped = master_meter.is_some_and(|m| m.clipped);
         let master_hot = master_meter.is_some_and(|m| m.hot);
-        let status = self
-            .feedback
-            .projected_status(&self.capture, self.takes(), self.ready());
+        let status = self.projected_status();
         let timing = self.project().timing;
         let live_timing_label = timing.launch.label(self.project());
         let live_timing_cycle = matches!(
@@ -797,7 +791,7 @@ impl App {
         );
         let live_edits_on_launch = timing.edits == cadence_core::material::EditTiming::Launch;
         let inp = snapshot.input;
-        let recording = self.capture.recording_progress(inp);
+        let recording = self.capture().recording_progress(inp);
         let recording_badge = match recording.phase() {
             CapturePhase::Idle => None,
             CapturePhase::Armed => {
@@ -865,11 +859,11 @@ impl App {
             live_timing_label,
             live_timing_cycle,
             live_edits_on_launch,
-            override_count: self.session.performance().active().len(),
-            pending_count: self.session.performance().pending().len(),
+            override_count: self.live().active().len(),
+            pending_count: self.live().pending().len(),
             staged_count: self.staging().map(<[_]>::len),
             end_rule_label,
-            take_armed: self.session.takes().armed,
+            take_armed: self.takes().armed,
             take_recording: self.take_recording().map(|(_, n)| n),
             take_capped: self.take_capped(),
             recording_phase: recording.phase(),
@@ -880,7 +874,7 @@ impl App {
             input_peak: inp.peak,
             input_meter: StereoMeterNorms::from_peaks(inp.peak),
             input_clipped: inp.clipped,
-            from_here: self.session.is_from_here_armed(),
+            from_here: self.session().is_from_here_armed(),
             jam_active: self.is_jam(),
             midi_port: self.midi().input_port().map(str::to_owned),
             midi_out_port: self.midi().output_port().map(str::to_owned),
@@ -898,7 +892,7 @@ impl App {
                         .is_driven(cadence_core::params::ParamRef::Macro { index: mc.index })
                 })
                 .count(),
-            live_values: self.session.performance().live_values().len(),
+            live_values: self.live().live_values().len(),
             output_observed: observed,
             show_compact_meter: match self.config().top_bar_meter {
                 cadence_core::config::TopBarMeterMode::Auto => {
@@ -938,7 +932,7 @@ impl App {
                 || self.takes().cleanup_warning().is_some()
                 || snapshot.health.overloaded
                 || snapshot.health.failed
-                || self.capture.active_fault().is_some(),
+                || self.capture().active_fault().is_some(),
             trail: self.trail(),
         }
     }

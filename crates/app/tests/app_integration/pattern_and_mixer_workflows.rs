@@ -1529,8 +1529,8 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
     let depth_idx = app
         .control_descriptors()
         .iter()
-        .position(|c| matches!(c.target, ControlTarget::DuckDepth(id) if id == duck_id))
-        .expect("DuckDepth control");
+        .position(|c| matches!(c.target, ControlTarget::Duck {id,field: Some(cadence_app::DuckField::Depth)} if id == duck_id))
+        .expect("duck depth control");
     app.set_control_cursor(depth_idx);
     let rev_before_duck_nudge = app.revision();
     app.begin_pointer_drag();
@@ -1560,7 +1560,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .depth;
     assert!(
         (depth_undone - 0.60).abs() < 1e-3,
-        "coalesced DuckDepth nudges must revert in ONE undo (rev before {rev_before_duck_nudge})"
+        "coalesced duck depth nudges must revert in ONE undo (rev before {rev_before_duck_nudge})"
     );
     // Edit duck in place via `r` (`WorkflowKind::EditDuck`).
     app.press_keys([
@@ -2594,7 +2594,7 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
     .unwrap();
     assert_eq!(app.rack(r0_id).unwrap().out.output, RackRef::Rack(bus_id));
 
-    // 2. Create a Duck on r0 and test exact ValueInput on DuckDepth & DuckRecovery in Detail::Rack.
+    // 2. Create a Duck on r0 and test exact ValueInput on duck depth & duck recovery in Detail::Rack.
     let src_lane = app.project().lanes[0].id;
     app.apply(Action::AddDuck {
         name: "Pump".into(),
@@ -2609,8 +2609,8 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
     let depth_row = app
         .control_descriptors()
         .iter()
-        .position(|c| matches!(c.target, ControlTarget::DuckDepth(id) if id == duck_id))
-        .expect("DuckDepth control");
+        .position(|c| matches!(c.target, ControlTarget::Duck {id,field: Some(cadence_app::DuckField::Depth)} if id == duck_id))
+        .expect("duck depth control");
     app.set_control_cursor(depth_row);
     app.press_keys(["Enter", "7", "2", "%", "Enter"]).unwrap();
     let duck = app
@@ -2624,8 +2624,8 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
     let rec_row = app
         .control_descriptors()
         .iter()
-        .position(|c| matches!(c.target, ControlTarget::DuckRecovery(id) if id == duck_id))
-        .expect("DuckRecovery control");
+        .position(|c| matches!(c.target, ControlTarget::Duck {id,field: Some(cadence_app::DuckField::Recovery)} if id == duck_id))
+        .expect("duck recovery control");
     app.set_control_cursor(rec_row);
     app.press_keys([
         cadence_app::KeyStep::stroke("Enter"),
@@ -2641,7 +2641,7 @@ fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
         .unwrap();
     assert!((duck.recovery_ms - 320.0).abs() < 1e-3);
 
-    // 3. In Mixer (`4`), `Enter` on MixerSlot::Duck opens exact DuckDepth ValueInput, and `r` opens EditDuck!
+    // 3. In Mixer (`4`), `Enter` on MixerSlot::Duck opens exact duck depth ValueInput, and `r` opens EditDuck!
     app.apply(Action::SelectRack { rack: r0_ref }).unwrap();
     app.press_keys(["4"]).unwrap();
     let duck_idx = app

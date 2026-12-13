@@ -281,8 +281,10 @@ mod tests {
                 }
             })
         );
-        app.workspace
-            .select_sample_field(SampleToolbarField::LoopXfade.index());
+        app.apply_pointer_op(crate::pointer::focused_test_source(&app).sample(
+            crate::pointer::SampleOp::SelectSampleToolbar(SampleToolbarField::LoopXfade.index()),
+        ))
+        .unwrap();
         assert!(app.learn_target_from_focus().is_none());
         assert!(app.focused_automatable_control_param().is_none());
     }

@@ -10,7 +10,7 @@ pub(crate) mod dialog;
 mod help;
 pub(crate) mod performance;
 mod shortcuts;
-pub(crate) use bindings::{BloomAction, BloomMode};
+pub(crate) use bindings::{direct_lenses, BloomAction, BloomMode};
 pub(crate) use shortcuts::{clear_text_hint, commit_entry_hint, ShortcutHint, ShortcutIndex};
 
 pub(crate) use bindings::{
@@ -24,7 +24,8 @@ pub(crate) use bindings::{
     CHORD_BINDINGS, CONFIRM_BINDINGS, FILE_HUB_EXPORT_BINDINGS, FILE_HUB_SAVE_BINDINGS,
     HELP_BINDINGS, INSPECT_BINDINGS, NORMAL_BINDINGS, PROPERTY_BINDINGS, SETTINGS_BINDINGS,
 };
-pub(crate) use catalog::{StaticPaletteOp, COMMANDS};
+pub use catalog::StudioCommand;
+pub(crate) use catalog::COMMANDS;
 
 use crate::{App, KeyCode, KeyEvent, KeyModifiers, Workspace};
 
@@ -302,6 +303,8 @@ impl ChordContext {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ChordScope {
     Any,
+    Overlay,
+    Jam,
     Workspace,
     WorkspaceOrJam,
     WorkspaceJamOrHelp,
@@ -314,6 +317,8 @@ impl ChordScope {
     pub(crate) const fn matches(self, ctx: ChordContext) -> bool {
         match self {
             Self::Any => true,
+            Self::Overlay => !matches!(ctx, ChordContext::Workspace | ChordContext::Jam),
+            Self::Jam => matches!(ctx, ChordContext::Jam),
             Self::Workspace => matches!(ctx, ChordContext::Workspace),
             Self::WorkspaceOrJam => matches!(ctx, ChordContext::Workspace | ChordContext::Jam),
             Self::WorkspaceJamOrHelp => matches!(
@@ -400,14 +405,11 @@ impl BindingScope for OverlayModeSet {
 // Stationary Left-Hand `WASD`-Zone Verbs, Full CUA Chords & Modal Sheet Verbs
 // ============================================================================
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum NormalVerb {
-    // ── Command Palette, Help & Filter ──
-    OpenPalette,
-    OpenHelp,
+    Studio(StudioCommand),
     OpenSearch,
 
-    FocusDeck(crate::DeckKind),
     CycleFocusNext,
     CycleFocusPrev,
 
@@ -435,35 +437,6 @@ pub(crate) enum NormalVerb {
     // ── Transport ──
     TogglePlay,
     PlayFromTarget,
-    ToggleSongLoop,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ChordVerb {
-    Quit,
-    ToggleJam,
-    ZoomIn,
-    ZoomOut,
-    ZoomReset,
-    OpenPalette,
-    ToggleHelp,
-    Undo,
-    Redo,
-    Cut,
-    Copy,
-    Paste,
-    PasteInPlace,
-    SelectAllContext,
-    OpenFileHubQuick,
-    OpenSaveAs,
-    OpenExport,
-    OpenSongProperties,
-    OpenSettings,
-    BrowseSamples,
-    BeginCreate,
-    NewProject,
-    SaveConfig,
-    SaveActive,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -552,54 +525,27 @@ pub(crate) enum FileHubExportVerb {
     ActivateOrRender,
 }
 
-/// Unified typed command intent resolved from a key event or CUA chord.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum CommandIntent {
-    Normal(NormalVerb),
-    Chord(ChordVerb),
-}
-
-/// How an intent interacts with viewport `FollowMode` on timeline/pattern canvases.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FollowEffect {
-    Keep,
-    Suspend,
-}
-
-impl CommandIntent {
-    /// Authoritative Follow-suspension policy derived directly from the resolved [`CommandIntent`].
-    pub(crate) fn follow_effect(self, ws: Workspace) -> FollowEffect {
-        if ws == Workspace::Mixer {
-            return FollowEffect::Keep;
-        }
-        match self {
-            Self::Chord(ChordVerb::Cut | ChordVerb::Paste) => FollowEffect::Suspend,
-            Self::Chord(_) => FollowEffect::Keep,
-            Self::Normal(v) => match v {
-                NormalVerb::DeleteOrClear
-                | NormalVerb::DuplicateOrDerive
-                | NormalVerb::DeriveTransform
-                    if ws == Workspace::Pattern =>
-                {
-                    FollowEffect::Suspend
-                }
-                _ => FollowEffect::Keep,
-            },
-        }
+impl NormalVerb {
+    pub(crate) fn suspends_follow(self, canvas: Workspace) -> bool {
+        canvas == Workspace::Pattern
+            && matches!(
+                self,
+                Self::DeleteOrClear | Self::DuplicateOrDerive | Self::DeriveTransform
+            )
     }
 }
 
 impl App {
-    /// Resolve the active workspace [`CommandIntent`] for `key` without mutating state.
-    pub(crate) fn resolve_workspace_intent(&self, key: KeyEvent) -> Option<CommandIntent> {
-        if key.modifiers.contains(KeyModifiers::ALT) {
-            return None;
-        }
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            let ctx = self.chord_context();
-            return resolve_chord_binding(ctx, key).map(|b| CommandIntent::Chord(b.verb));
-        }
-        if !self.is_normal()
+    /// Resolve ordinary workspace keys only after the active field, music
+    /// entry and armed controller learning have had first refusal.
+    pub(crate) fn studio_binding(
+        &self,
+        key: KeyEvent,
+    ) -> Option<&'static ScopedBinding<NormalSpec, NormalVerb>> {
+        if key
+            .modifiers
+            .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
+            || !self.is_normal()
             || unlearns_midi(self.midi().learn_target().is_some(), key)
             || self
                 .bloom_input()
@@ -607,6 +553,6 @@ impl App {
         {
             return None;
         }
-        resolve_normal_binding(self.normal_scope(), key).map(|b| CommandIntent::Normal(b.verb))
+        resolve_normal_binding(self.normal_scope(), key)
     }
 }

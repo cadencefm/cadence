@@ -36,15 +36,15 @@ enum RowSource {
 impl App {
     pub fn overlay_stamp(&self) -> Option<OverlayStamp> {
         use ActiveOverlay::*;
-        let (source, selection) = match self.overlays.top()? {
+        let (source, selection) = match self.overlays().top()? {
             Browser(_) => (
-                RowSource::Samples(self.assets.sample_rows()),
-                Some(self.assets.sample_cursor()),
+                RowSource::Samples(self.assets().sample_rows()),
+                Some(self.assets().sample_cursor()),
             ),
             PresetBrowser(state) => (RowSource::Sheet, Some(state.list.cursor)),
             GrooveBrowser(state) => (RowSource::Sheet, Some(state.list.cursor)),
             FileHub(state) => (RowSource::Sheet, Some(state.cursor)),
-            ArrangementInspect => (RowSource::Inspection(self.workspace.arrange().event), None),
+            ArrangementInspect => (RowSource::Inspection(self.arrange_ui().event), None),
             Settings => (
                 RowSource::Directories(Arc::new([
                     self.config().sample_dirs.clone(),
@@ -64,9 +64,9 @@ impl App {
         };
         Some(OverlayStamp {
             mapping: RowMapping {
-                rows: self.overlays.rows.clone(),
-                keyboard_session: self.overlays.keyboard_session.clone(),
-                document: self.doc.generation(),
+                rows: self.overlays().rows.clone(),
+                keyboard_session: self.overlays().keyboard_session.clone(),
+                document: self.document().generation(),
                 revision: self.revision(),
                 source,
             },

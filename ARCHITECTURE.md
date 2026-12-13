@@ -152,6 +152,8 @@ Core and engine stay compact because their abstractions are narrow and compiler-
 ### 3.1 Session ownership and coordination
 **`App` is the public session facade.** It accepts intents, coordinates independent owners, and returns outcomes. A controller owns the state, rules and transitions for its subsystem. Give each operation the narrowest receiver that can enforce its invariants. A view of one rack takes that rack and a read-only context. A selection change takes a typed target and a workspace. Neither needs unrestricted mutable access to the session.
 
+Group owners by the transitions they must coordinate. **Playback** prepares the authored document and live performance together before publishing a change. **Editor** coordinates input, workspace and overlays so a gesture keeps its intended subject. **Hardware** coordinates capture and preferences across device changes. Each group keeps its fields private inside its own module. Peers request an operation or read a projection. Only the facade coordinates work that spans groups, such as replacing a song and releasing its held notes.
+
 | Sub-Controller | Exclusive Ownership |
 | :--- | :--- |
 | **`Document`** | Authored `Project`, `LiveFlags`, checked monotonic identity allocation, atomic edit batches, reference pruning, undo/redo history with explicit gesture coalescing, dirty tracking, and compiled `ScoreWindow` invalidation. |
@@ -245,6 +247,8 @@ The host enumerates hardware away from the GUI and audio callback. Capture owns 
 #### Input and command ownership
 
 A binding maps an input gesture to a semantic action. The binding resolver also answers the inverse query for the current responder. A consumer requests the hint for a verb such as `FocusDeck(DeckKind::Pattern)`. It never needs the character, key code, modifier spelling or radial tag. Contextual hints omit intercepted actions. The palette resolves its invoking context before taking focus. Help names the context it documents. A missing binding yields no label.
+
+Commands shared by shortcuts, the palette and radial menus have one identity. A context-sensitive operation such as Save As resolves the same destination for its shortcut and its execution. A menu entry can supply a captured subject and a label. The operation determines its consequences, including whether the menu should warn about destructive effects. Typed host actions and hardware controls enter the same subsystem operation when they request the same change.
 
 The active overlay owns its input. Only its top frame can accept, cancel or dismiss that interaction. A result can return only to the exact frame that requested it, even if the user opens an identical sheet in the meantime. Closing a frame restores the suspended context, including any eligible preview. An audition or a held note releases its original destination even if focus has moved.
 

@@ -258,6 +258,57 @@ pub struct WorkflowDraft {
     pub(super) input: FormInputState,
 }
 
+// Projection, prefilling and text edits share the same slot on the owning form.
+macro_rules! workflow_text_fields {
+    ($($field:ident: $form:pat => $text:expr;)+) => {
+        impl WorkflowDraft {
+            pub(super) fn text_for_field(&self, field: DraftField) -> Option<&str> {
+                use WorkflowForm::*;
+                match (field, &self.form) {
+                    (DraftField::Name, _) => Some(&self.name),
+                    $((DraftField::$field, $form) => Some(&$text),)+
+                    _ => None,
+                }
+            }
+
+            fn text_slot(&mut self, field: DraftField) -> Option<(&mut String, &mut FormInputState)> {
+                use WorkflowForm::*;
+                let text = match (field, &mut self.form) {
+                    (DraftField::Name, _) => &mut self.name,
+                    $((DraftField::$field, $form) => &mut $text,)+
+                    _ => return None,
+                };
+                Some((text, &mut self.input))
+            }
+        }
+    };
+}
+
+workflow_text_fields! {
+    RackName: Sound(s) | PlacedSound { sound: s, .. } => s.rack_name;
+    SampleFolder: Sound(s) | PlacedSound { sound: s, .. } => s.sample_folder;
+    LaneName: PlacementOnly(p) | PlacedSound { placement: p, .. } => p.lane_name;
+    NodeLength: PlacementOnly(p) | PlacedSound { placement: p, .. } => p.node_length;
+    VoiceTranspose: PlacementOnly(p) | PlacedSound { placement: p, .. } => p.voice_transpose;
+    VoiceDynamics: PlacementOnly(p) | PlacedSound { placement: p, .. } => p.voice_dynamics;
+    Start: PlacementOnly(p) | PlacedSound { placement: p, .. } => p.start;
+    Duration: PlacementOnly(p) | PlacedSound { placement: p, .. } => p.duration;
+    Offset: PlacementOnly(p) | PlacedSound { placement: p, .. } => p.offset;
+    Start: Section(s) => s.start;
+    Duration: Section(s) => s.duration;
+    SectionKey: Section(s) => s.key;
+    SectionTempo: Section(s) => s.tempo;
+    SectionFeel: Section(s) => s.feel;
+    SectionTimeSignature: Section(s) => s.time_signature;
+    ReturnName: Mixer(m) => m.return_name;
+    SendAmount: Mixer(m) => m.send_amount;
+    DuckDepth: Mixer(m) => m.duck_depth;
+    DuckRecovery: Mixer(m) => m.duck_recovery;
+    BounceRange: Capture(c) => c.range;
+    BounceZoneMidi: Capture(c) => c.zone_midi;
+    RecordBars: Capture(c) => c.record_bars;
+}
+
 impl WorkflowForm {
     fn output_mut(&mut self) -> Option<&mut RackRef> {
         match self {
@@ -995,23 +1046,11 @@ impl WorkflowDraft {
     }
 
     pub(super) fn start_text(&self) -> Option<&str> {
-        match &self.form {
-            WorkflowForm::PlacementOnly(p) | WorkflowForm::PlacedSound { placement: p, .. } => {
-                Some(&p.start)
-            }
-            WorkflowForm::Section(s) => Some(&s.start),
-            _ => None,
-        }
+        self.text_for_field(DraftField::Start)
     }
 
     pub(super) fn duration_text(&self) -> Option<&str> {
-        match &self.form {
-            WorkflowForm::PlacementOnly(p) | WorkflowForm::PlacedSound { placement: p, .. } => {
-                Some(&p.duration)
-            }
-            WorkflowForm::Section(s) => Some(&s.duration),
-            _ => None,
-        }
+        self.text_for_field(DraftField::Duration)
     }
 
     pub fn rack_with_sample(
@@ -1131,12 +1170,18 @@ impl WorkflowDraft {
         self.field
     }
 
-    pub fn set_sample_folder(&mut self, folder: String) {
-        if let Some(sound) = self.form.sound_mut() {
-            sound.sample_folder = folder;
-        }
-        self.input.replace_on_type = false;
-        self.input.error = None;
+    pub(crate) fn set_sample_folder(&mut self, folder: String) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.field == DraftField::SampleFolder,
+            "Active workflow field is not SampleFolder"
+        );
+        let Some((text, input)) = self.text_slot(self.field) else {
+            anyhow::bail!("Missing sample folder field");
+        };
+        *text = folder;
+        input.replace_on_type = false;
+        input.error = None;
+        Ok(())
     }
 
     pub fn set_error(&mut self, error: String) {
@@ -1185,139 +1230,61 @@ impl WorkflowDraft {
     }
 
     pub fn handle_key(&mut self, project: &Project, key: KeyEvent) -> WorkflowOutcome {
-        if key.kind == KeyEventKind::Release {
-            return WorkflowOutcome::Continue;
-        }
-        if key.code == crate::commands::dialog::CANCEL {
-            if self.input.searching || (is_picker(self.field) && !self.input.query.is_empty()) {
-                self.input.clear_search();
-                self.ensure_reference(project, self.field);
-                return WorkflowOutcome::Continue;
-            }
-            return WorkflowOutcome::Cancel;
-        }
-        if key.kind == KeyEventKind::Repeat
-            && matches!(
-                key.code,
-                crate::commands::dialog::ACCEPT | crate::commands::dialog::BACK
-            )
+        use super::form::FormAction::*;
+        let field = self.field;
+        if field == DraftField::SampleFolder
+            && key.kind == KeyEventKind::Press
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+            && key.code == KeyCode::Char('f')
         {
-            return WorkflowOutcome::Continue;
+            return WorkflowOutcome::BrowseFolder;
         }
-        if key.code == crate::commands::dialog::BACK {
-            self.previous(project);
-            return WorkflowOutcome::Continue;
-        }
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            match key.code {
-                crate::commands::COMMIT_ENTRY => return self.commit_defaults(project),
-                KeyCode::Char('f') if self.field == DraftField::SampleFolder => {
-                    return WorkflowOutcome::BrowseFolder;
+        match self.input.handle_key(field, key) {
+            Cancel => return WorkflowOutcome::Cancel,
+            Commit => return self.commit_defaults(project),
+            Advance => return self.advance(project),
+            Back => {
+                if let Some(previous) = field.previous(&self.fields()) {
+                    self.enter(project, previous);
                 }
-                crate::commands::CLEAR_TEXT => {
-                    let field = self.field;
-                    if is_picker(field) {
-                        self.input.begin_search();
-                        self.ensure_reference(project, field);
-                    } else if let Some((text, input)) = self.text_and_input_mut() {
-                        input.clear_text(text, is_name(field));
-                    }
-                }
-                _ => {}
             }
-            return WorkflowOutcome::Continue;
-        }
-        if key.modifiers.contains(KeyModifiers::ALT) {
-            return WorkflowOutcome::Continue;
-        }
-        if is_picker(self.field) {
-            if self.input.searching {
-                match key.code {
-                    crate::commands::dialog::ACCEPT | crate::commands::dialog::ADVANCE => {
-                        self.input.searching = false;
-                        return WorkflowOutcome::Continue;
-                    }
-                    KeyCode::Char(c) if !c.is_control() => self.input.push_query_char(c),
-                    KeyCode::Backspace => {
-                        self.input.query.pop();
-                    }
-                    crate::commands::dialog::PREVIOUS => {
-                        self.move_choice(project, -1);
-                        return WorkflowOutcome::Continue;
-                    }
-                    crate::commands::dialog::NEXT => {
-                        self.move_choice(project, 1);
-                        return WorkflowOutcome::Continue;
-                    }
-                    _ => return WorkflowOutcome::Continue,
-                }
-                self.ensure_reference(project, self.field);
-                self.input.error = None;
-                return WorkflowOutcome::Continue;
-            }
-            match key.code {
-                crate::commands::dialog::FILTER => {
-                    self.input.begin_search();
-                }
-                crate::commands::dialog::NEXT => self.move_choice(project, 1),
-                crate::commands::dialog::PREVIOUS => self.move_choice(project, -1),
-                KeyCode::Char('A') if self.field == DraftField::Preset => {
-                    if let Err(error) = self.validate_field(project, self.field) {
-                        self.input.error = Some(error.to_string());
-                        return WorkflowOutcome::Continue;
-                    }
+            Refilter => self.ensure_reference(project, field),
+            Move(delta) => self.move_choice(project, delta),
+            Shortcut('A') if field == DraftField::Preset => {
+                if let Err(error) = self.validate_field(project, field) {
+                    self.input.error = Some(error.to_string());
+                } else {
                     return WorkflowOutcome::AuditionPreset(
                         self.sound().and_then(|s| s.preset.clone()),
                     );
                 }
-                crate::commands::dialog::ACCEPT => return self.advance(project),
-                KeyCode::Backspace => self.previous(project),
-                KeyCode::Char(c) if key.kind != KeyEventKind::Repeat => {
-                    if let Some(candidate) = self
-                        .choices(project, self.field)
-                        .into_iter()
-                        .find(|p| p.view.key == Some(c.to_ascii_lowercase()))
-                    {
-                        if self.set_choice(project, candidate.choice) {
-                            return self.advance(project);
-                        }
+            }
+            Shortcut(c) => {
+                if let Some(candidate) = self
+                    .choices(project, field)
+                    .into_iter()
+                    .find(|p| p.view.key == Some(c.to_ascii_lowercase()))
+                {
+                    if self.set_choice(project, candidate.choice) {
+                        return self.advance(project);
                     }
                 }
-                _ => {}
             }
-            return WorkflowOutcome::Continue;
-        }
-        match key.code {
-            crate::commands::dialog::ACCEPT => self.advance(project),
-            KeyCode::Backspace => {
-                let field = self.field;
-                if let Some((text, input)) = self.text_and_input_mut() {
-                    input.backspace_text(text, is_name(field));
-                }
-                WorkflowOutcome::Continue
-            }
-            KeyCode::Char(c) if !c.is_control() => {
-                let field = self.field;
+            Edit(edit) => {
                 const MAX_FOLDER_CHARS: usize = 512;
                 const MAX_VALUE_CHARS: usize = 48;
-                let max = match field {
+                let limit = match field {
                     DraftField::SampleFolder => MAX_FOLDER_CHARS,
                     f if is_name(f) => self.name_limit(f),
                     _ => MAX_VALUE_CHARS,
                 };
-                if let Some((text, input)) = self.text_and_input_mut() {
-                    input.push_text_char(text, c, max);
-                    if field == DraftField::Name {
-                        input.name_edited = true;
-                    }
-                    if field == DraftField::Duration {
-                        input.duration_edited = true;
-                    }
+                if let Some((text, input)) = self.text_slot(field) {
+                    input.edit(field, text, edit, limit);
                 }
-                WorkflowOutcome::Continue
             }
-            _ => WorkflowOutcome::Continue,
+            Stay => {}
         }
+        WorkflowOutcome::Continue
     }
 
     pub(super) fn fields(&self) -> Vec<DraftField> {
@@ -1479,28 +1446,14 @@ impl WorkflowDraft {
             && self.text().is_some_and(str::is_empty)
         {
             let name = self.name_default(project, field);
-            if let Some((text, _)) = self.text_and_input_mut() {
+            if let Some((text, _)) = self.text_slot(field) {
                 *text = name;
             }
         }
         self.input.replace_on_type = self.text().is_some_and(|s| !s.is_empty());
     }
 
-    fn previous(&mut self, project: &Project) {
-        let fields = self.fields();
-        if let Some(index) = fields
-            .iter()
-            .position(|f| *f == self.field)
-            .filter(|i| *i > 0)
-        {
-            self.enter(project, fields[index - 1]);
-        }
-    }
-
     fn commit_defaults(&mut self, project: &Project) -> WorkflowOutcome {
-        if is_picker(self.field) && self.input.searching {
-            self.input.searching = false;
-        }
         // Advancing can reveal new fields, so track actual visits instead of a fixed form length.
         let mut visited = std::collections::HashSet::new();
         while visited.insert(self.field) {
@@ -1562,7 +1515,7 @@ impl WorkflowDraft {
         }
         if is_name(self.field) {
             let field = self.field;
-            if let Some((text, input)) = self.text_and_input_mut() {
+            if let Some((text, input)) = self.text_slot(field) {
                 *text = text.trim().into();
                 if field == DraftField::Name {
                     input.name_edited = true;
@@ -1591,11 +1544,8 @@ impl WorkflowDraft {
                     },
                     meter,
                 );
-                match &mut self.form {
-                    WorkflowForm::PlacementOnly(p)
-                    | WorkflowForm::PlacedSound { placement: p, .. } => p.duration = new_dur,
-                    WorkflowForm::Section(s) => s.duration = new_dur,
-                    _ => {}
+                if let Some((duration, _)) = self.text_slot(DraftField::Duration) {
+                    *duration = new_dur;
                 }
             }
         }
@@ -1629,73 +1579,7 @@ impl WorkflowDraft {
     }
 
     pub(super) fn text(&self) -> Option<&str> {
-        match self.field {
-            DraftField::Name => Some(&self.name),
-            DraftField::RackName => self.sound().map(|s| s.rack_name.as_str()),
-            DraftField::ReturnName => self.mixer().map(|m| m.return_name.as_str()),
-            DraftField::LaneName => self.placement().map(|p| p.lane_name.as_str()),
-            DraftField::NodeLength => self.placement().map(|p| p.node_length.as_str()),
-            DraftField::VoiceTranspose => self.placement().map(|p| p.voice_transpose.as_str()),
-            DraftField::VoiceDynamics => self.placement().map(|p| p.voice_dynamics.as_str()),
-            DraftField::Start => self.start_text(),
-            DraftField::Duration => self.duration_text(),
-            DraftField::SectionKey => self.section().map(|s| s.key.as_str()),
-            DraftField::SectionTempo => self.section().map(|s| s.tempo.as_str()),
-            DraftField::SectionFeel => self.section().map(|s| s.feel.as_str()),
-            DraftField::SectionTimeSignature => self.section().map(|s| s.time_signature.as_str()),
-            DraftField::Offset => self.placement().map(|p| p.offset.as_str()),
-            DraftField::SampleFolder => self.sound().map(|s| s.sample_folder.as_str()),
-            DraftField::SendAmount => self.mixer().map(|m| m.send_amount.as_str()),
-            DraftField::DuckDepth => self.mixer().map(|m| m.duck_depth.as_str()),
-            DraftField::DuckRecovery => self.mixer().map(|m| m.duck_recovery.as_str()),
-            DraftField::BounceRange => self.capture().map(|c| c.range.as_str()),
-            DraftField::BounceZoneMidi => self.capture().map(|c| c.zone_midi.as_str()),
-            DraftField::RecordBars => self.capture().map(|c| c.record_bars.as_str()),
-            _ => None,
-        }
-    }
-
-    fn text_and_input_mut(&mut self) -> Option<(&mut String, &mut FormInputState)> {
-        let field = self.field;
-        let name = &mut self.name;
-        let form = &mut self.form;
-        let input = &mut self.input;
-        let text =
-            match field {
-                DraftField::Name => name,
-                DraftField::RackName => &mut form.sound_mut()?.rack_name,
-                DraftField::ReturnName => &mut form.mixer_mut()?.return_name,
-                DraftField::LaneName => &mut form.placement_mut()?.lane_name,
-                DraftField::NodeLength => &mut form.placement_mut()?.node_length,
-                DraftField::VoiceTranspose => &mut form.placement_mut()?.voice_transpose,
-                DraftField::VoiceDynamics => &mut form.placement_mut()?.voice_dynamics,
-                DraftField::Start => match form {
-                    WorkflowForm::PlacementOnly(p)
-                    | WorkflowForm::PlacedSound { placement: p, .. } => &mut p.start,
-                    WorkflowForm::Section(s) => &mut s.start,
-                    _ => return None,
-                },
-                DraftField::Duration => match form {
-                    WorkflowForm::PlacementOnly(p)
-                    | WorkflowForm::PlacedSound { placement: p, .. } => &mut p.duration,
-                    WorkflowForm::Section(s) => &mut s.duration,
-                    _ => return None,
-                },
-                DraftField::SectionKey => &mut form.section_mut()?.key,
-                DraftField::SectionTempo => &mut form.section_mut()?.tempo,
-                DraftField::SectionFeel => &mut form.section_mut()?.feel,
-                DraftField::SectionTimeSignature => &mut form.section_mut()?.time_signature,
-                DraftField::Offset => &mut form.placement_mut()?.offset,
-                DraftField::SampleFolder => &mut form.sound_mut()?.sample_folder,
-                DraftField::SendAmount => &mut form.mixer_mut()?.send_amount,
-                DraftField::DuckDepth => &mut form.mixer_mut()?.duck_depth,
-                DraftField::DuckRecovery => &mut form.mixer_mut()?.duck_recovery,
-                DraftField::BounceRange => &mut form.capture_mut()?.range,
-                DraftField::BounceZoneMidi => &mut form.capture_mut()?.zone_midi,
-                DraftField::RecordBars => &mut form.capture_mut()?.record_bars,
-                _ => return None,
-            };
-        Some((text, input))
+        self.text_for_field(self.field)
     }
 
     pub(super) fn reference(&self, field: DraftField) -> Option<RefChoice> {
@@ -2372,7 +2256,8 @@ mod tests {
         assert_eq!(
             exercised,
             DraftField::ALL
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|field| field.picker_input().is_some())
                 .collect()
         );

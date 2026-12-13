@@ -4,8 +4,8 @@ use super::bindings::{HELP_BINDINGS, PROPERTY_BINDINGS, SETTINGS_BINDINGS};
 use super::performance::{self, JamVerb as Jam, LiveVerb as Live};
 use super::shortcuts::{chords, clear_text_hint, modal_hint, ShortcutIndex};
 use super::{
-    ChordContext, ChordVerb as C, HelpVerb, NormalVerb as N, OverlaySubMode, PropertyVerb,
-    SettingsVerb, TransportCommand as Transport,
+    ChordContext, HelpVerb, NormalVerb as N, OverlaySubMode, PropertyVerb, SettingsVerb,
+    StudioCommand as C, TransportCommand as Transport,
 };
 use crate::layout::{DeckKind, WorkspacePreset};
 use crate::view::{HelpEntry, HelpTab};
@@ -33,8 +33,8 @@ impl ShortcutIndex {
         let key = |verb| self.key(verb).unwrap_or_default();
         let chord = |verb| self.chord(verb).unwrap_or_default();
         let path = |command| self.path(command).unwrap_or_default();
-        let deck = |kind| path(R::GoDeck(kind));
-        let transport = |command| path(R::Transport(command));
+        let deck = |kind| path(C::GoDeck(kind).into());
+        let transport = |command| path(C::Transport(command).into());
         let modal = |context, verb| chords(context, verb).next().unwrap_or_default();
         let settings =
             |verb| modal_hint(SETTINGS_BINDINGS, OverlaySubMode::Browse, verb).unwrap_or_default();
@@ -52,11 +52,11 @@ impl ShortcutIndex {
             .map(|(key, action)| format!("{key} {action}"))
             .collect::<Vec<_>>()
             .join(" · ");
-        let score = key(N::FocusDeck(DeckKind::Arrange));
-        let material = key(N::FocusDeck(DeckKind::Pattern));
-        let sound = key(N::FocusDeck(DeckKind::Rack));
-        let mixer = key(N::FocusDeck(DeckKind::Mixer));
-        let sample = key(N::FocusDeck(DeckKind::Sample));
+        let score = key(N::Studio(C::GoDeck(DeckKind::Arrange)));
+        let material = key(N::Studio(C::GoDeck(DeckKind::Pattern)));
+        let sound = key(N::Studio(C::GoDeck(DeckKind::Rack)));
+        let mixer = key(N::Studio(C::GoDeck(DeckKind::Mixer)));
+        let sample = key(N::Studio(C::GoDeck(DeckKind::Sample)));
         let target = key(N::OpenTargetPie);
         let go = key(N::OpenLeader(crate::RadialLeader::Go));
         let play = key(N::TogglePlay);
@@ -76,18 +76,18 @@ impl ShortcutIndex {
         let clear = key(N::DeleteContainer);
         let create = key(N::ComposeOrCreate);
         let open = key(N::ActivateOrOpen);
-        let palette = key(N::OpenPalette);
+        let palette = key(N::Studio(C::OpenPalette));
         let browse = chord(C::BrowseSamples);
         let save = chord(C::SaveActive);
         let save_as = chord(C::OpenSaveAs);
         let undo = chord(C::Undo);
         let jam = chord(C::ToggleJam);
-        let file_hub = aliases(C::OpenFileHubQuick);
+        let file_hub = aliases(C::OpenFileHub(crate::FileHubTab::Quick));
         let presets = WorkspacePreset::ALL
             .map(|preset| {
                 format!(
                     "{} {}",
-                    path(R::WindowLayoutPreset(preset.index())),
+                    path(C::LayoutPreset(preset.index()).into()),
                     preset.label()
                 )
             })
@@ -102,9 +102,9 @@ impl ShortcutIndex {
             C::SelectAllContext,
             C::SaveActive,
             C::OpenSaveAs,
-            C::OpenFileHubQuick,
-            C::OpenExport,
-            C::BeginCreate,
+            C::OpenFileHub(crate::FileHubTab::Quick),
+            C::OpenFileHub(crate::FileHubTab::Export),
+            C::CreateNode,
             C::NewProject,
             C::OpenSongProperties,
             C::OpenSettings,
@@ -138,15 +138,15 @@ impl ShortcutIndex {
                 "Undo · Redo · Cut/Copy/Paste/Paste in place/Select all · Save/Save as · File Hub · Export · Create/New project · Song properties · Settings · Jam · Quit. Use Cmd on macOS or Ctrl."),
             row(Navigate, "LAYOUT & ZOOM",
                 format!("{} max · {} pin · {} next · {} close · {} only · {fit} fit · {} zoom in · {} out · {} reset",
-                    path(R::WindowZoomActive), path(R::WindowTogglePin), path(R::WindowCycleFocus),
-                    path(R::WindowCloseDeck), path(R::WindowOnlyDeck), chord(C::ZoomIn),
-                    chord(C::ZoomOut), chord(C::ZoomReset)),
+                    path(C::ToggleZoom.into()), path(R::WindowTogglePin), path(R::WindowCycleFocus),
+                    path(R::WindowCloseDeck), path(R::WindowOnlyDeck), chord(C::ZoomViewIn),
+                    chord(C::ZoomViewOut), chord(C::ZoomViewReset)),
                 "Manage tiles independently. Fit frames the current song, waveform or pattern."),
             row(Navigate, "WORKSPACE PRESETS", presets,
                 "Choose a complete workspace layout from the Layout pie. The direct number keys switch lenses."),
             row(Navigate, "SEARCH",
                 format!("{} Bank · {} Help · {} filter · {accept} · {cancel} · {}", key(N::OpenSearch),
-                    key(N::OpenHelp), modal_hint(HELP_BINDINGS, (), HelpVerb::StartSearch).unwrap_or_default(), clear_text_hint()),
+                    key(N::Studio(C::OpenHelp)), modal_hint(HELP_BINDINGS, (), HelpVerb::StartSearch).unwrap_or_default(), clear_text_hint()),
                 "Filter in Bank, browsers, File Hub, pickers and Help. Enter applies. Escape clears the filter, then closes."),
             row(Navigate, "GRAPH",
                 format!("{} · Click/{open} open · {create} add link · {exact} edit · {rename} route · {delete}/{clear} unlink · {lens} lens · {fit} fit", deck(DeckKind::Graph)),
@@ -176,7 +176,7 @@ impl ShortcutIndex {
                 "Conductor (Song → Section → Instance) · Voice (Lane → Placement) · Source/Section/Visit/Local".into(),
                 "Tempo and meter follow song time. The context selects key, harmony and feel. Lane and placement add voice settings."),
             row(Algebra, "EUCLIDEAN",
-                format!("{} → Euclidean · {rename} edit · {target} → Freeze", chord(C::BeginCreate)),
+                format!("{} → Euclidean · {rename} edit · {target} → Freeze", chord(C::CreateNode)),
                 "Generate a Euclidean rhythm from pulses, steps and rotation. Freeze to edit individual steps."),
             row(Algebra, "HARMONY",
                 "+ Stage · follow · mask · transpose · velocity · control · from · fold".into(),
@@ -210,7 +210,7 @@ impl ShortcutIndex {
                     transport(Transport::OpenBounceDialog), transport(Transport::ToggleAudioRecord), transport(Transport::OpenRecordDialog), transport(Transport::CycleInputMonitor)),
                 "Resample a selection into a Sampler Rack or record quantized 24-bit WAV audio from an input."),
             row(LiveJam, "TRANSPORT PIE",
-                format!("{play} · {play_from} play from target · {} loop · {transport_pie} pie", key(N::ToggleSongLoop)),
+                format!("{play} · {play_from} play from target · {} loop · {transport_pie} pie", key(N::Studio(C::ToggleLoop))),
                 "Control playback, loop bounds, take arming, audio capture, bounce and live timing."),
             row(LiveJam, "STAGING",
                 format!("{} · {undo} pop · {}",Live::Stage.label(),cancel),
@@ -234,16 +234,16 @@ impl ShortcutIndex {
                 format!("{} · {} arm take · Click bar · {open}/{} keep range · {save}/{save_as} save · {delete}/{clear} clear/discard", deck(DeckKind::Take), transport(Transport::ToggleTakeArmed),Live::Keep.label()),
                 "Record live launches, mutes, section jumps and edits for selective Keep into Score."),
             row(FilesCli, "FILE HUB",
-                format!("{file_hub} · {save_as} · {} export · {save} save · ←/→ Tab 1–{} · {filter} filter · {finder} Finder", chord(C::OpenExport),crate::FileHubTab::ALL.len()),
+                format!("{file_hub} · {save_as} · {} export · {save} save · ←/→ Tab 1–{} · {filter} filter · {finder} Finder", chord(C::OpenFileHub(crate::FileHubTab::Export)),crate::FileHubTab::ALL.len()),
                 "Quick Open · Browse · Save (Bundle/Preset/MIDI/Take) · Import · Export WAV/Stems"),
             row(FilesCli, "SONG PROPS",
                 format!("{} · {} · Click cycle/edit · {}/{} adjust · Alt-Click/{} reset · {} undo",
-                    chord(C::OpenSongProperties), path(R::OpenSongProperties), property(PropertyVerb::Adjust(-1)),
+                    chord(C::OpenSongProperties), path(C::OpenSongProperties.into()), property(PropertyVerb::Adjust(-1)),
                     property(PropertyVerb::Adjust(1)), property(PropertyVerb::ResetRow), modal(ChordContext::SongProperties, C::Undo)),
                 "Edit title, tempo, time signature, key, scale, harmony, feel, length, end rule and live timing."),
             row(FilesCli, "SETTINGS",
                 format!("{} · {} · Click cycle/edit · {}/{} dir · {} Finder · {} save",
-                    chord(C::OpenSettings), path(R::OpenSettings), settings(SettingsVerb::AddDir), settings(SettingsVerb::RemoveDir),
+                    chord(C::OpenSettings), path(C::OpenSettings.into()), settings(SettingsVerb::AddDir), settings(SettingsVerb::RemoveDir),
                     settings(SettingsVerb::PickFolderDialog), modal(ChordContext::Settings, C::SaveConfig)),
                 "Theme · UI scale · layout · follow · sample and preset directories"),
             row(FilesCli, "CLI & IO",

@@ -288,15 +288,19 @@ mod tests {
         let rack = app.project().lanes[0].rack;
         app.open_rack(crate::RackRef::Rack(rack)).unwrap();
         app.open_preset_browser_view().unwrap();
-        let browser = app.overlays.preset_browser_mut().unwrap();
-        let original = &browser.session.original().patch;
-        browser.list.cursor = browser
-            .list
-            .entries
+        let row = app
+            .preset_browser_view()
+            .unwrap()
+            .items
             .iter()
-            .position(|entry| entry.preset.patch != *original)
+            .position(|item| !item.is_original)
             .unwrap();
-        app.preview_browser_selection().unwrap();
+        app.apply_pointer_op(
+            app.overlay_stamp()
+                .unwrap()
+                .respond(crate::pointer::SheetOp::SelectRow(row)),
+        )
+        .unwrap();
         assert!(!app.dirty());
     }
 
@@ -379,7 +383,7 @@ mod tests {
         let score = app.audio_project().clone();
         let path = PathBuf::from("/virtual/session.json");
         let next = u64::MAX - 256;
-        app.session.set_clock(next - 1, next, true);
+        app.set_unpolled_transport(next - 1, next, true);
         app.press_key("Down").unwrap();
         assert!(app.preset_browser_view().unwrap().preview_error.is_some());
         assert!(app.apply(Action::Save { path: path.clone() }).is_err());
@@ -387,7 +391,7 @@ mod tests {
         assert_eq!(app.project(), &trial);
         assert_eq!(app.audio_project(), &score);
         assert!(app.has_preview_browser());
-        app.session.set_clock(0, 0, false);
+        app.set_unpolled_transport(0, 0, false);
         app.apply(Action::Save { path: path.clone() }).unwrap();
         assert!(app.host_io().is_file(&path));
         assert!(!app.has_preview_browser());
@@ -448,7 +452,7 @@ mod tests {
         assert!(app.has_preview_browser());
         let path = PathBuf::from("/virtual/snapshot.json");
         app.save_project(&path).unwrap();
-        let (saved, flags) = crate::load_document_with_io(app.io.as_ref(), &path).unwrap();
+        let (saved, flags) = crate::load_document_with_io(app.host_io(), &path).unwrap();
         assert_eq!(saved, original);
         assert!(flags.muted_lanes.contains(&lane));
         assert!(app.has_preview_browser());
@@ -485,16 +489,16 @@ mod tests {
     #[test]
     fn a_preview_cannot_restore_a_different_revision() {
         let mut app = App::new_in_memory(Project::demo(), "demo.json".into()).unwrap();
-        let preview = ProjectPreview::capture(&app.doc, ());
+        let preview = ProjectPreview::capture(app.document(), ());
         let other = App::new_in_memory(Project::demo(), "demo.json".into()).unwrap();
-        assert!(preview.checked_original(&other.doc).is_err());
+        assert!(preview.checked_original(other.document()).is_err());
         app.apply(Action::RenameLane {
             lane: 1,
             name: "New lead".into(),
         })
         .unwrap();
         let expected = app.project().clone();
-        assert!(preview.checked_original(&app.doc).is_err());
+        assert!(preview.checked_original(app.document()).is_err());
         assert_eq!(app.project(), &expected);
     }
 }

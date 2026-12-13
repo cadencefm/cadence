@@ -548,9 +548,7 @@ impl App {
         live_cache: &mut LiveParamCache,
     ) -> ModuleVisualView {
         let step = ctx.query_time.max(0.0).floor() as u64;
-        let bpm = self
-            .project()
-            .tempo_at(step, self.session.performance().live_values());
+        let bpm = self.project().tempo_at(step, self.live().live_values());
         let rate_label = if l.sync {
             format!(
                 "{:.1} steps ({})",
@@ -621,9 +619,7 @@ impl App {
         match eff_kind {
             cadence_core::mixer::RackModKind::Lfo(l) => {
                 let step = query_time.max(0.0).floor() as u64;
-                let bpm = self
-                    .project()
-                    .tempo_at(step, self.session.performance().live_values());
+                let bpm = self.project().tempo_at(step, self.live().live_values());
                 let rate_label = if l.sync {
                     format!(
                         "{:.1} steps ({})",

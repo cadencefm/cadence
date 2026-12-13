@@ -34,7 +34,7 @@ fn launch(app: &App) -> Action {
 fn reject_window(app: &mut App, action: impl FnOnce(&mut App) -> anyhow::Result<()>) {
     let clock = (app.transport_step(), app.transport_next(), app.playing());
     let next = u64::MAX - 256;
-    app.session.set_clock(next - 1, next, true);
+    app.set_unpolled_transport(next - 1, next, true);
     let before = app.live_state();
     let project = app.project().clone();
     let heard = app.live().heard_snapshot();
@@ -60,7 +60,7 @@ fn reject_window(app: &mut App, action: impl FnOnce(&mut App) -> anyhow::Result<
     assert_eq!(app.revision(), revision);
     assert_eq!(app.dirty(), dirty);
     assert_eq!(app.staging(), stage.as_deref());
-    app.session.set_clock(clock.0, clock.1, clock.2);
+    app.set_unpolled_transport(clock.0, clock.1, clock.2);
 }
 
 #[test]
@@ -99,6 +99,37 @@ fn staged_flags_and_launch_survive_rejection_and_fire_once() {
     let mut app = recording();
     app.apply(Action::Stage).unwrap();
     let lane = app.project().lanes[1].id;
+    let missing = app.project().max_id() + 1;
+    for action in [
+        Action::SetLaneMuted {
+            lane: missing,
+            muted: true,
+        },
+        Action::SetLaneSolo {
+            lane: missing,
+            solo: false,
+        },
+        Action::Release {
+            lane: missing,
+            at: None,
+        },
+        Action::JumpSection {
+            section: missing,
+            at: None,
+        },
+    ] {
+        assert!(app.apply(action).is_err());
+        assert!(app.staging().unwrap().is_empty());
+    }
+    app.apply(Action::SetLaneSolo { lane, solo: true }).unwrap();
+    app.apply(Action::SetLaneMuted { lane, muted: true })
+        .unwrap();
+    app.press_key("Alt+M").unwrap();
+    assert!(!app.effective_lane_muted(lane));
+    assert!(app.effective_lane_solo(lane));
+    app.press_key("Alt+S").unwrap();
+    assert!(!app.effective_lane_solo(lane));
+    assert!(app.staging().unwrap().is_empty());
     app.apply(Action::SetLaneMuted { lane, muted: true })
         .unwrap();
     app.apply(launch(&app)).unwrap();

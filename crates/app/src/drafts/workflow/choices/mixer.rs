@@ -25,25 +25,22 @@ impl WorkflowDraft {
 
     pub(super) fn effect_kinds(&self, _project: &Project, out: &mut Rows<'_, EffectKindTag>) {
         use EffectKindTag::*;
-        for (key, kind, detail) in [
-            ('e', Eq, "Parametric 3-band EQ + HPF + sweepable mid Q"),
-            (
-                'f',
-                Filter,
-                "Node-Controlled Filter (SVF / Acid 303 + rhythmic env)",
-            ),
-            (
-                'c',
-                Compressor,
-                "Feed-forward bus compressor with live GR metering",
-            ),
-            ('l', Limiter, "Brickwall lookahead studio peak limiter"),
-            ('d', Drive, "Analog saturation / overdrive + tone LPF"),
-            ('t', Delay, "Tempo-synced stereo ping-pong delay"),
-            ('h', Chorus, "Stereo modulated BBD-style chorus"),
-            ('r', Reverb, "Coprime FDN stereo reverb"),
+        for (key, kind) in [
+            ('e', Eq),
+            ('f', Filter),
+            ('c', Compressor),
+            ('l', Limiter),
+            ('d', Drive),
+            ('t', Delay),
+            ('h', Chorus),
+            ('r', Reverb),
         ] {
-            out.shortcut(key, kind.label(), detail, kind);
+            out.shortcut(
+                key,
+                kind.label(),
+                crate::apply::effect_description(kind),
+                kind,
+            );
         }
     }
 

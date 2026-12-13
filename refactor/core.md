@@ -18,6 +18,8 @@ Keep identity, validated names, pitch, tempo, gates and configuration semantics 
 
 Project and its material graph own references, placements, conductor sheets and mutations. Verify references through branch, unlink, remove, scope override, mute, bypass and undo. Distinguish silence blocking lower sheets from absent placement. Demo creation must obey the same domain constraints.
 
+**Launch validation from 41339bb7.** Codex traced stored slots, [direct and staged launches](../crates/app/src/live_session/staging.rs#L97), take headers and [replayed events](../crates/core/src/take.rs#L924) to [Project](../crates/core/src/material/set.rs#L221). Each checks the destination lane, playable output and signed offset bound. Verify pending launches across intervening graph edits when reviewing the performance clock.
+
 - [ ] [`src/material/types.rs`](../crates/core/src/material/types.rs)
 - [ ] [`src/material/mod.rs`](../crates/core/src/material/mod.rs)
 - [ ] [`src/material/mutate.rs`](../crates/core/src/material/mutate.rs)
@@ -29,7 +31,7 @@ Project and its material graph own references, placements, conductor sheets and 
 
 ## Evaluation and score
 
-**Recording from 8d877384.** [Pitch spelling](../crates/core/src/material/eval.rs#L2752) and playback share effective lane and placement transpose. The signed inverse checks the sounded pitch before accepting a degree. [Input through trace](../crates/app/src/midi/tests.rs#L346) covers MIDI 4 through +12 and 124 through −12. Include a degree beyond the representable range and conductor harmony at the same step when reviewing parameter resolution. Separately verify what each downstream Material transform does to the authored pitch.
+**Recording from 8d877384.** [Pitch spelling](../crates/core/src/material/eval.rs#L2752) and playback share effective lane and placement transpose. The signed inverse checks the sounded pitch before accepting a degree. [Input through trace](../crates/app/src/controller/hardware/midi/tests.rs#L346) covers MIDI 4 through +12 and 124 through −12. Include a degree beyond the representable range and conductor harmony at the same step when reviewing parameter resolution. Separately verify what each downstream Material transform does to the authored pitch.
 
 One scoped graph traversal should drive evaluation, compilation, warnings and traces. Compare `material/compile.rs:255,328` with App control discovery and `material/eval.rs:1512` with `compile.rs:1583`. Trace a multi-parent graph with shifted inputs, bypass and different readers. Playback and event provenance must agree on occurrence, pitch and timing.
 

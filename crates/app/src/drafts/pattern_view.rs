@@ -1,7 +1,5 @@
 //! Projection, miniature dependency-graph preview, control-target diagnostics, and shortcut tests for `Draft`.
-use super::form::{
-    DraftCandidate, DraftField, DraftFieldView, DraftView, INLINE_SIDE_PLACEHOLDER_ID,
-};
+use super::form::{DraftField, DraftFieldView, DraftView, INLINE_SIDE_PLACEHOLDER_ID};
 use super::pattern::Draft;
 use crate::ChainSite;
 use anyhow::{ensure, Context, Result};
@@ -27,12 +25,7 @@ impl Draft {
             self.field
                 .material_options()
                 .iter()
-                .map(|option| DraftCandidate {
-                    id: None,
-                    key: Some(option.key),
-                    label: option.label.into(),
-                    detail: option.detail.into(),
-                })
+                .map(|option| option.candidate())
                 .collect()
         };
         let selected = if self.field.is_reference() {
@@ -126,7 +119,7 @@ impl Draft {
             fields,
             field: self.field,
             field_label: self.field.label().into(),
-            input: self.field.pattern_input_kind(),
+            input: self.field.input_kind(),
             text: self.text().unwrap_or("").into(),
             replace_on_type: self.input.replace_on_type,
             query: self.input.query.clone(),
@@ -350,7 +343,7 @@ mod tests {
     fn every_material_option_round_trips_from_row_and_shortcut_to_the_selected_payload() {
         use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
         let project = Project::demo();
-        for field in DraftField::ALL {
+        for &field in DraftField::ALL {
             let options = field.material_options();
             if options.is_empty() {
                 continue;
@@ -394,7 +387,7 @@ mod tests {
         // Reserved choice navigation keys matched before shortcut lookup in `Draft::handle_key`.
         const RESERVED: [char; 3] = ['j', 'k', '/'];
         let mut total_shortcuts = 0usize;
-        for field in DraftField::ALL {
+        for &field in DraftField::ALL {
             let mut seen = HashSet::new();
             for option in field.material_options() {
                 let key = option.key;

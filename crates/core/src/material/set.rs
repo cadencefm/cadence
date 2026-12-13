@@ -4,7 +4,8 @@
 //! one launch-timing configuration. What is playing right now lives in
 //! `crate::live`, never in the song.
 use super::{
-    Edit, Id, NodeType, Project, MAX_DERIVED_OFFSET, MAX_LANE_LAUNCHABLES, MAX_LAUNCHABLES,
+    Edit, Id, Launchable, NodeType, Project, MAX_DERIVED_OFFSET, MAX_LANE_LAUNCHABLES,
+    MAX_LAUNCHABLES,
 };
 use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
@@ -216,6 +217,29 @@ pub fn edit_label(edit: &Edit) -> &'static str {
 }
 
 impl Project {
+    /// Stored slots, live gestures and replay can all launch a playable node by value.
+    /// A live launch does not require a slot on the destination lane.
+    pub fn validate_launch(&self, lane: Id, entry: Launchable) -> Result<()> {
+        let lane = self
+            .lane(lane)
+            .with_context(|| format!("Launch targets missing lane {lane}"))?;
+        let node = self
+            .node(entry.node)
+            .with_context(|| format!("Lane {} launches missing node {}", lane.name, entry.node))?;
+        ensure!(
+            self.node_type(entry.node)? == NodeType::Notes,
+            "Lane {} launch node '{}' must produce notes",
+            lane.name,
+            node.display_name()
+        );
+        ensure!(
+            entry.offset_steps.unsigned_abs() <= MAX_DERIVED_OFFSET,
+            "Launch node '{}' offset exceeds ±{MAX_DERIVED_OFFSET} steps",
+            node.display_name()
+        );
+        Ok(())
+    }
+
     pub(super) fn validate_live_setup(&self) -> Result<()> {
         let mut total_launchables = 0usize;
         for lane in &self.lanes {
@@ -232,20 +256,7 @@ impl Project {
                     lane.name,
                     entry.node
                 );
-                let node = self.node(entry.node).with_context(|| {
-                    format!("Lane {} lists a missing node {}", lane.name, entry.node)
-                })?;
-                ensure!(
-                    self.node_type(entry.node)? == NodeType::Notes,
-                    "Lane {} launch node '{}' must produce notes",
-                    lane.name,
-                    node.display_name()
-                );
-                ensure!(
-                    entry.offset_steps.unsigned_abs() <= MAX_DERIVED_OFFSET,
-                    "Launch node '{}' offset exceeds bounds",
-                    node.display_name()
-                );
+                self.validate_launch(lane.id, *entry)?;
                 total_launchables += 1;
             }
         }
@@ -279,7 +290,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::{Launchable, Node, NodeBody};
+    use crate::material::{Node, NodeBody};
     use crate::params::{NodeParam, ParamRef};
 
     #[test]

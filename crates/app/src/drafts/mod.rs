@@ -1,12 +1,12 @@
 //! Cancellable authoring and object-creation drafts (`Draft`, `WorkflowDraft`) and modal commit handlers.
 mod commit;
-pub(crate) use commit::CREATE_CHOICES;
 pub mod form;
 pub mod pattern;
 mod pattern_choices;
+pub(crate) use pattern_choices::{creation_hints, Creation};
 mod pattern_view;
 mod property_sheet;
-pub(crate) use property_sheet::PropertySheet;
+pub(crate) use property_sheet::{PropertySheet, SheetAction};
 pub mod plan;
 pub mod workflow;
 mod workflow_view;

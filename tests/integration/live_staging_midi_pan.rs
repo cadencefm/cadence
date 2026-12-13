@@ -144,15 +144,25 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     assert_eq!(app.staging().unwrap().len(), 5);
     assert_eq!(app.staged_section(), Some(motion_id));
 
-    // 3. `Ctrl+z` pops the most recent staged change (JumpSection) instead of undoing song edits!
+    // Keyboard, palette and typed Undo each pop one gesture, preserving the authored drum slot.
+    let launches = app.project().lane(drums).unwrap().launch.clone();
+    let staged = app.staging().unwrap().to_vec();
     keys(&mut app, ["Ctrl+z"]);
-    assert_eq!(app.revision(), rev_before);
-    assert_eq!(app.staging().unwrap().len(), 4);
+    assert_eq!(app.staging().unwrap(), &staged[..4]);
     assert_eq!(app.staged_section(), None);
+    assert_eq!(app.staged_boundary_step(), Some(16));
+    keys(
+        &mut app,
+        [KeyStep::text("`undo last change"), "Enter".into()],
+    );
+    assert_eq!(app.staging().unwrap(), &staged[..3]);
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.staging().unwrap(), &staged[..2]);
+    assert_eq!(app.revision(), rev_before);
+    assert_eq!(app.project().lane(drums).unwrap().launch, launches);
 
-    // Re-stage section 2 and inspect semantic view projections in Chrome, Arrange, and Bank!
-    keys(&mut app, ["Alt+2"]);
-    assert_eq!(app.staging().unwrap().len(), 5);
+    keys(&mut app, ["Alt+w", "Alt+m", "Alt+q", "Alt+s", "Alt+2"]);
+    assert_eq!(app.staging().unwrap(), staged);
     assert_eq!(app.staged_section(), Some(motion_id));
 
     app.open_deck(DeckKind::Bank).unwrap();
@@ -167,14 +177,23 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
         })
         .expect("Arrange view");
     assert!(arr.staging_active);
+    assert_eq!(arr.staged_boundary_step, Some(64));
     assert!(arr.sections.iter().any(|s| s.id == motion_id && s.staged));
     let arr_lead = arr.lanes.iter().find(|l| l.id == lead).unwrap();
     assert_eq!(arr_lead.staged_solo, Some(true));
-    assert!(!arr_lead.staged.is_empty());
+    assert!(arr_lead
+        .staged
+        .iter()
+        .any(|m| m.step == 64 && !m.is_release));
     let arr_bass = arr.lanes.iter().find(|l| l.id == bass).unwrap();
     assert_eq!(arr_bass.staged_mute, Some(true));
     let arr_drums = arr.lanes.iter().find(|l| l.id == drums).unwrap();
-    assert!(arr_drums.staged.iter().any(|m| m.is_release));
+    assert!(arr_drums
+        .staged
+        .iter()
+        .any(|m| m.step == 64 && m.is_release));
+    let staged_lead = app.staged_on_lane(lead);
+    let staged_drums = app.staged_on_lane(drums);
 
     let bank = fv
         .decks
@@ -193,9 +212,37 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     assert!(b_drums.staged_release);
     assert!(b_drums.launches[0].staged_release);
 
-    // 4. `Alt+Enter -> Enter` fires ALL 5 staged changes atomically on bar 2 (step 16)!
-    keys(&mut app, ["Alt+Enter", "Enter"]);
+    // Holding Alt+Enter must leave review open. Esc returns to staging.
+    keys(
+        &mut app,
+        [
+            KeyStep::stroke("Alt+Enter"),
+            KeyStep::event("Alt+Enter", cadence_app::KeyEventKind::Repeat),
+        ],
+    );
+    assert_eq!(
+        app.radial().unwrap().leader(),
+        Some(cadence_app::RadialLeader::Stage)
+    );
+    assert!(app.live().pending().is_empty());
+    keys(&mut app, ["Esc"]);
+    assert_eq!(app.staging().unwrap(), staged);
+
+    // Choosing review in the palette needs a separate confirmation to fire.
+    keys(
+        &mut app,
+        [KeyStep::text("`review staged changes"), "Enter".into()],
+    );
+    assert_eq!(
+        app.radial().unwrap().leader(),
+        Some(cadence_app::RadialLeader::Stage)
+    );
+    assert_eq!(app.staging().unwrap(), staged);
+    assert!(app.live().pending().is_empty());
+    keys(&mut app, ["Enter"]);
     assert!(app.staging().is_none());
+    assert_eq!(app.pending_on_lane(lead), staged_lead);
+    assert_eq!(app.pending_on_lane(drums), staged_drums);
     assert!(
         !app.live().pending().is_empty(),
         "fired staged changes wait for bar 2"
@@ -490,7 +537,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     assert!((points[2].value - 1.0).abs() < 1e-4);
     // Compiled audio score must contain the live updated ModLane!
     assert!(app
-        .audio_compiled()
+        .audio_project()
         .mod_lanes
         .iter()
         .any(|l| { l.target == saw_cutoff_param && (l.values[8] - 1.0).abs() < 1e-3 }));

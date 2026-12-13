@@ -157,6 +157,12 @@ All persistent document edits execute as atomic transactions (`EditTx`, up to `M
 - **Staging & sliding ring:** `StagedChange` batches launches, releases, mutes/solos, and section jumps onto one boundary. Live playback compiles a rolling `LIVE_RING_STEPS` (`1024`) horizon and extends smoothly ahead of playback or on rewind.
 - **Explicit `CompileContext`:** Compilation takes explicit `(Project, PerformanceState, &CompileContext)` (carrying the active external `FilterGrooveCatalog` — zero global state or empty fallback stubs).
 
+### Staged performance
+
+A stage holds the latest intent for each lane's launch or release, mute and solo, plus one section destination. Replacing a target moves it to the end of the undo order. A toggle reads the effective staged value. An explicit assignment sets the requested value. Clearing a flag removes staged enables and queues any necessary disables while preserving unrelated gestures.
+
+Undo removes the most recently staged target first. With no staged changes it steps through authored history. Discard leaves the document and performance unchanged. A launch requires an existing lane, a playable Notes output and an offset within the same bounds for a stored slot, live command and take replay. Validate the batch again on fire. All changes land together at a single transport boundary, including when the section changes. A rejected batch remains available for correction and leaves the take untouched.
+
 ### Recording notes
 
 Stopped step entry writes at the editor cursor and advances only on success. Live entry maps the transport to a song step and checks the sounding reader. Local exceptions use the placement span. A source edit needs one unambiguous step on the requested stage clock. A different sounding visit, an overriding launch or an ambiguous reading cannot redirect an armed edit. The attack can still sound.

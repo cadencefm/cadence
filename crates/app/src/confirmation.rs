@@ -154,9 +154,9 @@ impl ConfirmAction {
 impl App {
     pub(crate) fn confirm_choices(&self) -> Option<Choices> {
         Some(
-            self.overlays
+            self.overlays()
                 .confirm()?
-                .choices(&self.doc, self.session.takes()),
+                .choices(self.document(), self.takes()),
         )
     }
 
@@ -167,7 +167,7 @@ impl App {
         else {
             return Ok(Outcome::default());
         };
-        let Some(action) = self.overlays.take_confirm() else {
+        let Some(action) = self.take_confirmation() else {
             return Ok(Outcome::default());
         };
         match choice {
@@ -188,7 +188,7 @@ impl App {
             }
             Response::Proceed(_) => self.execute_confirmed_action(action),
             Response::Cancel => {
-                self.feedback.show("Cancelled".into());
+                self.set_status("Cancelled");
                 Ok(self.release_held())
             }
         }
@@ -243,7 +243,7 @@ impl App {
         }
     }
     pub fn confirm_prompt(&self) -> Option<(&'static str, String)> {
-        let action = self.overlays.confirm()?;
+        let action = self.overlays().confirm()?;
         let choices = self.confirm_choices()?;
         let project = |operation: &str, clean: (&'static str, String)| {
             match choices.save {
@@ -277,7 +277,7 @@ impl App {
                 "opening another project", ("OPEN PROJECT", "Open the selected project?".into()),
             ),
             ConfirmAction::ImportExternal(path) => {
-                let label = find_import_format_for_path(self.io.as_ref(), path)
+                let label = find_import_format_for_path(self.host_io(), path)
                     .map_or("external song", |spec| spec.label);
                 project(&format!("importing {label}"), ("IMPORT", format!("Import {label} into a new project?")))
             }

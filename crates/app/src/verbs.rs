@@ -1,7 +1,187 @@
-//! Verbs on object decks. A placement or lane deck is a verb sheet: its properties
-//! open with Enter, and single keys act on the placement, lane, or chain. Every verb is one
-//! undoable edit with explicit scope.
+//! Shared commands bind an intent to a session operation after input resolution.
 use super::*;
+use crate::live_session::{MixFlag, SwitchIntent};
+
+impl App {
+    pub(crate) fn save_as_command(&self) -> StudioCommand {
+        if self.take_focused() {
+            StudioCommand::SaveTakeHub
+        } else if self.devices_focused() && self.devices().tab == DevicesTab::Midi {
+            StudioCommand::SaveMidiProfileHub
+        } else {
+            StudioCommand::OpenFileHub(FileHubTab::Save)
+        }
+    }
+}
+
+impl StudioCommand {
+    pub(crate) fn execute(self, app: &mut App) -> Result<Outcome> {
+        use StudioCommand::*;
+        match self {
+            DismissOverlay => return app.dismiss_active_overlay(),
+            LeaveJam => return Ok(app.leave_jam()),
+            ToggleJam => return app.toggle_jam(),
+            OpenPalette => app.open_palette(String::new()),
+            ToggleHelp => app.toggle_help(),
+            Cut => return app.cut_selection(),
+            Copy => return app.copy_selection(),
+            Paste => return app.paste_selection(),
+            PasteInPlace => return app.paste_in_place(),
+            SelectAllContext => return app.select_all_context(),
+            OpenSaveAs => return app.save_as_command().execute(app),
+            OpenSongProperties => app.open_song_properties(SongPropRow::Title, false),
+            SaveActive if app.devices_focused() => {
+                app.save_config()?;
+            }
+            SaveConfig => {
+                app.save_config()?;
+            }
+            SaveActive if app.take_focused() => return app.quick_save_take(),
+            SaveActive => return app.request_save(None),
+            ReviewStage => return app.toggle_stage_key(),
+            MidiLearn => return Ok(app.toggle_midi_learn()),
+            QuickAddLane => return app.quick_add_lane(),
+            ToggleMidiRecord => return Ok(app.toggle_midi_record()),
+            ForkFilterGroove => return app.fork_active_filter_groove(),
+            SaveFilterGroove => return app.begin_save_active_filter_groove(),
+            LoadFilterGrooveBank => app.open_file_hub_for_groove_bank_load(),
+            RenameEffect => {
+                let id = match app.detail() {
+                    Detail::Effect(id) => Some(id),
+                    _ => app
+                        .focused_effect_for_reorder()
+                        .or_else(|| match app.mixer_ui().slot() {
+                            MixerSlot::Insert(idx) => app.mixer_focused_insert(idx),
+                            _ => app.rack_chain(app.selected_rack()).first().map(|d| d.id),
+                        }),
+                }
+                .context("Select or open an effect to rename")?;
+                return app.begin_rename_entity(EntityRef::Effect(id));
+            }
+            RenameNode => {
+                return app.begin_rename_entity(EntityRef::Node(
+                    app.selected_node().context("Select a node to rename")?,
+                ))
+            }
+            RenameLane => {
+                return app.begin_rename_entity(EntityRef::Lane(
+                    app.selected_lane().context("Select a lane to rename")?,
+                ))
+            }
+            ReloadSamples => return Ok(app.apply_reload_samples()),
+            ReloadPresets => {
+                app.reload_presets_with_status();
+            }
+            BrowseSamples => return app.browse_samples(),
+            Sample(command) => return command.on_selection(app),
+            Transport(command) => return app.execute_transport(command),
+            ToggleForm => {
+                if app.layout().find_kind(DeckKind::Arrange).is_none() {
+                    app.open_deck(DeckKind::Arrange)?;
+                }
+                if let Some(tile) = app.layout().active_tile_id_for_kind(DeckKind::Arrange) {
+                    app.toggle_tile_form(tile);
+                }
+            }
+            GoDeck(kind) => return app.open_deck(kind),
+            GoDevices(tab) => app.open_devices_tab(tab),
+            AudioPanic => return app.apply_audio_panic(),
+            RestartAudio => return app.apply_restart_audio(),
+            RescanAudio => return app.apply_rescan_audio(),
+            ToggleOutputMonitor => return app.toggle_output_monitor(),
+            KeepFocusedOverride if app.take_focused() => return app.keep_take_selection(),
+            KeepFocusedOverride => {
+                return app.keep_override(app.focused_lane().context("Select a lane to keep")?)
+            }
+            KeepAllOverrides => return app.keep_all_overrides(),
+            ReleaseFocusedLane => {
+                return app.release_lane(
+                    app.focused_lane().context("Select a lane to release")?,
+                    None,
+                )
+            }
+            ReleaseAllLanes => return app.release_all(None),
+            LayoutPreset(n) => app.apply_layout_preset(n),
+            ToggleZoom => app.toggle_zoom(),
+            ZoomViewIn => app.zoom_view(1),
+            ZoomViewOut => app.zoom_view(-1),
+            ZoomViewReset => app.zoom_view_reset(),
+            ToggleLoop => return app.toggle_song_loop(),
+            DiscardTake => return app.request_discard_take(),
+            CreateNode => return app.begin_create(),
+            DeriveNode => return app.begin_authoring(Draft::derive(app.selected_node())),
+            VaryNode => {
+                if let Some(id) = app
+                    .selected_placement()
+                    .filter(|_| app.arrange_canvas_focused())
+                {
+                    return app.vary_for_placement(id);
+                }
+                return app
+                    .apply_vary_node(app.selected_node().context("Select a node to vary")?, None);
+            }
+            DetachNode => {
+                let node = match app.selected_control().map(|c| c.target) {
+                    Some(ControlTarget::Chain { node, .. }) => Some(node),
+                    _ => app.selected_node(),
+                }
+                .context("Select a Variation or derived node to detach")?;
+                return app.apply_detach_node(node, None);
+            }
+            ForkNode => {
+                return app.apply_fork_node(
+                    app.selected_node().context("Select a node to fork")?,
+                    None,
+                    None,
+                )
+            }
+            FreezeNode => {
+                return app.begin_freeze(app.selected_node().context("Select a node to freeze")?)
+            }
+            DeleteNode => {
+                return app.request_delete_entity(EntityRef::Node(
+                    app.selected_node().context("Select a node to delete")?,
+                ))
+            }
+            ToggleTransformBypass => {
+                if let Some(result) = app.detail_toggle_chain_bypass() {
+                    return result;
+                }
+                return app.toggle_entity_bypass(EntityRef::Node(
+                    app.selected_node()
+                        .context("Select a transform stage to bypass")?,
+                ));
+            }
+            AddControlTransform => return app.begin_wrap_control(
+                app.active_chain_site().context(
+                    "Select a placement, launchable, or Notes node to attach a Control transform",
+                )?,
+                None,
+            ),
+            AddVelocityTransform => {
+                return app.begin_wrap_velocity(app.active_chain_site().context(
+                    "Select a placement, launchable, or Notes node to wrap with Velocity",
+                )?)
+            }
+            WrapTransform => return app.wrap_active_target(),
+            OpenInspect => app.open_card_overlay(OverlayCard::Inspect, 0),
+            NewProject => return app.request_new_project(),
+            Workflow(kind) => return app.begin_workflow(kind),
+            OpenFileHub(tab) => app.open_file_hub(tab),
+            SaveTakeHub => app.open_file_hub_for_take_save(),
+            SaveMidiProfileHub => app.open_file_hub_for_midi_profile_save(),
+            LoadMidiProfileHub => app.open_file_hub_for_midi_profile_load(),
+            OpenSettings => app.open_settings_overlay(),
+            SetTheme(theme) => return Ok(app.choose_theme(theme)),
+            OpenHelp => app.open_help_overlay(),
+            OpenAssets => app.open_card_overlay(OverlayCard::Assets, 0),
+            Quit => return Ok(app.request_quit()),
+            Undo => return app.step_history(HistoryStep::Undo),
+            Redo => return app.step_history(HistoryStep::Redo),
+        }
+        Ok(Outcome::default())
+    }
+}
 
 /// What the replace picker swaps on a placement or lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,8 +256,8 @@ impl App {
     /// Unified entity-addressed mute toggle SPOT across lanes, racks, and zones.
     pub(crate) fn toggle_entity_mute(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
-            EntityRef::Lane(id) => self.set_lane_muted(id, !self.effective_lane_muted(id)),
-            EntityRef::Rack(rack) => self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack)),
+            EntityRef::Lane(id) => self.switch_lane(id, MixFlag::Mute, SwitchIntent::Toggle),
+            EntityRef::Rack(rack) => self.switch_rack(rack, MixFlag::Mute, SwitchIntent::Toggle),
             EntityRef::Zone { rack, zone } => {
                 let muted = self
                     .voice_patch(rack)
@@ -92,9 +272,8 @@ impl App {
     /// Unified entity-addressed solo toggle SPOT across lanes, racks, and zones.
     pub(crate) fn toggle_entity_solo(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
-            EntityRef::Lane(id) => self.set_lane_solo(id, !self.effective_lane_solo(id)),
-            EntityRef::Rack(RackRef::Master) => Ok(Outcome::default()),
-            EntityRef::Rack(rack) => self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack)),
+            EntityRef::Lane(id) => self.switch_lane(id, MixFlag::Solo, SwitchIntent::Toggle),
+            EntityRef::Rack(rack) => self.switch_rack(rack, MixFlag::Solo, SwitchIntent::Toggle),
             EntityRef::Zone { rack, zone } => {
                 let solo = self
                     .voice_patch(rack)
@@ -140,8 +319,7 @@ impl App {
         let node_obj = self.node(node)?;
         if let NodeBody::Apply { op, bypassed, .. } = &node_obj.body {
             if !op.can_bypass() {
-                self.feedback
-                    .show(format!("{} cannot be bypassed", op.label()));
+                self.set_status(format!("{} cannot be bypassed", op.label()));
                 return Some(Ok(Outcome::default()));
             }
             return Some(self.apply_set_node_bypass(node, !bypassed));
@@ -175,18 +353,13 @@ impl App {
     /// Open the transform form for `site`: choose what to add between it and what it reads.
     pub(super) fn begin_wrap(&mut self, site: ChainSite) -> Result<Outcome> {
         let (input, reader) = self.chain_site_input_and_reader(site)?;
-        self.begin_authoring(Draft::wrap(self.doc.project(), site, input, reader))
+        self.begin_authoring(Draft::wrap(self.project(), site, input, reader))
     }
 
     /// Open the transform wrap form pre-selected to `TransformOp::Velocity`.
     pub(super) fn begin_wrap_velocity(&mut self, site: ChainSite) -> Result<Outcome> {
         let (input, reader) = self.chain_site_input_and_reader(site)?;
-        self.begin_authoring(Draft::wrap_velocity(
-            self.doc.project(),
-            site,
-            input,
-            reader,
-        ))
+        self.begin_authoring(Draft::wrap_velocity(self.project(), site, input, reader))
     }
 
     /// Open the transform wrap form pre-selected to `TransformOp::Control`.
@@ -197,7 +370,7 @@ impl App {
     ) -> Result<Outcome> {
         let (input, reader) = self.chain_site_input_and_reader(site)?;
         self.begin_authoring(Draft::wrap_control(
-            self.doc.project(),
+            self.project(),
             site,
             input,
             reader,
@@ -208,8 +381,7 @@ impl App {
     pub(super) fn clear_all_placement_exceptions(&mut self, id: Id) -> Result<Outcome> {
         let (lane, placement) = self.placement(id).context("Placement missing")?;
         if placement.exceptions.is_empty() {
-            self.feedback
-                .show("Placement has no local exceptions to clear".into());
+            self.set_status("Placement has no local exceptions to clear");
             return Ok(Outcome::default());
         }
         let lane_id = lane.id;
@@ -229,7 +401,7 @@ impl App {
     pub(super) fn replace_lane_rack(&mut self, lane_id: Id, rack_id: Id) -> Result<Outcome> {
         let lane = self.lane(lane_id).context("Lane missing")?;
         if lane.rack == rack_id {
-            self.feedback.show("Lane already uses that rack".into());
+            self.set_status("Lane already uses that rack");
             return Ok(Outcome::default());
         }
         let out = self.apply_update_lane(lane_id, Some(rack_id), None)?;
@@ -241,7 +413,7 @@ impl App {
     /// Active meter stride (in 16th-note steps) for nudging a placement horizontally:
     /// one bar on `coarse`, one musical beat otherwise.
     pub(super) fn placement_nudge_stride(&self, id: Id, coarse: bool) -> i64 {
-        let project = self.doc.project();
+        let project = self.project();
         let meter = self
             .block(id)
             .map(|b| {
@@ -317,7 +489,7 @@ impl App {
         ensure!(end_step > 0, "Placement must end after bar 1");
         let start_i32 = i32::try_from(start).context("Placement start exceeds step bounds")?;
         let length_u32 = u32::try_from(length).context("Placement length exceeds step bounds")?;
-        let bar_map = self.doc.project().bar_map();
+        let bar_map = self.project().bar_map();
         let end_bar = bar_map.bars_covering(end_step as u64);
         ensure!(
             end_bar <= cadence_core::material::MAX_BARS,
@@ -333,7 +505,7 @@ impl App {
             );
         }
         let mut edits = Vec::new();
-        if home == Home::Song && end_bar > self.doc.project().bars.get() {
+        if home == Home::Song && end_bar > self.project().bars.get() {
             edits.push(Edit::SetBars { bars: end_bar });
         }
         let what = self.block_label(&block);
@@ -352,11 +524,10 @@ impl App {
                     format!("Moved {what} → pickup {local} steps before {}", placed.name)
                 } else {
                     let sec_spb = self
-                        .doc
                         .project()
                         .section(placed.section)
                         .and_then(|s| s.conductor.time_signature)
-                        .unwrap_or(self.doc.project().time_signature)
+                        .unwrap_or(self.project().time_signature)
                         .steps_per_bar() as i64;
                     format!(
                         "Moved {what} → its bar {} · step {}",
@@ -374,7 +545,6 @@ impl App {
                 self.put_placement_in(home, lane, placement)?
             }
             BlockKind::Silence { id, .. } => self
-                .doc
                 .project()
                 .put_silence(home, id, lane, start_i32, length_u32)
                 .context("The section this silence block belongs to is gone")?,
@@ -388,8 +558,7 @@ impl App {
         } else {
             self.arrange_ui().step.clamp(audible_start, audible_last)
         };
-        self.workspace
-            .focus_score_block(self.doc.project(), id, step)?;
+        self.focus_score_block(id, step)?;
         Ok(out)
     }
 
@@ -425,14 +594,14 @@ impl App {
         };
         let out = self.commit_edit(Edit::RemovePlacement { id })?;
         self.select_at_cursor();
-        self.feedback.show(status);
+        self.set_status(status);
         Ok(out)
     }
 
     /// Duplicate the focused Arrange placement immediately after its end bar on the same lane.
     pub(crate) fn duplicate_selected_placement(&mut self) -> Result<Outcome> {
         let Some(id) = self.selected_placement() else {
-            self.feedback.show("No placement under cursor".into());
+            self.set_status("No placement under cursor");
             return Ok(Outcome::default());
         };
         self.duplicate_placement_to(id, None, None)
@@ -465,7 +634,7 @@ impl App {
             }
         };
         let home = if target_start_step.is_some() {
-            match self.doc.project().instance_at(u64::from(start_step)) {
+            match self.project().instance_at(u64::from(start_step)) {
                 Some((inst_at, _)) if block.home != Home::Song => Home::Section(inst_at.into()),
                 _ => Home::Song,
             }
@@ -475,19 +644,19 @@ impl App {
         let end_step = start_step
             .checked_add(duplicated.length_steps)
             .context("Duplicated placement extends past arrangement bounds")?;
-        let bar_map = self.doc.project().bar_map();
+        let bar_map = self.project().bar_map();
         let end_bar = bar_map.bars_covering(u64::from(end_step));
         ensure!(
             end_bar <= cadence_core::material::MAX_BARS,
             "Cannot duplicate placement past the {}-bar arrangement limit",
             cadence_core::material::MAX_BARS
         );
-        let new_id = self.doc.fresh_ids(1)?[0];
+        let new_id = self.document().fresh_ids(1)?[0];
         duplicated.id = new_id;
         duplicated.start_step = start_step as i32;
         let node_name = self.node_name(duplicated.node);
         let mut edits = Vec::new();
-        if end_bar > self.doc.project().bars.get() {
+        if end_bar > self.project().bars.get() {
             edits.push(Edit::SetBars { bars: end_bar });
         }
         let label = match self.placed_section_of(home) {
@@ -516,8 +685,7 @@ impl App {
         edits.push(self.put_placement_in(home, lane_id, duplicated)?);
         let out = self.commit(edits, label)?;
         self.move_score_cursor(Some(lane_id), start_step);
-        self.workspace
-            .focus_score_block(self.doc.project(), new_id, start_step)?;
+        self.focus_score_block(new_id, start_step)?;
         Ok(out)
     }
 
@@ -533,7 +701,7 @@ impl App {
         match what {
             Replace::Node => {
                 if placement.node == with {
-                    self.feedback.show("Already playing that".into());
+                    self.set_status("Already playing that");
                     return Ok(Outcome::default());
                 }
                 let node_name = self.node_name(with);
@@ -543,7 +711,7 @@ impl App {
                     vec![self.put_placement(lane_id, updated)?],
                     format!("Placement → {node_name}"),
                 )?;
-                self.workspace.select_node(Some(with));
+                self.choose_node(Some(with));
                 self.sync_view();
                 Ok(out)
             }
@@ -558,7 +726,7 @@ impl App {
         let lane_id = lane.id;
         let base = placement.node;
         let base_name = self.node_name(base);
-        let var_id = self.doc.fresh_ids(1)?[0];
+        let var_id = self.document().fresh_ids(1)?[0];
         let mut updated = placement.clone();
         updated.node = var_id;
         let var_node = Node::new(
@@ -575,7 +743,7 @@ impl App {
             ],
             format!("Varied '{base_name}' for this placement"),
         )?;
-        self.workspace.select_node(Some(var_id));
+        self.choose_node(Some(var_id));
         self.sync_view();
         Ok(out)
     }
@@ -590,10 +758,10 @@ impl App {
         let name = source.name_str().map(|orig| {
             crate::unique_name_in(
                 &format!("{orig} fork"),
-                self.doc.project().nodes.iter().filter_map(Node::name_str),
+                self.project().nodes.iter().filter_map(Node::name_str),
             )
         });
-        let fork = self.doc.fresh_ids(1)?[0];
+        let fork = self.document().fresh_ids(1)?[0];
         placement.node = fork;
         let label = match &name {
             Some(n) => format!("This placement now plays {n}, a fork that keeps its inputs"),
@@ -610,7 +778,7 @@ impl App {
             ],
             label,
         )?;
-        self.workspace.select_node(Some(fork));
+        self.choose_node(Some(fork));
         self.sync_view();
         Ok(out)
     }
@@ -635,10 +803,10 @@ mod tests {
         app.toggle_entity_mute(EntityRef::Lane(lane_id)).unwrap();
         assert!(!app.effective_lane_muted(lane_id));
 
-        assert!(!app.doc.flags().rack_solo(RackRef::Rack(rack_id)));
+        assert!(!app.flags().rack_solo(RackRef::Rack(rack_id)));
         app.toggle_entity_solo(EntityRef::Rack(RackRef::Rack(rack_id)))
             .unwrap();
-        assert!(app.doc.flags().rack_solo(RackRef::Rack(rack_id)));
+        assert!(app.flags().rack_solo(RackRef::Rack(rack_id)));
 
         // Master delete and rename are uniformly guarded.
         assert!(app

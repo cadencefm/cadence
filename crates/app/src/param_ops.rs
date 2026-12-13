@@ -4,13 +4,9 @@
 //! authoring drafts, and value/step editors.
 mod score;
 use super::*;
-use cadence_core::filter_patterns::FILTER_ENV_PATTERN_COUNT;
+use cadence_core::filter_patterns::{FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
 use cadence_core::rack::module_sample_key;
 pub use score::{PinScope, ScoreControl, ScorePin};
-
-/// Minimum and maximum step gate length (in 16th-note steps), composing `cadence_core::music`.
-pub(crate) const MIN_STEP_GATE: f32 = cadence_core::music::MIN_GATE_STEPS;
-pub(crate) const MAX_STEP_GATE: f32 = cadence_core::music::MAX_GATE_STEPS;
 
 /// Maximum addressable Filter rhythmic envelope groove bank slots (`00..=127`).
 pub(crate) const FILTER_BANK_COUNT: usize = FILTER_ENV_PATTERN_COUNT;
@@ -21,7 +17,110 @@ pub(crate) use cadence_core::params::{parse_ms, parse_normalized, parse_percent}
 #[cfg(test)]
 use cadence_core::params::parse_pan;
 
+/// A parameter descriptor bound to the media and groove bank of this session.
+/// Reading and editing a sampler use the same decoded frame count.
+#[derive(Clone, Copy)]
+struct Parameter<'a> {
+    spec: ParamSpec<'a>,
+    frames: usize,
+    grooves: &'a FilterGrooveCatalog,
+}
+
+impl Parameter<'_> {
+    fn format(self, native: f32) -> String {
+        self.spec.format(native, self.frames, self.grooves)
+    }
+
+    fn normalize(self, native: f32) -> Option<f32> {
+        self.spec.normalize(native, self.frames)
+    }
+
+    fn native_at(self, position: f32) -> Result<f32> {
+        ensure!(position.is_finite(), "Parameter value must be finite");
+        self.spec
+            .denormalize(position.clamp(0.0, 1.0), self.frames)
+            .context("Parameter requires loaded sample frames")
+    }
+
+    fn nudge(self, current: f32, direction: i8, coarse: bool) -> f32 {
+        self.spec
+            .nudge_native(current, direction, coarse, self.frames, self.grooves)
+    }
+
+    fn nudge_position(self, current: f32, direction: i32, coarse: bool) -> f32 {
+        self.spec
+            .nudge_normalized(current, direction, coarse, self.frames, self.grooves)
+    }
+}
+
+/// Native entry preserves exact units. Controller positions preserve the
+/// original normalized value when riding a curve or another live value.
+#[derive(Clone, Copy)]
+enum Entry {
+    Native(f32),
+    Position(f32),
+    Nudge { direction: i8, coarse: bool },
+}
+
+/// Written values use native units. Live rides use control positions.
+#[derive(Clone, Copy)]
+enum HandValue {
+    Written(f32),
+    Ride(f32),
+}
+
+struct HandEdit {
+    address: ParamRef,
+    value: HandValue,
+    name: String,
+    display: String,
+}
+
 impl App {
+    fn bind_parameter<'a>(&'a self, spec: ParamSpec<'a>) -> Parameter<'a> {
+        Parameter {
+            frames: self.total_frames_for_param(spec.address()),
+            grooves: self.filter_grooves(),
+            spec,
+        }
+    }
+
+    fn display_parameter(&self, address: ParamRef) -> Parameter<'_> {
+        self.bind_parameter(self.project().param_spec_or_fallback(address))
+    }
+
+    fn editable_parameter(&self, address: ParamRef) -> Result<Parameter<'_>> {
+        let spec = match address {
+            // The first change to a valid empty macro slot creates its definition.
+            ParamRef::Macro { index } => {
+                ensure!(
+                    usize::from(index) < cadence_core::material::MAX_PROJECT_MACROS,
+                    "Macro index {} exceeds 0..{}",
+                    index,
+                    cadence_core::material::MAX_PROJECT_MACROS
+                );
+                self.project().param_spec_or_fallback(address)
+            }
+            _ => self
+                .project()
+                .param_spec(address)
+                .context("Parameter target missing")?,
+        };
+        Ok(self.bind_parameter(spec))
+    }
+
+    pub(crate) fn param_is_disabled_in_ui(&self, address: ParamRef) -> bool {
+        match address {
+            ParamRef::Module {
+                rack,
+                zone,
+                module,
+                param,
+            } if param.is_frame_based() => self.module_sample_frames(rack, zone, module) == 0,
+            _ => false,
+        }
+    }
+
     /// Total decoded sample frames for a Sampler module `(rack, zone_id, module_id)`,
     /// or `0` if none/unloaded.
     pub(crate) fn module_sample_frames(&self, rack: Id, zone_id: u16, module_id: u16) -> usize {
@@ -47,14 +146,14 @@ impl App {
     /// Whether any active `TransformOp::Control` transform reachable from a lane naming
     /// `address`'s Voice Rack resolves to `address`.
     pub(crate) fn param_has_note_control(&self, address: ParamRef) -> bool {
-        self.doc.project().param_has_note_control(address)
+        self.project().param_has_note_control(address)
     }
 
     /// Check whether `address` is driven by a Modulation, Section/Instance value, Macro binding,
     /// active live value, or per-note `TransformOp::Control` lock.
     pub(crate) fn param_is_controlled(&self, address: ParamRef) -> bool {
-        self.doc.project().is_driven(address)
-            || self.session.performance().live_value(address).is_some()
+        self.project().is_driven(address)
+            || self.live().live_value(address).is_some()
             || self.param_has_note_control(address)
     }
 
@@ -62,17 +161,16 @@ impl App {
     /// Optional inherited slots (`Lane { Feel }`, `Section { Tempo | Feel }`) return `None`
     /// when unset.
     pub fn read_param_native(&self, address: ParamRef) -> Option<f32> {
-        self.doc.project().read_param_native(address)
+        self.project().read_param_native(address)
     }
 
-    /// Effective native starting value for nudging `address`, falling back to inherited song
-    /// values on unset optional slots (`Lane { Feel }`, `Section { Tempo | Feel }`) and `0.0`
-    /// on unconfigured Macro slots.
+    /// Voice feel can inherit from a lane or the song. Other absent values,
+    /// including section conductor slots, use the descriptor's native default.
     fn effective_base_native(&self, address: ParamRef) -> Option<f32> {
         if let Some(value) = self.read_param_native(address) {
             return Some(value);
         }
-        let project = self.doc.project();
+        let project = self.project();
         match address {
             ParamRef::Lane {
                 lane,
@@ -88,32 +186,21 @@ impl App {
                     .or(project.feel)
                     .unwrap_or(0.0)
             }),
-            ParamRef::Section { section, slot } => project.section(section).map(|_| match slot {
-                ConductorSlotParam::Tempo => project.bpm.as_f32(),
-                ConductorSlotParam::Feel => project.feel.unwrap_or(0.0),
-            }),
-            ParamRef::Macro { index }
-                if usize::from(index) < cadence_core::material::MAX_PROJECT_MACROS =>
-            {
-                Some(0.0)
-            }
             _ => None,
         }
     }
 
-    /// Read any `ParamRef` in normalized `0.0..=1.0` space (all 13 variants, honoring
-    /// decoded sample frame counts for frame-based Sampler parameters).
+    /// Normalize the written value using the same descriptor as hand edits.
     pub fn read_param_normalized(&self, address: ParamRef) -> Option<f32> {
-        if let Some((rack_id, ip)) = address.as_voice() {
-            let patch = self.voice_patch(rack_id)?;
-            let frames = self.total_frames_for_voice_param(rack_id, ip);
-            return patch.read_param_normalized(ip, frames);
-        }
-        if let ParamRef::Effect { device, param } = address {
-            return self.effect(device)?.1.read_normalized(param);
-        }
-        let native = self.read_param_native(address)?;
-        self.doc.project().normalize_param_native(address, native)
+        self.normalized_for_native(address, self.read_param_native(address)?)
+    }
+
+    pub(crate) fn parameter_readout(&self, address: ParamRef) -> (String, Option<f32>) {
+        let Some(native) = self.read_param_native(address) else {
+            return ("—".into(), None);
+        };
+        let param = self.display_parameter(address);
+        (param.format(native), param.normalize(native))
     }
 
     /// Format an effect parameter's native value using this session's loaded `FilterGrooveCatalog`.
@@ -121,67 +208,32 @@ impl App {
         param.format_native_with(value, self.filter_grooves())
     }
 
-    /// Format a native-unit value for any [`ParamRef`].
     pub(crate) fn format_param(&self, address: ParamRef, native: f32) -> String {
-        let frames = self.total_frames_for_param(address);
-        self.doc.project().param_spec_or_fallback(address).format(
-            native,
-            frames,
-            self.filter_grooves(),
-        )
+        self.display_parameter(address).format(native)
     }
 
-    /// Format a normalized `0.0..=1.0` value in native display units for any [`ParamRef`].
     pub(crate) fn format_param_normalized_value(&self, address: ParamRef, norm: f32) -> String {
-        let frames = self.total_frames_for_param(address);
-        self.doc
-            .project()
-            .param_spec_or_fallback(address)
-            .format_normalized(norm, frames, self.filter_grooves())
+        let param = self.display_parameter(address);
+        param
+            .spec
+            .format_normalized(norm, param.frames, param.grooves)
     }
 
-    /// Format a compact centered dial readout directly from native units for any [`ParamRef`].
     pub(crate) fn format_param_compact_dial(&self, address: ParamRef, native: f32) -> String {
-        let frames = self.total_frames_for_param(address);
-        self.doc
-            .project()
-            .param_spec_or_fallback(address)
-            .format_compact_dial(native, frames, self.filter_grooves())
+        let param = self.display_parameter(address);
+        param
+            .spec
+            .format_compact_dial(native, param.frames, param.grooves)
     }
 
-    /// Convert a normalized `0.0..=1.0` value into `(native_value, short_name, formatted_value)`
-    /// for any [`ParamRef`].
     pub(crate) fn resolve_param_normalized_display(
         &self,
         address: ParamRef,
         norm: f32,
     ) -> Result<(f32, String, String)> {
-        let norm = norm.clamp(0.0, 1.0);
-        let frames = self.total_frames_for_param(address);
-        let spec = self.editable_param_spec(address)?;
-        let native = spec
-            .denormalize(norm, frames)
-            .context("Parameter requires loaded sample frames")?;
-        let val_str = spec.format(native, frames, self.filter_grooves());
-        Ok((native, self.param_label(address), val_str))
-    }
-
-    /// Resolve a [`ParamSpec`] for interactive editing/nudging, allowing lazy unconfigured
-    /// Project Macro slots (`0..MAX_PROJECT_MACROS`) that materialize on first write.
-    fn editable_param_spec(&self, address: ParamRef) -> Result<ParamSpec<'_>> {
-        if let ParamRef::Macro { index } = address {
-            ensure!(
-                usize::from(index) < cadence_core::material::MAX_PROJECT_MACROS,
-                "Macro index {} exceeds 0..{}",
-                index,
-                cadence_core::material::MAX_PROJECT_MACROS
-            );
-            return Ok(self.doc.project().param_spec_or_fallback(address));
-        }
-        self.doc
-            .project()
-            .param_spec(address)
-            .context("Parameter target missing")
+        let param = self.editable_parameter(address)?;
+        let native = param.native_at(norm)?;
+        Ok((native, self.param_label(address), param.format(native)))
     }
 
     /// Short uppercase category badge for any [`ParamRef`].
@@ -191,7 +243,7 @@ impl App {
 
     /// Human-readable target label for any [`ParamRef`].
     pub fn param_label(&self, address: ParamRef) -> String {
-        self.doc.project().param_label(address)
+        self.project().param_label(address)
     }
 
     /// Resolve `(target_kind, human_readable_label)` for any [`ParamRef`].
@@ -214,16 +266,13 @@ impl App {
     /// Parse native text input for any [`ParamRef`], honoring unified pan, cable, `%`,
     /// note-name, and score-parameter forms.
     pub(crate) fn parse_param_native(&self, address: ParamRef, raw: &str) -> Result<f32> {
-        self.editable_param_spec(address)?
-            .parse(raw, self.filter_grooves())
+        let parameter = self.editable_parameter(address)?;
+        parameter.spec.parse(raw, parameter.grooves)
     }
 
     /// Human-readable accepted units hint for unified `ValueInput` exact entry.
     pub(crate) fn param_units_hint(&self, address: ParamRef) -> &'static str {
-        self.doc
-            .project()
-            .param_spec_or_fallback(address)
-            .units_hint
+        self.display_parameter(address).spec.units_hint
     }
 
     /// Step a normalized parameter value (`0.0..=1.0`) by `dir` parameter-native fine/coarse
@@ -235,24 +284,16 @@ impl App {
         dir: i32,
         coarse: bool,
     ) -> f32 {
-        let frames = self.total_frames_for_param(address);
-        self.doc
-            .project()
-            .param_spec_or_fallback(address)
-            .nudge_normalized(current_norm, dir, coarse, frames, self.filter_grooves())
+        self.display_parameter(address)
+            .nudge_position(current_norm, dir, coarse)
     }
 
     /// Title, subtitle badge, and current display readout for unified `ValueInput` on `address`.
     pub(crate) fn param_value_input_meta(&self, address: ParamRef) -> (String, String, String) {
         let full_label = self.param_label(address);
         let badge = Self::param_badge(address).to_string();
-        let current = if let Some(live) = self.session.performance().live_value(address) {
+        let current = if let Some(live) = self.live().live_value(address) {
             self.format_param_normalized_value(address, live)
-        } else if let Some((rack_id, ip)) = address.as_voice() {
-            let frames = self.total_frames_for_voice_param(rack_id, ip);
-            self.voice_patch(rack_id)
-                .and_then(|p| p.format_param(ip, frames))
-                .unwrap_or_else(|| "—".into())
         } else {
             self.read_param_native(address)
                 .map(|v| self.format_param(address, v))
@@ -274,19 +315,14 @@ impl App {
         if labels.is_empty() {
             return None;
         }
-        let query_step = if self.session.performance().playing {
+        let query_step = if self.live().playing {
             self.song_step_heard()
         } else {
-            u64::from(self.workspace.arrange().step)
+            u64::from(self.arrange_ui().step)
         };
         let live = self
-            .doc
             .project()
-            .resolve_param_at(
-                address,
-                Some(query_step),
-                self.session.performance().live_values(),
-            )
+            .resolve_param_at(address, Some(query_step), self.live().live_values())
             .map(|norm| self.format_param_normalized_value(address, norm));
         let drivers = labels.join(", ");
         Some(match live {
@@ -299,120 +335,161 @@ impl App {
     /// currently held by one or more Project Macros.
     pub(crate) fn append_macro_override_status(&mut self, address: ParamRef) {
         if let Some(suffix) = self.macro_override_status_suffix(address) {
-            self.feedback.append(&suffix);
+            self.append_status(&suffix);
         }
     }
 
-    /// Single-point-of-truth normalized (`0.0..=1.0`) parameter write across pointer, MIDI,
-    /// and programmatic controllers.
-    ///
-    /// Validates finiteness, clamps to `0.0..=1.0`, rides live values when `address` is driven
-    /// by a direct curve or already ridden live, commits with optional Undo coalescing under
-    /// `key` (`Some(k)` coalesces under `k`; `None` creates a distinct Undo step), and appends
-    /// Macro-override context to `self.status()`.
+    /// Knob pickup, discrete clicks and keyboard adjustments start at the
+    /// value owned by this control. A gain curve leaves its fader trim alone.
+    pub(crate) fn hand_position(&self, address: ParamRef) -> Option<f32> {
+        if let Some(target) = self.driven_target(address) {
+            self.ride_position(target)
+        } else {
+            self.read_param_normalized(address)
+        }
+    }
+
+    fn ride_position(&self, target: ParamRef) -> Option<f32> {
+        self.live()
+            .live_value(target)
+            .or_else(|| self.driven_now(target).map(|driven| driven.value))
+            .or_else(|| self.read_param_normalized(target))
+    }
+
+    /// Resolve both axes before publishing a paired gesture. Preserve a
+    /// normalized request even when the native readout is quantized.
+    fn hand_edit(&self, address: ParamRef, entry: Entry) -> Result<HandEdit> {
+        let parameter = self.editable_parameter(address)?;
+        let riding = self.driven_target(address).is_some();
+        let (native, position) = match entry {
+            Entry::Native(value) => {
+                ensure!(value.is_finite(), "Parameter value must be finite");
+                (value, None)
+            }
+            Entry::Position(value) => (parameter.native_at(value)?, Some(value.clamp(0.0, 1.0))),
+            Entry::Nudge { direction, coarse } if riding => {
+                let current = self.ride_position(address).unwrap_or_default();
+                let next = parameter.nudge_position(current, i32::from(direction), coarse);
+                (parameter.native_at(next)?, Some(next))
+            }
+            Entry::Nudge { direction, coarse } => {
+                let current = self
+                    .effective_base_native(address)
+                    .unwrap_or(parameter.spec.default_native);
+                (parameter.nudge(current, direction, coarse), None)
+            }
+        };
+        let value = if riding {
+            HandValue::Ride(
+                position
+                    .or_else(|| parameter.normalize(native))
+                    .context("That value has no position on the control")?,
+            )
+        } else {
+            HandValue::Written(native)
+        };
+        Ok(HandEdit {
+            address,
+            value,
+            name: self.param_label(address),
+            display: parameter.format(native),
+        })
+    }
+
+    fn apply_hand_entry(
+        &mut self,
+        address: ParamRef,
+        entry: Entry,
+        gesture: Option<document::CoalesceKey>,
+    ) -> Result<Outcome> {
+        if self.param_is_disabled_in_ui(address) {
+            self.set_status("No sample loaded · assign a WAV first");
+            return Ok(Outcome::default());
+        }
+        let edit = self.hand_edit(address, entry)?;
+        match edit.value {
+            HandValue::Ride(position) => self.ride(address, &edit.name, position),
+            HandValue::Written(native) => {
+                if let ParamRef::Macro { index } = address {
+                    return self.set_macro_normalized_with_key(index, native, gesture);
+                }
+                let label = format!("{} → {}", edit.name, edit.display);
+                let out = self.commit_param(address, native, label, gesture)?;
+                self.append_macro_override_status(address);
+                Ok(out)
+            }
+        }
+    }
+
+    pub(crate) fn set_param_by_hand(&mut self, address: ParamRef, native: f32) -> Result<Outcome> {
+        self.apply_hand_entry(address, Entry::Native(native), None)
+    }
+
     pub(crate) fn set_param_normalized_with_key(
         &mut self,
         address: ParamRef,
         norm: f32,
         key: Option<document::CoalesceKey>,
     ) -> Result<Outcome> {
-        if let ParamRef::Macro { index } = address {
-            return self.set_macro_normalized_with_key(index, norm, key);
-        }
-        ensure!(norm.is_finite(), "Parameter value must be finite");
-        if self.param_is_disabled_in_ui(address) {
-            self.feedback
-                .show("No sample loaded · assign a WAV first".into());
-            return Ok(Outcome::default());
-        }
-        let clamped = norm.clamp(0.0, 1.0);
-        let (native, short_name, display) =
-            self.resolve_param_normalized_display(address, clamped)?;
-        if self.driven_target(address).is_some() {
-            return self.ride(address, &short_name, clamped);
-        }
-        let label = format!("{short_name} → {display}");
-        let out = match key {
-            Some(k) => self.commit_param_with_key(address, native, label, k, true)?,
-            None => self.commit_param(address, native, label, false)?,
-        };
-        self.append_macro_override_status(address);
-        Ok(out)
+        self.apply_hand_entry(address, Entry::Position(norm), key)
     }
 
-    /// Single-point-of-truth normalized (`0.0..=1.0`) 2D parameter-pair write (e.g. XY Bode/EQ/ADSR
-    /// plot handles), sharing atomic parameter side effects, live-ride precedence, Undo coalescing,
-    /// and deduplicated Macro-override status suffixing with [`Self::set_param_normalized_with_key`].
+    /// Pair edits are published together. An explicitly moved companion wins
+    /// over an inferred default such as the end of a newly enabled sampler loop.
     pub(crate) fn set_param_pair_normalized_with_key(
         &mut self,
         a: (ParamRef, f32),
         b: (ParamRef, f32),
         key: document::CoalesceKey,
     ) -> Result<Outcome> {
-        let (addr_a, norm_a) = a;
-        let (addr_b, norm_b) = b;
-        ensure!(
-            norm_a.is_finite() && norm_b.is_finite(),
-            "Parameter values must be finite"
-        );
-        let clamped_a = norm_a.clamp(0.0, 1.0);
-        let clamped_b = norm_b.clamp(0.0, 1.0);
-        if addr_a == addr_b {
-            return self.set_param_normalized_with_key(addr_b, clamped_b, Some(key));
+        if a.0 == b.0 {
+            ensure!(a.1.is_finite(), "Parameter values must be finite");
+            return self.set_param_normalized_with_key(b.0, b.1, Some(key));
         }
-        let (native_a, name_a, val_a) = self.resolve_param_normalized_display(addr_a, clamped_a)?;
-        let (native_b, name_b, val_b) = self.resolve_param_normalized_display(addr_b, clamped_b)?;
-
-        let driven_a = self.driven_target(addr_a).is_some();
-        let driven_b = self.driven_target(addr_b).is_some();
-
+        let a = self.hand_edit(a.0, Entry::Position(a.1))?;
+        let b = self.hand_edit(b.0, Entry::Position(b.1))?;
         let mut rides = Vec::new();
         let mut edits = Vec::new();
-        for (address, value, native, name, display, is_live) in [
-            (addr_a, clamped_a, native_a, &name_a, &val_a, driven_a),
-            (addr_b, clamped_b, native_b, &name_b, &val_b, driven_b),
-        ] {
-            if is_live {
-                rides.push(crate::live_session::Ride::set(
+        for (edit, companion) in [(&a, b.address), (&b, a.address)] {
+            let address = edit.address;
+            match edit.value {
+                HandValue::Ride(value) => rides.push(crate::live_session::Ride::set(
                     address,
                     value,
-                    self.ride_label(address, name, value),
-                )?);
-            } else {
-                let (changes, _) =
-                    self.build_param_edits(address, native, format!("{name} {display}"))?;
-                // An explicit companion value wins over an inferred default,
-                // such as the end of a newly enabled sampler loop.
-                let companion = if address == addr_a { addr_b } else { addr_a };
-                edits.extend(changes.into_iter().filter(|change| {
-                    !matches!(change, Edit::SetParam { address, .. } if *address == companion)
-                }));
+                    self.ride_label(address, &edit.name, value),
+                )?),
+                HandValue::Written(native) => {
+                    let (changes, _) = self.build_param_edits(
+                        address,
+                        native,
+                        format!("{} {}", edit.name, edit.display),
+                    )?;
+                    edits.extend(changes.into_iter().filter(|change| {
+                        !matches!(change, Edit::SetParam { address, .. } if *address == companion)
+                    }));
+                }
             }
         }
-        let short_b = match (name_a.rsplit_once(" · "), name_b.rsplit_once(" · ")) {
+        let short_b = match (a.name.rsplit_once(" · "), b.name.rsplit_once(" · ")) {
             (Some((pa, _)), Some((pb, tail_b))) if pa == pb => tail_b,
-            _ => name_b.as_str(),
+            _ => b.name.as_str(),
         };
-        let label = format!("{name_a} {val_a} · {short_b} {val_b}");
+        let label = format!("{} {} · {short_b} {}", a.name, a.display, b.display);
         let out = self.commit_control_pair(edits, label, key, rides)?;
-        let suffix_a = (!driven_a)
-            .then(|| self.macro_override_status_suffix(addr_a))
-            .flatten();
-        let suffix_b = (!driven_b)
-            .then(|| self.macro_override_status_suffix(addr_b))
-            .flatten();
-        if let Some(ref suffix) = suffix_a {
-            self.feedback.append(suffix);
-        }
-        if let Some(ref suffix) = suffix_b {
-            if suffix_a.as_ref() != Some(suffix) {
-                self.feedback.append(suffix);
+        let mut previous = None;
+        for edit in [a, b] {
+            if matches!(edit.value, HandValue::Written(_)) {
+                if let Some(suffix) = self.macro_override_status_suffix(edit.address) {
+                    if previous.as_ref() != Some(&suffix) {
+                        self.append_status(&suffix);
+                        previous = Some(suffix);
+                    }
+                }
             }
         }
         Ok(out)
     }
 
-    /// Nudge any `ParamRef` (all 12 variants) by one fine/coarse step and commit cleanly.
     pub(crate) fn nudge_param(
         &mut self,
         address: ParamRef,
@@ -420,65 +497,31 @@ impl App {
         coarse: bool,
         coalesce: bool,
     ) -> Result<Outcome> {
-        if self.param_is_disabled_in_ui(address) {
-            self.feedback
-                .show("No sample loaded · assign a WAV first".into());
-            return Ok(Outcome::default());
-        }
-        // A parameter that a direct curve writes is ridden by hand: its written value is not heard.
-        if let Some(target) = self.driven_target(address) {
-            let name = self.param_label(address);
-            return self.nudge_live_value(target, &name, direction, coarse);
-        }
-        let next = self.nudged_native(address, None, direction, coarse)?;
-        let label = self.describe_param(address, next);
-        let out = self.commit_param(address, next, label, coalesce)?;
-        self.append_macro_override_status(address);
-        Ok(out)
-    }
-
-    /// Use the same physical step sizes for a direct edit or a scoped pin.
-    fn nudged_native(
-        &self,
-        address: ParamRef,
-        pinned: Option<f32>,
-        direction: i8,
-        coarse: bool,
-    ) -> Result<f32> {
-        let spec = self.editable_param_spec(address)?;
-        let cur = pinned
-            .or_else(|| self.effective_base_native(address))
-            .unwrap_or(spec.default_native);
-        Ok(spec.nudge_native(
-            cur,
-            direction,
-            coarse,
-            self.total_frames_for_param(address),
-            self.filter_grooves(),
-        ))
+        self.apply_hand_entry(
+            address,
+            Entry::Nudge { direction, coarse },
+            coalesce.then_some(document::CoalesceKey::Param(address)),
+        )
     }
 
     /// Authoritative default native value for any [`ParamRef`], derived from [`ParamSpec`].
     pub(crate) fn default_param_native(&self, address: ParamRef) -> Option<f32> {
-        self.editable_param_spec(address)
+        self.editable_parameter(address)
             .ok()
-            .map(|spec| spec.default_native)
+            .map(|param| param.spec.default_native)
     }
 
     /// The normalized position (`0.0..=1.0`) of `native` on the control at `address`
     /// (honoring frame-based Sampler modules).
     pub(crate) fn normalized_for_native(&self, address: ParamRef, native: f32) -> Option<f32> {
-        let frames = self.total_frames_for_param(address);
-        self.doc
-            .project()
-            .normalize_param_native_with_frames(address, native, frames)
+        self.editable_parameter(address).ok()?.normalize(native)
     }
 
     /// Hand edits follow active rides and direct curves. Macro gestures also follow
     /// section and instance pins. Gain curves leave the fader trim editable.
     pub(crate) fn driven_target(&self, address: ParamRef) -> Option<ParamRef> {
-        let riding = self.session.performance().live_value(address).is_some();
-        let project = self.doc.project();
+        let riding = self.live().live_value(address).is_some();
+        let project = self.project();
         let replaced = match address {
             ParamRef::Macro { .. } => project.is_driven(address),
             _ => !address.is_out_gain() && project.driver(address).is_some(),
@@ -490,7 +533,7 @@ impl App {
     /// An address holding a live value is released back to its written/driven value instead.
     /// Optional inherited slots (`Lane { Feel }`, `Section { Tempo | Feel }`) clear back to `None`.
     pub(crate) fn reset_param_default(&mut self, address: ParamRef) -> Result<Outcome> {
-        if self.session.performance().live_value(address).is_some() {
+        if self.live().live_value(address).is_some() {
             let name = self.param_label(address);
             if let Some(released) = self.release_live_value(address, &name)? {
                 return Ok(released);
@@ -521,7 +564,6 @@ impl App {
             }
             ParamRef::Section { section, slot } => {
                 let mut updated = self
-                    .doc
                     .project()
                     .section(section)
                     .context("Section missing")?
@@ -540,7 +582,7 @@ impl App {
             return Ok(Outcome::default());
         };
         let label = format!("Reset {}", self.describe_param(address, value));
-        self.commit_param(address, value, label, false)
+        self.commit_param_reset(address, value, label)
     }
 }
 
@@ -574,7 +616,7 @@ mod tests {
 
     fn install_tone(app: &mut App, zone: u16, frames: usize) {
         use cadence_core::sampler::{SampleData, SampleMetadata};
-        app.assets.install_decoded(
+        app.install_decoded(
             module_sample_key(1, zone, 1),
             Arc::new(SampleData {
                 name: "tone.wav".into(),
@@ -624,11 +666,13 @@ mod tests {
             }
             for (coarse, step) in [(false, 16.0), (true, 160.0)] {
                 assert_eq!(
-                    app.nudged_native(end, Some(0.0), -1, coarse).unwrap(),
+                    app.editable_parameter(end).unwrap().nudge(0.0, -1, coarse),
                     4_000.0 - step
                 );
                 assert_eq!(
-                    app.nudged_native(start, Some(1_000.0), 1, coarse).unwrap(),
+                    app.editable_parameter(start)
+                        .unwrap()
+                        .nudge(1_000.0, 1, coarse),
                     1_000.0 + step
                 );
                 assert_eq!(
@@ -756,7 +800,7 @@ mod tests {
     #[test]
     fn parse_param_native_delegates_pan_uniformly_across_rack_zone_module_and_out() {
         let app = App::new_in_memory(Project::demo(), "pan-ops.json".into()).unwrap();
-        let rack = app.doc.project().voice_racks().next().unwrap();
+        let rack = app.project().voice_racks().next().unwrap();
         let rack_id = rack.id;
         let zone0 = &rack.voice_patch().unwrap().zones[0];
         let out_id = zone0.out_module().unwrap().id;
@@ -805,7 +849,7 @@ mod tests {
             kind: "delay".into(),
         })
         .unwrap();
-        let delay_id = app.doc.project().master.chain.last().unwrap().id;
+        let delay_id = app.project().master.chain.last().unwrap().id;
         let delay_time = ParamRef::Effect {
             device: delay_id,
             param: EffectParam::Time,
@@ -834,14 +878,13 @@ mod tests {
         })
         .unwrap();
         let ret_id = app
-            .doc
             .project()
             .racks
             .iter()
             .find(|r| r.name == "FreshVerb")
             .unwrap()
             .id;
-        let voice_id = app.doc.project().voice_racks().next().unwrap().id;
+        let voice_id = app.project().voice_racks().next().unwrap().id;
         assert_eq!(
             app.read_param_normalized(ParamRef::Send {
                 rack: RackRef::Rack(voice_id),
@@ -893,9 +936,8 @@ mod tests {
     #[test]
     fn send_exact_entry_accepts_bare_percent_and_reports_percent_hint() {
         let app = App::new_in_memory(Project::demo(), "send-ops.json".into()).unwrap();
-        let voice_id = app.doc.project().voice_racks().next().unwrap().id;
+        let voice_id = app.project().voice_racks().next().unwrap().id;
         let ret_id = app
-            .doc
             .project()
             .racks
             .iter()
@@ -916,9 +958,9 @@ mod tests {
     #[test]
     fn score_and_macro_param_ops_roundtrip_and_nudge_natively() {
         let mut app = App::new_in_memory(Project::demo(), "score-param-ops.json".into()).unwrap();
-        let lane_id = app.doc.project().lanes[0].id;
-        let sec_id = app.doc.project().sections[1].id;
-        let node_id = app.doc.project().nodes[4].id; // Bass notes (`NotesFromValues`)
+        let lane_id = app.project().lanes[0].id;
+        let sec_id = app.project().sections[1].id;
+        let node_id = app.project().nodes[4].id; // Bass notes (`NotesFromValues`)
 
         let lane_tr = ParamRef::Lane {
             lane: lane_id,
@@ -982,7 +1024,7 @@ mod tests {
         app.nudge_control_target(ControlTarget::Param(target), 1, false, false)
             .unwrap();
         assert_eq!(
-            slot.denormalize(app.session.performance().live_value(target).unwrap()),
+            slot.denormalize(app.live().live_value(target).unwrap()),
             13.0
         );
         app.begin_param_value_input(target, String::new()).unwrap();
@@ -990,13 +1032,13 @@ mod tests {
         app.press_keys([KeyStep::text("-5 st"), KeyStep::stroke("Enter")])
             .unwrap();
         assert_eq!(
-            slot.denormalize(app.session.performance().live_value(target).unwrap()),
+            slot.denormalize(app.live().live_value(target).unwrap()),
             -5.0
         );
         assert_eq!(app.read_param_native(target), written);
         assert_eq!(app.revision(), revision);
         app.reset_param_default(target).unwrap();
-        assert_eq!(app.session.performance().live_value(target), None);
+        assert_eq!(app.live().live_value(target), None);
         assert_eq!(app.read_param_native(target), written);
     }
 
@@ -1042,7 +1084,7 @@ mod tests {
     #[test]
     fn nudging_macro_bound_param_appends_driver_and_live_value_to_status() {
         let mut app = App::new_in_memory(Project::demo(), "macro-nudge.json".into()).unwrap();
-        let rack_id = app.doc.project().voice_racks().next().unwrap().id;
+        let rack_id = app.project().voice_racks().next().unwrap().id;
         let cutoff_addr = ParamRef::Rack {
             rack: rack_id,
             param: RackParam::Cutoff,
@@ -1081,13 +1123,8 @@ mod tests {
 
         let expected_live = app.format_param_normalized_value(
             cutoff_addr,
-            app.doc
-                .project()
-                .resolve_param_at(
-                    cutoff_addr,
-                    Some(0),
-                    app.session.performance().live_values(),
-                )
+            app.project()
+                .resolve_param_at(cutoff_addr, Some(0), app.live().live_values())
                 .expect("macro live value"),
         );
 
@@ -1104,7 +1141,7 @@ mod tests {
     #[test]
     fn set_param_normalized_with_key_validates_coalesces_rides_and_reports_macro_override() {
         let mut app = App::new_in_memory(Project::demo(), "norm-write-spot.json".into()).unwrap();
-        let rack_id = app.doc.project().voice_racks().next().unwrap().id;
+        let rack_id = app.project().voice_racks().next().unwrap().id;
         let rack_ref = RackRef::Rack(rack_id);
         let gain_addr = ParamRef::Out {
             rack: rack_ref,
@@ -1171,7 +1208,7 @@ mod tests {
             rack: rack_ref,
             param: OutParam::Pan,
         };
-        let curve_id = app.doc.project().max_id() + 1;
+        let curve_id = app.project().max_id() + 1;
         app.apply(Action::Edit {
             edit: Edit::PutNode {
                 node: Node::named(
@@ -1199,7 +1236,7 @@ mod tests {
         app.apply(Action::Edit {
             edit: Edit::PutModulation {
                 modulation: cadence_core::material::Modulation {
-                    id: app.doc.project().max_id() + 1,
+                    id: app.project().max_id() + 1,
                     name: "PanMod".into(),
                     node: curve_id,
                     target: pan_addr,
@@ -1212,8 +1249,7 @@ mod tests {
             .unwrap();
         assert!((app.read_param_native(pan_addr).unwrap() - base_pan_before).abs() < 1e-6);
         assert!(
-            (app.session
-                .performance()
+            (app.live()
                 .live_value(pan_addr)
                 .expect("live ride installed")
                 - 0.85)

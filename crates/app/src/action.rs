@@ -22,6 +22,14 @@ impl SampleEditOp {
         target_dbfs: cadence_core::dsp::DEFAULT_NORMALIZE_TARGET_DBFS,
     };
 
+    pub(crate) const MENU: [(char, &'static str, Self); 5] = [
+        ('1', "Normalize", Self::DEFAULT_NORMALIZE),
+        ('2', "Trim to Crop Range", Self::Trim),
+        ('3', "Reverse Sample", Self::Reverse),
+        ('4', "Fade In", Self::FadeIn { duration_ms: None }),
+        ('5', "Fade Out", Self::FadeOut { duration_ms: None }),
+    ];
+
     pub(crate) fn command_label(self, title: &str) -> String {
         match self {
             Self::Normalize { target_dbfs } => format!("{title} ({target_dbfs} dBFS)"),

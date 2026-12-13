@@ -13,7 +13,9 @@ pub use super::form::{
 };
 use super::pattern_choices::{MaterialChoice, MaterialOption};
 use super::pattern_view::{preview_project, type_label};
-use crate::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crate::keys::KeyEvent;
+#[cfg(test)]
+use crate::keys::{KeyCode, KeyModifiers};
 use crate::param_ops::{parse_normalized, parse_percent};
 use crate::ChainSite;
 use anyhow::{ensure, Context, Result};
@@ -29,7 +31,7 @@ const DEFAULT_SEED: &str = "771";
 const INITIAL_MATERIAL_STEPS: u32 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum NewKind {
+pub(crate) enum NewKind {
     Notes,
     Rhythm,
     Degrees,
@@ -636,18 +638,12 @@ impl Draft {
         }
     }
 
-    /// Construct a standalone Bank node creation draft pre-selected to a Create overlay
-    /// shortcut key (`n`, `r`, `d`, `v`, `s`, `g`, `e`) and positioned on `DraftField::Name`
-    /// with a unique default Bank name ready for `Enter` or `Ctrl+Enter`.
-    pub(crate) fn new_node_for_key(choice: char, project: &Project) -> Option<Self> {
-        let selected = DraftField::Kind
-            .material_options()
-            .iter()
-            .find(|option| option.key.eq_ignore_ascii_case(&choice))?;
+    /// A known source kind opens on its unique proposed Bank name.
+    pub(crate) fn new_source(kind: NewKind, project: &Project) -> Self {
         let mut draft = Self::new_node();
-        draft.choose(selected.value, project);
+        draft.choose(MaterialChoice::Kind(kind), project);
         draft.enter(DraftField::Name, project);
-        Some(draft)
+        draft
     }
 
     pub fn derive(preferred: Option<Id>) -> Self {
@@ -982,138 +978,55 @@ impl Draft {
     }
 
     pub fn handle_key(&mut self, project: &Project, key: KeyEvent) -> DraftOutcome {
-        if key.kind == KeyEventKind::Release {
-            return DraftOutcome::Continue;
-        }
-        if key.code == crate::commands::dialog::CANCEL {
-            if self.field.is_reference() && (self.input.searching || !self.input.query.is_empty()) {
-                self.input.clear_search();
-                self.ensure_reference(project, self.field);
-                return DraftOutcome::Continue;
+        use super::form::FormAction::*;
+        let field = self.field;
+        match self.input.handle_key(field, key) {
+            Cancel => return DraftOutcome::Cancel,
+            Commit => return self.commit_defaults(project),
+            Advance => return self.advance(project),
+            Back => {
+                if let Some(previous) = field.previous(&self.fields()) {
+                    self.enter(previous, project);
+                }
             }
-            return DraftOutcome::Cancel;
-        }
-        if key.kind == KeyEventKind::Repeat
-            && (matches!(
-                key.code,
-                crate::commands::dialog::ACCEPT | crate::commands::dialog::BACK
-            ) || self.field.is_choice() && matches!(key.code, KeyCode::Char(_)))
-        {
-            return DraftOutcome::Continue;
-        }
-        if key.code == crate::commands::dialog::BACK {
-            self.previous(project);
-            return DraftOutcome::Continue;
-        }
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            match key.code {
-                crate::commands::COMMIT_ENTRY => return self.commit_defaults(project),
-                crate::commands::CLEAR_TEXT => {
-                    let field = self.field;
-                    if field.is_reference() {
-                        self.input.begin_search();
-                        self.ensure_reference(project, field);
-                    } else if let Some((text, input)) = self.text_and_input_mut() {
-                        input.clear_text(text, field == DraftField::Name);
+            Refilter => self.ensure_reference(project, field),
+            Move(delta) if field.is_reference() => self.move_reference(project, delta),
+            Move(delta) => {
+                let current = self.selected_option(field).map_or(0, |(index, _)| index);
+                let options = field.material_options();
+                let next = current
+                    .saturating_add_signed(delta)
+                    .min(options.len().saturating_sub(1));
+                self.select_candidate_row(project, next);
+            }
+            Shortcut('x') if field == DraftField::ExtraNodes => {
+                self.links.extra_nodes.pop();
+                self.input.error = None;
+            }
+            Shortcut(c) => {
+                if let Some(index) = field
+                    .material_options()
+                    .iter()
+                    .position(|option| option.key.eq_ignore_ascii_case(&c))
+                {
+                    if self.select_candidate_row(project, index) {
+                        return self.advance(project);
                     }
                 }
-                _ => {}
             }
-            return DraftOutcome::Continue;
-        }
-        if key.modifiers.contains(KeyModifiers::ALT) {
-            return DraftOutcome::Continue;
-        }
-        if self.field.is_choice() {
-            let options = self.field.material_options();
-            let current = self
-                .selected_option(self.field)
-                .map_or(0, |(index, _)| index);
-            let selected = match key.code {
-                crate::commands::dialog::NEXT => {
-                    options.get(current + 1).or_else(|| options.last())
-                }
-                crate::commands::dialog::PREVIOUS => options.get(current.saturating_sub(1)),
-                KeyCode::Char(c) => options
-                    .iter()
-                    .find(|option| option.key.eq_ignore_ascii_case(&c)),
-                _ => None,
-            };
-            if let Some(option) = selected {
-                self.choose(option.value, project);
-                self.input.error = None;
-                if matches!(key.code, KeyCode::Char(_)) {
-                    return self.advance(project);
-                }
-            }
-            return match key.code {
-                crate::commands::dialog::ACCEPT => self.advance(project),
-                KeyCode::Backspace => {
-                    self.previous(project);
-                    DraftOutcome::Continue
-                }
-                _ => DraftOutcome::Continue,
-            };
-        }
-        if self.field.is_reference() {
-            match key.code {
-                crate::commands::dialog::FILTER if !self.input.searching => {
-                    self.input.begin_search();
-                }
-                KeyCode::Char('x')
-                    if !self.input.searching && self.field == DraftField::ExtraNodes =>
-                {
-                    self.links.extra_nodes.pop();
-                    self.input.error = None;
-                }
-                crate::commands::dialog::NEXT => self.move_reference(project, 1),
-                crate::commands::dialog::PREVIOUS => self.move_reference(project, -1),
-                KeyCode::Char(c) if self.input.searching && !c.is_control() => {
-                    self.input.push_query_char(c);
-                    self.ensure_reference(project, self.field);
-                    self.input.error = None;
-                }
-                KeyCode::Backspace if self.input.searching => {
-                    self.input.query.pop();
-                    self.ensure_reference(project, self.field);
-                    self.input.error = None;
-                }
-                crate::commands::dialog::ACCEPT | crate::commands::dialog::ADVANCE
-                    if self.input.searching =>
-                {
-                    self.input.searching = false;
-                }
-                KeyCode::Backspace => self.previous(project),
-                crate::commands::dialog::ACCEPT => return self.advance(project),
-                _ => {}
-            }
-            return DraftOutcome::Continue;
-        }
-        match key.code {
-            crate::commands::dialog::ACCEPT => self.advance(project),
-            KeyCode::Backspace => {
-                let field = self.field;
-                if let Some((text, input)) = self.text_and_input_mut() {
-                    input.backspace_text(text, field == DraftField::Name);
-                }
-                DraftOutcome::Continue
-            }
-            KeyCode::Char(c) if !c.is_control() => {
-                let field = self.field;
-                let maximum = match field {
+            Edit(edit) => {
+                const MAX_VALUE_CHARS: usize = 32;
+                let limit = match field {
                     DraftField::Name | DraftField::ControlTarget => MAX_NAME_LEN,
-                    _ => 32,
+                    _ => MAX_VALUE_CHARS,
                 };
                 if let Some((text, input)) = self.text_and_input_mut() {
-                    input.push_text_char(text, c, maximum);
-                    if field == DraftField::Name {
-                        input.name_edited = true;
-                    }
+                    input.edit(field, text, edit, limit);
                 }
-                DraftOutcome::Continue
             }
-            _ => DraftOutcome::Continue,
+            Stay => {}
         }
+        DraftOutcome::Continue
     }
 
     pub(super) fn fields(&self) -> Vec<DraftField> {
@@ -1214,21 +1127,7 @@ impl Draft {
         }
     }
 
-    fn previous(&mut self, project: &Project) {
-        let fields = self.fields();
-        if let Some(index) = fields
-            .iter()
-            .position(|&f| f == self.field)
-            .filter(|&i| i > 0)
-        {
-            self.enter(fields[index - 1], project);
-        }
-    }
-
     fn commit_defaults(&mut self, project: &Project) -> DraftOutcome {
-        if self.field.is_reference() && self.input.searching {
-            self.input.searching = false;
-        }
         // Accepting an extra node clears its cursor and stays on the field for confirmation.
         let mut visited = std::collections::HashSet::new();
         while visited.insert((self.field, self.links.extra_cursor)) {
@@ -1328,6 +1227,10 @@ impl Draft {
         let Ok(kind) = project.node_type(id) else {
             return false;
         };
+        self.accepts_source(project, field, id, kind)
+    }
+
+    fn accepts_source(&self, project: &Project, field: DraftField, id: Id, kind: NodeType) -> bool {
         let type_ok = match field {
             DraftField::Notes => kind == NodeType::Notes,
             DraftField::Degrees => kind == NodeType::Values(ValueUnit::Degrees),
@@ -1370,99 +1273,46 @@ impl Draft {
     }
 
     pub(super) fn references(&self, project: &Project, field: DraftField) -> Vec<DraftCandidate> {
-        let query = if self.field == field {
-            self.input.query.to_lowercase()
-        } else {
-            String::new()
-        };
-        let matches_q = |label: &str, detail: &str| {
-            let haystack = format!("{label} {detail}").to_lowercase();
-            query.split_whitespace().all(|word| haystack.contains(word))
-        };
         let mut out = Vec::new();
+        let mut push = |id, label, detail| {
+            out.push(DraftCandidate {
+                id,
+                key: None,
+                label,
+                detail,
+            })
+        };
         if field == DraftField::GateSource {
-            let label = "None (keep source gate)";
-            let detail = "Leave source note gate lengths unchanged";
-            if matches_q(label, detail) {
-                out.push(DraftCandidate {
-                    id: None,
-                    key: None,
-                    label: label.into(),
-                    detail: detail.into(),
-                });
-            }
+            push(
+                None,
+                "None (keep source gate)".into(),
+                "Leave source note gate lengths unchanged".into(),
+            );
         } else if field == DraftField::ExtraNodes {
             let total = 2 + self.links.extra_nodes.len();
-            let label = format!("Done ({total} nodes)");
             let detail = if self.links.extra_nodes.is_empty() {
                 format!("Accept 2 nodes · pick a node below to append up to {MAX_COMBINE_INPUTS}")
             } else {
                 "Accept nodes · pick below to append".into()
             };
-            if matches_q(&label, &detail) {
-                out.push(DraftCandidate {
-                    id: None,
-                    key: None,
-                    label,
-                    detail,
-                });
-            }
+            push(None, format!("Done ({total} nodes)"), detail);
         }
 
-        let counts = project.pointer_counts();
-        let mut named_or_shared = Vec::new();
-        let mut inline_nodes = Vec::new();
-        for n in project
-            .nodes
-            .iter()
-            .take(MAX_NODES)
-            .filter(|n| self.eligible(project, field, n.id))
-        {
-            let Ok(kind) = project.node_type(n.id) else {
-                continue;
-            };
-            let Ok(period) = project.node_period(n.id) else {
-                continue;
-            };
-            let is_visible = crate::workspace::is_bank_material(n, &counts);
-            let label = n.display_name();
-            let detail = if is_visible {
-                format!("{} · {} steps · #{}", type_label(kind), period, n.id)
-            } else {
-                format!(
-                    "{} · {} steps · inline · #{}",
-                    type_label(kind),
-                    period,
-                    n.id
-                )
-            };
-            if matches_q(&label, &detail) {
-                let cand = DraftCandidate {
-                    id: Some(n.id),
-                    key: None,
-                    label,
-                    detail,
-                };
-                if is_visible {
-                    named_or_shared.push(cand);
-                } else {
-                    inline_nodes.push(cand);
-                }
-            }
-        }
-        out.extend(named_or_shared);
-        out.extend(inline_nodes);
-
+        super::form::material_rows(
+            project,
+            |id, kind| {
+                self.accepts_source(project, field, id, kind)
+                    .then(|| type_label(kind))
+            },
+            |id, label, detail| push(Some(id), label, detail),
+        );
         if let Some(curve) = self.inline_curve(field) {
             let (label, detail) = curve.description();
-            if matches_q(label, &detail) {
-                out.push(DraftCandidate {
-                    id: Some(INLINE_SIDE_PLACEHOLDER_ID),
-                    key: None,
-                    label: label.into(),
-                    detail,
-                });
-            }
+            push(Some(INLINE_SIDE_PLACEHOLDER_ID), label.into(), detail);
+        }
+        if field == self.field {
+            let query = self.input.query.trim().to_lowercase();
+            out.retain(|candidate| candidate.matches(&query));
         }
         out
     }
@@ -1517,7 +1367,7 @@ impl Draft {
         }
     }
 
-    fn move_reference(&mut self, project: &Project, direction: i8) {
+    fn move_reference(&mut self, project: &Project, direction: isize) {
         let candidates = self.references(project, self.field);
         if candidates.is_empty() {
             return;
@@ -1771,7 +1621,7 @@ mod tests {
     #[test]
     fn euclidean_rotation_uses_the_same_valid_period_as_preview_and_submission() {
         let project = Project::demo();
-        let mut draft = Draft::new_node_for_key('e', &project).unwrap();
+        let mut draft = Draft::new_source(NewKind::Euclidean, &project);
         for invalid in ["-32768", "0", "65536", ""] {
             draft.generator.period = invalid.into();
             draft.enter(DraftField::Rotation, &project);
@@ -1823,8 +1673,7 @@ mod tests {
     fn standalone_bank_node_prefills_unique_name_accepts_ctrl_enter_and_rejects_blank() {
         let project = Project::demo();
 
-        // 1. `new_node_for_key('n')` prefills a unique Bank name and commits on Ctrl+Enter.
-        let mut draft = Draft::new_node_for_key('n', &project).unwrap();
+        let mut draft = Draft::new_source(NewKind::Notes, &project);
         assert_eq!(draft.field, DraftField::Name);
         assert!(!draft.name.trim().is_empty());
         assert!(draft.input.replace_on_type);
@@ -1843,8 +1692,7 @@ mod tests {
             } if events.is_empty()
         ));
 
-        // 2. Clearing the Bank node name explains why unattached 0-pointer nodes require a name.
-        let mut blank = Draft::new_node_for_key('r', &project).unwrap();
+        let mut blank = Draft::new_source(NewKind::Rhythm, &project);
         blank.handle_key(
             &project,
             KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
@@ -1862,9 +1710,6 @@ mod tests {
             "expected 0-pointer Bank naming error, got {:?}",
             blank.input.error
         );
-
-        // 3. Only the 7 source-node shortcuts open a new source draft.
-        assert!(Draft::new_node_for_key('m', &project).is_none());
     }
 
     #[test]
@@ -2068,7 +1913,7 @@ mod tests {
         ));
 
         // 4. Normalized SeededValues bounds keep normalized semantics ("0" -> 0.0, "1" -> 1.0).
-        let mut seed_draft = Draft::new_node_for_key('s', &project).unwrap();
+        let mut seed_draft = Draft::new_source(NewKind::Seed, &project);
         let DraftOutcome::Submit(seed_sub) =
             send_keys(&mut seed_draft, &project, "NormSeed\n\n\n\n\n")
         else {

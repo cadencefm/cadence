@@ -606,39 +606,6 @@ pub(in crate::view) fn map_controls_with_cache(
                     }
                     (address, badge, learning, pills, disp, norm, live_active)
                 }
-                crate::ControlTarget::DuckDepth(duck_id) => {
-                    let norm = project
-                        .ducks
-                        .iter()
-                        .find(|d| d.id == duck_id)
-                        .map(|d| d.depth.clamp(0.0, 1.0));
-                    (
-                        None,
-                        None,
-                        false,
-                        Vec::new(),
-                        c.display.clone(),
-                        norm,
-                        false,
-                    )
-                }
-                crate::ControlTarget::DuckRecovery(duck_id) => {
-                    let norm = project.ducks.iter().find(|d| d.id == duck_id).map(|d| {
-                        ((d.recovery_ms - cadence_core::mixer::DUCK_RECOVERY_MIN_MS)
-                            / (cadence_core::mixer::DUCK_RECOVERY_MAX_MS
-                                - cadence_core::mixer::DUCK_RECOVERY_MIN_MS))
-                            .clamp(0.0, 1.0)
-                    });
-                    (
-                        None,
-                        None,
-                        false,
-                        Vec::new(),
-                        c.display.clone(),
-                        norm,
-                        false,
-                    )
-                }
                 _ => (
                     None,
                     None,
@@ -671,8 +638,7 @@ pub(in crate::view) fn map_controls_with_cache(
                         | crate::ControlTarget::RackOutput(_)
                         | crate::ControlTarget::EffectRack(_)
                         | crate::ControlTarget::EffectSlot(_)
-                        | crate::ControlTarget::DuckDepth(_)
-                        | crate::ControlTarget::DuckRecovery(_)
+                        | crate::ControlTarget::Duck { field: Some(_), .. }
                 )
                 || matches!(
                     c.target,
@@ -687,7 +653,7 @@ pub(in crate::view) fn map_controls_with_cache(
                 crate::ControlTarget::Chain { .. }
                     | crate::ControlTarget::ControlStage { .. }
                     | crate::ControlTarget::Effect(_)
-                    | crate::ControlTarget::Duck(_)
+                    | crate::ControlTarget::Duck { field: None, .. }
                     | crate::ControlTarget::ModulationLink { .. }
                     | crate::ControlTarget::MacroBinding { .. }
                     | crate::ControlTarget::Node(_)
@@ -863,7 +829,7 @@ impl App {
         snapshot: &AudioSnapshot,
     ) -> RackLensView {
         let rack_ui = self
-            .workspace
+            .lenses()
             .rack_ui_for_target(rack_ref)
             .copied()
             .unwrap_or_default();
@@ -1494,8 +1460,8 @@ mod tests {
 
         let mut app = App::new_in_memory(project, "rack-pins-scope.json".into()).unwrap();
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
-        assert_eq!(app.workspace.rack_ui().tab, RackTab::Panel);
-        assert_eq!(app.workspace.rack_ui().panel_slot, 0);
+        assert_eq!(app.rack_ui().tab, RackTab::Panel);
+        assert_eq!(app.rack_ui().panel_slot, 0);
 
         let wave: Vec<f32> = (0..256)
             .map(|i| ((i as f32 / 256.0) * std::f32::consts::TAU * 3.0).sin() * 0.72)

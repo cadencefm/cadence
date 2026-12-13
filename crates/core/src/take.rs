@@ -922,20 +922,10 @@ impl Take {
             validate_take_event_payload(event)?;
             let change = match &event.change {
                 TakeChange::Launch { lane, entry } => {
-                    ensure!(
-                        state.project.lane(*lane).is_some(),
-                        "Take launches into missing lane {lane}"
-                    );
-                    ensure!(
-                        state.project.node(entry.node).is_some(),
-                        "Take launches missing node {}",
-                        entry.node
-                    );
-                    ensure!(
-                        state.project.node_type(entry.node)? == crate::material::NodeType::Notes,
-                        "Take launches non-Notes node {}",
-                        entry.node
-                    );
+                    state
+                        .project
+                        .validate_launch(*lane, *entry)
+                        .with_context(|| format!("Invalid take launch at step {}", event.at))?;
                     Change::Launch {
                         lane: *lane,
                         entry: *entry,
@@ -1074,17 +1064,10 @@ pub fn validate_take_header_live_state(header: &TakeHeader) -> Result<()> {
             "Duplicate lane {} in take header overrides",
             ov.lane
         );
-        ensure!(
-            header.project.override_valid(ov),
-            "Take header override references missing lane {} or node {}",
-            ov.lane,
-            ov.entry.node
-        );
-        ensure!(
-            header.project.node_type(ov.entry.node)? == crate::material::NodeType::Notes,
-            "Take header override node {} must be a Notes node",
-            ov.entry.node
-        );
+        header
+            .project
+            .validate_launch(ov.lane, ov.entry)
+            .context("Invalid take header override")?;
     }
     Ok(())
 }
