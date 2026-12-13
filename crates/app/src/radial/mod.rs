@@ -714,6 +714,14 @@ pub enum RadialCommand {
     DevicesSaveConfig,
 }
 
+/// The binding menu retains its parameter control for scrubbing and exact
+/// entry, but that control cannot open another menu for the same parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SculptRole {
+    Control,
+    BindingTarget,
+}
+
 /// Semantic kind of one petal on a [`RadialRing`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum RadialPetalKind {
@@ -728,6 +736,7 @@ pub enum RadialPetalKind {
     },
     Sculpt {
         address: ParamRef,
+        role: SculptRole,
         label_override: Option<String>,
         disabled: bool,
     },
@@ -790,11 +799,30 @@ impl RadialPetal {
         label_override: Option<String>,
         disabled: bool,
     ) -> Self {
+        Self::parameter(
+            tag,
+            label,
+            address,
+            label_override,
+            disabled,
+            SculptRole::Control,
+        )
+    }
+
+    fn parameter(
+        tag: Option<char>,
+        label: impl Into<String>,
+        address: ParamRef,
+        label_override: Option<String>,
+        disabled: bool,
+        role: SculptRole,
+    ) -> Self {
         Self {
             tag: tag.and_then(SafeTag::new).map(SafeTag::as_char),
             label: label.into(),
             kind: RadialPetalKind::Sculpt {
                 address,
+                role,
                 label_override,
                 disabled,
             },
@@ -824,6 +852,28 @@ impl RadialPetal {
             self.kind,
             RadialPetalKind::Sculpt { .. } | RadialPetalKind::NoteSculpt { .. }
         )
+    }
+
+    fn binding_target(&self) -> Option<(ParamRef, &str)> {
+        match &self.kind {
+            RadialPetalKind::Sculpt {
+                role: SculptRole::Control,
+                address,
+                label_override,
+                ..
+            } => Some((*address, label_override.as_deref().unwrap_or(&self.label))),
+            RadialPetalKind::Sculpt {
+                role: SculptRole::BindingTarget,
+                ..
+            }
+            | RadialPetalKind::Action { .. }
+            | RadialPetalKind::SubRing { .. }
+            | RadialPetalKind::NoteSculpt { .. } => None,
+        }
+    }
+
+    pub(crate) fn is_bindable(&self) -> bool {
+        self.binding_target().is_some()
     }
 }
 
@@ -967,7 +1017,8 @@ impl RadialMenuState {
         self.ring.clone()
     }
 
-    fn push(&mut self, ring: RadialRing) {
+    fn push(&mut self, mut ring: RadialRing) {
+        ring.hover_active = matches!(self.origin, RadialOrigin::Keyboard);
         self.ring.invalidate();
         self.stack.push(ring);
     }

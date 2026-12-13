@@ -1493,8 +1493,14 @@ mod tests {
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
         let io = Arc::new(crate::host_io::MemoryHostIo::new(&root));
         io.insert_file(&wav_path, std::fs::read(&wav_path).unwrap());
-        let mut app =
-            App::with_host_io(Project::demo(), LiveFlags::default(), proj_path, lib, io).unwrap();
+        let mut app = App::with_host_io(
+            Project::demo(),
+            LiveFlags::default(),
+            crate::DocumentPath::Suggested(proj_path),
+            lib,
+            io,
+        )
+        .unwrap();
         // Start with a fresh Synth Rack (zero Sampler modules!).
         app.apply(Action::CreateRack {
             name: "SynthToSample".into(),
@@ -1664,7 +1670,7 @@ mod tests {
         let mut app = App::with_host_io(
             Project::demo(),
             LiveFlags::default(),
-            proj_path,
+            crate::DocumentPath::Suggested(proj_path),
             lib,
             Arc::clone(&io) as Arc<dyn HostIo>,
         )
@@ -2000,8 +2006,14 @@ mod tests {
             root.join("presets/acid-lead.preset.json"),
             RackPreset::new("Acid Lead", Some("Synth".into()), RackPatch::acid_303()),
         );
-        let mut app =
-            App::with_host_io(Project::demo(), LiveFlags::default(), proj_path, lib, io).unwrap();
+        let mut app = App::with_host_io(
+            Project::demo(),
+            LiveFlags::default(),
+            crate::DocumentPath::Suggested(proj_path),
+            lib,
+            io,
+        )
+        .unwrap();
         let rack_id = app.doc.project().voice_racks().next().unwrap().id;
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
         app.set_rack_tab(RackTab::Zones);
@@ -2143,8 +2155,14 @@ mod tests {
         let io = Arc::new(crate::host_io::MemoryHostIo::new(&root));
         io.insert_file(&tone_a, std::fs::read(&tone_a).unwrap());
         io.insert_file(&tone_b, std::fs::read(&tone_b).unwrap());
-        let mut app =
-            App::with_host_io(Project::demo(), LiveFlags::default(), proj_path, lib, io).unwrap();
+        let mut app = App::with_host_io(
+            Project::demo(),
+            LiveFlags::default(),
+            crate::DocumentPath::Suggested(proj_path),
+            lib,
+            io,
+        )
+        .unwrap();
 
         // 1. Blank Modular has empty panel_pins, yet pill 0 ("Rack") keeps all 5 RackParam controls accessible!
         app.apply(Action::CreateRack {

@@ -10,7 +10,7 @@ fn app() -> App {
     let mut a = App::with_host_io(
         Project::empty(),
         cadence_core::mixer::LiveFlags::default(),
-        "unused.json".into(),
+        cadence_app::DocumentPath::Opened("unused.json".into()),
         cadence_core::sampler::SampleLibrary::from_roots_only(&[], None),
         crate::common::test_os_host_io(),
     )

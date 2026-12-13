@@ -1,7 +1,140 @@
 //! Project document lifecycle, sample reloading, export, and revision-checked execution.
 use crate::*;
 
+use cadence_core::config::UserConfig;
+use cadence_core::presets::PresetCatalog;
+
+struct IncomingSong {
+    project: Project,
+    flags: LiveFlags,
+    destination: DocumentPath,
+    catalogs: state::ProjectCatalogs,
+    status: Option<String>,
+    original: Option<PathBuf>,
+}
+
+impl SessionSource {
+    fn prepare(
+        self,
+        io: &dyn HostIo,
+        config: &UserConfig,
+        search: state::PresetSearch<'_>,
+    ) -> Result<IncomingSong> {
+        let source = self.resolve(io);
+        let destination = source.destination();
+        let base = absolute_parent_with_io(io, destination.path())?;
+        let catalogs = search.discover(io, destination.path(), &base, config);
+        let (project, flags, status) = source.read(io, config, catalogs.presets())?;
+        let original = match source {
+            Self::Open(path) | Self::Import(path) => Some(path),
+            Self::Empty | Self::Demo => None,
+        };
+        Ok(IncomingSong {
+            project,
+            flags,
+            destination,
+            catalogs,
+            status,
+            original,
+        })
+    }
+
+    fn resolve(self, io: &dyn HostIo) -> Self {
+        match self {
+            Self::Open(path) if io.is_external_song(&path) => Self::Import(path),
+            other => other,
+        }
+    }
+
+    fn destination(&self) -> DocumentPath {
+        match self {
+            Self::Open(path) => DocumentPath::Opened(path.clone()),
+            Self::Import(path) => DocumentPath::Suggested(path.with_extension("cadence.json")),
+            Self::Empty | Self::Demo => DocumentPath::Suggested("cadence-project.json".into()),
+        }
+    }
+
+    fn read(
+        &self,
+        io: &dyn HostIo,
+        config: &UserConfig,
+        presets: &PresetCatalog,
+    ) -> Result<(Project, LiveFlags, Option<String>)> {
+        match self {
+            Self::Open(path) => {
+                let (project, flags) = io.load_document(path)?;
+                Ok((project, flags, None))
+            }
+            Self::Import(path) => {
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                let Some(spec) = find_import_format_for_path(io, path) else {
+                    // Let the format owner report a disabled codec before reading the file.
+                    let _ = io.import_bytes_with_presets(ext, &[], "", presets)?;
+                    anyhow::bail!("Unsupported import format for {}", path.display());
+                };
+                let bytes = io
+                    .read_bounded(path, spec.max_bytes)
+                    .with_context(|| format!("Failed to read external song {}", path.display()))?;
+                let fallback = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(spec.label);
+                let imported = io.import_bytes_with_presets(ext, &bytes, fallback, presets)?;
+                Ok((
+                    imported.project,
+                    LiveFlags::default(),
+                    Some(imported.status_line),
+                ))
+            }
+            Self::Empty => Ok((
+                Project::empty_with_config(config),
+                LiveFlags::default(),
+                None,
+            )),
+            Self::Demo => Ok((Project::demo(), LiveFlags::default(), None)),
+        }
+    }
+}
+
 impl App {
+    /// Resolve the same project-local resources for initial and in-session opens.
+    /// Batch sessions use configured search paths without applying interactive
+    /// settings such as the default layout or automatic take recording.
+    pub fn start_session(
+        source: SessionSource,
+        io: Arc<dyn HostIo>,
+        config: &UserConfig,
+        preset_dirs: Vec<PathBuf>,
+        sample_roots: SampleRoots,
+    ) -> Result<Self> {
+        let IncomingSong {
+            project,
+            flags,
+            destination,
+            catalogs,
+            status,
+            ..
+        } = source.prepare(
+            io.as_ref(),
+            config,
+            state::PresetSearch::Directories(&preset_dirs),
+        )?;
+        let library =
+            sample_roots.discover(io.as_ref(), destination.path(), catalogs.base(), config);
+        let assets = AssetCatalogs::new(library, catalogs, preset_dirs, sample_roots);
+        let preferences = preferences::Preferences::try_from(UserConfig {
+            preset_dirs: config.preset_dirs.clone(),
+            sample_dirs: config.sample_dirs.clone(),
+            ..UserConfig::default()
+        })?;
+        let mut app = Self::with_assets(project, flags, destination, assets, io, preferences)?;
+        app.set_config_persist_on_change(false);
+        if let Some(status) = status {
+            app.set_status(status);
+        }
+        Ok(app)
+    }
+
     pub(crate) fn apply_inspect_assets(&self) -> Outcome {
         Outcome {
             inspection: Some(InspectionReport::Assets(self.inspect_assets())),
@@ -14,7 +147,7 @@ impl App {
         self.sync_loaded_samples();
         self.feedback.show(format!(
             "Reloaded samples · {} unavailable",
-            self.assets.issues().len()
+            self.sample_issues().len()
         ));
         Outcome {
             samples_changed: true,
@@ -73,79 +206,49 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
-        let parent = absolute_parent_with_io(self.io.as_ref(), &path)?;
-        let preview = self.cancel_active_preview_browser()?;
-        let saved = self.build_saved_project(&parent);
-        document::atomic_save_with_io(self.io.as_ref(), &saved, self.doc.flags(), &path)?;
-        let base_changed = parent != *self.doc.asset_base();
-        let bindings_changed = document::sample_bindings_changed(self.doc.project(), &saved);
-        self.doc.record_saved_at(saved, parent, path.clone());
-        if base_changed {
-            self.refresh_catalogs(state::CatalogRefresh::Project);
+    /// Interactive requests check dirty state before the document transition.
+    /// Explicit host commands and confirmed requests already carry authorization.
+    pub(crate) fn request_open_project(&mut self, path: PathBuf) -> Result<Outcome> {
+        if !self.dirty() {
+            return self.apply_load(path);
         }
-        if base_changed || bindings_changed {
-            self.sync_loaded_samples();
-        }
-        self.feedback.show(format!("Saved {}", path.display()));
-        self.note_project_success(&path);
-        let mut out = Outcome {
-            samples_changed: base_changed || bindings_changed,
-            ..Outcome::default()
+        let action = if self.io.is_external_song(&path) {
+            ConfirmAction::ImportExternal(path)
+        } else {
+            ConfirmAction::Open(path)
         };
-        out.merge(preview);
-        if let Some(pending) = self.overlays.take_pending_confirm() {
-            self.overlays.take_file_hub();
-            let next = self.execute_confirmed_action(pending)?;
-            out.merge(next);
+        self.open_confirm_overlay(action);
+        Ok(Outcome::default())
+    }
+
+    pub(crate) fn request_new_project(&mut self) -> Result<Outcome> {
+        if !self.dirty() {
+            return self.apply_new(None);
         }
-        Ok(out)
+        self.open_confirm_overlay(ConfirmAction::New(None));
+        self.feedback
+            .show("Save unsaved changes before starting a new project?".into());
+        Ok(Outcome::default())
     }
 
     pub(crate) fn apply_load(&mut self, path: PathBuf) -> Result<Outcome> {
-        if crate::find_import_format_for_path(self.io.as_ref(), &path).is_some()
-            || self.io.is_known_import_path(&path)
-        {
-            return self.apply_import_external(path);
-        }
-        let (project, flags) = load_document_with_io(self.io.as_ref(), &path)?;
-        let base = absolute_parent_with_io(self.io.as_ref(), &path)?;
-        let outcome = self.replace_document(project, flags, base, path.clone(), false)?;
-        self.note_project_success(&path);
-        Ok(outcome)
+        self.open_source(SessionSource::Open(path))
     }
 
     pub(crate) fn apply_import_external(&mut self, path: PathBuf) -> Result<Outcome> {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let Some(spec) = crate::find_import_format_for_path(self.io.as_ref(), &path) else {
-            // Surface the host's format-specific disabled-feature or unsupported-format error.
-            let _ = self
-                .io
-                .import_bytes_with_presets(ext, &[], "", self.presets())?;
-            anyhow::bail!("Unsupported import format for {}", path.display());
-        };
-        let bytes = self
-            .io
-            .read_bounded(&path, spec.max_bytes)
-            .with_context(|| format!("Failed to read external song {}", path.display()))?;
-        let fallback = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(spec.label);
-        let imported = self
-            .io
-            .import_bytes_with_presets(ext, &bytes, fallback, self.presets())?;
-        let base = absolute_parent_with_io(self.io.as_ref(), &path)?;
-        let json_path = path.with_extension("cadence.json");
-        let out = self.replace_document(
-            imported.project,
-            LiveFlags::default(),
-            base,
-            json_path,
-            true,
-        )?;
-        self.feedback.show(imported.status_line);
-        self.note_project_success(&path);
+        self.open_source(SessionSource::Import(path))
+    }
+
+    fn open_source(&mut self, source: SessionSource) -> Result<Outcome> {
+        let song = source.prepare(self.io.as_ref(), self.config(), self.assets.preset_search())?;
+        let out =
+            self.replace_document(song.project, song.flags, song.catalogs, song.destination)?;
+        if let Some(status) = song.status {
+            self.feedback.show(status);
+        }
+        if let Some(path) = song.original {
+            self.note_project_success(&path);
+        }
         Ok(out)
     }
 
@@ -158,9 +261,13 @@ impl App {
         self.replace_document(
             project,
             LiveFlags::default(),
-            self.doc.asset_base().clone(),
-            untitled_path,
-            true,
+            self.assets.preset_search().discover(
+                self.io.as_ref(),
+                &untitled_path,
+                self.doc.asset_base(),
+                self.config(),
+            ),
+            DocumentPath::Suggested(untitled_path),
         )
     }
 
@@ -191,6 +298,11 @@ impl App {
         expected_revision: Option<u64>,
         action: Action,
     ) -> Result<Outcome> {
+        self.check_revision(expected_revision)?;
+        self.apply(action)
+    }
+
+    pub fn check_revision(&self, expected_revision: Option<u64>) -> Result<()> {
         if let Some(revision) = expected_revision {
             ensure!(
                 revision == self.doc.revision(),
@@ -198,6 +310,6 @@ impl App {
                 self.doc.revision()
             );
         }
-        self.apply(action)
+        Ok(())
     }
 }

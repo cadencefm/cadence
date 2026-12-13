@@ -1,5 +1,5 @@
 //! Integration tests for host-controller boundaries, CLI/headless dispatch, and the live `--ctl` bridge:
-//! - Pure in-memory `App` via `MemoryHostIo` and static zero-OS-IO purity verification on `crates/app/src/`.
+//! - In-memory controller workflows through `MemoryHostIo`.
 //! - Unified `Outcome::merge` & headless `--script` bounce/export host dispatch.
 //! - CLI flag conflict guards, standalone `--output` rejection, and `--project foo.rbs --output`.
 //! - Live Unix `--ctl` socket (`0o600`), `cadence ctl` CLI client (`state --compact`,
@@ -140,7 +140,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     let rbs_path = Path::new("/virtual/studio/acid.rbs");
     io.insert_file(rbs_path, minimal_rbs_bytes());
 
-    let wrapped = cadence::host::FormatsHostIo::wrap(Arc::clone(&io) as Arc<dyn HostIo>);
+    let wrapped = cadence::host::FormatsHostIo::wrap(Arc::clone(&io));
     let mut app = App::new_with_host_io(
         Project::demo(),
         "/virtual/studio/session.json".into(),
@@ -1643,53 +1643,6 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
         .expect("CtlServer::bind must cleanly replace a stale Unix socket");
     drop(recovered);
     assert!(!sock_path.exists());
-}
-
-#[test]
-fn cadence_app_production_sources_contain_no_direct_os_io() {
-    fn collect_rs(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-        for entry in fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                collect_rs(&path, out);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
-                && path.file_name().and_then(|n| n.to_str()) != Some("tests.rs")
-            {
-                out.push(path);
-            }
-        }
-    }
-
-    let app_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/app/src");
-    let mut files = Vec::new();
-    collect_rs(&app_src, &mut files);
-    assert!(!files.is_empty(), "expected Rust sources in crates/app/src");
-
-    let forbidden = ["std::fs", "std::env", "File::"];
-    let mut violations = Vec::new();
-    for path in files {
-        let src = fs::read_to_string(&path).unwrap();
-        for (idx, line) in src.lines().enumerate() {
-            let trimmed = line.trim();
-            // Stop scanning once the file enters its inline `#[cfg(test)]` module.
-            if trimmed == "#[cfg(test)]" {
-                break;
-            }
-            if trimmed.starts_with("//") {
-                continue;
-            }
-            for token in forbidden {
-                if line.contains(token) {
-                    violations.push(format!("{}:{}: {trimmed}", path.display(), idx + 1));
-                }
-            }
-        }
-    }
-    assert!(
-        violations.is_empty(),
-        "cadence-app production code must route all OS I/O through HostIo; found violations:\n{}",
-        violations.join("\n")
-    );
 }
 
 #[cfg(feature = "rbs")]

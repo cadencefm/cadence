@@ -70,7 +70,7 @@ fn load_mit_project_app(rel_path: &str) -> App {
     let app = App::with_host_io(
         project,
         LiveFlags::default(),
-        path,
+        cadence_app::DocumentPath::Opened(path),
         library,
         FormatsHostIo::default_os(),
     )
@@ -605,7 +605,7 @@ fn main() {
         let mut app = App::with_host_io(
             project,
             LiveFlags::default(),
-            demo_path,
+            cadence_app::DocumentPath::Opened(demo_path),
             library,
             FormatsHostIo::default_os(),
         )
@@ -1170,7 +1170,7 @@ fn main() {
         let mut app = App::with_host_io(
             project,
             LiveFlags::default(),
-            iron_path,
+            cadence_app::DocumentPath::Opened(iron_path),
             library,
             FormatsHostIo::default_os(),
         )
@@ -1618,7 +1618,7 @@ fn main() {
         let mut app = App::with_host_io(
             project,
             LiveFlags::default(),
-            demo_path,
+            cadence_app::DocumentPath::Opened(demo_path),
             library,
             FormatsHostIo::default_os(),
         )

@@ -463,7 +463,7 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
     let app = cadence_app::App::with_host_io(
         p,
         LiveFlags::default(),
-        proj_path.clone(),
+        cadence_app::DocumentPath::Opened(proj_path.clone()),
         lib,
         cadence::host::FormatsHostIo::default_os(),
     )
@@ -580,7 +580,7 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
     let app = cadence_app::App::with_host_io(
         project,
         LiveFlags::default(),
-        proj_path,
+        cadence_app::DocumentPath::Opened(proj_path),
         live_lib,
         cadence::host::FormatsHostIo::default_os(),
     )

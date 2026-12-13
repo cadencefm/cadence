@@ -1380,7 +1380,12 @@ impl App {
         let updated =
             update_wav_riff_metadata_bytes(&existing, sample.sample_rate, sample.frames, &meta)?;
         self.io
-            .write_atomic(&resolved, MAX_SAMPLE_FILE_BYTES, &updated)
+            .write_atomic(
+                &resolved,
+                MAX_SAMPLE_FILE_BYTES,
+                &updated,
+                cadence_core::store::WriteMode::Replace,
+            )
             .with_context(|| format!("Failed writing WAV metadata to '{}'", resolved.display()))?;
 
         // Invalidate cached decode and refresh sample bank so `sample.metadata` reflects the written chunks.
@@ -1591,7 +1596,12 @@ impl App {
         let (rel_path, abs_path) =
             self.unique_sample_paths("samples", &format!("{source_stem}-{suffix}"), suffix)?;
         self.io
-            .write_atomic(&abs_path, MAX_SAMPLE_FILE_BYTES, &wav_bytes)
+            .write_atomic(
+                &abs_path,
+                MAX_SAMPLE_FILE_BYTES,
+                &wav_bytes,
+                cadence_core::store::WriteMode::CreateNew,
+            )
             .with_context(|| format!("Writing processed WAV '{}'", abs_path.display()))?;
 
         let decoded = self

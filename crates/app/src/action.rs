@@ -7,7 +7,7 @@ use super::*;
 pub enum SampleEditOp {
     /// Export the active crop range `[sample_start..sample_end)` to a new WAV with remapped loop & slices.
     Trim,
-    /// Stereo-linked peak normalization to `target_dbfs` (`-24.0..=0.0`, default `-0.5 dBFS`).
+    /// Stereo-linked peak normalization to `target_dbfs`.
     Normalize { target_dbfs: f32 },
     /// Reverse audio frames along with crop bounds, loop points, and labeled slice regions.
     Reverse,
@@ -15,6 +15,19 @@ pub enum SampleEditOp {
     FadeIn { duration_ms: Option<f32> },
     /// Smooth half-cosine (Hann) fade-out inside the active crop window.
     FadeOut { duration_ms: Option<f32> },
+}
+
+impl SampleEditOp {
+    pub(crate) const DEFAULT_NORMALIZE: Self = Self::Normalize {
+        target_dbfs: cadence_core::dsp::DEFAULT_NORMALIZE_TARGET_DBFS,
+    };
+
+    pub(crate) fn command_label(self, title: &str) -> String {
+        match self {
+            Self::Normalize { target_dbfs } => format!("{title} ({target_dbfs} dBFS)"),
+            Self::Trim | Self::Reverse | Self::FadeIn { .. } | Self::FadeOut { .. } => title.into(),
+        }
+    }
 }
 
 /// What a placed lane plays: an existing Voice Rack (shared with any lanes already naming it),

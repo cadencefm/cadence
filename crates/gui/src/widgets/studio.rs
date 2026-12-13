@@ -10,6 +10,7 @@
 
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
+use cadence_app::view::visible_gain_reduction_db;
 pub use cadence_app::view::{StereoMeterNorms, METER_GRATICULE_NORMS, METER_ZERO_DB_NORM};
 
 /// Default silence threshold below which [`Oscilloscope`] renders a calm center baseline.
@@ -497,28 +498,99 @@ impl StereoMeter {
 /// from `0 dB` at the right edge.
 #[derive(Clone, Copy, Debug)]
 pub struct GrMeter {
-    pub gr_db: f32,
-    pub gr_hold_db: f32,
-    pub max_db: f32,
-    pub orientation: MeterOrientation,
-    pub show_readout: bool,
+    gr_db: f32,
+    gr_hold_db: f32,
+    max_db: f32,
+    orientation: MeterOrientation,
+    show_readout: bool,
+    alert: GrAlert,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum GrAlert {
+    Standard,
+    Compressor,
 }
 
 impl GrMeter {
-    pub const fn new(gr_db: f32, gr_hold_db: f32) -> Self {
+    pub(crate) const DEFAULT_RANGE_DB: f32 = 24.0;
+
+    pub fn new(gr_db: f32, gr_hold_db: f32) -> Self {
+        let gr_db = if gr_db.is_finite() {
+            gr_db.max(0.0)
+        } else {
+            0.0
+        };
+        let gr_hold_db = if gr_hold_db.is_finite() {
+            gr_hold_db.max(gr_db)
+        } else {
+            gr_db
+        };
         Self {
             gr_db,
             gr_hold_db,
-            max_db: 24.0,
+            max_db: Self::DEFAULT_RANGE_DB,
             orientation: MeterOrientation::Auto,
             show_readout: false,
+            alert: GrAlert::Standard,
         }
     }
 
-    pub const fn max_db(mut self, max_db: f32) -> Self {
-        self.max_db = max_db;
+    pub fn max_db(mut self, max_db: f32) -> Self {
+        if max_db.is_finite() && max_db > 0.0 {
+            self.max_db = max_db;
+        }
         self
     }
+
+    pub(crate) fn alert(mut self, alert: GrAlert) -> Self {
+        self.alert = alert;
+        self
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        visible_gain_reduction_db(self.gr_hold_db)
+    }
+
+    pub(crate) fn readout_color(&self, theme: &Theme) -> Color {
+        let (live, held) = match self.alert {
+            GrAlert::Standard => (6.0, 9.0),
+            GrAlert::Compressor => (9.0, 12.0),
+        };
+        if self.gr_db >= live || self.gr_hold_db >= held {
+            theme.meter.clip
+        } else if self.active() {
+            theme.meter.gr
+        } else {
+            theme.text.muted
+        }
+    }
+
+    /// A single-value badge shows the held reduction after the live signal subsides.
+    pub(crate) fn compact_readout(&self, tag: &str) -> String {
+        if visible_gain_reduction_db(self.gr_db) {
+            format!("{tag} -{:.1}", self.gr_db)
+        } else if self.active() {
+            format!("{tag} -{:.1}", self.gr_hold_db)
+        } else {
+            format!("{tag} 0.0")
+        }
+    }
+
+    pub(crate) fn readout(&self, include_hold: bool) -> String {
+        let gr = self.gr_db;
+        let hold = self.gr_hold_db;
+        if !self.active() {
+            "0.0 dB".into()
+        } else if include_hold && hold > gr + Self::HOLD_GAP_DB {
+            format!("-{gr:.1} (pk -{hold:.1})")
+        } else {
+            format!("-{gr:.1} dB")
+        }
+    }
+
+    // Reserve a second reading for a distinct peak on a one-decimal display.
+    const HOLD_GAP_DB: f32 = 0.15;
 
     pub const fn orientation(mut self, orientation: MeterOrientation) -> Self {
         self.orientation = orientation;
@@ -534,21 +606,6 @@ impl GrMeter {
         if rect.is_empty() {
             return;
         }
-        let max_db = if self.max_db.is_finite() && self.max_db > 1e-3 {
-            self.max_db
-        } else {
-            24.0
-        };
-        let gr = if self.gr_db.is_finite() {
-            self.gr_db.max(0.0)
-        } else {
-            0.0
-        };
-        let hold = if self.gr_hold_db.is_finite() {
-            self.gr_hold_db.max(gr)
-        } else {
-            gr
-        };
         let horizontal = self.orientation.is_horizontal(rect);
 
         let (bar_rect, label_rect) = if self.show_readout {
@@ -582,8 +639,8 @@ impl GrMeter {
         );
         let inner = bar_rect.inset(1.0, 1.0);
         if !inner.is_empty() {
-            let gr_norm = (gr / max_db).clamp(0.0, 1.0);
-            let hold_norm = (hold / max_db).clamp(0.0, 1.0);
+            let gr_norm = (self.gr_db / self.max_db).min(1.0);
+            let hold_norm = (self.gr_hold_db / self.max_db).min(1.0);
 
             if gr_norm > 0.01 {
                 let bar = if horizontal {
@@ -610,20 +667,14 @@ impl GrMeter {
         }
 
         if let Some((lrect, align)) = label_rect {
-            let active = gr > 0.05 || hold > 0.05;
-            let text = if active {
-                format!("-{gr:.1} dB")
-            } else {
-                "0.0 dB".to_string()
-            };
-            let color = if gr >= 6.0 || hold >= 9.0 {
-                theme.meter.clip
-            } else if active {
-                theme.meter.gr
-            } else {
-                theme.text.muted
-            };
-            dl.text(lrect, text, theme.font.micro, active, color, align);
+            dl.text(
+                lrect,
+                self.readout(false),
+                theme.font.micro,
+                self.active(),
+                self.readout_color(theme),
+                align,
+            );
         }
     }
 }

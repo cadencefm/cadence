@@ -483,7 +483,7 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
     let mut app = App::with_host_io(
         Project::demo(),
         cadence_core::mixer::LiveFlags::default(),
-        PathBuf::from("ux-demo.json"),
+        cadence_app::DocumentPath::Opened(PathBuf::from("ux-demo.json")),
         cadence_core::sampler::SampleLibrary::from_roots(&[], None),
         crate::common::test_os_host_io(),
     )

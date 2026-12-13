@@ -1,7 +1,8 @@
 //! Semantic Mixer deck view: Sound Rack Out strips, trim/pan, M/S, live stereo meters, routing, sends, FX, ducks.
 use super::format_db;
 use crate::App;
-use cadence_core::mixer::{EffectDevice, EffectKind, OutParam, RackRef, RackRole};
+use cadence_core::dsp::{format_db_fixed, lin_to_db};
+use cadence_core::mixer::{EffectDevice, EffectKindTag, OutParam, RackRef, RackRole};
 use cadence_core::params::{format_pan, ParamRef};
 use cadence_core::runtime::{AudioSnapshot, RackMeter};
 
@@ -44,76 +45,103 @@ impl MixerRole {
     }
 }
 
-/// Inspect active non-bypassed Compressor/Limiter inserts on one mixer bus and return
-/// `(gr_db, gr_hold_db, tag)` for the primary/heaviest-reducing dynamics device.
+/// Select by the unrounded reduction in dB, then by the held peak.
+/// A limiter wins an exact tie, including an idle chain.
 pub(super) fn strip_dynamics_gr(
     inserts: &[EffectDevice],
     snapshot: &AudioSnapshot,
 ) -> (f32, f32, Option<&'static str>) {
-    let mut best: Option<(f32, f32, &'static str)> = None;
-    for dev in inserts {
-        if dev.bypassed {
-            continue;
-        }
-        let tag = match dev.kind {
-            EffectKind::Compressor(_) => "CMP",
-            EffectKind::Limiter(_) => "LIM",
-            _ => continue,
-        };
-        let gr = snapshot.effect_gain_reduction_db(dev.id);
-        let hold = snapshot.effect_gr_hold_db(dev.id);
-        let replace = match best {
-            None => true,
-            Some((best_gr, best_hold, best_tag)) => {
-                gr > best_gr + 1e-4
-                    || ((gr - best_gr).abs() <= 1e-4 && hold > best_hold + 1e-4)
-                    || ((gr - best_gr).abs() <= 1e-4
-                        && (hold - best_hold).abs() <= 1e-4
-                        && tag == "LIM"
-                        && best_tag != "LIM")
+    use EffectKindTag::*;
+    inserts
+        .iter()
+        .filter(|dev| !dev.bypassed)
+        .filter_map(|dev| {
+            let kind = dev.kind.tag();
+            match kind {
+                Compressor | Limiter => Some((
+                    snapshot.effect_gain_reduction_db(dev.id),
+                    snapshot.effect_gr_hold_db(dev.id),
+                    kind,
+                )),
+                Delay | Reverb | Eq | Chorus | Drive | Filter => None,
             }
-        };
-        if replace {
-            best = Some((gr, hold, tag));
-        }
-    }
-    match best {
-        Some((gr, hold, tag)) => (gr, hold, Some(tag)),
-        None => (0.0, 0.0, None),
-    }
+        })
+        .max_by(|(gr, hold, kind), (other_gr, other_hold, other_kind)| {
+            gr.total_cmp(other_gr)
+                .then_with(|| hold.total_cmp(other_hold))
+                .then_with(|| (*kind == Limiter).cmp(&(*other_kind == Limiter)))
+        })
+        .map_or((0.0, 0.0, None), |(gr, hold, kind)| {
+            (gr, hold, Some(kind.short_tag()))
+        })
 }
 
-/// Compute the leftmost visible bank strip index for smooth horizontal Mixer scrolling.
-///
-/// - When `bank_len <= visible_slots`, returns `0`.
-/// - When `selected_bank_idx` is `Some(sel)`, shifts the viewport minimally so `sel` stays
-///   within the `[first + scrolloff, first + visible_slots - scrolloff)` band (`scrolloff = 1`
-///   whenever `visible_slots >= 4`, `0` otherwise).
-/// - When `selected_bank_idx` is `None` (e.g. pinned `Master` is focused via `$`/`G`), preserves
-///   `prev_first` clamped to `bank_len - visible_slots` so the bank doesn't jump unexpectedly.
+// Meter labels show tenths of a decibel. Activate above half a display step.
+const HALF_READOUT_STEP_DB: f32 = 0.1 / 2.0;
+
+/// Whether a current or held reduction warrants an active meter readout.
+pub fn visible_gain_reduction_db(db: f32) -> bool {
+    db.is_finite() && db > HALF_READOUT_STEP_DB
+}
+
+fn strip_meter_labels(
+    meter: Option<&RackMeter>,
+    gr_db: f32,
+    gr_hold_db: f32,
+    gr_tag: Option<&str>,
+) -> (String, Option<String>) {
+    let Some(meter) = meter else {
+        return ("HOT".into(), None);
+    };
+    let in_hold = meter.input_peak_hold[0].max(meter.input_peak_hold[1]);
+    let out_hold = meter.output_peak_hold[0].max(meter.output_peak_hold[1]);
+    let peak_db = lin_to_db(in_hold.max(out_hold));
+    // The wide badge has room for two integral digits. The engine owns the hot flag.
+    let badge = if peak_db > HALF_READOUT_STEP_DB {
+        format!("HOT +{:.1}", peak_db.min(99.9))
+    } else {
+        "HOT".into()
+    };
+    let flag = if meter.clipped {
+        " · !CLIP"
+    } else if meter.hot {
+        " · HOT (32f)"
+    } else {
+        ""
+    };
+    let reduction = match gr_tag {
+        Some(tag) if visible_gain_reduction_db(gr_db.max(gr_hold_db)) => {
+            format!(" · {tag} -{gr_db:4.1} (pk -{gr_hold_db:4.1}) dB")
+        }
+        _ => String::new(),
+    };
+    let summary = format!(
+        "pre {} · L {} / R {} · hold {} dBFS{flag}{reduction}",
+        format_db_fixed(in_hold),
+        format_db_fixed(meter.output_peak[0]),
+        format_db_fixed(meter.output_peak[1]),
+        format_db_fixed(out_hold),
+    );
+    (badge, Some(summary))
+}
+
+/// Reserve a neighbor on either side only when the selection can still move
+/// between two interior strips without scrolling. A pinned Master has no bank index.
 pub fn mixer_bank_scroll_window(
     selected_bank_idx: Option<usize>,
     bank_len: usize,
     visible_slots: usize,
     prev_first: usize,
 ) -> usize {
-    if visible_slots == 0 || bank_len <= visible_slots {
-        return 0;
-    }
-    let max_first = bank_len - visible_slots;
-    let mut first = prev_first.min(max_first);
-    if let Some(sel) = selected_bank_idx {
-        let sel = sel.min(bank_len - 1);
-        let scrolloff = if visible_slots >= 4 { 1 } else { 0 };
-        if sel < first + scrolloff {
-            first = sel.saturating_sub(scrolloff);
-        } else if sel + scrolloff >= first + visible_slots {
-            first = (sel + scrolloff + 1)
-                .saturating_sub(visible_slots)
-                .min(max_first);
-        }
-    }
-    first
+    const MIN_STRIPS_WITH_NEIGHBORS: usize = 4;
+    let margin = usize::from(visible_slots >= MIN_STRIPS_WITH_NEIGHBORS);
+    follow_window(
+        selected_bank_idx,
+        bank_len,
+        visible_slots,
+        prev_first,
+        margin,
+    )
 }
 
 /// Compute the top visible row index for smooth edge-following vertical scrolling inside the
@@ -124,20 +152,29 @@ pub fn mixer_detail_scroll_window(
     visible_rows: usize,
     prev_first: usize,
 ) -> usize {
-    if visible_rows == 0 || total_rows <= visible_rows {
+    follow_window(focused_row, total_rows, visible_rows, prev_first, 0)
+}
+
+/// Move only as far as needed to reveal the selection. Without a selection,
+/// preserve the existing position within the bounds of the resized window.
+fn follow_window(
+    selected: Option<usize>,
+    total: usize,
+    visible: usize,
+    prev_first: usize,
+    margin: usize,
+) -> usize {
+    if visible == 0 || total <= visible {
         return 0;
     }
-    let max_first = total_rows - visible_rows;
-    let mut first = prev_first.min(max_first);
-    if let Some(idx) = focused_row {
-        let idx = idx.min(total_rows - 1);
-        if idx < first {
-            first = idx;
-        } else if idx >= first + visible_rows {
-            first = (idx + 1).saturating_sub(visible_rows).min(max_first);
-        }
-    }
-    first
+    let max_first = total - visible;
+    let Some(index) = selected else {
+        return prev_first.min(max_first);
+    };
+    let index = index.min(total - 1);
+    let earliest = index.saturating_sub(visible - margin - 1);
+    let latest = index.saturating_sub(margin);
+    prev_first.clamp(earliest, latest).min(max_first)
 }
 
 /// Capacity measured in strips and rows by the frontend for one Mixer tile.
@@ -245,106 +282,46 @@ impl App {
         snapshot: &AudioSnapshot,
     ) -> MixerDeckView {
         let project = self.project();
-        let all = self.all_racks();
         let solo_audition = self.is_solo_auditioning();
-        let (selected_index, window) = self.workspace.mixer_window(tile, project, &all);
+        let (selected_index, window) = self.workspace.mixer_window(tile, project);
         let query_time = self.live_query_time(snapshot);
         let mut live_cache = super::live_params::LiveParamCache::for_snapshot(snapshot);
 
-        let racks: Vec<MixerRackView> = all
-            .iter()
+        let racks: Vec<MixerRackView> = crate::workspace::mixer::strips(project)
             .enumerate()
-            .map(|(index, &rack)| {
-                let (
-                    gain,
-                    pan,
-                    role,
-                    route_name,
-                    output_target,
-                    sends,
-                    send_targets_view,
-                    send_addresses,
-                    send_controlled,
-                    chain,
-                    raw_chain,
-                ) = match rack {
-                    RackRef::Master => (
-                        project.master.out.gain,
-                        project.master.out.pan,
-                        MixerRole::Master,
-                        "DAC / WAV output".into(),
-                        None,
-                        Vec::new(),
-                        Vec::new(),
-                        Vec::new(),
-                        Vec::new(),
-                        project
-                            .master
-                            .chain
-                            .iter()
-                            .map(|d| (d.name.clone(), d.bypassed))
-                            .collect(),
-                        project.master.chain.as_slice(),
-                    ),
-                    RackRef::Rack(id) => self.rack(id).map_or_else(
-                        || {
-                            (
-                                1.0,
-                                0.0,
-                                MixerRole::Voice,
-                                String::new(),
-                                None,
-                                Vec::new(),
-                                Vec::new(),
-                                Vec::new(),
-                                Vec::new(),
-                                Vec::new(),
-                                &[][..],
-                            )
-                        },
-                        |r| {
-                            let role = MixerRole::from(r.role());
-                            let route = self.rack_name(r.out.output).to_string();
-                            let output_target = Some(r.out.output);
-                            let send_targets = self.rack_send_targets(id);
-                            let mut sends = Vec::with_capacity(send_targets.len());
-                            let mut send_targets_view = Vec::with_capacity(send_targets.len());
-                            let mut send_addresses = Vec::with_capacity(send_targets.len());
-                            let mut send_controlled = Vec::with_capacity(send_targets.len());
-                            for (target, explicit) in send_targets {
-                                let addr = ParamRef::Send { rack, target };
-                                let amount = self
-                                    .evaluate_live_param_cached(addr, query_time, &mut live_cache)
-                                    .unwrap_or_else(|| explicit.unwrap_or(0.0));
-                                sends.push((
-                                    self.rack_name(RackRef::Rack(target)).to_string(),
-                                    amount,
-                                ));
-                                send_targets_view.push((RackRef::Rack(target), amount));
-                                send_addresses.push(addr);
-                                send_controlled.push(self.param_is_controlled(addr));
-                            }
-                            let chain = r
-                                .chain
-                                .iter()
-                                .map(|d| (d.name.clone(), d.bypassed))
-                                .collect();
-                            (
-                                r.out.gain,
-                                r.out.pan,
-                                role,
-                                route,
-                                output_target,
-                                sends,
-                                send_targets_view,
-                                send_addresses,
-                                send_controlled,
-                                chain,
-                                r.chain.as_slice(),
-                            )
-                        },
-                    ),
-                };
+            .map(|(index, channel)| {
+                let rack = channel.rack_ref();
+                let gain = channel.out.gain;
+                let pan = channel.out.pan;
+                let chain = channel
+                    .chain
+                    .iter()
+                    .map(|d| (d.name.clone(), d.bypassed))
+                    .collect();
+                let output_target = (!rack.is_master()).then_some(channel.out.output);
+                let route_name = output_target
+                    .map_or("DAC / WAV output", |target| self.rack_name(target))
+                    .to_owned();
+                let send_targets = rack
+                    .id()
+                    .map(|id| self.rack_send_targets(id))
+                    .unwrap_or_default();
+                let mut sends = Vec::with_capacity(send_targets.len());
+                let mut send_targets_view = Vec::with_capacity(send_targets.len());
+                let mut send_addresses = Vec::with_capacity(send_targets.len());
+                let mut send_controlled = Vec::with_capacity(send_targets.len());
+                for (target, explicit) in send_targets {
+                    let addr = ParamRef::Send { rack, target };
+                    let amount = self
+                        .evaluate_live_param_cached(addr, query_time, &mut live_cache)
+                        .or(explicit)
+                        .unwrap_or_default();
+                    let target = RackRef::Rack(target);
+                    sends.push((self.rack_name(target).to_owned(), amount));
+                    send_targets_view.push((target, amount));
+                    send_addresses.push(addr);
+                    send_controlled.push(self.param_is_controlled(addr));
+                }
 
                 let gain_addr = ParamRef::Out {
                     rack,
@@ -389,57 +366,20 @@ impl App {
                 let (gr_db, gr_hold_db, gr_tag) = if solo_audition {
                     (0.0, 0.0, None)
                 } else {
-                    strip_dynamics_gr(raw_chain, snapshot)
+                    strip_dynamics_gr(&channel.chain, snapshot)
                 };
                 let meter_norms = meter.as_ref().map(super::StereoMeterNorms::from_rack_meter);
                 let gain_meter_norm = cadence_core::dsp::lin_to_meter_norm(gain);
                 let effective_gain_meter_norm =
                     effective_gain.map(cadence_core::dsp::lin_to_meter_norm);
-                let hot_peak = meter.map_or(0.0, |m| {
-                    m.input_peak_hold[0]
-                        .max(m.input_peak_hold[1])
-                        .max(m.output_peak_hold[0])
-                        .max(m.output_peak_hold[1])
-                });
-                let hot_badge_wide = if hot_peak > 1.005 {
-                    format!(
-                        "HOT +{:.1}",
-                        cadence_core::dsp::lin_to_db(hot_peak).clamp(0.1, 99.9)
-                    )
-                } else {
-                    "HOT".into()
-                };
-                let meter_detail_summary = meter.map(|m| {
-                    use cadence_core::dsp::format_db_fixed;
-                    let in_hold = m.input_peak_hold[0].max(m.input_peak_hold[1]);
-                    let out_hold = m.output_peak_hold[0].max(m.output_peak_hold[1]);
-                    let flag = if m.clipped {
-                        " · !CLIP"
-                    } else if m.hot {
-                        " · HOT (32f)"
-                    } else {
-                        ""
-                    };
-                    let gr_str = match gr_tag {
-                        Some(tag) if gr_db > 0.05 || gr_hold_db > 0.05 => {
-                            format!(" · {tag} -{gr_db:4.1} (pk -{gr_hold_db:4.1}) dB")
-                        }
-                        _ => String::new(),
-                    };
-                    format!(
-                        "pre {} · L {} / R {} · hold {} dBFS{flag}{gr_str}",
-                        format_db_fixed(in_hold),
-                        format_db_fixed(m.output_peak[0]),
-                        format_db_fixed(m.output_peak[1]),
-                        format_db_fixed(out_hold),
-                    )
-                });
+                let (hot_badge_wide, meter_detail_summary) =
+                    strip_meter_labels(meter.as_ref(), gr_db, gr_hold_db, gr_tag);
 
                 MixerRackView {
                     rack,
                     index,
-                    name: self.rack_name(rack).to_string(),
-                    role,
+                    name: channel.name.clone(),
+                    role: channel.role().into(),
                     selected: index == selected_index,
                     gain,
                     gain_db: format_db(gain),
@@ -506,6 +446,60 @@ mod tests {
     use cadence_core::mixer::{OutParam, Rack, RackRef};
     use cadence_core::params::{ParamRef, ValueMode};
     use cadence_core::runtime::AudioSnapshot;
+
+    #[test]
+    fn dynamics_follow_the_strongest_current_reduction_then_hold_then_limiter() {
+        use super::strip_dynamics_gr;
+        use cadence_core::mixer::EffectDevice;
+
+        let mut chain = [EffectDevice::compressor(1), EffectDevice::limiter(2)];
+        let mut snapshot = AudioSnapshot::default();
+        snapshot.set_effect_meter(1, 2.000_01, 3.0);
+        snapshot.set_effect_meter(2, 2.0, 4.0);
+        for _ in 0..2 {
+            assert_eq!(
+                strip_dynamics_gr(&chain, &snapshot),
+                (2.000_01, 3.0, Some("CMP"))
+            );
+            chain.reverse();
+        }
+        snapshot.set_effect_meter(1, 2.0, 5.0);
+        assert_eq!(
+            strip_dynamics_gr(&chain, &snapshot),
+            (2.0, 5.0, Some("CMP"))
+        );
+        snapshot.set_effect_meter(1, 2.0, 4.0);
+        assert_eq!(
+            strip_dynamics_gr(&chain, &snapshot),
+            (2.0, 4.0, Some("LIM"))
+        );
+        chain[1].bypassed = true;
+        assert_eq!(
+            strip_dynamics_gr(&chain, &snapshot),
+            (2.0, 4.0, Some("CMP"))
+        );
+    }
+
+    #[test]
+    fn strip_labels_show_excess_and_reduction_at_tenth_db_precision() {
+        use super::strip_meter_labels;
+        use cadence_core::dsp::db_to_lin;
+        use cadence_core::runtime::RackMeter;
+
+        let mut meter = RackMeter {
+            input_peak_hold: [db_to_lin(0.049), 0.0],
+            hot: true,
+            ..RackMeter::default()
+        };
+        let (badge, summary) = strip_meter_labels(Some(&meter), 0.0, 0.05, Some("CMP"));
+        assert_eq!(badge, "HOT");
+        assert!(summary.unwrap().ends_with(" · HOT (32f)"));
+
+        meter.output_peak_hold[1] = db_to_lin(0.051);
+        let (badge, summary) = strip_meter_labels(Some(&meter), 0.0, 0.051, Some("CMP"));
+        assert_eq!(badge, "HOT +0.1");
+        assert!(summary.unwrap().contains(" · CMP"));
+    }
 
     #[test]
     fn mixer_view_projects_live_automated_effective_gain() {
@@ -688,6 +682,9 @@ mod tests {
         // Narrow viewport (< 4 visible slots) uses 0 scrolloff (strict edge-following).
         assert_eq!(mixer_bank_scroll_window(Some(2), 10, 3, 0), 0);
         assert_eq!(mixer_bank_scroll_window(Some(3), 10, 3, 0), 1);
+        assert_eq!(mixer_bank_scroll_window(Some(3), 10, 4, 0), 1);
+        assert_eq!(mixer_bank_scroll_window(None, 10, 4, 8), 6);
+        assert_eq!(mixer_bank_scroll_window(Some(3), 10, 0, 1), 0);
 
         // Detail vertical scroll slides smoothly edge-by-edge.
         assert_eq!(mixer_detail_scroll_window(None, 6, 3, 0), 0);

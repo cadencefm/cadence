@@ -126,6 +126,8 @@ Trim, Normalize, Reverse and Fade write a new WAV and switch the sampler to it. 
 
 Use `T` → **Record & Bounce** → **Bounce…**. Choose **Bar range** for a passage of the arrangement, **Lane** for an isolated line through its instrument and effects, or **Node** for a Notes output through the active instrument. Choose **New Sampler**, **Replace Zone** or **New Zone + MIDI** and check whether to create a lane before committing. A bounce captures audio. [Freezing material](02-patterns-and-algebra.md#choose-the-scope-before-editing) captures the musical result for further note editing.
 
-Add sample and preset directories in **Settings**. Use **Reload External Presets** or **Reload Project Samples** after adding files. When moving the project, open **File Hub** → **Save & Bundle**. Save a portable bundle to collect the project and its referenced samples. Check **Inspect Sample Assets & Readiness** after reopening the copy.
+Add sample and preset directories in **Settings**. Use **Reload External Presets** or **Reload Project Samples** after adding files. Reloading instrument presets keeps your active filter groove bank.
+
+To move a song, open **File Hub** → **Save & Bundle** and choose a new or empty folder. Cadence collects the project and its referenced samples there. If the folder already contains files, choose another folder. Check the missing-file count and use **Inspect Sample Assets & Readiness** after reopening the copy. Keep any [external groove bank](04-mixing-fx-and-routing.md#give-a-filter-a-groove) with the song and select it again when needed.
 
 [Next · Mixing, effects and maps](04-mixing-fx-and-routing.md)

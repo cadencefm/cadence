@@ -31,10 +31,32 @@ The formats crate checks the bounded input's format identity before interpreting
 | **Portable Bundle** (`<dir>/project.json` + `samples/`) | `16 MiB` JSON + `128 MiB`/sample | Self-contained directory copying all referenced samples into `./samples/` with sanitized unique filenames and rewritten relative locators. |
 | **Performance Take** (`.take.jsonl`) | `32 MiB` | Crash-safe NDJSON score log (`TakeHeader`, interleaved `TakeEvent` deltas + `TakeMark` heartbeats, `TakeEnd` seal) streamed on a dedicated off-thread writer (`cadence-take-journal`). Unsealed files after a crash remain valid through the last flushed line and render bit-identically offline (`--take --render`). |
 | **Instrument / Rack Preset** (`.json`) | `512 KiB` | External `Rack` preset (`name`, `category` ∈ `Synth`/`Sampler`/`Drums`/`Kit`/`Modular`, unified `Rack` patch DTO). Discovered across configured `preset_dirs` with bounded directory scans; missing roots degrade cleanly to the 4 bare engine templates. |
-| **Filter Groove Bank** (`presets/filter_grooves.json`) | Bounded | Sparse-safe external rhythmic filter groove catalog (up to 128 slots, resolutions `8`/`16`/`32`, length `1..=64`) passed explicitly into compilation via `CompileContext`. |
+| **Filter Groove Bank** (JSON) | `512 KiB` | Sparse rhythmic filter groove catalog with up to 128 slots, resolutions `8`/`16`/`32` and length `1..=64`. An unassigned slot resolves to a neutral pattern. |
 | **MIDI Profile** (`.json`) | Bounded | Data-driven controller mapping profiles (encoders, pads, soft-pickup, OLED/RGB feedback) with validated non-empty bounded IDs and names (`EntityName`). |
 | **User Config** (`config.json`) | Bounded | Persistent theme, font family, `ui_scale`, audio/MIDI device preferences, asset directories, and workspace defaults. |
 | **Session Recovery** (`<session>/recovery.json`) | `16 MiB` | Periodic atomic autosave inside an exclusive PID-locked `SessionDir`, restored non-destructively via `--recover`. |
+
+### Project saves and recovery
+
+Ordinary Save can replace a deliberately opened native project or the destination established by a successful Save As. New, demo, imported and recovered songs begin with a suggested location. Confirm replacement of a different existing file. For an unused name, publish exclusively so a competing writer keeps its file. Cancelling or failing a save leaves the previous destination and unsaved changes intact. Undo within a song retains its save destination. Undo across Open restores the earlier song's own destination and media context.
+
+A pending Save and Continue belongs to its originating sheet. Only successful publication from that request can resume it. A separately addressed script or host save cannot complete a pending Quit, Open or New.
+
+Recovery saves the authored patch with current mute and solo flags, including during an audition. Anchor resolved samples relative to the recovery file so reopening from another directory preserves their identity. A pending change survives the autosave interval and flushes on exit. A failed write remains eligible for retry. Preserve unopened recovery data when a session starts without requesting a restore. Clear only the session's own recovery after save or deliberate discard.
+
+### Portable bundles
+
+Build one validated project, its flags and a list of distinct media sources from the durable snapshot. Resolve each sampler using its rack, zone and module. Preserve original file bytes and use unique local names even on case-insensitive filesystems. Report missing media explicitly and reserve missing names so a different file cannot silently satisfy a reference. A synth-only bundle includes an empty `samples/` directory.
+
+Publish to a new or empty folder. Refuse a linked destination or a folder containing other work. A failed copy or a competing writer must leave the existing files intact. Keep the working song, save destination, preview and undo history unchanged.
+
+### Groove bank selection and export
+
+Classify JSON by its contents within a bounded directory inspection budget. A generic JSON row can defer identification. Recheck at activation. A malformed file cannot become a destructive project request by falling through a series of unrelated loaders.
+
+Choose the incoming project's preset and groove roots before decoding an external song. A bank load publishes one compiled lookup table to the arrangement and live mixer. Explicit reload uses the configured search order. Reject an invalid higher-priority source without silently changing the sounding bank.
+
+Save Filter Groove exports the committed source. By default, new exports go to `presets/custom.grooves.json` under the project directory. Only the requested groove is added. If a saved project is using its own existing `presets/filter_grooves.json`, that bank can be updated with approval. Protect installed resources, reject redirected targets and confirm changes to existing files. Recheck the originating editor, document, bank and destination before writing. Keep the active bank, project bindings and history intact. A project or take that depends on an external bank needs the corresponding slots at playback.
 
 ### Take persistence and recovery
 
@@ -43,6 +65,8 @@ A recording starts only after its sink accepts the header. Create a new journal 
 Sealing a nonempty journal has two outcomes. A successful seal publishes the take and its session path. A failed seal returns the take with the error. The session retains that performance in memory, clears any claim that it has a sealed path and blocks replacement, rearming over it and normal exit until an explicit save succeeds or the user discards it. A failed manual save of an unsaved take receives the same protection. Stop still sends the transport stop command. A forced process exit can only recover data that reached storage.
 
 Settings activation prepares layout and monitor visibility before changing take arming. A failed open or seal leaves the previous configuration and layout in force. The recovery state remains visible independently of transient prompts.
+
+Automatic retention may remove only verified journals created in the managed session directory. Named saves, unrelated files and replacements survive retention even when the project and session share a directory. If ownership cannot be established, keep the file. Report cleanup failures independently from the success of the recording.
 
 ---
 
@@ -62,6 +86,8 @@ Export a selected performance interval or phrase through the same evaluated even
 ---
 
 ## 3. Unified Wire Protocol (`--script`, `--stdio`, `--ctl`, `cadence mcp`)
+
+State responses identify the authored project with `revision`, `dirty` and `preview_active`. Full responses include the authored graph and current saved-state flags. During a browser trial, `preview_active` is true when a replacement is sounding in the working graph. Selection, focused inspection and live sample readiness continue to describe the working session. A mute or solo can change the flags without advancing `revision`.
 
 All four external machine-control surfaces share one edge request envelope and dispatch layer in `src/host/protocol`, translating wire DTOs onto pure Rust operations inside `HostSession`:
 

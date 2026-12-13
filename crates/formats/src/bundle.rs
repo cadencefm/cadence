@@ -1,207 +1,87 @@
-//! Portable project bundle exporter: packages a `Project` + `LiveFlags` and copies
-//! every referenced `SamplerModule` audio file across all Rack zones into
-//! `<bundle_dir>/samples/`, rewriting all sample locators to portable `./samples/<filename>` paths.
+//! Encode and stage a complete portable project before publishing its directory.
 
 use crate::project::write_document_json;
-use anyhow::{bail, ensure, Context, Result};
-use cadence_core::material::Project;
-use cadence_core::mixer::LiveFlags;
-use cadence_core::rack::{module_sample_key, ModuleSampleKey};
-use cadence_core::sampler::{SampleLibrary, MAX_SAMPLE_FILE_BYTES};
-use cadence_core::store::{write_atomic, BundleReport, MAX_PROJECT_BYTES};
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use anyhow::{ensure, Context, Result};
+use cadence_core::assets::PortableBundle;
+use cadence_core::store::{BundleReport, MAX_PROJECT_BYTES};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::Path;
 
-fn sanitize_filename(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
-            out.push(ch);
-        } else if ch.is_whitespace() {
-            out.push('_');
-        }
-    }
-    if out.is_empty() || out.starts_with('.') {
-        format!("sample_{out}")
-    } else {
-        out
-    }
+pub fn encode_document(bundle: &PortableBundle) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    write_document_json(&mut bytes, bundle.project(), bundle.flags())?;
+    ensure!(
+        bytes.len() as u64 <= MAX_PROJECT_BYTES,
+        "Bundled project exceeds {MAX_PROJECT_BYTES} bytes"
+    );
+    Ok(bytes)
 }
 
-fn unique_dest_name(source: &Path, used_lower: &mut HashSet<String>) -> Result<String> {
-    let raw_name = source
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("sample");
-    let clean = sanitize_filename(raw_name);
-    if used_lower.insert(clean.to_ascii_lowercase()) {
-        return Ok(clean);
-    }
-    let stem = Path::new(&clean)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("sample");
-    let ext = Path::new(&clean).extension().and_then(|s| s.to_str());
-    for n in 2..10_000 {
-        let candidate = match ext {
-            Some(ext) if !ext.is_empty() => format!("{stem}_{n}.{ext}"),
-            _ => format!("{stem}_{n}"),
-        };
-        if used_lower.insert(candidate.to_ascii_lowercase()) {
-            return Ok(candidate);
-        }
-    }
-    bail!(
-        "Could not allocate a unique bundle sample filename for {}",
-        source.display()
-    )
-}
-
-fn verify_bundle_sample_file(path: &Path) -> Result<()> {
-    let meta = std::fs::metadata(path)
-        .with_context(|| format!("Reading metadata for sample {}", path.display()))?;
+fn stage_sample(source: &Path, target: &Path) -> Result<()> {
+    let input = File::open(source)?;
+    let metadata = input.metadata()?;
+    ensure!(metadata.is_file(), "Expected a regular sample file");
+    PortableBundle::validate_sample_size(metadata.len())?;
+    let mut output = File::create_new(target)?;
+    let copied = io::copy(&mut input.take(metadata.len() + 1), &mut output)?;
     ensure!(
-        meta.is_file(),
-        "Sample source {} is not a regular file",
-        path.display()
+        copied == metadata.len(),
+        "Sample changed length during export"
     );
-    ensure!(
-        meta.len() <= MAX_SAMPLE_FILE_BYTES,
-        "Sample source {} exceeds maximum size ({} > {} bytes)",
-        path.display(),
-        meta.len(),
-        MAX_SAMPLE_FILE_BYTES
-    );
+    output.sync_all()?;
     Ok(())
 }
 
-fn resolve_sample_source(
-    locator: &str,
-    asset_base: &Path,
-    library: &SampleLibrary,
-    hint: Option<&PathBuf>,
-) -> Option<PathBuf> {
-    if let Some(p) = hint.filter(|p| p.is_file()) {
-        return Some(p.clone());
+/// A native folder picker may supply an existing empty directory. Never
+/// merge with the contents of a different project or follow a directory link.
+fn check_destination(target: &Path) -> Result<()> {
+    match fs::symlink_metadata(target) {
+        Ok(meta) => ensure!(
+            meta.is_dir() && fs::read_dir(target)?.next().is_none(),
+            "Choose a new or empty folder for the bundle: {}",
+            target.display()
+        ),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
     }
-    if let Some(p) = library.resolve_path(locator).filter(|p| p.is_file()) {
-        return Some(p);
-    }
-    let joined = asset_base.join(locator);
-    if joined.is_file() {
-        return Some(joined);
-    }
-    let direct = PathBuf::from(locator);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    None
+    Ok(())
 }
 
-/// Export a self-contained portable Cadence project directory (`project.json` + `samples/`).
-pub fn save_portable_bundle(
-    project: &Project,
-    flags: &LiveFlags,
-    asset_base: &Path,
-    library: &SampleLibrary,
-    resolved_samplers: &HashMap<ModuleSampleKey, PathBuf>,
-    target_dir: &Path,
-) -> Result<BundleReport> {
-    std::fs::create_dir_all(target_dir)
-        .with_context(|| format!("Creating bundle directory {}", target_dir.display()))?;
-    let samples_dir = target_dir.join("samples");
-    let existing_samples_dir = samples_dir.canonicalize().ok();
+pub fn save_portable_bundle(bundle: &PortableBundle, target_dir: &Path) -> Result<BundleReport> {
+    let name = target_dir
+        .file_name()
+        .context("Choose a new or empty folder for the bundle")?;
+    let bytes = encode_document(bundle)?;
+    let parent = target_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let parent = parent.canonicalize()?;
+    let target = parent.join(name);
+    check_destination(&target)?;
 
-    let mut bundled = project.clone();
-    let mut copied_by_canonical: HashMap<PathBuf, String> = HashMap::new();
-    let mut used_names_lower: HashSet<String> = HashSet::new();
-    let mut missing_samples: Vec<String> = Vec::new();
-    let mut samples_copied = 0usize;
-
-    // Pass 1: resolve all sources and pre-reserve canonical files already inside `samples_dir`
-    // so an earlier Voice Rack with a colliding basename cannot clobber a later in-place sample.
-    let mut resolved_plan: Vec<Option<PathBuf>> = Vec::new();
-    for rack in &bundled.racks {
-        let Some(voice) = rack.voice_patch() else {
-            continue;
-        };
-        let rack_id = rack.id;
-        for (zone_id, _, mod_id, smp) in voice.sampler_modules() {
-            let Some(locator) = smp.path.as_deref() else {
-                continue;
-            };
-            let hint = resolved_samplers.get(&module_sample_key(rack_id, zone_id, mod_id));
-            let resolved = resolve_sample_source(locator, asset_base, library, hint)
-                .map(|src| src.canonicalize().unwrap_or(src));
-            if let (Some(canonical), Some(existing_dir)) = (&resolved, &existing_samples_dir) {
-                if canonical.parent() == Some(existing_dir.as_path()) {
-                    if let Some(fname) = canonical.file_name().and_then(|s| s.to_str()) {
-                        used_names_lower.insert(fname.to_ascii_lowercase());
-                        if sanitize_filename(fname) == fname {
-                            verify_bundle_sample_file(canonical)?;
-                            let rel = format!("./samples/{fname}");
-                            if copied_by_canonical.insert(canonical.clone(), rel).is_none() {
-                                samples_copied += 1;
-                            }
-                        }
-                    }
-                }
-            }
-            resolved_plan.push(resolved);
-        }
+    // A sibling lives on the same volume. All writes and validation can fail
+    // without exposing a partial package at the requested name.
+    let stage = tempfile::Builder::new()
+        .prefix(".cadence-bundle-")
+        .tempdir_in(&parent)?;
+    let samples = PortableBundle::samples_dir(stage.path());
+    fs::create_dir(&samples)?;
+    for (source, name) in bundle.files() {
+        stage_sample(source, &samples.join(name))
+            .with_context(|| format!("Bundling sample {}", source.display()))?;
     }
+    let mut project = File::create_new(PortableBundle::project_path(stage.path()))?;
+    project.write_all(&bytes)?;
+    project.sync_all()?;
+    drop(project);
 
-    // Pass 2: copy external (or unsanitized in-place) samples and rewrite paths.
-    let mut plan_iter = resolved_plan.into_iter();
-    for rack in &mut bundled.racks {
-        let Some(voice) = rack.voice_patch_mut() else {
-            continue;
-        };
-        for (_, _, smp) in voice.sampler_modules_mut() {
-            let Some(locator) = smp.path.clone() else {
-                continue;
-            };
-            let Some(canonical) = plan_iter.next().flatten() else {
-                missing_samples.push(locator);
-                continue;
-            };
-            if let Some(rel) = copied_by_canonical.get(&canonical) {
-                smp.path = Some(rel.clone());
-                continue;
-            }
-            verify_bundle_sample_file(&canonical)?;
-            std::fs::create_dir_all(&samples_dir).with_context(|| {
-                format!("Creating bundle samples dir {}", samples_dir.display())
-            })?;
-            let dest_name = unique_dest_name(&canonical, &mut used_names_lower)?;
-            let dest_path = samples_dir.join(&dest_name);
-            if dest_path.canonicalize().ok().as_ref() != Some(&canonical) {
-                std::fs::copy(&canonical, &dest_path).with_context(|| {
-                    format!(
-                        "Copying sample {} to {}",
-                        canonical.display(),
-                        dest_path.display()
-                    )
-                })?;
-            }
-            let rel = format!("./samples/{dest_name}");
-            copied_by_canonical.insert(canonical, rel.clone());
-            samples_copied += 1;
-            smp.path = Some(rel);
-        }
-    }
-
-    bundled.validate()?;
-    let project_path = target_dir.join("project.json");
-    write_atomic(&project_path, MAX_PROJECT_BYTES, |buf| {
-        write_document_json(&mut *buf, &bundled, flags)
-    })?;
-
-    Ok(BundleReport {
-        project_path,
-        samples_dir,
-        samples_copied,
-        missing_samples,
-    })
+    // Directory rename cannot replace a nonempty directory or a file, even
+    // if another writer creates the destination after the initial check.
+    fs::rename(stage.path(), &target)
+        .with_context(|| format!("Publishing bundle at {}", target.display()))?;
+    let _ = stage.keep();
+    Ok(bundle.report(target_dir))
 }

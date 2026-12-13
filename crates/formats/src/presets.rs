@@ -127,6 +127,22 @@ pub fn discover_from_roots(roots: &[PathBuf]) -> PresetCatalog {
     discover_from_roots_with_limits(roots, MAX_PRESET_FILES, MAX_PRESET_SCAN_ITEMS)
 }
 
+/// Presets and groove banks share search roots. Reuse the bounded bytes for
+/// File Hub identification only when the preset decoder rejected the file.
+fn catalog_preset(path: &Path) -> Result<Option<RackPreset>> {
+    use store::FileMetadataSummary::{FilterGrooveBank, Unknown, Unparseable};
+
+    let bytes = store::read_bounded(path, MAX_PRESET_BYTES)?;
+    match parse_preset_json(&bytes) {
+        Ok(preset) => Ok(Some(preset)),
+        Err(error) => match crate::preview::peek_json_summary(&bytes) {
+            FilterGrooveBank { .. } => Ok(None),
+            Unknown | Unparseable if is_filter_groove_bank_path(path) => Ok(None),
+            _ => Err(error),
+        },
+    }
+}
+
 /// Scan explicit roots with custom file/item limits (useful for bounded-scan tests).
 pub fn discover_from_roots_with_limits(
     roots: &[PathBuf],
@@ -153,15 +169,16 @@ pub fn discover_from_roots_with_limits(
                 .extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("json"));
-            if !is_json || is_filter_groove_bank_path(&child) {
+            if !is_json {
                 return std::ops::ControlFlow::Continue(());
             }
             if entries.len() >= max_files {
                 hit_file_limit = true;
                 return std::ops::ControlFlow::Break(());
             }
-            match load_preset(&child) {
-                Ok(preset) => {
+            match catalog_preset(&child) {
+                Ok(None) => {}
+                Ok(Some(preset)) => {
                     let id = preset_id_from_path(&child);
                     if seen_ids.insert(id.clone()) {
                         entries.push(PresetEntry {

@@ -307,8 +307,7 @@ impl App {
         let sample = self.loaded_sample_for(rack_id, zone_id, module_id);
 
         let load_error = sample_path.as_deref().and_then(|locator| {
-            self.assets
-                .issues()
+            self.sample_issues()
                 .iter()
                 .find(|iss| {
                     iss.key == cadence_core::rack::module_sample_key(rack_id, zone_id, module_id)

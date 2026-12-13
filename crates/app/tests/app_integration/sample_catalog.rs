@@ -200,7 +200,7 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     let mut app = App::with_host_io(
         Project::empty(),
         cadence_core::mixer::LiveFlags::default(),
-        save_path,
+        cadence_app::DocumentPath::Opened(save_path),
         lib,
         crate::common::test_os_host_io(),
     )

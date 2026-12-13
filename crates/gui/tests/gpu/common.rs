@@ -110,7 +110,7 @@ pub fn app_with_sample_library(
     App::with_host_io(
         project,
         cadence_core::mixer::LiveFlags::default(),
-        save_path,
+        cadence_app::DocumentPath::Opened(save_path),
         library,
         io,
     )

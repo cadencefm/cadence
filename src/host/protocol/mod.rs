@@ -1127,17 +1127,12 @@ pub fn execute_host_request(
         ));
     }
 
-    if let Some(expected) = request.expected_revision {
-        if expected != app.revision() {
-            return HostRequestOutcome::immediate_error(error_response(
-                id,
-                app.revision(),
-                format!(
-                    "Revision conflict: expected {expected}, current {}",
-                    app.revision()
-                ),
-            ));
-        }
+    if let Err(error) = app.check_revision(request.expected_revision) {
+        return HostRequestOutcome::immediate_error(error_response(
+            id,
+            app.revision(),
+            error.to_string(),
+        ));
     }
 
     if let Some(ptr_req) = request.pointer {

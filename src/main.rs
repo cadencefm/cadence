@@ -7,7 +7,7 @@ use cadence::host::{
         ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE,
     },
 };
-use cadence_app::{Action, App, KeySequence, KeyStep};
+use cadence_app::{Action, App, DocumentPath, KeySequence, KeyStep, SampleRoots, SessionSource};
 use cadence_core::{material::Project, mixer::LiveFlags, sampler::SampleLibrary};
 use cadence_engine::audio;
 use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
@@ -675,7 +675,7 @@ fn run() -> Result<()> {
         App::with_host_io(
             Project::demo(),
             LiveFlags::default(),
-            path.clone(),
+            DocumentPath::Suggested(path.clone()),
             library,
             host::FormatsHostIo::default_os(),
         )?
@@ -756,94 +756,29 @@ fn run() -> Result<()> {
     let user_config = config_load.config;
     let config_corrupt_on_disk = config_load.corrupt_on_disk;
     let mut startup_warning = config_load.warning;
-    let import_presets = |import_path: &Path| {
-        cadence_formats::presets::discover_presets(
-            &args.preset_dir,
-            Some(import_path),
-            &user_config,
-        )
-    };
-    let (project, flags, save_path, import_status) = if let Some(path) = &args.import {
-        let catalog = import_presets(path);
-        let imported = cadence_formats::import_file_with_presets(path, &catalog)?;
-        (
-            imported.project,
-            LiveFlags::default(),
-            path.with_extension("cadence.json"),
-            Some(imported.status_line),
-        )
+    let source = if let Some(path) = &args.import {
+        SessionSource::Import(path.clone())
     } else if let Some(path) = &args.project {
-        if cadence_formats::find_import_format_for_path(path).is_some()
-            || cadence_formats::is_known_import_path(path)
-        {
-            let catalog = import_presets(path);
-            let imported = cadence_formats::import_file_with_presets(path, &catalog)?;
-            (
-                imported.project,
-                LiveFlags::default(),
-                path.with_extension("cadence.json"),
-                Some(imported.status_line),
-            )
-        } else {
-            let (project, flags) = cadence_formats::project::load_document(path)?;
-            (project, flags, path.clone(), None)
-        }
+        SessionSource::Open(path.clone())
     } else if args.empty {
-        (
-            Project::empty_with_config(&user_config),
-            LiveFlags::default(),
-            PathBuf::from("cadence-project.json"),
-            None,
-        )
+        SessionSource::Empty
     } else {
-        (
-            Project::demo(),
-            LiveFlags::default(),
-            PathBuf::from("cadence-project.json"),
-            None,
-        )
+        SessionSource::Demo
     };
-    let library = if args.sample_roots_only {
-        SampleLibrary::from_roots_only(&args.sample_dir, Some(&save_path))
+    let samples = if args.sample_roots_only {
+        SampleRoots::Only(args.sample_dir)
     } else {
-        cadence_formats::samples::discover_samples_with_config(
-            &args.sample_dir,
-            Some(&save_path),
-            &user_config,
-        )
+        SampleRoots::Configured(args.sample_dir)
     };
-    let custom_presets = (!args.preset_dir.is_empty()).then(|| {
-        let catalog = cadence_formats::presets::discover_presets(
-            &args.preset_dir,
-            Some(&save_path),
-            &user_config,
-        );
-        let grooves =
-            cadence_formats::filter_grooves::load_filter_grooves_from_roots(catalog.roots());
-        (catalog, grooves)
-    });
-    let process_grooves = match &custom_presets {
-        Some((_, grooves)) => grooves.clone(),
-        None => {
-            cadence_formats::filter_grooves::discover_filter_grooves(Some(&save_path), &user_config)
-        }
-    };
-    let mut app = App::with_host_io(
-        project,
-        flags,
-        save_path.clone(),
-        library,
+    let mut app = App::start_session(
+        source,
         host::FormatsHostIo::default_os(),
+        &user_config,
+        args.preset_dir,
+        samples,
     )?;
-    app.set_filter_grooves(process_grooves);
-    if let Some((catalog, _)) = custom_presets {
-        app.set_preset_catalog(catalog);
-    }
-    let mut has_custom_status = false;
-    if let Some(status) = import_status {
-        app.set_status(status);
-        has_custom_status = true;
-    }
+    let save_path = app.document().save_path().clone();
+    let mut has_custom_status = !app.status().is_empty();
     let batch_mode = args.script.is_some()
         || args.key_script.is_some()
         || args.render.is_some()
@@ -883,16 +818,16 @@ fn run() -> Result<()> {
         };
         session_lock = Some(dir.acquire_lock()?);
         app.set_session_takes_dir(dir.takes_dir());
-        if args.recover {
-            let (rec_project, rec_flags) =
-                cadence_formats::project::load_session_recovery(&dir)?
-                    .context("No crash-recovery snapshot found for this project")?;
-            app.restore_recovered_snapshot(rec_project, rec_flags)?;
-        } else if dir.has_recovery() {
+        if !args.recover && dir.has_recovery() {
             app.set_status("Crash-recovery snapshot found · restart with --recover to restore");
             has_custom_status = true;
         }
         session_dir = Some(dir);
+    }
+    let mut recovery = host::RecoverySync::new(session_dir.clone());
+    if args.recover {
+        recovery.restore(&mut app)?;
+        has_custom_status = true;
     }
     if let Some(warning) = startup_warning.take() {
         if has_custom_status {
@@ -914,8 +849,10 @@ fn run() -> Result<()> {
         println!("{summary}");
     }
     if args.check {
-        app.project().validate()?;
-        let control_warnings = app.project().check_control_warnings();
+        let document = app.durable_document();
+        let ready = document.ensure_samples_ready();
+        document.project().validate()?;
+        let control_warnings = document.project().check_control_warnings();
         for warning in &control_warnings {
             eprintln!("cadence: warning: {warning}");
         }
@@ -923,8 +860,8 @@ fn run() -> Result<()> {
             "{}",
             serde_json::json!({
                 "valid": true,
-                "ready": app.ready(),
-                "sample_issues": app
+                "ready": ready.is_ok(),
+                "sample_issues": document
                     .sample_issues()
                     .iter()
                     .map(cadence_formats::dto::inspect::SampleIssueDto::from)
@@ -933,21 +870,21 @@ fn run() -> Result<()> {
                     .iter()
                     .map(cadence_formats::dto::inspect::ControlWarningDto::from)
                     .collect::<Vec<_>>(),
-                "title": app.project().title.as_str(),
-                "bpm": app.project().bpm.as_f64(),
-                "time_signature": app.project().time_signature.label(),
-                "nodes": app.project().nodes.len(),
-                "racks": app.project().racks.len(),
-                "voice_racks": app.project().voice_rack_count(),
-                "lanes": app.project().lanes.len(),
-                "sections": app.project().sections.len(),
-                "instances": app.project().instances.len(),
-                "bars": app.project().bars.get(),
-                "arrangement_steps": app.project().arrangement_steps(),
-                "revision": app.revision(),
+                "title": document.project().title.as_str(),
+                "bpm": document.project().bpm.as_f64(),
+                "time_signature": document.project().time_signature.label(),
+                "nodes": document.project().nodes.len(),
+                "racks": document.project().racks.len(),
+                "voice_racks": document.project().voice_rack_count(),
+                "lanes": document.project().lanes.len(),
+                "sections": document.project().sections.len(),
+                "instances": document.project().instances.len(),
+                "bars": document.project().bars.get(),
+                "arrangement_steps": document.project().arrangement_steps(),
+                "revision": document.revision(),
             })
         );
-        app.ensure_samples_ready()?;
+        ready?;
     }
     if let Some(path) = &args.output {
         app.save_project(path)?;
@@ -977,11 +914,12 @@ fn run() -> Result<()> {
             path.display()
         );
     } else if let Some(path) = &args.render {
-        app.ensure_samples_ready()?;
-        let bars = args.bars.unwrap_or(app.project().bars.get() as u32);
+        let document = app.durable_document();
+        document.ensure_samples_ready()?;
+        let bars = args.bars.unwrap_or(document.project().bars.get() as u32);
         let report = audio::render_wav_with_samples_report(
-            app.compiled_project(),
-            app.sample_bank(),
+            document.score(),
+            document.sample_bank(),
             path,
             bars,
             args.sample_rate,
@@ -997,15 +935,15 @@ fn run() -> Result<()> {
         );
     }
     if let Some(stems_dir) = &args.stems {
-        app.ensure_samples_ready()?;
-        let bars = args.bars.unwrap_or(app.project().bars.get() as u32);
-        let stem_steps = app.project().bar_map().bar_start(bars as usize);
-        let grooves = app.filter_grooves().compiled_bank();
+        let document = app.durable_document();
+        document.ensure_samples_ready()?;
+        let bars = args.bars.unwrap_or(document.project().bars.get() as u32);
+        let stem_steps = document.project().bar_map().bar_start(bars as usize);
         let stems = audio::render_stems_with_grooves_and_samples_report(
-            app.project(),
-            app.flags(),
-            &grooves,
-            app.sample_bank(),
+            document.project(),
+            document.flags(),
+            &document.score().mixer.filter_grooves,
+            document.sample_bank(),
             stems_dir,
             0,
             stem_steps,
@@ -1089,7 +1027,7 @@ fn run() -> Result<()> {
             &mut engine,
             args.midi_in.as_deref(),
             args.midi_out.as_deref(),
-            session_dir,
+            recovery,
             ctl_server,
         );
         engine.shutdown();

@@ -9,6 +9,7 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::{LiveFlags, RackRef};
 use cadence_core::params::ParamRef;
+use cadence_core::store::WriteMode;
 use std::path::PathBuf;
 
 /// Pending quantized live change summary projected by [`App::live_state`].
@@ -1091,16 +1092,19 @@ impl App {
     /// Arming while playing opens a fresh `TakeJournal` from the current step immediately;
     /// disarming while playing seals any active take cleanly.
     pub(crate) fn set_take_armed(&mut self, armed: bool) -> Result<Outcome> {
-        let recording = self.session.takes().active.is_some();
+        let recording = self.takes().is_recording();
         self.session.arm_take(armed, self.io.as_ref())?;
         let message = if armed {
-            if self.session.takes().active.is_some() {
+            if self.takes().is_recording() {
                 "Take recording started · disarm to finish"
             } else {
                 "Take armed · start playback to record"
             }
         } else if recording {
-            "Take disarmed & sealed · open Take to review"
+            self.session
+                .takes()
+                .cleanup_warning()
+                .unwrap_or("Take disarmed & sealed · open Take to review")
         } else {
             "Take disarmed"
         };
@@ -1131,12 +1135,15 @@ impl App {
         self.discard_take_action()
     }
 
-    /// Clear any active/loaded take, sealed path, visual anchor, and range marks,
-    /// removing unkept session take journal files via `HostIo::remove_file`.
+    /// Clear the displayed take and report any failure to remove its journal.
     pub(crate) fn discard_take_action(&mut self) -> Result<Outcome> {
         self.feedback
             .show(if self.session.discard_take(self.io.as_ref()) {
-                "Discarded take".into()
+                self.session
+                    .takes()
+                    .cleanup_warning()
+                    .unwrap_or("Discarded take")
+                    .into()
             } else {
                 "No take to discard".into()
             });
@@ -1163,20 +1170,29 @@ impl App {
     /// Save the active (or most recently sealed) take to the project's `takes/`
     /// folder or an explicit path.
     pub(super) fn save_take_action(&mut self, path: Option<std::path::PathBuf>) -> Result<Outcome> {
+        let (path, mode) = match path {
+            Some(path) => (path, WriteMode::Replace),
+            None => (
+                self.suggested_take_path()
+                    .context("Choose a different filename in Save Take As")?,
+                WriteMode::CreateNew,
+            ),
+        };
+        self.write_take_to(path, mode)
+    }
+
+    pub(crate) fn write_take_to(&mut self, path: PathBuf, mode: WriteMode) -> Result<Outcome> {
         let target = match path {
-            Some(p) if p.components().count() == 1 && !p.to_string_lossy().ends_with(".jsonl") => {
+            p if p.components().count() == 1 && !p.to_string_lossy().ends_with(".jsonl") => {
                 let stem = p.to_string_lossy();
                 self.doc
                     .asset_base()
                     .join("takes")
                     .join(format!("{stem}.take.jsonl"))
             }
-            Some(p) => p,
-            None => self
-                .suggested_take_path()
-                .context("Choose a different filename in Save Take As")?,
+            p => p,
         };
-        let take = self.save_take(&target)?;
+        let take = self.session.save_take(self.io.as_ref(), &target, mode)?;
         self.feedback.show(format!(
             "Saved take: {} → {}",
             crate::view::take_description(self.take_bar_count(), take.events.len()),
@@ -1255,14 +1271,11 @@ impl App {
             }),
             take_armed: self.session.takes().armed,
             take: self
-                .session
-                .takes()
-                .active
-                .as_ref()
-                .map(|t| LiveTakeSummary {
-                    path: t.path.clone(),
-                    start_step: t.start_step(),
-                    changes: t.len(),
+                .take_recording()
+                .map(|(start_step, changes)| LiveTakeSummary {
+                    path: self.active_take_path().map(PathBuf::from),
+                    start_step,
+                    changes,
                 }),
         }
     }
@@ -1513,19 +1526,11 @@ impl App {
 
     /// True while the active take journal has hit its bounded on-disk size cap (`MAX_TAKE_BYTES`).
     pub fn take_capped(&self) -> bool {
-        self.session
-            .takes()
-            .active
-            .as_ref()
-            .is_some_and(cadence_core::take::TakeJournal::is_capped)
+        self.takes().is_capped()
     }
 
     pub fn take_recording(&self) -> Option<(u64, usize)> {
-        self.session
-            .takes()
-            .active
-            .as_ref()
-            .map(|t| (t.start_step(), t.len()))
+        self.takes().recording()
     }
 }
 
@@ -1876,14 +1881,9 @@ mod tests {
             value: None,
         })
         .unwrap();
-        let take = app
-            .session
-            .takes()
-            .active
-            .as_ref()
-            .expect("a take is recording");
+        let take = app.current_take().expect("a take is recording");
         let ridden: Vec<_> = take
-            .events()
+            .events
             .iter()
             .filter_map(|event| match &event.change {
                 TakeChange::LiveValue { target: t, value } if *t == target => {

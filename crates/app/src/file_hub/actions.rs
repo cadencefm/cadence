@@ -1,27 +1,16 @@
 //! File Hub Open/Save/Import/Export execution and native OS Finder dialog routing.
 use super::{
     browse::{classify_json, is_take_jsonl_path},
-    slugify, ExportMode, ExportScopeKind, FileDialogRequest, FileEntryKind, FileHubState,
-    FileHubTab,
+    ExportMode, ExportScopeKind, FileDialogRequest, FileEntryKind, FileHubState, FileHubTab,
 };
 use crate::*;
 use cadence_core::store::BundleReport;
-use std::collections::HashMap;
 
 impl App {
     /// Save a self-contained portable project bundle (`project.json` + copied `samples/`).
     pub fn save_portable_bundle_to(&mut self, target_dir: &Path) -> Result<BundleReport> {
-        let preview = self.overlays.preview_document(&self.doc);
-        let resolved: HashMap<_, _>;
-        let (project, paths) = if let Some(base) = preview {
-            (&base.project, &base.samples)
-        } else {
-            resolved = self.assets.sample_paths();
-            (self.doc.project(), &resolved)
-        };
-        let report =
-            self.assets
-                .save_bundle(self.io.as_ref(), &self.doc, project, paths, target_dir)?;
+        let bundle = self.durable_document().portable_bundle()?;
+        let report = self.io.save_portable_bundle(&bundle, target_dir)?;
         let missing_note = if report.missing_samples.is_empty() {
             String::new()
         } else {
@@ -51,7 +40,8 @@ impl App {
             scope.mode(mode) == mode,
             "Active Take exports a single stereo WAV"
         );
-        let full_song = || (0, self.doc.project().arrangement_steps() as u64);
+        let document = self.durable_document();
+        let full_song = || (0, document.project().arrangement_steps() as u64);
         let arrangement = |(start_step, steps)| ExportSource::Arrangement {
             mode,
             start_step,
@@ -76,41 +66,17 @@ impl App {
             }
             ExportScopeKind::CustomBars => {
                 let bars = cadence_core::domain::BarCount::new(custom_bars as usize)?;
-                arrangement((0, self.doc.project().bar_map().bar_start(bars.get())))
+                arrangement((0, document.project().bar_map().bar_start(bars.get())))
             }
         };
         if matches!(source, ExportSource::Arrangement { .. }) {
-            self.ensure_samples_ready()?;
+            document.ensure_samples_ready()?;
         }
         Ok(ExportRequest {
             path,
             source,
             sample_rate,
         })
-    }
-
-    /// Guard destructive project load / external song import behind unsaved-changes confirmation.
-    /// Leaves FileHub open and intact if loading fails.
-    pub(super) fn load_or_confirm_project(
-        &mut self,
-        path: PathBuf,
-        is_external_import: bool,
-    ) -> Result<Outcome> {
-        if self.dirty() {
-            self.open_confirm_overlay(if is_external_import {
-                ConfirmAction::ImportExternal(path)
-            } else {
-                ConfirmAction::Open(path)
-            });
-            return Ok(Outcome::default());
-        }
-        let out = if is_external_import {
-            self.apply_import_external(path)?
-        } else {
-            self.apply_load(path)?
-        };
-        self.overlays.take_file_hub();
-        Ok(out)
     }
 
     /// Save the active MIDI profile (including user-learned bindings) to `path` and persist its path in `UserConfig`.
@@ -164,14 +130,6 @@ impl App {
         Ok(out)
     }
 
-    /// Route an arbitrary `.json` file opened from the Open tab or Finder dialog:
-    /// detects `RackPreset` and `MidiProfile` JSON cleanly instead of sending them
-    /// to the Cadence project loader, and surfaces parse errors directly for explicit
-    /// `.preset.json` / `.midi.json` files without triggering `ConfirmAction::Open`.
-    pub(super) fn open_file_hub_json(&mut self, path: PathBuf) -> Result<Outcome> {
-        self.import_file_hub_asset(&path, true)
-    }
-
     fn apply_export_dialog_result(&mut self, mode: ExportMode, path: PathBuf) -> Result<Outcome> {
         if let Some(hub) = self.overlays.file_hub() {
             ensure!(
@@ -214,29 +172,14 @@ impl App {
         path: PathBuf,
     ) -> Result<Outcome> {
         match req {
-            FileDialogRequest::OpenProject => {
-                if path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|n| n.to_ascii_lowercase().ends_with(".take.jsonl"))
-                {
-                    return self.load_or_confirm_take(path);
-                }
-                if crate::find_import_format_for_path(self.io.as_ref(), &path).is_some()
-                    || self.io.is_known_import_path(&path)
-                {
-                    self.load_or_confirm_project(path, true)
-                } else {
-                    self.open_file_hub_json(path)
-                }
+            FileDialogRequest::OpenProject | FileDialogRequest::ImportAsset => {
+                self.import_file_hub_asset(&path)
             }
             FileDialogRequest::SaveProjectAs { .. } => {
                 if let Some(hub) = self.overlays.file_hub_mut() {
                     hub.save_as_path = path.display().to_string();
                 }
-                let out = self.apply_save(path)?;
-                self.overlays.take_file_hub();
-                Ok(out)
+                self.save_chosen_project(path)
             }
             FileDialogRequest::SaveBundleDir => {
                 if let Some(hub) = self.overlays.file_hub_mut() {
@@ -265,7 +208,6 @@ impl App {
                 }
                 self.save_take_action(Some(path))
             }
-            FileDialogRequest::ImportAsset => self.import_file_hub_asset(&path, false),
             FileDialogRequest::ExportWav { .. } => {
                 self.apply_export_dialog_result(ExportMode::MasterWav, path)
             }
@@ -312,52 +254,43 @@ impl App {
         Ok(out)
     }
 
-    pub(super) fn import_file_hub_asset(
-        &mut self,
-        path: &Path,
-        allow_project_fallback: bool,
-    ) -> Result<Outcome> {
+    /// Reinspect the chosen file. The listing may be stale or may have deferred
+    /// its preview. Only the selected decoder may change the session.
+    pub(super) fn import_file_hub_asset(&mut self, path: &Path) -> Result<Outcome> {
         if is_take_jsonl_path(path) {
             return self.load_or_confirm_take(path.to_path_buf());
         }
-        if crate::find_import_format_for_path(self.io.as_ref(), path).is_some()
-            || self.io.is_known_import_path(path)
-        {
-            return self.load_or_confirm_project(path.to_path_buf(), true);
+        if self.io.is_external_song(path) {
+            return self.request_open_project(path.to_owned());
         }
-        // Explicit `.midi.json`, groove bank JSONs (`filter_grooves.json` / `*.grooves.json`),
-        // and `.preset.json` (or files inside `presets/`) must never swallow parse errors and
-        // fall through to `load_or_confirm_project` (which would close FileHub and trigger
-        // `ConfirmAction::Open` when `dirty()`).
-        match classify_json(path) {
-            FileEntryKind::MidiProfile => {
-                return self.load_file_hub_midi_profile(path);
+        let summary = self.io.peek_file_summary(path);
+        if let Some(FileMetadataSummary::UnsupportedProject { reason }) = &summary {
+            bail!("{reason}");
+        }
+        // A native document can exceed the metadata preview limit. Validate
+        // it before asking whether to discard a dirty song.
+        if matches!(summary, Some(FileMetadataSummary::TooLarge { .. })) {
+            if self.dirty() {
+                self.io.load_document(path)?;
             }
-            FileEntryKind::FilterGrooveBank => {
-                return self.load_file_hub_groove_bank(path);
-            }
+            return self.request_open_project(path.to_owned());
+        }
+        match classify_json(path, summary.as_ref()) {
+            FileEntryKind::MidiProfile => self.load_file_hub_midi_profile(path),
+            FileEntryKind::FilterGrooveBank => self.load_file_hub_groove_bank(path),
             FileEntryKind::RackPreset => {
                 let preset = self.load_preset_from_io(path)?;
-                return self.load_file_hub_preset(preset);
+                self.load_file_hub_preset(preset)
             }
-            _ => {}
-        }
-        // Ambiguously named `.json`: try MIDI Profile, then Filter Groove Bank, then RackPreset.
-        if let Ok(out) = self.load_file_hub_midi_profile(path) {
-            return Ok(out);
-        }
-        if let Ok(out) = self.load_file_hub_groove_bank(path) {
-            return Ok(out);
-        }
-        match self.load_preset_from_io(path) {
-            Ok(preset) => self.load_file_hub_preset(preset),
-            Err(preset_err) if !allow_project_fallback => Err(preset_err),
-            Err(_) => self.load_or_confirm_project(path.to_path_buf(), false),
+            FileEntryKind::Project => self.request_open_project(path.to_owned()),
+            _ => bail!(
+                "Unrecognized or malformed Cadence JSON file {}",
+                path.display()
+            ),
         }
     }
 
     pub(crate) fn request_file_hub_dialog(&mut self, hub: &FileHubState) -> Outcome {
-        let slug = slugify(&self.doc.project().title);
         let req = match hub.tab {
             FileHubTab::Quick | FileHubTab::Browse => FileDialogRequest::OpenProject,
             FileHubTab::Save => match hub.cursor {
@@ -384,7 +317,12 @@ impl App {
                         .to_string(),
                 },
                 _ => FileDialogRequest::SaveProjectAs {
-                    default_name: format!("{slug}.json"),
+                    default_name: hub
+                        .project_destination(&self.doc)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("project.json")
+                        .to_owned(),
                 },
             },
             FileHubTab::Import => FileDialogRequest::ImportAsset,
@@ -411,7 +349,6 @@ impl App {
         hub: &mut FileHubState,
         key: KeyEvent,
     ) -> Result<Outcome> {
-        const ROWS: usize = 6;
         let Some(binding) = crate::commands::resolve_file_hub_save_binding(key.code) else {
             return Ok(Outcome::default());
         };
@@ -431,7 +368,7 @@ impl App {
                 self.refresh_file_hub_entries(hub);
             }
             FileHubSaveVerb::NextRow => {
-                hub.cursor = (hub.cursor + 1).min(ROWS - 1);
+                hub.cursor = (hub.cursor + 1).min(hub.row_count().saturating_sub(1));
             }
             FileHubSaveVerb::PrevRow => {
                 hub.cursor = hub.cursor.saturating_sub(1);
@@ -447,21 +384,8 @@ impl App {
                 };
             }
             FileHubSaveVerb::RunRow => match hub.cursor {
-                0 => {
-                    let path = if self.doc.is_untitled() {
-                        PathBuf::from(&hub.save_as_path)
-                    } else {
-                        self.doc.save_path().clone()
-                    };
-                    let out = self.apply_save(path)?;
-                    self.overlays.take_file_hub();
-                    return Ok(out);
-                }
-                1 => {
-                    let path = PathBuf::from(&hub.save_as_path);
-                    let out = self.apply_save(path)?;
-                    self.overlays.take_file_hub();
-                    return Ok(out);
+                0 | 1 => {
+                    return self.request_save_to(hub.project_destination(&self.doc).to_owned())
                 }
                 2 => {
                     let dir = PathBuf::from(&hub.bundle_dir);
@@ -478,7 +402,7 @@ impl App {
                 }
                 5 => {
                     let path = PathBuf::from(&hub.take_path);
-                    return self.save_take_action(Some(path));
+                    return self.write_take_to(path, cadence_core::store::WriteMode::CreateNew);
                 }
                 _ => {}
             },

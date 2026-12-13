@@ -742,9 +742,16 @@ mod tests {
             4,
             "keeping an override on pass 2 under EndRule::Loop must not extend song length"
         );
-        assert_eq!(app.session.takes().growing_keeps.spans.len(), 1);
-        assert_eq!(app.session.takes().growing_keeps.spans[0].start_step, 16);
-        assert_eq!(app.session.takes().growing_keeps.spans[0].end_step, 32);
+        let kept = app
+            .project()
+            .lane(lane0)
+            .unwrap()
+            .placements
+            .iter()
+            .find(|placement| placement.start_step == 16)
+            .unwrap();
+        assert_eq!(kept.length_steps, 16);
+        let id = kept.id;
 
         // Advance across the song end into pass 3: keep grows up to bar 4 (step 64) and stops.
         app.advance(48);
@@ -753,6 +760,14 @@ mod tests {
             4,
             "growing keep under EndRule::Loop must never grow past the song's bar length"
         );
-        assert_eq!(app.session.takes().growing_keeps.spans[0].end_step, 64);
+        let grown = app
+            .project()
+            .lane(lane0)
+            .unwrap()
+            .placements
+            .iter()
+            .find(|placement| placement.id == id)
+            .unwrap();
+        assert_eq!((grown.start_step, grown.length_steps), (16, 48));
     }
 }

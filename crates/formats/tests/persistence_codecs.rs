@@ -1,6 +1,7 @@
 //! Persistence codec roundtrip, committed-asset schema fidelity, strict unknown-field
 //! rejection, bundle export, and take journal byte-cap / crash-recovery tests.
 
+use cadence_core::assets::PortableBundle;
 use cadence_core::config::{
     FontFamily, ThemeId, TopBarMeterMode, UserConfig, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH,
 };
@@ -22,7 +23,6 @@ use cadence_core::params::{NodeParam, ParamRef, VoiceSlotParam};
 use cadence_core::presets::{RackPreset, RACK_PRESET_VERSION};
 use cadence_core::rack::{module_sample_key, RackPatch, RackTemplate, RackZone};
 use cadence_core::runtime::{AudioInputMode, InputMonitorMode};
-use cadence_core::sampler::SampleLibrary;
 use cadence_core::store::{FileMetadataSummary, SessionDir};
 use cadence_core::take::{
     diff_project_edits, TakeChange, TakeEvent, TakeHeader, TakeJournal, TAKE_VERSION,
@@ -53,7 +53,6 @@ use cadence_formats::take::{
     parse_take_jsonl, write_take_jsonl, MemoryJsonlSink, TAKE_END_RESERVE_BYTES,
 };
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -329,8 +328,19 @@ fn rack_preset_and_midi_profile_and_filter_grooves_and_config_roundtrip_and_enfo
     };
     let bank_dir = dir.path().join("grooves_root");
     let bank_path = bank_dir.join("filter_grooves.json");
-    let saved_cat = save_filter_grooves_file(&bank_path, std::slice::from_ref(&groove)).unwrap();
+    let saved_cat = save_filter_grooves_file(
+        &bank_path,
+        std::slice::from_ref(&groove),
+        cadence_core::store::WriteMode::CreateNew,
+    )
+    .unwrap();
     assert_eq!(saved_cat.len(), 1);
+    assert!(save_filter_grooves_file(
+        &bank_path,
+        &[FilterEnvPreset::neutral(7)],
+        cadence_core::store::WriteMode::CreateNew,
+    )
+    .is_err());
     let discovered = load_filter_grooves_from_roots(std::slice::from_ref(&bank_dir));
     assert_eq!(discovered.grooves(), &[groove]);
     assert!(
@@ -431,21 +441,18 @@ fn portable_bundle_copies_samples_and_uses_resolved_hints() {
     let snare_mod_id = kit.zones[1].modules[0].id;
     project.racks.push(Rack::voice(rack_id, "Bundled Kit", kit));
 
-    let mut hints = HashMap::new();
-    hints.insert(module_sample_key(rack_id, 2, snare_mod_id), hint_file);
-
     let out_dir = tempfile::tempdir().unwrap();
     let bundle_dir = out_dir.path().join("bundle");
-    let library = SampleLibrary::from_roots_only(&[], None);
-    let report = save_portable_bundle(
-        &project,
-        &LiveFlags::default(),
-        src_dir.path(),
-        &library,
-        &hints,
-        &bundle_dir,
-    )
+    let hint = module_sample_key(rack_id, 2, snare_mod_id);
+    let plan = PortableBundle::prepare(&project, &LiveFlags::default(), |key, locator| {
+        if key == hint {
+            Some(hint_file.clone())
+        } else {
+            Some(src_dir.path().join(locator))
+        }
+    })
     .unwrap();
+    let report = save_portable_bundle(&plan, &bundle_dir).unwrap();
     assert_eq!(report.samples_copied, 2);
     assert!(report.missing_samples.is_empty());
     assert!(bundle_dir.join("samples/kick_hit.wav").is_file());
@@ -467,6 +474,102 @@ fn portable_bundle_copies_samples_and_uses_resolved_hints() {
             Some("./samples/snare_hint.wav")
         ]
     );
+}
+
+#[test]
+fn portable_bundle_failure_leaves_the_destination_untouched_and_can_be_retried() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let target = root.path().join("bundle");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&target).unwrap();
+    let kick = source.join("kick.wav");
+    let snare = source.join("snare.wav");
+    fs::write(&kick, b"kick audio").unwrap();
+    let mut kit = RackPatch::default_kit();
+    kit.zones = vec![
+        RackZone::sample_pad(1, "Kick", 36, "./kick.wav"),
+        RackZone::sample_pad(2, "Snare", 38, "./snare.wav"),
+    ];
+    let mut project = Project::empty();
+    project.racks.push(Rack::voice(1, "Kit", kit));
+    let bundle = PortableBundle::prepare(&project, &LiveFlags::default(), |_, locator| {
+        Some(source.join(locator))
+    })
+    .unwrap();
+    // The second source disappears after resolution. The first must stay private.
+    assert!(save_portable_bundle(&bundle, &target).is_err());
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    let oversized = fs::File::create(&snare).unwrap();
+    oversized
+        .set_len(cadence_core::sampler::MAX_SAMPLE_FILE_BYTES + 1)
+        .unwrap();
+    drop(oversized);
+    assert!(save_portable_bundle(&bundle, &target).is_err());
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    fs::write(&snare, b"snare audio").unwrap();
+    let saved = save_portable_bundle(&bundle, &target).unwrap();
+    assert_eq!(saved.samples_copied, 2);
+    let manifest = fs::read(&saved.project_path).unwrap();
+    fs::write(&kick, b"different kick").unwrap();
+    assert!(save_portable_bundle(&bundle, &target).is_err());
+    assert_eq!(fs::read(&saved.project_path).unwrap(), manifest);
+    assert_eq!(
+        fs::read(saved.samples_dir.join("kick.wav")).unwrap(),
+        b"kick audio"
+    );
+}
+
+#[test]
+fn portable_bundle_accepts_only_one_competing_writer() {
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("shared");
+    let gate = std::sync::Barrier::new(2);
+    let results = std::thread::scope(|scope| {
+        let launch = |name| {
+            scope.spawn({
+                let target = &target;
+                let gate = &gate;
+                move || {
+                    let mut project = Project::demo();
+                    project.title = cadence_core::domain::SongName::parse(name).unwrap();
+                    let plan =
+                        PortableBundle::prepare(&project, &LiveFlags::default(), |_, _| None)
+                            .unwrap();
+                    gate.wait();
+                    save_portable_bundle(&plan, target).ok().map(|_| name)
+                }
+            })
+        };
+        let a = launch("First");
+        let b = launch("Second");
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    let winners: Vec<_> = results.into_iter().flatten().collect();
+    assert_eq!(winners.len(), 1);
+    let (published, _) = load_document(&target.join("project.json")).unwrap();
+    assert_eq!(published.title.as_str(), winners[0]);
+    assert!(target.join("samples").is_dir());
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
+#[test]
+#[cfg(unix)]
+fn portable_bundle_leaves_linked_folders_and_unrelated_entries_intact() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("original");
+    let link = root.path().join("alias");
+    fs::create_dir(&dir).unwrap();
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    let plan =
+        PortableBundle::prepare(&Project::demo(), &LiveFlags::default(), |_, _| None).unwrap();
+    assert!(save_portable_bundle(&plan, &link).is_err());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    fs::write(dir.join("notes.txt"), b"unrelated").unwrap();
+    assert!(save_portable_bundle(&plan, &dir).is_err());
+    assert_eq!(fs::read(dir.join("notes.txt")).unwrap(), b"unrelated");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
 }
 
 #[test]
@@ -831,6 +934,7 @@ fn factory_filter_grooves_validate_roundtrip_nodes_and_fallback_on_corrupt_roots
     save_filter_grooves_file(
         &good_dir.path().join("filter_grooves.json"),
         &[FilterEnvPreset::neutral(7)],
+        cadence_core::store::WriteMode::CreateNew,
     )
     .unwrap();
     let resolved = load_filter_grooves_from_roots(&[

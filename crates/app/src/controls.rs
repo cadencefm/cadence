@@ -86,7 +86,9 @@ impl App {
     }
 
     pub fn all_racks(&self) -> Vec<RackRef> {
-        workspace::mixer::racks(self.project())
+        workspace::mixer::strips(self.project())
+            .map(|rack| rack.rack_ref())
+            .collect()
     }
 
     pub(crate) fn rack_send_targets(&self, id: Id) -> Vec<(Id, Option<f32>)> {

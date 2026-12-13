@@ -751,6 +751,7 @@ fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
             assert_eq!(title, "UNSAVED MATERIAL");
             assert_eq!(confirm_label, "Discard & New");
             assert_eq!(save_label, Some("Save & New"));
+            assert!(app.hints().iter().any(|(_, label)| label == "save & new"));
         }
         other => panic!("expected 3-button Confirm overlay, got {other:?}"),
     }
@@ -794,10 +795,9 @@ fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
         matches!(snap_view(&app).overlay, Some(OverlayView::FileHub(_))),
         "Save As… on untitled dirty Confirm must open FileHub Save"
     );
+    let request = app.press_key("F").unwrap().file_dialog.unwrap();
     let outcome = app
-        .apply(Action::Save {
-            path: untitled_target.clone(),
-        })
+        .apply_file_dialog_result(request, untitled_target.clone())
         .unwrap();
     assert!(untitled_target.exists());
     assert!(

@@ -43,6 +43,107 @@ fn minimal_synthetic_rbs() -> Vec<u8> {
 }
 
 #[test]
+fn incoming_catalogs_follow_the_asset_base_and_retain_session_roots() -> anyhow::Result<()> {
+    use cadence_app::{MemoryHostIo, SampleRoots, SessionSource};
+    use cadence_core::config::UserConfig;
+    use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
+    use cadence_core::mixer::LiveFlags;
+    use std::sync::Arc;
+
+    let io = Arc::new(MemoryHostIo::new("/session"));
+    let bank = |slot| FilterGrooveCatalog::from_grooves(vec![FilterEnvPreset::neutral(slot)]);
+    let preset = |name: &str| RackPreset::new(name, None, RackPatch::default_synth());
+    for (folder, slot) in [("original", 1), ("moved", 2)] {
+        io.insert_preset(format!("{folder}/presets/tone.json"), preset(folder));
+        io.insert_filter_grooves_file(format!("{folder}/presets/filter_grooves.json"), bank(slot)?);
+    }
+    io.insert_document("original/song.json", Project::demo(), LiveFlags::default());
+    io.insert_preset("explicit/tone.json", preset("extra"));
+    io.insert_preset("explicit/pulse.json", preset("pulse"));
+    io.insert_preset("configured/pulse.json", preset("other"));
+    io.insert_preset("configured/air.json", preset("air"));
+    io.insert_filter_grooves_file("trial.grooves.json", bank(9)?);
+    io.insert_file("explicit/percussion.wav", b"RIFF");
+    io.insert_file("configured/ignored.wav", b"RIFF");
+    io.insert_file("extra/ignored.wav", b"RIFF");
+    let config = UserConfig {
+        preset_dirs: vec!["configured".into()],
+        sample_dirs: vec!["configured".into()],
+        ..UserConfig::default()
+    };
+    let mut app = App::start_session(
+        SessionSource::Open("original/song.json".into()),
+        io.clone(),
+        &config,
+        vec!["explicit".into()],
+        SampleRoots::Only(vec!["explicit".into()]),
+    )?;
+    let check = |app: &App, folder: &str, slot| {
+        assert_eq!(app.presets().find("tone").unwrap().name, folder);
+        assert_eq!(app.presets().find("pulse").unwrap().name, "pulse");
+        assert_eq!(app.presets().find("air").unwrap().name, "air");
+        assert!(app.filter_grooves().contains(slot));
+        assert_eq!(app.assets().sample_count(), 1);
+        assert_eq!(
+            app.assets().visible_samples().next().unwrap().1.name,
+            "percussion"
+        );
+    };
+    check(&app, "original", 1);
+    app.apply_file_dialog_result(FileDialogRequest::PickSampleDir, "extra".into())?;
+    check(&app, "original", 1);
+    app.apply(Action::LoadGrooveBank {
+        path: "trial.grooves.json".into(),
+    })?;
+    check(&app, "original", 9);
+    app.apply(Action::Save {
+        path: "original/song.json".into(),
+    })?;
+    check(&app, "original", 9);
+    let rack = app.project().voice_racks().next().unwrap().id;
+    app.apply(Action::SavePreset {
+        rack,
+        path: "original/presets/voice.json".into(),
+    })?;
+    assert!(app.presets().find("voice").is_some());
+    check(&app, "original", 9);
+    app.set_preset_catalog(PresetCatalog::empty());
+    app.apply(Action::SavePreset {
+        rack,
+        path: "original/presets/variant.json".into(),
+    })?;
+    assert!(app.presets().entries().is_empty());
+    app.apply(Action::ReloadPresets)?;
+    check(&app, "original", 9);
+    app.apply(Action::ReloadGrooveBank)?;
+    check(&app, "original", 1);
+    app.apply(Action::LoadGrooveBank {
+        path: "trial.grooves.json".into(),
+    })?;
+    app.apply(Action::SetTempo { bpm: 147.0 })?;
+    let moved = PathBuf::from("moved/song.json");
+    app.apply(Action::Save {
+        path: moved.clone(),
+    })?;
+    check(&app, "moved", 2);
+    app.apply(Action::Undo)?;
+    assert_eq!(app.document().current_save_path(), Some(moved.as_path()));
+    app.apply(Action::ReloadPresets)?;
+    check(&app, "original", 1);
+    app.apply(Action::Redo)?;
+    check(&app, "moved", 2);
+    app.apply(Action::LoadGrooveBank {
+        path: "trial.grooves.json".into(),
+    })?;
+    check(&app, "moved", 9);
+    app.apply(Action::Load {
+        path: "original/song.json".into(),
+    })?;
+    check(&app, "original", 1);
+    Ok(())
+}
+
+#[test]
 fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices() {
     let dir = tempfile::tempdir().unwrap();
     let save_path = dir.path().join("project.json");
@@ -50,7 +151,7 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
     let mut app = App::with_host_io(
         Project::empty(),
         cadence_core::mixer::LiveFlags::default(),
-        save_path,
+        cadence_app::DocumentPath::Opened(save_path),
         lib,
         cadence::host::FormatsHostIo::default_os(),
     )
@@ -214,7 +315,7 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
     let mut app = App::with_host_io(
         Project::empty(),
         cadence_core::mixer::LiveFlags::default(),
-        save_path,
+        cadence_app::DocumentPath::Opened(save_path),
         lib,
         cadence::host::FormatsHostIo::default_os(),
     )
@@ -810,13 +911,13 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     use std::sync::Arc;
 
     let root = repo_root();
-    let factory_bytes = std::fs::read(root.join("presets/filter_grooves.json")).unwrap();
-    let factory_cat =
-        cadence_formats::filter_grooves::parse_filter_grooves_json(&factory_bytes).unwrap();
+    let factory_cat = cadence_formats::filter_grooves::load_filter_grooves_file(
+        &root.join("presets/filter_grooves.json"),
+    )
+    .unwrap();
     assert_eq!(factory_cat.len(), 24);
 
-    // 1. Disk-free MemoryHostIo workflow: Browser, search, live preview, Esc cancel, Enter commit,
-    //    bank-aware stepping, Fork -> Node round-trip, and Save -> filter_grooves.json + reload!
+    // Exercise the controller with the repository bank as an immutable source.
     let mem_io = Arc::new(MemoryHostIo::new("/virtual"));
     mem_io.set_filter_grooves(factory_cat.clone());
 
@@ -999,8 +1100,10 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     });
     app.apply(Action::Redo).unwrap();
 
-    // 5. Save Filter Groove to Bank via Palette (`Save Filter Groove to Bank`) -> unified ValueInput -> atomic MemoryHostIo write ->
-    //    preserves all 24 factory grooves + adds slot 24 -> reloads catalog & refreshes RT audio snapshot!
+    // Export only this phrase. Activation and rebinding are separate actions.
+    let before = app.project().clone();
+    let before_audio = app.audio_project().clone();
+    let revision = app.revision();
     app.press_keys([
         cadence_app::KeyStep::text("`save filter groove"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -1009,36 +1112,33 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    let parsed_bank = mem_io
-        .saved_filter_grooves("/virtual/presets/filter_grooves.json")
-        .expect("filter_grooves.json written via HostIo");
-    assert_eq!(parsed_bank.len(), 25, "must preserve 24 factory + 1 custom");
-    assert_eq!(parsed_bank.preset(24).name, "24 Neon Shutter");
-    assert_eq!(parsed_bank.preset(24).category, "Custom");
-    assert_eq!(parsed_bank.compiled(24), factory_cat.compiled(16));
-    assert_eq!(app.filter_grooves().len(), 25);
-    assert_eq!(
-        app.audio_project().mixer.resolve_filter_groove(24),
-        factory_cat.compiled(16),
-        "RT Mixer::filter_grooves snapshot must refresh immediately after saving"
-    );
-    let selected_fp = match app.effect(filter_id).unwrap().1.kind {
-        EffectKind::Filter(fp) => fp,
-        _ => unreachable!(),
-    };
-    assert_eq!(selected_fp.env_pattern, 24);
-    assert!(selected_fp.env_node_id.is_none());
-
-    // Undo after Save restores the bound custom pattern cleanly while keeping bank file intact!
-    app.apply(Action::Undo).unwrap();
-    let undone_fp = match app.effect(filter_id).unwrap().1.kind {
-        EffectKind::Filter(fp) => fp,
-        _ => unreachable!(),
-    };
-    assert_eq!(undone_fp.env_node_id, Some(bound_pat_id));
+    let path = "/virtual/presets/custom.grooves.json";
+    let exported = mem_io.saved_filter_grooves(path).expect("exported bank");
+    assert_eq!(exported.len(), 1);
+    assert_eq!(exported.preset(0).name, "00 Neon Shutter");
+    assert_eq!(exported.preset(0).category, "Custom");
+    assert_eq!(exported.compiled(0), factory_cat.compiled(16));
     assert!(mem_io
         .saved_filter_grooves("/virtual/presets/filter_grooves.json")
-        .is_some());
+        .is_none());
+    assert_eq!(app.filter_grooves().grooves(), factory_cat.grooves());
+    assert_eq!(app.project(), &before);
+    assert_eq!(app.audio_project(), &before_audio);
+    assert_eq!(app.revision(), revision);
+
+    // Undo still targets the original Fork. The bank remains discoverable for explicit import.
+    app.apply(Action::Undo).unwrap();
+    assert!(app.project().node(bound_pat_id).is_none());
+    app.open_file_hub_for_groove_bank_load();
+    app.press_keys(["Enter"]).unwrap();
+    assert_eq!(
+        app.filter_grooves().source_path(),
+        Some(std::path::Path::new(path))
+    );
+    assert_eq!(
+        app.audio_project().mixer.resolve_filter_groove(0),
+        factory_cat.compiled(16)
+    );
 
     // 6. Real-disk override precedence test with a 55-slot external user bank!
     let dir = tempfile::tempdir().unwrap();
@@ -1054,9 +1154,11 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
             steps: vec![127, 0, (id * 2).min(127), 0],
         })
         .collect();
+    let bank_path = project_presets.join(cadence_core::filter_patterns::DEFAULT_GROOVE_BANK_FILE);
     cadence_formats::filter_grooves::save_filter_grooves_file(
-        &project_presets.join("filter_grooves.json"),
+        &bank_path,
         &custom_55,
+        cadence_core::store::WriteMode::CreateNew,
     )
     .unwrap();
 
@@ -1074,7 +1176,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         }),
     });
     let song_path = dir.path().join("song.json");
-    let disk_lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&song_path));
+    let disk_lib = cadence_core::sampler::SampleLibrary::from_roots_only(&[], Some(&song_path));
     let mut disk_app = common::app_with_os_io(disk_proj, song_path, disk_lib);
     assert_eq!(
         disk_app.filter_grooves().len(),
@@ -1159,7 +1261,51 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         disk_app.value_input_view().is_some(),
         "Action Palette 'Save Filter Groove to Bank' must open unified ValueInput prompt"
     );
-    disk_app.press_keys(["Esc"]).unwrap();
+    let graph = disk_app.project().clone();
+    let audio = disk_app.audio_project().clone();
+    let revision = disk_app.revision();
+    disk_app
+        .press_keys([
+            cadence_app::KeyStep::stroke("Ctrl+u"),
+            cadence_app::KeyStep::text("Answer"),
+            cadence_app::KeyStep::stroke("Enter"),
+        ])
+        .unwrap();
+    let (_, prompt) = disk_app.confirm_prompt().unwrap();
+    assert!(prompt.contains("55 Answer"));
+    assert!(prompt.starts_with("presets/filter_grooves.json\nAdd slot 55"));
+    let read_bank =
+        || cadence_formats::filter_grooves::load_filter_grooves_file(&bank_path).unwrap();
+    assert_eq!(read_bank().grooves(), custom_55);
+    disk_app.press_keys(["y"]).unwrap();
+    let saved = read_bank();
+    assert_eq!(saved.len(), 56);
+    assert_eq!(&saved.grooves()[..55], custom_55);
+    assert_eq!(saved.compiled(55), saved.compiled(54));
+    assert_eq!(disk_app.project(), &graph);
+    assert_eq!(disk_app.audio_project(), &audio);
+    assert_eq!(disk_app.revision(), revision);
+    assert_eq!(disk_app.filter_grooves().grooves(), custom_55);
+
+    #[cfg(unix)]
+    {
+        disk_app
+            .press_keys([
+                cadence_app::KeyStep::text("`Save Filter Groove to Bank"),
+                cadence_app::KeyStep::stroke("Enter"),
+                cadence_app::KeyStep::stroke("Enter"),
+            ])
+            .unwrap();
+        assert!(disk_app.in_confirm_mode());
+        let other = dir.path().join("other.grooves.json");
+        std::fs::rename(&bank_path, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &bank_path).unwrap();
+        assert!(disk_app.press_keys(["y"]).is_err());
+        assert!(bank_path.is_symlink());
+        assert_eq!(read_bank().grooves(), saved.grooves());
+        assert_eq!(disk_app.project(), &graph);
+        assert_eq!(disk_app.audio_project(), &audio);
+    }
 }
 
 #[test]

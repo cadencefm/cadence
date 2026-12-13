@@ -1,13 +1,9 @@
 //! Indexed samples and decoded buffers are updated through one catalog.
 use super::AssetCatalogs;
-use crate::{Document, HostIo};
+use crate::HostIo;
 use anyhow::Result;
-use cadence_core::material::Project;
-use cadence_core::rack::ModuleSampleKey;
 use cadence_core::sampler::{SampleData, SampleEntry, SampleLibrary};
-use cadence_core::store::BundleReport;
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -54,7 +50,9 @@ impl AssetCatalogs {
     ) {
         self.cancel_sample_selection();
         self.sample_rows.invalidate();
-        self.library = io.discover_samples(&[], Some(project), config);
+        self.library = self
+            .sample_roots
+            .discover(io, project, self.catalogs.base(), config);
     }
 
     pub(crate) fn invalidate_samples(&mut self) {
@@ -134,23 +132,5 @@ impl AssetCatalogs {
                 .cache_prepared_canonical(canon, Arc::clone(&loaded));
             Ok(loaded)
         })
-    }
-
-    pub(crate) fn save_bundle(
-        &self,
-        io: &dyn HostIo,
-        doc: &Document,
-        project: &Project,
-        paths: &HashMap<ModuleSampleKey, PathBuf>,
-        destination: &Path,
-    ) -> Result<BundleReport> {
-        io.save_portable_bundle(
-            project,
-            doc.flags(),
-            doc.asset_base(),
-            &self.library,
-            paths,
-            destination,
-        )
     }
 }

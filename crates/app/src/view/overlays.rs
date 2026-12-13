@@ -518,7 +518,9 @@ impl App {
                                 crate::FileEntryKind::Dir | crate::FileEntryKind::ParentDir => {
                                     FileHubBadgeTone::Warning
                                 }
-                                crate::FileEntryKind::Project => FileHubBadgeTone::Routing,
+                                crate::FileEntryKind::Project | crate::FileEntryKind::Json => {
+                                    FileHubBadgeTone::Routing
+                                }
                             };
                             FileHubRowView {
                                 section: e.section,
@@ -570,12 +572,12 @@ impl App {
                 (rows, preview)
             }
             crate::FileHubTab::Save => {
+                let destination = hub.quick_save_path(&self.doc).display();
                 let save_label = if self.doc.is_untitled() {
-                    format!("Save ({})", hub.save_as_path)
+                    format!("Save ({destination})")
                 } else {
                     format!(
-                        "Quick Save ({}{})",
-                        self.doc.save_path().display(),
+                        "Quick Save ({destination}{})",
                         if self.dirty() {
                             " · modified"
                         } else {
@@ -887,6 +889,7 @@ impl App {
                         address,
                         label_override,
                         disabled,
+                        ..
                     } => {
                         let default_norm = self
                             .default_param_native(*address)
@@ -1005,7 +1008,7 @@ impl App {
                     }
                 };
                 RadialPetalView {
-                    bindable: self.radial_petal_is_bindable_sculpt(idx),
+                    bindable: petal.is_bindable(),
                     tag: petal.tag,
                     label,
                     kind,
@@ -1262,13 +1265,12 @@ impl App {
         match self.overlays.top()? {
             ActiveOverlay::Confirm(_) => {
                 let (title, message) = self.confirm_prompt()?;
-                let (confirm_label, save_label) =
-                    self.confirm_button_labels().unwrap_or(("Confirm", None));
+                let choices = self.confirm_choices()?;
                 Some(OverlayView::Confirm {
                     title,
                     message,
-                    confirm_label,
-                    save_label,
+                    confirm_label: choices.confirm,
+                    save_label: choices.save_label(),
                 })
             }
             ActiveOverlay::Radial(_) => self

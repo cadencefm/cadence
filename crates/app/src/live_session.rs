@@ -6,11 +6,11 @@ mod clock;
 mod song;
 pub(crate) use song::{PreparedPlayback, Ride};
 mod takes;
+pub use takes::{TakeEventMarker, TakeSession};
 #[cfg(test)]
 mod tests;
 
 use crate::preview::{PreviewAuditionState, PreviewAuditionTarget};
-use crate::state::TakeSession;
 use crate::{ExportSummary, Transport};
 use cadence_core::filter_patterns::CompiledFilterPattern;
 use cadence_core::follow::FollowState;
@@ -175,7 +175,7 @@ impl LiveSession {
         self.clear_staging();
         self.from_here = false;
         self.last_export = None;
-        self.takes.growing_keeps.clear();
+        self.end_growth();
         self.transport = Transport::default();
     }
 

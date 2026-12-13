@@ -194,6 +194,20 @@ An [in-context trial](docs/spec/lenses-and-interaction.md#trying-a-change-in-the
 
 Preview leaves the authored project, history and saved takes intact. A change of scope recomputes the candidate and its consequences. Accept publishes the checked edit through the normal transaction path as one undo step. Cancel releases only the preview. If the source document, referenced objects or captured interval change, invalidate the candidate before acceptance. Never apply it to the new selection or restore an old snapshot over intervening edits.
 
+#### Durable project state
+
+`Document` retains the authored graph and compiled score during a trial. A durable read pairs them with the matching media and current persistable flags. Save, recovery, project inspection over the wire and arrangement export consume this read. Live audition, meters and focused inspection can follow the trial. Changes to saved flags or resolved media can invalidate a persistence snapshot without advancing musical history. The host owns scheduling, atomic publication and retry. Only a successful save establishes the next save destination.
+
+A location for resolving media carries no implicit permission to replace a file. Document distinguishes an opened destination from a suggested one. An overlay holds the action that a successful save may resume. The active confirmation supplies the same eligible choices to input, hint lookup and button projection. See [project persistence](docs/spec/protocols.md#project-saves-and-recovery).
+
+#### Resource ownership and publication
+
+An incoming song supplies its own asset base. Session search preferences and explicit directory overrides survive a song change. Resolved files and bindings belong to the song that selected them. Startup, interactive Open, external import and history prepare the matching score and live window before publishing a new context. A preset rescan leaves the active filter bank alone.
+
+The durable project supplies the sampler identities and resolved media for a portable bundle. The planner owns local filenames and the rewritten graph. Storage publishes these as a unit. A failed publication leaves the destination intact.
+
+Exporting a groove writes an artifact. Applying a groove changes a Filter binding. Loading a bank changes the session lookup table shared by bank-driven filters. Each operation owns its own effects and approval. A successful export alone can never authorize either of the other operations.
+
 #### Identity across deferred work
 
 An authored ID locates an object within its owner. A delayed operation must also establish that the same owner and object have been present continuously. Names, list positions and matching field values cannot establish continuity. The owner supplies an opaque handle when accepting the intent and checks it again before applying the result. These handles stay in memory.
@@ -266,9 +280,9 @@ Domain-specific operation types compose into one closed `PointerOp` enum. Graph,
 
 ---
 
-## 4. Idiomatic Rust Enforcement (Compiler Over Meta-Tests)
+## 4. Rust ownership and type contracts
 
-Rules written only as prose drift over time, and fragile meta-tests that regex-parse source files create maintenance noise without fixing root causes. Cadence relies on **Rust's type system, module privacy, traits, and Cargo dependency boundaries** to get SPOT, DRY, and safety *for free*:
+Each invariant has an owner. Callers receive the smallest interface that lets them request a valid transition or read its result. Cargo limits the crates in scope and Rust checks visibility, types and exhaustiveness at each call site.
 
 1. **Cargo firewalls.** Keep normal dependencies within the [workspace crate boundaries](#workspace-crate-boundaries). The engine owns hardware backends. Test fixtures can use development dependencies without giving production code access to them.
 2. **Parse, don't validate (validated newtypes & structural types):** Encode invariants in types (`Bpm`, `EntityName<N>`, `TimeSignature`, `NoteGate`, mandatory `out: OutStrip` field on every `Rack`) with private fields and fallible constructors at the edge so invalid values cannot propagate through memory or require scattered defensive clamps.
@@ -276,4 +290,4 @@ Rules written only as prose drift over time, and fragile meta-tests that regex-p
 4. **Choose the narrowest contract.** Use inherent methods for an owner’s invariants, generic functions for shared algorithms, and traits for polymorphism. Required trait methods enforce the interface. Seal a trait when only its defining module may implement it. Closed command families use exhaustive enums.
 5. **Exhaustive `match` without silent `_ =>` catch-alls:** On closed domain enums (`ParamRef`, `EntityRef`, `ModuleKind`, `EffectKind`, `TransformOp`, `ConfirmAction`), match exhaustively so introducing a new variant forces every consumer (compiler, undo coalescer, MIDI feedback, radial builder, visualizer) to handle it explicitly.
 6. **Single metadata tables for sibling variants:** Drive range, unit, formatting, parsing, nudging, and capability queries from one declarative table per enum (`ParamSpec`, `ChoiceEnum`, `Binding<Command>`) instead of duplicating parallel `match` arms across files.
-7. **Heap-boxed real-time ownership & deterministic tests:** Box large audio structures (`MixerEngine`, voice pools, delay lines, active effects) and verify real-time invariants with targeted contract suites (`CheckedAllocator` zero-RT-alloc proofs, exhaustive `StereoEffect` / `ModularVoice` matrices, audio signal hygiene, and headless GPU visual tests across `85%`/`100%`/`150%` `ui_scale` and dark/light themes) rather than brittle source-scanning tests.
+7. **Runtime contracts.** Box large audio structures (`MixerEngine`, voice pools, delay lines and active effects). Exercise allocation and drop behavior on the audio thread, processor and voice combinations, and signal integrity. Check rendering at 85%, 100% and 150% scale in dark and light themes.

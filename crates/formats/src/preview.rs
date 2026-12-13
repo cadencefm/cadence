@@ -1,7 +1,7 @@
 //! Fast metadata inspection for Cadence JSON documents (`.json`, `.preset.json`,
 //! `.midi.json`, `filter_grooves.json`) used by File Hub previews.
 
-use crate::project::ProjectIdentity;
+use crate::{dto::config::MidiProfileDto, project::ProjectIdentity};
 use cadence_core::store::FileMetadataSummary;
 use serde::{de::IgnoredAny, Deserialize};
 
@@ -41,27 +41,25 @@ pub fn peek_json_summary(bytes: &[u8]) -> FileMetadataSummary {
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(bytes) else {
         return FileMetadataSummary::Unparseable;
     };
-    if let Some(project) = val.get("project") {
-        return project_summary(project);
-    }
     if val.get("title").is_some() && (val.get("version").is_some() || val.get("bars").is_some()) {
         return project_summary(&val);
     }
-    if val.get("mappings").is_some() && val.get("feedback").is_some() {
-        let name = val
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Profile")
-            .to_string();
-        let mappings = val
-            .get("mappings")
-            .and_then(|v| v.as_array())
-            .map_or(0, Vec::len);
-        return FileMetadataSummary::MidiProfile { name, mappings };
+    // Mappings and feedback are optional. Let the profile codec distinguish
+    // a minimal controller from other resources with an id and name.
+    if val.get("id").is_some() {
+        if let Ok(profile) = MidiProfileDto::deserialize(&val) {
+            return FileMetadataSummary::MidiProfile {
+                name: profile.name,
+                mappings: profile.mappings.len(),
+            };
+        }
     }
-    if let Some(grooves) = val.get("grooves").and_then(|v| v.as_array()) {
-        return FileMetadataSummary::FilterGrooveBank {
-            grooves: grooves.len(),
+    if let Some(grooves) = val.get("grooves") {
+        return match grooves.as_array() {
+            Some(rows) => FileMetadataSummary::FilterGrooveBank {
+                grooves: rows.len(),
+            },
+            None => FileMetadataSummary::Unparseable,
         };
     }
     if let Some(patch) = val.get("patch") {

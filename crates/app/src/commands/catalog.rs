@@ -121,6 +121,7 @@ impl CommandSpec {
     pub(crate) fn title(&self) -> String {
         match self.op {
             StaticPaletteOp::GoDeck(_) => format!("Open {}", self.label),
+            StaticPaletteOp::SampleProcess(edit) => edit.command_label(self.label),
             _ => self.label.into(),
         }
     }
@@ -133,8 +134,8 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "sound.reload_presets",
         "SOUND",
         "Reload External Presets",
-        "Rescan configured preset directories and filter groove banks",
-        "reload rescan refresh external presets catalog grooves",
+        "Rescan Rack preset directories and keep the active filter groove bank",
+        "reload rescan refresh external rack presets catalog",
         StaticPaletteOp::ReloadPresets,
     ),
     cmd(
@@ -196,12 +197,10 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     cmd(
         "sample.normalize",
         "SOUND",
-        "Normalize Sample Peak (-0.5 dBFS)",
+        "Normalize Sample Peak",
         "Stereo-linked peak normalization into a new portable WAV in samples/",
         "sample normalize norm gain loud peak wav offline edit",
-        StaticPaletteOp::SampleProcess(SampleEditOp::Normalize {
-            target_dbfs: cadence_core::dsp::DEFAULT_NORMALIZE_TARGET_DBFS,
-        }),
+        StaticPaletteOp::SampleProcess(SampleEditOp::DEFAULT_NORMALIZE),
     ),
     cmd(
         "sample.reverse",
@@ -474,7 +473,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "fx.save_groove",
         "FX",
         "Save Filter Groove to Bank",
-        "Export active Filter groove into presets/filter_grooves.json",
+        "Export the current groove to a project bank without changing the Filter",
         "save export filter groove bank json custom share",
         StaticPaletteOp::SaveFilterGroove,
     ),
@@ -482,7 +481,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "fx.load_groove_bank",
         "FX",
         "Load Filter Groove Bank",
-        "Pick any filter_grooves.json or *.grooves.json bank file (File Hub / Finder)",
+        "Choose a filter groove bank from a JSON file",
         "load import open filter groove bank json file picker custom",
         StaticPaletteOp::LoadFilterGrooveBank,
     ),
@@ -720,8 +719,8 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "file.hub_export",
         "FILE",
         "Export WAV / Stems",
-        "Render 16-bit PCM master WAV and per-channel stems",
-        "export wav stems render audio mixdown 16-bit pcm",
+        "Render a 16-bit PCM master WAV with optional Voice Rack stems",
+        "export wav stems render audio mixdown",
         StaticPaletteOp::OpenFileHub(FileHubTab::Export),
     ),
     cmd(

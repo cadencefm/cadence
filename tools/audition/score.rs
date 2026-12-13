@@ -2,20 +2,19 @@
 use anyhow::{ensure, Result};
 use cadence_app::{workflow::SoundChoice, Action, App, PlacedSound};
 use cadence_core::{
-    assets::load_project_samples,
+    assets::{load_project_samples, PortableBundle},
     domain::{BarCount, Bpm, SongName},
     material::{PhaseMode, Project},
     music::{ChordTone, NoteEvent, Pitch},
     presets::PresetCatalog,
     rack::drum_midi::{BD, CH, CP},
-    runtime::SampleBank,
+    runtime::{lookup_sample_in_bank, SampleBank},
     sampler::SampleLibrary,
     score::ScoreWindow,
 };
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub struct Library {
-    root: PathBuf,
     presets: PresetCatalog,
     samples: SampleLibrary,
 }
@@ -33,11 +32,7 @@ impl Library {
             None,
             false,
         );
-        Ok(Self {
-            root: root.to_owned(),
-            presets,
-            samples,
-        })
+        Ok(Self { presets, samples })
     }
 
     pub fn prepare(
@@ -49,19 +44,16 @@ impl Library {
         let assets = load_project_samples(&score, &mut self.samples);
         assets.ensure_ready()?;
         if let Some(target) = bundle {
-            let saved = cadence_formats::bundle::save_portable_bundle(
-                song,
-                &Default::default(),
-                &self.root,
-                &self.samples,
-                &Default::default(),
-                target,
-            )?;
+            let bundle = PortableBundle::prepare(song, &Default::default(), |key, _| {
+                lookup_sample_in_bank(&assets.bank, key)
+                    .map(|(_, sample)| sample.resolved_path.clone())
+            })?;
             ensure!(
-                saved.missing_samples.is_empty(),
+                bundle.missing_samples().is_empty(),
                 "Incomplete audition bundle: {:?}",
-                saved.missing_samples
+                bundle.missing_samples()
             );
+            cadence_formats::bundle::save_portable_bundle(&bundle, target)?;
         }
         Ok((score, assets.bank))
     }

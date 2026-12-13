@@ -115,7 +115,7 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
     let mut app = App::with_host_io(
         Project::demo(),
         cadence_core::mixer::LiveFlags::default(),
-        save_path,
+        cadence_app::DocumentPath::Opened(save_path),
         lib,
         crate::common::test_os_host_io(),
     )

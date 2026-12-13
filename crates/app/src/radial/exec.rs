@@ -138,52 +138,20 @@ impl App {
         }
     }
 
-    /// True when the petal at `index` on the active ring is an automatable `Sculpt` parameter
-    /// that can open a `BIND ·` (`Macro / MIDI / Curve`) sub-ring.
-    pub fn radial_petal_is_bindable_sculpt(&self, index: usize) -> bool {
-        let Some(ring) = self.radial().and_then(RadialMenuState::active_ring) else {
-            return false;
-        };
-        if ring.title.starts_with("BIND · ") {
-            return false;
-        }
-        matches!(
-            ring.petals.get(index).map(|p| &p.kind),
-            Some(RadialPetalKind::Sculpt { .. })
-        )
-    }
-
     pub(crate) fn radial_open_petal_bind(&mut self, index: usize) -> Result<Outcome> {
-        let target_bind = self
+        let Some((address, label)) = self
             .radial()
             .and_then(RadialMenuState::active_ring)
-            .filter(|r| !r.title.starts_with("BIND · "))
-            .and_then(|r| r.petals.get(index))
-            .and_then(|p| match &p.kind {
-                RadialPetalKind::Sculpt {
-                    address,
-                    label_override,
-                    ..
-                } => Some((
-                    *address,
-                    label_override.clone().unwrap_or_else(|| p.label.clone()),
-                )),
-                _ => None,
-            });
-        if let Some((address, label)) = target_bind {
-            if let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut) {
-                ring.cursor = index;
-                ring.hover_active = true;
-            }
-            let mut bind_ring = self.build_param_bind_ring(address, &label);
-            let hover_active = self
-                .radial()
-                .is_some_and(|s| matches!(s.origin, RadialOrigin::Keyboard));
-            bind_ring.hover_active = hover_active;
-            let prompt = format!("BIND · {label}");
-            if let Some(state) = self.radial_mut() {
-                state.push(bind_ring);
-            }
+            .and_then(|ring| ring.petals.get(index))
+            .and_then(super::RadialPetal::binding_target)
+        else {
+            return Ok(Outcome::default());
+        };
+        let child = self.build_param_bind_ring(address, label);
+        let prompt = child.title.clone();
+        self.radial_hover_petal(index);
+        if let Some(state) = self.radial_mut() {
+            state.push(child);
             self.feedback.show_radial(prompt);
         }
         Ok(Outcome::default())
@@ -276,7 +244,7 @@ impl App {
                         .and_then(|r| r.petals.get(idx))
                         .is_some_and(|p| p.is_sculpt());
                     if is_sculpt {
-                        if was_focused && self.radial_petal_is_bindable_sculpt(idx) {
+                        if was_focused {
                             return self.radial_open_petal_bind(idx);
                         }
                         return Ok(Outcome::default());
@@ -468,9 +436,7 @@ impl App {
         match petal.kind {
             RadialPetalKind::SubRing { title, petals } => {
                 if let Some(state) = self.radial_mut() {
-                    let mut child = RadialRing::new(title, None, petals);
-                    child.hover_active = matches!(state.origin, RadialOrigin::Keyboard);
-                    state.push(child);
+                    state.push(RadialRing::new(title, None, petals));
                 }
                 Ok(Outcome::default())
             }
@@ -490,20 +456,14 @@ impl App {
                 field,
             } => self.begin_note_sculpt_value_input(node_id, step, field),
             RadialPetalKind::Action { command, .. } => {
-                // `ResetParamDefault` and `ExactParamInput` inside a `BIND ·` sub-ring keep
-                // or stack onto the radial cleanly!
-                match command {
-                    RadialCommand::ResetParamDefault { address } => {
-                        self.reset_param_default(address)
-                    }
-                    RadialCommand::ExactParamInput { address } => {
-                        self.begin_param_value_input(address, String::new())
-                    }
-                    other => {
-                        self.close_radial();
-                        self.execute_radial_command(other)
-                    }
+                // Inline exact entry and reset keep the active ring in place.
+                if !matches!(
+                    command,
+                    RadialCommand::ResetParamDefault { .. } | RadialCommand::ExactParamInput { .. }
+                ) {
+                    self.close_radial();
                 }
+                self.execute_radial_command(command)
             }
         }
     }
@@ -1295,7 +1255,7 @@ mod tests {
             "0 must reset fader to unity"
         );
 
-        // `=` stacks ValueInput inline on the radial crown; `Esc` returns to Radial.
+        // `=` stacks ValueInput inline on the radial crown. `Esc` returns to Radial.
         app.press_keys(["="]).unwrap();
         assert_eq!(app.active_responder(), ResponderId::ValueEntry);
         app.press_keys([KeyStep::text("-6")]).unwrap();
@@ -1309,16 +1269,13 @@ mod tests {
         app.press_keys(["Esc"]).unwrap();
         assert_eq!(app.active_responder(), ResponderId::Radial);
 
-        // `[1]` on focused Sculpt petal pushes `BIND ·` sub-ring; `Backspace` pops back to root ring.
+        // The parameter remains editable inside its binding menu.
         app.press_keys(["1"]).unwrap();
         assert_eq!(app.radial().unwrap().depth(), 2);
-        assert!(app
-            .radial()
-            .unwrap()
-            .active_ring()
-            .unwrap()
-            .title
-            .starts_with("BIND ·"));
+        app.press_keys(["1", "e"]).unwrap();
+        assert_eq!(app.active_responder(), ResponderId::ValueEntry);
+        app.press_keys(["Esc", "r"]).unwrap();
+        assert_eq!(app.radial().unwrap().depth(), 2);
         app.press_keys(["Backspace"]).unwrap();
         assert_eq!(app.radial().unwrap().depth(), 1);
 
@@ -1340,6 +1297,41 @@ mod tests {
         );
         app.press_keys(["Esc"]).unwrap();
         assert_eq!(app.mode_name(), "STUDIO");
+    }
+
+    #[test]
+    fn chain_binding_menu_keeps_its_parameter_without_recursive_binding() {
+        use crate::pointer::{RingOp, SheetOp};
+        let mut app = App::new_in_memory(Project::demo(), "chain.json".into()).unwrap();
+        let node_id = app
+            .project()
+            .nodes
+            .iter()
+            .find(|node| node.body.primary_node_param().is_some())
+            .unwrap()
+            .id;
+        let target = RadialTarget::ChainStage {
+            site: ChainSite::Node(node_id),
+            node_id,
+            curve_id: None,
+        };
+        let bindable = |app: &App| {
+            app.build_radial_halo_view(&AudioSnapshot::default())
+                .unwrap()
+                .petals[0]
+                .bindable
+        };
+        app.open_radial(target, RadialOrigin::Keyboard);
+        assert!(bindable(&app));
+        app.press_keys(["t"]).unwrap();
+        assert!(!bindable(&app));
+        let stamp = app.overlay_stamp().unwrap();
+        app.apply_pointer_op(stamp.respond(SheetOp::Ring(RingOp::Bind { index: 0 })))
+            .unwrap();
+        app.press_keys(["1"]).unwrap();
+        assert_eq!(app.radial().unwrap().depth(), 2);
+        app.press_keys(["Backspace"]).unwrap();
+        assert!(bindable(&app));
     }
 
     #[test]
@@ -1413,6 +1405,8 @@ mod tests {
                 }
             })
         ));
+        app.press_keys(["1"]).unwrap();
+        assert_eq!(app.radial().unwrap().depth(), 1);
         app.set_hovered_context(None);
         app.press_keys(["Esc"]).unwrap();
 

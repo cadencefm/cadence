@@ -55,14 +55,15 @@ pub fn load_filter_grooves_file(path: &Path) -> Result<FilterGrooveCatalog> {
     Ok(catalog.with_source_path(path.to_path_buf()))
 }
 
-/// Validate and persist `grooves` atomically to `path` via temp-file + fsync + rename.
+/// Validate and atomically publish a bank under the caller's write authority.
 pub fn save_filter_grooves_file(
     path: &Path,
     grooves: &[FilterEnvPreset],
+    mode: store::WriteMode,
 ) -> Result<FilterGrooveCatalog> {
     let catalog = FilterGrooveCatalog::from_grooves(grooves.to_vec())?;
     let bytes = serialize_validated(catalog.grooves())?;
-    store::write_atomic_bytes(path, MAX_FILTER_GROOVES_BYTES, &bytes)?;
+    store::publish_atomic_bytes(path, MAX_FILTER_GROOVES_BYTES, &bytes, mode)?;
     Ok(catalog.with_source_path(path.to_path_buf()))
 }
 
@@ -70,17 +71,11 @@ pub fn save_filter_grooves_file(
 /// Never fails if the file is missing or unreadable; records corrupt/unreadable
 /// diagnostics in `catalog.warnings()` and falls back cleanly.
 pub fn load_filter_grooves_from_roots(roots: &[PathBuf]) -> FilterGrooveCatalog {
-    let mut warnings = Vec::new();
-    for root in roots {
-        let candidate = root.join("filter_grooves.json");
-        if candidate.is_file() {
-            match load_filter_grooves_file(&candidate) {
-                Ok(catalog) => return catalog.with_warnings(warnings),
-                Err(err) => warnings.push(format!("{}: {err:#}", candidate.display())),
-            }
-        }
-    }
-    FilterGrooveCatalog::empty().with_warnings(warnings)
+    FilterGrooveCatalog::discover_with(
+        roots,
+        |path| path.is_file().then(|| load_filter_grooves_file(path)),
+        FilterGrooveCatalog::empty,
+    )
 }
 
 /// Discover `filter_grooves.json` across default preset roots cleanly.

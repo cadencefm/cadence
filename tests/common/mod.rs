@@ -11,7 +11,7 @@ pub fn app_with_os_io(project: Project, save_path: PathBuf, library: SampleLibra
     App::with_host_io(
         project,
         LiveFlags::default(),
-        save_path,
+        cadence_app::DocumentPath::Opened(save_path),
         library,
         cadence::host::FormatsHostIo::default_os(),
     )

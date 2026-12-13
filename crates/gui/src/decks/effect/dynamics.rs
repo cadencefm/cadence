@@ -1,10 +1,11 @@
 //! Compressor & Brickwall Limiter transfer-curve + Gain Reduction visualizers.
 use super::{
     draw_card_header, draw_gr_meter_panel, draw_handle_callout_pill, EffectPresentation,
-    GrMeterSpec, TransferPlot,
+    TransferPlot,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
+use crate::widgets::studio::{GrAlert, GrMeter};
 use cadence_app::view::effect::{COMP_TRANSFER_MAX_DB, COMP_TRANSFER_MIN_DB};
 use cadence_app::view::EffectVisualView;
 
@@ -246,13 +247,8 @@ pub(super) fn draw_compressor_visual(
         draw_gr_meter_panel(
             dl,
             rcard,
-            &GrMeterSpec {
-                gain_reduction_db,
-                gr_hold_db,
-                alert_gr_db: 9.0,
-                alert_hold_db: 12.0,
-                bypassed,
-            },
+            GrMeter::new(gain_reduction_db, gr_hold_db).alert(GrAlert::Compressor),
+            bypassed,
             theme,
         );
     }
@@ -419,13 +415,8 @@ pub(super) fn draw_limiter_visual(
         draw_gr_meter_panel(
             dl,
             rcard,
-            &GrMeterSpec {
-                gain_reduction_db,
-                gr_hold_db,
-                alert_gr_db: 6.0,
-                alert_hold_db: 9.0,
-                bypassed,
-            },
+            GrMeter::new(gain_reduction_db, gr_hold_db),
+            bypassed,
             theme,
         );
     }

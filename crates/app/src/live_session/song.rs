@@ -1,6 +1,7 @@
 //! A prepared performance carries the exact window that will be published.
 //! No candidate changes reach the take until compilation has succeeded.
 use super::LiveSession;
+use crate::document::CompiledSong;
 use crate::{Document, HostIo};
 use anyhow::{ensure, Result};
 use cadence_core::live::{Change, Landed, Performance};
@@ -48,7 +49,7 @@ pub(crate) struct PreparedPlayback {
 impl LiveSession {
     pub(super) fn prepare_playback(
         &self,
-        doc: &Document,
+        grooves: Arc<[cadence_core::filter_patterns::CompiledFilterPattern]>,
         project: &Project,
         flags: &LiveFlags,
         mut performance: Performance,
@@ -58,7 +59,7 @@ impl LiveSession {
             project,
             flags,
             Some(self.preview_patch()),
-            doc.filter_grooves_bank(),
+            grooves,
         )?;
         Ok(PreparedPlayback {
             performance,
@@ -103,7 +104,7 @@ impl LiveSession {
         let mut performance = self.perf.clone();
         performance.cancel_pending_timeline();
         performance.set_segment(segment);
-        let opening = start.filter(|_| self.takes.armed && self.takes.active.is_none());
+        let opening = start.filter(|_| self.takes.armed && !self.takes.is_recording());
         let landed = if opening.is_some() {
             // The newly opened journal already starts on this segment.
             performance.land_due();
@@ -115,11 +116,15 @@ impl LiveSession {
                 label: label.into(),
             }]
         };
-        let prepared =
-            self.prepare_playback(doc, doc.project(), doc.flags(), performance, landed)?;
+        let prepared = self.prepare_playback(
+            doc.filter_grooves_bank(),
+            doc.project(),
+            doc.flags(),
+            performance,
+            landed,
+        )?;
         if let Some(io) = opening {
-            let journal = self.create_journal(io, &prepared.performance)?;
-            self.takes.start_recording(journal);
+            self.takes.open_journal(io, &prepared.performance)?;
         }
         self.publish(prepared);
         Ok(())
@@ -127,12 +132,17 @@ impl LiveSession {
 
     pub(crate) fn prepare_new_document(
         &self,
-        doc: &Document,
-        project: &Project,
+        song: CompiledSong<'_>,
         flags: &LiveFlags,
     ) -> Result<PreparedPlayback> {
-        let performance = Performance::new_with_flags(project, flags.clone());
-        self.prepare_playback(doc, project, flags, performance, Vec::new())
+        let performance = Performance::new_with_flags(song.project(), flags.clone());
+        self.prepare_playback(
+            song.grooves(),
+            song.project(),
+            flags,
+            performance,
+            Vec::new(),
+        )
     }
 
     pub(crate) fn prepare_recovery(
@@ -144,7 +154,7 @@ impl LiveSession {
         let mut performance = self.perf.clone();
         performance.reset_heard(project, flags);
         let mut landed = Vec::new();
-        if self.takes.active.is_some() {
+        if self.takes.is_recording() {
             let at = performance.next_step;
             landed.push(Landed {
                 at,
@@ -164,7 +174,13 @@ impl LiveSession {
                 });
             }
         }
-        self.prepare_playback(doc, project, flags, performance, landed)
+        self.prepare_playback(
+            doc.filter_grooves_bank(),
+            project,
+            flags,
+            performance,
+            landed,
+        )
     }
 
     /// A continuing Keep changes the arrangement under a sounding override.
@@ -185,19 +201,26 @@ impl LiveSession {
             },
             label: "Extend kept passage".into(),
         }];
-        self.prepare_playback(doc, project, doc.flags(), performance, landed)
+        self.prepare_playback(
+            doc.filter_grooves_bank(),
+            project,
+            doc.flags(),
+            performance,
+            landed,
+        )
     }
 
     pub(crate) fn prepare_song(
         &self,
         doc: &Document,
-        next: &Project,
+        song: CompiledSong<'_>,
         edits: Vec<Edit>,
         requested: Option<Boundary>,
         label: &str,
         rides: Vec<Ride>,
     ) -> Result<PreparedPlayback> {
         let mut performance = self.perf.clone();
+        let next = song.project();
         let mut flags = doc.flags().clone();
         next.prune_flags(&mut flags);
         let mut landed = if doc.project().timeline_compatible(next) {
@@ -231,7 +254,7 @@ impl LiveSession {
             landed
         };
         apply_rides(&mut performance, next, rides, &mut landed)?;
-        self.prepare_playback(doc, next, &flags, performance, landed)
+        self.prepare_playback(song.grooves(), next, &flags, performance, landed)
     }
 
     pub(crate) fn apply_rides(&mut self, doc: &Document, rides: Vec<Ride>) -> Result<bool> {
@@ -241,7 +264,13 @@ impl LiveSession {
         if landed.is_empty() {
             return Ok(false);
         }
-        let update = self.prepare_playback(doc, doc.project(), doc.flags(), performance, landed)?;
+        let update = self.prepare_playback(
+            doc.filter_grooves_bank(),
+            doc.project(),
+            doc.flags(),
+            performance,
+            landed,
+        )?;
         self.publish(update);
         Ok(true)
     }

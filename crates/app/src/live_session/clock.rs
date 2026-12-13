@@ -98,8 +98,13 @@ impl LiveSession {
             performance.playing = true;
         }
         performance.audition = Some(audition);
-        let prepared =
-            self.prepare_playback(doc, doc.project(), doc.flags(), performance, Vec::new())?;
+        let prepared = self.prepare_playback(
+            doc.filter_grooves_bank(),
+            doc.project(),
+            doc.flags(),
+            performance,
+            Vec::new(),
+        )?;
         if audition.solo {
             self.transport.parked.get_or_insert((
                 self.transport.step,
@@ -131,8 +136,13 @@ impl LiveSession {
             performance.playing = false;
             performance.set_segment(segment);
         }
-        let prepared =
-            self.prepare_playback(doc, doc.project(), doc.flags(), performance, Vec::new())?;
+        let prepared = self.prepare_playback(
+            doc.filter_grooves_bank(),
+            doc.project(),
+            doc.flags(),
+            performance,
+            Vec::new(),
+        )?;
         self.transport = transport;
         self.publish(prepared);
         Ok(Some(audition))

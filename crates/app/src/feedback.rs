@@ -31,12 +31,13 @@ impl Feedback {
     pub(crate) fn status<'a>(
         &'a self,
         capture: &'a CaptureSession,
-        take: &crate::TakeSession,
+        take: &'a crate::TakeSession,
     ) -> &'a str {
         let line = self.text();
         if line.is_empty() {
             take.recovery_notice()
                 .or_else(|| capture.active_fault())
+                .or_else(|| take.cleanup_warning())
                 .unwrap_or_default()
         } else {
             line
@@ -55,6 +56,10 @@ impl Feedback {
         let status = match capture.midi().recording_warning() {
             Some(warning) if warning != text && !text.is_empty() => format!("{warning} · {text}"),
             _ => text.to_owned(),
+        };
+        let status = match take.cleanup_warning() {
+            Some(warning) if warning != text => format!("{warning} · {status}"),
+            _ => status,
         };
         if ready {
             status

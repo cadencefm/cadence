@@ -330,12 +330,9 @@ fn rejected_cc_recording_preserves_live_rides_take_and_recording_state() {
     }
     let (mut app, controls) = armed_cc_recording(project);
     let take_events = |app: &App| {
-        app.session
-            .takes()
-            .active
-            .as_ref()
+        app.current_take()
             .unwrap()
-            .events()
+            .events
             .iter()
             .map(|e| (e.at, e.label.clone(), e.change.clone()))
             .collect::<Vec<_>>()
@@ -383,13 +380,13 @@ fn rerecording_the_same_cc_point_releases_one_ride_without_an_authored_change() 
         assert_eq!(app.session.performance().live_value(target), None);
         assert!(!app.handle_midi(message).unwrap().changed);
         assert_eq!(app.revision(), revision);
-        let take = app.session.takes().active.as_ref().unwrap();
+        let take = app.current_take().unwrap();
         let release = TakeChange::LiveValue {
             target,
             value: None,
         };
         let releases = take
-            .events()
+            .events
             .iter()
             .filter(|event| event.change == release)
             .count();

@@ -1,7 +1,6 @@
-//! Modal overlay and line-editor key handlers (`Search`, `Help`, `Settings`, `Inspect`,
-//! `Assets`, `Confirm`) driven by declarative tables in [`crate::keymap`].
+//! Modal overlay and line-editor handlers for search, Help, Settings and inspection.
 use super::*;
-use crate::commands::{self as keymap, ConfirmVerb, InspectVerb};
+use crate::commands::{self as keymap, InspectVerb};
 use crate::state::{CardMove, SettingsAction};
 
 impl App {
@@ -122,91 +121,6 @@ impl App {
         if let Some(ActiveOverlay::Card { kind, .. }) = self.overlays.top() {
             let last = self.card_last_start(*kind);
             self.overlays.move_card(motion, last);
-        }
-    }
-
-    pub(crate) fn handle_confirm_overlay(
-        &mut self,
-        action: ConfirmAction,
-        key: KeyEvent,
-    ) -> Result<Outcome> {
-        let Some(binding) = keymap::resolve_confirm_binding(key.code) else {
-            return Ok(Outcome::default());
-        };
-        if key.kind == KeyEventKind::Repeat && !binding.repeatable {
-            return Ok(Outcome::default());
-        }
-        match binding.verb {
-            ConfirmVerb::SaveAndContinue => {
-                if matches!(action, ConfirmAction::LoadTake(_)) {
-                    if !self.session.takes().needs_confirmation() {
-                        return Ok(Outcome::default());
-                    }
-                    self.overlays.take_confirm();
-                    self.finish_active_take()?;
-                    let mut out = self.save_take_action(None)?;
-                    let next = self.execute_confirmed_action(action)?;
-                    out.merge(next);
-                    return Ok(out);
-                }
-                let supports_save = matches!(
-                    action,
-                    ConfirmAction::Quit
-                        | ConfirmAction::New(_)
-                        | ConfirmAction::Open(_)
-                        | ConfirmAction::ImportExternal(_)
-                );
-                if !(supports_save && self.dirty()) {
-                    return Ok(Outcome::default());
-                }
-                self.overlays.take_confirm();
-                if self.doc.is_untitled() {
-                    self.overlays.set_pending_confirm(action);
-                    self.open_file_hub(FileHubTab::Save);
-                    self.feedback
-                        .show("Choose a save path before continuing".into());
-                    return Ok(Outcome::default());
-                }
-                let mut out = self.apply_save(self.doc.save_path().clone())?;
-                let next = self.execute_confirmed_action(action)?;
-                out.merge(next);
-                Ok(out)
-            }
-            ConfirmVerb::Confirm => {
-                self.overlays.take_confirm();
-                self.execute_confirmed_action(action)
-            }
-        }
-    }
-
-    pub(crate) fn execute_confirmed_action(&mut self, action: ConfirmAction) -> Result<Outcome> {
-        match action {
-            ConfirmAction::Quit => {
-                self.finish_take_for_exit()?;
-                Ok(Outcome {
-                    quit: true,
-                    discard_recovery: true,
-                    ..Outcome::default()
-                })
-            }
-            ConfirmAction::New(title) => self.apply_new(title),
-            ConfirmAction::Open(path) => self.apply_load(path),
-            ConfirmAction::ImportExternal(path) => self.apply_import_external(path),
-            ConfirmAction::LoadTake(path) => {
-                let out = self.load_take_action(path)?;
-                self.overlays.take_file_hub();
-                Ok(out)
-            }
-            ConfirmAction::DeleteRack(rack) => self.delete_rack_safe(rack),
-            ConfirmAction::DeleteEffect(device) => self.apply_delete_effect(device),
-            ConfirmAction::DeleteNode(node) => self.delete_node_safe(node),
-            ConfirmAction::DeleteLane(lane) => self.delete_lane_safe(lane),
-            ConfirmAction::DeleteSection(section) => self.delete_section_confirmed(section),
-            ConfirmAction::DiscardTake => self.discard_take_action(),
-            ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
-            ConfirmAction::SwitchMidiProfile(target_id) => {
-                Ok(self.apply_builtin_midi_profile(&target_id, true))
-            }
         }
     }
 }

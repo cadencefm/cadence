@@ -174,10 +174,7 @@ enum ValueInputTarget {
     SettingsDefaultBpm,
     SettingsDefaultRoot,
     SettingsLateTolerance,
-    SaveFilterGroove {
-        device: Id,
-        compiled: cadence_core::filter_patterns::CompiledFilterPattern,
-    },
+    SaveFilterGroove(Arc<crate::groove_browser::GrooveSave>),
     RackConnectCable {
         rack: Id,
         zone: u16,
@@ -258,11 +255,7 @@ enum ParsedValueOp {
     SettingsDefaultBpm(f64),
     SettingsDefaultRoot(u8),
     SettingsLateTolerance(u32),
-    SaveFilterGroove {
-        device: Id,
-        compiled: cadence_core::filter_patterns::CompiledFilterPattern,
-        raw_name: String,
-    },
+    SaveFilterGroove(crate::groove_browser::GrooveExport),
     RackConnectCable {
         rack: Id,
         zone: u16,
@@ -309,6 +302,12 @@ pub(crate) struct ValueInput {
     select_all: bool,
     live_preview: Option<String>,
     error: Option<String>,
+}
+
+impl ValueInput {
+    pub(crate) fn owns_groove_save(&self, save: &Arc<crate::groove_browser::GrooveSave>) -> bool {
+        matches!(&self.target, ValueInputTarget::SaveFilterGroove(source) if Arc::ptr_eq(source, save))
+    }
 }
 
 impl App {
@@ -1025,25 +1024,22 @@ impl App {
 
     pub(crate) fn begin_save_filter_groove_input(
         &mut self,
-        device: Id,
-        compiled: cadence_core::filter_patterns::CompiledFilterPattern,
-        suggested_id: u8,
+        save: Arc<crate::groove_browser::GrooveSave>,
         source_summary: String,
         initial: String,
     ) -> Result<Outcome> {
+        let prompt = ValueInputPrompt {
+            title: "Save Filter Groove to Bank".into(),
+            subtitle: save.relative_destination().display().to_string(),
+            units_hint: save.hint(),
+            current_display: source_summary,
+        };
+        let status = format!("Save Filter Groove → {}", save.destination().display());
         self.open_value_input_state(
-            ValueInputTarget::SaveFilterGroove { device, compiled },
-            ValueInputPrompt {
-                title: "Save Filter Groove to Bank".into(),
-                subtitle: "FILTER GROOVE BANK  ·  presets/filter_grooves.json".into(),
-                units_hint: format!(
-                    "Name (auto slot {:02}) or 'NN Name' to target slot 00–127",
-                    suggested_id
-                ),
-                current_display: source_summary,
-            },
+            ValueInputTarget::SaveFilterGroove(save),
+            prompt,
             initial,
-            "Save Filter Groove · name the groove or specify a bank slot".into(),
+            status,
         )
     }
 
@@ -1660,23 +1656,14 @@ impl App {
                     op: ParsedValueOp::SettingsLateTolerance(steps),
                 })
             }
-            ValueInputTarget::SaveFilterGroove { device, compiled } => {
+            ValueInputTarget::SaveFilterGroove(source) => {
                 if trimmed.is_empty() && !for_commit {
                     return keep(None);
                 }
-                let (id, preset, _, replacing) =
-                    self.plan_save_filter_groove(*compiled, trimmed)?;
-                let verb = if replacing { "Update" } else { "Save" };
+                let plan = source.plan(trimmed)?;
                 Ok(ParsedValueInput {
-                    preview: Some(format!(
-                        "{verb} slot {id:02} → '{}' (1/{} · {}st)",
-                        preset.name, preset.resolution, preset.length
-                    )),
-                    op: ParsedValueOp::SaveFilterGroove {
-                        device: *device,
-                        compiled: *compiled,
-                        raw_name: trimmed.to_string(),
-                    },
+                    preview: Some(plan.preview()),
+                    op: ParsedValueOp::SaveFilterGroove(plan),
                 })
             }
             ValueInputTarget::RackConnectCable {
@@ -2142,11 +2129,7 @@ impl App {
                     ),
                 )
             }
-            ParsedValueOp::SaveFilterGroove {
-                device,
-                compiled,
-                raw_name,
-            } => self.commit_save_filter_groove(device, compiled, &raw_name),
+            ParsedValueOp::SaveFilterGroove(plan) => self.request_groove_export(plan),
             ParsedValueOp::RackConnectCable {
                 rack,
                 zone,

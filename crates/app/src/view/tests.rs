@@ -223,9 +223,11 @@ fn palette_quit_overlay_resume_and_window_state_persistence() {
 
     // 4. Window state persists cleanly via MemoryHostIo when config persistence is active.
     let mem_io = std::sync::Arc::new(crate::MemoryHostIo::new("/workspace"));
-    let mut win_app = App::new_with_host_io(
+    let mut win_app = App::with_host_io(
         Project::empty(),
-        "win_test.json".into(),
+        Default::default(),
+        crate::DocumentPath::Opened("win_test.json".into()),
+        cadence_core::sampler::SampleLibrary::empty_virtual("/workspace".into()),
         std::sync::Arc::clone(&mem_io) as std::sync::Arc<dyn crate::HostIo>,
     )
     .unwrap();
@@ -3532,11 +3534,8 @@ fn take_deck_caches_summary_replay_across_frames() {
     assert!(tv1.bars[0].selected && !tv1.bars[1].selected);
     let bars_ptr_before = app
         .session
-        .takes()
-        .summary_cache
-        .borrow()
-        .as_ref()
-        .expect("take summary cache populated")
+        .take_summary()
+        .expect("take summary")
         .bars
         .as_ptr();
 
@@ -3554,11 +3553,8 @@ fn take_deck_caches_summary_replay_across_frames() {
     assert!(!tv2.bars[0].selected && tv2.bars[1].selected);
     let bars_ptr_after = app
         .session
-        .takes()
-        .summary_cache
-        .borrow()
-        .as_ref()
-        .expect("take summary cache preserved")
+        .take_summary()
+        .expect("take summary")
         .bars
         .as_ptr();
     assert_eq!(

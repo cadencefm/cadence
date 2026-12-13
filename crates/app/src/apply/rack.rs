@@ -265,7 +265,9 @@ impl App {
         path: &Path,
     ) -> Result<()> {
         let clean_name = drafts::form::validate_printable_name("Preset", preset_name, 80)?;
-        let patch_ref = self
+        let snapshot = self.durable_document();
+        let patch_ref = snapshot
+            .project()
             .voice_patch(rack_id)
             .context("Selected Voice Rack is missing")?;
         let resolved_category = category
@@ -277,7 +279,7 @@ impl App {
         for (zone_id, mod_id, smp) in patch.sampler_modules_mut() {
             if let Some(locator) = smp.path.as_deref() {
                 let key = cadence_core::rack::module_sample_key(rack_id, zone_id, mod_id);
-                if let Some(next) = self.relativize_sample_locator(key, locator, &parent) {
+                if let Some(next) = snapshot.relativize_sample_locator(key, locator, &parent) {
                     smp.path = Some(next);
                 }
             }
@@ -291,7 +293,7 @@ impl App {
         self.io
             .save_preset(path, &preset)
             .with_context(|| format!("Saving preset {}", path.display()))?;
-        self.reload_presets();
+        self.refresh_catalogs(state::CatalogRefresh::PresetSaved);
         self.feedback.show(format!(
             "Saved Rack preset '{clean_name}' → {}",
             path.display()

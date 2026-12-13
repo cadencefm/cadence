@@ -7,15 +7,16 @@
 //! testable in memory via [`MemoryHostIo`].
 
 use anyhow::{bail, ensure, Context, Result};
+use cadence_core::assets::PortableBundle;
 use cadence_core::config::UserConfig;
 use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
 use cadence_core::material::Project;
 use cadence_core::midi_map::MidiProfile;
 use cadence_core::mixer::LiveFlags;
 use cadence_core::presets::{PresetCatalog, RackPreset};
-use cadence_core::rack::ModuleSampleKey;
 use cadence_core::sampler::{SampleData, SampleLibrary};
 use cadence_core::store::BundleReport;
+use cadence_core::store::WriteMode;
 use cadence_core::take::{MemoryJournalSink, Take, TakeJournalSink};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -83,8 +84,8 @@ impl cadence_core::sampler::SampleFolders for SampleFolders<'_> {
 /// Narrow host I/O trait injected into [`crate::App`].
 pub trait HostIo: Send + Sync {
     fn current_dir(&self) -> Result<PathBuf>;
-    /// Installed example directory, independent of the open document and launch directory.
-    fn bundled_examples_dir(&self) -> Option<PathBuf> {
+    /// Installed data root, independent of the open document and launch directory.
+    fn bundled_root(&self) -> Option<PathBuf> {
         None
     }
     fn home_dir(&self) -> Option<PathBuf>;
@@ -95,15 +96,28 @@ pub trait HostIo: Send + Sync {
     fn canonicalize(&self, path: &Path) -> Result<PathBuf>;
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntryInfo>>;
     fn read_bounded(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>>;
-    fn write_atomic(&self, path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()>;
+    fn write_atomic(
+        &self,
+        path: &Path,
+        max_bytes: u64,
+        payload: &[u8],
+        mode: WriteMode,
+    ) -> Result<()>;
     fn create_dir_all(&self, path: &Path) -> Result<()>;
-    fn remove_file(&self, path: &Path) -> Result<()>;
+    /// A journal can be removed only while the host still owns the original file.
+    fn discard_take_journal(&self, path: &Path) -> Result<()>;
 
     fn config_path(&self) -> PathBuf;
     fn save_user_config(&self, config: &UserConfig) -> Result<PathBuf>;
 
     fn load_document(&self, path: &Path) -> Result<(Project, LiveFlags)>;
-    fn save_document(&self, path: &Path, project: &Project, flags: &LiveFlags) -> Result<()>;
+    fn save_document(
+        &self,
+        path: &Path,
+        project: &Project,
+        flags: &LiveFlags,
+        mode: WriteMode,
+    ) -> Result<()>;
 
     fn load_preset(&self, path: &Path) -> Result<RackPreset>;
     fn save_preset(&self, path: &Path, preset: &RackPreset) -> Result<()>;
@@ -127,6 +141,7 @@ pub trait HostIo: Send + Sync {
         &self,
         path: &Path,
         grooves: &[FilterEnvPreset],
+        mode: WriteMode,
     ) -> Result<FilterGrooveCatalog>;
 
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile>;
@@ -134,19 +149,14 @@ pub trait HostIo: Send + Sync {
 
     fn save_portable_bundle(
         &self,
-        project: &Project,
-        flags: &LiveFlags,
-        asset_base: &Path,
-        library: &SampleLibrary,
-        resolved: &HashMap<ModuleSampleKey, PathBuf>,
+        bundle: &PortableBundle,
         target_dir: &Path,
     ) -> Result<BundleReport>;
 
-    fn next_session_take_path(&self, takes_dir: &Path) -> Result<PathBuf>;
-    fn open_take_sink(&self, path: &Path) -> Result<Box<dyn TakeJournalSink>>;
+    fn create_take_sink(&self, takes_dir: &Path) -> Result<(PathBuf, Box<dyn TakeJournalSink>)>;
     fn load_take(&self, path: &Path, recover: bool) -> Result<Take>;
-    fn save_take(&self, path: &Path, take: &Take) -> Result<()>;
-    fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize>;
+    fn save_take(&self, path: &Path, take: &Take, mode: WriteMode) -> Result<()>;
+    fn prune_take_journals(&self, latest: &Path, max_keep: usize) -> Result<usize>;
 
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>>;
 
@@ -190,12 +200,27 @@ pub trait HostIo: Send + Sync {
     }
 }
 
+impl dyn HostIo + '_ {
+    /// Keep known but disabled formats on the import path for their diagnostic.
+    pub(crate) fn is_external_song(&self, path: &Path) -> bool {
+        self.is_known_import_path(path) || find_import_format_for_path(self, path).is_some()
+    }
+
+    pub(crate) fn bundled_examples_dir(&self) -> Option<PathBuf> {
+        self.bundled_root().map(|root| root.join("examples"))
+    }
+
+    pub(crate) fn bundled_presets_dir(&self) -> Option<PathBuf> {
+        self.bundled_root().map(|root| root.join("presets"))
+    }
+}
+
 impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     fn current_dir(&self) -> Result<PathBuf> {
         (**self).current_dir()
     }
-    fn bundled_examples_dir(&self) -> Option<PathBuf> {
-        (**self).bundled_examples_dir()
+    fn bundled_root(&self) -> Option<PathBuf> {
+        (**self).bundled_root()
     }
     fn home_dir(&self) -> Option<PathBuf> {
         (**self).home_dir()
@@ -221,14 +246,20 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     fn read_bounded(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
         (**self).read_bounded(path, max_bytes)
     }
-    fn write_atomic(&self, path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
-        (**self).write_atomic(path, max_bytes, payload)
+    fn write_atomic(
+        &self,
+        path: &Path,
+        max_bytes: u64,
+        payload: &[u8],
+        mode: WriteMode,
+    ) -> Result<()> {
+        (**self).write_atomic(path, max_bytes, payload, mode)
     }
     fn create_dir_all(&self, path: &Path) -> Result<()> {
         (**self).create_dir_all(path)
     }
-    fn remove_file(&self, path: &Path) -> Result<()> {
-        (**self).remove_file(path)
+    fn discard_take_journal(&self, path: &Path) -> Result<()> {
+        (**self).discard_take_journal(path)
     }
     fn config_path(&self) -> PathBuf {
         (**self).config_path()
@@ -239,8 +270,14 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     fn load_document(&self, path: &Path) -> Result<(Project, LiveFlags)> {
         (**self).load_document(path)
     }
-    fn save_document(&self, path: &Path, project: &Project, flags: &LiveFlags) -> Result<()> {
-        (**self).save_document(path, project, flags)
+    fn save_document(
+        &self,
+        path: &Path,
+        project: &Project,
+        flags: &LiveFlags,
+        mode: WriteMode,
+    ) -> Result<()> {
+        (**self).save_document(path, project, flags, mode)
     }
     fn load_preset(&self, path: &Path) -> Result<RackPreset> {
         (**self).load_preset(path)
@@ -274,8 +311,9 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
         &self,
         path: &Path,
         grooves: &[FilterEnvPreset],
+        mode: WriteMode,
     ) -> Result<FilterGrooveCatalog> {
-        (**self).save_filter_grooves_file(path, grooves)
+        (**self).save_filter_grooves_file(path, grooves, mode)
     }
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {
         (**self).load_midi_profile(path)
@@ -285,29 +323,22 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     }
     fn save_portable_bundle(
         &self,
-        project: &Project,
-        flags: &LiveFlags,
-        asset_base: &Path,
-        library: &SampleLibrary,
-        resolved: &HashMap<ModuleSampleKey, PathBuf>,
+        bundle: &PortableBundle,
         target_dir: &Path,
     ) -> Result<BundleReport> {
-        (**self).save_portable_bundle(project, flags, asset_base, library, resolved, target_dir)
+        (**self).save_portable_bundle(bundle, target_dir)
     }
-    fn next_session_take_path(&self, takes_dir: &Path) -> Result<PathBuf> {
-        (**self).next_session_take_path(takes_dir)
-    }
-    fn open_take_sink(&self, path: &Path) -> Result<Box<dyn TakeJournalSink>> {
-        (**self).open_take_sink(path)
+    fn create_take_sink(&self, takes_dir: &Path) -> Result<(PathBuf, Box<dyn TakeJournalSink>)> {
+        (**self).create_take_sink(takes_dir)
     }
     fn load_take(&self, path: &Path, recover: bool) -> Result<Take> {
         (**self).load_take(path, recover)
     }
-    fn save_take(&self, path: &Path, take: &Take) -> Result<()> {
-        (**self).save_take(path, take)
+    fn save_take(&self, path: &Path, take: &Take, mode: WriteMode) -> Result<()> {
+        (**self).save_take(path, take, mode)
     }
-    fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize> {
-        (**self).prune_takes_dir(takes_dir, max_keep)
+    fn prune_take_journals(&self, latest: &Path, max_keep: usize) -> Result<usize> {
+        (**self).prune_take_journals(latest, max_keep)
     }
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>> {
         (**self).load_sample_file(path, label)
@@ -343,7 +374,7 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
 #[derive(Default)]
 struct MemoryFs {
     cwd: PathBuf,
-    bundled_examples: Option<PathBuf>,
+    bundled_root: Option<PathBuf>,
     home_dir: Option<PathBuf>,
     dirs: BTreeSet<PathBuf>,
     files: BTreeMap<PathBuf, Vec<u8>>,
@@ -352,6 +383,7 @@ struct MemoryFs {
     midi_profiles: BTreeMap<PathBuf, MidiProfile>,
     filter_grooves_by_path: BTreeMap<PathBuf, FilterGrooveCatalog>,
     takes: BTreeMap<PathBuf, Take>,
+    journals: BTreeSet<PathBuf>,
     samples: HashMap<PathBuf, Arc<SampleData>>,
     saved_config: Option<UserConfig>,
     presets: PresetCatalog,
@@ -369,7 +401,7 @@ impl MemoryFs {
             || self.takes.contains_key(norm)
     }
 
-    fn all_file_paths(&self) -> BTreeSet<PathBuf> {
+    fn paths(&self) -> impl Iterator<Item = &PathBuf> {
         self.files
             .keys()
             .chain(self.documents.keys())
@@ -377,8 +409,20 @@ impl MemoryFs {
             .chain(self.midi_profiles.keys())
             .chain(self.filter_grooves_by_path.keys())
             .chain(self.takes.keys())
-            .cloned()
-            .collect()
+    }
+
+    fn all_file_paths(&self) -> BTreeSet<PathBuf> {
+        self.paths().cloned().collect()
+    }
+
+    fn empty_destination(&self, dir: &Path) -> bool {
+        !dir.ancestors().any(|path| self.has_file(path))
+            && (!self.dirs.contains(dir)
+                || (!self
+                    .dirs
+                    .iter()
+                    .any(|path| path != dir && path.starts_with(dir))
+                    && !self.paths().any(|path| path.starts_with(dir))))
     }
 
     fn remove_all_at(&mut self, norm: &Path) {
@@ -388,7 +432,29 @@ impl MemoryFs {
         self.midi_profiles.remove(norm);
         self.filter_grooves_by_path.remove(norm);
         self.takes.remove(norm);
+        self.journals.remove(norm);
         self.samples.remove(norm);
+    }
+
+    fn prepare_write(&mut self, norm: &Path, mode: WriteMode) -> Result<()> {
+        ensure!(
+            !self.dirs.contains(norm),
+            "{} is a directory",
+            norm.display()
+        );
+        ensure!(
+            mode == WriteMode::Replace || !self.has_file(norm),
+            "{} already exists",
+            norm.display()
+        );
+        ensure!(
+            !norm.ancestors().skip(1).any(|parent| self.has_file(parent)),
+            "Invalid parent for {}",
+            norm.display()
+        );
+        self.ensure_parent_dirs(norm);
+        self.remove_all_at(norm);
+        Ok(())
     }
 
     fn ensure_parent_dirs(&mut self, norm: &Path) {
@@ -411,6 +477,68 @@ impl Default for MemoryHostIo {
 }
 
 impl MemoryHostIo {
+    /// The edge host supplies its serializer for the same prepared document.
+    pub fn publish_encoded_bundle(
+        &self,
+        bundle: &PortableBundle,
+        target: &Path,
+        encode: impl FnOnce(&PortableBundle) -> Result<Vec<u8>>,
+    ) -> Result<BundleReport> {
+        self.publish_bundle(bundle, target, Some(encode(bundle)?))
+    }
+
+    /// Validate every source and claim the destination under the same lock.
+    fn publish_bundle(
+        &self,
+        bundle: &PortableBundle,
+        target: &Path,
+        document: Option<Vec<u8>>,
+    ) -> Result<BundleReport> {
+        use cadence_core::store::MAX_PROJECT_BYTES;
+        ensure!(
+            target.file_name().is_some(),
+            "Choose a new or empty folder for the bundle"
+        );
+        ensure!(
+            document
+                .as_ref()
+                .is_none_or(|bytes| bytes.len() as u64 <= MAX_PROJECT_BYTES),
+            "Bundled project exceeds {MAX_PROJECT_BYTES} bytes"
+        );
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        let dir = normalize_path(&fs.cwd, target);
+        ensure!(
+            fs.empty_destination(&dir),
+            "Choose a new or empty folder for the bundle: {}",
+            dir.display()
+        );
+        let report = bundle.report(&dir);
+        let mut copies = Vec::with_capacity(bundle.files().len());
+        for (source, name) in bundle.files() {
+            let bytes = fs
+                .files
+                .get(source)
+                .with_context(|| format!("Reading bundle source {}", source.display()))?;
+            PortableBundle::validate_sample_size(bytes.len() as u64)
+                .with_context(|| format!("Bundling sample {}", source.display()))?;
+            copies.push((report.samples_dir.join(name), bytes.clone()));
+        }
+        insert_ancestors(&mut fs.dirs, &report.samples_dir);
+        fs.files.extend(copies);
+        match document {
+            Some(bytes) => {
+                fs.files.insert(report.project_path.clone(), bytes);
+            }
+            None => {
+                fs.documents.insert(
+                    report.project_path.clone(),
+                    (bundle.project().clone(), bundle.flags().clone()),
+                );
+            }
+        }
+        Ok(report)
+    }
+
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
         let cwd = normalize_path(Path::new("/"), &cwd.into());
         let mut dirs = BTreeSet::new();
@@ -424,16 +552,16 @@ impl MemoryHostIo {
         }
     }
 
-    pub fn set_bundled_examples_dir(&self, path: impl AsRef<Path>) {
+    pub fn set_bundled_root(&self, path: impl AsRef<Path>) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        fs.bundled_examples = Some(normalize_path(&fs.cwd, path.as_ref()));
+        fs.bundled_root = Some(normalize_path(&fs.cwd, path.as_ref()));
     }
 
     pub fn insert_file(&self, path: impl AsRef<Path>, bytes: impl Into<Vec<u8>>) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path.as_ref());
         fs.ensure_parent_dirs(&norm);
-        fs.samples.remove(&norm);
+        fs.remove_all_at(&norm);
         fs.files.insert(norm, bytes.into());
     }
 
@@ -494,6 +622,7 @@ impl MemoryHostIo {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path.as_ref());
         fs.ensure_parent_dirs(&norm);
+        fs.remove_all_at(&norm);
         fs.takes.insert(norm, take);
     }
 
@@ -557,11 +686,11 @@ impl HostIo for MemoryHostIo {
         Ok(fs.cwd.clone())
     }
 
-    fn bundled_examples_dir(&self) -> Option<PathBuf> {
+    fn bundled_root(&self) -> Option<PathBuf> {
         self.state
             .read()
             .expect("MemoryHostIo lock")
-            .bundled_examples
+            .bundled_root
             .clone()
     }
 
@@ -659,7 +788,13 @@ impl HostIo for MemoryHostIo {
         Ok(bytes.clone())
     }
 
-    fn write_atomic(&self, path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
+    fn write_atomic(
+        &self,
+        path: &Path,
+        max_bytes: u64,
+        payload: &[u8],
+        mode: WriteMode,
+    ) -> Result<()> {
         ensure!(
             payload.len() as u64 <= max_bytes,
             "Refusing to write {} ({} bytes exceeds {max_bytes} byte limit)",
@@ -668,8 +803,7 @@ impl HostIo for MemoryHostIo {
         );
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path);
-        fs.ensure_parent_dirs(&norm);
-        fs.samples.remove(&norm);
+        fs.prepare_write(&norm, mode)?;
         fs.files.insert(norm, payload.to_vec());
         Ok(())
     }
@@ -681,10 +815,15 @@ impl HostIo for MemoryHostIo {
         Ok(())
     }
 
-    fn remove_file(&self, path: &Path) -> Result<()> {
+    fn discard_take_journal(&self, path: &Path) -> Result<()> {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path);
-        fs.remove_all_at(&norm);
+        ensure!(
+            fs.journals.remove(&norm),
+            "Journal identity changed, preserved {}",
+            norm.display()
+        );
+        fs.takes.remove(&norm);
         Ok(())
     }
 
@@ -714,13 +853,19 @@ impl HostIo for MemoryHostIo {
         Ok((project, flags))
     }
 
-    fn save_document(&self, path: &Path, project: &Project, flags: &LiveFlags) -> Result<()> {
+    fn save_document(
+        &self,
+        path: &Path,
+        project: &Project,
+        flags: &LiveFlags,
+        mode: WriteMode,
+    ) -> Result<()> {
         project.validate()?;
         let mut pruned = flags.clone();
         project.prune_flags(&mut pruned);
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path);
-        fs.ensure_parent_dirs(&norm);
+        fs.prepare_write(&norm, mode)?;
         fs.documents.insert(norm, (project.clone(), pruned));
         Ok(())
     }
@@ -753,42 +898,58 @@ impl HostIo for MemoryHostIo {
         config: &UserConfig,
     ) -> PresetCatalog {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        if fs.presets_by_path.is_empty() {
-            return fs.presets.clone();
+        let mut roots = Vec::new();
+        let mut add = |path: &Path| {
+            let root = normalize_path(&fs.cwd, path);
+            if fs.dirs.contains(&root) && !roots.contains(&root) {
+                roots.push(root);
+            }
+        };
+        if let Some(path) = project_path {
+            if let Some(parent) = normalize_path(&fs.cwd, path).parent() {
+                add(&parent.join("presets"));
+            }
         }
-        let mut roots: Vec<PathBuf> = fs.presets.roots().to_vec();
         for dir in extra_dirs {
-            roots.push(normalize_path(&fs.cwd, dir));
+            add(dir);
         }
         for dir in &config.preset_dirs {
-            roots.push(normalize_path(&fs.cwd, Path::new(dir)));
-        }
-        if let Some(proj) = project_path {
-            let norm_proj = normalize_path(&fs.cwd, proj);
-            if let Some(parent) = norm_proj.parent() {
-                roots.push(parent.join("presets"));
+            if !dir.trim().is_empty() {
+                add(Path::new(dir.trim()));
             }
         }
-        let mut entries: Vec<cadence_core::presets::PresetEntry> = fs.presets.entries().to_vec();
-        for (path, preset) in &fs.presets_by_path {
-            if !roots.iter().any(|root| path.starts_with(root)) {
-                continue;
+        let mut entries = Vec::new();
+        let mut seen = BTreeSet::new();
+        for root in &roots {
+            for (path, preset) in &fs.presets_by_path {
+                if !path.starts_with(root) {
+                    continue;
+                }
+                let id = cadence_core::presets::preset_id_from_path(path);
+                if seen.insert(id.clone()) {
+                    entries.push(cadence_core::presets::PresetEntry {
+                        id,
+                        name: preset.name.clone(),
+                        category: preset.category.clone(),
+                        path: path.clone(),
+                        patch: preset.patch.clone(),
+                    });
+                }
             }
-            let id = cadence_core::presets::preset_id_from_path(path);
-            entries.retain(|e| e.path != *path);
-            entries.push(cadence_core::presets::PresetEntry {
-                id,
-                name: preset.name.clone(),
-                category: preset.category.clone(),
-                path: path.clone(),
-                patch: preset.patch.clone(),
-            });
         }
-        PresetCatalog::from_entries(
-            fs.presets.roots().to_vec(),
-            entries,
-            fs.presets.warnings().to_vec(),
-        )
+        for root in fs.presets.roots() {
+            if !roots.contains(root) {
+                roots.push(root.clone());
+            }
+        }
+        entries.extend(
+            fs.presets
+                .entries()
+                .iter()
+                .filter(|e| seen.insert(e.id.clone()))
+                .cloned(),
+        );
+        PresetCatalog::from_entries(roots, entries, fs.presets.warnings().to_vec())
     }
 
     fn discover_samples(
@@ -848,14 +1009,20 @@ impl HostIo for MemoryHostIo {
     }
 
     fn load_filter_grooves(&self, roots: &[PathBuf]) -> FilterGrooveCatalog {
-        let fs = self.state.read().expect("MemoryHostIo lock");
-        for root in roots {
-            let candidate = normalize_path(&fs.cwd, &root.join("filter_grooves.json"));
-            if let Some(cat) = fs.filter_grooves_by_path.get(&candidate) {
-                return cat.clone();
-            }
-        }
-        fs.filter_grooves.clone()
+        FilterGrooveCatalog::discover_with(
+            roots,
+            |path| {
+                self.is_file(path)
+                    .then(|| self.load_filter_grooves_file(path))
+            },
+            || {
+                self.state
+                    .read()
+                    .expect("MemoryHostIo lock")
+                    .filter_grooves
+                    .clone()
+            },
+        )
     }
 
     fn load_filter_grooves_file(&self, path: &Path) -> Result<FilterGrooveCatalog> {
@@ -871,11 +1038,12 @@ impl HostIo for MemoryHostIo {
         &self,
         path: &Path,
         grooves: &[FilterEnvPreset],
+        mode: WriteMode,
     ) -> Result<FilterGrooveCatalog> {
         let catalog = FilterGrooveCatalog::from_grooves(grooves.to_vec())?;
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path);
-        fs.ensure_parent_dirs(&norm);
+        fs.prepare_write(&norm, mode)?;
         let stored = catalog.with_source_path(norm.clone());
         fs.filter_grooves_by_path.insert(norm, stored.clone());
         Ok(stored)
@@ -904,49 +1072,41 @@ impl HostIo for MemoryHostIo {
 
     fn save_portable_bundle(
         &self,
-        project: &Project,
-        flags: &LiveFlags,
-        _asset_base: &Path,
-        _library: &SampleLibrary,
-        _resolved: &HashMap<ModuleSampleKey, PathBuf>,
+        bundle: &PortableBundle,
         target_dir: &Path,
     ) -> Result<BundleReport> {
-        project.validate()?;
-        let dir = self.canonicalize(target_dir)?;
-        self.create_dir_all(&dir)?;
-        let samples_dir = dir.join("samples");
-        self.create_dir_all(&samples_dir)?;
-        let project_path = dir.join("project.json");
-        self.save_document(&project_path, project, flags)?;
-        Ok(BundleReport {
-            project_path,
-            samples_dir,
-            samples_copied: 0,
-            missing_samples: Vec::new(),
-        })
+        self.publish_bundle(bundle, target_dir, None)
     }
 
-    fn next_session_take_path(&self, takes_dir: &Path) -> Result<PathBuf> {
+    fn create_take_sink(&self, takes_dir: &Path) -> Result<(PathBuf, Box<dyn TakeJournalSink>)> {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let dir = normalize_path(&fs.cwd, takes_dir);
+        let dir = cadence_core::store::journal_directory(&normalize_path(&fs.cwd, takes_dir));
+        ensure!(
+            !dir.ancestors().any(|p| fs.has_file(p)),
+            "Invalid journal directory {}",
+            dir.display()
+        );
         insert_ancestors(&mut fs.dirs, &dir);
-        let seq = fs.take_seq;
-        fs.take_seq += 1;
-        Ok(dir.join(format!("take-{seq:06}.take.jsonl")))
-    }
-
-    fn open_take_sink(&self, path: &Path) -> Result<Box<dyn TakeJournalSink>> {
-        let state = Arc::clone(&self.state);
-        let target = {
-            let fs = self.state.read().expect("MemoryHostIo lock");
-            normalize_path(&fs.cwd, path)
+        let target = loop {
+            let seq = fs.take_seq;
+            fs.take_seq = seq
+                .checked_add(1)
+                .context("Journal identity space exhausted")?;
+            let path = dir.join(format!("take-{seq:020}.take.jsonl"));
+            if !fs.has_file(&path) && !fs.dirs.contains(&path) {
+                break path;
+            }
         };
-        Ok(Box::new(MemoryJournalSink::with_on_seal(move |take| {
+        let path = target.clone();
+        let state = Arc::clone(&self.state);
+        let sink = MemoryJournalSink::with_on_seal(move |take| {
             let mut fs = state.write().expect("MemoryHostIo lock");
-            fs.ensure_parent_dirs(&target);
+            fs.prepare_write(&target, WriteMode::CreateNew)?;
+            fs.journals.insert(target.clone());
             fs.takes.insert(target, take);
             Ok(())
-        })))
+        });
+        Ok((path, Box::new(sink)))
     }
 
     fn load_take(&self, path: &Path, _recover: bool) -> Result<Take> {
@@ -958,36 +1118,31 @@ impl HostIo for MemoryHostIo {
             .with_context(|| format!("Opening take {}", path.display()))
     }
 
-    fn save_take(&self, path: &Path, take: &Take) -> Result<()> {
+    fn save_take(&self, path: &Path, take: &Take, mode: WriteMode) -> Result<()> {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = normalize_path(&fs.cwd, path);
-        fs.ensure_parent_dirs(&norm);
+        cadence_core::store::validate_take_destination(&norm)?;
+        fs.prepare_write(&norm, mode)?;
         fs.takes.insert(norm, take.clone());
         Ok(())
     }
 
-    fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize> {
+    fn prune_take_journals(&self, latest: &Path, max_keep: usize) -> Result<usize> {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let dir = normalize_path(&fs.cwd, takes_dir);
-        let mut take_files: Vec<PathBuf> = fs
-            .all_file_paths()
-            .into_iter()
-            .filter(|p| {
-                p.parent() == Some(dir.as_path())
-                    && p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.ends_with(".take.jsonl"))
-            })
-            .collect();
-        if take_files.len() <= max_keep {
-            return Ok(0);
+        let latest = normalize_path(&fs.cwd, latest);
+        ensure!(
+            fs.journals.contains(&latest),
+            "Missing sealed journal {}",
+            latest.display()
+        );
+        let expired =
+            cadence_core::store::expired_take_journals(&latest, max_keep, fs.journals.iter())?;
+        let count = expired.len();
+        for path in expired {
+            fs.journals.remove(&path);
+            fs.takes.remove(&path);
         }
-        take_files.sort();
-        let remove_count = take_files.len() - max_keep;
-        for old in take_files.into_iter().take(remove_count) {
-            fs.remove_all_at(&old);
-        }
-        Ok(remove_count)
+        Ok(count)
     }
 
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>> {
@@ -1037,6 +1192,19 @@ impl HostIo for MemoryHostIo {
         }
         None
     }
+}
+
+/// Resolve existing aliases before appending the part of a destination that
+/// does not exist yet. The same rule applies to a temporarily missing sample.
+pub(crate) fn canonical_or_pending(io: &dyn HostIo, absolute: &Path) -> PathBuf {
+    for ancestor in absolute.ancestors() {
+        if let Ok(base) = io.canonicalize(ancestor) {
+            if let Ok(tail) = absolute.strip_prefix(ancestor) {
+                return normalize_path(&base, tail);
+            }
+        }
+    }
+    absolute.to_owned()
 }
 
 fn normalize_path(cwd: &Path, path: &Path) -> PathBuf {

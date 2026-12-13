@@ -38,6 +38,7 @@ fn cadence(directory: &Path) -> Command {
         .current_dir(directory)
         .env("HOME", directory)
         .env("XDG_CONFIG_HOME", directory.join(".config"))
+        .env_remove("CADENCE_CONFIG_PATH")
         .env_remove("CADENCE_CTL_SOCK")
         .stdin(Stdio::null());
     command
@@ -92,6 +93,101 @@ fn stdio(directory: &Path, input: Vec<u8>) -> Output {
     let output = child.wait_with_output().unwrap();
     writer.join().unwrap().unwrap();
     output
+}
+
+#[test]
+fn startup_suggestions_never_overwrite_existing_projects_on_first_save() {
+    for (args, sibling) in [
+        (&[][..], "cadence-project.json"),
+        (&["--empty"], "cadence-project.json"),
+        (
+            &["--recover", "--session-dir", "session"],
+            "cadence-project.json",
+        ),
+        #[cfg(feature = "rbs")]
+        (&["--import", "music.rbs"], "music.cadence.json"),
+        #[cfg(feature = "rbs")]
+        (&["--project", "music.rbs"], "music.cadence.json"),
+    ] {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        if args.contains(&"--recover") {
+            cadence_formats::project::write_session_recovery(
+                &cadence_core::store::SessionDir::at(root.join("session")),
+                &Project::empty(),
+                &LiveFlags::default(),
+            )
+            .unwrap();
+        }
+        let sibling = root.join(sibling);
+        let source = root.join("music.rbs");
+        let input = common::minimal_rbs_bytes("Keyboard session", 130_000);
+        fs::write(&source, &input).unwrap();
+        let original = b"unrelated user file";
+        fs::write(&sibling, original).unwrap();
+        let script = root.join("first-save.jsonl");
+        write_script(
+            &script,
+            &[
+                json!({"action":{"op":"set_tempo","bpm":143.0}}),
+                json!({"keys":["Ctrl+s"]}),
+                json!({"keys":["Esc"]}),
+                json!({"keys":["Ctrl+q","s"]}),
+                json!({"keys":["Esc"]}),
+                json!({"action":{"op":"get_state"}}),
+            ],
+        );
+        let output = example_command(root)
+            .args(args)
+            .arg("--script")
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert_success(&output);
+        assert_eq!(fs::read(&sibling).unwrap(), original, "{args:?}");
+        assert_eq!(fs::read(&source).unwrap(), input, "{args:?}");
+        let replies = responses(&output);
+        assert_eq!(replies.len(), 6, "{args:?}");
+        for index in [1, 3] {
+            assert_eq!(replies[index]["mode"], "FILES", "{args:?}");
+        }
+        assert_eq!(replies[5]["mode"], "STUDIO");
+        assert_eq!(replies[5]["dirty"], true);
+        assert_eq!(replies[5]["bpm"], 143.0);
+        if args.contains(&"--recover") {
+            assert_eq!(
+                replies[5]["project"]["title"],
+                Project::empty().title.as_str()
+            );
+        }
+    }
+}
+
+#[test]
+fn startup_native_project_allows_quick_save() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("opened.json");
+    save_document(&project, &Project::empty(), &LiveFlags::default()).unwrap();
+    let script = dir.path().join("quick-save.jsonl");
+    write_script(
+        &script,
+        &[
+            json!({"action":{"op":"set_tempo","bpm":143.0}}),
+            json!({"keys":["Ctrl+s"]}),
+        ],
+    );
+    let output = example_command(dir.path())
+        .arg("--project")
+        .arg(&project)
+        .arg("--script")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    let replies = responses(&output);
+    assert_eq!(replies[1]["mode"], "STUDIO");
+    assert_eq!(replies[1]["dirty"], false);
+    assert_eq!(load_project(&project).unwrap().bpm.as_f64(), 143.0);
 }
 
 #[test]
@@ -1035,7 +1131,7 @@ fn cli_empty_honors_user_config_default_bpm_and_root_midi() {
     let out_json = dir.path().join("cli-empty.json");
     let output = cadence(dir.path())
         .env("XDG_CONFIG_HOME", &cfg_home)
-        .args(["--empty", "--check", "--output"])
+        .args(["--empty", "--sample-roots-only", "--check", "--output"])
         .arg(&out_json)
         .output()
         .unwrap();

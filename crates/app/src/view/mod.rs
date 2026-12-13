@@ -109,8 +109,8 @@ pub use midi::{
     MidiMappingRowView, MidiPadTileView,
 };
 pub use mixer::{
-    mixer_bank_scroll_window, mixer_detail_scroll_window, MixerCapacity, MixerDeckView,
-    MixerRackView, MixerRole,
+    mixer_bank_scroll_window, mixer_detail_scroll_window, visible_gain_reduction_db, MixerCapacity,
+    MixerDeckView, MixerRackView, MixerRole,
 };
 pub use orbit::{ConductorOrbitRing, ConductorOrbitView, OrbitNoteDot};
 pub use overlays::{
@@ -952,6 +952,7 @@ impl App {
             status,
             status_alert: !self.ready()
                 || self.takes().recovery_notice().is_some()
+                || self.takes().cleanup_warning().is_some()
                 || snapshot.health.overloaded
                 || snapshot.health.failed
                 || self.capture.active_fault().is_some(),

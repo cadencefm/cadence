@@ -35,6 +35,9 @@ impl App {
         self.feedback.dismissing(top);
         use crate::state::Dismissal;
         match self.overlays.dismiss() {
+            Dismissal::CancelConfirmation => {
+                return self.respond_confirm(crate::commands::ConfirmVerb::Cancel)
+            }
             Dismissal::CancelPreview => return self.cancel_active_preview_browser(),
             Dismissal::CloseBrowser => return Ok(self.close_browser()),
             Dismissal::RestoreWorkflow => {

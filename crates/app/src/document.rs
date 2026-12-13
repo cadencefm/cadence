@@ -1,8 +1,12 @@
 //! Loading, saving, committing edits and undo history.
 use super::*;
+use cadence_core::filter_patterns::CompiledFilterPattern;
 mod identity;
+mod persistence;
 pub(crate) use identity::ZoneIdentity;
 use identity::{Identities, Retirement, ZoneHistory};
+use persistence::SavePoint;
+pub use persistence::{DocumentPath, DurableDocument, PersistenceStamp};
 
 pub fn load_document_with_io(io: &dyn HostIo, path: &Path) -> Result<(Project, LiveFlags)> {
     let (project, flags) = io.load_document(path)?;
@@ -19,16 +23,6 @@ pub fn load_project_with_io(io: &dyn HostIo, path: &Path) -> Result<Project> {
     load_document_with_io(io, path).map(|(project, _)| project)
 }
 
-pub(super) fn atomic_save_with_io(
-    io: &dyn HostIo,
-    project: &Project,
-    flags: &LiveFlags,
-    path: &Path,
-) -> Result<()> {
-    project.validate()?;
-    io.save_document(path, project, flags)
-}
-
 pub(super) fn absolute_parent_with_io(io: &dyn HostIo, path: &Path) -> Result<PathBuf> {
     let parent = path
         .parent()
@@ -39,7 +33,7 @@ pub(super) fn absolute_parent_with_io(io: &dyn HostIo, path: &Path) -> Result<Pa
     } else {
         io.current_dir()?.join(parent)
     };
-    Ok(io.canonicalize(&path).unwrap_or(path))
+    Ok(crate::host_io::canonical_or_pending(io, &path))
 }
 
 use crate::live_session::{PreparedPlayback, Ride};
@@ -53,8 +47,7 @@ pub(super) struct History {
     zone_history: ZoneHistory,
     retired: Vec<Retirement>,
     asset_base: PathBuf,
-    save_path: PathBuf,
-    untitled: bool,
+    destination: DocumentPath,
     identity: u64,
     selection: Option<Selection>,
 }
@@ -157,9 +150,11 @@ pub struct Document {
     project: Project,
     flags: LiveFlags,
     compiled: ScoreWindow,
+    preview: Option<Box<AudiblePreview>>,
     revision: u64,
-    save_path: PathBuf,
-    untitled: bool,
+    persistence_stamp: crate::generation::Generation,
+    destination: DocumentPath,
+    save_point: SavePoint,
     asset_base: PathBuf,
     /// Distinguishes documents across New and Open; undo can cross them.
     identity: u64,
@@ -170,9 +165,14 @@ pub struct Document {
     undo: Vec<History>,
     redo: Vec<History>,
     coalesce_key: Option<CoalesceKey>,
-    saved: Project,
-    saved_flags: LiveFlags,
-    saved_asset_base: PathBuf,
+}
+
+/// Temporary replacement for the sounding patch. The document retains the
+/// authored graph and its compiled score for persistence, edits and history.
+struct AudiblePreview {
+    project: Project,
+    compiled: ScoreWindow,
+    original_samples: state::ResolvedSamples,
 }
 
 /// A proposed edit may need additional identities as it discovers splits or forks.
@@ -194,11 +194,29 @@ impl TransactionIds {
 pub(super) struct PreparedFlags {
     flags: LiveFlags,
     compiled: ScoreWindow,
+    preview_score: Option<Box<ScoreWindow>>,
 }
 
 impl PreparedFlags {
     pub(super) fn flags(&self) -> &LiveFlags {
         &self.flags
+    }
+}
+
+/// Read-only input to live compilation. The project and its groove bank
+/// belong to the same candidate, even while another document is audible.
+pub(crate) struct CompiledSong<'a> {
+    project: &'a Project,
+    score: &'a ScoreWindow,
+}
+
+impl CompiledSong<'_> {
+    pub(crate) fn project(&self) -> &Project {
+        self.project
+    }
+
+    pub(crate) fn grooves(&self) -> Arc<[CompiledFilterPattern]> {
+        Arc::clone(&self.score.mixer.filter_grooves)
     }
 }
 
@@ -212,7 +230,7 @@ impl Document {
     pub(super) fn new(
         project: Project,
         mut flags: LiveFlags,
-        save_path: PathBuf,
+        destination: DocumentPath,
         asset_base: PathBuf,
         filter_grooves_bank: Arc<[cadence_core::filter_patterns::CompiledFilterPattern]>,
     ) -> Result<Self> {
@@ -221,15 +239,14 @@ impl Document {
         Ok(Self {
             high_water: project.max_id(),
             identities: Identities::new(&project),
-            saved: project.clone(),
-            saved_flags: flags.clone(),
-            saved_asset_base: asset_base.clone(),
+            save_point: SavePoint::new(0, &project, &flags, &asset_base),
+            destination,
             project,
             flags,
             compiled,
             revision: 0,
-            save_path,
-            untitled: false,
+            persistence_stamp: Default::default(),
+            preview: None,
             asset_base,
             identity: 0,
             identity_high_water: 0,
@@ -242,6 +259,9 @@ impl Document {
         &mut self,
         bank: Arc<[cadence_core::filter_patterns::CompiledFilterPattern]>,
     ) {
+        if let Some(trial) = &mut self.preview {
+            trial.compiled.mixer.filter_grooves = Arc::clone(&bank);
+        }
         self.compiled.mixer.filter_grooves = bank;
     }
     pub(crate) fn filter_grooves_bank(
@@ -249,36 +269,27 @@ impl Document {
     ) -> Arc<[cadence_core::filter_patterns::CompiledFilterPattern]> {
         Arc::clone(&self.compiled.mixer.filter_grooves)
     }
+    /// Working graph for editing and playback, including an audible browser trial.
     pub fn project(&self) -> &Project {
-        &self.project
+        self.preview
+            .as_ref()
+            .map_or(&self.project, |trial| &trial.project)
     }
     pub fn flags(&self) -> &LiveFlags {
         &self.flags
     }
     pub fn compiled(&self) -> &ScoreWindow {
-        &self.compiled
+        self.preview
+            .as_ref()
+            .map_or(&self.compiled, |trial| &trial.compiled)
     }
     /// Increases with every recorded change, undo and redo.
     pub fn revision(&self) -> u64 {
         self.revision
     }
-    pub fn save_path(&self) -> &PathBuf {
-        &self.save_path
-    }
-    pub fn is_untitled(&self) -> bool {
-        self.untitled
-    }
     /// The directory relative sample paths resolve against.
     pub fn asset_base(&self) -> &PathBuf {
         &self.asset_base
-    }
-    pub fn dirty(&self) -> bool {
-        self.dirty_for(&self.project)
-    }
-    pub(super) fn dirty_for(&self, project: &Project) -> bool {
-        *project != self.saved
-            || self.flags != self.saved_flags
-            || self.asset_base != self.saved_asset_base
     }
     pub(super) fn identity(&self) -> u64 {
         self.identity
@@ -387,20 +398,24 @@ impl Document {
     fn prepare(&self, edits: &[Edit]) -> Result<PreparedEdit> {
         let mut next = self.project.clone();
         next.apply_transaction_validated(edits)?;
-        let compiled = if self.project.sound_patch_compatible(&next) {
-            next.patch_score_sound_with_grooves(
-                &self.compiled,
-                &self.flags,
-                self.filter_grooves_bank(),
-            )?
-        } else {
-            next.compile_with_grooves(&self.flags, &[], self.filter_grooves_bank())?
-        };
+        let compiled = self.compile_candidate(&next)?;
         Ok(PreparedEdit {
             retired: Retirement::for_edits(&self.project, edits),
             project: next,
             compiled,
         })
+    }
+
+    fn compile_candidate(&self, next: &Project) -> Result<ScoreWindow> {
+        if self.project.sound_patch_compatible(next) {
+            next.patch_score_sound_with_grooves(
+                &self.compiled,
+                &self.flags,
+                self.filter_grooves_bank(),
+            )
+        } else {
+            next.compile_with_grooves(&self.flags, &[], self.filter_grooves_bank())
+        }
     }
     /// Update live mute/solo flags without creating an undo entry or advancing revision.
     pub(super) fn prepare_flags(&self, flags: LiveFlags) -> Result<Option<PreparedFlags>> {
@@ -408,22 +423,33 @@ impl Document {
         if flags == self.flags {
             return Ok(None);
         }
-        let compiled = if flags.muted_lanes == self.flags.muted_lanes
-            && flags.solo_lanes == self.flags.solo_lanes
-        {
-            self.project.patch_score_sound_with_grooves(
-                &self.compiled,
-                &flags,
-                self.filter_grooves_bank(),
-            )?
-        } else {
-            self.project
-                .compile_with_grooves(&flags, &[], self.filter_grooves_bank())?
+        let render = |project: &Project, score: &ScoreWindow| {
+            if flags.muted_lanes == self.flags.muted_lanes
+                && flags.solo_lanes == self.flags.solo_lanes
+            {
+                project.patch_score_sound_with_grooves(score, &flags, self.filter_grooves_bank())
+            } else {
+                project.compile_with_grooves(&flags, &[], self.filter_grooves_bank())
+            }
         };
-        Ok(Some(PreparedFlags { flags, compiled }))
+        let compiled = render(&self.project, &self.compiled)?;
+        let preview_score = self
+            .preview
+            .as_ref()
+            .map(|trial| render(&trial.project, &trial.compiled).map(Box::new))
+            .transpose()?;
+        Ok(Some(PreparedFlags {
+            flags,
+            compiled,
+            preview_score,
+        }))
     }
 
     pub(super) fn install_flags(&mut self, prepared: PreparedFlags) {
+        self.persistence_stamp.invalidate();
+        if let (Some(trial), Some(score)) = (&mut self.preview, prepared.preview_score) {
+            trial.compiled = *score;
+        }
         self.flags = prepared.flags;
         self.compiled = prepared.compiled;
     }
@@ -471,6 +497,8 @@ impl Document {
     }
 
     fn install(&mut self, prepared: PreparedEdit, gesture: Option<CoalesceKey>) {
+        self.preview = None;
+        self.persistence_stamp.invalidate();
         self.coalesce_key = gesture;
         self.revision += 1;
         self.high_water = self.high_water.max(prepared.project.max_id());
@@ -487,95 +515,26 @@ impl Document {
     pub(super) fn break_coalesce(&mut self) {
         self.coalesce_key = None;
     }
-    /// Temporarily swap a Voice Rack's patch starting from an untouched `base` project snapshot
-    /// for non-destructive live auditioning (Preset Browser scroll preview).
-    ///
-    /// Always clones `base` (never a previously previewed project) so scrolling past a preset with
-    /// fewer zones (such as `Blank Kit`) never cascades zone-pruning into subsequent
-    /// previews or leaks into the real document. Never touches `undo`, `redo`, `saved`, `revision`,
-    /// `high_water`, or `coalesce_key`.
-    pub(super) fn preview_rack_voice_from(
-        &mut self,
-        base: &Project,
-        base_flags: &LiveFlags,
-        base_compiled: &ScoreWindow,
-        rack_id: Id,
-        voice: RackPatch,
-    ) -> Result<()> {
-        let mut next = base.clone();
-        next.apply_transaction_validated(&[Edit::UpdateRackVoice { id: rack_id, voice }])?;
-        let compiled = if &self.flags == base_flags && base.sound_patch_compatible(&next) {
-            next.patch_score_sound_with_grooves(
-                base_compiled,
-                &self.flags,
-                self.filter_grooves_bank(),
-            )?
-        } else {
-            next.compile_with_grooves(&self.flags, &[], self.filter_grooves_bank())?
-        };
-        self.project = next;
-        self.compiled = compiled;
+    /// A trial always starts from the authored graph. Its media may be replaced
+    /// by the browser, so retain the source paths before publishing the first trial.
+    pub(super) fn preview_edit(&mut self, assets: &AssetCatalogs, edit: Edit) -> Result<()> {
+        let prepared = self.prepare(&[edit])?;
+        let original_samples = self.preview.take().map_or_else(
+            || assets.resolved().clone(),
+            |previous| previous.original_samples,
+        );
+        self.preview = Some(Box::new(AudiblePreview {
+            project: prepared.project,
+            compiled: prepared.compiled,
+            original_samples,
+        }));
         Ok(())
     }
 
-    /// Temporarily switch a `Filter` effect's active groove starting from an untouched `base`
-    /// project snapshot for non-destructive live Groove Browser auditioning.
-    /// Never touches `undo`, `redo`, `saved`, `revision`, `high_water`, or `coalesce_key`.
-    pub(super) fn preview_filter_groove_from(
-        &mut self,
-        base: &Project,
-        base_flags: &LiveFlags,
-        base_compiled: &ScoreWindow,
-        device_id: Id,
-        groove_id: u8,
-    ) -> Result<()> {
-        let mut next = base.clone();
-        let mut found = false;
-        for dev in next.all_effects_mut() {
-            if dev.id == device_id {
-                if let cadence_core::mixer::EffectKind::Filter(fp) = &mut dev.kind {
-                    fp.env_node_id = None;
-                    fp.env_pattern = groove_id;
-                    found = true;
-                }
-                break;
-            }
-        }
-        ensure!(found, "Filter effect #{device_id} not found");
-        next.validate()?;
-        let compiled = if &self.flags == base_flags && base.sound_patch_compatible(&next) {
-            next.patch_score_sound_with_grooves(
-                base_compiled,
-                &self.flags,
-                self.filter_grooves_bank(),
-            )?
-        } else {
-            next.compile_with_grooves(&self.flags, &[], self.filter_grooves_bank())?
-        };
-        self.project = next;
-        self.compiled = compiled;
-        Ok(())
+    pub(super) fn clear_preview(&mut self) {
+        self.preview = None;
     }
 
-    /// Restore the exact pre-preview `Project` verbatim (reusing `base_compiled` when live
-    /// mute/solo flags are unchanged, or recompiling under current flags otherwise) without
-    /// touching `undo`, `redo`, `saved`, `revision`, `high_water`, or `coalesce_key`.
-    pub(super) fn restore_preview_snapshot(
-        &mut self,
-        project: Project,
-        base_flags: &LiveFlags,
-        base_compiled: ScoreWindow,
-    ) -> Result<()> {
-        let mut compiled = if &self.flags == base_flags {
-            base_compiled
-        } else {
-            project.compile_with_grooves(&self.flags, &[], self.filter_grooves_bank())?
-        };
-        compiled.mixer.filter_grooves = self.filter_grooves_bank();
-        self.project = project;
-        self.compiled = compiled;
-        Ok(())
-    }
     /// Snapshot the current project as an undo entry and clear redo.
     fn push_undo(&mut self, selection: Option<Selection>) {
         if self.undo.len() >= HISTORY_LIMIT {
@@ -590,19 +549,18 @@ impl Document {
             HistoryStep::Redo => self.redo.last(),
         }
     }
-    fn prepare_history(&self, entry: &History) -> Result<PreparedFlags> {
+    fn prepare_history(
+        &self,
+        entry: &History,
+        grooves: Arc<[CompiledFilterPattern]>,
+    ) -> Result<PreparedFlags> {
         let boundary = entry.identity != self.identity;
-        let mut flags = if boundary {
+        let flags = if boundary {
             entry.boundary_flags.clone()
         } else {
             self.flags.clone()
         };
-        entry.project.prune_flags(&mut flags);
-        let compiled =
-            entry
-                .project
-                .compile_with_grooves(&flags, &[], self.filter_grooves_bank())?;
-        Ok(PreparedFlags { flags, compiled })
+        Self::prepare_snapshot(&entry.project, flags, grooves)
     }
 
     fn apply_step(
@@ -630,21 +588,31 @@ impl Document {
         let restored_selection = entry.selection;
         self.high_water = self.high_water.max(entry.project.max_id());
 
+        self.preview = None;
         self.project = entry.project;
         self.install_flags(prepared);
         self.asset_base = entry.asset_base;
-        self.save_path = entry.save_path;
-        self.untitled = entry.untitled;
+        if entry.identity != self.identity {
+            self.destination = entry.destination;
+        }
         self.identity = entry.identity;
         self.revision += 1;
         Ok(restored_selection)
     }
 
-    fn prepare_snapshot(&self, project: &Project, mut flags: LiveFlags) -> Result<PreparedFlags> {
+    fn prepare_snapshot(
+        project: &Project,
+        mut flags: LiveFlags,
+        grooves: Arc<[CompiledFilterPattern]>,
+    ) -> Result<PreparedFlags> {
         project.validate()?;
         project.prune_flags(&mut flags);
-        let compiled = project.compile_with_grooves(&flags, &[], self.filter_grooves_bank())?;
-        Ok(PreparedFlags { flags, compiled })
+        let compiled = project.compile_with_grooves(&flags, &[], grooves)?;
+        Ok(PreparedFlags {
+            flags,
+            compiled,
+            preview_score: None,
+        })
     }
 
     fn install_snapshot(&mut self, project: Project, prepared: PreparedFlags, identity: u64) {
@@ -669,39 +637,30 @@ impl Document {
             .context("Project identity exhausted")
     }
 
+    fn install_recovery(&mut self, project: Project, prepared: PreparedFlags) {
+        self.install_snapshot(project, prepared, self.identity);
+        // Session recovery can refer to a different song after New, Open or
+        // Save As. The launch path alone cannot authorize replacing that file.
+        self.destination = DocumentPath::Suggested(self.save_path().clone());
+    }
+
     fn adopt(
         &mut self,
         project: Project,
         prepared: PreparedFlags,
         identity: u64,
         base: PathBuf,
-        path: PathBuf,
-        is_new: bool,
+        destination: DocumentPath,
     ) {
         self.install_snapshot(project, prepared, identity);
         self.asset_base = base;
-        self.save_path = path;
-        self.untitled = is_new;
+        if matches!(destination, DocumentPath::Opened(_)) {
+            self.save_point =
+                SavePoint::new(identity, &self.project, &self.flags, &self.asset_base);
+        }
+        self.destination = destination;
         self.identity_high_water = identity;
         self.identity = identity;
-        if !is_new {
-            self.mark_saved();
-        }
-    }
-    /// Record that the project on disk now matches at `path` / `asset_base`, updating
-    /// in-memory relativized sample locators when saving to a new directory.
-    pub(super) fn record_saved_at(&mut self, project: Project, asset_base: PathBuf, path: PathBuf) {
-        self.project = project;
-        self.asset_base = asset_base;
-        self.save_path = path;
-        self.mark_saved();
-    }
-    /// Record that the project on disk now matches, at `path` if given.
-    fn mark_saved(&mut self) {
-        self.saved = self.project.clone();
-        self.saved_flags = self.flags.clone();
-        self.saved_asset_base = self.asset_base.clone();
-        self.untitled = false;
     }
     fn snapshot(&self, selection: Option<Selection>) -> History {
         History {
@@ -710,8 +669,7 @@ impl Document {
             zone_history: self.identities.history.clone(),
             retired: Vec::new(),
             asset_base: self.asset_base.clone(),
-            save_path: self.save_path.clone(),
-            untitled: self.untitled,
+            destination: self.destination.clone(),
             identity: self.identity,
             selection,
         }
@@ -851,73 +809,6 @@ impl CoalesceKey {
 }
 
 impl App {
-    pub(crate) fn relativize_sample_locator(
-        &self,
-        sample_key: cadence_core::rack::ModuleSampleKey,
-        locator: &str,
-        parent: &Path,
-    ) -> Option<String> {
-        let candidate = Path::new(locator);
-        let resolved = match self.overlays.preview_document(&self.doc) {
-            Some(base) => base.samples.get(&sample_key).cloned(),
-            None => self
-                .rack_sample(sample_key)
-                .map(|s| s.resolved_path.clone()),
-        }
-        .or_else(|| self.resolve_library_sample_path(locator))
-        .or_else(|| {
-            if locator.starts_with("./") || locator.starts_with("../") {
-                Some(self.doc.asset_base().join(candidate))
-            } else {
-                None
-            }
-        })?;
-        let resolved = self.io.canonicalize(&resolved).unwrap_or(resolved);
-        let explicit_relative = locator.starts_with("./") || locator.starts_with("../");
-        if let Ok(relative) = resolved.strip_prefix(parent) {
-            Some(format!(
-                "./{}",
-                relative.to_string_lossy().replace('\\', "/")
-            ))
-        } else if !explicit_relative {
-            if let Some(label) = self.assets.sample_label(&resolved) {
-                Some(label)
-            } else {
-                relative_path(parent, &resolved)
-            }
-        } else {
-            relative_path(parent, &resolved)
-        }
-    }
-
-    pub(crate) fn build_saved_project(&self, parent: &Path) -> Project {
-        let mut saved = self
-            .overlays
-            .preview_document(&self.doc)
-            .map_or_else(|| self.doc.project(), |base| &base.project)
-            .clone();
-        for rack in saved.voice_racks_mut() {
-            let rack_id = rack.id;
-            let Some(patch) = rack.voice_patch_mut() else {
-                continue;
-            };
-            for (zone_id, mod_id, smp) in patch.sampler_modules_mut() {
-                if let Some(locator) = smp.path.as_deref() {
-                    let key = module_sample_key(rack_id, zone_id, mod_id);
-                    if let Some(next) = self.relativize_sample_locator(key, locator, parent) {
-                        smp.path = Some(next);
-                    }
-                }
-            }
-        }
-        saved
-    }
-
-    pub fn save_project(&self, path: &Path) -> Result<()> {
-        let parent = absolute_parent_with_io(self.io.as_ref(), path)?;
-        let saved = self.build_saved_project(&parent);
-        atomic_save_with_io(self.io.as_ref(), &saved, self.doc.flags(), path)
-    }
     pub(crate) fn commit_material_edit(&mut self, edit: Edit) -> Result<Outcome> {
         let label = self.describe_edit(&edit);
         self.commit_material(vec![edit], label)
@@ -1602,9 +1493,17 @@ impl App {
             self.feedback.show(label);
             return Ok(out);
         }
-        let live =
-            self.session
-                .prepare_song(&self.doc, next, edits, live_boundary, &label, rides)?;
+        let live = self.session.prepare_song(
+            &self.doc,
+            CompiledSong {
+                project: next,
+                score: &prepared.compiled,
+            },
+            edits,
+            live_boundary,
+            &label,
+            rides,
+        )?;
         if suspend {
             self.suspend_follow();
         }
@@ -1667,15 +1566,12 @@ impl App {
     fn reset_session_for_document(
         &mut self,
         live: PreparedPlayback,
-        invalidate_cache: bool,
+        incoming: state::ProjectCatalogs,
     ) -> Outcome {
         self.session.reset_document_context(live);
         self.workspace.reset_for_document(self.doc.project());
         self.end_pointer_drag();
-        self.refresh_catalogs(state::CatalogRefresh::Project);
-        if invalidate_cache {
-            self.assets.invalidate_samples();
-        }
+        self.assets.install_project(self.io.as_ref(), incoming);
         self.sync_loaded_samples();
         self.dismiss_transient_modals();
         self.input.reset_document_context();
@@ -1705,23 +1601,45 @@ impl App {
         };
         let boundary = entry.identity() != self.doc.identity();
         let base_changed = entry.asset_base != *self.doc.asset_base();
-        let score = self.doc.prepare_history(entry)?;
+        let discover = || {
+            self.assets.preset_search().discover(
+                self.io.as_ref(),
+                entry.destination.path(),
+                &entry.asset_base,
+                self.config(),
+            )
+        };
         let selection = self.workspace.selection();
         let mut out = if boundary {
-            let live =
-                self.session
-                    .prepare_new_document(&self.doc, entry.project(), score.flags())?;
+            let catalogs = discover();
+            let score = self.doc.prepare_history(entry, catalogs.compiled_bank())?;
+            let live = self.session.prepare_new_document(
+                CompiledSong {
+                    project: entry.project(),
+                    score: &score.compiled,
+                },
+                score.flags(),
+            )?;
             let cancel = self.finish_document_capture()?;
             self.doc.apply_step(step, selection, score)?;
-            let mut out = self.reset_session_for_document(live, false);
+            let mut out = self.reset_session_for_document(live, catalogs);
             out.merge(cancel);
             out
         } else {
+            let incoming = base_changed.then(discover);
+            let bank = incoming.as_ref().map_or_else(
+                || self.doc.filter_grooves_bank(),
+                state::ProjectCatalogs::compiled_bank,
+            );
+            let score = self.doc.prepare_history(entry, bank)?;
             let previous = self.doc.project().clone();
             let edits = cadence_core::take::diff_project_edits(&previous, entry.project());
             let live = self.session.prepare_song(
                 &self.doc,
-                entry.project(),
+                CompiledSong {
+                    project: entry.project(),
+                    score: &score.compiled,
+                },
                 edits,
                 None,
                 "Undo/redo",
@@ -1733,8 +1651,8 @@ impl App {
             if follow::material_changed(&previous, self.doc.project()) {
                 self.suspend_follow();
             }
-            if base_changed {
-                self.refresh_catalogs(state::CatalogRefresh::Project);
+            if let Some(catalogs) = incoming {
+                self.assets.install_project(self.io.as_ref(), catalogs);
             }
             let samples_changed =
                 base_changed || sample_bindings_changed(&previous, self.doc.project());
@@ -1771,14 +1689,14 @@ impl App {
 
     /// Save the previous document for undo only after both scores are ready.
     pub fn restore_recovered_snapshot(&mut self, project: Project, flags: LiveFlags) -> Result<()> {
-        let prepared = self.doc.prepare_snapshot(&project, flags)?;
+        let prepared = Document::prepare_snapshot(&project, flags, self.doc.filter_grooves_bank())?;
         let live = self
             .session
             .prepare_recovery(&self.doc, &project, prepared.flags())?;
         self.workspace
             .rebind_materials(self.doc.project(), &project);
-        self.doc
-            .install_snapshot(project, prepared, self.doc.identity());
+        self.doc.install_recovery(project, prepared);
+        self.dismiss_transient_modals();
         self.session.publish(live);
         self.session.end_growth();
         self.session.clear_staging();
@@ -1805,19 +1723,24 @@ impl App {
         &mut self,
         project: Project,
         flags: LiveFlags,
-        base: PathBuf,
-        path: PathBuf,
-        is_new: bool,
+        catalogs: state::ProjectCatalogs,
+        destination: DocumentPath,
     ) -> Result<Outcome> {
+        let base = catalogs.base().to_owned();
         let identity = self.doc.next_identity()?;
-        let prepared = self.doc.prepare_snapshot(&project, flags)?;
-        let live = self
-            .session
-            .prepare_new_document(&self.doc, &project, prepared.flags())?;
+        let prepared = Document::prepare_snapshot(&project, flags, catalogs.compiled_bank())?;
+        let live = self.session.prepare_new_document(
+            CompiledSong {
+                project: &project,
+                score: &prepared.compiled,
+            },
+            prepared.flags(),
+        )?;
         let cancel = self.finish_document_capture()?;
+        let is_new = matches!(destination, DocumentPath::Suggested(_));
         self.doc
-            .adopt(project, prepared, identity, base, path, is_new);
-        let mut out = self.reset_session_for_document(live, true);
+            .adopt(project, prepared, identity, base, destination);
+        let mut out = self.reset_session_for_document(live, catalogs);
         out.merge(cancel);
         self.feedback.show(
             if is_new {

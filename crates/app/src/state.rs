@@ -1,7 +1,10 @@
 //! Cohesive state sub-structs, workspace modality, and unified [`OverlayStack`] owned by [`App`].
 mod assets;
-pub use assets::AssetCatalogs;
-pub(crate) use assets::{CatalogRefresh, SampleIntent, SampleRequest, ZoneSamples};
+pub use assets::{AssetCatalogs, SampleRoots};
+pub(crate) use assets::{
+    CatalogRefresh, PresetSearch, ProjectCatalogs, ResolvedSamples, SampleIntent, SampleRequest,
+    ZoneSamples,
+};
 mod overlay_identity;
 use crate::generation::Generation;
 pub use overlay_identity::OverlayStamp;
@@ -13,11 +16,9 @@ pub use settings::SettingsUiState;
 pub(crate) use settings::{SettingsAction, SettingsCoreRow, SettingsDirKind, SettingsRowTarget};
 
 use crate::{
-    browser, file_hub, groove_browser, overrides, palette, picker, preset_browser, radial,
-    song_props, value_editor, ConfirmAction, Navigation, PropertySheet, WorkflowDraft,
+    browser, file_hub, groove_browser, palette, picker, preset_browser, radial, song_props,
+    value_editor, ConfirmAction, Navigation, PropertySheet, WorkflowDraft,
 };
-use std::cell::RefCell;
-use std::path::PathBuf;
 
 /// Minimum and maximum vertical row-height zoom for the Arrange deck.
 pub const ARRANGE_V_ZOOM_MIN: f32 = 0.5;
@@ -121,7 +122,6 @@ pub(crate) struct OverlayStack {
     stack: Vec<ActiveOverlay>,
     rows: Generation,
     keyboard_session: Generation,
-    pending_confirm: Option<ConfirmAction>,
     settings: SettingsUiState,
     help: HelpUiState,
     inspection: crate::view::InspectionViewport,
@@ -160,6 +160,7 @@ macro_rules! boxed_overlay {
 /// An overlay can finish locally or require a coordinated session operation.
 pub(crate) enum Dismissal {
     Done,
+    CancelConfirmation,
     CancelPreview,
     CloseBrowser,
     RestoreWorkflow,
@@ -186,7 +187,7 @@ impl OverlayStack {
                 self.close_radial();
                 return Dismissal::RestorePrompt;
             }
-            Some(FileHub(_)) => self.clear_pending_confirm(),
+            Some(FileHub(_)) => {}
             Some(Card {
                 kind: OverlayCard::Help,
                 ..
@@ -196,7 +197,8 @@ impl OverlayStack {
             Some(Settings) => {
                 self.settings.clear_editing();
             }
-            Some(Confirm(_) | ArrangementInspect) => {
+            Some(Confirm(_)) => return Dismissal::CancelConfirmation,
+            Some(ArrangementInspect) => {
                 self.pop();
                 return Dismissal::ReleaseNotes;
             }
@@ -236,9 +238,7 @@ impl OverlayStack {
     }
 
     pub(crate) fn close_file_hub(&mut self) {
-        if self.take_file_hub().is_some() {
-            self.clear_pending_confirm();
-        }
+        self.take_file_hub();
     }
 
     pub(crate) fn help(&self) -> &HelpUiState {
@@ -334,20 +334,6 @@ impl OverlayStack {
     }
 
     #[inline]
-    pub(crate) fn set_pending_confirm(&mut self, action: ConfirmAction) {
-        self.pending_confirm = Some(action);
-    }
-
-    #[inline]
-    pub(crate) fn take_pending_confirm(&mut self) -> Option<ConfirmAction> {
-        self.pending_confirm.take()
-    }
-
-    #[inline]
-    pub(crate) fn clear_pending_confirm(&mut self) {
-        self.pending_confirm = None;
-    }
-    #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.stack.is_empty()
     }
@@ -386,7 +372,6 @@ impl OverlayStack {
     pub(crate) fn clear(&mut self) {
         self.rows.invalidate();
         self.stack.clear();
-        self.clear_pending_confirm();
         self.settings.clear_editing();
         self.help.clear_search();
     }
@@ -483,23 +468,6 @@ impl OverlayStack {
             .rposition(ActiveOverlay::has_project_preview)?;
         self.rows.invalidate();
         Some(self.stack.remove(index))
-    }
-
-    /// The committed document and sample paths remain the persistence source
-    /// while auditioning a replacement, even under a nested overlay.
-    pub(crate) fn preview_document(
-        &self,
-        doc: &crate::Document,
-    ) -> Option<&crate::preview_browser::PreviewDocument> {
-        self.stack.iter().rev().find_map(|overlay| match overlay {
-            ActiveOverlay::PresetBrowser(pb) => {
-                Some(&pb.session.checked_original(doc).ok()?.document)
-            }
-            ActiveOverlay::GrooveBrowser(gb) => {
-                Some(&gb.session.checked_original(doc).ok()?.document)
-            }
-            _ => None,
-        })
     }
 
     pub(crate) fn confirm(&self) -> Option<&ConfirmAction> {
@@ -619,290 +587,6 @@ impl OverlayStack {
             ActiveOverlay::Search { query, origin } => Some((query, origin)),
             _ => None,
         }
-    }
-}
-
-/// Cached per-bar take summary data (independent of `cursor_bar` and `mark_range`)
-/// so 60 Hz Take deck projections skip `Take::clone()` and `Take::states()` replays.
-#[derive(Clone, Debug)]
-pub(crate) struct CachedTakeBar {
-    pub take_bar: usize,
-    pub song_bar: Option<usize>,
-    pub in_loop: bool,
-    pub overrides: Vec<(usize, String)>,
-    pub edited: bool,
-    pub muted_lanes: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TakeSummaryCacheKey {
-    pub take_generation: u64,
-    pub event_count: usize,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct TakeSummaryCache {
-    pub key: TakeSummaryCacheKey,
-    pub valid_through: u64,
-    pub review_error: Option<String>,
-    pub title: String,
-    pub bars: Vec<CachedTakeBar>,
-    pub events: Vec<crate::view::TakeEventMarker>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TakeRetention {
-    /// A rolling capture or an automatically kept session journal.
-    Unkept,
-    Saved,
-    /// Persistence failed. Only a successful explicit save or discard releases this take.
-    NeedsRecovery,
-}
-
-/// Session take recording, range-marking, disk journal paths, and active growing-keeps state.
-pub struct TakeSession {
-    pub cursor_bar: usize,
-    /// Decoupled horizontal bar-card scroll offset (`None` follows `cursor_bar`).
-    pub bar_scroll_offset: Option<usize>,
-    pub mark_start: Option<usize>,
-    pub mark_end: Option<usize>,
-    /// The first bar of a Shift-selection stays fixed when the cursor crosses it.
-    pub visual_anchor: Option<usize>,
-    /// Explicit take recording arm flag (initialized from `config.auto_record_takes`, default `false`).
-    pub armed: bool,
-    active_retention: TakeRetention,
-    last_retention: TakeRetention,
-    pub(crate) active: Option<cadence_core::take::TakeJournal>,
-    pub(crate) last: Option<cadence_core::take::Take>,
-    pub(crate) last_sealed_path: Option<PathBuf>,
-    pub(crate) session_dir: Option<PathBuf>,
-    pub(crate) growing_keeps: overrides::GrowingKeeps,
-    pub(crate) generation: u64,
-    pub(crate) summary_cache: RefCell<Option<TakeSummaryCache>>,
-}
-
-impl TakeSession {
-    pub(crate) fn new(armed: bool) -> Self {
-        Self {
-            cursor_bar: 0,
-            bar_scroll_offset: None,
-            mark_start: None,
-            mark_end: None,
-            visual_anchor: None,
-            armed,
-            active_retention: TakeRetention::Unkept,
-            last_retention: TakeRetention::Unkept,
-            active: None,
-            last: None,
-            last_sealed_path: None,
-            session_dir: None,
-            growing_keeps: Default::default(),
-            generation: 0,
-            summary_cache: RefCell::new(None),
-        }
-    }
-
-    pub(crate) fn clear_marks(&mut self) {
-        self.visual_anchor = None;
-        self.mark_start = None;
-        self.mark_end = None;
-    }
-
-    pub(crate) fn move_cursor(&mut self, bar: usize) {
-        self.cursor_bar = bar;
-        if let Some(anchor) = self.visual_anchor {
-            self.mark_start = Some(anchor.min(bar));
-            self.mark_end = Some(anchor.max(bar));
-        }
-    }
-
-    pub(crate) fn select_bar(&mut self, bar: usize, extend: bool, total: usize) {
-        let Some(last) = total.checked_sub(1) else {
-            return;
-        };
-        if extend {
-            let anchor = self
-                .visual_anchor
-                .or(self.mark_start)
-                .unwrap_or(self.cursor_bar);
-            self.visual_anchor = Some(anchor.min(last));
-        } else {
-            self.clear_marks();
-        }
-        self.move_cursor(bar.min(last));
-    }
-
-    pub(crate) fn select_range(
-        &mut self,
-        start: usize,
-        end: usize,
-        total: usize,
-    ) -> Option<(usize, usize)> {
-        let last = total.checked_sub(1)?;
-        let first = start.min(end).min(last);
-        let last = start.max(end).min(last);
-        self.visual_anchor = None;
-        self.mark_start = Some(first);
-        self.mark_end = Some(last);
-        self.cursor_bar = last;
-        Some((first, last))
-    }
-
-    fn bump_generation(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        self.summary_cache.get_mut().take();
-    }
-
-    fn retention(&self) -> TakeRetention {
-        if self.active.is_some() {
-            self.active_retention
-        } else {
-            self.last_retention
-        }
-    }
-
-    pub(crate) fn recovery_notice(&self) -> Option<&'static str> {
-        (self.retention() == TakeRetention::NeedsRecovery)
-            .then_some("Take write failed · use Save Take to retry or discard the take")
-    }
-
-    /// A failed write must be resolved before leaving or recording over this performance.
-    pub fn require_saved_recovery(&self) -> anyhow::Result<()> {
-        if let Some(message) = self.recovery_notice() {
-            anyhow::bail!(message);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn event_count(&self) -> Option<usize> {
-        match &self.active {
-            Some(journal) => Some(journal.len()),
-            None => self.last.as_ref().map(|take| take.events.len()),
-        }
-    }
-
-    /// A failed write protects even a performance with no changes.
-    pub(crate) fn needs_confirmation(&self) -> bool {
-        match self.retention() {
-            TakeRetention::Saved => false,
-            TakeRetention::NeedsRecovery => true,
-            TakeRetention::Unkept => self.event_count().is_some_and(|count| count > 0),
-        }
-    }
-
-    pub(crate) fn record(&mut self, landed: &[cadence_core::live::Landed]) {
-        let Some(journal) = &mut self.active else {
-            return;
-        };
-        let before = journal.len();
-        journal.record(landed);
-        if journal.len() != before && self.active_retention == TakeRetention::Saved {
-            self.active_retention = TakeRetention::Unkept;
-        }
-    }
-
-    pub(crate) fn has_material(&self) -> bool {
-        self.active.is_some() || self.last.is_some()
-    }
-
-    pub(crate) fn snapshot(&self, next_step: u64) -> Option<cadence_core::take::Take> {
-        match &self.active {
-            Some(journal) => Some(journal.snapshot(next_step)),
-            None => self.last.clone(),
-        }
-    }
-
-    pub(crate) fn save(
-        &mut self,
-        io: &dyn crate::HostIo,
-        path: &std::path::Path,
-        next_step: u64,
-    ) -> anyhow::Result<cadence_core::take::Take> {
-        use anyhow::Context;
-        let take = self
-            .snapshot(next_step)
-            .context("No take has been recorded yet")?;
-        let retention = if self.active.is_some() {
-            &mut self.active_retention
-        } else {
-            &mut self.last_retention
-        };
-        if let Err(error) = io.save_take(path, &take) {
-            if *retention != TakeRetention::Saved {
-                *retention = TakeRetention::NeedsRecovery;
-            }
-            return Err(error.context("Could not save take · use Save Take to retry"));
-        }
-        *retention = TakeRetention::Saved;
-        Ok(take)
-    }
-
-    pub(crate) fn start_recording(&mut self, journal: cadence_core::take::TakeJournal) {
-        self.active = Some(journal);
-        self.active_retention = TakeRetention::Unkept;
-        self.bump_generation();
-    }
-
-    /// Return whether a journal was sealed. A failed sink still hands its complete
-    /// performance to the Take deck, without publishing the partial file as sealed.
-    pub(crate) fn finish_recording(&mut self, end_step: u64) -> anyhow::Result<bool> {
-        use cadence_core::take::TakeSealError;
-        let Some(journal) = self.active.take() else {
-            return Ok(false);
-        };
-        self.bump_generation();
-        let path = journal.path.clone();
-        match journal.seal(end_step) {
-            Ok(None) => Ok(false),
-            Ok(Some(take)) => {
-                self.last = Some(take);
-                self.last_sealed_path = path;
-                self.last_retention = self.active_retention;
-                Ok(true)
-            }
-            Err(TakeSealError::Write { source, take }) => {
-                self.last = Some(*take);
-                self.last_sealed_path = None;
-                self.last_retention = TakeRetention::NeedsRecovery;
-                Err(source.context("Take retained in memory · use Save Take to retry"))
-            }
-            Err(TakeSealError::Discard(error)) => Err(error.context("Discarding empty take")),
-        }
-    }
-
-    pub(crate) fn load(&mut self, take: cadence_core::take::Take, path: Option<PathBuf>) {
-        self.last = Some(take);
-        self.last_sealed_path = path;
-        self.last_retention = TakeRetention::Saved;
-        self.cursor_bar = 0;
-        self.clear_marks();
-        self.bump_generation();
-    }
-
-    pub(crate) fn discard(&mut self, io: &dyn crate::HostIo, playing: bool) -> bool {
-        let had_active = self.active.is_some();
-        let had_last = self.last.is_some();
-        let active = self.active.take().and_then(|journal| journal.path);
-        let sealed = self
-            .last_sealed_path
-            .take()
-            .filter(|_| self.last_retention != TakeRetention::Saved);
-        if let Some(dir) = &self.session_dir {
-            for path in active.iter().chain(sealed.iter()) {
-                if path.starts_with(dir) {
-                    let _ = io.remove_file(path);
-                }
-            }
-        }
-        self.last = None;
-        self.last_retention = TakeRetention::Unkept;
-        self.cursor_bar = 0;
-        self.clear_marks();
-        if had_active && playing {
-            self.armed = false;
-        }
-        self.bump_generation();
-        had_active || had_last
     }
 }
 

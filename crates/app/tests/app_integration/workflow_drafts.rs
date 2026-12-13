@@ -618,7 +618,7 @@ fn unified_sound_choice_and_rack_template_creation() {
     let mut app = App::with_host_io(
         Project::empty(),
         cadence_core::mixer::LiveFlags::default(),
-        save_path,
+        cadence_app::DocumentPath::Opened(save_path),
         lib,
         crate::common::test_os_host_io(),
     )

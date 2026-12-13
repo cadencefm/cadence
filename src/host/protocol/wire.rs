@@ -3095,19 +3095,6 @@ impl TryFrom<ActionDto> for Action {
     }
 }
 
-/// Wire JSON single-action request envelope (`{ id, expected_revision, compact, action }`).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RequestDto {
-    #[serde(default)]
-    pub id: Option<serde_json::Value>,
-    #[serde(default)]
-    pub expected_revision: Option<u64>,
-    #[serde(default)]
-    pub compact: bool,
-    pub action: ActionDto,
-}
-
 /// Parse a wire JSON [`Action`] string through [`ActionDto`].
 pub fn parse_action_json(json: &str) -> Result<Action> {
     let dto: ActionDto = serde_json::from_str(json)?;
@@ -3462,6 +3449,8 @@ mod tests {
 
     #[test]
     fn wire_request_parses_placed_lane_wrap_and_omitted_voice_defaults() {
+        use crate::host::protocol::HostRequest;
+
         let omitted = parse_action_json(
             r#"{
                 "op": "placed_lane",
@@ -3489,7 +3478,7 @@ mod tests {
             } if voice == VoiceSlots::default()
         ));
 
-        let req_rack: RequestDto = serde_json::from_str(
+        let req_rack: HostRequest = serde_json::from_str(
             r#"{"id":"p","action":{"op":"placed_lane","name":"Clap",
                 "sound":{"rack":5},
                 "length_steps":1,
@@ -3498,25 +3487,25 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            Action::try_from(req_rack.action).unwrap(),
-            Action::PlacedLane {
+            req_rack.action,
+            Some(Action::PlacedLane {
                 sound: PlacedSound::Rack(5),
                 ..
-            }
+            })
         ));
 
-        let req_wrap: RequestDto = serde_json::from_str(
+        let req_wrap: HostRequest = serde_json::from_str(
             r#"{"id":"w","action":{"op":"wrap","site":{"node":12},
                 "transform":{"op":"chance","probability":0.5,"seed":7}}}"#,
         )
         .unwrap();
         assert!(matches!(
-            Action::try_from(req_wrap.action).unwrap(),
-            Action::Wrap {
+            req_wrap.action,
+            Some(Action::Wrap {
                 site: ChainSite::Node(12),
                 transform: TransformOp::Chance { seed: 7, .. },
                 ..
-            }
+            })
         ));
     }
 

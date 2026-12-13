@@ -29,7 +29,7 @@ pub(crate) struct ShortcutIndex {
 
 #[derive(Clone, Copy)]
 enum Sheet {
-    Confirm,
+    Confirm(crate::confirmation::Choices),
     Help,
     Inspector(OverlayCard),
     Settings,
@@ -45,7 +45,7 @@ impl App {
             None
         } else {
             match self.overlays.top() {
-                Some(ActiveOverlay::Confirm(_)) => Some(Sheet::Confirm),
+                Some(ActiveOverlay::Confirm(_)) => self.confirm_choices().map(Sheet::Confirm),
                 Some(ActiveOverlay::Card {
                     kind: OverlayCard::Help,
                     ..
@@ -186,9 +186,10 @@ impl ShortcutHint for HelpVerb {
 
 impl ShortcutHint for ConfirmVerb {
     fn lookup(self, index: &ShortcutIndex) -> Option<String> {
-        let Sheet::Confirm = index.modal? else {
+        let Sheet::Confirm(choices) = index.modal? else {
             return None;
         };
+        choices.label(self)?;
         modal_hint(bindings::CONFIRM_BINDINGS, (), self)
     }
 }

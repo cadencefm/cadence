@@ -163,26 +163,19 @@ impl App {
 
         match responder {
             ResponderId::Confirm => {
-                let Some(action) = self.overlays.confirm().cloned() else {
+                if !self.in_confirm_mode() {
                     return ResponderDecision::Pass;
-                };
-                if key
-                    .modifiers
-                    .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
-                {
-                    return ResponderDecision::Consumed(Ok(Outcome::default()));
                 }
-                if matches!(
-                    key.code,
-                    crate::commands::dialog::CANCEL | KeyCode::Char('n')
-                ) {
-                    if key.kind != KeyEventKind::Repeat {
-                        self.overlays.take_confirm();
-                        self.feedback.show("Cancelled".into());
-                    }
-                    return ResponderDecision::Consumed(Ok(self.release_held()));
-                }
-                ResponderDecision::Consumed(self.handle_confirm_overlay(action, key))
+                let action = crate::commands::resolve_confirm_binding(key.code)
+                    .filter(|binding| key.kind != KeyEventKind::Repeat || binding.repeatable)
+                    .filter(|_| {
+                        !key.modifiers
+                            .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
+                    });
+                ResponderDecision::Consumed(match action {
+                    Some(binding) => self.respond_confirm(binding.verb),
+                    None => Ok(Outcome::default()),
+                })
             }
 
             ResponderId::ValueEntry => {

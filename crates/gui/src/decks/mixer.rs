@@ -1523,6 +1523,7 @@ fn draw_strip(
 
     // Reserve a dedicated non-overlapping row for the live Compressor/Limiter GR badge when present.
     let has_gr = ch.gr_tag.is_some();
+    let reduction = GrMeter::new(ch.gr_db, ch.gr_hold_db).orientation(MeterOrientation::Vertical);
     let (meters_region, gr_badge_rect) = if has_gr && meter_fader_area.h >= 68.0 {
         let (top, bot) = meter_fader_area.split_bottom(17.0);
         (top, Some(bot))
@@ -1758,30 +1759,15 @@ fn draw_strip(
         }
         // Studio vertical dynamics GrMeter (0..-24 dB) + peak-hold tick.
         if show_gr_bar {
-            GrMeter::new(ch.gr_db, ch.gr_hold_db)
-                .orientation(MeterOrientation::Vertical)
-                .show_readout(false)
-                .draw(dl, Rect::new(gr_x, mf.y, gr_col_w, meter_span_h), theme);
+            reduction.draw(dl, Rect::new(gr_x, mf.y, gr_col_w, meter_span_h), theme);
         }
     }
 
     // Compact live GR readout pill (sits cleanly above trim dB readout, never colliding).
     if let (Some(tag), Some(gr_area)) = (ch.gr_tag, gr_badge_rect) {
-        let active_gr = ch.gr_db > 0.05 || ch.gr_hold_db > 0.05;
-        let gr_text = if ch.gr_db > 0.05 {
-            format!("{tag} -{:.1}", ch.gr_db)
-        } else if ch.gr_hold_db > 0.05 {
-            format!("{tag} -{:.1}", ch.gr_hold_db)
-        } else {
-            format!("{tag} 0.0")
-        };
-        let gr_col = if ch.gr_db >= 6.0 || ch.gr_hold_db >= 9.0 {
-            theme.meter.clip
-        } else if active_gr {
-            theme.meter.gr
-        } else {
-            theme.text.muted
-        };
+        let active_gr = reduction.active();
+        let gr_text = reduction.compact_readout(tag);
+        let gr_col = reduction.readout_color(theme);
         let pill_w = (gr_area.w - 4.0).clamp(48.0, 116.0).min(gr_area.w);
         let pill = Rect::new(
             gr_area.x + (gr_area.w - pill_w) * 0.5,

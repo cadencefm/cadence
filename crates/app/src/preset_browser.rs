@@ -357,7 +357,7 @@ impl App {
         let rack_name = rack.name.clone();
         let original_patch = voice.clone();
         let session = ProjectPreview::capture(
-            self,
+            &self.doc,
             OriginalPresetState {
                 patch: original_patch.clone(),
                 rack_ui: self.workspace.rack_checkpoint(rack_id),
@@ -447,7 +447,7 @@ impl App {
             return Ok(Outcome::default());
         };
         let base = session.checked_original(&self.doc)?;
-        let original_patch = &base.state.patch;
+        let original_patch = &base.patch;
         let (target_name, target_patch) = match chosen {
             Some((name, patch)) => (Some(name), patch),
             None => (None, original_patch.clone()),
@@ -458,12 +458,12 @@ impl App {
         let preview_res = if is_original {
             session.restore_into(&mut self.doc)
         } else {
-            self.doc.preview_rack_voice_from(
-                &base.document.project,
-                &base.document.flags,
-                &base.document.compiled,
-                rack_id,
-                target_patch.clone(),
+            self.doc.preview_edit(
+                &self.assets,
+                Edit::UpdateRackVoice {
+                    id: rack_id,
+                    voice: target_patch.clone(),
+                },
             )
         };
         match preview_res {
@@ -474,7 +474,7 @@ impl App {
                     self.sync_loaded_samples();
                 }
                 self.workspace
-                    .preview_rack_patch(base.state.rack_ui, &target_patch);
+                    .preview_rack_patch(base.rack_ui, &target_patch);
                 self.refresh_audio()?;
                 self.overlays
                     .record_preview(is_original, target_name.clone());
@@ -652,7 +652,7 @@ impl App {
                     name: item.name.clone(),
                     category: item.category.clone(),
                     summary: item.summary.clone(),
-                    is_original: item.preset.patch == pb.session.original().state.patch,
+                    is_original: item.preset.patch == pb.session.original().patch,
                     selected: row_idx == pb.list.cursor,
                 }
             })

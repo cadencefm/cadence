@@ -283,7 +283,7 @@ mod tests {
         let mut app = App::with_host_io(
             project,
             cadence_core::mixer::LiveFlags::default(),
-            project_path,
+            cadence_app::DocumentPath::Opened(project_path),
             lib,
             crate::host::FormatsHostIo::default_os(),
         )

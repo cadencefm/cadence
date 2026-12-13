@@ -179,6 +179,7 @@ pub enum FileEntryKind {
     RackPreset,
     FilterGrooveBank,
     MidiProfile,
+    Json,
 }
 
 impl FileEntryKind {
@@ -194,6 +195,7 @@ impl FileEntryKind {
             Self::RackPreset => "PRESET",
             Self::FilterGrooveBank => "GROOVE",
             Self::MidiProfile => "MIDI",
+            Self::Json => "JSON",
         }
     }
 }
@@ -222,7 +224,9 @@ impl FileHubDispatch {
                 .as_ref()
                 .is_some_and(|token| Arc::ptr_eq(token, &self.token))
         }) {
+            let after_save = slot.take_after_save();
             *slot = self.hub;
+            slot.after_save = after_save;
         }
     }
 }
@@ -230,6 +234,7 @@ impl FileHubDispatch {
 #[derive(Debug, Default)]
 pub(crate) struct FileHubState {
     pending: Option<Arc<()>>,
+    after_save: Option<crate::confirmation::AfterProjectSave>,
     pub tab: FileHubTab,
     pub dir: PathBuf,
     pub entries: Vec<FileHubEntry>,
@@ -251,6 +256,7 @@ pub(crate) struct FileHubState {
     master_wav: String,
     stems_dir: String,
     take_wav: String,
+    json_index: browse::JsonIndex,
     pub preview_cache: HashMap<PathBuf, String>,
 }
 
@@ -293,9 +299,30 @@ impl FileHubState {
             return None;
         }
         let token = Arc::new(());
-        let hub = std::mem::take(self);
+        let mut hub = std::mem::take(self);
+        // A successful save can consume the suspended frame during dispatch.
+        // Keep its continuation on that frame until the write succeeds.
+        self.after_save = hub.take_after_save();
         self.pending = Some(Arc::clone(&token));
         Some(FileHubDispatch { token, hub })
+    }
+
+    pub(crate) fn take_after_save(&mut self) -> Option<crate::confirmation::AfterProjectSave> {
+        self.after_save.take()
+    }
+
+    pub(crate) fn quick_save_path<'a>(&'a self, document: &'a Document) -> &'a Path {
+        document
+            .current_save_path()
+            .unwrap_or_else(|| Path::new(&self.save_as_path))
+    }
+
+    fn project_destination<'a>(&'a self, document: &'a Document) -> &'a Path {
+        if self.cursor == 0 {
+            self.quick_save_path(document)
+        } else {
+            Path::new(&self.save_as_path)
+        }
     }
 
     pub(crate) fn row_count(&self) -> usize {
@@ -355,13 +382,21 @@ pub(super) fn slugify(title: &str) -> String {
 impl App {
     /// Open the tabbed GPU File Hub modal directly onto `tab`.
     pub fn open_file_hub(&mut self, tab: FileHubTab) {
+        self.open_file_hub_with(tab, None);
+    }
+
+    pub(crate) fn open_save_for(&mut self, action: crate::confirmation::AfterProjectSave) {
+        self.open_file_hub_with(FileHubTab::Save, Some(action));
+    }
+
+    fn open_file_hub_with(
+        &mut self,
+        tab: FileHubTab,
+        after_save: Option<crate::confirmation::AfterProjectSave>,
+    ) {
         let slug = slugify(&self.doc.project().title);
         let dir = self.doc.asset_base().clone();
-        let save_as_path = if self.doc.is_untitled() {
-            dir.join(format!("{slug}.json")).display().to_string()
-        } else {
-            self.doc.save_path().display().to_string()
-        };
+        let save_as_path = self.doc.suggested_save_path().display().to_string();
         let bundle_dir = dir.join(format!("{slug}-bundle")).display().to_string();
         let preset_name = self
             .active_voice_rack_id()
@@ -396,6 +431,7 @@ impl App {
 
         let mut state = FileHubState {
             pending: None,
+            after_save,
             tab,
             dir,
             entries: Vec::new(),
@@ -417,6 +453,7 @@ impl App {
             master_wav,
             stems_dir,
             take_wav,
+            json_index: Default::default(),
             preview_cache: HashMap::new(),
         };
         self.refresh_file_hub_entries(&mut state);
@@ -431,6 +468,7 @@ impl App {
     /// Switch active File Hub tab cleanly, clearing any search filter and setting
     /// the initial cursor (`Browse` lands on the first child entry rather than `..`).
     pub(super) fn switch_file_hub_tab(&mut self, hub: &mut FileHubState, tab: FileHubTab) {
+        hub.invalidate_listing();
         hub.tab = tab;
         self.feedback.show(format!("File Hub · {}", tab.label()));
         hub.query.clear();

@@ -4,10 +4,11 @@
 //! All serialization of pure `cadence-core` and `cadence-app` domain values happens strictly
 //! here (reusing `cadence_formats::dto` for every core domain schema) so `cadence-app` and
 //! `cadence-core` carry zero `serde` or `serde_json` dependencies.
-use super::wire::{ArrangeViewDto, DetailDto, EditScopeDto, RequestDto, WorkspaceDto};
+use super::wire::{ArrangeViewDto, DetailDto, EditScopeDto, WorkspaceDto};
 use anyhow::Result;
 use cadence_app::{
-    App, AssetsInspection, InspectionReport, LiveStateSnapshot, NodeInspection, Outcome, Workspace,
+    App, AssetsInspection, DurableDocument, InspectionReport, LiveStateSnapshot, NodeInspection,
+    Workspace,
 };
 use cadence_core::material::Project;
 use cadence_formats::dto::inspect::{
@@ -115,6 +116,17 @@ pub fn live_state_json(app: &App) -> Value {
     live_state_snapshot_json(&app.live_state())
 }
 
+/// Document fields describe what Save would write. Selection, inspection,
+/// sample readiness and transport continue to describe the running session.
+pub(in crate::host) fn add_document_fields(state: &mut Value, document: &DurableDocument<'_>) {
+    let project = document.project();
+    state["revision"] = json!(document.revision());
+    state["dirty"] = json!(document.dirty());
+    state["preview_active"] = json!(document.preview_active());
+    state["bpm"] = json!(project.bpm.as_f64());
+    state["time_signature"] = json!(project.time_signature.label());
+}
+
 /// Full structured state JSON for standard `--script`, `--stdio`, and `--ctl` responses.
 pub fn full_state_response_json(
     app: &App,
@@ -131,18 +143,15 @@ pub fn full_state_response_json(
         .into_iter()
         .map(SampleIssueDto::from)
         .collect();
-    json!({
+    let document = app.durable_document();
+    let mut reply = json!({
         "id": id,
         "ok": true,
-        "revision": app.revision(),
         "mode": app.mode_name(),
         "message": app.status(),
         "status": app.status(),
-        "dirty": app.dirty(),
-        "bpm": app.project().bpm.as_f64(),
-        "time_signature": app.project().time_signature.label(),
-        "project": ProjectDto::from(app.project()),
-        "flags": LiveFlagsDto::from(app.flags()),
+        "project": ProjectDto::from(document.project()),
+        "flags": LiveFlagsDto::from(document.flags()),
         "selection": {
             "workspace": WorkspaceDto::from(app.workspace()),
             "arrange_view": ArrangeViewDto::from(app.arrange_ui().view),
@@ -167,7 +176,9 @@ pub fn full_state_response_json(
         "audition": app.audition_node(),
         "follow": ChoiceDto(app.follow_mode()),
         "live": live_state_json(app),
-    })
+    });
+    add_document_fields(&mut reply, &document);
+    reply
 }
 
 /// Lightweight response JSON omitting the full `Project` / `LiveFlags` dump for fast polling.
@@ -179,48 +190,18 @@ pub fn compact_state_response_json(
     let mut reply = json!({
         "id": id,
         "ok": true,
-        "revision": app.revision(),
         "mode": app.mode_name(),
         "playing": app.playing(),
         "step": app.transport_step(),
-        "bpm": app.project().bpm.as_f64(),
-        "time_signature": app.project().time_signature.label(),
         "status": app.status(),
         "message": app.status(),
-        "dirty": app.dirty(),
         "ready": app.ready(),
         "rack_meters": json!([]),
         "effect_meters": json!([]),
     });
+    add_document_fields(&mut reply, &app.durable_document());
     if let Some(insp) = inspection {
         reply["inspection"] = inspection_to_json(insp);
     }
     reply
-}
-
-/// Execute a decoded wire [`RequestDto`] directly against `app` and return `(response_json, Outcome)`.
-pub fn execute_request(app: &mut App, request: RequestDto) -> (Value, Outcome) {
-    let result = (|| {
-        let action = request.action.try_into()?;
-        app.apply_checked(request.expected_revision, action)
-    })();
-    match result {
-        Ok(out) => {
-            let reply = if request.compact {
-                compact_state_response_json(app, request.id, out.inspection.as_ref())
-            } else {
-                full_state_response_json(app, request.id, out.inspection.as_ref())
-            };
-            (reply, out)
-        }
-        Err(error) => (
-            json!({
-                "id": request.id,
-                "ok": false,
-                "revision": app.revision(),
-                "error": format!("{error:#}"),
-            }),
-            Outcome::default(),
-        ),
-    }
 }

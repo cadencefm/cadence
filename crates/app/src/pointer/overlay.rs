@@ -392,23 +392,12 @@ impl SheetOp {
 
     fn activate_overlay_button(app: &mut App, index: usize) -> Result<Outcome> {
         match app.overlays.top() {
-            Some(ActiveOverlay::Confirm(action)) => {
-                let act = action.clone();
+            Some(ActiveOverlay::Confirm(_)) => {
+                use crate::commands::ConfirmVerb;
                 match index {
-                    0 => app.handle_confirm_overlay(
-                        act,
-                        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-                    ),
-                    1 => app.dismiss_active_overlay(),
-                    2 if app
-                        .confirm_button_labels()
-                        .is_some_and(|(_, save)| save.is_some()) =>
-                    {
-                        app.handle_confirm_overlay(
-                            act,
-                            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
-                        )
-                    }
+                    0 => app.respond_confirm(ConfirmVerb::Confirm),
+                    1 => app.respond_confirm(ConfirmVerb::Cancel),
+                    2 => app.respond_confirm(ConfirmVerb::SaveAndContinue),
                     _ => Ok(Outcome::default()),
                 }
             }

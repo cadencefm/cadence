@@ -37,9 +37,20 @@ pub fn write_take_jsonl(take: &Take) -> Result<Vec<u8>> {
 }
 
 /// Atomically save a complete [`Take`] to disk with bounded size checks.
-pub fn save_take(path: &Path, take: &Take) -> Result<()> {
+pub fn save_take(path: &Path, take: &Take, mode: store::WriteMode) -> Result<()> {
+    store::validate_take_destination(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if parent.try_exists()? {
+        let resolved = store::canonicalize(parent)?;
+        store::validate_take_destination(
+            &resolved.join(path.file_name().context("Take needs a filename")?),
+        )?;
+    }
     let bytes = write_take_jsonl(take)?;
-    store::write_atomic_bytes(path, MAX_TAKE_BYTES, &bytes)
+    store::publish_atomic_bytes(path, MAX_TAKE_BYTES, &bytes, mode)
 }
 
 /// Envelope and project identities are independent. An unsupported envelope
@@ -271,6 +282,10 @@ impl DiskJournalSink {
             .create_new(true)
             .open(&path)
             .with_context(|| format!("Opening take journal {}", path.display()))?;
+        Self::start(path, file, max_bytes)
+    }
+
+    fn start(path: PathBuf, file: fs::File, max_bytes: u64) -> Result<Self> {
         let (tx, rx) = mpsc::sync_channel::<DiskCmd>(JOURNAL_CHANNEL_CAPACITY);
         let worker_path = path;
         let handle = thread::Builder::new()
@@ -295,6 +310,31 @@ impl DiskJournalSink {
                             break;
                         }
                     }
+                }
+                // The writer can outlive the directory entry. A replacement at
+                // the original path is neither this recording nor ours to remove.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    let original = writer.get_ref().metadata()?;
+                    let current = fs::symlink_metadata(&worker_path)?;
+                    ensure!(
+                        current.is_file()
+                            && current.dev() == original.dev()
+                            && current.ino() == original.ino(),
+                        "Journal file changed at {}",
+                        worker_path.display()
+                    );
+                }
+                #[cfg(not(unix))]
+                if discarded {
+                    let original = writer.get_ref().metadata()?;
+                    let current = fs::symlink_metadata(&worker_path)?;
+                    ensure!(
+                        current.is_file() && current.created()? == original.created()?,
+                        "Journal file changed at {}",
+                        worker_path.display()
+                    );
                 }
                 drop(writer);
                 if discarded {
@@ -378,6 +418,13 @@ impl TakeJournalSink for DiskJournalSink {
     fn discard(self: Box<Self>) -> Result<()> {
         (*self).finish(DiskCmd::Discard)
     }
+}
+
+/// Allocate the session journal and give the writer the very same file handle.
+pub fn create_session_journal(takes_dir: &Path) -> Result<(PathBuf, Box<dyn TakeJournalSink>)> {
+    let (path, file) = store::create_session_journal(takes_dir)?;
+    let sink = DiskJournalSink::start(path.clone(), file, MAX_TAKE_BYTES)?;
+    Ok((path, Box::new(sink)))
 }
 
 /// Open the default background-thread disk JSONL journal sink for `path`.
@@ -484,6 +531,36 @@ mod tests {
     use cadence_core::material::{LiveFlags, Project};
     use cadence_core::take::{TakeJournal, TakeSealError};
     use std::io::{Error, ErrorKind};
+
+    #[cfg(unix)]
+    #[test]
+    fn writer_never_seals_or_discards_a_different_file_at_its_path() {
+        let root = tempfile::tempdir().unwrap();
+        for discard in [false, true] {
+            let (path, sink) = create_session_journal(root.path()).unwrap();
+            let mut journal = TakeJournal::open_with_sink(
+                Some(path.clone()),
+                Some(sink),
+                &Project::demo(),
+                &LiveFlags::default(),
+                &[],
+                0,
+                None,
+            )
+            .unwrap();
+            journal.advance_to(16);
+            store::write_atomic_bytes(&path, 64, b"replacement").unwrap();
+            if discard {
+                assert!(journal.discard().is_err());
+            } else {
+                let TakeSealError::Write { take, .. } = journal.seal(16).unwrap_err() else {
+                    panic!("A replaced journal needs recovery");
+                };
+                assert_eq!(take.end_step, 16);
+            }
+            assert_eq!(store::read_bounded(&path, 64).unwrap(), b"replacement");
+        }
+    }
 
     #[test]
     fn writer_disconnect_preserves_events_after_the_last_flushed_line() {

@@ -1,17 +1,18 @@
-//! Filter Groove Browser (`P` on Filter Effect deck / `Enter` on `env_pattern`),
-//! Fork-to-Pattern (`f`), and Save-to-Bank (`s`) workflows.
+//! Filter Groove Browser, fork-to-pattern and export-to-bank workflows.
 //!
 //! Mirrors Cadence's Instrument Preset Browser UX: `/` live search, category &
 //! resolution/length/step-bar + coupled-ODE envelope preview, non-destructive live audio
 //! preview while scrolling, single-transaction undoable commit on `Enter`, and zero-trace
 //! restore on `Esc`.
+mod export;
+use export::{GrooveContext, GrooveRequest, GrooveResult};
+pub(crate) use export::{GrooveExport, GrooveSave};
+
 use super::*;
+use crate::confirmation::ApprovedGrooveExport;
 use crate::preview_browser::{FilterListKeyOutcome, FilterPicker, ProjectPreview};
 use cadence_core::dsp::RhythmicEnv;
-use cadence_core::filter_patterns::{
-    format_groove_name_with_id, next_available_id, strip_groove_id_prefix, upsert_groove,
-    CompiledFilterPattern, FilterEnvPreset, FILTER_ENV_PATTERN_COUNT,
-};
+use cadence_core::filter_patterns::{strip_groove_id_prefix, FilterEnvPreset};
 use cadence_core::mixer::EffectKind;
 
 const GROOVE_BROWSER_PREVIEW_PPS: usize = 6;
@@ -110,9 +111,9 @@ impl GrooveBrowserState {
     }
 }
 
-fn summarize_groove_brief(g: &FilterEnvPreset) -> String {
-    let atk = if g.smooth_attack { "Smooth" } else { "Punch" };
-    format!("1/{} · {}st · {atk}", g.resolution, g.length)
+fn summarize_groove_brief(resolution: u8, length: u8, smooth_attack: bool) -> String {
+    let atk = if smooth_attack { "Smooth" } else { "Punch" };
+    format!("1/{resolution} · {length}st · {atk}")
 }
 
 fn format_cycle_duration(resolution: u8, length: u8) -> String {
@@ -130,17 +131,6 @@ fn format_cycle_duration(resolution: u8, length: u8) -> String {
     } else {
         format!("{len}/{res} bar")
     }
-}
-
-fn parse_explicit_slot_prefix(raw: &str) -> Option<(u8, &str)> {
-    let trimmed = raw.trim();
-    let (head, tail) = trimmed.split_once(char::is_whitespace)?;
-    let tail = tail.trim_start();
-    if head.is_empty() || tail.is_empty() || !head.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let id = head.parse::<u8>().ok()?;
-    (usize::from(id) < FILTER_ENV_PATTERN_COUNT).then_some((id, tail))
 }
 
 const FILTER_REQUIRED: &str = "Add a Filter effect before choosing a groove";
@@ -210,7 +200,7 @@ impl App {
         let original_env_node_id = patch.env_node_id;
         self.show_detail(Detail::Effect(device_id));
         let session = ProjectPreview::capture(
-            self,
+            &self.doc,
             OriginalGrooveState {
                 env_pattern: original_env_pattern,
                 env_node_id: original_env_node_id,
@@ -236,6 +226,25 @@ impl App {
         Ok(out)
     }
 
+    fn groove_edit(&self, device: Id, pattern: u8) -> Result<Edit> {
+        let (_, effect) = self
+            .durable_document()
+            .project()
+            .device(device)
+            .context("Effect missing")?;
+        let EffectKind::Filter(mut patch) = effect.kind else {
+            bail!("Effect #{device} is not a filter");
+        };
+        patch.env_pattern = pattern;
+        patch.env_node_id = None;
+        Ok(Edit::UpdateEffect {
+            device,
+            name: None,
+            bypassed: None,
+            kind: Some(EffectKind::Filter(patch)),
+        })
+    }
+
     pub(crate) fn apply_groove_browser_preview(&mut self) -> Result<Outcome> {
         let Some((device_id, session, chosen)) = self.overlays.groove_browser().map(|gb| {
             (
@@ -246,20 +255,14 @@ impl App {
         }) else {
             return Ok(Outcome::default());
         };
-        let base = session.checked_original(&self.doc)?;
-        let orig = base.state;
+        let orig = session.checked_original(&self.doc)?;
         let is_original = chosen
             .as_ref()
             .is_none_or(|(id, _)| *id == orig.env_pattern && orig.env_node_id.is_none());
 
         let preview_res = if let Some((target_id, _)) = chosen.as_ref().filter(|_| !is_original) {
-            self.doc.preview_filter_groove_from(
-                &base.document.project,
-                &base.document.flags,
-                &base.document.compiled,
-                device_id,
-                *target_id,
-            )
+            self.doc
+                .preview_edit(&self.assets, self.groove_edit(device_id, *target_id)?)
         } else {
             session.restore_into(&mut self.doc)
         };
@@ -327,13 +330,7 @@ impl App {
             });
         }
 
-        let edit = self.effect_edit(gb.device_id, |d| {
-            if let EffectKind::Filter(fp) = &mut d.kind {
-                fp.env_pattern = selected.id;
-                fp.env_node_id = None;
-            }
-            Ok(())
-        })?;
+        let edit = self.groove_edit(gb.device_id, selected.id)?;
         self.commit(
             vec![edit],
             format!("Filter '{}' groove → {}", gb.device_name, selected.name),
@@ -393,7 +390,7 @@ impl App {
     pub fn groove_browser_view(&self) -> Option<GrooveBrowserView> {
         let gb = self.overlays.groove_browser()?;
         let vis = gb.visible_indices();
-        let orig = gb.session.original().state;
+        let orig = gb.session.original();
         let items: Vec<GrooveBrowserItemView> = vis
             .iter()
             .enumerate()
@@ -406,7 +403,7 @@ impl App {
                     resolution: g.resolution,
                     length: g.length,
                     smooth_attack: g.smooth_attack,
-                    summary: summarize_groove_brief(g),
+                    summary: summarize_groove_brief(g.resolution, g.length, g.smooth_attack),
                     is_original: g.id == orig.env_pattern && orig.env_node_id.is_none(),
                     selected: row_idx == gb.list.cursor,
                 }
@@ -575,10 +572,7 @@ impl App {
         Ok(out)
     }
 
-    // ─── Save / Export Groove to Multi-Groove Bank (`filter_grooves.json`) ──
-
-    /// Open unified `ValueInput` prompt to save the active Filter's groove into
-    /// `<asset_base>/presets/filter_grooves.json`.
+    /// Export the bound groove without changing the Filter or switching banks.
     pub(crate) fn begin_save_active_filter_groove(&mut self) -> Result<Outcome> {
         let Some(device_id) = self.active_filter_device() else {
             self.feedback.show(FILTER_REQUIRED.into());
@@ -587,222 +581,96 @@ impl App {
         self.begin_save_filter_groove(device_id)
     }
 
-    pub(crate) fn begin_save_filter_groove(&mut self, device_id: Id) -> Result<Outcome> {
-        let (_, dev) = self.effect(device_id).context("Filter effect missing")?;
-        let EffectKind::Filter(fp) = dev.kind else {
-            bail!("{} is not a Filter effect", dev.name);
-        };
-        let (compiled, default_name, source_summary) = match fp.env_node_id {
-            Some(nid) => {
-                let compiled = self
-                    .doc
-                    .project()
-                    .compile_filter_node(nid)
-                    .context("Active Filter node cannot be exported as a groove")?;
-                let node_name = self
-                    .node(nid)
-                    .map_or_else(|| format!("Node {nid}"), Node::display_name);
-                (
-                    compiled,
-                    node_name.clone(),
-                    format!(
-                        "Node: {node_name} · 1/{} · {}st · {}",
-                        compiled.resolution,
-                        compiled.length,
-                        if compiled.smooth_attack {
-                            "Smooth"
-                        } else {
-                            "Punch"
-                        }
-                    ),
-                )
-            }
-            None => {
-                let preset = self.filter_grooves().preset(fp.env_pattern);
-                let compiled = preset.compile();
-                let stem = strip_groove_id_prefix(&preset.name);
-                let suggested = format!("{stem} Custom");
-                (
-                    compiled,
-                    suggested,
-                    format!(
-                        "{} · 1/{} · {}st · {}",
-                        preset.name,
-                        compiled.resolution,
-                        compiled.length,
-                        if compiled.smooth_attack {
-                            "Smooth"
-                        } else {
-                            "Punch"
-                        }
-                    ),
-                )
-            }
-        };
-
-        let existing = self.load_grooves_for_save_base()?;
-        let suggested_id = next_available_id(&existing).unwrap_or(fp.env_pattern);
-        self.begin_save_filter_groove_input(
-            device_id,
-            compiled,
-            suggested_id,
-            source_summary,
-            default_name,
-        )
-    }
-
-    fn filter_groove_bank_save_path(&self) -> PathBuf {
-        self.doc
-            .asset_base()
-            .join("presets")
-            .join("filter_grooves.json")
-    }
-
-    /// Read existing grooves from `<asset_base>/presets/filter_grooves.json` when present,
-    /// otherwise clone the currently loaded catalog so factory grooves are always preserved!
-    fn load_grooves_for_save_base(&self) -> Result<Vec<FilterEnvPreset>> {
-        let bank_path = self.filter_groove_bank_save_path();
-        if self.io.is_file(&bank_path) {
-            let cat = self.io.load_filter_grooves_file(&bank_path)?;
-            Ok(cat.grooves().to_vec())
-        } else {
-            Ok(self.filter_grooves().grooves().to_vec())
+    fn groove_export_context(&self) -> GrooveContext<'_> {
+        GrooveContext {
+            document: self.durable_document(),
+            project_file: self.doc.current_save_path(),
+            assets: self.assets(),
+            io: self.io.as_ref(),
         }
     }
 
-    /// Shared SPOT used by BOTH live `ValueInput` preview and final atomic bank persistence.
-    pub(crate) fn plan_save_filter_groove(
-        &self,
-        compiled: CompiledFilterPattern,
-        raw_name: &str,
-    ) -> Result<(u8, FilterEnvPreset, Vec<FilterEnvPreset>, bool)> {
-        let trimmed = raw_name.trim();
-        ensure!(!trimmed.is_empty(), "Enter a groove name (1..=80 chars)");
-        ensure!(
-            !trimmed.chars().any(char::is_control),
-            "Groove name cannot contain control characters"
-        );
-        let mut grooves = self.load_grooves_for_save_base()?;
-        let (target_id, clean_label, replacing) = if let Some((explicit_id, tail)) =
-            parse_explicit_slot_prefix(trimmed)
-        {
-            let exists = grooves.iter().any(|g| g.id == explicit_id);
-            (explicit_id, tail, exists)
-        } else if let Some(existing) = grooves.iter().find(|g| {
-            g.category.eq_ignore_ascii_case("Custom")
-                && strip_groove_id_prefix(&g.name).eq_ignore_ascii_case(trimmed)
-        }) {
-            (existing.id, trimmed, true)
-        } else {
-            let id = next_available_id(&grooves).context(
-                    "Filter groove bank is full (128 slots max) · prefix an ID like '24 Name' to overwrite",
-                )?;
-            (id, trimmed, false)
-        };
-        let formatted_name = format_groove_name_with_id(target_id, clean_label);
-        let preset = FilterEnvPreset::from_compiled(target_id, formatted_name, "Custom", compiled)?;
-        upsert_groove(&mut grooves, preset.clone())?;
-        Ok((target_id, preset, grooves, replacing))
+    pub(crate) fn begin_save_filter_groove(&mut self, device_id: Id) -> Result<Outcome> {
+        let prompt = self.groove_export_context().prepare(device_id)?;
+        self.begin_save_filter_groove_input(prompt.save, prompt.current, prompt.initial)
     }
 
-    pub(crate) fn commit_save_filter_groove(
+    pub(crate) fn request_groove_export(&mut self, plan: GrooveExport) -> Result<Outcome> {
+        self.submit_groove(GrooveRequest::Submit(Arc::new(plan)))
+    }
+
+    pub(crate) fn replace_groove_bank(
         &mut self,
-        device_id: Id,
-        compiled: CompiledFilterPattern,
-        raw_name: &str,
+        approved: ApprovedGrooveExport,
     ) -> Result<Outcome> {
-        let (target_id, preset, grooves, replacing) =
-            self.plan_save_filter_groove(compiled, raw_name)?;
-        let bank_path = self.filter_groove_bank_save_path();
-        self.io.save_filter_grooves_file(&bank_path, &grooves)?;
-
-        self.refresh_catalogs(state::CatalogRefresh::Grooves);
-        let bank_count = self.filter_grooves().len();
-
-        let needs_project_edit = self.effect(device_id).is_some_and(|(_, d)| match d.kind {
-            EffectKind::Filter(fp) => fp.env_pattern != target_id || fp.env_node_id.is_some(),
-            _ => false,
-        });
-        let mut out = if needs_project_edit {
-            let dev_name = self
-                .effect(device_id)
-                .map_or_else(|| format!("Filter #{device_id}"), |(_, d)| d.name.clone());
-            let edit = self.effect_edit(device_id, |d| {
-                if let EffectKind::Filter(fp) = &mut d.kind {
-                    fp.env_pattern = target_id;
-                    fp.env_node_id = None;
-                }
-                Ok(())
-            })?;
-            self.commit(
-                vec![edit],
-                format!("Filter '{dev_name}' groove → {}", preset.name),
-            )?
-        } else {
-            self.refresh_audio()?;
-            Outcome {
-                changed: true,
-                ..Outcome::default()
-            }
-        };
-        out.changed = true;
-        let verb = if replacing { "Updated" } else { "Saved" };
-        self.feedback.show(format!(
-            "{verb} groove '{}' → presets/filter_grooves.json ({bank_count} grooves loaded)",
-            preset.name
-        ));
-        Ok(out)
+        let outcome = self.submit_groove(GrooveRequest::Replace(approved))?;
+        self.overlays.take_value_input();
+        Ok(outcome)
     }
 
-    // ─── Load / Reload External Filter Groove Bank ──────────────────────────
+    fn submit_groove(&mut self, request: GrooveRequest) -> Result<Outcome> {
+        let input = self
+            .overlays
+            .value_input()
+            .context("Reopen Save Filter Groove.")?;
+        match self.groove_export_context().submit(input, request)? {
+            GrooveResult::Confirm(plan) => {
+                self.open_confirm_overlay(ConfirmAction::ReplaceGrooveBank(plan))
+            }
+            GrooveResult::Published(status) => self.feedback.show(status),
+        }
+        Ok(Outcome::default())
+    }
 
-    /// Load an arbitrary Filter Groove Bank JSON file via `self.io` (shared by File Hub,
-    /// Finder Import, and `Action::LoadGrooveBank`) and immediately refresh the live RT bank.
+    /// Resolve a file before publishing any change to the live bank.
     pub(crate) fn load_filter_groove_bank_from_path(&mut self, path: &Path) -> Result<Outcome> {
         let resolved =
             self.assets
                 .resolve_groove_bank_path(self.io.as_ref(), self.doc.asset_base(), path);
         let catalog = self.io.load_filter_grooves_file(&resolved)?;
-        let count = catalog.len();
-        let label = resolved
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("filter_grooves.json")
-            .to_string();
-        self.set_filter_grooves(catalog);
-        self.refresh_audio()?;
-        self.feedback.show(format!(
-            "Loaded Filter Groove Bank '{label}' ({count} groove{})",
-            if count == 1 { "" } else { "s" }
-        ));
-        Ok(Outcome {
-            changed: true,
-            ..Outcome::default()
-        })
+        self.activate_groove_bank(catalog, "Loaded")
     }
 
-    /// Reload the active Filter Groove Bank from standard preset search roots (`Action::ReloadGrooveBank`).
+    /// Explicit reload restores the configured priority order. If a higher
+    /// priority file is corrupt, leave the musician's active bank in place.
     pub(crate) fn reload_filter_groove_bank(&mut self) -> Result<Outcome> {
-        self.refresh_catalogs(state::CatalogRefresh::Grooves);
-        let count = self.filter_grooves().len();
-        let label = self
-            .filter_grooves()
-            .source_path()
-            .and_then(|p| p.file_name().and_then(|n| n.to_str()))
-            .unwrap_or("presets/filter_grooves.json")
-            .to_string();
-        self.refresh_audio()?;
-        self.feedback.show(if count == 0 {
-            "Reloaded Filter Groove Bank (no bank found in preset roots)".into()
+        let catalog = self
+            .io
+            .load_filter_grooves(&self.filter_groove_search_roots());
+        self.activate_groove_bank(catalog, "Reloaded")
+    }
+
+    fn activate_groove_bank(
+        &mut self,
+        catalog: cadence_core::filter_patterns::FilterGrooveCatalog,
+        verb: &str,
+    ) -> Result<Outcome> {
+        if let Some(error) = catalog.warnings().first() {
+            bail!("Filter groove bank unchanged: {error}");
+        }
+        let count = catalog.len();
+        let status = if count == 0 && catalog.source_path().is_none() {
+            format!("{verb} Filter Groove Bank (no bank found in preset roots)")
         } else {
+            let label = catalog
+                .source_path()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                .unwrap_or(cadence_core::filter_patterns::DEFAULT_GROOVE_BANK_FILE);
             format!(
-                "Reloaded Filter Groove Bank '{label}' ({count} groove{})",
+                "{verb} Filter Groove Bank '{label}' ({count} groove{})",
                 if count == 1 { "" } else { "s" }
             )
-        });
-        Ok(Outcome {
-            changed: true,
-            ..Outcome::default()
-        })
+        };
+        let mut outcome = self.cancel_active_preview_browser()?;
+        // The mixer reads this table directly. Replacing the bank leaves the
+        // prepared transport window and its event timing intact.
+        self.set_filter_grooves(catalog);
+        self.feedback.show(status);
+        outcome.changed = true;
+        Ok(outcome)
     }
 }
+
+#[cfg(test)]
+mod tests;

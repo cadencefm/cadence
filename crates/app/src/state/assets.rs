@@ -21,21 +21,55 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use waveforms::{Waveform, Waveforms};
 
-/// An explicit catalog survives settings changes and project switches until
-/// the user asks for a full rescan of the configured preset directories.
+/// Search roots supplied to a session. Explicit-only roots never acquire
+/// configured or process-wide defaults when a browser refreshes.
+pub enum SampleRoots {
+    Configured(Vec<PathBuf>),
+    Only(Vec<PathBuf>),
+}
+
+impl SampleRoots {
+    pub(crate) fn discover(
+        &self,
+        io: &dyn HostIo,
+        project: &Path,
+        base: &Path,
+        config: &UserConfig,
+    ) -> SampleLibrary {
+        match self {
+            Self::Configured(extra) => {
+                let rooted = rooted_project(base, project);
+                io.discover_samples(extra, Some(&rooted), config)
+            }
+            Self::Only(dirs) => {
+                let roots = dirs
+                    .iter()
+                    .filter(|dir| io.is_dir(dir))
+                    .map(|dir| (None, dir.clone()))
+                    .collect();
+                SampleLibrary::from_virtual_roots_with(
+                    roots,
+                    base,
+                    false,
+                    &crate::host_io::SampleFolders(io),
+                )
+            }
+        }
+    }
+}
+
+/// A supplied catalog is fixed until an explicit rescan. Directory overrides
+/// are search inputs and remain in force across document switches and rescans.
 enum Presets {
     Discovered(PresetCatalog),
-    Explicit(PresetCatalog),
+    Explicit(Arc<PresetCatalog>),
 }
 
 impl Presets {
-    fn discover(io: &dyn HostIo, project: &Path, config: &UserConfig) -> Self {
-        Self::Discovered(io.discover_presets(&[], Some(project), config))
-    }
-
     fn catalog(&self) -> &PresetCatalog {
         match self {
-            Self::Discovered(catalog) | Self::Explicit(catalog) => catalog,
+            Self::Discovered(catalog) => catalog,
+            Self::Explicit(catalog) => catalog,
         }
     }
 
@@ -47,6 +81,75 @@ impl Presets {
             }
         }
         roots
+    }
+}
+
+/// Resolve the incoming song before committing its graph or changing the
+/// active library. The importer and the published editor share this result.
+pub(crate) struct ProjectCatalogs {
+    base: PathBuf,
+    presets: Presets,
+    grooves: FilterGrooveCatalog,
+    groove_generation: crate::generation::Generation,
+}
+
+pub(crate) enum PresetSearch<'a> {
+    Directories(&'a [PathBuf]),
+    Supplied(&'a Arc<PresetCatalog>),
+}
+
+impl PresetSearch<'_> {
+    fn instruments(
+        self,
+        io: &dyn HostIo,
+        project: &Path,
+        base: &Path,
+        config: &UserConfig,
+    ) -> Presets {
+        match self {
+            Self::Supplied(catalog) => Presets::Explicit(Arc::clone(catalog)),
+            Self::Directories(extra) => {
+                let rooted = rooted_project(base, project);
+                Presets::Discovered(io.discover_presets(extra, Some(&rooted), config))
+            }
+        }
+    }
+
+    pub(crate) fn discover(
+        self,
+        io: &dyn HostIo,
+        project: &Path,
+        base: &Path,
+        config: &UserConfig,
+    ) -> ProjectCatalogs {
+        let presets = self.instruments(io, project, base, config);
+        let grooves = io.load_filter_grooves(&presets.groove_roots(base));
+        ProjectCatalogs {
+            base: base.into(),
+            presets,
+            grooves,
+            groove_generation: Default::default(),
+        }
+    }
+}
+
+// A bare filename lives in the host working directory. Undo may restore
+// a different asset base while retaining an authorized Save As destination.
+fn rooted_project(base: &Path, project: &Path) -> PathBuf {
+    base.join(project.file_name().unwrap_or_default())
+}
+
+impl ProjectCatalogs {
+    pub(crate) fn base(&self) -> &Path {
+        &self.base
+    }
+
+    pub(crate) fn presets(&self) -> &PresetCatalog {
+        self.presets.catalog()
+    }
+
+    pub(crate) fn compiled_bank(&self) -> Arc<[CompiledFilterPattern]> {
+        self.grooves.compiled_bank()
     }
 }
 
@@ -63,19 +166,64 @@ pub(crate) enum CatalogRefresh {
     Project,
     Settings,
     Rescan,
-    Grooves,
+    PresetSaved,
 }
 
 /// Discovered sample/preset/groove catalogs, decoded sample bank, asset issues, and background sample loader.
 pub struct AssetCatalogs {
     library: SampleLibrary,
     sample_rows: crate::generation::Generation,
-    presets: Presets,
-    filter_grooves: FilterGrooveCatalog,
-    samples: HashMap<ModuleSampleKey, Arc<SampleData>>,
+    catalogs: ProjectCatalogs,
+    extra_presets: Vec<PathBuf>,
+    sample_roots: SampleRoots,
+    resolved: ResolvedSamples,
     waveforms: Waveforms,
-    issues: Vec<SampleIssue>,
     decoder: decoder::Decoder,
+}
+
+/// Decoded buffers and diagnostics for one score. Retaining these shares the
+/// sample data without keeping the library or background decoder alive.
+#[derive(Clone, Default)]
+pub(crate) struct ResolvedSamples {
+    samples: HashMap<ModuleSampleKey, Arc<SampleData>>,
+    issues: Vec<SampleIssue>,
+    generation: crate::generation::Generation,
+}
+
+impl ResolvedSamples {
+    pub(crate) fn generation(&self) -> crate::generation::Generation {
+        self.generation.clone()
+    }
+
+    pub(crate) fn bank(&self) -> SampleBank {
+        let mut bank: SampleBank = self
+            .samples
+            .iter()
+            .map(|(&id, s)| (id, Arc::clone(s)))
+            .collect();
+        cadence_core::runtime::sort_sample_bank(&mut bank);
+        bank
+    }
+
+    pub(crate) fn sample(&self, key: ModuleSampleKey) -> Option<&Arc<SampleData>> {
+        self.samples.get(&key)
+    }
+
+    pub(crate) fn issues(&self) -> &[SampleIssue] {
+        &self.issues
+    }
+
+    pub(crate) fn required_issues(&self, score: &ScoreWindow) -> Vec<&SampleIssue> {
+        self.issues
+            .iter()
+            .filter(|issue| score.required_rack_ids.contains(&issue.key.rack_id))
+            .collect()
+    }
+
+    pub(crate) fn ensure_ready(&self, score: &ScoreWindow) -> anyhow::Result<()> {
+        let issues: Vec<_> = self.required_issues(score).into_iter().cloned().collect();
+        cadence_core::assets::ensure_samples_ready(&issues)
+    }
 }
 
 impl AssetCatalogs {
@@ -83,49 +231,64 @@ impl AssetCatalogs {
         self.sample_rows.clone()
     }
 
-    pub(crate) fn sample_paths(&self) -> HashMap<ModuleSampleKey, PathBuf> {
-        self.samples
-            .iter()
-            .map(|(&key, sample)| (key, sample.resolved_path.clone()))
-            .collect()
+    pub(crate) fn resolved(&self) -> &ResolvedSamples {
+        &self.resolved
     }
 
-    pub(crate) fn discover(
+    pub(crate) fn new(
         library: SampleLibrary,
-        io: &dyn HostIo,
-        project: &Path,
-        asset_base: &Path,
-        config: &UserConfig,
+        catalogs: ProjectCatalogs,
+        extra_presets: Vec<PathBuf>,
+        sample_roots: SampleRoots,
     ) -> Self {
-        let presets = Presets::discover(io, project, config);
-        let filter_grooves = io.load_filter_grooves(&presets.groove_roots(asset_base));
         Self {
             library,
             sample_rows: Default::default(),
-            presets,
-            filter_grooves,
-            samples: HashMap::new(),
+            catalogs,
+            extra_presets,
+            sample_roots,
+            resolved: ResolvedSamples::default(),
             waveforms: Waveforms::default(),
-            issues: Vec::new(),
             decoder: Default::default(),
         }
     }
 
+    pub(crate) fn preset_search(&self) -> PresetSearch<'_> {
+        match &self.catalogs.presets {
+            Presets::Explicit(catalog) => PresetSearch::Supplied(catalog),
+            Presets::Discovered(_) => PresetSearch::Directories(&self.extra_presets),
+        }
+    }
+
+    pub(crate) fn current(&self) -> &ProjectCatalogs {
+        &self.catalogs
+    }
+
     pub(crate) fn filter_grooves(&self) -> &FilterGrooveCatalog {
-        &self.filter_grooves
+        &self.catalogs.grooves
     }
 
     fn install_presets(&mut self, presets: PresetCatalog) {
-        self.presets = Presets::Explicit(presets);
+        self.catalogs.presets = Presets::Explicit(Arc::new(presets));
     }
 
-    fn install_grooves(&mut self, catalog: FilterGrooveCatalog) -> Arc<[CompiledFilterPattern]> {
-        self.filter_grooves = catalog;
-        self.filter_grooves.compiled_bank()
+    pub(crate) fn groove_generation(&self) -> crate::generation::Generation {
+        self.catalogs.groove_generation.clone()
     }
 
-    /// Project-local grooves always take priority, even when the instruments
-    /// come from an explicit catalog.
+    fn install_grooves(&mut self, catalog: FilterGrooveCatalog) {
+        self.catalogs.groove_generation.invalidate();
+        self.catalogs.grooves = catalog;
+    }
+
+    pub(crate) fn install_project(&mut self, io: &dyn HostIo, catalogs: ProjectCatalogs) {
+        self.invalidate_samples();
+        self.sample_rows.invalidate();
+        self.library
+            .rebase_with(catalogs.base(), &crate::host_io::SampleFolders(io));
+        self.catalogs = catalogs;
+    }
+
     fn refresh(
         &mut self,
         reason: CatalogRefresh,
@@ -133,22 +296,32 @@ impl AssetCatalogs {
         project: &Path,
         asset_base: &Path,
         config: &UserConfig,
-    ) -> Option<FilterGrooveCatalog> {
-        use CatalogRefresh::{Grooves, Project, Rescan, Settings};
-        if matches!(reason, Project) {
-            self.cancel_sample_selection();
-            self.sample_rows.invalidate();
-            self.library
-                .rebase_with(asset_base, &crate::host_io::SampleFolders(io));
-        }
-        match (reason, &self.presets) {
-            (Settings, Presets::Explicit(_)) => return None,
-            (Project, Presets::Explicit(_)) | (Grooves, _) => {}
-            (Project | Settings, Presets::Discovered(_)) | (Rescan, _) => {
-                self.presets = Presets::discover(io, project, config);
+    ) {
+        use CatalogRefresh::{PresetSaved, Project, Rescan, Settings};
+        match reason {
+            Project => {
+                let catalogs = self
+                    .preset_search()
+                    .discover(io, project, asset_base, config);
+                self.install_project(io, catalogs);
+            }
+            Settings | PresetSaved if matches!(self.catalogs.presets, Presets::Explicit(_)) => {}
+            Settings => {
+                let next = self
+                    .preset_search()
+                    .discover(io, project, asset_base, config);
+                // A failed search on the same song cannot silently change a sounding filter.
+                if next.grooves.warnings().is_empty() {
+                    self.catalogs = next;
+                } else {
+                    self.catalogs.presets = next.presets;
+                }
+            }
+            Rescan | PresetSaved => {
+                self.catalogs.presets = PresetSearch::Directories(&self.extra_presets)
+                    .instruments(io, project, asset_base, config);
             }
         }
-        Some(io.load_filter_grooves(&self.presets.groove_roots(asset_base)))
     }
 
     pub(crate) fn resolve_groove_bank_path(
@@ -162,7 +335,7 @@ impl AssetCatalogs {
             if io.is_file(&local) {
                 return local;
             }
-            for root in self.presets.groove_roots(asset_base) {
+            for root in self.catalogs.presets.groove_roots(asset_base) {
                 let candidate = root.join(raw);
                 if io.is_file(&candidate) {
                     return candidate;
@@ -188,8 +361,11 @@ impl AssetCatalogs {
 
     pub(crate) fn sync_score(&mut self, score: &ScoreWindow, io: &dyn HostIo) {
         let report = self.load_score(score, io);
-        self.samples = report.bank.into_iter().collect();
-        self.issues = report.issues;
+        self.resolved = ResolvedSamples {
+            samples: report.bank.into_iter().collect(),
+            issues: report.issues,
+            generation: Default::default(),
+        };
     }
 
     /// Export may populate the decode cache. It must leave the active score bank intact.
@@ -205,12 +381,9 @@ impl AssetCatalogs {
     }
 
     pub(crate) fn install_decoded(&mut self, key: ModuleSampleKey, sample: Arc<SampleData>) {
-        self.samples.insert(key, sample);
-        self.issues.retain(|issue| issue.key != key);
-    }
-
-    pub(crate) fn sample(&self, key: ModuleSampleKey) -> Option<&Arc<SampleData>> {
-        self.samples.get(&key)
+        self.resolved.generation.invalidate();
+        self.resolved.samples.insert(key, sample);
+        self.resolved.issues.retain(|issue| issue.key != key);
     }
 
     pub(crate) fn zone_samples(&self, rack: u64, zone: &RackZone) -> ZoneSamples {
@@ -227,8 +400,9 @@ impl AssetCatalogs {
         {
             ZoneSamples::Optional
         } else if samplers.any(|m| {
-            self.samples
-                .contains_key(&module_sample_key(rack, zone.id, m.id))
+            self.resolved
+                .sample(module_sample_key(rack, zone.id, m.id))
+                .is_some()
         }) {
             ZoneSamples::Ready
         } else {
@@ -236,22 +410,9 @@ impl AssetCatalogs {
         }
     }
 
-    pub(crate) fn bank(&self) -> SampleBank {
-        let mut bank: SampleBank = self
-            .samples
-            .iter()
-            .map(|(&id, s)| (id, Arc::clone(s)))
-            .collect();
-        cadence_core::runtime::sort_sample_bank(&mut bank);
-        bank
-    }
-
-    pub(crate) fn issues(&self) -> &[SampleIssue] {
-        &self.issues
-    }
-
     pub(crate) fn missing_in_rack(&self, rack: u64) -> usize {
-        self.issues
+        self.resolved
+            .issues()
             .iter()
             .filter(|issue| issue.key.rack_id == rack)
             .count()
@@ -260,7 +421,7 @@ impl AssetCatalogs {
 
 impl App {
     pub fn presets(&self) -> &PresetCatalog {
-        self.assets.presets.catalog()
+        self.assets.current().presets()
     }
 
     pub fn filter_grooves(&self) -> &FilterGrooveCatalog {
@@ -274,28 +435,38 @@ impl App {
 
     /// Publish one compiled bank to the document and the live mixer together.
     pub fn set_filter_grooves(&mut self, catalog: FilterGrooveCatalog) {
-        let bank = self.assets.install_grooves(catalog);
+        self.assets.install_grooves(catalog);
+        self.publish_grooves();
+    }
+
+    fn publish_grooves(&mut self) {
+        let bank = self.filter_grooves().compiled_bank();
         self.doc.set_filter_grooves_bank(Arc::clone(&bank));
         self.session.set_filter_grooves(bank);
     }
 
     pub(crate) fn filter_groove_search_roots(&self) -> Vec<PathBuf> {
-        self.assets.presets.groove_roots(self.doc.asset_base())
+        self.assets
+            .catalogs
+            .presets
+            .groove_roots(self.doc.asset_base())
     }
 
     pub(crate) fn refresh_catalogs(&mut self, reason: CatalogRefresh) {
-        if let Some(catalog) = self.assets.refresh(
+        let previous = self.assets.groove_generation();
+        self.assets.refresh(
             reason,
             self.io.as_ref(),
             self.doc.save_path(),
             self.doc.asset_base(),
             self.preferences.get(),
-        ) {
-            self.set_filter_grooves(catalog);
+        );
+        if self.assets.groove_generation() != previous {
+            self.publish_grooves();
         }
     }
 
-    /// Rescan instrument presets and filter grooves from configured directories.
+    /// Rescan instrument presets without changing the active filter bank.
     pub fn reload_presets(&mut self) {
         self.refresh_catalogs(CatalogRefresh::Rescan);
     }
@@ -352,6 +523,6 @@ mod tests {
         assert!(app.apply(Action::Redo).unwrap().samples_changed);
         check(&app, 2);
         app.apply(Action::ReloadPresets).unwrap();
-        assert!(app.presets().roots().is_empty());
+        assert_eq!(app.presets().roots(), &[PathBuf::from("/studio/b/presets")]);
     }
 }

@@ -3,7 +3,7 @@
 use super::{
     dynamic_petal_tag, BranchPatternPreset, NoteSculptField, PatternNoteTweak,
     PatternQuickTransform, PlacementQuickWrap, QuantizeMode, RadialCommand, RadialPetal,
-    RadialRing, RadialTarget, RootMaterialKind,
+    RadialRing, RadialTarget, RootMaterialKind, SculptRole,
 };
 use crate::layout::{DeckKind, TileId};
 use crate::view::{CompositionTarget, GraphTarget};
@@ -489,12 +489,13 @@ impl App {
     /// `Modulation Curve ▸`, `Unlink Modulations`, `Reset Default`, `Exact Value…`).
     pub fn build_param_bind_ring(&self, address: ParamRef, param_label: &str) -> RadialRing {
         let disabled = self.param_is_disabled_in_ui(address);
-        let mut petals = vec![RadialPetal::sculpt(
+        let mut petals = vec![RadialPetal::parameter(
             Some('1'),
             param_label,
             address,
             Some(param_label.into()),
             disabled,
+            SculptRole::BindingTarget,
         )];
 
         if address.is_automatable() {
@@ -754,7 +755,7 @@ impl App {
                 petals.push(RadialPetal::subring(
                     't',
                     "Bind Param",
-                    format!("BIND · {}", primary.label()),
+                    bind_ring.title,
                     bind_ring.petals,
                 ));
             }
@@ -3157,14 +3158,15 @@ impl App {
         ];
 
         if !empty {
+            let normalize = SampleEditOp::DEFAULT_NORMALIZE;
             let mut edit_wav_petals = vec![RadialPetal::action(
                 '1',
-                "Normalize (-0.5 dBFS)",
+                normalize.command_label("Normalize"),
                 RadialCommand::SampleProcess {
                     rack_id,
                     zone_id,
                     module_id,
-                    op: SampleEditOp::Normalize { target_dbfs: -0.5 },
+                    op: normalize,
                 },
                 Some("WAV".into()),
                 false,

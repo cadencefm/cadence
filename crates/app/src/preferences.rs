@@ -44,7 +44,8 @@ impl App {
                 ));
             }
             SettingsDirKind::PresetDirs => {
-                let count = self.reload_presets_with_status();
+                self.refresh_catalogs(state::CatalogRefresh::Settings);
+                let count = self.presets().entries().len();
                 self.feedback.show(format!(
                     "Added preset dir '{trimmed}' · {count} presets discovered"
                 ));
@@ -68,7 +69,8 @@ impl App {
                 ));
             }
             SettingsDirKind::PresetDirs => {
-                let count = self.reload_presets_with_status();
+                self.refresh_catalogs(state::CatalogRefresh::Settings);
+                let count = self.presets().entries().len();
                 self.feedback.show(format!(
                     "Removed preset dir '{removed}' · {count} presets discovered"
                 ));
@@ -86,6 +88,7 @@ impl App {
         let layout = self.prepare_config_layout(cfg.default_preset, cfg.show_output_monitor)?;
         self.session
             .arm_take(cfg.auto_record_takes, self.io.as_ref())?;
+        let preset_dirs_changed = self.config().preset_dirs != cfg.preset_dirs;
         let prev_status = self.feedback.suspend();
         self.apply_config_layout(layout);
         self.preferences = preferences;
@@ -95,7 +98,9 @@ impl App {
             .as_deref()
             .and_then(|path| self.io.load_midi_profile(path).ok());
         self.activate_midi_profile(profile);
-        self.refresh_catalogs(state::CatalogRefresh::Settings);
+        if preset_dirs_changed {
+            self.refresh_catalogs(state::CatalogRefresh::Settings);
+        }
         self.session
             .enable_follow(self.config().default_follow == FollowMode::Active);
         self.feedback.restore(prev_status);

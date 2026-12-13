@@ -17,6 +17,7 @@ use cadence_core::presets::RackPreset;
 use cadence_core::rack::{ModuleKind, ModuleParam, RackPatch, RackTemplate};
 use cadence_core::runtime::AudioSnapshot;
 use cadence_core::take::TakeJournal;
+use cadence_formats::project::load_project;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -44,6 +45,198 @@ fn move_file_hub_cursor(app: &mut App, target_idx: usize) {
 
 fn write_test_wav(path: &Path, frames: usize, sample_rate: u32) {
     common::write_sine_wav(path, 2, sample_rate, frames, 220.0, 0.43);
+}
+
+fn edit_project_path(app: &mut App, path: &Path) {
+    move_file_hub_cursor(app, 1);
+    app.press_keys(["e", "Ctrl+u"]).unwrap();
+    app.type_text(path.to_str().unwrap()).unwrap();
+    app.press_key("Enter").unwrap();
+    assert_eq!(file_hub_view(app).rows[1].value, path.to_str().unwrap());
+}
+
+#[test]
+fn first_save_requires_approval_for_a_file_created_while_the_hub_is_open() {
+    use cadence_app::pointer::SheetOp;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::empty(), dir.path().join("initial.json"));
+    app.apply(Action::New {
+        title: Some("Untitled sketch".into()),
+    })
+    .unwrap();
+    app.press_keys(["Ctrl+s"]).unwrap();
+    let hub = file_hub_view(&app);
+    assert_eq!(hub.active_tab, FileHubTab::Save);
+    let suggested = PathBuf::from(&hub.rows[1].value);
+    assert_eq!(
+        suggested.parent().unwrap().canonicalize().unwrap(),
+        dir.path().canonicalize().unwrap()
+    );
+    let original = b"unrelated music";
+    std::fs::write(&suggested, original).unwrap();
+    let click = app.overlay_stamp().unwrap().respond(SheetOp::ClickRow(0));
+    assert!(!app.apply_pointer_op(click).unwrap().quit);
+    assert!(app.in_confirm_mode());
+    assert_eq!(std::fs::read(&suggested).unwrap(), original);
+    app.press_key("Esc").unwrap();
+    assert_eq!(file_hub_view(&app).cursor, 0);
+    assert!(app.document().is_untitled());
+    assert!(app.dirty());
+    app.press_keys(["Enter", "y"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
+    assert!(!app.dirty());
+    assert_eq!(load_project(&suggested).unwrap(), *app.project());
+
+    app.apply(Action::SetTempo { bpm: 153.0 }).unwrap();
+    app.press_key("Ctrl+s").unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(load_project(&suggested).unwrap().bpm.as_f64(), 153.0);
+}
+
+#[test]
+fn replacement_requires_the_reviewed_document_and_an_unrelated_save_cannot_quit() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("existing.json");
+    std::fs::write(&target, b"existing music").unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("song.json"));
+    app.apply(Action::New {
+        title: Some("Unsaved".into()),
+    })
+    .unwrap();
+    app.press_keys(["Ctrl+q", "s"]).unwrap();
+    edit_project_path(&mut app, &target);
+    app.press_key("Enter").unwrap();
+    assert!(app.in_confirm_mode());
+    assert!(!app
+        .hints()
+        .iter()
+        .any(|(_, description)| description.contains("save")));
+    app.apply(Action::SetTempo { bpm: 158.0 }).unwrap();
+    assert!(app.press_key("y").is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"existing music");
+    assert!(app.dirty());
+    let saved = dir.path().join("remote.json");
+    let out = app
+        .apply(Action::Save {
+            path: saved.clone(),
+        })
+        .unwrap();
+    assert!(!out.quit);
+    assert_eq!(load_project(&saved).unwrap().bpm.as_f64(), 158.0);
+    assert_eq!(file_hub_view(&app).active_tab, FileHubTab::Save);
+    assert!(!app.press_key("Esc").unwrap().quit);
+}
+
+#[test]
+fn palette_save_as_keeps_the_open_project_until_the_new_path_is_approved() {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = dir.path().join("opened.json");
+    let other = dir.path().join("other.json");
+    let mut app = hermetic_app(Project::demo(), opened.clone());
+    app.save_project(&opened).unwrap();
+    app.apply(Action::Load {
+        path: opened.clone(),
+    })
+    .unwrap();
+    app.apply(Action::SetTempo { bpm: 147.0 }).unwrap();
+    std::fs::write(&other, b"untouched").unwrap();
+    app.press_keys([
+        KeyStep::stroke("Ctrl+k"),
+        KeyStep::text("Save Project / Save As / Bundle"),
+        KeyStep::stroke("Enter"),
+    ])
+    .unwrap();
+    edit_project_path(&mut app, &other);
+    app.press_key("Enter").unwrap();
+    assert!(app.in_confirm_mode());
+    app.press_key("Esc").unwrap();
+    assert_eq!(file_hub_view(&app).cursor, 1);
+    assert_eq!(file_hub_view(&app).rows[1].value, other.to_str().unwrap());
+    app.press_keys(["Up", "Enter"]).unwrap();
+    assert_eq!(std::fs::read(&other).unwrap(), b"untouched");
+    assert_eq!(load_project(&opened).unwrap().bpm.as_f64(), 147.0);
+
+    app.press_key("Ctrl+Shift+s").unwrap();
+    edit_project_path(&mut app, &other);
+    app.press_keys(["Enter", "y"]).unwrap();
+    // Undo the tempo change made before Save As. Quick Save still belongs to the new file.
+    app.apply(Action::Undo).unwrap();
+    app.press_key("Ctrl+s").unwrap();
+    assert_eq!(load_project(&other).unwrap().bpm, Project::demo().bpm);
+    assert_eq!(load_project(&opened).unwrap().bpm.as_f64(), 147.0);
+    app.apply(Action::SetTempo { bpm: 151.0 }).unwrap();
+    app.press_key("Ctrl+s").unwrap();
+    assert_eq!(load_project(&other).unwrap().bpm.as_f64(), 151.0);
+    assert_eq!(load_project(&opened).unwrap().bpm.as_f64(), 147.0);
+}
+
+#[test]
+fn save_before_quit_stays_with_the_sheet_across_failure_retry_and_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocked = dir.path().join("blocked");
+    std::fs::write(&blocked, b"unrelated").unwrap();
+    let saved = dir.path().join("saved.json");
+    let mut app = hermetic_app(Project::demo(), dir.path().join("start.json"));
+    app.apply(Action::New {
+        title: Some("First sketch".into()),
+    })
+    .unwrap();
+    app.press_keys(["Ctrl+q", "s"]).unwrap();
+    edit_project_path(&mut app, &blocked);
+    app.press_key("Enter").unwrap();
+    assert!(app.in_confirm_mode());
+    app.press_keys(["Esc", "Esc"]).unwrap();
+    assert!(app.dirty());
+    app.press_key("Ctrl+s").unwrap();
+    edit_project_path(&mut app, &saved);
+    assert!(!app.press_key("Enter").unwrap().quit);
+    assert_eq!(std::fs::read(&blocked).unwrap(), b"unrelated");
+
+    app.apply(Action::New {
+        title: Some("Second sketch".into()),
+    })
+    .unwrap();
+    app.press_keys(["Ctrl+q", "s"]).unwrap();
+    edit_project_path(&mut app, &blocked.join("invalid.json"));
+    assert!(app.press_key("Enter").is_err());
+    assert!(app.document().is_untitled());
+    assert!(app.dirty());
+    assert_eq!(file_hub_view(&app).cursor, 1);
+    let retry = dir.path().join("retry.json");
+    edit_project_path(&mut app, &retry);
+    assert!(app.press_key("Enter").unwrap().quit);
+    assert_eq!(
+        load_project(&retry).unwrap().title.as_str(),
+        "Second sketch"
+    );
+    assert_eq!(load_project(&saved).unwrap().title.as_str(), "First sketch");
+    assert_eq!(std::fs::read(&blocked).unwrap(), b"unrelated");
+}
+
+#[test]
+fn native_save_as_approval_completes_the_requested_document_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("selected.json");
+    std::fs::write(&path, b"replace with approval").unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("start.json"));
+    app.apply(Action::New {
+        title: Some("Chosen project".into()),
+    })
+    .unwrap();
+    app.press_keys(["Ctrl+Shift+n", "s"]).unwrap();
+    let request = app.press_key("F").unwrap().file_dialog.unwrap();
+    assert!(matches!(request, FileDialogRequest::SaveProjectAs { .. }));
+    let result = app.apply_file_dialog_result(request, path.clone()).unwrap();
+    assert!(result.project_boundary);
+    assert!(!result.quit);
+    assert_eq!(
+        load_project(&path).unwrap().title.as_str(),
+        "Chosen project"
+    );
+    assert_ne!(app.project().title.as_str(), "Chosen project");
+    assert!(app.document().is_untitled());
+    assert_eq!(app.mode_name(), "STUDIO");
 }
 
 #[test]
@@ -580,6 +773,172 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
 }
 
 #[test]
+fn file_hub_lists_and_routes_json_by_contents_including_preset_directories() {
+    use cadence_core::filter_patterns::FilterEnvPreset;
+    use cadence_formats::filter_grooves::write_filter_grooves_json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let presets = dir.path().join("presets");
+    std::fs::create_dir(&presets).unwrap();
+    let bank = write_filter_grooves_json(&[FilterEnvPreset::neutral(7)]).unwrap();
+    let plain = dir.path().join("pulse.json");
+    let disguised = presets.join("steps.preset.json");
+    std::fs::write(&plain, &bank).unwrap();
+    std::fs::write(&disguised, &bank).unwrap();
+    std::fs::write(presets.join("pulse-bank.json"), &bank).unwrap();
+    std::fs::write(presets.join("custom.grooves.json"), &bank).unwrap();
+    std::fs::write(
+        dir.path().join("pads.json"),
+        r#"{"id":"pads","name":"Pads"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("resource.json"),
+        r#"{"id":"abc","name":"Cover","image":"art.png"}"#,
+    )
+    .unwrap();
+    let song = dir.path().join("song.midi.json");
+    cadence_formats::project::save_document(&song, &Project::empty(), &Default::default()).unwrap();
+    let patch = RackPreset::new("Solo", None, RackPatch::default_synth());
+    cadence_formats::presets::save_preset(&dir.path().join("lead.grooves.json"), &patch).unwrap();
+    cadence_formats::presets::save_preset(&presets.join("solo.grooves.json"), &patch).unwrap();
+    std::fs::write(presets.join("bad.preset.json"), b"{ broken preset").unwrap();
+
+    let catalog = cadence_formats::presets::discover_from_roots(&[presets]);
+    assert_eq!(catalog.entries().len(), 1);
+    assert_eq!(catalog.entries()[0].patch, patch.patch);
+    assert_eq!(catalog.warnings().len(), 1, "{:?}", catalog.warnings());
+    assert!(catalog.warnings()[0].contains("bad.preset.json"));
+
+    let mut app = hermetic_app(Project::demo(), dir.path().join("working.json"));
+    app.apply(Action::SetTempo { bpm: 127.0 }).unwrap();
+    let original = app.project().clone();
+    let initial_bank = app.filter_grooves().grooves().to_vec();
+    app.open_file_hub(FileHubTab::Browse);
+    let rows = file_hub_view(&app).rows;
+    let row = |name: &str| rows.iter().position(|r| r.label == name).unwrap();
+    for (name, badge) in [
+        ("pulse.json", "GROOVE"),
+        ("pads.json", "MIDI"),
+        ("song.midi.json", "PROJ"),
+        ("lead.grooves.json", "PRESET"),
+        ("resource.json", "JSON"),
+    ] {
+        assert_eq!(rows[row(name)].badge, badge, "{name}");
+    }
+    move_file_hub_cursor(&mut app, row("pulse.json"));
+    assert!(file_hub_view(&app).preview.contains("Filter Groove Bank"));
+    assert_eq!(app.filter_grooves().grooves(), initial_bank);
+    app.press_key("Enter").unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
+    assert_eq!(
+        app.filter_grooves().grooves(),
+        &[FilterEnvPreset::neutral(7)]
+    );
+
+    app.open_file_hub(FileHubTab::Import);
+    let hub = file_hub_view(&app);
+    assert!(hub
+        .rows
+        .iter()
+        .any(|r| r.label == "pulse-bank.json" && r.badge == "GROOVE"));
+    let idx = hub
+        .rows
+        .iter()
+        .position(|r| r.label == "steps.preset.json" && r.badge == "GROOVE")
+        .unwrap();
+    move_file_hub_cursor(&mut app, idx);
+    app.press_key("Enter").unwrap();
+    assert_eq!(
+        app.filter_grooves()
+            .source_path()
+            .unwrap()
+            .canonicalize()
+            .unwrap(),
+        disguised.canonicalize().unwrap()
+    );
+    assert_eq!(app.project(), &original);
+    for request in [
+        FileDialogRequest::ImportAsset,
+        FileDialogRequest::OpenProject,
+    ] {
+        app.open_file_hub(FileHubTab::Import);
+        app.apply_file_dialog_result(request, song.clone()).unwrap();
+        assert!(app.in_confirm_mode());
+        assert_eq!(app.project(), &original);
+        app.press_key("Esc").unwrap();
+    }
+}
+
+#[test]
+fn file_hub_rechecks_replaced_json_and_keeps_dirty_work_on_bad_bank() {
+    use cadence_core::filter_patterns::FilterEnvPreset;
+    use cadence_formats::filter_grooves::write_filter_grooves_json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("choice.json");
+    let mut app = hermetic_app(Project::demo(), dir.path().join("working.json"));
+    app.save_project(&path).unwrap();
+    app.apply(Action::SetTempo { bpm: 127.0 }).unwrap();
+    app.open_file_hub(FileHubTab::Browse);
+    let initial = file_hub_view(&app);
+    assert_eq!(initial.rows[initial.cursor].badge, "PROJ");
+    std::fs::write(
+        &path,
+        write_filter_grooves_json(&[FilterEnvPreset::neutral(3)]).unwrap(),
+    )
+    .unwrap();
+    app.press_key("Enter").unwrap();
+    assert_eq!(
+        app.filter_grooves().grooves(),
+        &[FilterEnvPreset::neutral(3)]
+    );
+    let project = app.project().clone();
+    let revision = app.revision();
+    for invalid in [
+        r#"{"version":9,"grooves":[]}"#,
+        r#"{"version":1,"grooves":"not a list"}"#,
+        r#"{"version":1,"grooves":[{"id":2}]}"#,
+        r#"{"version":1,"grooves":["#,
+        r#"{"name":"Resource","id":"none","path":"wave.wav"}"#,
+    ] {
+        std::fs::write(&path, invalid).unwrap();
+        app.open_file_hub(FileHubTab::Browse);
+        let before = file_hub_view(&app);
+        let error = app.press_key("Enter").unwrap_err();
+        assert!(format!("{error:#}").contains("choice.json"), "{error:#}");
+        assert_eq!(file_hub_view(&app).cursor, before.cursor);
+        assert_eq!(app.project(), &project);
+        assert!(app.dirty());
+        assert_eq!(app.revision(), revision);
+        assert_eq!(
+            app.filter_grooves().grooves(),
+            &[FilterEnvPreset::neutral(3)]
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+    }
+}
+
+#[test]
+fn file_hub_recognizes_a_generated_bundle_with_no_external_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::empty(), dir.path().join("song.json"));
+    let bundle = app
+        .save_portable_bundle_to(&dir.path().join("Blank"))
+        .unwrap();
+    assert!(bundle.samples_dir.is_dir());
+    assert_eq!(bundle.samples_copied, 0);
+    app.open_file_hub(FileHubTab::Browse);
+    let view = file_hub_view(&app);
+    assert_eq!(view.rows[view.cursor].badge, "BUNDLE");
+    app.press_key("Enter").unwrap();
+    assert_eq!(
+        app.document().save_path().canonicalize().unwrap(),
+        bundle.project_path.canonicalize().unwrap()
+    );
+}
+
+#[test]
 fn file_hub_explains_unavailable_project_versions_and_retains_the_selection() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("incompatible.json");
@@ -801,14 +1160,20 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         fn read_bounded(&self, path: &Path, max_bytes: u64) -> anyhow::Result<Vec<u8>> {
             self.0.read_bounded(path, max_bytes)
         }
-        fn write_atomic(&self, path: &Path, max_bytes: u64, payload: &[u8]) -> anyhow::Result<()> {
-            self.0.write_atomic(path, max_bytes, payload)
+        fn write_atomic(
+            &self,
+            path: &Path,
+            max_bytes: u64,
+            payload: &[u8],
+            mode: cadence_core::store::WriteMode,
+        ) -> anyhow::Result<()> {
+            self.0.write_atomic(path, max_bytes, payload, mode)
         }
         fn create_dir_all(&self, path: &Path) -> anyhow::Result<()> {
             self.0.create_dir_all(path)
         }
-        fn remove_file(&self, path: &Path) -> anyhow::Result<()> {
-            self.0.remove_file(path)
+        fn discard_take_journal(&self, path: &Path) -> anyhow::Result<()> {
+            self.0.discard_take_journal(path)
         }
         fn config_path(&self) -> PathBuf {
             self.0.config_path()
@@ -830,8 +1195,9 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
             path: &Path,
             project: &Project,
             flags: &cadence_core::mixer::LiveFlags,
+            mode: cadence_core::store::WriteMode,
         ) -> anyhow::Result<()> {
-            self.0.save_document(path, project, flags)
+            self.0.save_document(path, project, flags, mode)
         }
         fn load_preset(&self, path: &Path) -> anyhow::Result<cadence_core::presets::RackPreset> {
             self.0.load_preset(path)
@@ -875,8 +1241,9 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
             &self,
             path: &Path,
             grooves: &[cadence_core::filter_patterns::FilterEnvPreset],
+            mode: cadence_core::store::WriteMode,
         ) -> anyhow::Result<cadence_core::filter_patterns::FilterGrooveCatalog> {
-            self.0.save_filter_grooves_file(path, grooves)
+            self.0.save_filter_grooves_file(path, grooves, mode)
         }
         fn load_midi_profile(
             &self,
@@ -893,24 +1260,16 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         }
         fn save_portable_bundle(
             &self,
-            project: &Project,
-            flags: &cadence_core::mixer::LiveFlags,
-            asset_base: &Path,
-            library: &cadence_core::sampler::SampleLibrary,
-            resolved: &std::collections::HashMap<cadence_core::rack::ModuleSampleKey, PathBuf>,
+            bundle: &cadence_core::assets::PortableBundle,
             target_dir: &Path,
         ) -> anyhow::Result<cadence_core::store::BundleReport> {
-            self.0
-                .save_portable_bundle(project, flags, asset_base, library, resolved, target_dir)
+            self.0.save_portable_bundle(bundle, target_dir)
         }
-        fn next_session_take_path(&self, takes_dir: &Path) -> anyhow::Result<PathBuf> {
-            self.0.next_session_take_path(takes_dir)
-        }
-        fn open_take_sink(
+        fn create_take_sink(
             &self,
-            path: &Path,
-        ) -> anyhow::Result<Box<dyn cadence_core::take::TakeJournalSink>> {
-            self.0.open_take_sink(path)
+            takes_dir: &Path,
+        ) -> anyhow::Result<(PathBuf, Box<dyn cadence_core::take::TakeJournalSink>)> {
+            self.0.create_take_sink(takes_dir)
         }
         fn load_take(
             &self,
@@ -919,11 +1278,16 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         ) -> anyhow::Result<cadence_core::take::Take> {
             self.0.load_take(path, recover)
         }
-        fn save_take(&self, path: &Path, take: &cadence_core::take::Take) -> anyhow::Result<()> {
-            self.0.save_take(path, take)
+        fn save_take(
+            &self,
+            path: &Path,
+            take: &cadence_core::take::Take,
+            mode: cadence_core::store::WriteMode,
+        ) -> anyhow::Result<()> {
+            self.0.save_take(path, take, mode)
         }
-        fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> anyhow::Result<usize> {
-            self.0.prune_takes_dir(takes_dir, max_keep)
+        fn prune_take_journals(&self, latest: &Path, max_keep: usize) -> anyhow::Result<usize> {
+            self.0.prune_take_journals(latest, max_keep)
         }
         fn load_sample_file(
             &self,

@@ -706,7 +706,9 @@ pub(crate) fn resolve_property_binding(
 pub(crate) const CONFIRM_BINDINGS: &[ScopedBinding<Unscoped, ConfirmVerb>] = &[
     ubind(ch('s'), ConfirmVerb::SaveAndContinue, false),
     ubind(ch('y'), ConfirmVerb::Confirm, false),
-    ubind(KeyCode::Enter, ConfirmVerb::Confirm, false),
+    ubind(dialog::ACCEPT, ConfirmVerb::Confirm, false),
+    ubind(dialog::CANCEL, ConfirmVerb::Cancel, false),
+    ubind(ch('n'), ConfirmVerb::Cancel, false),
 ];
 
 pub(crate) fn resolve_confirm_binding(

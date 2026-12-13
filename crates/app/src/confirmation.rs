@@ -1,0 +1,315 @@
+//! The active confirmation owns its available responses. The keyboard and
+//! pointer select a response without reproducing its save or discard policy.
+use crate::commands::ConfirmVerb;
+use crate::groove_browser::GrooveExport;
+use crate::{find_import_format_for_path, App, Document, Id, Outcome, TakeSession};
+use anyhow::Result;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// A single-use continuation issued only by an accepted Save and Continue choice.
+#[derive(Debug)]
+pub(crate) struct AfterProjectSave(ConfirmAction);
+
+/// Only the active confirmation can authorize replacing a groove bank.
+pub(crate) struct ApprovedGrooveExport(Arc<GrooveExport>);
+
+impl ApprovedGrooveExport {
+    pub(crate) fn plan(&self) -> &GrooveExport {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ConfirmAction {
+    Quit,
+    ReplaceProject(PathBuf, crate::PersistenceStamp),
+    ReplaceGrooveBank(Arc<GrooveExport>),
+    New(Option<String>),
+    Open(PathBuf),
+    ImportExternal(PathBuf),
+    LoadTake(PathBuf),
+    DeleteRack(Id),
+    DeleteEffect(Id),
+    DeleteNode(Id),
+    DeleteLane(Id),
+    DeleteSection(Id),
+    DiscardTake,
+    ClearMidiMappings,
+    SwitchMidiProfile(String),
+}
+
+#[derive(Clone, Copy)]
+enum Response {
+    Proceed(&'static str),
+    SaveProject(&'static str),
+    SaveProjectAs,
+    SaveTake,
+    Cancel,
+}
+
+impl Response {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Proceed(label) | Self::SaveProject(label) => label,
+            Self::SaveTake => "Save Take & Load",
+            Self::SaveProjectAs => "Save As…",
+            Self::Cancel => "Cancel",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Choices {
+    pub(crate) confirm: &'static str,
+    save: Option<Response>,
+}
+
+impl Choices {
+    fn resolve(self, verb: ConfirmVerb) -> Option<Response> {
+        match verb {
+            ConfirmVerb::SaveAndContinue => self.save,
+            ConfirmVerb::Confirm => Some(Response::Proceed(self.confirm)),
+            ConfirmVerb::Cancel => Some(Response::Cancel),
+        }
+    }
+
+    pub(crate) fn label(self, verb: ConfirmVerb) -> Option<&'static str> {
+        self.resolve(verb).map(Response::label)
+    }
+
+    pub(crate) fn save_label(self) -> Option<&'static str> {
+        self.label(ConfirmVerb::SaveAndContinue)
+    }
+}
+
+impl ConfirmAction {
+    fn choices(&self, doc: &Document, takes: &TakeSession) -> Choices {
+        let single = |confirm| Choices {
+            confirm,
+            save: None,
+        };
+        let project = |clean, discard, save| {
+            if doc.dirty() {
+                Choices {
+                    confirm: discard,
+                    save: Some(if doc.is_untitled() {
+                        Response::SaveProjectAs
+                    } else {
+                        Response::SaveProject(save)
+                    }),
+                }
+            } else {
+                single(clean)
+            }
+        };
+        match self {
+            Self::Quit => project("Quit", "Discard & Quit", "Save & Quit"),
+            Self::New(_) => project("New Project", "Discard & New", "Save & New"),
+            Self::Open(_) => project("Open", "Discard & Open", "Save & Open"),
+            Self::ImportExternal(_) => project("Import", "Discard & Import", "Save & Import"),
+            Self::ReplaceProject(..) | Self::ReplaceGrooveBank(_) => single("Replace"),
+            Self::LoadTake(_) if takes.needs_confirmation() => Choices {
+                confirm: "Discard Take & Load",
+                save: Some(Response::SaveTake),
+            },
+            Self::LoadTake(_) => single("Load Take"),
+            Self::DeleteRack(_)
+            | Self::DeleteEffect(_)
+            | Self::DeleteNode(_)
+            | Self::DeleteLane(_)
+            | Self::DeleteSection(_) => single("Delete"),
+            Self::DiscardTake => single("Discard Take"),
+            Self::ClearMidiMappings => single("Clear All"),
+            Self::SwitchMidiProfile(_) => single("Switch"),
+        }
+    }
+}
+
+impl App {
+    pub(crate) fn confirm_choices(&self) -> Option<Choices> {
+        Some(
+            self.overlays
+                .confirm()?
+                .choices(&self.doc, self.session.takes()),
+        )
+    }
+
+    pub(crate) fn respond_confirm(&mut self, verb: ConfirmVerb) -> Result<Outcome> {
+        let Some(choice) = self
+            .confirm_choices()
+            .and_then(|choices| choices.resolve(verb))
+        else {
+            return Ok(Outcome::default());
+        };
+        let Some(action) = self.overlays.take_confirm() else {
+            return Ok(Outcome::default());
+        };
+        match choice {
+            Response::SaveProject(_) | Response::SaveProjectAs => {
+                self.request_save(Some(AfterProjectSave(action)))
+            }
+            Response::SaveTake => {
+                self.finish_active_take()?;
+                let mut out = self.save_take_action(None)?;
+                out.merge(self.execute_confirmed_action(action)?);
+                Ok(out)
+            }
+            Response::Proceed(_) => self.execute_confirmed_action(action),
+            Response::Cancel => {
+                self.feedback.show("Cancelled".into());
+                Ok(self.release_held())
+            }
+        }
+    }
+
+    pub(crate) fn resume_after_project_save(
+        &mut self,
+        approved: AfterProjectSave,
+    ) -> Result<Outcome> {
+        self.execute_confirmed_action(approved.0)
+    }
+
+    fn execute_confirmed_action(&mut self, action: ConfirmAction) -> Result<Outcome> {
+        match action {
+            ConfirmAction::ReplaceGrooveBank(plan) => {
+                self.replace_groove_bank(ApprovedGrooveExport(plan))
+            }
+            ConfirmAction::ReplaceProject(path, expected) => {
+                anyhow::ensure!(
+                    self.durable_document().stamp() == expected,
+                    "Project changed. Review the save destination again."
+                );
+                self.save_chosen_project(path)
+            }
+            ConfirmAction::Quit => {
+                self.finish_take_for_exit()?;
+                Ok(Outcome {
+                    quit: true,
+                    discard_recovery: true,
+                    ..Outcome::default()
+                })
+            }
+            ConfirmAction::New(title) => self.apply_new(title),
+            ConfirmAction::Open(path) => self.apply_load(path),
+            ConfirmAction::ImportExternal(path) => self.apply_import_external(path),
+            ConfirmAction::LoadTake(path) => {
+                let out = self.load_take_action(path)?;
+                self.overlays.take_file_hub();
+                Ok(out)
+            }
+            ConfirmAction::DeleteRack(rack) => self.delete_rack_safe(rack),
+            ConfirmAction::DeleteEffect(device) => self.apply_delete_effect(device),
+            ConfirmAction::DeleteNode(node) => self.delete_node_safe(node),
+            ConfirmAction::DeleteLane(lane) => self.delete_lane_safe(lane),
+            ConfirmAction::DeleteSection(section) => self.delete_section_confirmed(section),
+            ConfirmAction::DiscardTake => self.discard_take_action(),
+            ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
+            ConfirmAction::SwitchMidiProfile(target_id) => {
+                Ok(self.apply_builtin_midi_profile(&target_id, true))
+            }
+        }
+    }
+    pub fn confirm_prompt(&self) -> Option<(&'static str, String)> {
+        let action = self.overlays.confirm()?;
+        let choices = self.confirm_choices()?;
+        let project = |operation: &str, clean: (&'static str, String)| {
+            match choices.save {
+            Some(Response::SaveProjectAs) => (
+                "UNSAVED MATERIAL",
+                format!("Unsaved changes in this untitled project will be lost.\nChoose Save As… before {operation}."),
+            ),
+            Some(Response::SaveProject(_)) => (
+                "UNSAVED MATERIAL",
+                format!("Unsaved changes will be lost.\nSave before {operation}, or discard them?"),
+            ),
+            _ => clean,
+        }
+        };
+        Some(match action {
+            ConfirmAction::Quit => project("quitting", ("QUIT CADENCE", "Quit Cadence now?".into())),
+            ConfirmAction::ReplaceGrooveBank(plan) => ("REPLACE GROOVE BANK FILE", plan.prompt()),
+            ConfirmAction::ReplaceProject(path, _) => (
+                "REPLACE PROJECT FILE",
+                format!("Replace the existing file?\n{}", path.display()),
+            ),
+            ConfirmAction::New(_) => project(
+                "starting a new project", ("NEW PROJECT", "Start a fresh blank project?".into()),
+            ),
+            ConfirmAction::Open(_) => project(
+                "opening another project", ("OPEN PROJECT", "Open the selected project?".into()),
+            ),
+            ConfirmAction::ImportExternal(path) => {
+                let label = find_import_format_for_path(self.io.as_ref(), path)
+                    .map_or("external song", |spec| spec.label);
+                project(&format!("importing {label}"), ("IMPORT", format!("Import {label} into a new project?")))
+            }
+            ConfirmAction::LoadTake(_) if matches!(choices.save, Some(Response::SaveTake)) => (
+                "UNSAVED TAKE",
+                "The current take has not been saved.\nSave the take before loading, or discard it and load?"
+                    .into(),
+            ),
+            ConfirmAction::LoadTake(_) => ("LOAD TAKE", "Load the selected take?".into()),
+            ConfirmAction::DeleteRack(id) => (
+                "DELETE RACK",
+                self.rack_delete_summary(*id).unwrap_or_else(|_| "Rack missing".into()),
+            ),
+            ConfirmAction::DeleteEffect(id) => (
+                "DELETE EFFECT",
+                self.effect_delete_summary(*id)
+                    .unwrap_or_else(|_| "Delete effect?".into()),
+            ),
+            ConfirmAction::DeleteNode(id) => (
+                "DELETE NODE",
+                self.node_delete_summary(*id)
+                    .unwrap_or_else(|_| "Delete node?".into()),
+            ),
+            ConfirmAction::DeleteLane(id) => (
+                "DELETE LANE",
+                self.lane_delete_summary(*id)
+                    .unwrap_or_else(|_| "Delete lane?".into()),
+            ),
+            ConfirmAction::DeleteSection(id) => (
+                "DELETE SECTION",
+                self.section_delete_summary(*id)
+                    .unwrap_or_else(|_| "Delete section?".into()),
+            ),
+            ConfirmAction::DiscardTake => (
+                "DISCARD TAKE",
+                "Discard this unsaved take and its marks?".into(),
+            ),
+            ConfirmAction::ClearMidiMappings => {
+                let count = self.config().midi_mappings.len();
+                (
+                    "CLEAR USER MIDI MAPPINGS",
+                    format!(
+                        "Clear {count} user MIDI mapping{}? Built-in profile bindings remain.",
+                        if count == 1 { "" } else { "s" }
+                    ),
+                )
+            }
+            ConfirmAction::SwitchMidiProfile(target_id) => {
+                let target_name = cadence_core::midi_map::MidiProfile::by_id(target_id).name;
+                let detail = match (
+                    self.midi().custom_profile(),
+                    self.config().midi_mappings.len(),
+                ) {
+                    (Some(custom), 0) => format!(
+                        "Switch profile to {target_name}? Unloads custom profile '{}'.",
+                        custom.name
+                    ),
+                    (Some(custom), n) => format!(
+                        "Switch profile to {target_name}? Unloads custom profile '{}' and clears {n} user mapping{}.",
+                        custom.name,
+                        if n == 1 { "" } else { "s" }
+                    ),
+                    (None, n) => format!(
+                        "Switch profile to {target_name}? Clears {n} user mapping{}.",
+                        if n == 1 { "" } else { "s" }
+                    ),
+                };
+                ("SWITCH MIDI PROFILE", detail)
+            }
+        })
+    }
+}

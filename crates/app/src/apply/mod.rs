@@ -43,12 +43,20 @@ pub(crate) fn load_preset_via_io(io: &dyn HostIo, path: &Path) -> Result<RackPre
 
 impl App {
     pub fn apply(&mut self, action: Action) -> Result<Outcome> {
-        // External edits can read a whole Rack to build an Edit. End audition
-        // before resolving those targets so the replacement never enters history.
+        // Read-modify-write edits must see the authored patch. File operations
+        // own their transition after a successful decode or publication.
         let preview = if self.has_preview_browser()
             && !matches!(
                 action,
                 Action::GetState
+                    | Action::Save { .. }
+                    | Action::SaveBundle { .. }
+                    | Action::New { .. }
+                    | Action::Load { .. }
+                    | Action::ImportExternal { .. }
+                    | Action::LoadGrooveBank { .. }
+                    | Action::ReloadGrooveBank
+                    | Action::Export { .. }
                     | Action::Inspect { .. }
                     | Action::InspectAssets
                     | Action::InspectArrangementEvent { .. }

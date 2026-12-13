@@ -110,53 +110,55 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
                 app.advance(steps);
             }
         }
-        let live = state_json::live_state_json(app);
+        let document = app.durable_document();
+        let project = document.project();
+        let live = app.live_state();
         let default_snapshot = AudioSnapshot::default();
         let active_bpm = app.active_bpm(&default_snapshot);
         let active_time_signature = app.active_time_signature_label(&default_snapshot);
-        let placements = app
-            .project()
+        let placements = project
             .lanes
             .iter()
             .map(|l| l.placements.len())
             .sum::<usize>()
-            + app
-                .project()
+            + project
                 .sheet_items()
                 .filter(|item| !item.is_silence())
                 .count();
-        let state = serde_json::json!({
-            "title": app.project().title.as_str(),
-            "nodes": app.project().nodes.len(),
-            "racks": app.project().racks.len(),
-            "voice_racks": app.project().voice_rack_count(),
-            "lanes": app.project().lanes.len(),
+        let mut state = serde_json::json!({
+            "title": project.title.as_str(),
+            "nodes": project.nodes.len(),
+            "racks": project.racks.len(),
+            "voice_racks": project.voice_rack_count(),
+            "lanes": project.lanes.len(),
             "placements": placements,
-            "sections": app.project().sections.len(),
-            "instances": app.project().instances.len(),
-            "ducks": app.project().ducks.len(),
-            "bpm": app.project().bpm.as_f64(),
+            "sections": project.sections.len(),
+            "instances": project.instances.len(),
+            "ducks": project.ducks.len(),
             "active_bpm": active_bpm,
-            "time_signature": app.project().time_signature.label(),
             "active_time_signature": active_time_signature,
-            "revision": app.revision(),
-            "dirty": app.dirty(),
             "ready": app.ready(),
             "mode": app.mode_name(),
             "draft_open": app.is_authoring(),
             "value_entry_open": app.is_value_input(),
-            "step": live["next_step"],
-            "playing": live["playing"],
-            "active": live["active"].as_array().map_or(0, Vec::len),
-            "pending": live["pending"].as_array().map_or(0, Vec::len),
-            "launchables": app.project().lanes.iter().map(|l| l.launch.len()).sum::<usize>(),
+            "step": live.next_step,
+            "playing": live.playing,
+            "active": live.active.len(),
+            "pending": live.pending.len(),
+            "launchables": project.lanes.iter().map(|l| l.launch.len()).sum::<usize>(),
             "workspace": state_json::workspace_json(app.workspace()),
             "quit": quit,
         });
-        let project = state_json::project_to_json(app.project())?;
+        state_json::add_document_fields(&mut state, &document);
+        let encoded = step
+            .expect
+            .keys()
+            .any(|key| key.starts_with('/'))
+            .then(|| state_json::project_to_json(project))
+            .transpose()?;
         for (key, value) in step.expect {
             let actual = if key.starts_with('/') {
-                project.pointer(&key)
+                encoded.as_ref().and_then(|doc| doc.pointer(&key))
             } else {
                 state.get(&key)
             };
@@ -175,9 +177,14 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
             break;
         }
     }
-    Ok(
-        serde_json::json!({"ok":true,"key_steps":count,"revision":app.revision(),"title":app.project().title.as_str()}),
-    )
+    let document = app.durable_document();
+    Ok(serde_json::json!({
+        "ok": true,
+        "key_steps": count,
+        "revision": document.revision(),
+        "title": document.project().title.as_str(),
+        "preview_active": document.preview_active(),
+    }))
 }
 
 #[cfg(test)]
@@ -188,9 +195,9 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    fn test_app() -> App {
+    fn test_app(project: Project) -> App {
         App::new_with_host_io(
-            Project::demo(),
+            project,
             PathBuf::from("/virtual/project.json"),
             Arc::new(MemoryHostIo::default()),
         )
@@ -198,8 +205,92 @@ mod tests {
     }
 
     #[test]
+    fn wire_and_script_report_the_committed_patch_while_inspection_follows_the_preview() {
+        use crate::host::{
+            execute_host_request_bytes, HeadlessOutcomeHooks, HostRequestContext,
+            HostRequestOutcome,
+        };
+        use cadence_core::mixer::RackRef;
+        use serde_json::json;
+
+        let mut project = Project::demo();
+        let lane = project.lanes[0].id;
+        let rack = project.racks[0].id;
+        project.racks[0].voice_patch_mut().unwrap().zones[0].name = "Written lead".into();
+        let mut app = test_app(project);
+        app.open_rack(RackRef::Rack(rack)).unwrap();
+        let revision = app.revision();
+        let inspect = |app: &mut App, compact: bool| {
+            let request = json!({
+                "expected_revision": revision,
+                "compact": compact,
+                "action": {"op": "inspect"},
+            });
+            let mut ctx = HostRequestContext {
+                audio: None,
+                default_ear_path: "/virtual/ear.wav".into(),
+                default_eye_path: "/virtual/eye.png".into(),
+                live_tap_busy: None,
+                capture_screenshot: None,
+            };
+            let HostRequestOutcome::Immediate { response, .. } = execute_host_request_bytes(
+                app,
+                &serde_json::to_vec(&request).unwrap(),
+                &mut ctx,
+                &mut HeadlessOutcomeHooks,
+            ) else {
+                panic!("Inspect must finish synchronously");
+            };
+            assert_eq!(response["ok"], true, "{response}");
+            response
+        };
+        let original = inspect(&mut app, false);
+        assert_eq!(original["preview_active"], false);
+        app.open_preset_browser_view().unwrap();
+        let trial = inspect(&mut app, false);
+        assert_eq!(trial["preview_active"], true);
+        assert_eq!(trial["dirty"], false);
+        assert_eq!(trial["project"], original["project"]);
+        assert_eq!(trial["inspection"]["rack"]["id"], rack);
+        assert_ne!(
+            trial["inspection"]["rack"]["voice"]["zones"][0]["name"],
+            "Written lead"
+        );
+
+        app.apply(Action::SetLaneMuted { lane, muted: true })
+            .unwrap();
+        let full = inspect(&mut app, false);
+        let compact = inspect(&mut app, true);
+        for reply in [&full, &compact] {
+            assert_eq!(reply["preview_active"], true);
+            assert_eq!(reply["dirty"], true);
+            assert_eq!(reply["revision"], revision);
+            assert_eq!(reply["inspection"]["rack"], trial["inspection"]["rack"]);
+        }
+        assert_eq!(full["flags"]["muted_lanes"], json!([lane]));
+        assert_eq!(full["project"], original["project"]);
+        assert!(compact.get("project").is_none());
+
+        let script = json!({"expect": {
+            "/racks/0/voice/zones/0/name": "Written lead",
+            "preview_active": true,
+            "dirty": true,
+        }});
+        let summary = replay_key_script_str(&mut app, &script.to_string()).unwrap();
+        assert_eq!(summary["preview_active"], true);
+        app.press_keys(["Esc"]).unwrap();
+        let cancelled = inspect(&mut app, false);
+        assert_eq!(cancelled["preview_active"], false);
+        assert_eq!(
+            cancelled["inspection"]["rack"],
+            original["inspection"]["rack"]
+        );
+        assert_eq!(cancelled["flags"], full["flags"]);
+    }
+
+    #[test]
     fn replay_key_script_executes_action_actions_keys_advance_and_expect_in_order() {
-        let mut app = test_app();
+        let mut app = test_app(Project::demo());
         let orig_bars = app.project().bars.get();
         let expanded_bars = orig_bars + 4;
         let script = format!(
@@ -224,7 +315,7 @@ mod tests {
 
     #[test]
     fn replay_key_script_rejects_empty_and_unknown_field_steps() {
-        let mut app = test_app();
+        let mut app = test_app(Project::demo());
         let err = replay_key_script_str(&mut app, r#"{"label":"noop"}"#).unwrap_err();
         assert!(
             err.to_string().contains("must specify at least one of"),
@@ -244,7 +335,7 @@ mod tests {
     #[test]
     fn replay_view_keys_stops_on_quit_and_propagates_host_outcome_errors() {
         // 1. Confirming quit via keys stops remaining keys in the sequence and skips later script lines.
-        let mut app = test_app();
+        let mut app = test_app(Project::demo());
         app.apply(Action::SetTempo { bpm: 128.0 }).unwrap();
         let script = concat!(
             r#"{"label":"confirm quit ignores trailing keys","keys":["Ctrl+q","y","Ctrl+j"],"expect":{"quit":true,"mode":"STUDIO"}}"#,
@@ -259,7 +350,7 @@ mod tests {
 
         // 2. Triggering an interactive file dialog in headless key replay surfaces the host error
         // instead of silently discarding `Outcome`.
-        let mut app = test_app();
+        let mut app = test_app(Project::demo());
         let err = replay_key_script_str(
             &mut app,
             r#"{"label":"file dialog rejected headless","keys":["Ctrl+f","F"]}"#,

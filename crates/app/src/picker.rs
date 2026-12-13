@@ -1940,10 +1940,7 @@ impl App {
             (0, "Trim Crop → New WAV".into(), trim_desc),
             (
                 1,
-                format!(
-                    "Normalize Peak ({:.1} dBFS)",
-                    cadence_core::dsp::DEFAULT_NORMALIZE_TARGET_DBFS
-                ),
+                SampleEditOp::DEFAULT_NORMALIZE.command_label("Normalize Peak"),
                 "Stereo-linked peak norm → new WAV".into(),
             ),
             (
@@ -2812,9 +2809,7 @@ impl App {
             Purpose::SampleEdit { rack, zone, module } => {
                 let edit = match chosen {
                     0 => Some(SampleEditOp::Trim),
-                    1 => Some(SampleEditOp::Normalize {
-                        target_dbfs: cadence_core::dsp::DEFAULT_NORMALIZE_TARGET_DBFS,
-                    }),
+                    1 => Some(SampleEditOp::DEFAULT_NORMALIZE),
                     2 => Some(SampleEditOp::Reverse),
                     3 => Some(SampleEditOp::FadeIn { duration_ms: None }),
                     4 => Some(SampleEditOp::FadeOut { duration_ms: None }),

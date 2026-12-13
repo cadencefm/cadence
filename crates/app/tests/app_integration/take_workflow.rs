@@ -588,3 +588,245 @@ fn failed_take_saves_can_be_retried_after_stop_without_overwriting_the_performan
     app.apply(Action::Play { playing: true }).unwrap();
     assert_eq!(app.take_recording(), Some((0, 0)));
 }
+
+fn record_pass(app: &mut App) -> PathBuf {
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    let path = app.active_take_path().unwrap().to_owned();
+    app.advance(16);
+    app.apply(Action::Stop).unwrap();
+    assert_eq!(app.last_sealed_take_path(), Some(path.as_path()));
+    assert_eq!(app.current_take().unwrap().end_step, 16);
+    path
+}
+
+fn shared_directory_retention(root: &std::path::Path, io: Arc<dyn cadence_app::HostIo>) {
+    use cadence_core::store::{journal_directory, WriteMode, DEFAULT_UNKEPT_TAKES};
+
+    let dir = root.join("takes");
+    let new_session = || {
+        let mut app =
+            App::new_with_host_io(Project::demo(), root.join("song.json"), Arc::clone(&io))
+                .unwrap();
+        app.set_session_takes_dir(dir.clone());
+        app
+    };
+    let mut app = new_session();
+    let unrelated = dir.join("take-0000000000000000-1-0000.take.jsonl");
+    let managed = journal_directory(&dir);
+    let foreign = managed.join("take-00000000000000000000-abc-def.take.jsonl");
+    for path in [&unrelated, &foreign] {
+        io.write_atomic(path, 64, b"unrelated", WriteMode::CreateNew)
+            .unwrap();
+    }
+    let first = record_pass(&mut app);
+    assert_eq!(first.parent(), Some(managed.as_path()));
+    app.apply(Action::SaveTake { path: None }).unwrap();
+    let saved = io
+        .read_dir(&dir)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.is_file && entry.path != unrelated)
+        .unwrap()
+        .path;
+    let expected = io.load_take(&saved, false).unwrap();
+    assert_eq!(expected.end_step, 16);
+    // An explicit Save As must never turn into another rolling journal.
+    assert!(app.save_take(&first).is_err());
+    assert_eq!(io.load_take(&first, false).unwrap().end_step, 16);
+
+    drop(app);
+    let mut app = new_session();
+    for _ in 0..=DEFAULT_UNKEPT_TAKES {
+        record_pass(&mut app);
+    }
+    let managed_count = io
+        .read_dir(&managed)
+        .unwrap()
+        .iter()
+        .filter(|entry| entry.is_file && entry.path != foreign)
+        .count();
+    if let Some(warning) = app.takes().cleanup_warning() {
+        assert!(warning.contains("File identity unavailable"), "{warning}");
+        assert!(io.is_file(&first));
+    } else {
+        assert_eq!(managed_count, DEFAULT_UNKEPT_TAKES);
+        assert!(!io.exists(&first));
+    }
+    for path in [&unrelated, &foreign] {
+        assert_eq!(io.read_bounded(path, 64).unwrap(), b"unrelated");
+    }
+    let mut reopened = new_session();
+    reopened
+        .apply(Action::LoadTake {
+            path: saved.clone(),
+        })
+        .unwrap();
+    assert_eq!(reopened.current_take().unwrap().end_step, expected.end_step);
+    reopened.apply(Action::DiscardTake).unwrap();
+    assert!(
+        io.is_file(&saved),
+        "a loaded take is never a discardable journal"
+    );
+}
+
+#[test]
+fn disk_retention_preserves_named_performances_across_sessions() {
+    let root = tempfile::tempdir().unwrap();
+    shared_directory_retention(root.path(), crate::common::test_os_host_io());
+}
+
+#[test]
+fn memory_retention_preserves_named_performances_across_sessions() {
+    let root = std::path::Path::new("/virtual/studio");
+    shared_directory_retention(root, Arc::new(MemoryHostIo::new(root)));
+}
+
+#[test]
+fn discard_removes_only_the_displayed_writer_and_protects_replacements() {
+    use cadence_core::store::WriteMode;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::demo(), root.path().join("project.json"));
+    app.set_session_takes_dir(root.path().join("takes"));
+    let prior = record_pass(&mut app);
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(8);
+    let current = app.active_take_path().unwrap().to_owned();
+    app.apply(Action::DiscardTake).unwrap();
+    assert!(!current.exists());
+    assert!(prior.is_file());
+    app.apply(Action::Stop).unwrap();
+    let replaced = record_pass(&mut app);
+    app.host_io()
+        .write_atomic(&replaced, 64, b"unrelated", WriteMode::Replace)
+        .unwrap();
+    app.apply(Action::DiscardTake).unwrap();
+    assert_eq!(
+        app.host_io().read_bounded(&replaced, 64).unwrap(),
+        b"unrelated"
+    );
+    assert!(app.takes().cleanup_warning().is_some());
+    assert!(app.status().contains("cleanup failed"), "{}", app.status());
+    assert!(app.takes().require_saved_recovery().is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_journal_cleanup_reports_a_warning_without_losing_a_sealed_take() {
+    use cadence_core::store::DEFAULT_UNKEPT_TAKES;
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::demo(), root.path().join("project.json"));
+    app.set_session_takes_dir(root.path().join("takes"));
+    for _ in 0..DEFAULT_UNKEPT_TAKES {
+        record_pass(&mut app);
+    }
+    let automatic_cleanup = app.takes().cleanup_warning().is_none();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(16);
+    let journal = app.active_take_path().unwrap().to_owned();
+    let dir = journal.parent().unwrap();
+    let original = std::fs::metadata(dir).unwrap().permissions();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // Privileged CI users may still have permission to unlink files.
+    let read_only = std::fs::File::create_new(dir.join("permission-probe")).is_err();
+    let stopped = app.apply(Action::Stop);
+    std::fs::set_permissions(dir, original).unwrap();
+    stopped.unwrap();
+    assert!(!app.playing());
+    assert_eq!(app.last_sealed_take_path(), Some(journal.as_path()));
+    assert_eq!(
+        app.host_io().load_take(&journal, false).unwrap().end_step,
+        16
+    );
+    assert!(app.takes().require_saved_recovery().is_ok());
+    if read_only {
+        assert!(app.status().contains("cleanup failed"), "{}", app.status());
+        assert!(snap_view(&app).chrome.status_alert);
+    }
+    let copy = root.path().join("retained.take.jsonl");
+    app.save_take(&copy).unwrap();
+    assert_eq!(app.host_io().load_take(&copy, false).unwrap().end_step, 16);
+    record_pass(&mut app);
+    assert_eq!(app.takes().cleanup_warning().is_none(), automatic_cleanup);
+}
+
+#[test]
+fn suggested_take_destination_cannot_overwrite_a_file_created_during_selection() {
+    use cadence_core::store::WriteMode;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::demo(), root.path().join("song.json"));
+    app.set_session_takes_dir(root.path().join("takes"));
+    record_pass(&mut app);
+    app.open_file_hub_for_take_save();
+    let Some(OverlayView::FileHub(hub)) = snap_view(&app).overlay else {
+        panic!("Choose a destination for the take");
+    };
+    let path = PathBuf::from(&hub.rows[hub.cursor].value);
+    app.host_io()
+        .write_atomic(&path, 64, b"other recording", WriteMode::CreateNew)
+        .unwrap();
+    assert!(app.press_keys(["Enter"]).is_err());
+    assert_eq!(
+        app.host_io().read_bounded(&path, 64).unwrap(),
+        b"other recording"
+    );
+    assert!(app.takes().require_saved_recovery().is_err());
+    assert_eq!(app.current_take().unwrap().end_step, 16);
+    assert_eq!(app.mode_name(), "FILES");
+    app.press_keys(["Esc"]).unwrap();
+    app.apply(Action::SaveTake { path: None }).unwrap();
+    assert!(app.takes().require_saved_recovery().is_ok());
+    assert_eq!(
+        app.host_io().read_bounded(&path, 64).unwrap(),
+        b"other recording"
+    );
+    // The native Save As dialog can grant replacement authority.
+    app.apply_file_dialog_result(
+        cadence_app::FileDialogRequest::SaveTake {
+            default_name: "take".into(),
+        },
+        path.clone(),
+    )
+    .unwrap();
+    assert_eq!(app.host_io().load_take(&path, false).unwrap().end_step, 16);
+}
+
+#[test]
+fn memory_take_creation_respects_file_identity_at_publication() {
+    use cadence_app::HostIo;
+    use cadence_core::store::WriteMode;
+
+    let io = Arc::new(MemoryHostIo::new("/virtual"));
+    let mut app = App::new_with_host_io(Project::demo(), "song.json".into(), io.clone()).unwrap();
+    app.set_session_takes_dir("takes".into());
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(16);
+    let active = app.active_take_path().unwrap().to_owned();
+    io.insert_file(&active, b"someone else's file");
+    app.apply(Action::Stop).unwrap();
+    assert!(app.last_sealed_take_path().is_none());
+    assert!(app.takes().require_saved_recovery().is_err());
+    assert_eq!(
+        io.read_bounded(&active, 64).unwrap(),
+        b"someone else's file"
+    );
+
+    let take = app.current_take().unwrap();
+    let dest = std::path::Path::new("takes/name.take.jsonl");
+    io.insert_file(dest, b"other recording");
+    assert!(io.save_take(dest, &take, WriteMode::CreateNew).is_err());
+    assert_eq!(io.read_bounded(dest, 64).unwrap(), b"other recording");
+    app.save_take(dest).unwrap();
+    assert_eq!(io.load_take(dest, false).unwrap().end_step, 16);
+
+    let managed = record_pass(&mut app);
+    io.insert_take(&managed, take);
+    app.apply(Action::DiscardTake).unwrap();
+    assert_eq!(io.load_take(&managed, false).unwrap().end_step, 16);
+    assert!(app.takes().cleanup_warning().is_some());
+}

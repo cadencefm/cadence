@@ -1,96 +1,238 @@
 //! Take journals, selection and the lifetime of a rolling performance.
-use super::{LiveSession, TakeSession};
+mod summary;
+pub use summary::TakeEventMarker;
+use summary::TakeSummaryCache;
+
+use super::LiveSession;
 use crate::{overrides::GrowingKeeps, Document, HostIo};
 use anyhow::Result;
 use cadence_core::live::{Change, Landed, Performance};
 use cadence_core::take::{Take, TakeJournal};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-impl LiveSession {
-    pub(crate) fn takes(&self) -> &TakeSession {
-        &self.takes
-    }
-    /// Publish the new arm setting only once its recording transition succeeds.
-    pub(crate) fn arm_take(&mut self, armed: bool, io: &dyn HostIo) -> Result<()> {
-        if !armed {
-            self.finish_take(io)?;
-        } else if self.perf.playing && !self.perf.audition.is_some_and(|a| a.solo) {
-            self.start_take(io)?;
-        } else if !self.takes.armed {
-            self.takes.require_saved_recovery()?;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TakeRetention {
+    /// A rolling capture or an automatically kept session journal.
+    Unkept,
+    Saved,
+    /// Persistence failed. Only a successful explicit save or discard releases this take.
+    NeedsRecovery,
+}
+
+/// Session take recording, range-marking, disk journal paths, and active growing-keeps state.
+pub struct TakeSession {
+    pub cursor_bar: usize,
+    /// Decoupled horizontal bar-card scroll offset (`None` follows `cursor_bar`).
+    pub bar_scroll_offset: Option<usize>,
+    pub mark_start: Option<usize>,
+    pub mark_end: Option<usize>,
+    /// The first bar of a Shift-selection stays fixed when the cursor crosses it.
+    pub visual_anchor: Option<usize>,
+    /// Explicit take recording arm flag (initialized from `config.auto_record_takes`, default `false`).
+    pub armed: bool,
+    active_retention: TakeRetention,
+    last_retention: TakeRetention,
+    cleanup_warning: Option<String>,
+    active: Option<TakeJournal>,
+    last: Option<Take>,
+    last_sealed_path: Option<PathBuf>,
+    session_dir: Option<PathBuf>,
+    growing_keeps: GrowingKeeps,
+    generation: u64,
+    summary_cache: RefCell<Option<TakeSummaryCache>>,
+}
+
+impl TakeSession {
+    pub(super) fn new(armed: bool) -> Self {
+        Self {
+            cursor_bar: 0,
+            bar_scroll_offset: None,
+            mark_start: None,
+            mark_end: None,
+            visual_anchor: None,
+            armed,
+            active_retention: TakeRetention::Unkept,
+            last_retention: TakeRetention::Unkept,
+            cleanup_warning: None,
+            active: None,
+            last: None,
+            last_sealed_path: None,
+            session_dir: None,
+            growing_keeps: Default::default(),
+            generation: 0,
+            summary_cache: RefCell::new(None),
         }
-        self.takes.armed = armed;
-        Ok(())
-    }
-    pub(crate) fn set_takes_dir(&mut self, dir: PathBuf) {
-        self.takes.session_dir = Some(dir);
-    }
-    pub(crate) fn save_take(&mut self, io: &dyn HostIo, path: &Path) -> Result<Take> {
-        self.takes.save(io, path, self.perf.next_step)
     }
 
-    pub(crate) fn current_take(&self) -> Option<Take> {
-        self.takes.snapshot(self.perf.next_step)
+    fn clear_marks(&mut self) {
+        self.visual_anchor = None;
+        self.mark_start = None;
+        self.mark_end = None;
     }
 
-    pub(super) fn record_changes(&mut self, landed: &[Landed]) {
-        self.takes.record(landed);
-    }
-
-    pub(crate) fn advance_take(&mut self, next_step: u64) {
-        if let Some(take) = self.takes.active.as_mut() {
-            take.advance_to(next_step);
+    fn move_cursor(&mut self, bar: usize) {
+        self.cursor_bar = bar;
+        if let Some(anchor) = self.visual_anchor {
+            self.mark_start = Some(anchor.min(bar));
+            self.mark_end = Some(anchor.max(bar));
         }
     }
 
-    pub(crate) fn finish_take(&mut self, io: &dyn HostIo) -> Result<()> {
-        if self.takes.active.is_some() {
-            self.land_due();
-            if self.takes.finish_recording(self.perf.next_step)? {
-                if let Some(dir) = &self.takes.session_dir {
-                    let _ = io.prune_takes_dir(dir, cadence_core::store::DEFAULT_UNKEPT_TAKES);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn discard_take(&mut self, io: &dyn HostIo) -> bool {
-        self.takes.discard(io, self.perf.playing)
-    }
-
-    pub(crate) fn open_take(&mut self, io: &dyn HostIo) -> Result<Vec<Landed>> {
-        if self.takes.armed {
-            self.start_take(io)
+    fn select_bar(&mut self, bar: usize, extend: bool, total: usize) {
+        let Some(last) = total.checked_sub(1) else {
+            return;
+        };
+        if extend {
+            let anchor = self
+                .visual_anchor
+                .or(self.mark_start)
+                .unwrap_or(self.cursor_bar);
+            self.visual_anchor = Some(anchor.min(last));
         } else {
-            Ok(Vec::new())
+            self.clear_marks();
+        }
+        self.move_cursor(bar.min(last));
+    }
+
+    fn select_range(&mut self, start: usize, end: usize, total: usize) -> Option<(usize, usize)> {
+        let last = total.checked_sub(1)?;
+        let first = start.min(end).min(last);
+        let last = start.max(end).min(last);
+        self.visual_anchor = None;
+        self.mark_start = Some(first);
+        self.mark_end = Some(last);
+        self.cursor_bar = last;
+        Some((first, last))
+    }
+
+    pub(crate) fn is_recording(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub(crate) fn recording(&self) -> Option<(u64, usize)> {
+        self.active
+            .as_ref()
+            .map(|journal| (journal.start_step(), journal.len()))
+    }
+
+    pub(crate) fn is_capped(&self) -> bool {
+        self.active.as_ref().is_some_and(TakeJournal::is_capped)
+    }
+
+    pub(crate) fn active_path(&self) -> Option<&Path> {
+        self.active.as_ref()?.path.as_deref()
+    }
+
+    pub(crate) fn last_sealed_path(&self) -> Option<&Path> {
+        self.last_sealed_path.as_deref()
+    }
+
+    fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.summary_cache.get_mut().take();
+    }
+
+    fn retention(&self) -> TakeRetention {
+        if self.active.is_some() {
+            self.active_retention
+        } else {
+            self.last_retention
         }
     }
 
-    fn start_take(&mut self, io: &dyn HostIo) -> Result<Vec<Landed>> {
-        if self.takes.active.is_some() {
-            return Ok(Vec::new());
-        }
-        // The header describes the audible state at this boundary. Only retire
-        // pending changes once the sink has accepted that starting state.
-        let mut performance = self.perf.clone();
-        let landed = performance.land_due();
-        let journal = self.create_journal(io, &performance)?;
-        self.takes.start_recording(journal);
-        self.perf = performance;
-        Ok(landed)
+    pub(crate) fn recovery_notice(&self) -> Option<&'static str> {
+        (self.retention() == TakeRetention::NeedsRecovery)
+            .then_some("Take write failed · use Save Take to retry or discard the take")
     }
 
-    pub(super) fn create_journal(
-        &self,
+    /// Housekeeping never changes whether the recorded performance is safe.
+    pub fn cleanup_warning(&self) -> Option<&str> {
+        self.cleanup_warning.as_deref()
+    }
+
+    /// A failed write must be resolved before leaving or recording over this performance.
+    pub fn require_saved_recovery(&self) -> Result<()> {
+        if let Some(message) = self.recovery_notice() {
+            anyhow::bail!(message);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn event_count(&self) -> Option<usize> {
+        match &self.active {
+            Some(journal) => Some(journal.len()),
+            None => self.last.as_ref().map(|take| take.events.len()),
+        }
+    }
+
+    /// A failed write protects even a performance with no changes.
+    pub(crate) fn needs_confirmation(&self) -> bool {
+        match self.retention() {
+            TakeRetention::Saved => false,
+            TakeRetention::NeedsRecovery => true,
+            TakeRetention::Unkept => self.event_count().is_some_and(|count| count > 0),
+        }
+    }
+
+    fn record(&mut self, landed: &[Landed]) {
+        let Some(journal) = &mut self.active else {
+            return;
+        };
+        let before = journal.len();
+        journal.record(landed);
+        if journal.len() != before && self.active_retention == TakeRetention::Saved {
+            self.active_retention = TakeRetention::Unkept;
+        }
+    }
+
+    pub(crate) fn has_material(&self) -> bool {
+        self.active.is_some() || self.last.is_some()
+    }
+
+    fn snapshot(&self, next_step: u64) -> Option<Take> {
+        match &self.active {
+            Some(journal) => Some(journal.snapshot(next_step)),
+            None => self.last.clone(),
+        }
+    }
+
+    fn save(
+        &mut self,
+        io: &dyn HostIo,
+        path: &Path,
+        mode: cadence_core::store::WriteMode,
+        next_step: u64,
+    ) -> Result<Take> {
+        use anyhow::Context;
+        let take = self
+            .snapshot(next_step)
+            .context("No take has been recorded yet")?;
+        let retention = if self.active.is_some() {
+            &mut self.active_retention
+        } else {
+            &mut self.last_retention
+        };
+        if let Err(error) = io.save_take(path, &take, mode) {
+            if *retention != TakeRetention::Saved {
+                *retention = TakeRetention::NeedsRecovery;
+            }
+            return Err(error.context("Could not save take · use Save Take to retry"));
+        }
+        *retention = TakeRetention::Saved;
+        Ok(take)
+    }
+
+    pub(super) fn open_journal(
+        &mut self,
         io: &dyn HostIo,
         performance: &Performance,
-    ) -> Result<TakeJournal> {
-        self.takes.require_saved_recovery()?;
-        let (path, sink) = match &self.takes.session_dir {
+    ) -> Result<()> {
+        anyhow::ensure!(!self.is_recording(), "A take is already recording");
+        self.require_saved_recovery()?;
+        let (path, sink) = match &self.session_dir {
             Some(dir) => {
-                let path = io.next_session_take_path(dir)?;
-                let sink = io.open_take_sink(&path)?;
+                let (path, sink) = io.create_take_sink(dir)?;
                 (Some(path), Some(sink))
             }
             None => (None, None),
@@ -116,7 +258,168 @@ impl LiveSession {
                 label: "Initial live value".into(),
             }]);
         }
-        Ok(journal)
+        self.start_recording(journal);
+        Ok(())
+    }
+
+    fn start_recording(&mut self, journal: TakeJournal) {
+        self.active = Some(journal);
+        self.active_retention = TakeRetention::Unkept;
+        self.bump_generation();
+    }
+
+    /// Publish a sealed take before housekeeping. A failed sink still hands its
+    /// complete performance to the Take deck without claiming a sealed file.
+    fn finish_recording(&mut self, end_step: u64, io: &dyn HostIo) -> Result<()> {
+        use cadence_core::take::TakeSealError;
+        let Some(journal) = self.active.take() else {
+            return Ok(());
+        };
+        self.bump_generation();
+        self.cleanup_warning = None;
+        let path = journal.path.clone();
+        match journal.seal(end_step) {
+            Ok(None) => Ok(()),
+            Ok(Some(take)) => {
+                self.last = Some(take);
+                self.last_sealed_path = path;
+                self.last_retention = self.active_retention;
+                self.cleanup_warning = self.last_sealed_path.as_deref().and_then(|path| {
+                    io.prune_take_journals(path, cadence_core::store::DEFAULT_UNKEPT_TAKES)
+                        .err()
+                        .map(|error| format!("Take sealed · journal cleanup failed: {error:#}"))
+                });
+                Ok(())
+            }
+            Err(TakeSealError::Write { source, take }) => {
+                self.last = Some(*take);
+                self.last_sealed_path = None;
+                self.last_retention = TakeRetention::NeedsRecovery;
+                Err(source.context("Take retained in memory · use Save Take to retry"))
+            }
+            Err(TakeSealError::Discard(error)) => {
+                self.cleanup_warning =
+                    Some(format!("Empty take · journal cleanup failed: {error:#}"));
+                Ok(())
+            }
+        }
+    }
+
+    fn load(&mut self, take: Take, path: Option<PathBuf>) {
+        self.last = Some(take);
+        self.last_sealed_path = path;
+        self.last_retention = TakeRetention::Saved;
+        self.cleanup_warning = None;
+        self.cursor_bar = 0;
+        self.clear_marks();
+        self.bump_generation();
+    }
+
+    fn discard(&mut self, io: &dyn HostIo, playing: bool) -> bool {
+        let had_active = self.active.is_some();
+        let had_last = self.last.is_some();
+        // Only the displayed take is being discarded. The previous sealed
+        // journal, if any, still participates in normal rolling retention.
+        let cleanup = if let Some(journal) = self.active.take() {
+            journal.discard()
+        } else if let Some(path) = self
+            .last_sealed_path
+            .as_deref()
+            .filter(|_| self.last_retention != TakeRetention::Saved)
+        {
+            io.discard_take_journal(path)
+        } else {
+            Ok(())
+        };
+        self.cleanup_warning = cleanup
+            .err()
+            .map(|error| format!("Take discarded · journal cleanup failed: {error:#}"));
+        self.last_sealed_path = None;
+        self.last = None;
+        self.last_retention = TakeRetention::Unkept;
+        self.cursor_bar = 0;
+        self.clear_marks();
+        if had_active && playing {
+            self.armed = false;
+        }
+        self.bump_generation();
+        had_active || had_last
+    }
+}
+
+impl LiveSession {
+    pub(crate) fn takes(&self) -> &TakeSession {
+        &self.takes
+    }
+    /// Publish the new arm setting only once its recording transition succeeds.
+    pub(crate) fn arm_take(&mut self, armed: bool, io: &dyn HostIo) -> Result<()> {
+        if !armed {
+            self.finish_take(io)?;
+        } else if self.perf.playing && !self.perf.audition.is_some_and(|a| a.solo) {
+            self.start_take(io)?;
+        } else if !self.takes.armed {
+            self.takes.require_saved_recovery()?;
+        }
+        self.takes.armed = armed;
+        Ok(())
+    }
+    pub(crate) fn set_takes_dir(&mut self, dir: PathBuf) {
+        self.takes.session_dir = Some(dir);
+    }
+    pub(crate) fn save_take(
+        &mut self,
+        io: &dyn HostIo,
+        path: &Path,
+        mode: cadence_core::store::WriteMode,
+    ) -> Result<Take> {
+        self.takes.save(io, path, mode, self.perf.next_step)
+    }
+
+    pub(crate) fn current_take(&self) -> Option<Take> {
+        self.takes.snapshot(self.perf.next_step)
+    }
+
+    pub(super) fn record_changes(&mut self, landed: &[Landed]) {
+        self.takes.record(landed);
+    }
+
+    pub(crate) fn advance_take(&mut self, next_step: u64) {
+        if let Some(take) = self.takes.active.as_mut() {
+            take.advance_to(next_step);
+        }
+    }
+
+    pub(crate) fn finish_take(&mut self, io: &dyn HostIo) -> Result<()> {
+        if self.takes.is_recording() {
+            self.land_due();
+            self.takes.finish_recording(self.perf.next_step, io)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn discard_take(&mut self, io: &dyn HostIo) -> bool {
+        self.takes.discard(io, self.perf.playing)
+    }
+
+    pub(crate) fn open_take(&mut self, io: &dyn HostIo) -> Result<Vec<Landed>> {
+        if self.takes.armed {
+            self.start_take(io)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    fn start_take(&mut self, io: &dyn HostIo) -> Result<Vec<Landed>> {
+        if self.takes.is_recording() {
+            return Ok(Vec::new());
+        }
+        // The header describes the audible state at this boundary. Only retire
+        // pending changes once the sink has accepted that starting state.
+        let mut performance = self.perf.clone();
+        let landed = performance.land_due();
+        self.takes.open_journal(io, &performance)?;
+        self.perf = performance;
+        Ok(landed)
     }
 
     pub(crate) fn load_take(&mut self, take: Take, path: Option<PathBuf>) {

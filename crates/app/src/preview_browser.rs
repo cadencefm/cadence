@@ -3,12 +3,8 @@
 use crate::commands::dialog;
 use crate::document::Document;
 use crate::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use crate::{App, ScoreWindow};
 use anyhow::{ensure, Result};
-use cadence_core::material::{LiveFlags, Project};
-use cadence_core::rack::ModuleSampleKey;
 use std::sync::Arc;
-use std::{collections::HashMap, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FilterListKeyOutcome {
@@ -216,8 +212,6 @@ impl<T> FilterPicker<T> {
 }
 
 /// A browser may only restore state captured from this exact document revision.
-/// Sample decoding needs only its navigation origin. Rack previews also snapshot
-/// the project and compiled graph while they temporarily replace the audible patch.
 #[derive(Clone, Debug)]
 pub(crate) struct PreviewSession<T> {
     document: u64,
@@ -247,66 +241,42 @@ impl<T> PreviewSession<T> {
     }
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct PreviewDocument {
-    pub project: Project,
-    pub flags: LiveFlags,
-    pub compiled: ScoreWindow,
-    pub samples: HashMap<ModuleSampleKey, PathBuf>,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct PreviewSnapshot<T> {
-    pub document: PreviewDocument,
-    pub state: T,
-}
-
+/// The browser owns navigation and the selection that opened it. The
+/// document independently owns the authored graph and the audible trial.
 #[derive(Clone, Debug)]
 pub(crate) struct ProjectPreview<T> {
-    // A selection change shares the immutable snapshot until the final restore.
-    session: PreviewSession<Arc<PreviewSnapshot<T>>>,
+    session: PreviewSession<Arc<T>>,
     pub previewed_name: Option<String>,
     pub preview_error: Option<String>,
 }
 
 impl<T: Clone> ProjectPreview<T> {
-    pub(crate) fn capture(app: &App, state: T) -> Self {
-        let doc = &app.doc;
-        let base = PreviewSnapshot {
-            document: PreviewDocument {
-                project: doc.project().clone(),
-                flags: doc.flags().clone(),
-                compiled: doc.compiled().clone(),
-                samples: app.assets.sample_paths(),
-            },
-            state,
-        };
+    pub(crate) fn capture(doc: &Document, state: T) -> Self {
         Self {
-            session: PreviewSession::capture(doc, Arc::new(base)),
+            session: PreviewSession::capture(doc, Arc::new(state)),
             previewed_name: None,
             preview_error: None,
         }
     }
 
-    pub(crate) fn original(&self) -> &PreviewSnapshot<T> {
+    pub(crate) fn original(&self) -> &T {
         &self.session.original
     }
 
-    pub(crate) fn checked_original(&self, doc: &Document) -> Result<&PreviewSnapshot<T>> {
+    pub(crate) fn checked_original(&self, doc: &Document) -> Result<&T> {
         self.session.check(doc)?;
         Ok(self.original())
     }
 
     pub(crate) fn restore_into(&self, doc: &mut Document) -> Result<()> {
-        let base = &self.checked_original(doc)?.document;
-        doc.restore_preview_snapshot(base.project.clone(), &base.flags, base.compiled.clone())
+        self.session.check(doc)?;
+        doc.clear_preview();
+        Ok(())
     }
 
     pub(crate) fn consume_restore_into(self, doc: &mut Document) -> Result<T> {
-        self.session.check(doc)?;
-        let PreviewSnapshot { document, state } = Arc::unwrap_or_clone(self.session.original);
-        doc.restore_preview_snapshot(document.project, &document.flags, document.compiled)?;
-        Ok(state)
+        self.restore_into(doc)?;
+        Ok(Arc::unwrap_or_clone(self.session.original))
     }
 
     pub(crate) fn record_preview(&mut self, is_original: bool, name: Option<String>) {
@@ -322,14 +292,15 @@ impl<T: Clone> ProjectPreview<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Action;
+    use crate::{Action, App, Project};
+    use std::path::PathBuf;
 
     fn preview_replacement(app: &mut App) {
         let rack = app.project().lanes[0].rack;
         app.open_rack(crate::RackRef::Rack(rack)).unwrap();
         app.open_preset_browser_view().unwrap();
         let browser = app.overlays.preset_browser_mut().unwrap();
-        let original = &browser.session.original().state.patch;
+        let original = &browser.session.original().patch;
         browser.list.cursor = browser
             .list
             .entries
@@ -338,6 +309,34 @@ mod tests {
             .unwrap();
         app.apply_preset_browser_preview().unwrap();
         assert!(!app.dirty());
+    }
+
+    #[test]
+    fn rejected_file_operations_leave_the_same_trial_available_to_cancel() {
+        let original = Project::demo();
+        let mut app = App::new_in_memory(original.clone(), "song.json".into()).unwrap();
+        preview_replacement(&mut app);
+        let trial = app.project().clone();
+        let audio = app.audio_project().clone();
+        for action in [
+            Action::Load {
+                path: "missing.json".into(),
+            },
+            Action::ImportExternal {
+                path: "missing.rbs".into(),
+            },
+            Action::LoadGrooveBank {
+                path: "missing.grooves.json".into(),
+            },
+        ] {
+            assert!(app.apply(action).is_err());
+            assert!(app.preset_browser_view().is_some());
+            assert_eq!(app.project(), &trial);
+            assert_eq!(app.audio_project(), &audio);
+            assert_eq!(app.durable_document().project(), &original);
+        }
+        app.press_key("Esc").unwrap();
+        assert_eq!(app.project(), &original);
     }
 
     #[test]
@@ -412,7 +411,7 @@ mod tests {
     #[test]
     fn a_preview_cannot_restore_a_different_revision() {
         let mut app = App::new_in_memory(Project::demo(), "demo.json".into()).unwrap();
-        let preview = ProjectPreview::capture(&app, ());
+        let preview = ProjectPreview::capture(&app.doc, ());
         app.apply(Action::RenameLane {
             lane: 1,
             name: "New lead".into(),

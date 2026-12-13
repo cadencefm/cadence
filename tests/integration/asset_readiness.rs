@@ -56,6 +56,154 @@ fn check(path: &Path, cwd: &Path) -> std::process::Output {
 }
 
 #[test]
+fn bundle_reopens_the_authored_media_during_a_trial_in_both_virtual_hosts() {
+    use cadence_app::{HostIo, MemoryHostIo};
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let tone_path = dir.path().join("pulse.wav");
+    tone(&tone_path);
+    let bytes = fs::read(tone_path).unwrap();
+    for encoded in [false, true] {
+        let fs = Arc::new(MemoryHostIo::new("/music"));
+        fs.insert_file("pulse.wav", bytes.clone());
+        let host: Arc<dyn HostIo> = if encoded {
+            cadence::host::FormatsHostIo::wrap(fs.clone())
+        } else {
+            fs.clone()
+        };
+        let project = sampled_project("./pulse.wav");
+        let rack = project.lanes[0].rack;
+        let lane = project.lanes[0].id;
+        let mut app =
+            App::new_with_host_io(project.clone(), "/music/source.json".into(), host.clone())
+                .unwrap();
+        app.open_rack(RackRef::Rack(rack)).unwrap();
+        app.open_preset_browser_view().unwrap();
+        if !app.durable_document().preview_active() {
+            app.press_key("Down").unwrap();
+        }
+        assert!(app.durable_document().preview_active());
+        app.apply(Action::SetLaneMuted { lane, muted: true })
+            .unwrap();
+        fs.insert_file("occupied/project.json", b"unrelated".to_vec());
+        assert!(app
+            .save_portable_bundle_to(Path::new("/music/occupied"))
+            .is_err());
+        assert_eq!(fs.read_file("occupied/project.json").unwrap(), b"unrelated");
+        assert!(!fs.exists(Path::new("occupied/samples")));
+        let report = app
+            .save_portable_bundle_to(Path::new("/music/copied"))
+            .unwrap();
+        assert_eq!(report.samples_copied, 1);
+        assert!(app.durable_document().preview_active());
+        assert_eq!(app.durable_document().project(), &project);
+        assert_eq!(
+            fs.read_file(report.samples_dir.join("pulse.wav")).unwrap(),
+            bytes
+        );
+        let (song, flags) = host.load_document(&report.project_path).unwrap();
+        assert!(flags.lane_muted(lane));
+        let reopened = App::new_with_host_io(song, report.project_path, host).unwrap();
+        reopened.ensure_samples_ready().unwrap();
+        assert_eq!(
+            reopened.sample_bank()[0].1.resolved_path,
+            report.samples_dir.join("pulse.wav")
+        );
+    }
+}
+
+#[test]
+fn bundle_relocation_preserves_missing_references_and_shared_sample_identity() {
+    use cadence_core::rack::{RackPatch, RackZone};
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    fs::create_dir_all(source.join("drums")).unwrap();
+    fs::create_dir_all(source.join("pads")).unwrap();
+    let a = source.join("drums/Kick hit.wav");
+    let b = source.join("pads/kick_hit.wav");
+    tone(&a);
+    tone(&b);
+    let mut project = sampled_project("./drums/Kick hit.wav");
+    let mut kit = RackPatch::default_kit();
+    kit.zones = vec![
+        RackZone::sample_pad(1, "Shared", 36, "./drums/Kick hit.wav"),
+        RackZone::sample_pad(2, "Other", 37, "./pads/kick_hit.wav"),
+        RackZone::sample_pad(3, "Missing", 38, "./samples/Kick_hit.wav"),
+    ];
+    project
+        .racks
+        .push(cadence_core::mixer::Rack::voice(99, "Kit", kit));
+    let path = source.join("song.json");
+    let library = SampleLibrary::from_roots_only(&[], Some(&path));
+    let mut app = common::app_with_os_io(project.clone(), path, library);
+    let target = root.path().join("export");
+    app.apply(Action::SaveBundle {
+        dir: target.clone(),
+    })
+    .unwrap();
+    assert_eq!(app.project(), &project);
+    assert!(!app.dirty());
+    assert_eq!(fs::read_dir(target.join("samples")).unwrap().count(), 2);
+    assert!(!target.join("samples/Kick_hit.wav").exists());
+    fs::rename(&source, root.path().join("away")).unwrap();
+    let moved = root.path().join("moved");
+    fs::rename(target, &moved).unwrap();
+    let song_path = moved.join("project.json");
+    let library = SampleLibrary::from_roots_only(&[], Some(&song_path));
+    let mut reopened =
+        common::app_with_os_io(load_project(&song_path).unwrap(), song_path, library);
+    assert_eq!(reopened.sample_issues().len(), 1);
+    assert_eq!(reopened.sample_issues()[0].key.zone_id, 3);
+    let second = reopened
+        .save_portable_bundle_to(&root.path().join("second"))
+        .unwrap();
+    assert_eq!(second.samples_copied, 2);
+    assert_eq!(second.missing_samples, ["./samples/Kick_hit.wav"]);
+}
+
+#[test]
+fn groove_reload_rejects_a_corrupt_default_without_switching_the_playing_bank() {
+    use cadence_app::{HostIo, MemoryHostIo};
+    use cadence_core::filter_patterns::{FilterEnvPreset, DEFAULT_GROOVE_BANK_FILE};
+    use std::sync::Arc;
+    let fs = Arc::new(MemoryHostIo::new("/music"));
+    let host = cadence::host::FormatsHostIo::wrap(fs.clone());
+    let mut app = App::new_with_host_io(Project::demo(), "/music/song.json".into(), host).unwrap();
+    let groove = |id| {
+        cadence_formats::filter_grooves::write_filter_grooves_json(&[FilterEnvPreset::neutral(id)])
+            .unwrap()
+    };
+    let external = Path::new("/music/another.json");
+    fs.insert_file(external, groove(7));
+    app.apply(Action::LoadGrooveBank {
+        path: external.into(),
+    })
+    .unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    let before = app.audio_project().clone();
+    let default = Path::new("/music/presets").join(DEFAULT_GROOVE_BANK_FILE);
+    fs.insert_file(&default, b"broken".to_vec());
+    assert!(app.apply(Action::ReloadGrooveBank).is_err());
+    assert_eq!(app.filter_grooves().source_path(), Some(external));
+    assert_eq!(app.audio_project(), &before);
+    fs.insert_file(&default, groove(3));
+    app.apply(Action::ReloadGrooveBank).unwrap();
+    assert_eq!(app.filter_grooves().source_path(), Some(default.as_path()));
+    assert!(app.playing());
+    assert!(!app.dirty());
+    let bank = app.filter_grooves().compiled_bank();
+    assert!(Arc::ptr_eq(
+        &app.audio_project().mixer.filter_grooves,
+        &bank
+    ));
+    assert!(Arc::ptr_eq(
+        &app.durable_document().score().mixer.filter_grooves,
+        &bank
+    ));
+    assert!(fs.is_file(external));
+}
+
+#[test]
 fn missing_required_asset_reports_readiness_and_preserves_export_destination() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("project.json");
@@ -301,6 +449,15 @@ fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone
         })
         .unwrap();
     let raw_json = fs::read_to_string(&save_path).unwrap();
+    let expected = samples_dir.join("snare.wav").canonicalize().unwrap();
+    assert!(
+        save_app
+            .durable_document()
+            .sample_bank()
+            .iter()
+            .any(|(key, sample)| { key.rack_id == kit_id && sample.resolved_path == expected }),
+        "The active score must still resolve the authored snare after Save As"
+    );
     assert!(
         raw_json.contains("../../samples/snare.wav"),
         "Rack zone Sampler path must re-relativize on Save As across dirs, got json snippet: {}",

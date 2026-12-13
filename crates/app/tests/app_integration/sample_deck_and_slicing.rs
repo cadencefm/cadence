@@ -87,7 +87,7 @@ fn app_with_temp_sampler(wav_name: &str, with_cues: bool) -> (tempfile::TempDir,
     let mut app = App::with_host_io(
         Project::demo(),
         cadence_core::mixer::LiveFlags::default(),
-        save_path,
+        cadence_app::DocumentPath::Opened(save_path),
         lib,
         crate::common::test_os_host_io(),
     )

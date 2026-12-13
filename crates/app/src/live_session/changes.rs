@@ -175,7 +175,13 @@ impl LiveSession {
         landed: Vec<Landed>,
     ) -> Result<PreparedMix> {
         let effective = flags.as_ref().map_or(doc.flags(), PreparedFlags::flags);
-        let playback = self.prepare_playback(doc, doc.project(), effective, performance, landed)?;
+        let playback = self.prepare_playback(
+            doc.filter_grooves_bank(),
+            doc.project(),
+            effective,
+            performance,
+            landed,
+        )?;
         Ok(PreparedMix { flags, playback })
     }
 

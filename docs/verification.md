@@ -1,6 +1,6 @@
 # Verification & Testing Architecture
 
-Cadence enforces audio determinism, real-time safety, pure controller hermeticity, and GPU rendering correctness through automated CI gates (`.github/workflows/ci.yml` across Linux and macOS) and a 4-layer DSP/engine contract pyramid. Contributor rules live in [CONTRIBUTING.md](https://github.com/cadencefm/cadence/blob/main/CONTRIBUTING.md) and [ARCHITECTURE.md](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md).
+Cadence exercises audio determinism, real-time behavior, controller workflows and GPU rendering on Linux and macOS in `.github/workflows/ci.yml`. Contributor rules live in [CONTRIBUTING.md](https://github.com/cadencefm/cadence/blob/main/CONTRIBUTING.md) and [ARCHITECTURE.md](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md).
 
 > **Related specifications:** [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Arrangement Space](spec/arrangement-space.md) · [Material & Timing](spec/material-and-timing.md) · [DSP & Audio Engine](spec/dsp-and-audio-engine.md) · [Lenses & Interaction](spec/lenses-and-interaction.md) · [Design System](spec/design-system.md) · [Protocols & Persistence](spec/protocols.md)
 
@@ -8,7 +8,7 @@ Cadence enforces audio determinism, real-time safety, pure controller hermeticit
 
 ## 1. Compiler Guarantees Before Tests
 
-Structural invariants — crate dependency firewalls, zero `serde` inside core/engine/app/gui, parse-don't-validate domain types, private clip/color constructors, cohesive traits, and exhaustive enum matching — are enforced by **Cargo and `rustc`** rather than fragile source-parsing meta-tests (see [ARCHITECTURE.md §4](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md)).
+Cargo resolves declared dependencies. Rust checks access to private state, the types at each call site and exhaustive handling of closed enums. See [ARCHITECTURE.md §4](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md). Exercise controller behavior with an in-memory `HostIo` and verify disk, device and protocol effects through the host.
 
 ## 2. Mandatory Automated Verification Gates
 

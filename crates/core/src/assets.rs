@@ -3,11 +3,13 @@
 //! Structural project validity is independent of whether its external assets
 //! can be loaded. Keep the score intact while reporting every unavailable part.
 
+mod bundle;
 use crate::rack::{module_sample_key, ModuleSampleKey};
 use crate::runtime::{lookup_sample_in_bank, sort_sample_bank, SampleBank};
 use crate::sampler::{load_sample_file, SampleData, SampleLibrary};
 use crate::score::ScoreWindow;
 use anyhow::{bail, Result};
+pub use bundle::PortableBundle;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

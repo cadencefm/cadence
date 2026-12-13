@@ -24,6 +24,7 @@ use std::sync::Arc;
 pub const FILTER_ENV_PATTERN_COUNT: usize = 128;
 pub const MAX_FILTER_ENV_STEPS: usize = 64;
 pub const MAX_FILTER_GROOVES_BYTES: u64 = 512 * 1024;
+pub const DEFAULT_GROOVE_BANK_FILE: &str = "filter_grooves.json";
 
 /// Whether a JSON path follows a recognizable Filter Groove Bank naming convention
 /// (`filter_grooves.json`, `*.grooves.json`, or `*filter_groove*.json`).
@@ -32,7 +33,7 @@ pub fn is_filter_groove_bank_path(path: &Path) -> bool {
         return false;
     };
     let lower = name.to_ascii_lowercase();
-    lower == "filter_grooves.json"
+    lower == DEFAULT_GROOVE_BANK_FILE
         || lower.ends_with(".grooves.json")
         || (lower.ends_with(".json") && lower.contains("filter_groove"))
 }
@@ -317,6 +318,27 @@ impl Default for FilterGrooveCatalog {
 }
 
 impl FilterGrooveCatalog {
+    /// Search in priority order, keeping errors from earlier roots available
+    /// even when a later source can supply a usable bank.
+    pub fn discover_with(
+        roots: &[PathBuf],
+        mut read: impl FnMut(&Path) -> Option<Result<Self>>,
+        fallback: impl FnOnce() -> Self,
+    ) -> Self {
+        let mut warnings = Vec::new();
+        for root in roots {
+            let candidate = root.join(DEFAULT_GROOVE_BANK_FILE);
+            match read(&candidate) {
+                Some(Ok(catalog)) => return catalog.with_warnings(warnings),
+                Some(Err(error)) => warnings.push(format!("{}: {error:#}", candidate.display())),
+                None => {}
+            }
+        }
+        let mut catalog = fallback();
+        warnings.append(&mut catalog.warnings);
+        catalog.with_warnings(warnings)
+    }
+
     /// Empty catalog: every lookup returns [`CompiledFilterPattern::neutral`].
     pub fn empty() -> Self {
         Self {

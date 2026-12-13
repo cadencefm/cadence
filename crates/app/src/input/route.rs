@@ -179,23 +179,9 @@ impl App {
                 if self.take_focused() {
                     return self.save_take_action(None);
                 }
-                if self.doc.is_untitled() {
-                    self.open_file_hub(FileHubTab::Save);
-                    return Ok(Outcome::default());
-                }
-                self.apply_save(self.doc.save_path().clone())
+                self.request_save(None)
             }
         }
-    }
-
-    pub(crate) fn request_new_project(&mut self) -> Result<Outcome> {
-        if self.dirty() {
-            self.open_confirm_overlay(ConfirmAction::New(None));
-            self.feedback
-                .show("Save unsaved changes before starting a new project?".into());
-            return Ok(Outcome::default());
-        }
-        self.apply_new(None)
     }
 
     pub(crate) fn handle_escape(&mut self) -> Result<Outcome> {

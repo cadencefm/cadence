@@ -258,9 +258,26 @@ impl BoundedFileWalker {
     }
 }
 
-/// Write raw `payload` bytes atomically through a sibling temp file, refusing
-/// writes over `max_bytes` before touching disk.
+/// Authority to replace a destination is independent of its presence at selection time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteMode {
+    CreateNew,
+    Replace,
+}
+
+/// Atomically replace a file with bounded, fully written bytes.
 pub fn write_atomic_bytes(path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
+    publish_atomic_bytes(path, max_bytes, payload, WriteMode::Replace)
+}
+
+/// Publish through a sibling temporary file. A new destination is claimed
+/// atomically at publication, even if another writer raced the file chooser.
+pub fn publish_atomic_bytes(
+    path: &Path,
+    max_bytes: u64,
+    payload: &[u8],
+    mode: WriteMode,
+) -> Result<()> {
     ensure!(
         payload.len() as u64 <= max_bytes,
         "Refusing to write {} ({} bytes exceeds {max_bytes} byte limit)",
@@ -296,7 +313,14 @@ pub fn write_atomic_bytes(path: &Path, max_bytes: u64, payload: &[u8]) -> Result
         }
         file.sync_all()?;
         drop(file);
-        fs::rename(&temp, path)?;
+        match mode {
+            WriteMode::Replace => fs::rename(&temp, path)?,
+            WriteMode::CreateNew => {
+                fs::hard_link(&temp, path)?;
+                // Publication has succeeded even if the temporary name cannot be removed.
+                let _ = fs::remove_file(&temp);
+            }
+        }
         sync_directory(parent);
         Ok(())
     })();
@@ -525,68 +549,180 @@ impl SessionDir {
         self.recovery_path().is_file()
     }
 
-    pub fn clear_recovery(&self) {
-        let _ = fs::remove_file(self.recovery_path());
+    /// Retain an unopened snapshot beside the next autosave. Preserve its
+    /// directory so relative media locators still identify the same files.
+    pub fn preserve_recovery(&self) -> Result<PathBuf> {
+        let bytes = read_bounded(&self.recovery_path(), MAX_RECOVERY_BYTES)?;
+        let at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let path = self.root.join(format!("recovery-{at}.json"));
+        publish_atomic_bytes(&path, MAX_RECOVERY_BYTES, &bytes, WriteMode::CreateNew)?;
+        Ok(path)
     }
 
-    /// Allocate a unique path for a new auto-recorded session take.
-    pub fn next_take_path(&self) -> Result<PathBuf> {
-        next_session_take_path(&self.takes_dir())
-    }
-
-    /// Retain the newest `max_keep` unkept take journals in `<session>/takes/`.
-    pub fn prune_takes(&self, max_keep: usize) -> Result<usize> {
-        prune_takes_dir(&self.takes_dir(), max_keep)
+    pub fn clear_recovery(&self) -> Result<()> {
+        let path = self.recovery_path();
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                sync_directory(self.root());
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).with_context(|| format!("Removing {}", path.display())),
+        }
     }
 }
 
-/// Allocate a unique `.take.jsonl` path inside `takes_dir`, creating the directory if needed.
-pub fn next_session_take_path(takes_dir: &Path) -> Result<PathBuf> {
-    fs::create_dir_all(takes_dir)
-        .with_context(|| format!("Creating takes directory {}", takes_dir.display()))?;
-    let ms = SystemTime::now()
+/// Automatic recordings occupy a namespace separate from the user's named takes,
+/// even when the application session directory is the project directory.
+const JOURNAL_DIRECTORY: &str = "cadence-journals";
+
+pub fn journal_directory(takes_dir: &Path) -> PathBuf {
+    takes_dir.join(JOURNAL_DIRECTORY)
+}
+
+pub fn is_journal_destination(path: &Path) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .is_some_and(|dir| dir.eq_ignore_ascii_case(JOURNAL_DIRECTORY))
+}
+
+pub fn validate_take_destination(path: &Path) -> Result<()> {
+    ensure!(
+        !is_journal_destination(path),
+        "Choose a path outside the automatic journal directory for Save Take"
+    );
+    Ok(())
+}
+
+// A source name alone never authorizes deletion. Bind the name to the file
+// created by the writer, including its birth time to protect reused inodes.
+#[cfg(unix)]
+fn journal_name(meta: &fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let born = meta
+        .created()
+        .ok()?
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
+        .ok()?
+        .as_nanos();
+    Some(format!(
+        "take-{born:020}-{:x}-{:x}.take.jsonl",
+        meta.dev(),
+        meta.ino()
+    ))
+}
+
+#[cfg(not(unix))]
+fn journal_name(_: &fs::Metadata) -> Option<String> {
+    // No portable file ID is available in stable std on these platforms.
+    None
+}
+
+fn check_journal_directory(dir: &Path) -> Result<()> {
+    ensure!(
+        fs::symlink_metadata(dir)?.is_dir(),
+        "Journal directory must be a real directory: {}",
+        dir.display()
+    );
+    Ok(())
+}
+
+/// Open exclusively, then give this same file an identity-bound name without
+/// replacing any existing destination. On volumes without hard links or a
+/// stable creation time, leave the recording readable and outside retention.
+pub fn create_session_journal(takes_dir: &Path) -> Result<(PathBuf, File)> {
+    let dir = journal_directory(takes_dir);
+    create_dir_all(&dir)?;
+    check_journal_directory(&dir)?;
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let pid = std::process::id();
     let seq = TAKE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    Ok(takes_dir.join(format!("take-{ms:016}-{pid}-{seq:04}.take.jsonl")))
+    let path = dir.join(format!("recording-{nanos}-{pid}-{seq}.take.jsonl"));
+    let file = File::create_new(&path)
+        .with_context(|| format!("Creating take journal {}", path.display()))?;
+    if let Some(name) = journal_name(&file.metadata()?) {
+        let published = dir.join(name);
+        if fs::hard_link(&path, &published).is_ok() {
+            fs::remove_file(&path)
+                .with_context(|| format!("Removing temporary journal link {}", path.display()))?;
+            return Ok((published, file));
+        }
+    }
+    Ok((path, file))
 }
 
-/// Keep the `max_keep` newest `.take.jsonl` files in `takes_dir` and delete older ones.
-pub fn prune_takes_dir(takes_dir: &Path, max_keep: usize) -> Result<usize> {
+fn owns_journal(path: &Path) -> Result<bool> {
+    let meta = fs::symlink_metadata(path)?;
+    Ok(meta.is_file()
+        && journal_name(&meta).is_some_and(|name| path.file_name() == Some(name.as_ref())))
+}
+
+/// Refuse to unlink a path if a file has been replaced since the scan or seal.
+pub fn discard_take_journal(path: &Path) -> Result<()> {
+    ensure!(
+        is_journal_destination(path),
+        "Not an automatic take journal"
+    );
+    check_journal_directory(path.parent().context("Missing journal directory")?)?;
+    ensure!(
+        owns_journal(path)?,
+        "File identity changed or unavailable, preserved {}",
+        path.display()
+    );
+    fs::remove_file(path).with_context(|| format!("Removing take journal {}", path.display()))
+}
+
+/// Retain the latest recording and the newest other automatic journals.
+/// Neither unrelated names nor arbitrary files copied to generated paths qualify.
+pub fn prune_take_journals(latest: &Path, max_keep: usize) -> Result<usize> {
     const MAX_PRUNE_SCAN_ENTRIES: usize = 4_096;
-    if !takes_dir.is_dir() {
-        return Ok(0);
-    }
-    let mut files: Vec<(SystemTime, String, PathBuf)> = Vec::new();
-    for entry in fs::read_dir(takes_dir)
-        .with_context(|| format!("Reading takes directory {}", takes_dir.display()))?
-        .take(MAX_PRUNE_SCAN_ENTRIES)
+    ensure!(
+        is_journal_destination(latest),
+        "Not an automatic take journal"
+    );
+    let dir = latest.parent().context("Missing journal directory")?;
+    check_journal_directory(dir)?;
+    ensure!(
+        owns_journal(latest)?,
+        "File identity unavailable, automatic cleanup skipped for {}",
+        latest.display()
+    );
+    let mut files = Vec::new();
+    for (index, entry) in fs::read_dir(dir)
+        .with_context(|| format!("Reading journal directory {}", dir.display()))?
+        .enumerate()
     {
-        let entry = entry?;
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if path.is_file() && name.ends_with(".take.jsonl") {
-            let modified = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(UNIX_EPOCH);
-            files.push((modified, name, path));
+        ensure!(
+            index < MAX_PRUNE_SCAN_ENTRIES,
+            "Too many files for safe cleanup in {}",
+            dir.display()
+        );
+        let path = entry?.path();
+        if path != latest && owns_journal(&path)? {
+            files.push(path);
         }
     }
-    if files.len() <= max_keep {
-        return Ok(0);
+    let expired = expired_take_journals(latest, max_keep, files.iter())?;
+    let count = expired.len();
+    for path in expired {
+        discard_take_journal(&path)?;
     }
-    // Sort newest first (tie-breaking on lexicographical timestamp filename).
-    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    let mut removed = 0;
-    for (_, _, old) in files.into_iter().skip(max_keep) {
-        if fs::remove_file(&old).is_ok() {
-            removed += 1;
-        }
-    }
-    Ok(removed)
+    Ok(count)
+}
+
+/// Only host-verified original journals may be candidates for rolling retention.
+pub fn expired_take_journals<'a>(
+    latest: &Path,
+    max_keep: usize,
+    owned: impl Iterator<Item = &'a PathBuf>,
+) -> Result<Vec<PathBuf>> {
+    ensure!(max_keep > 0, "Retention must preserve the latest recording");
+    let mut files: Vec<_> = owned
+        .filter(|path| path.as_path() != latest && path.parent() == latest.parent())
+        .collect();
+    files.sort_unstable();
+    let remove = files.len().saturating_sub(max_keep - 1);
+    Ok(files.into_iter().take(remove).cloned().collect())
 }
 
 fn platform_state_dir() -> Result<PathBuf> {
@@ -677,7 +813,7 @@ mod tests {
     }
 
     #[test]
-    fn session_dir_recovery_presence_and_prune_keeps_newest_takes() {
+    fn session_dir_recovery_presence_tracks_creation_and_removal() {
         let dir = tempfile::tempdir().unwrap();
         let session = SessionDir::at(dir.path().join("session"));
         fs::create_dir_all(session.root()).unwrap();
@@ -689,22 +825,56 @@ mod tests {
         })
         .unwrap();
         assert!(session.has_recovery());
-        session.clear_recovery();
+        session.clear_recovery().unwrap();
         assert!(!session.has_recovery());
+    }
 
-        // Create 25 takes and prune down to 20.
-        let mut paths = Vec::new();
-        for _ in 0..25 {
-            let p = session.next_take_path().unwrap();
-            fs::write(&p, b"{}\n").unwrap();
-            paths.push(p);
+    #[test]
+    fn journal_cleanup_requires_the_original_file_and_preserves_latest() {
+        let root = tempfile::tempdir().unwrap();
+        let takes = root.path();
+        let (old, file) = create_session_journal(takes).unwrap();
+        drop(file);
+        let (replaced, file) = create_session_journal(takes).unwrap();
+        drop(file);
+        write_atomic_bytes(&replaced, 64, b"manual replacement").unwrap();
+        let dir = journal_directory(takes);
+        let named = dir.join("song.take.jsonl");
+        fs::write(&named, b"manual").unwrap();
+        let (latest, file) = create_session_journal(takes).unwrap();
+        drop(file);
+        let copied = takes.join(latest.file_name().unwrap());
+        fs::copy(&latest, &copied).unwrap();
+        assert!(discard_take_journal(&copied).is_err());
+        assert!(discard_take_journal(&replaced).is_err());
+        if owns_journal(&latest).unwrap() {
+            assert_eq!(prune_take_journals(&latest, 1).unwrap(), 1);
+            assert!(!old.exists());
+        } else {
+            assert!(prune_take_journals(&latest, 1).is_err());
+            assert!(old.exists());
         }
-        let removed = session.prune_takes(20).unwrap();
-        assert_eq!(removed, 5);
-        let remaining = fs::read_dir(session.takes_dir()).unwrap().count();
-        assert_eq!(remaining, 20);
-        // The newest path must still exist.
-        assert!(paths.last().unwrap().is_file());
+        assert!(latest.exists());
+        assert!(copied.exists());
+        assert_eq!(fs::read(replaced).unwrap(), b"manual replacement");
+        assert_eq!(fs::read(named).unwrap(), b"manual");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn journal_cleanup_never_follows_a_redirected_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let takes = root.path();
+        let (journal, file) = create_session_journal(takes).unwrap();
+        drop(file);
+        let dir = journal_directory(takes);
+        let moved = takes.join("moved");
+        fs::rename(&dir, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &dir).unwrap();
+        assert!(create_session_journal(takes).is_err());
+        assert!(prune_take_journals(&journal, 1).is_err());
+        assert!(discard_take_journal(&journal).is_err());
+        assert!(journal.exists());
     }
 
     #[cfg(unix)]

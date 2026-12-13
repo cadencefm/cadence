@@ -417,14 +417,20 @@ impl TakeJournal {
         }
     }
 
+    /// Ask the writer to discard its own recording and wait for cleanup.
+    pub fn discard(self) -> Result<()> {
+        match self.sink {
+            Some(sink) => sink.discard(),
+            None => Ok(()),
+        }
+    }
+
     /// Seal the journal through its sink and return the finished [`Take`], or
     /// discard it if zero steps elapsed and no changes occurred.
     pub fn seal(self, end_step: u64) -> Result<Option<Take>, TakeSealError> {
         let final_end = self.end_step.max(end_step);
         if final_end <= self.header.start_step && self.events.is_empty() {
-            if let Some(sink) = self.sink {
-                sink.discard().map_err(TakeSealError::Discard)?;
-            }
+            self.discard().map_err(TakeSealError::Discard)?;
             return Ok(None);
         }
         let take = Take {

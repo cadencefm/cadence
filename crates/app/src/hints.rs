@@ -330,22 +330,16 @@ impl HintList {
         self.gesture("Alt-Click", PropertyVerb::ResetRow, "reset");
     }
 
-    fn confirm(&mut self, quit_dirty: bool, untitled: bool) {
-        if quit_dirty {
-            self.command(
-                ConfirmVerb::SaveAndContinue,
-                if untitled { "save as" } else { "save & quit" },
-            );
-        }
-        self.command(
+    fn confirm(&mut self, choices: crate::confirmation::Choices) {
+        for verb in [
+            ConfirmVerb::SaveAndContinue,
             ConfirmVerb::Confirm,
-            if quit_dirty {
-                "discard & quit"
-            } else {
-                "confirm"
-            },
-        );
-        self.add(DialogAction::Cancel.label(), "cancel");
+            ConfirmVerb::Cancel,
+        ] {
+            if let Some(label) = choices.label(verb) {
+                self.command(verb, &label.to_lowercase());
+            }
+        }
     }
 
     fn inspect(&mut self) {
@@ -487,8 +481,7 @@ impl crate::state::OverlayStack {
     fn append_hints(
         &self,
         hints: &mut HintList,
-        dirty: bool,
-        untitled: bool,
+        confirmation: Option<crate::confirmation::Choices>,
         sample_query: &str,
     ) -> bool {
         use crate::state::ActiveOverlay;
@@ -496,8 +489,10 @@ impl crate::state::OverlayStack {
             return false;
         };
         match top {
-            ActiveOverlay::Confirm(action) => {
-                hints.confirm(matches!(action, ConfirmAction::Quit) && dirty, untitled)
+            ActiveOverlay::Confirm(_) => {
+                if let Some(choices) = confirmation {
+                    hints.confirm(choices);
+                }
             }
             ActiveOverlay::ValueInput(_) => {
                 hints.add(DialogAction::Accept.label(), "commit value");
@@ -748,8 +743,7 @@ impl App {
         let mut hints = HintList::new(self.binding_hints());
         if self.overlays.append_hints(
             &mut hints,
-            self.dirty(),
-            self.doc.is_untitled(),
+            self.confirm_choices(),
             self.assets.sample_query(),
         ) {
             return hints.rows;

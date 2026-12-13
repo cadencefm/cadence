@@ -289,6 +289,226 @@ fn slice_rms_lr(pcm: &[[i16; 2]], start_frac: f64, end_frac: f64) -> (f32, f32) 
 }
 
 #[test]
+fn import_uses_the_incoming_kits_samples_and_automated_filter_bank() -> anyhow::Result<()> {
+    use cadence_app::{Action, App, FileDialogRequest, FileHubTab, SampleRoots, SessionSource};
+    use cadence_core::{
+        filter_patterns::FilterEnvPreset,
+        presets::RackPreset,
+        rack::{RackPatch, RackZone},
+    };
+    use std::{fs, path::Path, process::Command};
+
+    const RATE: u32 = 12_000;
+    fn kit(path: &Path, level: f32, voice: &str) -> anyhow::Result<()> {
+        let mut patch = RackPatch::default_kit();
+        patch.gain_db = level;
+        patch.zones[0] = RackZone::sample_pad(1, "Bass drum", drum_midi::BD, voice);
+        cadence_formats::presets::save_preset(
+            path,
+            &RackPreset::new("Kit", Some("Kit".into()), patch),
+        )
+    }
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let first = root.join("first");
+    let incoming = root.join("incoming");
+    let shared = root.join("shared");
+    let mut song = SyntheticRbs::new(2);
+    for idx in [11, 14, 17, 19, 21] {
+        song.t808[idx] = 1;
+    }
+    for step in 0..16 {
+        song.set_303_step(0, step, 0, 0x01);
+    }
+    song.set_808_step(0, 1, 1);
+    song.set_909_step(8, 1, 1);
+    song.tracks[0] = vec![(0, 2, 1)];
+    song.tracks[1] = vec![(0, 0, 1), (0, 1, 0)];
+    song.tracks[3] = vec![(0, 0, 1), (0, 1, 0), (0, 3, 95), (32, 3, 45)];
+    song.tracks[4] = vec![(0, 0, 1), (0, 1, 0)];
+    song.tracks[7] = vec![(0, 0, 1), (0, 4, 3), (32, 4, 7)];
+    let bytes = song.build("Two drum voices");
+    for (folder, level, frequency, steps) in [
+        (&first, -12.0, 80.0, [127, 0, 0, 0]),
+        (&incoming, -4.0, 245.0, [0, 122, 0, 61]),
+    ] {
+        let presets = folder.join("presets");
+        kit(&presets.join("tr-808.json"), level, "./kick.wav")?;
+        common::write_decay_wav(&folder.join("kick.wav"), 1, RATE, 1_200, frequency, 0.5);
+        let grooves = [3, 7].map(|id| FilterEnvPreset {
+            id,
+            name: format!("Pulse {id}"),
+            category: "Percussion".into(),
+            resolution: 16,
+            length: 4,
+            steps: if id == 3 {
+                steps.into()
+            } else {
+                steps.into_iter().rev().collect()
+            },
+            smooth_attack: false,
+        });
+        fs::write(
+            presets.join("filter_grooves.json"),
+            cadence_formats::filter_grooves::write_filter_grooves_json(&grooves)?,
+        )?;
+        fs::write(folder.join("song.rbs"), &bytes)?;
+    }
+    kit(&first.join("presets/tr-909.json"), -14.0, "./kick.wav")?;
+    kit(&shared.join("tr-909.json"), -7.0, "second.wav")?;
+    common::write_decay_wav(&shared.join("second.wav"), 1, RATE, 960, 334.0, 0.3);
+    let open = |folder: &Path| {
+        App::start_session(
+            SessionSource::Open(folder.join("song.rbs")),
+            cadence::host::FormatsHostIo::default_os(),
+            &Default::default(),
+            vec![shared.clone()],
+            SampleRoots::Only(vec![shared.clone()]),
+        )
+    };
+    let render = |app: &App| {
+        let score = app.compiled_project();
+        render_schedule_pcm(
+            &[(0, score)],
+            0,
+            app.project().arrangement_steps() as u64,
+            app.sample_bank(),
+            RATE,
+        )
+        .map(|(_, pcm)| pcm)
+    };
+    let expected = open(&incoming)?;
+    let pcm = render(&expected)?;
+    assert!(pcm.iter().any(|frame| *frame != [0, 0]));
+    assert_eq!(expected.filter_grooves().preset(3).steps, [0, 122, 0, 61]);
+    assert_eq!(expected.filter_grooves().preset(7).steps, [61, 0, 122, 0]);
+    assert!(expected.project().modulations.iter().any(|m| matches!(
+        m.target,
+        ParamRef::Effect {
+            param: EffectParam::EnvPattern,
+            ..
+        }
+    )));
+    let target = incoming.join("song.rbs");
+    let mut app = open(&first)?;
+    app.apply(Action::SetTitle {
+        title: "Unsaved title".into(),
+    })?;
+    let original = app.project().clone();
+    let before = render(&app)?;
+    assert_eq!(before.len(), pcm.len());
+    assert!(before != pcm);
+    app.open_file_hub(FileHubTab::Import);
+    app.apply_file_dialog_result(FileDialogRequest::ImportAsset, target.clone())?;
+    assert!(app.in_confirm_mode());
+    app.press_key("Esc")?;
+    assert_eq!(app.mode_name(), "FILES");
+    let invalid = incoming.join("invalid.rbs");
+    fs::write(&invalid, b"invalid song")?;
+    assert!(app.apply(Action::ImportExternal { path: invalid }).is_err());
+    assert_eq!(app.project(), &original);
+    assert_eq!(
+        app.presets().find("tr-808").unwrap().path,
+        first.join("presets/tr-808.json")
+    );
+    assert!(render(&app)? == before);
+
+    app.apply_file_dialog_result(FileDialogRequest::ImportAsset, target.clone())?;
+    app.press_key("y")?;
+    assert!(render(&app)? == pcm);
+    app.apply(Action::Undo)?;
+    assert_eq!(app.project(), &original);
+    assert!(render(&app)? == before);
+    app.apply(Action::Redo)?;
+    assert!(render(&app)? == pcm);
+    for action in [
+        Action::ReloadPresets,
+        Action::ImportExternal {
+            path: target.clone(),
+        },
+        Action::Load {
+            path: target.clone(),
+        },
+    ] {
+        app.apply(action)?;
+        assert_eq!(app.project(), expected.project());
+        assert_eq!(
+            app.presets().find("tr-808").unwrap().path,
+            incoming.join("presets/tr-808.json")
+        );
+        assert_eq!(
+            app.presets().find("tr-909").unwrap().path,
+            shared.join("tr-909.json")
+        );
+        let loaded = app.sample_bank();
+        for path in [incoming.join("kick.wav"), shared.join("second.wav")] {
+            assert!(loaded
+                .iter()
+                .any(|(_, sample)| sample.resolved_path == path));
+        }
+        for slot in [3, 7] {
+            let pattern = expected.filter_grooves().compiled(slot);
+            assert_eq!(
+                app.compiled_project().mixer.resolve_filter_groove(slot),
+                pattern
+            );
+            assert_eq!(
+                app.audio_project().mixer.resolve_filter_groove(slot),
+                pattern
+            );
+        }
+        assert!(render(&app)? == pcm);
+    }
+
+    let script = root.join("import.jsonl");
+    fs::write(
+        &script,
+        format!(
+            "{}\n",
+            serde_json::json!({"action":{"op":"import_external","path":target}})
+        ),
+    )?;
+    for (mode, input, scripted) in [
+        ("--import", Path::new("song.rbs").to_owned(), false),
+        ("--project", first.join("song.rbs"), true),
+    ] {
+        let wav = root.join(format!("{mode}.wav"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cadence"));
+        command
+            .current_dir(&incoming)
+            .env("HOME", &root)
+            .env("XDG_CONFIG_HOME", &root)
+            .env("CADENCE_CONFIG_PATH", root.join("prefs.json"))
+            .arg(mode)
+            .arg(input)
+            .arg("--sample-roots-only")
+            .arg("--sample-dir")
+            .arg(&shared)
+            .arg("--preset-dir")
+            .arg(&shared)
+            .arg("--sample-rate")
+            .arg(RATE.to_string())
+            .arg("--render")
+            .arg(&wav);
+        if scripted {
+            command.arg("--script").arg(&script);
+        }
+        let output = command.output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let rendered = hound::WavReader::open(wav)?
+            .into_samples::<i16>()
+            .collect::<Result<Vec<_>, _>>()?;
+        assert!(pcm.iter().flatten().copied().eq(rendered));
+    }
+    Ok(())
+}
+
+#[test]
 fn tr808_voice_selectors_support_both_static_and_dynamic_congas_claves_maracas() {
     // ReBirth TR-808 selector polarity:
     //   0 (switch UP)   -> LC, MC, HC, CL, MA (Congas, Claves, Maracas)

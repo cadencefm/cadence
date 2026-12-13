@@ -30,7 +30,7 @@ fn fixture() -> (tempfile::TempDir, App) {
     let app = App::with_host_io(
         Project::empty(),
         cadence_core::mixer::LiveFlags::default(),
-        project,
+        crate::DocumentPath::Opened(project),
         library,
         io,
     )

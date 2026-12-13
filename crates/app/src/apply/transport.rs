@@ -92,7 +92,11 @@ impl App {
             }
             let warning = self.session.rewind_song(&mut self.doc, self.io.as_ref())?;
             self.feedback.show(match warning {
-                None => "Stopped · song start".into(),
+                None => self
+                    .takes()
+                    .cleanup_warning()
+                    .unwrap_or("Stopped · song start")
+                    .into(),
                 Some(error) => format!("Stopped · {error:#}"),
             });
             out.changed = true;

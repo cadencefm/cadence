@@ -58,7 +58,11 @@ In Iron Circuit, double-click **Pad Gate** on the **Gate Pad** strip. This is a 
 
 - Use `/` to search, `Enter` to finish the search and the arrows to preview a groove. Clear any search and press `Esc` to restore the previous choice.
 - **Load** points the Filter at the bank groove. **Fork** copies the highlighted groove into editable project material and binds it to the Filter. Change a few points and listen again. The original bank entry stays available.
-- **Save Filter Groove to Bank** stores the Filter’s current pattern as a named groove. To save a previewed change, load or fork it first. Using **Save** directly in the browser restores the Filter’s previous pattern before opening the save form.
+- **Save Filter Groove to Bank** exports the Filter’s current pattern. To save a previewed change, load or fork it first. Using **Save** directly in the browser restores the Filter’s previous pattern before opening the save form.
+
+To switch banks, choose **Load Filter Groove Bank** in the palette or press `o` in the groove browser. Select the JSON file in **File Hub** → **Import**. Check the filename and groove count. Filters using bank slots share this selection for the session. Keep the bank available when you reopen the project or replay a take. A forked project pattern keeps its own steps.
+
+New exports go to `presets/custom.grooves.json` in your project folder. If your saved song uses an existing project-local `presets/filter_grooves.json`, Cadence offers to update that file. Check the destination and slot before approving. File changes are outside project Undo. Export leaves your Filter and the playing bank alone. Load the file explicitly to hear its contents.
 
 ## Trace the whole project
 

@@ -294,23 +294,16 @@ pub fn draw_output(
                     let tag_w = 24.0;
                     let total_w = tag_w + 4.0 + gr_w;
                     let gx = right_edge - total_w;
-                    let active_gr = view.master_gr_db > 0.05 || view.master_gr_hold_db > 0.05;
-                    let tag_col = if view.master_gr_db >= 6.0 || view.master_gr_hold_db >= 9.0 {
-                        theme.meter.clip
-                    } else if active_gr {
-                        theme.meter.gr
-                    } else {
-                        theme.text.muted
-                    };
+                    let reduction = GrMeter::new(view.master_gr_db, view.master_gr_hold_db);
                     dl.text(
                         Rect::new(gx, row.y, tag_w, row.h),
                         tag,
                         theme.font.micro,
-                        active_gr,
-                        tag_col,
+                        reduction.active(),
+                        reduction.readout_color(theme),
                         TextAlign::Right,
                     );
-                    GrMeter::new(view.master_gr_db, view.master_gr_hold_db)
+                    reduction
                         .orientation(MeterOrientation::Horizontal)
                         .show_readout(true)
                         .draw(

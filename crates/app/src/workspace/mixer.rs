@@ -3,20 +3,14 @@ use super::{zoom::ListZoomChange, DeckKind, ListZoom, Target, TileId, Workspace}
 use crate::layout::Tile;
 use crate::view::{mixer_bank_scroll_window, mixer_detail_scroll_window, MixerCapacity};
 use crate::{Id, MixerSlot, ParamRef, Project, RackRef, RackRole};
+use cadence_core::mixer::Rack;
 
-pub(crate) fn racks(project: &Project) -> Vec<RackRef> {
-    let mut out = Vec::with_capacity(project.racks.len() + 1);
-    for role in [RackRole::Voice, RackRole::Bus, RackRole::Return] {
-        out.extend(
-            project
-                .racks
-                .iter()
-                .filter(|r| r.role() == role)
-                .map(|r| RackRef::Rack(r.id)),
-        );
-    }
-    out.push(RackRef::Master);
-    out
+/// Keep each role in project order and always terminate the console with Master.
+pub(crate) fn strips(project: &Project) -> impl Iterator<Item = &Rack> {
+    RackRole::CREATABLE
+        .iter()
+        .flat_map(move |&role| project.racks.iter().filter(move |r| r.role() == role))
+        .chain(std::iter::once(&project.master))
 }
 
 /// Explicit sends precede the implicit zero-amount sends referenced by controllers.
@@ -225,21 +219,18 @@ fn strip(tile: &Tile, shared: RackRef) -> RackRef {
     }
 }
 
-fn window(
-    tile: &Tile,
-    shared: RackRef,
-    project: &Project,
-    all: &[RackRef],
-) -> (usize, MixerUiState) {
-    let rack = strip(tile, shared);
-    let index = all
-        .iter()
-        .position(|&r| r == rack)
-        .or_else(|| all.iter().position(|&r| r == shared))
-        .unwrap_or(0);
+fn window(tile: &Tile, shared: RackRef, project: &Project) -> (usize, RackRef, MixerUiState) {
+    let target = strip(tile, shared);
+    // Prefer this tile's target, then the shared selection, then the first strip.
+    let (index, rack) = strips(project)
+        .map(Rack::rack_ref)
+        .enumerate()
+        .min_by_key(|&(_, rack)| (rack != target, rack != shared))
+        .unwrap_or((0, RackRef::Master));
     (
         index,
-        tile.deck.state.mixer.resolved(project, all[index], index),
+        rack,
+        tile.deck.state.mixer.resolved(project, rack, index),
     )
 }
 
@@ -317,13 +308,9 @@ impl Workspace {
         state.slot = resolve_slot(state.slot, &details(project, rack));
     }
 
-    pub(crate) fn mixer_window(
-        &self,
-        tile: &Tile,
-        project: &Project,
-        all: &[RackRef],
-    ) -> (usize, MixerUiState) {
-        window(tile, self.subject.rack(), project, all)
+    pub(crate) fn mixer_window(&self, tile: &Tile, project: &Project) -> (usize, MixerUiState) {
+        let (index, _, state) = window(tile, self.subject.rack(), project);
+        (index, state)
     }
 
     pub(crate) fn sync_mixer(&mut self, project: &Project) {
@@ -331,10 +318,9 @@ impl Workspace {
             return;
         }
         let shared = self.subject.rack();
-        let all = racks(project);
         self.layout.sync_mixers(|tile| {
-            let (index, state) = window(tile, shared, project, &all);
-            (all[index], state)
+            let (_, rack, state) = window(tile, shared, project);
+            (rack, state)
         });
     }
 
@@ -368,7 +354,7 @@ impl Workspace {
         };
         let hovered = self.hovered_mixer_rack(id);
         if let Some(tile) = self.layout.tile_mut(id) {
-            let (_, mut state) = window(tile, self.subject.rack(), project, &racks(project));
+            let (_, _, mut state) = window(tile, self.subject.rack(), project);
             state.pan(project, hovered, dx, dy);
             tile.deck.state.mixer = state;
         }

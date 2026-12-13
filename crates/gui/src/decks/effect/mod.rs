@@ -354,48 +354,24 @@ pub(super) fn draw_lp_response_card(
     }
 }
 
-pub(super) struct GrMeterSpec {
-    pub gain_reduction_db: f32,
-    pub gr_hold_db: f32,
-    pub alert_gr_db: f32,
-    pub alert_hold_db: f32,
-    pub bypassed: bool,
-}
-
 /// Shared right-hand Gain Reduction (`0..-24 dB`) panel composing unified
 /// [`crate::widgets::studio::GrMeter`] alongside calibrated dB scale ticks.
-pub(super) fn draw_gr_meter_panel(
+fn draw_gr_meter_panel(
     dl: &mut DisplayList,
     card: Rect,
-    spec: &GrMeterSpec,
+    meter: GrMeter,
+    bypassed: bool,
     theme: &Theme,
 ) {
-    let GrMeterSpec {
-        gain_reduction_db,
-        gr_hold_db,
-        alert_gr_db,
-        alert_hold_db,
-        bypassed,
-    } = *spec;
+    let meter = if bypassed {
+        GrMeter::new(0.0, 0.0)
+    } else {
+        meter
+    };
     let rinner = draw_card_panel(dl, card, theme);
     let (rhdr, rbody) = rinner.split_top(18.0);
-    let active_gr = !bypassed && (gain_reduction_db > 0.05 || gr_hold_db > 0.05);
-    let gr_label = if !active_gr {
-        "0.0 dB".into()
-    } else if gr_hold_db > gain_reduction_db + 0.15 && card.w >= 120.0 {
-        format!("-{gain_reduction_db:.1} (pk -{gr_hold_db:.1})")
-    } else {
-        format!("-{gain_reduction_db:.1} dB")
-    };
-    let gr_col = if active_gr {
-        if gain_reduction_db >= alert_gr_db || gr_hold_db >= alert_hold_db {
-            theme.meter.clip
-        } else {
-            theme.meter.gr
-        }
-    } else {
-        theme.text.muted
-    };
+    let gr_label = meter.readout(card.w >= 120.0);
+    let gr_col = meter.readout_color(theme);
     let title = if card.w >= 140.0 {
         "GAIN REDUCTION"
     } else {
@@ -415,15 +391,8 @@ pub(super) fn draw_gr_meter_panel(
             18.0_f32.min((bar_col.w - 6.0).max(6.0)),
             bar_col.h,
         );
-        let (live_gr, live_hold) = if bypassed {
-            (0.0, 0.0)
-        } else {
-            (gain_reduction_db, gr_hold_db)
-        };
-        GrMeter::new(live_gr, live_hold)
-            .max_db(24.0)
+        meter
             .orientation(MeterOrientation::Vertical)
-            .show_readout(false)
             .draw(dl, track, theme);
 
         let font_sz = theme.font.micro;
@@ -433,10 +402,10 @@ pub(super) fn draw_gr_meter_panel(
             (6.0, "-6"),
             (12.0, "-12"),
             (18.0, "-18"),
-            (24.0, "-24"),
+            (GrMeter::DEFAULT_RANGE_DB, "-24"),
         ] {
-            let y = track.y + track.h * (db / 24.0);
-            if dense_ticks || db == 0.0 || db == 12.0 || db == 24.0 {
+            let y = track.y + track.h * (db / GrMeter::DEFAULT_RANGE_DB);
+            if dense_ticks || db == 0.0 || db == 12.0 || db == GrMeter::DEFAULT_RANGE_DB {
                 let ty = (y - 5.5).clamp(track.y - 1.0, track.bottom() - 10.5);
                 dl.text(
                     Rect::new(scale_col.x, ty, scale_col.w, 11.0),
@@ -447,7 +416,7 @@ pub(super) fn draw_gr_meter_panel(
                     TextAlign::Right,
                 );
             }
-            if db > 0.0 && db < 24.0 {
+            if db > 0.0 && db < GrMeter::DEFAULT_RANGE_DB {
                 dl.fill(
                     Rect::new(track.x + 1.0, y, track.w - 2.0, 1.0),
                     theme.dimmed(theme.grid_line(false), theme.opacity.prominent),

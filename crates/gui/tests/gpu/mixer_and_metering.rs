@@ -223,19 +223,27 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         // 2. Smooth console scroll with `<` and `>` rails beside pinned Master + 3-row detail (Dark & Light)
         let mid_rack = app.all_racks()[5];
         for kind in ["eq", "filter", "drive", "chorus"] {
-            let _ = app.apply(Action::AddEffect {
+            app.apply(Action::AddEffect {
                 rack: mid_rack,
                 kind: kind.into(),
-            });
+            })
+            .unwrap();
         }
+        app.open_deck(DeckKind::Mixer).unwrap();
         app.apply_pointer_op(cadence_app::pointer::MixerOp::SelectMixerRack(mid_rack))
             .unwrap();
+        gpu.resize(1100, 660);
         cadence_gui::layout::apply_pane_metrics(
             &mut app,
-            cadence_gui::display::Rect::new(0.0, 0.0, 1100.0, 660.0),
+            cadence_gui::display::Rect::new(0.0, 0.0, gpu.width() as f32, gpu.height() as f32),
         );
         app.scroll_deck(cadence_app::DeckKind::Mixer, 2.0, 0.0);
         let fv_scrolled = app.frame_view(&snap_hot, STATUS);
+        assert!(fv_scrolled.decks.iter().any(|deck| {
+            deck.focused
+                && matches!(&deck.view, DeckView::Mixer(mixer)
+                if mixer.bank_scroll > 0 && mixer.racks[mixer.selected_index].rack == mid_rack)
+        }));
         let px_scr_dark = render_checked(
             gpu,
             "mixer-03-scrolled-pinned-master-dark.png",
@@ -251,6 +259,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             0.20,
         );
         assert_ne!(px_scr_dark, px_scr_light);
+        gpu.resize(DEFAULT_W, DEFAULT_H);
 
         // 3. Top-bar DSP CPU pill (nominal & overload) + compact stereo meter + Arrange lane meters
         app.open_deck(DeckKind::Arrange).unwrap();
