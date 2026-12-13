@@ -2099,34 +2099,21 @@ mod tests {
 
         let mut dl = DisplayList::new(1000.0, 600.0, 1.0);
         let outer = Rect::new(20.0, 30.0, 960.0, 540.0);
-        dl.push_clip(outer);
-        assert_eq!(dl.current_clip(), outer);
+        dl.with_clip(outer, |dl| {
+            assert_eq!(dl.current_clip(), outer);
 
-        let (leg_rect, canvas) = outer.split_top(22.0);
-        draw_cable_legend(
-            &mut dl,
-            leg_rect,
-            &legend,
-            Some("CABLE #2 · +23.2 st"),
-            &theme,
-        );
-        assert_eq!(dl.current_clip(), outer, "legend left unbalanced clip");
+            let (leg_rect, canvas) = outer.split_top(22.0);
+            draw_cable_legend(dl, leg_rect, &legend, Some("CABLE #2 · +23.2 st"), &theme);
+            assert_eq!(dl.current_clip(), outer, "legend left unbalanced clip");
 
-        draw_cable_graph(&mut dl, canvas, &graph, &theme);
-        assert_eq!(dl.current_clip(), outer, "cable graph left unbalanced clip");
+            draw_cable_graph(dl, canvas, &graph, &theme);
+            assert_eq!(dl.current_clip(), outer, "cable graph left unbalanced clip");
 
-        // Tiny / empty rects must also keep clip stack untouched.
-        draw_cable_legend(
-            &mut dl,
-            Rect::new(0.0, 0.0, 0.0, 0.0),
-            &legend,
-            None,
-            &theme,
-        );
-        draw_cable_graph(&mut dl, Rect::new(0.0, 0.0, 20.0, 10.0), &graph, &theme);
-        assert_eq!(dl.current_clip(), outer);
-
-        dl.pop_clip();
+            // Tiny / empty rects must also keep clip stack untouched.
+            draw_cable_legend(dl, Rect::new(0.0, 0.0, 0.0, 0.0), &legend, None, &theme);
+            draw_cable_graph(dl, Rect::new(0.0, 0.0, 20.0, 10.0), &graph, &theme);
+            assert_eq!(dl.current_clip(), outer);
+        });
         assert_eq!(dl.current_clip(), dl.viewport);
     }
 

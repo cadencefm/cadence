@@ -335,10 +335,13 @@ pub fn compute_radial_layout_with_hits(
     let orbit_s = (1.0 + (s - 1.0) * 0.88).clamp(0.85, 1.44) * fit;
 
     let action_h = (32.0 * es)
-        .max((theme.font.body * 1.80).min(34.0 * s))
+        .max((theme.line_height(theme.font.body) + theme.space.sm).min(34.0 * s))
         .ceil();
     let sculpt_h = (38.0 * es)
-        .max((theme.font.body * 2.35).min(42.0 * s))
+        .max(
+            (theme.line_height(theme.font.body) + theme.line_height(theme.font.caption))
+                .min(42.0 * s),
+        )
         .ceil();
     let max_w = ((236.0 * es).min((viewport.w * 0.36).max(140.0))).ceil();
     let base_w = (156.0 * es).ceil().min(max_w);
@@ -621,11 +624,16 @@ fn measure_crown_size(
     let has_second_line = view.value_input_text.is_some() || view.subtitle.is_some();
     let h = if has_second_line {
         (40.0 * s)
-            .max((theme.font.body * 2.35).min(40.0 * ui.ui_scale))
+            .max(
+                (theme.line_height(theme.font.small)
+                    + theme.line_height(theme.font.caption)
+                    + theme.space.xs)
+                    .min(40.0 * ui.ui_scale),
+            )
             .ceil()
     } else {
         (26.0 * s)
-            .max((theme.font.body * 1.55).min(26.0 * ui.ui_scale))
+            .max((theme.line_height(theme.font.small) + theme.space.xs).min(26.0 * ui.ui_scale))
             .ceil()
     };
     let crumb_str = if view.breadcrumb.len() > 1 {

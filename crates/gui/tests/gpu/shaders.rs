@@ -13,9 +13,10 @@ fn gpu_z_order_occludes_cables_behind_cards_and_draws_handles_over_curves() {
             [rgba[off], rgba[off + 1], rgba[off + 2]]
         };
         let close_rgb = |actual: [u8; 3], expected: Color, tol: i16| -> bool {
-            (i16::from(actual[0]) - i16::from(expected.r)).abs() <= tol
-                && (i16::from(actual[1]) - i16::from(expected.g)).abs() <= tol
-                && (i16::from(actual[2]) - i16::from(expected.b)).abs() <= tol
+            let [er, eg, eb] = expected.srgb();
+            (i16::from(actual[0]) - i16::from(er)).abs() <= tol
+                && (i16::from(actual[1]) - i16::from(eg)).abs() <= tol
+                && (i16::from(actual[2]) - i16::from(eb)).abs() <= tol
         };
 
         // 1. Painter's order:
@@ -62,11 +63,7 @@ fn gpu_z_order_occludes_cables_behind_cards_and_draws_handles_over_curves() {
         assert!(
             close_rgb(occluded, theme.surface.elevated, 10),
             "opaque card must occlude cable behind it: expected {:?}, got {occluded:?}",
-            [
-                theme.surface.elevated.r,
-                theme.surface.elevated.g,
-                theme.surface.elevated.b
-            ]
+            theme.surface.elevated.srgb()
         );
         let handle = pixel_at(&rgba, 128, 180);
         assert!(

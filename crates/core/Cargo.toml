@@ -13,3 +13,6 @@ wavicle.workspace = true
 
 [dev-dependencies]
 hound.workspace = true
+
+[lints]
+workspace = true

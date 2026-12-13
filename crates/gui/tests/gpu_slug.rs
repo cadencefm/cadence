@@ -137,7 +137,7 @@ fn headless_metal_slug_interleaved_occlusion_rotation_aa_and_zero_alloc_zoom() {
         .expect("render interleaved Slug DisplayList");
 
     // Assertion 1: ZERO Card A text pixels bleed through Card B's opaque interior.
-    let expected_b = [card_b_fill.r, card_b_fill.g, card_b_fill.b];
+    let expected_b = card_b_fill.srgb();
     let mut bleed_pixels = 0usize;
     for y in 48..120 {
         for x in 182..355 {
@@ -152,7 +152,7 @@ fn headless_metal_slug_interleaved_occlusion_rotation_aa_and_zero_alloc_zoom() {
         "Card A text bled through opaque Card B ({bleed_pixels} non-Card-B pixels)"
     );
 
-    let expected_a = [card_a_fill.r, card_a_fill.g, card_a_fill.b];
+    let expected_a = card_a_fill.srgb();
     let mut card_a_ink = 0usize;
     for y in 48..120 {
         for x in 34..160 {
@@ -167,16 +167,8 @@ fn headless_metal_slug_interleaved_occlusion_rotation_aa_and_zero_alloc_zoom() {
     );
 
     // Assertion 2: Rotated 35-degree label exhibits BOTH solid stem ink AND smooth intermediate AA pixels.
-    let bg_rot = [
-        theme.surface.recessed.r,
-        theme.surface.recessed.g,
-        theme.surface.recessed.b,
-    ];
-    let fg_rot = [
-        theme.accent.focus.r,
-        theme.accent.focus.g,
-        theme.accent.focus.b,
-    ];
+    let bg_rot = theme.surface.recessed.srgb();
+    let fg_rot = theme.accent.focus.srgb();
     let mut rot_solid = 0usize;
     let mut rot_aa = 0usize;
     for y in 34..194 {

@@ -741,12 +741,12 @@ impl DisplayList {
         *self.clip_stack.last().unwrap_or(&self.viewport)
     }
 
-    pub fn push_clip(&mut self, rect: Rect) {
+    fn push_clip(&mut self, rect: Rect) {
         let clipped = self.current_clip().intersect(rect);
         self.clip_stack.push(clipped);
     }
 
-    pub fn pop_clip(&mut self) {
+    fn pop_clip(&mut self) {
         debug_assert!(
             self.clip_stack.len() > 1,
             "DisplayList::pop_clip called with empty user clip stack"

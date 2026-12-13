@@ -13,3 +13,6 @@ cadence-core.workspace = true
 cadence-formats.workspace = true
 hound.workspace = true
 tempfile.workspace = true
+
+[lints]
+workspace = true

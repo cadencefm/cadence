@@ -15,10 +15,10 @@ const LIGHT_THEME_LUMA_THRESHOLD: f32 = 0.5;
 /// Perceptual sRGB color with explicit conversion to linear GPU RGBA.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-    pub a: f32,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: f32,
 }
 
 impl Color {
@@ -29,11 +29,17 @@ impl Color {
         a: 0.0,
     };
 
-    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+    /// sRGB `[R, G, B]` channels for pixel-level diagnostics and tests.
+    #[inline]
+    pub const fn srgb(self) -> [u8; 3] {
+        [self.r, self.g, self.b]
+    }
+
+    const fn rgb(r: u8, g: u8, b: u8) -> Self {
         Self { r, g, b, a: 1.0 }
     }
 
-    pub const fn hex(rgb: u32) -> Self {
+    const fn hex(rgb: u32) -> Self {
         Self {
             r: ((rgb >> 16) & 0xff) as u8,
             g: ((rgb >> 8) & 0xff) as u8,

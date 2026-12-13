@@ -1209,7 +1209,7 @@ fn draw_strip_chip_bay(
                 (a, 0) => format!("↑ +{a}"),
                 (a, b) => format!("↑{a} +{b}"),
             };
-            let ov_font = (font - 0.5).max(8.0);
+            let ov_font = theme.font.nano;
             let ov_w = (ov_lbl.chars().count() as f32 * theme.char_width(ov_font) + 8.0)
                 .clamp(24.0, (bay.w - 4.0).max(24.0));
             let ov_h = 12.0;

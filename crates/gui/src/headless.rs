@@ -20,14 +20,15 @@ pub fn distinct_pixel_ratio(rgba: &[u8], canvas: Color) -> f32 {
     if total == 0 {
         return 0.0;
     }
+    let [cr, cg, cb] = canvas.srgb();
     let non_bg = rgba
         .as_chunks::<4>()
         .0
         .iter()
         .filter(|px| {
-            (i16::from(px[0]) - i16::from(canvas.r)).abs() > DISTINCT_PIXEL_DELTA_THRESHOLD
-                || (i16::from(px[1]) - i16::from(canvas.g)).abs() > DISTINCT_PIXEL_DELTA_THRESHOLD
-                || (i16::from(px[2]) - i16::from(canvas.b)).abs() > DISTINCT_PIXEL_DELTA_THRESHOLD
+            (i16::from(px[0]) - i16::from(cr)).abs() > DISTINCT_PIXEL_DELTA_THRESHOLD
+                || (i16::from(px[1]) - i16::from(cg)).abs() > DISTINCT_PIXEL_DELTA_THRESHOLD
+                || (i16::from(px[2]) - i16::from(cb)).abs() > DISTINCT_PIXEL_DELTA_THRESHOLD
         })
         .count();
     non_bg as f32 / total as f32

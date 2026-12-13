@@ -14,6 +14,7 @@
 - [x] **MIDI channel & user-vs-profile routing precedence** (`crates/core/src/midi_map.rs`, `crates/app/src/controller/hardware/midi/mod.rs`, `crates/app/src/controller/hardware/preferences/store.rs`): `MidiSource::overlaps` and `Surface::routes` give user mappings priority over profile defaults and exact-channel mappings priority over omni defaults, preventing learned CC overlaps from double-dispatching.
 - [x] **Explicit non-toggle palette & transport radial actions** (`crates/app/src/commands/available.rs`, `crates/app/src/controller/editor/radial/leaders.rs`): Frozen labels (`Stop Preview`, `Pause Playback`, `Play Song`, `Arm/Disarm Take`, `Enter/Leave Jam`) bind explicit idempotent commands (`StudioCommand::SetPlayback`, `StudioCommand::EnterJam`, `TransportCommand::SetTakeArmed`) so state changes while a menu is open cannot invert intent.
 - [x] **Projected confirmation & File Hub buttons and shortcut hints** (`crates/app/src/confirmation.rs`, `crates/app/src/controller/editor/file_hub/mod.rs`, `crates/app/src/commands/hints.rs`, `crates/gui/src/overlays/authoring.rs`, `crates/gui/src/overlays/file_hub.rs`): `Choices::button_views` and `file_hub::action_views` project ordered buttons, keycap shortcuts from `CONFIRM_BINDINGS` / `CommandView::hints`, and index-matched activation into `OverlayView::Confirm` and `FileHubView`.
+- [x] **Compile-time clip, color, font-token, and engine RT panic locks** (`Cargo.toml`, `crates/engine/src/lib.rs`, `crates/gui/src/display.rs`, `crates/gui/src/theme.rs`): `DisplayList::push_clip`/`pop_clip` are private behind `with_clip`, `Color` fields and `rgb`/`hex` constructors are private to `theme.rs`, all `FontTokens` arithmetic is removed, `[workspace.lints]` is inherited crate-wide, and `cadence-engine` denies non-test `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, and `unreachable`.
 
 ---
 
@@ -70,7 +71,6 @@
 ### 7. GUI Geometry, Scaling, Tokens & Pointer Integrity (`crates/gui/src/`)
 - **Owner:** `DisplayList` / `Theme` (`display.rs`, `theme.rs`), shared widgets (`widgets/`), lenses (`decks/`), pointer (`pointer/`).
 - **Remaining invariant work:**
-  - Tighten `DisplayList` clip safety (`with_clip`) and `Color` construction privacy (`theme.rs`).
   - Audit remaining hardcoded geometry/text-fit edge cases (`pattern.rs` row height monotonicity under zoom, `decks/effect/mod.rs` compressor peak label, `radial` long-label fit at constrained widths, `pattern.rs` subdivided velocity stems).
   - Replace the default `AudioSnapshot` fallback in synthetic double-click replay (`crates/gui/src/pointer/mod.rs`) with live host-refreshed frame state, and verify native trackpad momentum crossing splitters and native window focus loss during active drags/text entry.
 - **Verification:** Metal GPU visual inspection across `85%`, `100%`, and `150%` `ui_scale` in dark and light themes (`docs/spec/design-system.md`).

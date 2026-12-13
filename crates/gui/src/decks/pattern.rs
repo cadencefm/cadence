@@ -2556,7 +2556,14 @@ fn draw_tuplet_split_prompt_bar(dl: &mut DisplayList, pitch_grid: Rect, theme: &
                 theme.stroke.hairline,
                 theme.glow.none,
             );
-            dl.text(tag_r, key_lbl, fz - 1.0, true, tfg, TextAlign::Center);
+            dl.text(
+                tag_r,
+                key_lbl,
+                theme.font.micro,
+                true,
+                tfg,
+                TextAlign::Center,
+            );
             dl.text(
                 Rect::new(cx + kw + 3.0, bar_rect.y, dw, bar_rect.h),
                 desc,
