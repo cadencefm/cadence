@@ -1,11 +1,14 @@
-//! A sample as a rack plays it: decoded audio, slice markers, and the metadata a file carries about itself.
+//! A sample as a rack plays it: decoded audio, the slices marked in it, and what its file
+//! says about playing it.
 
+use crate::instrument::{KeyRange, MidiVelocities, ModuleParam};
+use cadence_dsp::math::sanitize_clamp_f32;
 use cadence_dsp::sampler_voice::{SampleFrames, SampleLoopMode};
-use cadence_dsp::slice::MAX_SAMPLE_SLICES;
+use cadence_dsp::slice::{compute_waveform_peaks_window, MAX_SAMPLE_SLICES};
 use cadence_id::{ModuleId, RackId, ZoneId};
 use cadence_notation::name::Name;
 use cadence_notation::note::MidiNote;
-use std::path::PathBuf;
+use std::ops::{Deref, Range};
 use std::sync::Arc;
 
 /// Which sampler: the module, in its zone, in its rack. A sample bank finds a loaded
@@ -27,142 +30,263 @@ pub struct SampleSlice {
     pub label: Option<SliceLabel>,
 }
 
-/// Sort, deduplicate, optionally clamp against `frames`, and cap `slices` to `MAX_SAMPLE_SLICES`.
-pub fn normalize_slices(slices: &mut Vec<SampleSlice>, frames: Option<usize>) {
-    if let Some(total) = frames {
-        if total == 0 {
-            slices.clear();
-            return;
-        }
-        slices.retain(|s| s.frame < total);
-    }
-    slices.sort_by_key(|s| s.frame);
-    let mut deduped: Vec<SampleSlice> = Vec::with_capacity(slices.len().min(MAX_SAMPLE_SLICES));
-    for s in slices.drain(..) {
-        if let Some(last) = deduped.last_mut() {
-            if last.frame == s.frame {
-                if last.label.is_none() && s.label.is_some() {
-                    last.label = s.label;
-                }
-                continue;
+/// The slices marked in a sample: in order of frame, no two at one frame, and no more
+/// than a sample may have.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Slices(Vec<SampleSlice>);
+
+impl FromIterator<SampleSlice> for Slices {
+    /// Of two slices at one frame the first given is kept, and takes the other's label
+    /// when it has none. Of more than a sample may have, the earliest are kept.
+    fn from_iter<I: IntoIterator<Item = SampleSlice>>(slices: I) -> Self {
+        let mut slices: Vec<SampleSlice> = slices.into_iter().collect();
+        slices.sort_by_key(|slice| slice.frame);
+        let mut kept: Vec<SampleSlice> = Vec::with_capacity(slices.len().min(MAX_SAMPLE_SLICES));
+        for slice in slices {
+            let full = kept.len() == MAX_SAMPLE_SLICES;
+            match kept.last_mut().filter(|last| last.frame == slice.frame) {
+                Some(last) if last.label.is_none() => last.label = slice.label,
+                Some(_) => {}
+                None if full => break,
+                None => kept.push(slice),
             }
         }
-        if deduped.len() >= MAX_SAMPLE_SLICES {
-            break;
-        }
-        deduped.push(s);
+        Self(kept)
     }
-    *slices = deduped;
 }
 
-#[derive(Clone, Debug, PartialEq)]
+impl Deref for Slices {
+    type Target = [SampleSlice];
+
+    fn deref(&self) -> &[SampleSlice] {
+        &self.0
+    }
+}
+
+impl Slices {
+    /// Those that start inside a sample of so many frames.
+    pub fn within(mut self, frames: usize) -> Self {
+        self.0.retain(|slice| slice.frame < frames);
+        self
+    }
+
+    /// The slices that start inside a stretch of the sample, each running to the next
+    /// or to the end of the stretch. A stretch with no slice in it has none: editing it
+    /// never makes one at its start.
+    pub fn markers(&self, frames: Range<usize>) -> impl Iterator<Item = SliceMarker<'_>> + Clone {
+        let slices = self.0.as_slice();
+        slices
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, marker)| {
+                if !frames.contains(&marker.frame) {
+                    return None;
+                }
+                let next = slices.get(index + 1);
+                let end = next.map_or(frames.end, |next| next.frame.min(frames.end));
+                (end > marker.frame).then_some(SliceMarker {
+                    index,
+                    start_frame: marker.frame,
+                    end_frame: end,
+                    label: marker.label.as_ref().map(SliceLabel::as_str),
+                })
+            })
+    }
+
+    /// What a stretch of the sample plays as: each of its slices, or all of it as one
+    /// when it has none.
+    pub fn regions(&self, frames: Range<usize>) -> Vec<(usize, usize, Option<&str>)> {
+        let mut regions: Vec<_> = self
+            .markers(frames.clone())
+            .map(|marker| (marker.start_frame, marker.end_frame, marker.label))
+            .collect();
+        if regions.is_empty() && !frames.is_empty() {
+            regions.push((frames.start, frames.end, None));
+        }
+        regions
+    }
+}
+
+/// A slice where a stretch of its sample shows it: where it plays, and which of the
+/// sample's slices it is. Cropping a sample changes how its slices are numbered on
+/// screen and leaves `index` as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SliceMarker<'a> {
+    pub index: usize,
+    pub start_frame: usize,
+    pub end_frame: usize,
+    pub label: Option<&'a str>,
+}
+
+/// A stretch of a sample that repeats while a note is held: it holds at least one frame
+/// and goes round one way or the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Loop {
+    mode: SampleLoopMode,
+    start: usize,
+    end: usize,
+}
+
+impl Loop {
+    /// The loop from `start` up to `end`, unless it would hold no frame or `mode` is
+    /// not to loop.
+    pub fn new(mode: SampleLoopMode, start: usize, end: usize) -> Option<Self> {
+        (mode != SampleLoopMode::Off && start < end).then_some(Self { mode, start, end })
+    }
+
+    /// Forwards, or forwards and back. Never off.
+    pub fn mode(self) -> SampleLoopMode {
+        self.mode
+    }
+
+    pub fn start(self) -> usize {
+        self.start
+    }
+
+    /// The frame after its last.
+    pub fn end(self) -> usize {
+        self.end
+    }
+
+    /// This loop kept to a sample of so many frames: one that runs past the end stops
+    /// there, and one that starts past it is the last frame. None of a sample with no
+    /// frames.
+    pub fn within(self, frames: usize) -> Option<Self> {
+        let end = self.end.min(frames);
+        let start = self.start.min(end.checked_sub(1)?);
+        Some(Self { start, end, ..self })
+    }
+}
+
+/// How far off its key a sample is, in cents: within what a sampler's fine tune may be.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FineTune(f32);
+
+impl FineTune {
+    /// The tuning nearest an amount: one past either end stops there, and one that is
+    /// no number is none.
+    pub fn nearest(cents: f32) -> Self {
+        let span = ModuleParam::Fine.spec().span();
+        Self(sanitize_clamp_f32(cents, span.low, span.high, 0.0))
+    }
+
+    pub fn cents(self) -> f32 {
+        self.0
+    }
+}
+
+/// What a sample's file says about playing it. A file may say none of it.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SampleMetadata {
-    pub root_midi: u8,
-    /// True when `root_midi` came from embedded RIFF `smpl` or `inst` metadata rather than the default `60`.
-    pub has_root: bool,
-    pub fine_cents: f32,
-    pub low_midi: Option<u8>,
-    pub high_midi: Option<u8>,
-    pub low_vel: Option<u8>,
-    pub high_vel: Option<u8>,
-    pub loop_mode: SampleLoopMode,
-    pub loop_start: usize,
-    pub loop_end: usize,
-    /// Embedded RIFF `cue ` + `LIST/adtl/labl` slice markers (sorted ascending by frame).
-    pub slices: Vec<SampleSlice>,
-}
-
-impl Default for SampleMetadata {
-    fn default() -> Self {
-        Self {
-            root_midi: 60,
-            has_root: false,
-            fine_cents: 0.0,
-            low_midi: None,
-            high_midi: None,
-            low_vel: None,
-            high_vel: None,
-            loop_mode: SampleLoopMode::Off,
-            loop_start: 0,
-            loop_end: 0,
-            slices: Vec::new(),
-        }
-    }
-}
-
-/// A decoded sample: its audio, where it came from, and what the file says about playing it.
-#[derive(Debug)]
-pub struct SampleData {
-    pub path_label: String,
-    pub resolved_path: PathBuf,
-    pub name: String,
-    /// Channel count of the source file.
-    pub channels: u8,
-    pub audio: SampleFrames,
-    /// Precomputed `(min, max)` envelope for drawing the waveform.
-    pub peaks: Box<[(f32, f32)]>,
-    pub meta: SampleMetadata,
-}
-
-/// Off-timeline preview playback spec for a full sample, cropped region, or slice.
-#[derive(Clone, Debug)]
-pub struct SamplePreview {
-    pub sample: Arc<SampleData>,
-    pub sample_start: usize,
-    pub sample_end: usize,
-    pub root_midi: u8,
-    pub coarse_semitones: i16,
-    pub fine_cents: f32,
-    pub loop_mode: SampleLoopMode,
-    pub loop_start: usize,
-    pub loop_end: usize,
-    pub loop_xfade_ms: f32,
-    pub level: f32,
+    /// The key it was recorded at.
+    pub root: Option<MidiNote>,
+    /// How far off that key it is.
+    pub fine: FineTune,
+    /// The keys it plays on.
+    pub keys: Option<KeyRange>,
+    /// The velocities it answers to.
+    pub velocities: Option<MidiVelocities>,
+    /// The stretch of it that repeats while a note is held.
+    pub looped: Option<Loop>,
+    pub slices: Slices,
 }
 
 impl SampleMetadata {
-    /// The fine tune the file asks for, kept to what a sampler's fine tune
-    /// may be. A file that asks for no finite amount asks for none.
-    pub fn fine_tune(&self) -> f32 {
-        let span = crate::instrument::ModuleParam::Fine.spec().span();
-        cadence_dsp::math::sanitize_clamp_f32(self.fine_cents, span.low, span.high, 0.0)
+    /// This, kept to a sample of so many frames: its loop and its slices are inside it.
+    pub fn within(self, frames: usize) -> Self {
+        Self {
+            looped: self.looped.and_then(|looped| looped.within(frames)),
+            slices: self.slices.within(frames),
+            ..self
+        }
     }
 }
 
+/// A decoded sample: its audio, an outline of it to draw, and what its file says about
+/// playing it, kept to the audio there is. It has at least one frame.
+#[derive(Debug)]
+pub struct SampleData {
+    audio: SampleFrames,
+    peaks: Box<[(f32, f32)]>,
+    stated: SampleMetadata,
+}
+
+impl SampleData {
+    /// The most points the outline of a sample has. A sample of fewer frames has a
+    /// point for each.
+    pub const PEAKS: usize = 512;
+
+    /// The sample of some audio and what its file states. None when the audio has no
+    /// frames.
+    pub fn new(audio: SampleFrames, stated: SampleMetadata) -> Option<Self> {
+        let frames = audio.frames();
+        if frames == 0 {
+            return None;
+        }
+        let (left, right) = (audio.left(), audio.right());
+        let peaks = compute_waveform_peaks_window(left, right, 0, frames, Self::PEAKS);
+        Some(Self {
+            peaks: peaks.into_boxed_slice(),
+            stated: stated.within(frames),
+            audio,
+        })
+    }
+
+    pub fn audio(&self) -> &SampleFrames {
+        &self.audio
+    }
+
+    pub fn frames(&self) -> usize {
+        self.audio.frames()
+    }
+
+    /// How far below and above silence the audio reaches, its channels taken as one, in
+    /// each of up to [`Self::PEAKS`] stretches of it, first to last.
+    pub fn peaks(&self) -> &[(f32, f32)] {
+        &self.peaks
+    }
+
+    /// What the file says about playing it: its loop and its slices are inside the
+    /// audio.
+    pub fn stated(&self) -> &SampleMetadata {
+        &self.stated
+    }
+}
+
+/// A sample to hear by itself, apart from the song: all of it or a stretch of it, once
+/// through, as its file says to pitch it.
+#[derive(Clone, Debug)]
+pub struct SamplePreview {
+    sample: Arc<SampleData>,
+    frames: Range<usize>,
+}
+
 impl SamplePreview {
-    /// Preview the entire sample as a clean one-shot at its embedded root pitch.
+    /// All of a sample.
     pub fn full(sample: Arc<SampleData>) -> Self {
-        let frames = sample.audio.frames();
-        let root_midi = sample.meta.root_midi.min(127);
-        let fine_cents = sample.meta.fine_tune();
+        let frames = 0..sample.frames();
+        Self { sample, frames }
+    }
+
+    /// A stretch of a sample, such as one slice of it: kept to the sample, and at least
+    /// a frame long.
+    pub fn region(sample: Arc<SampleData>, frames: Range<usize>) -> Self {
+        let last = sample.frames() - 1;
+        let start = frames.start.min(last);
+        let end = frames.end.clamp(start + 1, last + 1);
         Self {
             sample,
-            sample_start: 0,
-            sample_end: frames,
-            root_midi,
-            coarse_semitones: 0,
-            fine_cents,
-            loop_mode: SampleLoopMode::Off,
-            loop_start: 0,
-            loop_end: frames,
-            loop_xfade_ms: 0.0,
-            level: 1.0,
+            frames: start..end,
         }
     }
 
-    /// Preview a specific frame region `[start, end)` (e.g. a single slice) as a clean one-shot.
-    pub fn region(sample: Arc<SampleData>, start: usize, end: usize) -> Self {
-        let frames = sample.audio.frames();
-        let mut spec = Self::full(sample);
-        if frames > 0 {
-            let s = start.min(frames.saturating_sub(1));
-            let e = end.clamp(s + 1, frames);
-            spec.sample_start = s;
-            spec.sample_end = e;
-            spec.loop_start = s;
-            spec.loop_end = e;
-        }
-        spec
+    pub fn sample(&self) -> &Arc<SampleData> {
+        &self.sample
+    }
+
+    /// The frames of the sample that are heard.
+    pub fn frames(&self) -> Range<usize> {
+        self.frames.clone()
     }
 }
 
@@ -248,61 +372,14 @@ fn strip_glued_audio_suffix(tok: &str) -> &str {
     tok
 }
 
-/// A marker's playback span and location in the sampler's full cue list.
-/// Cropping changes visible numbering without changing the authored index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SliceMarker<'a> {
-    pub index: usize,
-    pub start_frame: usize,
-    pub end_frame: usize,
-    pub label: Option<&'a str>,
-}
-
-/// Borrow the normalized markers inside a half-open crop. Unlike playback,
-/// editing an unmarked crop must never manufacture a cue at the crop start.
-pub fn slice_markers(
-    slices: &[SampleSlice],
-    start_frame: usize,
-    end_frame: usize,
-) -> impl Iterator<Item = SliceMarker<'_>> + Clone {
-    slices
-        .iter()
-        .enumerate()
-        .filter_map(move |(index, marker)| {
-            if !(start_frame..end_frame).contains(&marker.frame) {
-                return None;
-            }
-            let end = slices
-                .get(index + 1)
-                .map_or(end_frame, |next| next.frame.min(end_frame));
-            (end > marker.frame).then_some(SliceMarker {
-                index,
-                start_frame: marker.frame,
-                end_frame: end,
-                label: marker.label.as_ref().map(SliceLabel::as_str),
-            })
-        })
-}
-
-/// Playback regions cover the crop as one span when it contains no markers.
-pub fn slice_regions(
-    slices: &[SampleSlice],
-    start_frame: usize,
-    end_frame: usize,
-) -> Vec<(usize, usize, Option<&str>)> {
-    let mut regions: Vec<_> = slice_markers(slices, start_frame, end_frame)
-        .map(|marker| (marker.start_frame, marker.end_frame, marker.label))
-        .collect();
-    if regions.is_empty() && start_frame < end_frame {
-        regions.push((start_frame, end_frame, None));
-    }
-    regions
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use cadence_dsp::slice::detect_grid_slices;
+
+    fn plain(frame: usize) -> SampleSlice {
+        SampleSlice { frame, label: None }
+    }
 
     #[test]
     fn a_sample_key_tells_racks_zones_and_modules_apart() {
@@ -325,14 +402,93 @@ mod tests {
 
     #[test]
     fn cropped_markers_keep_their_source_indices_and_unmarked_audio_still_plays() {
-        let markers = [0, 100, 200, 300].map(|frame| SampleSlice { frame, label: None });
-        let visible: Vec<_> = slice_markers(&markers, 100, 300)
+        let markers: Slices = [0, 100, 200, 300].map(plain).into_iter().collect();
+        let visible: Vec<_> = markers
+            .markers(100..300)
             .map(|m| (m.index, m.start_frame, m.end_frame))
             .collect();
         assert_eq!(visible, [(1, 100, 200), (2, 200, 300)]);
-        assert_eq!(slice_markers(&markers, 4, 99).count(), 0);
-        assert_eq!(slice_regions(&markers, 4, 99), [(4, 99, None)]);
-        assert!(slice_regions(&markers, 100, 100).is_empty());
+        assert_eq!(markers.markers(4..99).count(), 0);
+        assert_eq!(markers.regions(4..99), [(4, 99, None)]);
+        assert!(markers.regions(100..100).is_empty());
+    }
+
+    #[test]
+    fn slices_are_in_order_one_to_a_frame_and_no_more_than_a_sample_may_have() {
+        let named = |frame, label: &str| SampleSlice {
+            frame,
+            label: SliceLabel::salvaged(label),
+        };
+        let given = [named(300, "First"), plain(100), named(100, "Second")];
+        let slices: Slices = given.into_iter().chain([named(300, "Other")]).collect();
+        // The first at a frame stays, and takes a label only when it has none.
+        assert_eq!(&*slices, [named(100, "Second"), named(300, "First")]);
+        assert_eq!(&*slices.clone().within(300), [named(100, "Second")]);
+        assert!(slices.within(0).is_empty());
+        let many: Slices = (0..MAX_SAMPLE_SLICES + 9).rev().map(plain).collect();
+        let last = many.last().map(|slice| slice.frame);
+        assert_eq!(
+            (many.len(), last),
+            (MAX_SAMPLE_SLICES, Some(MAX_SAMPLE_SLICES - 1))
+        );
+    }
+
+    #[test]
+    fn a_loop_holds_a_frame_and_stays_inside_its_sample() {
+        let forward = SampleLoopMode::Forward;
+        assert_eq!(Loop::new(SampleLoopMode::Off, 0, 10), None);
+        assert_eq!(Loop::new(forward, 10, 10), None);
+        assert_eq!(Loop::new(forward, 20, 10), None);
+        let looped = Loop::new(SampleLoopMode::PingPong, 100, 900).unwrap();
+        let ends = |looped: Option<Loop>| looped.map(|looped| (looped.start(), looped.end()));
+        assert_eq!(ends(looped.within(1_000)), Some((100, 900)));
+        assert_eq!(ends(looped.within(500)), Some((100, 500)));
+        assert_eq!(ends(looped.within(50)), Some((49, 50)));
+        assert_eq!(ends(looped.within(0)), None);
+        assert_eq!(
+            looped.within(50).map(Loop::mode),
+            Some(SampleLoopMode::PingPong)
+        );
+    }
+
+    #[test]
+    fn a_fine_tune_is_within_what_a_sampler_may_be_tuned_by() {
+        let cents = |cents| FineTune::nearest(cents).cents();
+        assert_eq!(
+            [cents(25.5), cents(-100.0), cents(100.0)],
+            [25.5, -100.0, 100.0]
+        );
+        assert_eq!([cents(250.0), cents(-250.0)], [100.0, -100.0]);
+        assert_eq!([cents(f32::NAN), cents(f32::INFINITY)], [0.0, 0.0]);
+        assert_eq!(FineTune::default().cents(), 0.0);
+    }
+
+    #[test]
+    fn a_decoded_sample_has_a_frame_and_holds_what_its_file_states_inside_it() {
+        let audio = |frames: usize| {
+            let left = vec![0.5; frames].into_boxed_slice();
+            SampleFrames::new(48_000, left, None).unwrap()
+        };
+        assert!(SampleData::new(audio(0), SampleMetadata::default()).is_none());
+        let stated = SampleMetadata {
+            looped: Loop::new(SampleLoopMode::Forward, 10, 5_000),
+            slices: [0, 50, 100, 400].map(plain).into_iter().collect(),
+            ..SampleMetadata::default()
+        };
+        let sample = SampleData::new(audio(100), stated).unwrap();
+        let looped = sample.stated().looped.unwrap();
+        assert_eq!((looped.start(), looped.end()), (10, 100));
+        assert_eq!(sample.stated().slices.len(), 2);
+        assert_eq!((sample.frames(), sample.peaks().len()), (100, 100));
+        assert!(sample.peaks().iter().all(|peak| *peak == (0.0, 0.5)));
+
+        // A stretch to hear is inside the sample and at least a frame long.
+        let sample = Arc::new(sample);
+        assert_eq!(SamplePreview::full(Arc::clone(&sample)).frames(), 0..100);
+        let heard = |start, end| SamplePreview::region(Arc::clone(&sample), start..end).frames();
+        assert_eq!(heard(20, 40), 20..40);
+        assert_eq!(heard(90, 500), 90..100);
+        assert_eq!(heard(300, 200), 99..100);
     }
     #[test]
     fn grid_slicer_and_slice_regions_partition_window_cleanly() {
@@ -352,7 +508,7 @@ mod tests {
             );
         }
 
-        let slices: Vec<SampleSlice> = grid
+        let slices: Slices = grid
             .iter()
             .enumerate()
             .map(|(i, &frame)| SampleSlice {
@@ -360,7 +516,7 @@ mod tests {
                 label: SliceLabel::salvaged(&format!("Hit {}", i + 1)),
             })
             .collect();
-        let regions = slice_regions(&slices, 0, 4_800);
+        let regions = slices.regions(0..4_800);
         assert_eq!(regions.len(), 4);
         assert_eq!(regions[0].0, 0);
         assert_eq!(regions[3].1, 4_800);

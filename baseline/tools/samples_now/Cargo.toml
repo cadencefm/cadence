@@ -1,0 +1,16 @@
+# Decodes and writes samples with the rebuilt codec and prints what it does as the
+# golden samples table is written. Its own workspace, so the editor's workspace does
+# not build it.
+[package]
+name = "samples-now"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+cadence-audio-codec = { path = "../../../crates/audio-codec" }
+cadence-dsp = { path = "../../../crates/dsp" }
+cadence-notation = { path = "../../../crates/notation" }
+cadence-sound = { path = "../../../crates/sound" }

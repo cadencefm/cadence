@@ -86,6 +86,54 @@ impl KeyRange {
     }
 }
 
+/// A run of velocities as MIDI numbers them, `0` to `127`, softest to hardest: never out
+/// of order, and reaching above `0`. It is how a sample file states the velocities it
+/// answers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MidiVelocities {
+    low: u8,
+    high: u8,
+}
+
+impl MidiVelocities {
+    /// The velocities from `low` to `high`, unless they are out of order, past `127`,
+    /// or no velocity at all.
+    pub const fn new(low: u8, high: u8) -> Option<Self> {
+        if low <= high && high <= 127 && high > 0 {
+            Some(Self { low, high })
+        } else {
+            None
+        }
+    }
+
+    pub const fn low(self) -> u8 {
+        self.low
+    }
+
+    pub const fn high(self) -> u8 {
+        self.high
+    }
+}
+
+impl From<MidiVelocities> for VelocityRange {
+    /// The softest a file states reaches down to silence, and the hardest up to full.
+    fn from(stated: MidiVelocities) -> Self {
+        let part = |velocity: u8| f32::from(velocity) / 127.0;
+        Self {
+            low: if stated.low <= 1 {
+                0.0
+            } else {
+                part(stated.low)
+            },
+            high: if stated.high >= 127 {
+                1.0
+            } else {
+                part(stated.high)
+            },
+        }
+    }
+}
+
 /// A run of velocities from `0.0` to `1.0`, softest to hardest: never out of order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VelocityRange {
@@ -105,26 +153,6 @@ impl VelocityRange {
     pub fn new(low: f32, high: f32) -> Option<Self> {
         let whole = (0.0..=1.0).contains(&low) && (low..=1.0).contains(&high);
         whole.then_some(Self { low, high })
-    }
-
-    /// The range a sample file states in MIDI velocities, `1` to `127`: its softest
-    /// reaches down to silence and its hardest up to full. Nothing when the file's two
-    /// numbers are out of order or are no velocities.
-    pub fn from_midi(low: u8, high: u8) -> Option<Self> {
-        if low > high || high > 127 || high == 0 {
-            return None;
-        }
-        let low = if low <= 1 {
-            0.0
-        } else {
-            f32::from(low) / 127.0
-        };
-        let high = if high >= 127 {
-            1.0
-        } else {
-            f32::from(high) / 127.0
-        };
-        Self::new(low, high)
     }
 
     #[inline]
@@ -290,13 +318,16 @@ mod tests {
 
     #[test]
     fn a_sample_files_velocities_reach_to_silence_and_to_full() {
-        assert_eq!(VelocityRange::from_midi(1, 127), Some(VelocityRange::ALL));
-        assert_eq!(VelocityRange::from_midi(0, 127), Some(VelocityRange::ALL));
-        let middle = VelocityRange::from_midi(64, 100).unwrap();
+        let range = |low, high| MidiVelocities::new(low, high).map(VelocityRange::from);
+        assert_eq!(range(1, 127), Some(VelocityRange::ALL));
+        assert_eq!(range(0, 127), Some(VelocityRange::ALL));
+        let middle = range(64, 100).unwrap();
         assert_eq!((middle.low(), middle.high()), (64.0 / 127.0, 100.0 / 127.0));
         for (low, high) in [(100, 64), (0, 0), (1, 128)] {
-            assert_eq!(VelocityRange::from_midi(low, high), None, "{low} {high}");
+            assert_eq!(MidiVelocities::new(low, high), None, "{low} {high}");
         }
+        let stated = MidiVelocities::new(5, 120).unwrap();
+        assert_eq!((stated.low(), stated.high()), (5, 120));
     }
 
     #[test]

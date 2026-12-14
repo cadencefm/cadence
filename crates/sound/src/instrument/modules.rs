@@ -8,7 +8,7 @@ use super::cable::InPort;
 use super::voice::PitchTracking;
 use crate::instrument::params::{ModuleParam, SampleMarker};
 use crate::param::{ParamError, Unfit};
-use crate::sample::{normalize_slices, SampleMetadata, SampleSlice};
+use crate::sample::{FineTune, Loop, SampleData, SampleMetadata, SliceMarker, Slices};
 use cadence_dsp::env::TriggerMode;
 use cadence_dsp::env::{EnvMode, ModularEnvParams};
 use cadence_dsp::filter::FilterMode;
@@ -17,9 +17,9 @@ use cadence_dsp::osc::Waveform;
 use cadence_dsp::resonator::ResonatorMode;
 use cadence_dsp::sampler_voice::SampleLoopMode;
 use cadence_dsp::saturate::{DriveMode, DrivePatch};
-use cadence_dsp::slice::MAX_SAMPLE_SLICES;
 use cadence_id::ModuleId;
 use cadence_notation::choice::ChoiceEnum;
+use cadence_notation::note::MidiNote;
 use cadence_notation::spec::{Spec, Step};
 use cadence_notation::unit::{self, Frames};
 
@@ -564,8 +564,8 @@ impl Settings for SamplerParams {
 pub struct SamplerModule {
     pub path: Option<String>,
     pub params: SamplerParams,
-    /// Optional slice / cue markers (sorted ascending by frame), synced from/to RIFF `cue `/`labl`.
-    pub slices: Vec<SampleSlice>,
+    /// The slices marked in its sample.
+    pub slices: Slices,
 }
 
 impl SamplerModule {
@@ -587,79 +587,62 @@ impl SamplerModule {
         self.crop_bounds(frames) != (0, frames)
     }
 
-    pub fn visible_markers(
-        &self,
-        frames: usize,
-    ) -> impl Iterator<Item = crate::sample::SliceMarker<'_>> + Clone {
+    pub fn visible_markers(&self, frames: usize) -> impl Iterator<Item = SliceMarker<'_>> + Clone {
         let (start, end) = self.crop_bounds(frames);
-        crate::sample::slice_markers(&self.slices, start, end)
+        self.slices.markers(start..end)
     }
 
     /// The slices a kit is made of: the visible ones, as many as a kit has zones. The
     /// picker of a kit and the pads it makes go by this one list.
-    pub fn kit_markers(
-        &self,
-        frames: usize,
-    ) -> impl Iterator<Item = crate::sample::SliceMarker<'_>> + Clone {
+    pub fn kit_markers(&self, frames: usize) -> impl Iterator<Item = SliceMarker<'_>> + Clone {
         self.visible_markers(frames).take(super::MAX_ZONES)
     }
 
-    /// Takes the sample at `path`, recorded at the key `root`: all of its `frames`
-    /// frames, with the tuning, the loop and the slices its file states. A sample
-    /// whose file states no loop plays once.
-    pub fn load(&mut self, path: String, meta: &SampleMetadata, frames: usize, root: u8) {
+    /// Takes the sample at `path`, recorded at the key `root`: all of it, with the
+    /// tuning, the loop and the slices its file states. A sample whose file states no
+    /// loop plays once.
+    pub fn load(&mut self, path: String, sample: &SampleData, root: u8) {
+        let (stated, frames) = (sample.stated(), sample.frames());
         self.path = Some(path);
         self.params.root_midi = root.min(super::TOP_KEY);
-        self.params.fine_cents = meta.fine_tune();
+        self.params.fine_cents = stated.fine.cents();
         self.params.sample_start = 0;
         self.params.sample_end = frames;
-        if meta.loop_mode != SampleLoopMode::Off && meta.loop_end > meta.loop_start {
-            self.params.loop_mode = meta.loop_mode;
-            self.params.loop_start = meta.loop_start.min(frames.saturating_sub(1));
-            self.params.loop_end = meta.loop_end.min(frames);
-            self.params.one_shot = false;
-            self.params.loop_xfade_ms = 4.0;
-        } else {
-            self.params.loop_mode = SampleLoopMode::Off;
-            self.params.loop_start = 0;
-            self.params.loop_end = frames;
-            self.params.one_shot = true;
+        match stated.looped {
+            Some(looped) => {
+                self.params.loop_mode = looped.mode();
+                self.params.loop_start = looped.start();
+                self.params.loop_end = looped.end();
+                self.params.one_shot = false;
+                self.params.loop_xfade_ms = 4.0;
+            }
+            None => {
+                self.params.loop_mode = SampleLoopMode::Off;
+                self.params.loop_start = 0;
+                self.params.loop_end = frames;
+                self.params.one_shot = true;
+            }
         }
-        self.slices = meta.slices.clone();
-        normalize_slices(&mut self.slices, (frames > 0).then_some(frames));
+        self.slices = stated.slices.clone();
     }
 
-    /// Build RIFF `SampleMetadata` (`inst`, `smpl`, `cue `, `labl`) from this module's current
-    /// pitch, loop, and slice settings, preserving key/velocity bounds from `base` when provided.
-    pub fn to_riff_metadata(&self, frames: usize, base: Option<&SampleMetadata>) -> SampleMetadata {
-        let mut meta = base.cloned().unwrap_or_default();
-        meta.root_midi = self.params.root_midi.min(127);
-        meta.has_root = true;
-        meta.fine_cents = self.params.fine_cents;
-        if self.params.loop_mode != SampleLoopMode::Off && frames > 1 {
-            let le = if self.params.loop_end == 0 {
-                frames
-            } else {
-                self.params.loop_end.min(frames)
-            };
-            let ls = self.params.loop_start.min(le.saturating_sub(1));
-            if le > ls {
-                meta.loop_mode = self.params.loop_mode;
-                meta.loop_start = ls;
-                meta.loop_end = le;
-            } else {
-                meta.loop_mode = SampleLoopMode::Off;
-                meta.loop_start = 0;
-                meta.loop_end = 0;
-            }
-        } else {
-            meta.loop_mode = SampleLoopMode::Off;
-            meta.loop_start = 0;
-            meta.loop_end = 0;
-        }
-        meta.slices = self.slices.clone();
-        normalize_slices(&mut meta.slices, (frames > 0).then_some(frames));
-        meta
+    /// What this sampler would have the file of its sample say: its root, its tuning,
+    /// its loop and its slices, with the keys and velocities the file states already.
+    pub fn restated(&self, sample: &SampleData) -> SampleMetadata {
+        let frames = sample.frames();
+        // A loop that ends at 0 runs to the end of the sample.
+        let end = match self.params.loop_end {
+            0 => frames,
+            end => end,
+        };
+        let stated = SampleMetadata {
+            root: MidiNote::new(self.params.root_midi.min(super::TOP_KEY)),
+            fine: FineTune::nearest(self.params.fine_cents),
+            looped: Loop::new(self.params.loop_mode, self.params.loop_start, end),
+            slices: self.slices.clone(),
+            ..sample.stated().clone()
+        };
+        stated.within(frames)
     }
 }
 
@@ -1008,8 +991,6 @@ pub enum Malformed {
     /// A sampler names its file by nothing, by more than [`MAX_PATH_BYTES`] of text, or
     /// with a control character.
     Path,
-    /// A sampler marks more slices than [`MAX_SAMPLE_SLICES`].
-    Slices,
     /// A sampler plays from at or past where it stops.
     Crop,
     /// A sampler loops from at or past where its loop ends.
@@ -1106,9 +1087,6 @@ impl ModuleKind {
                 if !named {
                     return Err(Malformed::Path);
                 }
-            }
-            if sampler.slices.len() > MAX_SAMPLE_SLICES {
-                return Err(Malformed::Slices);
             }
             let params = &sampler.params;
             if params.sample_end > 0 && params.sample_start >= params.sample_end {
@@ -1556,16 +1534,10 @@ mod tests {
                 sample_end: 128,
                 ..Default::default()
             },
-            slices: vec![
-                crate::sample::SampleSlice {
-                    frame: 0,
-                    label: None,
-                },
-                crate::sample::SampleSlice {
-                    frame: 128,
-                    label: None,
-                },
-            ],
+            slices: [0, 128]
+                .map(|frame| crate::sample::SampleSlice { frame, label: None })
+                .into_iter()
+                .collect(),
         };
         assert!(smp.visible_markers(256).next().is_none());
         assert!(smp.kit_markers(256).next().is_none());
@@ -1714,7 +1686,7 @@ mod tests {
                 root_midi: 48,
                 ..Default::default()
             },
-            slices: Vec::new(),
+            slices: Slices::default(),
         });
         assert_eq!(kind.param(ModuleParam::RootMidi), Some(48.0));
         assert_eq!(kind.param(ModuleParam::Cutoff), None);

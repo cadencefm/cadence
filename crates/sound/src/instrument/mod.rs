@@ -45,7 +45,7 @@ pub use modules::{
     VcaModule, VcoModule, MAX_PATH_BYTES, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB,
 };
 pub use params::{ModuleParam, RackParam, SampleMarker, UpdatePolicy, ZoneParam, LFO_DIVISION};
-pub use range::{ChokeGroup, KeyRange, VelocityRange, TOP_KEY};
+pub use range::{ChokeGroup, KeyRange, MidiVelocities, VelocityRange, TOP_KEY};
 pub use templates::RackTemplate;
 pub use voice::{PitchTracking, VoiceMode, VoiceSettings};
 pub use zone::Zone;

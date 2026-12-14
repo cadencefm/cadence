@@ -1209,7 +1209,7 @@ impl Reader {
                         one_shot: kind.bool("one_shot")?,
                         level: kind.f32("level")?,
                     },
-                    slices,
+                    slices: slices.into_iter().collect(),
                 })
             }
             "noise" => ModuleKind::Noise(NoiseModule {

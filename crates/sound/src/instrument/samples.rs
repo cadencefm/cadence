@@ -3,14 +3,15 @@
 
 use super::graph::{self, Graph};
 use super::modules::{ModuleKind, ModuleKindTag, SamplerModule};
-use super::range::{ChokeGroup, KeyRange, VelocityRange, TOP_KEY};
+use super::range::{ChokeGroup, KeyRange, MidiVelocities, VelocityRange, TOP_KEY};
 use super::voice::PitchTracking;
 use super::{Instrument, KitName, PartName, Zone, MAX_ZONES};
-use crate::sample::{parse_filename_midi, SampleMetadata, SliceMarker};
+use crate::sample::{parse_filename_midi, SampleData, SliceMarker};
 use cadence_dsp::sampler_voice::SampleLoopMode;
 use cadence_id::{ModuleId, ZoneId};
 use cadence_notation::name;
 use cadence_notation::name::Name;
+use cadence_notation::note::MidiNote;
 
 /// The key the first pad of a kit made here is on, with the rest on the keys above.
 const FIRST_PAD: u8 = 36;
@@ -18,36 +19,38 @@ const FIRST_PAD: u8 = 36;
 /// The root given to the first sample that states none, among samples that do.
 const FIRST_UNPITCHED: u8 = 60;
 
-/// A sample to put in a zone: what it is called, where its file is, what the file says
-/// of itself, and how many frames it has.
+/// A sample to put in a zone: what it is called, where its file is, and the sample
+/// itself as decoded.
 #[derive(Clone, Copy, Debug)]
 pub struct Sample<'a> {
     pub name: &'a str,
     pub path: &'a str,
-    pub meta: &'a SampleMetadata,
-    pub frames: usize,
+    pub data: &'a SampleData,
 }
 
 impl Sample<'_> {
     /// The key the sample was recorded at: the one its file states, or else one that
-    /// its name or the name of its file spells (`Piano C3`). No higher than the top
-    /// key, and nothing when neither says.
+    /// its name or the name of its file spells (`Piano C3`). Nothing when neither says.
     pub fn pitch(&self) -> Option<u8> {
-        let stated = self.meta.has_root.then_some(self.meta.root_midi);
+        let stated = self.data.stated().root.map(MidiNote::get);
         let named = || parse_filename_midi(self.name).or_else(|| parse_filename_midi(self.path));
-        stated.or_else(named).map(|key| key.min(TOP_KEY))
+        stated.or_else(named)
     }
 
-    /// The keys the file says the sample plays on, if it states them in order.
+    /// The keys the file says the sample plays on.
     fn keys(&self) -> Option<KeyRange> {
-        let (low, high) = self.meta.low_midi.zip(self.meta.high_midi)?;
-        KeyRange::new(low, high)
+        self.data.stated().keys
     }
 
-    /// The velocities the file says the sample answers to, if it states them in order.
+    /// The velocities the file says the sample answers to.
     fn velocities(&self) -> Option<VelocityRange> {
-        let (low, high) = self.meta.low_vel.zip(self.meta.high_vel)?;
-        VelocityRange::from_midi(low, high)
+        self.data.stated().velocities.map(VelocityRange::from)
+    }
+
+    /// The softest velocity the file says it answers to, as MIDI numbers it.
+    fn softest(&self) -> u8 {
+        let stated = self.data.stated().velocities;
+        stated.map_or(0, MidiVelocities::low)
     }
 }
 
@@ -114,7 +117,7 @@ impl Zone {
                 });
             };
             let mut sampler = sampler.clone();
-            sampler.load(sample.path.to_owned(), sample.meta, sample.frames, root);
+            sampler.load(sample.path.to_owned(), sample.data, root);
             let mut samplers = graph.samplers();
             let first = samplers.next().map(|(id, _)| id);
             let leads = first == Some(module) && samplers.all(|(_, other)| other.path.is_none());
@@ -186,10 +189,9 @@ impl Instrument {
                 next = next.saturating_add(1).min(TOP_KEY);
             }
             placed.sort_by(|a, b| {
-                let softest = |placed: &Placed<'_>| placed.sample.meta.low_vel.unwrap_or(0);
                 a.root
                     .cmp(&b.root)
-                    .then_with(|| softest(a).cmp(&softest(b)))
+                    .then_with(|| a.sample.softest().cmp(&b.sample.softest()))
                     .then_with(|| a.sample.name.cmp(b.sample.name))
                     .then_with(|| a.given.cmp(&b.given))
             });
@@ -340,24 +342,32 @@ mod tests {
     use super::*;
     use crate::instrument::modules::Malformed;
     use crate::instrument::{Module, VoiceSettings};
-    use crate::sample::SampleSlice;
+    use crate::sample::{SampleMetadata, SampleSlice};
+    use cadence_dsp::sampler_voice::SampleFrames;
     use cadence_id::id;
 
-    fn stated(root: u8) -> SampleMetadata {
-        SampleMetadata {
-            root_midi: root,
-            has_root: true,
-            ..SampleMetadata::default()
-        }
+    /// A second of silence whose file states this.
+    fn decoded(stated: SampleMetadata) -> SampleData {
+        let silence = vec![0.0; 48_000].into_boxed_slice();
+        let audio = SampleFrames::new(48_000, silence, None).unwrap();
+        SampleData::new(audio, stated).unwrap()
     }
 
-    fn sample<'a>(name: &'a str, path: &'a str, meta: &'a SampleMetadata) -> Sample<'a> {
-        Sample {
-            name,
-            path,
-            meta,
-            frames: 48_000,
-        }
+    /// A sample whose file states the key it was recorded at.
+    fn stated(root: u8) -> SampleData {
+        decoded(SampleMetadata {
+            root: MidiNote::new(root),
+            ..SampleMetadata::default()
+        })
+    }
+
+    /// A sample whose file states nothing.
+    fn silent() -> SampleData {
+        decoded(SampleMetadata::default())
+    }
+
+    fn sample<'a>(name: &'a str, path: &'a str, data: &'a SampleData) -> Sample<'a> {
+        Sample { name, path, data }
     }
 
     fn sampler_root(zone: &Zone, module: ModuleId) -> u8 {
@@ -366,7 +376,7 @@ mod tests {
 
     #[test]
     fn a_samples_pitch_is_what_its_file_states_or_else_what_its_name_spells() {
-        let silent = SampleMetadata::default();
+        let silent = silent();
         assert_eq!(sample("Strings C3", "a.wav", &stated(72)).pitch(), Some(72));
         assert_eq!(sample("Strings C3", "a.wav", &silent).pitch(), Some(48));
         assert_eq!(
@@ -378,21 +388,16 @@ mod tests {
             Some(48)
         );
         assert_eq!(sample("Strings", "strings.wav", &silent).pitch(), None);
-        assert_eq!(
-            sample("Strings", "strings.wav", &stated(200)).pitch(),
-            Some(TOP_KEY)
-        );
     }
 
     #[test]
     fn a_zone_follows_the_sample_in_its_first_sampler() {
-        let meta = SampleMetadata {
-            low_midi: Some(40),
-            high_midi: Some(52),
-            low_vel: Some(1),
-            high_vel: Some(64),
-            ..stated(48)
-        };
+        let meta = decoded(SampleMetadata {
+            root: MidiNote::new(48),
+            keys: KeyRange::new(40, 52),
+            velocities: MidiVelocities::new(1, 64),
+            ..SampleMetadata::default()
+        });
         let mut zone = Zone::sample_player(name!("Strings"));
         assert_eq!(
             zone.load_sample(Graph::SAMPLER, &sample("Strings", "s.wav", &meta)),
@@ -403,7 +408,10 @@ mod tests {
             (48, 48)
         );
         assert_eq!(zone.keys(), KeyRange::new(40, 52).unwrap());
-        assert_eq!(zone.velocities(), VelocityRange::from_midi(1, 64).unwrap());
+        assert_eq!(
+            zone.velocities(),
+            VelocityRange::new(0.0, 64.0 / 127.0).unwrap()
+        );
         let loaded = zone.graph().sampler(Graph::SAMPLER).unwrap();
         assert_eq!(loaded.path.as_deref(), Some("s.wav"));
         assert_eq!(
@@ -412,15 +420,11 @@ mod tests {
         );
         assert!(loaded.params.one_shot);
 
-        // A sample of no pitch is rooted where the zone is, and a file that states its
-        // keys out of order states none.
-        let backwards = SampleMetadata {
-            low_midi: Some(60),
-            high_midi: Some(50),
-            ..SampleMetadata::default()
-        };
+        // A sample of no pitch is rooted where the zone is, and one whose file states
+        // no keys leaves the zone on the keys it has.
+        let unstated = silent();
         assert_eq!(
-            zone.load_sample(Graph::SAMPLER, &sample("Noise", "noise.wav", &backwards)),
+            zone.load_sample(Graph::SAMPLER, &sample("Noise", "noise.wav", &unstated)),
             Ok(())
         );
         assert_eq!(
@@ -435,7 +439,7 @@ mod tests {
             (made.root_midi(), made.keys()),
             (62, KeyRange::only(62).unwrap())
         );
-        let unpitched = SampleMetadata::default();
+        let unpitched = silent();
         let made = Zone::from_sample(name!("Hit"), &sample("Hit", "hit.wav", &unpitched), 36);
         let made = made.unwrap();
         assert_eq!(
@@ -520,12 +524,12 @@ mod tests {
 
     #[test]
     fn pitched_samples_split_the_keys_between_their_roots() {
-        let silent = SampleMetadata::default();
-        let keyed = SampleMetadata {
-            low_midi: Some(100),
-            high_midi: Some(110),
-            ..stated(105)
-        };
+        let silent = silent();
+        let keyed = decoded(SampleMetadata {
+            root: MidiNote::new(105),
+            keys: KeyRange::new(100, 110),
+            ..SampleMetadata::default()
+        });
         let samples = [
             sample("Strings C5", "strings_c5.wav", &silent),
             sample("Strings C3", "strings_c3.wav", &silent),
@@ -568,7 +572,7 @@ mod tests {
 
     #[test]
     fn samples_of_no_pitch_are_laid_out_as_pads() {
-        let silent = SampleMetadata::default();
+        let silent = silent();
         let samples = [
             sample("Kick", "kick.wav", &silent),
             sample("Kick", "kick_b.wav", &silent),
@@ -625,11 +629,11 @@ mod tests {
 
     #[test]
     fn of_more_samples_than_zones_the_pitched_are_taken_evenly() {
-        let silent = SampleMetadata::default();
-        let metas: Vec<SampleMetadata> = (0..100).map(stated).collect();
-        let pitched: Vec<Sample<'_>> = metas
+        let silent = silent();
+        let tones: Vec<SampleData> = (0..100).map(stated).collect();
+        let pitched: Vec<Sample<'_>> = tones
             .iter()
-            .map(|meta| sample("Tone", "t.wav", meta))
+            .map(|tone| sample("Tone", "t.wav", tone))
             .collect();
         let rack = Instrument::from_samples(&pitched).unwrap();
         let roots: Vec<_> = rack
@@ -664,7 +668,9 @@ mod tests {
         };
         let mut source = SamplerModule {
             path: Some("breaks/amen.wav".into()),
-            slices: vec![slice(0, "Kick"), slice(1_000, ""), slice(2_000, "kick")],
+            slices: [slice(0, "Kick"), slice(1_000, ""), slice(2_000, "kick")]
+                .into_iter()
+                .collect(),
             ..SamplerModule::default()
         };
         source.params.coarse_semitones = -2;
@@ -732,7 +738,7 @@ mod tests {
             Err(Refused::NoSample)
         );
         let unsliced = SamplerModule {
-            slices: Vec::new(),
+            slices: crate::sample::Slices::default(),
             ..source
         };
         assert_eq!(
