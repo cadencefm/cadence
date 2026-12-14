@@ -40,6 +40,76 @@ Given by the project owner on 2026-12-13.
 - **An audio node's fit and length (2026-12-13).** Stretch, varispeed or natural speed is a property of the audio node. It states its length in steps. Stack, mask, swing, ratchet and shape stay for notes alone for now. A region is placed in time the way a note is, so one remap serves both; what that way should be is under "Still open" ("One measure of musical time").
 - **Sends in the Mixer lens (2026-12-13).** A strip shows a send for each rack that currently takes a send from anyone, with a gesture to send to a rack that takes none yet.
 
+## Waiting on the owner
+
+Nothing here blocks the work. Every row has a default in force, and silence keeps it. The numbers are for answering by; the last column says where the detail is in this ledger.
+
+**Changed in the rebuild, and it can be heard or seen.** The default is that the change stands. None of the evaluator's changes alters a line of the compiled score of a committed project (see "`cadence-eval` as it now stands"), so they show only in songs that use what they touch.
+
+| # | What changed | Was | Detail |
+|---|---|---|---|
+| 1 | A voice rack and a return soloed together are both heard whole, as any two solos add | Only that voice through that return was heard | "Still open": solo. Built at 5e |
+| 2 | For the tempo and the conductor's feel the nearest has the say: the instance, then its section, then the song | What moved the section's setting was read before the instance's written one | `cadence-eval`, declared changes |
+| 3 | Past the end of a song that carries on, the tempo holds at the song's last step | The tempo was read at the step the song would have reached | the same |
+| 4 | A note carried over a change of key keeps the key it was written in, and stages above it still move it | It was rewritten as a fixed note that transposition and folding left alone | the same |
+| 5 | A swing or a ratchet carries a late note into the next step only where the same item already shows | Stages read one step back whatever lay there | the same |
+| 6 | An arpeggio orders held tones by the note each sounds in its own key | All were read in the key of the step being played | the same |
+| 7 | A change of tempo, of meter, of key, of a macro bound to the sound or of a modulation of the sound may wait for a boundary, like any other edit | Each was heard at once | the same |
+| 8 | A seventeenth per-note control on one note is a listed fault and the song plays | The song did not compile | the same |
+| 9 | One macro turns a target | Two could, and the higher-numbered won without a word | "Addresses, macros, modulations and pins" |
+| 10 | A section or an instance pins parameters, not sample markers; an instance's tempo and feel can be pinned, bound and learned | Markers could be pinned; an instance's tempo and feel had no address | the same |
+| 11 | A sample tried out by itself is heard at the level and pan of its zone | Always at unity, in the centre | `cadence-engine`, declared changes |
+| 12 | `C+4` and `C04` do not read as note names; a rest written among a node's own notes is refused | Both read | `cadence-music` |
+| 13 | Under a stage that follows a curve, notes a swing or ratchet carries are not moved by the song's harmony as well | They were moved twice | `cadence-eval`, declared changes |
+| 14 | Where two stages lock one control on a note, the one nearest the lane has the say | The later stage's value took the first stage's place in the order | the same |
+| 15 | A filter that follows a curve takes its steps to the bar from every stretch along the curve's main input | From the outermost stage alone | the same |
+| 16 | The playhead of reversed notes runs backwards within a step | Forwards within each reversed step | the same |
+| 17 | A gate length written `1/4` is four steps, as every other length in steps reads | A gate read it differently (4 lines of the golden parameter table) | "The material graph" |
+| 18 | Removing a macro that a modulation drives stops the modulation | Refused until the modulation was removed | "The one mutation path" |
+| 19 | Turning an empty macro slot is refused; adding a node, lane, section, instance, item, macro or modulation that is already there is refused | The first made a macro; a put of what was there replaced it (`upsert`) | the same |
+| 20 | Loading a sample into a zone's first sampler moves the zone's root and so every sampler in it; a recorded take's name is read for its pitch | Other samplers stayed; a take's name was not read | "The instrument" |
+| 21 | A sample more than half a semitone off its key is written as the key it is nearest | The stated key was kept and the tuning cut to fifty cents | `cadence-audio-codec`, declared changes |
+| 22 | When a zone is taken out while its voice sounds, a level or pan the note does not hold stays where it last was | It returned to what the note started with | `cadence-engine`, declared changes |
+
+**Kept as the editor has it, and it could be otherwise.** The default is as found.
+
+| # | What is kept | The other way | Detail ("Kept as found" unless said) |
+|---|---|---|---|
+| 23 | Scale degrees count from one | From zero | `cadence-music::pitch::Degree` |
+| 24 | The coarse pitch nudge moves seven degrees whatever the scale | The scale's own octave | `Pitch::octave` |
+| 25 | A note left to chance is drawn by its index in its step, so writing an earlier note re-rolls the later ones | Drawn by something that stays with the note | `cadence-music::note` |
+| 26 | A note played by hand starts from what is written and glides in four milliseconds to where a lane has its rack | It starts where the lanes are | `Pool::key_down` |
+| 27 | A lane with a launch is silent until the launch lands | What is written plays up to it | `cadence-eval::window` |
+| 28 | Moving an item's first step restarts its node there and leaves its exceptions on the same steps of the item | The node keeps its place in time | `arrangement/item.rs` |
+| 29 | A stage is as long as its whole period: five steps following sixty-four is 320 | The length of its own input | `material/nodes.rs` |
+| 30 | A zone's mute and solo are saved with the song; a rack's are live flags outside it | One home for both | "The instrument": for the owner |
+| 31 | A new song is in D natural minor, sixteen bars, 128 BPM; a tempo that is not a number is 120 | One default tempo | `project.rs`, `measures.rs` |
+| 32 | A fader at unity reads `+0.0 dB`; another decibel value at zero reads `0.0 dB` | One spelling | `cadence-notation::unit` |
+| 33 | A duck's depth and recovery cannot be driven by a macro, a modulation or a controller | They are addresses like their siblings | `cadence-sound`, ducks |
+| 34 | A mode reads from aliases (`"0"`, `"303"`, `"west_coast"`) as well as its name | Its name alone | `cadence-sound`, choice spellings |
+| 35 | One note plays at most eight zones; a ninth that answers is not played, without a word | A stated limit that is refused when written | `MOST_ZONES_A_NOTE_PLAYS` |
+| 36 | A macro fully turned can land one unit in the last place off its end (0.9 to 0.1 ends at 0.100000024) | Exact at both ends; every render of a song with a macro then moves by rounding | `macros.rs` |
+| 37 | An arpeggio looks back over earlier steps in the place of the step being played, no further than the longest gate | Each earlier step in its own place | `cadence-eval::notes` |
+| 38 | The numbers that shape a note: softest 0.01, a gate between a twentieth and twice itself, how a ratchet falls away | Any other; each is heard in every example | the same |
+| 39 | With no timeline playing, a launch is read in whatever section the arrangement has at the transport's step | A jam has a clock of its own | `cadence-eval::window` |
+| 40 | A hand on a fader that a modulation moves is taken as the scale (0.8 is 0.8 of the fader) | A place along the fader's dial, as on one nothing moves | `driven.rs` |
+| 41 | Which transforms may be switched off is a list: a time scale, an every, a concat and a stack may not | Any that yields the kind it is given | `material/transform.rs` |
+| 42 | A preset is a kit when its category text contains "kit" | A fact of the patch | `presets.rs` |
+| 43 | Something tried out picks its layer by how hard it is struck and is then played at 0.85 of that; a key held by hand is scaled to 0.90 first | One order for both | `Pool::audition` |
+| 44 | `MAX_OFFSET` is 1,048,576 steps, eight times the longest song; no reason for the number is recorded | A bound with a reason | `arrangement/item.rs` |
+
+**Open in the design.** None has a default yet and none is reached until its layer is; each is under "Still open" in "Interfaces for review".
+
+| # | Question | Reached at |
+|---|---|---|
+| 45 | What a take stores for a trial, so a recorded ride of a fader is not flattened to a jump | the session |
+| 46 | A cue output | after the Sound milestone |
+| 47 | Where saved data that is not the project is defined: takes, a MIDI profile, user settings | the formats |
+| 48 | A strip for a zone, so one drum of a kit can be sent to a reverb alone | with processors and modulators |
+| 49 | What a ratchet does to audio, and whether an instrument and played audio mix before the rack's inserts | audio as material |
+| 50 | Who words a refusal a musician reads: every refusal below the workspace is now a value with no sentence | the workspace |
+| 51 | What each responder lets through while it holds the keyboard or the pointer | lens by lens, in use |
+
 ## Target workspace
 
 Each crate is one layer of the architecture, and its dependencies state what that layer may know. The table lists normal dependencies; nothing else is allowed. Interfaces are still to be designed and reviewed.
