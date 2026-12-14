@@ -573,3 +573,47 @@ fn what_is_taken_away_is_no_longer_moved_or_held() {
     let emptied = moved.edited([macros::Edit::Remove(KNOB).into()]).unwrap();
     assert!(emptied.modulations().is_empty() && emptied.macros().is_empty());
 }
+
+#[test]
+fn everything_that_reads_a_node_is_in_one_list() {
+    let filter = id!(EffectId(1));
+    let reading = [
+        rising(FADER, SHARE),
+        song::Edit::Harmony(Some(DEGREES)).into(),
+        on_bass(lane::Edit::Launch(Launch::of(TRANSPOSED))),
+        in_first(stand_in(NOTES, OTHER_NOTES)),
+    ];
+    let song = wired().edited(reading).unwrap();
+    let song = song.edited(following(filter, SHARE)).unwrap();
+    let parts = song.parts();
+    let readers = |node: NodeId| {
+        let reading = parts.readers().filter(move |(_, read)| *read == node);
+        reading.map(|(reader, _)| reader).collect::<Vec<_>>()
+    };
+
+    // Two nodes are made from the notes and an item plays them. Being stood in for is
+    // not a reading; standing in is.
+    let item = Reader::Arrangement(arrangement::Reader::Item(ITEM));
+    assert_eq!(
+        readers(NOTES),
+        [Reader::Node(TRANSPOSED), Reader::Node(STRETCHED), item]
+    );
+    let at = SheetRef::Instance(FIRST);
+    let stands = arrangement::Reader::StandIn { at, of: NOTES };
+    assert_eq!(readers(OTHER_NOTES), [Reader::Arrangement(stands)]);
+    assert_eq!(
+        readers(SHARE),
+        [Reader::Modulation(RISE), Reader::Effect(filter)]
+    );
+    assert_eq!(readers(DEGREES), [Reader::Song(song::Reader::Harmony)]);
+    let launched = Reader::Arrangement(arrangement::Reader::Launch(BASS));
+    assert_eq!(readers(TRANSPOSED), [launched]);
+    assert_eq!(readers(RHYTHM), []);
+
+    // What is read from outside the graph is the same list without the nodes.
+    let outside = parts
+        .readers()
+        .filter(|(reader, _)| !matches!(reader, Reader::Node(_)));
+    let outside: Vec<_> = outside.map(|(_, node)| node).collect();
+    assert_eq!(parts.reads().collect::<Vec<_>>(), outside);
+}

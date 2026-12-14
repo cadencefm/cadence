@@ -637,6 +637,22 @@ fn what_the_arrangement_reads_can_be_read_from_another_node() {
         reads.sort();
         reads
     };
+    let second = SheetRef::Instance(SECOND);
+    let by_second = song.readers().filter(|(reader, _)| {
+        matches!(reader, Reader::Harmony(at) | Reader::StandIn { at, .. } if *at == second)
+    });
+    let by_second: Vec<_> = by_second.collect();
+    let stands = |of| Reader::StandIn { at: second, of };
+    assert_eq!(
+        by_second,
+        [
+            (Reader::Harmony(second), other),
+            (stands(NOTES), other),
+            (stands(third), NOTES)
+        ]
+    );
+    let launched = (Reader::Launch(BASS), NOTES);
+    assert!(song.readers().any(|read| read == launched));
     // Two items, a launch slot, a harmony and two stand-ins read the notes; a harmony
     // and a stand-in read the other node. The notes stood in for are not a reading.
     assert_eq!(

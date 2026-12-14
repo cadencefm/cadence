@@ -54,6 +54,15 @@ pub enum Edit {
     Feel(Option<f32>),
 }
 
+/// A setting of the song that reads a node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reader {
+    /// The harmony degree notes follow.
+    Harmony,
+    /// The node a launch waits to come round.
+    LaunchCycle,
+}
+
 /// A tempo or a feel the song's specification refuses.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Refused {
@@ -121,14 +130,16 @@ impl Song {
         Ok(())
     }
 
-    /// The nodes the song's own settings read: its harmony, and the node a launch
-    /// waits to come round.
-    pub fn reads(&self) -> impl Iterator<Item = NodeId> {
+    /// The nodes the song's own settings read, with the setting that reads each: its
+    /// harmony, and the node a launch waits to come round.
+    pub fn readers(&self) -> impl Iterator<Item = (Reader, NodeId)> {
         let cycle = match self.timing.launch {
             Boundary::Cycle { node } => Some(node),
             Boundary::Now | Boundary::Beat | Boundary::Bar | Boundary::Bars { .. } => None,
         };
-        self.harmony.into_iter().chain(cycle)
+        let harmony = self.harmony.map(|node| (Reader::Harmony, node));
+        let cycle = cycle.map(|node| (Reader::LaunchCycle, node));
+        harmony.into_iter().chain(cycle)
     }
 
     /// Reads `to` wherever the song's own settings read `from`.
@@ -202,12 +213,14 @@ mod tests {
     fn a_song_reads_its_harmony_and_the_node_a_launch_waits_for() {
         let (harmony, cycle, other) = (id!(NodeId(1)), id!(NodeId(2)), id!(NodeId(3)));
         let mut song = Song::titled(name!("Afterglow"));
-        assert_eq!(song.reads().count(), 0);
+        assert_eq!(song.readers().count(), 0);
         song.harmony = Some(harmony);
         song.timing.launch = Boundary::Cycle { node: cycle };
-        assert_eq!(song.reads().collect::<Vec<_>>(), [harmony, cycle]);
+        let read = [(Reader::Harmony, harmony), (Reader::LaunchCycle, cycle)];
+        assert_eq!(song.readers().collect::<Vec<_>>(), read);
         song.read_instead(cycle, other);
         song.read_instead(harmony, cycle);
-        assert_eq!(song.reads().collect::<Vec<_>>(), [cycle, other]);
+        let read = [(Reader::Harmony, cycle), (Reader::LaunchCycle, other)];
+        assert_eq!(song.readers().collect::<Vec<_>>(), read);
     }
 }

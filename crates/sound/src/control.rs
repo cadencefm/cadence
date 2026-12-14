@@ -1,9 +1,5 @@
 //! Addressing a control inside one rack: which parameter of which zone, module or cable a path names.
 
-/// The most per-note controls one note may carry. Control stages in the material graph are
-/// checked against it, a compiled score event holds at most this many locks, and the engine
-/// sizes its per-voice lock storage by it.
-pub const MAX_NOTE_CONTROLS: usize = 16;
 use crate::instrument::{Graph, Instrument, Module, Zone};
 use crate::instrument::{
     ModuleKindTag, ModuleParam, RackParam, SampleMarker, UpdatePolicy, ZoneParam,
@@ -11,6 +7,11 @@ use crate::instrument::{
 use cadence_id::{CableId, ModuleId, ZoneId};
 use cadence_notation::choice::normalize_choice_token;
 use std::fmt;
+
+/// The most per-note controls one note may carry. Control stages in the material graph are
+/// checked against it, a compiled score event holds at most this many locks, and the engine
+/// sizes its per-voice lock storage by it.
+pub const MAX_NOTE_CONTROLS: usize = 16;
 
 /// A parameter on a rack: one of the rack's own, a zone's, a module's, or the
 /// amount of a cable. Each has a value and a specification, which the rack
@@ -522,6 +523,15 @@ impl<'a> RackPathResolver<'a> {
             [zone, module, param] => self.resolve_triple(zone, module, param),
             _ => Err(ControlResolveError::NotFound),
         }
+    }
+}
+
+impl Instrument {
+    /// The control a note locks when a control stage names `name`: the one control of
+    /// this rack the name stands for among those that take a new value while a voice
+    /// sounds.
+    pub fn note_control(&self, name: &str) -> Result<Control, ControlResolveError> {
+        RackPathResolver::automatable(self).resolve(name)
     }
 }
 

@@ -69,6 +69,11 @@ impl<'a> Placed<'a> {
         own.or_else(|| self.section.stand_ins.get(node))
     }
 
+    /// Whether any node is read for another here.
+    pub fn stands_in(&self) -> bool {
+        !(self.instance.stand_ins.is_empty() && self.section.stand_ins.is_empty())
+    }
+
     /// The value a parameter is held at here.
     pub fn pinned(&self, address: Address) -> Option<f32> {
         let own = self.instance.pins.get(address);

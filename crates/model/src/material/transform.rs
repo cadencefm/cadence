@@ -111,11 +111,18 @@ impl TransformKind {
         }
     }
 
+    /// Whether it yields what its main input is, changed: every transform but the one
+    /// that makes notes of a curve.
+    pub const fn passes_on(self) -> bool {
+        !matches!(self, Self::NotesFromValues)
+    }
+
     /// What it yields from a main input of this kind.
     pub const fn yields(self, main: Kind) -> Kind {
-        match self {
-            Self::NotesFromValues => Kind::Notes,
-            _ => main,
+        if self.passes_on() {
+            main
+        } else {
+            Kind::Notes
         }
     }
 
@@ -407,6 +414,19 @@ impl Transform {
             } if high_midi.saturating_sub(*low_midi) < FOLD_WINDOW => Some(Unfit::FoldWindow),
             _ => None,
         }
+    }
+
+    /// Whether it does the same every time its inputs come round. A chance and an
+    /// arpeggio in random order draw by the clock, which does not come round.
+    pub const fn repeats(&self) -> bool {
+        !matches!(
+            self,
+            Self::Chance { .. }
+                | Self::Arp {
+                    mode: ArpMode::Random,
+                    ..
+                }
+        )
     }
 
     /// How many steps its output takes to come round, given its inputs' periods. Nothing

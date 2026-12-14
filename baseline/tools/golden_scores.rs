@@ -368,8 +368,13 @@ fn golden_scores() {
         .unwrap()
         .compiled_bank();
 
-    for name in PROJECTS {
+    let loaded = PROJECTS.map(|name| {
         let (project, flags) = load_document(&root.join(name).join("project.json")).unwrap();
+        (name, project, flags)
+    });
+    // The song a session starts with when it is given none is built in, not a file.
+    let built_in = ("built-in-sketch", Project::demo(), LiveFlags::default());
+    for (name, project, flags) in loaded.into_iter().chain([built_in]) {
         let mut out = String::new();
         let song = project
             .compile_with_grooves(&flags, &[], Arc::clone(&grooves))

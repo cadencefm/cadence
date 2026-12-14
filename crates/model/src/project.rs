@@ -42,6 +42,21 @@ pub enum Driver {
     Pins(SheetRef),
 }
 
+/// What reads a node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reader {
+    /// Another node, as one of its inputs.
+    Node(NodeId),
+    /// A setting of the song.
+    Song(song::Reader),
+    /// Something in the arrangement.
+    Arrangement(arrangement::Reader),
+    /// A modulation, for the share it moves its target by.
+    Modulation(ModulationId),
+    /// A filter that follows it.
+    Effect(EffectId),
+}
+
 /// One change to a project: a change to one of its parts.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
@@ -556,17 +571,34 @@ impl<'a> Parts<'a> {
         moved.chain(turned).chain(pinned)
     }
 
-    /// Every node read from outside the graph, once for each reading: by the song's own
-    /// settings, the arrangement, a modulation, or an effect of the mixer.
+    /// Everything outside the graph that reads a node, with the node, once for each
+    /// reading: the song's own settings, the arrangement, a modulation, or a filter of
+    /// the mixer.
+    fn outside(&self) -> impl Iterator<Item = (Reader, NodeId)> + 'a {
+        let song = self.song.readers();
+        let song = song.map(|(reader, node)| (Reader::Song(reader), node));
+        let arranged = self.arrangement.readers();
+        let arranged = arranged.map(|(reader, node)| (Reader::Arrangement(reader), node));
+        let modulations = self.modulations.iter();
+        let moving = modulations.map(|held| (Reader::Modulation(held.id), held.node));
+        let followed = self.mixer.followed();
+        let followed = followed.map(|(effect, node)| (Reader::Effect(effect), node));
+        song.chain(arranged).chain(moving).chain(followed)
+    }
+
+    /// Everything that reads a node, with the node, once for each reading: a node
+    /// that has it for an input, and everything outside the graph.
+    pub fn readers(&self) -> impl Iterator<Item = (Reader, NodeId)> + 'a {
+        let nodes = self.nodes.iter().flat_map(|node| {
+            let inputs = node.body().inputs();
+            inputs.map(move |input| (Reader::Node(node.id()), input))
+        });
+        nodes.chain(self.outside())
+    }
+
+    /// Every node read from outside the graph, once for each reading.
     pub fn reads(&self) -> impl Iterator<Item = NodeId> + 'a {
-        let followed = self.mixer.followed().map(|(_, node)| node);
-        let moving = self.modulations.iter().map(|held| held.node);
-        let arranged = self.arrangement.reads();
-        self.song
-            .reads()
-            .chain(arranged)
-            .chain(moving)
-            .chain(followed)
+        self.outside().map(|(_, node)| node)
     }
 }
 

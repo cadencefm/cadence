@@ -1,6 +1,7 @@
 use super::*;
 
 mod addresses;
+mod controls;
 use crate::arrangement::item::{Item, Play, What};
 use crate::arrangement::lane::{self, Lane, LaneName, Launch};
 use crate::arrangement::section::{self, Instance, InstanceEdit, Section, SectionName, Setting};

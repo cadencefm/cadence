@@ -1,7 +1,7 @@
 //! A node of the material graph: something that yields notes, a rhythm or a curve, either
 //! written out or made from other nodes.
 
-use super::kind::{Sides, ValueUnit};
+use super::kind::{Side, Sides, ValueUnit};
 use super::transform::{lcm, NodeParam, Transform, Unfit};
 use cadence_id::NodeId;
 use cadence_music::curve::{self, Point, ValueMode};
@@ -237,6 +237,38 @@ impl Body {
     pub fn reading(mut self, mut to: impl FnMut(NodeId) -> NodeId) -> Self {
         self.inputs_mut().for_each(|input| *input = to(*input));
         self
+    }
+
+    /// The inputs whose notes, hits or values this node passes on, changed or not: the
+    /// main input of a transform that yields what it is given, with any sides that are
+    /// of the same kind, and what a variation varies. A transform switched off passes on
+    /// its main input alone.
+    pub fn carried(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let (main, sides): (Option<NodeId>, &[NodeId]) = match self {
+            Self::Apply {
+                transform,
+                bypassed,
+                main,
+                sides,
+            } => {
+                let kind = transform.kind();
+                let alike = !*bypassed && kind.sides().each == Side::Same;
+                let main = (*bypassed || kind.passes_on()).then_some(*main);
+                (main, if alike { sides } else { &[] })
+            }
+            Self::Variation { base, .. } => (Some(*base), &[]),
+            Self::Notes { .. }
+            | Self::Rhythm { .. }
+            | Self::Values { .. }
+            | Self::SeededValues { .. }
+            | Self::Euclidean { .. } => (None, &[]),
+        };
+        main.into_iter().chain(sides.iter().copied())
+    }
+
+    /// Whether none of these notes is left to chance.
+    pub(super) fn certain<'a>(mut events: impl Iterator<Item = &'a NoteEvent>) -> bool {
+        events.all(|event| event.probability() >= 1.0)
     }
 
     /// How many times a node goes round before notes that sound only on some turns have

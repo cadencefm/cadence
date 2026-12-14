@@ -35,6 +35,19 @@ pub enum SheetRef {
     Instance(InstanceId),
 }
 
+/// What in an arrangement reads a node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reader {
+    /// An item that plays it.
+    Item(ItemId),
+    /// A launch slot of a lane.
+    Launch(LaneId),
+    /// The harmony a section or an instance sets.
+    Harmony(SheetRef),
+    /// A section or an instance that has it stand in for the node `of`.
+    StandIn { at: SheetRef, of: NodeId },
+}
+
 /// Something an arrangement holds one of per identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
@@ -249,25 +262,42 @@ impl Contents {
             .find_map(|(at, sheet)| sheet.get(id).map(|item| (at, item)))
     }
 
-    /// Every node the arrangement reads, once for each place it is read: what its items
-    /// and launch slots play, the harmony its sections and instances set, and what
-    /// stands in for another node. A node only stood in for is not read here.
-    pub fn reads(&self) -> impl Iterator<Item = NodeId> + '_ {
-        let played = self.items().filter_map(|(_, item)| item.play());
-        let played = played.map(|play| play.node);
-        let launches = self.lanes.iter().flat_map(|lane| &lane.launch);
-        let launched = launches.map(|launch| launch.node);
-        let sections = self.sections.iter();
-        let sections = sections.map(|section| (&section.conductor, &section.stand_ins));
-        let instances = self.instances.iter();
-        let instances = instances.map(|instance| (&instance.conductor, &instance.stand_ins));
+    /// Everything in the arrangement that reads a node, with the node, once for each
+    /// reading: what its items and launch slots play, the harmony its sections and
+    /// instances set, and what stands in for another node. A node only stood in for is
+    /// not read here.
+    pub fn readers(&self) -> impl Iterator<Item = (Reader, NodeId)> + '_ {
+        let played = self.items().filter_map(|(_, item)| {
+            let play = item.play()?;
+            Some((Reader::Item(item.id()), play.node))
+        });
+        let launched = self.lanes.iter().flat_map(|lane| {
+            let slots = lane.launch.iter();
+            slots.map(move |launch| (Reader::Launch(lane.id), launch.node))
+        });
+        let sections = self.sections.iter().map(|section| {
+            let at = SheetRef::Section(section.id);
+            (at, &section.conductor, &section.stand_ins)
+        });
+        let instances = self.instances.iter().map(|instance| {
+            let at = SheetRef::Instance(instance.id);
+            (at, &instance.conductor, &instance.stand_ins)
+        });
         let set = sections
             .chain(instances)
-            .flat_map(|(conductor, stand_ins)| {
-                let standing_in = stand_ins.iter().map(|(_, stand_in)| stand_in);
-                conductor.harmony.into_iter().chain(standing_in)
+            .flat_map(|(at, conductor, stand_ins)| {
+                let harmony = conductor.harmony.map(|node| (Reader::Harmony(at), node));
+                let standing_in = stand_ins
+                    .iter()
+                    .map(move |(of, stand_in)| (Reader::StandIn { at, of }, stand_in));
+                harmony.into_iter().chain(standing_in)
             });
         played.chain(launched).chain(set)
+    }
+
+    /// Every node the arrangement reads, once for each reading.
+    pub fn reads(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.readers().map(|(_, node)| node)
     }
 
     /// What each section and each instance holds parameters at, with whose it is.

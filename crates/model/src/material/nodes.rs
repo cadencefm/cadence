@@ -17,11 +17,20 @@ pub const MAX_NODES: usize = 4096;
 /// included.
 pub const MAX_DEPTH: usize = 32;
 
-/// What a node yields and how many steps it takes to come round.
+/// What a node yields and how it comes round.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Resolved {
     pub kind: Kind,
+    /// How many steps it takes to come round to where it started.
     pub period: u64,
+    /// How many steps one pass of it is: the steps a node of notes is written over, and
+    /// the period of any other. Notes that sound only on some turns make the period
+    /// several passes.
+    pub length: u64,
+    /// Whether it is the same every time it comes round. A chance, an arpeggio in
+    /// random order and a note with a probability draw by the clock, which does not
+    /// come round.
+    pub repeats: bool,
 }
 
 /// Why a node has no kind or no period.
@@ -138,7 +147,7 @@ impl<F: Fn(NodeId) -> Option<NodeId>> Walk<'_, F> {
 
     fn define(&mut self, id: NodeId, depth: usize) -> Result<Resolved, Mistyped> {
         let node = self.nodes.get(id).ok_or(Mistyped::Missing(id))?;
-        let (kind, period) = match node.body() {
+        let (kind, period, written, repeats) = match node.body() {
             Body::Notes {
                 length_steps,
                 events,
@@ -146,12 +155,14 @@ impl<F: Fn(NodeId) -> Option<NodeId>> Walk<'_, F> {
                 Kind::Notes,
                 Body::turns(events.iter())
                     .and_then(|turns| turns.checked_mul(u64::from(*length_steps))),
+                Some(u64::from(*length_steps)),
+                Body::certain(events.iter()),
             ),
-            Body::Rhythm { steps } => (Kind::Rhythm, Some(steps.len() as u64)),
+            Body::Rhythm { steps } => (Kind::Rhythm, Some(steps.len() as u64), None, true),
             Body::Values { unit, period, .. } | Body::SeededValues { unit, period, .. } => {
-                (Kind::Values(*unit), Some(u64::from(*period)))
+                (Kind::Values(*unit), Some(u64::from(*period)), None, true)
             }
-            Body::Euclidean { steps, .. } => (Kind::Rhythm, Some(u64::from(*steps))),
+            Body::Euclidean { steps, .. } => (Kind::Rhythm, Some(u64::from(*steps)), None, true),
             Body::Variation { base, changes } => {
                 let base = self.resolve(*base, depth + 1)?;
                 if !base.kind.offers(Need::Notes) {
@@ -170,9 +181,10 @@ impl<F: Fn(NodeId) -> Option<NodeId>> Walk<'_, F> {
                         step: outside.step,
                     });
                 }
-                let events = changes.iter().flat_map(|change| change.events.iter());
-                let period = Body::turns(events).and_then(|turns| turns.checked_mul(base.period));
-                (Kind::Notes, period)
+                let events = || changes.iter().flat_map(|change| change.events.iter());
+                let period = Body::turns(events()).and_then(|turns| turns.checked_mul(base.period));
+                let repeats = base.repeats && Body::certain(events());
+                (Kind::Notes, period, None, repeats)
             }
             Body::Apply {
                 transform,
@@ -191,6 +203,7 @@ impl<F: Fn(NodeId) -> Option<NodeId>> Walk<'_, F> {
                 }
                 let want = kind.sides().each;
                 let mut periods = Vec::with_capacity(sides.len());
+                let mut sides_repeat = true;
                 for &side in sides {
                     let side = self.resolve(side, depth + 1)?;
                     if !want.accepts(side.kind, main.kind) {
@@ -201,17 +214,24 @@ impl<F: Fn(NodeId) -> Option<NodeId>> Walk<'_, F> {
                         });
                     }
                     periods.push(side.period);
+                    sides_repeat &= side.repeats;
                 }
-                let period = if *bypassed {
-                    Some(main.period)
+                let (period, repeats) = if *bypassed {
+                    (Some(main.period), main.repeats)
                 } else {
-                    transform.period(main.period, &periods)
+                    let period = transform.period(main.period, &periods);
+                    (period, main.repeats && sides_repeat && transform.repeats())
                 };
-                (kind.yields(main.kind), period)
+                (kind.yields(main.kind), period, None, repeats)
             }
         };
         match period {
-            Some(period) if period > 0 => Ok(Resolved { kind, period }),
+            Some(period) if period > 0 => Ok(Resolved {
+                kind,
+                period,
+                length: written.unwrap_or(period),
+                repeats,
+            }),
             _ => Err(Mistyped::TooLong(id)),
         }
     }
@@ -251,7 +271,39 @@ impl Graph {
             .filter(move |node| node.body().inputs().any(|input| input == id))
     }
 
-    /// What a node yields and how long it takes to come round.
+    /// Whether `node` is `other` or is made from it at any remove, through every input.
+    /// Where `replaced` has one node read in place of another, both count: the node
+    /// that is named and the one read for it.
+    pub fn draws_on(
+        &self,
+        node: NodeId,
+        other: NodeId,
+        replaced: impl Fn(NodeId) -> Option<NodeId>,
+    ) -> bool {
+        let mut pending = vec![node];
+        let mut seen = HashSet::new();
+        while let Some(mut id) = pending.pop() {
+            loop {
+                if id == other {
+                    return true;
+                }
+                if !seen.insert(id) {
+                    break;
+                }
+                match replaced(id) {
+                    Some(stand_in) => id = stand_in,
+                    None => {
+                        let read = self.get(id).map(|node| node.body().inputs());
+                        pending.extend(read.into_iter().flatten());
+                        break;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// What a node yields and how it comes round.
     pub fn resolve(&self, id: NodeId) -> Result<Resolved, Mistyped> {
         self.resolve_where(id, |_| None)
     }
@@ -433,11 +485,11 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::super::kind::ValueUnit;
-    use super::super::transform::{NodeParam, Transform};
+    use super::super::transform::{ArpMode, NodeParam, Transform};
     use super::*;
     use cadence_id::id;
     use cadence_music::curve::{Point, ValueMode};
-    use cadence_music::event::{NoteEvent, StepChange, StepCondition};
+    use cadence_music::event::{NoteEvent, NoteGate, StepChange, StepCondition, Velocity};
     use cadence_notation::name;
     use cadence_sound::param::ParamError;
 
@@ -500,7 +552,12 @@ mod tests {
     }
 
     fn resolved(kind: Kind, period: u64) -> Result<Resolved, Mistyped> {
-        Ok(Resolved { kind, period })
+        Ok(Resolved {
+            kind,
+            period,
+            length: period,
+            repeats: true,
+        })
     }
 
     /// The graph these edits leave, when each is made and it is still one.
@@ -539,7 +596,128 @@ mod tests {
             events: vec![third_time],
         };
         let nodes = with(&nodes, made(NEXT, conditional)).unwrap();
-        assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 48));
+        let every_third = Resolved {
+            kind: Kind::Notes,
+            period: 48,
+            length: 16,
+            repeats: true,
+        };
+        assert_eq!(nodes.resolve(NEXT), Ok(every_third));
+        // A stage over it is as long as it takes to come round.
+        let after = node(6);
+        let shifted = apply(Transform::Shift { steps: 1 }, NEXT, &[]);
+        let nodes = with(&nodes, made(after, shifted)).unwrap();
+        assert_eq!(nodes.resolve(after), resolved(Kind::Notes, 48));
+    }
+
+    #[test]
+    fn what_is_left_to_chance_does_not_repeat() {
+        let nodes = sources();
+        let repeats = |nodes: &Nodes, id| nodes.resolve(id).map(|resolved| resolved.repeats);
+        let chance = Transform::Chance {
+            probability: 0.5,
+            seed: 1,
+        };
+        let random = Transform::Arp {
+            mode: ArpMode::Random,
+            rate: 2,
+        };
+        let upward = Transform::Arp {
+            mode: ArpMode::Up,
+            rate: 2,
+        };
+        for (transform, same) in [(chance.clone(), false), (random, false), (upward, true)] {
+            let nodes = with(&nodes, made(NEXT, apply(transform, NOTES, &[]))).unwrap();
+            assert_eq!(repeats(&nodes, NEXT), Ok(same));
+        }
+
+        // Whatever reads it does not repeat either, by its main input or by a side.
+        let after = node(6);
+        let nodes = with(&nodes, made(NEXT, apply(chance, RHYTHM, &[]))).unwrap();
+        let masked = with(&nodes, made(after, apply(Transform::Mask, NOTES, &[NEXT]))).unwrap();
+        assert_eq!(repeats(&masked, after), Ok(false));
+        // Switched off, it passes its main input through and the side is not heard.
+        let off = on(after, node::Edit::Bypass(true));
+        let masked = changed(&masked, [off]).unwrap();
+        assert_eq!(repeats(&masked, after), Ok(true));
+
+        let maybe = NoteEvent::degree(0, 0).with_probability(0.5).unwrap();
+        let unsure = Body::Notes {
+            length_steps: 4,
+            events: vec![maybe.clone()],
+        };
+        let nodes = with(&sources(), made(NEXT, unsure)).unwrap();
+        assert_eq!(repeats(&nodes, NEXT), Ok(false));
+        let varied = Body::Variation {
+            base: NOTES,
+            changes: vec![StepChange::events(0, vec![maybe])],
+        };
+        let nodes = with(&sources(), made(NEXT, varied)).unwrap();
+        assert_eq!(repeats(&nodes, NEXT), Ok(false));
+        assert_eq!(repeats(&nodes, NOTES), Ok(true));
+    }
+
+    #[test]
+    fn a_node_draws_on_what_it_is_made_from_and_on_what_stands_in() {
+        let nodes = sources();
+        let masked = with(&nodes, made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM]))).unwrap();
+        let alone = |_| None;
+        assert!(masked.draws_on(NEXT, NEXT, alone));
+        assert!(masked.draws_on(NEXT, NOTES, alone));
+        assert!(masked.draws_on(NEXT, RHYTHM, alone));
+        assert!(!masked.draws_on(NEXT, SHARE, alone));
+        assert!(!masked.draws_on(NOTES, NEXT, alone));
+
+        // Where another rhythm stands in, both the one named and the one read count,
+        // and so does what the one read is made from.
+        let other = node(6);
+        let turned = node(7);
+        let hits = Body::Rhythm {
+            steps: vec![true, true],
+        };
+        let reversed = apply(Transform::Reverse, other, &[]);
+        let edits = [
+            Edit::Add(made(other, hits)),
+            Edit::Add(made(turned, reversed)),
+        ];
+        let masked = changed(&masked, edits).unwrap();
+        let stood_in = |id| (id == RHYTHM).then_some(turned);
+        assert!(masked.draws_on(NEXT, RHYTHM, stood_in));
+        assert!(masked.draws_on(NEXT, turned, stood_in));
+        assert!(masked.draws_on(NEXT, other, stood_in));
+        assert!(!masked.draws_on(NEXT, other, alone));
+    }
+
+    #[test]
+    fn a_node_passes_on_its_main_input_and_sides_of_the_same_kind() {
+        let carried = |body: Body| body.carried().collect::<Vec<_>>();
+        assert_eq!(carried(notes(16)), []);
+        assert_eq!(carried(apply(Transform::Mask, NOTES, &[RHYTHM])), [NOTES]);
+        assert_eq!(
+            carried(apply(Transform::Stack, NOTES, &[NEXT])),
+            [NOTES, NEXT]
+        );
+        let every = Transform::Every { interval: 2 };
+        assert_eq!(carried(apply(every, NOTES, &[NEXT])), [NOTES, NEXT]);
+        // Notes made of a curve pass on neither the curve nor the rhythm.
+        let made_notes = Transform::NotesFromValues {
+            degree_offset: 0,
+            velocity: Velocity::clamped(0.8),
+            gate: NoteGate::clamped(1.0),
+        };
+        assert_eq!(carried(apply(made_notes, DEGREES, &[RHYTHM])), []);
+        let varied = Body::Variation {
+            base: NOTES,
+            changes: Vec::new(),
+        };
+        assert_eq!(carried(varied), [NOTES]);
+        let off = Body::Apply {
+            transform: Transform::Follow,
+            bypassed: true,
+            main: NOTES,
+            sides: vec![DEGREES],
+        };
+        assert_eq!(carried(off), [NOTES]);
     }
 
     #[test]
@@ -562,7 +740,7 @@ mod tests {
             }))
         };
         let (degrees, share) = (ValueUnit::Degrees, ValueUnit::Normalized);
-        let ok = |kind, period| Ok(Resolved { kind, period });
+        let ok = |kind, period| resolved(kind, period).map_err(Refused::from);
 
         assert_eq!(
             put(apply(Transform::Reverse, DEGREES, &[])),
@@ -592,7 +770,13 @@ mod tests {
             probability: 0.5,
             seed: 1,
         };
-        assert_eq!(put(apply(chance.clone(), RHYTHM, &[])), ok(Kind::Rhythm, 3));
+        let by_chance = Resolved {
+            kind: Kind::Rhythm,
+            period: 3,
+            length: 3,
+            repeats: false,
+        };
+        assert_eq!(put(apply(chance.clone(), RHYTHM, &[])), Ok(by_chance));
         assert_eq!(
             put(apply(chance, SHARE, &[])),
             lacks(Need::Occurrences, Kind::Values(share))
