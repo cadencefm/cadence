@@ -453,6 +453,9 @@ name = "cadence-playback"
 version = "0.3.1"
 dependencies = [
  "anyhow",
+ "cadence-dsp",
+ "cadence-music",
+ "cadence-notation",
  "cadence-sound",
 ]
 

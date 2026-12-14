@@ -1,8 +1,11 @@
-//! The contract between deciding and playing: the compiled score, the tempo map, telemetry, and the control side's ends of the channels to the audio thread.
+//! The contract between deciding what plays and playing it: the compiled score,
+//! the timeline, the mixer state, and what the audio side reports back.
 
-pub mod arrangement_view;
-pub mod follow;
-pub mod playback;
-pub mod runtime;
+pub mod capture;
+pub mod device;
+pub mod midi;
+pub mod mixer_state;
+pub mod samples;
 pub mod score;
+pub mod snapshot;
 pub mod timeline;

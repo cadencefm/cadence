@@ -7300,3 +7300,75 @@ fn mid_span_occluded_placement_does_not_carry_over_feel_from_occluded_prior_step
         "resolve_placement(step 2) must match compile() and omit feel carry-over from occluded step 1"
     );
 }
+
+// From the compiled score's tests: they start from a compiled demo project.
+#[test]
+fn per_hit_lock_count_is_bounded_even_when_the_score_table_is_larger() {
+    let mut score = cadence_model::material::Project::demo().compile().unwrap();
+    let lock = ParamLock {
+        target: InstrumentParam::Rack {
+            param: cadence_sound::rack::RackParam::Gain,
+        },
+        value: 0.5,
+    };
+    let first = score.locks.len();
+    score.locks.extend(std::iter::repeat_n(lock, MAX_NOTE_CONTROLS + 1));
+    score.events[0].lock_start = first as u32;
+    score.events[0].lock_len = MAX_NOTE_CONTROLS as u16;
+    score.validate().unwrap();
+    score.events[0].lock_len += 1;
+    let error = score.validate().unwrap_err().to_string();
+    assert!(error.contains("per-note controls"), "{error}");
+}
+
+#[test]
+fn step_slot_stops_past_end_and_validate_rejects_corrupt_indices_and_nan() {
+    let mut score = cadence_model::material::Project::demo().compile().unwrap();
+    let len = score.arrangement_steps() as u64;
+
+    score.end_rule = EndRule::Stop;
+    assert_eq!(score.step_slot(len - 1), Some((len - 1) as usize));
+    assert_eq!(score.step_slot(len), None);
+    assert_eq!(score.step_slot(len + 16), None);
+
+    score.end_rule = EndRule::Continue;
+    assert_eq!(score.step_slot(len), None);
+
+    // OOB step_ranges rejected.
+    let mut bad_range = score.clone();
+    bad_range.step_ranges[0] = (0, bad_range.events.len() as u32 + 5);
+    assert!(bad_range.validate().is_err());
+
+    // OOB rack_idx rejected.
+    let mut bad_rack = score.clone();
+    bad_rack.events[0].rack_idx = 250;
+    assert!(bad_rack.validate().is_err());
+
+    // OOB chord_len rejected.
+    let mut bad_chord = score.clone();
+    bad_chord.events[0].chord_len = (MAX_CHORD_TONES + 1) as u8;
+    assert!(bad_chord.validate().is_err());
+
+    // OOB lock range rejected.
+    let mut bad_lock = score.clone();
+    bad_lock.events[0].lock_start = u32::MAX;
+    bad_lock.events[0].lock_len = 2;
+    assert!(bad_lock.validate().is_err());
+
+    // Empty / NaN ModLane rejected, and ModLane::evaluate(NaN) stays finite.
+    let lane = ModLane {
+        rack_idx: 0,
+        target: InstrumentParam::Rack {
+            param: cadence_sound::rack::RackParam::Cutoff,
+        },
+        mode: ValueMode::Ramp,
+        values: vec![0.25, 0.75],
+    };
+    assert!(lane.evaluate(f64::NAN).is_finite());
+    let mut bad_lane = score.clone();
+    bad_lane.mod_lanes.push(ModLane {
+        values: vec![f32::NAN],
+        ..lane.clone()
+    });
+    assert!(bad_lane.validate().is_err());
+}

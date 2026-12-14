@@ -1717,6 +1717,66 @@ pub fn nudge_cable_amount(
     }
 }
 
+/// A sampler marker may follow a normalized source, an absolute section pin,
+/// or the module's authored window. Only the trigger knows the decoded bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum FrameValue {
+    #[default]
+    Written,
+    Native(usize),
+    Normalized(f32),
+}
+
+/// All four markers are sampled before moving either edge of a region.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameControls {
+    pub sample_start: FrameValue,
+    pub sample_end: FrameValue,
+    pub loop_start: FrameValue,
+    pub loop_end: FrameValue,
+}
+
+impl FrameControls {
+    pub fn get(&self, param: ModuleParam) -> FrameValue {
+        match param {
+            ModuleParam::SampleStart => self.sample_start,
+            ModuleParam::SampleEnd => self.sample_end,
+            ModuleParam::LoopStart => self.loop_start,
+            ModuleParam::LoopEnd => self.loop_end,
+            _ => FrameValue::Written,
+        }
+    }
+}
+
+impl FrameValue {
+    /// Pins and gaps change at boundaries, even beside a ramped Macro.
+    #[inline]
+    pub fn interpolate(self, next: Self, frac: f32) -> Self {
+        match (self, next) {
+            (Self::Normalized(a), Self::Normalized(b)) => {
+                Self::Normalized(crate::control::ramp_normalized(a, b, frac))
+            }
+            _ => self,
+        }
+    }
+}
+
+impl FromIterator<(ModuleParam, FrameValue)> for FrameControls {
+    fn from_iter<I: IntoIterator<Item = (ModuleParam, FrameValue)>>(iter: I) -> Self {
+        let mut frames = Self::default();
+        for (param, value) in iter {
+            match param {
+                ModuleParam::SampleStart => frames.sample_start = value,
+                ModuleParam::SampleEnd => frames.sample_end = value,
+                ModuleParam::LoopStart => frames.loop_start = value,
+                ModuleParam::LoopEnd => frames.loop_end = value,
+                _ => {}
+            }
+        }
+        frames
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1926,36 +1986,5 @@ mod tests {
         assert_eq!(module.coarse_semitones, 7);
         assert_eq!(module.sample_start, 1000);
         assert_eq!(module.read_native(ModuleParam::CoarseTune), Some(7.0));
-    }
-}
-
-/// A sampler marker may follow a normalized source, an absolute section pin,
-/// or the module's authored window. Only the trigger knows the decoded bounds.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub enum FrameValue {
-    #[default]
-    Written,
-    Native(usize),
-    Normalized(f32),
-}
-
-/// All four markers are sampled before moving either edge of a region.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct FrameControls {
-    pub sample_start: FrameValue,
-    pub sample_end: FrameValue,
-    pub loop_start: FrameValue,
-    pub loop_end: FrameValue,
-}
-
-impl FrameControls {
-    pub fn get(&self, param: ModuleParam) -> FrameValue {
-        match param {
-            ModuleParam::SampleStart => self.sample_start,
-            ModuleParam::SampleEnd => self.sample_end,
-            ModuleParam::LoopStart => self.loop_start,
-            ModuleParam::LoopEnd => self.loop_end,
-            _ => FrameValue::Written,
-        }
     }
 }

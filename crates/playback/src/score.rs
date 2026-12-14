@@ -1,18 +1,23 @@
 //! Flat executable score (`ScoreWindow`) shared by real-time playback,
 //! offline WAV rendering, asset readiness, and arrangement projection.
 
-use cadence_sound::control::MAX_NOTE_CONTROLS;
-use cadence_sound::mixer::{validate_mixer_automations, validate_rack_graph, CompiledMixerTarget, EffectDevice, MixerParamTarget, OutParam, Rack, RackRef, RackRole, MAX_RACKS};
 use crate::mixer_state::MixerState;
-use cadence_music::time::EndRule;
-use cadence_music::time::TimeSignature;
-use cadence_music::event::MAX_CHORD_TONES;
-use cadence_sound::control::InstrumentParam;
-use cadence_sound::mixer::ValueMode;
-use cadence_sound::rack::{compile_zone_graph, CompiledZoneGraph, ModuleParam, RackPatch};
 use anyhow::{ensure, Context, Result};
+use cadence_music::event::MAX_CHORD_TONES;
+use cadence_music::time::{EndRule, TimeSignature};
+use cadence_sound::control::{InstrumentParam, MAX_NOTE_CONTROLS};
+use cadence_sound::mixer::ValueMode;
+use cadence_sound::mixer::{
+    validate_mixer_automations, validate_rack_graph, CompiledMixerTarget, EffectDevice,
+    MixerParamTarget, OutParam, Rack, RackRef, RackRole, MAX_RACKS,
+};
+use cadence_sound::rack::{compile_zone_graph, CompiledZoneGraph, RackPatch};
 
+use cadence_dsp::math::sanitize_clamp_f32;
+use cadence_music::tempo::MAX_BARS;
+use cadence_sound::control::ramp_normalized;
 pub use cadence_sound::mixer::MAX_VOICE_RACKS;
+use cadence_sound::rack::{FrameControls, FrameValue};
 
 /// Where a compiled event came from in the authored project, by identity.
 #[derive(Clone, Debug, PartialEq)]
@@ -162,22 +167,6 @@ impl ScoreEvent {
     }
 }
 
-impl FromIterator<(ModuleParam, FrameValue)> for FrameControls {
-    fn from_iter<I: IntoIterator<Item = (ModuleParam, FrameValue)>>(iter: I) -> Self {
-        let mut frames = Self::default();
-        for (param, value) in iter {
-            match param {
-                ModuleParam::SampleStart => frames.sample_start = value,
-                ModuleParam::SampleEnd => frames.sample_end = value,
-                ModuleParam::LoopStart => frames.loop_start = value,
-                ModuleParam::LoopEnd => frames.loop_end = value,
-                _ => {}
-            }
-        }
-        frames
-    }
-}
-
 /// One modulation lane targeting a Voice Rack parameter.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModLane<T = f32> {
@@ -206,37 +195,16 @@ impl<T: Copy> ModLane<T> {
     }
 }
 
-#[inline]
-fn normalized(value: f32) -> f32 {
-    if value.is_finite() {
-        value.clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
-}
-
-#[inline]
-fn interpolate(a: f32, b: f32, frac: f32) -> f32 {
-    let a = normalized(a);
-    (a + (normalized(b) - a) * frac).clamp(0.0, 1.0)
-}
-
 impl ModLane {
     /// Evaluate a normalized control at a fractional step position.
     #[inline]
     pub fn evaluate(&self, pos: f64) -> f32 {
-        normalized(self.sample(pos, interpolate).unwrap_or_default())
-    }
-}
-
-impl FrameValue {
-    /// Pins and gaps change at boundaries, even beside a ramped Macro.
-    #[inline]
-    pub(crate) fn interpolate(self, next: Self, frac: f32) -> Self {
-        match (self, next) {
-            (Self::Normalized(a), Self::Normalized(b)) => Self::Normalized(interpolate(a, b, frac)),
-            _ => self,
-        }
+        sanitize_clamp_f32(
+            self.sample(pos, ramp_normalized).unwrap_or_default(),
+            0.0,
+            1.0,
+            0.0,
+        )
     }
 }
 
@@ -504,7 +472,11 @@ impl ScoreWindow {
             .iter()
             .find(|lane| lane.target == target)
             .map_or(base, |lane| {
-                cadence_sound::mixer::resolve_automation(lane, song_step, self.arrangement_steps() as u32)
+                cadence_sound::mixer::resolve_automation(
+                    lane,
+                    song_step,
+                    self.arrangement_steps() as u32,
+                )
             })
     }
 
@@ -810,76 +782,5 @@ mod tests {
         score.step_bpm.clear();
 
         assert!(score.master.set_out_gain(f32::NAN).is_err());
-    }
-
-    #[test]
-    fn per_hit_lock_count_is_bounded_even_when_the_score_table_is_larger() {
-        let mut score = cadence_model::material::Project::demo().compile().unwrap();
-        let lock = ParamLock {
-            target: InstrumentParam::Rack {
-                param: cadence_sound::rack::RackParam::Gain,
-            },
-            value: 0.5,
-        };
-        let first = score.locks.len();
-        score.locks.extend(std::iter::repeat_n(lock, MAX_NOTE_CONTROLS + 1));
-        score.events[0].lock_start = first as u32;
-        score.events[0].lock_len = MAX_NOTE_CONTROLS as u16;
-        score.validate().unwrap();
-        score.events[0].lock_len += 1;
-        let error = score.validate().unwrap_err().to_string();
-        assert!(error.contains("per-note controls"), "{error}");
-    }
-
-    #[test]
-    fn step_slot_stops_past_end_and_validate_rejects_corrupt_indices_and_nan() {
-        let mut score = cadence_model::material::Project::demo().compile().unwrap();
-        let len = score.arrangement_steps() as u64;
-
-        score.end_rule = EndRule::Stop;
-        assert_eq!(score.step_slot(len - 1), Some((len - 1) as usize));
-        assert_eq!(score.step_slot(len), None);
-        assert_eq!(score.step_slot(len + 16), None);
-
-        score.end_rule = EndRule::Continue;
-        assert_eq!(score.step_slot(len), None);
-
-        // OOB step_ranges rejected.
-        let mut bad_range = score.clone();
-        bad_range.step_ranges[0] = (0, bad_range.events.len() as u32 + 5);
-        assert!(bad_range.validate().is_err());
-
-        // OOB rack_idx rejected.
-        let mut bad_rack = score.clone();
-        bad_rack.events[0].rack_idx = 250;
-        assert!(bad_rack.validate().is_err());
-
-        // OOB chord_len rejected.
-        let mut bad_chord = score.clone();
-        bad_chord.events[0].chord_len = (MAX_CHORD_TONES + 1) as u8;
-        assert!(bad_chord.validate().is_err());
-
-        // OOB lock range rejected.
-        let mut bad_lock = score.clone();
-        bad_lock.events[0].lock_start = u32::MAX;
-        bad_lock.events[0].lock_len = 2;
-        assert!(bad_lock.validate().is_err());
-
-        // Empty / NaN ModLane rejected, and ModLane::evaluate(NaN) stays finite.
-        let lane = ModLane {
-            rack_idx: 0,
-            target: InstrumentParam::Rack {
-                param: cadence_sound::rack::RackParam::Cutoff,
-            },
-            mode: ValueMode::Ramp,
-            values: vec![0.25, 0.75],
-        };
-        assert!(lane.evaluate(f64::NAN).is_finite());
-        let mut bad_lane = score.clone();
-        bad_lane.mod_lanes.push(ModLane {
-            values: vec![f32::NAN],
-            ..lane.clone()
-        });
-        assert!(bad_lane.validate().is_err());
     }
 }
