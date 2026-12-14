@@ -1271,6 +1271,37 @@ impl_settings! {
     },
 }
 
+/// Gives the settings of each kind the way a voice moves its own copy of them for
+/// one note.
+macro_rules! impl_dial {
+    ($($settings:ty),+ $(,)?) => {
+        $(
+            impl $settings {
+                /// Moves a parameter to a place along its dial, from `0.0` to `1.0`. A
+                /// parameter these settings do not have is left alone. Nothing is
+                /// allocated.
+                pub fn set_position(&mut self, param: ModuleParam, position: f32) {
+                    (self as &mut dyn Settings).set_position(param, position);
+                }
+            }
+        )+
+    };
+}
+
+impl_dial!(
+    VcoModule,
+    SamplerParams,
+    NoiseModule,
+    EnvModule,
+    LfoModule,
+    FilterModule,
+    VcaModule,
+    DriveModule,
+    LoFiModule,
+    ResonatorModule,
+    OutModule,
+);
+
 impl ModuleKind {
     pub(crate) fn settings(&self) -> &dyn Settings {
         match self {
@@ -1719,6 +1750,51 @@ mod tests {
             }
         }
         assert!(ModuleKindTag::Vco.spec(ModuleParam::Cutoff).is_none());
+    }
+
+    #[test]
+    fn the_settings_of_a_kind_move_along_a_dial_alone_as_they_do_in_a_module() {
+        /// Every parameter of the kind, moved to each end of its dial and a quarter
+        /// along it, on the settings alone and on a module that holds them.
+        fn agrees<S: Copy + Default>(
+            dial: fn(&mut S, ModuleParam, f32),
+            held: fn(S) -> ModuleKind,
+        ) {
+            let kind = held(S::default()).tag();
+            for &param in kind.params() {
+                let at = |position: f32| {
+                    let (mut alone, mut module) = (S::default(), held(S::default()));
+                    dial(&mut alone, param, position);
+                    module.set_position(param, position);
+                    assert_eq!(held(alone), module, "{kind:?} {param:?} at {position}");
+                    module
+                };
+                at(0.25);
+                assert_ne!(at(0.0), at(1.0), "{kind:?} {param:?} is one of its own");
+            }
+            // A parameter of another kind is left alone.
+            let mut other = ModuleKindTag::ALL.iter().flat_map(|tag| tag.params());
+            let other = other.find(|param| held(S::default()).param(**param).is_none());
+            let mut alone = S::default();
+            dial(&mut alone, *other.unwrap(), 0.75);
+            assert_eq!(held(alone), held(S::default()), "{kind:?}");
+        }
+        agrees(VcoModule::set_position, ModuleKind::Vco);
+        agrees(SamplerParams::set_position, |params| {
+            ModuleKind::Sampler(SamplerModule {
+                params,
+                ..SamplerModule::default()
+            })
+        });
+        agrees(NoiseModule::set_position, ModuleKind::Noise);
+        agrees(EnvModule::set_position, ModuleKind::Env);
+        agrees(LfoModule::set_position, ModuleKind::Lfo);
+        agrees(FilterModule::set_position, ModuleKind::Filter);
+        agrees(VcaModule::set_position, ModuleKind::Vca);
+        agrees(DriveModule::set_position, ModuleKind::Drive);
+        agrees(LoFiModule::set_position, ModuleKind::LoFi);
+        agrees(ResonatorModule::set_position, ModuleKind::Resonator);
+        agrees(OutModule::set_position, ModuleKind::Out);
     }
 
     #[test]
