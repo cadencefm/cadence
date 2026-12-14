@@ -2,6 +2,7 @@
 //! `default_kit`, `blank_modular`) and canonical modular Rack builders (`acid_303`,
 //! and self-contained demo voices).
 
+use super::range::{ChokeGroup, KeyRange};
 use crate::instrument::modules::{
     EnvModule, FilterModule, LfoModule, ModuleKind, NoiseModule, OutModule, SamplerModule,
     VcaModule, VcoModule,
@@ -27,6 +28,12 @@ fn build_zone(spec: RackZoneSpec) -> RackZone {
 fn build_patch(spec: RackPatchSpec) -> RackPatch {
     RackPatch::from_spec(spec).expect("built-in template patch must be valid")
 }
+
+/// The group a kit's hats choke one another in.
+const HATS: ChokeGroup = match ChokeGroup::new(1) {
+    Some(group) => group,
+    None => panic!("there is a first choke group"),
+};
 
 impl RackPatch {
     /// Construct the bare neutral engine template for `template` (zero disk I/O).
@@ -202,7 +209,7 @@ impl RackPatch {
     }
 
     /// Pure-synthesis 4-zone starter Drum Kit (`BD` 36, `SD` 37, `CH` 42, `OH` 46 with
-    /// `CH`/`OH` sharing `choke_group: Some(1)`, curated `panel_pins`, and zero `Sampler` modules).
+    /// `CH`/`OH` choking one another, curated `panel_pins`, and zero `Sampler` modules).
     pub fn default_synth_kit() -> Self {
         let fixed_voice = VoiceSettings::default().with_pitch_tracking(PitchTracking::Fixed);
         let one_shot_env = |mode: EnvMode, attack_ms: f32, hold_ms: f32, decay_ms: f32| {
@@ -223,8 +230,7 @@ impl RackPatch {
         let bd = build_zone(RackZoneSpec {
             id: z!(1),
             name: name!("BD"),
-            low_midi: 36,
-            high_midi: 36,
+            keys: KeyRange::nearest(36),
             root_midi: 36,
             voice: fixed_voice,
             modules: vec![
@@ -268,8 +274,7 @@ impl RackPatch {
         let sd = build_zone(RackZoneSpec {
             id: z!(2),
             name: name!("SD"),
-            low_midi: 37,
-            high_midi: 37,
+            keys: KeyRange::nearest(37),
             root_midi: 37,
             voice: fixed_voice,
             modules: vec![
@@ -325,10 +330,9 @@ impl RackPatch {
             build_zone(RackZoneSpec {
                 id,
                 name,
-                low_midi: midi,
-                high_midi: midi,
+                keys: KeyRange::nearest(midi),
                 root_midi: midi,
-                choke_group: Some(1),
+                choke_group: Some(HATS),
                 voice: fixed_voice,
                 modules: vec![
                     RackModule::new(

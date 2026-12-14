@@ -311,38 +311,6 @@ fn validation_rejects_port_mismatches_missing_or_duplicate_out_and_bad_pins() {
 
     let valid_zone_spec = RackZone::blank_sample(z!(1), name!("Pad")).into_spec();
     assert!(RackZone::from_spec(RackZoneSpec {
-        low_midi: 70,
-        high_midi: 60,
-        ..valid_zone_spec.clone()
-    })
-    .is_err());
-    assert!(RackZone::from_spec(RackZoneSpec {
-        high_midi: 128,
-        ..valid_zone_spec.clone()
-    })
-    .is_err());
-    assert!(RackZone::from_spec(RackZoneSpec {
-        low_vel: 0.8,
-        high_vel: 0.2,
-        ..valid_zone_spec.clone()
-    })
-    .is_err());
-    assert!(RackZone::from_spec(RackZoneSpec {
-        low_vel: f32::NAN,
-        ..valid_zone_spec.clone()
-    })
-    .is_err());
-    assert!(RackZone::from_spec(RackZoneSpec {
-        choke_group: Some(0),
-        ..valid_zone_spec.clone()
-    })
-    .is_err());
-    assert!(RackZone::from_spec(RackZoneSpec {
-        choke_group: Some(MAX_CHOKE_GROUPS + 1),
-        ..valid_zone_spec.clone()
-    })
-    .is_err());
-    assert!(RackZone::from_spec(RackZoneSpec {
         gain_db: f32::INFINITY,
         ..valid_zone_spec.clone()
     })
@@ -549,13 +517,19 @@ fn module_sample_key_is_collision_free_and_multisample_auto_splits_roots() {
     ];
     let rack = RackPatch::from_multisample_entries(&entries).unwrap();
     assert_eq!(rack.zones().len(), 3);
-    assert_eq!(rack.zones()[0].low_midi(), 0);
+    assert_eq!(rack.zones()[0].keys().low(), 0);
     assert_eq!(rack.zones()[0].root_midi(), 48);
     assert_eq!(rack.zones()[1].root_midi(), 60);
     assert_eq!(rack.zones()[2].root_midi(), 72);
-    assert_eq!(rack.zones()[2].high_midi(), 127);
-    assert_eq!(rack.zones()[0].high_midi() + 1, rack.zones()[1].low_midi());
-    assert_eq!(rack.zones()[1].high_midi() + 1, rack.zones()[2].low_midi());
+    assert_eq!(rack.zones()[2].keys().high(), 127);
+    assert_eq!(
+        rack.zones()[0].keys().high() + 1,
+        rack.zones()[1].keys().low()
+    );
+    assert_eq!(
+        rack.zones()[1].keys().high() + 1,
+        rack.zones()[2].keys().low()
+    );
     assert_eq!(rack.sampler_modules().count(), 3);
 }
 

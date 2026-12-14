@@ -22,6 +22,7 @@ macro_rules! c {
 pub(crate) mod compile;
 pub(crate) mod modules;
 pub(crate) mod params;
+pub(crate) mod range;
 pub(crate) mod templates;
 pub(crate) mod types;
 
@@ -38,9 +39,10 @@ pub use modules::{
     OUT_MIN_GAIN_DB,
 };
 pub use params::{ModuleParam, RackParam, SampleMarker, UpdatePolicy, ZoneParam, LFO_DIVISION};
+pub use range::{ChokeGroup, KeyRange, VelocityRange, TOP_KEY};
 pub use types::{
     drum_midi, InPort, LfoShape, ModuleSampleKey, OutPort, PanelPin, PatchCable, PitchTracking,
     RackModule, RackPatch, RackPatchSpec, RackTemplate, RackZone, RackZoneSpec, VoiceMode,
-    VoiceSettings, ZoneIds, MAX_CABLES_PER_ZONE, MAX_CHOKE_GROUPS, MAX_MODULES_PER_ZONE,
-    MAX_PANEL_PINS, MAX_RESONATORS_PER_ZONE, MAX_ZONES,
+    VoiceSettings, ZoneIds, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE, MAX_PANEL_PINS,
+    MAX_RESONATORS_PER_ZONE, MAX_ZONES,
 };

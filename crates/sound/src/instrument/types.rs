@@ -1,6 +1,7 @@
 //! A rack's patch: its zones, their modules and cables, the pins on its
 //! panel, and the value of every parameter an address on it names.
 
+use super::range::{ChokeGroup, KeyRange, VelocityRange, TOP_KEY};
 use crate::control::{Control, InstrumentParam, MarkerRef, Undrivable};
 use crate::instrument::modules::{
     cable_amount_spec, Marker, ModuleKind, ModuleKindTag, SamplerModule,
@@ -17,7 +18,6 @@ use cadence_notation::spec::{Refusal, Spec};
 use std::collections::HashSet;
 
 pub const MAX_ZONES: usize = 32;
-pub const MAX_CHOKE_GROUPS: u8 = 8;
 pub const MAX_MODULES_PER_ZONE: usize = 24;
 pub const MAX_RESONATORS_PER_ZONE: usize = 4;
 pub const MAX_CABLES_PER_ZONE: usize = 64;
@@ -435,14 +435,12 @@ impl RackModule {
 pub struct RackZoneSpec {
     pub id: ZoneId,
     pub name: PartName,
-    pub low_midi: u8,
-    pub high_midi: u8,
+    pub keys: KeyRange,
     pub root_midi: u8,
-    pub low_vel: f32,
-    pub high_vel: f32,
+    pub velocities: VelocityRange,
     pub gain_db: f32,
     pub pan: f32,
-    pub choke_group: Option<u8>,
+    pub choke_group: Option<ChokeGroup>,
     pub muted: bool,
     pub solo: bool,
     pub voice: VoiceSettings,
@@ -455,11 +453,9 @@ impl Default for RackZoneSpec {
         Self {
             id: ZoneId::FIRST,
             name: name!("Zone"),
-            low_midi: 0,
-            high_midi: 127,
+            keys: KeyRange::ALL,
             root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
+            velocities: VelocityRange::ALL,
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
@@ -480,14 +476,12 @@ impl Default for RackZoneSpec {
 pub struct RackZone {
     id: ZoneId,
     name: PartName,
-    low_midi: u8,
-    high_midi: u8,
+    keys: KeyRange,
     root_midi: u8,
-    low_vel: f32,
-    high_vel: f32,
+    velocities: VelocityRange,
     gain_db: f32,
     pan: f32,
-    choke_group: Option<u8>,
+    choke_group: Option<ChokeGroup>,
     pub muted: bool,
     pub solo: bool,
     pub voice: VoiceSettings,
@@ -501,11 +495,9 @@ impl RackZone {
         let zone = Self {
             id: spec.id,
             name: spec.name,
-            low_midi: spec.low_midi,
-            high_midi: spec.high_midi,
+            keys: spec.keys,
             root_midi: spec.root_midi,
-            low_vel: spec.low_vel,
-            high_vel: spec.high_vel,
+            velocities: spec.velocities,
             gain_db: spec.gain_db,
             pan: spec.pan,
             choke_group: spec.choke_group,
@@ -524,11 +516,9 @@ impl RackZone {
         RackZoneSpec {
             id: self.id,
             name: self.name,
-            low_midi: self.low_midi,
-            high_midi: self.high_midi,
+            keys: self.keys,
             root_midi: self.root_midi,
-            low_vel: self.low_vel,
-            high_vel: self.high_vel,
+            velocities: self.velocities,
             gain_db: self.gain_db,
             pan: self.pan,
             choke_group: self.choke_group,
@@ -556,14 +546,10 @@ impl RackZone {
         &self.name
     }
 
+    /// The keys it answers to.
     #[inline]
-    pub const fn low_midi(&self) -> u8 {
-        self.low_midi
-    }
-
-    #[inline]
-    pub const fn high_midi(&self) -> u8 {
-        self.high_midi
+    pub const fn keys(&self) -> KeyRange {
+        self.keys
     }
 
     #[inline]
@@ -571,14 +557,10 @@ impl RackZone {
         self.root_midi
     }
 
+    /// The velocities it answers to.
     #[inline]
-    pub const fn low_vel(&self) -> f32 {
-        self.low_vel
-    }
-
-    #[inline]
-    pub const fn high_vel(&self) -> f32 {
-        self.high_vel
+    pub const fn velocities(&self) -> VelocityRange {
+        self.velocities
     }
 
     #[inline]
@@ -592,7 +574,7 @@ impl RackZone {
     }
 
     #[inline]
-    pub const fn choke_group(&self) -> Option<u8> {
+    pub const fn choke_group(&self) -> Option<ChokeGroup> {
         self.choke_group
     }
 
@@ -606,16 +588,6 @@ impl RackZone {
         &self.cables
     }
 
-    #[inline]
-    pub const fn is_single_key(&self) -> bool {
-        self.low_midi == self.high_midi
-    }
-
-    #[inline]
-    pub const fn is_full_range(&self) -> bool {
-        self.low_midi == 0 && self.high_midi == 127
-    }
-
     /// The sampler of a zone made by [`Self::blank_sample`], and the output it is
     /// cabled to.
     const SAMPLER: ModuleId = id!(ModuleId(1));
@@ -626,11 +598,9 @@ impl RackZone {
         Self {
             id,
             name,
-            low_midi: 0,
-            high_midi: 127,
+            keys: KeyRange::ALL,
             root_midi: 60,
-            low_vel: 0.0,
-            high_vel: 1.0,
+            velocities: VelocityRange::ALL,
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
@@ -657,10 +627,10 @@ impl RackZone {
 
     /// Single-MIDI-note drum/sample pad (`[Sampler -> Out]`).
     pub fn sample_pad(id: ZoneId, name: PartName, midi: u8, path: impl Into<String>) -> Self {
-        let midi = midi.min(127);
+        let keys = KeyRange::nearest(midi);
+        let midi = keys.low();
         let mut zone = Self::blank_sample(id, name);
-        zone.low_midi = midi;
-        zone.high_midi = midi;
+        zone.keys = keys;
         zone.root_midi = midi;
         if let Some(ModuleKind::Sampler(smp)) = zone.modules.first_mut().map(|m| &mut m.kind) {
             smp.path = Some(path.into());
@@ -684,8 +654,7 @@ impl RackZone {
             fallback_midi.min(127)
         };
         let mut zone = Self::blank_sample(id, name);
-        zone.low_midi = root;
-        zone.high_midi = root;
+        zone.keys = KeyRange::nearest(root);
         zone.root_midi = root;
         zone.apply_sample_metadata(Some(Self::SAMPLER), rel_path.into(), meta, frames, root);
         zone
@@ -730,26 +699,16 @@ impl RackZone {
         smp.apply_metadata(rel_path, meta, frames, root);
         if target_id == first_sampler_id && !other_sampler_loaded {
             self.root_midi = root;
-            if let (Some(lo), Some(hi)) = (meta.low_midi, meta.high_midi) {
-                if lo <= hi && hi <= 127 {
-                    self.low_midi = lo;
-                    self.high_midi = hi;
-                }
+            // A file that states its keys or velocities out of order states none.
+            let keys = meta.low_midi.zip(meta.high_midi);
+            if let Some(keys) = keys.and_then(|(low, high)| KeyRange::new(low, high)) {
+                self.keys = keys;
             }
-            if let (Some(lo_v), Some(hi_v)) = (meta.low_vel, meta.high_vel) {
-                if lo_v <= hi_v && hi_v <= 127 && hi_v > 0 {
-                    let low = if lo_v <= 1 {
-                        0.0
-                    } else {
-                        (f32::from(lo_v) / 127.0).clamp(0.0, 1.0)
-                    };
-                    let high = if hi_v >= 127 {
-                        1.0
-                    } else {
-                        (f32::from(hi_v) / 127.0).clamp(0.0, 1.0)
-                    };
-                    self.set_vel_bounds(low, high);
-                }
+            let velocities = meta.low_vel.zip(meta.high_vel);
+            if let Some(velocities) =
+                velocities.and_then(|(low, high)| VelocityRange::from_midi(low, high))
+            {
+                self.velocities = velocities;
             }
         }
         true
@@ -1171,25 +1130,6 @@ impl RackZone {
         None
     }
 
-    pub fn validate_midi_bounds(low: u8, high: u8, root: Option<u8>) -> Result<()> {
-        ensure!(
-            low <= high && high <= 127 && root.is_none_or(|note| note <= 127),
-            "Zone MIDI range must satisfy 0 <= low <= high <= 127"
-        );
-        Ok(())
-    }
-
-    pub fn validate_velocity_bounds(low: f32, high: f32) -> Result<()> {
-        ensure!(
-            low.is_finite()
-                && high.is_finite()
-                && (0.0..=1.0).contains(&low)
-                && (low..=1.0).contains(&high),
-            "Zone velocity range must satisfy 0 <= low <= high <= 1"
-        );
-        Ok(())
-    }
-
     pub fn set_name(&mut self, name: PartName) {
         self.name = name;
     }
@@ -1234,7 +1174,7 @@ impl RackZone {
                 self.voice.pitch_tracking = PitchTracking::from_index(index)
             }
             ZoneParam::PhaseReset => self.voice.phase_reset = value >= 0.5,
-            ZoneParam::RootMidi => self.set_root_midi(value.round() as u8),
+            ZoneParam::RootMidi => self.move_root(value.round() as u8),
         }
     }
 
@@ -1246,148 +1186,49 @@ impl RackZone {
         Some(cable_amount_spec(target, cable.to_port))
     }
 
-    pub fn set_low_midi(&mut self, midi: u8) {
-        self.low_midi = midi.min(127);
-        if self.low_midi > self.high_midi {
-            self.high_midi = self.low_midi;
-        }
-    }
-
-    pub fn set_high_midi(&mut self, midi: u8) {
-        self.high_midi = midi.min(127);
-        if self.high_midi < self.low_midi {
-            self.low_midi = self.high_midi;
-        }
-    }
-
-    pub fn set_root_midi(&mut self, midi: u8) {
-        let clamped = midi.min(127);
-        let delta = i16::from(clamped) - i16::from(self.root_midi);
-        self.root_midi = clamped;
-        if delta != 0 {
-            for m in &mut self.modules {
-                if let ModuleKind::Sampler(smp) = &mut m.kind {
-                    smp.params.root_midi =
-                        (i16::from(smp.params.root_midi) + delta).clamp(0, 127) as u8;
+    /// Moves the zone's root to `key`, no further than the top key, and the root of
+    /// every sampler in it by as much, so that each sample still sounds at the pitch
+    /// it did against the zone.
+    pub fn move_root(&mut self, key: u8) {
+        let key = key.min(TOP_KEY);
+        let by = i16::from(key) - i16::from(self.root_midi);
+        self.root_midi = key;
+        if by != 0 {
+            for module in &mut self.modules {
+                if let ModuleKind::Sampler(sampler) = &mut module.kind {
+                    let moved = i16::from(sampler.params.root_midi) + by;
+                    sampler.params.root_midi = moved.clamp(0, i16::from(TOP_KEY)) as u8;
                 }
             }
         }
     }
 
-    pub fn set_midi_bounds(&mut self, low: u8, high: u8, root: Option<u8>) {
-        let a = low.min(127);
-        let b = high.min(127);
-        self.low_midi = a.min(b);
-        self.high_midi = a.max(b);
-        if let Some(r) = root {
-            self.set_root_midi(r);
-        }
+    /// Has the zone answer to `keys`.
+    pub fn set_keys(&mut self, keys: KeyRange) {
+        self.keys = keys;
     }
 
-    /// Set validated MIDI key bounds, shifting sampler roots when `root` is `Some`.
-    pub fn try_set_midi_bounds(&mut self, low: u8, high: u8, root: Option<u8>) -> Result<()> {
-        Self::validate_midi_bounds(low, high, root)?;
-        self.low_midi = low;
-        self.high_midi = high;
-        if let Some(r) = root {
-            self.set_root_midi(r);
-        }
-        Ok(())
+    /// Has the zone answer to `velocities`.
+    pub fn set_velocities(&mut self, velocities: VelocityRange) {
+        self.velocities = velocities;
     }
 
-    /// Set validated MIDI key range and zone root directly without shifting sampler roots.
-    pub fn try_set_key_range(&mut self, low: u8, high: u8, root: u8) -> Result<()> {
-        Self::validate_midi_bounds(low, high, Some(root))?;
-        self.low_midi = low;
-        self.high_midi = high;
-        self.root_midi = root;
-        Ok(())
-    }
-
-    pub fn set_low_vel(&mut self, vel: f32) {
-        let v = cadence_dsp::math::sanitize_unit(vel);
-        self.low_vel = v;
-        if self.low_vel > self.high_vel {
-            self.high_vel = self.low_vel;
-        }
-    }
-
-    pub fn set_high_vel(&mut self, vel: f32) {
-        let v = if vel.is_finite() {
-            vel.clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        self.high_vel = v;
-        if self.high_vel < self.low_vel {
-            self.low_vel = self.high_vel;
-        }
-    }
-
-    pub fn set_vel_bounds(&mut self, low: f32, high: f32) {
-        let a = cadence_dsp::math::sanitize_unit(low);
-        let b = if high.is_finite() {
-            high.clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        self.low_vel = a.min(b);
-        self.high_vel = a.max(b);
-    }
-
-    pub fn try_set_vel_bounds(&mut self, low: f32, high: f32) -> Result<()> {
-        Self::validate_velocity_bounds(low, high)?;
-        self.low_vel = low;
-        self.high_vel = high;
-        Ok(())
-    }
-
-    pub fn set_choke_group(&mut self, group: Option<u8>) -> Result<()> {
-        if let Some(g) = group {
-            ensure!(
-                (1..=MAX_CHOKE_GROUPS).contains(&g),
-                "Choke group must be within 1..={MAX_CHOKE_GROUPS}"
-            );
-        }
+    /// Puts the zone in a choke group, or in none.
+    pub fn set_choke_group(&mut self, group: Option<ChokeGroup>) {
         self.choke_group = group;
-        Ok(())
     }
 
-    #[inline]
-    pub fn matches(&self, midi: u8, velocity: f32) -> bool {
-        if !velocity.is_finite() || midi < self.low_midi || midi > self.high_midi {
-            return false;
-        }
-        let v = velocity.clamp(0.0, 1.0);
-        if (self.high_vel - self.low_vel).abs() <= 1e-6 {
-            return (v - self.low_vel).abs() <= 1e-5;
-        }
-        let above_low = v >= self.low_vel;
-        let below_high = if self.high_vel >= 1.0 - 1e-5 {
-            v <= 1.0
-        } else {
-            v < self.high_vel
-        };
-        above_low && below_high
+    /// Whether a note on `key` struck at `velocity` plays this zone.
+    pub fn matches(&self, key: u8, velocity: f32) -> bool {
+        self.keys.contains(key) && self.velocities.contains(velocity)
     }
 
     pub fn validate(&self) -> Result<()> {
-        Self::validate_midi_bounds(self.low_midi, self.high_midi, Some(self.root_midi))
-            .with_context(|| format!("Invalid note range for zone '{}'", self.name))?;
-        Self::validate_velocity_bounds(self.low_vel, self.high_vel)
-            .with_context(|| format!("Invalid velocity range for zone '{}'", self.name))?;
-        for param in [ZoneParam::Gain, ZoneParam::Pan] {
+        for param in [ZoneParam::Gain, ZoneParam::Pan, ZoneParam::RootMidi] {
             param
                 .spec()
                 .check(self.param(param))
                 .with_context(|| format!("Zone '{}' {}", self.name, param.label()))?;
-        }
-        if let Some(group) = self.choke_group {
-            ensure!(
-                (1..=MAX_CHOKE_GROUPS).contains(&group),
-                "Zone '{}' choke_group must be within 1..={MAX_CHOKE_GROUPS}",
-                self.name
-            );
         }
         self.voice
             .validate()
@@ -1897,17 +1738,13 @@ impl RackPatch {
     /// A multisample spreads its zones over key ranges and is played by pitch, so it is not
     /// a kit.
     pub fn is_kit(&self) -> bool {
-        (self.zones.len() > 1
-            && self
-                .zones
-                .iter()
-                .all(|zone| zone.low_midi == zone.high_midi))
+        (self.zones.len() > 1 && self.zones.iter().all(|zone| zone.keys.is_one_key()))
             || (self.kit_name.is_some() && self.zones.len() == 1)
     }
 
     /// The lowest key any zone answers, the first pad of a kit.
     pub fn lowest_key(&self) -> Option<u8> {
-        self.zones.iter().map(|zone| zone.low_midi).min()
+        self.zones.iter().map(|zone| zone.keys.low()).min()
     }
 
     pub fn zone(&self, zone_id: ZoneId) -> Option<&RackZone> {
@@ -2312,20 +2149,21 @@ impl RackPatch {
             );
             if any_pitched && !entry.has_inst_key_bounds && !unique_roots.is_empty() {
                 if let Ok(r_idx) = unique_roots.binary_search(&entry.root_midi) {
-                    let lo = if r_idx == 0 {
-                        0
-                    } else {
-                        ((u16::from(unique_roots[r_idx - 1]) + u16::from(unique_roots[r_idx])) / 2
-                            + 1)
-                        .min(127) as u8
+                    // Each root takes the keys out to halfway toward its neighbours.
+                    let halfway = |a: u8, b: u8| ((u16::from(a) + u16::from(b)) / 2) as u8;
+                    let low = match r_idx.checked_sub(1) {
+                        Some(below) => halfway(unique_roots[below], entry.root_midi) + 1,
+                        None => 0,
                     };
-                    let hi = if r_idx + 1 == unique_roots.len() {
-                        127
-                    } else {
-                        ((u16::from(unique_roots[r_idx]) + u16::from(unique_roots[r_idx + 1])) / 2)
-                            .min(127) as u8
+                    let high = match unique_roots.get(r_idx + 1) {
+                        Some(&above) => halfway(entry.root_midi, above),
+                        None => TOP_KEY,
                     };
-                    zone.set_midi_bounds(lo, hi, Some(entry.root_midi));
+                    zone.set_keys(
+                        KeyRange::nearest(entry.root_midi)
+                            .with_low(low)
+                            .with_high(high),
+                    );
                 }
             }
             zones.push(zone);
@@ -2352,7 +2190,7 @@ impl RackPatch {
         source_name: &str,
         source: &SamplerModule,
         frames: usize,
-        choke_group: Option<u8>,
+        choke_group: Option<ChokeGroup>,
     ) -> Result<Self> {
         ensure!(
             source.path.is_some() && frames > 0,
@@ -2360,7 +2198,6 @@ impl RackPatch {
         );
         let regions = source.kit_markers(frames)?;
         let pad_count = regions.clone().count();
-        let choke = choke_group.map(|g| g.clamp(1, MAX_CHOKE_GROUPS));
         let mut ids = ZoneIds::default();
         let mut used_names: Vec<PartName> = Vec::with_capacity(pad_count);
         let mut zones = Vec::with_capacity(pad_count);
@@ -2373,15 +2210,15 @@ impl RackPatch {
                 ..
             } = marker;
             let zone_id = ids.allocate()?;
-            let midi = (36usize + i).min(127) as u8;
+            let keys = KeyRange::nearest((36 + i).min(usize::from(TOP_KEY)) as u8);
+            let midi = keys.low();
             let fallback = PartName::new(&format!("Slice {:02}", i + 1))?;
             let zone_name = unique_zone_name(label.unwrap_or(""), fallback, &mut used_names);
 
             let mut zone = RackZone::blank_sample(zone_id, zone_name);
-            zone.low_midi = midi;
-            zone.high_midi = midi;
+            zone.keys = keys;
             zone.root_midi = midi;
-            zone.choke_group = choke;
+            zone.choke_group = choke_group;
             zone.voice.pitch_tracking = PitchTracking::Fixed;
             if let Some(ModuleKind::Sampler(smp)) = zone.modules.first_mut().map(|m| &mut m.kind) {
                 smp.path = source.path.clone();
@@ -2477,8 +2314,7 @@ mod tests {
 
     fn pad_zone(id: ZoneId, name: PartName, midi: u8) -> RackZone {
         let mut zone = RackZone::blank_sample(id, name);
-        zone.low_midi = midi;
-        zone.high_midi = midi;
+        zone.keys = KeyRange::only(midi).unwrap();
         zone.root_midi = midi;
         zone
     }
@@ -2523,12 +2359,10 @@ mod tests {
 
         // Multi-zone pitched multisample spans key ranges -> never treated as a fixed-key kit.
         let mut low = RackZone::blank_sample(z!(1), name!("Low"));
-        low.low_midi = 0;
-        low.high_midi = 59;
+        low.keys = KeyRange::new(0, 59).unwrap();
         low.root_midi = 48;
         let mut high = RackZone::blank_sample(z!(2), name!("High"));
-        high.low_midi = 60;
-        high.high_midi = 127;
+        high.keys = KeyRange::new(60, 127).unwrap();
         high.root_midi = 72;
         let multisample = RackPatch {
             kit_name: Some(name!("Grand Piano")),

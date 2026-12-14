@@ -54,7 +54,7 @@ impl RackPreset {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::instrument::RackZone;
+    use crate::instrument::{KeyRange, RackZone};
     use cadence_id::id;
 
     fn preset(name: &'static str, category: Option<&'static str>, patch: RackPatch) -> RackPreset {
@@ -80,10 +80,10 @@ mod tests {
         let mut multisample = RackPatch::default_sampler();
         let mut low = multisample.first_zone().clone().with_id(id!(ZoneId(1)));
         low.set_name(name!("Low"));
-        low.set_midi_bounds(24, 59, None);
+        low.set_keys(KeyRange::new(24, 59).unwrap());
         let mut high = multisample.first_zone().clone().with_id(id!(ZoneId(2)));
         high.set_name(name!("High"));
-        high.set_midi_bounds(60, 96, None);
+        high.set_keys(KeyRange::new(60, 96).unwrap());
         multisample.replace_zones(vec![low, high]).unwrap();
         multisample.set_kit_name(None);
         assert!(!preset("Grand Piano", Some("Keys"), multisample).is_kit());
