@@ -61,10 +61,12 @@ impl<'a> Walk<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{curve, node, song};
+    use crate::fixture::{curve, instance, instance_id, node, section, section_id, song};
     use cadence_id::id;
+    use cadence_model::address::Target;
     use cadence_model::arrangement::section::{Instance, Section};
     use cadence_model::arrangement::Edit as Arrange;
+    use cadence_model::macros::{Binding, Edit as Turn, Macro, MacroSlot};
     use cadence_model::material::kind::ValueUnit;
     use cadence_model::modulation::{Edit as Modulate, Modulation};
     use cadence_model::project::{Edit, Project};
@@ -142,5 +144,125 @@ mod tests {
         assert_eq!(feel(&song), [0, 0]);
         assert_eq!(feel(&whole), [10, 10]);
         assert_eq!(feel(&shared), [10, 20]);
+    }
+
+    const SONG_TEMPO: Address = Address::Song(ConductorParam::Tempo);
+    const SONG_FEEL: Address = Address::Song(ConductorParam::Feel);
+
+    /// Where along its dial a conductor setting is at a value.
+    fn along(param: ConductorParam, value: f32) -> f32 {
+        param.spec().normalize(value)
+    }
+
+    /// A song at 120 with a feel of 0.18, and a section over each of its first three
+    /// bars: a verse that sets nothing, a chorus at 128 played straight, and the
+    /// chorus again, where that instance sets 134 and a feel of 0.08. The fourth bar
+    /// is the song's alone.
+    fn three_bars_of_sections() -> Project {
+        let chorus = SettingsRef::Section(section_id(2));
+        let again = SettingsRef::Instance(instance_id(3));
+        let (tempo, feel) = (ConductorParam::Tempo, ConductorParam::Feel);
+        let edits = [
+            Edit::set(SONG_TEMPO, 120.0),
+            Edit::set(SONG_FEEL, 0.18),
+            section(1, 16),
+            instance(1, 1, 0),
+            section(2, 16),
+            instance(2, 2, 16),
+            instance(3, 2, 32),
+            Edit::set(set_at(chorus, tempo), 128.0),
+            Edit::set(set_at(chorus, feel), 0.0),
+            Edit::set(set_at(again, tempo), 134.0),
+            Edit::set(set_at(again, feel), 0.08),
+        ];
+        song([]).edited(edits).unwrap()
+    }
+
+    /// The same with a macro turned all the way, which has the song's tempo at 140
+    /// and its feel at 0.3.
+    fn turned(project: &Project) -> Project {
+        let slot = MacroSlot::new(1).unwrap();
+        let (tempo, feel) = (ConductorParam::Tempo, ConductorParam::Feel);
+        let faster = Binding::new(SONG_TEMPO.into(), along(tempo, 110.0), along(tempo, 140.0));
+        let later = Binding::new(SONG_FEEL.into(), 0.0, along(feel, 0.3));
+        let edits = [
+            Turn::Add {
+                slot,
+                held: Macro::new(name!("Drive")),
+            },
+            Turn::Bind {
+                slot,
+                binding: faster.unwrap(),
+            },
+            Turn::Bind {
+                slot,
+                binding: later.unwrap(),
+            },
+            Turn::Turn { slot, value: 1.0 },
+        ];
+        project.edited(edits.map(Edit::Macros)).unwrap()
+    }
+
+    /// The same with a modulation that has the song's tempo at 100.
+    fn modulated(project: &Project) -> Project {
+        let slower = along(ConductorParam::Tempo, 100.0);
+        let slower = curve(ValueUnit::Normalized, ValueMode::Hold, 16, &[(0, slower)]);
+        let moving = Modulation {
+            id: id!(ModulationId(1)),
+            name: name!("Drag"),
+            target: SONG_TEMPO.into(),
+            node: id!(NodeId(1)),
+        };
+        let edits = [node(1, slower), Edit::Modulations(Modulate::Add(moving))];
+        project.edited(edits).unwrap()
+    }
+
+    /// The tempo, to a tenth of a beat a minute, and the conductor's feel, in
+    /// thousandths of a step, at the first step of each of the song's first four
+    /// bars.
+    fn by_bar(project: &Project, held: &[(Target, f32)]) -> ([f64; 4], [i32; 4]) {
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::holding(project.parts(), &grooves, held);
+        let bars = [0, 16, 32, 48];
+        let tempos = bars.map(|step| (walk.tempo(step).as_f64() * 10.0).round() / 10.0);
+        let feels = bars.map(|step| {
+            let scope = walk.parts.scope_at(step);
+            let feel = walk.conducted_feel(&scope, Moment::Step(step));
+            (feel * 1000.0).round() as i32
+        });
+        (tempos, feels)
+    }
+
+    #[test]
+    fn a_macro_on_the_songs_tempo_and_feel_is_heard_where_no_section_sets_one() {
+        let written = three_bars_of_sections();
+        let (tempos, feels) = by_bar(&written, &[]);
+        assert_eq!(tempos, [120.0, 128.0, 134.0, 120.0]);
+        assert_eq!(feels, [180, 0, 80, 180]);
+        // The verse sets nothing and takes what the macro has the song at. The chorus
+        // keeps what is written for it, and its second instance what that sets.
+        let (tempos, feels) = by_bar(&turned(&written), &[]);
+        assert_eq!(tempos, [140.0, 128.0, 134.0, 140.0]);
+        assert_eq!(feels, [300, 0, 80, 300]);
+    }
+
+    #[test]
+    fn a_modulation_of_the_songs_tempo_is_heard_where_no_section_sets_one() {
+        let moved = modulated(&turned(&three_bars_of_sections()));
+        let (tempos, feels) = by_bar(&moved, &[]);
+        assert_eq!(tempos, [100.0, 128.0, 134.0, 100.0]);
+        assert_eq!(feels, [300, 0, 80, 300]);
+    }
+
+    #[test]
+    fn a_hand_on_the_songs_tempo_and_feel_is_heard_where_no_section_sets_one() {
+        let moved = modulated(&turned(&three_bars_of_sections()));
+        let held = [
+            (SONG_TEMPO.into(), along(ConductorParam::Tempo, 150.0)),
+            (SONG_FEEL.into(), along(ConductorParam::Feel, 0.4)),
+        ];
+        let (tempos, feels) = by_bar(&moved, &held);
+        assert_eq!(tempos, [150.0, 128.0, 134.0, 150.0]);
+        assert_eq!(feels, [400, 0, 80, 400]);
     }
 }

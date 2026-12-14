@@ -189,17 +189,29 @@ impl<'a> Walk<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{band, degree, held_for, item, item_id, n, notes, LANE, RACK};
-    use cadence_id::id;
-    use cadence_model::address::Address;
-    use cadence_model::arrangement::context::ConductorParam;
-    use cadence_model::arrangement::item::Play;
+    use crate::fixture::{
+        band, band_on, curve, degree, held_for, item, item_id, n, notes, rhythm, stage, LANE, RACK,
+    };
+    use cadence_id::{id, SectionId};
+    use cadence_model::address::{Address, Target};
+    use cadence_model::arrangement::context::{ConductorParam, VoiceParam};
+    use cadence_model::arrangement::item::{Item, Play, What};
     use cadence_model::arrangement::param::ContextParam;
     use cadence_model::arrangement::section::{Instance, Section, SettingsRef};
-    use cadence_model::arrangement::Edit as Arrange;
+    use cadence_model::arrangement::{Edit as Arrange, SheetRef};
+    use cadence_model::controls::{Stage, Why};
+    use cadence_model::material::kind::ValueUnit;
+    use cadence_model::material::node::Body;
+    use cadence_model::material::transform::{ControlName, NodeParam, Transform};
     use cadence_model::project::{Edit, Project};
+    use cadence_music::curve::ValueMode;
+    use cadence_music::note::{Note, Tone, Tones, Velocity};
+    use cadence_music::pitch::Pitch;
     use cadence_notation::name;
+    use cadence_playback::score::Lock;
+    use cadence_sound::control::MAX_NOTE_CONTROLS;
     use cadence_sound::filter_grooves::GrooveBank;
+    use cadence_sound::instrument::Instrument;
 
     fn compiled(project: &Project, flags: &LiveFlags) -> Score {
         let grooves = GrooveBank::empty();
@@ -325,5 +337,285 @@ mod tests {
         let at = |slot| score.tempo().at(slot).as_f64();
         assert_eq!([at(3), at(4), at(7), at(8)], [120.0, 90.0, 90.0, 120.0]);
         assert_eq!(score.tempo().base().as_f64(), 120.0);
+    }
+
+    fn compiled_holding(project: &Project, held: &[(Target, f32)]) -> Score {
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::holding(project.parts(), &grooves, held);
+        walk.song(&LiveFlags::default()).expect("the song compiles")
+    }
+
+    /// The pitch of the one note of each step of a stretch of the song.
+    fn pitches(score: &Score, steps: Range<usize>) -> Vec<u8> {
+        let pitch = |slot| {
+            let [event] = score.events_in(slot) else {
+                panic!("one note in step {slot}");
+            };
+            event.tones().lead().pitch.get()
+        };
+        steps.map(pitch).collect()
+    }
+
+    #[test]
+    fn an_item_that_starts_before_its_instance_reads_its_node_round_from_below_its_first_step() {
+        let written = [1, 2, 3, 4, 5].map(degree);
+        let written: Vec<_> = (0..).zip(written).collect();
+        // A curve of three steps that makes the second, fourth and sixth degrees.
+        let points = [(0, 1.0), (1, 3.0), (2, 5.0)];
+        let made = Transform::NotesFromValues {
+            degree_offset: 0,
+            velocity: Velocity::DEFAULT,
+            gate: NoteGate::new(0.4).unwrap(),
+        };
+        let nodes = [
+            (1, notes(5, &written)),
+            (2, rhythm("xxxx")),
+            (3, curve(ValueUnit::Degrees, ValueMode::Hold, 3, &points)),
+            (4, stage(made, 3, &[2])),
+        ];
+        let band = band(nodes);
+        // An item of a section that begins at step 16: it starts three steps before
+        // the instance and reads its node two steps behind the section's clock.
+        let section = id!(SectionId(1));
+        let sounded = |node| {
+            let play = Play {
+                offset: -2,
+                ..Play::in_section(n(node))
+            };
+            let item = Item::new(item_id(1), LANE, -3, 7, What::Play(play)).unwrap();
+            let edits = [
+                Arrange::AddSection(Section::new(section, name!("Verse"), 16)),
+                Arrange::AddInstance(Instance::new(id!(InstanceId(1)), section, 16)),
+                Arrange::AddItem {
+                    at: SheetRef::Section(section),
+                    item,
+                },
+            ];
+            let project = band.edited(edits.map(Edit::Arrangement));
+            let score = compiled(&project.unwrap(), &LiveFlags::default());
+            assert_eq!(events(&score), 7);
+            pitches(&score, 13..20)
+        };
+        // At step 13 of the song the node is five steps before its first: a node of
+        // five steps is at its first step there, and one of three at its second.
+        assert_eq!(sounded(1), [60, 62, 64, 65, 67, 60, 62]);
+        assert_eq!(sounded(4), [65, 69, 62, 65, 69, 62, 65]);
+    }
+
+    #[test]
+    fn a_hand_on_a_stage_that_scales_velocity_is_heard_and_stops_at_full_velocity() {
+        let tone = |number, velocity| Tone {
+            pitch: Pitch::degree(number),
+            velocity: Velocity::new(velocity).unwrap(),
+            gate: NoteGate::new(1.0).unwrap(),
+        };
+        let chord = Note {
+            tones: Tones::new(&[tone(1, 0.8), tone(3, 0.6)]).unwrap(),
+            ..degree(1)
+        };
+        let nodes = [
+            (1, notes(4, &[(0, chord), (1, held_for(2, 1.0))])),
+            (2, stage(Transform::Velocity { scale: 0.5 }, 1, &[])),
+        ];
+        let project = band(nodes).edited([item(1, Play::of(n(2)), 0, 4)]);
+        let project = project.unwrap();
+        let scale = Address::Node {
+            node: n(2),
+            param: NodeParam::Velocity,
+        };
+        // How hard each tone of the first step is played, in thousandths.
+        let struck = |held: &[(Target, f32)]| {
+            let score = compiled_holding(&project, held);
+            let [event] = score.events_in(0) else {
+                panic!("one note in the first step");
+            };
+            let thousandths = |tone: &Tone<_>| (tone.velocity.as_f32() * 1000.0).round() as u32;
+            event.tones().iter().map(thousandths).collect::<Vec<_>>()
+        };
+        assert_eq!(struck(&[]), [400, 300]);
+        // Half as hard again, the first tone would be past as hard as a tone is played.
+        let half_again = NodeParam::Velocity.spec().normalize(1.5);
+        assert_eq!(struck(&[(scale.into(), half_again)]), [1000, 900]);
+    }
+
+    const FAST: SectionId = id!(SectionId(1));
+
+    /// Two bars at 120 to the minute, the second of them a section at 130: a soft
+    /// first degree on every step, through a stage that transposes it by nothing.
+    fn two_bars() -> Project {
+        let soft = Note::new(Tone {
+            velocity: Velocity::new(0.5).unwrap(),
+            ..degree(1).tones.lead()
+        });
+        let nodes = [
+            (1, notes(2, &[(0, soft), (1, soft)])),
+            (2, stage(Transform::Transpose { semitones: 0 }, 1, &[])),
+        ];
+        let tempo = ContextParam::Conductor {
+            at: SettingsRef::Section(FAST),
+            param: ConductorParam::Tempo,
+        };
+        let edits = [
+            Edit::set(Address::Song(ConductorParam::Tempo), 120.0),
+            item(1, Play::of(n(2)), 0, 32),
+            Arrange::AddSection(Section::new(FAST, name!("Fast"), 16)).into(),
+            Arrange::AddInstance(Instance::new(id!(InstanceId(1)), FAST, 16)).into(),
+            Edit::set(tempo.into(), 130.0),
+        ];
+        band(nodes).edited(edits).unwrap()
+    }
+
+    /// What two bars sound with hands on them: the pitch of the note of the second
+    /// step, how hard it is played and how late in its step in thousandths, and the
+    /// tempo of each bar in tenths of a beat a minute.
+    fn second_step(held: &[(Target, f32)]) -> ((u8, u32, u32), [u32; 2]) {
+        let score = compiled_holding(&two_bars(), held);
+        let [event] = score.events_in(1) else {
+            panic!("one note in the second step");
+        };
+        let lead = event.tones().lead();
+        let thousandths = |value: f32| (value * 1000.0).round() as u32;
+        let note = (
+            lead.pitch.get(),
+            thousandths(lead.velocity.as_f32()),
+            thousandths(event.offset().get()),
+        );
+        let tempo = |slot| (score.tempo().at(slot).as_f64() * 10.0).round() as u32;
+        (note, [tempo(0), tempo(16)])
+    }
+
+    /// A hand that has a parameter of the two bars at a value.
+    fn hand(address: Address, value: f32) -> (Target, f32) {
+        let grooves = GrooveBank::empty();
+        let project = two_bars();
+        let spec = project.parts().spec(address, &grooves);
+        let spec = spec.expect("a parameter of the two bars");
+        (address.into(), spec.normalize(value))
+    }
+
+    fn an_octave_up() -> (Target, f32) {
+        let transpose = Address::Node {
+            node: n(2),
+            param: NodeParam::Transpose,
+        };
+        hand(transpose, 12.0)
+    }
+
+    fn half_as_hard_again() -> (Target, f32) {
+        let dynamics = ContextParam::Lane {
+            lane: LANE,
+            param: VoiceParam::Dynamics,
+        };
+        hand(dynamics.into(), 1.5)
+    }
+
+    fn swung() -> (Target, f32) {
+        hand(Address::Song(ConductorParam::Feel), 0.22)
+    }
+
+    fn faster() -> (Target, f32) {
+        let tempo = ContextParam::Conductor {
+            at: SettingsRef::Section(FAST),
+            param: ConductorParam::Tempo,
+        };
+        hand(tempo.into(), 150.0)
+    }
+
+    #[test]
+    fn with_no_hand_on_it_a_song_sounds_what_is_written() {
+        assert_eq!(second_step(&[]), ((60, 500, 0), [1200, 1300]));
+    }
+
+    #[test]
+    fn a_hand_on_the_transposition_of_a_stage_is_heard_in_the_song() {
+        assert_eq!(second_step(&[an_octave_up()]), ((72, 500, 0), [1200, 1300]));
+    }
+
+    #[test]
+    fn a_hand_on_the_dynamics_of_a_lane_is_heard_in_the_song() {
+        assert_eq!(
+            second_step(&[half_as_hard_again()]),
+            ((60, 750, 0), [1200, 1300])
+        );
+    }
+
+    #[test]
+    fn a_hand_on_the_feel_of_the_song_plays_every_second_step_late() {
+        assert_eq!(second_step(&[swung()]), ((60, 500, 220), [1200, 1300]));
+    }
+
+    #[test]
+    fn a_hand_on_the_tempo_of_a_section_is_the_tempo_over_its_instance() {
+        assert_eq!(second_step(&[faster()]), ((60, 500, 0), [1200, 1500]));
+    }
+
+    #[test]
+    fn hands_on_a_stage_a_lane_the_feel_and_a_tempo_are_heard_together() {
+        let held = [an_octave_up(), half_as_hard_again(), swung(), faster()];
+        assert_eq!(second_step(&held), ((72, 750, 220), [1200, 1500]));
+    }
+
+    #[test]
+    fn a_note_through_one_control_stage_too_many_holds_the_sixteen_nearest_its_lane() {
+        let names = [
+            "cutoff",
+            "pan",
+            "gain",
+            "resonance",
+            "decay",
+            "attack",
+            "sustain",
+            "release",
+            "drive",
+            "detune",
+            "glide",
+            "tune",
+            "fine",
+            "keytrack",
+            "pw",
+            "c1",
+            "c2",
+        ];
+        assert_eq!(names.len(), MAX_NOTE_CONTROLS + 1);
+        // Each stage holds the control it names at half, and reads the stage before
+        // it: the first reads the notes, and the last is the one the lane plays.
+        let locking = |name: &str, main| {
+            let target = ControlName::new(name).unwrap();
+            stage(Transform::Control { target }, main, &[2])
+        };
+        let (first, last) = (10, 10 + names.len() as u64 - 1);
+        let mains = std::iter::once(1).chain(first..);
+        let stages = names.iter().zip(first..).zip(mains);
+        let stages = stages.map(|((name, number), main)| (number, locking(name, main)));
+        let half = curve(ValueUnit::Normalized, ValueMode::Hold, 4, &[(0, 0.5)]);
+        let nodes: Vec<(u64, Body)> = [(1, notes(1, &[(0, degree(1))])), (2, half)]
+            .into_iter()
+            .chain(stages)
+            .collect();
+        let project = band_on(Instrument::default_synth(), nodes);
+        let project = project.edited([item(1, Play::of(n(last)), 0, 4)]);
+        let project = project.expect("a song with a stage too many is still a song");
+
+        // The stage farthest from the lane is the one too many.
+        let farthest = Stage {
+            lane: LANE,
+            rack: RACK,
+            node: n(first),
+        };
+        let controls = project.parts().note_controls();
+        assert_eq!(controls.faults(), [(farthest, Why::TooMany)]);
+
+        let instrument = Instrument::default_synth();
+        let held = |name: &&str| Lock::new(instrument.note_control(name).unwrap(), 0.5);
+        let nearest: Vec<Lock> = names[1..].iter().map(held).collect();
+        assert_eq!(nearest.len(), MAX_NOTE_CONTROLS);
+        let score = compiled(&project, &LiveFlags::default());
+        assert_eq!(events(&score), 4);
+        for slot in 0..4 {
+            let [event] = score.events_in(slot) else {
+                panic!("one note in step {slot}");
+            };
+            assert_eq!(score.locks(event), nearest, "step {slot}");
+        }
     }
 }

@@ -9,7 +9,7 @@
 use crate::clock;
 use crate::notes::Sounding;
 use crate::trail::{Seen, Trail};
-use cadence_id::{InstanceId, NodeId, RackId};
+use cadence_id::{InstanceId, ItemId, NodeId, RackId};
 use cadence_model::address::Target;
 use cadence_model::arrangement::laid::Laid;
 use cadence_model::material::node::Body;
@@ -101,9 +101,46 @@ impl<'a> Seat<'a> {
     }
 }
 
-/// What a memo of a stream is kept under: the node, its step, and everything about
-/// the place that can change what is read.
-pub(crate) type Remembered = (NodeId, i64, Option<u64>, Option<InstanceId>, i32);
+/// Whose reading it is, as far as it decides the seat a step before and whether there
+/// is one: an item by which it is, where it lies and the step it first shows at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Reader {
+    Alone,
+    Song,
+    Item {
+        item: ItemId,
+        within: Option<InstanceId>,
+        from: u32,
+    },
+    Launch(NodeId),
+}
+
+impl Whose<'_> {
+    fn reader(&self) -> Reader {
+        match *self {
+            Self::Alone => Reader::Alone,
+            Self::Song => Reader::Song,
+            Self::Item { laid, from } => Reader::Item {
+                item: laid.item().id(),
+                within: laid.within().map(|placed| placed.instance.id),
+                from,
+            },
+            Self::Launch { node } => Reader::Launch(node),
+        }
+    }
+}
+
+/// What a memo of a stream is kept under: the node, its step, and everything about the
+/// seat that can change what is read there or carried into it from the step before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Remembered {
+    node: NodeId,
+    step: i64,
+    song_step: Option<u64>,
+    instance: Option<InstanceId>,
+    harmony: i32,
+    reader: Reader,
+}
 
 /// What a node yields, and what is particular to reading it.
 pub(crate) trait Yield<'a>: Sized {
@@ -522,21 +559,34 @@ impl<'a> Walk<'a> {
 }
 
 /// The key a stream read at a step in a seat is remembered under.
-pub(crate) fn remembered(id: NodeId, step: i64, seat: &Seat<'_>) -> Remembered {
+pub(crate) fn remembered(node: NodeId, step: i64, seat: &Seat<'_>) -> Remembered {
     let place = &seat.place;
-    (id, step, place.song_step, place.instance(), place.harmony)
+    Remembered {
+        node,
+        step,
+        song_step: place.song_step,
+        instance: place.instance(),
+        harmony: place.harmony,
+        reader: seat.whose.reader(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{curve, degree, n, notes, song, stage};
+    use crate::fixture::{
+        curve, degree, degrees, in_section, instance, key, n, notes, rhythm, section, song, stage,
+    };
+    use crate::stream::Hit;
     use cadence_id::id;
     use cadence_model::arrangement::section::{Instance, Section, Setting, SettingsRef};
     use cadence_model::arrangement::Edit as Arrange;
     use cadence_model::material::kind::ValueUnit;
     use cadence_model::project::Edit;
+    use cadence_model::song::Edit as Song;
     use cadence_music::curve::ValueMode;
+    use cadence_music::pitch::Pitch;
+    use cadence_music::scale::Scale;
     use cadence_notation::name;
 
     #[test]
@@ -618,5 +668,143 @@ mod tests {
         let second = walk.seat(Whose::Song, 1).unwrap();
         assert_eq!(walk.before(&first), None);
         assert_eq!(walk.before(&second), Some(first));
+    }
+
+    #[test]
+    fn a_node_read_at_two_steps_in_one_reading_gives_each_step_its_own() {
+        // A rhythm stacked on itself a step late.
+        let nodes = [
+            (1, rhythm("x...")),
+            (2, stage(Transform::Shift { steps: 1 }, 1, &[])),
+            (3, stage(Transform::Stack, 1, &[2])),
+        ];
+        let project = song(nodes);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        let mut struck = |step| walk.hits(n(3), step, &seat).unwrap().len();
+        assert_eq!([struck(0), struck(1), struck(2)], [1, 1, 0]);
+        // At its second step the stack reads the rhythm twice: there, where it rests,
+        // and a step earlier, where it is struck.
+        let (_, trail) = walk.traced(|walk| walk.hits(n(3), 1, &seat));
+        let rhythm = trail.iter().filter(|read| read.node == n(1));
+        let read: Vec<_> = rhythm.map(|read| (read.when, &read.yielded)).collect();
+        let (rest, hit) = (Seen::Hits(Vec::new()), Seen::Hits(vec![Hit::ON_THE_STEP]));
+        assert_eq!(read, [(1.0, &Ok(rest)), (0.0, &Ok(hit))]);
+    }
+
+    #[test]
+    fn notes_remembered_at_one_step_are_not_given_for_another() {
+        // Notes stacked on themselves a step late.
+        let nodes = [
+            (1, notes(4, &[(0, degree(1))])),
+            (2, stage(Transform::Shift { steps: 1 }, 1, &[])),
+            (3, stage(Transform::Stack, 1, &[2])),
+        ];
+        let project = song(nodes);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        let mut sounded = |step| {
+            let read = walk.notes(n(3), step, &seat).unwrap();
+            let pitch = |note: &Sounding<'_>| note.sounded().lead().pitch.get();
+            read.iter().map(pitch).collect::<Vec<_>>()
+        };
+        // Its second step reads the written notes at their second step, where there
+        // are none, and at their first. Both are remembered, each for its own step.
+        assert_eq!(sounded(1), [60]);
+        assert_eq!(sounded(0), [60]);
+        assert_eq!(sounded(2), [] as [u8; 0]);
+        let (_, trail) = walk.traced(|walk| {
+            walk.notes(n(3), 1, &seat).unwrap();
+            walk.notes(n(1), 1, &seat).unwrap().len()
+        });
+        let written = trail.iter().filter(|read| read.node == n(1));
+        let read: Vec<_> = written.map(|read| (read.when, read.recalled)).collect();
+        assert_eq!(read, [(1.0, false), (0.0, false), (1.0, true)]);
+    }
+
+    #[test]
+    fn a_mask_gated_by_the_notes_it_reads_two_steps_back_reads_each_at_its_own_step() {
+        let nodes = [
+            (1, notes(4, &[(0, degree(1)), (2, degree(3))])),
+            (2, stage(Transform::Shift { steps: 2 }, 1, &[])),
+            (3, stage(Transform::Mask, 2, &[1])),
+        ];
+        let project = song(nodes);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        // The gate is the note written at the first step, and what passes is the note
+        // written at the third, read two steps before the first.
+        let (read, trail) = walk.traced(|walk| walk.notes(n(3), 0, &seat));
+        let pitches = read.unwrap();
+        let pitches: Vec<_> = pitches.iter().map(|note| note.tones.lead().pitch).collect();
+        assert_eq!(pitches, [Pitch::degree(3)]);
+        let read = trail.iter().map(|read| {
+            let by = read.by.map(|by| trail[by].node.get());
+            (read.node.get(), by, read.when)
+        });
+        let expected = [
+            (3, None, 0.0),
+            (1, Some(3), 0.0),
+            (2, Some(3), 0.0),
+            (1, Some(2), -2.0),
+        ];
+        assert_eq!(read.collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn a_node_read_for_itself_is_not_moved_by_the_songs_harmony() {
+        // The song's harmony is three degrees up from its seventeenth step.
+        let nodes = [
+            (1, notes(1, &[(0, degree(1))])),
+            (2, degrees(32, &[(0, 0.0), (16, 3.0)])),
+        ];
+        let followed = Edit::Song(Song::Harmony(Some(n(2))));
+        let project = song(nodes).edited([followed]).unwrap();
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let mut written = |whose| {
+            let seat = walk.seat(whose, 16).unwrap();
+            let read = walk.notes(n(1), 16, &seat).unwrap();
+            (seat.place.harmony, read[0].tones.lead().pitch)
+        };
+        assert_eq!(written(Whose::Alone), (0, Pitch::degree(1)));
+        // Launched over the song at that step, the same node follows it.
+        let launched = Whose::Launch { node: n(1) };
+        assert_eq!(written(launched), (3, Pitch::degree(4)));
+    }
+
+    #[test]
+    fn a_node_read_for_itself_is_in_the_songs_key_where_an_instance_sets_another() {
+        // A song in D minor, and from its seventeenth step a section in G major whose
+        // harmony is four degrees up.
+        let nodes = [
+            (1, notes(1, &[(0, degree(1))])),
+            (2, degrees(16, &[(0, 1.0)])),
+            (3, degrees(16, &[(0, 4.0)])),
+        ];
+        let edits = [
+            Edit::Song(Song::Key(key(62, Scale::MINOR))),
+            Edit::Song(Song::Harmony(Some(n(2)))),
+            section(1, 16),
+            instance(1, 1, 16),
+            in_section(1, Setting::Key(Some(key(67, Scale::MAJOR)))),
+            in_section(1, Setting::Harmony(Some(n(3)))),
+        ];
+        let project = song(nodes).edited(edits).unwrap();
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let mut sounded = |whose| {
+            let seat = walk.seat(whose, 16).unwrap();
+            let read = walk.notes(n(1), 16, &seat).unwrap();
+            read[0].sounded().lead().pitch.get()
+        };
+        assert_eq!(sounded(Whose::Alone), 62);
+        // Read where the song is, it is in the section's key; launched there, it
+        // follows the section's harmony as well.
+        let launched = Whose::Launch { node: n(1) };
+        assert_eq!((sounded(Whose::Song), sounded(launched)), (67, 74));
     }
 }

@@ -369,8 +369,10 @@ impl<'a> Walk<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{at, band, curve, degree, n, notes, rhythm, song, stage, RACK};
-    use cadence_id::{id, ModulationId};
+    use crate::fixture::{
+        at, band, band_on, curve, degree, n, node, notes, rhythm, song, stage, RACK,
+    };
+    use cadence_id::{id, ModulationId, ZoneId};
     use cadence_model::arrangement::section::{Instance, Section, Setting, SettingsRef};
     use cadence_model::arrangement::Edit as Arrange;
     use cadence_model::macros::{Binding, Edit as Turn, Macro, MacroSlot};
@@ -513,6 +515,91 @@ mod tests {
         assert_eq!(fader.values()[3..5], [along(written), along(0.25)]);
         let scale = compiled.moving(MixerTarget::GainScale(StripRef::Master));
         assert_eq!(scale.map(Moving::values), Some(&[0.5; STEPS][..]));
+    }
+
+    #[test]
+    fn a_hand_on_a_strip_gain_a_modulation_moves_is_the_scale_at_every_step() {
+        let strip = StripRef::Rack(RACK);
+        let gain = Target::Param(Address::Mixer(MixerParam::Strip {
+            strip,
+            param: StripParam::Gain,
+        }));
+        let project = curved().edited([moving(1, gain, 1)]).unwrap();
+        let scaled = |held: &[(Target, f32)]| {
+            let compiled = sound(&project, held);
+            // The fader is where it was written, and is given no lane.
+            assert_eq!(compiled.mixed().len(), 1);
+            let scale = compiled.moving(MixerTarget::GainScale(strip));
+            scale.expect("a lane scaling the strip").values().to_vec()
+        };
+        // The curve rises over four steps and falls back over the next four.
+        assert_eq!(scaled(&[]), [0.0, 0.25, 0.5, 0.75, 1.0, 0.75, 0.5, 0.25]);
+        assert_eq!(scaled(&[(gain, 0.25)]), [0.25; STEPS]);
+    }
+
+    #[test]
+    fn a_curve_made_of_a_ramp_by_stages_moves_as_the_ramp_does() {
+        let cutoff = on_rack(RackParam::Cutoff);
+        let later = node(3, stage(Transform::Shift { steps: 4 }, 1, &[]));
+        let backwards = node(4, stage(Transform::Reverse, 3, &[]));
+        let edits = [later, backwards, moving(1, cutoff.into(), 4)];
+        let project = curved().edited(edits).unwrap();
+        let compiled = sound(&project, &[]);
+        let [lane] = compiled.params() else {
+            panic!("one lane, for the cutoff");
+        };
+        assert_eq!(lane.moving.mode(), ValueMode::Ramp);
+        // Four steps on, the ramp falls and then rises; backwards from its last step
+        // it does the same a step sooner.
+        let values = [0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75, 1.0];
+        assert_eq!(lane.moving.values(), values);
+        // A filter that follows it opens smoothly, as it does for the ramp itself.
+        let (resolution, steps, smooth) = followed(&project, 4);
+        assert_eq!((resolution, smooth), (16, true));
+        assert_eq!(steps, [95, 64, 32, 0, 32, 64, 95, 127]);
+        assert!(followed(&project, 1).2);
+    }
+
+    #[test]
+    fn a_macro_at_rest_on_the_amount_of_a_cable_is_written_into_the_compiled_cable() {
+        // The cable from the filter envelope to the filter's cutoff, which is written
+        // at nothing and reaches six octaves either way.
+        let cable = id!(CableId(5));
+        let amount = InstrumentParam::Cable {
+            zone: ZoneId::FIRST,
+            cable,
+        };
+        let address = Address::Instrument {
+            rack: RACK,
+            param: amount,
+        };
+        let slot = MacroSlot::new(1).unwrap();
+        let turned = [
+            Turn::Add {
+                slot,
+                held: Macro::new(name!("Sweep")),
+            },
+            Turn::Bind {
+                slot,
+                binding: Binding::new(address.into(), 0.5, 1.0).unwrap(),
+            },
+            Turn::Turn { slot, value: 0.75 },
+        ];
+        let written = band_on(Instrument::default_synth(), []);
+        let turned = written.edited(turned.map(Edit::Macros)).unwrap();
+        let wired = |project: &Project| {
+            let compiled = sound(project, &[]);
+            assert_eq!(compiled.params(), []);
+            let rack = compiled.slot_of(RACK).expect("the rack sounds");
+            let graph = compiled.graph(rack, ZoneId::FIRST).expect("its one zone");
+            let index = graph.cable_index_for_id(cable).expect("the cable");
+            let at_rest = compiled.mixer().instrument(RACK).unwrap();
+            (at_rest.param(amount), graph.cables()[index].amount)
+        };
+        assert_eq!(wired(&written), (Some(0.0), 0.0));
+        // Three quarters turned, the macro has the dial seven eighths along: four and
+        // a half octaves up.
+        assert_eq!(wired(&turned), (Some(4.5), 4.5));
     }
 
     #[test]

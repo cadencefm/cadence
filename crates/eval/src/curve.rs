@@ -168,6 +168,19 @@ mod tests {
     }
 
     #[test]
+    fn a_moving_curve_reversed_moves_round_its_end_and_reversed_twice_is_itself() {
+        let reverse = |main| stage(Transform::Reverse, main, &[]);
+        let points = [(0, 0.0), (3, 1.0)];
+        let ramp = curve(ValueUnit::Normalized, ValueMode::Ramp, 4, &points);
+        let project = song([(1, ramp), (2, reverse(1)), (3, reverse(2))]);
+        // The curve falls from its last point back to its first over its last step, and
+        // backwards that step is still half way down at its middle.
+        assert_eq!(read(&project, 2, &[0.0, 3.0, 3.5]), [1.0, 0.0, 0.5]);
+        let times = [0.0, 0.25, 1.5, 2.75, 3.5];
+        assert_eq!(read(&project, 3, &times), read(&project, 1, &times));
+    }
+
+    #[test]
     fn a_seeded_curve_holds_one_value_a_step_between_its_ends_and_degrees_are_whole() {
         let seeded = |unit, min, max| Body::SeededValues {
             unit,

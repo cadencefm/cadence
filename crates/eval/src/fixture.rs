@@ -3,9 +3,10 @@
 
 use crate::played::Played;
 use crate::walk::Walk;
-use cadence_id::{id, ItemId, LaneId, NodeId, RackId};
+use cadence_id::{id, InstanceId, ItemId, LaneId, NodeId, RackId, SectionId};
 use cadence_model::arrangement::item::{Item, Play, What};
 use cadence_model::arrangement::lane::Lane;
+use cadence_model::arrangement::section::{Instance, Section, SectionName, Setting, SettingsRef};
 use cadence_model::arrangement::{self, SheetRef};
 use cadence_model::material::kind::ValueUnit;
 use cadence_model::material::node::{Body, Node, NodeName};
@@ -110,7 +111,12 @@ pub fn stage(transform: Transform, main: u64, sides: &[u64]) -> Body {
 
 /// A song of these nodes with one lane, on a rack that plays notes.
 pub fn band(nodes: impl IntoIterator<Item = (u64, Body)>) -> Project {
-    let rack = Rack::playing(RACK, name!("Lead"), Instrument::demo_lead());
+    band_on(Instrument::demo_lead(), nodes)
+}
+
+/// A song of these nodes with one lane, on a rack that plays notes on `instrument`.
+pub fn band_on(instrument: Instrument, nodes: impl IntoIterator<Item = (u64, Body)>) -> Project {
+    let rack = Rack::playing(RACK, name!("Lead"), instrument);
     let lane = Lane::new(LANE, name!("Lead"), RACK);
     let edits = [
         mixer::Edit::AddRack(rack).into(),
@@ -138,18 +144,70 @@ pub fn item(number: u64, play: Play, start: u32, length: u32) -> Edit {
     arrangement::Edit::AddItem { at, item }.into()
 }
 
-/// What the band's lane sounds at a step of the song.
-pub fn heard(walk: &mut Walk<'_>, song_step: u32) -> Vec<Played> {
+/// What a lane sounds at a step of the song.
+pub fn heard_on(walk: &mut Walk<'_>, lane: LaneId, song_step: u32) -> Vec<Played> {
     let parts = walk.parts;
-    let lane = parts.arrangement.lane(LANE).expect("the lane of a band");
+    let held = parts.arrangement.lane(lane).expect("the lane is there");
     let lay = parts.lay();
-    let shows = |shown: &&_| {
-        let shown: &cadence_model::arrangement::laid::Shown<'_> = shown;
-        (shown.from..shown.until).contains(&song_step)
-    };
-    let shown = lay.lane(LANE).iter().find(shows);
+    let shown = lay.at(lane, song_step.into());
     shown.map_or_else(Vec::new, |shown| {
-        let played = walk.played(lane, shown, song_step);
+        let played = walk.played(held, shown, song_step);
         played.expect("the lane reads")
     })
+}
+
+/// What the band's lane sounds at a step of the song.
+pub fn heard(walk: &mut Walk<'_>, song_step: u32) -> Vec<Played> {
+    heard_on(walk, LANE, song_step)
+}
+
+/// The key a scale makes on a root, given as the number of its note.
+pub fn key(root: u8, scale: Scale) -> Key {
+    Key::new(MidiNote::nearest(i32::from(root)), scale)
+}
+
+/// A curve of degrees that holds each point until the next: what a harmony is.
+pub fn degrees(period: u32, points: &[(u32, f32)]) -> Body {
+    curve(ValueUnit::Degrees, ValueMode::Hold, period, points)
+}
+
+pub fn section_id(number: u64) -> SectionId {
+    SectionId::new(number).expect("a section of a test is numbered from one")
+}
+
+pub fn instance_id(number: u64) -> InstanceId {
+    InstanceId::new(number).expect("an instance of a test is numbered from one")
+}
+
+/// The edit that adds a section of so many steps, which sets nothing and plays nothing.
+pub fn section(number: u64, length: u32) -> Edit {
+    let name = SectionName::new(&format!("section {number}")).expect("a short name");
+    arrangement::Edit::AddSection(Section::new(section_id(number), name, length)).into()
+}
+
+/// The edit that places a section from a step of the song.
+pub fn instance(number: u64, section: u64, start: u32) -> Edit {
+    let instance = Instance::new(instance_id(number), section_id(section), start);
+    arrangement::Edit::AddInstance(instance).into()
+}
+
+/// The edit that has a section set something for every instance of it.
+pub fn in_section(number: u64, setting: Setting) -> Edit {
+    let at = SettingsRef::Section(section_id(number));
+    arrangement::Edit::Setting { at, setting }.into()
+}
+
+/// The edit that has one instance set something over what its section sets.
+pub fn in_instance(number: u64, setting: Setting) -> Edit {
+    let at = SettingsRef::Instance(instance_id(number));
+    arrangement::Edit::Setting { at, setting }.into()
+}
+
+/// The edit that writes an item for the band's lane on a section's sheet, from a step
+/// counted from the section's first: one before it is a pickup.
+pub fn section_item(section: u64, number: u64, play: Play, start: i32, length: u32) -> Edit {
+    let item = Item::new(item_id(number), LANE, start, length, What::Play(play));
+    let item = item.expect("an item a song could hold");
+    let at = SheetRef::Section(section_id(section));
+    arrangement::Edit::AddItem { at, item }.into()
 }

@@ -477,7 +477,9 @@ impl<'a> Walk<'a> {
         self.read(node, step, seat, 0)
     }
 
-    /// Forgets the notes read so far. Nothing read after is changed by it.
+    /// Forgets the notes read so far, so that no more are held than one stretch of
+    /// reading needs. Nothing read after is changed by it: what is remembered is kept
+    /// under everything that decides it.
     pub fn forget(&mut self) {
         self.notes.clear();
     }
@@ -518,6 +520,16 @@ mod tests {
         read.iter()
             .map(|note| note.tones.lead().gate.as_f32())
             .collect()
+    }
+
+    /// Where in one step each note of a node is struck, in ten-thousandths of the step.
+    fn struck_at(project: &Project, node: u64, step: i64) -> Vec<u32> {
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        let read = walk.notes(n(node), step, &seat).expect("the node reads");
+        let within = |note: &Sounding<'_>| (note.offset.get() * 10_000.0).round() as u32;
+        read.iter().map(within).collect()
     }
 
     /// The first degree of the fixture's key.
@@ -634,6 +646,64 @@ mod tests {
                 (2, 50, C + 4)
             ]
         );
+    }
+
+    #[test]
+    fn a_ratchet_carries_the_strike_it_pushes_past_the_step_of_a_swung_note() {
+        let base = notes(2, &[(1, held_for(5, 1.0))]);
+        let swung = stage(Transform::Swing { amount: 0.4 }, 1, &[]);
+        let ratchet = stage(Transform::Ratchet { count: 4 }, 2, &[]);
+        let project = song([(1, base), (2, swung), (3, ratchet)]);
+        // The swing plays the note four tenths late, and the ratchet strikes it every
+        // quarter of a step from there: the fourth strike is past the end of the step.
+        assert_eq!(struck_at(&project, 3, 1), [4_000, 6_500, 9_000]);
+        assert_eq!(struck_at(&project, 3, 2), [1_500]);
+        assert_eq!(
+            heard(&project, 3, 1..3),
+            [
+                (1, 40, C + 7),
+                (1, 65, C + 7),
+                (1, 90, C + 7),
+                (2, 15, C + 7)
+            ]
+        );
+    }
+
+    #[test]
+    fn notes_stretched_by_three_over_two_keep_their_spacing_reversed() {
+        let written = [1, 2, 3].map(|number| held_for(number, 0.5));
+        let written: Vec<_> = (0..).zip(written).collect();
+        let base = notes(3, &written);
+        let triplets = stage(Transform::TimeScale { num: 3, den: 2 }, 1, &[]);
+        let once = stage(Transform::Reverse, 2, &[]);
+        let twice = stage(Transform::Reverse, 3, &[]);
+        let project = song([(1, base), (2, triplets), (3, once), (4, twice)]);
+        // Three notes over two steps, two thirds of a step apart.
+        assert_eq!(
+            heard(&project, 2, 0..2),
+            [(0, 0, C), (0, 67, C + 2), (1, 33, C + 4)]
+        );
+        // Backwards they are as far apart, each mirrored about the step it was in.
+        assert_eq!(
+            heard(&project, 3, 0..2),
+            [(0, 33, C + 2), (1, 0, C), (1, 67, C + 4)]
+        );
+        let mut times = Vec::new();
+        for step in 0..2 {
+            let struck = struck_at(&project, 3, step);
+            times.extend(struck.iter().map(|within| step as u32 * 10_000 + within));
+        }
+        let apart: Vec<u32> = times.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert_eq!(apart, [6_667, 6_667]);
+        // Reversed twice they are where they were.
+        for step in 0..2 {
+            assert_eq!(
+                struck_at(&project, 4, step),
+                struck_at(&project, 2, step),
+                "step {step}"
+            );
+        }
+        assert_eq!(heard(&project, 4, 0..2), heard(&project, 2, 0..2));
     }
 
     #[test]
@@ -770,6 +840,61 @@ mod tests {
         };
         let project = song([(1, degrees), (2, rhythm("x.x.")), (3, stage(made, 1, &[2]))]);
         assert_eq!(heard(&project, 3, 0..4), [(0, 0, C), (2, 0, C + 4)]);
+    }
+
+    /// The stage that makes notes of a curve, each as hard as a note is by default and
+    /// held for so many steps.
+    fn made_of_a_curve(gate: f32) -> Transform {
+        Transform::NotesFromValues {
+            degree_offset: 0,
+            velocity: Velocity::DEFAULT,
+            gate: NoteGate::new(gate).unwrap(),
+        }
+    }
+
+    #[test]
+    fn notes_made_of_a_curve_are_struck_at_each_hit_of_a_rhythm_at_twice_the_pace() {
+        let degrees = crate::fixture::curve(ValueUnit::Degrees, ValueMode::Hold, 4, &[(0, 0.0)]);
+        let double = stage(Transform::TimeScale { num: 2, den: 1 }, 1, &[]);
+        let nodes = [
+            (1, rhythm("x")),
+            (2, double),
+            (3, degrees),
+            (4, stage(made_of_a_curve(0.5), 3, &[2])),
+        ];
+        let project = song(nodes);
+        // Two hits fall in each step, and each is a note where it falls.
+        assert_eq!(struck_at(&project, 4, 0), [0, 5_000]);
+        assert_eq!(heard(&project, 4, 0..1), [(0, 0, C), (0, 50, C)]);
+    }
+
+    #[test]
+    fn written_notes_and_notes_made_of_a_curve_come_round_before_their_first_step() {
+        let written = [1, 2, 3, 4, 5].map(degree);
+        let written: Vec<_> = (0..).zip(written).collect();
+        // A curve of three steps that makes the second, fourth and sixth degrees.
+        let points = [(0, 1.0), (1, 3.0), (2, 5.0)];
+        let degrees = crate::fixture::curve(ValueUnit::Degrees, ValueMode::Hold, 3, &points);
+        let nodes = [
+            (1, notes(5, &written)),
+            (2, rhythm("xxxx")),
+            (3, degrees),
+            (4, stage(made_of_a_curve(0.4), 3, &[2])),
+        ];
+        let project = song(nodes);
+        // One note a step, with the step it sounds in.
+        let sounded = |node| {
+            let heard = heard(&project, node, -5..2);
+            let sounded = heard.iter().map(|&(step, _, pitch)| (step, pitch));
+            sounded.collect::<Vec<_>>()
+        };
+        let (d, e, f, g, a) = (C + 2, C + 4, C + 5, C + 7, C + 9);
+        // Five steps before its first, a node of five steps is at its first step.
+        let five = [(-5, C), (-4, d), (-3, e), (-2, f), (-1, g), (0, C), (1, d)];
+        assert_eq!(sounded(1), five);
+        // The curve of three steps is then at its second.
+        let made = [(-5, f), (-4, a), (-3, d), (-2, f), (-1, a), (0, d), (1, f)];
+        assert_eq!(sounded(4), made);
     }
 
     #[test]

@@ -288,8 +288,13 @@ impl<'a> Walk<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{curve, degree, n, node, notes, song, stage};
+    use crate::fixture::{
+        band, curve, degree, heard, item, item_id, n, node, notes, song, stage, RACK,
+    };
     use cadence_id::id;
+    use cadence_model::arrangement::context::VoiceParam;
+    use cadence_model::arrangement::item::Play;
+    use cadence_model::arrangement::param::ContextParam;
     use cadence_model::arrangement::section::{Instance, Section, Setting, SettingsRef};
     use cadence_model::arrangement::Edit as Arrange;
     use cadence_model::macros::{Binding, Edit as Turn, Macro, MacroSlot};
@@ -298,6 +303,7 @@ mod tests {
     use cadence_model::modulation::{Edit as Modulate, Modulation};
     use cadence_model::project::{Edit, Project};
     use cadence_music::curve::ValueMode;
+    use cadence_music::note::{Note, Tone, Velocity};
     use cadence_notation::name;
     use cadence_sound::filter_grooves::GrooveBank;
 
@@ -447,5 +453,122 @@ mod tests {
             heard,
             Some(StripParam::Gain.spec().normalize(written * 0.5))
         );
+    }
+
+    #[test]
+    fn a_hand_on_a_strip_gain_a_modulation_moves_scales_the_fader_in_the_modulations_place() {
+        let gain = Address::Mixer(MixerParam::Strip {
+            strip: StripRef::Rack(RACK),
+            param: StripParam::Gain,
+        });
+        // All of the fader until step 8, and a quarter of it from there.
+        let points = [(0, 1.0), (8, 0.25)];
+        let shape = curve(ValueUnit::Normalized, ValueMode::Hold, 16, &points);
+        let modulation = Modulation {
+            id: id!(ModulationId(1)),
+            name: name!("Shape"),
+            target: gain.into(),
+            node: n(1),
+        };
+        let edits = [
+            Edit::set(gain, 0.5),
+            Edit::Modulations(Modulate::Add(modulation)),
+        ];
+        let project = band([(1, shape)]).edited(edits).unwrap();
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let steps = [Moment::Step(0), Moment::Step(8)];
+        assert_eq!(
+            steps.map(|step| walk.value(gain, step)),
+            [Some(0.5), Some(0.125)]
+        );
+
+        // Eight tenths of what the fader lets through, whatever the curve is at. Were
+        // the hand in the fader's place, the curve would still scale it, and step 8
+        // would be a quarter of step 0.
+        let held = [(gain.into(), 0.8)];
+        let mut walk = Walk::holding(project.parts(), &grooves, &held);
+        assert_eq!(
+            steps.map(|step| walk.value(gain, step)),
+            [Some(0.4), Some(0.4)]
+        );
+        let along = |value| Some(StripParam::Gain.spec().normalize(value));
+        let fader = walk.position(gain, Moment::Step(8), Gain::Fader);
+        let heard = walk.position(gain, Moment::Step(8), Gain::Heard);
+        assert_eq!((fader, heard), (along(0.5), along(0.4)));
+    }
+
+    #[test]
+    fn a_macro_turns_the_dynamics_of_an_item() {
+        let dynamics: Address = ContextParam::Item {
+            item: item_id(1),
+            param: VoiceParam::Dynamics,
+        }
+        .into();
+        let soft = Note::new(Tone {
+            velocity: Velocity::new(0.25).unwrap(),
+            ..degree(1).tones.lead()
+        });
+        let edits = [item(1, Play::of(n(1)), 0, 4), Edit::set(dynamics, 0.5)];
+        let written = band([(1, notes(1, &[(0, soft)]))]).edited(edits).unwrap();
+        // The macro is turned all the way, and the dial of a dynamic ends at twice as
+        // hard.
+        let slot = MacroSlot::new(1).unwrap();
+        let turned = [
+            Turn::Add {
+                slot,
+                held: Macro::new(name!("Push")),
+            },
+            Turn::Bind {
+                slot,
+                binding: Binding::new(dynamics.into(), 0.0, 1.0).unwrap(),
+            },
+            Turn::Turn { slot, value: 1.0 },
+        ];
+        let turned = written.edited(turned.map(Edit::Macros)).unwrap();
+        let read = |project: &Project| {
+            let grooves = GrooveBank::empty();
+            let mut walk = Walk::new(project.parts(), &grooves);
+            let value = walk.value(dynamics, Moment::Step(0));
+            let played = heard(&mut walk, 0);
+            (value, played[0].tones.lead().velocity.as_f32())
+        };
+        assert_eq!(read(&written), (Some(0.5), 0.125));
+        assert_eq!(read(&turned), (Some(2.0), 0.5));
+    }
+
+    #[test]
+    fn a_hand_on_the_steps_of_a_shift_shifts_the_curve_a_modulation_reads() {
+        let pan = Address::Mixer(MixerParam::Strip {
+            strip: StripRef::Rack(RACK),
+            param: StripParam::Pan,
+        });
+        let steps = Address::Node {
+            node: n(2),
+            param: NodeParam::ShiftSteps,
+        };
+        let points = [(0, 0.2), (4, 0.9)];
+        let nodes = [
+            (1, curve(ValueUnit::Normalized, ValueMode::Hold, 8, &points)),
+            (2, stage(Transform::Shift { steps: 0 }, 1, &[])),
+        ];
+        let modulation = Modulation {
+            id: id!(ModulationId(1)),
+            name: name!("Sway"),
+            target: pan.into(),
+            node: n(2),
+        };
+        let project = band(nodes)
+            .edited([Edit::Modulations(Modulate::Add(modulation))])
+            .unwrap();
+        let at_step_four = |held: &[(Target, f32)]| {
+            let grooves = GrooveBank::empty();
+            let mut walk = Walk::holding(project.parts(), &grooves, held);
+            walk.position(pan, Moment::Step(4), Gain::Heard)
+        };
+        assert_eq!(at_step_four(&[]), Some(0.9));
+        // Four steps on, the curve is at step 4 where it was at its first step.
+        let four_on = NodeParam::ShiftSteps.spec().normalize(4.0);
+        assert_eq!(at_step_four(&[(steps.into(), four_on)]), Some(0.2));
     }
 }

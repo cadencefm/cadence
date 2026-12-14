@@ -527,7 +527,9 @@ impl<'a> Window<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{band, curve, degree, item, item_id, n, node, notes, stage, LANE, RACK};
+    use crate::fixture::{
+        at, band, curve, degree, degrees, item, item_id, n, node, notes, stage, LANE, RACK,
+    };
     use cadence_id::id;
     use cadence_model::address::Address;
     use cadence_model::arrangement::context::ConductorParam;
@@ -1010,6 +1012,90 @@ mod tests {
         let lead = project.parts().mixer.instrument(RACK).unwrap();
         let cutoff = lead.note_control("cutoff").unwrap();
         assert_eq!((lock.control(), lock.position()), (cutoff, 0.25));
+    }
+
+    #[test]
+    fn a_launched_node_follows_the_songs_harmony_and_feel_as_an_item_does() {
+        // The first degree on every step, in a song whose harmony is two degrees up
+        // over its second bar and whose every second step is late.
+        let nodes = [
+            (1, notes(1, &[(0, degree(1))])),
+            (2, degrees(32, &[(0, 0.0), (16, 2.0)])),
+        ];
+        let conducted = [
+            Edit::Song(song::Edit::Harmony(Some(n(2)))),
+            Edit::Song(song::Edit::Feel(Some(0.2))),
+        ];
+        // Nothing is written for the lane of the song the node is launched over.
+        let bare = band(nodes).edited(conducted).unwrap();
+        let written = bare.edited([item(1, Play::of(n(1)), 0, 32)]).unwrap();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let song = Walk::new(written.parts(), &grooves).song(&flags).unwrap();
+        let launched = launched(Phase::Song, 0, 0);
+        let now = Passage {
+            launched: &launched,
+            ..playing(&bare, &flags)
+        };
+        let live = Window {
+            steps: 32,
+            ..window(0, now, &grooves)
+        };
+        let live = live.compile().unwrap();
+        let sounded = |score: &Score, slot| {
+            let events = score.events_in(slot).iter();
+            let sounded = events.map(|event| (event.offset(), *event.tones()));
+            sounded.collect::<Vec<_>>()
+        };
+        for slot in 0..32 {
+            assert_eq!(sounded(&live, slot), sounded(&song, slot), "step {slot}");
+        }
+        // When each of four steps is struck, in hundredths of the step, and the note.
+        let heard = [0, 1, 16, 17].map(|slot| {
+            let [(offset, tones)] = sounded(&live, slot)[..] else {
+                panic!("one note at step {slot}");
+            };
+            let hundredths = (offset.get() * 100.0).round() as i32;
+            (hundredths, tones.lead().pitch.get())
+        });
+        assert_eq!(heard, [(0, 60), (20, 60), (0, 64), (20, 64)]);
+    }
+
+    #[test]
+    fn two_lanes_that_play_one_node_each_carry_what_their_own_item_read() {
+        // The last note of each round is struck so late that a swing carries it over
+        // into the first step of the next.
+        let nodes = [
+            (1, notes(16, &[(15, at(degree(1), 0.8))])),
+            (2, stage(Transform::Swing { amount: 0.35 }, 1, &[])),
+        ];
+        let second = id!(LaneId(2));
+        let on = |lane, number, start: u32, length| -> Edit {
+            let play = What::Play(Play::of(n(2)));
+            let item = Item::new(item_id(number), lane, start as i32, length, play);
+            let (at, item) = (SheetRef::Song, item.unwrap());
+            Arrange::AddItem { at, item }.into()
+        };
+        // One lane plays the node from the song's first step and has a note to carry
+        // into step 16; the other begins at step 16, with nothing read before it.
+        for (early, late) in [(LANE, second), (second, LANE)] {
+            let lanes = [
+                Arrange::AddLane(Lane::new(second, name!("Second"), RACK)).into(),
+                on(early, 1, 0, 32),
+                on(late, 2, 16, 16),
+            ];
+            let two = band(nodes.clone()).edited(lanes).unwrap();
+            let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+            let song = Walk::new(two.parts(), &grooves).song(&flags).unwrap();
+            let live = Window {
+                steps: 32,
+                ..window(0, playing(&two, &flags), &grooves)
+            };
+            let live = live.compile().unwrap();
+            assert_eq!(song.events_in(16).len(), 1, "carried by {early:?} alone");
+            for slot in 0..32 {
+                assert_eq!(live.events_in(slot), song.events_in(slot), "step {slot}");
+            }
+        }
     }
 }
 

@@ -319,16 +319,28 @@ impl<'a> Walk<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{at, band, degree, fixed, heard, item, item_id, notes, stage, LANE, RACK};
-    use crate::fixture::{curve, n};
+    use crate::fixture::{
+        at, band, curve, degree, degrees, fixed, heard, heard_on, in_instance, in_section,
+        instance, instance_id, item, item_id, key, n, notes, section, section_id, section_item,
+        stage, LANE, RACK,
+    };
+    use cadence_id::{id, LaneId};
     use cadence_model::address::Address;
-    use cadence_model::arrangement::item::{self, Phase, Play};
-    use cadence_model::arrangement::Edit as Arrange;
+    use cadence_model::arrangement::context::ConductorParam;
+    use cadence_model::arrangement::item::{self, ContextMode, Item, Phase, Play, What};
+    use cadence_model::arrangement::section::{Setting, SettingsRef};
+    use cadence_model::arrangement::{Edit as Arrange, SheetRef};
+    use cadence_model::macros::{Binding, Edit as Turn, Macro, MacroSlot};
     use cadence_model::material::kind::ValueUnit;
     use cadence_model::material::transform::{ControlName, Transform};
+    use cadence_model::material::{node, nodes};
     use cadence_model::project::{Edit, Project};
+    use cadence_model::song::Edit as Song;
     use cadence_music::curve::ValueMode;
     use cadence_music::note::Velocity;
+    use cadence_music::scale::Scale;
+    use cadence_music::tempo::BarCount;
+    use cadence_notation::name;
     use cadence_sound::filter_grooves::GrooveBank;
 
     fn pitch(played: &Played) -> u8 {
@@ -336,11 +348,8 @@ mod tests {
     }
 
     fn offsets(project: &Project, song_step: u32) -> Vec<i32> {
-        let grooves = GrooveBank::empty();
-        let mut walk = Walk::new(project.parts(), &grooves);
-        let heard = heard(&mut walk, song_step);
-        let hundredths = |played: &Played| (played.offset.get() * 100.0).round() as i32;
-        heard.iter().map(hundredths).collect()
+        let sounds = sounds(project, song_step).into_iter();
+        sounds.map(|(offset, _)| offset).collect()
     }
 
     fn voice(lane: bool, param: VoiceParam, value: f32) -> Edit {
@@ -562,5 +571,433 @@ mod tests {
         assert_eq!(locks(1), []);
         assert_eq!(locks(3), [Lock::new(control, 0.25)]);
         assert_eq!(locks(5), [Lock::new(control, 0.75)]);
+    }
+
+    /// A second lane on the band's rack.
+    const PAD: LaneId = id!(LaneId(2));
+
+    /// The note a lane sounds at a step of the song, which is one note.
+    fn note_on(project: &Project, lane: LaneId, song_step: u32) -> u8 {
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let played = heard_on(&mut walk, lane, song_step);
+        let [played] = &played[..] else {
+            panic!("one note at step {song_step}, not {}", played.len());
+        };
+        pitch(played)
+    }
+
+    /// Each note the band's lane sounds at a step of the song: when, in hundredths of
+    /// the step, and which.
+    fn sounds(project: &Project, song_step: u32) -> Vec<(i32, u8)> {
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let heard = heard(&mut walk, song_step);
+        let hundredths = |played: &Played| (played.offset.get() * 100.0).round() as i32;
+        let sounds = heard
+            .iter()
+            .map(|played| (hundredths(played), pitch(played)));
+        sounds.collect()
+    }
+
+    fn song_harmony(node: u64) -> Edit {
+        Edit::Song(Song::Harmony(Some(n(node))))
+    }
+
+    /// The edit that sets what a section conducts.
+    fn conducted(section: u64, param: ConductorParam, value: f32) -> Edit {
+        let at = SettingsRef::Section(section_id(section));
+        Edit::set(ContextParam::Conductor { at, param }.into(), value)
+    }
+
+    /// A band whose lane plays a node over two bars, under a harmony that is three
+    /// degrees up over the second. Node 1 is the first degree on every step, and node
+    /// 3 is node 1 folded into the octave from the fourth degree up.
+    fn under_a_harmony(played: u64) -> Project {
+        let fold = Transform::RangeFold {
+            low_midi: 65,
+            high_midi: 76,
+        };
+        let nodes = [
+            (1, notes(1, &[(0, degree(1))])),
+            (2, degrees(32, &[(0, 0.0), (16, 3.0)])),
+            (3, stage(fold, 1, &[])),
+        ];
+        let edits = [item(1, Play::of(n(played)), 0, 32), song_harmony(2)];
+        band(nodes).edited(edits).unwrap()
+    }
+
+    #[test]
+    fn a_stage_after_written_notes_is_given_them_already_moved_by_the_harmony() {
+        let (plain, folded) = (under_a_harmony(1), under_a_harmony(3));
+        assert_eq!(
+            [note_on(&plain, LANE, 0), note_on(&plain, LANE, 16)],
+            [60, 65]
+        );
+        // The fold leaves the fourth degree where the harmony put it, and takes the
+        // first, which the harmony left alone, up an octave.
+        assert_eq!(
+            [note_on(&folded, LANE, 0), note_on(&folded, LANE, 16)],
+            [72, 65]
+        );
+    }
+
+    #[test]
+    fn an_items_own_notes_for_a_step_follow_the_harmony() {
+        let own = item::Edit::Except {
+            step: 18,
+            notes: Some(vec![degree(2)]),
+        };
+        let own = Arrange::Item {
+            item: item_id(1),
+            edit: own,
+        };
+        let project = under_a_harmony(1).edited([own.into()]).unwrap();
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let heard = heard(&mut walk, 18);
+        // The second degree, three degrees up, is the fifth.
+        assert_eq!((pitch(&heard[0]), heard[0].exception), (67, true));
+        assert_eq!(heard.len(), 1);
+    }
+
+    #[test]
+    fn a_follow_stage_switched_off_lets_the_songs_harmony_back_in() {
+        // The stage follows a curve two degrees up, under a song four degrees up.
+        let nodes = [
+            (1, notes(4, &[(0, degree(1)), (1, degree(2))])),
+            (2, degrees(4, &[(0, 2.0)])),
+            (3, degrees(4, &[(0, 4.0)])),
+            (4, stage(Transform::Follow, 1, &[2])),
+        ];
+        let edits = [item(1, Play::of(n(4)), 0, 4), song_harmony(3)];
+        let on = band(nodes).edited(edits).unwrap();
+        let off = nodes::Edit::Node {
+            node: n(4),
+            edit: node::Edit::Bypass(true),
+        };
+        let off = on.edited([Edit::from(off)]).unwrap();
+        let takes = |project: &Project| {
+            let grooves = GrooveBank::empty();
+            let mut walk = Walk::new(project.parts(), &grooves);
+            let scope = walk.parts.song_scope();
+            walk.takes(n(4), &scope).harmony
+        };
+        assert_eq!((takes(&on), note_on(&on, LANE, 0)), (false, 64));
+        assert_eq!((takes(&off), note_on(&off, LANE, 0)), (true, 67));
+    }
+
+    #[test]
+    fn a_lane_under_the_songs_harmony_and_feel_sounds_as_through_a_follow_and_a_swing() {
+        let line = [
+            (0, degree(1)),
+            (1, degree(3)),
+            (3, degree(5)),
+            (4, degree(2)),
+        ];
+        let nodes = [
+            (1, notes(5, &line)),
+            (2, degrees(32, &[(0, 0.0), (8, -2.0), (16, 3.0)])),
+            (3, stage(Transform::Follow, 1, &[2])),
+            (4, stage(Transform::Swing { amount: 0.18 }, 3, &[])),
+        ];
+        let by_the_song = [
+            item(1, Play::of(n(1)), 0, 32),
+            song_harmony(2),
+            song_feel(0.18),
+        ];
+        let by_the_song = band(nodes.clone()).edited(by_the_song).unwrap();
+        let by_stages = [item(1, Play::of(n(4)), 0, 32)];
+        let by_stages = band(nodes).edited(by_stages).unwrap();
+        let sounded = |project: &Project, step| {
+            let grooves = GrooveBank::empty();
+            let mut walk = Walk::new(project.parts(), &grooves);
+            let heard = heard(&mut walk, step);
+            let sounded = heard
+                .into_iter()
+                .map(|played| (played.offset, played.tones));
+            sounded.collect::<Vec<_>>()
+        };
+        for step in 0..32 {
+            assert_eq!(
+                sounded(&by_the_song, step),
+                sounded(&by_stages, step),
+                "step {step}"
+            );
+        }
+        // The tenth step is played late, and its second degree is two degrees down.
+        assert_eq!(sounds(&by_the_song, 9), [(18, 59)]);
+        let notes: usize = (0..32).map(|step| sounds(&by_the_song, step).len()).sum();
+        assert_eq!(notes, 26);
+    }
+
+    /// A band in D minor whose lane plays a node over four bars, under a song's
+    /// harmony one degree up. A chorus of a bar in G major, with a harmony of its own
+    /// that is four degrees up over its second half, is placed over the second bar and
+    /// over the fourth. Node 1 is the first degree and the third turn about, and node
+    /// 4 is node 1 four semitones up.
+    fn with_a_chorus(played: u64) -> Project {
+        let nodes = [
+            (1, notes(2, &[(0, degree(1)), (1, degree(3))])),
+            (2, degrees(16, &[(0, 1.0)])),
+            (3, degrees(16, &[(0, 0.0), (8, 4.0)])),
+            (4, stage(Transform::Transpose { semitones: 4 }, 1, &[])),
+        ];
+        let edits = [
+            item(1, Play::of(n(played)), 0, 64),
+            Edit::Song(Song::Key(key(62, Scale::MINOR))),
+            song_harmony(2),
+            section(1, 16),
+            in_section(1, Setting::Key(Some(key(67, Scale::MAJOR)))),
+            in_section(1, Setting::Harmony(Some(n(3)))),
+            instance(1, 1, 16),
+            instance(2, 1, 48),
+        ];
+        band(nodes).edited(edits).unwrap()
+    }
+
+    #[test]
+    fn inside_an_instance_notes_sound_in_its_key_and_follow_its_harmony_from_its_first_step() {
+        let project = with_a_chorus(1);
+        let notes = |steps: [u32; 3]| steps.map(|step| note_on(&project, LANE, step));
+        // The song's key, a degree up: the second and the fourth degree of D minor.
+        assert_eq!(notes([0, 1, 32]), [64, 67, 64]);
+        // The first and the third degree of G major, then the fifth where the
+        // chorus's harmony goes up at its ninth step.
+        assert_eq!(notes([16, 17, 24]), [67, 71, 74]);
+        assert_eq!(notes([48, 49, 56]), [67, 71, 74]);
+    }
+
+    #[test]
+    fn a_transposition_moves_notes_in_the_key_they_sound_in() {
+        // Four semitones above the first degree of G major.
+        assert_eq!(note_on(&with_a_chorus(4), LANE, 16), 71);
+    }
+
+    /// A band in C minor under a harmony that moves nothing. A chorus of a bar in D
+    /// minor, whose harmony is two degrees up and five over its second half, is placed
+    /// over the second bar. For the band's lane the chorus plays the first degree for
+    /// eight steps from four before it begins, and for eight from four before it
+    /// ends. A second lane plays the same on the song's own sheet throughout.
+    fn around_a_chorus() -> Project {
+        let nodes = [
+            (1, notes(1, &[(0, degree(1))])),
+            (2, degrees(16, &[(0, 2.0), (8, 5.0)])),
+            (3, degrees(16, &[(0, 0.0)])),
+        ];
+        let pad = Lane::new(PAD, name!("Pad"), RACK);
+        let throughout = What::Play(Play::of(n(1)));
+        let throughout = Item::new(item_id(3), PAD, 0, 64, throughout).unwrap();
+        let edits = [
+            Edit::Song(Song::Key(key(60, Scale::MINOR))),
+            song_harmony(3),
+            section(1, 16),
+            instance(1, 1, 16),
+            in_section(1, Setting::Key(Some(key(62, Scale::MINOR)))),
+            in_section(1, Setting::Harmony(Some(n(2)))),
+            section_item(1, 1, Play::in_section(n(1)), -4, 8),
+            section_item(1, 2, Play::in_section(n(1)), 12, 8),
+            Arrange::AddLane(pad).into(),
+            Arrange::AddItem {
+                at: SheetRef::Song,
+                item: throughout,
+            }
+            .into(),
+        ];
+        band(nodes).edited(edits).unwrap()
+    }
+
+    #[test]
+    fn a_pickup_sounds_in_its_instance_with_the_harmony_held_at_the_instances_first_step() {
+        let project = around_a_chorus();
+        for step in 12..16 {
+            // The third degree of D minor, while the song's own item is still on the
+            // first of C minor.
+            assert_eq!(note_on(&project, LANE, step), 65, "step {step}");
+            assert_eq!(note_on(&project, PAD, step), 60, "step {step}");
+        }
+    }
+
+    #[test]
+    fn inside_an_instance_its_own_item_and_the_songs_sound_alike() {
+        let project = around_a_chorus();
+        for step in 16..20 {
+            assert_eq!(note_on(&project, LANE, step), 65, "step {step}");
+            assert_eq!(note_on(&project, PAD, step), 65, "step {step}");
+        }
+    }
+
+    #[test]
+    fn a_tail_stays_in_its_instance_while_the_songs_item_goes_back_to_the_song() {
+        let project = around_a_chorus();
+        // The sixth degree of D minor, in the second half of the chorus.
+        for step in 28..32 {
+            assert_eq!(note_on(&project, LANE, step), 70, "step {step}");
+        }
+        // Past the chorus its harmony has come round to two degrees up again.
+        for step in 32..36 {
+            assert_eq!(note_on(&project, LANE, step), 65, "step {step}");
+            assert_eq!(note_on(&project, PAD, step), 60, "step {step}");
+        }
+    }
+
+    /// A band of twenty-four bars in D minor at 124, with a feel of 0.18 and a harmony
+    /// two degrees up over the second bar of every two. A verse of eight bars that
+    /// sets nothing is placed from the start. A chorus of eight bars in F major at
+    /// 128, played straight, with a harmony four degrees up and seven over the second
+    /// bar of every two, is placed twice after it, the second time in G major. Node 1
+    /// is the first degree on every step.
+    fn a_verse_and_two_choruses() -> Project {
+        let nodes = [
+            (1, notes(1, &[(0, degree(1))])),
+            (2, degrees(32, &[(0, 0.0), (16, 2.0)])),
+            (3, degrees(32, &[(0, 4.0), (16, 7.0)])),
+        ];
+        let edits = [
+            Edit::Song(Song::Key(key(62, Scale::MINOR))),
+            Edit::Song(Song::Bars(BarCount::new(24).unwrap())),
+            Edit::set(Address::Song(ConductorParam::Tempo), 124.0),
+            song_feel(0.18),
+            song_harmony(2),
+            section(1, 128),
+            instance(1, 1, 0),
+            section(2, 128),
+            in_section(2, Setting::Key(Some(key(65, Scale::MAJOR)))),
+            in_section(2, Setting::Harmony(Some(n(3)))),
+            conducted(2, ConductorParam::Tempo, 128.0),
+            conducted(2, ConductorParam::Feel, 0.0),
+            instance(2, 2, 128),
+            instance(3, 2, 256),
+            in_instance(3, Setting::Key(Some(key(67, Scale::MAJOR)))),
+        ];
+        band(nodes).edited(edits).unwrap()
+    }
+
+    #[test]
+    fn a_lane_that_follows_crosses_from_the_songs_key_harmony_and_feel_into_a_sections() {
+        // An item from the verse into the first chorus, a fifth up on a lane an
+        // octave up, each with a dynamic of its own.
+        let edits = [
+            item(1, Play::of(n(1)), 96, 96),
+            voice(true, VoiceParam::Transpose, 12.0),
+            voice(false, VoiceParam::Transpose, 7.0),
+            voice(true, VoiceParam::Dynamics, 0.8),
+            voice(false, VoiceParam::Dynamics, 0.5),
+        ];
+        let project = a_verse_and_two_choruses().edited(edits).unwrap();
+        // In the verse, the first degree of D minor played late. In the chorus, the
+        // first degree of F major seven degrees up, on time.
+        assert_eq!(sounds(&project, 97), [(18, 62 + 19)]);
+        assert_eq!(sounds(&project, 145), [(0, 65 + 12 + 19)]);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        for step in [97, 145] {
+            let velocity = heard(&mut walk, step)[0].tones.lead().velocity;
+            assert_eq!(velocity, Velocity::DEFAULT.scaled(0.8 * 0.5), "step {step}");
+        }
+    }
+
+    #[test]
+    fn an_item_that_keeps_to_its_instance_sounds_in_it_before_the_instance_begins() {
+        let pickup = section_item(2, 1, Play::in_section(n(1)), -8, 16);
+        let project = a_verse_and_two_choruses().edited([pickup]).unwrap();
+        // Seven steps before the first chorus: the fifth degree of F major, where the
+        // chorus's harmony is at its first step, played straight.
+        assert_eq!(sounds(&project, 121), [(0, 72)]);
+        // Before the second, the same in the key that instance sets.
+        assert_eq!(sounds(&project, 249), [(0, 74)]);
+    }
+
+    #[test]
+    fn an_item_that_names_an_instance_sounds_in_it_from_elsewhere_on_the_song() {
+        let named = Play {
+            context: ContextMode::Instance(instance_id(2)),
+            ..Play::of(n(1))
+        };
+        let project = a_verse_and_two_choruses()
+            .edited([item(1, named, 32, 4)])
+            .unwrap();
+        // In the verse, and in the first chorus's key, harmony and feel.
+        assert_eq!(sounds(&project, 33), [(0, 72)]);
+        // The tempo goes by where the step is, which is the verse.
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        assert_eq!(walk.tempo(33).as_f64(), 124.0);
+    }
+
+    #[test]
+    fn a_pickup_that_follows_sounds_in_whatever_holds_where_each_note_sounds() {
+        let following = Play {
+            context: ContextMode::Follow,
+            ..Play::in_section(n(1))
+        };
+        let pickup = section_item(2, 1, following, -8, 16);
+        let project = a_verse_and_two_choruses().edited([pickup]).unwrap();
+        // Seven steps before the first chorus the verse still holds: the third degree
+        // of D minor, played late.
+        assert_eq!(sounds(&project, 121), [(18, 65)]);
+        // From the chorus's first step it is the chorus's.
+        assert_eq!(sounds(&project, 129), [(0, 72)]);
+    }
+
+    #[test]
+    fn a_song_item_that_keeps_to_the_song_plays_with_its_feel_where_a_section_sets_another() {
+        // A macro turned all the way has the song's feel at 0.3, over the 0.18 written
+        // for it. A section over the second bar is played straight.
+        let slot = MacroSlot::new(1).unwrap();
+        let feel = ConductorParam::Feel;
+        let turned = feel.spec().normalize(0.3);
+        let binding = Binding::new(Address::Song(feel).into(), 0.0, turned).unwrap();
+        let held = Macro::new(name!("Lilt"));
+        let over_the_second_bar = |context| {
+            let play = Play {
+                context,
+                ..Play::of(n(1))
+            };
+            let edits = [
+                item(1, play, 16, 16),
+                song_feel(0.18),
+                Turn::Add {
+                    slot,
+                    held: held.clone(),
+                }
+                .into(),
+                Turn::Bind { slot, binding }.into(),
+                Turn::Turn { slot, value: 1.0 }.into(),
+                section(1, 16),
+                instance(1, 1, 16),
+                conducted(1, feel, 0.0),
+            ];
+            let project = band([(1, notes(1, &[(0, degree(1))]))]).edited(edits);
+            offsets(&project.unwrap(), 17)
+        };
+        assert_eq!(over_the_second_bar(ContextMode::Own), [30]);
+        assert_eq!(over_the_second_bar(ContextMode::Follow), [0]);
+    }
+
+    #[test]
+    fn a_note_a_swing_carries_over_the_first_step_of_an_instance_keeps_the_key_it_was_read_in() {
+        // The last step of a bar, late enough for the swing to carry it into the next,
+        // played from a step before a section in G major.
+        let late = (1, notes(16, &[(15, at(degree(1), 0.8))]));
+        let swung = (2, stage(Transform::Swing { amount: 0.35 }, 1, &[]));
+        let carried = |context| {
+            let pickup = Play {
+                context,
+                ..Play::of(n(2))
+            };
+            let edits = [
+                section(1, 16),
+                instance(1, 1, 16),
+                in_section(1, Setting::Key(Some(key(67, Scale::MAJOR)))),
+                section_item(1, 1, pickup, -1, 5),
+            ];
+            let project = band([late.clone(), swung.clone()]).edited(edits);
+            sounds(&project.unwrap(), 16)
+        };
+        // An item that keeps to its instance read the note there, a step early.
+        assert_eq!(carried(ContextMode::Own), [(15, 67)]);
+        // One that follows read it in the song's key, and it stays in that key.
+        assert_eq!(carried(ContextMode::Follow), [(15, 60)]);
     }
 }

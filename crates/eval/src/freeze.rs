@@ -165,9 +165,10 @@ impl<'a> Walk<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{at, curve, degree, n, node, notes, rhythm, song, stage};
+    use crate::fixture::{at, curve, degree, fixed, n, node, notes, rhythm, song, stage};
     use cadence_model::material::transform::Transform;
     use cadence_model::project::Project;
+    use cadence_music::note::{NoteGate, Velocity};
     use cadence_sound::filter_grooves::GrooveBank;
 
     fn frozen(project: &Project, node: u64, from: i64, steps: u32) -> Result<Body, Unfrozen> {
@@ -311,6 +312,69 @@ mod tests {
         let mut walk = Walk::new(project.parts(), &grooves);
         let flat = curve(ValueUnit::Degrees, ValueMode::Hold, 2, &[(0, 0.0)]);
         assert_eq!(walk.contour_of(n(1)), Ok(flat));
+    }
+
+    /// A first degree, a rest, the G above middle C as a fixed note, and a third
+    /// degree.
+    fn lead() -> Body {
+        let written = [(0, degree(1)), (2, fixed(67)), (3, degree(3))];
+        notes(4, &written)
+    }
+
+    #[test]
+    fn notes_a_stage_has_moved_are_written_out_as_the_line_they_sound() {
+        let lift = curve(ValueUnit::Degrees, ValueMode::Hold, 4, &[(0, 2.0)]);
+        let nodes = [
+            (1, lead()),
+            (2, lift),
+            (3, stage(Transform::Follow, 1, &[2])),
+        ];
+        let project = song(nodes);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let line = |points: &[(u32, f32)]| curve(ValueUnit::Degrees, ValueMode::Hold, 4, points);
+        assert_eq!(
+            walk.contour_of(n(1)),
+            Ok(line(&[(0, 0.0), (2, 4.0), (3, 2.0)]))
+        );
+        // Two degrees up, the first degree is the third and the third the fifth. The
+        // fixed note stays the fifth, so the last two steps are one point.
+        assert_eq!(walk.contour_of(n(3)), Ok(line(&[(0, 2.0), (2, 4.0)])));
+    }
+
+    #[test]
+    fn the_rhythm_and_the_line_of_notes_put_together_again_sound_the_same_pitches() {
+        let project = song([(1, lead())]);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let rhythm = walk.rhythm_of(n(1)).expect("the rhythm of notes");
+        let line = walk.contour_of(n(1)).expect("the line of notes");
+        let made = Transform::NotesFromValues {
+            degree_offset: 0,
+            velocity: Velocity::DEFAULT,
+            gate: NoteGate::DEFAULT,
+        };
+        let together = [
+            node(10, rhythm),
+            node(11, line),
+            node(12, stage(made, 11, &[10])),
+        ];
+        let project = project.edited(together);
+        let project = project.expect("notes made of the line over the rhythm are a node");
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        let mut pitches = |node| {
+            let mut pitches = Vec::new();
+            for step in 0..8 {
+                let struck = walk.notes(n(node), step, &seat).unwrap();
+                let sounded = struck.iter().map(|note| note.sounded().lead().pitch.get());
+                pitches.extend(sounded.map(|pitch| (step, pitch)));
+            }
+            pitches
+        };
+        let twice_round = [(0, 60), (2, 67), (3, 64), (4, 60), (6, 67), (7, 64)];
+        assert_eq!(pitches(1), twice_round);
+        assert_eq!(pitches(12), twice_round);
     }
 
     #[test]
