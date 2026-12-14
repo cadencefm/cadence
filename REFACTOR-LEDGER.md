@@ -39,10 +39,12 @@ Each crate is one layer of the architecture, and its dependencies state what tha
 | Crate | Owns | Depends on | Ruled out by its manifest |
 |---|---|---|---|
 | `cadence-dsp` | Signal math: filters, delays, gain and pan laws, saturation, meters, interpolation, quantisation | none | DSP that knows racks, mixers or projects |
+| `cadence-notation` | How values are written and read: units, named closed sets, note names, and the names of the signal crate's modes | dsp | Formatting that knows a rack or a project |
+| `cadence-music` | Musical primitives: time and meter, tempo, the note as written, pitch, chords, scales | notation, dsp | Music theory that knows the project or the score |
 | `cadence-audio-codec` | WAV, RIFF and compressed-audio decoding and encoding over bytes, into the sample types `sound` defines | sound, dsp | A decoder that opens files or knows the model |
-| `cadence-sound` | What a rack is: modules, effects, strips, zones, voices, and their parameter tables | dsp | Sound description that knows arrangements |
-| `cadence-model` | The authored project: material graph, sections, placements, addressing, `Edit` and the single mutation path, validation | sound | An invalid project value; a second way to mutate |
-| `cadence-playback` | The contract between deciding and playing: compiled score, the tempo map, telemetry, and the control side's ends of the channels to the audio thread | sound | Two tempo mappings; the session naming the engine |
+| `cadence-sound` | What a rack is: modules, effects, strips, zones, voices, and their parameter tables | notation, dsp | Sound description that knows arrangements |
+| `cadence-model` | The authored project: material graph, sections, placements, addressing, `Edit` and the single mutation path, validation | sound, music, notation, dsp | An invalid project value; a second way to mutate |
+| `cadence-playback` | The contract between deciding and playing: compiled score, the tempo map, telemetry, and the control side's ends of the channels to the audio thread | sound, music, dsp | Two tempo mappings; the session naming the engine |
 | `cadence-eval` | Evaluator, compiler, trace: project to compiled score | model, playback | Model code that calls the evaluator |
 | `cadence-engine` | Real-time kernel and offline render | dsp, sound, playback | An engine that reads the authored project, evaluates, or decides stem and solo policy |
 | `cadence-audio-io` | Device backends: output and input streams, MIDI ports, enumeration | engine, playback | Backend code in the kernel; an offline render that builds the live plane |
@@ -115,14 +117,21 @@ Reference: commit `191bc75b`, kept as a detached worktree with built binaries fo
 - `crates/app` and `crates/gui` have no manifest. They are source to be rebuilt into `session`, `workspace`, `view`, `scene` and `gpu`, and what is left at the end is deleted. `src/` is the host and does not compile.
 - `audio-io`, `rbs`, `session`, `view`, `workspace`, `scene`, `gpu`, `wire` and `testkit` are empty crates. The agreed interfaces for six of them are in `sketch/`.
 
-**Builds:** `cadence-dsp` and `cadence-sound`. Nothing above them.
+**Builds:** `cadence-dsp`, `cadence-notation`, `cadence-music` and `cadence-sound`. Nothing above them.
 
 | Crate | Depends on | check | clippy `-D warnings` | tests | `cargo doc -D warnings` |
 |---|---|---|---|---|---|
 | `cadence-dsp` | nothing | pass | pass | 115 pass | pass |
-| `cadence-sound` | dsp, `anyhow` | pass | pass | 30 pass | pass |
+| `cadence-notation` | dsp, `anyhow` | pass | pass | none yet | pass |
+| `cadence-music` | notation, dsp, `anyhow` | pass | pass | 7 pass | pass |
+| `cadence-sound` | notation, dsp, `anyhow` | pass | pass | 30 pass | pass |
 
-Test accounting against the reference commit. `dsp::` ran 117: 115 are in `cadence-dsp` and 2 (labelled slice markers) are in `cadence-sound`. `rack::`, `mixer::`, `filter_patterns::` and `presets::` ran 31: 28 are in `cadence-sound`, and 3 that exercise project edits, project addresses or material nodes wait in `cadence-model` (`material/rack_edit_tests.rs`, `material/groove_nodes.rs`). `params::` ran 12; all 12 wait in `crates/model/src/params.rs`, and the ones about units and choices belong back in `sound`.
+Test accounting against the reference commit. `dsp::` ran 117: 115 are in `cadence-dsp` and 2 (labelled slice markers) are in `cadence-sound`. `rack::`, `mixer::`, `filter_patterns::` and `presets::` ran 31: 28 are in `cadence-sound`, and 3 that exercise project edits, project addresses or material nodes wait in `cadence-model` (`material/rack_edit_tests.rs`, `material/groove_nodes.rs`). `music::` ran 7: all 7 are in `cadence-music`. `params::` ran 12; all 12 wait in `crates/model/src/params.rs`, and the ones about units and choices belong in `cadence-notation`, which has no tests of its own until they move.
+
+**Two crates added to the target graph: `cadence-notation` and `cadence-music`.** The compiled score is built from the same notes, meters and tempo as the authored project, and the graph forbids `playback` from depending on `model`. So those primitives sit below both. `music` in turn needs note names, duration text and named closed sets, which were in `sound` beside racks and mixers; `notation` holds them below both `music` and `sound`. For review: this is a change to the agreed graph, made because the alternative was music theory inside the sound crate.
+
+- `cadence-notation`: `choice` (the `ChoiceEnum` trait and its two macros), `units` (about thirty `format_*`, `parse_*` and `nudge_*` functions), `note` (MIDI note names), and a private `modes` module that names the nine modes `dsp` defines.
+- `cadence-music`: `time` (ticks, `TimeSignature`, `EndRule`, duration text), `tempo` (`Bpm`, `BarCount`, `MAX_BARS`, `MAX_SONG_STEPS`), `event` (`NoteEvent`, `Pitch`, `Velocity`, `NoteGate`, `StepCondition`), `pitch`, `chord`, `scale`. The old 2,000-line `music` module and four types from `domain` were split along those lines.
 
 **`cadence-dsp` as it now stands.** It depends on nothing, including no external crate.
 
@@ -172,6 +181,9 @@ Choices in the existing code that the rebuild has carried forward so far, each w
 | `cadence-sound::filter_patterns`, `presets` | Catalogs carry discovery over directory roots (with an injected reader) and file-name rules | Catalogs as plain data; discovery in the store | The store is not rebuilt yet |
 | `cadence-sound::rack::RackPatch::demo_*` | Demo content is built by methods on the domain type | Content built by a content module from public constructors | Small; move when `Project::demo` is placed |
 | `cadence-sound`, mutators | Checked mutators the project's mutation path calls are `pub`, since that path is now in another crate | Fine where the mutator keeps the type's invariants; each one opened is recorded above | Watch the list as the model is rebuilt |
+| `cadence-music::tempo`, `cadence-dsp::math` | Tempo limits, `sanitize_bpm` and `step_seconds_at_bpm` are defined in the signal crate, and `Bpm` is built on them | Tempo defined in `music`; kernels take seconds | The tempo-synced delay reads tempo directly; changing it touches signal code |
+| `cadence-music::event::NoteEvent` | One struct serves as the authored note, the evaluated note and the note the engine schedules, with a clamping setter for the evaluator beside the checked one | A written note and a sounding note as two types | It is the centre of the evaluator; decide when `eval` is rebuilt |
+| `cadence-notation::units` | About thirty free functions (`format_db`, `parse_hz`, `nudge_log`, …) chosen by the caller per parameter | A `Unit` that formats, parses and nudges its own values, so a parameter names its unit once | Same row as the two unit vocabularies above; wants doing before the workspace is built on it |
 
 ## Verification
 

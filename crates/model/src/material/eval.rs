@@ -7,15 +7,21 @@ use super::{
     Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots, MAX_DEPTH,
     MAX_LITERAL_STEPS, SWING_AMOUNT,
 };
-use crate::dsp::{sanitize_bpm, MAX_TEMPO_BPM, MIN_TEMPO_BPM};
-use crate::mixer::{EffectKind, OutParam, Rack, RackModTarget, RackRef, RackRole};
-use crate::music::{self, NoteEvent};
-use crate::params::{
-    ConductorSlotParam, EntityRef, InstrumentParam, NodeParam, ParamContext, ParamRef, ParamSpec,
-    ValueMode, VoiceSlotParam,
-};
+use cadence_dsp::{math::{sanitize_bpm, MAX_TEMPO_BPM, MIN_TEMPO_BPM}};
+use cadence_sound::mixer::{EffectKind, OutParam, Rack, RackModTarget, RackRef, RackRole};
+use crate::music::{self};
+use cadence_music::event::NoteEvent;
+use crate::params::EntityRef;
+use cadence_sound::control::InstrumentParam;
+use crate::params::ParamContext;
+use crate::params::ParamRef;
+use crate::params::ParamSpec;
+use cadence_sound::mixer::ValueMode;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
+use crate::params::ConductorSlotParam;
+use crate::params::NodeParam;
+use crate::params::VoiceSlotParam;
 
 /// Context in which a node is evaluated: the key that turns degrees into pitches, the
 /// inherited harmony offset added where notes enter a chain, the song clock for driven
@@ -68,7 +74,7 @@ type EvalMemoKey = (Id, i64, Option<u64>, Option<NodeOverrideScope>);
 pub(super) struct EvalMemo {
     pub(super) signatures: HashMap<(Id, Option<NodeOverrideScope>), (NodeType, u64)>,
     pub(super) node_values: HashMap<EvalMemoKey, NodeValue>,
-    pub(super) notes: HashMap<EvalMemoKey, Vec<crate::evaluate::EvaluatedEvent>>,
+    pub(super) notes: HashMap<EvalMemoKey, Vec<cadence_eval::evaluate::EvaluatedEvent>>,
     pub(super) rhythm_offsets: HashMap<EvalMemoKey, Vec<f32>>,
 }
 
@@ -419,7 +425,7 @@ impl Project {
 
     /// The time signature at `song_step`: `Instance.conductor.time_signature` ->
     /// `Section.conductor.time_signature` -> `self.time_signature`.
-    pub fn time_signature_at(&self, song_step: u64) -> crate::music::TimeSignature {
+    pub fn time_signature_at(&self, song_step: u64) -> cadence_music::time::TimeSignature {
         self.time_signature_for(song_step, self.conductor_at(song_step))
     }
 
@@ -428,7 +434,7 @@ impl Project {
         &self,
         _song_step: u64,
         anchor: ConductorAnchor,
-    ) -> crate::music::TimeSignature {
+    ) -> cadence_music::time::TimeSignature {
         if let Some((inst, sec, _)) = self.resolve_conductor(anchor) {
             if let Some(ts) = inst
                 .and_then(|i| i.conductor.time_signature)
@@ -656,7 +662,7 @@ impl Project {
                 .filter(|_| !self.instances.is_empty())
                 .and_then(|step| self.section_value_at(address, step))
                 .map(|native| {
-                    DynamicValue::Native(native.clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN))
+                    DynamicValue::Native(native.clamp(0.0, cadence_dsp::gain::MAX_CHANNEL_GAIN))
                 })
                 .or_else(|| {
                     (!self.macros.is_empty() && depth < MAX_DEPTH)
@@ -683,11 +689,11 @@ impl Project {
                         Some(DynamicValue::Normalized(norm)) => OutParam::Gain.denormalize(norm),
                         None => self
                             .read_param_native(address)?
-                            .clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN),
+                            .clamp(0.0, cadence_dsp::gain::MAX_CHANNEL_GAIN),
                     };
                     Some(DynamicValue::Native(
                         (trim_native * scale.unwrap_or(1.0))
-                            .clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN),
+                            .clamp(0.0, cadence_dsp::gain::MAX_CHANNEL_GAIN),
                     ))
                 }
             };
@@ -727,8 +733,8 @@ impl Project {
         address: ParamRef,
         step: Option<u64>,
         live: &[(ParamRef, f32)],
-    ) -> crate::score::FrameValue {
-        use crate::score::FrameValue;
+    ) -> cadence_sound::rack::FrameValue {
+        use cadence_sound::rack::FrameValue;
         match self.dynamic_value_depth(
             address,
             ParamTime::from_step(step),
@@ -750,8 +756,8 @@ impl Project {
         module: u16,
         time: f64,
         live: &[(ParamRef, f32)],
-    ) -> crate::score::FrameControls {
-        use crate::rack::ModuleParam;
+    ) -> cadence_sound::rack::FrameControls {
+        use cadence_sound::rack::ModuleParam;
         let step = time.max(0.0).floor() as u64;
         let frac = (time - step as f64).clamp(0.0, 1.0) as f32;
         [
@@ -1114,9 +1120,9 @@ impl Project {
                     .and_then(|zone| zone.module(module))
                     .map(|m| &m.kind);
                 let context = match kind {
-                    Some(crate::rack::ModuleKind::Sampler(smp))
+                    Some(cadence_sound::rack::ModuleKind::Sampler(smp))
                         if param.is_frame_based()
-                            || param == crate::rack::ModuleParam::LoopMode =>
+                            || param == cadence_sound::rack::ModuleParam::LoopMode =>
                     {
                         Some(ParamContext::Sampler(smp))
                     }
@@ -1878,7 +1884,7 @@ impl Project {
                             let prob = self
                                 .effective_node_param(ctx, id, NodeParam::ChanceProb, *probability)
                                 .clamp(0.0, 1.0);
-                            let keep = crate::evaluate::det_hash(*seed, id, time, 0) < prob;
+                            let keep = cadence_eval::evaluate::det_hash(*seed, id, time, 0) < prob;
                             let active = self
                                 .evaluate_memoized(ctx, *main, time, depth + 1, memo)?
                                 .active();
@@ -2000,8 +2006,8 @@ impl Project {
             } => {
                 ensure!(*period > 0, "Seed period is zero");
                 let index = time.floor().rem_euclid(f64::from(*period)) as u64;
-                let v = crate::evaluate::splitmix64(
-                    seed.wrapping_add(index.wrapping_mul(crate::evaluate::GOLDEN_RATIO_64)),
+                let v = cadence_eval::evaluate::splitmix64(
+                    seed.wrapping_add(index.wrapping_mul(cadence_eval::evaluate::GOLDEN_RATIO_64)),
                 );
                 let value = *min + (*max - *min) * ((v >> 40) as f32 / 16_777_215.0);
                 Ok(if *unit == ValueUnit::Degrees {

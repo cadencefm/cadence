@@ -1,13 +1,7 @@
 //! How a parameter's value is written and read: decibels, hertz, milliseconds, pan, percent and note names.
-use crate::control::InstrumentParam;
 use crate::note::parse_root_midi;
-use crate::rack::types::RackPatch;
-use anyhow::anyhow;
-use anyhow::ensure;
-use anyhow::Context;
-use anyhow::Result;
-use cadence_dsp::gain::MAX_CHANNEL_GAIN;
-use cadence_dsp::gain::MAX_CHANNEL_GAIN_CEILING_DB;
+use anyhow::{anyhow, ensure, Context, Result};
+use cadence_dsp::gain::{MAX_CHANNEL_GAIN, MAX_CHANNEL_GAIN_CEILING_DB};
 use cadence_dsp::math::db_to_lin;
 use std::ops::RangeInclusive;
 
@@ -69,7 +63,7 @@ pub fn parse_percent_in(raw: &str, bounds: &RangeInclusive<f32>, label: &str) ->
     Ok(if value == 0.0 { 0.0 } else { value })
 }
 
-pub(crate) fn parse_midi_or_note(raw: &str) -> Result<f32> {
+pub fn parse_midi_or_note(raw: &str) -> Result<f32> {
     Ok(f32::from(parse_midi_note(raw)?))
 }
 
@@ -396,7 +390,7 @@ pub fn parse_percent_or_unit(raw: &str) -> Result<f32> {
 
 /// Snap `current` onto a `1/scale` grid and step by `fine_units` or `coarse_units` grid cells.
 #[inline]
-pub(crate) fn nudge_quantized(
+pub fn nudge_quantized(
     current: f32,
     dir: i8,
     scale: f32,
@@ -410,27 +404,11 @@ pub(crate) fn nudge_quantized(
 
 /// Step a positive log-domain parameter multiplicatively by `fine_factor` or `coarse_factor`.
 #[inline]
-pub(crate) fn nudge_log(
-    current: f32,
-    dir: i8,
-    fine_factor: f32,
-    coarse_factor: f32,
-    coarse: bool,
-) -> f32 {
+pub fn nudge_log(current: f32, dir: i8, fine_factor: f32, coarse_factor: f32, coarse: bool) -> f32 {
     let factor = if coarse { coarse_factor } else { fine_factor };
     if dir >= 0 {
         current * factor
     } else {
         current / factor
     }
-}
-
-/// Apply a resolved normalized Rack modulation onto a working [`RackPatch`].
-pub fn apply_rack_modulation(
-    rack: &mut RackPatch,
-    param: InstrumentParam,
-    norm: f32,
-    total_frames: usize,
-) -> bool {
-    rack.write_param_normalized(param, norm, total_frames)
 }

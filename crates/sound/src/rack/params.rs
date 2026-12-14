@@ -1,38 +1,12 @@
 //! Unified parameter metadata, domains, normalization, formatting, parsing,
 //! and nudging for `RackParam`, `ZoneParam`, and `ModuleParam`.
 
-use crate::choice::format_choice_index;
-use crate::choice::normalize_choice_token;
-use crate::choice::parse_choice_index;
-use crate::choice::ChoiceEnum;
 use crate::rack::modules::{ModuleKindTag, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
 use crate::rack::types::{
     LfoShape, PitchTracking, RackPatch, RackZone, Unit, UpdatePolicy, VoiceMode, VoiceSettings,
 };
-use crate::units::format_compact_bits;
-use crate::units::format_compact_cents;
-use crate::units::format_compact_db;
-use crate::units::format_compact_frames;
-use crate::units::format_compact_hz;
-use crate::units::format_compact_ms;
-use crate::units::format_compact_octaves;
-use crate::units::format_compact_pan;
-use crate::units::format_compact_semitones;
-use crate::units::format_db;
-use crate::units::format_hz;
-use crate::units::format_ms;
-use crate::units::format_pan;
-use crate::units::nudge_log;
-use crate::units::nudge_quantized;
-use crate::units::parse_db;
-use crate::units::parse_hz;
-use crate::units::parse_midi_or_note;
-use crate::units::parse_ms;
-use crate::units::parse_pan;
-use crate::units::parse_percent_or_unit;
 use anyhow::{anyhow, ensure, Context, Result};
-use cadence_dsp::env::EnvMode;
-use cadence_dsp::env::TriggerMode;
+use cadence_dsp::env::{EnvMode, TriggerMode};
 use cadence_dsp::filter::FilterMode;
 use cadence_dsp::lofi::{LOFI_MAX_BITS, LOFI_MAX_RATE_HZ, LOFI_MIN_BITS, LOFI_MIN_RATE_HZ};
 use cadence_dsp::math::{log_to_norm, norm_to_log};
@@ -44,6 +18,16 @@ use cadence_dsp::sampler_voice::SampleLoopMode;
 use cadence_dsp::saturate::DriveMode;
 use cadence_dsp::saturate::{
     DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
+};
+use cadence_notation::choice::{
+    format_choice_index, normalize_choice_token, parse_choice_index, ChoiceEnum,
+};
+use cadence_notation::units::{
+    format_compact_bits, format_compact_cents, format_compact_db, format_compact_frames,
+    format_compact_hz, format_compact_ms, format_compact_octaves, format_compact_pan,
+    format_compact_semitones, format_db, format_hz, format_ms, format_pan, nudge_log,
+    nudge_quantized, parse_db, parse_hz, parse_midi_or_note, parse_ms, parse_pan,
+    parse_percent_or_unit,
 };
 
 pub const LFO_DIVISIONS: &[f32] = &[
@@ -397,7 +381,7 @@ impl ZoneParam {
             Self::Legato | Self::PhaseReset => if v >= 0.5 { "On" } else { "Off" }.into(),
             Self::Glide => format_compact_ms(v),
             Self::PitchTracking => format_choice_index::<PitchTracking>(v).into(),
-            Self::RootMidi => crate::note::note_name(v.round().clamp(0.0, 127.0) as u8),
+            Self::RootMidi => cadence_notation::note::note_name(v.round().clamp(0.0, 127.0) as u8),
         }
     }
 
@@ -482,7 +466,7 @@ impl ZoneParam {
             Self::PitchTracking => format_choice_index::<PitchTracking>(v).into(),
             Self::RootMidi => {
                 let midi = v.round().clamp(0.0, 127.0) as u8;
-                format!("{} ({midi})", crate::note::note_name(midi))
+                format!("{} ({midi})", cadence_notation::note::note_name(midi))
             }
         }
     }
@@ -889,7 +873,7 @@ impl ModuleParam {
             Unit::Cents => format_compact_cents(v),
             Unit::Degrees => format!("{v:.0}°"),
             Unit::Octaves => format_compact_octaves(v),
-            Unit::Note => crate::note::note_name(v.round().clamp(0.0, 127.0) as u8),
+            Unit::Note => cadence_notation::note::note_name(v.round().clamp(0.0, 127.0) as u8),
             Unit::Db => format_compact_db(v),
             Unit::Pan => format_compact_pan(v),
             Unit::Bits => {
@@ -1018,7 +1002,7 @@ impl ModuleParam {
             Unit::Octaves => format!("{v:+.2} oct"),
             Unit::Note => {
                 let midi = v.round().clamp(0.0, 127.0) as u8;
-                format!("{} ({midi})", crate::note::note_name(midi))
+                format!("{} ({midi})", cadence_notation::note::note_name(midi))
             }
             Unit::Db => format_db(v),
             Unit::Pan => format_pan(v),

@@ -1,4 +1,42 @@
 //! Every addressable parameter of a project: what it is, where it lives, and how its value is described.
+use cadence_sound::mixer::CompiledMixerTarget;
+use cadence_sound::filter_patterns::FilterGrooveCatalog;
+use cadence_sound::rack::types::InPort;
+use cadence_sound::control::InstrumentParam;
+use cadence_dsp::gain::MAX_CHANNEL_GAIN;
+use cadence_sound::mixer::MixerParamTarget;
+use cadence_sound::rack::modules::ModuleKindTag;
+use cadence_sound::mixer::OutParam;
+use cadence_sound::mixer::OutStrip;
+use cadence_sound::mixer::RackModLink;
+use cadence_sound::mixer::RackRef;
+use anyhow::Result;
+use cadence_sound::rack::modules::SamplerModule;
+use anyhow::bail;
+use cadence_sound::rack::modules::cable_amount_range;
+use cadence_sound::rack::modules::cable_default_amount;
+use cadence_sound::rack::modules::cable_units_hint;
+use cadence_sound::rack::modules::denormalize_cable_amount;
+use anyhow::ensure;
+use cadence_sound::rack::modules::format_cable_amount;
+use cadence_sound::rack::modules::format_compact_cable_amount;
+use cadence_notation::units::format_compact_db;
+use cadence_notation::units::format_compact_pan;
+use cadence_notation::units::format_pan;
+use cadence_dsp::math::lin_to_db;
+use cadence_sound::rack::modules::normalize_cable_amount;
+use cadence_sound::rack::modules::nudge_cable_amount;
+use cadence_sound::rack::modules::parse_cable_amount;
+use cadence_notation::units::parse_channel_gain;
+use cadence_notation::units::parse_pan;
+use cadence_notation::units::parse_percent;
+use crate::params::ConductorSlotParam;
+use crate::params::NodeParam;
+use crate::params::VoiceSlotParam;
+use cadence_sound::mixer::EffectParam;
+use cadence_sound::rack::params::ModuleParam;
+use cadence_sound::rack::params::RackParam;
+use cadence_sound::rack::params::ZoneParam;
 
 mod score;
 
@@ -14,7 +52,7 @@ pub enum AddressClass {
     Structural,
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Addressable scalar parameters on musical transform [`crate::material::Node`]s.
     pub enum NodeParam {
         Transpose => ("transpose", "Transpose", ["semitones", "semi", "st"]),
@@ -32,7 +70,7 @@ crate::define_choice_enum! {
     }
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Addressable voice-level context slots on a [`crate::material::Lane`] (or placement).
     pub enum VoiceSlotParam {
         Transpose => ("transpose", "Transpose", ["semitones", "semi", "st"]),
@@ -41,7 +79,7 @@ crate::define_choice_enum! {
     }
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Addressable conductor-level context slots on the Song or a [`crate::material::Section`].
     pub enum ConductorSlotParam {
         Tempo => ("tempo", "Tempo", ["bpm"]),
@@ -206,7 +244,7 @@ impl<'a> ParamSpec<'a> {
         }
     }
 
-    fn sampler(self) -> Option<(ModuleParam, crate::rack::SamplerParams)> {
+    fn sampler(self) -> Option<(ModuleParam, cadence_sound::rack::SamplerParams)> {
         match (self.address, self.context) {
             (ParamRef::Module { param, .. }, Some(ParamContext::Sampler(smp))) => {
                 Some((param, smp.params()))
@@ -525,7 +563,7 @@ impl<'a> ParamSpec<'a> {
             ParamRef::Out {
                 param: OutParam::Gain,
                 ..
-            } => crate::dsp::format_gain_db(native),
+            } => cadence_dsp::gain::format_gain_db(native),
             ParamRef::Out {
                 param: OutParam::Pan,
                 ..
@@ -646,7 +684,7 @@ impl<'a> ParamSpec<'a> {
                 ..
             } => {
                 let delta_db = f32::from(dir) * if coarse { 3.0 } else { 1.0 };
-                crate::dsp::nudge_channel_gain_db(current, delta_db)
+                cadence_dsp::gain::nudge_channel_gain_db(current, delta_db)
             }
             ParamRef::Out {
                 param: OutParam::Pan,
@@ -1289,22 +1327,22 @@ mod tests {
         assert_choice_contract::<NodeParam>();
         assert_choice_contract::<VoiceSlotParam>();
         assert_choice_contract::<ConductorSlotParam>();
-        assert_choice_contract::<crate::mixer::RackRole>();
-        assert_choice_contract::<crate::mixer::OutParam>();
-        assert_choice_contract::<crate::mixer::DelayMode>();
-        assert_choice_contract::<crate::mixer::DriveMode>();
-        assert_choice_contract::<crate::mixer::EffectKindTag>();
-        assert_choice_contract::<crate::rack::Waveform>();
-        assert_choice_contract::<crate::rack::FilterMode>();
-        assert_choice_contract::<crate::rack::ResonatorMode>();
-        assert_choice_contract::<crate::rack::LfoShape>();
-        assert_choice_contract::<crate::rack::VoiceMode>();
-        assert_choice_contract::<crate::rack::PitchTracking>();
-        assert_choice_contract::<crate::rack::TriggerMode>();
-        assert_choice_contract::<crate::rack::NoiseColor>();
-        assert_choice_contract::<crate::rack::RackTemplate>();
-        assert_choice_contract::<crate::rack::InPort>();
-        assert_choice_contract::<crate::rack::OutPort>();
+        assert_choice_contract::<cadence_sound::mixer::RackRole>();
+        assert_choice_contract::<cadence_sound::mixer::OutParam>();
+        assert_choice_contract::<cadence_dsp::delay::DelayMode>();
+        assert_choice_contract::<cadence_dsp::saturate::DriveMode>();
+        assert_choice_contract::<cadence_sound::mixer::EffectKindTag>();
+        assert_choice_contract::<cadence_dsp::osc::Waveform>();
+        assert_choice_contract::<cadence_dsp::filter::FilterMode>();
+        assert_choice_contract::<cadence_dsp::resonator::ResonatorMode>();
+        assert_choice_contract::<cadence_sound::rack::LfoShape>();
+        assert_choice_contract::<cadence_sound::rack::VoiceMode>();
+        assert_choice_contract::<cadence_sound::rack::PitchTracking>();
+        assert_choice_contract::<cadence_dsp::env::TriggerMode>();
+        assert_choice_contract::<cadence_dsp::noise::NoiseColor>();
+        assert_choice_contract::<cadence_sound::rack::RackTemplate>();
+        assert_choice_contract::<cadence_sound::rack::InPort>();
+        assert_choice_contract::<cadence_sound::rack::OutPort>();
         assert_eq!(ValueMode::Hold.toggle(), ValueMode::Ramp);
         assert_eq!(ValueMode::Ramp.toggle(), ValueMode::Hold);
         assert_eq!(ValueMode::Hold.slug(), "hold");
@@ -1539,7 +1577,7 @@ mod tests {
         // Multi-zone ambiguity resolved with zN prefix.
         let mut two_zone = RackPatch::default_kit();
         two_zone
-            .add_zone(crate::rack::RackZone::blank_sample(2, "Zone 2"))
+            .add_zone(cadence_sound::rack::RackZone::blank_sample(2, "Zone 2"))
             .unwrap();
         assert!(matches!(
             resolve_control_for_rack("Sampler.coarse", &two_zone),
@@ -1568,13 +1606,13 @@ mod tests {
         // alongside `rack.<param>` / `bus.<param>` and module-vs-zone ambiguity.
         let mut kit_rack = RackPatch::default_kit();
         kit_rack.try_edit_zone_at(0, |z| z.set_name("BD")).unwrap();
-        let rs_zone = crate::rack::RackZone::blank_sample(9, "RS");
+        let rs_zone = cadence_sound::rack::RackZone::blank_sample(9, "RS");
         kit_rack.add_zone(rs_zone).unwrap();
         kit_rack
-            .add_zone(crate::rack::RackZone::blank_sample(3, "Tom Low"))
+            .add_zone(cadence_sound::rack::RackZone::blank_sample(3, "Tom Low"))
             .unwrap();
         kit_rack
-            .add_zone(crate::rack::RackZone::blank_sample(4, "Tom High"))
+            .add_zone(cadence_sound::rack::RackZone::blank_sample(4, "Tom High"))
             .unwrap();
 
         assert_eq!(
@@ -1732,7 +1770,7 @@ mod tests {
         }
 
         // EffectParam and EffectDevice explicit-groove APIs work independently of process globals.
-        let groove = crate::filter_patterns::FilterEnvPreset {
+        let groove = cadence_sound::filter_patterns::FilterEnvPreset {
             id: 9,
             name: "09 Acid Pulse".into(),
             category: "Test".into(),
@@ -1741,7 +1779,7 @@ mod tests {
             smooth_attack: false,
             steps: vec![127, 0, 100, 0],
         };
-        let cat = crate::filter_patterns::FilterGrooveCatalog::from_grooves(vec![groove]).unwrap();
+        let cat = cadence_sound::filter_patterns::FilterGrooveCatalog::from_grooves(vec![groove]).unwrap();
         assert_eq!(
             EffectParam::EnvPattern.format_native(9.0, &cat),
             "09 Acid Pulse"
@@ -1769,9 +1807,7 @@ mod tests {
     #[test]
     fn entity_ref_and_param_spec_cover_all_param_variants_with_roundtrip_and_compact_dial() {
         use crate::material::{Node, NodeBody, Project, TransformOp};
-        use crate::mixer::{
-            EffectDevice, Rack, RackModLink, RackModTarget, RackModulator, RackSend,
-        };
+        use cadence_sound::mixer::{EffectDevice, Rack, RackModLink, RackModTarget, RackModulator, RackSend};
 
         let mut project = Project::demo();
         let voice_rack_id = project
@@ -2134,7 +2170,7 @@ mod tests {
                 let base = lane.placements.first().map(|p| p.node)?;
                 let has_res = project
                     .voice_rack(lane.rack)
-                    .and_then(crate::mixer::Rack::voice_patch)
+                    .and_then(cadence_sound::mixer::Rack::voice_patch)
                     .is_some_and(|p| {
                         p.first_zone()
                             .modules()

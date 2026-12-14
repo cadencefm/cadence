@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 cadence-dsp.workspace = true
+cadence-notation.workspace = true
 
 [lints]
 workspace = true

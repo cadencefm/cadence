@@ -101,7 +101,7 @@ impl MacroControl {
             self.index,
             MAX_PROJECT_MACROS
         );
-        crate::params::validate_entity_name(&self.name, MAX_MACRO_NAME_LEN, "Macro")?;
+        cadence_notation::units::validate_entity_name(&self.name, MAX_MACRO_NAME_LEN, "Macro")?;
         ensure!(
             self.value.is_finite() && (0.0..=1.0).contains(&self.value),
             "Macro {} value must be finite and within 0.0..=1.0",
@@ -128,7 +128,7 @@ impl MacroControl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rack::ModuleParam;
+    use cadence_sound::rack::ModuleParam;
 
     #[test]
     fn macro_binding_evaluates_forward_and_inverted_ranges() {

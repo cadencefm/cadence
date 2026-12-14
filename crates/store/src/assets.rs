@@ -4,10 +4,11 @@
 //! can be loaded. Keep the score intact while reporting every unavailable part.
 
 mod bundle;
-use crate::rack::{module_sample_key, ModuleSampleKey};
-use crate::runtime::{lookup_sample_in_bank, sort_sample_bank, SampleBank};
-use crate::sampler::{load_sample_file, SampleData, SampleLibrary};
-use crate::score::ScoreWindow;
+use cadence_sound::rack::{module_sample_key, ModuleSampleKey};
+use cadence_playback::runtime::{lookup_sample_in_bank, sort_sample_bank, SampleBank};
+use cadence_audio_codec::sampler::{load_sample_file, SampleLibrary};
+use cadence_sound::sample::SampleData;
+use cadence_playback::score::ScoreWindow;
 use anyhow::{bail, Result};
 pub use bundle::PortableBundle;
 use std::path::{Path, PathBuf};
@@ -22,7 +23,7 @@ pub struct SampleBinding<'a> {
     pub locator: Option<&'a str>,
 }
 
-impl crate::material::Project {
+impl cadence_model::material::Project {
     pub fn sample_bindings(&self) -> impl Iterator<Item = SampleBinding<'_>> {
         self.voice_racks().flat_map(|rack| {
             rack.voice_patch().into_iter().flat_map(move |patch| {
@@ -65,7 +66,7 @@ impl SampleLoadReport {
 }
 
 /// Per-segment cumulative sample banks for a multi-segment schedule (e.g. a recorded
-/// [`crate::take::Take`]), preserving earlier sampler voices' release tails while overwriting
+/// [`cadence_model::take::Take`]), preserving earlier sampler voices' release tails while overwriting
 /// mid-take sample swaps on the same `(instrument, zone, module)` slot without collision.
 #[derive(Debug)]
 pub struct ScheduleSampleLoadReport {
@@ -148,7 +149,7 @@ pub fn load_project_samples_with(
 }
 
 /// Prepare cumulative per-segment sample banks across a sequence of compiled [`ScoreWindow`]s
-/// (such as every segment of a recorded [`crate::take::Take`]). Each segment bank retains
+/// (such as every segment of a recorded [`cadence_model::take::Take`]). Each segment bank retains
 /// earlier segments' keys (so ringing release tails on removed or replaced instruments continue
 /// smoothly) while overwriting any `(instrument, zone, module)` key whose WAV changed in that
 /// segment.
@@ -245,9 +246,9 @@ pub fn ensure_samples_ready(issues: &[SampleIssue]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::Project;
-    use crate::mixer::Rack;
-    use crate::rack::RackPatch;
+    use cadence_model::material::Project;
+    use cadence_sound::mixer::Rack;
+    use cadence_sound::rack::RackPatch;
     use std::fs;
 
     #[test]
@@ -305,18 +306,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let wav_a = dir.path().join("a.wav");
         let wav_b = dir.path().join("b.wav");
-        let bytes_a = crate::sampler::encode_wav_with_metadata_bytes(
+        let bytes_a = cadence_audio_codec::sampler::encode_wav_with_metadata_bytes(
             &vec![0.1f32; 64],
             None,
             48_000,
-            &crate::sampler::SampleMetadata::default(),
+            &cadence_sound::sample::SampleMetadata::default(),
         )
         .unwrap();
-        let bytes_b = crate::sampler::encode_wav_with_metadata_bytes(
+        let bytes_b = cadence_audio_codec::sampler::encode_wav_with_metadata_bytes(
             &vec![0.2f32; 128],
             None,
             48_000,
-            &crate::sampler::SampleMetadata::default(),
+            &cadence_sound::sample::SampleMetadata::default(),
         )
         .unwrap();
         fs::write(&wav_a, bytes_a).unwrap();
@@ -339,9 +340,9 @@ mod tests {
             .collect();
         report.ensure_ready().unwrap();
         assert_eq!(report.segments.len(), 2);
-        let key = crate::rack::module_sample_key(1, 1, 1);
-        let (_, data_a) = crate::runtime::lookup_sample_in_bank(&report.segments[0], key).unwrap();
-        let (_, data_b) = crate::runtime::lookup_sample_in_bank(&report.segments[1], key).unwrap();
+        let key = cadence_sound::rack::module_sample_key(1, 1, 1);
+        let (_, data_a) = cadence_playback::runtime::lookup_sample_in_bank(&report.segments[0], key).unwrap();
+        let (_, data_b) = cadence_playback::runtime::lookup_sample_in_bank(&report.segments[1], key).unwrap();
         assert_eq!(data_a.frames, 64);
         assert_eq!(data_b.frames, 128);
     }

@@ -1,5 +1,4 @@
 use super::*;
-use crate::choice::ChoiceEnum;
 use crate::control::InstrumentParam;
 use cadence_dsp::env::TriggerMode;
 use cadence_dsp::filter::FilterMode;
@@ -7,6 +6,7 @@ use cadence_dsp::noise::NoiseColor;
 use cadence_dsp::osc::Waveform;
 use cadence_dsp::resonator::ResonatorMode;
 use cadence_dsp::sampler_voice::SampleLoopMode;
+use cadence_notation::choice::ChoiceEnum;
 
 #[test]
 fn shared_enums_roundtrip_slug_label_and_parse_aliases() {

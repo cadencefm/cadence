@@ -1,10 +1,12 @@
 //! One traversal for point markers and intervals in a placement's source editors.
 use super::consuming_nodes;
-use crate::material::{
+use cadence_model::material::{
     eval, Id, NodeBody, NodeOverrideScope, NodeType, Placement, Played, Project, TransformOp,
     MAX_DEPTH, MAX_LITERAL_STEPS, MAX_NODES,
 };
-use crate::params::{NodeParam, ParamRef, ValueMode};
+use cadence_model::params::NodeParam;
+use cadence_model::params::ParamRef;
+use cadence_sound::mixer::ValueMode;
 use anyhow::{ensure, Context, Result};
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;

@@ -4,6 +4,7 @@
 use crate::params::ParamRef;
 use anyhow::{ensure, Result};
 use std::collections::HashSet;
+use crate::midi_map::MidiValueMode;
 
 pub const MAX_MIDI_PROFILE_BYTES: u64 = 128 * 1024;
 
@@ -57,8 +58,8 @@ impl MidiSource {
         matches!(self, Self::PitchBend { channel } if channel.is_none_or(|c| c == ch))
     }
 
-    pub fn matches_message(self, message: crate::runtime::MidiMessage) -> bool {
-        use crate::runtime::MidiMessage;
+    pub fn matches_message(self, message: cadence_playback::runtime::MidiMessage) -> bool {
+        use cadence_playback::runtime::MidiMessage;
         match message {
             MidiMessage::Control {
                 channel,
@@ -129,7 +130,7 @@ impl MidiSource {
             Self::Cc { channel, cc } => format!("CC {cc:3}{}", ch_suffix(channel)),
             Self::Note { channel, note } => format!(
                 "Note {} ({note}){}",
-                crate::music::note_name(note),
+                cadence_notation::note::note_name(note),
                 ch_suffix(channel)
             ),
             Self::PitchBend { channel } => format!("PitchBend{}", ch_suffix(channel)),
@@ -137,7 +138,7 @@ impl MidiSource {
     }
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// How raw incoming MIDI bytes (`0..=127`) translate into normalized changes or triggers.
     #[derive(Default)]
     pub enum MidiValueMode {
@@ -382,7 +383,7 @@ impl MidiMapping {
     }
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// How the controller's performance pads behave when not overridden by an explicit `MidiMapping`.
     #[derive(Default)]
     pub enum MidiPadMode {
@@ -532,8 +533,8 @@ impl MidiProfile {
             MidiValueMode::Absolute,
             MidiTarget::Param {
                 address: ParamRef::Out {
-                    rack: crate::mixer::RackRef::Master,
-                    param: crate::mixer::OutParam::Gain,
+                    rack: cadence_sound::mixer::RackRef::Master,
+                    param: cadence_sound::mixer::OutParam::Gain,
                 },
             },
         ));
@@ -606,8 +607,8 @@ impl MidiProfile {
             MidiValueMode::Absolute,
             MidiTarget::Param {
                 address: ParamRef::Out {
-                    rack: crate::mixer::RackRef::Master,
-                    param: crate::mixer::OutParam::Gain,
+                    rack: cadence_sound::mixer::RackRef::Master,
+                    param: cadence_sound::mixer::OutParam::Gain,
                 },
             },
         ));
@@ -660,8 +661,8 @@ impl MidiProfile {
     }
 
     pub fn validate(&self) -> Result<()> {
-        crate::params::validate_entity_name(&self.id, 64, "MIDI profile id")?;
-        crate::params::validate_entity_name(&self.name, 80, "MIDI profile")?;
+        cadence_notation::units::validate_entity_name(&self.id, 64, "MIDI profile id")?;
+        cadence_notation::units::validate_entity_name(&self.name, 80, "MIDI profile")?;
         ensure!(
             self.pad_channel.is_none_or(|c| c <= 15),
             "MIDI profile pad_channel must be 0..=15"

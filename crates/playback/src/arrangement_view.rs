@@ -3,9 +3,9 @@
 //! The caller supplies a Project and its matching compiled ScoreWindow from one
 //! accepted revision. Queries never compile, flatten, or edit musical material.
 //! Notes are scheduled events, not measurements of audible voices or FX tails.
-use crate::material::{EventOrigin, Id, NodeValue, Project, MAX_LANES, MAX_NODES, MAX_PLACEMENTS};
-use crate::mixer::{LiveFlags, RackRef, MAX_RACKS};
-use crate::music::MAX_CHORD_TONES;
+use cadence_model::material::{EventOrigin, Id, NodeValue, Project, MAX_LANES, MAX_NODES, MAX_PLACEMENTS};
+use cadence_sound::mixer::{LiveFlags, RackRef, MAX_RACKS};
+use cadence_music::event::MAX_CHORD_TONES;
 use crate::score::{ScoreEvent, ScoreWindow};
 use anyhow::{ensure, Context, Result};
 use std::collections::HashMap;
@@ -13,7 +13,7 @@ use std::collections::HashMap;
 /// Up to 128 visible bars (2048 sixteenth-steps) so wide zoom levels never truncate.
 pub const MAX_VISIBLE_STEPS: usize = 2048;
 /// Maximum authored note/chord gate in sixteenth-steps.
-pub const MAX_GATE_STEPS: u32 = crate::music::MAX_GATE_STEPS as u32;
+pub const MAX_GATE_STEPS: u32 = cadence_music::event::MAX_GATE_STEPS as u32;
 /// Generous visible-note budget with ample headroom for wide zoom, chords, and sub-step ratchets/arps.
 pub const MAX_VISIBLE_NOTES: usize =
     MAX_LANES * (MAX_VISIBLE_STEPS + MAX_GATE_STEPS as usize) * (MAX_CHORD_TONES + 1) * 3;
@@ -473,7 +473,7 @@ struct Resolver<'a> {
     project: &'a Project,
     compiled: &'a ScoreWindow,
     flags: &'a LiveFlags,
-    sheets: crate::material::Sheets<'a>,
+    sheets: cadence_model::material::Sheets<'a>,
     periods: HashMap<Id, usize>,
     /// Tracks how many sub-step `ScoreEvent`s have already been claimed for each
     /// `(song_step, inst_idx, lane_id)` so multi-event offsets, `Ratchet`, `Arp`,

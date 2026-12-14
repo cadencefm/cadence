@@ -3,9 +3,9 @@
 //! Pure data structures shared across `core`, `engine`, `app`, `gui`,
 //! and the host binary without pulling audio/MIDI/windowing crates into the
 //! domain or controller layers.
-use crate::mixer::{RackRef, MAX_EFFECT_DEVICES, MAX_RACKS, MAX_RACK_MODULATORS};
-use crate::rack::{ModuleSampleKey, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
-use crate::sampler::SampleData;
+use cadence_sound::mixer::{RackRef, MAX_EFFECT_DEVICES, MAX_RACKS, MAX_RACK_MODULATORS};
+use cadence_sound::rack::{ModuleSampleKey, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
+use cadence_sound::sample::SampleData;
 use std::sync::Arc;
 
 pub type SampleBank = Vec<(ModuleSampleKey, Arc<SampleData>)>;
@@ -51,7 +51,7 @@ pub const STANDARD_BUFFER_SIZES: &[u32] = &[64, 128, 256, 512, 1024, 2048];
 pub const MIN_AUDIO_LATENCY_TRIM_MS: f32 = -250.0;
 pub const MAX_AUDIO_LATENCY_TRIM_MS: f32 = 250.0;
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Channel routing applied to hardware audio input frames before metering and capture.
     #[derive(Default)]
     pub enum AudioInputMode [array] {
@@ -80,7 +80,7 @@ impl AudioInputMode {
     }
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Software live input monitoring policy (defaults to `Off` to prevent feedback).
     #[derive(Default)]
     pub enum InputMonitorMode [array] {
@@ -1422,13 +1422,13 @@ mod tests {
                 left: vec![0.25; frames].into_boxed_slice(),
                 right: None,
                 peaks: vec![(0.25, 0.25); 1].into_boxed_slice(),
-                meta: crate::sampler::SampleMetadata::default(),
+                meta: cadence_sound::sample::SampleMetadata::default(),
             })
         };
-        let k10 = crate::rack::module_sample_key(10, 1, 1);
-        let k15 = crate::rack::module_sample_key(15, 1, 1);
-        let k20 = crate::rack::module_sample_key(20, 1, 1);
-        let k30 = crate::rack::module_sample_key(30, 1, 1);
+        let k10 = cadence_sound::rack::module_sample_key(10, 1, 1);
+        let k15 = cadence_sound::rack::module_sample_key(15, 1, 1);
+        let k20 = cadence_sound::rack::module_sample_key(20, 1, 1);
+        let k30 = cadence_sound::rack::module_sample_key(30, 1, 1);
         let mut bank: SampleBank = vec![
             (k30, mk("thirty", 30)),
             (k10, mk("ten-first", 10)),

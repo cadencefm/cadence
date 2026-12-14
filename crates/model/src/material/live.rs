@@ -6,14 +6,14 @@
 //! either plays alone (when transport is parked) or layers cleanly into the live
 //! mix on the launch boundary.
 use super::{
-    ContextMode, EventOrigin, Id, Launchable, LiveFlags, MacroControl, Modulation, PhaseMode,
-    Project, VoiceSlots, MAX_BARS,
-};
-use crate::mixer::{Rack, MAX_VOICE_RACKS};
-use crate::params::{AddressClass, ConductorSlotParam, ParamRef};
-use crate::rack::RackPatch;
-use crate::score::{LiveWindow, ScoreWindow};
-use crate::timeline::Segment;
+    ContextMode, EventOrigin, Id, Launchable, LiveFlags, MacroControl, Modulation, 
+    Project, VoiceSlots, MAX_BARS};
+use cadence_sound::mixer::{Rack, MAX_VOICE_RACKS};
+use crate::params::AddressClass;
+use crate::params::ParamRef;
+use cadence_sound::rack::RackPatch;
+use cadence_playback::score::{LiveWindow, ScoreWindow};
+use cadence_playback::timeline::Segment;
 use anyhow::{ensure, Result};
 use std::borrow::Cow;
 
@@ -317,7 +317,7 @@ impl Project {
             bars,
             segments,
             audition_patch,
-            crate::filter_patterns::FilterGrooveCatalog::empty_compiled(),
+            cadence_sound::filter_patterns::FilterGrooveCatalog::empty_compiled(),
         )
     }
 
@@ -330,7 +330,7 @@ impl Project {
         bars: usize,
         segments: &[LiveSegment<'_>],
         audition_patch: Option<RackPatch>,
-        filter_grooves: std::sync::Arc<[crate::filter_patterns::CompiledFilterPattern]>,
+        filter_grooves: std::sync::Arc<[cadence_dsp::env::CompiledFilterPattern]>,
     ) -> Result<ScoreWindow> {
         ensure!(
             (1..=MAX_BARS).contains(&bars),
@@ -363,7 +363,7 @@ impl Project {
             ring_steps,
             segments,
             audition_patch,
-            crate::filter_patterns::FilterGrooveCatalog::empty_compiled(),
+            cadence_sound::filter_patterns::FilterGrooveCatalog::empty_compiled(),
         )
     }
 
@@ -376,9 +376,9 @@ impl Project {
         ring_steps: u64,
         segments: &[LiveSegment<'_>],
         audition_patch: Option<RackPatch>,
-        filter_grooves: std::sync::Arc<[crate::filter_patterns::CompiledFilterPattern]>,
+        filter_grooves: std::sync::Arc<[cadence_dsp::env::CompiledFilterPattern]>,
     ) -> Result<ScoreWindow> {
-        let max_ring = crate::material::MAX_SONG_STEPS as u64;
+        let max_ring = cadence_music::tempo::MAX_SONG_STEPS as u64;
         ensure!(
             (1..=max_ring).contains(&ring_steps),
             "Live window must be 1..={max_ring} steps"
@@ -586,7 +586,7 @@ impl Project {
                     let len = aud.length.max(1) as u64;
                     let pattern_time = ((step - aud.anchor) % len) as i64;
                     eval_buf.clear();
-                    if crate::evaluate::evaluate_notes_into(
+                    if cadence_eval::evaluate::evaluate_notes_into(
                         source,
                         aud.node,
                         pattern_time,
@@ -664,13 +664,13 @@ impl Project {
             .iter()
             .filter(|m| macro_has_sound_binding(m))
             .eq(next.macros.iter().filter(|m| macro_has_sound_binding(m)));
-        let sound_mods_self: Vec<(Id, ParamRef, Id, Option<crate::params::ValueMode>)> = self
+        let sound_mods_self: Vec<(Id, ParamRef, Id, Option<cadence_sound::mixer::ValueMode>)> = self
             .modulations
             .iter()
             .filter(|m| is_sound_modulation(self, m))
             .map(|m| (m.id, m.target, m.node, self.value_mode(m.node).ok()))
             .collect();
-        let sound_mods_next: Vec<(Id, ParamRef, Id, Option<crate::params::ValueMode>)> = next
+        let sound_mods_next: Vec<(Id, ParamRef, Id, Option<cadence_sound::mixer::ValueMode>)> = next
             .modulations
             .iter()
             .filter(|m| is_sound_modulation(next, m))
@@ -679,7 +679,7 @@ impl Project {
         let filter_triggers = |proj: &Project| {
             proj.all_effects()
                 .filter_map(|dev| match dev.kind {
-                    crate::mixer::EffectKind::Filter(patch) => {
+                    cadence_sound::mixer::EffectKind::Filter(patch) => {
                         let compiled = patch
                             .env_node_id
                             .and_then(|nid| proj.compile_filter_node(nid));
@@ -807,7 +807,10 @@ mod tests {
     use super::*;
     use crate::macros::{MacroBinding, MacroControl};
     use crate::material::{Key, Node, NodeBody, TransformOp};
-    use crate::params::{ConductorSlotParam, NodeParam, RackParam, VoiceSlotParam};
+    use crate::params::ConductorSlotParam;
+    use crate::params::NodeParam;
+    use cadence_sound::rack::RackParam;
+    use crate::params::VoiceSlotParam;
 
     #[test]
     fn timeline_compatible_and_sound_patch_compatible_classify_sound_vs_score_edits() {
@@ -837,7 +840,7 @@ mod tests {
         assert!(base.sound_patch_compatible(&rack_edit));
 
         let mut bpm_edit = base.clone();
-        bpm_edit.bpm = crate::domain::Bpm::new(140.0).unwrap();
+        bpm_edit.bpm = cadence_music::tempo::Bpm::new(140.0).unwrap();
         assert!(!base.timeline_compatible(&bpm_edit));
         assert!(base.sound_patch_compatible(&bpm_edit));
 
@@ -845,7 +848,7 @@ mod tests {
         let mut with_sec_tempo = base.clone();
         with_sec_tempo.sections[1].conductor.tempo = Some(144.0);
         let mut with_sec_tempo_bpm = with_sec_tempo.clone();
-        with_sec_tempo_bpm.bpm = crate::domain::Bpm::new(130.0).unwrap();
+        with_sec_tempo_bpm.bpm = cadence_music::tempo::Bpm::new(130.0).unwrap();
         assert!(!with_sec_tempo.sound_patch_compatible(&with_sec_tempo_bpm));
 
         // 4. Sound-bound macro vs Score-bound macro!
@@ -908,7 +911,7 @@ mod tests {
 
         // 6. Song time_signature change invalidates both live timeline reuse and sound patching.
         let mut meter_edit = base.clone();
-        meter_edit.time_signature = crate::music::TimeSignature::new(5, 4).unwrap();
+        meter_edit.time_signature = cadence_music::time::TimeSignature::new(5, 4).unwrap();
         assert!(!base.timeline_compatible(&meter_edit));
         assert!(!base.sound_patch_compatible(&meter_edit));
     }

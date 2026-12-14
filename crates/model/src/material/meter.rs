@@ -6,7 +6,7 @@
 //! effective meter changes.
 
 use super::Project;
-use crate::music::TimeSignature;
+use cadence_music::time::TimeSignature;
 
 /// One bar on the song timeline with its exact step span and active meter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

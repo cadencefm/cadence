@@ -7,20 +7,25 @@ use super::{
     MacroControl, NodeBody, NodeType, NodeValue, Placement, Project, TransformOp, ValueUnit,
     VoiceSlots, MAX_LINKS,
 };
-use crate::filter_patterns::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
-use crate::mixer::{
-    CompiledMixerTarget, EffectKind, MixerAutomation, MixerBreakpoint, MixerParamTarget,
-    MixerState, OutParam, Rack, RackRef,
-};
-use crate::music::{self, EndRule, NoteEvent, TimeSignature};
-use crate::params::{
-    resolve_control_for_rack, AddressClass, ControlResolveError, InstrumentParam, ParamRef,
-    ValueMode,
-};
-use crate::score::{FrameValue, ModLane, ParamLock, ScoreEvent, ScoreRack, ScoreWindow};
+use cadence_dsp::env::CompiledFilterPattern;
+use cadence_dsp::env::MAX_FILTER_ENV_STEPS;
+use cadence_sound::mixer::{CompiledMixerTarget, EffectKind, MixerAutomation, MixerBreakpoint, MixerParamTarget, OutParam, Rack, RackRef};
+use cadence_playback::mixer_state::MixerState;
+use crate::music::{self};
+use cadence_music::event::NoteEvent;
+use cadence_music::time::TimeSignature;
+use cadence_sound::control::resolve_control_for_rack;
+use crate::params::AddressClass;
+use cadence_sound::control::ControlResolveError;
+use cadence_sound::control::InstrumentParam;
+use crate::params::ParamRef;
+use cadence_sound::mixer::ValueMode;
+use cadence_playback::score::{ModLane, ParamLock, ScoreEvent, ScoreRack, ScoreWindow};
+use cadence_sound::rack::FrameValue;
 use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
 use std::sync::Arc;
+use cadence_music::time::EndRule;
 
 /// Structured diagnostic category emitted by [`Project::check_control_warnings`] for non-bypassed
 /// `TransformOp::Control` stages.
@@ -71,7 +76,7 @@ impl Project {
                 let mut eval_buf = Vec::with_capacity(4);
                 for t in 0..period {
                     eval_buf.clear();
-                    if crate::evaluate::evaluate_notes_into(self, node_id, t as i64, &mut eval_buf)
+                    if cadence_eval::evaluate::evaluate_notes_into(self, node_id, t as i64, &mut eval_buf)
                         .is_ok()
                     {
                         let mut hits = Vec::new();
@@ -331,7 +336,7 @@ impl Project {
         &self,
         lane: &Lane,
         rack: &Rack,
-        voice: &crate::rack::RackPatch,
+        voice: &cadence_sound::rack::RackPatch,
         scope: Option<super::NodeOverrideScope>,
         raw_id: Id,
         resolved_targets: &mut Vec<InstrumentParam>,
@@ -537,7 +542,7 @@ impl Project {
         self.compile_with_grooves(
             flags,
             live_values,
-            crate::filter_patterns::FilterGrooveCatalog::empty_compiled(),
+            cadence_sound::filter_patterns::FilterGrooveCatalog::empty_compiled(),
         )
     }
 
@@ -667,7 +672,7 @@ impl Project {
         self.patch_score_sound_with_grooves(
             base,
             flags,
-            crate::filter_patterns::FilterGrooveCatalog::empty_compiled(),
+            cadence_sound::filter_patterns::FilterGrooveCatalog::empty_compiled(),
         )
     }
 
@@ -968,7 +973,7 @@ impl Project {
             return Ok(());
         }
         let mut events = Vec::with_capacity(4);
-        crate::evaluate::evaluate_notes_in(self, &ctx, node, source.time, &mut events)?;
+        cadence_eval::evaluate::evaluate_notes_in(self, &ctx, node, source.time, &mut events)?;
         for mut ev in events {
             self.apply_voice_for_placement(
                 &ctx,
@@ -1081,7 +1086,7 @@ pub(super) struct ScoreBuilder {
     scale: Vec<i8>,
     bars: usize,
     end_rule: EndRule,
-    pub(super) live_window: Option<crate::score::LiveWindow>,
+    pub(super) live_window: Option<cadence_playback::score::LiveWindow>,
     racks: Vec<ScoreRack>,
     master: Rack,
     mixer: MixerState,
@@ -1173,10 +1178,10 @@ impl ScoreBuilder {
             .context("Score event lock count exceeds address range")?;
 
         let midi = ctx.midi_of(event.pitch);
-        let mut chord = [crate::score::ResolvedChordTone::default(); crate::music::MAX_CHORD_TONES];
+        let mut chord = [cadence_playback::score::ResolvedChordTone::default(); cadence_music::event::MAX_CHORD_TONES];
         let chord_len = event.chord().len();
         for (i, tone) in event.chord().iter().enumerate() {
-            chord[i] = crate::score::ResolvedChordTone {
+            chord[i] = cadence_playback::score::ResolvedChordTone {
                 midi: ctx.midi_of(tone.pitch),
                 velocity: tone.velocity.as_f32(),
                 gate: tone.gate.as_f32(),
@@ -1845,17 +1850,19 @@ fn upsert_mixer_automation(automations: &mut Vec<MixerAutomation>, lane: MixerAu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{NoteGate, Velocity};
+    use cadence_music::event::NoteGate;
+    use cadence_music::event::Velocity;
     use crate::material::{Key, Node, Section, SectionInstance, StepChange};
-    use crate::mixer::Rack;
-    use crate::music::{ChordTone, Pitch};
-    use crate::rack::RackPatch;
+    use cadence_sound::mixer::Rack;
+    use cadence_music::event::ChordTone;
+    use cadence_music::event::Pitch;
+    use cadence_sound::rack::RackPatch;
 
     #[test]
     fn sampler_frame_drivers_keep_native_pins_between_normalized_sources() {
         use crate::macros::MacroBinding;
         use crate::material::{Modulation, ValuePoint};
-        use crate::rack::ModuleParam;
+        use cadence_sound::rack::ModuleParam;
         let mut project = Project::empty();
         project
             .racks
@@ -1953,7 +1960,7 @@ mod tests {
     #[test]
     fn placement_notes_at_matches_compiler_with_local_exceptions_retrigger_and_swing_carry() {
         let mut p = Project::empty();
-        p.bars = crate::domain::BarCount::new(2).unwrap();
+        p.bars = cadence_music::tempo::BarCount::new(2).unwrap();
         p.feel = Some(0.35);
         p.racks
             .push(Rack::voice(1, "Lead", RackPatch::default_synth()));

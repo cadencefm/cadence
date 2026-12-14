@@ -4,8 +4,8 @@
 //! Offline rendering, the live ring window, and UI projection all evaluate
 //! nodes through this module so they are guaranteed to agree 100%.
 
-use crate::material::{EvalContext, Id, NodeValue, Project};
-use crate::music::NoteEvent;
+use cadence_model::material::{EvalContext, Id, NodeValue, Project};
+use cadence_music::event::NoteEvent;
 use anyhow::Result;
 
 /// 64-bit golden-ratio Weyl sequence constant (`floor(2^64 / phi)`).
@@ -94,18 +94,24 @@ pub fn evaluate_node_at(project: &Project, node_id: Id, step: i64) -> Result<Nod
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{NoteGate, Velocity};
-    use crate::material::{
+    use cadence_music::event::NoteGate;
+    use cadence_music::event::Velocity;
+    use cadence_model::material::{
         ArpMode, Lane, Node, NodeBody, Placement, TransformOp, ValuePoint, ValueUnit,
     };
-    use crate::mixer::Rack;
-    use crate::music::{ChordTone, Pitch, StepChange, StepCondition};
-    use crate::params::{InstrumentParam, ModuleParam, ValueMode};
-    use crate::rack::RackPatch;
+    use cadence_sound::mixer::Rack;
+    use cadence_music::event::ChordTone;
+    use cadence_music::event::Pitch;
+    use cadence_music::event::StepChange;
+    use cadence_music::event::StepCondition;
+    use cadence_sound::control::InstrumentParam;
+    use cadence_sound::rack::ModuleParam;
+    use cadence_sound::mixer::ValueMode;
+    use cadence_sound::rack::RackPatch;
 
     fn test_project() -> Project {
         let mut p = Project::empty();
-        p.bars = crate::domain::BarCount::new(4).unwrap();
+        p.bars = cadence_music::tempo::BarCount::new(4).unwrap();
         p.racks
             .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
         p.lanes.push(Lane::new(20, "Lead", 10));

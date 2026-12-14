@@ -1,18 +1,18 @@
 //! Flat executable score (`ScoreWindow`) shared by real-time playback,
 //! offline WAV rendering, asset readiness, and arrangement projection.
 
-use crate::material::{EventOrigin, Id, MAX_LINKS};
-use crate::mixer::{
-    validate_mixer_automations, validate_rack_graph, CompiledMixerTarget, EffectDevice,
-    MixerParamTarget, MixerState, OutParam, Rack, RackRef, RackRole, MAX_RACKS,
-};
-use crate::music::{EndRule, TimeSignature, MAX_CHORD_TONES};
-use crate::params::{InstrumentParam, ValueMode};
-use crate::rack::{compile_zone_graph, CompiledZoneGraph, ModuleParam, RackPatch};
+use cadence_model::material::{EventOrigin, Id, MAX_LINKS};
+use cadence_sound::mixer::{validate_mixer_automations, validate_rack_graph, CompiledMixerTarget, EffectDevice, MixerParamTarget, OutParam, Rack, RackRef, RackRole, MAX_RACKS};
+use crate::mixer_state::MixerState;
+use cadence_music::time::EndRule;
+use cadence_music::time::TimeSignature;
+use cadence_music::event::MAX_CHORD_TONES;
+use cadence_sound::control::InstrumentParam;
+use cadence_sound::mixer::ValueMode;
+use cadence_sound::rack::{compile_zone_graph, CompiledZoneGraph, ModuleParam, RackPatch};
 use anyhow::{ensure, Context, Result};
 
-pub use crate::mixer::MAX_VOICE_RACKS;
-pub const MAX_BARS: usize = crate::material::MAX_BARS;
+pub use cadence_sound::mixer::MAX_VOICE_RACKS;
 
 /// Transport step window covered by a live ring score.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,7 +325,7 @@ impl ScoreWindow {
     }
 
     pub fn step_seconds(&self) -> f64 {
-        crate::dsp::step_seconds_at_bpm(self.bpm)
+        cadence_dsp::math::step_seconds_at_bpm(self.bpm)
     }
 
     /// Effective tempo in BPM at `step_slot` (`self.step_bpm` when present, otherwise `self.bpm`).
@@ -472,7 +472,7 @@ impl ScoreWindow {
                 .kind
                 .read_normalized(param),
             CompiledMixerTarget::Param(MixerParamTarget::RackModLink { rack, link }) => {
-                Some(crate::mixer::RackModLink::normalize_amount(
+                Some(cadence_sound::mixer::RackModLink::normalize_amount(
                     self.rack_ref(rack)?.mod_link(link)?.amount(),
                 ))
             }
@@ -492,7 +492,7 @@ impl ScoreWindow {
             .iter()
             .find(|lane| lane.target == target)
             .map_or(base, |lane| {
-                crate::mixer::resolve_automation(lane, song_step, self.arrangement_steps() as u32)
+                cadence_sound::mixer::resolve_automation(lane, song_step, self.arrangement_steps() as u32)
             })
     }
 
@@ -506,7 +506,7 @@ impl ScoreWindow {
     }
 
     pub fn validate(&self) -> Result<()> {
-        crate::domain::Bpm::new(self.bpm)?;
+        cadence_music::tempo::Bpm::new(self.bpm)?;
         ensure!(
             (1..=MAX_BARS).contains(&self.bars),
             "Score bars must be 1..={MAX_BARS}"
@@ -599,7 +599,7 @@ impl ScoreWindow {
         self.time_signature.validate()?;
         ensure!(
             !self.step_ranges.is_empty()
-                && self.step_ranges.len() <= crate::material::MAX_SONG_STEPS,
+                && self.step_ranges.len() <= cadence_music::tempo::MAX_SONG_STEPS,
             "Score step_ranges length {} out of bounds",
             self.step_ranges.len()
         );
@@ -615,7 +615,7 @@ impl ScoreWindow {
             "Score step_bpm length must be empty or match step_ranges"
         );
         for &bpm in &self.step_bpm {
-            crate::domain::Bpm::new(bpm).context("Invalid per-step tempo")?;
+            cadence_music::tempo::Bpm::new(bpm).context("Invalid per-step tempo")?;
         }
         for ev in &self.events {
             let rack = self.racks.get(usize::from(ev.rack_idx)).with_context(|| {
@@ -637,7 +637,7 @@ impl ScoreWindow {
                 ev.offset
             );
             ensure!(ev.midi <= 127, "Score event midi {} out of bounds", ev.midi);
-            crate::domain::Velocity::new(ev.velocity)
+            cadence_music::event::Velocity::new(ev.velocity)
                 .with_context(|| format!("Score event velocity {} out of bounds", ev.velocity))?;
             ensure!(
                 ev.gate.is_finite() && ev.gate > 0.0,
@@ -653,7 +653,7 @@ impl ScoreWindow {
             for tone in &ev.chord[..usize::from(ev.chord_len)] {
                 ensure!(
                     tone.midi <= 127
-                        && crate::domain::Velocity::new(tone.velocity).is_ok()
+                        && cadence_music::event::Velocity::new(tone.velocity).is_ok()
                         && tone.gate.is_finite()
                         && tone.gate > 0.0,
                     "Score event chord tone out of bounds"
@@ -802,10 +802,10 @@ mod tests {
 
     #[test]
     fn per_hit_lock_count_is_bounded_even_when_the_score_table_is_larger() {
-        let mut score = crate::material::Project::demo().compile().unwrap();
+        let mut score = cadence_model::material::Project::demo().compile().unwrap();
         let lock = ParamLock {
             target: InstrumentParam::Rack {
-                param: crate::rack::RackParam::Gain,
+                param: cadence_sound::rack::RackParam::Gain,
             },
             value: 0.5,
         };
@@ -821,7 +821,7 @@ mod tests {
 
     #[test]
     fn step_slot_stops_past_end_and_validate_rejects_corrupt_indices_and_nan() {
-        let mut score = crate::material::Project::demo().compile().unwrap();
+        let mut score = cadence_model::material::Project::demo().compile().unwrap();
         let len = score.arrangement_steps() as u64;
 
         score.end_rule = EndRule::Stop;
@@ -857,7 +857,7 @@ mod tests {
         let lane = ModLane {
             rack_idx: 0,
             target: InstrumentParam::Rack {
-                param: crate::rack::RackParam::Cutoff,
+                param: cadence_sound::rack::RackParam::Cutoff,
             },
             mode: ValueMode::Ramp,
             values: vec![0.25, 0.75],

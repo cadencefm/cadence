@@ -1,16 +1,17 @@
 //! Project structural validation, node type/period signature checks, and dependency queries.
 
-use super::{
-    ArpMode, ConductorSlots, ContextMode, Id, Item, Lane, LiveFlags, NodeBody, NodeOverrideScope,
-    NodeType, PhaseMode, Project, TransformOp, ValueUnit, VoiceSlots, ARP_RATE, CHANCE_PROBABILITY,
+use super::{ConductorSlots, ContextMode, Id, Item, Lane, LiveFlags, NodeBody, NodeOverrideScope,
+    NodeType,  Project, TransformOp, ValueUnit, VoiceSlots, ARP_RATE, CHANCE_PROBABILITY,
     DEGREE_OFFSET, EVERY_INTERVAL, MAX_COMBINE_INPUTS, MAX_DEPTH, MAX_DERIVED_OFFSET,
     MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NAME_LEN, MAX_NODES, MAX_PLACEMENTS,
     MAX_PROJECT_MACROS, MAX_SECTIONS, MAX_SECTION_INSTANCES, RATCHET_COUNT, SHIFT_STEPS,
-    SWING_AMOUNT, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
-};
-use crate::mixer::{validate_rack_graph, EffectKind, Rack, RackRef, RackRole, MAX_RACKS};
-use crate::music::{self, StepChange, StepCondition};
-use crate::params::{ParamRef, ValueMode};
+    SWING_AMOUNT, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION};
+use cadence_sound::mixer::{validate_rack_graph, EffectKind, Rack, RackRef, RackRole, MAX_RACKS};
+use crate::music::{self};
+use cadence_music::event::StepChange;
+use cadence_music::event::StepCondition;
+use crate::params::ParamRef;
+use cadence_sound::mixer::ValueMode;
 use anyhow::{ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 
@@ -608,7 +609,7 @@ impl Project {
         )?;
 
         // Validate every Node body and static signature (DAG acyclicity, depth, types, periods).
-        let max_value_period = crate::material::MAX_SONG_STEPS as u32;
+        let max_value_period = cadence_music::tempo::MAX_SONG_STEPS as u32;
         for node in &self.nodes {
             match &node.body {
                 NodeBody::Notes {
@@ -963,7 +964,7 @@ impl Project {
             );
         }
         if let Some(tempo) = conductor.tempo {
-            crate::domain::Bpm::new(tempo).with_context(|| format!("Invalid tempo of {owner}"))?;
+            cadence_music::tempo::Bpm::new(tempo).with_context(|| format!("Invalid tempo of {owner}"))?;
         }
         if let Some(feel) = conductor.feel {
             ensure!(
@@ -1053,7 +1054,7 @@ impl Project {
         instance_ids: &HashSet<Id>,
         placement_ids: &mut HashSet<Id>,
     ) -> Result<()> {
-        let max_steps = crate::material::MAX_SONG_STEPS as u32;
+        let max_steps = cadence_music::tempo::MAX_SONG_STEPS as u32;
         let mut by_lane: HashMap<Id, Vec<(i32, i32, Id)>> = HashMap::new();
         for item in items {
             let id = item.id();
@@ -1124,7 +1125,7 @@ fn validate_transform_op(op: &TransformOp, side_len: usize) -> Result<()> {
             *VELOCITY_SCALE.end()
         ),
         TransformOp::Control { target } => {
-            crate::params::validate_entity_name(target, MAX_NAME_LEN, "Control target")?;
+            cadence_notation::units::validate_entity_name(target, MAX_NAME_LEN, "Control target")?;
         }
         TransformOp::NotesFromValues { degree_offset, .. } => {
             ensure!(
@@ -1229,7 +1230,7 @@ fn validate_context_mode(context: ContextMode, instance_ids: &HashSet<Id>) -> Re
 }
 
 fn valid_name(name: &str) -> Result<()> {
-    crate::params::validate_entity_name(name, MAX_NAME_LEN, "Entity")
+    cadence_notation::units::validate_entity_name(name, MAX_NAME_LEN, "Entity")
 }
 
 fn unique<'a>(items: impl Iterator<Item = (Id, &'a str)>, kind: &str) -> Result<()> {

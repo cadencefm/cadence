@@ -1,14 +1,18 @@
 //! Persisted user preferences (`config.json`), loaded on startup and edited live
 //! via Cadence's Settings modal (`g,` or `:settings`).
-use crate::follow::FollowMode;
-use crate::midi_map::{MidiMapping, MidiPadMode};
-use crate::runtime::{
+use cadence_playback::follow::FollowMode;
+use crate::midi_map::MidiMapping;
+use cadence_playback::runtime::{
     AudioInputMode, AudioInputRequest, AudioStreamRequest, InputMonitorMode,
     MAX_AUDIO_BUFFER_FRAMES, MAX_AUDIO_LATENCY_TRIM_MS, MAX_AUDIO_SAMPLE_RATE,
     MIN_AUDIO_BUFFER_FRAMES, MIN_AUDIO_LATENCY_TRIM_MS, MIN_AUDIO_SAMPLE_RATE,
 };
 use anyhow::{ensure, Result};
 use std::path::PathBuf;
+use crate::config::FontFamily;
+use crate::midi_map::MidiPadMode;
+use crate::config::ThemeId;
+use crate::config::TopBarMeterMode;
 
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1440;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 900;
@@ -22,7 +26,7 @@ pub const UI_SCALE_MIN: f32 = 0.85;
 pub const UI_SCALE_MAX: f32 = 1.50;
 pub const UI_SCALE_DEFAULT: f32 = 1.0;
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Embedded monospace font family rendered by the GPU Slug vector engine.
     #[derive(Default)]
     pub enum FontFamily {
@@ -32,7 +36,7 @@ crate::define_choice_enum! {
     }
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Semantic GPU theme identifier. Actual RGBA palettes live exclusively in `cadence-gui::theme`.
     #[derive(Default)]
     pub enum ThemeId {
@@ -43,7 +47,7 @@ crate::define_choice_enum! {
     }
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Visibility policy for the compact stereo meter bar beside `FINAL` in the top chrome bar.
     #[derive(Default)]
     pub enum TopBarMeterMode {
@@ -233,18 +237,18 @@ impl UserConfig {
         );
         ensure!(
             self.default_bpm.is_finite()
-                && (crate::dsp::MIN_TEMPO_BPM..=crate::dsp::MAX_TEMPO_BPM)
+                && (cadence_dsp::math::MIN_TEMPO_BPM..=cadence_dsp::math::MAX_TEMPO_BPM)
                     .contains(&self.default_bpm),
             "default_bpm must be {}..={}",
-            crate::dsp::MIN_TEMPO_BPM,
-            crate::dsp::MAX_TEMPO_BPM
+            cadence_dsp::math::MIN_TEMPO_BPM,
+            cadence_dsp::math::MAX_TEMPO_BPM
         );
         ensure!(
             (MIN_DEFAULT_ROOT_MIDI..=MAX_DEFAULT_ROOT_MIDI).contains(&self.default_root_midi),
             "default_root_midi must be {MIN_DEFAULT_ROOT_MIDI}..={MAX_DEFAULT_ROOT_MIDI}"
         );
         ensure!(
-            crate::music::named_scale(&self.default_scale).is_some(),
+            cadence_music::scale::named_scale(&self.default_scale).is_some(),
             "default_scale '{}' is not a known scale",
             self.default_scale
         );

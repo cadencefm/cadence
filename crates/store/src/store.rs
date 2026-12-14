@@ -308,7 +308,7 @@ pub fn read_dir_entries(path: &Path) -> Result<Vec<DirEntryInfo>> {
 }
 
 /// Shared symlink-cycle-safe, item-bounded recursive directory walker used by
-/// [`crate::presets::PresetCatalog`] and [`crate::sampler::SampleLibrary`].
+/// [`cadence_sound::presets::PresetCatalog`] and [`cadence_audio_codec::sampler::SampleLibrary`].
 ///
 /// Tracks canonicalized visited directories across roots so cyclic symlinks or
 /// overlapping search roots are never re-entered, caps total directory entries

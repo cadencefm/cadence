@@ -3,8 +3,8 @@
 use super::{Take, MAX_IN_MEMORY_TAKE_EVENTS};
 use crate::live::PerformanceState;
 use crate::material::{BarMap, BarSpan};
-use crate::music::MAX_STEPS_PER_BAR;
-use crate::timeline::Segment;
+use cadence_music::time::MAX_STEPS_PER_BAR;
+use cadence_playback::timeline::Segment;
 use anyhow::{ensure, Context, Result};
 use std::ops::Range;
 use std::sync::Arc;

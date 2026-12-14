@@ -24,7 +24,7 @@ const MAX_LIBRARY_SCAN_ITEMS: usize = 100_000;
 const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_RIFF_CUE_POINTS: usize = 4_096;
 
-pub use crate::params::ParamDescriptor;
+pub use cadence_notation::units::ParamDescriptor;
 
 struct RiffParse {
     fmt_tag: Option<u16>,
@@ -447,11 +447,11 @@ pub fn encode_wav_with_metadata_bytes(
     meta: &SampleMetadata,
 ) -> Result<Vec<u8>> {
     ensure!(
-        (crate::runtime::MIN_AUDIO_SAMPLE_RATE..=crate::runtime::MAX_AUDIO_SAMPLE_RATE)
+        (cadence_playback::runtime::MIN_AUDIO_SAMPLE_RATE..=cadence_playback::runtime::MAX_AUDIO_SAMPLE_RATE)
             .contains(&sample_rate),
         "WAV sample rate {sample_rate} must be within {}..={} Hz",
-        crate::runtime::MIN_AUDIO_SAMPLE_RATE,
-        crate::runtime::MAX_AUDIO_SAMPLE_RATE
+        cadence_playback::runtime::MIN_AUDIO_SAMPLE_RATE,
+        cadence_playback::runtime::MAX_AUDIO_SAMPLE_RATE
     );
     ensure!(!left.is_empty(), "Cannot write zero-frame WAV file");
     if let Some(r) = right {
@@ -498,7 +498,7 @@ pub fn encode_wav_with_metadata_bytes(
     buf.extend_from_slice(b"data");
     buf.extend_from_slice(&(data_bytes as u32).to_le_bytes());
     let to_i16 = |s: f32| -> i16 {
-        (crate::dsp::math::sanitize_sample(s).clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
+        (cadence_dsp::math::sanitize_sample(s).clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
     };
     if let Some(r) = right {
         for i in 0..frames {
@@ -527,7 +527,7 @@ pub fn write_wav_with_metadata(
     meta: &SampleMetadata,
 ) -> Result<()> {
     let bytes = encode_wav_with_metadata_bytes(left, right, sample_rate, meta)?;
-    crate::store::write_atomic_bytes(path, MAX_SAMPLE_FILE_BYTES, &bytes)
+    cadence_store::store::write_atomic_bytes(path, MAX_SAMPLE_FILE_BYTES, &bytes)
 }
 
 /// Decode a sample file from disk into an immutable `Arc<SampleData>`.
@@ -536,7 +536,7 @@ pub fn load_sample_file(
     path_label: Option<String>,
 ) -> Result<Arc<SampleData>> {
     let resolved = path.as_ref().to_path_buf();
-    let bytes = crate::store::read_bounded(&resolved, MAX_SAMPLE_FILE_BYTES)
+    let bytes = cadence_store::store::read_bounded(&resolved, MAX_SAMPLE_FILE_BYTES)
         .with_context(|| format!("Could not read sample {}", resolved.display()))?;
     let name = resolved
         .file_stem()
@@ -687,7 +687,7 @@ fn decode_wavpack(
     };
     let convert = |raw: i32| -> f32 {
         if decoded.is_float {
-            crate::dsp::math::sanitize_sample(f32::from_bits(raw as u32)).clamp(-1.0, 1.0)
+            cadence_dsp::math::sanitize_sample(f32::from_bits(raw as u32)).clamp(-1.0, 1.0)
         } else {
             (raw as f32 * scale).clamp(-1.0, 1.0)
         }
@@ -839,13 +839,13 @@ fn decode_with_symphonia_owned(
             left.extend(
                 interleaved
                     .iter()
-                    .map(|&s| crate::dsp::math::sanitize_sample(s).clamp(-1.0, 1.0)),
+                    .map(|&s| cadence_dsp::math::sanitize_sample(s).clamp(-1.0, 1.0)),
             );
         } else {
             let r_vec = right.get_or_insert_with(|| Vec::with_capacity(left.len()));
             for frame in interleaved.chunks_exact(channels) {
-                left.push(crate::dsp::math::sanitize_sample(frame[0]).clamp(-1.0, 1.0));
-                r_vec.push(crate::dsp::math::sanitize_sample(frame[1]).clamp(-1.0, 1.0));
+                left.push(cadence_dsp::math::sanitize_sample(frame[0]).clamp(-1.0, 1.0));
+                r_vec.push(cadence_dsp::math::sanitize_sample(frame[1]).clamp(-1.0, 1.0));
             }
         }
     }
@@ -881,7 +881,7 @@ fn finish_sample(
     }
     normalize_slices(&mut meta.slices, Some(frames));
     let peaks =
-        crate::dsp::compute_waveform_peaks_window(&left, right.as_deref(), 0, frames, PEAK_BINS);
+        cadence_dsp::slice::compute_waveform_peaks_window(&left, right.as_deref(), 0, frames, PEAK_BINS);
     let channels = if right.is_some() { 2 } else { 1 };
     Ok(Arc::new(SampleData {
         path_label,
@@ -1350,7 +1350,7 @@ impl SampleLibrary {
         self.entries.clear();
         self.canonical_index.clear();
         self.index_truncated = false;
-        let mut walker = crate::store::BoundedFileWalker::new(max_items);
+        let mut walker = cadence_store::store::BoundedFileWalker::new(max_items);
         let mut hit_entry_limit = false;
         for (prefix, root) in &self.roots {
             let flow = walker.walk_root(root, |child, canonical_child| {
@@ -2181,7 +2181,7 @@ mod decode_and_metadata_tests {
         assert!(!decoded_label.chars().any(char::is_control));
 
         // Both from_multisample_entries and from_sample_slices produce valid RackPatches even with control chars.
-        let ms_rack = crate::rack::RackPatch::from_multisample_entries(&[(
+        let ms_rack = cadence_sound::rack::RackPatch::from_multisample_entries(&[(
             "Lead\t\nA".into(),
             "a.wav".into(),
             SampleMetadata {
@@ -2195,7 +2195,7 @@ mod decode_and_metadata_tests {
         ms_rack.validate().unwrap();
         assert!(!ms_rack.is_kit());
 
-        let src_smp = crate::rack::SamplerModule {
+        let src_smp = cadence_sound::rack::SamplerModule {
             path: Some("break.wav".into()),
             slices: vec![SampleSlice {
                 frame: 0,
@@ -2204,7 +2204,7 @@ mod decode_and_metadata_tests {
             ..Default::default()
         };
         let slice_rack =
-            crate::rack::RackPatch::from_sample_slices("Break\nKit", &src_smp, 512, None).unwrap();
+            cadence_sound::rack::RackPatch::from_sample_slices("Break\nKit", &src_smp, 512, None).unwrap();
         slice_rack.validate().unwrap();
     }
 }

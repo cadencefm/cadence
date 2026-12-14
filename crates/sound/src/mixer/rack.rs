@@ -6,9 +6,7 @@ use super::{EffectDevice, EffectParam, MAX_SENDS};
 use crate::control::InstrumentParam;
 use crate::rack::{EnvModule, LfoModule, ModuleKind, ModuleKindTag, ModuleParam, RackPatch};
 use anyhow::{bail, ensure, Context, Result};
-use cadence_dsp::gain::channel_gain_to_norm;
-use cadence_dsp::gain::norm_to_channel_gain;
-use cadence_dsp::gain::MAX_CHANNEL_GAIN;
+use cadence_dsp::gain::{channel_gain_to_norm, norm_to_channel_gain, MAX_CHANNEL_GAIN};
 use std::collections::HashSet;
 use std::fmt;
 
@@ -59,7 +57,7 @@ impl RackRef {
     }
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Signal role of a unified Sound [`Rack`].
     pub enum RackRole {
         Voice => ("voice", "Voice", ["instrument", "inst"]),
@@ -153,7 +151,7 @@ impl RackSend {
     }
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Discriminant tag for rack-level control-rate modulators (`Lfo` or `Env`).
     pub enum RackModKindTag {
         Lfo => ("lfo", "LFO", ["osc", "mod"]),
@@ -1020,7 +1018,7 @@ impl Duck {
     }
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Terminal [`OutStrip`] console parameters on any Sound [`Rack`].
     pub enum OutParam {
         Gain => ("gain", "Gain", ["level", "trim"]),
@@ -1151,7 +1149,7 @@ pub struct MixerAutomation {
     pub points: Vec<MixerBreakpoint>,
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Interpolation mode for `Values` nodes and compiled automation/modulation lanes:
     /// `Hold` latches each breakpoint until the next; `Ramp` interpolates linearly in
     /// normalized space across audio control blocks.

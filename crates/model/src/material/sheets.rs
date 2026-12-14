@@ -15,9 +15,10 @@
 //!
 //! [`Project::sheets`] is the one place that decides this. The song compiler, the live
 //! compiler, playback projection and every view read what it returns.
-use super::{Edit, Id, Item, Lane, PhaseMode, Placement, Project, Section, SectionInstance};
+use super::{Edit, Id, Item, Lane,  Placement, Project, Section, SectionInstance};
 #[cfg(test)]
-use crate::domain::{NoteGate, Velocity};
+use cadence_music::event::NoteGate;
+use cadence_music::event::Velocity;
 use std::borrow::Cow;
 
 /// The sheet a stretch of a lane comes from.
@@ -676,13 +677,13 @@ impl Project {
 mod tests {
     use super::*;
     use crate::material::{ContextMode, Node, NodeBody, VoiceSlots};
-    use crate::mixer::Rack;
-    use crate::music::NoteEvent;
-    use crate::rack::RackPatch;
+    use cadence_sound::mixer::Rack;
+    use cadence_music::event::NoteEvent;
+    use cadence_sound::rack::RackPatch;
 
     fn two_section_project() -> Project {
         let mut p = Project::empty();
-        p.bars = crate::domain::BarCount::new(12).unwrap(); // 192 steps: Verse at 0..128, Chorus at 128..192
+        p.bars = cadence_music::tempo::BarCount::new(12).unwrap(); // 192 steps: Verse at 0..128, Chorus at 128..192
         p.racks
             .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
         for (id, degree) in [(1, 1), (2, 3), (3, 5), (4, 7)] {
@@ -904,7 +905,7 @@ mod tests {
     #[test]
     fn repeated_section_silence_resolves_each_instance_occluded_placement_independently() {
         let mut p = Project::empty();
-        p.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps
+        p.bars = cadence_music::tempo::BarCount::new(4).unwrap(); // 64 steps
         p.racks
             .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
         p.nodes.push(Node::named(
@@ -969,7 +970,7 @@ mod tests {
     #[test]
     fn mid_span_occluded_placement_does_not_carry_over_feel_from_occluded_prior_step() {
         let mut p = Project::empty();
-        p.bars = crate::domain::BarCount::new(1).unwrap(); // 16 steps
+        p.bars = cadence_music::tempo::BarCount::new(1).unwrap(); // 16 steps
         p.feel = Some(0.45); // heavy swing carries late odd-step notes into the next even step
         p.racks
             .push(Rack::voice(10, "Lead", RackPatch::default_synth()));

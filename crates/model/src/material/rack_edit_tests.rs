@@ -6,7 +6,7 @@ use cadence_sound::mixer::*;
 fn rack_modulators_and_links_validate_edit_prune_and_diff_cleanly() {
     use crate::material::{Edit, Project};
     use crate::params::ParamRef;
-    use crate::rack::ModuleParam;
+    use cadence_sound::rack::ModuleParam;
 
     let mut project = Project::demo();
     let before = project.clone();
@@ -195,7 +195,7 @@ fn out_strip_validates_plus_6db_headroom_and_formats_normalized_targets() {
         );
     }
 
-    let grooves = crate::filter_patterns::FilterGrooveCatalog::empty();
+    let grooves = cadence_sound::filter_patterns::FilterGrooveCatalog::empty();
     let gain_target = MixerParamTarget::Out {
         rack: RackRef::Master,
         param: OutParam::Gain,

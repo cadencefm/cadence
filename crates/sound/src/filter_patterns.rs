@@ -14,8 +14,7 @@
 //! ([`CompiledFilterPattern::neutral`]) without aliasing onto another groove.
 
 use anyhow::{ensure, Result};
-use cadence_dsp::env::CompiledFilterPattern;
-use cadence_dsp::env::MAX_FILTER_ENV_STEPS;
+use cadence_dsp::env::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -209,8 +208,12 @@ impl FilterEnvPreset {
             "Filter groove {} step velocities must be 0..=127",
             self.id
         );
-        crate::units::validate_entity_name(&self.name, 80, &format!("Filter groove {}", self.id))?;
-        crate::units::validate_entity_name(
+        cadence_notation::units::validate_entity_name(
+            &self.name,
+            80,
+            &format!("Filter groove {}", self.id),
+        )?;
+        cadence_notation::units::validate_entity_name(
             &self.category,
             40,
             &format!("Filter groove {} category", self.id),

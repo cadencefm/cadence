@@ -1,6 +1,6 @@
 //! Pure musical timeline mapping transport steps onto song steps, loop passes,
 //! and end-of-song rules.
-use crate::music::EndRule;
+use cadence_music::time::EndRule;
 
 /// One contiguous mapping from transport steps onto the song.
 ///

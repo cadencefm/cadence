@@ -1,11 +1,9 @@
 //! A portable project and the exact media files needed to publish it.
-use crate::filter_patterns::{
-    FilterEnvPreset, FilterGrooveCatalog, GrooveBankRef, DEFAULT_GROOVE_BANK_FILE,
-};
-use crate::material::Project;
-use crate::mixer::LiveFlags;
-use crate::rack::{module_sample_key, ModuleSampleKey};
-use crate::sampler::MAX_SAMPLE_FILE_BYTES;
+use cadence_sound::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog, GrooveBankRef, DEFAULT_GROOVE_BANK_FILE};
+use cadence_model::material::Project;
+use cadence_sound::mixer::LiveFlags;
+use cadence_sound::rack::{module_sample_key, ModuleSampleKey};
+use cadence_audio_codec::sampler::MAX_SAMPLE_FILE_BYTES;
 use crate::store::BundleReport;
 use anyhow::{ensure, Result};
 use std::collections::{HashMap, HashSet};

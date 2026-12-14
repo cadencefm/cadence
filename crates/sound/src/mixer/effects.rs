@@ -2,37 +2,18 @@
 
 use super::validate::validate_name;
 use super::{EffectParam, EffectParamDescriptor};
-use crate::choice::ChoiceEnum;
 use crate::filter_patterns::{FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
 use anyhow::{ensure, Context, Result};
 use cadence_dsp::biquad::EqPatch;
 use cadence_dsp::chorus::ChorusPatch;
-use cadence_dsp::delay::DelayMode;
-use cadence_dsp::delay::DelayPatch;
-use cadence_dsp::dynamics::CompressorPatch;
-use cadence_dsp::dynamics::LimiterPatch;
-use cadence_dsp::filter::FilterMode;
-use cadence_dsp::filter::FilterPatch;
+use cadence_dsp::delay::{DelayMode, DelayPatch};
+use cadence_dsp::dynamics::{CompressorPatch, LimiterPatch};
+use cadence_dsp::filter::{FilterMode, FilterPatch};
 use cadence_dsp::reverb::ReverbPatch;
-use cadence_dsp::saturate::DriveMode;
-use cadence_dsp::saturate::DrivePatch;
+use cadence_dsp::saturate::{DriveMode, DrivePatch};
+use cadence_notation::choice::ChoiceEnum;
 
-crate::describe_choice! {
-    cadence_dsp::delay::DelayMode {
-        PingPong => ("ping_pong", "Ping-Pong", ["0", "pingpong", "pp", "ping"]),
-        Stereo => ("stereo", "Stereo", ["1", "dual", "st"]),
-    }
-}
-
-crate::describe_choice! {
-    cadence_dsp::saturate::DriveMode {
-        Tape => ("tape", "Tape", ["0", "tube", "warm", "soft", "analog"]),
-        HardClip => ("hard_clip", "Hard Clip", ["1", "hardclip", "hard", "clip", "dist", "diode", "fuzz"]),
-        Fold => ("fold", "Fold", ["2", "wavefold", "wave_fold", "west", "west_coast"]),
-    }
-}
-
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Fieldless discriminant tag for all 8 native [`EffectKind`] insert devices.
     pub enum EffectKindTag {
         Delay => ("delay", "Delay"),
@@ -99,7 +80,7 @@ impl EffectKindTag {
 }
 
 /// Exhaustively dispatch over all 8 [`crate::mixer::EffectKind`] variants without
-/// duplicating 8-arm match boilerplate across `cadence-core` and `cadence-engine`.
+/// repeating an 8-arm match at each use.
 ///
 /// Forms:
 /// - Uniform inner-patch dispatch: `dispatch_effect_kind!(kind_expr, patch => body)`

@@ -13,11 +13,12 @@ use super::{
     EvalContext, Id, InstanceAt, Node, NodeBody, NodeOverrideScope, NodeType, NodeValue,
     PlayedKind, Project, Sheet, Sheets, TransformOp, MAX_DEPTH, MAX_LINKS, MAX_NODES,
 };
-use crate::arrangement_view::SourcePoint;
-use crate::evaluate::EvaluatedEvent;
-use crate::params::{NodeParam, ParamRef};
+use cadence_playback::arrangement_view::SourcePoint;
+use cadence_eval::evaluate::EvaluatedEvent;
+use crate::params::ParamRef;
 use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
+use crate::params::NodeParam;
 
 /// One evaluated side input sampled by a transform stage during [`Project::trace_node_chain`].
 #[derive(Clone, Debug, PartialEq)]
@@ -936,16 +937,21 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{NoteGate, Velocity};
+    use cadence_music::event::NoteGate;
+    use cadence_music::event::Velocity;
     use crate::material::{
         ArpMode, Edit, Item, Lane, LiveFlags, Modulation, Node, NodeBody, Placement, Section,
         SectionInstance, ValuePoint, ValueUnit,
     };
-    use crate::mixer::Rack;
-    use crate::music::{ChordTone, NoteEvent, Pitch, StepChange};
-    use crate::params::{RackParam, ValueMode};
-    use crate::playback::{pattern_playback, PlaybackClock, PlaybackRequest, PlaybackScope};
-    use crate::rack::RackPatch;
+    use cadence_sound::mixer::Rack;
+    use cadence_music::event::ChordTone;
+    use cadence_music::event::NoteEvent;
+    use cadence_music::event::Pitch;
+    use cadence_music::event::StepChange;
+    use cadence_sound::rack::RackParam;
+    use cadence_sound::mixer::ValueMode;
+    use cadence_playback::playback::{pattern_playback, PlaybackClock, PlaybackRequest, PlaybackScope};
+    use cadence_sound::rack::RackPatch;
     use crate::take::diff_project_edits;
 
     /// Build a reusable two-visit (`Build I` + `Build II`) song matching the shared
@@ -953,7 +959,7 @@ mod tests {
     /// topology, plus an explicit `Item::Silence` occlusion in `Build II`.
     fn shared_chord_two_visit_project() -> Project {
         let mut p = Project::empty();
-        p.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps: Build I at 0..32, Build II at 32..64
+        p.bars = cadence_music::tempo::BarCount::new(4).unwrap(); // 64 steps: Build I at 0..32, Build II at 32..64
         p.root_midi = 60; // C4
         p.scale = vec![0, 2, 4, 5, 7, 9, 11]; // C major
 
@@ -1563,7 +1569,7 @@ mod tests {
         // Inheritance opt-out under override: Song harmony (+2 deg) applies to raw Chord Cell (1),
         // unless Build II overrides it with Pad Chords (3, which contains active Follow with +0 deg at step 0).
         let mut p2 = Project::empty();
-        p2.bars = crate::domain::BarCount::new(2).unwrap();
+        p2.bars = cadence_music::tempo::BarCount::new(2).unwrap();
         p2.root_midi = 60;
         p2.scale = vec![0, 2, 4, 5, 7, 9, 11];
         p2.racks
@@ -1743,7 +1749,7 @@ mod tests {
     #[test]
     fn trace_node_chain_maps_clocks_through_temporal_variation_bypass_and_control_stages() {
         let mut p = Project::empty();
-        p.bars = crate::domain::BarCount::new(2).unwrap();
+        p.bars = cadence_music::tempo::BarCount::new(2).unwrap();
         p.root_midi = 60;
         p.scale = vec![0, 2, 4, 5, 7, 9, 11];
         p.racks
@@ -1904,7 +1910,7 @@ mod tests {
     #[test]
     fn every_and_concat_branches_do_not_falsely_warn_duplicate_control_target() {
         let mut p = Project::empty();
-        p.bars = crate::domain::BarCount::new(1).unwrap();
+        p.bars = cadence_music::tempo::BarCount::new(1).unwrap();
         p.racks
             .push(Rack::voice(10, "Synth", RackPatch::default_synth()));
         p.nodes.push(Node::named(
@@ -2017,11 +2023,11 @@ mod tests {
 
     #[test]
     fn inspect_event_and_trace_agree_under_section_key_harmony_carryover_and_multi_clock_parents() {
-        use crate::arrangement_view::{arrangement_notes, inspect_event, ArrangementRequest};
+        use cadence_playback::arrangement_view::{arrangement_notes, inspect_event, ArrangementRequest};
 
         // 1. Section key + conductor harmony parity between inspect_event and trace_step.
         let mut p = Project::empty();
-        p.bars = crate::domain::BarCount::new(1).unwrap();
+        p.bars = cadence_music::tempo::BarCount::new(1).unwrap();
         p.root_midi = 60; // C4
         p.scale = vec![0, 2, 4, 5, 7, 9, 11];
         p.racks

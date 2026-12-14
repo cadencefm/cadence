@@ -1,9 +1,7 @@
 //! Addressing a control inside one rack: which parameter of which zone, module or cable a path names.
-use crate::choice::normalize_choice_token;
-use crate::rack::types::RackModule;
-use crate::rack::types::RackPatch;
-use crate::rack::types::RackZone;
+use crate::rack::types::{RackModule, RackPatch, RackZone};
 use crate::rack::{ModuleParam, RackParam, ZoneParam};
+use cadence_notation::choice::normalize_choice_token;
 use std::fmt;
 
 /// Authored parameter target for instruments (controls, modulations, macros, and panel pins).
@@ -497,4 +495,14 @@ fn parse_prefixed_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option
     }
     let id = rest.parse::<u16>().ok()?;
     zone.cable(id).map(|c| c.id)
+}
+
+/// Apply a resolved normalized Rack modulation onto a working [`RackPatch`].
+pub fn apply_rack_modulation(
+    rack: &mut RackPatch,
+    param: InstrumentParam,
+    norm: f32,
+    total_frames: usize,
+) -> bool {
+    rack.write_param_normalized(param, norm, total_frames)
 }

@@ -5,8 +5,7 @@
 
 use crate::biquad::{prewarped_freq_ratio, DcBlocker, TptOnePoleLpf};
 use crate::bounds;
-use crate::env::CompiledFilterPattern;
-use crate::env::RhythmicEnv;
+use crate::env::{CompiledFilterPattern, RhythmicEnv};
 use crate::math::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, flush_denormal_f64,
     lin_to_db_f64, mix_stereo_f64, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame,

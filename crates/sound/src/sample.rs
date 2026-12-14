@@ -79,14 +79,6 @@ pub fn normalize_slices(slices: &mut Vec<SampleSlice>, frames: Option<usize>) {
     *slices = deduped;
 }
 
-crate::describe_choice! {
-    SampleLoopMode {
-        Off => ("off", "One-Shot / Off", ["0", "none", "one_shot", "oneshot"]),
-        Forward => ("forward", "Forward Loop", ["1", "fwd", "loop"]),
-        PingPong => ("ping_pong", "Ping-Pong", ["2", "pingpong", "pp"]),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct SampleMetadata {
     pub root_midi: u8,
@@ -257,7 +249,7 @@ pub const SUPPORTED_SAMPLE_EXTENSIONS: &[&str] =
 
 fn parse_exact_note_token(raw: &str) -> Option<u8> {
     let tok = strip_glued_audio_suffix(raw.trim());
-    crate::note::parse_scientific_pitch(tok, true)
+    cadence_notation::note::parse_scientific_pitch(tok, true)
 }
 
 fn strip_glued_audio_suffix(tok: &str) -> &str {

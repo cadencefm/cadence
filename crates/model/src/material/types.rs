@@ -1,15 +1,22 @@
 //! Core retained-material domain types, constants, and entity lookups.
 
 use super::{BarMap, LiveTiming, MacroControl};
-use crate::domain::{NoteGate, Velocity};
-use crate::mixer::{Duck, EffectDevice, EffectKind, OutStrip, Rack, RackRef, RackRole, RackSend};
-use crate::music::{EndRule, NoteEvent, StepChange, TimeSignature};
-use crate::params::{
-    AddressClass, ConductorSlotParam, NodeParam, ParamRef, ValueMode, VoiceSlotParam,
-};
-use crate::rack::{PanelPin, PatchCable, RackModule, RackPatch, RackZone};
+use cadence_music::event::NoteGate;
+use cadence_music::event::Velocity;
+use cadence_sound::mixer::{Duck, EffectDevice, EffectKind, OutStrip, Rack, RackRef, RackRole, RackSend};
+use cadence_music::event::NoteEvent;
+use cadence_music::event::StepChange;
+use cadence_music::time::TimeSignature;
+use crate::params::AddressClass;
+use crate::params::ParamRef;
+use cadence_sound::mixer::ValueMode;
+use cadence_sound::rack::{PanelPin, PatchCable, RackModule, RackPatch, RackZone};
 use anyhow::{bail, ensure, Result};
 use std::ops::RangeInclusive;
+use cadence_music::time::EndRule;
+use crate::params::ConductorSlotParam;
+use crate::params::NodeParam;
+use crate::params::VoiceSlotParam;
 
 pub const MAX_DERIVED_OFFSET: u32 = 1_048_576;
 
@@ -17,9 +24,6 @@ pub const MAX_DERIVED_OFFSET: u32 = 1_048_576;
 pub const VERSION: u32 = 3;
 /// Default tempo (BPM) for a new empty [`Project`] and [`ConductorSlotParam::Tempo`] reset.
 pub const DEFAULT_PROJECT_BPM: f64 = 128.0;
-pub const MAX_BARS: usize = 2048;
-/// Largest authored time span, using the widest bar in every position.
-pub const MAX_SONG_STEPS: usize = MAX_BARS * crate::music::MAX_STEPS_PER_BAR;
 /// Total source count of a Stack or Concat, including the main source.
 pub const MAX_COMBINE_INPUTS: usize = 16;
 pub const MAX_NAME_LEN: usize = 120;
@@ -56,11 +60,11 @@ pub type Id = u64;
 pub struct Project {
     pub version: u32,
     pub title: crate::domain::SongName,
-    pub bpm: crate::domain::Bpm,
+    pub bpm: cadence_music::tempo::Bpm,
     pub time_signature: TimeSignature,
     pub root_midi: u8,
     pub scale: Vec<i8>,
-    pub bars: crate::domain::BarCount,
+    pub bars: cadence_music::tempo::BarCount,
     /// The harmony every lane follows: a degree curve added to degree notes where they
     /// enter a chain, read at the song step they sound at. A chain that contains
     /// `TransformOp::Follow` does not also take this one.
@@ -83,7 +87,7 @@ pub struct Project {
     /// Assignable Project Macros 1–8 (`index` in `0..8`), omitted when empty.
     pub macros: Vec<MacroControl>,
     /// Optional explicit project filter groove bank reference (portable relative path + fingerprint).
-    pub groove_bank: Option<crate::filter_patterns::GrooveBankRef>,
+    pub groove_bank: Option<cadence_sound::filter_patterns::GrooveBankRef>,
     /// Launch and live-edit timing defaults.
     pub timing: LiveTiming,
     /// What song playback does at the end: loop, stop or continue.
@@ -144,7 +148,7 @@ pub struct ValuePoint {
     pub value: f32,
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     pub enum ArpMode [array] {
         Up => ("up", "up", ["u"]),
         Down => ("down", "down", ["dn", "d"]),
@@ -272,7 +276,7 @@ impl NodeValue {
     }
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// The clock a placement or launch slot reads its node on.
     #[derive(Default)]
     pub enum PhaseMode [array] {
@@ -981,7 +985,7 @@ pub enum Edit {
     },
     AddRackModulator {
         rack: RackRef,
-        modulator: crate::mixer::RackModulator,
+        modulator: cadence_sound::mixer::RackModulator,
     },
     RemoveRackModulator {
         rack: RackRef,
@@ -996,7 +1000,7 @@ pub enum Edit {
     },
     AddRackModLink {
         rack: RackRef,
-        link: crate::mixer::RackModLink,
+        link: cadence_sound::mixer::RackModLink,
     },
     RemoveRackModLink {
         rack: RackRef,
@@ -1130,8 +1134,8 @@ impl TransformOp {
                 high_midi,
             } => format!(
                 "{label} {}–{}",
-                crate::music::note_name(*low_midi),
-                crate::music::note_name(*high_midi)
+                cadence_notation::note::note_name(*low_midi),
+                cadence_notation::note::note_name(*high_midi)
             ),
             _ => label.to_string(),
         }
@@ -1740,7 +1744,7 @@ impl Project {
         self.rack_mut(id).filter(|r| r.role() == RackRole::Voice)
     }
 
-    pub fn voice_patch(&self, id: Id) -> Option<&crate::rack::RackPatch> {
+    pub fn voice_patch(&self, id: Id) -> Option<&cadence_sound::rack::RackPatch> {
         self.voice_rack(id).and_then(|r| r.voice_patch())
     }
 
@@ -1905,7 +1909,7 @@ impl Project {
                 }
             }
         }
-        let max_slot = (crate::filter_patterns::FILTER_ENV_PATTERN_COUNT - 1) as f32;
+        let max_slot = (cadence_sound::filter_patterns::FILTER_ENV_PATTERN_COUNT - 1) as f32;
         for (addr, value) in self
             .sections
             .iter()
@@ -1915,7 +1919,7 @@ impl Project {
             if matches!(
                 addr,
                 ParamRef::Effect {
-                    param: crate::mixer::EffectParam::EnvPattern,
+                    param: cadence_sound::mixer::EffectParam::EnvPattern,
                     ..
                 }
             ) && value.is_finite()
@@ -2027,7 +2031,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::music::Pitch;
+    use cadence_music::event::Pitch;
 
     #[test]
     fn transform_op_bypass_rules_and_param_read_write_match_spec() {

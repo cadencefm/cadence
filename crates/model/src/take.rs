@@ -12,10 +12,10 @@ use crate::live::{Change, Landed, PerformanceState};
 use crate::material::{
     Edit, Id, Launchable, LiveFlags, LiveSegment, Override, Project, LIVE_RING_STEPS,
 };
-use crate::mixer::{OutParam, RackRef};
+use cadence_sound::mixer::{OutParam, RackRef};
 use crate::params::ParamRef;
-use crate::score::ScoreWindow;
-use crate::timeline::Segment;
+use cadence_playback::score::ScoreWindow;
+use cadence_playback::timeline::Segment;
 use anyhow::{ensure, Context, Result};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -37,7 +37,7 @@ pub struct TakeHeader {
     pub segment: Option<Segment>,
     /// Embedded filter groove bank definitions active when this take was recorded, keeping
     /// replay and export 100% deterministic even if external groove banks change later.
-    pub filter_grooves: Vec<crate::filter_patterns::FilterEnvPreset>,
+    pub filter_grooves: Vec<cadence_sound::filter_patterns::FilterEnvPreset>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -249,7 +249,7 @@ impl TakeJournal {
         active: &[Override],
         start_step: u64,
         segment: Option<Segment>,
-        filter_grooves: Vec<crate::filter_patterns::FilterEnvPreset>,
+        filter_grooves: Vec<cadence_sound::filter_patterns::FilterEnvPreset>,
     ) -> Result<Self> {
         let header = TakeHeader {
             take: TAKE_VERSION,
@@ -982,7 +982,7 @@ impl Take {
     pub fn compile(&self, tail_bars: u32) -> Result<Vec<(u64, ScoreWindow)>> {
         self.compile_with_grooves(
             tail_bars,
-            crate::filter_patterns::FilterGrooveCatalog::empty_compiled(),
+            cadence_sound::filter_patterns::FilterGrooveCatalog::empty_compiled(),
         )
     }
 
@@ -991,12 +991,12 @@ impl Take {
     pub fn compile_with_grooves(
         &self,
         tail_bars: u32,
-        filter_grooves: Arc<[crate::filter_patterns::CompiledFilterPattern]>,
+        filter_grooves: Arc<[cadence_dsp::env::CompiledFilterPattern]>,
     ) -> Result<Vec<(u64, ScoreWindow)>> {
         let filter_grooves = if self.header.filter_grooves.is_empty() {
             filter_grooves
         } else {
-            crate::filter_patterns::FilterGrooveCatalog::from_grooves(
+            cadence_sound::filter_patterns::FilterGrooveCatalog::from_grooves(
                 self.header.filter_grooves.clone(),
             )
             .context("Invalid embedded filter groove bank in take header")?
@@ -1073,7 +1073,7 @@ impl Take {
 
 pub fn validate_take_header_live_state(header: &TakeHeader) -> Result<()> {
     if !header.filter_grooves.is_empty() {
-        crate::filter_patterns::FilterGrooveCatalog::from_grooves(header.filter_grooves.clone())
+        cadence_sound::filter_patterns::FilterGrooveCatalog::from_grooves(header.filter_grooves.clone())
             .context("Invalid embedded filter grooves in take header")?;
     }
     if let Some(seg) = header.segment {
@@ -1113,14 +1113,14 @@ pub fn validate_take_event_payload(event: &TakeEvent) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::music::EndRule;
+    use cadence_music::time::EndRule;
 
     #[test]
     fn diff_project_edits_reconstructs_modified_project() {
         let base = Project::demo();
         let mut modified = base.clone();
         modified.title = crate::domain::SongName::parse("Edited Demo").unwrap();
-        modified.bpm = crate::domain::Bpm::new(142.5).unwrap();
+        modified.bpm = cadence_music::tempo::Bpm::new(142.5).unwrap();
         modified.end = EndRule::Continue;
         modified.nodes[0].name = Some("Motif Prime".into());
         modified.lanes[0].placements.pop();
@@ -1143,8 +1143,8 @@ mod tests {
 
     #[test]
     fn diff_project_edits_emits_typed_rack_creation_meta_and_voice_edits() {
-        use crate::mixer::Rack;
-        use crate::rack::{ModuleParam, RackPatch};
+        use cadence_sound::mixer::Rack;
+        use cadence_sound::rack::{ModuleParam, RackPatch};
 
         let base = Project::demo();
         let mut modified = base.clone();
@@ -1154,7 +1154,7 @@ mod tests {
         modified.racks[0].set_output(RackRef::Master).unwrap();
         // 2. Voice-patch-only change on existing Voice Rack 1.
         let rack1_id = modified.racks[1].id;
-        let filter_target = crate::params::InstrumentParam::Module {
+        let filter_target = cadence_sound::control::InstrumentParam::Module {
             zone: 1,
             module: 3,
             param: ModuleParam::Cutoff,
@@ -1354,7 +1354,7 @@ mod tests {
     #[test]
     fn take_compile_with_grooves_uses_explicit_bank() {
         let project = Project::demo();
-        let groove = crate::filter_patterns::FilterEnvPreset {
+        let groove = cadence_sound::filter_patterns::FilterEnvPreset {
             id: 5,
             name: "05 Custom".into(),
             category: "Test".into(),
@@ -1363,7 +1363,7 @@ mod tests {
             smooth_attack: false,
             steps: vec![127, 0, 96, 0],
         };
-        let cat = crate::filter_patterns::FilterGrooveCatalog::from_grooves(vec![groove.clone()])
+        let cat = cadence_sound::filter_patterns::FilterGrooveCatalog::from_grooves(vec![groove.clone()])
             .unwrap();
         let take = Take {
             header: TakeHeader {

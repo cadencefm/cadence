@@ -1,16 +1,25 @@
 use super::*;
-use crate::domain::{NoteGate, Velocity};
-use crate::evaluate::evaluate_notes_at;
-use crate::mixer::{EffectDevice, EffectKind};
-use crate::music::{self, ChordTone, EndRule, NoteEvent, Pitch, StepChange};
-use crate::params::{
-    resolve_control_for_rack, AddressClass, ConductorSlotParam, ControlResolveError,
-    InstrumentParam, NodeParam, ParamRef, RackParam, ValueMode, VoiceSlotParam,
-};
-use crate::rack::{
-    InPort, LoFiModule, ModuleKind, ModuleParam, PanelPin, PatchCable, RackModule, RackPatch,
-    RackZone, ZoneParam,
-};
+use cadence_music::event::NoteGate;
+use cadence_music::event::Velocity;
+use cadence_eval::evaluate::evaluate_notes_at;
+use cadence_sound::mixer::{EffectDevice, EffectKind};
+use crate::music::{self};
+use cadence_music::event::ChordTone;
+use cadence_music::time::EndRule;
+use cadence_music::event::NoteEvent;
+use cadence_music::event::Pitch;
+use cadence_music::event::StepChange;
+use cadence_sound::control::resolve_control_for_rack;
+use crate::params::AddressClass;
+use crate::params::ConductorSlotParam;
+use cadence_sound::control::ControlResolveError;
+use cadence_sound::control::InstrumentParam;
+use crate::params::NodeParam;
+use crate::params::ParamRef;
+use cadence_sound::rack::RackParam;
+use cadence_sound::mixer::ValueMode;
+use crate::params::VoiceSlotParam;
+use cadence_sound::rack::{InPort, LoFiModule, ModuleKind, ModuleParam, PanelPin, PatchCable, RackModule, RackPatch, RackZone, ZoneParam};
 
 fn note_ev(step: u32, degree: i16, gate: f32) -> NoteEvent {
     NoteEvent::degree(step, degree)
@@ -779,7 +788,7 @@ fn per_note_controls_sample_fractional_offset_and_a_live_override_replaces_only_
         entry: Launchable::new(sparse_node),
         anchor: 0,
     }];
-    let seg = crate::timeline::Segment::new(0, 0, None, EndRule::Loop);
+    let seg = cadence_playback::timeline::Segment::new(0, 0, None, EndRule::Loop);
     let live_score = p
         .compile_live(
             &flags,
@@ -817,7 +826,7 @@ fn per_note_controls_sample_fractional_offset_and_a_live_override_replaces_only_
 
 #[test]
 fn rack_voice_and_patchbay_edits_enforce_invariants() {
-    use crate::mixer::{Rack, RackRef};
+    use cadence_sound::mixer::{Rack, RackRef};
 
     let mut p = Project::demo();
     let voice_id = p.voice_racks().next().unwrap().id;
@@ -972,7 +981,7 @@ fn rack_voice_and_patchbay_edits_enforce_invariants() {
             module: RackModule::new(
                 lofi_id + 1,
                 "Out2",
-                ModuleKind::Out(crate::rack::OutModule::default()),
+                ModuleKind::Out(cadence_sound::rack::OutModule::default()),
             ),
         })
         .is_err());
@@ -1087,7 +1096,7 @@ fn rack_voice_and_patchbay_edits_enforce_invariants() {
 #[test]
 fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values() {
     use crate::macros::{MacroBinding, MacroControl};
-    use crate::mixer::Rack;
+    use cadence_sound::mixer::Rack;
 
     let mut p = Project::demo();
     let kit_id = p.max_id() + 1;
@@ -1296,9 +1305,8 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
 #[test]
 fn typed_rack_and_effect_edits_enforce_structural_invariants_and_round_trip() {
     use crate::macros::{MacroBinding, MacroControl};
-    use crate::mixer::{
-        EffectKind, EffectParam, EqPatch, OutParam, Rack, RackRef, RackRole, RackSend,
-    };
+    use cadence_sound::mixer::{EffectKind, EffectParam, OutParam, Rack, RackRef, RackRole, RackSend};
+    use cadence_dsp::biquad::EqPatch;
     use crate::params::ParamRef;
     use crate::take::diff_project_edits;
 
@@ -2221,7 +2229,7 @@ fn a_fixed_note_is_never_re_pitched_by_key_harmony_transposition_or_folding() {
         },
     ));
     let heard = |p: &Project, node: Id, step: i64| {
-        let events = crate::evaluate::evaluate_notes_at(p, node, step).unwrap();
+        let events = cadence_eval::evaluate::evaluate_notes_at(p, node, step).unwrap();
         p.midi_of(events[0].event.pitch)
     };
     let melodic_before = heard(&p, 1, 1);
@@ -2259,7 +2267,8 @@ fn a_fixed_note_is_never_re_pitched_by_key_harmony_transposition_or_folding() {
 #[test]
 fn placement_param_address_evaluates_live_macro_and_prunes_on_remove() {
     use crate::macros::{MacroBinding, MacroControl};
-    use crate::params::{ParamRef, VoiceSlotParam};
+    use crate::params::ParamRef;
+    use crate::params::VoiceSlotParam;
 
     let mut p = Project::demo();
     let pl_id = p.lanes[0].placements[0].id;
@@ -2297,8 +2306,8 @@ fn placement_param_address_evaluates_live_macro_and_prunes_on_remove() {
 /// Two bars of a literal Notes node placed on one lane of a default synth.
 fn one_lane_song(length_steps: u32, events: Vec<NoteEvent>) -> Project {
     let mut p = Project::empty();
-    p.bars = crate::domain::BarCount::new(2).unwrap();
-    p.racks.push(crate::mixer::Rack::voice(
+    p.bars = cadence_music::tempo::BarCount::new(2).unwrap();
+    p.racks.push(cadence_sound::mixer::Rack::voice(
         11,
         "Voice",
         RackPatch::default_synth(),
@@ -2317,7 +2326,7 @@ fn one_lane_song(length_steps: u32, events: Vec<NoteEvent>) -> Project {
     p
 }
 
-fn sounding(score: &crate::score::ScoreWindow, step: u64) -> Vec<(f32, u8)> {
+fn sounding(score: &cadence_playback::score::ScoreWindow, step: u64) -> Vec<(f32, u8)> {
     score
         .step_events(step)
         .iter()
@@ -2552,7 +2561,7 @@ fn the_live_window_hears_the_same_harmony_and_feel_as_the_song() {
     p.apply(Edit::SetFeel { amount: Some(0.2) }).unwrap();
     let song = p.compile().unwrap();
     let flags = LiveFlags::default();
-    let timeline = crate::timeline::Segment::new(0, 0, None, EndRule::Loop);
+    let timeline = cadence_playback::timeline::Segment::new(0, 0, None, EndRule::Loop);
     let live = p
         .compile_live_window(
             &flags,
@@ -2759,7 +2768,7 @@ fn a_section_sets_the_key_and_harmony_for_every_lane_inside_it() {
     );
 
     // Placed again, the chorus brings its key, and its harmony starts over there.
-    p.bars = crate::domain::BarCount::new(4).unwrap();
+    p.bars = cadence_music::tempo::BarCount::new(4).unwrap();
     p.lanes[0].placements[0].length_steps = 64;
     p.apply(place(2, 48)).unwrap();
     assert_eq!(p.key_at(40).0, song_root, "between the two the song's key");
@@ -2824,7 +2833,7 @@ fn the_live_window_hears_section_context_like_the_song() {
     .unwrap();
     let song = p.compile().unwrap();
     let flags = LiveFlags::default();
-    let timeline = crate::timeline::Segment::new(0, 0, None, EndRule::Loop);
+    let timeline = cadence_playback::timeline::Segment::new(0, 0, None, EndRule::Loop);
     let live = p
         .compile_live_window(
             &flags,
@@ -2963,8 +2972,8 @@ fn node_notes_at_is_what_the_compiler_writes_for_the_step() {
 }
 
 /// The values compiled for the demo's driven rack output gain, one per step of the window.
-fn demo_gain_curve(score: &crate::score::ScoreWindow) -> Vec<f32> {
-    use crate::mixer::{CompiledMixerTarget, RackRef};
+fn demo_gain_curve(score: &cadence_playback::score::ScoreWindow) -> Vec<f32> {
+    use cadence_sound::mixer::{CompiledMixerTarget, RackRef};
     score
         .mixer
         .automations
@@ -3026,8 +3035,8 @@ fn a_live_value_is_heard_in_place_of_the_curve_until_it_is_released() {
     let mut without_rack = undriven.clone();
     without_rack.ducks.clear();
     for r in &mut without_rack.racks {
-        if r.out().output() == crate::mixer::RackRef::Rack(4) {
-            r.set_output(crate::mixer::RackRef::Master).unwrap();
+        if r.out().output() == cadence_sound::mixer::RackRef::Rack(4) {
+            r.set_output(cadence_sound::mixer::RackRef::Master).unwrap();
         }
     }
     without_rack.racks.retain(|r| r.id != 4);
@@ -3082,7 +3091,7 @@ fn a_take_replays_live_values_on_the_steps_they_were_set_and_released() {
 /// 8 steps, placed at steps 16 and 41.
 fn song_with_a_chorus_that_plays_a_riff(phase: PhaseMode) -> Project {
     let mut p = one_lane_song(2, vec![note_ev(0, 1, 0.4), note_ev(1, 3, 0.4)]);
-    p.bars = crate::domain::BarCount::new(4).unwrap();
+    p.bars = cadence_music::tempo::BarCount::new(4).unwrap();
     p.lanes[0].placements[0].length_steps = 64;
     p.nodes.push(Node::named(
         2,
@@ -3107,7 +3116,7 @@ fn song_with_a_chorus_that_plays_a_riff(phase: PhaseMode) -> Project {
     p
 }
 
-fn midi_at(p: &Project, score: &crate::score::ScoreWindow, step: u64) -> u8 {
+fn midi_at(p: &Project, score: &cadence_playback::score::ScoreWindow, step: u64) -> u8 {
     let events = sounding(score, step);
     assert_eq!(events.len(), 1, "one note at step {step}: {events:?}");
     let _ = p;
@@ -3371,7 +3380,7 @@ fn the_live_window_plays_section_items_like_the_song() {
     let p = song_with_a_chorus_that_plays_a_riff(PhaseMode::Section);
     let song = p.compile().unwrap();
     let flags = LiveFlags::default();
-    let timeline = crate::timeline::Segment::new(0, 0, None, EndRule::Loop);
+    let timeline = cadence_playback::timeline::Segment::new(0, 0, None, EndRule::Loop);
     let live = p
         .compile_live_window(
             &flags,
@@ -3550,7 +3559,7 @@ fn an_instance_override_plays_in_that_instance_only_over_its_section_and_the_son
 
     // The live window agrees.
     let flags = LiveFlags::default();
-    let timeline = crate::timeline::Segment::new(0, 0, None, EndRule::Loop);
+    let timeline = cadence_playback::timeline::Segment::new(0, 0, None, EndRule::Loop);
     let live = p
         .compile_live_window(
             &flags,
@@ -3685,7 +3694,7 @@ fn silence_items_validate_block_lower_sheets_and_emit_no_events() {
 
     // Live window, playback projection, and arrangement projection all skip silence cleanly.
     let flags = LiveFlags::default();
-    let timeline = crate::timeline::Segment::new(0, 0, None, EndRule::Loop);
+    let timeline = cadence_playback::timeline::Segment::new(0, 0, None, EndRule::Loop);
     let live = p
         .compile_live_window(
             &flags,
@@ -3705,24 +3714,24 @@ fn silence_items_validate_block_lower_sheets_and_emit_no_events() {
     for step in 0..64 {
         assert_eq!(sounding(&live, step), sounding(&score, step), "step {step}");
     }
-    let playback = crate::playback::pattern_playback(
+    let playback = cadence_playback::playback::pattern_playback(
         &p,
         &flags,
-        crate::playback::PlaybackRequest {
+        cadence_playback::playback::PlaybackRequest {
             node: 1,
-            scope: crate::playback::PlaybackScope::Definition,
+            scope: cadence_playback::playback::PlaybackScope::Definition,
             preferred_placement: None,
-            clock: crate::playback::PlaybackClock::Song { step: 22.0 },
+            clock: cadence_playback::playback::PlaybackClock::Song { step: 22.0 },
         },
     )
     .unwrap();
     assert!(playback.markers.is_empty());
 
-    let arr_view = crate::arrangement_view::arrangement_notes(
+    let arr_view = cadence_playback::arrangement_view::arrangement_notes(
         &p,
         &score,
         &flags,
-        crate::arrangement_view::ArrangementRequest {
+        cadence_playback::arrangement_view::ArrangementRequest {
             start_step: 0,
             step_count: 64,
             lane: None,
@@ -3822,7 +3831,7 @@ fn pickups_and_tails_clip_at_song_edges_and_later_instance_wins_overlaps() {
             .map(|step| note_ev(step, step as i16 + 1, 0.4))
             .collect(),
     );
-    p.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps
+    p.bars = cadence_music::tempo::BarCount::new(4).unwrap(); // 64 steps
     p.lanes[0].placements.clear();
     // Node 2 (1 step): held degree 7 ("Tail").
     p.nodes.push(Node::named(
@@ -3944,7 +3953,7 @@ fn pickups_and_tails_clip_at_song_edges_and_later_instance_wins_overlaps() {
 
     // Live window agrees across all 64 steps including pickups, clips, and overrides.
     let flags = LiveFlags::default();
-    let timeline = crate::timeline::Segment::new(0, 0, None, EndRule::Loop);
+    let timeline = cadence_playback::timeline::Segment::new(0, 0, None, EndRule::Loop);
     let live = with_inst_override
         .compile_live_window(
             &flags,
@@ -3973,12 +3982,12 @@ fn pickups_and_tails_clip_at_song_edges_and_later_instance_wins_overlaps() {
 #[test]
 fn pickup_and_tail_harmony_clamps_negative_section_clock_without_underflow() {
     let mut p = one_lane_song(1, vec![note_ev(0, 1, 0.4)]);
-    p.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps
+    p.bars = cadence_music::tempo::BarCount::new(4).unwrap(); // 64 steps
     p.root_midi = 60; // C major
     p.lanes[0].placements.clear();
 
     // Second voice rack & lane playing on the Song sheet across the whole song.
-    p.racks.push(crate::mixer::Rack::voice(
+    p.racks.push(cadence_sound::mixer::Rack::voice(
         13,
         "Pad",
         RackPatch::default_synth(),
@@ -4084,7 +4093,7 @@ fn pickup_and_tail_harmony_clamps_negative_section_clock_without_underflow() {
 
     // Live window agrees step-for-step with offline compile.
     let flags = LiveFlags::default();
-    let timeline = crate::timeline::Segment::new(0, 0, None, EndRule::Loop);
+    let timeline = cadence_playback::timeline::Segment::new(0, 0, None, EndRule::Loop);
     let live = p
         .compile_live_window(
             &flags,
@@ -4115,7 +4124,7 @@ fn negative_section_offsets_wrap_via_euclidean_modulo() {
             .map(|step| note_ev(step, step as i16 + 1, 0.4))
             .collect(),
     );
-    p.bars = crate::domain::BarCount::new(2).unwrap(); // 32 steps
+    p.bars = cadence_music::tempo::BarCount::new(2).unwrap(); // 32 steps
     p.lanes[0].placements.clear();
 
     // Derived NotesFromValues: 4-step Rhythm (all active) + 3-step Values (offsets 1, 3, 5 -> degrees 2, 4, 6).
@@ -4345,17 +4354,17 @@ fn extract_rhythm_and_contour_work_for_literal_derived_and_empty_notes() {
     assert!(p.extract_contour(4, 21, Some("Bad".into())).is_err());
 }
 
-fn test_voice_rack(id: Id, name: &str, voice: RackPatch) -> crate::mixer::Rack {
-    crate::mixer::Rack::voice(id, name, voice)
+fn test_voice_rack(id: Id, name: &str, voice: RackPatch) -> cadence_sound::mixer::Rack {
+    cadence_sound::mixer::Rack::voice(id, name, voice)
 }
 
 #[test]
 fn unnamed_zero_pointer_gc_fixed_point_and_inline_detection() {
     use crate::macros::{MacroBinding, MacroControl};
-    use crate::mixer::FilterPatch;
+    use cadence_dsp::filter::FilterPatch;
 
     let mut p = Project::empty();
-    p.bars = crate::domain::BarCount::new(4).unwrap();
+    p.bars = cadence_music::tempo::BarCount::new(4).unwrap();
     let mut lead_rack = test_voice_rack(1, "Lead", RackPatch::default_synth());
     let fp = FilterPatch {
         env_node_id: Some(19),
@@ -4596,10 +4605,10 @@ fn unnamed_zero_pointer_gc_fixed_point_and_inline_detection() {
 
 #[test]
 fn variation_and_placement_exceptions_share_unified_step_change() {
-    use crate::music::StepCondition;
+    use cadence_music::event::StepCondition;
 
     let mut p = Project::empty();
-    p.bars = crate::domain::BarCount::new(1).unwrap();
+    p.bars = cadence_music::tempo::BarCount::new(1).unwrap();
     p.root_midi = 60;
     p.scale = vec![0, 2, 4, 5, 7, 9, 11]; // C major
     p.racks
@@ -4821,7 +4830,7 @@ fn variation_and_placement_exceptions_share_unified_step_change() {
 #[test]
 fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
     let mut p = Project::empty();
-    p.bars = crate::domain::BarCount::new(1).unwrap();
+    p.bars = cadence_music::tempo::BarCount::new(1).unwrap();
     p.root_midi = 60;
     p.scale = vec![0, 2, 4, 5, 7, 9, 11];
     p.feel = Some(0.2);
@@ -5175,7 +5184,8 @@ fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
 
 #[test]
 fn control_four_tier_resolution_and_check_control_warnings() {
-    use crate::rack::{FilterMode, FilterModule, OutModule, SamplerModule, VcoModule};
+    use cadence_sound::rack::{FilterModule, OutModule, SamplerModule, VcoModule};
+    use cadence_dsp::filter::FilterMode;
 
     // Synthetic 2-zone rack exercising all 4 resolution tiers, ambiguity, and non-automatable skip.
     let make_zone = |id: u16, extra_filter_name: &str, include_unique_extras: bool| {
@@ -5221,7 +5231,7 @@ fn control_four_tier_resolution_and_check_control_warnings() {
                 ModuleKind::Sampler(SamplerModule::default()),
             ));
         }
-        RackZone::from_spec(crate::rack::RackZoneSpec {
+        RackZone::from_spec(cadence_sound::rack::RackZoneSpec {
             id,
             name: format!("Zone {id}"),
             modules,
@@ -5229,12 +5239,12 @@ fn control_four_tier_resolution_and_check_control_warnings() {
                 PatchCable::new(1, 1, 2, InPort::In, 1.0),
                 PatchCable::new(2, 2, 4, InPort::In, 1.0),
             ],
-            ..crate::rack::RackZoneSpec::default()
+            ..cadence_sound::rack::RackZoneSpec::default()
         })
         .unwrap()
     };
 
-    let rack = RackPatch::from_spec(crate::rack::RackPatchSpec {
+    let rack = RackPatch::from_spec(cadence_sound::rack::RackPatchSpec {
         zones: vec![
             make_zone(1, "Filter B", true),
             make_zone(2, "Filter C", false),
@@ -5245,7 +5255,7 @@ fn control_four_tier_resolution_and_check_control_warnings() {
             // Non-automatable (Structural) pin must be skipped by Tier 1 resolution.
             PanelPin::module(1, 6, ModuleParam::LoopMode, "LoopPin"),
         ],
-        ..crate::rack::RackPatchSpec::default()
+        ..cadence_sound::rack::RackPatchSpec::default()
     })
     .unwrap();
     rack.validate().unwrap();
@@ -5357,7 +5367,7 @@ fn control_four_tier_resolution_and_check_control_warnings() {
 
     // Now test Project::check_control_warnings() + compile() cap & fault tolerance.
     let mut p = Project::empty();
-    p.bars = crate::domain::BarCount::new(1).unwrap();
+    p.bars = cadence_music::tempo::BarCount::new(1).unwrap();
     p.racks.push(test_voice_rack(1, "Synth", rack));
     p.nodes.push(Node::named(
         1,
@@ -5462,14 +5472,14 @@ fn control_four_tier_resolution_and_check_control_warnings() {
     let multi_zone_rack = p.racks[0].voice_patch().unwrap();
     let first_cable_id = multi_zone_rack.zones()[0].cables()[0].id;
     assert_eq!(
-        crate::params::resolve_control_for_rack(&format!("c{first_cable_id}"), multi_zone_rack),
-        Err(crate::params::ControlResolveError::Ambiguous(vec![
+        cadence_sound::control::resolve_control_for_rack(&format!("c{first_cable_id}"), multi_zone_rack),
+        Err(cadence_sound::control::ControlResolveError::Ambiguous(vec![
             format!("z{}.c{first_cable_id}", multi_zone_rack.zones()[0].id()),
             format!("z{}.c{first_cable_id}", multi_zone_rack.zones()[1].id()),
         ]))
     );
     assert_eq!(
-        crate::params::resolve_control_for_rack(
+        cadence_sound::control::resolve_control_for_rack(
             &format!("z{}.c{first_cable_id}", multi_zone_rack.zones()[0].id()),
             multi_zone_rack
         ),
@@ -5481,7 +5491,7 @@ fn control_four_tier_resolution_and_check_control_warnings() {
     let single_zone_rack = RackPatch::default_synth();
     let single_cable_id = single_zone_rack.zones()[0].cables()[0].id;
     assert_eq!(
-        crate::params::resolve_control_for_rack(&format!("c{single_cable_id}"), &single_zone_rack),
+        cadence_sound::control::resolve_control_for_rack(&format!("c{single_cable_id}"), &single_zone_rack),
         Ok(InstrumentParam::Cable {
             zone: single_zone_rack.zones()[0].id(),
             cable: single_cable_id
@@ -5493,7 +5503,7 @@ fn control_four_tier_resolution_and_check_control_warnings() {
     assert!((RackParam::Resonance.parse_value_native("40%").unwrap() - 0.40).abs() < 1e-6);
     assert!((RackParam::Resonance.parse_value_native("0.4").unwrap() - 0.40).abs() < 1e-6);
     assert!(
-        (crate::rack::ModuleParam::Sustain
+        (cadence_sound::rack::ModuleParam::Sustain
             .parse_value_native("65")
             .unwrap()
             - 0.65)
@@ -5501,8 +5511,8 @@ fn control_four_tier_resolution_and_check_control_warnings() {
             < 1e-6
     );
     assert!(
-        (crate::mixer::EffectParam::Mix
-            .parse_value("35", &crate::filter_patterns::FilterGrooveCatalog::empty())
+        (cadence_sound::mixer::EffectParam::Mix
+            .parse_value("35", &cadence_sound::filter_patterns::FilterGrooveCatalog::empty())
             .unwrap()
             - 0.35)
             .abs()
@@ -5521,7 +5531,7 @@ fn control_four_tier_resolution_and_check_control_warnings() {
                 song,
                 flags: &flags,
                 active: &[],
-                timeline: Some(crate::timeline::Segment::new(0, 0, None, song.end)),
+                timeline: Some(cadence_playback::timeline::Segment::new(0, 0, None, song.end)),
                 audition: None,
                 live_values: &[],
             }],
@@ -5582,8 +5592,8 @@ fn control_four_tier_resolution_and_check_control_warnings() {
 #[test]
 fn conductor_vs_voice_context_modes_pickup_clamping_and_instance_removal() {
     let mut p = Project::empty();
-    p.bars = crate::domain::BarCount::new(24).unwrap(); // 384 steps: Verse [0..128], Chorus #1 [128..256], Chorus #2 [256..384]
-    p.bpm = crate::domain::Bpm::new(124.0).unwrap();
+    p.bars = cadence_music::tempo::BarCount::new(24).unwrap(); // 384 steps: Verse [0..128], Chorus #1 [128..256], Chorus #2 [256..384]
+    p.bpm = cadence_music::tempo::Bpm::new(124.0).unwrap();
     p.root_midi = 62; // D minor
     p.scale = vec![0, 2, 3, 5, 7, 8, 10];
     p.feel = Some(0.18);
@@ -5845,11 +5855,11 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
     use crate::live::Performance;
     use crate::macros::{MacroBinding, MacroControl};
     use crate::take::{Take, TakeChange, TakeEvent, TakeHeader, TAKE_VERSION};
-    use crate::timeline::Segment;
+    use cadence_playback::timeline::Segment;
 
     let mut p = Project::empty();
-    p.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps: Inst A [0..32], Inst B [32..64] (both of Section 50)
-    p.bpm = crate::domain::Bpm::DEFAULT;
+    p.bars = cadence_music::tempo::BarCount::new(4).unwrap(); // 64 steps: Inst A [0..32], Inst B [32..64] (both of Section 50)
+    p.bpm = cadence_music::tempo::Bpm::DEFAULT;
     p.root_midi = 60;
     p.scale = vec![0, 2, 4, 5, 7, 9, 11];
     p.racks
@@ -6075,8 +6085,8 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
     // Live values on all 4 Score address kinds (Node, Lane, Song, Section) + ScoreWindow.step_bpm
     // verified via compile_with_live, Performance::compile, and Take::compile replay.
     let mut p2 = Project::empty();
-    p2.bars = crate::domain::BarCount::new(2).unwrap(); // 32 steps
-    p2.bpm = crate::domain::Bpm::DEFAULT;
+    p2.bars = cadence_music::tempo::BarCount::new(2).unwrap(); // 32 steps
+    p2.bpm = cadence_music::tempo::Bpm::DEFAULT;
     p2.root_midi = 60;
     p2.scale = vec![0, 2, 4, 5, 7, 9, 11];
     p2.racks
@@ -6206,7 +6216,7 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
 #[test]
 fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides() {
     use crate::macros::{MacroBinding, MacroControl};
-    use crate::mixer::{Duck, RackRef};
+    use cadence_sound::mixer::{Duck, RackRef};
 
     let mut base = Project::demo();
     let rack_id = base.voice_racks().next().unwrap().id;
@@ -6302,7 +6312,7 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
         .values
         .push((song_tempo_addr, 142.0));
     let mut sec_val_tempo_bpm = sec_val_tempo.clone();
-    sec_val_tempo_bpm.bpm = crate::domain::Bpm::new(130.0).unwrap();
+    sec_val_tempo_bpm.bpm = cadence_music::tempo::Bpm::new(130.0).unwrap();
     assert!(!sec_val_tempo.sound_patch_compatible(&sec_val_tempo_bpm));
 
     let mut mod_tempo = base.clone();
@@ -6313,7 +6323,7 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
         node: 7,
     });
     let mut mod_tempo_bpm = mod_tempo.clone();
-    mod_tempo_bpm.bpm = crate::domain::Bpm::new(130.0).unwrap();
+    mod_tempo_bpm.bpm = cadence_music::tempo::Bpm::new(130.0).unwrap();
     assert!(!mod_tempo.sound_patch_compatible(&mod_tempo_bpm));
 
     let mut macro_tempo = base.clone();
@@ -6321,7 +6331,7 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
         .bindings
         .push(MacroBinding::new(song_tempo_addr, 0.2, 0.8));
     let mut macro_tempo_bpm = macro_tempo.clone();
-    macro_tempo_bpm.bpm = crate::domain::Bpm::new(130.0).unwrap();
+    macro_tempo_bpm.bpm = cadence_music::tempo::Bpm::new(130.0).unwrap();
     assert!(!macro_tempo.sound_patch_compatible(&macro_tempo_bpm));
 
     // Sound-only edit (rack cutoff + sound-only macro + uniform BPM) IS sound-patch-compatible
@@ -6334,7 +6344,7 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
         .set_gain_db(-4.5)
         .unwrap();
     sound_only.macros[0].value = 0.8;
-    sound_only.bpm = crate::domain::Bpm::new(128.0).unwrap();
+    sound_only.bpm = cadence_music::tempo::Bpm::new(128.0).unwrap();
     assert!(!base.timeline_compatible(&sound_only));
     assert!(base.sound_patch_compatible(&sound_only));
     let patched = sound_only
@@ -6350,8 +6360,8 @@ fn conductor_slot_precedence_resolves_section_before_song_overrides() {
     use crate::macros::{MacroBinding, MacroControl};
 
     let mut project = Project::empty();
-    project.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps
-    project.bpm = crate::domain::Bpm::DEFAULT;
+    project.bars = cadence_music::tempo::BarCount::new(4).unwrap(); // 64 steps
+    project.bpm = cadence_music::tempo::Bpm::DEFAULT;
     project.feel = Some(0.18);
 
     project
@@ -6745,7 +6755,7 @@ fn patch_score_sound_updates_section_pinned_params_and_tracks_structural_compati
 #[test]
 fn swing_and_ratchet_at_step_zero_never_wrap_and_use_previous_step_harmony() {
     let mut p = Project::empty();
-    p.bars = crate::domain::BarCount::new(1).unwrap();
+    p.bars = cadence_music::tempo::BarCount::new(1).unwrap();
     p.racks
         .push(test_voice_rack(1, "Lead", RackPatch::default_synth()));
     // Event ONLY on step 15 (last step of 16-step bar), NEVER on step 0.
@@ -6799,31 +6809,31 @@ fn mutate_prunes_references_across_removals_resizes_values_and_rejects_zero_ids(
     let mut p = Project::demo();
     let rack_id = p.racks[0].id;
     let ret_id = p.max_id() + 1;
-    let mut ret = crate::mixer::Rack::return_rack(ret_id, "Verb");
+    let mut ret = cadence_sound::mixer::Rack::return_rack(ret_id, "Verb");
     let eff_id = ret_id + 1;
     ret.chain.push(EffectDevice::reverb(eff_id));
     p.racks.push(ret);
     p.racks[0]
-        .add_send(crate::mixer::RackSend::new(ret_id, 0.5).unwrap())
+        .add_send(cadence_sound::mixer::RackSend::new(ret_id, 0.5).unwrap())
         .unwrap();
     p.ducks.push(
-        crate::mixer::Duck::new(
+        cadence_sound::mixer::Duck::new(
             eff_id + 1,
             "DuckRet",
             p.lanes[0].id,
-            crate::mixer::RackRef::Rack(ret_id),
+            cadence_sound::mixer::RackRef::Rack(ret_id),
             0.5,
             120.0,
         )
         .unwrap(),
     );
     let send_addr = ParamRef::Send {
-        rack: crate::mixer::RackRef::Rack(rack_id),
+        rack: cadence_sound::mixer::RackRef::Rack(rack_id),
         target: ret_id,
     };
     let eff_addr = ParamRef::Effect {
         device: eff_id,
-        param: crate::mixer::EffectParam::Mix,
+        param: cadence_sound::mixer::EffectParam::Mix,
     };
     let mut mac = MacroControl::new(0, "M1");
     mac.bindings.push(MacroBinding::new(send_addr, 0.0, 1.0));
@@ -6837,7 +6847,7 @@ fn mutate_prunes_references_across_removals_resizes_values_and_rejects_zero_ids(
     assert!(!p
         .ducks
         .iter()
-        .any(|d| d.target() == crate::mixer::RackRef::Rack(ret_id)));
+        .any(|d| d.target() == cadence_sound::mixer::RackRef::Rack(ret_id)));
     assert!(p.macros[0].bindings.is_empty());
 
     // ResizeNode works on SeededValues and preserves step-0 point when truncating Values.
@@ -6911,7 +6921,7 @@ fn mutate_prunes_references_across_removals_resizes_values_and_rejects_zero_ids(
 #[test]
 fn is_inline_node_sample_placement_step_and_adjacent_event_substep_invariants() {
     let mut p = Project::empty();
-    p.bars = crate::domain::BarCount::new(1).unwrap();
+    p.bars = cadence_music::tempo::BarCount::new(1).unwrap();
     p.racks
         .push(test_voice_rack(1, "Lead", RackPatch::default_synth()));
     // Unnamed node with 1 pointer is inline; 0 or 2 pointers is not.
@@ -6954,13 +6964,13 @@ fn is_inline_node_sample_placement_step_and_adjacent_event_substep_invariants() 
     assert!((sampled_odd.events[0].offset() - compiled_odd[0].offset).abs() < 1e-4);
 
     // adjacent_event forward from (step 0, sub_step = None, tone = Some(0)) visits sub_step 1 at step 0!
-    let cursor = crate::arrangement_view::EventCursor {
+    let cursor = cadence_playback::arrangement_view::EventCursor {
         lane: 20,
         song_step: 0,
         sub_step: None,
         tone: Some(0),
     };
-    let next = crate::arrangement_view::adjacent_event(&p, &score, &flags, cursor, true)
+    let next = cadence_playback::arrangement_view::adjacent_event(&p, &score, &flags, cursor, true)
         .unwrap()
         .expect("second sub-step occurrence at step 0");
     assert_eq!(next.key.song_step, 0);
@@ -6988,8 +6998,10 @@ fn is_inline_node_sample_placement_step_and_adjacent_event_substep_invariants() 
 
 #[test]
 fn resolve_param_at_composes_fader_trim_and_multiplicative_out_gain_scale() {
-    use crate::mixer::{OutParam, Rack, RackRef};
-    use crate::params::{ModuleParam, ParamRef, ValueMode};
+    use cadence_sound::mixer::{OutParam, Rack, RackRef};
+    use cadence_sound::rack::ModuleParam;
+    use crate::params::ParamRef;
+    use cadence_sound::mixer::ValueMode;
 
     assert_eq!(
         ModuleParam::SampleStart.normalize_with_frames(100.0, 0),
@@ -7058,14 +7070,16 @@ fn values_shift_honors_dynamic_shift_steps_and_swing_carryover_respects_context_
         ContextMode, Item, Key, Lane, Modulation, Node, NodeBody, Placement, Section,
         SectionInstance, TransformOp, ValuePoint, ValueUnit,
     };
-    use crate::mixer::{LiveFlags, OutParam, Rack, RackRef};
-    use crate::music::NoteEvent;
-    use crate::params::{NodeParam, ParamRef, ValueMode};
-    use crate::rack::RackPatch;
+    use cadence_sound::mixer::{LiveFlags, OutParam, Rack, RackRef};
+    use cadence_music::event::NoteEvent;
+    use crate::params::NodeParam;
+    use crate::params::ParamRef;
+    use cadence_sound::mixer::ValueMode;
+    use cadence_sound::rack::RackPatch;
 
     // 1. Dynamic `NodeParam::ShiftSteps` override shifts `Values` nodes.
     let mut p = Project::empty();
-    p.bars = crate::domain::BarCount::new(1).unwrap();
+    p.bars = cadence_music::tempo::BarCount::new(1).unwrap();
     p.racks
         .push(Rack::voice(1, "Lead", RackPatch::default_synth()));
     // Curve: 0.2 at steps 0..4, 0.9 at steps 4..8.
@@ -7130,7 +7144,7 @@ fn values_shift_honors_dynamic_shift_steps_and_swing_carryover_respects_context_
     // 2. `Swing` carry-over across a section pickup boundary (`step 15 -> step 16`) honors
     //    `ContextMode::Own` vs `ContextMode::Follow` on `prev_ctx`.
     let mut sp = Project::empty();
-    sp.bars = crate::domain::BarCount::new(2).unwrap();
+    sp.bars = cadence_music::tempo::BarCount::new(2).unwrap();
     sp.root_midi = 60; // Song root = C4 (60)
     sp.racks
         .push(Rack::voice(1, "Keys", RackPatch::default_synth()));

@@ -10,7 +10,7 @@ use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
 
 pub(super) fn validate_name(name: &str, kind: &str) -> Result<()> {
-    crate::units::validate_entity_name(name, MAX_MIXER_NAME_LEN, kind)
+    cadence_notation::units::validate_entity_name(name, MAX_MIXER_NAME_LEN, kind)
 }
 
 /// Returns true if routing Bus `start_id` to `first_hop` forms a Bus routing cycle.

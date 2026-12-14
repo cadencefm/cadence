@@ -10,9 +10,9 @@ use crate::material::{
     LIVE_RING_STEPS,
 };
 use crate::params::ParamRef;
-use crate::rack::RackPatch;
-use crate::score::ScoreWindow;
-use crate::timeline::{Segment, Timeline};
+use cadence_sound::rack::RackPatch;
+use cadence_playback::score::ScoreWindow;
+use cadence_playback::timeline::{Segment, Timeline};
 use anyhow::Result;
 use std::sync::Arc;
 
@@ -578,7 +578,7 @@ impl Performance {
         statics: &Project,
         current_flags: &LiveFlags,
         audition_patch: Option<RackPatch>,
-        filter_grooves: std::sync::Arc<[crate::filter_patterns::CompiledFilterPattern]>,
+        filter_grooves: std::sync::Arc<[cadence_dsp::env::CompiledFilterPattern]>,
     ) -> Result<ScoreWindow> {
         let last = self.next_step.saturating_sub(1);
         let base = statics.bar_map().snap_bar_down(last);
@@ -657,8 +657,10 @@ pub fn beats_until_in(next_step: u64, at: u64, bar_map: &crate::material::BarMap
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mixer::RackRef;
-    use crate::params::{ConductorSlotParam, RackParam, VoiceSlotParam};
+    use cadence_sound::mixer::RackRef;
+    use crate::params::ConductorSlotParam;
+    use cadence_sound::rack::RackParam;
+    use crate::params::VoiceSlotParam;
 
     #[test]
     fn boundary_never_snaps_backward_on_exact_boundary_and_update_heard_preserves_pending() {
@@ -690,7 +692,7 @@ mod tests {
         );
         assert_eq!(perf.pending.len(), 1);
         let mut updated = project.clone();
-        updated.bpm = crate::domain::Bpm::new(144.0).unwrap();
+        updated.bpm = cadence_music::tempo::Bpm::new(144.0).unwrap();
         let mut flags = LiveFlags::default();
         flags.set_lane_muted(project.lanes[1].id, true);
         perf.update_heard_project(&updated, &flags);
@@ -843,7 +845,7 @@ mod tests {
 
     #[test]
     fn land_all_clamps_segment_from_and_update_heard_project_syncs_pending_end_rule() {
-        use crate::music::EndRule;
+        use cadence_music::time::EndRule;
 
         let project = Project::demo();
         let mut perf = Performance::new(&project);

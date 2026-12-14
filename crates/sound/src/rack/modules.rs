@@ -1,15 +1,11 @@
 //! The 11 orthogonal Eurorack modules (`Vco`, `Sampler`, `Noise`, `Env`, `Lfo`,
 //! `Filter`, `Vca`, `Drive`, `LoFi`, `Resonator`, `Out`), port compatibility, and cable attenuverter SPOTs.
 
-use crate::choice::ChoiceEnum;
 use crate::rack::params::{ModuleParam, LFO_DIVISIONS};
 use crate::rack::types::{InPort, LfoShape, PitchTracking, Unit};
-use crate::sample::normalize_slices;
-use crate::sample::parse_filename_midi;
-use crate::sample::SampleData;
-use crate::sample::SampleMetadata;
-use crate::sample::SampleSlice;
-use crate::units::ParamDescriptor;
+use crate::sample::{
+    normalize_slices, parse_filename_midi, SampleData, SampleMetadata, SampleSlice,
+};
 use anyhow::{bail, ensure, Context, Result};
 use cadence_dsp::env::TriggerMode;
 use cadence_dsp::env::{EnvMode, ModularEnvParams};
@@ -20,8 +16,10 @@ use cadence_dsp::resonator::ResonatorMode;
 use cadence_dsp::sampler_voice::SampleLoopMode;
 use cadence_dsp::saturate::{DriveMode, DrivePatch};
 use cadence_dsp::slice::MAX_SAMPLE_SLICES;
+use cadence_notation::choice::ChoiceEnum;
+use cadence_notation::units::ParamDescriptor;
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Discriminant tag for the 11 modular Eurorack [`ModuleKind`] variants.
     pub enum ModuleKindTag {
         Vco => ("vco", "VCO", ["osc", "oscillator"]),
@@ -1661,8 +1659,8 @@ pub fn format_compact_cable_amount(
     amount: f32,
 ) -> String {
     match cable_amount_unit(target_kind, to_port) {
-        Unit::Semitones => crate::units::format_compact_semitones(amount),
-        Unit::Octaves => crate::units::format_compact_octaves(amount),
+        Unit::Semitones => cadence_notation::units::format_compact_semitones(amount),
+        Unit::Octaves => cadence_notation::units::format_compact_octaves(amount),
         Unit::Percent => format!("{:+.0}%", amount * 100.0),
         _ => format!("{amount:+.2}"),
     }
@@ -1710,7 +1708,7 @@ pub fn nudge_cable_amount(
     } else {
         domain.default
     };
-    let next = crate::units::nudge_quantized(current, dir, scale, fine, large, coarse);
+    let next = cadence_notation::units::nudge_quantized(current, dir, scale, fine, large, coarse);
     let clamped = next.clamp(-domain.limit, domain.limit);
     if clamped.abs() < 1e-6 {
         0.0
@@ -1722,7 +1720,7 @@ pub fn nudge_cable_amount(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::choice::ChoiceEnum;
+    use cadence_notation::choice::ChoiceEnum;
 
     fn assert_choice_contract<T: ChoiceEnum + std::fmt::Debug>() {
         let n = T::ALL.len();

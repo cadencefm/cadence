@@ -7,13 +7,10 @@ use crate::rack::modules::{
     ModuleKindTag, SamplerModule,
 };
 use crate::rack::params::ModuleParam;
-use crate::rack::RackParam;
-use crate::rack::ZoneParam;
-use crate::sample::parse_filename_midi;
-use crate::sample::SampleData;
-use crate::sample::SampleMetadata;
-use crate::units::ParamDescriptor;
+use crate::rack::{RackParam, ZoneParam};
+use crate::sample::{parse_filename_midi, SampleData, SampleMetadata};
 use anyhow::{bail, ensure, Context, Result};
+use cadence_notation::units::ParamDescriptor;
 use std::collections::HashSet;
 
 pub const MAX_ZONES: usize = 32;
@@ -123,35 +120,7 @@ pub const fn module_sample_key(rack_id: u64, zone_id: u16, module_id: u16) -> Mo
     }
 }
 
-crate::describe_choice! {
-    cadence_dsp::osc::Waveform {
-        Sine => ("sine", "Sine", ["0", "sin"]),
-        Triangle => ("triangle", "Triangle", ["1", "tri"]),
-        Saw => ("saw", "Saw", ["2", "sawtooth"]),
-        Pulse => ("pulse", "Pulse", ["3", "square", "sqr"]),
-    }
-}
-
-crate::describe_choice! {
-    cadence_dsp::filter::FilterMode {
-        LowPass => ("low_pass", "Low-pass", ["0", "lp", "lp12", "lp_12", "lowpass", "low_pass_12", "lowpass12"]),
-        BandPass => ("band_pass", "Band-pass", ["1", "bp", "bandpass"]),
-        HighPass => ("high_pass", "High-pass", ["2", "hp", "highpass"]),
-        AcidLowPass => ("acid_low_pass", "Acid LP", ["3", "acid", "303", "acid_lp", "acidlp"]),
-        LowPass6 => ("low_pass_6", "LP 6dB", ["4", "lp6", "lp_6", "lp6db", "lp_6db", "lowpass6", "low_pass6", "1pole", "one_pole", "6db"]),
-    }
-}
-
-crate::describe_choice! {
-    cadence_dsp::resonator::ResonatorMode {
-        String => ("string", "String", ["0", "str", "pluck", "wire"]),
-        Bar => ("bar", "Bar", ["1", "marimba", "beam", "chime", "vibe"]),
-        Membrane => ("membrane", "Membrane", ["2", "mem", "drum", "head", "skin"]),
-        Plate => ("plate", "Plate", ["3", "plt", "cymbal", "gong", "bell", "metal"]),
-    }
-}
-
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     #[derive(Default)]
     pub enum LfoShape {
         #[default]
@@ -163,7 +132,7 @@ crate::define_choice_enum! {
     }
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     #[derive(Default)]
     pub enum VoiceMode {
         #[default]
@@ -172,26 +141,12 @@ crate::define_choice_enum! {
     }
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     #[derive(Default)]
     pub enum PitchTracking {
         #[default]
         Chromatic => ("chromatic", "Chromatic", ["0", "track", "key", "note"]),
         Fixed => ("fixed", "Fixed", ["1", "const", "constant"]),
-    }
-}
-
-crate::describe_choice! {
-    cadence_dsp::env::TriggerMode {
-        Gate => ("gate", "Gate", ["0", "adsr"]),
-        OneShot => ("one_shot", "One-shot", ["1", "oneshot", "perc", "trigger"]),
-    }
-}
-
-crate::describe_choice! {
-    cadence_dsp::noise::NoiseColor {
-        White => ("white", "White", ["0", "w"]),
-        Pink => ("pink", "Pink", ["1", "p"]),
     }
 }
 
@@ -230,7 +185,7 @@ pub enum Unit {
     Bits,
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Neutral bare engine templates for new instruments and bare default presets.
     pub enum RackTemplate {
         Synth => ("synth", "Synth", ["syn", "init", "init_synth"]),
@@ -253,7 +208,7 @@ impl RackTemplate {
     }
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Input port on a Eurorack [`RackModule`].
     pub enum InPort {
         /// Stereo audio input (multiple incoming cables sum).
@@ -284,7 +239,7 @@ impl InPort {
     }
 }
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     /// Output port on a Eurorack [`RackModule`].
     #[derive(Default)]
     pub enum OutPort {
@@ -504,7 +459,7 @@ impl RackModule {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(self.id > 0, "Module ID must be nonzero");
-        crate::units::validate_entity_name(&self.name, 32, "Module")?;
+        cadence_notation::units::validate_entity_name(&self.name, 32, "Module")?;
         ensure!(
             !(self.bypassed && !self.kind.tag().is_bypassable()),
             "Mandatory Out module '{}' (#{}) cannot be bypassed",
@@ -954,7 +909,7 @@ impl RackZone {
 
     pub fn rename_module(&mut self, module_id: u16, name: impl AsRef<str>) -> Result<()> {
         let trimmed = name.as_ref().trim();
-        crate::units::validate_entity_name(trimmed, 32, "Module")?;
+        cadence_notation::units::validate_entity_name(trimmed, 32, "Module")?;
         let module = self
             .modules
             .iter_mut()
@@ -1275,7 +1230,7 @@ impl RackZone {
     }
 
     pub fn validate_name(name: &str) -> Result<()> {
-        crate::units::validate_entity_name(name, Self::MAX_NAME_CHARS, "Zone")
+        cadence_notation::units::validate_entity_name(name, Self::MAX_NAME_CHARS, "Zone")
     }
 
     pub fn validate_midi_bounds(low: u8, high: u8, root: Option<u8>) -> Result<()> {
@@ -2877,12 +2832,5 @@ mod tests {
         assert!(!multisample.is_kit());
 
         assert!(RackPatch::from_zones("Empty", Vec::new()).is_err());
-    }
-}
-
-crate::describe_choice! {
-    cadence_dsp::env::EnvMode {
-        Adsr => ("adsr", "ADSR", ["0"]),
-        HoldDecay => ("hold_decay", "Hold-Decay", ["1", "holddecay", "hd", "hold", "decay", "perc"]),
     }
 }

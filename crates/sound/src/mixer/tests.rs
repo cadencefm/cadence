@@ -1,8 +1,8 @@
 use super::*;
-use crate::choice::ChoiceEnum;
 use crate::rack::RackPatch;
 use cadence_dsp::delay::DelayMode;
 use cadence_dsp::saturate::DriveMode;
+use cadence_notation::choice::ChoiceEnum;
 
 #[test]
 fn generic_device_parameters_roundtrip_units_and_reject_wrong_device_controls() {

@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/dsp",
     "crates/audio-codec",
+    "crates/notation",
+    "crates/music",
     "crates/sound",
     "crates/model",
     "crates/playback",
@@ -56,6 +58,8 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11
 
 cadence-dsp = { path = "crates/dsp" }
 cadence-audio-codec = { path = "crates/audio-codec" }
+cadence-notation = { path = "crates/notation" }
+cadence-music = { path = "crates/music" }
 cadence-sound = { path = "crates/sound" }
 cadence-model = { path = "crates/model" }
 cadence-playback = { path = "crates/playback" }

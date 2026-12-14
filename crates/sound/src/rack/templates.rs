@@ -12,8 +12,7 @@ use crate::rack::types::{
     RackTemplate, RackZone, RackZoneSpec, VoiceMode, VoiceSettings,
 };
 use crate::rack::ZoneParam;
-use cadence_dsp::env::EnvMode;
-use cadence_dsp::env::TriggerMode;
+use cadence_dsp::env::{EnvMode, TriggerMode};
 use cadence_dsp::filter::FilterMode;
 use cadence_dsp::noise::NoiseColor;
 use cadence_dsp::osc::Waveform;

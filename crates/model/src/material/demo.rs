@@ -4,22 +4,26 @@ use super::{
     Lane, Launchable, LiveTiming, Modulation, Node, NodeBody, Placement, Project, Section,
     SectionInstance, TransformOp, ValuePoint, ValueUnit, DEFAULT_PROJECT_BPM, VERSION,
 };
-use crate::domain::{NoteGate, Velocity};
-use crate::mixer::{Duck, EffectDevice, OutParam, Rack, RackRef};
-use crate::music::{EndRule, NoteEvent, TimeSignature};
-use crate::params::{ParamRef, ValueMode};
-use crate::rack::RackPatch;
+use cadence_music::event::NoteGate;
+use cadence_music::event::Velocity;
+use cadence_sound::mixer::{Duck, EffectDevice, OutParam, Rack, RackRef};
+use cadence_music::event::NoteEvent;
+use cadence_music::time::TimeSignature;
+use crate::params::ParamRef;
+use cadence_sound::mixer::ValueMode;
+use cadence_sound::rack::RackPatch;
+use cadence_music::time::EndRule;
 
 impl Project {
     pub fn empty() -> Self {
         Self {
             version: VERSION,
             title: crate::domain::SongName::parse("Untitled").expect("valid project title"),
-            bpm: crate::domain::Bpm::clamped(DEFAULT_PROJECT_BPM),
+            bpm: cadence_music::tempo::Bpm::clamped(DEFAULT_PROJECT_BPM),
             time_signature: TimeSignature::COMMON,
             root_midi: 62,
             scale: vec![0, 2, 3, 5, 7, 8, 10],
-            bars: crate::domain::BarCount::default(),
+            bars: cadence_music::tempo::BarCount::default(),
             harmony: None,
             feel: None,
             nodes: Vec::new(),
@@ -43,12 +47,12 @@ impl Project {
         use crate::config::{MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_ROOT_MIDI};
         let mut project = Self::empty();
         if config.default_bpm.is_finite() {
-            project.bpm = crate::domain::Bpm::clamped(config.default_bpm);
+            project.bpm = cadence_music::tempo::Bpm::clamped(config.default_bpm);
         }
         project.root_midi = config
             .default_root_midi
             .clamp(MIN_DEFAULT_ROOT_MIDI, MAX_DEFAULT_ROOT_MIDI);
-        if let Some(scale) = crate::music::named_scale(&config.default_scale) {
+        if let Some(scale) = cadence_music::scale::named_scale(&config.default_scale) {
             project.scale = scale;
         }
         project
@@ -61,7 +65,7 @@ impl Project {
         project.title =
             crate::domain::SongName::parse("Material Sketch").expect("valid demo title");
         project.end = EndRule::Loop;
-        project.bpm = crate::domain::Bpm::clamped(136.0);
+        project.bpm = cadence_music::tempo::Bpm::clamped(136.0);
 
         let motif_events: Vec<NoteEvent> = [0, 2, 4, 7, 6]
             .into_iter()

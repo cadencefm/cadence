@@ -3,10 +3,10 @@
 //! These are clocks of active uses, including rests, rather than a reconstruction
 //! from note-on events. The UI supplies the engine's observed position; this module
 //! never extrapolates wall time, moves an edit cursor, or changes authored data.
-use crate::material::{
+use cadence_model::material::{
     Audition, Id, Override, Project, MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_NODES, MAX_PLACEMENTS,
 };
-use crate::mixer::{EffectKind, LiveFlags};
+use cadence_sound::mixer::{EffectKind, LiveFlags};
 use crate::timeline::Segment;
 use anyhow::{ensure, Context, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -37,13 +37,13 @@ pub struct LiveProjection<'a> {
     pub transport_step: u64,
     pub segment: Option<Segment>,
     pub active: &'a [Override],
-    pub live_values: &'a [(crate::params::ParamRef, f32)],
+    pub live_values: &'a [(cadence_model::params::ParamRef, f32)],
     pub audition: Option<Audition>,
 }
 
 impl<'a> LiveProjection<'a> {
     /// Capture overrides and parameter rides from the same performance and transport step.
-    pub fn at(performance: &'a crate::live::Performance, transport_step: u64) -> Self {
+    pub fn at(performance: &'a cadence_model::live::Performance, transport_step: u64) -> Self {
         Self {
             transport_step,
             segment: Some(performance.timeline().segment_at(transport_step)),
@@ -170,7 +170,7 @@ pub fn pattern_playback_live(
                 "Invalid observed audition position"
             );
             ensure!(
-                length > 0 && length <= crate::material::MAX_SONG_STEPS,
+                length > 0 && length <= cadence_music::tempo::MAX_SONG_STEPS,
                 "Invalid audition length"
             );
             project.node(node).context("Audition node missing")?;
@@ -417,8 +417,9 @@ fn marker(time: f64, period: usize, kind: PlaybackUse) -> PlaybackMarker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::{Launchable, Modulation, Node, NodeBody, TransformOp};
-    use crate::params::{InstrumentParam, ParamRef};
+    use cadence_model::material::{Launchable, Modulation, Node, NodeBody, TransformOp};
+    use cadence_sound::control::InstrumentParam;
+    use cadence_model::params::ParamRef;
 
     #[test]
     fn playback_accepts_over_32_modulations_projects_temporal_ops_and_substep_overrides() {
@@ -639,7 +640,7 @@ mod tests {
 
     #[test]
     fn filter_env_pattern_projects_modulation_markers_for_direct_and_derived_sources() {
-        use crate::mixer::{EffectDevice, EffectKind};
+        use cadence_sound::mixer::{EffectDevice, EffectKind};
 
         let mut project = Project::demo();
         let mut flags = LiveFlags::default();
@@ -738,15 +739,15 @@ mod tests {
 
     #[test]
     fn clock_map_respects_placement_context_own_vs_instance_on_pickups() {
-        use crate::material::{
+        use cadence_model::material::{
             ContextMode, Item, Lane, Node, NodeBody, Placement, Section, SectionInstance,
         };
-        use crate::music::NoteEvent;
-        use crate::rack::RackPatch;
+        use cadence_music::event::NoteEvent;
+        use cadence_sound::rack::RackPatch;
 
         let mut p = Project::empty();
-        p.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps: Verse 0..32, Chorus 32..64
-        p.racks.push(crate::mixer::Rack::voice(
+        p.bars = cadence_music::tempo::BarCount::new(4).unwrap(); // 64 steps: Verse 0..32, Chorus 32..64
+        p.racks.push(cadence_sound::mixer::Rack::voice(
             10,
             "Lead",
             RackPatch::default_synth(),

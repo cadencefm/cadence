@@ -425,7 +425,27 @@ name = "cadence-model"
 version = "0.3.1"
 dependencies = [
  "anyhow",
+ "cadence-dsp",
+ "cadence-music",
+ "cadence-notation",
  "cadence-sound",
+]
+
+[[package]]
+name = "cadence-music"
+version = "0.3.1"
+dependencies = [
+ "anyhow",
+ "cadence-dsp",
+ "cadence-notation",
+]
+
+[[package]]
+name = "cadence-notation"
+version = "0.3.1"
+dependencies = [
+ "anyhow",
+ "cadence-dsp",
 ]
 
 [[package]]
@@ -469,6 +489,7 @@ version = "0.3.1"
 dependencies = [
  "anyhow",
  "cadence-dsp",
+ "cadence-notation",
 ]
 
 [[package]]

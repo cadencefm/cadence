@@ -2,8 +2,8 @@
 //!
 //! A frontend may observe clocks to retain the last active Song use through a gap.
 //! The immutable query also works for a one-shot/headless snapshot with no history.
-use crate::material::{BarMap, Id, Project, MAX_BARS, MAX_NODES, MAX_PLACEMENTS};
-use crate::mixer::LiveFlags;
+use cadence_model::material::{BarMap, Id, Project, MAX_BARS, MAX_NODES, MAX_PLACEMENTS};
+use cadence_sound::mixer::LiveFlags;
 use crate::playback::{
     pattern_playback, pattern_playback_live, LiveProjection, PatternPlayback, PlaybackClock,
     PlaybackRequest, PlaybackScope,
@@ -14,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 pub const PATTERN_PAGE_STEPS: usize = 16;
 const MAX_ANCHORS: usize = MAX_NODES + MAX_PLACEMENTS;
 
-crate::define_choice_enum! {
+cadence_notation::define_choice_enum! {
     #[derive(Default)]
     pub enum FollowMode [array] {
         #[default]
@@ -348,7 +348,7 @@ fn validate_clock(clock: PlaybackClock) -> Result<()> {
         PlaybackClock::Song { step } => step,
         PlaybackClock::Audition { step, length, .. } => {
             ensure!(
-                length > 0 && length <= crate::material::MAX_SONG_STEPS,
+                length > 0 && length <= cadence_music::tempo::MAX_SONG_STEPS,
                 "Invalid audition length"
             );
             step
@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn arrange_page_clamps_partial_tail_pages_to_fill_viewport() {
-        let map = BarMap::uniform(crate::music::TimeSignature::COMMON);
+        let map = BarMap::uniform(cadence_music::time::TimeSignature::COMMON);
         // 12-bar song at 10-bar zoom: bars 1..=8 stay at start 0; bars 11..=12 clamp back to bar 3 (step 32).
         let early = arrange_page(
             FollowMode::Off,
@@ -531,7 +531,7 @@ mod tests {
 
     #[test]
     fn arrange_page_smooth_scrolloff_slides_with_lookahead_deadzone_and_jumps() {
-        let map = BarMap::uniform(crate::music::TimeSignature::COMMON);
+        let map = BarMap::uniform(cadence_music::time::TimeSignature::COMMON);
         // Scrolloff table: ~20-25% margin when visible_bars >= 3, 0 for 1-2 bars.
         assert_eq!(arrange_scrolloff_bars(1), 0);
         assert_eq!(arrange_scrolloff_bars(2), 0);

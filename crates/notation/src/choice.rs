@@ -1,6 +1,5 @@
 //! Closed sets of named choices: their slugs, labels and the spellings accepted for them.
-use anyhow::Context;
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 /// Normalize a user-entered choice or parameter token for case- and separator-insensitive matching.
 pub fn normalize_choice_token(input: &str) -> String {
@@ -219,13 +218,13 @@ macro_rules! define_choice_enum {
 
 /// Format a numeric choice index as the matching [`ChoiceEnum`] variant label.
 #[inline]
-pub(crate) fn format_choice_index<T: ChoiceEnum>(value: f32) -> &'static str {
+pub fn format_choice_index<T: ChoiceEnum>(value: f32) -> &'static str {
     T::from_index(value.round().max(0.0) as usize).label()
 }
 
 /// Parse a [`ChoiceEnum`] token into its `f32` discriminant index.
 #[inline]
-pub(crate) fn parse_choice_index<T: ChoiceEnum>(raw: &str, err: &'static str) -> Result<f32> {
+pub fn parse_choice_index<T: ChoiceEnum>(raw: &str, err: &'static str) -> Result<f32> {
     T::parse(raw).map(|m| m.to_index() as f32).context(err)
 }
 

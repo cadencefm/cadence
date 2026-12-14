@@ -291,7 +291,8 @@ impl Project {
 mod tests {
     use super::*;
     use crate::material::{Node, NodeBody};
-    use crate::params::{NodeParam, ParamRef};
+    use crate::params::NodeParam;
+    use crate::params::ParamRef;
 
     #[test]
     fn boundary_cycle_parses_labels_and_computes_node_period() {

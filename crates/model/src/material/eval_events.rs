@@ -1,15 +1,15 @@
 //! Sub-step multi-event (`EvaluatedEvent`) and rhythm-offset node evaluation.
 
 use super::eval::{reverse_step_pair_i64, shift_degrees, timescale_window, EvalMemo};
-use super::{
-    ArpMode, EvalContext, Id, NodeBody, NodeType, Project, TransformOp, ARP_RATE, MAX_DEPTH,
-    RATCHET_COUNT, SWING_AMOUNT, VELOCITY_SCALE,
-};
-use crate::domain::{NoteGate, Velocity};
-use crate::evaluate::EvaluatedEvent;
-use crate::music::{self, NoteEvent};
-use crate::params::NodeParam;
+use super::{EvalContext, Id, NodeBody, NodeType, Project, TransformOp, ARP_RATE, MAX_DEPTH,
+    RATCHET_COUNT, SWING_AMOUNT, VELOCITY_SCALE};
+use cadence_music::event::NoteGate;
+use cadence_music::event::Velocity;
+use cadence_eval::evaluate::EvaluatedEvent;
+use crate::music::{self};
+use cadence_music::event::NoteEvent;
 use anyhow::{bail, ensure, Context, Result};
+use crate::params::NodeParam;
 
 pub(super) struct ArpTone {
     pub(super) source_step: i64,
@@ -88,7 +88,7 @@ impl Project {
             let prob = ev.probability();
             if prob < 1.0
                 && (prob <= 0.0
-                    || crate::evaluate::det_hash(0, source_id, time, idx as u32) >= prob)
+                    || cadence_eval::evaluate::det_hash(0, source_id, time, idx as u32) >= prob)
             {
                 continue;
             }
@@ -300,7 +300,7 @@ impl Project {
                         )?;
                         tmp.sort_by(f32::total_cmp);
                         for (i, off) in tmp.into_iter().enumerate() {
-                            if crate::evaluate::det_hash(*seed, id, time, i as u32) < prob {
+                            if cadence_eval::evaluate::det_hash(*seed, id, time, i as u32) < prob {
                                 out.push(off);
                             }
                         }
@@ -472,7 +472,7 @@ impl Project {
                     }
                 }
                 ArpMode::Random => {
-                    let h = crate::evaluate::det_hash(0x4152_5021, id, tick, 0);
+                    let h = cadence_eval::evaluate::det_hash(0x4152_5021, id, tick, 0);
                     ((h * len as f32) as usize).min(len - 1)
                 }
             };
@@ -1045,7 +1045,7 @@ impl Project {
                         )?;
                         tmp.sort_by(|a, b| a.offset.total_cmp(&b.offset));
                         for (i, ev) in tmp.into_iter().enumerate() {
-                            if crate::evaluate::det_hash(*seed, id, time, i as u32) < prob {
+                            if cadence_eval::evaluate::det_hash(*seed, id, time, i as u32) < prob {
                                 out.push(ev);
                             }
                         }

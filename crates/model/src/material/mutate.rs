@@ -6,12 +6,13 @@ use super::{
     NodeType, Placement, Project, ValuePoint, MAX_LITERAL_STEPS, MAX_PROJECT_MACROS,
     MAX_TRANSACTION_EDITS,
 };
-use crate::mixer::{EffectDevice, OutParam, Rack, RackRef, RackSend};
-use crate::music::StepChange;
-use crate::params::{ConductorSlotParam, ParamRef};
-use crate::score::ScoreWindow;
+use cadence_sound::mixer::{EffectDevice, OutParam, Rack, RackRef, RackSend};
+use cadence_music::event::StepChange;
+use crate::params::ParamRef;
+use cadence_playback::score::ScoreWindow;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
+use crate::params::ConductorSlotParam;
 
 /// Build one multi-placement transaction. Later writes see earlier changes
 /// to a section or visit without exposing an intermediate song to playback.
@@ -256,7 +257,7 @@ impl Project {
     fn require_voice_patch_mut(
         &mut self,
         rack_id: Id,
-    ) -> Result<(&str, &mut crate::rack::RackPatch)> {
+    ) -> Result<(&str, &mut cadence_sound::rack::RackPatch)> {
         let rack = self
             .rack_mut(rack_id)
             .with_context(|| format!("Rack #{rack_id} does not exist"))?;
@@ -350,7 +351,7 @@ impl Project {
         self.apply_transaction_with_grooves(
             edits,
             flags,
-            crate::filter_patterns::FilterGrooveCatalog::empty_compiled(),
+            cadence_sound::filter_patterns::FilterGrooveCatalog::empty_compiled(),
         )
     }
 
@@ -358,7 +359,7 @@ impl Project {
         &mut self,
         edits: &[Edit],
         flags: &LiveFlags,
-        filter_grooves: std::sync::Arc<[crate::filter_patterns::CompiledFilterPattern]>,
+        filter_grooves: std::sync::Arc<[cadence_dsp::env::CompiledFilterPattern]>,
     ) -> Result<ScoreWindow> {
         let candidate = self.build_validated_candidate(edits)?;
         let compiled = candidate.compile_validated_with_grooves(flags, &[], filter_grooves)?;
@@ -416,7 +417,7 @@ impl Project {
             modulation.node = redirect(modulation.node);
         }
         for effect in self.all_effects_mut() {
-            if let crate::mixer::EffectKind::Filter(patch) = &mut effect.kind {
+            if let cadence_sound::mixer::EffectKind::Filter(patch) = &mut effect.kind {
                 patch.env_node_id = patch.env_node_id.map(redirect);
             }
         }
@@ -501,7 +502,7 @@ impl Project {
                 let target = self.node_mut(*node).context("Node is missing")?;
                 let max_len = match target.body {
                     NodeBody::Values { .. } | NodeBody::SeededValues { .. } => {
-                        crate::material::MAX_SONG_STEPS
+                        cadence_music::tempo::MAX_SONG_STEPS
                     }
                     _ => MAX_LITERAL_STEPS,
                 };
@@ -592,7 +593,7 @@ impl Project {
                             let time = start
                                 .checked_add(i as i64)
                                 .context("Freeze clock overflow")?;
-                            crate::evaluate::evaluate_notes_into(self, *source, time, &mut buf)?;
+                            cadence_eval::evaluate::evaluate_notes_into(self, *source, time, &mut buf)?;
                             for eval_ev in buf.drain(..) {
                                 let mut ev = eval_ev.event;
                                 ev.step = i as u32;
@@ -1082,7 +1083,7 @@ impl Project {
                 );
                 let pruned_links = owner_rack
                     .and_then(|r| self.rack_ref_mut(r))
-                    .map(crate::mixer::Rack::prune_mod_links)
+                    .map(cadence_sound::mixer::Rack::prune_mod_links)
                     .unwrap_or_default();
                 self.prune_address_refs(|addr| match addr {
                     ParamRef::Effect { device: d, .. } => d == *device,
@@ -1116,7 +1117,7 @@ impl Project {
                 if let Some(src) = source_rack.filter(|&src| src != *target_rack) {
                     let pruned_links = self
                         .rack_ref_mut(src)
-                        .map(crate::mixer::Rack::prune_mod_links)
+                        .map(cadence_sound::mixer::Rack::prune_mod_links)
                         .unwrap_or_default();
                     if !pruned_links.is_empty() {
                         self.prune_address_refs(|addr| {
@@ -1168,10 +1169,10 @@ impl Project {
                     target_rack.name
                 );
                 ensure!(
-                    target_rack.modulators.len() < crate::mixer::MAX_RACK_MODULATORS,
+                    target_rack.modulators.len() < cadence_sound::mixer::MAX_RACK_MODULATORS,
                     "Rack '{}' already has the maximum {} modulators",
                     target_rack.name,
-                    crate::mixer::MAX_RACK_MODULATORS
+                    cadence_sound::mixer::MAX_RACK_MODULATORS
                 );
                 target_rack.modulators.push(modulator.clone());
             }
@@ -1237,10 +1238,10 @@ impl Project {
                     target_rack.name
                 );
                 ensure!(
-                    target_rack.mod_links.len() < crate::mixer::MAX_RACK_MOD_LINKS,
+                    target_rack.mod_links.len() < cadence_sound::mixer::MAX_RACK_MOD_LINKS,
                     "Rack '{}' already has the maximum {} modulation links",
                     target_rack.name,
-                    crate::mixer::MAX_RACK_MOD_LINKS
+                    cadence_sound::mixer::MAX_RACK_MOD_LINKS
                 );
                 target_rack.mod_links.push(*link);
             }
@@ -1272,7 +1273,7 @@ impl Project {
             }
             Edit::PutDuck { duck } => upsert(&mut self.ducks, duck.clone(), |p| p.id()),
             Edit::RemoveDuck { id } => remove(&mut self.ducks, *id, |p| p.id(), "Duck")?,
-            Edit::SetTempo { bpm } => self.bpm = crate::domain::Bpm::new(*bpm)?,
+            Edit::SetTempo { bpm } => self.bpm = cadence_music::tempo::Bpm::new(*bpm)?,
             Edit::SetTimeSignature { time_signature } => self.time_signature = *time_signature,
             Edit::SetKey { root_midi, scale } => {
                 self.root_midi = *root_midi;
@@ -1402,7 +1403,7 @@ impl Project {
                 slot.validate_native(value)?;
                 match slot {
                     ConductorSlotParam::Tempo => {
-                        self.bpm = crate::domain::Bpm::new(f64::from(value))?
+                        self.bpm = cadence_music::tempo::Bpm::new(f64::from(value))?
                     }
                     ConductorSlotParam::Feel => self.feel = Some(value),
                 }
