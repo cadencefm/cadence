@@ -436,17 +436,6 @@ mod tests {
         FilterModule, ResonatorModule, SamplerParams, VcaModule, VcoModule,
     };
 
-    macro_rules! m {
-        ($n:literal) => {
-            cadence_id::id!(ModuleId($n))
-        };
-    }
-    macro_rules! c {
-        ($n:literal) => {
-            cadence_id::id!(CableId($n))
-        };
-    }
-
     fn vco(id: ModuleId) -> Module {
         Module::new(id, name!("VCO"), ModuleKind::Vco(VcoModule::default()))
     }

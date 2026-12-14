@@ -127,21 +127,17 @@ impl std::error::Error for Undrivable {}
 /// Why a name did not resolve to one control on a rack.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ControlResolveError {
+    /// The name fits no control of the rack.
     NotFound,
-    Ambiguous(Vec<String>),
+    /// The name fits each of these controls, in the order they stand on the rack.
+    Ambiguous(Vec<Control>),
 }
 
 impl fmt::Display for ControlResolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotFound => write!(f, "control target not found on rack"),
-            Self::Ambiguous(matches) => {
-                write!(
-                    f,
-                    "ambiguous control target; matches: {}",
-                    matches.join(", ")
-                )
-            }
+            Self::NotFound => f.write_str("the name fits no control of the rack"),
+            Self::Ambiguous(fits) => write!(f, "the name fits {} controls of the rack", fits.len()),
         }
     }
 }
@@ -186,9 +182,9 @@ impl<'a> RackPathResolver<'a> {
         !self.require_automatable || control.policy().is_automatable()
     }
 
-    /// The control of `module` that `tok` names, with its canonical name: one
-    /// of the module's parameters, or on a sampler one of its markers.
-    fn module_control(zone: ZoneId, module: &Module, tok: &str) -> Option<(Control, &'static str)> {
+    /// The control of `module` that `tok` names: one of the module's parameters, or on
+    /// a sampler one of its markers.
+    fn module_control(zone: ZoneId, module: &Module, tok: &str) -> Option<Control> {
         let kind = module.kind.tag();
         if let Some(param) = ModuleParam::parse_for_kind(tok, kind) {
             let target = Control::Param(InstrumentParam::Module {
@@ -196,7 +192,7 @@ impl<'a> RackPathResolver<'a> {
                 module: module.id,
                 param,
             });
-            return Some((target, param.slug()));
+            return Some(target);
         }
         if kind != ModuleKindTag::Sampler {
             return None;
@@ -207,16 +203,22 @@ impl<'a> RackPathResolver<'a> {
             module: module.id,
             marker,
         };
-        Some((target.into(), marker.slug()))
+        Some(target.into())
     }
 
-    fn finish(matches: Vec<(Control, String)>) -> Result<Control, ControlResolveError> {
-        match matches.len() {
-            0 => Err(ControlResolveError::NotFound),
-            1 => Ok(matches[0].0),
-            _ => Err(ControlResolveError::Ambiguous(
-                matches.into_iter().map(|(_, label)| label).collect(),
-            )),
+    /// The one control among `fits`, each counted once however many ways the name
+    /// fitted it.
+    fn finish(mut fits: Vec<Control>) -> Result<Control, ControlResolveError> {
+        let mut seen = Vec::with_capacity(fits.len());
+        fits.retain(|control| {
+            let new = !seen.contains(control);
+            seen.push(*control);
+            new
+        });
+        match fits.as_slice() {
+            [] => Err(ControlResolveError::NotFound),
+            [one] => Ok(*one),
+            _ => Err(ControlResolveError::Ambiguous(fits)),
         }
     }
 
@@ -278,26 +280,10 @@ impl<'a> RackPathResolver<'a> {
         if !exact.is_empty() {
             return exact;
         }
-        module_named(graph, trimmed)
+        module_otherwise_named(graph, trimmed)
             .and_then(|id| graph.module(id))
             .into_iter()
             .collect()
-    }
-
-    fn module_label(&self, zone: ZoneId, module: &Module, control: &str) -> String {
-        if self.rack.zones().len() == 1 {
-            format!("{}.{control}", module.name)
-        } else {
-            format!("z{zone}.{}.{control}", module.name)
-        }
-    }
-
-    fn cable_label(&self, zone: ZoneId, cable_id: CableId) -> String {
-        if self.rack.zones().len() == 1 {
-            format!("c{cable_id}")
-        } else {
-            format!("z{zone}.c{cable_id}")
-        }
     }
 
     fn resolve_single(&self, tok: &str) -> Result<Control, ControlResolveError> {
@@ -324,13 +310,13 @@ impl<'a> RackPathResolver<'a> {
         // Tier 2b: Prefixed cable ID (`cN` / `cableN`).
         let mut cable_matches = Vec::new();
         for (id, zone) in self.zones() {
-            if let Some(cable_id) = parse_prefixed_cable_token(tok, zone.graph()) {
+            if let Some(cable_id) = cable_named(zone.graph(), tok, false) {
                 let target = Control::Param(InstrumentParam::Cable {
                     zone: id,
                     cable: cable_id,
                 });
                 if self.allows(target) {
-                    cable_matches.push((target, self.cable_label(id, cable_id)));
+                    cable_matches.push(target);
                 }
             }
         }
@@ -342,9 +328,9 @@ impl<'a> RackPathResolver<'a> {
         let mut mod_matches = Vec::new();
         for (id, zone) in self.zones() {
             for module in zone.graph().modules() {
-                if let Some((target, name)) = Self::module_control(id, module, tok) {
+                if let Some(target) = Self::module_control(id, module, tok) {
                     if self.allows(target) {
-                        mod_matches.push((target, self.module_label(id, module, name)));
+                        mod_matches.push(target);
                     }
                 }
             }
@@ -359,12 +345,7 @@ impl<'a> RackPathResolver<'a> {
             for (id, _) in self.zones() {
                 let target = Control::Param(InstrumentParam::Zone { zone: id, param });
                 if self.allows(target) {
-                    let label = if self.rack.zones().len() == 1 {
-                        param.slug().to_string()
-                    } else {
-                        format!("z{id}.{}", param.slug())
-                    };
-                    zone_matches.push((target, label));
+                    zone_matches.push(target);
                 }
             }
             if !zone_matches.is_empty() {
@@ -380,18 +361,18 @@ impl<'a> RackPathResolver<'a> {
         owner_tok: &str,
         param_tok: &str,
     ) -> Result<Control, ControlResolveError> {
-        let mut matches: Vec<(Control, String)> = Vec::new();
+        let mut matches: Vec<Control> = Vec::new();
 
         // Explicit 2-part cable (`cable.<id>` / `c.<id>`).
         if owner_tok.eq_ignore_ascii_case("cable") || owner_tok.eq_ignore_ascii_case("c") {
             for (id, zone) in self.zones() {
-                if let Some(cable_id) = parse_cable_token(param_tok, zone.graph()) {
+                if let Some(cable_id) = cable_named(zone.graph(), param_tok, true) {
                     let target = Control::Param(InstrumentParam::Cable {
                         zone: id,
                         cable: cable_id,
                     });
                     if self.allows(target) {
-                        matches.push((target, self.cable_label(id, cable_id)));
+                        matches.push(target);
                     }
                 }
             }
@@ -400,9 +381,9 @@ impl<'a> RackPathResolver<'a> {
         // `<module>.<param>` across all zones.
         for (id, zone) in self.zones() {
             for module in self.matching_modules_in_zone(zone, owner_tok) {
-                if let Some((target, name)) = Self::module_control(id, module, param_tok) {
+                if let Some(target) = Self::module_control(id, module, param_tok) {
                     if self.allows(target) {
-                        matches.push((target, self.module_label(id, module, name)));
+                        matches.push(target);
                     }
                 }
             }
@@ -412,19 +393,19 @@ impl<'a> RackPathResolver<'a> {
         let exact_zones = self.matching_zones_exact(owner_tok);
         let zone_param = ZoneParam::parse(param_tok);
         for &(id, zone) in &exact_zones {
-            if let Some(cable_id) = parse_prefixed_cable_token(param_tok, zone.graph()) {
+            if let Some(cable_id) = cable_named(zone.graph(), param_tok, false) {
                 let target = Control::Param(InstrumentParam::Cable {
                     zone: id,
                     cable: cable_id,
                 });
                 if self.allows(target) {
-                    matches.push((target, format!("z{id}.c{cable_id}")));
+                    matches.push(target);
                 }
             }
             if let Some(param) = zone_param {
                 let target = Control::Param(InstrumentParam::Zone { zone: id, param });
                 if self.allows(target) {
-                    matches.push((target, format!("z{id}.{}", param.slug())));
+                    matches.push(target);
                 }
             }
         }
@@ -445,19 +426,19 @@ impl<'a> RackPathResolver<'a> {
         // collect all matches so ambiguous substrings report `Ambiguous`.
         if matches.is_empty() {
             for (id, zone) in self.matching_zones_substring(owner_tok) {
-                if let Some(cable_id) = parse_prefixed_cable_token(param_tok, zone.graph()) {
+                if let Some(cable_id) = cable_named(zone.graph(), param_tok, false) {
                     let target = Control::Param(InstrumentParam::Cable {
                         zone: id,
                         cable: cable_id,
                     });
                     if self.allows(target) {
-                        matches.push((target, format!("z{id}.c{cable_id}")));
+                        matches.push(target);
                     }
                 }
                 if let Some(param) = zone_param {
                     let target = Control::Param(InstrumentParam::Zone { zone: id, param });
                     if self.allows(target) {
-                        matches.push((target, format!("z{id}.{}", param.slug())));
+                        matches.push(target);
                     }
                 }
             }
@@ -480,24 +461,24 @@ impl<'a> RackPathResolver<'a> {
             return Err(ControlResolveError::NotFound);
         }
 
-        let mut matches: Vec<(Control, String)> = Vec::new();
+        let mut matches: Vec<Control> = Vec::new();
         for (id, zone) in zones {
             if mod_tok.eq_ignore_ascii_case("cable") || mod_tok.eq_ignore_ascii_case("c") {
-                if let Some(cable_id) = parse_cable_token(param_tok, zone.graph()) {
+                if let Some(cable_id) = cable_named(zone.graph(), param_tok, true) {
                     let target = Control::Param(InstrumentParam::Cable {
                         zone: id,
                         cable: cable_id,
                     });
                     if self.allows(target) {
-                        matches.push((target, format!("z{id}.c{cable_id}")));
+                        matches.push(target);
                     }
                 }
                 continue;
             }
             for module in self.matching_modules_in_zone(zone, mod_tok) {
-                if let Some((target, name)) = Self::module_control(id, module, param_tok) {
+                if let Some(target) = Self::module_control(id, module, param_tok) {
                     if self.allows(target) {
-                        matches.push((target, format!("z{id}.{}.{name}", module.name)));
+                        matches.push(target);
                     }
                 }
             }
@@ -535,35 +516,29 @@ impl Instrument {
     }
 }
 
-fn parse_cable_token(tok: &str, graph: &Graph) -> Option<CableId> {
-    let stripped = tok
-        .trim()
+/// The cable of `graph` a word names: `c3` or `cable3`, in any case, and a bare `3`
+/// where `bare` says the word before it already said a cable is meant.
+fn cable_named(graph: &Graph, word: &str, bare: bool) -> Option<CableId> {
+    let lower = word.trim().to_ascii_lowercase();
+    let prefixed = lower
         .strip_prefix("cable")
-        .or_else(|| tok.trim().strip_prefix("CABLE"))
-        .or_else(|| tok.trim().strip_prefix('c'))
-        .or_else(|| tok.trim().strip_prefix('C'))
-        .unwrap_or(tok.trim());
-    let id = CableId::new(stripped.parse().ok()?)?;
-    graph.cable(id).map(|c| c.id)
-}
-
-fn parse_prefixed_cable_token(tok: &str, graph: &Graph) -> Option<CableId> {
-    let t = tok.trim();
-    let lower = t.to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("cable")
-        .or_else(|| lower.strip_prefix('c'))?;
-    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        .or_else(|| lower.strip_prefix('c'));
+    let digits = match prefixed {
+        Some(digits) => digits,
+        None if bare => lower.as_str(),
+        None => return None,
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let id = CableId::new(rest.parse().ok()?)?;
+    let id = CableId::new(digits.parse().ok()?)?;
     graph.cable(id).map(|c| c.id)
 }
 
-/// The module of `graph` that `token` names: by number (`m3`, `3`), by its name, by its
-/// kind when it is the only one of that kind (`filter`, `out`), or by the start of its
-/// name when no other starts so.
-pub fn module_named(graph: &Graph, token: &str) -> Option<ModuleId> {
+/// The module of `graph` that `token` names when it is no module's name: by number
+/// (`m3`, `3`), by its kind when it is the only one of that kind (`filter`, `out`), or
+/// by the start of its name when no other starts so.
+fn module_otherwise_named(graph: &Graph, token: &str) -> Option<ModuleId> {
     let trimmed = token.trim();
     if trimmed.is_empty() {
         return None;
@@ -576,13 +551,6 @@ pub fn module_named(graph: &Graph, token: &str) -> Option<ModuleId> {
                 return Some(id);
             }
         }
-    }
-    let norm = trimmed.to_ascii_lowercase().replace([' ', '-'], "_");
-    if let Some(m) = modules.iter().find(|m| {
-        m.name.eq_ignore_ascii_case(trimmed)
-            || m.name.to_ascii_lowercase().replace([' ', '-'], "_") == norm
-    }) {
-        return Some(m.id);
     }
     let only = |matches: &mut dyn Iterator<Item = &Module>| {
         let first = matches.next()?;
@@ -719,9 +687,12 @@ mod tests {
         Ok(InstrumentParam::Cable { zone, cable }.into())
     }
 
-    fn ambiguous<const N: usize>(listed: [&str; N]) -> Result<Control, ControlResolveError> {
+    /// A name that fits each of these, which are given as what each alone resolves to.
+    fn ambiguous<const N: usize>(
+        fits: [Result<Control, ControlResolveError>; N],
+    ) -> Result<Control, ControlResolveError> {
         Err(ControlResolveError::Ambiguous(
-            listed.map(String::from).to_vec(),
+            fits.map(Result::unwrap).to_vec(),
         ))
     }
 
@@ -770,10 +741,10 @@ mod tests {
         assert_eq!(
             pinned().note_control("drive"),
             ambiguous([
-                "z1.Filter A.drive",
-                "z1.Filter B.drive",
-                "z2.Filter A.drive",
-                "z2.Filter C.drive",
+                of_module(FIRST, FILTER_A, ModuleParam::Drive),
+                of_module(FIRST, OWN_FILTER, ModuleParam::Drive),
+                of_module(SECOND, FILTER_A, ModuleParam::Drive),
+                of_module(SECOND, OWN_FILTER, ModuleParam::Drive),
             ])
         );
     }
@@ -797,7 +768,10 @@ mod tests {
         let rack = pinned();
         assert_eq!(
             rack.note_control("Osc A.detune"),
-            ambiguous(["z1.Osc A.unison_detune", "z2.Osc A.unison_detune"])
+            ambiguous([
+                of_module(FIRST, OSC, ModuleParam::UnisonDetune),
+                of_module(SECOND, OSC, ModuleParam::UnisonDetune),
+            ])
         );
         assert_eq!(
             rack.note_control("z2.Osc A.detune"),
@@ -837,7 +811,27 @@ mod tests {
     #[test]
     fn a_cable_number_two_zones_have_is_ambiguous_until_the_zone_is_named() {
         let rack = pinned();
-        assert_eq!(rack.note_control("c1"), ambiguous(["z1.c1", "z2.c1"]));
+        let either = [FIRST, SECOND].map(|zone| of_cable(zone, INTO_FILTER));
+        assert_eq!(rack.note_control("c1"), ambiguous(either));
         assert_eq!(rack.note_control("z1.c1"), of_cable(FIRST, INTO_FILTER));
+        // After a word that says a cable is meant, the number alone will do, and the
+        // word for a cable is read in any case.
+        for name in [
+            "z1.cable.1",
+            "z1.c.1",
+            "z1.cable.Cable1",
+            "z1.CABLE1",
+            "Z1.C1",
+        ] {
+            assert_eq!(
+                rack.note_control(name),
+                of_cable(FIRST, INTO_FILTER),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            rack.note_control("z1.1"),
+            Err(ControlResolveError::NotFound)
+        );
     }
 }
