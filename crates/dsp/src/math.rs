@@ -3,8 +3,8 @@
 //! smoothing. Zero heap allocations and zero I/O.
 
 /// Floor in dB returned by `lin_to_db` / `lin_to_db_f64` for silence or non-finite input.
-pub const DB_FLOOR_F32: f32 = -120.0;
-pub const DB_FLOOR_F64: f64 = -120.0;
+pub(crate) const DB_FLOOR_F32: f32 = -120.0;
+pub(crate) const DB_FLOOR_F64: f64 = -120.0;
 
 /// Upper decibel cap applied by `db_to_lin` / `db_to_lin_f64` so huge finite dB values
 /// never overflow `10^(db / 20)` to `+Inf`.
@@ -12,12 +12,12 @@ pub const DB_CEILING_F32: f32 = 300.0;
 pub const DB_CEILING_F64: f64 = 300.0;
 
 /// Linear amplitude corresponding to `-120.0 dB` (`10^(-120/20) == 1e-6`).
-pub const LIN_FLOOR_F32: f32 = 1e-6;
-pub const LIN_FLOOR_F64: f64 = 1e-6;
+pub(crate) const LIN_FLOOR_F32: f32 = 1e-6;
+pub(crate) const LIN_FLOOR_F64: f64 = 1e-6;
 
 /// Subnormal flush threshold (`< 1e-24 => 0.0`).
-pub const DENORMAL_FLOOR_F32: f32 = 1e-24;
-pub const DENORMAL_FLOOR_F64: f64 = 1e-24;
+pub(crate) const DENORMAL_FLOOR_F32: f32 = 1e-24;
+pub(crate) const DENORMAL_FLOOR_F64: f64 = 1e-24;
 
 /// Natural logarithm of `1000` (`ln(1000)`), yielding `-60 dB` (`1e-3`) attenuation at stage end.
 pub const DECAY_LN_60DB: f64 = 6.907_755_278_982_137;
@@ -474,7 +474,7 @@ pub fn glide_coeff_ms(ms: f32, sample_rate: f64) -> f64 {
 ///
 /// Used as `level *= coeff` (or `level = target + (level - target) * coeff`).
 /// Clamps `ms` to `>= 0.1` ms (defaulting non-finite values to `0.1` ms) and rounds the
-/// stage length to at least `1.0` sample frame at [`sanitize_sample_rate(sr)`].
+/// stage length to at least `1.0` sample frame at `sanitize_sample_rate(sr)`.
 #[inline]
 pub fn decay_coeff_60db_ms(ms: f64, sr: f64) -> f64 {
     let sr = sanitize_sample_rate(sr);
@@ -652,7 +652,7 @@ pub enum BypassStep {
 }
 
 /// Shared click-free `1.5 ms` bypass crossfader and idle state machine composed by all
-/// 8 native [`crate::StereoEffect`] processors.
+/// 8 native [`crate::effect::StereoEffect`] processors.
 #[derive(Clone, Copy, Debug)]
 pub struct BypassFader {
     wet: Smoother,
@@ -1006,7 +1006,7 @@ pub const MIN_TEMPO_BPM: f64 = 20.0;
 pub const MAX_TEMPO_BPM: f64 = 300.0;
 pub const DEFAULT_TEMPO_BPM: f64 = 120.0;
 
-/// Sanitize and clamp a tempo value into [`MIN_TEMPO_BPM..=MAX_TEMPO_BPM`], defaulting non-finite
+/// Sanitize and clamp a tempo value into `MIN_TEMPO_BPM..=MAX_TEMPO_BPM`, defaulting non-finite
 /// inputs to [`DEFAULT_TEMPO_BPM`].
 #[inline]
 pub fn sanitize_bpm(bpm: f64) -> f64 {

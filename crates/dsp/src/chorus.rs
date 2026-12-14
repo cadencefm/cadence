@@ -5,14 +5,33 @@
 //! warmth with denormal flushing, and click-free bypass crossfade.
 
 use crate::biquad::TptOnePoleLpf;
+use crate::bounds;
 use crate::delay::DelayLine;
 use crate::math::{
     mix_stereo_f64, sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64, sanitize_sample_rate,
     BypassFader, BypassStep, Smoother, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64,
 };
 use crate::osc::phase_wrap;
-use crate::mixer::{ChorusPatch, EffectParam};
 use std::f64::consts::{FRAC_PI_2, TAU};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChorusPatch {
+    pub rate_hz: f32,
+    pub depth: f32,
+    pub width: f32,
+    pub mix: f32,
+}
+
+impl Default for ChorusPatch {
+    fn default() -> Self {
+        Self {
+            rate_hz: 0.55,
+            depth: 0.45,
+            width: 0.85,
+            mix: 0.40,
+        }
+    }
+}
 
 const MAX_CHORUS_SECONDS: f64 = 0.064;
 const BBD_TONE_HZ: f64 = 8_500.0;
@@ -138,10 +157,10 @@ impl Chorus {
 
     pub fn set_parameters(&mut self, patch: ChorusPatch) {
         let def = ChorusPatch::default();
-        let (rate_lo, rate_hi) = EffectParam::Rate.range();
-        let (depth_lo, depth_hi) = EffectParam::Depth.range();
-        let (width_lo, width_hi) = EffectParam::Width.range();
-        let (mix_lo, mix_hi) = EffectParam::Mix.range();
+        let (rate_lo, rate_hi) = bounds::RATE_HZ.into_inner();
+        let (depth_lo, depth_hi) = bounds::DEPTH.into_inner();
+        let (width_lo, width_hi) = bounds::WIDTH.into_inner();
+        let (mix_lo, mix_hi) = bounds::MIX.into_inner();
         let rate = sanitize_clamp_f64(
             f64::from(patch.rate_hz),
             f64::from(rate_lo),
@@ -297,7 +316,7 @@ impl Chorus {
     }
 }
 
-impl crate::StereoEffect for Chorus {
+impl crate::effect::StereoEffect for Chorus {
     #[inline]
     fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2] {
         Chorus::process(self, input, bypassed)
@@ -370,7 +389,7 @@ mod tests {
                         out_sq += f64::from(y[0]) * f64::from(y[0]);
                     }
                 }
-                let gain_db = crate::lin_to_db_f64((out_sq / in_sq).sqrt());
+                let gain_db = crate::math::lin_to_db_f64((out_sq / in_sq).sqrt());
                 assert!(
                     (-1.0..=0.15).contains(&gain_db),
                     "sr={sr} mix={test_mix}: 10 Hz bass gain={gain_db:+.2} dB (expected ~0 dB)"

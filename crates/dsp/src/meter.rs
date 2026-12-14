@@ -1,5 +1,6 @@
 //! Exact window measurements, including silence. No ballistic decay or peak hold.
-use super::{lin_to_db_f64, sanitize_sample, stereo_mid_f64};
+use crate::gain::stereo_mid_f64;
+use crate::math::{lin_to_db_f64, sanitize_sample};
 
 /// Peak of the louder channel, in dBFS.
 pub fn stereo_peak_db([left, right]: [f64; 2]) -> f64 {

@@ -387,8 +387,8 @@ impl StereoMeterBallistics {
         };
         let sq_decay = decay64 * decay64;
         let alpha = (1.0 - sq_decay).clamp(0.0, 1.0);
-        let sq_floor = f64::from(crate::TAIL_SILENCE_FLOOR_F32)
-            * f64::from(crate::TAIL_SILENCE_FLOOR_F32);
+        let sq_floor = f64::from(crate::math::TAIL_SILENCE_FLOOR_F32)
+            * f64::from(crate::math::TAIL_SILENCE_FLOOR_F32);
         let prev_sq_l = if self.out_sq[0].is_finite() {
             self.out_sq[0].max(0.0)
         } else {
@@ -441,8 +441,8 @@ impl StereoMeterBallistics {
             0.0
         };
         let sq_decay = decay64 * decay64;
-        let sq_floor = f64::from(crate::TAIL_SILENCE_FLOOR_F32)
-            * f64::from(crate::TAIL_SILENCE_FLOOR_F32);
+        let sq_floor = f64::from(crate::math::TAIL_SILENCE_FLOOR_F32)
+            * f64::from(crate::math::TAIL_SILENCE_FLOOR_F32);
         for sq in &mut self.out_sq {
             let next = *sq * sq_decay;
             *sq = if !next.is_finite() || next < sq_floor {
@@ -763,7 +763,7 @@ mod tests {
                 out_e[1] += y[1] * y[1];
             }
             for ch in 0..2 {
-                let diff_db = crate::lin_to_db_f64((out_e[ch] / in_e[ch]).sqrt());
+                let diff_db = crate::math::lin_to_db_f64((out_e[ch] / in_e[ch]).sqrt());
                 assert!(
                     diff_db.abs() < 0.01,
                     "width={w} ch={ch}: uncorrelated RMS drifted by {diff_db:+.4} dB"

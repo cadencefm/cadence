@@ -7,8 +7,19 @@ use crate::math::{
     sanitize_sample_f64, sanitize_sample_rate, semitones_to_ratio_f64, NYQUIST_SAFE_RATIO,
 };
 use crate::saturate::Halfband2x;
-use crate::rack::Waveform;
 use std::f64::consts::{SQRT_2, TAU};
+
+modes! {
+    /// The shape an oscillator draws.
+    #[derive(Default)]
+    pub enum Waveform {
+        Sine,
+        Triangle,
+        #[default]
+        Saw,
+        Pulse,
+    }
+}
 
 /// Maximum unison voices supported per oscillator in `VcoModule`.
 pub const MAX_UNISON: usize = 7;
@@ -126,9 +137,7 @@ pub fn ideal_waveform_f64(waveform: Waveform, phase: f64, pulse_width: f64) -> f
     }
 }
 
-/// Ideal (non-bandlimited) single-cycle oscillator sample for UI waveform plots.
-///
-/// Re-exported by `crate::rack::ideal_waveform`.
+/// Ideal (non-bandlimited) single-cycle oscillator sample, for drawing a waveform.
 #[inline]
 pub fn ideal_waveform(waveform: Waveform, phase: f32, pulse_width: f32) -> f32 {
     ideal_waveform_f64(waveform, f64::from(phase), f64::from(pulse_width)) as f32
@@ -426,7 +435,7 @@ mod tests {
 
         let rms1 = measure_rms(1, 0.0);
         let rms5 = measure_rms(5, 18.0);
-        let diff_db = crate::lin_to_db_f64(rms5 / rms1);
+        let diff_db = crate::math::lin_to_db_f64(rms5 / rms1);
         assert!(
             diff_db.abs() < 1.0,
             "5 detuned unison voices should match 1-voice RMS within 1 dB: rms1={rms1:.4}, rms5={rms5:.4}, diff={diff_db:+.2} dB"
@@ -566,14 +575,14 @@ mod tests {
         };
         let true_hb = dft_mag(&buf_hb, 17_100.0);
         let true_1x = dft_mag(&buf_1x, 17_100.0);
-        let passband_err_db = crate::lin_to_db_f64(true_hb / true_1x);
+        let passband_err_db = crate::math::lin_to_db_f64(true_hb / true_1x);
         assert!(
             passband_err_db.abs() < 0.05,
             "2x Halfband FM must preserve 17.1 kHz sideband flatly: err={passband_err_db:+.4} dB"
         );
         let alias_hb = dft_mag(&buf_hb, 16_100.0);
         let alias_1x = dft_mag(&buf_1x, 16_100.0);
-        let reject_db = crate::lin_to_db_f64((alias_hb + 1e-12) / alias_1x);
+        let reject_db = crate::math::lin_to_db_f64((alias_hb + 1e-12) / alias_1x);
         assert!(
             reject_db < -35.0,
             "2x Halfband FM must crush 16.1 kHz foldback alias by >35 dB vs 1x: {reject_db:+.1} dB (hb={alias_hb:.6}, 1x={alias_1x:.6})"

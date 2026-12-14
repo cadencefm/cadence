@@ -39,7 +39,7 @@ Each crate is one layer of the architecture, and its dependencies state what tha
 | Crate | Owns | Depends on | Ruled out by its manifest |
 |---|---|---|---|
 | `cadence-dsp` | Signal math: filters, delays, gain and pan laws, saturation, meters, interpolation, quantisation | none | DSP that knows racks, mixers or projects |
-| `cadence-audio-codec` | WAV, RIFF and compressed-audio decoding and encoding over bytes | dsp (the sample buffer type) | A decoder that opens files or knows the model |
+| `cadence-audio-codec` | WAV, RIFF and compressed-audio decoding and encoding over bytes, into the sample types `sound` defines | sound, dsp | A decoder that opens files or knows the model |
 | `cadence-sound` | What a rack is: modules, effects, strips, zones, voices, and their parameter tables | dsp | Sound description that knows arrangements |
 | `cadence-model` | The authored project: material graph, sections, placements, addressing, `Edit` and the single mutation path, validation | sound | An invalid project value; a second way to mutate |
 | `cadence-playback` | The contract between deciding and playing: compiled score, the tempo map, telemetry, and the control side's ends of the channels to the audio thread | sound | Two tempo mappings; the session naming the engine |
@@ -115,16 +115,43 @@ Reference: commit `191bc75b`, kept as a detached worktree with built binaries fo
 - `crates/app` and `crates/gui` have no manifest. They are source to be rebuilt into `session`, `workspace`, `view`, `scene` and `gpu`, and what is left at the end is deleted. `src/` is the host and does not compile.
 - `audio-io`, `rbs`, `session`, `view`, `workspace`, `scene`, `gpu`, `wire` and `testkit` are empty crates. The agreed interfaces for six of them are in `sketch/`.
 
-**Builds:** nothing yet.
+**Builds:** `cadence-dsp` only.
 
-**In progress: `cadence-dsp`.** It must depend on nothing, and today its kernels name types from `mixer`, `rack`, `filter_patterns` and `sampler`. The rule for each:
+| Crate | check | clippy `-D warnings` | tests | `cargo doc -D warnings` |
+|---|---|---|---|---|
+| `cadence-dsp` | pass | pass | 115 pass | pass |
 
-- **A kernel's settings and modes are defined beside the kernel.** The eight effect patch structs, `DelayMode`, `DriveMode`, `Waveform`, `FilterMode`, `ResonatorMode`, `TriggerMode`, `NoiseColor`, `SampleLoopMode` and the compiled filter pattern move down into `dsp` as plain types. Kernel code does not change, so renders stay identical.
-- **The range a setting is held to is a constant in `dsp`.** The parameter table in `sound` reads those constants, as it already does for drive tone and output.
-- **Names, labels and aliases are not signal math.** They stay above `dsp`: `sound` describes the plain types through traits for now, and the wording moves to the workspace when it is rebuilt.
-- **One sample buffer type, in `dsp`.** `SampleData`, its metadata and slices move down. `cadence-audio-codec` therefore depends on `dsp`, which the target table did not list; it is recorded here as a deliberate edge.
+The reference commit runs 117 tests under `dsp::`. The two not in `cadence-dsp` test slice markers with labels; they wait in `crates/sound/src/sample_slices.rs` with the functions they test, and do not compile yet.
+
+**`cadence-dsp` as it now stands.** It depends on nothing, including no external crate.
+
+- Each kernel's settings and modes are defined beside it: the eight effect patches, `DelayMode`, `DriveMode`, `Waveform`, `FilterMode`, `ResonatorMode`, `TriggerMode`, `NoiseColor`, `EnvMode`, `SampleLoopMode`, the compiled trigger grid and `MAX_DELAY_SECONDS`. Kernel arithmetic is unchanged.
+- `bounds` holds the range each effect setting is held to, one constant per setting. Kernels clamp to it; the parameter table in `sound` is to read the same constants.
+- Modes are plain enums with `ALL`. Their names, labels and accepted spellings are not in this crate.
+- The filter's settings no longer carry `env_pattern` and `env_node_id`. Those are references into authored material, the kernel only copied them through, and the smoother's `set_target` is idempotent, so its output cannot differ. `sound` has to hold them beside the settings.
+- `SampleFrames` is the audio a sampler voice reads: private channels, equal length checked at construction. The decoded-asset type with its path, name, peaks and metadata belongs above.
+- `slice_markers` and `slice_regions` left for `sound`, because they are about labelled markers, not signal.
+- The modules are public and there is no flat root: `cadence_dsp::filter::Svf`, not 262 names re-exported by hand from one list. Nine items that were public only inside the old crate are now `pub(crate)`.
+- Offline buffer edits return `BufferError`, a typed error, in place of `anyhow`.
+
+**Next: `cadence-sound`**, then `audio-codec`, `model`, `playback`, `eval`, `engine`. `cadence-audio-codec` will depend on `sound` and `dsp`: it decodes into the sample types `sound` defines.
 
 **Not started:** the split of `engine` into `engine` and `audio-io`, of `formats` into `formats` and `rbs`, and everything above `eval`.
+
+## Kept as found, could be better
+
+Choices in the existing code that the rebuild has carried forward so far, each with what would be better and why it was not changed in passing. Entries leave this list when they are changed or when the owner says the current choice stands.
+
+| Where | Kept | Better | Why not yet |
+|---|---|---|---|
+| `cadence-dsp`, every effect kernel | A kernel sanitises and clamps its settings on every update, though authored values are validated before they arrive | Settings that can only hold finite in-range values (private fields, checked construction), so a kernel trusts what it is given | The clamps are also what stops a non-finite modulated value reaching a filter. Removing them needs a decision on where modulation is bounded, and a render comparison |
+| `cadence-dsp`, settings structs | Bare `f32` fields with the unit in the name (`cutoff_hz`, `decay_seconds`, `threshold_db`) | Unit types (`Hz`, `Db`, `Ms`), so a decibel cannot be passed where a ratio is expected | Touches every kernel signature and every caller; worth doing once, with the parameter tables |
+| `cadence-dsp::math`, `gain` | Fifteen or so `f32`/`f64` twins of one function (`db_to_lin` and `db_to_lin_f64`) | One generic function over a float trait | It is the signal path. Monomorphised code should be identical, and I want the renders to prove it before changing it |
+| `cadence-dsp::math` | One 1,500-line module for decibels, smoothing, fades, interpolation, tempo and PCM quantisation | Modules by subject (`level`, `smooth`, `interp`, `tempo`, `pcm`) | Pure reorganisation; cheap to do before `engine` is rebuilt against it |
+| `cadence-dsp::slice` | One module for a live peak recorder, transient detection, grid slicing and offline buffer edits | Separate modules; the peak recorder is not slicing | As above |
+| `cadence-dsp` names | `DelayPatch`, `CompiledFilterPattern`: authoring words on signal types | `delay::Settings`, `env::StepGrid` | Naming only, and every caller is being rewritten anyway, so this is the cheap moment. Owner's call on the vocabulary |
+| `cadence-dsp::slice::BufferError` | The sentences a musician reads are still produced by the error's `Display` | The error carries facts; the workspace owns the wording | The workspace does not exist yet |
+| `cadence-dsp::math` | Tempo limits and `step_seconds_at_bpm` live with signal math because the delay syncs to tempo | Musical time in one place below both | Needs the placement of `music` and `timeline` settled first |
 
 ## Verification
 

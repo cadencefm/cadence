@@ -1,6 +1,6 @@
 //! Pure, zero-allocation stereo Lo-Fi bit-depth quantizer and sample-rate clock
 //! decimator (`LoFiProcessor`) plus transfer-curve evaluation (`lofi_transfer_sample`)
-//! shared by `cadence-engine` and `cadence-app` UI visualizers.
+//! shared by audio processing and anything that draws the transfer curve.
 
 use crate::math::{
     mix_stereo_f64, sanitize_sample, sanitize_sample_f64, sanitize_sample_rate,

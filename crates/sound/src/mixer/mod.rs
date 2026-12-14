@@ -47,7 +47,6 @@ pub const MAX_RACK_MODULATORS: usize = 8;
 pub const MAX_RACK_MOD_LINKS: usize = 16;
 pub const MAX_SENDS: usize = 4;
 pub const MAX_MIXER_AUTOMATIONS: usize = 256;
-pub const MAX_DELAY_SECONDS: f64 = 12.0;
 
 /// Compiled runtime mixer state carried alongside [`crate::score::ScoreWindow::racks`] and
 /// [`crate::score::ScoreWindow::master`] (zero duplicate Rack copies).

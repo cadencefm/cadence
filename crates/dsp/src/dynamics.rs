@@ -5,12 +5,58 @@
 //! and [`Limiter`] advances its lookahead buffer continuously across bypass so
 //! plugin delay compensation stays constant without stale bursts.
 
+use crate::bounds;
 use crate::math::{
     db_to_lin_f64, lin_to_db_f64, mix_stereo_f64, one_pole_decay_ms, sanitize_clamp_f32,
     sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64, sanitize_sample_rate, BypassFader,
     BypassStep, Smoother, LN_100, TAIL_SILENCE_FLOOR_F32,
 };
-use crate::mixer::{CompressorPatch, LimiterPatch};
+
+/// Zero-allocation stereo-linked feed-forward bus/master compressor with soft knee,
+/// makeup gain, and parallel mix.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CompressorPatch {
+    pub threshold_db: f32,
+    pub ratio: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+    pub makeup_db: f32,
+    pub mix: f32,
+}
+
+impl Default for CompressorPatch {
+    fn default() -> Self {
+        Self {
+            threshold_db: -14.0,
+            ratio: 4.0,
+            attack_ms: 8.0,
+            release_ms: 120.0,
+            makeup_db: 2.0,
+            mix: 1.0,
+        }
+    }
+}
+
+/// Zero-allocation stereo-linked lookahead brickwall peak limiter with input drive,
+/// configurable release, and parallel mix.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LimiterPatch {
+    pub ceiling_db: f32,
+    pub input_drive_db: f32,
+    pub release_ms: f32,
+    pub mix: f32,
+}
+
+impl Default for LimiterPatch {
+    fn default() -> Self {
+        Self {
+            ceiling_db: -0.3,
+            input_drive_db: 0.0,
+            release_ms: 80.0,
+            mix: 1.0,
+        }
+    }
+}
 
 /// Soft knee width of Cadence's studio `Compressor` (6.0 dB).
 pub const COMPRESSOR_KNEE_DB: f32 = 6.0;
@@ -145,12 +191,12 @@ impl Compressor {
 
     pub fn set_parameters(&mut self, patch: CompressorPatch) {
         let def = CompressorPatch::default();
-        let (th_lo, th_hi) = crate::mixer::EffectParam::Threshold.range();
-        let (rat_lo, rat_hi) = crate::mixer::EffectParam::Ratio.range();
-        let (att_lo, att_hi) = crate::mixer::EffectParam::Attack.range();
-        let (rel_lo, rel_hi) = crate::mixer::EffectParam::Release.range();
-        let (mk_lo, mk_hi) = crate::mixer::EffectParam::Makeup.range();
-        let (mix_lo, mix_hi) = crate::mixer::EffectParam::Mix.range();
+        let (th_lo, th_hi) = bounds::THRESHOLD_DB.into_inner();
+        let (rat_lo, rat_hi) = bounds::RATIO.into_inner();
+        let (att_lo, att_hi) = bounds::ATTACK_MS.into_inner();
+        let (rel_lo, rel_hi) = bounds::RELEASE_MS.into_inner();
+        let (mk_lo, mk_hi) = bounds::MAKEUP_DB.into_inner();
+        let (mix_lo, mix_hi) = bounds::MIX.into_inner();
         let threshold_db = sanitize_clamp_f64(
             f64::from(patch.threshold_db),
             f64::from(th_lo),
@@ -268,7 +314,7 @@ impl Compressor {
 }
 
 #[inline]
-fn process_dynamics_block_with_gr<E: crate::StereoEffect>(
+fn process_dynamics_block_with_gr<E: crate::effect::StereoEffect>(
     effect: &mut E,
     buf: &mut [[f32; 2]],
     bypassed: bool,
@@ -290,7 +336,7 @@ fn process_dynamics_block_with_gr<E: crate::StereoEffect>(
     true
 }
 
-impl crate::StereoEffect for Compressor {
+impl crate::effect::StereoEffect for Compressor {
     #[inline]
     fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2] {
         Compressor::process(self, input, bypassed)
@@ -458,10 +504,10 @@ impl Limiter {
 
     pub fn set_parameters(&mut self, patch: LimiterPatch) {
         let def = LimiterPatch::default();
-        let (ceil_lo, ceil_hi) = crate::mixer::EffectParam::Ceiling.range();
-        let (drv_lo, drv_hi) = crate::mixer::EffectParam::InputDrive.range();
-        let (rel_lo, rel_hi) = crate::mixer::EffectParam::Release.range();
-        let (mix_lo, mix_hi) = crate::mixer::EffectParam::Mix.range();
+        let (ceil_lo, ceil_hi) = bounds::CEILING_DB.into_inner();
+        let (drv_lo, drv_hi) = bounds::INPUT_DRIVE_DB.into_inner();
+        let (rel_lo, rel_hi) = bounds::RELEASE_MS.into_inner();
+        let (mix_lo, mix_hi) = bounds::MIX.into_inner();
         let ceil = sanitize_clamp_f64(
             f64::from(patch.ceiling_db),
             f64::from(ceil_lo),
@@ -664,7 +710,7 @@ impl Limiter {
     }
 }
 
-impl crate::StereoEffect for Limiter {
+impl crate::effect::StereoEffect for Limiter {
     #[inline]
     fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2] {
         Limiter::process(self, input, bypassed)

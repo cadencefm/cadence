@@ -2,10 +2,20 @@
 //! (`mix_seed`), sample-rate-invariant `-3 dB/octave` pinking filter (`PinkFilter`),
 //! and constant-PSD White/Pink noise generator (`NoiseGen`).
 
+use crate::filter::FilterMode;
 use crate::filter::{Svf, SvfCoeffs};
 use crate::math::{flush_denormal_f64, sanitize_sample_f64, sanitize_sample_rate};
-use crate::rack::{FilterMode, NoiseColor};
 use std::f64::consts::TAU;
+
+modes! {
+    /// The spectrum of a noise source.
+    #[derive(Default)]
+    pub enum NoiseColor {
+        #[default]
+        White,
+        Pink,
+    }
+}
 
 /// 32-bit golden-ratio Weyl sequence constant (`floor(2^32 / phi)`).
 pub const GOLDEN_RATIO_32: u32 = 0x9e37_79b9;

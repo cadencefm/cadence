@@ -6,8 +6,98 @@ use crate::math::{
     sanitize_sample_f64, sanitize_sample_rate, step_seconds_at_bpm, CHOKE_MS, DECAY_LN_60DB,
     TAIL_SILENCE_FLOOR_F64,
 };
-use crate::filter_patterns::CompiledFilterPattern;
-use crate::rack::TriggerMode;
+
+modes! {
+    /// Whether an envelope follows its gate or runs to completion from one trigger.
+    #[derive(Default)]
+    pub enum TriggerMode {
+        #[default]
+        Gate,
+        OneShot,
+    }
+}
+
+pub const MAX_FILTER_ENV_STEPS: usize = 64;
+
+/// Fixed-size zero-allocation trigger grid consumed on the real-time audio thread
+/// (either copied from an external groove bank snapshot or compiled from any project `Pattern`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompiledFilterPattern {
+    /// Steps per 4/4 bar (`8`, `16`, or `32`).
+    pub resolution: u8,
+    /// Active step count (`1..=64`).
+    pub length: u8,
+    /// Smooth sweep slew vs. snappy trigger attack.
+    pub smooth_attack: bool,
+    /// Velocity slots (`0` = rest/decay, `1..=127` = trigger level).
+    pub steps: [u8; MAX_FILTER_ENV_STEPS],
+}
+
+impl Default for CompiledFilterPattern {
+    fn default() -> Self {
+        Self::neutral()
+    }
+}
+
+impl CompiledFilterPattern {
+    /// Neutral 1-step pulse fallback (zero external files, zero allocations).
+    pub const fn neutral() -> Self {
+        let mut steps = [0u8; MAX_FILTER_ENV_STEPS];
+        steps[0] = 127;
+        Self {
+            resolution: 16,
+            length: 1,
+            smooth_attack: false,
+            steps,
+        }
+    }
+
+    /// Resolve a groove (`0..=127`) from an explicit compiled groove bank slice,
+    /// falling back gracefully to [`Self::neutral`] when absent.
+    pub fn from_bank(bank: &[CompiledFilterPattern], id: u8) -> Self {
+        bank.get(usize::from(id))
+            .copied()
+            .unwrap_or_else(Self::neutral)
+    }
+
+    /// Number of pattern steps per 16th-note transport step (`0.5`, `1.0`, or `2.0`).
+    #[inline]
+    pub fn steps_per_sixteenth(self) -> f64 {
+        match self.resolution {
+            8 => 0.5,
+            32 => 2.0,
+            _ => 1.0,
+        }
+    }
+
+    /// Active slice of step velocities (`len == self.length`).
+    #[inline]
+    pub fn active_steps(&self) -> &[u8] {
+        let len = usize::from(self.length).clamp(1, MAX_FILTER_ENV_STEPS);
+        &self.steps[..len]
+    }
+
+    /// Resolve absolute pattern step, wrapped slot index, and trigger velocity (`0..=127`)
+    /// at fractional 16th-note song position `song_step_16th`.
+    #[inline]
+    pub fn step_at(&self, song_step_16th: f64) -> (u64, usize, u8) {
+        let len = usize::from(self.length).clamp(1, MAX_FILTER_ENV_STEPS);
+        let pos = if song_step_16th.is_finite() {
+            song_step_16th.max(0.0)
+        } else {
+            0.0
+        };
+        let pat_pos = (pos * self.steps_per_sixteenth()).floor() as u64;
+        let slot = (pat_pos % len as u64) as usize;
+        (pat_pos, slot, self.steps[slot])
+    }
+
+    /// Lightweight deterministic preview of `(active_slot, env_level_0_to_1)` at `song_step_16th`
+    /// for UI visualizers so the GPU Filter Deck matches the real-time DSP sweep exactly.
+    pub fn preview_envelope(&self, song_step_16th: f64, bpm: f64, decay_ms: f32) -> (usize, f32) {
+        crate::env::RhythmicEnv::eval_at(self, song_step_16th, bpm, decay_ms)
+    }
+}
 
 const ENV_SILENCE: f64 = TAIL_SILENCE_FLOOR_F64;
 
@@ -362,13 +452,13 @@ pub fn eval_adsr_curve(
     out
 }
 
-crate::define_choice_enum! {
-    /// Envelope contour mode for [`ModularEnv`] and [`crate::rack::EnvModule`].
+modes! {
+    /// The contour a modular envelope follows.
     #[derive(Default)]
     pub enum EnvMode {
         #[default]
-        Adsr => ("adsr", "ADSR", ["0"]),
-        HoldDecay => ("hold_decay", "Hold-Decay", ["1", "holddecay", "hd", "hold", "decay", "perc"]),
+        Adsr,
+        HoldDecay,
     }
 }
 
@@ -1290,15 +1380,14 @@ impl RhythmicEnv {
         bpm: f64,
         env_decay_ms: f32,
     ) -> (usize, f32) {
-        let len =
-            usize::from(compiled.length).clamp(1, crate::filter_patterns::MAX_FILTER_ENV_STEPS);
+        let len = usize::from(compiled.length).clamp(1, MAX_FILTER_ENV_STEPS);
         let pat_pos_f =
             sanitize_sample_f64(song_step_16th).max(0.0) * compiled.steps_per_sixteenth();
         let abs_step = pat_pos_f.floor() as u64;
         let frac = (pat_pos_f - pat_pos_f.floor()).clamp(0.0, 1.0);
         let cur_slot = (abs_step % len as u64) as usize;
 
-        let step_sec = crate::step_seconds_at_bpm(bpm) / compiled.steps_per_sixteenth();
+        let step_sec = crate::math::step_seconds_at_bpm(bpm) / compiled.steps_per_sixteenth();
         let tau_decay = Self::sanitize_decay_sec(env_decay_ms).max(0.005);
         let tau_atk = f64::from(if compiled.smooth_attack {
             Self::SMOOTH_ATTACK_MS
@@ -1334,10 +1423,9 @@ impl RhythmicEnv {
         bpm: f64,
         points_per_step: usize,
     ) -> Vec<f32> {
-        let len =
-            usize::from(compiled.length).clamp(1, crate::filter_patterns::MAX_FILTER_ENV_STEPS);
+        let len = usize::from(compiled.length).clamp(1, MAX_FILTER_ENV_STEPS);
         let pps = points_per_step.max(1);
-        let step_sec = crate::step_seconds_at_bpm(bpm) / compiled.steps_per_sixteenth();
+        let step_sec = crate::math::step_seconds_at_bpm(bpm) / compiled.steps_per_sixteenth();
         let sub_dt = step_sec / pps as f64;
         let tau_decay = Self::sanitize_decay_sec(env_decay_ms).max(0.005);
         let tau_atk = f64::from(if compiled.smooth_attack {
@@ -1438,9 +1526,9 @@ mod tests {
         let sr = 48_000.0;
         let bpm = 120.0;
         let decay_ms = 180.0_f32;
-        let mut pulse_steps = [0u8; crate::filter_patterns::MAX_FILTER_ENV_STEPS];
+        let mut pulse_steps = [0u8; MAX_FILTER_ENV_STEPS];
         pulse_steps[0] = 127;
-        let mut swell_steps = [0u8; crate::filter_patterns::MAX_FILTER_ENV_STEPS];
+        let mut swell_steps = [0u8; MAX_FILTER_ENV_STEPS];
         swell_steps[..16].copy_from_slice(&[
             4, 15, 29, 44, 60, 72, 86, 101, 115, 101, 86, 72, 58, 44, 29, 15,
         ]);
@@ -1509,14 +1597,6 @@ mod tests {
     #[test]
     fn modular_env_delay_multi_burst_hold_decay_choke_and_curve_preview() {
         let sr = 48_000.0;
-
-        // 1. EnvMode SPOT roundtrip.
-        for (i, &mode) in EnvMode::ALL.iter().enumerate() {
-            assert_eq!(mode.to_index(), i);
-            assert_eq!(EnvMode::from_index(i), mode);
-            assert_eq!(EnvMode::parse(mode.slug()), Some(mode));
-            assert_eq!(EnvMode::parse(mode.label()), Some(mode));
-        }
 
         // 2. Pre-delay stays silent for delay_ms then fires cleanly.
         let delay_params = ModularEnvParams {

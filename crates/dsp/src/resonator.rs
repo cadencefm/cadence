@@ -1,6 +1,6 @@
 //! Pure, zero-allocation stereo 32-mode physical modal resonator ([`ModalResonator`])
 //! and analytical mode descriptor SPOT ([`resonator_mode_descriptors`]) shared by
-//! `cadence-engine` audio synthesis and `cadence-app` UI visualizers.
+//! audio synthesis and anything that draws the response.
 //!
 //! Models four classic acoustic bodies via unconditionally stable 2-pole complex damped
 //! phasor resonators (exact resonant frequencies up to Nyquist with zero bilinear warping
@@ -17,8 +17,19 @@ use crate::math::{
     sanitize_sample_rate, DECAY_LN_60DB, LIN_FLOOR_F64, SMOOTH_SETTLE_EPS_F64,
 };
 use crate::saturate::VOICE_GUARD_CEILING;
-use crate::rack::ResonatorMode;
 use std::f64::consts::{PI, TAU};
+
+modes! {
+    /// The physical body a modal resonator models.
+    #[derive(Default)]
+    pub enum ResonatorMode {
+        #[default]
+        String,
+        Bar,
+        Membrane,
+        Plate,
+    }
+}
 
 /// Upper pole-radius stability ceiling in `f64` (`1.0 - 1e-7`, supporting exact `-60 dB`
 /// RT60 tails up to `~180 s` at `384 kHz` without truncating long decays at `192 kHz`).
@@ -418,7 +429,7 @@ mod tests {
                 mag_early > 1e-3,
                 "sr={sr}: early f0 magnitude too small {mag_early}"
             );
-            let drop_db = crate::lin_to_db_f64(mag_late / mag_early);
+            let drop_db = crate::math::lin_to_db_f64(mag_late / mag_early);
             assert!(
                 (-61.0..=-59.0).contains(&drop_db),
                 "sr={sr}: expected -60.0 dB drop at 400 ms, got {drop_db:.2} dB"
@@ -432,7 +443,7 @@ mod tests {
         let mut res = ModalResonator::new(sr);
         for mode in ResonatorMode::ALL {
             res.reset(sr);
-            res.set_parameters(*mode, 520.0, 0.5, 600.0, 0.9, 0.7);
+            res.set_parameters(mode, 520.0, 0.5, 600.0, 0.9, 0.7);
             // Dry bypass (`mix = 0.0`) must equal input verbatim.
             let y0 = res.process_stereo([0.42, -0.17], 0.0);
             assert!((y0[0] - 0.42).abs() < 1e-12 && (y0[1] + 0.17).abs() < 1e-12);
@@ -692,7 +703,7 @@ mod tests {
                 late_im += y * ang.sin();
             }
         }
-        let drop_db = crate::lin_to_db_f64(late_re.hypot(late_im) / early_re.hypot(early_im));
+        let drop_db = crate::math::lin_to_db_f64(late_re.hypot(late_im) / early_re.hypot(early_im));
         assert!(
             (-15.15..=-14.85).contains(&drop_db),
             "192 kHz 8000 ms RT60 expected -15.0 dB at 2.0 s, got {drop_db:.3} dB"

@@ -6,25 +6,48 @@
 //! share the exact same formulas as the real-time DSP processors so UI plots
 //! never drift from heard audio.
 
+use crate::bounds;
 use crate::math::{
     clamp_freq_hz, db_to_lin_f64, flush_denormal_f64, lin_to_db_f64, mix_stereo_f64,
     one_pole_coeff_ms, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64,
     sanitize_sample_rate, BypassFader, BypassStep, SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F64,
 };
-use crate::mixer::{EffectParam, EqPatch};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EqPatch {
+    pub hpf_hz: f32,
+    pub low_db: f32,
+    pub mid_db: f32,
+    pub mid_hz: f32,
+    pub mid_q: f32,
+    pub high_db: f32,
+}
+
+impl Default for EqPatch {
+    fn default() -> Self {
+        Self {
+            hpf_hz: 20.0,
+            low_db: 0.0,
+            mid_db: 0.0,
+            mid_hz: 1000.0,
+            mid_q: 0.8,
+            high_db: 0.0,
+        }
+    }
+}
 
 /// Maximum boost/cut magnitude (dB) accepted by RBJ shelf and peaking helpers so
 /// `10^(gain_db / 40)` stays strictly bounded and finite.
 pub const RBJ_MAX_GAIN_DB: f64 = 48.0;
 
-/// High-pass cutoff (Hz) at or below which the 4-band studio [`Eq`] bypasses its HPF stage.
+/// High-pass cutoff (Hz) at or below which the 4-band studio [`struct@Eq`] bypasses its HPF stage.
 pub const EQ_HPF_BYPASS_HZ: f32 = 21.0;
 
-/// Fixed low-shelf corner frequency (Hz) for Cadence's 4-band studio [`Eq`].
+/// Fixed low-shelf corner frequency (Hz) for Cadence's 4-band studio [`struct@Eq`].
 pub const EQ_LOW_SHELF_HZ: f64 = 120.0;
 
-/// Fixed high-shelf corner frequency (Hz) for Cadence's 4-band studio [`Eq`].
+/// Fixed high-shelf corner frequency (Hz) for Cadence's 4-band studio [`struct@Eq`].
 pub const EQ_HIGH_SHELF_HZ: f64 = 6_000.0;
 
 /// Bilinear-prewarped normalized frequency ratio `tan(pi * f / sr) / tan(pi * fc / sr)`
@@ -629,12 +652,12 @@ impl DcBlocker {
 #[inline]
 fn sanitize_eq_patch(patch: &EqPatch) -> EqPatch {
     let def = EqPatch::default();
-    let (hpf_lo, hpf_hi) = EffectParam::Hpf.range();
-    let (low_lo, low_hi) = EffectParam::Low.range();
-    let (mid_lo, mid_hi) = EffectParam::Mid.range();
-    let (mid_f_lo, mid_f_hi) = EffectParam::MidFreq.range();
-    let (mid_q_lo, mid_q_hi) = EffectParam::MidQ.range();
-    let (high_lo, high_hi) = EffectParam::High.range();
+    let (hpf_lo, hpf_hi) = bounds::HPF_HZ.into_inner();
+    let (low_lo, low_hi) = bounds::LOW_DB.into_inner();
+    let (mid_lo, mid_hi) = bounds::MID_DB.into_inner();
+    let (mid_f_lo, mid_f_hi) = bounds::MID_HZ.into_inner();
+    let (mid_q_lo, mid_q_hi) = bounds::MID_Q.into_inner();
+    let (high_lo, high_hi) = bounds::HIGH_DB.into_inner();
     EqPatch {
         hpf_hz: sanitize_clamp_f32(patch.hpf_hz, hpf_lo, hpf_hi, def.hpf_hz),
         low_db: sanitize_clamp_f32(patch.low_db, low_lo, low_hi, def.low_db),
@@ -647,7 +670,7 @@ fn sanitize_eq_patch(patch: &EqPatch) -> EqPatch {
 
 /// Compute the 4 RBJ biquad stages for an `EqPatch` at `sample_rate`.
 #[inline]
-pub fn eq_stage_coeffs(patch: &EqPatch, sample_rate: f64) -> [BiquadCoeffs; 4] {
+pub(crate) fn eq_stage_coeffs(patch: &EqPatch, sample_rate: f64) -> [BiquadCoeffs; 4] {
     let sr = sanitize_sample_rate(sample_rate);
     let p = sanitize_eq_patch(patch);
     let hpf = if p.hpf_hz <= EQ_HPF_BYPASS_HZ {
@@ -668,7 +691,7 @@ pub fn eq_stage_coeffs(patch: &EqPatch, sample_rate: f64) -> [BiquadCoeffs; 4] {
 
 /// Exact analytical magnitude response in dB of Cadence's 4-band studio `Eq` at `freq_hz`.
 ///
-/// Single source of truth consumed by BOTH `Eq` verification and `cadence-app::view::effect`.
+/// Single source of truth for both the `Eq` kernel and anything that draws its response.
 pub fn eq_response_db(patch: &EqPatch, freq_hz: f64, sample_rate: f64) -> f64 {
     let sr = sanitize_sample_rate(sample_rate);
     let stages = eq_stage_coeffs(patch, sr);
@@ -786,7 +809,7 @@ impl Eq {
     }
 }
 
-impl crate::StereoEffect for Eq {
+impl crate::effect::StereoEffect for Eq {
     #[inline]
     fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2] {
         Eq::process(self, input, bypassed)

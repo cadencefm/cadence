@@ -4,8 +4,61 @@ use crate::gain::stereo_mid_f32;
 use crate::math::{
     db_to_lin, hann_fade_in, hann_fade_out, lin_to_db, sanitize_clamp_f32, sanitize_sample,
 };
-use crate::sampler::{SampleSlice, MAX_SAMPLE_SLICES};
-use anyhow::{ensure, Result};
+use std::fmt;
+
+/// The most slice markers one sample carries.
+pub const MAX_SAMPLE_SLICES: usize = 64;
+
+/// The offline edit a buffer was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BufferEdit {
+    Trim,
+    Normalize,
+    Reverse,
+    Fade,
+}
+
+/// Why an offline buffer operation produced nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BufferError {
+    Empty(BufferEdit),
+    ChannelLengthMismatch,
+    NonFiniteTarget,
+    Silent,
+    VoiceSilent,
+    VoiceTrimmedToNothing,
+    VoiceNotFinite,
+    VoiceOverFullScale { peak: f32 },
+}
+
+impl fmt::Display for BufferError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty(edit) => {
+                let verb = match edit {
+                    BufferEdit::Trim => "trim",
+                    BufferEdit::Normalize => "normalize",
+                    BufferEdit::Reverse => "reverse",
+                    BufferEdit::Fade => "fade",
+                };
+                write!(f, "Cannot {verb} an empty sample")
+            }
+            Self::ChannelLengthMismatch => f.write_str("Stereo channel length mismatch"),
+            Self::NonFiniteTarget => f.write_str("Normalize target must be finite"),
+            Self::Silent => f.write_str("Sample is silent — cannot normalize"),
+            Self::VoiceSilent => f.write_str("Rendered voice produced silence"),
+            Self::VoiceTrimmedToNothing => {
+                f.write_str("Rendered voice produced an empty trimmed slice")
+            }
+            Self::VoiceNotFinite => f.write_str("Rendered voice produced non-finite samples"),
+            Self::VoiceOverFullScale { peak } => {
+                write!(f, "Rendered voice peak {peak:.4} exceeds 0 dBFS")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BufferError {}
 
 /// Default peak normalization target (`-0.5 dBFS`, preserving inter-sample headroom).
 pub const DEFAULT_NORMALIZE_TARGET_DBFS: f32 = -0.5;
@@ -118,11 +171,15 @@ pub fn trim_sample_buffers(
     right: Option<&[f32]>,
     start_frame: usize,
     end_frame: usize,
-) -> Result<(Vec<f32>, Option<Vec<f32>>)> {
+) -> Result<(Vec<f32>, Option<Vec<f32>>), BufferError> {
     let total = left.len();
-    ensure!(total > 0, "Cannot trim an empty sample");
+    if total == 0 {
+        return Err(BufferError::Empty(BufferEdit::Trim));
+    }
     if let Some(r) = right {
-        ensure!(r.len() == total, "Stereo channel length mismatch");
+        if r.len() != total {
+            return Err(BufferError::ChannelLengthMismatch);
+        }
     }
     let start = start_frame.min(total.saturating_sub(1));
     let end = end_frame.clamp(start + 1, total);
@@ -152,7 +209,7 @@ pub fn extract_trimmed_voice_buffers(
     tail_threshold_db: f32,
     tail_fade_ms: f64,
     mono_epsilon: f32,
-) -> Result<TrimmedVoiceBuffers> {
+) -> Result<TrimmedVoiceBuffers, BufferError> {
     let fade_frames =
         ((sample_rate.max(1) as f64 * tail_fade_ms / 1000.0).round() as usize).max(16);
     let tail_threshold = db_to_lin(tail_threshold_db);
@@ -160,17 +217,16 @@ pub fn extract_trimmed_voice_buffers(
         .iter()
         .position(|f| f[0].abs().max(f[1].abs()) > onset_threshold)
     else {
-        anyhow::bail!("Rendered voice produced silence");
+        return Err(BufferError::VoiceSilent);
     };
     let last_audible = frames
         .iter()
         .rposition(|f| f[0].abs().max(f[1].abs()) > tail_threshold)
         .unwrap_or(onset);
     let end = (last_audible + 1 + fade_frames).min(frames.len());
-    ensure!(
-        end > onset,
-        "Rendered voice produced an empty trimmed slice"
-    );
+    if end <= onset {
+        return Err(BufferError::VoiceTrimmedToNothing);
+    }
 
     let slice = &frames[onset..end];
     let mut left: Vec<f32> = Vec::with_capacity(slice.len());
@@ -180,10 +236,9 @@ pub fn extract_trimmed_voice_buffers(
     let mut sum_l = 0.0_f64;
     let mut sum_r = 0.0_f64;
     for &frame in slice {
-        ensure!(
-            frame[0].is_finite() && frame[1].is_finite(),
-            "Rendered voice produced non-finite samples"
-        );
+        if !(frame[0].is_finite() && frame[1].is_finite()) {
+            return Err(BufferError::VoiceNotFinite);
+        }
         left.push(frame[0]);
         right.push(frame[1]);
         peak = peak.max(frame[0].abs()).max(frame[1].abs());
@@ -191,7 +246,9 @@ pub fn extract_trimmed_voice_buffers(
         sum_l += f64::from(frame[0]);
         sum_r += f64::from(frame[1]);
     }
-    ensure!(peak <= 1.0, "Rendered voice peak {peak:.4} exceeds 0 dBFS");
+    if peak > 1.0 {
+        return Err(BufferError::VoiceOverFullScale { peak });
+    }
 
     let actual_fade = fade_frames.min(left.len());
     let fade_start = left.len() - actual_fade;
@@ -216,19 +273,33 @@ pub fn extract_trimmed_voice_buffers(
     })
 }
 
+/// A normalized copy of a buffer, with the gain that brought its peak to the target.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Normalized {
+    pub left: Vec<f32>,
+    pub right: Option<Vec<f32>>,
+    pub gain_db: f32,
+}
+
 /// Linked stereo/mono peak normalization to `target_dbfs` (`-24.0..=0.0 dBFS`).
-/// Returns `(left, right, applied_gain_db)` and rejects digital silence.
+/// Digital silence is rejected.
 pub fn normalize_sample_buffers(
     left: &[f32],
     right: Option<&[f32]>,
     target_dbfs: f32,
-) -> Result<(Vec<f32>, Option<Vec<f32>>, f32)> {
+) -> Result<Normalized, BufferError> {
     let total = left.len();
-    ensure!(total > 0, "Cannot normalize an empty sample");
-    if let Some(r) = right {
-        ensure!(r.len() == total, "Stereo channel length mismatch");
+    if total == 0 {
+        return Err(BufferError::Empty(BufferEdit::Normalize));
     }
-    ensure!(target_dbfs.is_finite(), "Normalize target must be finite");
+    if let Some(r) = right {
+        if r.len() != total {
+            return Err(BufferError::ChannelLengthMismatch);
+        }
+    }
+    if !target_dbfs.is_finite() {
+        return Err(BufferError::NonFiniteTarget);
+    }
     let target_db = target_dbfs.clamp(MIN_NORMALIZE_TARGET_DBFS, MAX_NORMALIZE_TARGET_DBFS);
     let mut peak = 0.0_f32;
     for &s in left {
@@ -239,7 +310,9 @@ pub fn normalize_sample_buffers(
             peak = peak.max(sanitize_sample(s).abs());
         }
     }
-    ensure!(peak >= 1e-6, "Sample is silent — cannot normalize");
+    if peak < 1e-6 {
+        return Err(BufferError::Silent);
+    }
     let target_lin = db_to_lin(target_db);
     let gain = target_lin / peak;
     let gain_db = lin_to_db(gain);
@@ -252,18 +325,26 @@ pub fn normalize_sample_buffers(
             .map(|&s| (sanitize_sample(s) * gain).clamp(-1.0, 1.0))
             .collect()
     });
-    Ok((new_left, new_right, gain_db))
+    Ok(Normalized {
+        left: new_left,
+        right: new_right,
+        gain_db,
+    })
 }
 
 /// Reverse mono or stereo sample buffers frame-for-frame.
 pub fn reverse_sample_buffers(
     left: &[f32],
     right: Option<&[f32]>,
-) -> Result<(Vec<f32>, Option<Vec<f32>>)> {
+) -> Result<(Vec<f32>, Option<Vec<f32>>), BufferError> {
     let total = left.len();
-    ensure!(total > 0, "Cannot reverse an empty sample");
+    if total == 0 {
+        return Err(BufferError::Empty(BufferEdit::Reverse));
+    }
     if let Some(r) = right {
-        ensure!(r.len() == total, "Stereo channel length mismatch");
+        if r.len() != total {
+            return Err(BufferError::ChannelLengthMismatch);
+        }
     }
     let mut new_left = left.to_vec();
     new_left.reverse();
@@ -284,11 +365,15 @@ pub fn fade_sample_buffers(
     end_frame: usize,
     fade_frames: usize,
     fade_in: bool,
-) -> Result<(Vec<f32>, Option<Vec<f32>>)> {
+) -> Result<(Vec<f32>, Option<Vec<f32>>), BufferError> {
     let total = left.len();
-    ensure!(total > 0, "Cannot fade an empty sample");
+    if total == 0 {
+        return Err(BufferError::Empty(BufferEdit::Fade));
+    }
     if let Some(r) = right {
-        ensure!(r.len() == total, "Stereo channel length mismatch");
+        if r.len() != total {
+            return Err(BufferError::ChannelLengthMismatch);
+        }
     }
     let start = start_frame.min(total.saturating_sub(1));
     let end = end_frame.clamp(start + 1, total);
@@ -683,57 +768,6 @@ pub fn detect_grid_slices(
     out
 }
 
-/// A marker's playback span and location in the sampler's full cue list.
-/// Cropping changes visible numbering without changing the authored index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SliceMarker<'a> {
-    pub index: usize,
-    pub start_frame: usize,
-    pub end_frame: usize,
-    pub label: Option<&'a str>,
-}
-
-/// Borrow the normalized markers inside a half-open crop. Unlike playback,
-/// editing an unmarked crop must never manufacture a cue at the crop start.
-pub fn slice_markers(
-    slices: &[SampleSlice],
-    start_frame: usize,
-    end_frame: usize,
-) -> impl Iterator<Item = SliceMarker<'_>> + Clone {
-    slices
-        .iter()
-        .enumerate()
-        .filter_map(move |(index, marker)| {
-            if !(start_frame..end_frame).contains(&marker.frame) {
-                return None;
-            }
-            let end = slices
-                .get(index + 1)
-                .map_or(end_frame, |next| next.frame.min(end_frame));
-            (end > marker.frame).then_some(SliceMarker {
-                index,
-                start_frame: marker.frame,
-                end_frame: end,
-                label: marker.label.as_deref(),
-            })
-        })
-}
-
-/// Playback regions cover the crop as one span when it contains no markers.
-pub fn slice_regions(
-    slices: &[SampleSlice],
-    start_frame: usize,
-    end_frame: usize,
-) -> Vec<(usize, usize, Option<&str>)> {
-    let mut regions: Vec<_> = slice_markers(slices, start_frame, end_frame)
-        .map(|marker| (marker.start_frame, marker.end_frame, marker.label))
-        .collect();
-    if regions.is_empty() && start_frame < end_frame {
-        regions.push((start_frame, end_frame, None));
-    }
-    regions
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -774,51 +808,6 @@ mod tests {
     }
 
     #[test]
-    fn cropped_markers_keep_their_source_indices_and_unmarked_audio_still_plays() {
-        let markers = [0, 100, 200, 300].map(|frame| SampleSlice::new(frame, None));
-        let visible: Vec<_> = slice_markers(&markers, 100, 300)
-            .map(|m| (m.index, m.start_frame, m.end_frame))
-            .collect();
-        assert_eq!(visible, [(1, 100, 200), (2, 200, 300)]);
-        assert_eq!(slice_markers(&markers, 4, 99).count(), 0);
-        assert_eq!(slice_regions(&markers, 4, 99), [(4, 99, None)]);
-        assert!(slice_regions(&markers, 100, 100).is_empty());
-    }
-
-    #[test]
-    fn grid_slicer_and_slice_regions_partition_window_cleanly() {
-        let sr = 48_000;
-        let audio: Vec<f32> = (0..4_800)
-            .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin())
-            .collect();
-        let grid = detect_grid_slices(0, 4_800, 4, &audio, None, sr, true);
-        assert_eq!(grid.len(), 4);
-        assert_eq!(grid[0], 0);
-        // Interior grid boundaries snapped near zero crossings (~1200, ~2400, ~3600).
-        for &f in &grid[1..] {
-            assert!(
-                audio[f].abs() < 0.08,
-                "grid slice {f} not near zero: {}",
-                audio[f]
-            );
-        }
-
-        let slices: Vec<SampleSlice> = grid
-            .iter()
-            .enumerate()
-            .map(|(i, &frame)| SampleSlice {
-                frame,
-                label: Some(format!("Hit {}", i + 1)),
-            })
-            .collect();
-        let regions = slice_regions(&slices, 0, 4_800);
-        assert_eq!(regions.len(), 4);
-        assert_eq!(regions[0].0, 0);
-        assert_eq!(regions[3].1, 4_800);
-        assert_eq!(regions[0].2, Some("Hit 1"));
-    }
-
-    #[test]
     fn zoomed_peak_window_resolves_local_transient() {
         let mut audio = vec![0.0_f32; 2_000];
         audio[1_500] = 0.9;
@@ -855,8 +844,11 @@ mod tests {
         assert_eq!(tr.unwrap(), vec![0.1, 0.2, -0.25, 0.05]);
 
         // 2. Normalize scales stereo-linked peak to exact target dBFS and rejects silence.
-        let (nl, nr, gain_db) =
-            normalize_sample_buffers(&left, Some(&right), DEFAULT_NORMALIZE_TARGET_DBFS).unwrap();
+        let Normalized {
+            left: nl,
+            right: nr,
+            gain_db,
+        } = normalize_sample_buffers(&left, Some(&right), DEFAULT_NORMALIZE_TARGET_DBFS).unwrap();
         let expected_peak = db_to_lin(DEFAULT_NORMALIZE_TARGET_DBFS);
         let actual_peak = nl
             .iter()

@@ -6,13 +6,18 @@
 //! so adding a new effect or operating mode fails to compile until covered across
 //! every invariant.
 
-use super::*;
-use crate::filter_patterns::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
-use crate::mixer::{
-    ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, EffectKindTag,
-    EqPatch, FilterPatch, LimiterPatch, ReverbPatch,
+use crate::biquad::{Eq, EqPatch};
+use crate::chorus::{Chorus, ChorusPatch};
+use crate::delay::{Delay, DelayMode, DelayPatch};
+use crate::dynamics::{
+    limiter_lookahead_frames, Compressor, CompressorPatch, Limiter, LimiterPatch,
 };
-use crate::rack::FilterMode;
+use crate::effect::StereoEffect;
+use crate::env::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
+use crate::filter::{FilterMode, FilterPatch, RhythmicFilter};
+use crate::math::AUDIO_SUB_BLOCK_FRAMES;
+use crate::reverb::{Reverb, ReverbPatch};
+use crate::saturate::{Drive, DriveMode, DrivePatch};
 use std::f64::consts::TAU;
 
 const CONTRACT_SAMPLE_RATES: [f64; 2] = [48_000.0, 96_000.0];
@@ -130,9 +135,35 @@ impl ContractEffect {
     }
 }
 
+/// The eight insert effect kernels this crate provides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kernel {
+    Delay,
+    Reverb,
+    Eq,
+    Chorus,
+    Drive,
+    Filter,
+    Compressor,
+    Limiter,
+}
+
+impl Kernel {
+    const ALL: [Self; 8] = [
+        Self::Delay,
+        Self::Reverb,
+        Self::Eq,
+        Self::Chorus,
+        Self::Drive,
+        Self::Filter,
+        Self::Compressor,
+        Self::Limiter,
+    ];
+}
+
 struct EffectCase {
     name: String,
-    tag: EffectKindTag,
+    tag: Kernel,
     preset_a: EffectPreset,
     preset_b: EffectPreset,
     max_drain_sec: f64,
@@ -141,16 +172,14 @@ struct EffectCase {
 impl EffectCase {
     fn build(&self, sr: f64) -> ContractEffect {
         match self.tag {
-            EffectKindTag::Delay => {
-                ContractEffect::Delay(Box::new(Delay::with_max_seconds(sr, 1.5)))
-            }
-            EffectKindTag::Reverb => ContractEffect::Reverb(Box::new(Reverb::new(sr))),
-            EffectKindTag::Eq => ContractEffect::Eq(Box::new(Eq::new(sr))),
-            EffectKindTag::Chorus => ContractEffect::Chorus(Box::new(Chorus::new(sr))),
-            EffectKindTag::Drive => ContractEffect::Drive(Box::new(Drive::new(sr))),
-            EffectKindTag::Filter => ContractEffect::Filter(Box::new(RhythmicFilter::new(sr))),
-            EffectKindTag::Compressor => ContractEffect::Compressor(Box::new(Compressor::new(sr))),
-            EffectKindTag::Limiter => ContractEffect::Limiter(Box::new(Limiter::new(sr))),
+            Kernel::Delay => ContractEffect::Delay(Box::new(Delay::with_max_seconds(sr, 1.5))),
+            Kernel::Reverb => ContractEffect::Reverb(Box::new(Reverb::new(sr))),
+            Kernel::Eq => ContractEffect::Eq(Box::new(Eq::new(sr))),
+            Kernel::Chorus => ContractEffect::Chorus(Box::new(Chorus::new(sr))),
+            Kernel::Drive => ContractEffect::Drive(Box::new(Drive::new(sr))),
+            Kernel::Filter => ContractEffect::Filter(Box::new(RhythmicFilter::new(sr))),
+            Kernel::Compressor => ContractEffect::Compressor(Box::new(Compressor::new(sr))),
+            Kernel::Limiter => ContractEffect::Limiter(Box::new(Limiter::new(sr))),
         }
     }
 }
@@ -196,13 +225,13 @@ fn alternate_delay_mode(mode: DelayMode) -> DelayMode {
     }
 }
 
-/// Exhaustively enumerate every [`EffectKindTag`], [`FilterMode`], [`DriveMode`],
+/// Exhaustively enumerate every [`Kernel`], [`FilterMode`], [`DriveMode`],
 /// and [`DelayMode`] with non-neutral, fully-engaged `(preset_a, preset_b)` pairs.
 fn all_effect_cases() -> Vec<EffectCase> {
     let mut cases = Vec::new();
-    for &tag in EffectKindTag::ALL {
+    for tag in Kernel::ALL {
         match tag {
-            EffectKindTag::Delay => {
+            Kernel::Delay => {
                 for mode in DelayMode::ALL {
                     let other = alternate_delay_mode(mode);
                     cases.push(EffectCase {
@@ -230,7 +259,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                     });
                 }
             }
-            EffectKindTag::Reverb => {
+            Kernel::Reverb => {
                 cases.push(EffectCase {
                     name: "Reverb".into(),
                     tag,
@@ -253,7 +282,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                     max_drain_sec: 5.0,
                 });
             }
-            EffectKindTag::Eq => {
+            Kernel::Eq => {
                 cases.push(EffectCase {
                     name: "Eq".into(),
                     tag,
@@ -276,7 +305,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                     max_drain_sec: 1.5,
                 });
             }
-            EffectKindTag::Chorus => {
+            Kernel::Chorus => {
                 cases.push(EffectCase {
                     name: "Chorus".into(),
                     tag,
@@ -295,7 +324,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                     max_drain_sec: 1.5,
                 });
             }
-            EffectKindTag::Drive => {
+            Kernel::Drive => {
                 for mode in DriveMode::ALL {
                     let other = alternate_drive_mode(mode);
                     cases.push(EffectCase {
@@ -321,8 +350,8 @@ fn all_effect_cases() -> Vec<EffectCase> {
                     });
                 }
             }
-            EffectKindTag::Filter => {
-                for &mode in FilterMode::ALL {
+            Kernel::Filter => {
+                for mode in FilterMode::ALL {
                     let other = alternate_filter_mode(mode);
                     // Static (non-clocked) preset pair with non-zero resonance, drive, and mode switch.
                     cases.push(EffectCase {
@@ -335,8 +364,6 @@ fn all_effect_cases() -> Vec<EffectCase> {
                                 resonance: 0.58,
                                 drive: 0.45,
                                 mix: 0.8,
-                                env_pattern: 0,
-                                env_node_id: None,
                                 env_amount: 0.0,
                                 env_decay_ms: 140.0,
                             },
@@ -350,8 +377,6 @@ fn all_effect_cases() -> Vec<EffectCase> {
                                 resonance: 0.32,
                                 drive: 0.15,
                                 mix: 1.0,
-                                env_pattern: 0,
-                                env_node_id: None,
                                 env_amount: 0.0,
                                 env_decay_ms: 260.0,
                             },
@@ -372,8 +397,6 @@ fn all_effect_cases() -> Vec<EffectCase> {
                                 resonance: 0.62,
                                 drive: 0.35,
                                 mix: 0.9,
-                                env_pattern: 1,
-                                env_node_id: None,
                                 env_amount: 3.0,
                                 env_decay_ms: 45.0,
                             },
@@ -387,8 +410,6 @@ fn all_effect_cases() -> Vec<EffectCase> {
                                 resonance: 0.4,
                                 drive: 0.6,
                                 mix: 0.75,
-                                env_pattern: 2,
-                                env_node_id: None,
                                 env_amount: -2.2,
                                 env_decay_ms: 75.0,
                             },
@@ -399,7 +420,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                     });
                 }
             }
-            EffectKindTag::Compressor => {
+            Kernel::Compressor => {
                 cases.push(EffectCase {
                     name: "Compressor".into(),
                     tag,
@@ -422,7 +443,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                     max_drain_sec: 2.0,
                 });
             }
-            EffectKindTag::Limiter => {
+            Kernel::Limiter => {
                 cases.push(EffectCase {
                     name: "Limiter".into(),
                     tag,
@@ -787,7 +808,7 @@ fn all_effects_and_modes_advance_parameters_while_idle_bypassed() {
                 let mut d2 = dry.clone();
                 mutated.process_block(&mut d1, true);
                 baseline.process_block(&mut d2, true);
-                if case.tag != EffectKindTag::Limiter {
+                if case.tag != Kernel::Limiter {
                     assert_eq!(
                         d1, dry,
                         "{} sr={sr}: idle-bypass must pass exact dry",
@@ -806,7 +827,7 @@ fn all_effects_and_modes_advance_parameters_while_idle_bypassed() {
 
             // Flush Limiter lookahead ring with silence before un-bypassing so audio starts clean,
             // then compare un-bypassed output of `mutated` vs `baseline`.
-            if case.tag == EffectKindTag::Limiter {
+            if case.tag == Kernel::Limiter {
                 let mut flush1 = vec![[0.0_f32; 2]; mutated.latency_frames() + 8];
                 let mut flush2 = flush1.clone();
                 mutated.process_block(&mut flush1, true);
@@ -823,7 +844,7 @@ fn all_effects_and_modes_advance_parameters_while_idle_bypassed() {
             let mut out_b = probe.clone();
             mutated.process_block(&mut out_m, false);
             baseline.process_block(&mut out_b, false);
-            if case.tag == EffectKindTag::Chorus {
+            if case.tag == Kernel::Chorus {
                 // Before the earliest ~2 ms chorus delay tap arrives, wet is 0.0 so output
                 // depends strictly on converged `mix` smoother (independent of pre-bypass LFO phase).
                 let check_len = (sr * 0.0015) as usize;
@@ -932,18 +953,18 @@ fn all_effects_and_modes_satisfy_reset_determinism_hygiene_and_gr_contracts() {
             let mut fx = case.build(sr);
             fx.apply(case.preset_a, 0.0);
             let expected_latency = match case.tag {
-                EffectKindTag::Limiter => limiter_lookahead_frames(sr),
-                EffectKindTag::Delay
-                | EffectKindTag::Reverb
-                | EffectKindTag::Eq
-                | EffectKindTag::Chorus
-                | EffectKindTag::Drive
-                | EffectKindTag::Filter
-                | EffectKindTag::Compressor => 0,
+                Kernel::Limiter => limiter_lookahead_frames(sr),
+                Kernel::Delay
+                | Kernel::Reverb
+                | Kernel::Eq
+                | Kernel::Chorus
+                | Kernel::Drive
+                | Kernel::Filter
+                | Kernel::Compressor => 0,
             };
             assert_eq!(fx.latency_frames(), expected_latency, "{}", case.name);
 
-            let expects_gr = matches!(case.tag, EffectKindTag::Compressor | EffectKindTag::Limiter);
+            let expects_gr = matches!(case.tag, Kernel::Compressor | Kernel::Limiter);
             assert_eq!(
                 fx.gain_reduction_db().is_some(),
                 expects_gr,

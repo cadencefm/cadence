@@ -7,13 +7,45 @@
 //! bypass crossfade.
 
 use crate::biquad::TptOnePoleLpf;
+use crate::bounds;
 use crate::gain::stereo_mid_f64;
 use crate::math::{
     flush_denormal_f32, hann_fade_in, hermite4_f32, mix_stereo_f32, sanitize_clamp_f64,
     sanitize_frame, sanitize_sample_rate, step_seconds_at_bpm, BypassFader, BypassStep, Smoother,
     TAIL_SILENCE_FLOOR_F32,
 };
-use crate::mixer::{DelayMode, DelayPatch, EffectParam, MAX_DELAY_SECONDS};
+
+modes! {
+    /// How the delay's two lines are fed: one mono-summed line bouncing left to right, or two independent lines.
+    #[derive(Default)]
+    pub enum DelayMode {
+        #[default]
+        PingPong,
+        Stereo,
+    }
+}
+
+/// The longest delay time a line is built to hold.
+pub const MAX_DELAY_SECONDS: f64 = 12.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DelayPatch {
+    pub mode: DelayMode,
+    pub steps: f32,
+    pub feedback: f32,
+    pub mix: f32,
+}
+
+impl Default for DelayPatch {
+    fn default() -> Self {
+        Self {
+            mode: DelayMode::PingPong,
+            steps: 3.0,
+            feedback: 0.30,
+            mix: 1.0,
+        }
+    }
+}
 
 /// Heap-allocated mono circular delay line with O(1) validity reset, integer &
 /// linear interpolation reads, and exact integer-delay Schroeder allpass filtering.
@@ -322,9 +354,9 @@ impl Delay {
             crate::math::DEFAULT_TEMPO_BPM,
         );
         let max_d = self.line.capacity().max(1) as f64;
-        let (steps_lo, steps_hi) = EffectParam::Time.range();
-        let (fb_lo, fb_hi) = EffectParam::Feedback.range();
-        let (mix_lo, mix_hi) = EffectParam::Mix.range();
+        let (steps_lo, steps_hi) = bounds::TIME_STEPS.into_inner();
+        let (fb_lo, fb_hi) = bounds::FEEDBACK.into_inner();
+        let (mix_lo, mix_hi) = bounds::MIX.into_inner();
         let steps = sanitize_clamp_f64(
             f64::from(patch.steps),
             f64::from(steps_lo),
@@ -503,7 +535,7 @@ impl Delay {
     }
 }
 
-impl crate::StereoEffect for Delay {
+impl crate::effect::StereoEffect for Delay {
     #[inline]
     fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2] {
         Delay::process(self, input, bypassed)

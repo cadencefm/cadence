@@ -183,54 +183,12 @@ macro_rules! impl_effect_patch {
     };
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DelayPatch {
-    pub mode: DelayMode,
-    pub steps: f32,
-    pub feedback: f32,
-    pub mix: f32,
-}
-
-impl Default for DelayPatch {
-    fn default() -> Self {
-        Self {
-            mode: DelayMode::PingPong,
-            steps: 3.0,
-            feedback: 0.30,
-            mix: 1.0,
-        }
-    }
-}
-
 impl_effect_patch!(DelayPatch, "Delay", {
     choice DelayMode => mode: DelayMode,
     f32    Time      => steps,
     f32    Feedback  => feedback,
     f32    Mix       => mix,
 });
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EqPatch {
-    pub hpf_hz: f32,
-    pub low_db: f32,
-    pub mid_db: f32,
-    pub mid_hz: f32,
-    pub mid_q: f32,
-    pub high_db: f32,
-}
-
-impl Default for EqPatch {
-    fn default() -> Self {
-        Self {
-            hpf_hz: 20.0,
-            low_db: 0.0,
-            mid_db: 0.0,
-            mid_hz: 1000.0,
-            mid_q: 0.8,
-            high_db: 0.0,
-        }
-    }
-}
 
 impl_effect_patch!(EqPatch, "EQ", {
     f32 Hpf     => hpf_hz,
@@ -241,54 +199,12 @@ impl_effect_patch!(EqPatch, "EQ", {
     f32 High    => high_db,
 });
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ChorusPatch {
-    pub rate_hz: f32,
-    pub depth: f32,
-    pub width: f32,
-    pub mix: f32,
-}
-
-impl Default for ChorusPatch {
-    fn default() -> Self {
-        Self {
-            rate_hz: 0.55,
-            depth: 0.45,
-            width: 0.85,
-            mix: 0.40,
-        }
-    }
-}
-
 impl_effect_patch!(ChorusPatch, "Chorus", {
     f32 Rate  => rate_hz,
     f32 Depth => depth,
     f32 Width => width,
     f32 Mix   => mix,
 });
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DrivePatch {
-    pub mode: DriveMode,
-    pub drive: f32,
-    pub asymmetry: f32,
-    pub tone_hz: f32,
-    pub output_db: f32,
-    pub mix: f32,
-}
-
-impl Default for DrivePatch {
-    fn default() -> Self {
-        Self {
-            mode: DriveMode::Tape,
-            drive: 0.35,
-            asymmetry: 0.0,
-            tone_hz: 7500.0,
-            output_db: 0.0,
-            mix: 1.0,
-        }
-    }
-}
 
 impl_effect_patch!(DrivePatch, "Drive", {
     choice DriveMode => mode: DriveMode,
@@ -299,29 +215,6 @@ impl_effect_patch!(DrivePatch, "Drive", {
     f32    Mix       => mix,
 });
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ReverbPatch {
-    pub size: f32,
-    pub decay_seconds: f32,
-    pub damping_hz: f32,
-    pub predelay_ms: f32,
-    pub mix: f32,
-    pub width: f32,
-}
-
-impl Default for ReverbPatch {
-    fn default() -> Self {
-        Self {
-            size: 0.55,
-            decay_seconds: 2.4,
-            damping_hz: 6000.0,
-            predelay_ms: 12.0,
-            mix: 0.25,
-            width: 0.8,
-        }
-    }
-}
-
 impl_effect_patch!(ReverbPatch, "Reverb", {
     f32 Size     => size,
     f32 Decay    => decay_seconds,
@@ -330,45 +223,6 @@ impl_effect_patch!(ReverbPatch, "Reverb", {
     f32 Mix      => mix,
     f32 Width    => width,
 });
-
-/// Stereo resonant multi-mode insert filter (LP / BP / HP / Acid LP) with an
-/// optional rhythmic step envelope (external multi-groove bank `00..=127` or any
-/// bound project `Node`) and smooth parameter automation.
-///
-/// When `env_amount == 0.0` (default), behaves identically to a static studio filter.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FilterPatch {
-    pub mode: FilterMode,
-    pub cutoff_hz: f32,
-    pub resonance: f32,
-    pub drive: f32,
-    pub mix: f32,
-    /// External rhythmic envelope groove ID (`0..=127`). Used when `env_node_id` is `None`.
-    pub env_pattern: u8,
-    /// Optional project `Node` ID (`Notes`, `Rhythm`, `Euclidean`, normalized `Values`, or
-    /// transforms thereof) driving the filter's rhythmic envelope directly from authored material.
-    pub env_node_id: Option<u64>,
-    /// Bipolar rhythmic envelope depth in octaves (`-4.0..=+4.0`). `0.0` = static filter.
-    pub env_amount: f32,
-    /// Rhythmic envelope exponential decay time in milliseconds (`15.0..=1500.0`).
-    pub env_decay_ms: f32,
-}
-
-impl Default for FilterPatch {
-    fn default() -> Self {
-        Self {
-            mode: FilterMode::LowPass,
-            cutoff_hz: 1600.0,
-            resonance: 0.35,
-            drive: 0.0,
-            mix: 1.0,
-            env_pattern: 0,
-            env_node_id: None,
-            env_amount: 0.0,
-            env_decay_ms: 240.0,
-        }
-    }
-}
 
 impl_effect_patch!(FilterPatch, "Filter", {
     choice    FilterMode => mode: FilterMode,
@@ -381,31 +235,6 @@ impl_effect_patch!(FilterPatch, "Filter", {
     f32       Mix        => mix,
 });
 
-/// Zero-allocation stereo-linked feed-forward bus/master compressor with soft knee,
-/// makeup gain, and parallel mix.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CompressorPatch {
-    pub threshold_db: f32,
-    pub ratio: f32,
-    pub attack_ms: f32,
-    pub release_ms: f32,
-    pub makeup_db: f32,
-    pub mix: f32,
-}
-
-impl Default for CompressorPatch {
-    fn default() -> Self {
-        Self {
-            threshold_db: -14.0,
-            ratio: 4.0,
-            attack_ms: 8.0,
-            release_ms: 120.0,
-            makeup_db: 2.0,
-            mix: 1.0,
-        }
-    }
-}
-
 impl_effect_patch!(CompressorPatch, "Compressor", {
     f32 Threshold => threshold_db,
     f32 Ratio     => ratio,
@@ -414,27 +243,6 @@ impl_effect_patch!(CompressorPatch, "Compressor", {
     f32 Makeup    => makeup_db,
     f32 Mix       => mix,
 });
-
-/// Zero-allocation stereo-linked lookahead brickwall peak limiter with input drive,
-/// configurable release, and parallel mix.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LimiterPatch {
-    pub ceiling_db: f32,
-    pub input_drive_db: f32,
-    pub release_ms: f32,
-    pub mix: f32,
-}
-
-impl Default for LimiterPatch {
-    fn default() -> Self {
-        Self {
-            ceiling_db: -0.3,
-            input_drive_db: 0.0,
-            release_ms: 80.0,
-            mix: 1.0,
-        }
-    }
-}
 
 impl_effect_patch!(LimiterPatch, "Limiter", {
     f32 Ceiling    => ceiling_db,

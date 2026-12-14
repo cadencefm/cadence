@@ -8,6 +8,7 @@
 //! clicks. All storage is allocated once in `Reverb::new`; zero RT allocations.
 
 use crate::biquad::TptOnePoleLpf;
+use crate::bounds;
 use crate::delay::MonoDelayLine;
 use crate::gain::stereo_ms_width_uncorrelated;
 use crate::math::{
@@ -15,7 +16,29 @@ use crate::math::{
     mix_stereo_f32, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame, sanitize_sample_rate,
     BypassFader, BypassStep, LogSmoother, Smoother, NYQUIST_SAFE_RATIO, TAIL_SILENCE_FLOOR_F32,
 };
-use crate::mixer::{EffectParam, ReverbPatch};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReverbPatch {
+    pub size: f32,
+    pub decay_seconds: f32,
+    pub damping_hz: f32,
+    pub predelay_ms: f32,
+    pub mix: f32,
+    pub width: f32,
+}
+
+impl Default for ReverbPatch {
+    fn default() -> Self {
+        Self {
+            size: 0.55,
+            decay_seconds: 2.4,
+            damping_hz: 6000.0,
+            predelay_ms: 12.0,
+            mix: 0.25,
+            width: 0.8,
+        }
+    }
+}
 
 const LINES: usize = 8;
 const BASE_FDN_48K: [f64; LINES] = [
@@ -34,7 +57,7 @@ pub fn reverb_rt60_envelope(decay_seconds: f32, t_sec: f32) -> f32 {
     if !t_sec.is_finite() || t_sec <= 0.0 {
         return 1.0;
     }
-    let (dec_lo, dec_hi) = EffectParam::Decay.range();
+    let (dec_lo, dec_hi) = bounds::DECAY_SECONDS.into_inner();
     let decay = sanitize_clamp_f64(
         f64::from(decay_seconds),
         f64::from(dec_lo),
@@ -52,8 +75,8 @@ pub fn reverb_hf_rt60_envelope(decay_seconds: f32, damping_hz: f32, t_sec: f32) 
     if !t_sec.is_finite() || t_sec <= 0.0 {
         return 1.0;
     }
-    let (damp_lo, damp_hi) = EffectParam::Damping.range();
-    let (dec_lo, dec_hi) = EffectParam::Decay.range();
+    let (damp_lo, damp_hi) = bounds::DAMPING_HZ.into_inner();
+    let (dec_lo, dec_hi) = bounds::DECAY_SECONDS.into_inner();
     let damp_norm = f64::from(log_to_norm(damping_hz, damp_lo, damp_hi));
     let hf_mult = 1.0 + 3.0 * (1.0 - damp_norm);
     let decay = sanitize_clamp_f64(
@@ -167,7 +190,7 @@ impl Reverb {
         let diff_cap = (sr * 0.008).ceil() as usize;
         let diffuser_lengths = coprime_scaled_lengths(BASE_DIFFUSER_48K, 1.0, sr, diff_cap);
         let default = ReverbPatch::default();
-        let (damp_lo, damp_hi) = EffectParam::Damping.range();
+        let (damp_lo, damp_hi) = bounds::DAMPING_HZ.into_inner();
         let init_damp = clamp_freq_hz(
             sanitize_clamp_f64(
                 f64::from(default.damping_hz),
@@ -279,12 +302,12 @@ impl Reverb {
 
     pub fn set_parameters(&mut self, patch: ReverbPatch) {
         let def = ReverbPatch::default();
-        let (size_lo, size_hi) = EffectParam::Size.range();
-        let (dec_lo, dec_hi) = EffectParam::Decay.range();
-        let (damp_lo, damp_hi) = EffectParam::Damping.range();
-        let (pre_lo, pre_hi) = EffectParam::Predelay.range();
-        let (mix_lo, mix_hi) = EffectParam::Mix.range();
-        let (width_lo, width_hi) = EffectParam::Width.range();
+        let (size_lo, size_hi) = bounds::SIZE.into_inner();
+        let (dec_lo, dec_hi) = bounds::DECAY_SECONDS.into_inner();
+        let (damp_lo, damp_hi) = bounds::DAMPING_HZ.into_inner();
+        let (pre_lo, pre_hi) = bounds::PREDELAY_MS.into_inner();
+        let (mix_lo, mix_hi) = bounds::MIX.into_inner();
+        let (width_lo, width_hi) = bounds::WIDTH.into_inner();
         let size = sanitize_clamp_f64(
             f64::from(patch.size),
             f64::from(size_lo),
@@ -590,7 +613,7 @@ impl Reverb {
     }
 }
 
-impl crate::StereoEffect for Reverb {
+impl crate::effect::StereoEffect for Reverb {
     #[inline]
     fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2] {
         Reverb::process(self, input, bypassed)
@@ -628,7 +651,7 @@ mod tests {
         for decay in [0.5_f32, 2.4, 8.0] {
             assert_eq!(reverb_rt60_envelope(decay, 0.0), 1.0);
             let at_rt60 = reverb_rt60_envelope(decay, decay);
-            let db = crate::lin_to_db(at_rt60);
+            let db = crate::math::lin_to_db(at_rt60);
             assert!(
                 (db + 60.0).abs() < 0.05,
                 "decay={decay}: expected -60.0 dB at t=decay, got {db:.2} dB"
@@ -670,7 +693,7 @@ mod tests {
                         out_sq += f64::from(y) * f64::from(y);
                     }
                 }
-                let gain_db = crate::lin_to_db_f64((out_sq / in_sq).sqrt());
+                let gain_db = crate::math::lin_to_db_f64((out_sq / in_sq).sqrt());
                 assert!(
                     gain_db.abs() < 0.15,
                     "sr={sr} freq={freq}: allpass magnitude drift {gain_db:+.3} dB (expected 0.0 dB)"
@@ -752,7 +775,7 @@ mod tests {
             };
             let rms_wide = measure_rms(1.0);
             let rms_mono = measure_rms(0.0);
-            let drift_db = crate::lin_to_db_f64(rms_mono / rms_wide);
+            let drift_db = crate::math::lin_to_db_f64(rms_mono / rms_wide);
             assert!(
                 drift_db.abs() < 0.75,
                 "sr={sr}: width 1.0->0.0 wet RMS drifted by {drift_db:+.2} dB (wide={rms_wide:.5}, mono={rms_mono:.5})"

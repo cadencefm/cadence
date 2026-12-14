@@ -3,7 +3,82 @@
 //! crossfaded `Forward` looping, and crossfaded `PingPong` looping.
 
 use crate::math::{hermite4_f64, sanitize_sample, sanitize_sample_f64, sanitize_sample_rate};
-use crate::sampler::{SampleData, SampleLoopMode};
+
+modes! {
+    /// How a sample region repeats while a voice holds it.
+    #[derive(Default)]
+    pub enum SampleLoopMode {
+        #[default]
+        Off,
+        Forward,
+        PingPong,
+    }
+}
+
+/// Decoded audio as a sampler voice reads it: one or two channels of equal
+/// length at one sample rate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SampleFrames {
+    sample_rate: u32,
+    left: Box<[f32]>,
+    right: Option<Box<[f32]>>,
+}
+
+impl SampleFrames {
+    /// `None` when a right channel is given whose length differs from the left's.
+    pub fn new(sample_rate: u32, left: Box<[f32]>, right: Option<Box<[f32]>>) -> Option<Self> {
+        if right.as_ref().is_some_and(|r| r.len() != left.len()) {
+            return None;
+        }
+        Some(Self {
+            sample_rate,
+            left,
+            right,
+        })
+    }
+
+    #[inline]
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    #[inline]
+    pub fn frames(&self) -> usize {
+        self.left.len()
+    }
+
+    #[inline]
+    pub fn left(&self) -> &[f32] {
+        &self.left
+    }
+
+    #[inline]
+    pub fn right(&self) -> Option<&[f32]> {
+        self.right.as_deref()
+    }
+
+    /// The frame at `index`, held at the last frame past the end; a mono
+    /// sample answers with its one channel on both sides.
+    #[inline]
+    pub fn frame_stereo(&self, index: usize) -> [f32; 2] {
+        let idx = index.min(self.frames().saturating_sub(1));
+        let l = self.left.get(idx).copied().unwrap_or(0.0);
+        let r = self
+            .right
+            .as_ref()
+            .and_then(|ch| ch.get(idx).copied())
+            .unwrap_or(l);
+        [l, r]
+    }
+
+    pub fn duration_seconds(&self) -> f64 {
+        if self.sample_rate == 0 {
+            0.0
+        } else {
+            self.frames() as f64 / f64::from(self.sample_rate)
+        }
+    }
+}
 
 /// Pure playback window and loop configuration for [`SamplerCursor`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,12 +108,12 @@ impl Default for SamplerRegion {
 /// frame `pos`, clamped strictly inside `[min_idx, max_excl)`.
 #[inline]
 pub fn sample_hermite_stereo_f64(
-    sample: &SampleData,
+    sample: &SampleFrames,
     pos: f64,
     min_idx: usize,
     max_excl: usize,
 ) -> [f64; 2] {
-    let bound_end = max_excl.min(sample.frames);
+    let bound_end = max_excl.min(sample.frames());
     if !pos.is_finite() || bound_end == 0 || min_idx >= bound_end {
         return [0.0, 0.0];
     }
@@ -144,12 +219,12 @@ impl SamplerCursor {
     #[inline]
     pub fn step(
         &mut self,
-        sample: &SampleData,
+        sample: &SampleFrames,
         region: SamplerRegion,
         step_ratio: f64,
         sample_rate: f64,
     ) -> [f64; 2] {
-        if !self.playing || sample.frames == 0 || !self.pos.is_finite() {
+        if !self.playing || sample.frames() == 0 || !self.pos.is_finite() {
             self.playing = false;
             return [0.0, 0.0];
         }
@@ -159,11 +234,11 @@ impl SamplerCursor {
             0.0
         };
         let sr = sanitize_sample_rate(sample_rate);
-        let start = region.sample_start.min(sample.frames.saturating_sub(1));
+        let start = region.sample_start.min(sample.frames().saturating_sub(1));
         let end = if region.sample_end == 0 {
-            sample.frames
+            sample.frames()
         } else {
-            region.sample_end.min(sample.frames).max(start + 1)
+            region.sample_end.min(sample.frames()).max(start + 1)
         };
 
         match region.loop_mode {
@@ -183,7 +258,7 @@ impl SamplerCursor {
                 let (l_start, l_end) =
                     resolve_loop_bounds(start, end, region.loop_start, region.loop_end);
                 let xfade_ms = f64::from(sanitize_sample(region.loop_xfade_ms).max(0.0));
-                let xfade_frames = ((xfade_ms * 0.001) * f64::from(sample.sample_rate)) as usize;
+                let xfade_frames = ((xfade_ms * 0.001) * f64::from(sample.sample_rate())) as usize;
                 let xf = xfade_frames.min((l_end - l_start) / 2);
                 let loop_period = (l_end - l_start - xf).max(1) as f64;
                 if self.pos >= l_end as f64 {
@@ -207,7 +282,7 @@ impl SamplerCursor {
                 let hi = (l_end - 1).max(l_start) as f64;
                 let mut out = sample_hermite_stereo_f64(sample, self.pos, start, l_end);
                 let xfade_ms = f64::from(sanitize_sample(region.loop_xfade_ms).max(0.0));
-                let xfade_frames = ((xfade_ms * 0.001) * f64::from(sample.sample_rate)) as usize;
+                let xfade_frames = ((xfade_ms * 0.001) * f64::from(sample.sample_rate())) as usize;
                 let xf = xfade_frames.min((l_end - l_start) / 2);
                 if xf > 0 && hi > lo {
                     let xf_f = xf as f64;
@@ -260,24 +335,14 @@ impl SamplerCursor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sampler::SampleMetadata;
-    use std::path::PathBuf;
 
-    fn make_sample(left: Vec<f32>, right: Option<Vec<f32>>, sample_rate: u32) -> SampleData {
-        let frames = left.len();
-        let channels = if right.is_some() { 2 } else { 1 };
-        SampleData {
-            path_label: "synthetic".into(),
-            resolved_path: PathBuf::from("synthetic.wav"),
-            name: "synthetic".into(),
+    fn make_sample(left: Vec<f32>, right: Option<Vec<f32>>, sample_rate: u32) -> SampleFrames {
+        SampleFrames::new(
             sample_rate,
-            channels,
-            frames,
-            left: left.into_boxed_slice(),
-            right: right.map(Vec::into_boxed_slice),
-            peaks: Box::new([]),
-            meta: SampleMetadata::default(),
-        }
+            left.into_boxed_slice(),
+            right.map(Vec::into_boxed_slice),
+        )
+        .expect("channels of equal length")
     }
 
     #[test]

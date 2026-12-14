@@ -6,13 +6,47 @@
 //! across `drive ∈ [0.0, 1.0]` for click-free drive automation from zero.
 
 use crate::biquad::{DcBlocker, TptOnePoleLpf};
+use crate::bounds;
 use crate::math::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, db_to_lin, db_to_lin_f64,
     flush_denormal_f64, mix_stereo_f64, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame,
     sanitize_sample, sanitize_sample_f64, sanitize_sample_rate, BypassFader, BypassStep,
     LogSmoother, Smoother, LIN_FLOOR_F64, NYQUIST_SAFE_RATIO,
 };
-use crate::mixer::{DriveMode, DrivePatch};
+
+modes! {
+    /// The waveshaper circuit a drive stage models.
+    #[derive(Default)]
+    pub enum DriveMode {
+        #[default]
+        Tape,
+        HardClip,
+        Fold,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrivePatch {
+    pub mode: DriveMode,
+    pub drive: f32,
+    pub asymmetry: f32,
+    pub tone_hz: f32,
+    pub output_db: f32,
+    pub mix: f32,
+}
+
+impl Default for DrivePatch {
+    fn default() -> Self {
+        Self {
+            mode: DriveMode::Tape,
+            drive: 0.35,
+            asymmetry: 0.0,
+            tone_hz: 7500.0,
+            output_db: 0.0,
+            mix: 1.0,
+        }
+    }
+}
 
 /// Minimum post-shaper tone low-pass cutoff in Hz shared by `Drive` and `DriveModule`.
 pub const DRIVE_MIN_TONE_HZ: f32 = 600.0;
@@ -94,7 +128,7 @@ pub fn soft_clip_drive(x: f32, drive: f32) -> f32 {
 }
 
 /// Precomputed parameter-only waveshaper coefficients shared by [`drive_shape_mode_asym_f64`],
-/// [`shape_drive_oversampled_2x_coeffs`], [`Drive`], and `cadence-engine`'s `DriveNode`.
+/// [`shape_drive_oversampled_2x_coeffs`], [`Drive`], and rack drive modules.
 ///
 /// Computing `exp`, `powf`, `tanh(k)`, `tanh(bias)`, and `sin(bias)` once per parameter update
 /// eliminates 4× redundant transcendental work per oversampled stereo frame while keeping the
@@ -379,8 +413,8 @@ pub fn voice_guard_f64(x: f64) -> f64 {
 pub fn drive_transfer_sample(x: f32, patch: &DrivePatch) -> f32 {
     let x = sanitize_sample(x);
     let def = DrivePatch::default();
-    let (out_lo, out_hi) = crate::mixer::EffectParam::Output.range();
-    let (mix_lo, mix_hi) = crate::mixer::EffectParam::Mix.range();
+    let (out_lo, out_hi) = bounds::OUTPUT_DB.into_inner();
+    let (mix_lo, mix_hi) = bounds::MIX.into_inner();
     let shaped = drive_shape_mode_asym(x, patch.drive, patch.asymmetry, patch.mode);
     let out_gain = db_to_lin(crate::math::sanitize_clamp_f32(
         patch.output_db,
@@ -566,7 +600,7 @@ pub fn shape_drive_oversampled_2x_coeffs(
 
 /// Single-point-of-truth zero-alloc 2× oversampled stereo drive shaper
 /// (polyphase elliptic halfband upsample → waveshaper → polyphase halfband downsample)
-/// shared by [`Drive`] channel inserts and `cadence-engine` modular rack `Drive` modules.
+/// shared by [`Drive`] channel inserts and rack drive modules.
 ///
 /// Applies identically across all three [`DriveMode`] circuits (`Tape`, `HardClip`, `Fold`).
 /// Keeps `os` primed in-phase at `drive <= 0.0` so sweeping drive across zero is click-free
@@ -692,11 +726,11 @@ impl Drive {
 
     pub fn set_parameters(&mut self, patch: DrivePatch) {
         let def = DrivePatch::default();
-        let (drv_lo, drv_hi) = crate::mixer::EffectParam::Drive.range();
-        let (asym_lo, asym_hi) = crate::mixer::EffectParam::Asymmetry.range();
-        let (out_lo, out_hi) = crate::mixer::EffectParam::Output.range();
-        let (mix_lo, mix_hi) = crate::mixer::EffectParam::Mix.range();
-        let (tone_lo, tone_hi) = crate::mixer::EffectParam::Tone.range();
+        let (drv_lo, drv_hi) = bounds::DRIVE.into_inner();
+        let (asym_lo, asym_hi) = bounds::ASYMMETRY.into_inner();
+        let (out_lo, out_hi) = bounds::OUTPUT_DB.into_inner();
+        let (mix_lo, mix_hi) = bounds::MIX.into_inner();
+        let (tone_lo, tone_hi) = bounds::TONE_HZ.into_inner();
         let drive = sanitize_clamp_f64(
             f64::from(patch.drive),
             f64::from(drv_lo),
@@ -876,7 +910,7 @@ impl Drive {
     }
 }
 
-impl crate::StereoEffect for Drive {
+impl crate::effect::StereoEffect for Drive {
     #[inline]
     fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2] {
         Drive::process(self, input, bypassed)
@@ -1249,7 +1283,7 @@ mod tests {
                     out_sq += y[0] * y[0];
                 }
             }
-            let diff_db = crate::lin_to_db_f64((out_sq / in_sq).sqrt());
+            let diff_db = crate::math::lin_to_db_f64((out_sq / in_sq).sqrt());
             assert!(
                 diff_db.abs() < 0.02,
                 "Halfband2x must be flat at {freq_hz} Hz @ 44.1 kHz, got {diff_db:+.4} dB"
@@ -1534,7 +1568,7 @@ mod tests {
                         sum_sq += mix * mix;
                     }
                 }
-                let gain_db = crate::lin_to_db_f64((sum_sq / in_sq).sqrt());
+                let gain_db = crate::math::lin_to_db_f64((sum_sq / in_sq).sqrt());
                 assert!(
                     gain_db.abs() < 0.02,
                     "sr={sr} freq={freq:.0} Hz: Halfband2xDryAlign parallel sum drifted {gain_db:+.4} dB"
@@ -1570,7 +1604,7 @@ mod tests {
                         out_sq += f64::from(y[0]) * f64::from(y[0]);
                     }
                 }
-                let gain_db = crate::lin_to_db_f64((out_sq / in_sq).sqrt());
+                let gain_db = crate::math::lin_to_db_f64((out_sq / in_sq).sqrt());
                 assert!(
                     gain_db > -2.0 && gain_db < 0.2,
                     "sr={sr} freq={freq:.0} Hz: parallel Drive(drive=0, mix=0.5) combed to {gain_db:+.2} dB"

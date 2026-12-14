@@ -4,6 +4,8 @@
 //! Cadence's rhythmic stereo `RhythmicFilter` insert processor.
 
 use crate::biquad::{prewarped_freq_ratio, DcBlocker, TptOnePoleLpf};
+use crate::bounds;
+use crate::env::CompiledFilterPattern;
 use crate::env::RhythmicEnv;
 use crate::math::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, flush_denormal_f64,
@@ -12,10 +14,51 @@ use crate::math::{
     LogSmoother, Smoother, LIN_FLOOR_F64, NYQUIST_SAFE_RATIO, TAIL_SILENCE_FLOOR_F64,
 };
 use crate::saturate::SoftClipCoeffs;
-use crate::filter_patterns::CompiledFilterPattern;
-use crate::mixer::{EffectParam, FilterPatch};
-use crate::rack::FilterMode;
 use std::f64::consts::{LN_2, PI};
+
+modes! {
+    /// The response a filter stage has.
+    #[derive(Default)]
+    pub enum FilterMode {
+        #[default]
+        LowPass,
+        BandPass,
+        HighPass,
+        AcidLowPass,
+        LowPass6,
+    }
+}
+
+/// Settings of the stereo resonant multi-mode filter (LP / BP / HP / Acid LP / LP 6 dB).
+///
+/// With `env_amount == 0.0` (the default) it is a static filter; otherwise the
+/// rhythmic envelope it is given sweeps the cutoff by up to that many octaves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FilterPatch {
+    pub mode: FilterMode,
+    pub cutoff_hz: f32,
+    pub resonance: f32,
+    pub drive: f32,
+    pub mix: f32,
+    /// Bipolar rhythmic envelope depth in octaves (`-4.0..=+4.0`). `0.0` = static filter.
+    pub env_amount: f32,
+    /// Rhythmic envelope exponential decay time in milliseconds (`15.0..=1500.0`).
+    pub env_decay_ms: f32,
+}
+
+impl Default for FilterPatch {
+    fn default() -> Self {
+        Self {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 1600.0,
+            resonance: 0.35,
+            drive: 0.0,
+            mix: 1.0,
+            env_amount: 0.0,
+            env_decay_ms: 240.0,
+        }
+    }
+}
 
 /// Cutoff threshold (Hz) above which a flat (`resonance <= SVF_BYPASS_RESONANCE_EPS`)
 /// low-pass voice/bus filter is considered transparently bypassed.
@@ -24,9 +67,9 @@ pub const SVF_BYPASS_CUTOFF_HZ: f32 = 19_900.0;
 pub const SVF_BYPASS_RESONANCE_EPS: f32 = 0.001;
 
 /// Unified Acid Ladder resonance feedback constant (`k = 3.85 * resonance`).
-pub const ACID_LADDER_K_SCALE: f64 = 3.85;
+pub(crate) const ACID_LADDER_K_SCALE: f64 = 3.85;
 /// Unified Acid Ladder bass compensation slope (`1.0 + 0.55 * k`).
-pub const ACID_BASS_COMP_SCALE: f64 = 0.55;
+pub(crate) const ACID_BASS_COMP_SCALE: f64 = 0.55;
 /// Velocity threshold above which Acid Ladder accent engages.
 /// Sits cleanly above Cadence's default `Step.velocity = 0.80` so normal notes keep
 /// their authored `filter_decay_ms`, while accented (`>= 0.90` / `1.0`) hits kick in crisply.
@@ -577,12 +620,12 @@ impl RhythmicFilter {
 
     fn set_parameters_common(&mut self, patch: FilterPatch) {
         let def = FilterPatch::default();
-        let (fc_lo, fc_hi) = EffectParam::Cutoff.range();
-        let (res_lo, res_hi) = EffectParam::Resonance.range();
-        let (drv_lo, drv_hi) = EffectParam::Drive.range();
-        let (mix_lo, mix_hi) = EffectParam::Mix.range();
-        let (amt_lo, amt_hi) = EffectParam::EnvAmount.range();
-        let (dec_lo, dec_hi) = EffectParam::EnvDecay.range();
+        let (fc_lo, fc_hi) = bounds::CUTOFF_HZ.into_inner();
+        let (res_lo, res_hi) = bounds::RESONANCE.into_inner();
+        let (drv_lo, drv_hi) = bounds::DRIVE.into_inner();
+        let (mix_lo, mix_hi) = bounds::MIX.into_inner();
+        let (amt_lo, amt_hi) = bounds::ENV_AMOUNT_OCTAVES.into_inner();
+        let (dec_lo, dec_hi) = bounds::ENV_DECAY_MS.into_inner();
         let fc = clamp_freq_hz(
             sanitize_clamp_f64(
                 f64::from(patch.cutoff_hz),
@@ -630,8 +673,6 @@ impl RhythmicFilter {
             resonance: res as f32,
             drive: drv as f32,
             mix: mix as f32,
-            env_pattern: patch.env_pattern,
-            env_node_id: patch.env_node_id,
             env_amount: amt as f32,
             env_decay_ms: env_decay_ms as f32,
         };
@@ -890,7 +931,7 @@ impl RhythmicFilter {
     }
 }
 
-impl crate::StereoEffect for RhythmicFilter {
+impl crate::effect::StereoEffect for RhythmicFilter {
     #[inline]
     fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2] {
         RhythmicFilter::process(self, input, bypassed)
@@ -1027,7 +1068,7 @@ mod tests {
     fn rhythmic_filter_envelope_and_mode_switches_are_bounded_and_clean() {
         let sr = 48_000.0;
         let bpm = 120.0;
-        let mut steps = [0u8; crate::filter_patterns::MAX_FILTER_ENV_STEPS];
+        let mut steps = [0u8; crate::env::MAX_FILTER_ENV_STEPS];
         steps[0] = 127;
         let pat0 = CompiledFilterPattern {
             resolution: 16,
@@ -1042,8 +1083,6 @@ mod tests {
             resonance: 0.25,
             drive: 0.0,
             mix: 1.0,
-            env_pattern: 0,
-            env_node_id: None,
             env_amount: 3.5,
             env_decay_ms: 80.0,
         };
@@ -1212,7 +1251,6 @@ mod tests {
                 mix: f32::NAN,
                 env_amount: f32::NAN,
                 env_decay_ms: f32::NAN,
-                ..FilterPatch::default()
             });
             for _ in 0..128 {
                 let y = rf.process([0.5, -0.5], false);

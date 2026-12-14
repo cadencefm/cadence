@@ -22,7 +22,6 @@ use std::sync::Arc;
 /// Maximum addressable groove bank slots (`0..=127`, aligned with 7-bit MIDI and
 /// stable normalized `EffectParam::EnvPattern` modulation coordinates).
 pub const FILTER_ENV_PATTERN_COUNT: usize = 128;
-pub const MAX_FILTER_ENV_STEPS: usize = 64;
 pub const MAX_FILTER_GROOVES_BYTES: u64 = 512 * 1024;
 pub const DEFAULT_GROOVE_BANK_FILE: &str = "filter_grooves.json";
 pub const CUSTOM_GROOVE_BANK_FILE: &str = "custom.grooves.json";
@@ -628,86 +627,6 @@ impl FilterGrooveCatalog {
             .iter()
             .find(|g| g.name.to_ascii_lowercase().contains(&needle))
             .map(|g| g.id)
-    }
-}
-
-/// Fixed-size zero-allocation trigger grid consumed on the real-time audio thread
-/// (either copied from an external groove bank snapshot or compiled from any project `Pattern`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CompiledFilterPattern {
-    /// Steps per 4/4 bar (`8`, `16`, or `32`).
-    pub resolution: u8,
-    /// Active step count (`1..=64`).
-    pub length: u8,
-    /// Smooth sweep slew vs. snappy trigger attack.
-    pub smooth_attack: bool,
-    /// Velocity slots (`0` = rest/decay, `1..=127` = trigger level).
-    pub steps: [u8; MAX_FILTER_ENV_STEPS],
-}
-
-impl Default for CompiledFilterPattern {
-    fn default() -> Self {
-        Self::neutral()
-    }
-}
-
-impl CompiledFilterPattern {
-    /// Neutral 1-step pulse fallback (zero external files, zero allocations).
-    pub const fn neutral() -> Self {
-        let mut steps = [0u8; MAX_FILTER_ENV_STEPS];
-        steps[0] = 127;
-        Self {
-            resolution: 16,
-            length: 1,
-            smooth_attack: false,
-            steps,
-        }
-    }
-
-    /// Resolve a groove (`0..=127`) from an explicit compiled groove bank slice,
-    /// falling back gracefully to [`Self::neutral`] when absent.
-    pub fn from_bank(bank: &[CompiledFilterPattern], id: u8) -> Self {
-        bank.get(usize::from(id))
-            .copied()
-            .unwrap_or_else(Self::neutral)
-    }
-
-    /// Number of pattern steps per 16th-note transport step (`0.5`, `1.0`, or `2.0`).
-    #[inline]
-    pub fn steps_per_sixteenth(self) -> f64 {
-        match self.resolution {
-            8 => 0.5,
-            32 => 2.0,
-            _ => 1.0,
-        }
-    }
-
-    /// Active slice of step velocities (`len == self.length`).
-    #[inline]
-    pub fn active_steps(&self) -> &[u8] {
-        let len = usize::from(self.length).clamp(1, MAX_FILTER_ENV_STEPS);
-        &self.steps[..len]
-    }
-
-    /// Resolve absolute pattern step, wrapped slot index, and trigger velocity (`0..=127`)
-    /// at fractional 16th-note song position `song_step_16th`.
-    #[inline]
-    pub fn step_at(&self, song_step_16th: f64) -> (u64, usize, u8) {
-        let len = usize::from(self.length).clamp(1, MAX_FILTER_ENV_STEPS);
-        let pos = if song_step_16th.is_finite() {
-            song_step_16th.max(0.0)
-        } else {
-            0.0
-        };
-        let pat_pos = (pos * self.steps_per_sixteenth()).floor() as u64;
-        let slot = (pat_pos % len as u64) as usize;
-        (pat_pos, slot, self.steps[slot])
-    }
-
-    /// Lightweight deterministic preview of `(active_slot, env_level_0_to_1)` at `song_step_16th`
-    /// for UI visualizers so the GPU Filter Deck matches the real-time DSP sweep exactly.
-    pub fn preview_envelope(&self, song_step_16th: f64, bpm: f64, decay_ms: f32) -> (usize, f32) {
-        crate::dsp::env::RhythmicEnv::eval_at(self, song_step_16th, bpm, decay_ms)
     }
 }
 
