@@ -11,11 +11,11 @@ use cadence_sound::instrument::{RackParam, SampleMarker, ZoneParam};
 use cadence_sound::mixer::{MixerParam, StripParam};
 
 const SAMPLER: RackId = id!(RackId(3));
-const SHARE: NodeId = id!(NodeId(5));
+pub(super) const SHARE: NodeId = id!(NodeId(5));
 const TRANSPOSED: NodeId = id!(NodeId(6));
 const STRETCHED: NodeId = id!(NodeId(7));
-const ITEM: ItemId = id!(ItemId(1));
-const KNOB: MacroSlot = MacroSlot::ALL[0];
+pub(super) const ITEM: ItemId = id!(ItemId(1));
+pub(super) const KNOB: MacroSlot = MacroSlot::ALL[0];
 const RISE: ModulationId = id!(ModulationId(1));
 
 const CUTOFF: Address = Address::Instrument {
@@ -24,7 +24,7 @@ const CUTOFF: Address = Address::Instrument {
         param: RackParam::Cutoff,
     },
 };
-const FADER: Address = Address::Mixer(MixerParam::Strip {
+pub(super) const FADER: Address = Address::Mixer(MixerParam::Strip {
     strip: StripRef::Rack(SYNTH),
     param: StripParam::Gain,
 });
@@ -44,7 +44,7 @@ const LANE_FEEL: Address = Address::Arrangement(ContextParam::Lane {
     lane: BASS,
     param: VoiceParam::Feel,
 });
-const ITEM_DYNAMICS: Address = Address::Arrangement(ContextParam::Item {
+pub(super) const ITEM_DYNAMICS: Address = Address::Arrangement(ContextParam::Item {
     item: ITEM,
     param: VoiceParam::Dynamics,
 });
@@ -72,7 +72,7 @@ const START: Target = Target::Marker {
 
 /// The song with a sampler, a share curve, a transposed and a stretched node, and a
 /// macro in the first slot.
-fn wired() -> Project {
+pub(super) fn wired() -> Project {
     let sampler = Rack::playing(SAMPLER, name!("Sampler"), Instrument::default_sampler());
     let share = curve(ValueUnit::Normalized, ValueMode::Ramp, 16, 0.5);
     let transpose = Transform::Transpose { semitones: 0 };
@@ -121,13 +121,13 @@ fn rising(target: impl Into<Target>, node: NodeId) -> Edit {
     modulation::Edit::Add(rising).into()
 }
 
-fn bound(target: impl Into<Target>) -> Edit {
+pub(super) fn bound(target: impl Into<Target>) -> Edit {
     let binding = Binding::new(target.into(), 0.0, 1.0).unwrap();
     let slot = KNOB;
     macros::Edit::Bind { slot, binding }.into()
 }
 
-fn pin(address: Address, value: f32) -> Setting {
+pub(super) fn pin(address: Address, value: f32) -> Setting {
     let value = Some(value);
     Setting::Pin { address, value }
 }

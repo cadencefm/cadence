@@ -83,10 +83,10 @@ impl From<control::Undrivable> for Undrivable {
     }
 }
 
-impl Parts<'_> {
+impl<'a> Parts<'a> {
     /// What the parameter at `address` may be, when there is one. `grooves` names the
     /// patterns a filter's groove is chosen from.
-    pub fn spec<'a>(&self, address: Address, grooves: &'a GrooveBank) -> Option<Spec<'a>> {
+    pub fn spec<'g>(&self, address: Address, grooves: &'g GrooveBank) -> Option<Spec<'g>> {
         match address {
             Address::Instrument { rack, param } => self.mixer.instrument(rack)?.spec(param),
             Address::Mixer(param) => self.mixer.spec(param, grooves),
@@ -155,7 +155,7 @@ impl Parts<'_> {
     /// What moves or holds `target`: a modulation, a macro, and each section or
     /// instance that pins it. Which of them is heard at a step is for whoever plays the
     /// song to say.
-    pub fn drivers(&self, target: Target) -> impl Iterator<Item = Driver> + '_ {
+    pub fn drivers(&self, target: Target) -> impl Iterator<Item = Driver> + 'a {
         let driving = self.driven().filter(move |(_, driven)| *driven == target);
         driving.map(|(by, _)| by)
     }

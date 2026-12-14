@@ -5,6 +5,7 @@
 //! way in and never hands them out to be changed, so the ones in a zone are sound.
 
 use super::cable::InPort;
+use super::compile::Column;
 use super::voice::PitchTracking;
 use crate::instrument::params::{ModuleParam, SampleMarker};
 use crate::param::{ParamError, Unfit};
@@ -106,13 +107,13 @@ impl ModuleKindTag {
         !matches!(self, Self::Out)
     }
 
-    /// Semantic Patchbay column (`0=SOURCES`, `1=MODULATORS`, `2=PROCESSORS`, `3=VCA/OUT`).
-    pub const fn column(self) -> u8 {
+    /// The column of the patchbay this kind sits in.
+    pub const fn column(self) -> Column {
         match self {
-            Self::Vco | Self::Sampler | Self::Noise => 0,
-            Self::Env | Self::Lfo => 1,
-            Self::Filter | Self::Drive | Self::LoFi | Self::Resonator => 2,
-            Self::Vca | Self::Out => 3,
+            Self::Vco | Self::Sampler | Self::Noise => Column::Sources,
+            Self::Env | Self::Lfo => Column::Modulators,
+            Self::Filter | Self::Drive | Self::LoFi | Self::Resonator => Column::Processors,
+            Self::Vca | Self::Out => Column::Output,
         }
     }
 
@@ -1055,7 +1056,7 @@ impl ModuleKind {
         self.tag().label()
     }
 
-    pub const fn column(&self) -> u8 {
+    pub const fn column(&self) -> Column {
         self.tag().column()
     }
 

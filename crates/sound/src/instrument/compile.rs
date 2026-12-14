@@ -1,18 +1,75 @@
 //! A zone's graph put in the order it runs.
 //!
-//! A [`CompiledGraph`] is flat and is run without allocating: the modules in an order
-//! in which each comes after what feeds it, the cables grouped by the module they
-//! arrive at, a cable that runs backwards marked to carry the sample before (`z⁻¹`),
-//! which envelopes decide when a voice is over, and the column of the patchbay each
-//! module sits in.
+//! A [`CompiledGraph`] is made only by [`Graph::compile`]. It holds everything inline,
+//! so a voice keeps the graph it was struck with by copying the value, and running it
+//! touches no heap: the modules in an order in which each comes after what feeds it, the
+//! cables grouped by the module they arrive at, a cable that runs backwards marked to
+//! carry the sample before, and which envelopes decide when a voice is over.
 
 use super::cable::{InPort, OutPort};
-use super::graph::Graph;
+use super::graph::{Graph, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
 use super::modules::ModuleKindTag;
 use cadence_id::{CableId, ModuleId};
+use std::fmt;
+use std::ops::Range;
 
-/// Human-readable column header names matching `ModuleKindTag::column()` (`0..=3`).
-pub const PATCHBAY_COLUMNS: [&str; 4] = ["SOURCES", "MODULATORS", "PROCESSORS", "VCA / OUT"];
+/// The column of the patchbay a kind of module sits in, from left to right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Column {
+    /// What makes a signal: oscillators, samplers, noise.
+    Sources,
+    /// What moves a control: envelopes and LFOs.
+    Modulators,
+    /// What changes a signal passing through: filters, drive, lo-fi, resonators.
+    Processors,
+    /// What sets a level on the way out: amplifiers and the output.
+    Output,
+}
+
+impl Column {
+    pub const ALL: [Self; 4] = [
+        Self::Sources,
+        Self::Modulators,
+        Self::Processors,
+        Self::Output,
+    ];
+}
+
+/// Up to `N` things held inline.
+#[derive(Clone, Copy)]
+struct Inline<T, const N: usize> {
+    held: [T; N],
+    len: usize,
+}
+
+impl<T: Copy, const N: usize> Inline<T, N> {
+    /// The first `N` of `things`. `spare` fills the places not taken and is never read.
+    fn of(spare: T, things: impl IntoIterator<Item = T>) -> Self {
+        let mut held = [spare; N];
+        let mut len = 0;
+        for (place, thing) in held.iter_mut().zip(things) {
+            *place = thing;
+            len += 1;
+        }
+        Self { held, len }
+    }
+
+    fn as_slice(&self) -> &[T] {
+        &self.held[..self.len]
+    }
+}
+
+impl<T: Copy + PartialEq, const N: usize> PartialEq for Inline<T, N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<T: Copy + fmt::Debug, const N: usize> fmt::Debug for Inline<T, N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_slice().fmt(f)
+    }
+}
 
 /// One [module](super::Module) of a graph, in its place in the order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,94 +78,134 @@ pub struct CompiledOp {
     pub module_id: ModuleId,
     /// Where it is among [`Graph::modules`].
     pub module_index: u8,
-    /// Module kind tag for fast branch dispatch.
+    /// What kind of module it is.
     pub kind: ModuleKindTag,
-    /// Semantic Patchbay column (`0=SOURCES`, `1=MODULATORS`, `2=PROCESSORS`, `3=VCA/OUT`).
-    pub column: u8,
-    /// Start index inside [`CompiledGraph::cables`] for cables targeting this slot.
-    pub in_cable_start: u16,
-    /// Count of incoming cables targeting this slot.
-    pub in_cable_len: u16,
+    /// Where the cables that arrive at it begin among [`CompiledGraph::cables`], and
+    /// how many there are.
+    arriving: (u8, u8),
 }
 
-/// Compiled patch cable in topological slot coordinates, grouped by destination `to_slot`.
+/// One [cable](super::Cable) of a graph, between places in the order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CompiledCable {
     /// Which cable it is.
     pub cable_id: CableId,
     /// Where it is among [`Graph::cables`].
     pub cable_index: u8,
-    /// Source execution slot (`0..ops.len()`).
+    /// The module it leaves, and by which output.
     pub from_slot: u8,
-    /// Source output port.
     pub from_port: OutPort,
-    /// Destination execution slot (`0..ops.len()`).
+    /// The module it arrives at, and at which input.
     pub to_slot: u8,
-    /// Destination input port.
     pub to_port: InPort,
-    /// Base authored attenuverter amount (overridable per-voice via P-locks/ModLanes).
+    /// How much of the signal it carries, as the cable is set. A voice may hold another
+    /// amount for a note or follow one that moves.
     pub amount: f32,
-    /// True when this edge closes a cycle or self-loop (`from_slot >= to_slot`) and
-    /// MUST read `prev_slots[from_slot]` (`z⁻¹` 1-sample delay).
+    /// Whether it runs backwards in the order, from a module to itself or to one that
+    /// runs before it, and so carries what its source put out one sample ago.
     pub feedback: bool,
 }
 
-/// A [`Graph`] in the order it runs, and where each module sits in the patchbay.
+/// Places in the order a graph runs in: `0` runs first.
+type Slots = Inline<u8, MAX_MODULES_PER_ZONE>;
+
+/// A [`Graph`] in the order it runs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompiledGraph {
-    /// The modules in the order they run, each after what feeds it.
-    pub ops: Box<[CompiledOp]>,
-    /// Cables grouped contiguously by `to_slot` so each op scans only its incoming slice.
-    pub cables: Box<[CompiledCable]>,
-    /// Sorted `(module_id, slot)` map for O(log N) lookup without HashMaps.
-    pub module_slot_by_id: Box<[(ModuleId, u8)]>,
-    /// Sorted `(cable_id, compiled_cable_index)` map for O(log N) live cable modulation updates.
-    pub cable_index_by_id: Box<[(CableId, u8)]>,
-    /// Execution slot of the zone's mandatory `Out` module.
-    pub out_slot: u8,
-    /// Execution slots of `Env` modules that gate voice lifetime (patched to `Vca.Cv` or
-    /// `Out.Cv` on an audio path reaching `Out`).
-    pub lifetime_envs: Box<[u8]>,
-    /// True when `Out.Cv` itself is non-empty and strictly driven by [`Self::lifetime_envs`].
-    pub out_env_gated: bool,
-    /// Execution slots of frontier `Vca` modules reached from `out_slot` along `InPort::In`
-    /// whose `Cv` inputs are non-empty and strictly driven by [`Self::lifetime_envs`]
-    /// (empty when `Out.Cv` itself is strictly driven by [`Self::lifetime_envs`]). When all
-    /// lifetime envelopes finish and `bias == 0`, these VCAs close their audio path to exact silence.
-    pub env_gated_vcas: Box<[u8]>,
-    /// Execution slots of stateful tail-bearing modules (`Filter`, `Drive`, `Resonator`, `Out`)
-    /// reachable from `out_slot` along `InPort::In` without crossing any [`Self::env_gated_vcas`]
-    /// (or strictly `[out_slot]` when `Out.Cv` itself is strictly driven by [`Self::lifetime_envs`]).
-    pub post_gate_tail_slots: Box<[u8]>,
-    /// Execution slots of `Sampler` modules in this zone (for voice lifetime when no Env gates audio).
-    pub sampler_slots: Box<[u8]>,
-    /// SPOT Patchbay column index (`0..=3`) per execution slot (`column_layout.len() == ops.len()`).
-    pub column_layout: Box<[u8]>,
+    ops: Inline<CompiledOp, MAX_MODULES_PER_ZONE>,
+    cables: Inline<CompiledCable, MAX_CABLES_PER_ZONE>,
+    /// Each module with its place in the order, in order of identity.
+    slot_of: Inline<(ModuleId, u8), MAX_MODULES_PER_ZONE>,
+    /// Each cable with its place among `cables`, in order of identity.
+    index_of: Inline<(CableId, u8), MAX_CABLES_PER_ZONE>,
+    out_slot: u8,
+    lifetime_envs: Slots,
+    out_env_gated: bool,
+    env_gated_vcas: Slots,
+    post_gate_tail_slots: Slots,
+    sampler_slots: Slots,
 }
 
 impl CompiledGraph {
-    /// O(log N) lookup of topological execution slot from stable `module_id`.
-    #[inline]
+    /// The modules in the order they run, each after what feeds it.
+    pub fn ops(&self) -> &[CompiledOp] {
+        self.ops.as_slice()
+    }
+
+    /// The cables, those that arrive at one module together, in the order their modules
+    /// run.
+    pub fn cables(&self) -> &[CompiledCable] {
+        self.cables.as_slice()
+    }
+
+    /// Which of [`Self::cables`] arrive at the module in a place. None arrive at a place
+    /// the graph does not have.
+    pub fn arriving(&self, slot: usize) -> Range<usize> {
+        let (start, len) = self.ops().get(slot).map_or((0, 0), |op| op.arriving);
+        usize::from(start)..usize::from(start) + usize::from(len)
+    }
+
+    /// The place a module runs in.
     pub fn slot_for_module(&self, module_id: ModuleId) -> Option<usize> {
-        self.module_slot_by_id
-            .binary_search_by_key(&module_id, |&(id, _)| id)
-            .ok()
-            .map(|i| usize::from(self.module_slot_by_id[i].1))
+        let slots = self.slot_of.as_slice();
+        let found = slots.binary_search_by_key(&module_id, |&(id, _)| id).ok()?;
+        Some(usize::from(slots[found].1))
     }
 
-    /// O(log N) lookup of index into `self.cables` from stable `cable_id`.
-    #[inline]
+    /// Where a cable is among [`Self::cables`].
     pub fn cable_index_for_id(&self, cable_id: CableId) -> Option<usize> {
-        self.cable_index_by_id
-            .binary_search_by_key(&cable_id, |&(id, _)| id)
-            .ok()
-            .map(|i| usize::from(self.cable_index_by_id[i].1))
+        let places = self.index_of.as_slice();
+        let found = places.binary_search_by_key(&cable_id, |&(id, _)| id).ok()?;
+        Some(usize::from(places[found].1))
     }
 
-    /// True if any cable in this zone is a `z⁻¹` cycle/self-loop feedback edge.
-    #[inline]
+    /// The place the zone's output runs in.
+    pub fn out_slot(&self) -> usize {
+        usize::from(self.out_slot)
+    }
+
+    /// The envelopes that decide when a voice is over: each one that is not passed by
+    /// and opens an amplifier, or the output, that the sound goes through.
+    pub fn lifetime_envs(&self) -> &[u8] {
+        self.lifetime_envs.as_slice()
+    }
+
+    /// Whether the output itself is opened by those envelopes and nothing else.
+    pub fn out_env_gated(&self) -> bool {
+        self.out_env_gated
+    }
+
+    /// The amplifiers nearest the output that those envelopes and nothing else open:
+    /// once the envelopes have finished, nothing behind one of these is heard. None
+    /// when the output itself is.
+    pub fn env_gated_vcas(&self) -> &[u8] {
+        self.env_gated_vcas.as_slice()
+    }
+
+    /// The modules that ring on after their input stops and are heard without passing
+    /// one of [`Self::env_gated_vcas`]: filters, drives, lo-fi, resonators and the
+    /// output. Only the output when it is itself opened by the envelopes.
+    pub fn post_gate_tail_slots(&self) -> &[u8] {
+        self.post_gate_tail_slots.as_slice()
+    }
+
+    /// The samplers, whose samples decide when a voice is over where no envelope does.
+    pub fn sampler_slots(&self) -> &[u8] {
+        self.sampler_slots.as_slice()
+    }
+
+    /// Whether any cable carries the sample before.
     pub fn has_feedback(&self) -> bool {
-        self.cables.iter().any(|c| c.feedback)
+        self.cables().iter().any(|c| c.feedback)
+    }
+
+    /// Whether another graph runs the same modules, of the same kinds, in the same
+    /// order: a voice struck again on such a graph carries on from where it is.
+    pub fn same_modules(&self, other: &Self) -> bool {
+        let same = |(ours, theirs): (&CompiledOp, &CompiledOp)| {
+            ours.module_id == theirs.module_id && ours.kind == theirs.kind
+        };
+        self.ops().len() == other.ops().len() && self.ops().iter().zip(other.ops()).all(same)
     }
 }
 
@@ -149,7 +246,7 @@ fn compile(graph: &Graph) -> CompiledGraph {
         }
     }
 
-    let node_key = |idx: usize| -> (u8, ModuleId) {
+    let node_key = |idx: usize| -> (Column, ModuleId) {
         let m = &modules[idx];
         (m.kind.column(), m.id)
     };
@@ -187,7 +284,7 @@ fn compile(graph: &Graph) -> CompiledGraph {
         slot_of_orig[orig_idx] = slot as u8;
     }
 
-    // Build compiled cables and group contiguously by destination slot.
+    // The cables, those that arrive at one module together.
     let mut compiled_cables: Vec<CompiledCable> = Vec::with_capacity(cables.len());
     for &(cable_idx, u, v) in &runs {
         let c = &cables[cable_idx];
@@ -233,21 +330,22 @@ fn compile(graph: &Graph) -> CompiledGraph {
             module_id: m.id,
             module_index: orig_idx as u8,
             kind,
-            column: kind.column(),
-            in_cable_start: start as u16,
-            in_cable_len: (cable_cursor - start) as u16,
+            arriving: (start as u8, (cable_cursor - start) as u8),
         });
     }
 
-    // Reverse BFS over InPort::In cables from `out_slot` to identify modules on the audio path.
+    let arriving = |slot: usize| {
+        let (start, len) = ops[slot].arriving;
+        &compiled_cables[usize::from(start)..usize::from(start) + usize::from(len)]
+    };
+
+    // What the sound goes through: back from the output along the cables into a signal
+    // input.
     let mut on_audio_chain = vec![false; n];
     on_audio_chain[usize::from(out_slot)] = true;
     let mut queue = vec![out_slot];
     while let Some(dst) = queue.pop() {
-        let op = &ops[usize::from(dst)];
-        let slice = &compiled_cables
-            [usize::from(op.in_cable_start)..usize::from(op.in_cable_start + op.in_cable_len)];
-        for c in slice {
+        for c in arriving(usize::from(dst)) {
             if c.to_port == InPort::In && !on_audio_chain[usize::from(c.from_slot)] {
                 on_audio_chain[usize::from(c.from_slot)] = true;
                 queue.push(c.from_slot);
@@ -261,8 +359,8 @@ fn compile(graph: &Graph) -> CompiledGraph {
             .is_some_and(|m| m.bypassed)
     };
 
-    // Lifetime envelopes: any active (non-bypassed) Env patching into Cv of a non-bypassed
-    // Vca or Out that sits on the audio path.
+    // The envelopes that decide when a voice is over: each one not passed by that opens
+    // an amplifier or the output the sound goes through, itself not passed by.
     let mut lifetime_envs: Vec<u8> = Vec::new();
     for c in &compiled_cables {
         let dst = usize::from(c.to_slot);
@@ -280,18 +378,15 @@ fn compile(graph: &Graph) -> CompiledGraph {
     }
     lifetime_envs.sort_unstable();
 
-    // Identify active audio-path VCAs (and Out) whose `Cv` inputs are non-empty and strictly
-    // driven by lifetime envelopes. Once those envelopes complete (and VCA bias is 0), upstream
-    // stateful modules behind them cannot emit audio to `Out` and must not trap voice retirement.
+    // Whether a module's level is opened by those envelopes and nothing else. Once they
+    // have finished, what is behind such a module is not heard and must not keep the
+    // voice alive.
     let slot_cv_strictly_lifetime = |slot: usize| -> bool {
         if slot_bypassed(slot) {
             return false;
         }
-        let op = &ops[slot];
-        let slice = &compiled_cables
-            [usize::from(op.in_cable_start)..usize::from(op.in_cable_start + op.in_cable_len)];
         let mut saw_cv = false;
-        for c in slice {
+        for c in arriving(slot) {
             if c.to_port == InPort::Cv {
                 if slot_bypassed(usize::from(c.from_slot)) {
                     continue;
@@ -343,10 +438,7 @@ fn compile(graph: &Graph) -> CompiledGraph {
                 env_gated_vcas.push(dst);
                 continue;
             }
-            let op = &ops[dst_idx];
-            let slice = &compiled_cables
-                [usize::from(op.in_cable_start)..usize::from(op.in_cable_start + op.in_cable_len)];
-            for c in slice {
+            for c in arriving(dst_idx) {
                 if c.to_port == InPort::In && !visited[usize::from(c.from_slot)] {
                     visited[usize::from(c.from_slot)] = true;
                     tail_queue.push(c.from_slot);
@@ -357,34 +449,49 @@ fn compile(graph: &Graph) -> CompiledGraph {
         post_gate_tail_slots.sort_unstable();
     }
 
-    let mut module_slot_by_id: Vec<(ModuleId, u8)> = ops
+    let mut slot_of: Vec<(ModuleId, u8)> = ops
         .iter()
         .enumerate()
         .map(|(slot, op)| (op.module_id, slot as u8))
         .collect();
-    module_slot_by_id.sort_unstable_by_key(|&(id, _)| id);
+    slot_of.sort_unstable_by_key(|&(id, _)| id);
 
-    let mut cable_index_by_id: Vec<(CableId, u8)> = compiled_cables
+    let mut index_of: Vec<(CableId, u8)> = compiled_cables
         .iter()
         .enumerate()
         .map(|(idx, c)| (c.cable_id, idx as u8))
         .collect();
-    cable_index_by_id.sort_unstable_by_key(|&(id, _)| id);
+    index_of.sort_unstable_by_key(|&(id, _)| id);
 
-    let column_layout: Box<[u8]> = ops.iter().map(|op| op.column).collect();
-
+    // What fills the places a graph does not take; none of it is read.
+    let (module, cable) = (ModuleId::FIRST, CableId::FIRST);
+    let spare_op = CompiledOp {
+        module_id: module,
+        module_index: 0,
+        kind: ModuleKindTag::Out,
+        arriving: (0, 0),
+    };
+    let spare_cable = CompiledCable {
+        cable_id: cable,
+        cable_index: 0,
+        from_slot: 0,
+        from_port: OutPort::Out,
+        to_slot: 0,
+        to_port: InPort::In,
+        amount: 0.0,
+        feedback: false,
+    };
     CompiledGraph {
-        ops: ops.into_boxed_slice(),
-        cables: compiled_cables.into_boxed_slice(),
-        module_slot_by_id: module_slot_by_id.into_boxed_slice(),
-        cable_index_by_id: cable_index_by_id.into_boxed_slice(),
+        ops: Inline::of(spare_op, ops),
+        cables: Inline::of(spare_cable, compiled_cables),
+        slot_of: Inline::of((module, 0), slot_of),
+        index_of: Inline::of((cable, 0), index_of),
         out_slot,
-        lifetime_envs: lifetime_envs.into_boxed_slice(),
+        lifetime_envs: Inline::of(0, lifetime_envs),
         out_env_gated,
-        env_gated_vcas: env_gated_vcas.into_boxed_slice(),
-        post_gate_tail_slots: post_gate_tail_slots.into_boxed_slice(),
-        sampler_slots: sampler_slots.into_boxed_slice(),
-        column_layout,
+        env_gated_vcas: Inline::of(0, env_gated_vcas),
+        post_gate_tail_slots: Inline::of(0, post_gate_tail_slots),
+        sampler_slots: Inline::of(0, sampler_slots),
     }
 }
 
@@ -417,7 +524,7 @@ mod tests {
             .unwrap();
         let compiled = |rack: &Instrument| {
             let graph = rack.zone(z!(1)).unwrap().graph().compile();
-            graph.cables[graph.cable_index_for_id(cable).unwrap()].amount
+            graph.cables()[graph.cable_index_for_id(cable).unwrap()].amount
         };
         assert_eq!(compiled(&rack), 0.75);
 

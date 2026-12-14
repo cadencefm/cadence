@@ -2,6 +2,7 @@ use super::*;
 
 mod addresses;
 mod controls;
+mod let_go;
 use crate::arrangement::item::{Item, Play, What};
 use crate::arrangement::lane::{self, Lane, LaneName, Launch};
 use crate::arrangement::section::{self, Instance, Section, SectionName, Setting};
@@ -338,6 +339,28 @@ fn a_harmony_is_a_degree_curve() {
 }
 
 #[test]
+fn a_harmony_is_a_node_that_is_there() {
+    // The song's, a section's and an instance's.
+    let harmonies: [fn(Option<NodeId>) -> Edit; 3] = [
+        |node| song::Edit::Harmony(node).into(),
+        |node| in_verse(Setting::Harmony(node)),
+        |node| in_first(Setting::Harmony(node)),
+    ];
+    let gone = id!(NodeId(9));
+    let take_away = || -> Edit { nodes::Edit::Remove(DEGREES).into() };
+    for harmony in harmonies {
+        assert_eq!(refused([harmony(Some(gone))]), Some(Refused::NoNode(gone)));
+        // The node a harmony names is not taken away from under it.
+        let named = harmony(Some(DEGREES));
+        assert_eq!(
+            refused([named.clone(), take_away()]),
+            Some(Refused::NoNode(DEGREES))
+        );
+        assert_eq!(refused([named, harmony(None), take_away()]), None);
+    }
+}
+
+#[test]
 fn everything_fits_inside_the_song() {
     let ends = |start| refused([write(SheetRef::Song, plays(2, start, NOTES))]);
     assert_eq!(ends(240), None);
@@ -631,6 +654,162 @@ fn a_node_with_no_name_is_kept_while_something_reads_it() {
         }),
     ];
     assert!(song.edited(edits).unwrap().nodes().contains(standing));
+}
+
+#[test]
+fn a_node_with_no_name_is_kept_by_each_thing_outside_the_graph_that_reads_it() {
+    let node = |number| NodeId::new(number).unwrap();
+    let (launched, harmony, verse_harmony, first_harmony) = (node(5), node(6), node(7), node(8));
+    let (share, cycle, followed) = (node(9), node(10), node(11));
+    let (verse_notes, first_notes) = (node(12), node(13));
+    let (rise, sweep) = (id!(ModulationId(1)), id!(EffectId(1)));
+    let (verse_item, first_item) = (ItemId::new(2).unwrap(), ItemId::new(3).unwrap());
+    let degrees = || curve(ValueUnit::Degrees, ValueMode::Hold, 4, 2.0);
+    let rhythm = || Body::Rhythm {
+        steps: vec![true, false, false, false],
+    };
+    let timing = song().song().timing;
+    let waiting_for = |launch: Boundary| -> Edit {
+        song::Edit::Timing(crate::timing::LiveTiming { launch, ..timing }).into()
+    };
+    let rising = Modulation {
+        id: rise,
+        name: name!("Rise"),
+        target: Address::Song(ConductorParam::Tempo).into(),
+        node: share,
+    };
+
+    let mut edits = vec![
+        add(unnamed(launched, notes(4))),
+        add(unnamed(harmony, degrees())),
+        add(unnamed(verse_harmony, degrees())),
+        add(unnamed(first_harmony, degrees())),
+        add(unnamed(
+            share,
+            curve(ValueUnit::Normalized, ValueMode::Hold, 4, 0.5),
+        )),
+        add(unnamed(cycle, rhythm())),
+        add(unnamed(followed, rhythm())),
+        add(unnamed(verse_notes, notes(4))),
+        add(unnamed(first_notes, notes(4))),
+        on_bass(lane::Edit::Launch(Launch::of(launched))),
+        song::Edit::Harmony(Some(harmony)).into(),
+        in_verse(Setting::Harmony(Some(verse_harmony))),
+        in_first(Setting::Harmony(Some(first_harmony))),
+        modulation::Edit::Add(rising).into(),
+        waiting_for(Boundary::Cycle { node: cycle }),
+        write(SheetRef::Section(VERSE), plays(2, 0, verse_notes)),
+        write(SheetRef::Instance(FIRST), plays(3, 16, first_notes)),
+    ];
+    edits.extend(following(sweep, followed));
+    let song = song().edited(edits).unwrap();
+
+    // Each node, and the change that has the one thing reading it let go: a launch
+    // slot, the harmony of the song, of a section and of an instance, a modulation,
+    // the launch that waits for it, a filter, and an item of a section and of an
+    // instance.
+    let let_go: [(NodeId, Edit); 9] = [
+        (launched, on_bass(lane::Edit::Unlaunch(launched))),
+        (harmony, song::Edit::Harmony(None).into()),
+        (verse_harmony, in_verse(Setting::Harmony(None))),
+        (first_harmony, in_first(Setting::Harmony(None))),
+        (share, modulation::Edit::Remove(rise).into()),
+        (cycle, waiting_for(timing.launch)),
+        (followed, mixer::Edit::RemoveEffect(sweep).into()),
+        (
+            verse_notes,
+            arrangement::Edit::RemoveItem(verse_item).into(),
+        ),
+        (
+            first_notes,
+            arrangement::Edit::RemoveItem(first_item).into(),
+        ),
+    ];
+    let read: Vec<_> = let_go.iter().map(|(node, _)| *node).collect();
+    let kept = |song: &Project| {
+        let kept = read.iter().filter(|node| song.nodes().contains(**node));
+        kept.copied().collect::<Vec<_>>()
+    };
+    assert_eq!(kept(&song), read);
+    for (node, edit) in let_go {
+        let without = song.edited([edit]).unwrap();
+        let others = read.iter().filter(|other| **other != node);
+        assert_eq!(
+            kept(&without),
+            others.copied().collect::<Vec<_>>(),
+            "{node:?}"
+        );
+    }
+}
+
+#[test]
+fn what_goes_with_a_node_takes_with_it_what_was_read_only_to_move_it() {
+    // An item plays the notes through a stage that lifts them; a modulation moves how
+    // far, by a curve nothing else reads.
+    let (lifted, depth) = (id!(NodeId(5)), id!(NodeId(6)));
+    let item = ItemId::new(2).unwrap();
+    let rising = Modulation {
+        id: id!(ModulationId(1)),
+        name: name!("Rise"),
+        target: Address::Node {
+            node: lifted,
+            param: crate::material::transform::NodeParam::Transpose,
+        }
+        .into(),
+        node: depth,
+    };
+    let lift = apply(Transform::Transpose { semitones: 0 }, NOTES);
+    let shape = curve(ValueUnit::Normalized, ValueMode::Hold, 4, 0.5);
+    let song = song().edited([
+        add(unnamed(lifted, lift)),
+        add(unnamed(depth, shape)),
+        write(SheetRef::Song, plays(2, 96, lifted)),
+        modulation::Edit::Add(rising).into(),
+    ]);
+    let song = song.unwrap();
+    assert!(song.nodes().contains(lifted) && song.nodes().contains(depth));
+    assert_eq!(
+        song.parts().reads().filter(|node| *node == depth).count(),
+        1
+    );
+
+    // With the item goes the stage, with the stage the modulation of its setting, and
+    // with the modulation the curve.
+    let without = song.edited([arrangement::Edit::RemoveItem(item).into()]);
+    let without = without.unwrap();
+    assert!(!without.nodes().contains(lifted));
+    assert!(!without.nodes().contains(depth));
+    assert_eq!(without.parts().driven().count(), 0);
+    assert_eq!(without.draft().finish().as_ref(), Ok(&without));
+}
+
+#[test]
+fn a_node_with_no_name_that_two_read_is_kept_until_the_last_lets_go() {
+    let shared = id!(NodeId(5));
+    let (second, third) = (ItemId::new(2).unwrap(), ItemId::new(3).unwrap());
+    let twice = [
+        add(unnamed(shared, notes(4))),
+        write(SheetRef::Song, plays(2, 96, shared)),
+        write(SheetRef::Song, plays(3, 128, shared)),
+    ];
+    let song = song().edited(twice).unwrap();
+    let once = song.edited([arrangement::Edit::RemoveItem(second).into()]);
+    let once = once.unwrap();
+    assert!(once.nodes().contains(shared));
+    let never = once.edited([arrangement::Edit::RemoveItem(third).into()]);
+    assert!(!never.unwrap().nodes().contains(shared));
+}
+
+#[test]
+fn a_node_whose_name_is_taken_away_is_kept_only_while_something_reads_it() {
+    let unname = |node: NodeId| -> Edit {
+        let edit = node::Edit::Rename(None);
+        nodes::Edit::Node { node, edit }.into()
+    };
+    // The song's item plays the notes, and nothing reads the rhythm.
+    let song = song().edited([unname(NOTES), unname(RHYTHM)]).unwrap();
+    assert_eq!(song.nodes().get(NOTES).map(Node::name), Some(None));
+    assert!(!song.nodes().contains(RHYTHM));
 }
 
 #[test]

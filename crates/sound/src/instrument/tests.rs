@@ -105,17 +105,15 @@ fn every_built_in_instrument_is_made_of_its_parts_and_runs_forward() {
             );
             let compiled = graph.compile();
             assert!(!compiled.has_feedback(), "{name} has no loop");
-            for c in compiled.cables.iter() {
+            for c in compiled.cables() {
                 assert!(c.from_slot < c.to_slot, "{name}: a cable runs forward");
             }
-            assert_eq!(compiled.cables.len(), graph.cables().len());
-            assert_eq!(compiled.column_layout.len(), compiled.ops.len());
-            for (slot, op) in compiled.ops.iter().enumerate() {
+            assert_eq!(compiled.cables().len(), graph.cables().len());
+            for (slot, op) in compiled.ops().iter().enumerate() {
                 assert_eq!(compiled.slot_for_module(op.module_id), Some(slot));
-                assert_eq!(compiled.column_layout[slot], op.kind.column());
             }
             assert_eq!(
-                compiled.ops[usize::from(compiled.out_slot)].module_id,
+                compiled.ops()[compiled.out_slot()].module_id,
                 graph.out().id
             );
         }
@@ -143,14 +141,14 @@ fn the_envelopes_that_open_the_way_out_decide_when_a_voice_is_over() {
     );
     // The amp envelope, and not the filter's.
     let compiled = synth.first().1.graph().compile();
-    assert_eq!(compiled.lifetime_envs.len(), 1);
+    assert_eq!(compiled.lifetime_envs().len(), 1);
     assert_eq!(
-        compiled.ops[usize::from(compiled.lifetime_envs[0])].module_id,
+        compiled.ops()[usize::from(compiled.lifetime_envs()[0])].module_id,
         m!(4)
     );
     // The kick's body and its click, and not its pitch envelope.
     let kick = Instrument::demo_kick();
-    assert_eq!(kick.first().1.graph().compile().lifetime_envs.len(), 2);
+    assert_eq!(kick.first().1.graph().compile().lifetime_envs().len(), 2);
 }
 
 #[test]
@@ -170,17 +168,17 @@ fn a_cable_that_closes_a_loop_carries_the_sample_before() {
     let compiled = graph.compile();
     assert_eq!(compiled, graph.compile());
     assert!(compiled.has_feedback());
-    assert_eq!(compiled.ops.len(), graph.modules().len());
+    assert_eq!(compiled.ops().len(), graph.modules().len());
 
-    let own = compiled.cables[compiled.cable_index_for_id(c!(12)).unwrap()];
+    let own = compiled.cables()[compiled.cable_index_for_id(c!(12)).unwrap()];
     assert!(own.feedback);
     assert_eq!(own.from_slot, own.to_slot);
 
     // One cable of the pair runs forward and the other closes the loop.
-    let there = compiled.cables[compiled.cable_index_for_id(c!(10)).unwrap()];
-    let back = compiled.cables[compiled.cable_index_for_id(c!(11)).unwrap()];
+    let there = compiled.cables()[compiled.cable_index_for_id(c!(10)).unwrap()];
+    let back = compiled.cables()[compiled.cable_index_for_id(c!(11)).unwrap()];
     assert_ne!(there.feedback, back.feedback);
-    for c in compiled.cables.iter() {
+    for c in compiled.cables() {
         assert_eq!(c.feedback, c.from_slot >= c.to_slot);
     }
 }
@@ -655,11 +653,11 @@ fn what_sounds_after_the_gate_closes_is_what_lies_past_the_gated_amplifiers() {
             Cable::new(c!(4), m!(3), m!(4), InPort::Cv, 1.0),
         ],
     );
-    assert!(out_gated.out_env_gated);
-    assert!(out_gated.env_gated_vcas.is_empty());
+    assert!(out_gated.out_env_gated());
+    assert!(out_gated.env_gated_vcas().is_empty());
     assert_eq!(
-        out_gated.post_gate_tail_slots.as_ref(),
-        &[out_gated.out_slot]
+        out_gated.post_gate_tail_slots(),
+        &[out_gated.out_slot() as u8]
     );
 
     // Two amplifiers in a row: the one nearest the output is the gate.
@@ -680,9 +678,9 @@ fn what_sounds_after_the_gate_closes_is_what_lies_past_the_gated_amplifiers() {
         ],
     );
     let last = chain.slot_for_module(m!(3)).unwrap() as u8;
-    assert!(!chain.out_env_gated);
-    assert_eq!(chain.env_gated_vcas.as_ref(), &[last]);
-    assert_eq!(chain.post_gate_tail_slots.as_ref(), &[chain.out_slot]);
+    assert!(!chain.out_env_gated());
+    assert_eq!(chain.env_gated_vcas(), &[last]);
+    assert_eq!(chain.post_gate_tail_slots(), &[chain.out_slot() as u8]);
 
     // A second way to the output that no amplifier gates keeps what feeds it sounding.
     let diamond = compiled(
@@ -703,10 +701,10 @@ fn what_sounds_after_the_gate_closes_is_what_lies_past_the_gated_amplifiers() {
             Cable::new(c!(6), m!(4), m!(6), InPort::In, 1.0),
         ],
     );
-    assert!(!diamond.out_env_gated);
+    assert!(!diamond.out_env_gated());
     for through in [m!(2), m!(4)] {
         let slot = diamond.slot_for_module(through).unwrap() as u8;
-        assert!(diamond.post_gate_tail_slots.contains(&slot));
+        assert!(diamond.post_gate_tail_slots().contains(&slot));
     }
 
     // An amplifier an LFO also opens is not closed by the envelope alone.
@@ -728,9 +726,9 @@ fn what_sounds_after_the_gate_closes_is_what_lies_past_the_gated_amplifiers() {
         ],
     );
     let resonator = mixed.slot_for_module(m!(2)).unwrap() as u8;
-    assert!(mixed.env_gated_vcas.is_empty());
-    assert!(!mixed.out_env_gated);
-    assert!(mixed.post_gate_tail_slots.contains(&resonator));
+    assert!(mixed.env_gated_vcas().is_empty());
+    assert!(!mixed.out_env_gated());
+    assert!(mixed.post_gate_tail_slots().contains(&resonator));
 
     // What comes after the gated amplifier still has a tail to settle.
     let crushed = compiled(
@@ -749,7 +747,7 @@ fn what_sounds_after_the_gate_closes_is_what_lies_past_the_gated_amplifiers() {
         ],
     );
     let lofi = crushed.slot_for_module(m!(4)).unwrap() as u8;
-    assert!(crushed.post_gate_tail_slots.contains(&lofi));
+    assert!(crushed.post_gate_tail_slots().contains(&lofi));
 }
 
 #[test]
@@ -829,16 +827,16 @@ fn a_bypassed_module_gates_nothing_and_a_solo_silences_the_rest() {
     );
 
     let before = rack.first().1.graph().compile();
-    assert_eq!(before.lifetime_envs.len(), 1);
-    assert_eq!(before.env_gated_vcas.len(), 1);
+    assert_eq!(before.lifetime_envs().len(), 1);
+    assert_eq!(before.env_gated_vcas().len(), 1);
     // With its amplifier passed by, the envelope no longer decides when a voice is over.
     assert_eq!(
         rack.change_zone(z!(1), |zone| zone.graph_mut().set_bypass(m!(3), true)),
         Some(Ok(()))
     );
     let after = rack.first().1.graph().compile();
-    assert!(after.env_gated_vcas.is_empty());
-    assert!(after.lifetime_envs.is_empty());
+    assert!(after.env_gated_vcas().is_empty());
+    assert!(after.lifetime_envs().is_empty());
 
     let mut kit = Instrument::default_synth_kit();
     let audible = |kit: &Instrument| {

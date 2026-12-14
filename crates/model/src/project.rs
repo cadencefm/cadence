@@ -616,20 +616,22 @@ pub struct Draft {
 
 impl Draft {
     /// The project this draft has become, when it is whole. A node with no name that
-    /// nothing reads is not kept, and nothing goes on moving its settings.
+    /// nothing reads is not kept, nothing goes on moving its settings, and what read
+    /// another node only to move them reads it no longer: all of it until nothing more
+    /// goes, so that a project is what finishing it again gives.
     pub fn finish(mut self) -> Result<Project, Refused> {
-        let held = self.held();
+        let mut held = self.held();
         loop {
             let outside: HashSet<NodeId> = self.parts().reads().collect();
             let dropped = self.nodes.drop_unread(&outside);
-            if dropped.is_empty() {
+            for node in &dropped {
+                self.arrangement.forget_node(*node);
+            }
+            let let_go = self.let_go(&mut held);
+            if dropped.is_empty() && !let_go {
                 break;
             }
-            for node in dropped {
-                self.arrangement.forget_node(node);
-            }
         }
-        self.let_go(held);
         Project::new(
             self.song,
             self.nodes.finish()?,
@@ -657,9 +659,9 @@ impl Draft {
     /// unbinds, a pin is lifted. What the draft is left as need not be a project: that
     /// is for [`Draft::finish`] to say.
     pub fn apply(&mut self, edit: Edit) -> Result<(), Refused> {
-        let held = self.held();
+        let mut held = self.held();
         self.change(edit)?;
-        self.let_go(held);
+        self.let_go(&mut held);
         Ok(())
     }
 
@@ -706,19 +708,21 @@ impl Draft {
             .collect()
     }
 
-    /// Has nothing move or hold those of `held` that are no longer there to move.
-    /// Something put on what was never there is left, to keep the draft from finishing.
-    fn let_go(&mut self, held: Vec<Target>) {
+    /// Has nothing move or hold those of `held` that are no longer there to move, leaves
+    /// in `held` those that are, and says whether anything was let go. Something put on
+    /// what was never there is left, to keep the draft from finishing.
+    fn let_go(&mut self, held: &mut Vec<Target>) -> bool {
         let parts = self.parts();
-        let gone = held
-            .into_iter()
-            .filter(|target| parts.drivable(*target).is_err());
-        let gone: Vec<_> = gone.collect();
-        for target in gone {
-            self.modulations.forget(target);
-            self.macros.forget(target);
-            self.arrangement.forget_pinned(target);
+        let (still, gone): (Vec<_>, Vec<_>) = held
+            .drain(..)
+            .partition(|target| parts.drivable(*target).is_ok());
+        *held = still;
+        for target in &gone {
+            self.modulations.forget(*target);
+            self.macros.forget(*target);
+            self.arrangement.forget_pinned(*target);
         }
+        !gone.is_empty()
     }
 }
 

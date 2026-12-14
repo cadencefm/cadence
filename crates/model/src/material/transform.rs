@@ -572,6 +572,58 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_is_nudged_by_its_own_fine_and_coarse_step() {
+        use cadence_notation::spec::Direction::{self, Down, Up};
+        use cadence_notation::spec::Stride::{self, Coarse, Fine};
+
+        /// The transform one nudge of a setting leaves.
+        fn nudged(
+            mut transform: Transform,
+            param: NodeParam,
+            direction: Direction,
+            stride: Stride,
+        ) -> Transform {
+            let value = transform.param(param).unwrap();
+            let next = param.spec().nudge(value, direction, stride);
+            transform.set_param(param, next).unwrap();
+            transform
+        }
+
+        let chance = |probability| Transform::Chance {
+            probability,
+            seed: 7,
+        };
+        let param = NodeParam::ChanceProb;
+        assert_eq!(nudged(chance(0.3), param, Up, Fine), chance(0.35));
+        assert_eq!(nudged(chance(0.3), param, Down, Coarse), chance(0.15));
+
+        let swing = |amount| Transform::Swing { amount };
+        let param = NodeParam::SwingAmount;
+        assert_eq!(nudged(swing(0.18), param, Up, Fine), swing(0.19));
+        assert_eq!(nudged(swing(0.0), param, Up, Coarse), swing(0.05));
+
+        let velocity = |scale| Transform::Velocity { scale };
+        let param = NodeParam::Velocity;
+        assert_eq!(nudged(velocity(1.0), param, Up, Fine), velocity(1.05));
+        assert_eq!(nudged(velocity(1.0), param, Up, Coarse), velocity(1.2));
+
+        let transpose = |semitones| Transform::Transpose { semitones };
+        let param = NodeParam::Transpose;
+        assert_eq!(nudged(transpose(0), param, Up, Fine), transpose(1));
+        assert_eq!(nudged(transpose(0), param, Up, Coarse), transpose(12));
+
+        let faster = |num| Transform::TimeScale { num, den: 1 };
+        let param = NodeParam::TimeNum;
+        assert_eq!(nudged(faster(2), param, Up, Fine), faster(3));
+        assert_eq!(nudged(faster(2), param, Up, Coarse), faster(6));
+
+        let shift = |steps| Transform::Shift { steps };
+        let param = NodeParam::ShiftSteps;
+        assert_eq!(nudged(shift(0), param, Down, Fine), shift(-1));
+        assert_eq!(nudged(shift(0), param, Down, Coarse), shift(-4));
+    }
+
+    #[test]
     fn a_fold_window_keeps_an_octave_between_its_ends() {
         let mut fold = Transform::RangeFold {
             low_midi: 36,
