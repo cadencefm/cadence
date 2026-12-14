@@ -3,7 +3,7 @@
 //! over sixty-four bars from step 0 and from step 1,024.
 
 use cadence_eval::played::Played;
-use cadence_eval::walk::Unread;
+use cadence_eval::song::Uncompiled;
 use cadence_eval::window::{Origin, Passage, Window};
 use cadence_model::project::Project;
 use cadence_playback::timeline::Segment;
@@ -17,17 +17,16 @@ const FROM: [u64; 2] = [0, 1024];
 /// Where each note of a window came from: the transport step, the rack, the lane, the
 /// item, the node, the step of the node it was read at, and whether it is one of the
 /// item's own notes. Nothing is 0.
-fn origins(out: &mut String, name: &str, window: &Window<'_>) {
+fn origins(out: &mut String, name: &str, window: &Window<'_>) -> Result<(), Uncompiled> {
     let mut origins = Vec::new();
-    let sounded = window.sounded(|origin: Origin, played: Played| {
+    window.sounded(|origin: Origin, played: Played| {
         let lane = origin.lane.map_or(0, |lane| lane.get());
         let item = origin.item.map_or(0, |item| item.get());
         let from = (origin.rack.get(), lane, item);
         let read = (origin.node.get(), played.node_step, played.exception);
         origins.push((origin.step, from, read));
-        Ok::<(), Unread>(())
-    });
-    sounded.expect("the window reads");
+        Ok::<(), Uncompiled>(())
+    })?;
     origins.sort_unstable();
     for (step, (rack, lane, item), (node, time, own)) in origins {
         writeln!(
@@ -36,9 +35,15 @@ fn origins(out: &mut String, name: &str, window: &Window<'_>) {
         )
         .unwrap();
     }
+    Ok(())
 }
 
-pub fn windows(out: &mut String, project: &Project, flags: &LiveFlags, grooves: &GrooveBank) {
+pub fn windows(
+    out: &mut String,
+    project: &Project,
+    flags: &LiveFlags,
+    grooves: &GrooveBank,
+) -> Result<(), Uncompiled> {
     let song = project.parts();
     let now = Passage {
         song,
@@ -57,8 +62,9 @@ pub fn windows(out: &mut String, project: &Project, flags: &LiveFlags, grooves: 
             grooves,
         };
         let name = format!("live@{from}");
-        let compiled = window.compile().expect("the window compiles");
+        let compiled = window.compile()?;
         crate::score(out, &name, &compiled);
-        origins(out, &name, &window);
+        origins(out, &name, &window)?;
     }
+    Ok(())
 }

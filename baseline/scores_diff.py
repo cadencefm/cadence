@@ -5,10 +5,11 @@
 
 The golden directory holds one table per song (`.tsv` or `.tsv.gz`), and the now
 directory the tables `baseline/tools/scores_now` wrote. Each table is one fact a
-line; the two are compared as sets of lines, window by window, for the windows
-the now table holds. Every line on one side only has to fall under one of the
-declared differences below. One that falls under none is printed and the exit
-status is 1.
+line; the two are compared line for line, a line as many times as it is there,
+window by window, for the windows the now table holds. Every line on one side
+only has to fall under one of the declared differences below. One that falls
+under none is printed and the exit status is 1. A golden window or table that
+nothing was written for is named as not compared.
 """
 import collections
 import gzip
@@ -57,6 +58,7 @@ def main():
             continue
         now = lines(now_path)
         windows = {line.split("\t", 1)[0] for line in now}
+        unwritten = {line.split("\t", 1)[0] for line in golden} - windows
         golden = [line for line in golden if line.split("\t", 1)[0] in windows]
         left = collections.Counter(golden)
         right = collections.Counter(now)
@@ -79,9 +81,16 @@ def main():
         )
         for reason, count in sorted(counts.items()):
             print(f"    {count:6d}  {reason}")
+        if unwritten:
+            print(f"    not compared: windows {sorted(unwritten)}")
         for side, line in loose[:40]:
             print(f"    {side:>6}: {line[:200]}")
         undeclared += len(loose)
+    written = {path.name.removesuffix(".tsv") for path in now_dir.glob("*.tsv")}
+    for golden_path in sorted(golden_dir.iterdir()):
+        name = golden_path.name.removesuffix(".gz").removesuffix(".tsv")
+        if name not in written:
+            print(f"{name}: not compared, no table was written for it")
     sys.exit(1 if undeclared else 0)
 
 

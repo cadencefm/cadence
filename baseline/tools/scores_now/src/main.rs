@@ -6,10 +6,18 @@
 //!
 //! One file per song. A line is the window it belongs to, the kind of fact, then its
 //! fields, separated by tabs. Racks are named by identity and parameters by name.
+//!
+//! The songs are the one a session starts with and the committed projects, which are
+//! read by [`old_project`]. Beside each project's table goes `<name>.left-out.txt`:
+//! what its file holds that the project made of it does not.
+
+mod live;
+mod old_project;
 
 use cadence_dsp::env::CompiledFilterPattern;
 use cadence_eval::played::Played;
-use cadence_eval::walk::{Unread, Walk};
+use cadence_eval::song::Uncompiled;
+use cadence_eval::walk::Walk;
 use cadence_model::project::Project;
 use cadence_playback::score::{Score, Span};
 use cadence_playback::sound::{MixerTarget, Sound};
@@ -18,9 +26,26 @@ use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::instrument::FrameValue;
 use cadence_sound::mixer::{LiveFlags, MixerParam, StripRef};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-mod live;
+const PROJECTS: [&str; 12] = [
+    "examples/demo",
+    "examples/drum-machines",
+    "examples/fivefold-live",
+    "examples/glass-cathedral",
+    "examples/iron-circuit",
+    "examples/material-lab",
+    "examples/meridian",
+    "examples/midnight-pulse",
+    "examples/shared-ground",
+    "factory-sources/edm-kit",
+    "factory-sources/tr-808",
+    "factory-sources/tr-909",
+];
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
 
 fn strip(strip: StripRef) -> String {
     match strip {
@@ -254,17 +279,21 @@ fn score(out: &mut String, window: &str, score: &Score) {
 /// Where each note of the song came from: the song step, the rack, the lane, the item,
 /// the item's node, the step of the node it was read at, and whether it is one of the
 /// item's own notes.
-fn origins(out: &mut String, window: &str, walk: &mut Walk<'_>, flags: &LiveFlags) {
+fn origins(
+    out: &mut String,
+    window: &str,
+    walk: &mut Walk<'_>,
+    flags: &LiveFlags,
+) -> Result<(), Uncompiled> {
     let mut origins = Vec::new();
-    let sung = walk.sung(flags, |lane, shown, song_step, played: Played| {
+    walk.sung(flags, |lane, shown, song_step, played: Played| {
         let item = shown.laid.item();
         let node = item.play().map(|play| play.node.get());
         let from = (lane.rack.get(), lane.id.get(), item.id().get());
         let read = (node.unwrap_or(0), played.node_step, played.exception);
         origins.push((song_step, from, read));
-        Ok::<(), Unread>(())
-    });
-    sung.expect("the song reads");
+        Ok::<(), Uncompiled>(())
+    })?;
     origins.sort_unstable();
     for (step, (rack, lane, item), (node, time, own)) in origins {
         writeln!(
@@ -273,25 +302,107 @@ fn origins(out: &mut String, window: &str, walk: &mut Walk<'_>, flags: &LiveFlag
         )
         .unwrap();
     }
+    Ok(())
 }
 
-fn song(project: &Project, flags: &LiveFlags, grooves: &GrooveBank) -> String {
+fn song(project: &Project, flags: &LiveFlags, grooves: &GrooveBank) -> Result<String, Uncompiled> {
     let mut out = String::new();
     let mut walk = Walk::new(project.parts(), grooves);
-    let compiled = walk.song(flags).expect("the song compiles");
+    let compiled = walk.song(flags)?;
     score(&mut out, "song", &compiled);
-    origins(&mut out, "song", &mut walk, compiled.sound().flags());
-    live::windows(&mut out, project, flags, grooves);
-    out
+    origins(&mut out, "song", &mut walk, compiled.sound().flags())?;
+    live::windows(&mut out, project, flags, grooves)?;
+    Ok(out)
+}
+
+/// How much of each kind of thing a project holds, to set beside what its file holds.
+fn census(project: &Project) -> String {
+    let (mixer, arrangement) = (project.mixer(), project.arrangement());
+    let instruments = || mixer.racks().iter().filter_map(|rack| rack.instrument());
+    let zones = || instruments().flat_map(|instrument| instrument.zones());
+    let modules: usize = zones().map(|(_, zone)| zone.graph().modules().len()).sum();
+    let cables: usize = zones().map(|(_, zone)| zone.graph().cables().len()).sum();
+    let pins: usize = instruments().map(|held| held.panel_pins().len()).sum();
+    let effects: usize = mixer.strips().map(|(_, strip)| strip.chain().len()).sum();
+    let sends: usize = mixer.racks().iter().map(|rack| rack.sends().len()).sum();
+    let routed = mixer
+        .racks()
+        .iter()
+        .filter(|rack| !rack.output().is_master());
+    let launches: usize = arrangement
+        .lanes()
+        .iter()
+        .map(|lane| lane.launch.len())
+        .sum();
+    let bound: usize = project
+        .macros()
+        .iter()
+        .map(|(_, held)| held.bindings().len())
+        .sum();
+    let held = arrangement
+        .settings()
+        .map(|(_, set)| set.pins.iter().count());
+    let counts = [
+        ("nodes", project.nodes().len()),
+        ("racks", mixer.racks().len()),
+        ("instruments", instruments().count()),
+        ("zones", zones().count()),
+        ("modules", modules),
+        ("cables", cables),
+        ("panel pins", pins),
+        ("effects", effects),
+        ("sends", sends),
+        ("outputs to a rack", routed.count()),
+        ("ducks", mixer.ducks().len()),
+        ("lanes", arrangement.lanes().len()),
+        ("launches", launches),
+        ("sections", arrangement.sections().len()),
+        ("instances", arrangement.instances().len()),
+        ("items", arrangement.items().count()),
+        ("modulations", project.modulations().len()),
+        ("macros", project.macros().iter().count()),
+        ("bindings", bound),
+        ("section pins", held.sum()),
+    ];
+    let counts: Vec<String> = counts.iter().map(|(of, n)| format!("{n} {of}")).collect();
+    counts.join(", ")
 }
 
 fn main() {
     let dir = std::env::args().nth(1).expect("a directory to write to");
-    let grooves = GrooveBank::empty();
-    let songs = [("built-in-sketch", Project::sketch(), LiveFlags::default())];
-    for (name, project, flags) in songs {
-        let out = song(&project, &flags, &grooves);
-        std::fs::write(Path::new(&dir).join(format!("{name}.tsv")), out)
-            .expect("the table is written");
+    let write = |name: String, out: String| {
+        std::fs::write(Path::new(&dir).join(name), out).expect("the file is written");
+    };
+    let root = root();
+    let grooves = old_project::grooves(&root.join("presets/filter_grooves.json"));
+    let grooves = grooves.expect("the groove bank reads");
+
+    let sketch = song(&Project::sketch(), &LiveFlags::default(), &grooves);
+    write(
+        "built-in-sketch.tsv".into(),
+        sketch.expect("the sketch compiles"),
+    );
+
+    for name in PROJECTS {
+        let table = name.replace('/', "-");
+        let read = match old_project::read(&root.join(name).join("project.json")) {
+            Ok(read) => read,
+            Err(why) => {
+                eprintln!("{name}: not read: {why}");
+                continue;
+            }
+        };
+        let left_out: String = read
+            .left_out
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect();
+        write(format!("{table}.left-out.txt"), left_out);
+        eprintln!("{name}: read, {} left out", read.left_out.len());
+        eprintln!("{name}: holds {}", census(&read.project));
+        match song(&read.project, &read.flags, &grooves) {
+            Ok(out) => write(format!("{table}.tsv"), out),
+            Err(why) => eprintln!("{name}: not compiled: {why:?}"),
+        }
     }
 }

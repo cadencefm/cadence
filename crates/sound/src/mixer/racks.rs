@@ -468,7 +468,7 @@ impl Mixer {
     }
 
     /// Sets the parameter at `param` to a value its specification accepts.
-    /// Raising a send that was never raised makes it.
+    /// Setting a send that was never raised raises it, at whatever level, none included.
     pub fn set_param(&mut self, param: MixerParam, value: f32) -> Result<(), ParamError> {
         const ABSENT: ParamError = ParamError::Absent;
         match param {
