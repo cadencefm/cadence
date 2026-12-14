@@ -1,0 +1,819 @@
+//! Notes read a step at a time: the notes a node is written with, and what each stage
+//! that notes pass does to them.
+
+use crate::clock::{self, late, Landed, EDGE};
+use crate::draw::{draw, ARP_SEED};
+use crate::stream::{swung, Hit, Struck};
+use crate::walk::{remembered, Place, Seat, Stage, Unread, Walk};
+use cadence_dsp::math::sanitize_unit;
+use cadence_id::NodeId;
+use cadence_model::material::node::Body;
+use cadence_model::material::transform::{ArpMode, NodeParam, Transform};
+use cadence_music::key::Key;
+use cadence_music::note::{Note, NoteGate, Offset, Tone, Tones, Velocity};
+use cadence_music::pitch::{Degree, Pitch};
+use cadence_notation::note::MidiNote;
+
+/// The least of a step a retriggered note's strikes are spread over.
+const SHORTEST_SPREAD: f32 = 1e-4;
+/// The softest a shaped note is played: a curve at nothing still sounds.
+const SOFTEST_SHAPED: f32 = 0.01;
+/// The least of its gate a shaped note keeps, and how many times its gate a curve at
+/// its top gives it.
+const SHAPED_GATE: (f32, f32) = (0.05, 2.0);
+/// How much softer each strike of a ratchet is than the one before, the softest the
+/// last may get as a share of the first, and the softest any is played.
+const RATCHET_FALL: (f32, f32, f32) = (0.05, 0.5, 0.05);
+/// The share of its tick an arpeggio's note is held, and the shortest and longest that
+/// may come to in steps.
+const ARP_GATE: (f32, f32, f32) = (0.72, 0.08, 2.0);
+
+/// A note as it sounds in one step: when in the step, its tones, and what it has been
+/// given on the way.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sounding<'a> {
+    pub offset: Offset,
+    pub tones: Tones,
+    /// The key its degrees are read in: the key of the step it was written at, wherever
+    /// a stage has moved it since.
+    pub key: &'a Key,
+    /// Each control stage it has passed, with where along its dial the stage holds the
+    /// control for this note.
+    pub locks: Vec<(NodeId, f32)>,
+}
+
+impl<'a> Sounding<'a> {
+    fn new(offset: Offset, tones: Tones, place: &Place<'a>) -> Self {
+        Self {
+            offset,
+            tones,
+            key: place.scope.key(),
+            locks: Vec::new(),
+        }
+    }
+
+    /// When it is struck, counted in steps of the node it was read from at `step`.
+    fn time(&self, step: i64) -> f64 {
+        step as f64 + f64::from(self.offset.get())
+    }
+
+    /// The same with each tone changed. A tone's pitch is read in the note's key.
+    pub(crate) fn retoned(mut self, change: impl Fn(Tone, &Key) -> Tone) -> Self {
+        let key = self.key;
+        self.tones = self.tones.map(|tone| change(tone, key));
+        self
+    }
+
+    /// The note each tone sounds.
+    pub fn sounded(&self) -> Tones<MidiNote> {
+        self.tones
+            .map(|tone| tone.pitched(self.key.note(tone.pitch)))
+    }
+}
+
+/// What written notes strike in a step: each on the passes its condition gives it, as
+/// often as its chance allows, moved by the harmony of the place, and struck as many
+/// times as it retriggers. `pass` is how many times their node has come round, and with
+/// none every note sounds whatever its condition. `source` and `step` are what a chance
+/// is drawn for.
+pub(crate) fn struck<'a>(
+    notes: &[Note],
+    source: NodeId,
+    step: i64,
+    pass: Option<i64>,
+    place: &Place<'a>,
+) -> Vec<Sounding<'a>> {
+    let mut sounding = Vec::with_capacity(notes.len());
+    for (index, note) in notes.iter().enumerate() {
+        if pass.is_some_and(|pass| !note.condition.sounds_on(pass)) {
+            continue;
+        }
+        let share = note.probability.get();
+        if share < 1.0 && (share <= 0.0 || draw(0, source, step, index as u32) >= share) {
+            continue;
+        }
+        let harmony = place.harmony;
+        let tones = note
+            .tones
+            .map(|tone| tone.pitched(tone.pitch.shifted(harmony)));
+        let count = note.retrigger.count();
+        if count <= 1 {
+            sounding.push(Sounding::new(note.offset, tones, place));
+            continue;
+        }
+        let from = note.offset.get();
+        let mut later = notes[index + 1..].iter().map(|other| other.offset.get());
+        let until = later
+            .find(|&other| other > from + EDGE as f32)
+            .unwrap_or(1.0);
+        let apart = (until - from).max(SHORTEST_SPREAD) / f32::from(count);
+        let tones = tones.map(|tone| Tone {
+            gate: NoteGate::clamped(tone.gate.as_f32() / f32::from(count)),
+            ..tone
+        });
+        for strike in 0..count {
+            let offset = Offset::clamped(from + f32::from(strike) * apart);
+            sounding.push(Sounding::new(offset, tones, place));
+        }
+    }
+    sounding
+}
+
+/// A note struck `count` times evenly over a step, each strike softer than the last
+/// and a `count`-th as long. Each comes with where it lands.
+fn ratcheted<'s, 'a: 's>(
+    note: &'s Sounding<'a>,
+    count: u8,
+) -> impl Iterator<Item = (Landed, Sounding<'a>)> + 's {
+    let (fall, least, softest) = RATCHET_FALL;
+    (0..count).map(move |strike| {
+        let landed = late(note.offset, f64::from(strike) / f64::from(count));
+        let level = (1.0 - fall * f32::from(strike)).max(least);
+        let struck = note.clone().retoned(|tone, _| Tone {
+            velocity: Velocity::clamped((tone.velocity.as_f32() * level).max(softest)),
+            gate: tone.gate.scaled(1.0 / f32::from(count)),
+            ..tone
+        });
+        (landed, struck)
+    })
+}
+
+/// A tone an arpeggio finds held, with the note it sounds and what its note carried.
+struct Held<'a> {
+    sounds: MidiNote,
+    tone: Tone,
+    key: &'a Key,
+    locks: Vec<(NodeId, f32)>,
+}
+
+/// Which of `held` tones an arpeggio plays at a tick.
+fn arp_turn(mode: ArpMode, stage: NodeId, tick: i64, held: usize) -> usize {
+    let round = |length: usize| tick.rem_euclid(length.max(1) as i64) as usize;
+    match mode {
+        ArpMode::Up => round(held),
+        ArpMode::Down => held - 1 - round(held),
+        ArpMode::UpDown if held <= 1 => 0,
+        ArpMode::UpDown => {
+            let there_and_back = 2 * held - 2;
+            let at = round(there_and_back);
+            at.min(there_and_back - at)
+        }
+        ArpMode::Random => {
+            let drawn = draw(ARP_SEED, stage, tick, 0);
+            ((drawn * held as f32) as usize).min(held - 1)
+        }
+    }
+}
+
+impl<'a> Struck<'a> for Sounding<'a> {
+    fn offset(&self) -> Offset {
+        self.offset
+    }
+
+    fn at(self, offset: Offset) -> Self {
+        Self { offset, ..self }
+    }
+
+    fn squeezed(self, rate: f32) -> Self {
+        self.retoned(|tone, _| Tone {
+            gate: NoteGate::clamped(tone.gate.as_f32() / rate),
+            ..tone
+        })
+    }
+
+    fn recalled(walk: &Walk<'a>, id: NodeId, step: i64, seat: &Seat<'a>) -> Option<Vec<Self>> {
+        walk.notes.get(&remembered(id, step, seat)).cloned()
+    }
+
+    fn kept(read: &[Self], walk: &mut Walk<'a>, id: NodeId, step: i64, seat: &Seat<'a>) {
+        walk.notes.insert(remembered(id, step, seat), read.to_vec());
+    }
+
+    fn written(
+        walk: &mut Walk<'a>,
+        id: NodeId,
+        body: &'a Body,
+        step: i64,
+        seat: &Seat<'a>,
+        depth: usize,
+    ) -> Result<Vec<Self>, Unread> {
+        match body {
+            Body::Notes {
+                length_steps,
+                written,
+            } => {
+                let length = u64::from((*length_steps).max(1));
+                let within = step.rem_euclid(length as i64) as u32;
+                let notes = written.at(within).unwrap_or(&[]);
+                let pass = clock::pass(step, length);
+                Ok(struck(notes, id, step, Some(pass), &seat.place))
+            }
+            Body::Variation { base, changes } => {
+                let period = walk.resolved(*base, &seat.place)?.period;
+                let within = step.rem_euclid(period.max(1) as i64) as u32;
+                match changes.at(within) {
+                    Some(notes) => {
+                        let pass = clock::pass(step, period);
+                        Ok(struck(notes, id, step, Some(pass), &seat.place))
+                    }
+                    None => walk.read(*base, step, seat, depth),
+                }
+            }
+            Body::Rhythm { .. }
+            | Body::Values { .. }
+            | Body::SeededValues { .. }
+            | Body::Euclidean { .. }
+            | Body::Apply { .. } => Err(Unread::Kind(id)),
+        }
+    }
+
+    fn staged(
+        walk: &mut Walk<'a>,
+        stage: Stage<'a>,
+        step: i64,
+        seat: &Seat<'a>,
+        depth: usize,
+    ) -> Result<Vec<Self>, Unread> {
+        let Stage { id, main, .. } = stage;
+        let input = |walk: &mut Walk<'a>, step: i64, seat: &Seat<'a>| {
+            walk.read::<Vec<Self>>(main, step, seat, depth)
+        };
+        match stage.transform {
+            Transform::Follow => {
+                let curve = stage.side(0)?;
+                let mut notes = input(walk, step, seat)?;
+                for note in &mut notes {
+                    let read: f32 = walk.read(curve, note.time(step), seat, depth)?;
+                    let degrees = read.round() as i32;
+                    note.tones = note
+                        .tones
+                        .map(|tone| tone.pitched(tone.pitch.shifted(degrees)));
+                }
+                Ok(notes)
+            }
+            Transform::Mask => {
+                let gate: Vec<Hit> = walk.read(stage.side(0)?, step, seat, depth)?;
+                if gate.is_empty() {
+                    return Ok(Vec::new());
+                }
+                input(walk, step, seat)
+            }
+            Transform::Transpose { .. } => {
+                let semitones = walk.setting(id, NodeParam::Transpose, seat).round() as i32;
+                let notes = input(walk, step, seat)?;
+                let moved = |note: Self| {
+                    note.retoned(|tone, key| tone.pitched(key.transposed(tone.pitch, semitones)))
+                };
+                Ok(notes.into_iter().map(moved).collect())
+            }
+            Transform::Velocity { .. } => {
+                let scale = walk.setting(id, NodeParam::Velocity, seat);
+                let notes = input(walk, step, seat)?;
+                let scaled = |note: Self| {
+                    note.retoned(|tone, _| Tone {
+                        velocity: tone.velocity.scaled(scale),
+                        ..tone
+                    })
+                };
+                Ok(notes.into_iter().map(scaled).collect())
+            }
+            Transform::Shape => {
+                let (level, length) = (stage.side(0)?, stage.sides.get(1).copied());
+                let (least, reach) = SHAPED_GATE;
+                let mut notes = input(walk, step, seat)?;
+                for note in &mut notes {
+                    let time = note.time(step);
+                    let level: f32 = walk.read(level, time, seat, depth)?;
+                    let level = level.clamp(0.0, 1.0);
+                    let length = match length {
+                        Some(length) => Some(walk.read::<f32>(length, time, seat, depth)?),
+                        None => None,
+                    };
+                    note.tones = note.tones.map(|tone| Tone {
+                        velocity: Velocity::clamped(
+                            (tone.velocity.as_f32() * level).max(SOFTEST_SHAPED),
+                        ),
+                        gate: length.map_or(tone.gate, |length| {
+                            tone.gate.scaled(length.clamp(least, 1.0) * reach)
+                        }),
+                        ..tone
+                    });
+                }
+                Ok(notes)
+            }
+            Transform::Control { .. } => {
+                let curve = stage.side(0)?;
+                let mut notes = input(walk, step, seat)?;
+                for note in &mut notes {
+                    let along: f32 = walk.read(curve, note.time(step), seat, depth)?;
+                    note.locks.push((id, sanitize_unit(along)));
+                }
+                Ok(notes)
+            }
+            Transform::NotesFromValues { .. } => {
+                let hits: Vec<Hit> = walk.read(stage.side(0)?, step, seat, depth)?;
+                let up = walk.setting(id, NodeParam::DegreeOffset, seat).round() as i32;
+                let velocity = Velocity::clamped(walk.setting(id, NodeParam::NotesVel, seat));
+                let gate = NoteGate::clamped(walk.setting(id, NodeParam::NotesGate, seat));
+                let place = seat.place;
+                let mut notes = Vec::with_capacity(hits.len());
+                for hit in hits {
+                    let time = step as f64 + f64::from(hit.offset.get());
+                    let read: f32 = walk.read(main, time, seat, depth)?;
+                    // A curve of degrees counts from nothing at the root, and the root
+                    // is the first degree.
+                    let degree = Degree::nearest(read.round() as i32 + up + 1);
+                    let tone = Tone {
+                        pitch: Pitch::Degree(degree).shifted(place.harmony),
+                        velocity,
+                        gate,
+                    };
+                    notes.push(Sounding::new(hit.offset, Tones::one(tone), &place));
+                }
+                Ok(notes)
+            }
+            Transform::Swing { .. } => {
+                let odd = step.rem_euclid(2) == 1;
+                let now = input(walk, step, seat)?;
+                let by = f64::from(walk.setting(id, NodeParam::SwingAmount, seat));
+                let before = match walk.before(seat).filter(|_| !odd) {
+                    Some(before) => {
+                        let by = f64::from(walk.setting(id, NodeParam::SwingAmount, &before));
+                        Some((input(walk, step - 1, &before)?, by))
+                    }
+                    None => None,
+                };
+                Ok(swung(odd, now, by, before))
+            }
+            Transform::Ratchet { .. } => {
+                let count = |walk: &mut Walk<'a>, seat: &Seat<'a>| {
+                    walk.setting(id, NodeParam::RatchetCount, seat).round() as u8
+                };
+                let mut notes = Vec::new();
+                if let Some(before) = walk.before(seat) {
+                    let count = count(walk, &before);
+                    let carried = input(walk, step - 1, &before)?;
+                    for note in carried.iter().filter(|_| count > 1) {
+                        notes.extend(ratcheted(note, count).filter_map(|struck| match struck {
+                            (Landed::Next(offset), struck) => Some(struck.at(offset)),
+                            (Landed::Here(_), _) => None,
+                        }));
+                    }
+                }
+                let count = count(walk, seat);
+                let now = input(walk, step, seat)?;
+                if count <= 1 {
+                    notes.extend(now);
+                    return Ok(notes);
+                }
+                for note in &now {
+                    notes.extend(ratcheted(note, count).filter_map(|struck| match struck {
+                        (Landed::Here(offset), struck) => Some(struck.at(offset)),
+                        (Landed::Next(_), _) => None,
+                    }));
+                }
+                Ok(notes)
+            }
+            Transform::Arp { mode, .. } => {
+                // A tone is held while its gate lasts, so every step a gate could reach
+                // back from is read for what is still sounding.
+                let period = walk.resolved(main, &seat.place)?.period;
+                let reach = (period as i64).min(NoteGate::MAX.as_f32() as i64 + 1);
+                let mut held: Vec<Held<'a>> = Vec::new();
+                for back in 0..reach {
+                    for note in input(walk, step - back, seat)? {
+                        for &tone in note.tones.iter() {
+                            let lasts = note.offset.get() + tone.gate.as_f32();
+                            if back == 0 || lasts > back as f32 {
+                                held.push(Held {
+                                    sounds: note.key.note(tone.pitch),
+                                    tone,
+                                    key: note.key,
+                                    locks: note.locks.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+                if held.is_empty() {
+                    return Ok(Vec::new());
+                }
+                held.sort_by_key(|held| held.sounds);
+                held.dedup_by_key(|held| held.sounds);
+                let rate = walk.setting(id, NodeParam::ArpRate, seat).round().max(1.0) as u8;
+                let tick_length = 1.0 / f32::from(rate);
+                let (share, shortest, longest) = ARP_GATE;
+                let gate = NoteGate::clamped((share * tick_length).clamp(shortest, longest));
+                let notes = (0..rate).map(|tick| {
+                    let turn = step * i64::from(rate) + i64::from(tick);
+                    let held = &held[arp_turn(*mode, id, turn, held.len())];
+                    Sounding {
+                        offset: Offset::clamped(f32::from(tick) * tick_length),
+                        tones: Tones::one(Tone { gate, ..held.tone }),
+                        key: held.key,
+                        locks: held.locks.clone(),
+                    }
+                });
+                Ok(notes.collect())
+            }
+            Transform::RangeFold { .. } => {
+                let low = walk.setting(id, NodeParam::RangeLow, seat).round() as i32;
+                let high = walk.setting(id, NodeParam::RangeHigh, seat).round() as i32;
+                let (low, high) = (low.min(high), low.max(high));
+                let fold = |note: MidiNote| {
+                    let mut number = i32::from(note.get());
+                    while number < low {
+                        number += 12;
+                    }
+                    while number > high {
+                        number -= 12;
+                    }
+                    MidiNote::nearest(number.clamp(low, high))
+                };
+                let notes = input(walk, step, seat)?;
+                let folded = |note: Self| {
+                    note.retoned(|tone, key| match tone.pitch {
+                        Pitch::Degree(_) => {
+                            let folded = fold(key.note(tone.pitch));
+                            tone.pitched(Pitch::Degree(key.spell(folded)))
+                        }
+                        Pitch::Midi(_) => tone,
+                    })
+                };
+                Ok(notes.into_iter().map(folded).collect())
+            }
+            Transform::Chance { .. }
+            | Transform::Stack
+            | Transform::TimeScale { .. }
+            | Transform::Shift { .. }
+            | Transform::Reverse
+            | Transform::Every { .. }
+            | Transform::Concat => Err(Unread::Kind(id)),
+        }
+    }
+}
+
+impl<'a> Walk<'a> {
+    /// The notes a node sounds in one of its steps, in a seat.
+    pub fn notes(
+        &mut self,
+        node: NodeId,
+        step: i64,
+        seat: &Seat<'a>,
+    ) -> Result<Vec<Sounding<'a>>, Unread> {
+        self.read(node, step, seat, 0)
+    }
+
+    /// Forgets the notes read so far. Nothing read after is changed by it.
+    pub fn forget(&mut self) {
+        self.notes.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::{at, degree, fixed, held_for, n, notes, rhythm, song, stage};
+    use cadence_model::material::kind::ValueUnit;
+    use cadence_model::material::node::Body;
+    use cadence_model::project::Project;
+    use cadence_music::curve::ValueMode;
+    use cadence_music::note::{Probability, Retrigger, StepCondition};
+    use cadence_sound::filter_grooves::GrooveBank;
+
+    /// When each note of a node sounds over some steps and which note it is: the step,
+    /// the hundredths of the step, and the MIDI number of the lead tone.
+    fn heard(project: &Project, node: u64, steps: std::ops::Range<i64>) -> Vec<(i64, u32, u8)> {
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        let mut heard = Vec::new();
+        for step in steps {
+            for note in walk.notes(n(node), step, &seat).expect("the node reads") {
+                let hundredths = (note.offset.get() * 100.0).round() as u32;
+                heard.push((step, hundredths, note.sounded().lead().pitch.get()));
+            }
+        }
+        heard
+    }
+
+    fn gates(project: &Project, node: u64, step: i64) -> Vec<f32> {
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        let read = walk.notes(n(node), step, &seat).expect("the node reads");
+        read.iter()
+            .map(|note| note.tones.lead().gate.as_f32())
+            .collect()
+    }
+
+    /// The first degree of the fixture's key.
+    const C: u8 = 60;
+
+    #[test]
+    fn written_notes_sound_on_their_passes_and_a_retrigger_spreads_to_the_next_note() {
+        let every_other = Note {
+            condition: StepCondition::new(2, 2).unwrap(),
+            ..degree(2)
+        };
+        let never = Note {
+            probability: Probability::new(0.0).unwrap(),
+            ..degree(3)
+        };
+        let twice = Note {
+            retrigger: Retrigger::new(2).unwrap(),
+            ..degree(1)
+        };
+        let written = [
+            (0, twice),
+            (0, at(degree(3), 0.5)),
+            (1, every_other),
+            (1, never),
+        ];
+        let project = song([(1, notes(2, &written))]);
+        // The retrigger strikes twice before the note at the half step, and each strike
+        // is half as long.
+        assert_eq!(
+            heard(&project, 1, 0..4),
+            [
+                (0, 0, C),
+                (0, 25, C),
+                (0, 50, C + 4),
+                (2, 0, C),
+                (2, 25, C),
+                (2, 50, C + 4),
+                (3, 0, C + 2)
+            ]
+        );
+        assert_eq!(gates(&project, 1, 0), [0.375, 0.375, 0.75]);
+    }
+
+    #[test]
+    fn a_variation_plays_what_it_changes_and_a_rest_silences_its_step() {
+        let base = notes(4, &[(0, degree(1)), (1, degree(2)), (2, degree(3))]);
+        let mut changes = cadence_music::note::Written::new();
+        changes.write(1, Some(&[degree(5)]));
+        changes.write(2, Some(&[]));
+        let varied = Body::Variation {
+            base: n(1),
+            changes,
+        };
+        let project = song([(1, base), (2, varied)]);
+        assert_eq!(
+            heard(&project, 2, 0..5),
+            [(0, 0, C), (1, 0, C + 7), (4, 0, C)]
+        );
+    }
+
+    #[test]
+    fn a_stretch_reads_notes_at_another_rate_and_their_gates_keep_pace() {
+        let base = notes(
+            4,
+            &[(0, degree(1)), (1, at(degree(2), 0.5)), (2, degree(3))],
+        );
+        let double = stage(Transform::TimeScale { num: 2, den: 1 }, 1, &[]);
+        let half = stage(Transform::TimeScale { num: 1, den: 2 }, 1, &[]);
+        let project = song([(1, base), (2, double), (3, half)]);
+        assert_eq!(
+            heard(&project, 2, 0..2),
+            [(0, 0, C), (0, 75, C + 2), (1, 0, C + 4)]
+        );
+        assert_eq!(
+            heard(&project, 3, 0..6),
+            [(0, 0, C), (3, 0, C + 2), (4, 0, C + 4)]
+        );
+        assert_eq!(gates(&project, 2, 0), [0.375, 0.375]);
+        assert_eq!(gates(&project, 3, 0), [1.5]);
+    }
+
+    #[test]
+    fn a_reversal_mirrors_notes_within_steps_and_twice_gives_them_back() {
+        let base = notes(
+            4,
+            &[(0, degree(1)), (1, at(degree(2), 0.25)), (3, degree(4))],
+        );
+        let once = stage(Transform::Reverse, 1, &[]);
+        let twice = stage(Transform::Reverse, 2, &[]);
+        let project = song([(1, base), (2, once), (3, twice)]);
+        assert_eq!(
+            heard(&project, 2, 0..4),
+            [(0, 0, C + 5), (1, 75, C + 2), (3, 0, C)]
+        );
+        assert_eq!(heard(&project, 3, 0..8), heard(&project, 1, 0..8));
+    }
+
+    #[test]
+    fn swing_and_a_ratchet_carry_what_they_push_past_a_step_into_the_next() {
+        let base = notes(4, &[(1, at(degree(2), 0.75)), (2, degree(3))]);
+        let swung = stage(Transform::Swing { amount: 0.4 }, 1, &[]);
+        let ratchet = stage(Transform::Ratchet { count: 2 }, 1, &[]);
+        let project = song([(1, base), (2, swung), (3, ratchet)]);
+        // Step one is an odd step: its note lands past the end, early in step two, and
+        // is given before the note written there, which is on time.
+        assert_eq!(heard(&project, 2, 0..4), [(2, 15, C + 2), (2, 0, C + 4)]);
+        // The second strike of the late note lands a quarter into step two.
+        assert_eq!(
+            heard(&project, 3, 0..4),
+            [
+                (1, 75, C + 2),
+                (2, 25, C + 2),
+                (2, 0, C + 4),
+                (2, 50, C + 4)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_arpeggio_plays_what_is_still_held_through_a_short_note() {
+        let chord = Note {
+            tones: Tones::new(&[held_for(1, 4.0).tones.lead(), held_for(3, 4.0).tones.lead()])
+                .unwrap(),
+            ..degree(1)
+        };
+        let base = notes(4, &[(0, chord), (1, degree(5))]);
+        let up = stage(
+            Transform::Arp {
+                mode: ArpMode::Up,
+                rate: 2,
+            },
+            1,
+            &[],
+        );
+        let project = song([(1, base), (2, up)]);
+        assert_eq!(
+            heard(&project, 2, 0..3),
+            [
+                (0, 0, C),
+                (0, 50, C + 4),
+                (1, 0, C + 7),
+                (1, 50, C),
+                (2, 0, C),
+                (2, 50, C + 4)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fixed_note_keeps_its_pitch_through_every_stage_that_moves_degrees() {
+        let degrees = crate::fixture::curve(ValueUnit::Degrees, ValueMode::Hold, 4, &[(0, 2.0)]);
+        let base = notes(1, &[(0, fixed(61)), (0, degree(1))]);
+        let followed = stage(Transform::Follow, 1, &[2]);
+        let transposed = stage(Transform::Transpose { semitones: 2 }, 3, &[]);
+        let folded = stage(
+            Transform::RangeFold {
+                low_midi: 72,
+                high_midi: 84,
+            },
+            4,
+            &[],
+        );
+        let project = song([
+            (2, degrees),
+            (1, base),
+            (3, followed),
+            (4, transposed),
+            (5, folded),
+        ]);
+        // The degree goes up two degrees to E, two semitones to F sharp, and an octave
+        // into the window. The fixed note stays where it was written.
+        assert_eq!(heard(&project, 5, 0..1), [(0, 0, 61), (0, 0, 78)]);
+    }
+
+    #[test]
+    fn a_mask_passes_notes_where_its_gate_sounds_whether_the_gate_is_a_rhythm_or_notes() {
+        let base = notes(
+            4,
+            &[
+                (0, degree(1)),
+                (1, degree(2)),
+                (2, degree(3)),
+                (3, degree(4)),
+            ],
+        );
+        let by_rhythm = stage(Transform::Mask, 1, &[2]);
+        let by_notes = stage(Transform::Mask, 1, &[3]);
+        let gate = notes(4, &[(0, at(degree(1), 0.5)), (3, degree(1))]);
+        let project = song([
+            (1, base),
+            (2, rhythm("x..x")),
+            (3, gate),
+            (4, by_rhythm),
+            (5, by_notes),
+        ]);
+        assert_eq!(heard(&project, 4, 0..4), [(0, 0, C), (3, 0, C + 5)]);
+        assert_eq!(heard(&project, 5, 0..4), heard(&project, 4, 0..4));
+    }
+
+    #[test]
+    fn a_stage_switched_off_passes_its_notes_through() {
+        let base = notes(1, &[(0, degree(1))]);
+        let off = Body::Apply {
+            transform: Transform::Transpose { semitones: 7 },
+            bypassed: true,
+            main: n(1),
+            sides: Vec::new(),
+        };
+        let project = song([(1, base), (2, off)]);
+        assert_eq!(heard(&project, 2, 0..1), [(0, 0, C)]);
+    }
+
+    #[test]
+    fn a_shift_an_alternation_and_a_join_read_notes_where_they_send_time() {
+        let first = notes(2, &[(0, degree(1))]);
+        let second = notes(2, &[(1, degree(5))]);
+        let shifted = stage(Transform::Shift { steps: 1 }, 1, &[]);
+        let alternated = stage(Transform::Every { interval: 2 }, 1, &[2]);
+        let joined = stage(Transform::Concat, 1, &[2]);
+        let project = song([
+            (1, first),
+            (2, second),
+            (3, shifted),
+            (4, alternated),
+            (5, joined),
+        ]);
+        assert_eq!(heard(&project, 3, 0..4), [(1, 0, C), (3, 0, C)]);
+        assert_eq!(
+            heard(&project, 4, 0..8),
+            [(0, 0, C), (3, 0, C + 7), (4, 0, C), (7, 0, C + 7)]
+        );
+        assert_eq!(
+            heard(&project, 5, 0..8),
+            [(0, 0, C), (3, 0, C + 7), (4, 0, C), (7, 0, C + 7)]
+        );
+    }
+
+    #[test]
+    fn notes_made_of_a_curve_take_their_degree_where_each_hit_falls() {
+        let degrees = crate::fixture::curve(
+            ValueUnit::Degrees,
+            ValueMode::Hold,
+            4,
+            &[(0, 0.0), (2, 2.0)],
+        );
+        let made = Transform::NotesFromValues {
+            degree_offset: 0,
+            velocity: Velocity::DEFAULT,
+            gate: NoteGate::DEFAULT,
+        };
+        let project = song([(1, degrees), (2, rhythm("x.x.")), (3, stage(made, 1, &[2]))]);
+        assert_eq!(heard(&project, 3, 0..4), [(0, 0, C), (2, 0, C + 4)]);
+    }
+
+    #[test]
+    fn a_dynamic_a_shape_and_a_control_read_their_curves_where_each_note_falls() {
+        let share = |points: &[(u32, f32)]| {
+            crate::fixture::curve(ValueUnit::Normalized, ValueMode::Ramp, 2, points)
+        };
+        let base = notes(2, &[(0, degree(1)), (0, at(degree(1), 0.5))]);
+        let softer = stage(Transform::Velocity { scale: 0.5 }, 1, &[]);
+        let shaped = stage(Transform::Shape, 1, &[2, 2]);
+        let pan = Transform::Control {
+            target: cadence_model::material::transform::ControlName::new("pan").unwrap(),
+        };
+        let nodes = [
+            (1, base),
+            (2, share(&[(0, 0.0), (1, 1.0)])),
+            (3, softer),
+            (4, shaped),
+        ];
+        let project = song(nodes.into_iter().chain([(5, stage(pan, 4, &[2]))]));
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        let mut levels = |node| {
+            let read = walk.notes(n(node), 0, &seat).unwrap();
+            let tone = |note: &Sounding<'_>| {
+                let lead = note.tones.lead();
+                (lead.velocity.as_f32(), lead.gate.as_f32())
+            };
+            read.iter()
+                .map(|note| (tone(note), note.locks.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(levels(3), [((0.4, 0.75), vec![]), ((0.4, 0.75), vec![])]);
+        // The curve is at nothing where the first note falls and half way up at the
+        // second: a shaped note is never silent, and keeps a twentieth of its gate.
+        let shaped = [((0.01, 0.075), vec![]), ((0.4, 0.75), vec![])];
+        assert_eq!(levels(4), shaped);
+        let locked = levels(5);
+        assert_eq!(locked[0].1, [(n(5), 0.0)]);
+        assert_eq!(locked[1].1, [(n(5), 0.5)]);
+    }
+
+    #[test]
+    fn a_chance_keeps_the_same_notes_every_time_it_is_read() {
+        let base = notes(1, &[(0, degree(1))]);
+        let chance = Transform::Chance {
+            probability: 0.5,
+            seed: 11,
+        };
+        let project = song([(1, base), (2, stage(chance, 1, &[]))]);
+        let first = heard(&project, 2, 0..64);
+        assert_eq!(first, heard(&project, 2, 0..64));
+        assert!(
+            (16..48).contains(&first.len()),
+            "{} of 64 kept",
+            first.len()
+        );
+    }
+}

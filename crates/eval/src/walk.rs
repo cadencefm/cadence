@@ -1,0 +1,547 @@
+//! The one walk of the graph.
+//!
+//! Whatever a node yields — a curve, hits or notes — it is read by `Walk::read`: the
+//! node that stands in for it is found, a stage switched off is passed through, and a
+//! stage that only changes when its input is read sends the reading on at another time.
+//! What differs from one yield to the next is on `Yield`: what a written node gives,
+//! what a stretch and a reversal mean for it, and the stages only it has.
+
+use crate::clock;
+use crate::notes::Sounding;
+use cadence_id::{InstanceId, NodeId};
+use cadence_model::address::Target;
+use cadence_model::arrangement::laid::Laid;
+use cadence_model::material::node::Body;
+use cadence_model::material::nodes::{Mistyped, Resolved, MAX_DEPTH};
+use cadence_model::material::transform::{NodeParam, Transform};
+use cadence_model::project::Parts;
+use cadence_model::scope::Scope;
+use cadence_music::curve::ValueMode;
+use cadence_sound::filter_grooves::GrooveBank;
+use std::collections::HashMap;
+
+/// Why a node could not be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// The graph does not hold together where it was read.
+    Mistyped(Mistyped),
+    /// A node was asked for something its kind does not yield.
+    Kind(NodeId),
+}
+
+impl From<Mistyped> for Unread {
+    fn from(why: Mistyped) -> Self {
+        Self::Mistyped(why)
+    }
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Mistyped(why) => write!(f, "the graph does not hold together: {why:?}"),
+            Self::Kind(node) => write!(f, "node {node} does not yield what was asked of it"),
+        }
+    }
+}
+
+impl std::error::Error for Unread {}
+
+/// Whose settings a reading takes as the song goes by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Whose<'a> {
+    /// The song's alone, at no step of it: a node read for itself.
+    Alone,
+    /// Whatever holds at each song step.
+    Song,
+    /// What an item is played in, from the first song step it shows at. Nothing of it
+    /// is read from before that step.
+    Item {
+        laid: Laid<'a>,
+        from: u32,
+        /// Whether its degree notes follow the harmony around it. They do unless a
+        /// stage its notes pass follows a curve of its own.
+        harmony: bool,
+    },
+}
+
+/// Where a node is read: whose settings hold, and at which step of the song.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place<'a> {
+    pub scope: Scope<'a>,
+    /// Nothing when the node is read for itself, apart from the song.
+    pub song_step: Option<u64>,
+    /// How many degrees the harmony moves degree notes here.
+    pub harmony: i32,
+}
+
+impl Place<'_> {
+    fn instance(&self) -> Option<InstanceId> {
+        self.scope.within().map(|placed| placed.instance.id)
+    }
+}
+
+/// What the notes of a chain take from the song around them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Taken {
+    /// The harmony: not taken by a chain with a stage that follows a curve of its own.
+    pub harmony: bool,
+    /// The feel: not taken by a chain with a stage that swings it already.
+    pub feel: bool,
+}
+
+/// A place, and how to find the one a step before it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seat<'a> {
+    pub(crate) whose: Whose<'a>,
+    pub(crate) place: Place<'a>,
+}
+
+impl<'a> Seat<'a> {
+    pub fn place(&self) -> &Place<'a> {
+        &self.place
+    }
+}
+
+/// What a memo of a stream is kept under: the node, its step, and everything about
+/// the place that can change what is read.
+pub(crate) type Remembered = (NodeId, i64, Option<u64>, Option<InstanceId>, i32);
+
+/// What a node yields, and what is particular to reading it.
+pub(crate) trait Yield<'a>: Sized {
+    /// When it is read: a point of time for a curve, a step for a stream.
+    type When: Copy;
+
+    /// The step a reading falls in.
+    fn step(when: Self::When) -> i64;
+
+    /// The same reading so many steps on.
+    fn moved(when: Self::When, steps: i64) -> Self::When;
+
+    /// What was read here before, when that is kept.
+    fn recalled(_walk: &Walk<'a>, _key: (NodeId, Self::When), _seat: &Seat<'a>) -> Option<Self> {
+        None
+    }
+
+    /// Keeps what was read here.
+    fn kept(&self, _walk: &mut Walk<'a>, _key: (NodeId, Self::When), _seat: &Seat<'a>) {}
+
+    /// What a node that is no transform yields.
+    fn written(
+        walk: &mut Walk<'a>,
+        id: NodeId,
+        body: &'a Body,
+        when: Self::When,
+        seat: &Seat<'a>,
+        depth: usize,
+    ) -> Result<Self, Unread>;
+
+    /// Its input stretched by `num / den`.
+    fn stretched(
+        walk: &mut Walk<'a>,
+        main: NodeId,
+        by: (u16, u16),
+        when: Self::When,
+        seat: &Seat<'a>,
+        depth: usize,
+    ) -> Result<Self, Unread>;
+
+    /// Its input played backwards over its `period`.
+    fn reversed(
+        walk: &mut Walk<'a>,
+        main: NodeId,
+        period: u64,
+        when: Self::When,
+        seat: &Seat<'a>,
+        depth: usize,
+    ) -> Result<Self, Unread>;
+
+    /// A stage that does more than change when its input is read.
+    fn staged(
+        walk: &mut Walk<'a>,
+        stage: Stage<'a>,
+        when: Self::When,
+        seat: &Seat<'a>,
+        depth: usize,
+    ) -> Result<Self, Unread>;
+}
+
+/// A transform where the graph has it: the node, its settings and its inputs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stage<'a> {
+    pub id: NodeId,
+    pub transform: &'a Transform,
+    pub main: NodeId,
+    pub sides: &'a [NodeId],
+}
+
+impl Stage<'_> {
+    /// One of its side inputs, which a graph that holds together has.
+    pub fn side(&self, index: usize) -> Result<NodeId, Unread> {
+        let side = self.sides.get(index).copied();
+        side.ok_or(Unread::Kind(self.id))
+    }
+}
+
+/// A reading of one project: its nodes, what moves its parameters, and what hands hold.
+pub struct Walk<'a> {
+    pub(crate) parts: Parts<'a>,
+    pub(crate) grooves: &'a GrooveBank,
+    /// Where along its dial a hand holds each target, the last said first to count.
+    pub(crate) held: &'a [(Target, f32)],
+    resolved: HashMap<(NodeId, Option<InstanceId>), Resolved>,
+    pub(crate) notes: HashMap<Remembered, Vec<Sounding<'a>>>,
+}
+
+impl<'a> Walk<'a> {
+    /// A reading of `parts` with nothing held by hand.
+    pub fn new(parts: Parts<'a>, grooves: &'a GrooveBank) -> Self {
+        Self::holding(parts, grooves, &[])
+    }
+
+    /// A reading of `parts` with hands holding some targets where they are, each from
+    /// nothing to one along its dial. Of two for one target the later counts.
+    pub fn holding(parts: Parts<'a>, grooves: &'a GrooveBank, held: &'a [(Target, f32)]) -> Self {
+        Self {
+            parts,
+            grooves,
+            held,
+            resolved: HashMap::new(),
+            notes: HashMap::new(),
+        }
+    }
+
+    pub fn parts(&self) -> Parts<'a> {
+        self.parts
+    }
+
+    /// The seat a reading takes at a song step. Nothing where `whose` has none: an
+    /// item before the first step it shows at.
+    pub fn seat(&mut self, whose: Whose<'a>, song_step: u64) -> Option<Seat<'a>> {
+        let place = |scope, harmony| Place {
+            scope,
+            song_step: Some(song_step),
+            harmony,
+        };
+        let place = match whose {
+            Whose::Alone => return Some(self.alone()),
+            Whose::Song => place(self.parts.scope_at(song_step), 0),
+            Whose::Item { from, .. } if song_step < u64::from(from) => return None,
+            Whose::Item { laid, harmony, .. } => {
+                let scope = self.parts.scope_of(&laid, song_step);
+                let followed = scope.harmony().filter(|_| harmony);
+                let moved = followed.and_then(|(curve, origin)| {
+                    let seat = Seat {
+                        whose: Whose::Song,
+                        place: place(scope, 0),
+                    };
+                    let time = song_step.saturating_sub(u64::from(origin)) as f64;
+                    self.read::<f32>(curve, time, &seat, 0).ok()
+                });
+                place(scope, moved.map_or(0, |degrees| degrees.round() as i32))
+            }
+        };
+        Some(Seat { whose, place })
+    }
+
+    /// What the notes a node sounds in a place take from the song around them. Every
+    /// stage the notes pass is asked, whichever input they come by, and a stage switched
+    /// off does not count.
+    pub fn taken(&self, node: NodeId, place: &Place<'a>) -> Taken {
+        let mut taken = Taken {
+            harmony: true,
+            feel: true,
+        };
+        let (mut seen, mut ahead) = (Vec::new(), vec![node]);
+        while let Some(next) = ahead.pop() {
+            let Ok(id) = self.stood_in(next, place) else {
+                continue;
+            };
+            let body = self.parts.nodes.get(id).map(|node| node.body());
+            let Some(body) = body.filter(|_| !seen.contains(&id)) else {
+                continue;
+            };
+            seen.push(id);
+            match body {
+                Body::Apply {
+                    transform: Transform::Follow,
+                    bypassed: false,
+                    ..
+                } => taken.harmony = false,
+                Body::Apply {
+                    transform: Transform::Swing { .. },
+                    bypassed: false,
+                    ..
+                } => taken.feel = false,
+                _ => {}
+            }
+            ahead.extend(body.carried());
+        }
+        taken
+    }
+
+    /// The seat of a node read for itself, apart from the song.
+    pub fn alone(&self) -> Seat<'a> {
+        Seat {
+            whose: Whose::Alone,
+            place: Place {
+                scope: self.parts.song_scope(),
+                song_step: None,
+                harmony: 0,
+            },
+        }
+    }
+
+    /// The seat a step before. A node read for itself is read in the same place at
+    /// every step.
+    pub(crate) fn before(&mut self, seat: &Seat<'a>) -> Option<Seat<'a>> {
+        match seat.place.song_step {
+            None => Some(*seat),
+            Some(step) => self.seat(seat.whose, step.checked_sub(1)?),
+        }
+    }
+
+    /// The node read wherever `id` is named in a place.
+    pub(crate) fn stood_in(&self, id: NodeId, place: &Place<'a>) -> Result<NodeId, Unread> {
+        let mut read = id;
+        for _ in 0..MAX_DEPTH {
+            match place.scope.stand_in(read) {
+                Some(stand_in) => read = stand_in,
+                None => return Ok(read),
+            }
+        }
+        Err(Mistyped::TooDeep.into())
+    }
+
+    /// What a node yields in a place and how it comes round there.
+    pub(crate) fn resolved(&mut self, id: NodeId, place: &Place<'a>) -> Result<Resolved, Unread> {
+        let key = (id, place.instance());
+        if let Some(&resolved) = self.resolved.get(&key) {
+            return Ok(resolved);
+        }
+        let scope = place.scope;
+        let nodes = self.parts.nodes;
+        let resolved = nodes.resolve_where(id, |node| scope.stand_in(node))?;
+        self.resolved.insert(key, resolved);
+        Ok(resolved)
+    }
+
+    /// Whether a curve moves between its points in a place, or holds each until the
+    /// next. A stage that changes time keeps what its input does, and one that plays
+    /// several inputs moves if any of them does.
+    pub(crate) fn mode(&self, id: NodeId, place: &Place<'a>, depth: usize) -> ValueMode {
+        let read = self.stood_in(id, place).ok().filter(|_| depth < MAX_DEPTH);
+        let body = read.and_then(|read| Some(self.parts.nodes.get(read)?.body()));
+        match body {
+            Some(Body::Values { mode, .. }) => *mode,
+            Some(body @ Body::Apply { .. }) => {
+                let mut carried = body.carried();
+                let moving =
+                    carried.any(|input| self.mode(input, place, depth + 1) == ValueMode::Ramp);
+                if moving {
+                    ValueMode::Ramp
+                } else {
+                    ValueMode::Hold
+                }
+            }
+            _ => ValueMode::Hold,
+        }
+    }
+
+    /// One of a stage's settings in a place: what moves it there, or what is written.
+    pub(crate) fn setting(&mut self, id: NodeId, param: NodeParam, seat: &Seat<'a>) -> f32 {
+        let address = cadence_model::address::Address::Node { node: id, param };
+        let value = self.value(address, seat.place.song_step.into());
+        let spec = param.spec();
+        spec.span().clamp(value.unwrap_or(spec.default()))
+    }
+
+    /// Reads a node.
+    pub(crate) fn read<Y: Yield<'a>>(
+        &mut self,
+        id: NodeId,
+        when: Y::When,
+        seat: &Seat<'a>,
+        depth: usize,
+    ) -> Result<Y, Unread> {
+        if depth >= MAX_DEPTH {
+            return Err(Mistyped::TooDeep.into());
+        }
+        let id = self.stood_in(id, &seat.place)?;
+        if let Some(read) = Y::recalled(self, (id, when), seat) {
+            return Ok(read);
+        }
+        let node = self.parts.nodes.get(id).ok_or(Mistyped::Missing(id))?;
+        let deeper = depth + 1;
+        let read = match node.body() {
+            Body::Apply {
+                bypassed: true,
+                main,
+                ..
+            } => self.read(*main, when, seat, deeper)?,
+            Body::Apply {
+                transform,
+                main,
+                sides,
+                ..
+            } => match transform {
+                Transform::Shift { .. } => {
+                    let steps = self.setting(id, NodeParam::ShiftSteps, seat).round() as i64;
+                    self.read(*main, Y::moved(when, -steps), seat, deeper)?
+                }
+                Transform::Every { interval } => {
+                    let period = self.resolved(*main, &seat.place)?.period;
+                    let other = clock::alternates(Y::step(when), period, *interval);
+                    let stage = Stage {
+                        id,
+                        transform,
+                        main: *main,
+                        sides,
+                    };
+                    let input = if other { stage.side(0)? } else { *main };
+                    self.read(input, when, seat, deeper)?
+                }
+                Transform::Concat => {
+                    let inputs = std::iter::once(main).chain(sides);
+                    let mut lengths = Vec::with_capacity(sides.len() + 1);
+                    for &input in inputs.clone() {
+                        lengths.push(self.resolved(input, &seat.place)?.period);
+                    }
+                    let (index, began) = clock::joined(Y::step(when), &lengths);
+                    let input = inputs.copied().nth(index).unwrap_or(*main);
+                    self.read(input, Y::moved(when, -began), seat, deeper)?
+                }
+                Transform::TimeScale { num, den } => {
+                    Y::stretched(self, *main, (*num, *den), when, seat, deeper)?
+                }
+                Transform::Reverse => {
+                    let period = self.resolved(*main, &seat.place)?.period;
+                    Y::reversed(self, *main, period, when, seat, deeper)?
+                }
+                Transform::Follow
+                | Transform::Mask
+                | Transform::Transpose { .. }
+                | Transform::Velocity { .. }
+                | Transform::Shape
+                | Transform::Control { .. }
+                | Transform::NotesFromValues { .. }
+                | Transform::Swing { .. }
+                | Transform::Ratchet { .. }
+                | Transform::Chance { .. }
+                | Transform::Arp { .. }
+                | Transform::RangeFold { .. }
+                | Transform::Stack => {
+                    let stage = Stage {
+                        id,
+                        transform,
+                        main: *main,
+                        sides,
+                    };
+                    Y::staged(self, stage, when, seat, deeper)?
+                }
+            },
+            body @ (Body::Notes { .. }
+            | Body::Rhythm { .. }
+            | Body::Values { .. }
+            | Body::SeededValues { .. }
+            | Body::Euclidean { .. }
+            | Body::Variation { .. }) => Y::written(self, id, body, when, seat, deeper)?,
+        };
+        read.kept(self, (id, when), seat);
+        Ok(read)
+    }
+}
+
+/// The key a stream read at a step in a seat is remembered under.
+pub(crate) fn remembered(id: NodeId, step: i64, seat: &Seat<'_>) -> Remembered {
+    let place = &seat.place;
+    (id, step, place.song_step, place.instance(), place.harmony)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::{curve, degree, n, notes, song, stage};
+    use cadence_id::id;
+    use cadence_model::arrangement::section::{Instance, Section, Setting, SettingsRef};
+    use cadence_model::arrangement::Edit as Arrange;
+    use cadence_model::material::kind::ValueUnit;
+    use cadence_model::project::Edit;
+    use cadence_music::curve::ValueMode;
+    use cadence_notation::name;
+
+    #[test]
+    fn a_node_is_read_as_what_stands_in_for_it_where_an_instance_says_so() {
+        let section = id!(SectionId(1));
+        let instance = id!(InstanceId(1));
+        let nodes = [
+            (1, notes(1, &[(0, degree(1))])),
+            (2, notes(1, &[(0, degree(5))])),
+            (3, stage(Transform::Transpose { semitones: 12 }, 1, &[])),
+        ];
+        let edits = [
+            Arrange::AddSection(Section::new(section, name!("Turn"), 4)),
+            Arrange::AddInstance(Instance::new(instance, section, 8)),
+            Arrange::Setting {
+                at: SettingsRef::Instance(instance),
+                setting: Setting::StandIn {
+                    node: n(1),
+                    stand_in: Some(n(2)),
+                },
+            },
+        ];
+        let project = song(nodes).edited(edits.map(Edit::Arrangement)).unwrap();
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let mut sounded = |song_step: u64| {
+            let seat = walk.seat(Whose::Song, song_step).unwrap();
+            let read = walk.notes(n(3), song_step as i64, &seat).unwrap();
+            read[0].sounded().lead().pitch.get()
+        };
+        assert_eq!((sounded(7), sounded(8), sounded(12)), (72, 79, 72));
+    }
+
+    #[test]
+    fn a_chain_that_follows_its_own_curve_or_swings_does_not_take_the_songs() {
+        let degrees = curve(ValueUnit::Degrees, ValueMode::Hold, 4, &[(0, 2.0)]);
+        let off = Body::Apply {
+            transform: Transform::Swing { amount: 0.25 },
+            bypassed: true,
+            main: n(1),
+            sides: Vec::new(),
+        };
+        let nodes = [
+            (1, notes(1, &[(0, degree(1))])),
+            (2, degrees),
+            (3, stage(Transform::Follow, 1, &[2])),
+            (4, stage(Transform::Swing { amount: 0.25 }, 1, &[])),
+            (5, off),
+            (6, stage(Transform::Stack, 5, &[3])),
+        ];
+        let project = song(nodes);
+        let grooves = GrooveBank::empty();
+        let walk = Walk::new(project.parts(), &grooves);
+        let place = walk.alone().place;
+        let taken = |node| {
+            let taken = walk.taken(n(node), &place);
+            (taken.harmony, taken.feel)
+        };
+        assert_eq!(taken(1), (true, true));
+        assert_eq!(taken(3), (false, true));
+        assert_eq!(taken(4), (true, false));
+        assert_eq!(taken(5), (true, true));
+        assert_eq!(taken(6), (false, true));
+    }
+
+    #[test]
+    fn a_seat_has_one_before_it_until_the_song_or_the_item_begins() {
+        let project = song([(1, notes(1, &[(0, degree(1))]))]);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let alone = walk.alone();
+        assert_eq!(walk.before(&alone), Some(alone));
+        let first = walk.seat(Whose::Song, 0).unwrap();
+        let second = walk.seat(Whose::Song, 1).unwrap();
+        assert_eq!(walk.before(&first), None);
+        assert_eq!(walk.before(&second), Some(first));
+    }
+}

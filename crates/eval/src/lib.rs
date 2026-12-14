@@ -1,14 +1,12 @@
-//! The evaluator, compiler and trace: an authored project to a compiled score.
+//! Reading a project: what every node yields at any time, and what every parameter is
+//! at any moment of the song.
 
-pub mod arrangement;
-mod compile;
-pub mod evaluate;
-mod evaluator;
-mod events;
-mod freeze;
-mod live;
-pub mod playhead;
-mod trace;
-
+pub mod clock;
+mod curve;
+pub mod draw;
+pub mod driven;
 #[cfg(test)]
-mod tests;
+mod fixture;
+pub mod notes;
+pub mod stream;
+pub mod walk;
