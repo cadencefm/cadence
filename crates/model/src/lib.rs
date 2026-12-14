@@ -9,5 +9,6 @@ pub mod material;
 pub mod measures;
 pub mod modulation;
 pub mod project;
+pub mod scope;
 pub mod song;
 pub mod timing;

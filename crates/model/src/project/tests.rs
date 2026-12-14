@@ -8,10 +8,11 @@ use crate::material::kind::Need;
 use crate::material::node::{Body, Node, NodeName};
 use crate::material::transform::Transform;
 use crate::modulation::Modulation;
-use cadence_id::{id, ModulatorId, SectionId};
+use cadence_id::{id, InstanceId, ModulatorId, SectionId};
 use cadence_music::curve::{Point, ValueMode};
 use cadence_music::event::NoteEvent;
 use cadence_music::tempo::BarCount;
+use cadence_music::time::TimeSignature;
 use cadence_notation::name;
 use cadence_sound::instrument::Instrument;
 use cadence_sound::mixer::{
@@ -689,4 +690,94 @@ fn a_songs_own_settings_are_checked_with_the_rest() {
         Macros::default(),
     );
     assert!(matches!(made, Err(Refused::Song(_))));
+}
+
+#[test]
+fn what_holds_at_a_place_is_the_instances_settings_over_the_songs() {
+    let second = id!(InstanceId(2));
+    let a_minor = cadence_music::key::Key::new(57, vec![0, 2, 3, 5, 7, 8, 10]).unwrap();
+    let slower = arrangement::Edit::Set {
+        param: crate::arrangement::param::ContextParam::Section {
+            section: VERSE,
+            param: ConductorParam::Tempo,
+        },
+        value: Some(90.0),
+    };
+    let own = Play::in_section(NOTES);
+    let tail = Item::new(ItemId::new(2).unwrap(), BASS, 60, 16, What::Play(own)).unwrap();
+    let named = Play {
+        context: crate::arrangement::item::ContextMode::Instance(second),
+        ..Play::of(NOTES)
+    };
+    let named = Item::new(ItemId::new(3).unwrap(), BASS, 96, 16, What::Play(named)).unwrap();
+    let edits = [
+        arrangement::Edit::AddInstance(Instance::new(second, VERSE, 128)).into(),
+        song::Edit::Harmony(Some(DEGREES)).into(),
+        song::Edit::Feel(Some(0.2)).into(),
+        in_verse(Setting::Key(Some(a_minor.clone()))),
+        in_verse(stand_in(NOTES, OTHER_NOTES)),
+        slower.into(),
+        arrangement::Edit::Instance {
+            instance: second,
+            edit: InstanceEdit::Setting(Setting::Harmony(Some(DEGREES))),
+        }
+        .into(),
+        write(SheetRef::Section(VERSE), tail),
+        write(SheetRef::Song, named),
+    ];
+    let song = song().edited(edits).unwrap();
+    let parts = song.parts();
+    let whose = |scope: crate::scope::Scope| scope.within().map(|placed| placed.instance.id);
+
+    // In the first instance the verse's settings hold, and the song's where it sets none.
+    let first = parts.scope_at(10);
+    assert_eq!(whose(first), Some(FIRST));
+    assert_eq!(first.key(), &a_minor);
+    assert_eq!(first.tempo().as_f32(), 90.0);
+    assert_eq!(first.feel(), Some(0.2));
+    assert_eq!(first.harmony(), Some((DEGREES, 0)));
+    assert_eq!(first.stand_in(NOTES), Some(OTHER_NOTES));
+    assert_eq!(first.time_signature(), song.song().time_signature);
+    assert_eq!(parts.scope_in(FIRST), Some(first));
+    // A harmony an instance sets is read from the instance's first step.
+    assert_eq!(parts.scope_at(130).harmony(), Some((DEGREES, 128)));
+    // Between instances only the song's hold.
+    let between = parts.scope_at(100);
+    assert_eq!(between, parts.song_scope());
+    assert_eq!(whose(between), None);
+    assert_eq!(between.key(), &song.song().key);
+    assert_eq!(between.tempo().as_f32(), 128.0);
+    assert_eq!(between.harmony(), Some((DEGREES, 0)));
+    assert_eq!(between.stand_in(NOTES), None);
+    assert!(parts.scope_in(id!(InstanceId(9))).is_none());
+
+    // The verse's item runs twelve steps past the verse and lies over the song's item
+    // there; where it sounds past the verse, it is still played in its instance.
+    let lay = song.lay();
+    let shown: Vec<_> = lay.lane(BASS).iter().collect();
+    let stretches = shown.iter().map(|shown| {
+        let within = shown.laid.within().map(|placed| placed.instance.id);
+        (
+            shown.from,
+            shown.until,
+            shown.laid.item().id().get(),
+            within,
+        )
+    });
+    assert_eq!(
+        stretches.collect::<Vec<_>>(),
+        [
+            (60, 76, 2, Some(FIRST)),
+            (76, 80, 1, None),
+            (96, 112, 3, None),
+            (188, 204, 2, Some(second))
+        ]
+    );
+    assert_eq!(whose(parts.scope_at(70)), None);
+    assert_eq!(whose(parts.scope_of(&shown[0].laid, 70)), Some(FIRST));
+    assert_eq!(whose(parts.scope_of(&shown[3].laid, 200)), Some(second));
+    // The song's item is played in whatever each note sounds in, and one that names
+    // an instance is played in that one wherever it lies.
+    assert_eq!(whose(parts.scope_of(&shown[1].laid, 78)), None);
+    assert_eq!(whose(parts.scope_of(&shown[2].laid, 100)), Some(second));
 }

@@ -1,8 +1,10 @@
 use super::context::{ConductorParam, VoiceParam};
-use super::item::{Play, What};
+use super::item::{Phase, Play, What};
+use super::laid::Shown;
 use super::lane::{LaneName, Launch};
 use super::section::{InstanceEdit, SectionName, Setting};
 use super::*;
+use crate::address::Address;
 use cadence_id::{id, RackId};
 use cadence_music::event::{NoteEvent, StepChange};
 use cadence_music::key::Key;
@@ -94,7 +96,8 @@ fn an_arrangement_holds_lanes_and_three_kinds_of_sheet() {
         song.item(item_id(3)).map(|(at, _)| at),
         Some(SheetRef::Instance(SECOND))
     );
-    assert_eq!(song.span(song.instance(SECOND).unwrap()), Some((64, 128)));
+    let second = song.placed(SECOND).unwrap();
+    assert_eq!((second.start(), second.end()), (64, 128));
     assert_eq!(song.next_lane_id(), LaneId::new(3));
     assert_eq!(song.next_item_id(), Some(item_id(4)));
     assert_eq!(song.next_section_id(), SectionId::new(2));
@@ -694,4 +697,370 @@ fn a_node_taken_away_is_stood_in_for_nowhere() {
             .collect::<Vec<_>>(),
         [(other, NOTES)]
     );
+}
+
+const CHORUS: SectionId = id!(SectionId(2));
+const THIRD: InstanceId = id!(InstanceId(3));
+
+fn long(id: u64, start: i32, length: u32, what: What) -> Item {
+    Item::new(item_id(id), LEAD, start, length, what).unwrap()
+}
+
+fn sounding(id: u64, start: i32, length: u32) -> Item {
+    long(id, start, length, What::Play(Play::in_section(NOTES)))
+}
+
+fn quiet(id: u64, start: i32, length: u32) -> Item {
+    long(id, start, length, What::Silence)
+}
+
+/// One lane, a 128-step verse from the start and a 64-step chorus after it.
+fn two_sections(items: impl IntoIterator<Item = (SheetRef, Item)>) -> Arrangement {
+    let form = [
+        Edit::AddLane(lane(LEAD, "Lead")),
+        Edit::AddSection(section(VERSE, "Verse", 128)),
+        Edit::AddSection(section(CHORUS, "Chorus", 64)),
+        Edit::AddInstance(Instance::new(FIRST, VERSE, 0)),
+        Edit::AddInstance(Instance::new(SECOND, CHORUS, 128)),
+    ];
+    let items = items.into_iter().map(|(at, item)| add(at, item));
+    edited(&Arrangement::default(), form.into_iter().chain(items)).unwrap()
+}
+
+/// What shows on the lead lane of a 192-step song: where, which item, written on
+/// which sheet, seen in which instance.
+fn showing(song: &Arrangement) -> Vec<(u32, u32, u64, SheetRef, Option<InstanceId>)> {
+    let lay = song.lay(192);
+    let stretch = |shown: &Shown| {
+        let laid = shown.laid;
+        let within = laid.within().map(|placed| placed.instance.id);
+        let item = laid.item().id().get();
+        (shown.from, shown.until, item, laid.sheet(), within)
+    };
+    lay.lane(LEAD).iter().map(stretch).collect()
+}
+
+#[test]
+fn the_form_is_the_instances_in_the_order_they_play() {
+    let song = edited(
+        &song(),
+        [
+            Edit::AddSection(section(CHORUS, "Chorus", 32)),
+            Edit::AddInstance(Instance::new(THIRD, CHORUS, 128)),
+        ],
+    )
+    .unwrap();
+    let order = |song: &Arrangement| {
+        let form = song.form();
+        form.iter()
+            .map(|placed| placed.instance.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&song), [FIRST, SECOND, THIRD]);
+    let swapped = [
+        Edit::Instance {
+            instance: THIRD,
+            edit: InstanceEdit::Start(200),
+        },
+        Edit::Instance {
+            instance: FIRST,
+            edit: InstanceEdit::Start(128),
+        },
+    ];
+    let song = edited(&song, swapped).unwrap();
+    assert_eq!(order(&song), [SECOND, FIRST, THIRD]);
+    let of_verse = song.instances_of(VERSE);
+    assert_eq!(
+        of_verse
+            .iter()
+            .map(|instance| instance.id)
+            .collect::<Vec<_>>(),
+        [SECOND, FIRST]
+    );
+    assert!(song.instances_of(id!(SectionId(9))).is_empty());
+
+    let at = |step| song.placed_at(step).map(|placed| placed.instance.id);
+    assert_eq!(at(0), None);
+    assert_eq!(at(64), Some(SECOND));
+    assert_eq!(at(127), Some(SECOND));
+    assert_eq!(at(128), Some(FIRST));
+    assert_eq!(at(192), None);
+    assert_eq!(at(231), Some(THIRD));
+    assert_eq!(at(232), None);
+    assert!(song.placed(id!(InstanceId(9))).is_none());
+}
+
+#[test]
+fn an_instance_sets_what_holds_in_it_over_its_section() {
+    let d_minor = Key::new(62, vec![0, 2, 3, 5, 7, 8, 10]).unwrap();
+    let a_minor = Key::new(57, vec![0, 2, 3, 5, 7, 8, 10]).unwrap();
+    let waltz = TimeSignature::new(3, 4).unwrap();
+    let curve = id!(NodeId(7));
+    let cutoff = Address::Song(ConductorParam::Feel);
+    let in_section = |setting| Edit::Section {
+        section: VERSE,
+        edit: section::Edit::Setting(setting),
+    };
+    let in_second = |setting| Edit::Instance {
+        instance: SECOND,
+        edit: InstanceEdit::Setting(setting),
+    };
+    let pin = |value| Setting::Pin {
+        address: cutoff,
+        value: Some(value),
+    };
+    let stand_in = |stand_in| Setting::StandIn {
+        node: NOTES,
+        stand_in: Some(stand_in),
+    };
+    let edits = [
+        in_section(Setting::Key(Some(d_minor.clone()))),
+        in_section(Setting::TimeSignature(Some(waltz))),
+        in_section(Setting::Harmony(Some(curve))),
+        in_section(pin(0.1)),
+        in_section(stand_in(id!(NodeId(8)))),
+        in_second(Setting::Key(Some(a_minor.clone()))),
+        in_second(pin(0.2)),
+        in_second(stand_in(id!(NodeId(9)))),
+        Edit::Set {
+            param: ContextParam::Section {
+                section: VERSE,
+                param: ConductorParam::Tempo,
+            },
+            value: Some(90.0),
+        },
+        Edit::Set {
+            param: ContextParam::Instance {
+                instance: SECOND,
+                param: ConductorParam::Feel,
+            },
+            value: Some(0.25),
+        },
+    ];
+    let song = edited(&song(), edits).unwrap();
+    let (first, second) = (song.placed(FIRST).unwrap(), song.placed(SECOND).unwrap());
+    // The first instance sets nothing of its own, so the section's settings hold.
+    assert_eq!(first.key(), Some(&d_minor));
+    assert_eq!(first.pinned(cutoff), Some(0.1));
+    assert_eq!(first.stand_in(NOTES), Some(id!(NodeId(8))));
+    assert_eq!(first.feel(), None);
+    // What the second sets holds there; what it leaves is the section's.
+    assert_eq!(second.key(), Some(&a_minor));
+    assert_eq!(second.pinned(cutoff), Some(0.2));
+    assert_eq!(second.stand_in(NOTES), Some(id!(NodeId(9))));
+    assert_eq!(second.feel(), Some(0.25));
+    for placed in [first, second] {
+        assert_eq!(placed.time_signature(), Some(waltz));
+        assert_eq!(placed.harmony(), Some(curve));
+        assert_eq!(placed.tempo().map(|tempo| tempo.as_f32()), Some(90.0));
+        assert_eq!(placed.stand_in(curve), None);
+    }
+}
+
+#[test]
+fn a_later_instance_lies_over_an_earlier_one() {
+    // A silence of the first instance's own over its whole verse, and a pickup of the
+    // chorus that starts four steps before it.
+    let verse = SheetRef::Section(VERSE);
+    let chorus = SheetRef::Section(CHORUS);
+    let song = two_sections([
+        (verse, sounding(50, 0, 128)),
+        (SheetRef::Instance(FIRST), quiet(51, 0, 128)),
+        (chorus, sounding(52, -4, 68)),
+    ]);
+    assert_eq!(
+        showing(&song),
+        [
+            (0, 124, 51, SheetRef::Instance(FIRST), Some(FIRST)),
+            (124, 192, 52, chorus, Some(SECOND)),
+        ]
+    );
+    // A silence lies over what is beneath it as a playing item does.
+    let song = two_sections([
+        (SheetRef::Instance(FIRST), sounding(60, 0, 128)),
+        (chorus, quiet(61, -4, 16)),
+    ]);
+    assert_eq!(
+        showing(&song),
+        [
+            (0, 124, 60, SheetRef::Instance(FIRST), Some(FIRST)),
+            (124, 140, 61, chorus, Some(SECOND)),
+        ]
+    );
+    // A tail of the verse shows again past what the chorus lays over it.
+    let song = two_sections([
+        (verse, sounding(80, 112, 32)),
+        (chorus, sounding(81, 0, 8)),
+        (SheetRef::Instance(SECOND), quiet(82, 8, 4)),
+    ]);
+    assert_eq!(
+        showing(&song),
+        [
+            (112, 128, 80, verse, Some(FIRST)),
+            (128, 136, 81, chorus, Some(SECOND)),
+            (136, 140, 82, SheetRef::Instance(SECOND), Some(SECOND)),
+            (140, 144, 80, verse, Some(FIRST)),
+        ]
+    );
+}
+
+#[test]
+fn an_instances_own_sheet_lies_over_its_sections_and_both_over_the_songs() {
+    let verse = SheetRef::Section(VERSE);
+    let own = SheetRef::Instance(FIRST);
+    let on_song = long(70, 0, 192, What::Play(Play::of(NOTES)));
+    let song = two_sections([
+        (SheetRef::Song, on_song),
+        (verse, sounding(71, 0, 128)),
+        (own, sounding(72, 16, 16)),
+        (own, quiet(73, 48, 16)),
+    ]);
+    assert_eq!(
+        showing(&song),
+        [
+            (0, 16, 71, verse, Some(FIRST)),
+            (16, 32, 72, own, Some(FIRST)),
+            (32, 48, 71, verse, Some(FIRST)),
+            (48, 64, 73, own, Some(FIRST)),
+            (64, 128, 71, verse, Some(FIRST)),
+            (128, 192, 70, SheetRef::Song, None),
+        ]
+    );
+    let lay = song.lay(192);
+    let at = |step| lay.at(LEAD, step).map(|shown| shown.laid.item().id().get());
+    assert_eq!(
+        (at(15), at(16), at(63), at(191), at(192)),
+        (Some(71), Some(72), Some(73), Some(70), None)
+    );
+    assert!(lay.lane(BASS).is_empty() && lay.at(BASS, 0).is_none());
+    // Everything written over a step, topmost first.
+    let over = |step| {
+        let laid = lay.over(LEAD, step);
+        laid.map(|laid| laid.item().id().get()).collect::<Vec<_>>()
+    };
+    assert_eq!(over(50), [73, 71, 70]);
+    assert_eq!(over(130), [70]);
+    assert_eq!(over(192), [0u64; 0]);
+    // Nothing shows outside the song.
+    assert_eq!(
+        song.lay(40).lane(LEAD).last().map(|shown| shown.until),
+        Some(40)
+    );
+    assert!(song.lay(0).lane(LEAD).is_empty());
+}
+
+#[test]
+fn a_sections_item_lies_once_in_each_instance_of_the_section() {
+    let hook = SheetRef::Section(VERSE);
+    let edits = [
+        Edit::AddLane(lane(LEAD, "Lead")),
+        Edit::AddSection(section(VERSE, "Hook", 32)),
+        Edit::AddInstance(Instance::new(FIRST, VERSE, 0)),
+        Edit::AddInstance(Instance::new(SECOND, VERSE, 32)),
+        add(
+            SheetRef::Song,
+            long(101, 0, 32, What::Play(Play::of(NOTES))),
+        ),
+        add(
+            SheetRef::Song,
+            long(102, 32, 32, What::Play(Play::of(NOTES))),
+        ),
+        add(hook, quiet(500, 0, 16)),
+    ];
+    let song = edited(&Arrangement::default(), edits).unwrap();
+    let lay = song.lay(64);
+    let beneath = |step| {
+        let mut over = lay.over(LEAD, step);
+        let top = over.next().unwrap();
+        assert!(top.item().is_silence());
+        (
+            top.within().unwrap().instance.id,
+            over.next().unwrap().item().id().get(),
+        )
+    };
+    // Each instance's silence lies over what the song plays there.
+    assert_eq!(beneath(4), (FIRST, 101));
+    assert_eq!(beneath(36), (SECOND, 102));
+
+    // Asked for alone, it is seen in the instance named, or in the first to play.
+    let seen = |seen_in| {
+        let laid = song.laid(item_id(500), seen_in).unwrap();
+        (laid.sheet(), laid.origin(), laid.start(), laid.end())
+    };
+    assert_eq!(seen(Some(SECOND)), (hook, 32, 32, 48));
+    assert_eq!(seen(None), (hook, 0, 0, 16));
+    assert_eq!(seen(Some(id!(InstanceId(9)))), (hook, 0, 0, 16));
+    let on_song = song.laid(item_id(102), Some(SECOND)).unwrap();
+    assert_eq!(
+        (on_song.sheet(), on_song.origin(), on_song.start()),
+        (SheetRef::Song, 0, 32)
+    );
+    assert!(song.laid(item_id(9), None).is_none());
+    // An item of a section no instance places lies nowhere.
+    let unplaced = [
+        Edit::AddSection(section(CHORUS, "Chorus", 16)),
+        add(SheetRef::Section(CHORUS), quiet(600, 0, 16)),
+    ];
+    let song = edited(&song, unplaced).unwrap();
+    assert!(song.laid(item_id(600), None).is_none());
+}
+
+#[test]
+fn a_laid_item_reads_its_node_on_the_clock_it_names() {
+    let play = |phase| {
+        let play = Play {
+            phase,
+            offset: 2,
+            ..Play::in_section(NOTES)
+        };
+        What::Play(play)
+    };
+    let chorus = SheetRef::Section(CHORUS);
+    let song = two_sections([
+        (chorus, long(1, -4, 8, play(Phase::Song))),
+        (chorus, long(2, 8, 8, play(Phase::Section))),
+        (chorus, long(3, 16, 8, play(Phase::Restart))),
+        (chorus, quiet(4, 24, 8)),
+    ]);
+    let laid = |id| song.laid(item_id(id), None).unwrap();
+    // The chorus starts at song step 128.
+    let pickup = laid(1);
+    assert_eq!(
+        (pickup.origin(), pickup.start(), pickup.end()),
+        (128, 124, 132)
+    );
+    assert_eq!(pickup.node_time(124), Some(126));
+    assert_eq!(
+        (
+            pickup.step_at(123),
+            pickup.step_at(124),
+            pickup.step_at(131)
+        ),
+        (None, Some(0), Some(7))
+    );
+    assert_eq!(pickup.step_at(132), None);
+    assert_eq!(laid(2).node_time(136), Some(10));
+    assert_eq!(laid(3).node_time(144), Some(2));
+    assert_eq!(laid(3).node_time(147), Some(5));
+    assert_eq!(laid(4).node_time(152), None);
+
+    // Placing counts from the sheet's first step.
+    let moved = pickup.placing(LEAD, 120, 8).unwrap();
+    assert_eq!(
+        moved,
+        item::Edit::Place {
+            lane: LEAD,
+            start: -8,
+            length: 8
+        }
+    );
+    let song = edited(
+        &song,
+        [Edit::Item {
+            item: item_id(1),
+            edit: moved,
+        }],
+    )
+    .unwrap();
+    assert_eq!(song.laid(item_id(1), None).unwrap().start(), 120);
 }

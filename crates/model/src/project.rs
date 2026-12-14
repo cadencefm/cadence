@@ -9,6 +9,7 @@
 
 use crate::address::{Address, Target, Undrivable};
 use crate::arrangement::context::ConductorParam;
+use crate::arrangement::laid::Lay;
 use crate::arrangement::{self, Arrangement, Part, SheetRef};
 use crate::macros::{self, MacroSlot, Macros};
 use crate::material::kind::{Kind, ValueUnit};
@@ -17,9 +18,8 @@ use crate::material::nodes::{self, Mistyped, Nodes};
 use crate::modulation::{self, Modulations};
 use crate::song::{self, Song, SongName};
 use crate::timing::{Boundary, MAX_BOUNDARY_BARS, MAX_LATE_TOLERANCE};
-use cadence_id::{EffectId, InstanceId, ItemId, LaneId, ModulationId, NodeId, RackId};
+use cadence_id::{EffectId, ItemId, LaneId, ModulationId, NodeId, RackId};
 use cadence_music::bars::{BarMap, Stretch};
-use cadence_music::time::TimeSignature;
 use cadence_sound::instrument;
 use cadence_sound::mixer::{self, Mixer};
 use cadence_sound::param::ParamError;
@@ -343,37 +343,28 @@ impl Project {
         draft.finish()
     }
 
-    /// The meter an instance is in, when it or its section sets one.
-    fn meter_of(&self, instance: InstanceId) -> Option<TimeSignature> {
-        let instance = self.arrangement.instance(instance)?;
-        let section = self.arrangement.section(instance.section)?;
-        instance
-            .conductor
-            .time_signature
-            .or(section.conductor.time_signature)
-    }
-
     /// Where each bar of the song starts and what meter it is in.
     pub fn bar_map(&self) -> BarMap {
-        let stretches: Vec<_> = self
-            .arrangement
-            .instances()
-            .iter()
-            .filter_map(|instance| {
-                let (from, until) = self.arrangement.span(instance)?;
-                Some(Stretch {
-                    from: u64::from(from),
-                    until: u64::from(until),
-                    meter: self.meter_of(instance.id)?,
-                })
+        let form = self.arrangement.form();
+        let stretches = form.iter().filter_map(|placed| {
+            Some(Stretch {
+                from: u64::from(placed.start()),
+                until: placed.end(),
+                meter: placed.time_signature()?,
             })
-            .collect();
+        });
+        let stretches: Vec<_> = stretches.collect();
         BarMap::new(self.song.time_signature, &stretches)
     }
 
     /// How many steps long the song is.
     pub fn steps(&self) -> u64 {
         self.bar_map().bar_start(self.song.bars.get())
+    }
+
+    /// What every lane plays or is silent for once the sheets lie over one another.
+    pub fn lay(&self) -> Lay<'_> {
+        self.arrangement.lay(self.steps())
     }
 
     /// The first thing that keeps these parts from being a project together.
@@ -457,19 +448,13 @@ impl Project {
                 return Some(refused);
             }
         }
-        for instance in arrangement.instances() {
+        for placed in arrangement.form() {
+            let instance = placed.instance;
             let at = SheetRef::Instance(instance.id);
-            let section = arrangement.section(instance.section);
-            let until = arrangement
-                .span(instance)
-                .map(|(_, until)| i64::from(until));
-            if until.is_none_or(past) {
+            if past(placed.end() as i64) {
                 return Some(Refused::PastEnd(Part::Instance(instance.id)));
             }
-            let stood_in = |node| {
-                let its_own = instance.stand_ins.get(node);
-                its_own.or_else(|| section.and_then(|section| section.stand_ins.get(node)))
-            };
+            let stood_in = |node| placed.stand_in(node);
             if let Some(refused) = harmony(at, instance.conductor.harmony)
                 .or_else(|| self.stand_ins(at, instance.stand_ins.iter(), stood_in))
             {

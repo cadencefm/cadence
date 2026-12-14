@@ -108,6 +108,10 @@ pub enum Edit {
         start: i32,
         length: u32,
     },
+    /// Has it start `skip` steps later and last `length` steps, sounding over the steps
+    /// it keeps as it did: a node read from the item's own first step is read as far
+    /// along as it was, and an exception stays with the step it changed.
+    Trim { skip: u32, length: u32 },
     /// Has it play this, or be silent, in place of what it did.
     What(What),
     /// Has one step play these notes in place of what the node gives, or with `None`
@@ -237,6 +241,26 @@ impl Item {
                     play.exceptions.retain(|change| change.step < length);
                 }
             }
+            Edit::Trim { skip, length: kept } => {
+                let fits = skip.checked_add(kept).is_some_and(|end| end <= length);
+                if !fits {
+                    return Err(Misplaced::Length);
+                }
+                (start, length) = (start + skip as i32, kept);
+                if let What::Play(play) = &mut what {
+                    if play.phase == Phase::Restart {
+                        play.offset += skip as i32;
+                    }
+                    let mut exceptions = Vec::new();
+                    for change in std::mem::take(&mut play.exceptions) {
+                        if (skip..skip + kept).contains(&change.step) {
+                            let step = change.step - skip;
+                            StepChange::write(&mut exceptions, step, Some(change.events));
+                        }
+                    }
+                    play.exceptions = exceptions;
+                }
+            }
             Edit::What(other) => what = other,
             Edit::Except { step, events } => {
                 let What::Play(play) = &mut what else {
@@ -329,6 +353,45 @@ mod tests {
             events: vec![NoteEvent::degree(2, 0).with_condition(StepCondition::new(1, 2).unwrap())],
         };
         assert_eq!(with(vec![sometimes]), Err(Misplaced::Exception { step: 2 }));
+    }
+
+    #[test]
+    fn a_trimmed_item_sounds_over_the_steps_it_keeps_as_it_did() {
+        let note = |step| StepChange {
+            step,
+            events: vec![NoteEvent::degree(step, 2)],
+        };
+        let play = |phase| Play {
+            phase,
+            offset: 3,
+            exceptions: vec![note(1), note(5), StepChange::rest(9)],
+            ..Play::of(NODE)
+        };
+        let trimmed = |phase| {
+            let mut item = playing(8, 16, play(phase)).unwrap();
+            item.apply(Edit::Trim { skip: 4, length: 4 }).unwrap();
+            item
+        };
+        // The node read from the item's own start is read four steps further along.
+        let restarted = trimmed(Phase::Restart);
+        assert_eq!((restarted.start(), restarted.length()), (12, 4));
+        let kept = restarted.play().unwrap();
+        assert_eq!(kept.offset, 7);
+        assert_eq!(kept.exceptions, [note(1)]);
+        // A node read on the song's clock or the section's is read where it was.
+        assert_eq!(trimmed(Phase::Song).play().unwrap().offset, 3);
+        assert_eq!(trimmed(Phase::Section).play().unwrap().offset, 3);
+
+        let mut item = playing(8, 16, play(Phase::Song)).unwrap();
+        let before = item.clone();
+        let past = Edit::Trim { skip: 8, length: 9 };
+        assert_eq!(item.apply(past), Err(Misplaced::Length));
+        let none = Edit::Trim { skip: 4, length: 0 };
+        assert_eq!(item.apply(none), Err(Misplaced::Length));
+        assert_eq!(item, before);
+        let mut silence = Item::new(ITEM, LANE, 0, 16, What::Silence).unwrap();
+        assert_eq!(silence.apply(Edit::Trim { skip: 8, length: 8 }), Ok(()));
+        assert_eq!((silence.start(), silence.length()), (8, 8));
     }
 
     #[test]

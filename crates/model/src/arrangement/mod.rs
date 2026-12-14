@@ -7,7 +7,9 @@
 //! draft, and [`Draft::finish`] it: the only way back to an arrangement.
 
 pub mod context;
+pub mod form;
 pub mod item;
+pub mod laid;
 pub mod lane;
 pub mod param;
 pub mod section;
@@ -247,12 +249,6 @@ impl Contents {
             .find_map(|(at, sheet)| sheet.get(id).map(|item| (at, item)))
     }
 
-    /// The song steps an instance takes: its first, and the one after its last.
-    pub fn span(&self, instance: &Instance) -> Option<(u32, u32)> {
-        let length = self.section(instance.section)?.length;
-        Some((instance.start, instance.start.checked_add(length)?))
-    }
-
     /// Every node the arrangement reads, once for each place it is read: what its items
     /// and launch slots play, the harmony its sections and instances set, and what
     /// stands in for another node. A node only stood in for is not read here.
@@ -360,15 +356,13 @@ impl Contents {
             if !instances.insert(instance.id) {
                 return Some(Refused::Twice(Part::Instance(instance.id)));
             }
-            if self.section(instance.section).is_none() {
+            let Some(placed) = self.placed(instance.id) else {
                 return Some(Refused::Absent(Part::Section(instance.section)));
+            };
+            if placed.end() > MAX_SONG_STEPS as u64 {
+                return Some(Refused::PastEnd(instance.id));
             }
-            match self.span(instance) {
-                Some((from, until)) if until <= MAX_SONG_STEPS as u32 => {
-                    spans.push((from, until, instance.id));
-                }
-                _ => return Some(Refused::PastEnd(instance.id)),
-            }
+            spans.push((u64::from(placed.start()), placed.end(), instance.id));
         }
         spans.sort_unstable();
         if let Some(pair) = spans.windows(2).find(|pair| pair[1].0 < pair[0].1) {
