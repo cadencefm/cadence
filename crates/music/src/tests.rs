@@ -231,3 +231,33 @@ fn time_signature_enforces_invariants_on_construction() {
     assert!(TimeSignature::new(4, 3).is_err());
     assert!(TimeSignature::new(17, 4).is_err());
 }
+
+#[test]
+fn time_signature_steps_and_compound_beat_grouping() {
+    let cases = [
+        (4, 4, 16, 4, 4, false),
+        (3, 4, 12, 4, 3, false),
+        (5, 4, 20, 4, 5, false),
+        (2, 2, 16, 8, 2, false),
+        (3, 8, 6, 2, 3, false),
+        (5, 8, 10, 2, 5, false),
+        (6, 8, 12, 6, 2, true),
+        (7, 8, 14, 2, 7, false),
+        (9, 8, 18, 6, 3, true),
+        (12, 8, 24, 6, 4, true),
+        (7, 16, 7, 1, 7, false),
+        (11, 16, 11, 1, 11, false),
+    ];
+    for (n, d, spb, beat, beats, compound) in cases {
+        let ts = TimeSignature::new(n, d).unwrap();
+        assert_eq!(ts.steps_per_bar(), spb, "{ts}");
+        assert_eq!(ts.steps_per_beat(), beat, "{ts}");
+        assert_eq!(ts.beats_per_bar(), beats, "{ts}");
+        assert_eq!(ts.is_compound(), compound, "{ts}");
+        assert_eq!(TimeSignature::parse(&ts.label()).unwrap(), ts);
+    }
+    assert!(TimeSignature::new(0, 4).is_err());
+    assert!(TimeSignature::new(4, 3).is_err());
+    assert!(TimeSignature::new(17, 4).is_err());
+    assert!(TimeSignature::new(33, 16).is_err());
+}

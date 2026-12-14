@@ -1,5 +1,8 @@
 //! Every node of a song as one value: a graph in which each node has a kind and a
 //! period, and nothing reads what is not there.
+//!
+//! [`Nodes`] is always whole. To change it, take a [`Draft`], change the draft, and
+//! [`Draft::finish`] it: the only way back to `Nodes`.
 
 use super::kind::{Kind, Need, Side};
 use super::node::{Body, Malformed, Node, NodeName};
@@ -7,6 +10,7 @@ use super::transform::NodeParam;
 use cadence_id::NodeId;
 use cadence_sound::param::ParamError;
 use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
 
 /// The most nodes a song holds.
 pub const MAX_NODES: usize = 4096;
@@ -60,7 +64,7 @@ pub enum Refused {
     NameTaken(NodeName),
     /// No such node.
     Absent(NodeId),
-    /// The node is read by another.
+    /// A node is read by another and is not there.
     Read { node: NodeId, by: NodeId },
     /// The node's own definition would be malformed.
     Malformed(Malformed),
@@ -88,16 +92,16 @@ impl From<ParamError> for Refused {
     }
 }
 
-/// The nodes of a song. Every one resolves: [`Nodes::resolve`] answers for each.
+/// The nodes of a graph or of a draft of one, to read.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Nodes {
+pub struct Graph {
     nodes: Vec<Node>,
 }
 
 /// One walk of the graph. What it has resolved is remembered by depth as well as by
 /// node, so a node shared by two chains is still held to the limit on the longer.
 struct Walk<'a, F> {
-    nodes: &'a Nodes,
+    nodes: &'a Graph,
     replaced: F,
     path: Vec<NodeId>,
     seen: HashMap<(NodeId, usize), Resolved>,
@@ -207,58 +211,7 @@ impl<F: Fn(NodeId) -> Option<NodeId>> Walk<'_, F> {
     }
 }
 
-impl Nodes {
-    /// These nodes as a graph, when no two share an identity or a name and every one
-    /// resolves.
-    pub fn new(nodes: Vec<Node>) -> Result<Self, Refused> {
-        let nodes = Self { nodes };
-        nodes.whole()?;
-        Ok(nodes)
-    }
-
-    fn whole(&self) -> Result<(), Refused> {
-        if self.nodes.len() > MAX_NODES {
-            return Err(Refused::Full);
-        }
-        let mut ids = HashSet::with_capacity(self.nodes.len());
-        let mut names = HashSet::new();
-        for node in &self.nodes {
-            if !ids.insert(node.id()) {
-                return Err(Refused::Twice(node.id()));
-            }
-            if let Some(name) = node.name().filter(|name| !names.insert(name.as_str())) {
-                return Err(Refused::NameTaken(name.clone()));
-            }
-        }
-        let mut walk = self.walk(|_| None);
-        for node in &self.nodes {
-            walk.resolve(node.id(), 0)?;
-        }
-        Ok(())
-    }
-
-    fn walk<F: Fn(NodeId) -> Option<NodeId>>(&self, replaced: F) -> Walk<'_, F> {
-        Walk {
-            nodes: self,
-            replaced,
-            path: Vec::new(),
-            seen: HashMap::new(),
-        }
-    }
-
-    /// Makes a change and keeps it only if the graph is still whole.
-    fn change<T>(
-        &mut self,
-        change: impl FnOnce(&mut Vec<Node>) -> Result<T, Refused>,
-    ) -> Result<T, Refused> {
-        let before = self.nodes.clone();
-        let done = change(&mut self.nodes).and_then(|done| self.whole().map(|()| done));
-        if done.is_err() {
-            self.nodes = before;
-        }
-        done
-    }
-
+impl Graph {
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
@@ -307,62 +260,138 @@ impl Nodes {
         self.walk(replaced).resolve(id, 0)
     }
 
-    /// Adds a node, or puts it in place of the one with its identity.
-    pub fn put(&mut self, node: Node) -> Result<(), Refused> {
-        self.change(|nodes| {
-            match nodes.iter().position(|held| held.id() == node.id()) {
-                Some(at) => nodes[at] = node,
-                None if nodes.len() >= MAX_NODES => return Err(Refused::Full),
-                None => nodes.push(node),
-            }
-            Ok(())
-        })
+    /// Whether every node resolves where some are stood in for by others.
+    pub fn resolves_where(
+        &self,
+        replaced: impl Fn(NodeId) -> Option<NodeId>,
+    ) -> Result<(), Mistyped> {
+        let mut walk = self.walk(replaced);
+        self.nodes
+            .iter()
+            .try_for_each(|node| walk.resolve(node.id(), 0).map(drop))
     }
 
-    /// Takes a node away, unless another reads it.
-    pub fn remove(&mut self, id: NodeId) -> Result<Node, Refused> {
-        if let Some(reader) = self.readers(id).next() {
-            return Err(Refused::Read {
-                node: id,
-                by: reader.id(),
-            });
+    fn walk<F: Fn(NodeId) -> Option<NodeId>>(&self, replaced: F) -> Walk<'_, F> {
+        Walk {
+            nodes: self,
+            replaced,
+            path: Vec::new(),
+            seen: HashMap::new(),
         }
-        let at = self.nodes.iter().position(|node| node.id() == id);
-        at.map(|at| self.nodes.remove(at))
+    }
+
+    /// The first thing that keeps these nodes from being a graph.
+    fn broken(&self) -> Option<Refused> {
+        if self.nodes.len() > MAX_NODES {
+            return Some(Refused::Full);
+        }
+        let mut ids = HashSet::with_capacity(self.nodes.len());
+        let mut names = HashSet::new();
+        for node in &self.nodes {
+            if !ids.insert(node.id()) {
+                return Some(Refused::Twice(node.id()));
+            }
+            if let Some(name) = node.name().filter(|name| !names.insert(name.as_str())) {
+                return Some(Refused::NameTaken(name.clone()));
+            }
+        }
+        for node in &self.nodes {
+            if let Some(gone) = node.body().inputs().find(|input| !ids.contains(input)) {
+                return Some(Refused::Read {
+                    node: gone,
+                    by: node.id(),
+                });
+            }
+        }
+        self.resolves_where(|_| None).err().map(Refused::Mistyped)
+    }
+}
+
+/// The nodes of a song. Every one resolves: [`Graph::resolve`] answers for each.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Nodes(Graph);
+
+impl Deref for Nodes {
+    type Target = Graph;
+
+    fn deref(&self) -> &Graph {
+        &self.0
+    }
+}
+
+impl Nodes {
+    /// These nodes as a graph, when no two share an identity or a name and every one
+    /// resolves.
+    pub fn new(nodes: Vec<Node>) -> Result<Self, Refused> {
+        Draft(Graph { nodes }).finish()
+    }
+
+    /// A copy to change.
+    pub fn draft(&self) -> Draft {
+        Draft(self.0.clone())
+    }
+}
+
+/// Nodes being changed. They need not make a graph until the draft is finished.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Draft(Graph);
+
+impl Deref for Draft {
+    type Target = Graph;
+
+    fn deref(&self) -> &Graph {
+        &self.0
+    }
+}
+
+impl Draft {
+    /// The graph this draft has become, when it is one.
+    pub fn finish(self) -> Result<Nodes, Refused> {
+        match self.0.broken() {
+            Some(refused) => Err(refused),
+            None => Ok(Nodes(self.0)),
+        }
+    }
+
+    /// Adds a node, or puts it in place of the one with its identity.
+    pub fn put(&mut self, node: Node) {
+        let nodes = &mut self.0.nodes;
+        match nodes.iter().position(|held| held.id() == node.id()) {
+            Some(at) => nodes[at] = node,
+            None => nodes.push(node),
+        }
+    }
+
+    /// Takes a node away.
+    pub fn remove(&mut self, id: NodeId) -> Result<Node, Refused> {
+        let at = self.0.nodes.iter().position(|node| node.id() == id);
+        at.map(|at| self.0.nodes.remove(at))
             .ok_or(Refused::Absent(id))
     }
 
     pub fn rename(&mut self, id: NodeId, name: Option<NodeName>) -> Result<(), Refused> {
-        self.edit(id, |node| {
-            node.rename(name);
-            Ok(())
-        })
+        self.node_mut(id)?.rename(name);
+        Ok(())
     }
 
     /// Gives a node another definition.
     pub fn redefine(&mut self, id: NodeId, body: Body) -> Result<(), Refused> {
-        self.edit(id, |node| Ok(node.redefine(body)?))
+        Ok(self.node_mut(id)?.redefine(body)?)
     }
 
     /// Sets one setting of a node's transform.
     pub fn set_param(&mut self, id: NodeId, param: NodeParam, value: f32) -> Result<(), Refused> {
-        self.edit(id, |node| Ok(node.set_param(param, value)?))
+        Ok(self.node_mut(id)?.set_param(param, value)?)
     }
 
     /// Switches a node's transform off or on.
     pub fn set_bypassed(&mut self, id: NodeId, bypassed: bool) -> Result<(), Refused> {
-        self.edit(id, |node| Ok(node.set_bypassed(bypassed)?))
+        Ok(self.node_mut(id)?.set_bypassed(bypassed)?)
     }
 
-    fn edit(
-        &mut self,
-        id: NodeId,
-        edit: impl FnOnce(&mut Node) -> Result<(), Refused>,
-    ) -> Result<(), Refused> {
-        self.change(|nodes| {
-            let node = nodes.iter_mut().find(|node| node.id() == id);
-            edit(node.ok_or(Refused::Absent(id))?)
-        })
+    fn node_mut(&mut self, id: NodeId) -> Result<&mut Node, Refused> {
+        let node = self.0.nodes.iter_mut().find(|node| node.id() == id);
+        node.ok_or(Refused::Absent(id))
     }
 }
 
@@ -439,6 +468,18 @@ mod tests {
         Ok(Resolved { kind, period })
     }
 
+    /// The graph a change leaves, when it is still one.
+    fn changed(nodes: &Nodes, change: impl FnOnce(&mut Draft)) -> Result<Nodes, Refused> {
+        let mut draft = nodes.draft();
+        change(&mut draft);
+        draft.finish()
+    }
+
+    /// The graph with one more node, or one put in place of its namesake.
+    fn with(nodes: &Nodes, node: Node) -> Result<Nodes, Refused> {
+        changed(nodes, |draft| draft.put(node))
+    }
+
     #[test]
     fn a_source_has_its_own_kind_and_period() {
         let nodes = sources();
@@ -452,22 +493,19 @@ mod tests {
         assert_eq!(nodes.next_id(), Some(NEXT));
 
         let third_time = NoteEvent::degree(0, 0).with_condition(StepCondition::new(1, 3).unwrap());
-        let mut nodes = nodes;
         let conditional = Body::Notes {
             length_steps: 16,
             events: vec![third_time],
         };
-        nodes.put(made(NEXT, conditional)).unwrap();
+        let nodes = with(&nodes, made(NEXT, conditional)).unwrap();
         assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 48));
     }
 
     #[test]
     fn a_transform_is_typed_by_what_it_needs_and_what_its_sides_must_be() {
-        let mut nodes = sources();
-        let mut put = |body: Body| {
-            let result = nodes.put(made(NEXT, body));
-            result.map(|()| nodes.resolve(NEXT).unwrap())
-        };
+        let nodes = sources();
+        let put =
+            |body: Body| with(&nodes, made(NEXT, body)).map(|nodes| nodes.resolve(NEXT).unwrap());
         let lacks = |need, kind| {
             Err(Refused::Mistyped(Mistyped::Lacks {
                 node: NEXT,
@@ -555,61 +593,76 @@ mod tests {
 
     #[test]
     fn a_transform_switched_off_passes_its_main_input_through() {
-        let mut nodes = sources();
-        nodes
-            .put(made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM])))
-            .unwrap();
+        let nodes = with(
+            &sources(),
+            made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM])),
+        )
+        .unwrap();
         assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 48));
-        nodes.set_bypassed(NEXT, true).unwrap();
+        let nodes = changed(&nodes, |draft| draft.set_bypassed(NEXT, true).unwrap()).unwrap();
         assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 16));
         assert!(nodes.get(NEXT).unwrap().body().is_bypassed());
     }
 
     #[test]
-    fn a_change_that_would_leave_the_graph_broken_is_not_made() {
-        let mut nodes = sources();
-        let before = nodes.clone();
+    fn a_draft_that_is_not_a_graph_does_not_finish() {
+        let nodes = sources();
         assert_eq!(
-            nodes.put(made(NEXT, apply(Transform::Reverse, NEXT, &[]))),
+            with(&nodes, made(NEXT, apply(Transform::Reverse, NEXT, &[]))),
             Err(Refused::Mistyped(Mistyped::Cycle(NEXT)))
         );
         assert_eq!(
-            nodes.put(made(NEXT, apply(Transform::Reverse, node(9), &[]))),
-            Err(Refused::Mistyped(Mistyped::Missing(node(9))))
+            with(&nodes, made(NEXT, apply(Transform::Reverse, node(9), &[]))),
+            Err(Refused::Read {
+                node: node(9),
+                by: NEXT
+            })
         );
+        let named = with(
+            &nodes,
+            Node::new(NEXT, Some(name!("Lead")), notes(4)).unwrap(),
+        )
+        .unwrap();
         assert_eq!(
-            nodes.put(Node::new(NEXT, Some(name!("Lead")), notes(4)).unwrap()),
-            Ok(())
-        );
-        assert_eq!(
-            nodes.rename(RHYTHM, Some(name!("Lead"))),
+            changed(&named, |draft| draft
+                .rename(RHYTHM, Some(name!("Lead")))
+                .unwrap()),
             Err(Refused::NameTaken(name!("Lead")))
         );
-        nodes.remove(NEXT).unwrap();
-        assert_eq!(nodes, before);
-
-        nodes
-            .put(made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM])))
-            .unwrap();
         assert_eq!(
-            nodes.remove(RHYTHM),
+            changed(&named, |draft| drop(draft.remove(NEXT))),
+            Ok(nodes.clone())
+        );
+
+        let masked = with(&nodes, made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM]))).unwrap();
+        assert_eq!(
+            changed(&masked, |draft| drop(draft.remove(RHYTHM))),
             Err(Refused::Read {
                 node: RHYTHM,
                 by: NEXT
             })
         );
+        let both = changed(&masked, |draft| {
+            draft.remove(RHYTHM).unwrap();
+            draft.remove(NEXT).unwrap();
+        });
+        assert_eq!(both.map(|nodes| nodes.len()), Ok(3));
         assert_eq!(
-            nodes.redefine(RHYTHM, curve(ValueUnit::Degrees, 4)),
+            changed(&masked, |draft| draft
+                .redefine(RHYTHM, curve(ValueUnit::Degrees, 4))
+                .unwrap()),
             Err(Refused::Mistyped(Mistyped::Side {
                 node: NEXT,
                 want: Side::Gate,
                 kind: Kind::Values(ValueUnit::Degrees)
             }))
         );
-        assert_eq!(nodes.resolve(RHYTHM), resolved(Kind::Rhythm, 3));
-        assert_eq!(nodes.remove(node(9)), Err(Refused::Absent(node(9))));
+        assert_eq!(masked.resolve(RHYTHM), resolved(Kind::Rhythm, 3));
+
+        let mut draft = masked.draft();
+        assert_eq!(draft.remove(node(9)), Err(Refused::Absent(node(9))));
         assert_eq!(
-            nodes.set_param(NEXT, NodeParam::Transpose, 1.0),
+            draft.set_param(NEXT, NodeParam::Transpose, 1.0),
             Err(Refused::Param(ParamError::Absent))
         );
         let twice = vec![made(NOTES, notes(4)), made(NOTES, notes(8))];
@@ -618,12 +671,14 @@ mod tests {
 
     #[test]
     fn a_setting_that_changes_the_period_is_resolved_again() {
-        let mut nodes = sources();
         let scale = Transform::TimeScale { num: 1, den: 1 };
-        nodes.put(made(NEXT, apply(scale, NOTES, &[]))).unwrap();
-        nodes.set_param(NEXT, NodeParam::TimeDen, 2.0).unwrap();
+        let nodes = with(&sources(), made(NEXT, apply(scale, NOTES, &[]))).unwrap();
+        let set = |nodes: &Nodes, param, value| {
+            changed(nodes, |draft| draft.set_param(NEXT, param, value).unwrap()).unwrap()
+        };
+        let nodes = set(&nodes, NodeParam::TimeDen, 2.0);
         assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 32));
-        nodes.set_param(NEXT, NodeParam::TimeNum, 4.0).unwrap();
+        let nodes = set(&nodes, NodeParam::TimeNum, 4.0);
         assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 8));
         assert!(NodeParam::TimeNum.is_structural() && !NodeParam::Transpose.is_structural());
     }
@@ -637,41 +692,40 @@ mod tests {
                 apply(Transform::Reverse, node(number - 1), &[]),
             ));
         }
-        let mut nodes = Nodes::new(chain).unwrap();
+        let nodes = Nodes::new(chain).unwrap();
         let deepest = node(MAX_DEPTH as u64);
         let past = node(MAX_DEPTH as u64 + 1);
+        let adding = |body: Body| with(&nodes, made(past, body)).map(drop);
         assert_eq!(
-            nodes.put(made(past, apply(Transform::Reverse, deepest, &[]))),
+            adding(apply(Transform::Reverse, deepest, &[])),
             Err(Refused::Mistyped(Mistyped::TooDeep))
         );
         assert_eq!(
-            nodes.put(made(past, apply(Transform::Stack, node(1), &[deepest]))),
+            adding(apply(Transform::Stack, node(1), &[deepest])),
             Err(Refused::Mistyped(Mistyped::TooDeep))
         );
-        assert_eq!(
-            nodes.put(made(past, apply(Transform::Stack, node(1), &[node(2)]))),
-            Ok(())
-        );
+        assert_eq!(adding(apply(Transform::Stack, node(1), &[node(2)])), Ok(()));
     }
 
     #[test]
     fn a_variation_varies_notes_inside_their_period() {
-        let mut nodes = sources();
         let variation = |base, step| Body::Variation {
             base,
             changes: vec![StepChange::rest(step)],
         };
-        nodes.put(made(NEXT, variation(NOTES, 15))).unwrap();
+        let nodes = with(&sources(), made(NEXT, variation(NOTES, 15))).unwrap();
         assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 16));
+        let redefined =
+            |body: Body| changed(&nodes, |draft| draft.redefine(NEXT, body).unwrap()).map(drop);
         assert_eq!(
-            nodes.redefine(NEXT, variation(NOTES, 16)),
+            redefined(variation(NOTES, 16)),
             Err(Refused::Mistyped(Mistyped::StepOutside {
                 node: NEXT,
                 step: 16
             }))
         );
         assert_eq!(
-            nodes.redefine(NEXT, variation(RHYTHM, 0)),
+            redefined(variation(RHYTHM, 0)),
             Err(Refused::Mistyped(Mistyped::Lacks {
                 node: NEXT,
                 need: Need::Notes,
@@ -682,19 +736,15 @@ mod tests {
 
     #[test]
     fn a_node_stood_in_for_is_read_as_its_stand_in() {
-        let mut nodes = sources();
-        nodes
-            .put(made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM])))
-            .unwrap();
         let other = node(6);
-        nodes
-            .put(made(
-                other,
-                Body::Rhythm {
-                    steps: vec![true; 5],
-                },
-            ))
-            .unwrap();
+        let five = Body::Rhythm {
+            steps: vec![true; 5],
+        };
+        let nodes = changed(&sources(), |draft| {
+            draft.put(made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM])));
+            draft.put(made(other, five));
+        })
+        .unwrap();
         let stood_in = |id| (id == RHYTHM).then_some(other);
         assert_eq!(
             nodes.resolve_where(NEXT, stood_in),
@@ -712,5 +762,7 @@ mod tests {
         ));
         let round = |id| (id == RHYTHM).then_some(NEXT);
         assert_eq!(nodes.resolve_where(NEXT, round), Err(Mistyped::Cycle(NEXT)));
+        assert_eq!(nodes.resolves_where(stood_in), Ok(()));
+        assert!(nodes.resolves_where(wrong).is_err());
     }
 }

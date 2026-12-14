@@ -10,57 +10,6 @@ use super::{
 use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
 
-pub const MAX_BOUNDARY_BARS: u32 = 64;
-pub const MAX_LATE_TOLERANCE: u32 = 4;
-
-/// Where a live change lands on the playing clock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Boundary {
-    Now,
-    Beat,
-    Bar,
-    Bars {
-        count: u32,
-    },
-    /// The next step where this node's repeat period begins.
-    Cycle {
-        node: Id,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum EditTiming {
-    /// Song edits made while playing are heard on the next step.
-    #[default]
-    Now,
-    /// Song edits made while playing follow launch timing.
-    Launch,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LiveTiming {
-    pub launch: Boundary,
-    pub edits: EditTiming,
-    /// A change made within this many steps after a boundary lands on it.
-    pub late_tolerance_steps: u32,
-}
-
-impl Default for LiveTiming {
-    fn default() -> Self {
-        Self {
-            launch: Boundary::Bar,
-            edits: EditTiming::Now,
-            late_tolerance_steps: 1,
-        }
-    }
-}
-
-impl LiveTiming {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 impl Boundary {
     /// `(previous, upcoming)` boundary steps around `next` under `project`'s bar map,
     /// or `None` for `Boundary::Now`. `upcoming >= next` and `previous < next` (or `0` at step 0).
@@ -212,77 +161,6 @@ pub fn edit_label(edit: &Edit) -> &'static str {
         | Edit::SetBars { .. }
         | Edit::RenameProject { .. }
         | Edit::SetLiveTiming { .. } => "song",
-    }
-}
-
-impl Project {
-    /// Stored slots, live gestures and replay can all launch a playable node by value.
-    /// A live launch does not require a slot on the destination lane.
-    pub fn validate_launch(&self, lane: Id, entry: Launchable) -> Result<()> {
-        let lane = self
-            .lane(lane)
-            .with_context(|| format!("Launch targets missing lane {lane}"))?;
-        let node = self
-            .node(entry.node)
-            .with_context(|| format!("Lane {} launches missing node {}", lane.name, entry.node))?;
-        ensure!(
-            self.node_type(entry.node)? == NodeType::Notes,
-            "Lane {} launch node '{}' must produce notes",
-            lane.name,
-            node.display_name()
-        );
-        ensure!(
-            entry.offset_steps.unsigned_abs() <= MAX_DERIVED_OFFSET,
-            "Launch node '{}' offset exceeds ±{MAX_DERIVED_OFFSET} steps",
-            node.display_name()
-        );
-        Ok(())
-    }
-
-    pub(super) fn validate_live_setup(&self) -> Result<()> {
-        let mut total_launchables = 0usize;
-        for lane in &self.lanes {
-            ensure!(
-                lane.launch.len() <= MAX_LANE_LAUNCHABLES,
-                "Lane {} has more than {MAX_LANE_LAUNCHABLES} launch slots",
-                lane.name
-            );
-            let mut seen = HashSet::new();
-            for entry in &lane.launch {
-                ensure!(
-                    seen.insert(entry.node),
-                    "Lane {} lists node {} more than once",
-                    lane.name,
-                    entry.node
-                );
-                self.validate_launch(lane.id, *entry)?;
-                total_launchables += 1;
-            }
-        }
-        ensure!(
-            total_launchables <= MAX_LAUNCHABLES,
-            "Too many lane launch entries (max {MAX_LAUNCHABLES})"
-        );
-        self.validate_boundary(self.timing.launch)?;
-        ensure!(
-            self.timing.late_tolerance_steps <= MAX_LATE_TOLERANCE,
-            "Late tolerance must be 0..={MAX_LATE_TOLERANCE} steps"
-        );
-        Ok(())
-    }
-
-    fn validate_boundary(&self, boundary: Boundary) -> Result<()> {
-        match boundary {
-            Boundary::Bars { count } => ensure!(
-                (1..=MAX_BOUNDARY_BARS).contains(&count),
-                "Boundary must be 1..={MAX_BOUNDARY_BARS} bars"
-            ),
-            Boundary::Cycle { node } => {
-                self.node(node).context("Boundary names a missing node")?;
-            }
-            _ => {}
-        }
-        Ok(())
     }
 }
 

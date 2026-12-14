@@ -2,6 +2,7 @@
 //! and scales. Both the authored project and the compiled score are built from
 //! these, and neither is known here.
 
+pub mod bars;
 pub mod chord;
 pub mod event;
 pub mod key;

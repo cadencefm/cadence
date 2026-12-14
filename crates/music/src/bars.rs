@@ -1,12 +1,19 @@
-//! Single point of truth for song and per-section meter / bar-boundary mapping (`BarMap`).
+//! Bars: where each bar of a song starts and what meter it is in.
 //!
-//! Songs without section meter overrides use a zero-allocation `Uniform(TimeSignature)` fast path.
-//! Songs with per-section or per-instance `ConductorSlots.time_signature` overrides partition the
-//! timeline `[0, ∞)` into exact contiguous [`BarSpan`]s, starting a fresh downbeat whenever the
-//! effective meter changes.
+//! A song in one meter needs no table. One with stretches in other meters is cut into
+//! bars exactly, a new bar starting wherever the meter changes.
 
-use super::Project;
-use cadence_music::time::TimeSignature;
+use crate::time::TimeSignature;
+
+/// A stretch of a song in a meter of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stretch {
+    /// Its first song step.
+    pub from: u64,
+    /// The song step after its last.
+    pub until: u64,
+    pub meter: TimeSignature,
+}
 
 /// One bar on the song timeline with its exact step span and active meter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,60 +57,49 @@ impl BarMap {
         Self::Uniform(meter)
     }
 
-    /// Build the authoritative bar map for `project`, honoring section and instance
-    /// `ConductorSlots.time_signature` overrides.
-    pub fn for_project(project: &Project) -> Self {
-        let default = project.time_signature;
-        let has_override = project.placed_sections().any(|(inst, sec)| {
-            inst.conductor
-                .time_signature
-                .or(sec.conductor.time_signature)
-                .is_some_and(|ts| ts != default)
-        });
-        if !has_override {
+    /// The bars of a song in `default` meter but for some stretches, which do not overlap.
+    pub fn new(default: TimeSignature, stretches: &[Stretch]) -> Self {
+        if stretches.iter().all(|stretch| stretch.meter == default) {
             return Self::Uniform(default);
         }
-
-        let mut boundaries: Vec<u64> = Vec::with_capacity(project.instances.len() * 2 + 1);
-        boundaries.push(0);
-        for (inst, sec) in project.placed_sections() {
-            let start = u64::from(inst.start_step);
-            let end = start.saturating_add(u64::from(sec.length_steps));
-            boundaries.push(start);
-            boundaries.push(end);
-        }
+        let meter_at = |step: u64| {
+            let inside = stretches
+                .iter()
+                .find(|stretch| (stretch.from..stretch.until).contains(&step));
+            inside.map_or(default, |stretch| stretch.meter)
+        };
+        let mut boundaries: Vec<u64> = std::iter::once(0)
+            .chain(
+                stretches
+                    .iter()
+                    .flat_map(|stretch| [stretch.from, stretch.until]),
+            )
+            .collect();
         boundaries.sort_unstable();
         boundaries.dedup();
         let last_boundary = boundaries.last().copied().unwrap_or(0);
 
         let mut bars = Vec::new();
         let mut step = 0u64;
-        let mut bar_idx = 0usize;
         while step < last_boundary {
-            let meter = project.time_signature_at(step);
+            let meter = meter_at(step);
             let full_end = step.saturating_add(meter.steps_per_bar() as u64);
-            let mut end = full_end;
-            let first_after = boundaries.partition_point(|&b| b <= step);
-            for &b in &boundaries[first_after..] {
-                if b >= full_end {
-                    break;
-                }
-                if project.time_signature_at(b) != meter {
-                    end = b;
-                    break;
-                }
-            }
-            let len = end.saturating_sub(step).max(1) as u32;
+            let first_after = boundaries.partition_point(|&boundary| boundary <= step);
+            let end = boundaries[first_after..]
+                .iter()
+                .take_while(|&&boundary| boundary < full_end)
+                .find(|&&boundary| meter_at(boundary) != meter)
+                .copied()
+                .unwrap_or(full_end);
+            let length_steps = end.saturating_sub(step).max(1) as u32;
             bars.push(BarSpan {
-                bar: bar_idx,
+                bar: bars.len(),
                 start_step: step,
-                length_steps: len,
+                length_steps,
                 meter,
             });
-            step += u64::from(len);
-            bar_idx += 1;
+            step += u64::from(length_steps);
         }
-
         Self::Variable {
             default,
             bars,
@@ -321,67 +317,29 @@ impl BarMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::{ConductorSlots, Project, Section, SectionInstance};
 
-    #[test]
-    fn time_signature_steps_and_compound_beat_grouping() {
-        let cases = [
-            (4, 4, 16, 4, 4, false),
-            (3, 4, 12, 4, 3, false),
-            (5, 4, 20, 4, 5, false),
-            (2, 2, 16, 8, 2, false),
-            (3, 8, 6, 2, 3, false),
-            (5, 8, 10, 2, 5, false),
-            (6, 8, 12, 6, 2, true),
-            (7, 8, 14, 2, 7, false),
-            (9, 8, 18, 6, 3, true),
-            (12, 8, 24, 6, 4, true),
-            (7, 16, 7, 1, 7, false),
-            (11, 16, 11, 1, 11, false),
-        ];
-        for (n, d, spb, beat, beats, compound) in cases {
-            let ts = TimeSignature::new(n, d).unwrap();
-            assert_eq!(ts.steps_per_bar(), spb, "{ts}");
-            assert_eq!(ts.steps_per_beat(), beat, "{ts}");
-            assert_eq!(ts.beats_per_bar(), beats, "{ts}");
-            assert_eq!(ts.is_compound(), compound, "{ts}");
-            assert_eq!(TimeSignature::parse(&ts.label()).unwrap(), ts);
+    fn in_meter(from: u64, until: u64, numerator: u8, denominator: u8) -> Stretch {
+        Stretch {
+            from,
+            until,
+            meter: TimeSignature::new(numerator, denominator).unwrap(),
         }
-        assert!(TimeSignature::new(0, 4).is_err());
-        assert!(TimeSignature::new(4, 3).is_err());
-        assert!(TimeSignature::new(17, 4).is_err());
-        assert!(TimeSignature::new(33, 16).is_err());
     }
 
     #[test]
-    fn variable_bar_map_handles_mixed_meter_sections_and_boundaries() {
-        let mut p = Project::empty();
-        p.time_signature = TimeSignature::COMMON; // 4/4 (16 steps)
-        p.bars = Default::default();
+    fn a_song_in_one_meter_needs_no_table() {
+        let map = BarMap::new(TimeSignature::COMMON, &[in_meter(64, 128, 4, 4)]);
+        assert!(map.is_uniform());
+        assert_eq!(map, BarMap::uniform(TimeSignature::COMMON));
+        assert_eq!(map.bar_start(16), 256);
+    }
 
-        // Verse: bars 1..4 in 4/4 (64 steps)
-        // Bridge: 4 bars of 7/8 (4 * 14 = 56 steps) at step 64..120
-        // Chorus: 4 bars of 6/8 (4 * 12 = 48 steps) at step 120..168
-        // Outro: remaining 4 bars in 4/4 (64 steps) at step 168..232
-        let mut bridge = Section::new(1, "Bridge", 56);
-        bridge.conductor = ConductorSlots {
-            time_signature: Some(TimeSignature::new(7, 8).unwrap()),
-            ..ConductorSlots::default()
-        };
-        let mut chorus = Section::new(2, "Chorus", 48);
-        chorus.conductor = ConductorSlots {
-            time_signature: Some(TimeSignature::new(6, 8).unwrap()),
-            ..ConductorSlots::default()
-        };
-        p.sections = vec![bridge, chorus];
-        p.instances = vec![
-            SectionInstance::new(10, 1, 64),
-            SectionInstance::new(11, 2, 120),
-        ];
-
-        let map = p.bar_map();
+    #[test]
+    fn bars_follow_the_meter_of_each_stretch() {
+        // Four bars of 4/4, four of 7/8 (steps 64..120), four of 6/8 (120..168), then 4/4.
+        let stretches = [in_meter(64, 120, 7, 8), in_meter(120, 168, 6, 8)];
+        let map = BarMap::new(TimeSignature::COMMON, &stretches);
         assert!(!map.is_uniform());
-        assert_eq!(p.arrangement_steps(), 232);
         assert_eq!(map.bar_start(0), 0);
         assert_eq!(map.bar_start(4), 64);
         assert_eq!(map.bar_span(4).length_steps, 14);
@@ -393,37 +351,28 @@ mod tests {
         assert_eq!(map.bar_span(12).length_steps, 16);
         assert_eq!(map.bar_start(16), 232);
 
-        // Bar/Beat/Step formatting across 4/4, 7/8, and compound 6/8.
         assert_eq!(map.format_pos(0), "001.1.1");
         assert_eq!(map.format_pos(64), "005.1.1");
-        assert_eq!(map.format_pos(77), "005.7.2"); // last 16th of 7/8 bar 5
+        assert_eq!(map.format_pos(77), "005.7.2");
         assert_eq!(map.format_pos(120), "009.1.1");
-        assert_eq!(map.format_pos(126), "009.2.1"); // compound dotted-quarter beat 2 of 6/8
+        assert_eq!(map.format_pos(126), "009.2.1");
         assert_eq!(map.format_pos(131), "009.2.6");
         assert_eq!(map.format_pos(168), "013.1.1");
 
-        // Boundary beat & bar snapping across mixed meters.
-        assert_eq!(map.prev_and_next_bar_group(79, 1), (78, 92)); // 1 step past 7/8 bar 6 downbeat
-        assert_eq!(map.prev_and_next_beat(127), (126, 132)); // 1 step past compound 6/8 beat 2
+        assert_eq!(map.prev_and_next_bar_group(79, 1), (78, 92));
+        assert_eq!(map.prev_and_next_beat(127), (126, 132));
         assert_eq!(map.bars_covering(232), 16);
         assert_eq!(map.bars_covering(233), 17);
     }
 
     #[test]
-    fn mid_bar_meter_change_truncates_preceding_bar_and_resets_downbeat() {
-        let mut p = Project::empty();
-        let mut odd = Section::new(1, "Odd", 14);
-        odd.conductor.time_signature = Some(TimeSignature::new(7, 8).unwrap());
-        p.sections = vec![odd];
-        // Placed at step 8 (halfway through 4/4 bar 1).
-        p.instances = vec![SectionInstance::new(10, 1, 8)];
-
-        let map = p.bar_map();
-        let b0 = map.bar_span(0);
-        assert_eq!((b0.start_step, b0.length_steps), (0, 8));
-        let b1 = map.bar_span(1);
-        assert_eq!((b1.start_step, b1.length_steps), (8, 14));
-        let b2 = map.bar_span(2);
-        assert_eq!((b2.start_step, b2.length_steps), (22, 16));
+    fn a_meter_that_changes_inside_a_bar_cuts_the_bar_short() {
+        let map = BarMap::new(TimeSignature::COMMON, &[in_meter(8, 22, 7, 8)]);
+        let spans: Vec<_> = (0..3).map(|bar| map.bar_span(bar)).collect();
+        let laid: Vec<_> = spans
+            .iter()
+            .map(|span| (span.start_step, span.length_steps))
+            .collect();
+        assert_eq!(laid, [(0, 8), (8, 14), (22, 16)]);
     }
 }
