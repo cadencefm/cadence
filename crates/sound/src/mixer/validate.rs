@@ -1,10 +1,10 @@
 //! Sound Rack topology, acyclic bus routing, send/chain, duck, and automation validation.
 
 use super::{
-    CompiledMixerTarget, Duck, EffectDevice, MixerAutomation, MixerParamTarget, Rack,
-    RackModTarget, RackRef, RackRole, RackSend, MAX_BUS_RACKS, MAX_CHAIN_EFFECTS, MAX_DUCKS,
-    MAX_EFFECT_DEVICES, MAX_MIXER_AUTOMATIONS, MAX_MIXER_NAME_LEN, MAX_RACK_MODULATORS,
-    MAX_RACK_MOD_LINKS, MAX_RETURN_RACKS, MAX_VOICE_RACKS,
+    CompiledMixerTarget, EffectDevice, Mixer, MixerAutomation, MixerParam, Rack, RackModTarget,
+    RackRef, RackRole, RackSend, MAX_BUS_RACKS, MAX_CHAIN_EFFECTS, MAX_DUCKS, MAX_EFFECT_DEVICES,
+    MAX_MIXER_AUTOMATIONS, MAX_MIXER_NAME_LEN, MAX_RACK_MODULATORS, MAX_RACK_MOD_LINKS,
+    MAX_RETURN_RACKS, MAX_VOICE_RACKS,
 };
 use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
@@ -14,7 +14,7 @@ pub(super) fn validate_name(name: &str, kind: &str) -> Result<()> {
 }
 
 /// Returns true if routing Bus `start_id` to `first_hop` forms a Bus routing cycle.
-fn has_bus_cycle(racks: &[&Rack], start_id: u64, first_hop: RackRef) -> bool {
+fn has_bus_cycle(racks: &[Rack], start_id: u64, first_hop: RackRef) -> bool {
     let mut visited = HashSet::new();
     visited.insert(start_id);
     let mut cur = first_hop;
@@ -33,8 +33,10 @@ fn has_bus_cycle(racks: &[&Rack], start_id: u64, first_hop: RackRef) -> bool {
     false
 }
 
-/// Validate the Sound Rack graph (`master` + `racks` + `ducks`) without cloning.
-pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Result<()> {
+/// Checks a mixer whole: roles, counts, routing without a loop, sends that
+/// arrive at returns, chains, modulators and ducks.
+pub(super) fn whole(mixer: &Mixer) -> Result<()> {
+    let (master, racks, ducks) = (mixer.master(), mixer.racks(), mixer.ducks());
     ensure!(
         master.id == 0 && master.role() == RackRole::Master,
         "Master rack must have id 0 and role Master"
@@ -61,10 +63,10 @@ pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Re
         "At most {MAX_RETURN_RACKS} Return Racks are supported"
     );
 
-    let find_rack = |id: u64| racks.iter().copied().find(|r| r.id == id);
+    let find_rack = |id: u64| racks.iter().find(|r| r.id == id);
 
     let mut rack_ids = HashSet::with_capacity(racks.len());
-    for &rack in racks {
+    for rack in racks {
         ensure!(rack.id > 0, "Rack ID must be nonzero");
         ensure!(rack_ids.insert(rack.id), "Duplicate rack ID {}", rack.id);
         ensure!(
@@ -98,7 +100,7 @@ pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Re
     }
 
     // Reject any Bus -> ... -> Bus routing cycle via explicit walk.
-    for &rack in racks {
+    for rack in racks {
         if rack.role() == RackRole::Bus {
             ensure!(
                 !has_bus_cycle(racks, rack.id, rack.out().output()),
@@ -112,7 +114,7 @@ pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Re
     let mut device_ids = HashSet::new();
     validate_chain(&master.chain, &mut device_ids)?;
     validate_rack_modulators(master)?;
-    for &rack in racks {
+    for rack in racks {
         validate_chain(&rack.chain, &mut device_ids)?;
         validate_sends(racks, rack.out().sends())?;
         validate_rack_modulators(rack)?;
@@ -140,10 +142,9 @@ pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Re
     Ok(())
 }
 
-/// Validate compiled runtime mixer automations against a validated Rack graph.
-pub fn validate_mixer_automations(
-    master: &Rack,
-    racks: &[&Rack],
+/// Checks automation compiled for `mixer`.
+pub(super) fn automations(
+    mixer: &Mixer,
     automations: &[MixerAutomation],
     song_steps: u32,
 ) -> Result<()> {
@@ -151,18 +152,6 @@ pub fn validate_mixer_automations(
         automations.len() <= MAX_MIXER_AUTOMATIONS,
         "At most {MAX_MIXER_AUTOMATIONS} mixer automation lanes are supported"
     );
-    let find_rack = |id: u64| racks.iter().copied().find(|r| r.id == id);
-    let has_rack = |r: RackRef| match r {
-        RackRef::Master => true,
-        RackRef::Rack(id) => find_rack(id).is_some(),
-    };
-    let find_device = |device_id: u64| {
-        racks
-            .iter()
-            .flat_map(|r| r.chain.iter())
-            .chain(master.chain.iter())
-            .find(|d| d.id == device_id)
-    };
 
     let mut targets = HashSet::with_capacity(automations.len());
     for lane in automations {
@@ -191,55 +180,25 @@ pub fn validate_mixer_automations(
             previous = Some(point.step);
         }
         match lane.target {
-            CompiledMixerTarget::Param(MixerParamTarget::Out { rack, .. })
-            | CompiledMixerTarget::OutGainScale { rack } => {
-                ensure!(has_rack(rack), "Mixer automation rack is missing");
-            }
-            CompiledMixerTarget::Param(MixerParamTarget::Device { device_id, param }) => {
-                let device =
-                    find_device(device_id).context("Mixer automation device is missing")?;
+            CompiledMixerTarget::OutGainScale { rack } => {
                 ensure!(
-                    device.kind.param(param).is_some(),
-                    "Mixer automation parameter is unsupported by its device"
+                    mixer.rack(rack).is_some(),
+                    "Mixer automation rack is missing"
                 );
             }
-            CompiledMixerTarget::Param(MixerParamTarget::Send { rack, target }) => {
-                let has_send = match rack {
-                    RackRef::Master => false,
-                    RackRef::Rack(id) => {
-                        find_rack(id).is_some_and(|r| r.out().send(target).is_some())
-                    }
-                };
-                ensure!(has_send, "Mixer automation send is missing");
-            }
-            CompiledMixerTarget::Param(MixerParamTarget::RackMod {
-                rack,
-                modulator,
-                param,
-            }) => {
-                let target_rack = match rack {
-                    RackRef::Master => Some(master),
-                    RackRef::Rack(id) => find_rack(id),
-                };
-                let m = target_rack
-                    .and_then(|r| r.modulator(modulator))
-                    .context("Mixer automation rack modulator is missing")?;
-                ensure!(
-                    m.kind.param(param).is_some(),
-                    "Mixer automation parameter is unsupported by rack modulator '{}'",
-                    m.name
-                );
-            }
-            CompiledMixerTarget::Param(MixerParamTarget::RackModLink { rack, link }) => {
-                let target_rack = match rack {
-                    RackRef::Master => Some(master),
-                    RackRef::Rack(id) => find_rack(id),
-                };
-                ensure!(
-                    target_rack.is_some_and(|r| r.mod_link(link).is_some()),
-                    "Mixer automation rack mod link is missing"
-                );
-            }
+            // Automation cannot raise a send that is not there: nothing is made
+            // while the song plays.
+            CompiledMixerTarget::Param(MixerParam::Send { rack, target }) => ensure!(
+                mixer
+                    .out(rack)
+                    .is_some_and(|out| out.send(target).is_some()),
+                "Mixer automation send is missing"
+            ),
+            CompiledMixerTarget::Param(param) => ensure!(
+                mixer.contains(param),
+                "Mixer automation drives nothing: {}",
+                param.label()
+            ),
         }
     }
     Ok(())
@@ -345,7 +304,7 @@ fn validate_rack_modulators(rack: &Rack) -> Result<()> {
     Ok(())
 }
 
-fn validate_sends(racks: &[&Rack], sends: &[RackSend]) -> Result<()> {
+fn validate_sends(racks: &[Rack], sends: &[RackSend]) -> Result<()> {
     for send in sends {
         ensure!(
             racks
@@ -357,15 +316,12 @@ fn validate_sends(racks: &[&Rack], sends: &[RackSend]) -> Result<()> {
     Ok(())
 }
 
-/// Return all valid, acyclic [`RackRef`] output destinations for `source_id`
-/// (`Master` first, followed by every valid non-cyclic `Bus` Rack in order).
-///
-/// Single source of truth shared by UI output cyclers and validation tests.
-pub fn valid_output_targets(racks: &[Rack], source_id: u64) -> Vec<RackRef> {
+/// Where the rack `source_id` may send its sound: the master first, then
+/// each bus that would not come back round to it.
+pub(super) fn output_targets(racks: &[Rack], source_id: u64) -> Vec<RackRef> {
     let Some(source) = racks.iter().find(|r| r.id == source_id) else {
         return vec![RackRef::Master];
     };
-    let refs: Vec<&Rack> = racks.iter().collect();
     let mut out = vec![RackRef::Master];
     match source.role() {
         RackRole::Return | RackRole::Master => out,
@@ -382,7 +338,7 @@ pub fn valid_output_targets(racks: &[Rack], source_id: u64) -> Vec<RackRef> {
                 if r.role() != RackRole::Bus || r.id == source_id {
                     continue;
                 }
-                if !has_bus_cycle(&refs, source_id, RackRef::Rack(r.id)) {
+                if !has_bus_cycle(racks, source_id, RackRef::Rack(r.id)) {
                     out.push(RackRef::Rack(r.id));
                 }
             }

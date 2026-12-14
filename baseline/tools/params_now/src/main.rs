@@ -14,10 +14,13 @@
 use cadence_notation::choice::ChoiceEnum;
 use cadence_notation::spec::{Direction, Scale, Snap, Spec, Step, Stride};
 use cadence_sound::filter_patterns::FilterGrooveCatalog;
-use cadence_sound::mixer::{DuckParam, EffectParam, OutParam, RackModLink, RackSend};
+use cadence_sound::mixer::{
+    DuckParam, EffectParam, Mixer, MixerParam, OutParam, Rack, RackModLink, RackModTarget,
+    RackModulator, RackRef, RackSend,
+};
 use cadence_sound::rack::{
-    cable_amount_spec, InPort, ModuleKindTag, ModuleParam, RackParam, SampleMarker, SamplerParams,
-    UpdatePolicy, ZoneParam,
+    cable_amount_spec, InPort, ModuleKindTag, ModuleParam, RackParam, RackPatch, SampleMarker,
+    SamplerParams, UpdatePolicy, ZoneParam,
 };
 use std::io::Write as _;
 
@@ -239,6 +242,21 @@ fn main() {
     }
     let golden = std::fs::read_to_string(golden).unwrap();
     let grooves = FilterGrooveCatalog::default();
+    let mixer = {
+        let mut lead = Rack::voice(1, "Lead", RackPatch::demo_bass());
+        lead.modulators.push(RackModulator::lfo(1, "Wobble"));
+        let pan = RackModTarget::Out {
+            param: OutParam::Pan,
+        };
+        lead.mod_links
+            .push(RackModLink::new(1, 1, pan, 0.0).expect("a link"));
+        Mixer::new(
+            Rack::master(),
+            vec![lead, Rack::return_rack(2, "Verb")],
+            Vec::new(),
+        )
+        .expect("a whole mixer")
+    };
     let sampler = SamplerParams::default();
     let markers: Vec<_> = SampleMarker::ALL
         .iter()
@@ -301,13 +319,31 @@ fn main() {
                 checks: false,
                 ..plain(cable(name))
             }),
-            "address" => match name {
-                "out.gain" => Some(plain(OutParam::Gain.spec())),
-                "out.pan" => Some(plain(OutParam::Pan.spec())),
-                "send" => Some(plain(RackSend::LEVEL)),
-                "mod_link" => Some(plain(RackModLink::DEPTH)),
-                _ => None,
-            },
+            "address" => {
+                let lead = RackRef::Rack(1);
+                let param = match name {
+                    "out.gain" => Some(MixerParam::Out {
+                        rack: lead,
+                        param: OutParam::Gain,
+                    }),
+                    "out.pan" => Some(MixerParam::Out {
+                        rack: lead,
+                        param: OutParam::Pan,
+                    }),
+                    "send" => Some(MixerParam::Send {
+                        rack: lead,
+                        target: 2,
+                    }),
+                    "mod_link" => Some(MixerParam::RackModLink {
+                        rack: lead,
+                        link: 1,
+                    }),
+                    _ => None,
+                };
+                param
+                    .and_then(|param| mixer.spec(param, &grooves))
+                    .map(plain)
+            }
             _ => None,
         };
         let output = match &now {

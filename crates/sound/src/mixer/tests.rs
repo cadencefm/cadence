@@ -1,7 +1,7 @@
 use super::*;
 use crate::filter_patterns::FilterGrooveCatalog;
 use crate::param::ParamError;
-use crate::rack::RackPatch;
+use crate::rack::{ModuleParam, RackPatch};
 use cadence_dsp::delay::DelayMode;
 use cadence_dsp::saturate::DriveMode;
 use cadence_notation::choice::ChoiceEnum;
@@ -42,33 +42,41 @@ fn an_effect_holds_the_parameters_of_its_kind_and_refuses_the_rest() {
 }
 
 #[test]
-fn unified_rack_topology_and_ducks_validate_as_a_bounded_graph() {
-    let master = Rack::master();
-    let bass = Rack::voice(1, "Bass", RackPatch::demo_bass())
-        .with_output(RackRef::Rack(2))
-        .unwrap();
-    let music = Rack::bus(2, "Music");
-    let mut racks = vec![bass, music];
-    let mut ducks = vec![Duck::new(1, "Pump", 99, RackRef::Rack(1), 0.75, 120.0).unwrap()];
-    fn refs(rs: &[Rack]) -> Vec<&Rack> {
-        rs.iter().collect()
-    }
-    validate_rack_graph(&master, &refs(&racks), &ducks).unwrap();
+fn a_mixer_is_whole_or_is_not_made() {
+    let bass = || {
+        Rack::voice(1, "Bass", RackPatch::demo_bass())
+            .with_output(RackRef::Rack(2))
+            .unwrap()
+    };
+    let pump = |target| Duck::new(1, "Pump", 99, target, 0.75, 120.0).unwrap();
+    let made = |racks, ducks| Mixer::new(Rack::master(), racks, ducks);
 
-    // Bus -> Voice rejected.
-    racks[1].set_output(RackRef::Rack(1)).unwrap();
-    assert!(validate_rack_graph(&master, &refs(&racks), &ducks).is_err());
-    racks[1].set_output(RackRef::Master).unwrap();
+    let mixer = made(
+        vec![bass(), Rack::bus(2, "Music")],
+        vec![pump(RackRef::Rack(1))],
+    )
+    .unwrap();
+    assert_eq!(mixer.racks().len(), 2);
+    assert_eq!(mixer.duck(1).map(Duck::target), Some(RackRef::Rack(1)));
 
-    // Missing duck target rejected.
-    ducks[0].set_target(RackRef::Rack(999));
-    assert!(validate_rack_graph(&master, &refs(&racks), &ducks).is_err());
-    ducks[0].set_target(RackRef::Rack(1));
-
-    // Non-finite duck recovery rejected immediately at mutation.
-    assert!(ducks[0]
-        .set_param(DuckParam::Recovery, f32::INFINITY)
-        .is_err());
+    // A bus feeding a voice rack.
+    let into_a_voice = Rack::bus(2, "Music").with_output(RackRef::Rack(1)).unwrap();
+    assert!(made(vec![bass(), into_a_voice], Vec::new()).is_err());
+    // A duck pressing on a rack that is not here.
+    let astray = vec![pump(RackRef::Rack(999))];
+    assert!(made(vec![bass(), Rack::bus(2, "Music")], astray).is_err());
+    // Two racks under one id.
+    assert!(made(vec![Rack::bus(2, "A"), Rack::bus(2, "B")], Vec::new()).is_err());
+    // A send that arrives at something other than a return.
+    let stray_send = Rack::bus(2, "Music").with_send(3, 0.5).unwrap();
+    assert!(made(vec![stray_send, Rack::bus(3, "Other")], Vec::new()).is_err());
+    // Buses already feeding each other in a ring.
+    let ring = vec![
+        Rack::bus(2, "A").with_output(RackRef::Rack(3)).unwrap(),
+        Rack::bus(3, "B").with_output(RackRef::Rack(2)).unwrap(),
+    ];
+    let refused = made(ring, Vec::new()).unwrap_err().to_string();
+    assert!(refused.to_ascii_lowercase().contains("cycle"), "{refused}");
 }
 
 #[test]
@@ -83,52 +91,243 @@ fn effect_device_reports_exact_limiter_lookahead_latency() {
 }
 
 #[test]
-fn bus_to_bus_routing_allows_dags_and_rejects_cycles() {
-    let master = Rack::master();
-    let mut racks = vec![
-        Rack::voice(1, "Kick", RackPatch::demo_kick()),
-        Rack::bus(2, "Drums"),
-        Rack::bus(3, "Bus"),
-        Rack::bus(4, "Stem"),
-        Rack::return_rack(5, "Verb"),
-    ];
-    // Valid 3-deep chain: Kick -> Drums -> Bus -> Stem -> Master
-    racks[0].set_output(RackRef::Rack(2)).unwrap();
-    racks[1].set_output(RackRef::Rack(3)).unwrap();
-    racks[2].set_output(RackRef::Rack(4)).unwrap();
-    racks[3].set_output(RackRef::Master).unwrap();
-    let check = |rs: &[Rack]| {
-        let refs: Vec<&Rack> = rs.iter().collect();
-        validate_rack_graph(&master, &refs, &[])
-    };
-    check(&racks).unwrap();
+fn a_rack_may_send_its_sound_only_where_no_loop_closes() {
+    let mut mixer = Mixer::new(
+        Rack::master(),
+        vec![
+            Rack::voice(1, "Kick", RackPatch::demo_kick()),
+            Rack::bus(2, "Drums"),
+            Rack::bus(3, "Bus"),
+            Rack::bus(4, "Stem"),
+            Rack::return_rack(5, "Verb"),
+        ],
+        Vec::new(),
+    )
+    .unwrap();
+    // Kick -> Drums -> Bus -> Stem -> Master.
+    mixer.set_output(1, RackRef::Rack(2)).unwrap();
+    mixer.set_output(2, RackRef::Rack(3)).unwrap();
+    mixer.set_output(3, RackRef::Rack(4)).unwrap();
+    let output = |mixer: &Mixer, rack| mixer.out(RackRef::Rack(rack)).map(OutStrip::output);
+    assert_eq!(output(&mixer, 3), Some(RackRef::Rack(4)));
 
-    // valid_output_targets excludes cycles cleanly!
-    assert_eq!(valid_output_targets(&racks, 4), vec![RackRef::Master]);
+    // What is offered is what is accepted.
+    assert_eq!(mixer.output_targets(4), vec![RackRef::Master]);
     assert_eq!(
-        valid_output_targets(&racks, 3),
+        mixer.output_targets(3),
         vec![RackRef::Master, RackRef::Rack(4)]
     );
-    assert_eq!(valid_output_targets(&racks, 5), vec![RackRef::Master]);
-
-    // Self-loop rejected immediately by Rack::set_output.
-    assert!(racks[3].set_output(RackRef::Rack(4)).is_err());
-
-    // 3-node cycle Stem -> Drums -> Bus -> Stem rejected with cycle error.
-    racks[3].set_output(RackRef::Rack(2)).unwrap();
-    let err = check(&racks).unwrap_err().to_string();
-    assert!(
-        err.to_ascii_lowercase().contains("cycle"),
-        "expected cycle error, got: {err}"
+    assert_eq!(mixer.output_targets(5), vec![RackRef::Master]);
+    assert_eq!(
+        mixer.output_targets(1),
+        vec![RackRef::Rack(2), RackRef::Rack(3), RackRef::Rack(4)]
+            .into_iter()
+            .fold(vec![RackRef::Master], |mut all, bus| {
+                all.push(bus);
+                all
+            })
     );
 
-    // Bus -> Voice rejected by graph validation.
-    racks[3].set_output(RackRef::Rack(1)).unwrap();
-    assert!(check(&racks).is_err());
+    // Into itself, round a loop, into a voice rack, out of a return, from nowhere.
+    for (rack, output) in [
+        (4, RackRef::Rack(4)),
+        (4, RackRef::Rack(2)),
+        (4, RackRef::Rack(1)),
+        (5, RackRef::Rack(2)),
+        (9, RackRef::Master),
+    ] {
+        assert!(
+            mixer.set_output(rack, output).is_err(),
+            "{rack} -> {output}"
+        );
+    }
+    assert_eq!(output(&mixer, 4), Some(RackRef::Master));
+    assert_eq!(output(&mixer, 5), Some(RackRef::Master));
+}
 
-    // Return -> Bus rejected immediately by Rack::set_output.
-    racks[3].set_output(RackRef::Master).unwrap();
-    assert!(racks[4].set_output(RackRef::Rack(2)).is_err());
+fn patched_mixer() -> Mixer {
+    let mut lead = Rack::voice(1, "Lead", RackPatch::demo_bass());
+    lead.chain.push(EffectDevice::delay(7));
+    lead.modulators.push(RackModulator::lfo(1, "Wobble"));
+    let pan = RackModTarget::Out {
+        param: OutParam::Pan,
+    };
+    lead.mod_links
+        .push(RackModLink::new(1, 1, pan, 0.25).unwrap());
+    Mixer::new(
+        Rack::master(),
+        vec![lead, Rack::return_rack(2, "Verb")],
+        Vec::new(),
+    )
+    .unwrap()
+}
+
+const LEAD: RackRef = RackRef::Rack(1);
+
+#[test]
+fn a_mixer_answers_for_every_parameter_on_it_and_for_no_other() {
+    let grooves = FilterGrooveCatalog::default();
+    let mut mixer = patched_mixer();
+    let here = [
+        MixerParam::Out {
+            rack: RackRef::Master,
+            param: OutParam::Gain,
+        },
+        MixerParam::Out {
+            rack: LEAD,
+            param: OutParam::Pan,
+        },
+        MixerParam::Send {
+            rack: LEAD,
+            target: 2,
+        },
+        MixerParam::Effect {
+            device: 7,
+            param: EffectParam::Feedback,
+        },
+        MixerParam::RackMod {
+            rack: LEAD,
+            modulator: 1,
+            param: ModuleParam::LfoRate,
+        },
+        MixerParam::RackModLink {
+            rack: LEAD,
+            link: 1,
+        },
+    ];
+    for param in here {
+        let label = param.label();
+        let spec = mixer.spec(param, &grooves).expect(&label);
+        assert!(spec.check(mixer.param(param).unwrap()).is_ok(), "{label}");
+        let top = spec.span().high;
+        mixer.set_param(param, top).expect(&label);
+        assert_eq!(mixer.param(param), Some(top), "{label}");
+        mixer.set_position(param, 0.0);
+        assert_eq!(mixer.param(param), Some(spec.span().low), "{label}");
+        assert_eq!(
+            mixer.set_param(param, f32::NAN),
+            Err(ParamError::Refused(Refusal::NotFinite)),
+            "{label}"
+        );
+        assert_eq!(mixer.param(param), Some(spec.span().low), "{label}");
+    }
+
+    let nowhere = [
+        MixerParam::Out {
+            rack: RackRef::Rack(9),
+            param: OutParam::Gain,
+        },
+        // The master sends nowhere, a return sends nowhere, and a send
+        // arrives only at a return.
+        MixerParam::Send {
+            rack: RackRef::Master,
+            target: 2,
+        },
+        MixerParam::Send {
+            rack: RackRef::Rack(2),
+            target: 2,
+        },
+        MixerParam::Send {
+            rack: LEAD,
+            target: 1,
+        },
+        MixerParam::Effect {
+            device: 99,
+            param: EffectParam::Feedback,
+        },
+        // A delay has no threshold, and an LFO has no cutoff.
+        MixerParam::Effect {
+            device: 7,
+            param: EffectParam::Threshold,
+        },
+        MixerParam::RackMod {
+            rack: LEAD,
+            modulator: 1,
+            param: ModuleParam::Cutoff,
+        },
+        MixerParam::RackMod {
+            rack: LEAD,
+            modulator: 9,
+            param: ModuleParam::LfoRate,
+        },
+        MixerParam::RackModLink {
+            rack: RackRef::Master,
+            link: 1,
+        },
+    ];
+    let before = mixer.clone();
+    for param in nowhere {
+        let label = param.label();
+        assert!(mixer.spec(param, &grooves).is_none(), "{label}");
+        assert_eq!(mixer.param(param), None, "{label}");
+        assert!(!mixer.contains(param), "{label}");
+        assert_eq!(
+            mixer.set_param(param, 0.0),
+            Err(ParamError::Absent),
+            "{label}"
+        );
+        mixer.set_position(param, 1.0);
+    }
+    assert_eq!(mixer, before);
+}
+
+#[test]
+fn a_send_is_silent_until_a_value_raises_it() {
+    let mut mixer = patched_mixer();
+    let send = MixerParam::Send {
+        rack: LEAD,
+        target: 2,
+    };
+    let raised = |mixer: &Mixer| mixer.out(LEAD).unwrap().sends().len();
+    assert_eq!((mixer.param(send), raised(&mixer)), (Some(0.0), 0));
+
+    // Nothing is made while the song plays, and nothing by a refused value.
+    mixer.set_position(send, 1.0);
+    assert!(matches!(
+        mixer.set_param(send, 2.0),
+        Err(ParamError::Refused(Refusal::OutOfRange(_)))
+    ));
+    assert_eq!((mixer.param(send), raised(&mixer)), (Some(0.0), 0));
+
+    mixer.set_param(send, 0.4).unwrap();
+    assert_eq!((mixer.param(send), raised(&mixer)), (Some(0.4), 1));
+    mixer.set_position(send, 1.0);
+    assert_eq!((mixer.param(send), raised(&mixer)), (Some(1.0), 1));
+}
+
+#[test]
+fn automation_is_checked_against_what_the_mixer_holds() {
+    let mut mixer = patched_mixer();
+    let lane = |target: MixerParam| MixerAutomation {
+        target: target.into(),
+        mode: ValueMode::Hold,
+        points: vec![MixerBreakpoint {
+            step: 0,
+            value: 0.5,
+        }],
+    };
+    let pan = MixerParam::Out {
+        rack: LEAD,
+        param: OutParam::Pan,
+    };
+    let send = MixerParam::Send {
+        rack: LEAD,
+        target: 2,
+    };
+    let threshold = MixerParam::Effect {
+        device: 7,
+        param: EffectParam::Threshold,
+    };
+    mixer.check_automations(&[lane(pan)], 16).unwrap();
+    assert!(mixer.check_automations(&[lane(threshold)], 16).is_err());
+    assert!(mixer
+        .check_automations(&[lane(pan), lane(pan)], 16)
+        .is_err());
+
+    // A send has to have been raised before automation may move it.
+    assert!(mixer.check_automations(&[lane(send)], 16).is_err());
+    mixer.set_param(send, 0.2).unwrap();
+    mixer.check_automations(&[lane(send)], 16).unwrap();
 }
 
 #[test]

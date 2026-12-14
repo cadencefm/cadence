@@ -5,6 +5,7 @@ mod effect_params;
 mod effects;
 mod flags;
 mod rack;
+mod racks;
 mod validate;
 
 #[cfg(test)]
@@ -14,11 +15,11 @@ pub use effect_params::EffectParam;
 pub use effects::{EffectDevice, EffectKind, EffectKindTag, FilterEffect};
 pub use flags::LiveFlags;
 pub use rack::{
-    CompiledMixerTarget, Duck, DuckParam, MixerAutomation, MixerBreakpoint, MixerParamTarget,
-    OutParam, OutStrip, Rack, RackModKind, RackModKindTag, RackModLink, RackModTarget,
-    RackModulator, RackRef, RackRole, RackSend, ValueMode,
+    CompiledMixerTarget, Duck, DuckParam, MixerAutomation, MixerBreakpoint, MixerParam, OutParam,
+    OutStrip, Rack, RackModKind, RackModKindTag, RackModLink, RackModTarget, RackModulator,
+    RackRef, RackRole, RackSend, ValueMode,
 };
-pub use validate::{valid_output_targets, validate_mixer_automations, validate_rack_graph};
+pub use racks::Mixer;
 
 pub const MAX_MIXER_NAME_LEN: usize = 80;
 pub const MAX_VOICE_RACKS: usize = 16;

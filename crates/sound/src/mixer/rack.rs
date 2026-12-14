@@ -148,6 +148,11 @@ impl RackSend {
         self.amount = amount;
         Ok(())
     }
+
+    /// Moves the level to a place along its dial, from `0.0` to `1.0`.
+    pub fn set_position(&mut self, position: f32) {
+        self.amount = Self::LEVEL.denormalize(position);
+    }
 }
 
 cadence_notation::define_choice_enum! {
@@ -623,10 +628,31 @@ impl Rack {
         self.out.set_position(param, position);
     }
 
-    pub fn set_output(&mut self, output: RackRef) -> Result<()> {
+    /// Whether this rack's role lets it send its sound there. Whether doing
+    /// so would close a loop is the [`super::Mixer`]'s to say.
+    pub(super) fn set_output(&mut self, output: RackRef) -> Result<()> {
         self.validate_output_for_role(output)?;
         self.out.output = output;
         Ok(())
+    }
+
+    pub(super) fn send_mut(&mut self, target: u64) -> Option<&mut RackSend> {
+        self.out.sends.iter_mut().find(|send| send.target == target)
+    }
+
+    /// The send to `target`, made silent first if it was never raised.
+    pub(super) fn send_or_silent(&mut self, target: u64) -> &mut RackSend {
+        let at = match self.out.sends.iter().position(|send| send.target == target) {
+            Some(at) => at,
+            None => {
+                self.out.sends.push(RackSend {
+                    target,
+                    amount: 0.0,
+                });
+                self.out.sends.len() - 1
+            }
+        };
+        &mut self.out.sends[at]
     }
 
     pub fn add_send(&mut self, send: RackSend) -> Result<()> {
@@ -991,7 +1017,7 @@ impl OutParam {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MixerParamTarget {
+pub enum MixerParam {
     Out {
         rack: RackRef,
         param: OutParam,
@@ -1000,8 +1026,8 @@ pub enum MixerParamTarget {
         rack: RackRef,
         target: u64,
     },
-    Device {
-        device_id: u64,
+    Effect {
+        device: u64,
         param: EffectParam,
     },
     RackMod {
@@ -1015,12 +1041,12 @@ pub enum MixerParamTarget {
     },
 }
 
-impl MixerParamTarget {
+impl MixerParam {
     pub fn label(self) -> String {
         match self {
             Self::Out { rack, param } => format!("{rack} {}", param.label()),
             Self::Send { rack, target } => format!("{rack} send → rack:{target}"),
-            Self::Device { device_id, param } => format!("device:{device_id} {}", param.label()),
+            Self::Effect { device, param } => format!("device:{device} {}", param.label()),
             Self::RackMod {
                 rack,
                 modulator,
@@ -1033,10 +1059,10 @@ impl MixerParamTarget {
 
 /// Compiled-only automation target in a compiled score's router.
 /// Keeps internal multiplicative `OutGainScale` envelopes out of the public
-/// serializable [`MixerParamTarget`] address space.
+/// serializable [`MixerParam`] address space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CompiledMixerTarget {
-    Param(MixerParamTarget),
+    Param(MixerParam),
     /// Internal multiplicative level-shape envelope (`0.0..=1.0`) driven by a direct
     /// modulation (or live ride) of a rack's output gain.
     OutGainScale {
@@ -1044,16 +1070,16 @@ pub enum CompiledMixerTarget {
     },
 }
 
-impl From<MixerParamTarget> for CompiledMixerTarget {
+impl From<MixerParam> for CompiledMixerTarget {
     #[inline]
-    fn from(target: MixerParamTarget) -> Self {
+    fn from(target: MixerParam) -> Self {
         Self::Param(target)
     }
 }
 
-impl PartialEq<MixerParamTarget> for CompiledMixerTarget {
+impl PartialEq<MixerParam> for CompiledMixerTarget {
     #[inline]
-    fn eq(&self, other: &MixerParamTarget) -> bool {
+    fn eq(&self, other: &MixerParam) -> bool {
         matches!(self, Self::Param(p) if p == other)
     }
 }
