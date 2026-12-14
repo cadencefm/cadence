@@ -4,6 +4,7 @@
 
 pub mod bars;
 pub mod chord;
+pub mod curve;
 pub mod event;
 pub mod key;
 pub mod pitch;

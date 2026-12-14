@@ -1,9 +1,8 @@
 //! The effects a mixer channel can hold, and the settings of each.
 
-use super::{EffectParam, MixerName};
+use super::{EffectParam, MixerName, Refused};
 use crate::filter_grooves::{GrooveBank, GrooveSlot};
 use crate::param::{ParamError, Unfit};
-use anyhow::{Context, Result};
 use cadence_dsp::biquad::EqPatch;
 use cadence_dsp::chorus::ChorusPatch;
 use cadence_dsp::delay::{DelayMode, DelayPatch};
@@ -30,20 +29,6 @@ cadence_notation::define_choice_enum! {
 }
 
 impl EffectKindTag {
-    /// Short 2–3 character badge for compact UI nodes (e.g. Signal Graph).
-    pub fn short_tag(self) -> &'static str {
-        match self {
-            Self::Delay => "DLY",
-            Self::Reverb => "RVB",
-            Self::Eq => "EQ",
-            Self::Chorus => "CHR",
-            Self::Drive => "DRV",
-            Self::Filter => "FLT",
-            Self::Compressor => "CMP",
-            Self::Limiter => "LIM",
-        }
-    }
-
     /// Ordered native parameter list for this effect kind.
     pub fn params(self) -> &'static [EffectParam] {
         match self {
@@ -259,16 +244,6 @@ impl EffectKind {
         crate::dispatch_effect_kind!(self, @tag EffectKindTag)
     }
 
-    /// Human-readable display label for this effect kind.
-    pub fn label(&self) -> &'static str {
-        self.tag().label()
-    }
-
-    /// Short 2–3 character badge for compact UI nodes (e.g. Signal Graph).
-    pub fn short_tag(&self) -> &'static str {
-        self.tag().short_tag()
-    }
-
     /// Ordered native parameter list for this effect kind.
     pub fn params(&self) -> &'static [EffectParam] {
         self.tag().params()
@@ -311,19 +286,24 @@ impl EffectKind {
 }
 
 /// One effect in a strip's chain. Every parameter of its kind holds a value its
-/// specification accepts.
+/// specification accepts, and it stays the effect and the kind it was made: nothing
+/// changes its identity, and its settings are replaced only by settings of its kind.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectDevice {
-    pub(super) id: EffectId,
-    pub(super) name: MixerName,
-    pub(super) bypassed: bool,
-    pub(super) kind: EffectKind,
+    id: EffectId,
+    name: MixerName,
+    bypassed: bool,
+    kind: EffectKind,
 }
 
 impl EffectDevice {
-    pub fn new(id: EffectId, name: MixerName, bypassed: bool, kind: EffectKind) -> Result<Self> {
-        kind.check()
-            .with_context(|| format!("{} {name}", kind.label()))?;
+    pub fn new(
+        id: EffectId,
+        name: MixerName,
+        bypassed: bool,
+        kind: EffectKind,
+    ) -> Result<Self, Unfit<EffectParam>> {
+        kind.check()?;
         Ok(Self {
             id,
             name,
@@ -360,6 +340,47 @@ impl EffectDevice {
     #[inline]
     pub const fn kind(&self) -> &EffectKind {
         &self.kind
+    }
+
+    pub fn rename(&mut self, name: MixerName) {
+        self.name = name;
+    }
+
+    pub fn set_bypassed(&mut self, bypassed: bool) {
+        self.bypassed = bypassed;
+    }
+
+    /// The value of a parameter, or nothing when this kind of effect has no such
+    /// parameter.
+    pub fn param(&self, param: EffectParam) -> Option<f32> {
+        self.kind.param(param)
+    }
+
+    /// Sets a parameter to a value its specification accepts.
+    pub fn set_param(&mut self, param: EffectParam, value: f32) -> Result<(), ParamError> {
+        self.kind.set_param(param, value)
+    }
+
+    /// Moves a parameter to a place along its dial, from `0.0` to `1.0`. A parameter
+    /// this kind does not have is left alone. Nothing is allocated.
+    pub fn set_position(&mut self, param: EffectParam, position: f32) {
+        self.kind.set_position(param, position);
+    }
+
+    /// Replaces every setting at once with settings of the kind the effect is, and
+    /// gives back what was there.
+    pub fn replace_settings(&mut self, settings: EffectKind) -> Result<EffectKind, Refused> {
+        let (device, is, offered) = (self.id, self.kind.tag(), settings.tag());
+        if is != offered {
+            return Err(Refused::OtherKind {
+                device,
+                is,
+                offered,
+            });
+        }
+        let fits = settings.check();
+        fits.map_err(|unfit| Refused::Settings(device, unfit))?;
+        Ok(std::mem::replace(&mut self.kind, settings))
     }
 
     /// Whether this device starts at a subtle 30% wet mix when it is put on a strip that

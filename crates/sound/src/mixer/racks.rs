@@ -1,28 +1,32 @@
-//! Every rack of a song as one value.
+//! Every rack of a song as one value, and every change made to it.
 
-use super::validate;
 use super::{
-    Duck, EffectDevice, MixerAutomation, MixerParam, ModLink, Rack, RackSend, Strip, StripRef,
-    MAX_SENDS,
+    Duck, EffectDevice, Limit, MixerName, MixerParam, ModLink, Modulator, Rack, RackSend, Refused,
+    Strip, StripRef, MAX_DUCKS, MAX_EFFECT_DEVICES, MAX_INSTRUMENTS, MAX_RACKS,
 };
 use crate::filter_grooves::GrooveBank;
 use crate::instrument::Instrument;
 use crate::param::ParamError;
-use anyhow::Result;
-use cadence_id::{DuckId, EffectId, RackId};
+use cadence_id::{DuckId, EffectId, LaneId, LinkId, ModulatorId, RackId};
 use cadence_notation::spec::Spec;
 
 /// The racks of a song, the master strip they all end in, and the ducks between them.
 ///
-/// It is whole when made, and stays whole through its own operations, which are the
-/// only way to change it: every rack feeds racks that are here, nothing feeds what
-/// feeds it, every effect has an identity of its own, and every duck presses on a strip that
+/// It holds at most [`MAX_RACKS`] racks, no two with one identity, at most
+/// [`MAX_INSTRUMENTS`] of them with an instrument. Every rack feeds racks that are
+/// here, and nothing feeds what feeds it. Its strips hold at most
+/// [`MAX_EFFECT_DEVICES`] effects between them, no two with one identity. It holds at
+/// most [`MAX_DUCKS`] ducks, no two with one identity, each pressing on a strip that
 /// is here.
+///
+/// Every change keeps all of this or is refused, and a refused change changes
+/// nothing. Each rule is stated once, where the operation it guards asks it, and
+/// making a mixer of parts asks them all.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mixer {
-    pub(super) racks: Vec<Rack>,
-    pub(super) master: Strip,
-    pub(super) ducks: Vec<Duck>,
+    racks: Vec<Rack>,
+    master: Strip,
+    ducks: Vec<Duck>,
 }
 
 impl Default for Mixer {
@@ -37,13 +41,26 @@ impl Default for Mixer {
 }
 
 impl Mixer {
-    pub fn new(master: Strip, racks: Vec<Rack>, ducks: Vec<Duck>) -> Result<Self> {
-        let mixer = Self {
-            racks,
+    /// A mixer of these parts, when they are one.
+    pub fn new(master: Strip, racks: Vec<Rack>, ducks: Vec<Duck>) -> Result<Self, Refused> {
+        master.moves_only(&[])?;
+        let mut mixer = Self {
+            racks: Vec::new(),
             master,
-            ducks,
+            ducks: Vec::new(),
         };
-        validate::whole(&mixer)?;
+        for rack in racks {
+            mixer.takes_rack(&rack)?;
+            mixer.racks.push(rack);
+        }
+        let mut racks = mixer.racks.iter();
+        racks.try_for_each(|rack| mixer.routed(rack))?;
+        for duck in ducks {
+            if mixer.duck(duck.id()).is_some() {
+                return Err(Refused::DuckTwice(duck.id()));
+            }
+            mixer.put_duck(duck)?;
+        }
         Ok(mixer)
     }
 
@@ -62,7 +79,7 @@ impl Mixer {
     }
 
     pub fn rack(&self, id: RackId) -> Option<&Rack> {
-        self.racks.iter().find(|rack| rack.id == id)
+        self.racks.iter().find(|rack| rack.id() == id)
     }
 
     pub fn strip(&self, strip: StripRef) -> Option<&Strip> {
@@ -77,11 +94,6 @@ impl Mixer {
         self.rack(rack)?.instrument()
     }
 
-    /// A rack's instrument, to change. It keeps itself whole.
-    pub fn instrument_mut(&mut self, rack: RackId) -> Option<&mut Instrument> {
-        self.rack_mut(rack)?.instrument.as_mut()
-    }
-
     /// An effect by its ID, with the strip whose chain holds it.
     pub fn effect(&self, device: EffectId) -> Option<(StripRef, &EffectDevice)> {
         self.strips()
@@ -92,39 +104,269 @@ impl Mixer {
         self.ducks.iter().find(|duck| duck.id() == id)
     }
 
+    /// An identity no rack here has yet, unless there are none left.
+    pub fn next_rack_id(&self) -> Option<RackId> {
+        RackId::after(self.racks.iter().map(Rack::id))
+    }
+
+    /// An identity no effect here has yet, on any strip, unless there are none left.
+    pub fn next_effect_id(&self) -> Option<EffectId> {
+        let chains = self.strips().flat_map(|(_, strip)| strip.chain());
+        EffectId::after(chains.map(EffectDevice::id))
+    }
+
+    /// An identity no duck here has yet, unless there are none left.
+    pub fn next_duck_id(&self) -> Option<DuckId> {
+        DuckId::after(self.ducks.iter().map(Duck::id))
+    }
+
     /// Every strip with its name, the master last.
-    pub(super) fn strips(&self) -> impl Iterator<Item = (StripRef, &Strip)> {
-        let racks = self
-            .racks
-            .iter()
-            .map(|rack| (rack.strip_ref(), &rack.strip));
+    fn strips(&self) -> impl Iterator<Item = (StripRef, &Strip)> {
+        let racks = self.racks.iter();
+        let racks = racks.map(|rack| (rack.strip_ref(), rack.strip()));
         racks.chain(std::iter::once((StripRef::Master, &self.master)))
     }
 
-    pub(super) fn rack_mut(&mut self, id: RackId) -> Option<&mut Rack> {
-        self.racks.iter_mut().find(|rack| rack.id == id)
+    fn rack_mut(&mut self, id: RackId) -> Option<&mut Rack> {
+        self.racks.iter_mut().find(|rack| rack.id() == id)
     }
 
-    pub(super) fn strip_mut(&mut self, strip: StripRef) -> Option<&mut Strip> {
+    fn strip_mut(&mut self, strip: StripRef) -> Option<&mut Strip> {
         match strip {
             StripRef::Master => Some(&mut self.master),
-            StripRef::Rack(id) => self.rack_mut(id).map(|rack| &mut rack.strip),
+            StripRef::Rack(id) => self.rack_mut(id).map(Rack::strip_mut),
         }
     }
 
-    pub(super) fn effect_mut(&mut self, device: EffectId) -> Option<&mut EffectDevice> {
-        let racks = self.racks.iter_mut().map(|rack| &mut rack.strip);
-        racks
-            .chain(std::iter::once(&mut self.master))
-            .find_map(|strip| strip.effect_mut(device))
+    fn rack_in(&mut self, rack: RackId) -> Result<&mut Rack, Refused> {
+        self.rack_mut(rack).ok_or(Refused::NoRack(rack))
+    }
+
+    fn strip_in(&mut self, strip: StripRef) -> Result<&mut Strip, Refused> {
+        match strip {
+            StripRef::Master => Ok(&mut self.master),
+            StripRef::Rack(id) => self.rack_in(id).map(Rack::strip_mut),
+        }
+    }
+
+    /// Whether `rack` may join the racks here, leaving aside what it feeds, which
+    /// [`Self::routed`] answers.
+    fn takes_rack(&self, rack: &Rack) -> Result<(), Refused> {
+        if self.rack(rack.id()).is_some() {
+            return Err(Refused::RackTwice(rack.id()));
+        }
+        if self.racks.len() >= MAX_RACKS {
+            return Err(Refused::Full(Limit::Racks));
+        }
+        if rack.instrument().is_some() {
+            self.takes_instrument()?;
+        }
+        self.takes_effects(rack.strip().chain())
+    }
+
+    /// Whether one more rack here may have an instrument.
+    fn takes_instrument(&self) -> Result<(), Refused> {
+        let playing = |rack: &&Rack| rack.instrument().is_some();
+        if self.racks.iter().filter(playing).count() >= MAX_INSTRUMENTS {
+            return Err(Refused::Full(Limit::Instruments));
+        }
+        Ok(())
+    }
+
+    /// Whether `effects` may go on a strip here: none has an identity that is taken,
+    /// and the strips have room for them between them.
+    fn takes_effects(&self, effects: &[EffectDevice]) -> Result<(), Refused> {
+        if let Some(taken) = effects.iter().find(|e| self.effect(e.id()).is_some()) {
+            return Err(Refused::EffectTwice(taken.id()));
+        }
+        let held: usize = self.strips().map(|(_, strip)| strip.chain().len()).sum();
+        if held + effects.len() > MAX_EFFECT_DEVICES {
+            return Err(Refused::Full(Limit::Effects));
+        }
+        Ok(())
+    }
+
+    /// Adds a rack after the others. What it feeds is here already.
+    pub fn add_rack(&mut self, rack: Rack) -> Result<(), Refused> {
+        self.takes_rack(&rack)?;
+        self.routed(&rack)?;
+        self.racks.push(rack);
+        Ok(())
+    }
+
+    /// Takes a rack out. What fed it by output now goes where it went; sends to it
+    /// end, with the links that moved them; ducks pressing on it go.
+    pub fn remove_rack(&mut self, id: RackId) -> Result<Rack, Refused> {
+        let at = self.racks.iter().position(|rack| rack.id() == id);
+        let removed = self.racks.remove(at.ok_or(Refused::NoRack(id))?);
+        for rack in &mut self.racks {
+            rack.forget_rack(id, removed.output());
+        }
+        self.ducks
+            .retain(|duck| duck.target() != StripRef::Rack(id));
+        Ok(removed)
+    }
+
+    /// Gives a rack something to play notes with, or takes it away. Returns what it
+    /// had.
+    pub fn set_instrument(
+        &mut self,
+        rack: RackId,
+        instrument: Option<Instrument>,
+    ) -> Result<Option<Instrument>, Refused> {
+        let held = self.rack(rack).ok_or(Refused::NoRack(rack))?.instrument();
+        if held.is_none() && instrument.is_some() {
+            self.takes_instrument()?;
+        }
+        Ok(self.rack_in(rack)?.set_instrument(instrument))
+    }
+
+    /// A rack's instrument, to change. An instrument keeps itself whole.
+    pub fn instrument_mut(&mut self, rack: RackId) -> Option<&mut Instrument> {
+        self.rack_mut(rack)?.instrument_mut()
+    }
+
+    /// An effect, to rename, bypass or set. It stays the effect and the kind it is,
+    /// which is all the mixer asks of it.
+    pub fn effect_mut(&mut self, device: EffectId) -> Option<&mut EffectDevice> {
+        let racks = self.racks.iter_mut().map(Rack::strip_mut);
+        let mut strips = racks.chain(std::iter::once(&mut self.master));
+        strips.find_map(|strip| strip.effect_mut(device))
+    }
+
+    /// A modulator on a strip, to rename, bypass, set or have a lane start over.
+    pub fn modulator_mut(&mut self, strip: StripRef, id: ModulatorId) -> Option<&mut Modulator> {
+        self.strip_mut(strip)?.modulator_mut(id)
+    }
+
+    pub fn rename(&mut self, strip: StripRef, name: MixerName) -> Result<(), Refused> {
+        self.strip_in(strip)?.rename(name);
+        Ok(())
+    }
+
+    /// Sends a rack's sound to the master, or to a rack it
+    /// [may feed](Self::may_feed_any).
+    pub fn set_output(&mut self, rack: RackId, output: StripRef) -> Result<(), Refused> {
+        if self.rack(rack).is_none() {
+            return Err(Refused::NoRack(rack));
+        }
+        if let StripRef::Rack(to) = output {
+            self.feeding(rack, to)?;
+        }
+        self.rack_in(rack)?.route(output)
+    }
+
+    /// Ends the send from `rack` to `target`, with any modulation link that moved it.
+    pub fn remove_send(&mut self, rack: RackId, target: RackId) -> Result<RackSend, Refused> {
+        let dropped = self.rack_in(rack)?.drop_send(target);
+        dropped.ok_or(Refused::NoSend { rack, target })
+    }
+
+    /// Puts an effect in a strip's chain: at `slot`, or after the others.
+    pub fn add_effect(
+        &mut self,
+        strip: StripRef,
+        device: EffectDevice,
+        slot: Option<usize>,
+    ) -> Result<(), Refused> {
+        self.takes_effects(std::slice::from_ref(&device))?;
+        self.strip_in(strip)?.add_effect(device, slot)
+    }
+
+    /// Takes an effect out, with the links that moved its parameters.
+    pub fn remove_effect(&mut self, device: EffectId) -> Result<EffectDevice, Refused> {
+        let absent = Refused::NoEffect(device);
+        let (holder, _) = self.effect(device).ok_or(absent)?;
+        let taken = self.strip_in(holder)?.take_effect(device);
+        taken.ok_or(absent)
+    }
+
+    /// Moves an effect to `slot` of a strip's chain, or after the others. Within its
+    /// own chain, `slot` counts the others. Moved to another strip, the links that
+    /// moved its parameters stay with the strip it leaves, and end.
+    pub fn move_effect(
+        &mut self,
+        device: EffectId,
+        strip: StripRef,
+        slot: Option<usize>,
+    ) -> Result<(), Refused> {
+        let absent = Refused::NoEffect(device);
+        let (holder, _) = self.effect(device).ok_or(absent)?;
+        if holder == strip {
+            return self.strip_in(strip)?.move_effect(device, slot);
+        }
+        let at = self.strip_in(strip)?.slot_for(slot)?;
+        let effect = self.strip_in(holder)?.take_effect(device).ok_or(absent)?;
+        // The chain has room at `at` and no effect by this identity: both were asked.
+        self.strip_in(strip)?.add_effect(effect, Some(at))
+    }
+
+    pub fn add_modulator(&mut self, strip: StripRef, modulator: Modulator) -> Result<(), Refused> {
+        self.strip_in(strip)?.add_modulator(modulator)
+    }
+
+    /// Takes a modulator out, with the links that ran from it.
+    pub fn remove_modulator(
+        &mut self,
+        strip: StripRef,
+        id: ModulatorId,
+    ) -> Result<Modulator, Refused> {
+        let taken = self.strip_in(strip)?.take_modulator(id);
+        taken.ok_or(Refused::NoModulator(id))
+    }
+
+    /// Has a modulator of a strip move something on that strip, or a send its rack
+    /// holds. The master holds none.
+    pub fn add_link(&mut self, strip: StripRef, link: ModLink) -> Result<(), Refused> {
+        match strip {
+            StripRef::Rack(id) => self.rack_in(id)?.add_link(link),
+            StripRef::Master => self.master.add_link(link, &[]),
+        }
+    }
+
+    pub fn remove_link(&mut self, strip: StripRef, id: LinkId) -> Result<ModLink, Refused> {
+        let taken = self.strip_in(strip)?.take_link(id);
+        taken.ok_or(Refused::NoLink(id))
+    }
+
+    /// Adds a duck, or puts one in place of the duck with its identity.
+    pub fn put_duck(&mut self, duck: Duck) -> Result<(), Refused> {
+        if let Some(rack) = duck.target().rack().filter(|&id| self.rack(id).is_none()) {
+            let duck = duck.id();
+            return Err(Refused::DuckOnNothing { duck, rack });
+        }
+        match self.ducks.iter().position(|held| held.id() == duck.id()) {
+            Some(at) => self.ducks[at] = duck,
+            None if self.ducks.len() >= MAX_DUCKS => return Err(Refused::Full(Limit::Ducks)),
+            None => self.ducks.push(duck),
+        }
+        Ok(())
+    }
+
+    pub fn remove_duck(&mut self, id: DuckId) -> Result<Duck, Refused> {
+        let at = self.ducks.iter().position(|duck| duck.id() == id);
+        Ok(self.ducks.remove(at.ok_or(Refused::NoDuck(id))?))
+    }
+
+    /// A lane is gone from the song. The ducks its notes drove go with it, and the
+    /// modulators it started over are started by any note arriving at their strip.
+    pub fn forget_lane(&mut self, lane: LaneId) {
+        self.ducks.retain(|duck| duck.source_lane() != lane);
+        let racks = self.racks.iter_mut().map(Rack::strip_mut);
+        for strip in racks.chain(std::iter::once(&mut self.master)) {
+            let started = strip.modulators_mut();
+            for modulator in started.filter(|held| held.trigger_lane() == Some(lane)) {
+                modulator.set_trigger_lane(None);
+            }
+        }
     }
 
     /// The rack a send leaves, when there is a send from it to `target` or there may
-    /// be one: both racks are here, sending closes no loop, and the rack has room.
+    /// be one: the rack has room, and it may feed `target`.
     fn sender(&self, rack: RackId, target: RackId) -> Option<&Rack> {
         let from = self.rack(rack)?;
         let open = from.send(target).is_some()
-            || (from.sends.len() < MAX_SENDS && self.may_feed(rack, target));
+            || (from.takes_send(target).is_ok() && self.feeding(rack, target).is_ok());
         open.then_some(from)
     }
 
@@ -132,19 +374,10 @@ impl Mixer {
     /// `grooves` names the patterns a filter's groove is chosen from.
     pub fn spec<'a>(&self, param: MixerParam, grooves: &'a GrooveBank) -> Option<Spec<'a>> {
         match param {
-            MixerParam::Strip { strip, param } => self.strip(strip).map(|_| param.spec()),
-            MixerParam::Send { rack, target } => self.sender(rack, target).map(|_| RackSend::LEVEL),
             MixerParam::Effect { device, param } => {
-                self.effect(device)?.1.kind.tag().spec(param, grooves)
+                self.effect(device)?.1.kind().tag().spec(param, grooves)
             }
-            MixerParam::Modulator {
-                strip,
-                modulator,
-                param,
-            } => self.strip(strip)?.modulator(modulator)?.kind.spec(param),
-            MixerParam::ModLink { strip, link } => {
-                self.strip(strip)?.link(link).map(|_| ModLink::DEPTH)
-            }
+            _ => self.range(param),
         }
     }
 
@@ -155,14 +388,14 @@ impl Mixer {
             MixerParam::Strip { strip, param } => self.strip(strip).map(|_| param.spec()),
             MixerParam::Send { rack, target } => self.sender(rack, target).map(|_| RackSend::LEVEL),
             MixerParam::Effect { device, param } => {
-                let held = self.effect(device)?.1.kind.param(param);
+                let held = self.effect(device)?.1.param(param);
                 held.map(|_| param.spec())
             }
             MixerParam::Modulator {
                 strip,
                 modulator,
                 param,
-            } => self.strip(strip)?.modulator(modulator)?.kind.spec(param),
+            } => self.strip(strip)?.modulator(modulator)?.kind().spec(param),
             MixerParam::ModLink { strip, link } => {
                 self.strip(strip)?.link(link).map(|_| ModLink::DEPTH)
             }
@@ -183,12 +416,12 @@ impl Mixer {
                 let from = self.sender(rack, target)?;
                 Some(from.send(target).map_or(0.0, RackSend::amount))
             }
-            MixerParam::Effect { device, param } => self.effect(device)?.1.kind.param(param),
+            MixerParam::Effect { device, param } => self.effect(device)?.1.param(param),
             MixerParam::Modulator {
                 strip,
                 modulator,
                 param,
-            } => self.strip(strip)?.modulator(modulator)?.kind.param(param),
+            } => self.strip(strip)?.modulator(modulator)?.kind().param(param),
             MixerParam::ModLink { strip, link } => Some(self.strip(strip)?.link(link)?.amount()),
         }
     }
@@ -212,42 +445,36 @@ impl Mixer {
     /// Sets the parameter at `param` to a value its specification accepts.
     /// Raising a send that was never raised makes it.
     pub fn set_param(&mut self, param: MixerParam, value: f32) -> Result<(), ParamError> {
+        const ABSENT: ParamError = ParamError::Absent;
         match param {
-            MixerParam::Strip { strip, param } => self
-                .strip_mut(strip)
-                .ok_or(ParamError::Absent)?
-                .set_param(param, value)?,
-            MixerParam::Send { rack, target } => {
-                self.sender(rack, target).ok_or(ParamError::Absent)?;
-                RackSend::LEVEL.check(value)?;
-                let from = self.rack_mut(rack).ok_or(ParamError::Absent)?;
-                if from.send(target).is_none() {
-                    from.sends.push(RackSend::silent(target));
-                }
-                if let Some(send) = from.send_mut(target) {
-                    send.set_amount(value)?;
-                }
+            MixerParam::Strip { strip, param } => {
+                let strip = self.strip_mut(strip).ok_or(ABSENT)?;
+                strip.set_param(param, value)?;
             }
-            MixerParam::Effect { device, param } => self
-                .effect_mut(device)
-                .ok_or(ParamError::Absent)?
-                .kind
-                .set_param(param, value)?,
+            MixerParam::Send { rack, target } => {
+                self.sender(rack, target).ok_or(ABSENT)?;
+                RackSend::LEVEL.check(value)?;
+                let from = self.rack_mut(rack).ok_or(ABSENT)?;
+                let send = from.raise(target).map_err(|_| ABSENT)?;
+                send.set_amount(value)?;
+            }
+            MixerParam::Effect { device, param } => {
+                let effect = self.effect_mut(device).ok_or(ABSENT)?;
+                effect.set_param(param, value)?;
+            }
             MixerParam::Modulator {
                 strip,
                 modulator,
                 param,
-            } => self
-                .strip_mut(strip)
-                .and_then(|strip| strip.modulator_mut(modulator))
-                .ok_or(ParamError::Absent)?
-                .kind
-                .set_param(param, value)?,
-            MixerParam::ModLink { strip, link } => self
-                .strip_mut(strip)
-                .and_then(|strip| strip.link_mut(link))
-                .ok_or(ParamError::Absent)?
-                .set_amount(value)?,
+            } => {
+                let held = self.modulator_mut(strip, modulator).ok_or(ABSENT)?;
+                held.set_param(param, value)?;
+            }
+            MixerParam::ModLink { strip, link } => {
+                let strip = self.strip_mut(strip);
+                let link = strip.and_then(|strip| strip.link_mut(link));
+                link.ok_or(ABSENT)?.set_amount(value)?;
+            }
         }
         Ok(())
     }
@@ -269,7 +496,7 @@ impl Mixer {
             }
             MixerParam::Effect { device, param } => {
                 if let Some(effect) = self.effect_mut(device) {
-                    effect.kind.set_position(param, position);
+                    effect.set_position(param, position);
                 }
             }
             MixerParam::Modulator {
@@ -277,11 +504,8 @@ impl Mixer {
                 modulator,
                 param,
             } => {
-                if let Some(modulator) = self
-                    .strip_mut(strip)
-                    .and_then(|strip| strip.modulator_mut(modulator))
-                {
-                    modulator.kind.set_position(param, position);
+                if let Some(modulator) = self.modulator_mut(strip, modulator) {
+                    modulator.set_position(param, position);
                 }
             }
             MixerParam::ModLink { strip, link } => {
@@ -290,15 +514,5 @@ impl Mixer {
                 }
             }
         }
-    }
-
-    /// Checks automation compiled for this mixer: each lane drives something that is
-    /// here, and its points lie in order inside the song.
-    pub fn check_automations(
-        &self,
-        automations: &[MixerAutomation],
-        song_steps: u32,
-    ) -> Result<()> {
-        validate::automations(self, automations, song_steps)
     }
 }

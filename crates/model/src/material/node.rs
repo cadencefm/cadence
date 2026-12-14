@@ -4,10 +4,10 @@
 use super::kind::{Sides, ValueUnit};
 use super::transform::{lcm, NodeParam, Transform, Unfit};
 use cadence_id::NodeId;
+use cadence_music::curve::ValueMode;
 use cadence_music::event::{validate_note_event, NoteEvent, StepChange};
 use cadence_music::tempo::MAX_SONG_STEPS;
 use cadence_notation::name::Name;
-use cadence_sound::mixer::ValueMode;
 use cadence_sound::param::ParamError;
 use std::collections::HashSet;
 

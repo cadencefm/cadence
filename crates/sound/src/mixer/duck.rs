@@ -1,7 +1,7 @@
 //! Ducking: a lane's notes pressing a strip's level down.
 
 use super::{MixerName, StripRef};
-use anyhow::{Context, Result};
+use crate::param::Unfit;
 use cadence_id::{DuckId, LaneId};
 use cadence_notation::spec::{Refusal, Spec, Step};
 use cadence_notation::unit;
@@ -56,7 +56,7 @@ impl Duck {
         target: StripRef,
         depth: f32,
         recovery_ms: f32,
-    ) -> Result<Self> {
+    ) -> Result<Self, Unfit<DuckParam>> {
         let duck = Self {
             id,
             name,
@@ -65,7 +65,10 @@ impl Duck {
             depth,
             recovery_ms,
         };
-        duck.check()?;
+        for &param in DuckParam::ALL {
+            let held = param.spec().check(duck.param(param));
+            held.map_err(|refusal| Unfit { param, refusal })?;
+        }
         Ok(duck)
     }
 
@@ -125,16 +128,6 @@ impl Duck {
         match param {
             DuckParam::Depth => self.depth = value,
             DuckParam::Recovery => self.recovery_ms = value,
-        }
-        Ok(())
-    }
-
-    fn check(&self) -> Result<()> {
-        for &param in DuckParam::ALL {
-            param
-                .spec()
-                .check(self.param(param))
-                .with_context(|| format!("Duck {}", param.label()))?;
         }
         Ok(())
     }

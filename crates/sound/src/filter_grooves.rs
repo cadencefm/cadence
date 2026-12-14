@@ -5,7 +5,6 @@
 //! parameter names one. A slot the bank leaves empty plays the neutral pattern, one
 //! pulse a step, and never the groove of a neighbouring slot.
 
-use anyhow::{ensure, Result};
 use cadence_dsp::env::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use cadence_notation::name;
 use cadence_notation::name::Name;
@@ -106,6 +105,17 @@ impl StepsPerBar {
     }
 }
 
+/// Why steps are not a groove, or why grooves are not a bank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// A groove of no steps, or of more than [`MAX_GROOVE_STEPS`]. This is how many.
+    Steps(usize),
+    /// A step triggering above [`MAX_STEP_LEVEL`]. This is which, counted from none.
+    Level(usize),
+    /// Two grooves in one slot.
+    SlotTwice(GrooveSlot),
+}
+
 /// One groove: a run of steps, each a rest or a trigger at a level, kept in a slot of a
 /// bank under a name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,16 +138,13 @@ impl FilterGroove {
         steps_per_bar: StepsPerBar,
         smooth: bool,
         steps: Vec<u8>,
-    ) -> Result<Self> {
-        ensure!(
-            (1..=MAX_GROOVE_STEPS).contains(&steps.len()),
-            "Filter groove {slot} has {} steps; it must have 1..={MAX_GROOVE_STEPS}",
-            steps.len()
-        );
-        ensure!(
-            steps.iter().all(|&level| level <= MAX_STEP_LEVEL),
-            "Filter groove {slot} step levels must be 0..={MAX_STEP_LEVEL}"
-        );
+    ) -> Result<Self, Refused> {
+        if !(1..=MAX_GROOVE_STEPS).contains(&steps.len()) {
+            return Err(Refused::Steps(steps.len()));
+        }
+        if let Some(loud) = steps.iter().position(|&level| level > MAX_STEP_LEVEL) {
+            return Err(Refused::Level(loud));
+        }
         Ok(Self {
             slot,
             name,
@@ -286,15 +293,12 @@ impl GrooveBank {
     }
 
     /// A bank of these grooves. Two grooves cannot share a slot.
-    pub fn new(grooves: impl IntoIterator<Item = FilterGroove>) -> Result<Self> {
+    pub fn new(grooves: impl IntoIterator<Item = FilterGroove>) -> Result<Self, Refused> {
         let mut grooves: Vec<FilterGroove> = grooves.into_iter().collect();
         grooves.sort_by_key(FilterGroove::slot);
-        for pair in grooves.windows(2) {
-            ensure!(
-                pair[0].slot != pair[1].slot,
-                "Two filter grooves share slot {}",
-                pair[0].slot
-            );
+        let mut pairs = grooves.windows(2);
+        if let Some(pair) = pairs.find(|pair| pair[0].slot == pair[1].slot) {
+            return Err(Refused::SlotTwice(pair[0].slot));
         }
         let patterns = patterns_of(&grooves);
         Ok(Self { grooves, patterns })
@@ -529,9 +533,10 @@ mod tests {
                 steps,
             )
         };
-        assert!(make(Vec::new()).is_err());
-        assert!(make(vec![0; MAX_GROOVE_STEPS + 1]).is_err());
-        assert!(make(vec![0, 128]).is_err());
+        assert_eq!(make(Vec::new()), Err(Refused::Steps(0)));
+        let long = MAX_GROOVE_STEPS + 1;
+        assert_eq!(make(vec![0; long]), Err(Refused::Steps(long)));
+        assert_eq!(make(vec![0, 128]), Err(Refused::Level(1)));
         let kept = make(vec![0, 127, 64]).unwrap();
         assert_eq!(kept.pattern().active_steps(), &[0, 127, 64]);
         assert_eq!(
@@ -569,7 +574,7 @@ mod tests {
             FilterGroove::neutral(slot(3)),
             FilterGroove::neutral(slot(3)),
         ];
-        assert!(GrooveBank::new(twice).is_err());
+        assert_eq!(GrooveBank::new(twice), Err(Refused::SlotTwice(slot(3))));
 
         let mut bank = sparse();
         assert_eq!(bank.free_slot(), Some(slot(55)));

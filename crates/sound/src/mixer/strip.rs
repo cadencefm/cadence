@@ -1,15 +1,14 @@
 //! The strip a rack's sound leaves through, and the one in front of the output.
 
 use super::{
-    EffectDevice, MixerName, ModLink, ModTarget, Modulator, RackSend, MAX_CHAIN_EFFECTS,
-    MAX_MODULATORS, MAX_MOD_LINKS,
+    EffectDevice, Limit, MixerName, ModLink, ModTarget, Modulator, RackSend, Refused,
+    MAX_CHAIN_EFFECTS, MAX_MODULATORS, MAX_MOD_LINKS,
 };
-use anyhow::{ensure, Context, Result};
+use crate::param::Unfit;
 use cadence_id::{EffectId, LinkId, ModulatorId, RackId};
 use cadence_notation::name;
 use cadence_notation::spec::{Refusal, Spec, Step};
 use cadence_notation::unit;
-use std::collections::HashSet;
 use std::fmt;
 
 /// Names a strip: the one in front of the output, or the one a rack ends in.
@@ -85,11 +84,13 @@ const MASTER_HEADROOM: f32 = 0.72;
 /// Every rack ends in one, and the master is one and nothing more: it has nowhere to
 /// send its sound and nothing to play, because a strip has no fields to say so with.
 ///
-/// Its gain and pan are values [`StripParam::spec`]
-/// accepts, its chain and modulators stay within their limits, and every link runs
-/// from a modulator that is here to an effect that is here or to the strip itself. A
-/// link may also move a send; whether that send is there is for the strip's rack to
-/// say, and the master has none.
+/// Its gain and pan are values [`StripParam::spec`] accepts. It has at most
+/// [`MAX_CHAIN_EFFECTS`] effects and [`MAX_MODULATORS`] modulators, no two with one
+/// identity, and at most [`MAX_MOD_LINKS`] links, no two with one identity and no two
+/// from one modulator to one thing. Every link runs from a modulator that is here to
+/// the strip itself, to a parameter of an effect that is here, or to a send. Whether
+/// that send is there is for the strip's rack to say, which is told to the strip with
+/// every link put on it; the master has none.
 ///
 /// A rack has an output, and the master is a strip:
 ///
@@ -129,12 +130,32 @@ const MASTER_HEADROOM: f32 = 0.72;
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Strip {
-    pub(super) name: MixerName,
-    pub(super) chain: Vec<EffectDevice>,
-    pub(super) modulators: Vec<Modulator>,
-    pub(super) links: Vec<ModLink>,
-    pub(super) gain: f32,
-    pub(super) pan: f32,
+    name: MixerName,
+    chain: Vec<EffectDevice>,
+    modulators: Vec<Modulator>,
+    links: Vec<ModLink>,
+    gain: f32,
+    pan: f32,
+}
+
+/// Whether what a link would move is on a strip with this chain. A send is on the
+/// strip's rack, which answers for it.
+fn on_strip(chain: &[EffectDevice], target: ModTarget) -> bool {
+    match target {
+        ModTarget::Strip { .. } | ModTarget::Send { .. } => true,
+        ModTarget::Effect { device, param } => {
+            let effect = chain.iter().find(|effect| effect.id() == device);
+            effect.is_some_and(|effect| effect.param(param).is_some())
+        }
+    }
+}
+
+/// Whether what a link would move, if it is a send, is among `sends`.
+fn among(sends: &[RackSend], target: ModTarget) -> bool {
+    match target {
+        ModTarget::Send { target } => sends.iter().any(|send| send.target() == target),
+        ModTarget::Strip { .. } | ModTarget::Effect { .. } => true,
+    }
 }
 
 impl Strip {
@@ -153,15 +174,14 @@ impl Strip {
     /// The strip in front of the output as a new song has it.
     pub fn master() -> Self {
         Self {
-            name: name!("Master"),
-            chain: Vec::new(),
-            modulators: Vec::new(),
-            links: Vec::new(),
             gain: MASTER_HEADROOM,
-            pan: 0.0,
+            ..Self::named(name!("Master"))
         }
     }
 
+    /// A strip of these parts, when they are one: what putting each on in turn would
+    /// have made. A link that moves a send is taken as it is, since a strip alone has
+    /// no rack: the rack or the mixer it goes into says whether the send is there.
     pub fn new(
         name: MixerName,
         chain: Vec<EffectDevice>,
@@ -169,16 +189,25 @@ impl Strip {
         links: Vec<ModLink>,
         gain: f32,
         pan: f32,
-    ) -> Result<Self> {
-        let strip = Self {
-            name,
-            chain,
-            modulators,
-            links,
+    ) -> Result<Self, Refused> {
+        let mut strip = Self {
             gain,
             pan,
+            ..Self::named(name)
         };
-        strip.check()?;
+        for &param in StripParam::ALL {
+            let held = param.spec().check(strip.param(param));
+            held.map_err(|refusal| Refused::Strip(Unfit { param, refusal }))?;
+        }
+        for effect in chain {
+            strip.add_effect(effect, None)?;
+        }
+        for modulator in modulators {
+            strip.add_modulator(modulator)?;
+        }
+        for link in links {
+            strip.link_from(link)?;
+        }
         Ok(strip)
     }
 
@@ -194,7 +223,7 @@ impl Strip {
     }
 
     pub fn effect(&self, device: EffectId) -> Option<&EffectDevice> {
-        self.chain.iter().find(|effect| effect.id == device)
+        self.chain.iter().find(|effect| effect.id() == device)
     }
 
     #[inline]
@@ -203,7 +232,9 @@ impl Strip {
     }
 
     pub fn modulator(&self, id: ModulatorId) -> Option<&Modulator> {
-        self.modulators.iter().find(|modulator| modulator.id == id)
+        self.modulators
+            .iter()
+            .find(|modulator| modulator.id() == id)
     }
 
     #[inline]
@@ -235,12 +266,16 @@ impl Strip {
 
     /// An identity no modulator here has yet, unless there are none left.
     pub fn next_modulator_id(&self) -> Option<ModulatorId> {
-        ModulatorId::after(self.modulators.iter().map(|modulator| modulator.id))
+        ModulatorId::after(self.modulators.iter().map(Modulator::id))
     }
 
     /// An identity no link here has yet, unless there are none left.
     pub fn next_link_id(&self) -> Option<LinkId> {
         LinkId::after(self.links.iter().map(ModLink::id))
+    }
+
+    pub(super) fn rename(&mut self, name: MixerName) {
+        self.name = name;
     }
 
     /// Sets one of the strip's parameters to a value its specification accepts.
@@ -264,126 +299,156 @@ impl Strip {
     }
 
     pub(super) fn effect_mut(&mut self, device: EffectId) -> Option<&mut EffectDevice> {
-        self.chain.iter_mut().find(|effect| effect.id == device)
+        self.chain.iter_mut().find(|effect| effect.id() == device)
     }
 
     pub(super) fn modulator_mut(&mut self, id: ModulatorId) -> Option<&mut Modulator> {
         self.modulators
             .iter_mut()
-            .find(|modulator| modulator.id == id)
+            .find(|modulator| modulator.id() == id)
+    }
+
+    pub(super) fn modulators_mut(&mut self) -> impl Iterator<Item = &mut Modulator> + '_ {
+        self.modulators.iter_mut()
     }
 
     pub(super) fn link_mut(&mut self, id: LinkId) -> Option<&mut ModLink> {
         self.links.iter_mut().find(|link| link.id() == id)
     }
 
-    /// Drops every link whose modulator, effect or send is gone. `sends` are those of
-    /// the strip's rack.
-    pub(super) fn prune_links(&mut self, sends: &[RackSend]) {
-        let (chain, modulators) = (&self.chain, &self.modulators);
-        self.links.retain(|link| {
-            modulators.iter().any(|m| m.id == link.from_mod())
-                && match link.target() {
-                    ModTarget::Strip { .. } => true,
-                    ModTarget::Send { target } => sends.iter().any(|s| s.target() == target),
-                    ModTarget::Effect { device, param } => chain
-                        .iter()
-                        .find(|effect| effect.id == device)
-                        .is_some_and(|effect| effect.kind.param(param).is_some()),
-                }
-        });
+    /// Whether the chain has room for one more effect, at `slot` or after the others.
+    /// Gives the place it would go.
+    pub(super) fn slot_for(&self, slot: Option<usize>) -> Result<usize, Refused> {
+        if self.chain.len() >= MAX_CHAIN_EFFECTS {
+            return Err(Refused::Full(Limit::ChainEffects));
+        }
+        match slot {
+            Some(at) if at > self.chain.len() => Err(Refused::NoSlot(at)),
+            at => Ok(at.unwrap_or(self.chain.len())),
+        }
     }
 
-    /// Whether the strip is whole in itself. Links to sends are left to
-    /// [`Self::check_send_links`].
-    pub(super) fn check(&self) -> Result<()> {
-        for &param in StripParam::ALL {
-            param
-                .spec()
-                .check(self.param(param))
-                .with_context(|| format!("{} {}", self.name, param.label()))?;
+    /// Puts an effect in the chain: at `slot`, or after the others.
+    pub(super) fn add_effect(
+        &mut self,
+        effect: EffectDevice,
+        slot: Option<usize>,
+    ) -> Result<(), Refused> {
+        if self.effect(effect.id()).is_some() {
+            return Err(Refused::EffectTwice(effect.id()));
         }
-
-        ensure!(
-            self.chain.len() <= MAX_CHAIN_EFFECTS,
-            "At most {MAX_CHAIN_EFFECTS} effects per strip are supported"
-        );
-
-        ensure!(
-            self.modulators.len() <= MAX_MODULATORS,
-            "At most {MAX_MODULATORS} modulators per strip are supported"
-        );
-        let mut modulators = HashSet::with_capacity(self.modulators.len());
-        for modulator in &self.modulators {
-            ensure!(
-                modulators.insert(modulator.id),
-                "Duplicate modulator ID {} on '{}'",
-                modulator.id,
-                self.name
-            );
-        }
-
-        ensure!(
-            self.links.len() <= MAX_MOD_LINKS,
-            "At most {MAX_MOD_LINKS} modulation links per strip are supported"
-        );
-        let mut links = HashSet::with_capacity(self.links.len());
-        let mut pairs = HashSet::with_capacity(self.links.len());
-        for link in &self.links {
-            ensure!(
-                links.insert(link.id()),
-                "Duplicate modulation link ID {} on '{}'",
-                link.id(),
-                self.name
-            );
-            ensure!(
-                modulators.contains(&link.from_mod()),
-                "Modulation link {} on '{}' runs from modulator {}, which is not there",
-                link.id(),
-                self.name,
-                link.from_mod()
-            );
-            ensure!(
-                pairs.insert((link.from_mod(), link.target())),
-                "Modulator {} on '{}' already moves {}",
-                link.from_mod(),
-                self.name,
-                link.target().label()
-            );
-            if let ModTarget::Effect { device, param } = link.target() {
-                let effect = self.effect(device).with_context(|| {
-                    format!(
-                        "Modulation link {} on '{}' moves effect #{device}, which is not there",
-                        link.id(),
-                        self.name
-                    )
-                })?;
-                ensure!(
-                    effect.kind.param(param).is_some(),
-                    "Modulation link {} on '{}' moves {}, which effect '{}' does not have",
-                    link.id(),
-                    self.name,
-                    param.label(),
-                    effect.name
-                );
-            }
-        }
+        let at = self.slot_for(slot)?;
+        self.chain.insert(at, effect);
         Ok(())
     }
 
-    /// Whether every link that moves a send moves one of `sends`, those of the
-    /// strip's rack. The master has none.
-    pub(super) fn check_send_links(&self, sends: &[RackSend]) -> Result<()> {
-        for link in &self.links {
-            if let ModTarget::Send { target } = link.target() {
-                ensure!(
-                    sends.iter().any(|send| send.target() == target),
-                    "Modulation link {} on '{}' moves a send to rack:{target}, which is not there",
-                    link.id(),
-                    self.name
-                );
-            }
+    /// Moves an effect to `slot` of this chain, counted without it, or after the others.
+    /// What moved its parameters still does.
+    pub(super) fn move_effect(
+        &mut self,
+        device: EffectId,
+        slot: Option<usize>,
+    ) -> Result<(), Refused> {
+        let from = self.chain.iter().position(|effect| effect.id() == device);
+        let from = from.ok_or(Refused::NoEffect(device))?;
+        let last = self.chain.len() - 1;
+        let to = slot.unwrap_or(last);
+        if to > last {
+            return Err(Refused::NoSlot(to));
         }
+        let effect = self.chain.remove(from);
+        self.chain.insert(to, effect);
         Ok(())
     }
+
+    /// Takes an effect out of the chain, with the links that moved its parameters.
+    pub(super) fn take_effect(&mut self, device: EffectId) -> Option<EffectDevice> {
+        let at = self.chain.iter().position(|effect| effect.id() == device)?;
+        let moved = |link: &ModLink| matches!(link.target(), ModTarget::Effect { device: of, .. } if of == device);
+        self.links.retain(|link| !moved(link));
+        Some(self.chain.remove(at))
+    }
+
+    pub(super) fn add_modulator(&mut self, modulator: Modulator) -> Result<(), Refused> {
+        if self.modulator(modulator.id()).is_some() {
+            return Err(Refused::ModulatorTwice(modulator.id()));
+        }
+        if self.modulators.len() >= MAX_MODULATORS {
+            return Err(Refused::Full(Limit::Modulators));
+        }
+        self.modulators.push(modulator);
+        Ok(())
+    }
+
+    /// Takes a modulator away, with the links that ran from it.
+    pub(super) fn take_modulator(&mut self, id: ModulatorId) -> Option<Modulator> {
+        let at = self.modulators.iter().position(|held| held.id() == id)?;
+        self.links.retain(|link| link.from_mod() != id);
+        Some(self.modulators.remove(at))
+    }
+
+    /// Adds a link from a modulator that is here to something on this strip, or to one
+    /// of `sends`, those of the strip's rack. The master has none.
+    pub(super) fn add_link(&mut self, link: ModLink, sends: &[RackSend]) -> Result<(), Refused> {
+        moves(&link, sends)?;
+        self.link_from(link)
+    }
+
+    /// Adds a link from a modulator that is here to something on this strip, or to a
+    /// send, whichever sends the strip's rack has.
+    fn link_from(&mut self, link: ModLink) -> Result<(), Refused> {
+        let (id, modulator, target) = (link.id(), link.from_mod(), link.target());
+        if self.link(id).is_some() {
+            return Err(Refused::LinkTwice(id));
+        }
+        if self.links.len() >= MAX_MOD_LINKS {
+            return Err(Refused::Full(Limit::Links));
+        }
+        if self.modulator(modulator).is_none() {
+            return Err(Refused::LinkFromNothing {
+                link: id,
+                modulator,
+            });
+        }
+        if !on_strip(&self.chain, target) {
+            return Err(Refused::LinkMovesNothing { link: id, target });
+        }
+        let same = |held: &&ModLink| held.from_mod() == modulator && held.target() == target;
+        if let Some(with) = self.links.iter().find(same) {
+            return Err(Refused::MovedTwice {
+                link: id,
+                with: with.id(),
+            });
+        }
+        self.links.push(link);
+        Ok(())
+    }
+
+    pub(super) fn take_link(&mut self, id: LinkId) -> Option<ModLink> {
+        let at = self.links.iter().position(|link| link.id() == id);
+        at.map(|at| self.links.remove(at))
+    }
+
+    /// Whether every link that moves a send moves one of `sends`, those of the strip's
+    /// rack. The master has none.
+    pub(super) fn moves_only(&self, sends: &[RackSend]) -> Result<(), Refused> {
+        self.links.iter().try_for_each(|link| moves(link, sends))
+    }
+
+    /// The send to `target` has ended. The links that moved it end with it.
+    pub(super) fn forget_send(&mut self, target: RackId) {
+        let moved = ModTarget::Send { target };
+        self.links.retain(|link| link.target() != moved);
+    }
+}
+
+/// Whether the send a link moves, if it moves one, is among `sends`.
+fn moves(link: &ModLink, sends: &[RackSend]) -> Result<(), Refused> {
+    if among(sends, link.target()) {
+        return Ok(());
+    }
+    Err(Refused::LinkMovesNothing {
+        link: link.id(),
+        target: link.target(),
+    })
 }

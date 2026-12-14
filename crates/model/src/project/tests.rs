@@ -7,11 +7,12 @@ use crate::arrangement::section::{Instance, Section, SectionName};
 use crate::material::node::{Body, Node, ValuePoint};
 use crate::material::transform::Transform;
 use cadence_id::{id, SectionId};
+use cadence_music::curve::ValueMode;
 use cadence_music::event::NoteEvent;
 use cadence_notation::name;
 use cadence_sound::instrument::Instrument;
+use cadence_sound::mixer::StripRef;
 use cadence_sound::mixer::{EffectDevice, EffectKindTag, MixerName, ModKindTag, Modulator, Rack};
-use cadence_sound::mixer::{StripRef, ValueMode};
 
 const SYNTH: RackId = id!(RackId(1));
 const BUS: RackId = id!(RackId(2));
@@ -67,7 +68,7 @@ fn song() -> Project {
     ] {
         draft.nodes.put(made);
     }
-    let synth = Rack::playing(SYNTH, name!("Synth"), Instrument::default_synth()).unwrap();
+    let synth = Rack::playing(SYNTH, name!("Synth"), Instrument::default_synth());
     draft.mixer.add_rack(synth).unwrap();
     draft
         .mixer
@@ -344,10 +345,8 @@ fn the_mixer_follows_lanes_and_nodes_that_are_there() {
                 .mixer
                 .add_modulator(StripRef::Master, modulator)
                 .unwrap();
-            draft
-                .mixer
-                .set_modulator_trigger(StripRef::Master, wobble, Some(lane))
-                .unwrap();
+            let held = draft.mixer.modulator_mut(StripRef::Master, wobble);
+            held.unwrap().set_trigger_lane(Some(lane));
         })
     };
     let nowhere = id!(LaneId(9));
@@ -367,10 +366,8 @@ fn the_mixer_follows_lanes_and_nodes_that_are_there() {
                 .mixer
                 .add_effect(StripRef::Rack(BUS), device, None)
                 .unwrap();
-            draft
-                .mixer
-                .replace_effect_settings(sweep, EffectKind::Filter(filter))
-                .unwrap();
+            let held = draft.mixer.effect_mut(sweep).unwrap();
+            held.replace_settings(EffectKind::Filter(filter)).unwrap();
         })
     };
     assert_eq!(following(RHYTHM), None);
@@ -394,10 +391,8 @@ fn a_lane_or_a_node_taken_away_takes_what_followed_it() {
         .mixer
         .add_modulator(StripRef::Master, modulator)
         .unwrap();
-    draft
-        .mixer
-        .set_modulator_trigger(StripRef::Master, wobble, Some(BASS))
-        .unwrap();
+    let held = draft.mixer.modulator_mut(StripRef::Master, wobble);
+    held.unwrap().set_trigger_lane(Some(BASS));
     let mut verse = verse(&draft);
     verse.stand_ins.set(OTHER_NOTES, Some(NOTES));
     draft.arrangement.put_section(verse);

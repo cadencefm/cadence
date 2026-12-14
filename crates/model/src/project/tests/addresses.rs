@@ -85,7 +85,7 @@ fn apply(transform: Transform, main: NodeId) -> Body {
 fn wired() -> Project {
     let mut draft = song().draft();
     let sampler = Rack::playing(SAMPLER, name!("Sampler"), Instrument::default_sampler());
-    draft.mixer.add_rack(sampler.unwrap()).unwrap();
+    draft.mixer.add_rack(sampler).unwrap();
     let share = Body::Values {
         unit: ValueUnit::Normalized,
         period: 16,

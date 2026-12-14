@@ -402,9 +402,9 @@ mod tests {
     use super::super::transform::Transform;
     use super::*;
     use cadence_id::id;
+    use cadence_music::curve::ValueMode;
     use cadence_music::event::{NoteEvent, StepChange, StepCondition};
     use cadence_notation::name;
-    use cadence_sound::mixer::ValueMode;
 
     fn node(number: u64) -> NodeId {
         NodeId::new(number).unwrap()

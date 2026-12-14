@@ -251,7 +251,7 @@ fn main() {
     let golden = std::fs::read_to_string(golden).unwrap();
     let grooves = GrooveBank::empty();
     let mixer = {
-        let lead = Rack::playing(LEAD, name!("Lead"), Instrument::demo_bass()).expect("a rack");
+        let lead = Rack::playing(LEAD, name!("Lead"), Instrument::demo_bass());
         let verb = Rack::empty(VERB, name!("Verb"));
         let mut mixer =
             Mixer::new(Strip::master(), vec![lead, verb], Vec::new()).expect("a whole mixer");
