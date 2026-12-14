@@ -673,6 +673,131 @@ impl Project {
     }
 }
 
+impl Item {
+    /// The placement this item makes in an instance that starts at `instance_start`,
+    /// or `None` when this item is explicit silence. Preserves `context` and `voice`.
+    pub fn placed(&self, instance_start: u32) -> Option<Placement> {
+        let Self::Play { placement, .. } = self else {
+            return None;
+        };
+        let origin = instance_start as i32;
+        let (phase, offset_steps) = match placement.phase {
+            // The section's clock is the song's clock counted from the instance's first
+            // step, so the placement keeps its place against the section when it is moved.
+            PhaseMode::Section => (PhaseMode::Song, placement.offset_steps - origin),
+            PhaseMode::Restart => (PhaseMode::Restart, placement.offset_steps),
+            PhaseMode::Song => (PhaseMode::Song, placement.offset_steps),
+        };
+        Some(Placement {
+            id: placement.id,
+            node: placement.node,
+            start_step: origin + placement.start_step,
+            length_steps: placement.length_steps,
+            phase,
+            offset_steps,
+            context: placement.context,
+            voice: placement.voice,
+            exceptions: placement.exceptions.clone(),
+        })
+    }
+
+    /// The `Play` item that plays, in an instance starting at `instance_start`, what
+    /// `placement` plays on the song there. Preserves `context` and `voice`.
+    pub fn from_placed(lane: Id, placement: &Placement, instance_start: u32) -> Self {
+        let origin = instance_start as i32;
+        let start_step = placement.start_step - origin;
+        let (phase, offset_steps) = match placement.phase {
+            // The song's clock at the instance's first step, carried in the offset.
+            PhaseMode::Song => (PhaseMode::Section, placement.offset_steps + origin),
+            PhaseMode::Section => (PhaseMode::Section, placement.offset_steps),
+            PhaseMode::Restart => (PhaseMode::Restart, placement.offset_steps),
+        };
+        Self::Play {
+            lane,
+            placement: Placement {
+                id: placement.id,
+                node: placement.node,
+                start_step,
+                length_steps: placement.length_steps,
+                phase,
+                offset_steps,
+                context: placement.context,
+                voice: placement.voice,
+                exceptions: placement.exceptions.clone(),
+            },
+        }
+    }
+
+    /// This item changed to be what `placement` is on the song, in an instance starting at
+    /// `instance_start`. An item on the song's own clock stays on it.
+    pub fn rewritten(&self, lane: Id, placement: &Placement, instance_start: u32) -> Self {
+        let mut item = Self::from_placed(lane, placement, instance_start);
+        if let (
+            Self::Play {
+                placement: prev, ..
+            },
+            Self::Play {
+                placement: next, ..
+            },
+        ) = (self, &mut item)
+        {
+            if prev.phase == PhaseMode::Song && placement.phase == PhaseMode::Song {
+                next.phase = PhaseMode::Song;
+                next.offset_steps = placement.offset_steps;
+            }
+        }
+        item
+    }
+}
+
+impl Placement {
+    pub fn pattern_time(&self, song_step: i64) -> i64 {
+        let base = match self.phase {
+            PhaseMode::Song | PhaseMode::Section => song_step,
+            PhaseMode::Restart => song_step - i64::from(self.start_step),
+        };
+        base + i64::from(self.offset_steps)
+    }
+
+    pub fn end_step(&self) -> Option<i32> {
+        i32::try_from(self.length_steps)
+            .ok()
+            .and_then(|len| self.start_step.checked_add(len))
+    }
+
+    /// The sub-span of this placement starting `skip` steps in, `length` steps long,
+    /// sounding identically to the corresponding portion of the original placement.
+    pub fn trimmed(&self, skip: u32, length: u32) -> Placement {
+        let mut trimmed = self.clone();
+        trimmed.start_step += skip as i32;
+        trimmed.length_steps = length;
+        if trimmed.phase == PhaseMode::Restart {
+            trimmed.offset_steps += skip as i32;
+        }
+        trimmed.exceptions = self
+            .exceptions
+            .iter()
+            .filter(|o| (skip..skip + length).contains(&o.step))
+            .map(|o| {
+                let step = o.step - skip;
+                StepChange {
+                    step,
+                    events: o
+                        .events
+                        .iter()
+                        .cloned()
+                        .map(|mut ev| {
+                            ev.step = step;
+                            ev
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        trimmed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

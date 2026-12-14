@@ -4,6 +4,7 @@
 
 pub mod chord;
 pub mod event;
+pub mod key;
 pub mod pitch;
 pub mod scale;
 pub mod tempo;

@@ -29,3 +29,6 @@ pub const DYNAMICS: Spec<'static> = Spec::linear(
 /// How late every second sixteenth falls, as a share of a step.
 pub const SWING: Spec<'static> =
     Spec::linear(0.0, 0.45, &SWING_UNIT, Step::quanta(100.0, 1.0, 5.0)).resting_at(0.0);
+
+/// The tempo a new song has, and the one a tempo setting rests at.
+pub const SONG_TEMPO: f32 = 128.0;

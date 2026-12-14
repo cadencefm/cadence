@@ -97,6 +97,12 @@ in_the_song! {
     LaneId;
     /// A node of the material graph.
     NodeId;
+    /// A section: a stretch of music defined once and placed on the song.
+    SectionId;
+    /// One placing of a section on the song.
+    InstanceId;
+    /// An item on a sheet: a stretch of a lane that plays a node or is silent.
+    ItemId;
 }
 
 among_siblings! {

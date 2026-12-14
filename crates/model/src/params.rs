@@ -18,7 +18,6 @@ use cadence_sound::rack::{
 };
 
 mod project;
-mod score;
 
 /// Dispatch and persistence class of a [`ParamRef`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -30,23 +29,6 @@ pub enum AddressClass {
     Score,
     /// Structural parameter (changes voice topology, node period, or node type): edit-only.
     Structural,
-}
-
-cadence_notation::define_choice_enum! {
-    /// Addressable voice-level context slots on a [`crate::material::Lane`] (or placement).
-    pub enum VoiceSlotParam {
-        Transpose => ("transpose", "Transpose", ["semitones", "semi", "st"]),
-        Dynamics => ("dynamics", "Dynamics", ["dyn", "velocity", "vel", "scale", "velocity_scale"]),
-        Feel => ("feel", "Feel", ["swing"]),
-    }
-}
-
-cadence_notation::define_choice_enum! {
-    /// Addressable conductor-level context slots on the Song or a [`crate::material::Section`].
-    pub enum ConductorSlotParam {
-        Tempo => ("tempo", "Tempo", ["bpm"]),
-        Feel => ("feel", "Feel", ["swing"]),
-    }
 }
 
 /// Closed universal identifier for every addressable domain entity in a Cadence [`crate::material::Project`].

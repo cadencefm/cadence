@@ -722,44 +722,6 @@ impl Project {
     }
 }
 
-fn validate_voice_slots(voice: &VoiceSlots) -> Result<()> {
-    if let Some(transpose) = voice.transpose {
-        ensure!(
-            TRANSPOSE_SEMITONES.contains(&transpose),
-            "Voice transpose must be within {}..={} semitones",
-            *TRANSPOSE_SEMITONES.start(),
-            *TRANSPOSE_SEMITONES.end()
-        );
-    }
-    if let Some(dynamics) = voice.dynamics {
-        ensure!(
-            dynamics.is_finite() && VELOCITY_SCALE.contains(&dynamics),
-            "Voice dynamics must be finite and within {}..={}",
-            *VELOCITY_SCALE.start(),
-            *VELOCITY_SCALE.end()
-        );
-    }
-    if let Some(feel) = voice.feel {
-        ensure!(
-            feel.is_finite() && SWING_AMOUNT.contains(&feel),
-            "Voice feel must be finite and within {}..={}",
-            *SWING_AMOUNT.start(),
-            *SWING_AMOUNT.end()
-        );
-    }
-    Ok(())
-}
-
-fn validate_context_mode(context: ContextMode, instance_ids: &HashSet<Id>) -> Result<()> {
-    if let ContextMode::Instance(id) = context {
-        ensure!(
-            instance_ids.contains(&id),
-            "Placement context references missing section instance {id}"
-        );
-    }
-    Ok(())
-}
-
 fn valid_name(name: &str) -> Result<()> {
     cadence_notation::units::validate_entity_name(name, MAX_NAME_LEN, "Entity")
 }
@@ -774,37 +736,4 @@ fn unique<'a>(items: impl Iterator<Item = (Id, &'a str)>, kind: &str) -> Result<
         ensure!(names.insert(name), "Duplicate {kind} name {name}");
     }
     Ok(())
-}
-
-/// Exceptions address single steps of the placement that carries them.
-fn valid_exceptions(exceptions: &[StepChange], length_steps: u32) -> Result<()> {
-    let mut seen = HashSet::with_capacity(exceptions.len());
-    for local in exceptions {
-        ensure!(
-            local.step < length_steps && seen.insert(local.step),
-            "Placement exceptions must have unique relative positions inside their placement"
-        );
-        for ev in &local.events {
-            cadence_music::event::validate_note_event(ev)?;
-            // An exception addresses one occurrence, not another repeating source.
-            ensure!(
-                ev.condition == StepCondition::ALWAYS,
-                "Placement-local exceptions must be unconditional; put repeating conditions on the source node"
-            );
-        }
-    }
-    Ok(())
-}
-
-fn nonoverlap<T: Ord + Copy>(ranges: &mut [(T, T, Id)], message: &str) -> Result<()> {
-    ranges.sort_by_key(|r| (r.0, r.1, r.2));
-    ensure!(
-        ranges.windows(2).all(|pair| pair[0].1 <= pair[1].0),
-        "{message}"
-    );
-    Ok(())
-}
-
-fn valid_key(root_midi: u8, scale: &[i8]) -> Result<()> {
-    super::Key::validate_parts(root_midi, scale)
 }

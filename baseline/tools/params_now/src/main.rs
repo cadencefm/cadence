@@ -12,6 +12,7 @@
 //! table asks about a sampler's marker with no sample to measure it against.
 
 use cadence_id::{id, LinkId, ModulatorId, RackId};
+use cadence_model::arrangement::context::{ConductorParam, VoiceParam};
 use cadence_model::material::transform::NodeParam;
 use cadence_notation::name;
 use cadence_notation::spec::{Direction, Scale, Snap, Spec, Step, Stride};
@@ -326,6 +327,14 @@ fn main() {
                 ..plain(cable(name))
             }),
             "node" => NodeParam::parse(name).map(|p| Now {
+                label: Some(p.label()),
+                ..plain(p.spec())
+            }),
+            "voice_slot" => VoiceParam::parse(name).map(|p| Now {
+                label: Some(p.label()),
+                ..plain(p.spec())
+            }),
+            "conductor_slot" => ConductorParam::parse(name).map(|p| Now {
                 label: Some(p.label()),
                 ..plain(p.spec())
             }),
