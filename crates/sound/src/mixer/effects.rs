@@ -4,7 +4,7 @@ use super::validate::validate_name;
 use super::EffectParam;
 use crate::filter_patterns::FilterGrooveCatalog;
 use crate::param::{ParamError, Unfit};
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use cadence_dsp::biquad::EqPatch;
 use cadence_dsp::chorus::ChorusPatch;
 use cadence_dsp::delay::{DelayMode, DelayPatch};
@@ -319,15 +319,48 @@ impl EffectKind {
     }
 }
 
+/// One effect in a strip's chain. Its name is a valid mixer name and every parameter
+/// of its kind holds a value its specification accepts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectDevice {
-    pub id: u64,
-    pub name: String,
-    pub bypassed: bool,
-    pub kind: EffectKind,
+    pub(super) id: u64,
+    pub(super) name: String,
+    pub(super) bypassed: bool,
+    pub(super) kind: EffectKind,
 }
 
 impl EffectDevice {
+    pub fn new(id: u64, name: impl Into<String>, bypassed: bool, kind: EffectKind) -> Result<Self> {
+        let device = Self {
+            id,
+            name: name.into(),
+            bypassed,
+            kind,
+        };
+        device.validate()?;
+        Ok(device)
+    }
+
+    #[inline]
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
+    #[inline]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[inline]
+    pub const fn bypassed(&self) -> bool {
+        self.bypassed
+    }
+
+    #[inline]
+    pub const fn kind(&self) -> &EffectKind {
+        &self.kind
+    }
+
     pub fn delay(id: u64) -> Self {
         EffectKindTag::Delay.default_device(id)
     }
@@ -368,7 +401,8 @@ impl EffectDevice {
         "delay, reverb, eq, chorus, drive, filter, comp, limiter"
     }
 
-    /// Whether inserting this device directly on a non-return channel defaults to a subtle 30% wet mix.
+    /// Whether this device starts at a subtle 30% wet mix when it is put on a strip that
+    /// carries dry sound, as opposed to one fed only by sends.
     pub fn prefers_subtle_insert_mix(&self) -> bool {
         matches!(self.kind, EffectKind::Delay(_) | EffectKind::Reverb(_))
     }
@@ -384,6 +418,7 @@ impl EffectDevice {
     }
 
     pub fn validate(&self) -> Result<()> {
+        ensure!(self.id > 0, "Effect device ID must be nonzero");
         validate_name(&self.name, "Device")?;
         self.kind
             .check()

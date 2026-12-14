@@ -1,10 +1,9 @@
-//! Live mute and solo performance flags for arrangement lanes and Sound Racks.
+//! Live mute and solo flags for lanes, racks and the master.
 
-use super::RackRef;
-use anyhow::{bail, Result};
+use super::StripRef;
 use std::collections::BTreeSet;
 
-/// Live mute and solo flags for lanes and Sound Racks.
+/// Live mute and solo flags for lanes, racks and the master.
 ///
 /// Saved with the project as you left them, never undone, never a song revision.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -57,46 +56,36 @@ impl LiveFlags {
         }
     }
 
-    pub fn rack_muted(&self, rack: RackRef) -> bool {
-        match rack {
-            RackRef::Master => self.master_muted,
-            RackRef::Rack(id) => self.muted_racks.contains(&id),
+    pub fn strip_muted(&self, strip: StripRef) -> bool {
+        match strip {
+            StripRef::Master => self.master_muted,
+            StripRef::Rack(id) => self.muted_racks.contains(&id),
         }
     }
 
-    pub fn rack_solo(&self, rack: RackRef) -> bool {
-        match rack {
-            RackRef::Rack(id) => self.solo_racks.contains(&id),
-            RackRef::Master => false,
-        }
+    /// Whether a rack is soloed. The master is not a rack and has no solo.
+    pub fn rack_solo(&self, rack: u64) -> bool {
+        self.solo_racks.contains(&rack)
     }
 
-    pub fn set_rack_muted(&mut self, rack: RackRef, muted: bool) -> Result<()> {
-        match rack {
-            RackRef::Master => self.master_muted = muted,
-            RackRef::Rack(id) => {
-                if muted {
-                    self.muted_racks.insert(id);
-                } else {
-                    self.muted_racks.remove(&id);
-                }
+    pub fn set_strip_muted(&mut self, strip: StripRef, muted: bool) {
+        match strip {
+            StripRef::Master => self.master_muted = muted,
+            StripRef::Rack(id) if muted => {
+                self.muted_racks.insert(id);
+            }
+            StripRef::Rack(id) => {
+                self.muted_racks.remove(&id);
             }
         }
-        Ok(())
     }
 
-    pub fn set_rack_solo(&mut self, rack: RackRef, solo: bool) -> Result<()> {
-        match rack {
-            RackRef::Master => bail!("Master cannot be soloed"),
-            RackRef::Rack(id) => {
-                if solo {
-                    self.solo_racks.insert(id);
-                } else {
-                    self.solo_racks.remove(&id);
-                }
-            }
+    pub fn set_rack_solo(&mut self, rack: u64, solo: bool) {
+        if solo {
+            self.solo_racks.insert(rack);
+        } else {
+            self.solo_racks.remove(&rack);
         }
-        Ok(())
     }
 
     pub fn mixer_compatible(&self, other: &Self) -> bool {

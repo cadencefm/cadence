@@ -15,8 +15,8 @@ use cadence_notation::choice::ChoiceEnum;
 use cadence_notation::spec::{Direction, Scale, Snap, Spec, Step, Stride};
 use cadence_sound::filter_patterns::FilterGrooveCatalog;
 use cadence_sound::mixer::{
-    DuckParam, EffectParam, Mixer, MixerParam, OutParam, Rack, RackModLink, RackModTarget,
-    RackModulator, RackRef, RackSend,
+    DuckParam, EffectParam, Mixer, MixerParam, ModKindTag, ModLink, ModTarget, Modulator, Rack,
+    RackSend, Strip, StripParam, StripRef,
 };
 use cadence_sound::rack::{
     cable_amount_spec, InPort, ModuleKindTag, ModuleParam, RackParam, RackPatch, SampleMarker,
@@ -208,11 +208,11 @@ fn table() {
         };
         rows.push(("cable", name, cable_amount_spec(kind, port)));
     }
-    for &p in OutParam::ALL {
+    for &p in StripParam::ALL {
         rows.push(("out", p.slug().into(), p.spec()));
     }
     rows.push(("send", "level".into(), RackSend::LEVEL));
-    rows.push(("mod link", "depth".into(), RackModLink::DEPTH));
+    rows.push(("mod link", "depth".into(), ModLink::DEPTH));
     for &p in DuckParam::ALL {
         rows.push(("duck", p.slug().into(), p.spec()));
     }
@@ -243,19 +243,19 @@ fn main() {
     let golden = std::fs::read_to_string(golden).unwrap();
     let grooves = FilterGrooveCatalog::default();
     let mixer = {
-        let mut lead = Rack::voice(1, "Lead", RackPatch::demo_bass());
-        lead.modulators.push(RackModulator::lfo(1, "Wobble"));
-        let pan = RackModTarget::Out {
-            param: OutParam::Pan,
+        let lead = Rack::playing(1, "Lead", RackPatch::demo_bass()).expect("a rack");
+        let verb = Rack::empty(2, "Verb").expect("a rack");
+        let mut mixer =
+            Mixer::new(Strip::master(), vec![lead, verb], Vec::new()).expect("a whole mixer");
+        let lead = StripRef::Rack(1);
+        let wobble = Modulator::of(1, "Wobble", ModKindTag::Lfo).expect("a modulator");
+        mixer.add_modulator(lead, wobble).expect("room for it");
+        let pan = ModTarget::Strip {
+            param: StripParam::Pan,
         };
-        lead.mod_links
-            .push(RackModLink::new(1, 1, pan, 0.0).expect("a link"));
-        Mixer::new(
-            Rack::master(),
-            vec![lead, Rack::return_rack(2, "Verb")],
-            Vec::new(),
-        )
-        .expect("a whole mixer")
+        let link = ModLink::new(1, 1, pan, 0.0).expect("a link");
+        mixer.add_link(lead, link).expect("room for it");
+        mixer
     };
     let sampler = SamplerParams::default();
     let markers: Vec<_> = SampleMarker::ALL
@@ -320,22 +320,19 @@ fn main() {
                 ..plain(cable(name))
             }),
             "address" => {
-                let lead = RackRef::Rack(1);
+                let lead = StripRef::Rack(1);
                 let param = match name {
-                    "out.gain" => Some(MixerParam::Out {
-                        rack: lead,
-                        param: OutParam::Gain,
+                    "out.gain" => Some(MixerParam::Strip {
+                        strip: lead,
+                        param: StripParam::Gain,
                     }),
-                    "out.pan" => Some(MixerParam::Out {
-                        rack: lead,
-                        param: OutParam::Pan,
+                    "out.pan" => Some(MixerParam::Strip {
+                        strip: lead,
+                        param: StripParam::Pan,
                     }),
-                    "send" => Some(MixerParam::Send {
-                        rack: lead,
-                        target: 2,
-                    }),
-                    "mod_link" => Some(MixerParam::RackModLink {
-                        rack: lead,
+                    "send" => Some(MixerParam::Send { rack: 1, target: 2 }),
+                    "mod_link" => Some(MixerParam::ModLink {
+                        strip: lead,
                         link: 1,
                     }),
                     _ => None,

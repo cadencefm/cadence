@@ -98,7 +98,7 @@ pub mod drum_midi {
     }
 }
 
-/// Collision-free `SampleBank` lookup key for a Voice Rack zone's `Sampler` module.
+/// Collision-free `SampleBank` lookup key for the `Sampler` module of a rack's zone.
 ///
 /// Preserves the full 64-bit rack ID alongside 16-bit `zone_id` and `module_id`
 /// with zero bit truncation.

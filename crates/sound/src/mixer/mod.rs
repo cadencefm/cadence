@@ -1,73 +1,47 @@
-//! Portable Sound Rack, studio effect, routing, and runtime mixer state definitions.
+//! The racks of a song, the strips their sound leaves by, and how they feed one another.
 //! No UI, filesystem, or audio backend dependencies.
 
+mod automation;
+mod duck;
 mod effect_params;
 mod effects;
 mod flags;
+mod modulation;
 mod rack;
 mod racks;
+mod routing;
+mod strip;
+mod structure;
 mod validate;
 
 #[cfg(test)]
 mod tests;
 
+pub use automation::{
+    resolve_automation, CompiledMixerTarget, MixerAutomation, MixerBreakpoint, MixerParam,
+    ValueMode,
+};
+pub use duck::{Duck, DuckParam};
 pub use effect_params::EffectParam;
 pub use effects::{EffectDevice, EffectKind, EffectKindTag, FilterEffect};
 pub use flags::LiveFlags;
-pub use rack::{
-    CompiledMixerTarget, Duck, DuckParam, MixerAutomation, MixerBreakpoint, MixerParam, OutParam,
-    OutStrip, Rack, RackModKind, RackModKindTag, RackModLink, RackModTarget, RackModulator,
-    RackRef, RackRole, RackSend, ValueMode,
-};
+pub use modulation::{ModKind, ModKindTag, ModLink, ModTarget, Modulator};
+pub use rack::{Rack, RackSend};
 pub use racks::Mixer;
+pub use routing::FedBy;
+pub use strip::{Strip, StripParam, StripRef};
 
 pub const MAX_MIXER_NAME_LEN: usize = 80;
-pub const MAX_VOICE_RACKS: usize = 16;
-pub const MAX_BUS_RACKS: usize = 4;
-pub const MAX_RETURN_RACKS: usize = 4;
-pub const MAX_RACKS: usize = MAX_VOICE_RACKS + MAX_BUS_RACKS + MAX_RETURN_RACKS;
-/// Fixed runtime router slot capacity: `MAX_RACKS` user Racks plus the singular `Master` Rack.
-pub const MAX_RACK_SLOTS: usize = MAX_RACKS + 1;
+/// How many racks a song may hold.
+pub const MAX_RACKS: usize = 24;
+/// How many of a song's racks may have an instrument.
+pub const MAX_INSTRUMENTS: usize = 16;
+/// Every strip a song can have: one for each rack, and the master.
+pub const MAX_STRIPS: usize = MAX_RACKS + 1;
 pub const MAX_DUCKS: usize = 16;
 pub const MAX_CHAIN_EFFECTS: usize = 4;
 pub const MAX_EFFECT_DEVICES: usize = 24;
-pub const MAX_RACK_MODULATORS: usize = 8;
-pub const MAX_RACK_MOD_LINKS: usize = 16;
+pub const MAX_MODULATORS: usize = 8;
+pub const MAX_MOD_LINKS: usize = 16;
 pub const MAX_SENDS: usize = 4;
 pub const MAX_MIXER_AUTOMATIONS: usize = 256;
-
-/// Cyclic song automation; the final Ramp point interpolates to the first.
-pub fn resolve_automation(lane: &MixerAutomation, song_step: f64, song_steps: u32) -> f32 {
-    let Some(first) = lane.points.first() else {
-        return 0.0;
-    };
-    if lane.points.len() == 1 {
-        return first.value;
-    }
-    let length = f64::from(song_steps.max(1));
-    let position = if song_step.is_finite() {
-        song_step.rem_euclid(length)
-    } else {
-        0.0
-    };
-    let next = lane
-        .points
-        .partition_point(|p| f64::from(p.step) <= position);
-    let next = if next == lane.points.len() { 0 } else { next };
-    let previous = if next == 0 {
-        lane.points.len() - 1
-    } else {
-        next - 1
-    };
-    let a = lane.points[previous];
-    if lane.mode == ValueMode::Hold {
-        return a.value;
-    }
-    let b = lane.points[next];
-    let span = (f64::from(b.step) - f64::from(a.step)).rem_euclid(length);
-    if span == 0.0 {
-        return a.value;
-    }
-    let elapsed = (position - f64::from(a.step)).rem_euclid(length);
-    a.value + (b.value - a.value) * (elapsed / span) as f32
-}
