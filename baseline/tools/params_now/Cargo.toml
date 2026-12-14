@@ -1,0 +1,13 @@
+# Answers the golden parameter table's questions with the rebuilt crates.
+# Its own workspace, so the editor's workspace does not build it.
+[package]
+name = "params-now"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+cadence-notation = { path = "../../../crates/notation" }
+cadence-sound = { path = "../../../crates/sound" }

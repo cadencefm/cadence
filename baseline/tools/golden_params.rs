@@ -7,9 +7,14 @@
 //! One line per result: family, parameter, operation, input, output, separated by tabs.
 
 use cadence_core::filter_patterns::FilterGrooveCatalog;
-use cadence_core::mixer::EffectParam;
-use cadence_core::params::{ConductorSlotParam, NodeParam, VoiceSlotParam};
-use cadence_core::rack::{ModuleParam, RackParam, ZoneParam};
+use cadence_core::material::Project;
+use cadence_core::mixer::{EffectParam, OutParam, RackRef};
+use cadence_core::params::{ConductorSlotParam, NodeParam, ParamRef, VoiceSlotParam};
+use cadence_core::rack::{
+    cable_amount_range, cable_default_amount, cable_units_hint, denormalize_cable_amount,
+    format_cable_amount, format_compact_cable_amount, normalize_cable_amount, nudge_cable_amount,
+    parse_cable_amount, InPort, ModuleKindTag, ModuleParam, RackParam, ZoneParam,
+};
 use std::fmt::Write as _;
 
 const NORMS: [f32; 10] = [0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0, -0.5, 1.5, f32::NAN];
@@ -304,6 +309,114 @@ fn write_golden_parameter_table() {
     score_family!("node", NodeParam);
     score_family!("voice_slot", VoiceSlotParam);
     score_family!("conductor_slot", ConductorSlotParam);
+
+    // A cable's amount is defined by the input it feeds. Only a control input
+    // depends on the kind of module it belongs to.
+    let mut inputs: Vec<(ModuleKindTag, InPort)> = [
+        InPort::In,
+        InPort::PitchCv,
+        InPort::FmIn,
+        InPort::PwCv,
+        InPort::TrigIn,
+    ]
+    .into_iter()
+    .map(|port| (ModuleKindTag::Vco, port))
+    .collect();
+    inputs.extend(ModuleKindTag::ALL.iter().map(|&kind| (kind, InPort::Cv)));
+    for (kind, port) in inputs {
+        let name: &'static str = if port == InPort::Cv {
+            Box::leak(format!("{}.{}", kind.slug(), port.slug()).into_boxed_str())
+        } else {
+            port.slug()
+        };
+        dump(
+            &mut out,
+            &Ops {
+                family: "cable".into(),
+                name,
+                facts: vec![("hint", cable_units_hint(kind, port).into())],
+                range: cable_amount_range(kind, port),
+                default: Some(cable_default_amount(kind, port)),
+                normalize: Box::new(move |v| num(normalize_cable_amount(kind, port, v))),
+                denormalize: Box::new(move |n| num(denormalize_cable_amount(kind, port, n))),
+                format: Box::new(move |v| format_cable_amount(kind, port, v)),
+                compact: Box::new(move |v| format_compact_cable_amount(kind, port, v)),
+                format_normalized: Box::new(move |n| {
+                    format_cable_amount(kind, port, denormalize_cable_amount(kind, port, n))
+                }),
+                parse: Box::new(move |t| res(parse_cable_amount(kind, port, t))),
+                parse_value: None,
+                nudge: Box::new(move |v, d, c| num(nudge_cable_amount(kind, port, v, d, c))),
+                validate: Box::new(move |_| "n/a".into()),
+            },
+        );
+    }
+
+    // Addresses whose parameter is defined where the address is resolved.
+    let project = Project::default();
+    let master = RackRef::Master;
+    let addressed: [(&'static str, ParamRef); 5] = [
+        (
+            "out.gain",
+            ParamRef::Out {
+                rack: master,
+                param: OutParam::Gain,
+            },
+        ),
+        (
+            "out.pan",
+            ParamRef::Out {
+                rack: master,
+                param: OutParam::Pan,
+            },
+        ),
+        (
+            "send",
+            ParamRef::Send {
+                rack: RackRef::Rack(1),
+                target: 2,
+            },
+        ),
+        ("macro", ParamRef::Macro { index: 0 }),
+        (
+            "mod_link",
+            ParamRef::RackModLink {
+                rack: master,
+                link: 0,
+            },
+        ),
+    ];
+    for (name, address) in addressed {
+        let spec = project.param_spec_or_fallback(address);
+        let grooves = &grooves;
+        dump(
+            &mut out,
+            &Ops {
+                family: "address".into(),
+                name,
+                facts: vec![
+                    ("taper", format!("{:?}", spec.taper)),
+                    ("automatable", spec.caps.automatable.to_string()),
+                    ("discrete", spec.caps.discrete.to_string()),
+                    ("bipolar", spec.caps.bipolar.to_string()),
+                    ("clearable", spec.caps.clearable.to_string()),
+                    ("multiplicative_mod", spec.caps.multiplicative_mod.to_string()),
+                    ("hint", spec.units_hint.into()),
+                ],
+                range: spec.bounds(),
+                default: Some(spec.default_native),
+                normalize: Box::new(move |v| opt(spec.normalize(v, 0))),
+                denormalize: Box::new(move |n| opt(spec.denormalize(n, 0))),
+                format: Box::new(move |v| spec.format(v, 0, grooves)),
+                compact: Box::new(move |v| spec.format_compact_dial(v, 0, grooves)),
+                format_normalized: Box::new(move |n| spec.format_normalized(n, 0, grooves)),
+                parse: Box::new(move |t| res(spec.parse(t, grooves))),
+                parse_value: None,
+                nudge: Box::new(move |v, d, c| num(spec.nudge_native(v, d, c, 0, grooves))),
+                validate: Box::new(move |v| check(spec.validate_native(v))),
+            },
+        );
+    }
 
     match std::env::var_os("GOLDEN_OUT") {
         Some(path) => std::fs::write(path, out).unwrap(),

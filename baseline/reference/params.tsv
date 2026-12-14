@@ -26544,3 +26544,3042 @@ conductor_slot	feel	nudge	0.1125 -1 fine	0.1
 conductor_slot	feel	nudge	0.1125 -1 coarse	0.06
 conductor_slot	feel	nudge	0.1125 +1 fine	0.12
 conductor_slot	feel	nudge	0.1125 +1 coarse	0.16
+cable	in	fact	hint	level (-2..+2 or -200%..+200%)
+cable	in	fact	range	-2.0..=2.0
+cable	in	fact	default	1.0
+cable	in	normalize	-2.0	0.0
+cable	in	format	-2.0	-200%
+cable	in	compact	-2.0	-200%
+cable	in	validate	-2.0	n/a
+cable	in	normalize	2.0	1.0
+cable	in	format	2.0	+200%
+cable	in	compact	2.0	+200%
+cable	in	validate	2.0	n/a
+cable	in	normalize	0.0	0.5
+cable	in	format	0.0	+0%
+cable	in	compact	0.0	+0%
+cable	in	validate	0.0	n/a
+cable	in	normalize	-1.0	0.25
+cable	in	format	-1.0	-100%
+cable	in	compact	-1.0	-100%
+cable	in	validate	-1.0	n/a
+cable	in	normalize	-3.0	0.0
+cable	in	format	-3.0	-300%
+cable	in	compact	-3.0	-300%
+cable	in	validate	-3.0	n/a
+cable	in	normalize	3.0	1.0
+cable	in	format	3.0	+300%
+cable	in	compact	3.0	+300%
+cable	in	validate	3.0	n/a
+cable	in	normalize	1.0	0.75
+cable	in	format	1.0	+100%
+cable	in	compact	1.0	+100%
+cable	in	validate	1.0	n/a
+cable	in	normalize	NaN	0.5
+cable	in	format	NaN	NaN%
+cable	in	compact	NaN	NaN%
+cable	in	validate	NaN	n/a
+cable	in	denormalize	0.0	-2.0
+cable	in	format_normalized	0.0	-200%
+cable	in	denormalize	0.1	-1.6
+cable	in	format_normalized	0.1	-160%
+cable	in	denormalize	0.25	-1.0
+cable	in	format_normalized	0.25	-100%
+cable	in	denormalize	0.5	0.0
+cable	in	format_normalized	0.5	+0%
+cable	in	denormalize	0.75	1.0
+cable	in	format_normalized	0.75	+100%
+cable	in	denormalize	0.9	1.5999999
+cable	in	format_normalized	0.9	+160%
+cable	in	denormalize	1.0	2.0
+cable	in	format_normalized	1.0	+200%
+cable	in	denormalize	-0.5	-2.0
+cable	in	format_normalized	-0.5	-200%
+cable	in	denormalize	1.5	2.0
+cable	in	format_normalized	1.5	+200%
+cable	in	denormalize	NaN	0.0
+cable	in	format_normalized	NaN	+0%
+cable	in	parse	"0"	0.0
+cable	in	parse	"1"	1.0
+cable	in	parse	"0.5"	0.5
+cable	in	parse	"50%"	0.5
+cable	in	parse	"-50%"	-0.5
+cable	in	parse	"100%"	1.0
+cable	in	parse	"200%"	2.0
+cable	in	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	in	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	in	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	in	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	in	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	in	parse	"440"	ERR Cable amount must be finite and within -2..=2
+cable	in	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	in	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	in	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	in	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	in	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	in	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	in	parse	"60"	ERR Cable amount must be finite and within -2..=2
+cable	in	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	in	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	in	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	in	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	in	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	in	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	in	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	in	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	in	parse	"+7"	ERR Cable amount must be finite and within -2..=2
+cable	in	parse	"-12"	ERR Cable amount must be finite and within -2..=2
+cable	in	parse	"12st"	ERR Invalid cable amount '12st': invalid float literal
+cable	in	parse	"-5 st"	ERR Invalid cable amount '-5 st': invalid float literal
+cable	in	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	in	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	in	parse	"+2 oct"	ERR Invalid cable amount '+2 oct': invalid float literal
+cable	in	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	in	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	in	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	in	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	in	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	in	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	in	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	in	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	in	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	in	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	in	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	in	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	in	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	in	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	in	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	in	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	in	parse	"nan"	ERR Cable amount must be finite and within -2..=2
+cable	in	parse	"inf"	ERR Cable amount must be finite and within -2..=2
+cable	in	parse	"1e3"	ERR Cable amount must be finite and within -2..=2
+cable	in	parse	"  0.25  "	0.25
+cable	in	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	in	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	in	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	in	parse	"120"	ERR Cable amount must be finite and within -2..=2
+cable	in	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	in	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	in	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	in	parse	"16"	ERR Cable amount must be finite and within -2..=2
+cable	in	parse	"-1"	-1.0
+cable	in	parse	"-200%"	-2.0
+cable	in	parse	"+200%"	2.0
+cable	in	parse	"+0%"	0.0
+cable	in	parse	"-100%"	-1.0
+cable	in	parse	"+100%"	1.0
+cable	in	nudge	-2.0 -1 fine	-2.0
+cable	in	nudge	-2.0 -1 coarse	-2.0
+cable	in	nudge	-2.0 +1 fine	-1.98
+cable	in	nudge	-2.0 +1 coarse	-1.9
+cable	in	nudge	2.0 -1 fine	1.98
+cable	in	nudge	2.0 -1 coarse	1.9
+cable	in	nudge	2.0 +1 fine	2.0
+cable	in	nudge	2.0 +1 coarse	2.0
+cable	in	nudge	0.0 -1 fine	-0.02
+cable	in	nudge	0.0 -1 coarse	-0.1
+cable	in	nudge	0.0 +1 fine	0.02
+cable	in	nudge	0.0 +1 coarse	0.1
+cable	in	nudge	-1.0 -1 fine	-1.02
+cable	in	nudge	-1.0 -1 coarse	-1.1
+cable	in	nudge	-1.0 +1 fine	-0.98
+cable	in	nudge	-1.0 +1 coarse	-0.9
+cable	in	nudge	1.0 -1 fine	0.98
+cable	in	nudge	1.0 -1 coarse	0.9
+cable	in	nudge	1.0 +1 fine	1.02
+cable	in	nudge	1.0 +1 coarse	1.1
+cable	pitch_cv	fact	hint	semitones (-48..+48, e.g. +12st)
+cable	pitch_cv	fact	range	-48.0..=48.0
+cable	pitch_cv	fact	default	12.0
+cable	pitch_cv	normalize	-48.0	0.0
+cable	pitch_cv	format	-48.0	-48.0 st
+cable	pitch_cv	compact	-48.0	-48st
+cable	pitch_cv	validate	-48.0	n/a
+cable	pitch_cv	normalize	48.0	1.0
+cable	pitch_cv	format	48.0	+48.0 st
+cable	pitch_cv	compact	48.0	+48st
+cable	pitch_cv	validate	48.0	n/a
+cable	pitch_cv	normalize	0.0	0.5
+cable	pitch_cv	format	0.0	+0.0 st
+cable	pitch_cv	compact	0.0	0st
+cable	pitch_cv	validate	0.0	n/a
+cable	pitch_cv	normalize	-24.0	0.25
+cable	pitch_cv	format	-24.0	-24.0 st
+cable	pitch_cv	compact	-24.0	-24st
+cable	pitch_cv	validate	-24.0	n/a
+cable	pitch_cv	normalize	-49.0	0.0
+cable	pitch_cv	format	-49.0	-49.0 st
+cable	pitch_cv	compact	-49.0	-49st
+cable	pitch_cv	validate	-49.0	n/a
+cable	pitch_cv	normalize	49.0	1.0
+cable	pitch_cv	format	49.0	+49.0 st
+cable	pitch_cv	compact	49.0	+49st
+cable	pitch_cv	validate	49.0	n/a
+cable	pitch_cv	normalize	1.0	0.5104167
+cable	pitch_cv	format	1.0	+1.0 st
+cable	pitch_cv	compact	1.0	+1st
+cable	pitch_cv	validate	1.0	n/a
+cable	pitch_cv	normalize	NaN	0.5
+cable	pitch_cv	format	NaN	NaN st
+cable	pitch_cv	compact	NaN	NaN
+cable	pitch_cv	validate	NaN	n/a
+cable	pitch_cv	normalize	12.0	0.625
+cable	pitch_cv	format	12.0	+12.0 st
+cable	pitch_cv	compact	12.0	+12st
+cable	pitch_cv	validate	12.0	n/a
+cable	pitch_cv	denormalize	0.0	-48.0
+cable	pitch_cv	format_normalized	0.0	-48.0 st
+cable	pitch_cv	denormalize	0.1	-38.4
+cable	pitch_cv	format_normalized	0.1	-38.4 st
+cable	pitch_cv	denormalize	0.25	-24.0
+cable	pitch_cv	format_normalized	0.25	-24.0 st
+cable	pitch_cv	denormalize	0.5	0.0
+cable	pitch_cv	format_normalized	0.5	+0.0 st
+cable	pitch_cv	denormalize	0.75	24.0
+cable	pitch_cv	format_normalized	0.75	+24.0 st
+cable	pitch_cv	denormalize	0.9	38.399994
+cable	pitch_cv	format_normalized	0.9	+38.4 st
+cable	pitch_cv	denormalize	1.0	48.0
+cable	pitch_cv	format_normalized	1.0	+48.0 st
+cable	pitch_cv	denormalize	-0.5	-48.0
+cable	pitch_cv	format_normalized	-0.5	-48.0 st
+cable	pitch_cv	denormalize	1.5	48.0
+cable	pitch_cv	format_normalized	1.5	+48.0 st
+cable	pitch_cv	denormalize	NaN	0.0
+cable	pitch_cv	format_normalized	NaN	+0.0 st
+cable	pitch_cv	parse	"0"	0.0
+cable	pitch_cv	parse	"1"	1.0
+cable	pitch_cv	parse	"0.5"	0.5
+cable	pitch_cv	parse	"50%"	ERR Invalid cable amount '50%': invalid float literal
+cable	pitch_cv	parse	"-50%"	ERR Invalid cable amount '-50%': invalid float literal
+cable	pitch_cv	parse	"100%"	ERR Invalid cable amount '100%': invalid float literal
+cable	pitch_cv	parse	"200%"	ERR Invalid cable amount '200%': invalid float literal
+cable	pitch_cv	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	pitch_cv	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	pitch_cv	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	pitch_cv	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	pitch_cv	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	pitch_cv	parse	"440"	ERR Cable amount must be finite and within -48..=48
+cable	pitch_cv	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	pitch_cv	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	pitch_cv	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	pitch_cv	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	pitch_cv	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	pitch_cv	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	pitch_cv	parse	"60"	ERR Cable amount must be finite and within -48..=48
+cable	pitch_cv	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	pitch_cv	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	pitch_cv	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	pitch_cv	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	pitch_cv	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	pitch_cv	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	pitch_cv	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	pitch_cv	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	pitch_cv	parse	"+7"	7.0
+cable	pitch_cv	parse	"-12"	-12.0
+cable	pitch_cv	parse	"12st"	12.0
+cable	pitch_cv	parse	"-5 st"	-5.0
+cable	pitch_cv	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	pitch_cv	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	pitch_cv	parse	"+2 oct"	ERR Invalid cable amount '+2 oct': invalid float literal
+cable	pitch_cv	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	pitch_cv	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	pitch_cv	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	pitch_cv	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	pitch_cv	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	pitch_cv	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	pitch_cv	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	pitch_cv	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	pitch_cv	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	pitch_cv	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	pitch_cv	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	pitch_cv	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	pitch_cv	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	pitch_cv	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	pitch_cv	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	pitch_cv	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	pitch_cv	parse	"nan"	ERR Cable amount must be finite and within -48..=48
+cable	pitch_cv	parse	"inf"	ERR Cable amount must be finite and within -48..=48
+cable	pitch_cv	parse	"1e3"	ERR Cable amount must be finite and within -48..=48
+cable	pitch_cv	parse	"  0.25  "	0.25
+cable	pitch_cv	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	pitch_cv	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	pitch_cv	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	pitch_cv	parse	"120"	ERR Cable amount must be finite and within -48..=48
+cable	pitch_cv	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	pitch_cv	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	pitch_cv	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	pitch_cv	parse	"16"	16.0
+cable	pitch_cv	parse	"-1"	-1.0
+cable	pitch_cv	parse	"-48.0 st"	-48.0
+cable	pitch_cv	parse	"-48st"	-48.0
+cable	pitch_cv	parse	"+48.0 st"	48.0
+cable	pitch_cv	parse	"+48st"	48.0
+cable	pitch_cv	parse	"+0.0 st"	0.0
+cable	pitch_cv	parse	"0st"	0.0
+cable	pitch_cv	parse	"-24.0 st"	-24.0
+cable	pitch_cv	parse	"-24st"	-24.0
+cable	pitch_cv	parse	"+1.0 st"	1.0
+cable	pitch_cv	parse	"+1st"	1.0
+cable	pitch_cv	parse	"+12.0 st"	12.0
+cable	pitch_cv	parse	"+12st"	12.0
+cable	pitch_cv	nudge	-48.0 -1 fine	-48.0
+cable	pitch_cv	nudge	-48.0 -1 coarse	-48.0
+cable	pitch_cv	nudge	-48.0 +1 fine	-47.0
+cable	pitch_cv	nudge	-48.0 +1 coarse	-36.0
+cable	pitch_cv	nudge	48.0 -1 fine	47.0
+cable	pitch_cv	nudge	48.0 -1 coarse	36.0
+cable	pitch_cv	nudge	48.0 +1 fine	48.0
+cable	pitch_cv	nudge	48.0 +1 coarse	48.0
+cable	pitch_cv	nudge	0.0 -1 fine	-1.0
+cable	pitch_cv	nudge	0.0 -1 coarse	-12.0
+cable	pitch_cv	nudge	0.0 +1 fine	1.0
+cable	pitch_cv	nudge	0.0 +1 coarse	12.0
+cable	pitch_cv	nudge	-24.0 -1 fine	-25.0
+cable	pitch_cv	nudge	-24.0 -1 coarse	-36.0
+cable	pitch_cv	nudge	-24.0 +1 fine	-23.0
+cable	pitch_cv	nudge	-24.0 +1 coarse	-12.0
+cable	pitch_cv	nudge	1.0 -1 fine	0.0
+cable	pitch_cv	nudge	1.0 -1 coarse	-11.0
+cable	pitch_cv	nudge	1.0 +1 fine	2.0
+cable	pitch_cv	nudge	1.0 +1 coarse	13.0
+cable	pitch_cv	nudge	12.0 -1 fine	11.0
+cable	pitch_cv	nudge	12.0 -1 coarse	0.0
+cable	pitch_cv	nudge	12.0 +1 fine	13.0
+cable	pitch_cv	nudge	12.0 +1 coarse	24.0
+cable	fm_in	fact	hint	depth (-1..+1 or -100%..+100%)
+cable	fm_in	fact	range	-1.0..=1.0
+cable	fm_in	fact	default	0.35
+cable	fm_in	normalize	-1.0	0.0
+cable	fm_in	format	-1.0	-100%
+cable	fm_in	compact	-1.0	-100%
+cable	fm_in	validate	-1.0	n/a
+cable	fm_in	normalize	1.0	1.0
+cable	fm_in	format	1.0	+100%
+cable	fm_in	compact	1.0	+100%
+cable	fm_in	validate	1.0	n/a
+cable	fm_in	normalize	0.0	0.5
+cable	fm_in	format	0.0	+0%
+cable	fm_in	compact	0.0	+0%
+cable	fm_in	validate	0.0	n/a
+cable	fm_in	normalize	-0.5	0.25
+cable	fm_in	format	-0.5	-50%
+cable	fm_in	compact	-0.5	-50%
+cable	fm_in	validate	-0.5	n/a
+cable	fm_in	normalize	-2.0	0.0
+cable	fm_in	format	-2.0	-200%
+cable	fm_in	compact	-2.0	-200%
+cable	fm_in	validate	-2.0	n/a
+cable	fm_in	normalize	2.0	1.0
+cable	fm_in	format	2.0	+200%
+cable	fm_in	compact	2.0	+200%
+cable	fm_in	validate	2.0	n/a
+cable	fm_in	normalize	NaN	0.5
+cable	fm_in	format	NaN	NaN%
+cable	fm_in	compact	NaN	NaN%
+cable	fm_in	validate	NaN	n/a
+cable	fm_in	normalize	0.35	0.675
+cable	fm_in	format	0.35	+35%
+cable	fm_in	compact	0.35	+35%
+cable	fm_in	validate	0.35	n/a
+cable	fm_in	denormalize	0.0	-1.0
+cable	fm_in	format_normalized	0.0	-100%
+cable	fm_in	denormalize	0.1	-0.8
+cable	fm_in	format_normalized	0.1	-80%
+cable	fm_in	denormalize	0.25	-0.5
+cable	fm_in	format_normalized	0.25	-50%
+cable	fm_in	denormalize	0.5	0.0
+cable	fm_in	format_normalized	0.5	+0%
+cable	fm_in	denormalize	0.75	0.5
+cable	fm_in	format_normalized	0.75	+50%
+cable	fm_in	denormalize	0.9	0.79999995
+cable	fm_in	format_normalized	0.9	+80%
+cable	fm_in	denormalize	1.0	1.0
+cable	fm_in	format_normalized	1.0	+100%
+cable	fm_in	denormalize	-0.5	-1.0
+cable	fm_in	format_normalized	-0.5	-100%
+cable	fm_in	denormalize	1.5	1.0
+cable	fm_in	format_normalized	1.5	+100%
+cable	fm_in	denormalize	NaN	0.0
+cable	fm_in	format_normalized	NaN	+0%
+cable	fm_in	parse	"0"	0.0
+cable	fm_in	parse	"1"	1.0
+cable	fm_in	parse	"0.5"	0.5
+cable	fm_in	parse	"50%"	0.5
+cable	fm_in	parse	"-50%"	-0.5
+cable	fm_in	parse	"100%"	1.0
+cable	fm_in	parse	"200%"	ERR Cable amount must be finite and within -1..=1
+cable	fm_in	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	fm_in	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	fm_in	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	fm_in	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	fm_in	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	fm_in	parse	"440"	ERR Cable amount must be finite and within -1..=1
+cable	fm_in	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	fm_in	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	fm_in	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	fm_in	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	fm_in	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	fm_in	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	fm_in	parse	"60"	ERR Cable amount must be finite and within -1..=1
+cable	fm_in	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	fm_in	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	fm_in	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	fm_in	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	fm_in	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	fm_in	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	fm_in	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	fm_in	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	fm_in	parse	"+7"	ERR Cable amount must be finite and within -1..=1
+cable	fm_in	parse	"-12"	ERR Cable amount must be finite and within -1..=1
+cable	fm_in	parse	"12st"	ERR Invalid cable amount '12st': invalid float literal
+cable	fm_in	parse	"-5 st"	ERR Invalid cable amount '-5 st': invalid float literal
+cable	fm_in	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	fm_in	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	fm_in	parse	"+2 oct"	ERR Invalid cable amount '+2 oct': invalid float literal
+cable	fm_in	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	fm_in	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	fm_in	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	fm_in	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	fm_in	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	fm_in	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	fm_in	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	fm_in	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	fm_in	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	fm_in	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	fm_in	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	fm_in	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	fm_in	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	fm_in	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	fm_in	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	fm_in	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	fm_in	parse	"nan"	ERR Cable amount must be finite and within -1..=1
+cable	fm_in	parse	"inf"	ERR Cable amount must be finite and within -1..=1
+cable	fm_in	parse	"1e3"	ERR Cable amount must be finite and within -1..=1
+cable	fm_in	parse	"  0.25  "	0.25
+cable	fm_in	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	fm_in	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	fm_in	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	fm_in	parse	"120"	ERR Cable amount must be finite and within -1..=1
+cable	fm_in	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	fm_in	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	fm_in	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	fm_in	parse	"16"	ERR Cable amount must be finite and within -1..=1
+cable	fm_in	parse	"-1"	-1.0
+cable	fm_in	parse	"-100%"	-1.0
+cable	fm_in	parse	"+100%"	1.0
+cable	fm_in	parse	"+0%"	0.0
+cable	fm_in	parse	"+35%"	0.35
+cable	fm_in	nudge	-1.0 -1 fine	-1.0
+cable	fm_in	nudge	-1.0 -1 coarse	-1.0
+cable	fm_in	nudge	-1.0 +1 fine	-0.98
+cable	fm_in	nudge	-1.0 +1 coarse	-0.9
+cable	fm_in	nudge	1.0 -1 fine	0.98
+cable	fm_in	nudge	1.0 -1 coarse	0.9
+cable	fm_in	nudge	1.0 +1 fine	1.0
+cable	fm_in	nudge	1.0 +1 coarse	1.0
+cable	fm_in	nudge	0.0 -1 fine	-0.02
+cable	fm_in	nudge	0.0 -1 coarse	-0.1
+cable	fm_in	nudge	0.0 +1 fine	0.02
+cable	fm_in	nudge	0.0 +1 coarse	0.1
+cable	fm_in	nudge	-0.5 -1 fine	-0.52
+cable	fm_in	nudge	-0.5 -1 coarse	-0.6
+cable	fm_in	nudge	-0.5 +1 fine	-0.48
+cable	fm_in	nudge	-0.5 +1 coarse	-0.4
+cable	fm_in	nudge	0.35 -1 fine	0.33
+cable	fm_in	nudge	0.35 -1 coarse	0.25
+cable	fm_in	nudge	0.35 +1 fine	0.37
+cable	fm_in	nudge	0.35 +1 coarse	0.45
+cable	pw_cv	fact	hint	pulse width (-0.45..+0.45 or -45%..+45%)
+cable	pw_cv	fact	range	-0.45..=0.45
+cable	pw_cv	fact	default	0.2
+cable	pw_cv	normalize	-0.45	0.0
+cable	pw_cv	format	-0.45	-45%
+cable	pw_cv	compact	-0.45	-45%
+cable	pw_cv	validate	-0.45	n/a
+cable	pw_cv	normalize	0.45	1.0
+cable	pw_cv	format	0.45	+45%
+cable	pw_cv	compact	0.45	+45%
+cable	pw_cv	validate	0.45	n/a
+cable	pw_cv	normalize	0.0	0.5
+cable	pw_cv	format	0.0	+0%
+cable	pw_cv	compact	0.0	+0%
+cable	pw_cv	validate	0.0	n/a
+cable	pw_cv	normalize	-0.225	0.25
+cable	pw_cv	format	-0.225	-22%
+cable	pw_cv	compact	-0.225	-22%
+cable	pw_cv	validate	-0.225	n/a
+cable	pw_cv	normalize	-1.45	0.0
+cable	pw_cv	format	-1.45	-145%
+cable	pw_cv	compact	-1.45	-145%
+cable	pw_cv	validate	-1.45	n/a
+cable	pw_cv	normalize	1.45	1.0
+cable	pw_cv	format	1.45	+145%
+cable	pw_cv	compact	1.45	+145%
+cable	pw_cv	validate	1.45	n/a
+cable	pw_cv	normalize	1.0	1.0
+cable	pw_cv	format	1.0	+100%
+cable	pw_cv	compact	1.0	+100%
+cable	pw_cv	validate	1.0	n/a
+cable	pw_cv	normalize	NaN	0.5
+cable	pw_cv	format	NaN	NaN%
+cable	pw_cv	compact	NaN	NaN%
+cable	pw_cv	validate	NaN	n/a
+cable	pw_cv	normalize	0.2	0.7222222
+cable	pw_cv	format	0.2	+20%
+cable	pw_cv	compact	0.2	+20%
+cable	pw_cv	validate	0.2	n/a
+cable	pw_cv	denormalize	0.0	-0.45
+cable	pw_cv	format_normalized	0.0	-45%
+cable	pw_cv	denormalize	0.1	-0.35999998
+cable	pw_cv	format_normalized	0.1	-36%
+cable	pw_cv	denormalize	0.25	-0.225
+cable	pw_cv	format_normalized	0.25	-22%
+cable	pw_cv	denormalize	0.5	0.0
+cable	pw_cv	format_normalized	0.5	+0%
+cable	pw_cv	denormalize	0.75	0.22499996
+cable	pw_cv	format_normalized	0.75	+22%
+cable	pw_cv	denormalize	0.9	0.35999995
+cable	pw_cv	format_normalized	0.9	+36%
+cable	pw_cv	denormalize	1.0	0.45
+cable	pw_cv	format_normalized	1.0	+45%
+cable	pw_cv	denormalize	-0.5	-0.45
+cable	pw_cv	format_normalized	-0.5	-45%
+cable	pw_cv	denormalize	1.5	0.45
+cable	pw_cv	format_normalized	1.5	+45%
+cable	pw_cv	denormalize	NaN	0.0
+cable	pw_cv	format_normalized	NaN	+0%
+cable	pw_cv	parse	"0"	0.0
+cable	pw_cv	parse	"1"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"0.5"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"50%"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"-50%"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"100%"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"200%"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	pw_cv	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	pw_cv	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	pw_cv	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	pw_cv	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	pw_cv	parse	"440"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	pw_cv	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	pw_cv	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	pw_cv	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	pw_cv	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	pw_cv	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	pw_cv	parse	"60"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	pw_cv	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	pw_cv	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	pw_cv	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	pw_cv	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	pw_cv	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	pw_cv	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	pw_cv	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	pw_cv	parse	"+7"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"-12"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"12st"	ERR Invalid cable amount '12st': invalid float literal
+cable	pw_cv	parse	"-5 st"	ERR Invalid cable amount '-5 st': invalid float literal
+cable	pw_cv	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	pw_cv	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	pw_cv	parse	"+2 oct"	ERR Invalid cable amount '+2 oct': invalid float literal
+cable	pw_cv	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	pw_cv	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	pw_cv	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	pw_cv	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	pw_cv	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	pw_cv	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	pw_cv	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	pw_cv	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	pw_cv	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	pw_cv	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	pw_cv	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	pw_cv	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	pw_cv	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	pw_cv	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	pw_cv	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	pw_cv	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	pw_cv	parse	"nan"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"inf"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"1e3"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"  0.25  "	0.25
+cable	pw_cv	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	pw_cv	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	pw_cv	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	pw_cv	parse	"120"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	pw_cv	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	pw_cv	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	pw_cv	parse	"16"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"-1"	ERR Cable amount must be finite and within -0.45..=0.45
+cable	pw_cv	parse	"-45%"	-0.45
+cable	pw_cv	parse	"+45%"	0.45
+cable	pw_cv	parse	"+0%"	0.0
+cable	pw_cv	parse	"-22%"	-0.22
+cable	pw_cv	parse	"+20%"	0.19999999
+cable	pw_cv	nudge	-0.45 -1 fine	-0.45
+cable	pw_cv	nudge	-0.45 -1 coarse	-0.45
+cable	pw_cv	nudge	-0.45 +1 fine	-0.43
+cable	pw_cv	nudge	-0.45 +1 coarse	-0.35
+cable	pw_cv	nudge	0.45 -1 fine	0.43
+cable	pw_cv	nudge	0.45 -1 coarse	0.35
+cable	pw_cv	nudge	0.45 +1 fine	0.45
+cable	pw_cv	nudge	0.45 +1 coarse	0.45
+cable	pw_cv	nudge	0.0 -1 fine	-0.02
+cable	pw_cv	nudge	0.0 -1 coarse	-0.1
+cable	pw_cv	nudge	0.0 +1 fine	0.02
+cable	pw_cv	nudge	0.0 +1 coarse	0.1
+cable	pw_cv	nudge	-0.225 -1 fine	-0.25
+cable	pw_cv	nudge	-0.225 -1 coarse	-0.33
+cable	pw_cv	nudge	-0.225 +1 fine	-0.21
+cable	pw_cv	nudge	-0.225 +1 coarse	-0.13
+cable	pw_cv	nudge	0.2 -1 fine	0.18
+cable	pw_cv	nudge	0.2 -1 coarse	0.1
+cable	pw_cv	nudge	0.2 +1 fine	0.22
+cable	pw_cv	nudge	0.2 +1 coarse	0.3
+cable	trig_in	fact	hint	trigger depth (-2..+2)
+cable	trig_in	fact	range	-2.0..=2.0
+cable	trig_in	fact	default	1.0
+cable	trig_in	normalize	-2.0	0.0
+cable	trig_in	format	-2.0	-2.00
+cable	trig_in	compact	-2.0	-2.00
+cable	trig_in	validate	-2.0	n/a
+cable	trig_in	normalize	2.0	1.0
+cable	trig_in	format	2.0	+2.00
+cable	trig_in	compact	2.0	+2.00
+cable	trig_in	validate	2.0	n/a
+cable	trig_in	normalize	0.0	0.5
+cable	trig_in	format	0.0	+0.00
+cable	trig_in	compact	0.0	+0.00
+cable	trig_in	validate	0.0	n/a
+cable	trig_in	normalize	-1.0	0.25
+cable	trig_in	format	-1.0	-1.00
+cable	trig_in	compact	-1.0	-1.00
+cable	trig_in	validate	-1.0	n/a
+cable	trig_in	normalize	-3.0	0.0
+cable	trig_in	format	-3.0	-3.00
+cable	trig_in	compact	-3.0	-3.00
+cable	trig_in	validate	-3.0	n/a
+cable	trig_in	normalize	3.0	1.0
+cable	trig_in	format	3.0	+3.00
+cable	trig_in	compact	3.0	+3.00
+cable	trig_in	validate	3.0	n/a
+cable	trig_in	normalize	1.0	0.75
+cable	trig_in	format	1.0	+1.00
+cable	trig_in	compact	1.0	+1.00
+cable	trig_in	validate	1.0	n/a
+cable	trig_in	normalize	NaN	0.5
+cable	trig_in	format	NaN	NaN
+cable	trig_in	compact	NaN	NaN
+cable	trig_in	validate	NaN	n/a
+cable	trig_in	denormalize	0.0	-2.0
+cable	trig_in	format_normalized	0.0	-2.00
+cable	trig_in	denormalize	0.1	-1.6
+cable	trig_in	format_normalized	0.1	-1.60
+cable	trig_in	denormalize	0.25	-1.0
+cable	trig_in	format_normalized	0.25	-1.00
+cable	trig_in	denormalize	0.5	0.0
+cable	trig_in	format_normalized	0.5	+0.00
+cable	trig_in	denormalize	0.75	1.0
+cable	trig_in	format_normalized	0.75	+1.00
+cable	trig_in	denormalize	0.9	1.5999999
+cable	trig_in	format_normalized	0.9	+1.60
+cable	trig_in	denormalize	1.0	2.0
+cable	trig_in	format_normalized	1.0	+2.00
+cable	trig_in	denormalize	-0.5	-2.0
+cable	trig_in	format_normalized	-0.5	-2.00
+cable	trig_in	denormalize	1.5	2.0
+cable	trig_in	format_normalized	1.5	+2.00
+cable	trig_in	denormalize	NaN	0.0
+cable	trig_in	format_normalized	NaN	+0.00
+cable	trig_in	parse	"0"	0.0
+cable	trig_in	parse	"1"	1.0
+cable	trig_in	parse	"0.5"	0.5
+cable	trig_in	parse	"50%"	ERR Invalid cable amount '50%': invalid float literal
+cable	trig_in	parse	"-50%"	ERR Invalid cable amount '-50%': invalid float literal
+cable	trig_in	parse	"100%"	ERR Invalid cable amount '100%': invalid float literal
+cable	trig_in	parse	"200%"	ERR Invalid cable amount '200%': invalid float literal
+cable	trig_in	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	trig_in	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	trig_in	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	trig_in	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	trig_in	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	trig_in	parse	"440"	ERR Cable amount must be finite and within -2..=2
+cable	trig_in	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	trig_in	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	trig_in	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	trig_in	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	trig_in	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	trig_in	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	trig_in	parse	"60"	ERR Cable amount must be finite and within -2..=2
+cable	trig_in	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	trig_in	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	trig_in	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	trig_in	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	trig_in	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	trig_in	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	trig_in	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	trig_in	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	trig_in	parse	"+7"	ERR Cable amount must be finite and within -2..=2
+cable	trig_in	parse	"-12"	ERR Cable amount must be finite and within -2..=2
+cable	trig_in	parse	"12st"	ERR Invalid cable amount '12st': invalid float literal
+cable	trig_in	parse	"-5 st"	ERR Invalid cable amount '-5 st': invalid float literal
+cable	trig_in	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	trig_in	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	trig_in	parse	"+2 oct"	ERR Invalid cable amount '+2 oct': invalid float literal
+cable	trig_in	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	trig_in	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	trig_in	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	trig_in	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	trig_in	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	trig_in	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	trig_in	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	trig_in	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	trig_in	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	trig_in	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	trig_in	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	trig_in	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	trig_in	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	trig_in	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	trig_in	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	trig_in	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	trig_in	parse	"nan"	ERR Cable amount must be finite and within -2..=2
+cable	trig_in	parse	"inf"	ERR Cable amount must be finite and within -2..=2
+cable	trig_in	parse	"1e3"	ERR Cable amount must be finite and within -2..=2
+cable	trig_in	parse	"  0.25  "	0.25
+cable	trig_in	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	trig_in	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	trig_in	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	trig_in	parse	"120"	ERR Cable amount must be finite and within -2..=2
+cable	trig_in	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	trig_in	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	trig_in	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	trig_in	parse	"16"	ERR Cable amount must be finite and within -2..=2
+cable	trig_in	parse	"-1"	-1.0
+cable	trig_in	parse	"-2.00"	-2.0
+cable	trig_in	parse	"+2.00"	2.0
+cable	trig_in	parse	"+0.00"	0.0
+cable	trig_in	parse	"-1.00"	-1.0
+cable	trig_in	parse	"+1.00"	1.0
+cable	trig_in	nudge	-2.0 -1 fine	-2.0
+cable	trig_in	nudge	-2.0 -1 coarse	-2.0
+cable	trig_in	nudge	-2.0 +1 fine	-1.95
+cable	trig_in	nudge	-2.0 +1 coarse	-1.75
+cable	trig_in	nudge	2.0 -1 fine	1.95
+cable	trig_in	nudge	2.0 -1 coarse	1.75
+cable	trig_in	nudge	2.0 +1 fine	2.0
+cable	trig_in	nudge	2.0 +1 coarse	2.0
+cable	trig_in	nudge	0.0 -1 fine	-0.05
+cable	trig_in	nudge	0.0 -1 coarse	-0.25
+cable	trig_in	nudge	0.0 +1 fine	0.05
+cable	trig_in	nudge	0.0 +1 coarse	0.25
+cable	trig_in	nudge	-1.0 -1 fine	-1.05
+cable	trig_in	nudge	-1.0 -1 coarse	-1.25
+cable	trig_in	nudge	-1.0 +1 fine	-0.95
+cable	trig_in	nudge	-1.0 +1 coarse	-0.75
+cable	trig_in	nudge	1.0 -1 fine	0.95
+cable	trig_in	nudge	1.0 -1 coarse	0.75
+cable	trig_in	nudge	1.0 +1 fine	1.05
+cable	trig_in	nudge	1.0 +1 coarse	1.25
+cable	vco.cv	fact	hint	level (-2..+2 or -200%..+200%)
+cable	vco.cv	fact	range	-2.0..=2.0
+cable	vco.cv	fact	default	1.0
+cable	vco.cv	normalize	-2.0	0.0
+cable	vco.cv	format	-2.0	-200%
+cable	vco.cv	compact	-2.0	-200%
+cable	vco.cv	validate	-2.0	n/a
+cable	vco.cv	normalize	2.0	1.0
+cable	vco.cv	format	2.0	+200%
+cable	vco.cv	compact	2.0	+200%
+cable	vco.cv	validate	2.0	n/a
+cable	vco.cv	normalize	0.0	0.5
+cable	vco.cv	format	0.0	+0%
+cable	vco.cv	compact	0.0	+0%
+cable	vco.cv	validate	0.0	n/a
+cable	vco.cv	normalize	-1.0	0.25
+cable	vco.cv	format	-1.0	-100%
+cable	vco.cv	compact	-1.0	-100%
+cable	vco.cv	validate	-1.0	n/a
+cable	vco.cv	normalize	-3.0	0.0
+cable	vco.cv	format	-3.0	-300%
+cable	vco.cv	compact	-3.0	-300%
+cable	vco.cv	validate	-3.0	n/a
+cable	vco.cv	normalize	3.0	1.0
+cable	vco.cv	format	3.0	+300%
+cable	vco.cv	compact	3.0	+300%
+cable	vco.cv	validate	3.0	n/a
+cable	vco.cv	normalize	1.0	0.75
+cable	vco.cv	format	1.0	+100%
+cable	vco.cv	compact	1.0	+100%
+cable	vco.cv	validate	1.0	n/a
+cable	vco.cv	normalize	NaN	0.5
+cable	vco.cv	format	NaN	NaN%
+cable	vco.cv	compact	NaN	NaN%
+cable	vco.cv	validate	NaN	n/a
+cable	vco.cv	denormalize	0.0	-2.0
+cable	vco.cv	format_normalized	0.0	-200%
+cable	vco.cv	denormalize	0.1	-1.6
+cable	vco.cv	format_normalized	0.1	-160%
+cable	vco.cv	denormalize	0.25	-1.0
+cable	vco.cv	format_normalized	0.25	-100%
+cable	vco.cv	denormalize	0.5	0.0
+cable	vco.cv	format_normalized	0.5	+0%
+cable	vco.cv	denormalize	0.75	1.0
+cable	vco.cv	format_normalized	0.75	+100%
+cable	vco.cv	denormalize	0.9	1.5999999
+cable	vco.cv	format_normalized	0.9	+160%
+cable	vco.cv	denormalize	1.0	2.0
+cable	vco.cv	format_normalized	1.0	+200%
+cable	vco.cv	denormalize	-0.5	-2.0
+cable	vco.cv	format_normalized	-0.5	-200%
+cable	vco.cv	denormalize	1.5	2.0
+cable	vco.cv	format_normalized	1.5	+200%
+cable	vco.cv	denormalize	NaN	0.0
+cable	vco.cv	format_normalized	NaN	+0%
+cable	vco.cv	parse	"0"	0.0
+cable	vco.cv	parse	"1"	1.0
+cable	vco.cv	parse	"0.5"	0.5
+cable	vco.cv	parse	"50%"	0.5
+cable	vco.cv	parse	"-50%"	-0.5
+cable	vco.cv	parse	"100%"	1.0
+cable	vco.cv	parse	"200%"	2.0
+cable	vco.cv	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	vco.cv	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	vco.cv	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	vco.cv	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	vco.cv	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	vco.cv	parse	"440"	ERR Cable amount must be finite and within -2..=2
+cable	vco.cv	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	vco.cv	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	vco.cv	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	vco.cv	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	vco.cv	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	vco.cv	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	vco.cv	parse	"60"	ERR Cable amount must be finite and within -2..=2
+cable	vco.cv	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	vco.cv	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	vco.cv	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	vco.cv	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	vco.cv	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	vco.cv	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	vco.cv	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	vco.cv	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	vco.cv	parse	"+7"	ERR Cable amount must be finite and within -2..=2
+cable	vco.cv	parse	"-12"	ERR Cable amount must be finite and within -2..=2
+cable	vco.cv	parse	"12st"	ERR Invalid cable amount '12st': invalid float literal
+cable	vco.cv	parse	"-5 st"	ERR Invalid cable amount '-5 st': invalid float literal
+cable	vco.cv	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	vco.cv	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	vco.cv	parse	"+2 oct"	ERR Invalid cable amount '+2 oct': invalid float literal
+cable	vco.cv	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	vco.cv	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	vco.cv	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	vco.cv	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	vco.cv	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	vco.cv	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	vco.cv	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	vco.cv	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	vco.cv	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	vco.cv	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	vco.cv	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	vco.cv	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	vco.cv	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	vco.cv	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	vco.cv	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	vco.cv	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	vco.cv	parse	"nan"	ERR Cable amount must be finite and within -2..=2
+cable	vco.cv	parse	"inf"	ERR Cable amount must be finite and within -2..=2
+cable	vco.cv	parse	"1e3"	ERR Cable amount must be finite and within -2..=2
+cable	vco.cv	parse	"  0.25  "	0.25
+cable	vco.cv	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	vco.cv	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	vco.cv	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	vco.cv	parse	"120"	ERR Cable amount must be finite and within -2..=2
+cable	vco.cv	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	vco.cv	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	vco.cv	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	vco.cv	parse	"16"	ERR Cable amount must be finite and within -2..=2
+cable	vco.cv	parse	"-1"	-1.0
+cable	vco.cv	parse	"-200%"	-2.0
+cable	vco.cv	parse	"+200%"	2.0
+cable	vco.cv	parse	"+0%"	0.0
+cable	vco.cv	parse	"-100%"	-1.0
+cable	vco.cv	parse	"+100%"	1.0
+cable	vco.cv	nudge	-2.0 -1 fine	-2.0
+cable	vco.cv	nudge	-2.0 -1 coarse	-2.0
+cable	vco.cv	nudge	-2.0 +1 fine	-1.98
+cable	vco.cv	nudge	-2.0 +1 coarse	-1.9
+cable	vco.cv	nudge	2.0 -1 fine	1.98
+cable	vco.cv	nudge	2.0 -1 coarse	1.9
+cable	vco.cv	nudge	2.0 +1 fine	2.0
+cable	vco.cv	nudge	2.0 +1 coarse	2.0
+cable	vco.cv	nudge	0.0 -1 fine	-0.02
+cable	vco.cv	nudge	0.0 -1 coarse	-0.1
+cable	vco.cv	nudge	0.0 +1 fine	0.02
+cable	vco.cv	nudge	0.0 +1 coarse	0.1
+cable	vco.cv	nudge	-1.0 -1 fine	-1.02
+cable	vco.cv	nudge	-1.0 -1 coarse	-1.1
+cable	vco.cv	nudge	-1.0 +1 fine	-0.98
+cable	vco.cv	nudge	-1.0 +1 coarse	-0.9
+cable	vco.cv	nudge	1.0 -1 fine	0.98
+cable	vco.cv	nudge	1.0 -1 coarse	0.9
+cable	vco.cv	nudge	1.0 +1 fine	1.02
+cable	vco.cv	nudge	1.0 +1 coarse	1.1
+cable	sampler.cv	fact	hint	level (-2..+2 or -200%..+200%)
+cable	sampler.cv	fact	range	-2.0..=2.0
+cable	sampler.cv	fact	default	1.0
+cable	sampler.cv	normalize	-2.0	0.0
+cable	sampler.cv	format	-2.0	-200%
+cable	sampler.cv	compact	-2.0	-200%
+cable	sampler.cv	validate	-2.0	n/a
+cable	sampler.cv	normalize	2.0	1.0
+cable	sampler.cv	format	2.0	+200%
+cable	sampler.cv	compact	2.0	+200%
+cable	sampler.cv	validate	2.0	n/a
+cable	sampler.cv	normalize	0.0	0.5
+cable	sampler.cv	format	0.0	+0%
+cable	sampler.cv	compact	0.0	+0%
+cable	sampler.cv	validate	0.0	n/a
+cable	sampler.cv	normalize	-1.0	0.25
+cable	sampler.cv	format	-1.0	-100%
+cable	sampler.cv	compact	-1.0	-100%
+cable	sampler.cv	validate	-1.0	n/a
+cable	sampler.cv	normalize	-3.0	0.0
+cable	sampler.cv	format	-3.0	-300%
+cable	sampler.cv	compact	-3.0	-300%
+cable	sampler.cv	validate	-3.0	n/a
+cable	sampler.cv	normalize	3.0	1.0
+cable	sampler.cv	format	3.0	+300%
+cable	sampler.cv	compact	3.0	+300%
+cable	sampler.cv	validate	3.0	n/a
+cable	sampler.cv	normalize	1.0	0.75
+cable	sampler.cv	format	1.0	+100%
+cable	sampler.cv	compact	1.0	+100%
+cable	sampler.cv	validate	1.0	n/a
+cable	sampler.cv	normalize	NaN	0.5
+cable	sampler.cv	format	NaN	NaN%
+cable	sampler.cv	compact	NaN	NaN%
+cable	sampler.cv	validate	NaN	n/a
+cable	sampler.cv	denormalize	0.0	-2.0
+cable	sampler.cv	format_normalized	0.0	-200%
+cable	sampler.cv	denormalize	0.1	-1.6
+cable	sampler.cv	format_normalized	0.1	-160%
+cable	sampler.cv	denormalize	0.25	-1.0
+cable	sampler.cv	format_normalized	0.25	-100%
+cable	sampler.cv	denormalize	0.5	0.0
+cable	sampler.cv	format_normalized	0.5	+0%
+cable	sampler.cv	denormalize	0.75	1.0
+cable	sampler.cv	format_normalized	0.75	+100%
+cable	sampler.cv	denormalize	0.9	1.5999999
+cable	sampler.cv	format_normalized	0.9	+160%
+cable	sampler.cv	denormalize	1.0	2.0
+cable	sampler.cv	format_normalized	1.0	+200%
+cable	sampler.cv	denormalize	-0.5	-2.0
+cable	sampler.cv	format_normalized	-0.5	-200%
+cable	sampler.cv	denormalize	1.5	2.0
+cable	sampler.cv	format_normalized	1.5	+200%
+cable	sampler.cv	denormalize	NaN	0.0
+cable	sampler.cv	format_normalized	NaN	+0%
+cable	sampler.cv	parse	"0"	0.0
+cable	sampler.cv	parse	"1"	1.0
+cable	sampler.cv	parse	"0.5"	0.5
+cable	sampler.cv	parse	"50%"	0.5
+cable	sampler.cv	parse	"-50%"	-0.5
+cable	sampler.cv	parse	"100%"	1.0
+cable	sampler.cv	parse	"200%"	2.0
+cable	sampler.cv	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	sampler.cv	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	sampler.cv	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	sampler.cv	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	sampler.cv	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	sampler.cv	parse	"440"	ERR Cable amount must be finite and within -2..=2
+cable	sampler.cv	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	sampler.cv	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	sampler.cv	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	sampler.cv	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	sampler.cv	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	sampler.cv	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	sampler.cv	parse	"60"	ERR Cable amount must be finite and within -2..=2
+cable	sampler.cv	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	sampler.cv	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	sampler.cv	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	sampler.cv	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	sampler.cv	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	sampler.cv	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	sampler.cv	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	sampler.cv	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	sampler.cv	parse	"+7"	ERR Cable amount must be finite and within -2..=2
+cable	sampler.cv	parse	"-12"	ERR Cable amount must be finite and within -2..=2
+cable	sampler.cv	parse	"12st"	ERR Invalid cable amount '12st': invalid float literal
+cable	sampler.cv	parse	"-5 st"	ERR Invalid cable amount '-5 st': invalid float literal
+cable	sampler.cv	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	sampler.cv	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	sampler.cv	parse	"+2 oct"	ERR Invalid cable amount '+2 oct': invalid float literal
+cable	sampler.cv	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	sampler.cv	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	sampler.cv	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	sampler.cv	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	sampler.cv	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	sampler.cv	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	sampler.cv	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	sampler.cv	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	sampler.cv	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	sampler.cv	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	sampler.cv	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	sampler.cv	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	sampler.cv	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	sampler.cv	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	sampler.cv	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	sampler.cv	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	sampler.cv	parse	"nan"	ERR Cable amount must be finite and within -2..=2
+cable	sampler.cv	parse	"inf"	ERR Cable amount must be finite and within -2..=2
+cable	sampler.cv	parse	"1e3"	ERR Cable amount must be finite and within -2..=2
+cable	sampler.cv	parse	"  0.25  "	0.25
+cable	sampler.cv	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	sampler.cv	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	sampler.cv	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	sampler.cv	parse	"120"	ERR Cable amount must be finite and within -2..=2
+cable	sampler.cv	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	sampler.cv	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	sampler.cv	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	sampler.cv	parse	"16"	ERR Cable amount must be finite and within -2..=2
+cable	sampler.cv	parse	"-1"	-1.0
+cable	sampler.cv	parse	"-200%"	-2.0
+cable	sampler.cv	parse	"+200%"	2.0
+cable	sampler.cv	parse	"+0%"	0.0
+cable	sampler.cv	parse	"-100%"	-1.0
+cable	sampler.cv	parse	"+100%"	1.0
+cable	sampler.cv	nudge	-2.0 -1 fine	-2.0
+cable	sampler.cv	nudge	-2.0 -1 coarse	-2.0
+cable	sampler.cv	nudge	-2.0 +1 fine	-1.98
+cable	sampler.cv	nudge	-2.0 +1 coarse	-1.9
+cable	sampler.cv	nudge	2.0 -1 fine	1.98
+cable	sampler.cv	nudge	2.0 -1 coarse	1.9
+cable	sampler.cv	nudge	2.0 +1 fine	2.0
+cable	sampler.cv	nudge	2.0 +1 coarse	2.0
+cable	sampler.cv	nudge	0.0 -1 fine	-0.02
+cable	sampler.cv	nudge	0.0 -1 coarse	-0.1
+cable	sampler.cv	nudge	0.0 +1 fine	0.02
+cable	sampler.cv	nudge	0.0 +1 coarse	0.1
+cable	sampler.cv	nudge	-1.0 -1 fine	-1.02
+cable	sampler.cv	nudge	-1.0 -1 coarse	-1.1
+cable	sampler.cv	nudge	-1.0 +1 fine	-0.98
+cable	sampler.cv	nudge	-1.0 +1 coarse	-0.9
+cable	sampler.cv	nudge	1.0 -1 fine	0.98
+cable	sampler.cv	nudge	1.0 -1 coarse	0.9
+cable	sampler.cv	nudge	1.0 +1 fine	1.02
+cable	sampler.cv	nudge	1.0 +1 coarse	1.1
+cable	noise.cv	fact	hint	level (-2..+2 or -200%..+200%)
+cable	noise.cv	fact	range	-2.0..=2.0
+cable	noise.cv	fact	default	1.0
+cable	noise.cv	normalize	-2.0	0.0
+cable	noise.cv	format	-2.0	-200%
+cable	noise.cv	compact	-2.0	-200%
+cable	noise.cv	validate	-2.0	n/a
+cable	noise.cv	normalize	2.0	1.0
+cable	noise.cv	format	2.0	+200%
+cable	noise.cv	compact	2.0	+200%
+cable	noise.cv	validate	2.0	n/a
+cable	noise.cv	normalize	0.0	0.5
+cable	noise.cv	format	0.0	+0%
+cable	noise.cv	compact	0.0	+0%
+cable	noise.cv	validate	0.0	n/a
+cable	noise.cv	normalize	-1.0	0.25
+cable	noise.cv	format	-1.0	-100%
+cable	noise.cv	compact	-1.0	-100%
+cable	noise.cv	validate	-1.0	n/a
+cable	noise.cv	normalize	-3.0	0.0
+cable	noise.cv	format	-3.0	-300%
+cable	noise.cv	compact	-3.0	-300%
+cable	noise.cv	validate	-3.0	n/a
+cable	noise.cv	normalize	3.0	1.0
+cable	noise.cv	format	3.0	+300%
+cable	noise.cv	compact	3.0	+300%
+cable	noise.cv	validate	3.0	n/a
+cable	noise.cv	normalize	1.0	0.75
+cable	noise.cv	format	1.0	+100%
+cable	noise.cv	compact	1.0	+100%
+cable	noise.cv	validate	1.0	n/a
+cable	noise.cv	normalize	NaN	0.5
+cable	noise.cv	format	NaN	NaN%
+cable	noise.cv	compact	NaN	NaN%
+cable	noise.cv	validate	NaN	n/a
+cable	noise.cv	denormalize	0.0	-2.0
+cable	noise.cv	format_normalized	0.0	-200%
+cable	noise.cv	denormalize	0.1	-1.6
+cable	noise.cv	format_normalized	0.1	-160%
+cable	noise.cv	denormalize	0.25	-1.0
+cable	noise.cv	format_normalized	0.25	-100%
+cable	noise.cv	denormalize	0.5	0.0
+cable	noise.cv	format_normalized	0.5	+0%
+cable	noise.cv	denormalize	0.75	1.0
+cable	noise.cv	format_normalized	0.75	+100%
+cable	noise.cv	denormalize	0.9	1.5999999
+cable	noise.cv	format_normalized	0.9	+160%
+cable	noise.cv	denormalize	1.0	2.0
+cable	noise.cv	format_normalized	1.0	+200%
+cable	noise.cv	denormalize	-0.5	-2.0
+cable	noise.cv	format_normalized	-0.5	-200%
+cable	noise.cv	denormalize	1.5	2.0
+cable	noise.cv	format_normalized	1.5	+200%
+cable	noise.cv	denormalize	NaN	0.0
+cable	noise.cv	format_normalized	NaN	+0%
+cable	noise.cv	parse	"0"	0.0
+cable	noise.cv	parse	"1"	1.0
+cable	noise.cv	parse	"0.5"	0.5
+cable	noise.cv	parse	"50%"	0.5
+cable	noise.cv	parse	"-50%"	-0.5
+cable	noise.cv	parse	"100%"	1.0
+cable	noise.cv	parse	"200%"	2.0
+cable	noise.cv	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	noise.cv	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	noise.cv	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	noise.cv	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	noise.cv	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	noise.cv	parse	"440"	ERR Cable amount must be finite and within -2..=2
+cable	noise.cv	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	noise.cv	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	noise.cv	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	noise.cv	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	noise.cv	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	noise.cv	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	noise.cv	parse	"60"	ERR Cable amount must be finite and within -2..=2
+cable	noise.cv	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	noise.cv	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	noise.cv	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	noise.cv	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	noise.cv	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	noise.cv	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	noise.cv	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	noise.cv	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	noise.cv	parse	"+7"	ERR Cable amount must be finite and within -2..=2
+cable	noise.cv	parse	"-12"	ERR Cable amount must be finite and within -2..=2
+cable	noise.cv	parse	"12st"	ERR Invalid cable amount '12st': invalid float literal
+cable	noise.cv	parse	"-5 st"	ERR Invalid cable amount '-5 st': invalid float literal
+cable	noise.cv	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	noise.cv	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	noise.cv	parse	"+2 oct"	ERR Invalid cable amount '+2 oct': invalid float literal
+cable	noise.cv	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	noise.cv	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	noise.cv	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	noise.cv	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	noise.cv	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	noise.cv	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	noise.cv	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	noise.cv	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	noise.cv	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	noise.cv	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	noise.cv	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	noise.cv	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	noise.cv	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	noise.cv	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	noise.cv	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	noise.cv	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	noise.cv	parse	"nan"	ERR Cable amount must be finite and within -2..=2
+cable	noise.cv	parse	"inf"	ERR Cable amount must be finite and within -2..=2
+cable	noise.cv	parse	"1e3"	ERR Cable amount must be finite and within -2..=2
+cable	noise.cv	parse	"  0.25  "	0.25
+cable	noise.cv	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	noise.cv	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	noise.cv	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	noise.cv	parse	"120"	ERR Cable amount must be finite and within -2..=2
+cable	noise.cv	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	noise.cv	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	noise.cv	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	noise.cv	parse	"16"	ERR Cable amount must be finite and within -2..=2
+cable	noise.cv	parse	"-1"	-1.0
+cable	noise.cv	parse	"-200%"	-2.0
+cable	noise.cv	parse	"+200%"	2.0
+cable	noise.cv	parse	"+0%"	0.0
+cable	noise.cv	parse	"-100%"	-1.0
+cable	noise.cv	parse	"+100%"	1.0
+cable	noise.cv	nudge	-2.0 -1 fine	-2.0
+cable	noise.cv	nudge	-2.0 -1 coarse	-2.0
+cable	noise.cv	nudge	-2.0 +1 fine	-1.98
+cable	noise.cv	nudge	-2.0 +1 coarse	-1.9
+cable	noise.cv	nudge	2.0 -1 fine	1.98
+cable	noise.cv	nudge	2.0 -1 coarse	1.9
+cable	noise.cv	nudge	2.0 +1 fine	2.0
+cable	noise.cv	nudge	2.0 +1 coarse	2.0
+cable	noise.cv	nudge	0.0 -1 fine	-0.02
+cable	noise.cv	nudge	0.0 -1 coarse	-0.1
+cable	noise.cv	nudge	0.0 +1 fine	0.02
+cable	noise.cv	nudge	0.0 +1 coarse	0.1
+cable	noise.cv	nudge	-1.0 -1 fine	-1.02
+cable	noise.cv	nudge	-1.0 -1 coarse	-1.1
+cable	noise.cv	nudge	-1.0 +1 fine	-0.98
+cable	noise.cv	nudge	-1.0 +1 coarse	-0.9
+cable	noise.cv	nudge	1.0 -1 fine	0.98
+cable	noise.cv	nudge	1.0 -1 coarse	0.9
+cable	noise.cv	nudge	1.0 +1 fine	1.02
+cable	noise.cv	nudge	1.0 +1 coarse	1.1
+cable	env.cv	fact	hint	level (-2..+2 or -200%..+200%)
+cable	env.cv	fact	range	-2.0..=2.0
+cable	env.cv	fact	default	1.0
+cable	env.cv	normalize	-2.0	0.0
+cable	env.cv	format	-2.0	-200%
+cable	env.cv	compact	-2.0	-200%
+cable	env.cv	validate	-2.0	n/a
+cable	env.cv	normalize	2.0	1.0
+cable	env.cv	format	2.0	+200%
+cable	env.cv	compact	2.0	+200%
+cable	env.cv	validate	2.0	n/a
+cable	env.cv	normalize	0.0	0.5
+cable	env.cv	format	0.0	+0%
+cable	env.cv	compact	0.0	+0%
+cable	env.cv	validate	0.0	n/a
+cable	env.cv	normalize	-1.0	0.25
+cable	env.cv	format	-1.0	-100%
+cable	env.cv	compact	-1.0	-100%
+cable	env.cv	validate	-1.0	n/a
+cable	env.cv	normalize	-3.0	0.0
+cable	env.cv	format	-3.0	-300%
+cable	env.cv	compact	-3.0	-300%
+cable	env.cv	validate	-3.0	n/a
+cable	env.cv	normalize	3.0	1.0
+cable	env.cv	format	3.0	+300%
+cable	env.cv	compact	3.0	+300%
+cable	env.cv	validate	3.0	n/a
+cable	env.cv	normalize	1.0	0.75
+cable	env.cv	format	1.0	+100%
+cable	env.cv	compact	1.0	+100%
+cable	env.cv	validate	1.0	n/a
+cable	env.cv	normalize	NaN	0.5
+cable	env.cv	format	NaN	NaN%
+cable	env.cv	compact	NaN	NaN%
+cable	env.cv	validate	NaN	n/a
+cable	env.cv	denormalize	0.0	-2.0
+cable	env.cv	format_normalized	0.0	-200%
+cable	env.cv	denormalize	0.1	-1.6
+cable	env.cv	format_normalized	0.1	-160%
+cable	env.cv	denormalize	0.25	-1.0
+cable	env.cv	format_normalized	0.25	-100%
+cable	env.cv	denormalize	0.5	0.0
+cable	env.cv	format_normalized	0.5	+0%
+cable	env.cv	denormalize	0.75	1.0
+cable	env.cv	format_normalized	0.75	+100%
+cable	env.cv	denormalize	0.9	1.5999999
+cable	env.cv	format_normalized	0.9	+160%
+cable	env.cv	denormalize	1.0	2.0
+cable	env.cv	format_normalized	1.0	+200%
+cable	env.cv	denormalize	-0.5	-2.0
+cable	env.cv	format_normalized	-0.5	-200%
+cable	env.cv	denormalize	1.5	2.0
+cable	env.cv	format_normalized	1.5	+200%
+cable	env.cv	denormalize	NaN	0.0
+cable	env.cv	format_normalized	NaN	+0%
+cable	env.cv	parse	"0"	0.0
+cable	env.cv	parse	"1"	1.0
+cable	env.cv	parse	"0.5"	0.5
+cable	env.cv	parse	"50%"	0.5
+cable	env.cv	parse	"-50%"	-0.5
+cable	env.cv	parse	"100%"	1.0
+cable	env.cv	parse	"200%"	2.0
+cable	env.cv	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	env.cv	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	env.cv	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	env.cv	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	env.cv	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	env.cv	parse	"440"	ERR Cable amount must be finite and within -2..=2
+cable	env.cv	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	env.cv	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	env.cv	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	env.cv	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	env.cv	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	env.cv	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	env.cv	parse	"60"	ERR Cable amount must be finite and within -2..=2
+cable	env.cv	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	env.cv	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	env.cv	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	env.cv	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	env.cv	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	env.cv	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	env.cv	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	env.cv	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	env.cv	parse	"+7"	ERR Cable amount must be finite and within -2..=2
+cable	env.cv	parse	"-12"	ERR Cable amount must be finite and within -2..=2
+cable	env.cv	parse	"12st"	ERR Invalid cable amount '12st': invalid float literal
+cable	env.cv	parse	"-5 st"	ERR Invalid cable amount '-5 st': invalid float literal
+cable	env.cv	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	env.cv	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	env.cv	parse	"+2 oct"	ERR Invalid cable amount '+2 oct': invalid float literal
+cable	env.cv	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	env.cv	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	env.cv	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	env.cv	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	env.cv	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	env.cv	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	env.cv	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	env.cv	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	env.cv	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	env.cv	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	env.cv	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	env.cv	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	env.cv	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	env.cv	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	env.cv	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	env.cv	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	env.cv	parse	"nan"	ERR Cable amount must be finite and within -2..=2
+cable	env.cv	parse	"inf"	ERR Cable amount must be finite and within -2..=2
+cable	env.cv	parse	"1e3"	ERR Cable amount must be finite and within -2..=2
+cable	env.cv	parse	"  0.25  "	0.25
+cable	env.cv	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	env.cv	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	env.cv	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	env.cv	parse	"120"	ERR Cable amount must be finite and within -2..=2
+cable	env.cv	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	env.cv	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	env.cv	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	env.cv	parse	"16"	ERR Cable amount must be finite and within -2..=2
+cable	env.cv	parse	"-1"	-1.0
+cable	env.cv	parse	"-200%"	-2.0
+cable	env.cv	parse	"+200%"	2.0
+cable	env.cv	parse	"+0%"	0.0
+cable	env.cv	parse	"-100%"	-1.0
+cable	env.cv	parse	"+100%"	1.0
+cable	env.cv	nudge	-2.0 -1 fine	-2.0
+cable	env.cv	nudge	-2.0 -1 coarse	-2.0
+cable	env.cv	nudge	-2.0 +1 fine	-1.98
+cable	env.cv	nudge	-2.0 +1 coarse	-1.9
+cable	env.cv	nudge	2.0 -1 fine	1.98
+cable	env.cv	nudge	2.0 -1 coarse	1.9
+cable	env.cv	nudge	2.0 +1 fine	2.0
+cable	env.cv	nudge	2.0 +1 coarse	2.0
+cable	env.cv	nudge	0.0 -1 fine	-0.02
+cable	env.cv	nudge	0.0 -1 coarse	-0.1
+cable	env.cv	nudge	0.0 +1 fine	0.02
+cable	env.cv	nudge	0.0 +1 coarse	0.1
+cable	env.cv	nudge	-1.0 -1 fine	-1.02
+cable	env.cv	nudge	-1.0 -1 coarse	-1.1
+cable	env.cv	nudge	-1.0 +1 fine	-0.98
+cable	env.cv	nudge	-1.0 +1 coarse	-0.9
+cable	env.cv	nudge	1.0 -1 fine	0.98
+cable	env.cv	nudge	1.0 -1 coarse	0.9
+cable	env.cv	nudge	1.0 +1 fine	1.02
+cable	env.cv	nudge	1.0 +1 coarse	1.1
+cable	lfo.cv	fact	hint	level (-2..+2 or -200%..+200%)
+cable	lfo.cv	fact	range	-2.0..=2.0
+cable	lfo.cv	fact	default	1.0
+cable	lfo.cv	normalize	-2.0	0.0
+cable	lfo.cv	format	-2.0	-200%
+cable	lfo.cv	compact	-2.0	-200%
+cable	lfo.cv	validate	-2.0	n/a
+cable	lfo.cv	normalize	2.0	1.0
+cable	lfo.cv	format	2.0	+200%
+cable	lfo.cv	compact	2.0	+200%
+cable	lfo.cv	validate	2.0	n/a
+cable	lfo.cv	normalize	0.0	0.5
+cable	lfo.cv	format	0.0	+0%
+cable	lfo.cv	compact	0.0	+0%
+cable	lfo.cv	validate	0.0	n/a
+cable	lfo.cv	normalize	-1.0	0.25
+cable	lfo.cv	format	-1.0	-100%
+cable	lfo.cv	compact	-1.0	-100%
+cable	lfo.cv	validate	-1.0	n/a
+cable	lfo.cv	normalize	-3.0	0.0
+cable	lfo.cv	format	-3.0	-300%
+cable	lfo.cv	compact	-3.0	-300%
+cable	lfo.cv	validate	-3.0	n/a
+cable	lfo.cv	normalize	3.0	1.0
+cable	lfo.cv	format	3.0	+300%
+cable	lfo.cv	compact	3.0	+300%
+cable	lfo.cv	validate	3.0	n/a
+cable	lfo.cv	normalize	1.0	0.75
+cable	lfo.cv	format	1.0	+100%
+cable	lfo.cv	compact	1.0	+100%
+cable	lfo.cv	validate	1.0	n/a
+cable	lfo.cv	normalize	NaN	0.5
+cable	lfo.cv	format	NaN	NaN%
+cable	lfo.cv	compact	NaN	NaN%
+cable	lfo.cv	validate	NaN	n/a
+cable	lfo.cv	denormalize	0.0	-2.0
+cable	lfo.cv	format_normalized	0.0	-200%
+cable	lfo.cv	denormalize	0.1	-1.6
+cable	lfo.cv	format_normalized	0.1	-160%
+cable	lfo.cv	denormalize	0.25	-1.0
+cable	lfo.cv	format_normalized	0.25	-100%
+cable	lfo.cv	denormalize	0.5	0.0
+cable	lfo.cv	format_normalized	0.5	+0%
+cable	lfo.cv	denormalize	0.75	1.0
+cable	lfo.cv	format_normalized	0.75	+100%
+cable	lfo.cv	denormalize	0.9	1.5999999
+cable	lfo.cv	format_normalized	0.9	+160%
+cable	lfo.cv	denormalize	1.0	2.0
+cable	lfo.cv	format_normalized	1.0	+200%
+cable	lfo.cv	denormalize	-0.5	-2.0
+cable	lfo.cv	format_normalized	-0.5	-200%
+cable	lfo.cv	denormalize	1.5	2.0
+cable	lfo.cv	format_normalized	1.5	+200%
+cable	lfo.cv	denormalize	NaN	0.0
+cable	lfo.cv	format_normalized	NaN	+0%
+cable	lfo.cv	parse	"0"	0.0
+cable	lfo.cv	parse	"1"	1.0
+cable	lfo.cv	parse	"0.5"	0.5
+cable	lfo.cv	parse	"50%"	0.5
+cable	lfo.cv	parse	"-50%"	-0.5
+cable	lfo.cv	parse	"100%"	1.0
+cable	lfo.cv	parse	"200%"	2.0
+cable	lfo.cv	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	lfo.cv	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	lfo.cv	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	lfo.cv	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	lfo.cv	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	lfo.cv	parse	"440"	ERR Cable amount must be finite and within -2..=2
+cable	lfo.cv	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	lfo.cv	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	lfo.cv	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	lfo.cv	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	lfo.cv	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	lfo.cv	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	lfo.cv	parse	"60"	ERR Cable amount must be finite and within -2..=2
+cable	lfo.cv	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	lfo.cv	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	lfo.cv	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	lfo.cv	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	lfo.cv	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	lfo.cv	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	lfo.cv	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	lfo.cv	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	lfo.cv	parse	"+7"	ERR Cable amount must be finite and within -2..=2
+cable	lfo.cv	parse	"-12"	ERR Cable amount must be finite and within -2..=2
+cable	lfo.cv	parse	"12st"	ERR Invalid cable amount '12st': invalid float literal
+cable	lfo.cv	parse	"-5 st"	ERR Invalid cable amount '-5 st': invalid float literal
+cable	lfo.cv	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	lfo.cv	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	lfo.cv	parse	"+2 oct"	ERR Invalid cable amount '+2 oct': invalid float literal
+cable	lfo.cv	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	lfo.cv	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	lfo.cv	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	lfo.cv	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	lfo.cv	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	lfo.cv	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	lfo.cv	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	lfo.cv	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	lfo.cv	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	lfo.cv	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	lfo.cv	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	lfo.cv	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	lfo.cv	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	lfo.cv	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	lfo.cv	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	lfo.cv	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	lfo.cv	parse	"nan"	ERR Cable amount must be finite and within -2..=2
+cable	lfo.cv	parse	"inf"	ERR Cable amount must be finite and within -2..=2
+cable	lfo.cv	parse	"1e3"	ERR Cable amount must be finite and within -2..=2
+cable	lfo.cv	parse	"  0.25  "	0.25
+cable	lfo.cv	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	lfo.cv	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	lfo.cv	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	lfo.cv	parse	"120"	ERR Cable amount must be finite and within -2..=2
+cable	lfo.cv	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	lfo.cv	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	lfo.cv	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	lfo.cv	parse	"16"	ERR Cable amount must be finite and within -2..=2
+cable	lfo.cv	parse	"-1"	-1.0
+cable	lfo.cv	parse	"-200%"	-2.0
+cable	lfo.cv	parse	"+200%"	2.0
+cable	lfo.cv	parse	"+0%"	0.0
+cable	lfo.cv	parse	"-100%"	-1.0
+cable	lfo.cv	parse	"+100%"	1.0
+cable	lfo.cv	nudge	-2.0 -1 fine	-2.0
+cable	lfo.cv	nudge	-2.0 -1 coarse	-2.0
+cable	lfo.cv	nudge	-2.0 +1 fine	-1.98
+cable	lfo.cv	nudge	-2.0 +1 coarse	-1.9
+cable	lfo.cv	nudge	2.0 -1 fine	1.98
+cable	lfo.cv	nudge	2.0 -1 coarse	1.9
+cable	lfo.cv	nudge	2.0 +1 fine	2.0
+cable	lfo.cv	nudge	2.0 +1 coarse	2.0
+cable	lfo.cv	nudge	0.0 -1 fine	-0.02
+cable	lfo.cv	nudge	0.0 -1 coarse	-0.1
+cable	lfo.cv	nudge	0.0 +1 fine	0.02
+cable	lfo.cv	nudge	0.0 +1 coarse	0.1
+cable	lfo.cv	nudge	-1.0 -1 fine	-1.02
+cable	lfo.cv	nudge	-1.0 -1 coarse	-1.1
+cable	lfo.cv	nudge	-1.0 +1 fine	-0.98
+cable	lfo.cv	nudge	-1.0 +1 coarse	-0.9
+cable	lfo.cv	nudge	1.0 -1 fine	0.98
+cable	lfo.cv	nudge	1.0 -1 coarse	0.9
+cable	lfo.cv	nudge	1.0 +1 fine	1.02
+cable	lfo.cv	nudge	1.0 +1 coarse	1.1
+cable	filter.cv	fact	hint	octaves (-6..+6, e.g. +2oct)
+cable	filter.cv	fact	range	-6.0..=6.0
+cable	filter.cv	fact	default	2.0
+cable	filter.cv	normalize	-6.0	0.0
+cable	filter.cv	format	-6.0	-6.00 oct
+cable	filter.cv	compact	-6.0	-6.0
+cable	filter.cv	validate	-6.0	n/a
+cable	filter.cv	normalize	6.0	1.0
+cable	filter.cv	format	6.0	+6.00 oct
+cable	filter.cv	compact	6.0	+6.0
+cable	filter.cv	validate	6.0	n/a
+cable	filter.cv	normalize	0.0	0.5
+cable	filter.cv	format	0.0	+0.00 oct
+cable	filter.cv	compact	0.0	0.0
+cable	filter.cv	validate	0.0	n/a
+cable	filter.cv	normalize	-3.0	0.25
+cable	filter.cv	format	-3.0	-3.00 oct
+cable	filter.cv	compact	-3.0	-3.0
+cable	filter.cv	validate	-3.0	n/a
+cable	filter.cv	normalize	-7.0	0.0
+cable	filter.cv	format	-7.0	-7.00 oct
+cable	filter.cv	compact	-7.0	-7.0
+cable	filter.cv	validate	-7.0	n/a
+cable	filter.cv	normalize	7.0	1.0
+cable	filter.cv	format	7.0	+7.00 oct
+cable	filter.cv	compact	7.0	+7.0
+cable	filter.cv	validate	7.0	n/a
+cable	filter.cv	normalize	1.0	0.5833333
+cable	filter.cv	format	1.0	+1.00 oct
+cable	filter.cv	compact	1.0	+1.0
+cable	filter.cv	validate	1.0	n/a
+cable	filter.cv	normalize	NaN	0.5
+cable	filter.cv	format	NaN	NaN oct
+cable	filter.cv	compact	NaN	NaN
+cable	filter.cv	validate	NaN	n/a
+cable	filter.cv	normalize	2.0	0.6666667
+cable	filter.cv	format	2.0	+2.00 oct
+cable	filter.cv	compact	2.0	+2.0
+cable	filter.cv	validate	2.0	n/a
+cable	filter.cv	denormalize	0.0	-6.0
+cable	filter.cv	format_normalized	0.0	-6.00 oct
+cable	filter.cv	denormalize	0.1	-4.8
+cable	filter.cv	format_normalized	0.1	-4.80 oct
+cable	filter.cv	denormalize	0.25	-3.0
+cable	filter.cv	format_normalized	0.25	-3.00 oct
+cable	filter.cv	denormalize	0.5	0.0
+cable	filter.cv	format_normalized	0.5	+0.00 oct
+cable	filter.cv	denormalize	0.75	3.0
+cable	filter.cv	format_normalized	0.75	+3.00 oct
+cable	filter.cv	denormalize	0.9	4.799999
+cable	filter.cv	format_normalized	0.9	+4.80 oct
+cable	filter.cv	denormalize	1.0	6.0
+cable	filter.cv	format_normalized	1.0	+6.00 oct
+cable	filter.cv	denormalize	-0.5	-6.0
+cable	filter.cv	format_normalized	-0.5	-6.00 oct
+cable	filter.cv	denormalize	1.5	6.0
+cable	filter.cv	format_normalized	1.5	+6.00 oct
+cable	filter.cv	denormalize	NaN	0.0
+cable	filter.cv	format_normalized	NaN	+0.00 oct
+cable	filter.cv	parse	"0"	0.0
+cable	filter.cv	parse	"1"	1.0
+cable	filter.cv	parse	"0.5"	0.5
+cable	filter.cv	parse	"50%"	ERR Invalid cable amount '50%': invalid float literal
+cable	filter.cv	parse	"-50%"	ERR Invalid cable amount '-50%': invalid float literal
+cable	filter.cv	parse	"100%"	ERR Invalid cable amount '100%': invalid float literal
+cable	filter.cv	parse	"200%"	ERR Invalid cable amount '200%': invalid float literal
+cable	filter.cv	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	filter.cv	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	filter.cv	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	filter.cv	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	filter.cv	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	filter.cv	parse	"440"	ERR Cable amount must be finite and within -6..=6
+cable	filter.cv	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	filter.cv	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	filter.cv	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	filter.cv	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	filter.cv	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	filter.cv	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	filter.cv	parse	"60"	ERR Cable amount must be finite and within -6..=6
+cable	filter.cv	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	filter.cv	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	filter.cv	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	filter.cv	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	filter.cv	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	filter.cv	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	filter.cv	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	filter.cv	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	filter.cv	parse	"+7"	ERR Cable amount must be finite and within -6..=6
+cable	filter.cv	parse	"-12"	ERR Cable amount must be finite and within -6..=6
+cable	filter.cv	parse	"12st"	ERR Invalid cable amount '12st': invalid float literal
+cable	filter.cv	parse	"-5 st"	ERR Invalid cable amount '-5 st': invalid float literal
+cable	filter.cv	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	filter.cv	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	filter.cv	parse	"+2 oct"	2.0
+cable	filter.cv	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	filter.cv	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	filter.cv	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	filter.cv	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	filter.cv	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	filter.cv	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	filter.cv	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	filter.cv	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	filter.cv	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	filter.cv	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	filter.cv	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	filter.cv	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	filter.cv	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	filter.cv	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	filter.cv	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	filter.cv	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	filter.cv	parse	"nan"	ERR Cable amount must be finite and within -6..=6
+cable	filter.cv	parse	"inf"	ERR Cable amount must be finite and within -6..=6
+cable	filter.cv	parse	"1e3"	ERR Cable amount must be finite and within -6..=6
+cable	filter.cv	parse	"  0.25  "	0.25
+cable	filter.cv	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	filter.cv	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	filter.cv	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	filter.cv	parse	"120"	ERR Cable amount must be finite and within -6..=6
+cable	filter.cv	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	filter.cv	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	filter.cv	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	filter.cv	parse	"16"	ERR Cable amount must be finite and within -6..=6
+cable	filter.cv	parse	"-1"	-1.0
+cable	filter.cv	parse	"-6.00 oct"	-6.0
+cable	filter.cv	parse	"-6.0"	-6.0
+cable	filter.cv	parse	"+6.00 oct"	6.0
+cable	filter.cv	parse	"+6.0"	6.0
+cable	filter.cv	parse	"+0.00 oct"	0.0
+cable	filter.cv	parse	"0.0"	0.0
+cable	filter.cv	parse	"-3.00 oct"	-3.0
+cable	filter.cv	parse	"-3.0"	-3.0
+cable	filter.cv	parse	"+1.00 oct"	1.0
+cable	filter.cv	parse	"+1.0"	1.0
+cable	filter.cv	parse	"+2.00 oct"	2.0
+cable	filter.cv	parse	"+2.0"	2.0
+cable	filter.cv	nudge	-6.0 -1 fine	-6.0
+cable	filter.cv	nudge	-6.0 -1 coarse	-6.0
+cable	filter.cv	nudge	-6.0 +1 fine	-5.95
+cable	filter.cv	nudge	-6.0 +1 coarse	-5.5
+cable	filter.cv	nudge	6.0 -1 fine	5.95
+cable	filter.cv	nudge	6.0 -1 coarse	5.5
+cable	filter.cv	nudge	6.0 +1 fine	6.0
+cable	filter.cv	nudge	6.0 +1 coarse	6.0
+cable	filter.cv	nudge	0.0 -1 fine	-0.05
+cable	filter.cv	nudge	0.0 -1 coarse	-0.5
+cable	filter.cv	nudge	0.0 +1 fine	0.05
+cable	filter.cv	nudge	0.0 +1 coarse	0.5
+cable	filter.cv	nudge	-3.0 -1 fine	-3.05
+cable	filter.cv	nudge	-3.0 -1 coarse	-3.5
+cable	filter.cv	nudge	-3.0 +1 fine	-2.95
+cable	filter.cv	nudge	-3.0 +1 coarse	-2.5
+cable	filter.cv	nudge	1.0 -1 fine	0.95
+cable	filter.cv	nudge	1.0 -1 coarse	0.5
+cable	filter.cv	nudge	1.0 +1 fine	1.05
+cable	filter.cv	nudge	1.0 +1 coarse	1.5
+cable	filter.cv	nudge	2.0 -1 fine	1.95
+cable	filter.cv	nudge	2.0 -1 coarse	1.5
+cable	filter.cv	nudge	2.0 +1 fine	2.05
+cable	filter.cv	nudge	2.0 +1 coarse	2.5
+cable	vca.cv	fact	hint	level (-2..+2 or -200%..+200%)
+cable	vca.cv	fact	range	-2.0..=2.0
+cable	vca.cv	fact	default	1.0
+cable	vca.cv	normalize	-2.0	0.0
+cable	vca.cv	format	-2.0	-200%
+cable	vca.cv	compact	-2.0	-200%
+cable	vca.cv	validate	-2.0	n/a
+cable	vca.cv	normalize	2.0	1.0
+cable	vca.cv	format	2.0	+200%
+cable	vca.cv	compact	2.0	+200%
+cable	vca.cv	validate	2.0	n/a
+cable	vca.cv	normalize	0.0	0.5
+cable	vca.cv	format	0.0	+0%
+cable	vca.cv	compact	0.0	+0%
+cable	vca.cv	validate	0.0	n/a
+cable	vca.cv	normalize	-1.0	0.25
+cable	vca.cv	format	-1.0	-100%
+cable	vca.cv	compact	-1.0	-100%
+cable	vca.cv	validate	-1.0	n/a
+cable	vca.cv	normalize	-3.0	0.0
+cable	vca.cv	format	-3.0	-300%
+cable	vca.cv	compact	-3.0	-300%
+cable	vca.cv	validate	-3.0	n/a
+cable	vca.cv	normalize	3.0	1.0
+cable	vca.cv	format	3.0	+300%
+cable	vca.cv	compact	3.0	+300%
+cable	vca.cv	validate	3.0	n/a
+cable	vca.cv	normalize	1.0	0.75
+cable	vca.cv	format	1.0	+100%
+cable	vca.cv	compact	1.0	+100%
+cable	vca.cv	validate	1.0	n/a
+cable	vca.cv	normalize	NaN	0.5
+cable	vca.cv	format	NaN	NaN%
+cable	vca.cv	compact	NaN	NaN%
+cable	vca.cv	validate	NaN	n/a
+cable	vca.cv	denormalize	0.0	-2.0
+cable	vca.cv	format_normalized	0.0	-200%
+cable	vca.cv	denormalize	0.1	-1.6
+cable	vca.cv	format_normalized	0.1	-160%
+cable	vca.cv	denormalize	0.25	-1.0
+cable	vca.cv	format_normalized	0.25	-100%
+cable	vca.cv	denormalize	0.5	0.0
+cable	vca.cv	format_normalized	0.5	+0%
+cable	vca.cv	denormalize	0.75	1.0
+cable	vca.cv	format_normalized	0.75	+100%
+cable	vca.cv	denormalize	0.9	1.5999999
+cable	vca.cv	format_normalized	0.9	+160%
+cable	vca.cv	denormalize	1.0	2.0
+cable	vca.cv	format_normalized	1.0	+200%
+cable	vca.cv	denormalize	-0.5	-2.0
+cable	vca.cv	format_normalized	-0.5	-200%
+cable	vca.cv	denormalize	1.5	2.0
+cable	vca.cv	format_normalized	1.5	+200%
+cable	vca.cv	denormalize	NaN	0.0
+cable	vca.cv	format_normalized	NaN	+0%
+cable	vca.cv	parse	"0"	0.0
+cable	vca.cv	parse	"1"	1.0
+cable	vca.cv	parse	"0.5"	0.5
+cable	vca.cv	parse	"50%"	0.5
+cable	vca.cv	parse	"-50%"	-0.5
+cable	vca.cv	parse	"100%"	1.0
+cable	vca.cv	parse	"200%"	2.0
+cable	vca.cv	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	vca.cv	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	vca.cv	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	vca.cv	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	vca.cv	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	vca.cv	parse	"440"	ERR Cable amount must be finite and within -2..=2
+cable	vca.cv	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	vca.cv	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	vca.cv	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	vca.cv	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	vca.cv	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	vca.cv	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	vca.cv	parse	"60"	ERR Cable amount must be finite and within -2..=2
+cable	vca.cv	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	vca.cv	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	vca.cv	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	vca.cv	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	vca.cv	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	vca.cv	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	vca.cv	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	vca.cv	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	vca.cv	parse	"+7"	ERR Cable amount must be finite and within -2..=2
+cable	vca.cv	parse	"-12"	ERR Cable amount must be finite and within -2..=2
+cable	vca.cv	parse	"12st"	ERR Invalid cable amount '12st': invalid float literal
+cable	vca.cv	parse	"-5 st"	ERR Invalid cable amount '-5 st': invalid float literal
+cable	vca.cv	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	vca.cv	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	vca.cv	parse	"+2 oct"	ERR Invalid cable amount '+2 oct': invalid float literal
+cable	vca.cv	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	vca.cv	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	vca.cv	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	vca.cv	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	vca.cv	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	vca.cv	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	vca.cv	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	vca.cv	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	vca.cv	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	vca.cv	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	vca.cv	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	vca.cv	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	vca.cv	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	vca.cv	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	vca.cv	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	vca.cv	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	vca.cv	parse	"nan"	ERR Cable amount must be finite and within -2..=2
+cable	vca.cv	parse	"inf"	ERR Cable amount must be finite and within -2..=2
+cable	vca.cv	parse	"1e3"	ERR Cable amount must be finite and within -2..=2
+cable	vca.cv	parse	"  0.25  "	0.25
+cable	vca.cv	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	vca.cv	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	vca.cv	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	vca.cv	parse	"120"	ERR Cable amount must be finite and within -2..=2
+cable	vca.cv	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	vca.cv	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	vca.cv	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	vca.cv	parse	"16"	ERR Cable amount must be finite and within -2..=2
+cable	vca.cv	parse	"-1"	-1.0
+cable	vca.cv	parse	"-200%"	-2.0
+cable	vca.cv	parse	"+200%"	2.0
+cable	vca.cv	parse	"+0%"	0.0
+cable	vca.cv	parse	"-100%"	-1.0
+cable	vca.cv	parse	"+100%"	1.0
+cable	vca.cv	nudge	-2.0 -1 fine	-2.0
+cable	vca.cv	nudge	-2.0 -1 coarse	-2.0
+cable	vca.cv	nudge	-2.0 +1 fine	-1.98
+cable	vca.cv	nudge	-2.0 +1 coarse	-1.9
+cable	vca.cv	nudge	2.0 -1 fine	1.98
+cable	vca.cv	nudge	2.0 -1 coarse	1.9
+cable	vca.cv	nudge	2.0 +1 fine	2.0
+cable	vca.cv	nudge	2.0 +1 coarse	2.0
+cable	vca.cv	nudge	0.0 -1 fine	-0.02
+cable	vca.cv	nudge	0.0 -1 coarse	-0.1
+cable	vca.cv	nudge	0.0 +1 fine	0.02
+cable	vca.cv	nudge	0.0 +1 coarse	0.1
+cable	vca.cv	nudge	-1.0 -1 fine	-1.02
+cable	vca.cv	nudge	-1.0 -1 coarse	-1.1
+cable	vca.cv	nudge	-1.0 +1 fine	-0.98
+cable	vca.cv	nudge	-1.0 +1 coarse	-0.9
+cable	vca.cv	nudge	1.0 -1 fine	0.98
+cable	vca.cv	nudge	1.0 -1 coarse	0.9
+cable	vca.cv	nudge	1.0 +1 fine	1.02
+cable	vca.cv	nudge	1.0 +1 coarse	1.1
+cable	drive.cv	fact	hint	depth (-1..+1 or -100%..+100%)
+cable	drive.cv	fact	range	-1.0..=1.0
+cable	drive.cv	fact	default	0.5
+cable	drive.cv	normalize	-1.0	0.0
+cable	drive.cv	format	-1.0	-100%
+cable	drive.cv	compact	-1.0	-100%
+cable	drive.cv	validate	-1.0	n/a
+cable	drive.cv	normalize	1.0	1.0
+cable	drive.cv	format	1.0	+100%
+cable	drive.cv	compact	1.0	+100%
+cable	drive.cv	validate	1.0	n/a
+cable	drive.cv	normalize	0.0	0.5
+cable	drive.cv	format	0.0	+0%
+cable	drive.cv	compact	0.0	+0%
+cable	drive.cv	validate	0.0	n/a
+cable	drive.cv	normalize	-0.5	0.25
+cable	drive.cv	format	-0.5	-50%
+cable	drive.cv	compact	-0.5	-50%
+cable	drive.cv	validate	-0.5	n/a
+cable	drive.cv	normalize	-2.0	0.0
+cable	drive.cv	format	-2.0	-200%
+cable	drive.cv	compact	-2.0	-200%
+cable	drive.cv	validate	-2.0	n/a
+cable	drive.cv	normalize	2.0	1.0
+cable	drive.cv	format	2.0	+200%
+cable	drive.cv	compact	2.0	+200%
+cable	drive.cv	validate	2.0	n/a
+cable	drive.cv	normalize	NaN	0.5
+cable	drive.cv	format	NaN	NaN%
+cable	drive.cv	compact	NaN	NaN%
+cable	drive.cv	validate	NaN	n/a
+cable	drive.cv	normalize	0.5	0.75
+cable	drive.cv	format	0.5	+50%
+cable	drive.cv	compact	0.5	+50%
+cable	drive.cv	validate	0.5	n/a
+cable	drive.cv	denormalize	0.0	-1.0
+cable	drive.cv	format_normalized	0.0	-100%
+cable	drive.cv	denormalize	0.1	-0.8
+cable	drive.cv	format_normalized	0.1	-80%
+cable	drive.cv	denormalize	0.25	-0.5
+cable	drive.cv	format_normalized	0.25	-50%
+cable	drive.cv	denormalize	0.5	0.0
+cable	drive.cv	format_normalized	0.5	+0%
+cable	drive.cv	denormalize	0.75	0.5
+cable	drive.cv	format_normalized	0.75	+50%
+cable	drive.cv	denormalize	0.9	0.79999995
+cable	drive.cv	format_normalized	0.9	+80%
+cable	drive.cv	denormalize	1.0	1.0
+cable	drive.cv	format_normalized	1.0	+100%
+cable	drive.cv	denormalize	-0.5	-1.0
+cable	drive.cv	format_normalized	-0.5	-100%
+cable	drive.cv	denormalize	1.5	1.0
+cable	drive.cv	format_normalized	1.5	+100%
+cable	drive.cv	denormalize	NaN	0.0
+cable	drive.cv	format_normalized	NaN	+0%
+cable	drive.cv	parse	"0"	0.0
+cable	drive.cv	parse	"1"	1.0
+cable	drive.cv	parse	"0.5"	0.5
+cable	drive.cv	parse	"50%"	0.5
+cable	drive.cv	parse	"-50%"	-0.5
+cable	drive.cv	parse	"100%"	1.0
+cable	drive.cv	parse	"200%"	ERR Cable amount must be finite and within -1..=1
+cable	drive.cv	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	drive.cv	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	drive.cv	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	drive.cv	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	drive.cv	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	drive.cv	parse	"440"	ERR Cable amount must be finite and within -1..=1
+cable	drive.cv	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	drive.cv	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	drive.cv	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	drive.cv	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	drive.cv	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	drive.cv	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	drive.cv	parse	"60"	ERR Cable amount must be finite and within -1..=1
+cable	drive.cv	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	drive.cv	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	drive.cv	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	drive.cv	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	drive.cv	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	drive.cv	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	drive.cv	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	drive.cv	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	drive.cv	parse	"+7"	ERR Cable amount must be finite and within -1..=1
+cable	drive.cv	parse	"-12"	ERR Cable amount must be finite and within -1..=1
+cable	drive.cv	parse	"12st"	ERR Invalid cable amount '12st': invalid float literal
+cable	drive.cv	parse	"-5 st"	ERR Invalid cable amount '-5 st': invalid float literal
+cable	drive.cv	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	drive.cv	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	drive.cv	parse	"+2 oct"	ERR Invalid cable amount '+2 oct': invalid float literal
+cable	drive.cv	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	drive.cv	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	drive.cv	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	drive.cv	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	drive.cv	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	drive.cv	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	drive.cv	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	drive.cv	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	drive.cv	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	drive.cv	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	drive.cv	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	drive.cv	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	drive.cv	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	drive.cv	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	drive.cv	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	drive.cv	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	drive.cv	parse	"nan"	ERR Cable amount must be finite and within -1..=1
+cable	drive.cv	parse	"inf"	ERR Cable amount must be finite and within -1..=1
+cable	drive.cv	parse	"1e3"	ERR Cable amount must be finite and within -1..=1
+cable	drive.cv	parse	"  0.25  "	0.25
+cable	drive.cv	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	drive.cv	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	drive.cv	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	drive.cv	parse	"120"	ERR Cable amount must be finite and within -1..=1
+cable	drive.cv	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	drive.cv	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	drive.cv	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	drive.cv	parse	"16"	ERR Cable amount must be finite and within -1..=1
+cable	drive.cv	parse	"-1"	-1.0
+cable	drive.cv	parse	"-100%"	-1.0
+cable	drive.cv	parse	"+100%"	1.0
+cable	drive.cv	parse	"+0%"	0.0
+cable	drive.cv	parse	"+50%"	0.5
+cable	drive.cv	nudge	-1.0 -1 fine	-1.0
+cable	drive.cv	nudge	-1.0 -1 coarse	-1.0
+cable	drive.cv	nudge	-1.0 +1 fine	-0.98
+cable	drive.cv	nudge	-1.0 +1 coarse	-0.9
+cable	drive.cv	nudge	1.0 -1 fine	0.98
+cable	drive.cv	nudge	1.0 -1 coarse	0.9
+cable	drive.cv	nudge	1.0 +1 fine	1.0
+cable	drive.cv	nudge	1.0 +1 coarse	1.0
+cable	drive.cv	nudge	0.0 -1 fine	-0.02
+cable	drive.cv	nudge	0.0 -1 coarse	-0.1
+cable	drive.cv	nudge	0.0 +1 fine	0.02
+cable	drive.cv	nudge	0.0 +1 coarse	0.1
+cable	drive.cv	nudge	-0.5 -1 fine	-0.52
+cable	drive.cv	nudge	-0.5 -1 coarse	-0.6
+cable	drive.cv	nudge	-0.5 +1 fine	-0.48
+cable	drive.cv	nudge	-0.5 +1 coarse	-0.4
+cable	drive.cv	nudge	0.5 -1 fine	0.48
+cable	drive.cv	nudge	0.5 -1 coarse	0.4
+cable	drive.cv	nudge	0.5 +1 fine	0.52
+cable	drive.cv	nudge	0.5 +1 coarse	0.6
+cable	lofi.cv	fact	hint	level (-2..+2 or -200%..+200%)
+cable	lofi.cv	fact	range	-2.0..=2.0
+cable	lofi.cv	fact	default	1.0
+cable	lofi.cv	normalize	-2.0	0.0
+cable	lofi.cv	format	-2.0	-200%
+cable	lofi.cv	compact	-2.0	-200%
+cable	lofi.cv	validate	-2.0	n/a
+cable	lofi.cv	normalize	2.0	1.0
+cable	lofi.cv	format	2.0	+200%
+cable	lofi.cv	compact	2.0	+200%
+cable	lofi.cv	validate	2.0	n/a
+cable	lofi.cv	normalize	0.0	0.5
+cable	lofi.cv	format	0.0	+0%
+cable	lofi.cv	compact	0.0	+0%
+cable	lofi.cv	validate	0.0	n/a
+cable	lofi.cv	normalize	-1.0	0.25
+cable	lofi.cv	format	-1.0	-100%
+cable	lofi.cv	compact	-1.0	-100%
+cable	lofi.cv	validate	-1.0	n/a
+cable	lofi.cv	normalize	-3.0	0.0
+cable	lofi.cv	format	-3.0	-300%
+cable	lofi.cv	compact	-3.0	-300%
+cable	lofi.cv	validate	-3.0	n/a
+cable	lofi.cv	normalize	3.0	1.0
+cable	lofi.cv	format	3.0	+300%
+cable	lofi.cv	compact	3.0	+300%
+cable	lofi.cv	validate	3.0	n/a
+cable	lofi.cv	normalize	1.0	0.75
+cable	lofi.cv	format	1.0	+100%
+cable	lofi.cv	compact	1.0	+100%
+cable	lofi.cv	validate	1.0	n/a
+cable	lofi.cv	normalize	NaN	0.5
+cable	lofi.cv	format	NaN	NaN%
+cable	lofi.cv	compact	NaN	NaN%
+cable	lofi.cv	validate	NaN	n/a
+cable	lofi.cv	denormalize	0.0	-2.0
+cable	lofi.cv	format_normalized	0.0	-200%
+cable	lofi.cv	denormalize	0.1	-1.6
+cable	lofi.cv	format_normalized	0.1	-160%
+cable	lofi.cv	denormalize	0.25	-1.0
+cable	lofi.cv	format_normalized	0.25	-100%
+cable	lofi.cv	denormalize	0.5	0.0
+cable	lofi.cv	format_normalized	0.5	+0%
+cable	lofi.cv	denormalize	0.75	1.0
+cable	lofi.cv	format_normalized	0.75	+100%
+cable	lofi.cv	denormalize	0.9	1.5999999
+cable	lofi.cv	format_normalized	0.9	+160%
+cable	lofi.cv	denormalize	1.0	2.0
+cable	lofi.cv	format_normalized	1.0	+200%
+cable	lofi.cv	denormalize	-0.5	-2.0
+cable	lofi.cv	format_normalized	-0.5	-200%
+cable	lofi.cv	denormalize	1.5	2.0
+cable	lofi.cv	format_normalized	1.5	+200%
+cable	lofi.cv	denormalize	NaN	0.0
+cable	lofi.cv	format_normalized	NaN	+0%
+cable	lofi.cv	parse	"0"	0.0
+cable	lofi.cv	parse	"1"	1.0
+cable	lofi.cv	parse	"0.5"	0.5
+cable	lofi.cv	parse	"50%"	0.5
+cable	lofi.cv	parse	"-50%"	-0.5
+cable	lofi.cv	parse	"100%"	1.0
+cable	lofi.cv	parse	"200%"	2.0
+cable	lofi.cv	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	lofi.cv	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	lofi.cv	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	lofi.cv	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	lofi.cv	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	lofi.cv	parse	"440"	ERR Cable amount must be finite and within -2..=2
+cable	lofi.cv	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	lofi.cv	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	lofi.cv	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	lofi.cv	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	lofi.cv	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	lofi.cv	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	lofi.cv	parse	"60"	ERR Cable amount must be finite and within -2..=2
+cable	lofi.cv	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	lofi.cv	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	lofi.cv	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	lofi.cv	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	lofi.cv	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	lofi.cv	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	lofi.cv	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	lofi.cv	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	lofi.cv	parse	"+7"	ERR Cable amount must be finite and within -2..=2
+cable	lofi.cv	parse	"-12"	ERR Cable amount must be finite and within -2..=2
+cable	lofi.cv	parse	"12st"	ERR Invalid cable amount '12st': invalid float literal
+cable	lofi.cv	parse	"-5 st"	ERR Invalid cable amount '-5 st': invalid float literal
+cable	lofi.cv	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	lofi.cv	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	lofi.cv	parse	"+2 oct"	ERR Invalid cable amount '+2 oct': invalid float literal
+cable	lofi.cv	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	lofi.cv	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	lofi.cv	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	lofi.cv	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	lofi.cv	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	lofi.cv	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	lofi.cv	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	lofi.cv	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	lofi.cv	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	lofi.cv	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	lofi.cv	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	lofi.cv	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	lofi.cv	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	lofi.cv	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	lofi.cv	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	lofi.cv	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	lofi.cv	parse	"nan"	ERR Cable amount must be finite and within -2..=2
+cable	lofi.cv	parse	"inf"	ERR Cable amount must be finite and within -2..=2
+cable	lofi.cv	parse	"1e3"	ERR Cable amount must be finite and within -2..=2
+cable	lofi.cv	parse	"  0.25  "	0.25
+cable	lofi.cv	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	lofi.cv	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	lofi.cv	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	lofi.cv	parse	"120"	ERR Cable amount must be finite and within -2..=2
+cable	lofi.cv	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	lofi.cv	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	lofi.cv	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	lofi.cv	parse	"16"	ERR Cable amount must be finite and within -2..=2
+cable	lofi.cv	parse	"-1"	-1.0
+cable	lofi.cv	parse	"-200%"	-2.0
+cable	lofi.cv	parse	"+200%"	2.0
+cable	lofi.cv	parse	"+0%"	0.0
+cable	lofi.cv	parse	"-100%"	-1.0
+cable	lofi.cv	parse	"+100%"	1.0
+cable	lofi.cv	nudge	-2.0 -1 fine	-2.0
+cable	lofi.cv	nudge	-2.0 -1 coarse	-2.0
+cable	lofi.cv	nudge	-2.0 +1 fine	-1.98
+cable	lofi.cv	nudge	-2.0 +1 coarse	-1.9
+cable	lofi.cv	nudge	2.0 -1 fine	1.98
+cable	lofi.cv	nudge	2.0 -1 coarse	1.9
+cable	lofi.cv	nudge	2.0 +1 fine	2.0
+cable	lofi.cv	nudge	2.0 +1 coarse	2.0
+cable	lofi.cv	nudge	0.0 -1 fine	-0.02
+cable	lofi.cv	nudge	0.0 -1 coarse	-0.1
+cable	lofi.cv	nudge	0.0 +1 fine	0.02
+cable	lofi.cv	nudge	0.0 +1 coarse	0.1
+cable	lofi.cv	nudge	-1.0 -1 fine	-1.02
+cable	lofi.cv	nudge	-1.0 -1 coarse	-1.1
+cable	lofi.cv	nudge	-1.0 +1 fine	-0.98
+cable	lofi.cv	nudge	-1.0 +1 coarse	-0.9
+cable	lofi.cv	nudge	1.0 -1 fine	0.98
+cable	lofi.cv	nudge	1.0 -1 coarse	0.9
+cable	lofi.cv	nudge	1.0 +1 fine	1.02
+cable	lofi.cv	nudge	1.0 +1 coarse	1.1
+cable	resonator.cv	fact	hint	depth (-1..+1 or -100%..+100%)
+cable	resonator.cv	fact	range	-1.0..=1.0
+cable	resonator.cv	fact	default	0.35
+cable	resonator.cv	normalize	-1.0	0.0
+cable	resonator.cv	format	-1.0	-100%
+cable	resonator.cv	compact	-1.0	-100%
+cable	resonator.cv	validate	-1.0	n/a
+cable	resonator.cv	normalize	1.0	1.0
+cable	resonator.cv	format	1.0	+100%
+cable	resonator.cv	compact	1.0	+100%
+cable	resonator.cv	validate	1.0	n/a
+cable	resonator.cv	normalize	0.0	0.5
+cable	resonator.cv	format	0.0	+0%
+cable	resonator.cv	compact	0.0	+0%
+cable	resonator.cv	validate	0.0	n/a
+cable	resonator.cv	normalize	-0.5	0.25
+cable	resonator.cv	format	-0.5	-50%
+cable	resonator.cv	compact	-0.5	-50%
+cable	resonator.cv	validate	-0.5	n/a
+cable	resonator.cv	normalize	-2.0	0.0
+cable	resonator.cv	format	-2.0	-200%
+cable	resonator.cv	compact	-2.0	-200%
+cable	resonator.cv	validate	-2.0	n/a
+cable	resonator.cv	normalize	2.0	1.0
+cable	resonator.cv	format	2.0	+200%
+cable	resonator.cv	compact	2.0	+200%
+cable	resonator.cv	validate	2.0	n/a
+cable	resonator.cv	normalize	NaN	0.5
+cable	resonator.cv	format	NaN	NaN%
+cable	resonator.cv	compact	NaN	NaN%
+cable	resonator.cv	validate	NaN	n/a
+cable	resonator.cv	normalize	0.35	0.675
+cable	resonator.cv	format	0.35	+35%
+cable	resonator.cv	compact	0.35	+35%
+cable	resonator.cv	validate	0.35	n/a
+cable	resonator.cv	denormalize	0.0	-1.0
+cable	resonator.cv	format_normalized	0.0	-100%
+cable	resonator.cv	denormalize	0.1	-0.8
+cable	resonator.cv	format_normalized	0.1	-80%
+cable	resonator.cv	denormalize	0.25	-0.5
+cable	resonator.cv	format_normalized	0.25	-50%
+cable	resonator.cv	denormalize	0.5	0.0
+cable	resonator.cv	format_normalized	0.5	+0%
+cable	resonator.cv	denormalize	0.75	0.5
+cable	resonator.cv	format_normalized	0.75	+50%
+cable	resonator.cv	denormalize	0.9	0.79999995
+cable	resonator.cv	format_normalized	0.9	+80%
+cable	resonator.cv	denormalize	1.0	1.0
+cable	resonator.cv	format_normalized	1.0	+100%
+cable	resonator.cv	denormalize	-0.5	-1.0
+cable	resonator.cv	format_normalized	-0.5	-100%
+cable	resonator.cv	denormalize	1.5	1.0
+cable	resonator.cv	format_normalized	1.5	+100%
+cable	resonator.cv	denormalize	NaN	0.0
+cable	resonator.cv	format_normalized	NaN	+0%
+cable	resonator.cv	parse	"0"	0.0
+cable	resonator.cv	parse	"1"	1.0
+cable	resonator.cv	parse	"0.5"	0.5
+cable	resonator.cv	parse	"50%"	0.5
+cable	resonator.cv	parse	"-50%"	-0.5
+cable	resonator.cv	parse	"100%"	1.0
+cable	resonator.cv	parse	"200%"	ERR Cable amount must be finite and within -1..=1
+cable	resonator.cv	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	resonator.cv	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	resonator.cv	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	resonator.cv	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	resonator.cv	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	resonator.cv	parse	"440"	ERR Cable amount must be finite and within -1..=1
+cable	resonator.cv	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	resonator.cv	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	resonator.cv	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	resonator.cv	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	resonator.cv	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	resonator.cv	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	resonator.cv	parse	"60"	ERR Cable amount must be finite and within -1..=1
+cable	resonator.cv	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	resonator.cv	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	resonator.cv	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	resonator.cv	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	resonator.cv	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	resonator.cv	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	resonator.cv	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	resonator.cv	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	resonator.cv	parse	"+7"	ERR Cable amount must be finite and within -1..=1
+cable	resonator.cv	parse	"-12"	ERR Cable amount must be finite and within -1..=1
+cable	resonator.cv	parse	"12st"	ERR Invalid cable amount '12st': invalid float literal
+cable	resonator.cv	parse	"-5 st"	ERR Invalid cable amount '-5 st': invalid float literal
+cable	resonator.cv	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	resonator.cv	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	resonator.cv	parse	"+2 oct"	ERR Invalid cable amount '+2 oct': invalid float literal
+cable	resonator.cv	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	resonator.cv	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	resonator.cv	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	resonator.cv	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	resonator.cv	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	resonator.cv	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	resonator.cv	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	resonator.cv	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	resonator.cv	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	resonator.cv	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	resonator.cv	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	resonator.cv	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	resonator.cv	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	resonator.cv	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	resonator.cv	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	resonator.cv	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	resonator.cv	parse	"nan"	ERR Cable amount must be finite and within -1..=1
+cable	resonator.cv	parse	"inf"	ERR Cable amount must be finite and within -1..=1
+cable	resonator.cv	parse	"1e3"	ERR Cable amount must be finite and within -1..=1
+cable	resonator.cv	parse	"  0.25  "	0.25
+cable	resonator.cv	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	resonator.cv	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	resonator.cv	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	resonator.cv	parse	"120"	ERR Cable amount must be finite and within -1..=1
+cable	resonator.cv	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	resonator.cv	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	resonator.cv	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	resonator.cv	parse	"16"	ERR Cable amount must be finite and within -1..=1
+cable	resonator.cv	parse	"-1"	-1.0
+cable	resonator.cv	parse	"-100%"	-1.0
+cable	resonator.cv	parse	"+100%"	1.0
+cable	resonator.cv	parse	"+0%"	0.0
+cable	resonator.cv	parse	"+35%"	0.35
+cable	resonator.cv	nudge	-1.0 -1 fine	-1.0
+cable	resonator.cv	nudge	-1.0 -1 coarse	-1.0
+cable	resonator.cv	nudge	-1.0 +1 fine	-0.98
+cable	resonator.cv	nudge	-1.0 +1 coarse	-0.9
+cable	resonator.cv	nudge	1.0 -1 fine	0.98
+cable	resonator.cv	nudge	1.0 -1 coarse	0.9
+cable	resonator.cv	nudge	1.0 +1 fine	1.0
+cable	resonator.cv	nudge	1.0 +1 coarse	1.0
+cable	resonator.cv	nudge	0.0 -1 fine	-0.02
+cable	resonator.cv	nudge	0.0 -1 coarse	-0.1
+cable	resonator.cv	nudge	0.0 +1 fine	0.02
+cable	resonator.cv	nudge	0.0 +1 coarse	0.1
+cable	resonator.cv	nudge	-0.5 -1 fine	-0.52
+cable	resonator.cv	nudge	-0.5 -1 coarse	-0.6
+cable	resonator.cv	nudge	-0.5 +1 fine	-0.48
+cable	resonator.cv	nudge	-0.5 +1 coarse	-0.4
+cable	resonator.cv	nudge	0.35 -1 fine	0.33
+cable	resonator.cv	nudge	0.35 -1 coarse	0.25
+cable	resonator.cv	nudge	0.35 +1 fine	0.37
+cable	resonator.cv	nudge	0.35 +1 coarse	0.45
+cable	out.cv	fact	hint	depth (-1..+1 or -100%..+100%)
+cable	out.cv	fact	range	-1.0..=1.0
+cable	out.cv	fact	default	0.5
+cable	out.cv	normalize	-1.0	0.0
+cable	out.cv	format	-1.0	-100%
+cable	out.cv	compact	-1.0	-100%
+cable	out.cv	validate	-1.0	n/a
+cable	out.cv	normalize	1.0	1.0
+cable	out.cv	format	1.0	+100%
+cable	out.cv	compact	1.0	+100%
+cable	out.cv	validate	1.0	n/a
+cable	out.cv	normalize	0.0	0.5
+cable	out.cv	format	0.0	+0%
+cable	out.cv	compact	0.0	+0%
+cable	out.cv	validate	0.0	n/a
+cable	out.cv	normalize	-0.5	0.25
+cable	out.cv	format	-0.5	-50%
+cable	out.cv	compact	-0.5	-50%
+cable	out.cv	validate	-0.5	n/a
+cable	out.cv	normalize	-2.0	0.0
+cable	out.cv	format	-2.0	-200%
+cable	out.cv	compact	-2.0	-200%
+cable	out.cv	validate	-2.0	n/a
+cable	out.cv	normalize	2.0	1.0
+cable	out.cv	format	2.0	+200%
+cable	out.cv	compact	2.0	+200%
+cable	out.cv	validate	2.0	n/a
+cable	out.cv	normalize	NaN	0.5
+cable	out.cv	format	NaN	NaN%
+cable	out.cv	compact	NaN	NaN%
+cable	out.cv	validate	NaN	n/a
+cable	out.cv	normalize	0.5	0.75
+cable	out.cv	format	0.5	+50%
+cable	out.cv	compact	0.5	+50%
+cable	out.cv	validate	0.5	n/a
+cable	out.cv	denormalize	0.0	-1.0
+cable	out.cv	format_normalized	0.0	-100%
+cable	out.cv	denormalize	0.1	-0.8
+cable	out.cv	format_normalized	0.1	-80%
+cable	out.cv	denormalize	0.25	-0.5
+cable	out.cv	format_normalized	0.25	-50%
+cable	out.cv	denormalize	0.5	0.0
+cable	out.cv	format_normalized	0.5	+0%
+cable	out.cv	denormalize	0.75	0.5
+cable	out.cv	format_normalized	0.75	+50%
+cable	out.cv	denormalize	0.9	0.79999995
+cable	out.cv	format_normalized	0.9	+80%
+cable	out.cv	denormalize	1.0	1.0
+cable	out.cv	format_normalized	1.0	+100%
+cable	out.cv	denormalize	-0.5	-1.0
+cable	out.cv	format_normalized	-0.5	-100%
+cable	out.cv	denormalize	1.5	1.0
+cable	out.cv	format_normalized	1.5	+100%
+cable	out.cv	denormalize	NaN	0.0
+cable	out.cv	format_normalized	NaN	+0%
+cable	out.cv	parse	"0"	0.0
+cable	out.cv	parse	"1"	1.0
+cable	out.cv	parse	"0.5"	0.5
+cable	out.cv	parse	"50%"	0.5
+cable	out.cv	parse	"-50%"	-0.5
+cable	out.cv	parse	"100%"	1.0
+cable	out.cv	parse	"200%"	ERR Cable amount must be finite and within -1..=1
+cable	out.cv	parse	"-6db"	ERR Invalid cable amount '-6db': invalid float literal
+cable	out.cv	parse	"+3 dB"	ERR Invalid cable amount '+3 dB': invalid float literal
+cable	out.cv	parse	"0db"	ERR Invalid cable amount '0db': invalid float literal
+cable	out.cv	parse	"1200hz"	ERR Invalid cable amount '1200hz': invalid float literal
+cable	out.cv	parse	"1.8khz"	ERR Invalid cable amount '1.8khz': invalid float literal
+cable	out.cv	parse	"440"	ERR Cable amount must be finite and within -1..=1
+cable	out.cv	parse	"25ms"	ERR Invalid cable amount '25ms': invalid float literal
+cable	out.cv	parse	"0.4s"	ERR Invalid cable amount '0.4s': invalid float literal
+cable	out.cv	parse	"2s"	ERR Invalid cable amount '2s': invalid float literal
+cable	out.cv	parse	"c3"	ERR Invalid cable amount 'c3': invalid float literal
+cable	out.cv	parse	"F#4"	ERR Invalid cable amount 'F#4': invalid float literal
+cable	out.cv	parse	"Bb2"	ERR Invalid cable amount 'Bb2': invalid float literal
+cable	out.cv	parse	"60"	ERR Cable amount must be finite and within -1..=1
+cable	out.cv	parse	"l50"	ERR Invalid cable amount 'l50': invalid float literal
+cable	out.cv	parse	"R20"	ERR Invalid cable amount 'R20': invalid float literal
+cable	out.cv	parse	"c"	ERR Invalid cable amount 'c': invalid float literal
+cable	out.cv	parse	"center"	ERR Invalid cable amount 'center': invalid float literal
+cable	out.cv	parse	"on"	ERR Invalid cable amount 'on': invalid float literal
+cable	out.cv	parse	"off"	ERR Invalid cable amount 'off': invalid float literal
+cable	out.cv	parse	"true"	ERR Invalid cable amount 'true': invalid float literal
+cable	out.cv	parse	"false"	ERR Invalid cable amount 'false': invalid float literal
+cable	out.cv	parse	"+7"	ERR Cable amount must be finite and within -1..=1
+cable	out.cv	parse	"-12"	ERR Cable amount must be finite and within -1..=1
+cable	out.cv	parse	"12st"	ERR Invalid cable amount '12st': invalid float literal
+cable	out.cv	parse	"-5 st"	ERR Invalid cable amount '-5 st': invalid float literal
+cable	out.cv	parse	"7ct"	ERR Invalid cable amount '7ct': invalid float literal
+cable	out.cv	parse	"90°"	ERR Invalid cable amount '90°': invalid float literal
+cable	out.cv	parse	"+2 oct"	ERR Invalid cable amount '+2 oct': invalid float literal
+cable	out.cv	parse	"1/16"	ERR Invalid cable amount '1/16': invalid float literal
+cable	out.cv	parse	"1/4"	ERR Invalid cable amount '1/4': invalid float literal
+cable	out.cv	parse	"3/16"	ERR Invalid cable amount '3/16': invalid float literal
+cable	out.cv	parse	"end"	ERR Invalid cable amount 'end': invalid float literal
+cable	out.cv	parse	"sine"	ERR Invalid cable amount 'sine': invalid float literal
+cable	out.cv	parse	"saw"	ERR Invalid cable amount 'saw': invalid float literal
+cable	out.cv	parse	"square"	ERR Invalid cable amount 'square': invalid float literal
+cable	out.cv	parse	"lp"	ERR Invalid cable amount 'lp': invalid float literal
+cable	out.cv	parse	"hp"	ERR Invalid cable amount 'hp': invalid float literal
+cable	out.cv	parse	"bp"	ERR Invalid cable amount 'bp': invalid float literal
+cable	out.cv	parse	"poly"	ERR Invalid cable amount 'poly': invalid float literal
+cable	out.cv	parse	"mono"	ERR Invalid cable amount 'mono': invalid float literal
+cable	out.cv	parse	"white"	ERR Invalid cable amount 'white': invalid float literal
+cable	out.cv	parse	"pink"	ERR Invalid cable amount 'pink': invalid float literal
+cable	out.cv	parse	""	ERR Invalid cable amount '': cannot parse float from empty string
+cable	out.cv	parse	"abc"	ERR Invalid cable amount 'abc': invalid float literal
+cable	out.cv	parse	"nan"	ERR Cable amount must be finite and within -1..=1
+cable	out.cv	parse	"inf"	ERR Cable amount must be finite and within -1..=1
+cable	out.cv	parse	"1e3"	ERR Cable amount must be finite and within -1..=1
+cable	out.cv	parse	"  0.25  "	0.25
+cable	out.cv	parse	"12 bit"	ERR Invalid cable amount '12 bit': invalid float literal
+cable	out.cv	parse	"4:1"	ERR Invalid cable amount '4:1': invalid float literal
+cable	out.cv	parse	"2.5:1"	ERR Invalid cable amount '2.5:1': invalid float literal
+cable	out.cv	parse	"120"	ERR Cable amount must be finite and within -1..=1
+cable	out.cv	parse	"120bpm"	ERR Invalid cable amount '120bpm': invalid float literal
+cable	out.cv	parse	"x2"	ERR Invalid cable amount 'x2': invalid float literal
+cable	out.cv	parse	"1/2"	ERR Invalid cable amount '1/2': invalid float literal
+cable	out.cv	parse	"16"	ERR Cable amount must be finite and within -1..=1
+cable	out.cv	parse	"-1"	-1.0
+cable	out.cv	parse	"-100%"	-1.0
+cable	out.cv	parse	"+100%"	1.0
+cable	out.cv	parse	"+0%"	0.0
+cable	out.cv	parse	"+50%"	0.5
+cable	out.cv	nudge	-1.0 -1 fine	-1.0
+cable	out.cv	nudge	-1.0 -1 coarse	-1.0
+cable	out.cv	nudge	-1.0 +1 fine	-0.98
+cable	out.cv	nudge	-1.0 +1 coarse	-0.9
+cable	out.cv	nudge	1.0 -1 fine	0.98
+cable	out.cv	nudge	1.0 -1 coarse	0.9
+cable	out.cv	nudge	1.0 +1 fine	1.0
+cable	out.cv	nudge	1.0 +1 coarse	1.0
+cable	out.cv	nudge	0.0 -1 fine	-0.02
+cable	out.cv	nudge	0.0 -1 coarse	-0.1
+cable	out.cv	nudge	0.0 +1 fine	0.02
+cable	out.cv	nudge	0.0 +1 coarse	0.1
+cable	out.cv	nudge	-0.5 -1 fine	-0.52
+cable	out.cv	nudge	-0.5 -1 coarse	-0.6
+cable	out.cv	nudge	-0.5 +1 fine	-0.48
+cable	out.cv	nudge	-0.5 +1 coarse	-0.4
+cable	out.cv	nudge	0.5 -1 fine	0.48
+cable	out.cv	nudge	0.5 -1 coarse	0.4
+cable	out.cv	nudge	0.5 +1 fine	0.52
+cable	out.cv	nudge	0.5 +1 coarse	0.6
+address	out.gain	fact	taper	Fader
+address	out.gain	fact	automatable	true
+address	out.gain	fact	discrete	false
+address	out.gain	fact	bipolar	false
+address	out.gain	fact	clearable	false
+address	out.gain	fact	multiplicative_mod	true
+address	out.gain	fact	hint	dB (-inf..+6.0 dB, e.g. 0, -3, -inf) or % (0%..200%)
+address	out.gain	fact	range	0.0..=2.0
+address	out.gain	fact	default	1.0
+address	out.gain	normalize	0.0	0.0
+address	out.gain	format	0.0	-inf dB
+address	out.gain	compact	0.0	-inf
+address	out.gain	validate	0.0	ok
+address	out.gain	normalize	2.0	1.0
+address	out.gain	format	2.0	+6.0 dB
+address	out.gain	compact	2.0	+6
+address	out.gain	validate	2.0	ok
+address	out.gain	normalize	1.0	0.75
+address	out.gain	format	1.0	+0.0 dB
+address	out.gain	compact	1.0	0.0
+address	out.gain	validate	1.0	ok
+address	out.gain	normalize	0.5	0.5625
+address	out.gain	format	0.5	-6.0 dB
+address	out.gain	compact	0.5	-6
+address	out.gain	validate	0.5	ok
+address	out.gain	normalize	-1.0	0.0
+address	out.gain	format	-1.0	-inf dB
+address	out.gain	compact	-1.0	-inf
+address	out.gain	validate	-1.0	ERR Gain must be finite and within 0..=2
+address	out.gain	normalize	3.0	1.0
+address	out.gain	format	3.0	+9.5 dB
+address	out.gain	compact	3.0	+9.5
+address	out.gain	validate	3.0	ERR Gain must be finite and within 0..=2
+address	out.gain	normalize	NaN	0.0
+address	out.gain	format	NaN	-inf dB
+address	out.gain	compact	NaN	-inf
+address	out.gain	validate	NaN	ERR Gain must be finite and within 0..=2
+address	out.gain	denormalize	0.0	0.0
+address	out.gain	format_normalized	0.0	-inf dB
+address	out.gain	denormalize	0.1	0.0077912863
+address	out.gain	format_normalized	0.1	-42.2 dB
+address	out.gain	denormalize	0.25	0.070862114
+address	out.gain	format_normalized	0.25	-23.0 dB
+address	out.gain	denormalize	0.5	0.3764628
+address	out.gain	format_normalized	0.5	-8.5 dB
+address	out.gain	denormalize	0.75	1.0
+address	out.gain	format_normalized	0.75	+0.0 dB
+address	out.gain	denormalize	0.9	1.5516042
+address	out.gain	format_normalized	0.9	+3.8 dB
+address	out.gain	denormalize	1.0	2.0
+address	out.gain	format_normalized	1.0	+6.0 dB
+address	out.gain	denormalize	-0.5	0.0
+address	out.gain	format_normalized	-0.5	-inf dB
+address	out.gain	denormalize	1.5	2.0
+address	out.gain	format_normalized	1.5	+6.0 dB
+address	out.gain	denormalize	NaN	0.0
+address	out.gain	format_normalized	NaN	-inf dB
+address	out.gain	parse	"0"	1.0
+address	out.gain	parse	"1"	1.1220185
+address	out.gain	parse	"0.5"	1.0592537
+address	out.gain	parse	"50%"	0.5
+address	out.gain	parse	"-50%"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"100%"	1.0
+address	out.gain	parse	"200%"	2.0
+address	out.gain	parse	"-6db"	0.5011872
+address	out.gain	parse	"+3 dB"	1.4125376
+address	out.gain	parse	"0db"	1.0
+address	out.gain	parse	"1200hz"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"1.8khz"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"440"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"25ms"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"0.4s"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"2s"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"c3"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"F#4"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"Bb2"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"60"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"l50"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"R20"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"c"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"center"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"on"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"off"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"true"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"false"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"+7"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"-12"	0.25118864
+address	out.gain	parse	"12st"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"-5 st"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"7ct"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"90°"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"+2 oct"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"1/16"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"1/4"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"3/16"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"end"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"sine"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"saw"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"square"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"lp"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"hp"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"bp"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"poly"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"mono"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"white"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"pink"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	""	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"abc"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"nan"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"inf"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"1e3"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"  0.25  "	1.0292006
+address	out.gain	parse	"12 bit"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"4:1"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"2.5:1"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"120"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"120bpm"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"x2"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"1/2"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"16"	ERR Channel gain must be within -inf..+6.0 dB (or 0%..200%)
+address	out.gain	parse	"-1"	0.8912509
+address	out.gain	parse	"-inf dB"	0.0
+address	out.gain	parse	"-inf"	0.0
+address	out.gain	parse	"+6.0 dB"	1.9952624
+address	out.gain	parse	"+6"	1.9952624
+address	out.gain	parse	"+0.0 dB"	1.0
+address	out.gain	parse	"0.0"	1.0
+address	out.gain	parse	"-6.0 dB"	0.5011872
+address	out.gain	parse	"-6"	0.5011872
+address	out.gain	nudge	0.0 -1 fine	0.0
+address	out.gain	nudge	0.0 -1 coarse	0.0
+address	out.gain	nudge	0.0 +1 fine	0.001
+address	out.gain	nudge	0.0 +1 coarse	0.0012589252
+address	out.gain	nudge	2.0 -1 fine	1.782502
+address	out.gain	nudge	2.0 -1 coarse	1.4158916
+address	out.gain	nudge	2.0 +1 fine	1.9952624
+address	out.gain	nudge	2.0 +1 coarse	1.9952624
+address	out.gain	nudge	1.0 -1 fine	0.8912509
+address	out.gain	nudge	1.0 -1 coarse	0.70794576
+address	out.gain	nudge	1.0 +1 fine	1.1220185
+address	out.gain	nudge	1.0 +1 coarse	1.4125376
+address	out.gain	nudge	0.5 -1 fine	0.44562545
+address	out.gain	nudge	0.5 -1 coarse	0.35397288
+address	out.gain	nudge	0.5 +1 fine	0.56100917
+address	out.gain	nudge	0.5 +1 coarse	0.7062687
+address	out.pan	fact	taper	Linear
+address	out.pan	fact	automatable	true
+address	out.pan	fact	discrete	false
+address	out.pan	fact	bipolar	true
+address	out.pan	fact	clearable	false
+address	out.pan	fact	multiplicative_mod	false
+address	out.pan	fact	hint	L50 / C / R50, -1..+1, or -100%..+100%
+address	out.pan	fact	range	-1.0..=1.0
+address	out.pan	fact	default	0.0
+address	out.pan	normalize	-1.0	0.0
+address	out.pan	format	-1.0	L100
+address	out.pan	compact	-1.0	L100
+address	out.pan	validate	-1.0	ok
+address	out.pan	normalize	1.0	1.0
+address	out.pan	format	1.0	R100
+address	out.pan	compact	1.0	R100
+address	out.pan	validate	1.0	ok
+address	out.pan	normalize	0.0	0.5
+address	out.pan	format	0.0	Center
+address	out.pan	compact	0.0	C
+address	out.pan	validate	0.0	ok
+address	out.pan	normalize	-0.5	0.25
+address	out.pan	format	-0.5	L50
+address	out.pan	compact	-0.5	L50
+address	out.pan	validate	-0.5	ok
+address	out.pan	normalize	-2.0	0.0
+address	out.pan	format	-2.0	L200
+address	out.pan	compact	-2.0	L200
+address	out.pan	validate	-2.0	ERR Pan must be finite and within -1..=1
+address	out.pan	normalize	2.0	1.0
+address	out.pan	format	2.0	R200
+address	out.pan	compact	2.0	R200
+address	out.pan	validate	2.0	ERR Pan must be finite and within -1..=1
+address	out.pan	normalize	NaN	0.5
+address	out.pan	format	NaN	RNaN
+address	out.pan	compact	NaN	RNaN
+address	out.pan	validate	NaN	ERR Pan must be finite and within -1..=1
+address	out.pan	denormalize	0.0	-1.0
+address	out.pan	format_normalized	0.0	L100
+address	out.pan	denormalize	0.1	-0.8
+address	out.pan	format_normalized	0.1	L80
+address	out.pan	denormalize	0.25	-0.5
+address	out.pan	format_normalized	0.25	L50
+address	out.pan	denormalize	0.5	0.0
+address	out.pan	format_normalized	0.5	Center
+address	out.pan	denormalize	0.75	0.5
+address	out.pan	format_normalized	0.75	R50
+address	out.pan	denormalize	0.9	0.79999995
+address	out.pan	format_normalized	0.9	R80
+address	out.pan	denormalize	1.0	1.0
+address	out.pan	format_normalized	1.0	R100
+address	out.pan	denormalize	-0.5	-1.0
+address	out.pan	format_normalized	-0.5	L100
+address	out.pan	denormalize	1.5	1.0
+address	out.pan	format_normalized	1.5	R100
+address	out.pan	denormalize	NaN	0.0
+address	out.pan	format_normalized	NaN	L100
+address	out.pan	parse	"0"	0.0
+address	out.pan	parse	"1"	1.0
+address	out.pan	parse	"0.5"	0.5
+address	out.pan	parse	"50%"	0.5
+address	out.pan	parse	"-50%"	-0.5
+address	out.pan	parse	"100%"	1.0
+address	out.pan	parse	"200%"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"-6db"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"+3 dB"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"0db"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"1200hz"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"1.8khz"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"440"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"25ms"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"0.4s"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"2s"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"c3"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"F#4"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"Bb2"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"60"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"l50"	-0.5
+address	out.pan	parse	"R20"	0.2
+address	out.pan	parse	"c"	0.0
+address	out.pan	parse	"center"	0.0
+address	out.pan	parse	"on"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"off"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"true"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"false"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"+7"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"-12"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"12st"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"-5 st"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"7ct"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"90°"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"+2 oct"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"1/16"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"1/4"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"3/16"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"end"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"sine"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"saw"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"square"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"lp"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"hp"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"bp"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"poly"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"mono"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"white"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"pink"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	""	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"abc"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"nan"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"inf"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"1e3"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"  0.25  "	0.25
+address	out.pan	parse	"12 bit"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"4:1"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"2.5:1"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"120"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"120bpm"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"x2"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"1/2"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"16"	ERR Pan must be within -1.0..1.0, -100%..100%, or L100..C..R100
+address	out.pan	parse	"-1"	-1.0
+address	out.pan	parse	"L100"	-1.0
+address	out.pan	parse	"R100"	1.0
+address	out.pan	parse	"Center"	0.0
+address	out.pan	parse	"C"	0.0
+address	out.pan	parse	"L50"	-0.5
+address	out.pan	nudge	-1.0 -1 fine	-1.0
+address	out.pan	nudge	-1.0 -1 coarse	-1.0
+address	out.pan	nudge	-1.0 +1 fine	-0.99
+address	out.pan	nudge	-1.0 +1 coarse	-0.9
+address	out.pan	nudge	1.0 -1 fine	0.99
+address	out.pan	nudge	1.0 -1 coarse	0.9
+address	out.pan	nudge	1.0 +1 fine	1.0
+address	out.pan	nudge	1.0 +1 coarse	1.0
+address	out.pan	nudge	0.0 -1 fine	-0.01
+address	out.pan	nudge	0.0 -1 coarse	-0.1
+address	out.pan	nudge	0.0 +1 fine	0.01
+address	out.pan	nudge	0.0 +1 coarse	0.1
+address	out.pan	nudge	-0.5 -1 fine	-0.51
+address	out.pan	nudge	-0.5 -1 coarse	-0.6
+address	out.pan	nudge	-0.5 +1 fine	-0.49
+address	out.pan	nudge	-0.5 +1 coarse	-0.4
+address	send	fact	taper	Linear
+address	send	fact	automatable	true
+address	send	fact	discrete	false
+address	send	fact	bipolar	false
+address	send	fact	clearable	false
+address	send	fact	multiplicative_mod	false
+address	send	fact	hint	0–100%
+address	send	fact	range	0.0..=1.0
+address	send	fact	default	0.0
+address	send	normalize	0.0	0.0
+address	send	format	0.0	0%
+address	send	compact	0.0	0%
+address	send	validate	0.0	ok
+address	send	normalize	1.0	1.0
+address	send	format	1.0	100%
+address	send	compact	1.0	100%
+address	send	validate	1.0	ok
+address	send	normalize	0.5	0.5
+address	send	format	0.5	50%
+address	send	compact	0.5	50%
+address	send	validate	0.5	ok
+address	send	normalize	0.25	0.25
+address	send	format	0.25	25%
+address	send	compact	0.25	25%
+address	send	validate	0.25	ok
+address	send	normalize	-1.0	0.0
+address	send	format	-1.0	0%
+address	send	compact	-1.0	0%
+address	send	validate	-1.0	ERR Send must be finite and within 0..=1
+address	send	normalize	2.0	1.0
+address	send	format	2.0	100%
+address	send	compact	2.0	100%
+address	send	validate	2.0	ERR Send must be finite and within 0..=1
+address	send	normalize	NaN	0.0
+address	send	format	NaN	NaN%
+address	send	compact	NaN	NaN%
+address	send	validate	NaN	ERR Send must be finite and within 0..=1
+address	send	denormalize	0.0	0.0
+address	send	format_normalized	0.0	0%
+address	send	denormalize	0.1	0.1
+address	send	format_normalized	0.1	10%
+address	send	denormalize	0.25	0.25
+address	send	format_normalized	0.25	25%
+address	send	denormalize	0.5	0.5
+address	send	format_normalized	0.5	50%
+address	send	denormalize	0.75	0.75
+address	send	format_normalized	0.75	75%
+address	send	denormalize	0.9	0.9
+address	send	format_normalized	0.9	90%
+address	send	denormalize	1.0	1.0
+address	send	format_normalized	1.0	100%
+address	send	denormalize	-0.5	0.0
+address	send	format_normalized	-0.5	0%
+address	send	denormalize	1.5	1.0
+address	send	format_normalized	1.5	100%
+address	send	denormalize	NaN	0.0
+address	send	format_normalized	NaN	0%
+address	send	parse	"0"	0.0
+address	send	parse	"1"	0.01
+address	send	parse	"0.5"	0.5
+address	send	parse	"50%"	0.5
+address	send	parse	"-50%"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4)
+address	send	parse	"100%"	1.0
+address	send	parse	"200%"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4)
+address	send	parse	"-6db"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"+3 dB"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"0db"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"1200hz"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"1.8khz"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"440"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4)
+address	send	parse	"25ms"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"0.4s"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"2s"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"c3"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"F#4"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"Bb2"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"60"	0.6
+address	send	parse	"l50"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"R20"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"c"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"center"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"on"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"off"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"true"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"false"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"+7"	0.07
+address	send	parse	"-12"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4)
+address	send	parse	"12st"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"-5 st"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"7ct"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"90°"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"+2 oct"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"1/16"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"1/4"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"3/16"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"end"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"sine"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"saw"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"square"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"lp"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"hp"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"bp"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"poly"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"mono"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"white"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"pink"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	""	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): cannot parse float from empty string
+address	send	parse	"abc"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"nan"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): Value must be finite
+address	send	parse	"inf"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): Value must be finite
+address	send	parse	"1e3"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4)
+address	send	parse	"  0.25  "	0.25
+address	send	parse	"12 bit"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"4:1"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"2.5:1"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"120"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4)
+address	send	parse	"120bpm"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"x2"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"1/2"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	send	parse	"16"	0.16
+address	send	parse	"-1"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4)
+address	send	parse	"0%"	0.0
+address	send	parse	"25%"	0.25
+address	send	nudge	0.0 -1 fine	0.0
+address	send	nudge	0.0 -1 coarse	0.0
+address	send	nudge	0.0 +1 fine	0.01
+address	send	nudge	0.0 +1 coarse	0.05
+address	send	nudge	1.0 -1 fine	0.99
+address	send	nudge	1.0 -1 coarse	0.95
+address	send	nudge	1.0 +1 fine	1.0
+address	send	nudge	1.0 +1 coarse	1.0
+address	send	nudge	0.5 -1 fine	0.49
+address	send	nudge	0.5 -1 coarse	0.45
+address	send	nudge	0.5 +1 fine	0.51
+address	send	nudge	0.5 +1 coarse	0.55
+address	send	nudge	0.25 -1 fine	0.24
+address	send	nudge	0.25 -1 coarse	0.2
+address	send	nudge	0.25 +1 fine	0.26
+address	send	nudge	0.25 +1 coarse	0.3
+address	macro	fact	taper	Linear
+address	macro	fact	automatable	true
+address	macro	fact	discrete	false
+address	macro	fact	bipolar	false
+address	macro	fact	clearable	false
+address	macro	fact	multiplicative_mod	false
+address	macro	fact	hint	0–100%
+address	macro	fact	range	0.0..=1.0
+address	macro	fact	default	0.0
+address	macro	normalize	0.0	0.0
+address	macro	format	0.0	0%
+address	macro	compact	0.0	0%
+address	macro	validate	0.0	ok
+address	macro	normalize	1.0	1.0
+address	macro	format	1.0	100%
+address	macro	compact	1.0	100%
+address	macro	validate	1.0	ok
+address	macro	normalize	0.5	0.5
+address	macro	format	0.5	50%
+address	macro	compact	0.5	50%
+address	macro	validate	0.5	ok
+address	macro	normalize	0.25	0.25
+address	macro	format	0.25	25%
+address	macro	compact	0.25	25%
+address	macro	validate	0.25	ok
+address	macro	normalize	-1.0	0.0
+address	macro	format	-1.0	0%
+address	macro	compact	-1.0	0%
+address	macro	validate	-1.0	ERR Macro must be finite and within 0..=1
+address	macro	normalize	2.0	1.0
+address	macro	format	2.0	100%
+address	macro	compact	2.0	100%
+address	macro	validate	2.0	ERR Macro must be finite and within 0..=1
+address	macro	normalize	NaN	0.0
+address	macro	format	NaN	NaN%
+address	macro	compact	NaN	NaN%
+address	macro	validate	NaN	ERR Macro must be finite and within 0..=1
+address	macro	denormalize	0.0	0.0
+address	macro	format_normalized	0.0	0%
+address	macro	denormalize	0.1	0.1
+address	macro	format_normalized	0.1	10%
+address	macro	denormalize	0.25	0.25
+address	macro	format_normalized	0.25	25%
+address	macro	denormalize	0.5	0.5
+address	macro	format_normalized	0.5	50%
+address	macro	denormalize	0.75	0.75
+address	macro	format_normalized	0.75	75%
+address	macro	denormalize	0.9	0.9
+address	macro	format_normalized	0.9	90%
+address	macro	denormalize	1.0	1.0
+address	macro	format_normalized	1.0	100%
+address	macro	denormalize	-0.5	0.0
+address	macro	format_normalized	-0.5	0%
+address	macro	denormalize	1.5	1.0
+address	macro	format_normalized	1.5	100%
+address	macro	denormalize	NaN	0.0
+address	macro	format_normalized	NaN	0%
+address	macro	parse	"0"	0.0
+address	macro	parse	"1"	0.01
+address	macro	parse	"0.5"	0.5
+address	macro	parse	"50%"	0.5
+address	macro	parse	"-50%"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4)
+address	macro	parse	"100%"	1.0
+address	macro	parse	"200%"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4)
+address	macro	parse	"-6db"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"+3 dB"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"0db"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"1200hz"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"1.8khz"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"440"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4)
+address	macro	parse	"25ms"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"0.4s"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"2s"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"c3"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"F#4"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"Bb2"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"60"	0.6
+address	macro	parse	"l50"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"R20"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"c"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"center"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"on"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"off"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"true"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"false"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"+7"	0.07
+address	macro	parse	"-12"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4)
+address	macro	parse	"12st"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"-5 st"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"7ct"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"90°"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"+2 oct"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"1/16"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"1/4"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"3/16"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"end"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"sine"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"saw"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"square"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"lp"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"hp"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"bp"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"poly"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"mono"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"white"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"pink"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	""	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): cannot parse float from empty string
+address	macro	parse	"abc"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"nan"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): Value must be finite
+address	macro	parse	"inf"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): Value must be finite
+address	macro	parse	"1e3"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4)
+address	macro	parse	"  0.25  "	0.25
+address	macro	parse	"12 bit"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"4:1"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"2.5:1"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"120"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4)
+address	macro	parse	"120bpm"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"x2"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"1/2"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4): invalid float literal
+address	macro	parse	"16"	0.16
+address	macro	parse	"-1"	ERR Value must be 0%..100% (e.g. 40, 40%, or 0.4)
+address	macro	parse	"0%"	0.0
+address	macro	parse	"25%"	0.25
+address	macro	nudge	0.0 -1 fine	0.0
+address	macro	nudge	0.0 -1 coarse	0.0
+address	macro	nudge	0.0 +1 fine	0.01
+address	macro	nudge	0.0 +1 coarse	0.05
+address	macro	nudge	1.0 -1 fine	0.99
+address	macro	nudge	1.0 -1 coarse	0.95
+address	macro	nudge	1.0 +1 fine	1.0
+address	macro	nudge	1.0 +1 coarse	1.0
+address	macro	nudge	0.5 -1 fine	0.49
+address	macro	nudge	0.5 -1 coarse	0.45
+address	macro	nudge	0.5 +1 fine	0.51
+address	macro	nudge	0.5 +1 coarse	0.55
+address	macro	nudge	0.25 -1 fine	0.24
+address	macro	nudge	0.25 -1 coarse	0.2
+address	macro	nudge	0.25 +1 fine	0.26
+address	macro	nudge	0.25 +1 coarse	0.3
+address	mod_link	fact	taper	Linear
+address	mod_link	fact	automatable	true
+address	mod_link	fact	discrete	false
+address	mod_link	fact	bipolar	true
+address	mod_link	fact	clearable	false
+address	mod_link	fact	multiplicative_mod	false
+address	mod_link	fact	hint	-100%..+100% or -1..+1 (e.g. +50%, -0.25)
+address	mod_link	fact	range	-1.0..=1.0
+address	mod_link	fact	default	0.0
+address	mod_link	normalize	-1.0	0.0
+address	mod_link	format	-1.0	-100%
+address	mod_link	compact	-1.0	-100%
+address	mod_link	validate	-1.0	ok
+address	mod_link	normalize	1.0	1.0
+address	mod_link	format	1.0	+100%
+address	mod_link	compact	1.0	+100%
+address	mod_link	validate	1.0	ok
+address	mod_link	normalize	0.0	0.5
+address	mod_link	format	0.0	+0%
+address	mod_link	compact	0.0	+0%
+address	mod_link	validate	0.0	ok
+address	mod_link	normalize	-0.5	0.25
+address	mod_link	format	-0.5	-50%
+address	mod_link	compact	-0.5	-50%
+address	mod_link	validate	-0.5	ok
+address	mod_link	normalize	-2.0	0.0
+address	mod_link	format	-2.0	-100%
+address	mod_link	compact	-2.0	-100%
+address	mod_link	validate	-2.0	ERR Mod Depth must be finite and within -1..=1
+address	mod_link	normalize	2.0	1.0
+address	mod_link	format	2.0	+100%
+address	mod_link	compact	2.0	+100%
+address	mod_link	validate	2.0	ERR Mod Depth must be finite and within -1..=1
+address	mod_link	normalize	NaN	0.5
+address	mod_link	format	NaN	NaN%
+address	mod_link	compact	NaN	NaN%
+address	mod_link	validate	NaN	ERR Mod Depth must be finite and within -1..=1
+address	mod_link	denormalize	0.0	-1.0
+address	mod_link	format_normalized	0.0	-100%
+address	mod_link	denormalize	0.1	-0.8
+address	mod_link	format_normalized	0.1	-80%
+address	mod_link	denormalize	0.25	-0.5
+address	mod_link	format_normalized	0.25	-50%
+address	mod_link	denormalize	0.5	0.0
+address	mod_link	format_normalized	0.5	+0%
+address	mod_link	denormalize	0.75	0.5
+address	mod_link	format_normalized	0.75	+50%
+address	mod_link	denormalize	0.9	0.79999995
+address	mod_link	format_normalized	0.9	+80%
+address	mod_link	denormalize	1.0	1.0
+address	mod_link	format_normalized	1.0	+100%
+address	mod_link	denormalize	-0.5	-1.0
+address	mod_link	format_normalized	-0.5	-100%
+address	mod_link	denormalize	1.5	1.0
+address	mod_link	format_normalized	1.5	+100%
+address	mod_link	denormalize	NaN	0.0
+address	mod_link	format_normalized	NaN	-100%
+address	mod_link	parse	"0"	0.0
+address	mod_link	parse	"1"	1.0
+address	mod_link	parse	"0.5"	0.5
+address	mod_link	parse	"50%"	0.5
+address	mod_link	parse	"-50%"	-0.5
+address	mod_link	parse	"100%"	1.0
+address	mod_link	parse	"200%"	1.0
+address	mod_link	parse	"-6db"	ERR Invalid modulation depth '-6db' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"+3 dB"	ERR Invalid modulation depth '+3 dB' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"0db"	ERR Invalid modulation depth '0db' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"1200hz"	ERR Invalid modulation depth '1200hz' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"1.8khz"	ERR Invalid modulation depth '1.8khz' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"440"	1.0
+address	mod_link	parse	"25ms"	ERR Invalid modulation depth '25ms' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"0.4s"	ERR Invalid modulation depth '0.4s' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"2s"	ERR Invalid modulation depth '2s' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"c3"	ERR Invalid modulation depth 'c3' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"F#4"	ERR Invalid modulation depth 'F#4' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"Bb2"	ERR Invalid modulation depth 'Bb2' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"60"	0.6
+address	mod_link	parse	"l50"	ERR Invalid modulation depth 'l50' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"R20"	ERR Invalid modulation depth 'R20' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"c"	ERR Invalid modulation depth 'c' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"center"	ERR Invalid modulation depth 'center' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"on"	ERR Invalid modulation depth 'on' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"off"	ERR Invalid modulation depth 'off' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"true"	ERR Invalid modulation depth 'true' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"false"	ERR Invalid modulation depth 'false' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"+7"	0.07
+address	mod_link	parse	"-12"	-0.12
+address	mod_link	parse	"12st"	ERR Invalid modulation depth '12st' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"-5 st"	ERR Invalid modulation depth '-5 st' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"7ct"	ERR Invalid modulation depth '7ct' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"90°"	ERR Invalid modulation depth '90°' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"+2 oct"	ERR Invalid modulation depth '+2 oct' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"1/16"	ERR Invalid modulation depth '1/16' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"1/4"	ERR Invalid modulation depth '1/4' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"3/16"	ERR Invalid modulation depth '3/16' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"end"	ERR Invalid modulation depth 'end' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"sine"	ERR Invalid modulation depth 'sine' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"saw"	ERR Invalid modulation depth 'saw' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"square"	ERR Invalid modulation depth 'square' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"lp"	ERR Invalid modulation depth 'lp' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"hp"	ERR Invalid modulation depth 'hp' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"bp"	ERR Invalid modulation depth 'bp' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"poly"	ERR Invalid modulation depth 'poly' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"mono"	ERR Invalid modulation depth 'mono' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"white"	ERR Invalid modulation depth 'white' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"pink"	ERR Invalid modulation depth 'pink' (use -100%..+100% or -1..+1)
+address	mod_link	parse	""	ERR Invalid modulation depth '' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"abc"	ERR Invalid modulation depth 'abc' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"nan"	ERR Modulation depth must be finite
+address	mod_link	parse	"inf"	ERR Modulation depth must be finite
+address	mod_link	parse	"1e3"	1.0
+address	mod_link	parse	"  0.25  "	0.25
+address	mod_link	parse	"12 bit"	ERR Invalid modulation depth '12 bit' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"4:1"	ERR Invalid modulation depth '4:1' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"2.5:1"	ERR Invalid modulation depth '2.5:1' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"120"	1.0
+address	mod_link	parse	"120bpm"	ERR Invalid modulation depth '120bpm' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"x2"	ERR Invalid modulation depth 'x2' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"1/2"	ERR Invalid modulation depth '1/2' (use -100%..+100% or -1..+1)
+address	mod_link	parse	"16"	0.16
+address	mod_link	parse	"-1"	-1.0
+address	mod_link	parse	"-100%"	-1.0
+address	mod_link	parse	"+100%"	1.0
+address	mod_link	parse	"+0%"	0.0
+address	mod_link	nudge	-1.0 -1 fine	-1.0
+address	mod_link	nudge	-1.0 -1 coarse	-1.0
+address	mod_link	nudge	-1.0 +1 fine	-0.99
+address	mod_link	nudge	-1.0 +1 coarse	-0.95
+address	mod_link	nudge	1.0 -1 fine	0.99
+address	mod_link	nudge	1.0 -1 coarse	0.95
+address	mod_link	nudge	1.0 +1 fine	1.0
+address	mod_link	nudge	1.0 +1 coarse	1.0
+address	mod_link	nudge	0.0 -1 fine	-0.01
+address	mod_link	nudge	0.0 -1 coarse	-0.05
+address	mod_link	nudge	0.0 +1 fine	0.01
+address	mod_link	nudge	0.0 +1 coarse	0.05
+address	mod_link	nudge	-0.5 -1 fine	-0.51
+address	mod_link	nudge	-0.5 -1 coarse	-0.55
+address	mod_link	nudge	-0.5 +1 fine	-0.49
+address	mod_link	nudge	-0.5 +1 coarse	-0.45
