@@ -387,3 +387,42 @@ fn compile(graph: &Graph) -> CompiledGraph {
         column_layout,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::control::InstrumentParam;
+    use crate::instrument::{Cable, InPort, Instrument, LoFiModule, Module, ModuleKind};
+    use cadence_notation::name;
+
+    #[test]
+    fn a_compiled_cable_carries_the_amount_its_cable_was_last_given() {
+        // A crusher is cabled after the synth's amplifier at three quarters.
+        let mut rack = Instrument::default_synth();
+        let cable = rack
+            .change_zone(z!(1), |zone| {
+                let graph = zone.graph_mut();
+                let crusher = graph.next_module_id().unwrap();
+                let crush = ModuleKind::LoFi(LoFiModule::default());
+                assert_eq!(
+                    graph.add_module(Module::new(crusher, name!("Crunch"), crush)),
+                    Ok(())
+                );
+                let cable = graph.next_cable_id().unwrap();
+                assert_eq!(
+                    graph.add_cable(Cable::new(cable, m!(3), crusher, InPort::In, 0.75)),
+                    Ok(())
+                );
+                cable
+            })
+            .unwrap();
+        let compiled = |rack: &Instrument| {
+            let graph = rack.zone(z!(1)).unwrap().graph().compile();
+            graph.cables[graph.cable_index_for_id(cable).unwrap()].amount
+        };
+        assert_eq!(compiled(&rack), 0.75);
+
+        let amount = InstrumentParam::Cable { zone: z!(1), cable };
+        assert_eq!(rack.set_param(amount, 1.25), Ok(()));
+        assert_eq!(compiled(&rack), 1.25);
+    }
+}

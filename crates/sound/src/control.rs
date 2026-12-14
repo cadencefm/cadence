@@ -608,3 +608,236 @@ pub fn ramp_normalized(a: f32, b: f32, frac: f32) -> f32 {
     let a = cadence_dsp::math::sanitize_unit(a);
     (a + (cadence_dsp::math::sanitize_unit(b) - a) * frac).clamp(0.0, 1.0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::instrument::{
+        Cable, FilterModule, InPort, LoFiModule, ModuleKind, OutModule, PanelPin, PartName,
+        SamplerModule, VcoModule,
+    };
+    use cadence_id::id;
+    use cadence_notation::name;
+
+    const FIRST: ZoneId = id!(ZoneId(1));
+    const SECOND: ZoneId = id!(ZoneId(2));
+    const OSC: ModuleId = id!(ModuleId(1));
+    const FILTER_A: ModuleId = id!(ModuleId(2));
+    /// The filter each zone has under a name of its own.
+    const OWN_FILTER: ModuleId = id!(ModuleId(3));
+    const OUT: ModuleId = id!(ModuleId(4));
+    const CRUSHER: ModuleId = id!(ModuleId(5));
+    const SAMPLER: ModuleId = id!(ModuleId(6));
+    const INTO_FILTER: CableId = id!(CableId(1));
+    const INTO_OUT: CableId = id!(CableId(2));
+
+    /// An oscillator through "Filter A" to the output, beside a second filter under
+    /// `own_filter`, and with `more` after them.
+    fn zone(name: PartName, own_filter: PartName, more: Vec<Module>) -> Zone {
+        let filter = || ModuleKind::Filter(FilterModule::default());
+        let mut modules = vec![
+            Module::new(OSC, name!("Osc A"), ModuleKind::Vco(VcoModule::default())),
+            Module::new(FILTER_A, name!("Filter A"), filter()),
+            Module::new(OWN_FILTER, own_filter, filter()),
+            Module::new(OUT, name!("Out"), ModuleKind::Out(OutModule::default())),
+        ];
+        modules.extend(more);
+        let cables = vec![
+            Cable::new(INTO_FILTER, OSC, FILTER_A, InPort::In, 1.0),
+            Cable::new(INTO_OUT, FILTER_A, OUT, InPort::In, 1.0),
+        ];
+        Zone::new(name, Graph::new(modules, cables).unwrap())
+    }
+
+    /// Two zones with an oscillator, a "Filter A" and the same two cables each. The
+    /// first has "Filter B" beside them, a crusher and a sampler; the second has
+    /// "Filter C". Nothing is on the panel.
+    fn two_zones() -> Instrument {
+        let more = vec![
+            Module::new(
+                CRUSHER,
+                name!("LoFi"),
+                ModuleKind::LoFi(LoFiModule::default()),
+            ),
+            Module::new(
+                SAMPLER,
+                name!("Samp"),
+                ModuleKind::Sampler(SamplerModule::default()),
+            ),
+        ];
+        Instrument::new(
+            None,
+            vec![
+                (FIRST, zone(name!("Zone 1"), name!("Filter B"), more)),
+                (SECOND, zone(name!("Zone 2"), name!("Filter C"), Vec::new())),
+            ],
+        )
+        .unwrap()
+    }
+
+    /// [`two_zones`] with two pins on the panel: "Cutoff" on the cutoff of the first
+    /// zone's "Filter B", and "LoopPin" on how its sampler loops, which no sounding
+    /// voice takes up.
+    fn pinned() -> Instrument {
+        let mut rack = two_zones();
+        let pins = vec![
+            PanelPin::module(
+                FIRST,
+                OWN_FILTER,
+                ModuleParam::Cutoff,
+                Some(name!("Cutoff")),
+            ),
+            PanelPin::module(
+                FIRST,
+                SAMPLER,
+                ModuleParam::LoopMode,
+                Some(name!("LoopPin")),
+            ),
+        ];
+        assert_eq!(rack.set_pins(pins), Ok(Vec::new()));
+        rack
+    }
+
+    fn of_module(
+        zone: ZoneId,
+        module: ModuleId,
+        param: ModuleParam,
+    ) -> Result<Control, ControlResolveError> {
+        Ok(InstrumentParam::Module {
+            zone,
+            module,
+            param,
+        }
+        .into())
+    }
+
+    fn of_rack(param: RackParam) -> Result<Control, ControlResolveError> {
+        Ok(InstrumentParam::Rack { param }.into())
+    }
+
+    fn of_cable(zone: ZoneId, cable: CableId) -> Result<Control, ControlResolveError> {
+        Ok(InstrumentParam::Cable { zone, cable }.into())
+    }
+
+    fn ambiguous<const N: usize>(listed: [&str; N]) -> Result<Control, ControlResolveError> {
+        Err(ControlResolveError::Ambiguous(
+            listed.map(String::from).to_vec(),
+        ))
+    }
+
+    #[test]
+    fn a_name_is_first_the_label_of_a_pin_on_the_panel() {
+        // Four filters have a cutoff and so has the rack: the pin is the one meant.
+        let rack = pinned();
+        let pin = of_module(FIRST, OWN_FILTER, ModuleParam::Cutoff);
+        assert_eq!(rack.note_control("cutoff"), pin);
+        assert_eq!(rack.note_control("CUTOFF"), pin);
+        assert_eq!(
+            two_zones().note_control("cutoff"),
+            of_rack(RackParam::Cutoff)
+        );
+    }
+
+    #[test]
+    fn a_pin_on_what_no_sounding_voice_takes_up_is_no_name_for_a_notes_control() {
+        assert_eq!(
+            pinned().note_control("LoopPin"),
+            Err(ControlResolveError::NotFound)
+        );
+    }
+
+    #[test]
+    fn a_name_the_rack_has_for_a_parameter_of_its_own_is_that_parameter() {
+        // The filters have a resonance and the output a gain as well.
+        let rack = pinned();
+        assert_eq!(
+            rack.note_control("resonance"),
+            of_rack(RackParam::Resonance)
+        );
+        assert_eq!(rack.note_control("gain"), of_rack(RackParam::Gain));
+    }
+
+    #[test]
+    fn a_parameter_one_module_alone_has_goes_by_its_bare_name() {
+        assert_eq!(
+            pinned().note_control("bits"),
+            of_module(FIRST, CRUSHER, ModuleParam::Bits)
+        );
+    }
+
+    #[test]
+    fn a_parameter_several_modules_have_is_ambiguous_and_each_is_listed() {
+        assert_eq!(
+            pinned().note_control("drive"),
+            ambiguous([
+                "z1.Filter A.drive",
+                "z1.Filter B.drive",
+                "z2.Filter A.drive",
+                "z2.Filter C.drive",
+            ])
+        );
+    }
+
+    #[test]
+    fn a_module_and_a_parameter_name_a_control_of_the_one_module_so_called() {
+        // The pin on the bare name does not stand in the way of the path.
+        let rack = pinned();
+        assert_eq!(
+            rack.note_control("Filter B.cutoff"),
+            of_module(FIRST, OWN_FILTER, ModuleParam::Cutoff)
+        );
+        assert_eq!(
+            rack.note_control("Filter C.drive"),
+            of_module(SECOND, OWN_FILTER, ModuleParam::Drive)
+        );
+    }
+
+    #[test]
+    fn a_module_name_two_zones_share_is_ambiguous_until_the_zone_is_named() {
+        let rack = pinned();
+        assert_eq!(
+            rack.note_control("Osc A.detune"),
+            ambiguous(["z1.Osc A.unison_detune", "z2.Osc A.unison_detune"])
+        );
+        assert_eq!(
+            rack.note_control("z2.Osc A.detune"),
+            of_module(SECOND, OSC, ModuleParam::UnisonDetune)
+        );
+        for zone in [FIRST, SECOND] {
+            assert_eq!(
+                rack.note_control(&format!("z{zone}.Filter A.cutoff")),
+                of_module(zone, FILTER_A, ModuleParam::Cutoff)
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_to_what_no_sounding_voice_takes_up_and_a_name_of_nothing_are_not_found() {
+        let rack = pinned();
+        for name in ["Samp.loop", "no_such_target", "   "] {
+            assert_eq!(
+                rack.note_control(name),
+                Err(ControlResolveError::NotFound),
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cable_goes_by_its_number_alone_where_there_is_one_zone() {
+        let synth = Instrument::default_synth();
+        let (zone, first) = synth.first();
+        let cable = first.graph().cables()[0].id;
+        assert_eq!(
+            synth.note_control(&format!("c{cable}")),
+            of_cable(zone, cable)
+        );
+    }
+
+    #[test]
+    fn a_cable_number_two_zones_have_is_ambiguous_until_the_zone_is_named() {
+        let rack = pinned();
+        assert_eq!(rack.note_control("c1"), ambiguous(["z1.c1", "z2.c1"]));
+        assert_eq!(rack.note_control("z1.c1"), of_cable(FIRST, INTO_FILTER));
+    }
+}

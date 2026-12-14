@@ -194,6 +194,32 @@ mod tests {
     }
 
     #[test]
+    fn every_note_is_spelled_as_a_degree_that_sounds_it_in_any_scale_from_any_root() {
+        let scales: [&[i8]; 5] = [
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            &[0, 2, 4, 5, 7, 9, 11],
+            &[0, 2, 3, 5, 7, 8, 10],
+            &[0, 3, 5, 7, 10],
+            // A scale of its root alone: every other note is the root raised or lowered.
+            &[0],
+        ];
+        for semitones in scales {
+            let scale = Scale::new(semitones).unwrap();
+            for root in [0, 36, 42, 60, 62, 127] {
+                let key = key(root, scale);
+                for number in 0..=127 {
+                    let spelled = key.spell(note(number));
+                    assert_eq!(
+                        key.note(spelled.into()),
+                        note(number),
+                        "{number} from {root} in {semitones:?} is spelled {spelled:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn transposing_respells_a_degree_and_leaves_a_fixed_note() {
         let c_major = key(60, Scale::MAJOR);
         let up = |semitones| c_major.transposed(Pitch::degree(1), semitones);
