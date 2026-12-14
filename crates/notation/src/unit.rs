@@ -5,7 +5,7 @@
 //! [`Spec`](crate::spec::Spec) that holds it does.
 
 use crate::choice::{normalize_choice_token, ChoiceEnum};
-use crate::note::{note_name, parse_root_midi};
+use crate::note::{MidiNote, Spelling as NoteSpelling};
 use crate::spec::{entry_index, Refusal, Sequence, Span};
 use cadence_dsp::gain::MAX_CHANNEL_GAIN_CEILING_DB;
 use cadence_dsp::lofi::LOFI_BYPASS_BITS;
@@ -565,27 +565,29 @@ impl Unit for Octaves {
 pub struct Note;
 
 impl Note {
-    fn number(value: f32, span: Span) -> u8 {
-        span.clamp(value.round()).clamp(0.0, 127.0) as u8
+    fn note(value: f32, span: Span) -> MidiNote {
+        MidiNote::nearest(span.clamp(value.round()) as i32)
     }
 }
 
 impl Unit for Note {
     fn write(&self, value: f32, span: Span) -> String {
-        let number = Self::number(value, span);
-        format!("{} ({number})", note_name(number))
+        let note = Self::note(value, span);
+        format!("{} ({})", note.name(NoteSpelling::Common), note.get())
     }
 
     fn write_short(&self, value: f32, span: Span) -> String {
-        note_name(Self::number(value, span))
+        Self::note(value, span)
+            .name(NoteSpelling::Common)
+            .to_owned()
     }
 
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
         if let Ok(number) = text.parse::<u8>() {
             return Ok(f32::from(number));
         }
-        parse_root_midi(text)
-            .map(f32::from)
+        MidiNote::parse_in_octave(text, 4)
+            .map(|note| f32::from(note.get()))
             .ok_or(Refusal::Unreadable)
     }
 

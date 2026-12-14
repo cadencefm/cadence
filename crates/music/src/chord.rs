@@ -1,8 +1,8 @@
 //! Chords: triads and their transformations, chord qualities, and naming a set of notes.
-use crate::pitch::pitch_class_name_in_key;
-use cadence_notation::note::pitch_class_name;
 
-/// Consonant triad quality for Neo-Riemannian Tonnetz transformations.
+use cadence_notation::note::{MidiNote, PitchClass, Spelling};
+
+/// Whether a triad's third is major or minor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TriadQuality {
     Major,
@@ -10,36 +10,46 @@ pub enum TriadQuality {
 }
 
 impl TriadQuality {
-    #[inline]
-    pub const fn third_interval(self) -> u8 {
+    /// Semitones from the root to the third.
+    pub const fn third(self) -> i32 {
         match self {
             Self::Major => 4,
             Self::Minor => 3,
         }
     }
 
-    #[inline]
     pub const fn suffix(self) -> &'static str {
         match self {
             Self::Major => "",
             Self::Minor => "m",
         }
     }
+
+    const fn other(self) -> Self {
+        match self {
+            Self::Major => Self::Minor,
+            Self::Minor => Self::Major,
+        }
+    }
 }
 
-/// Atomic Neo-Riemannian Tonnetz involution (`P`, `L`, `R`).
+/// One of the three moves between triads that keep two notes and move the third by a
+/// step. Each undoes itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NeoRiemannianOp {
-    /// Parallel: preserves root & 5th, moves 3rd by ±1 semitone (`C <-> Cm`).
+    /// Parallel: the root and fifth stay and the third moves a semitone (`C <-> Cm`).
     Parallel,
-    /// Leittonwechsel (Leading-Tone Exchange): preserves minor 3rd, moves remaining voice by ±1 semitone (`C <-> Em`).
+    /// Leading-tone exchange: the minor third stays and the other note moves a semitone
+    /// (`C <-> Em`).
     Leittonwechsel,
-    /// Relative: preserves major 3rd, moves remaining voice by ±2 semitones (`C <-> Am`).
+    /// Relative: the major third stays and the other note moves a whole tone
+    /// (`C <-> Am`).
     Relative,
 }
 
 impl NeoRiemannianOp {
-    #[inline]
+    pub const ALL: [Self; 3] = [Self::Parallel, Self::Leittonwechsel, Self::Relative];
+
     pub const fn short_label(self) -> &'static str {
         match self {
             Self::Parallel => "P",
@@ -49,264 +59,216 @@ impl NeoRiemannianOp {
     }
 }
 
-/// Pitch-class Major or Minor triad (`root_pc ∈ 0..12`) supporting exact Neo-Riemannian
-/// `P`, `L`, `R` involutions and parsimonious voice-leading.
+/// A set of pitch classes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Classes(u16);
+
+impl Classes {
+    const NONE: Self = Self(0);
+
+    const fn with(self, class: PitchClass) -> Self {
+        Self(self.0 | 1 << class.get())
+    }
+
+    /// The classes so many semitones above a root, which is its own 0.
+    const fn above_root(semitones: &[i32]) -> Self {
+        let mut classes = Self::NONE;
+        let mut at = 0;
+        while at < semitones.len() {
+            classes = classes.with(PitchClass::new(semitones[at]));
+            at += 1;
+        }
+        classes
+    }
+
+    fn of(notes: &[MidiNote]) -> Self {
+        let classes = notes.iter().map(|note| note.class());
+        classes.fold(Self::NONE, Self::with)
+    }
+
+    const fn count(self) -> u32 {
+        self.0.count_ones()
+    }
+
+    const fn has(self, class: PitchClass) -> bool {
+        self.0 & (1 << class.get()) != 0
+    }
+
+    const fn has_all(self, others: Self) -> bool {
+        self.0 & others.0 == others.0
+    }
+
+    /// The same classes counted from a root instead of from C.
+    const fn seen_from(self, root: PitchClass) -> Self {
+        let root = root.get() as u32;
+        Self((self.0 >> root | self.0 << (12 - root)) & 0xFFF)
+    }
+}
+
+/// A major or minor triad on a root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Triad {
-    pub root_pc: u8,
+    pub root: PitchClass,
     pub quality: TriadQuality,
 }
 
 impl Triad {
-    #[inline]
-    pub const fn new(root_pc: u8, quality: TriadQuality) -> Self {
-        Self {
-            root_pc: root_pc % 12,
-            quality,
-        }
+    pub const fn major(root: PitchClass) -> Self {
+        let quality = TriadQuality::Major;
+        Self { root, quality }
     }
 
-    #[inline]
-    pub const fn major(root_pc: u8) -> Self {
-        Self::new(root_pc, TriadQuality::Major)
+    pub const fn minor(root: PitchClass) -> Self {
+        let quality = TriadQuality::Minor;
+        Self { root, quality }
     }
 
-    #[inline]
-    pub const fn minor(root_pc: u8) -> Self {
-        Self::new(root_pc, TriadQuality::Minor)
-    }
-
-    #[inline]
-    pub const fn pitch_classes(self) -> [u8; 3] {
-        let r = self.root_pc % 12;
-        [r, (r + self.quality.third_interval()) % 12, (r + 7) % 12]
-    }
-
-    #[inline]
-    pub const fn pitch_class_mask(self) -> u16 {
-        let [a, b, c] = self.pitch_classes();
-        (1_u16 << a) | (1_u16 << b) | (1_u16 << c)
-    }
-
-    #[inline]
-    pub const fn parallel(self) -> Self {
-        let r = self.root_pc % 12;
-        match self.quality {
-            TriadQuality::Major => Self::minor(r),
-            TriadQuality::Minor => Self::major(r),
-        }
-    }
-
-    #[inline]
-    pub const fn leittonwechsel(self) -> Self {
-        let r = self.root_pc % 12;
-        match self.quality {
-            TriadQuality::Major => Self::minor((r + 4) % 12),
-            TriadQuality::Minor => Self::major((r + 8) % 12),
-        }
-    }
-
-    #[inline]
-    pub const fn relative(self) -> Self {
-        let r = self.root_pc % 12;
-        match self.quality {
-            TriadQuality::Major => Self::minor((r + 9) % 12),
-            TriadQuality::Minor => Self::major((r + 3) % 12),
-        }
-    }
-
-    #[inline]
-    pub const fn transform(self, op: NeoRiemannianOp) -> Self {
-        match op {
-            NeoRiemannianOp::Parallel => self.parallel(),
-            NeoRiemannianOp::Leittonwechsel => self.leittonwechsel(),
-            NeoRiemannianOp::Relative => self.relative(),
-        }
-    }
-
-    #[inline]
-    pub const fn voice_motion(self, op: NeoRiemannianOp) -> (u8, i8) {
-        let r = self.root_pc % 12;
-        match (self.quality, op) {
-            (TriadQuality::Major, NeoRiemannianOp::Parallel) => ((r + 4) % 12, -1),
-            (TriadQuality::Minor, NeoRiemannianOp::Parallel) => ((r + 3) % 12, 1),
-            (TriadQuality::Major, NeoRiemannianOp::Leittonwechsel) => (r, -1),
-            (TriadQuality::Minor, NeoRiemannianOp::Leittonwechsel) => ((r + 7) % 12, 1),
-            (TriadQuality::Major, NeoRiemannianOp::Relative) => ((r + 7) % 12, 2),
-            (TriadQuality::Minor, NeoRiemannianOp::Relative) => (r, -2),
-        }
-    }
-
-    #[inline]
-    pub fn to_midi(self, octave: i8) -> [u8; 3] {
-        let base = (i16::from(octave) + 1) * 12 + i16::from(self.root_pc % 12);
-        let third = base + i16::from(self.quality.third_interval());
-        let fifth = base + 7;
+    /// Its root, third and fifth.
+    pub const fn classes(self) -> [PitchClass; 3] {
         [
-            base.clamp(0, 127) as u8,
-            third.clamp(0, 127) as u8,
-            fifth.clamp(0, 127) as u8,
+            self.root,
+            self.root.up(self.quality.third()),
+            self.root.up(7),
         ]
     }
 
-    pub fn from_midi_notes(notes: &[u8]) -> Option<Self> {
-        let mask = pitch_class_mask(notes);
-        if mask.count_ones() != 3 {
-            return None;
-        }
-        for root in 0..12_u8 {
-            let maj = Self::major(root);
-            if maj.pitch_class_mask() == mask {
-                return Some(maj);
-            }
-            let min = Self::minor(root);
-            if min.pitch_class_mask() == mask {
-                return Some(min);
-            }
-        }
-        None
+    const fn sounding(self) -> Classes {
+        let [root, third, fifth] = self.classes();
+        Classes::NONE.with(root).with(third).with(fifth)
     }
 
-    pub fn label(self) -> String {
-        format!(
-            "{}{}",
-            pitch_class_name(self.root_pc),
-            self.quality.suffix()
-        )
-    }
-}
-
-/// Apply a parsimonious Neo-Riemannian `P`/`L`/`R` transformation directly to a MIDI voicing.
-pub fn transform_midi_triad(notes: &[u8], op: NeoRiemannianOp) -> Option<Vec<u8>> {
-    let triad = Triad::from_midi_notes(notes)?;
-    let (moving_pc, delta) = triad.voice_motion(op);
-    let transformed: Vec<u8> = notes
-        .iter()
-        .map(|&m| {
-            if m % 12 == moving_pc {
-                (i16::from(m) + i16::from(delta)).clamp(0, 127) as u8
-            } else {
-                m.min(127)
-            }
-        })
-        .collect();
-    Some(transformed)
-}
-
-/// Apply a Neo-Riemannian `P`/`L`/`R` transformation across single pitches, consonant triads,
-/// dyads, and 4+ note extended chords (`7th`, `9th`, `11th`, `13th`, `add9`, `6th`).
-pub fn transform_midi_chord_plr(notes: &[u8], op: NeoRiemannianOp) -> Option<Vec<u8>> {
-    if notes.is_empty() {
-        return None;
-    }
-
-    let mut sorted: Vec<u8> = notes.iter().map(|&m| m.min(127)).collect();
-    sorted.sort_unstable();
-    sorted.dedup();
-
-    if let Some(mut out) = transform_midi_triad(&sorted, op) {
-        out.sort_unstable();
-        out.dedup();
-        return Some(out);
-    }
-
-    let mask = pitch_class_mask(&sorted);
-    let bass = sorted[0];
-
-    if mask.count_ones() == 1 {
-        let root_midi = if bass > 118 { bass - 12 } else { bass };
-        let seed = [root_midi, root_midi + 4, root_midi + 7];
-        let mut out = transform_midi_triad(&seed, op)?;
-        out.sort_unstable();
-        out.dedup();
-        return Some(out);
-    }
-
-    let core_triad = analyze_chord(&sorted)
-        .and_then(ChordAnalysis::as_triad)
-        .or_else(|| {
-            for offset in 0..12_u8 {
-                let cand = (bass % 12 + offset) % 12;
-                let maj = Triad::major(cand);
-                if (mask & maj.pitch_class_mask()) == maj.pitch_class_mask() {
-                    return Some(maj);
-                }
-                let min = Triad::minor(cand);
-                if (mask & min.pitch_class_mask()) == min.pitch_class_mask() {
-                    return Some(min);
-                }
-            }
-            None
-        });
-
-    if let Some(triad) = core_triad {
-        let (moving_pc, delta) = triad.voice_motion(op);
-        if sorted.iter().any(|&m| m % 12 == moving_pc) {
-            let mut out: Vec<u8> = sorted
-                .iter()
-                .map(|&m| {
-                    if m % 12 == moving_pc {
-                        (i16::from(m) + i16::from(delta)).clamp(0, 127) as u8
-                    } else {
-                        m
-                    }
-                })
-                .collect();
-            out.sort_unstable();
-            out.dedup();
-            return Some(out);
-        }
-
-        let root_anchor = sorted
-            .iter()
-            .copied()
-            .find(|&m| m % 12 == triad.root_pc)
-            .unwrap_or(bass);
-        let root_midi = if root_anchor > 118 {
-            root_anchor - 12
-        } else {
-            root_anchor
+    /// The triad a move leads to.
+    pub const fn transform(self, op: NeoRiemannianOp) -> Self {
+        let up = match (op, self.quality) {
+            (NeoRiemannianOp::Parallel, _) => 0,
+            (NeoRiemannianOp::Leittonwechsel, TriadQuality::Major) => 4,
+            (NeoRiemannianOp::Leittonwechsel, TriadQuality::Minor) => 8,
+            (NeoRiemannianOp::Relative, TriadQuality::Major) => 9,
+            (NeoRiemannianOp::Relative, TriadQuality::Minor) => 3,
         };
-        let next_triad = triad.transform(op);
-        let triad_pcs = triad.pitch_classes();
-        let mut out: Vec<u8> = sorted
-            .into_iter()
-            .filter(|&m| !triad_pcs.contains(&(m % 12)))
-            .collect();
-        out.push(root_midi);
-        out.push(
-            (i16::from(root_midi) + i16::from(next_triad.quality.third_interval())).clamp(0, 127)
-                as u8,
-        );
-        out.push((i16::from(root_midi) + 7).clamp(0, 127) as u8);
-        out.sort_unstable();
-        out.dedup();
-        return Some(out);
+        Self {
+            root: self.root.up(up),
+            quality: self.quality.other(),
+        }
     }
 
-    let root_midi = if bass > 118 { bass - 12 } else { bass };
-    let base_quality = if (mask & (1_u16 << ((bass + 3) % 12))) != 0 {
+    /// The one note a move moves, and by how many semitones.
+    pub const fn voice_motion(self, op: NeoRiemannianOp) -> (PitchClass, i32) {
+        let (up, by) = match (self.quality, op) {
+            (TriadQuality::Major, NeoRiemannianOp::Parallel) => (4, -1),
+            (TriadQuality::Minor, NeoRiemannianOp::Parallel) => (3, 1),
+            (TriadQuality::Major, NeoRiemannianOp::Leittonwechsel) => (0, -1),
+            (TriadQuality::Minor, NeoRiemannianOp::Leittonwechsel) => (7, 1),
+            (TriadQuality::Major, NeoRiemannianOp::Relative) => (7, 2),
+            (TriadQuality::Minor, NeoRiemannianOp::Relative) => (0, -2),
+        };
+        (self.root.up(up), by)
+    }
+
+    /// The triad in close position with its root in an octave.
+    pub const fn notes(self, octave: i8) -> [MidiNote; 3] {
+        let root = (octave as i32 + 1) * 12 + self.root.get() as i32;
+        [
+            MidiNote::nearest(root),
+            MidiNote::nearest(root + self.quality.third()),
+            MidiNote::nearest(root + 7),
+        ]
+    }
+
+    /// The triad these notes sound, in any octaves and any order, if they sound one.
+    pub fn of(notes: &[MidiNote]) -> Option<Self> {
+        let sounding = Classes::of(notes);
+        let roots = (0..12).map(PitchClass::new);
+        let mut triads = roots.flat_map(|root| [Self::major(root), Self::minor(root)]);
+        triads.find(|triad| triad.sounding() == sounding)
+    }
+
+    pub fn name(self, spelling: Spelling) -> String {
+        format!("{}{}", self.root.name(spelling), self.quality.suffix())
+    }
+}
+
+/// A root with room for a triad above it: an octave down from the very top.
+const fn seated(root: MidiNote) -> MidiNote {
+    if root.get() > 118 {
+        root.up(-12)
+    } else {
+        root
+    }
+}
+
+fn tidy(mut notes: Vec<MidiNote>) -> Vec<MidiNote> {
+    notes.sort_unstable();
+    notes.dedup();
+    notes
+}
+
+/// A voicing of a triad taken through a move: the one note that moves does, in every
+/// octave it is sounded, and the rest stay where they are.
+pub fn transform_triad(notes: &[MidiNote], op: NeoRiemannianOp) -> Option<Vec<MidiNote>> {
+    let (moving, by) = Triad::of(notes)?.voice_motion(op);
+    Some(transform_voice(notes, moving, by))
+}
+
+/// These notes with every one of a pitch class moved by so many semitones.
+fn transform_voice(notes: &[MidiNote], moving: PitchClass, by: i32) -> Vec<MidiNote> {
+    let moved = |&note: &MidiNote| {
+        if note.class() == moving {
+            note.up(by)
+        } else {
+            note
+        }
+    };
+    notes.iter().map(moved).collect()
+}
+
+/// Any notes taken through a move. A triad moves as one. One note is the root of a
+/// major triad. A larger chord moves the triad at its core and keeps what it adds. Two
+/// notes are a triad on the lower, minor if the other is its minor third.
+pub fn transform_chord(notes: &[MidiNote], op: NeoRiemannianOp) -> Option<Vec<MidiNote>> {
+    let sounded = tidy(notes.to_vec());
+    let bass = *sounded.first()?;
+    if let Some(moved) = transform_triad(&sounded, op) {
+        return Some(tidy(moved));
+    }
+    let close =
+        |root: MidiNote, quality: TriadQuality| [root, root.up(quality.third()), root.up(7)];
+    let classes = Classes::of(&sounded);
+    if classes.count() == 1 {
+        return transform_triad(&close(seated(bass), TriadQuality::Major), op).map(tidy);
+    }
+
+    let core = Chord::of(&sounded).and_then(Chord::as_triad).or_else(|| {
+        let roots = (0..12).map(|up| bass.class().up(up));
+        let mut triads = roots.flat_map(|root| [Triad::major(root), Triad::minor(root)]);
+        triads.find(|triad| classes.has_all(triad.sounding()))
+    });
+    if let Some(triad) = core {
+        let (moving, by) = triad.voice_motion(op);
+        if classes.has(moving) {
+            let moved = transform_voice(&sounded, moving, by);
+            return Some(tidy(moved));
+        }
+        let root = sounded.iter().find(|note| note.class() == triad.root);
+        let root = seated(root.copied().unwrap_or(bass));
+        let held = triad.classes();
+        let added = sounded.iter().filter(|note| !held.contains(&note.class()));
+        let moved = close(root, triad.transform(op).quality);
+        return Some(tidy(added.copied().chain(moved).collect()));
+    }
+
+    let root = seated(bass);
+    let quality = if classes.has(bass.class().up(3)) {
         TriadQuality::Minor
     } else {
         TriadQuality::Major
     };
-    let seed = [
-        root_midi,
-        root_midi + base_quality.third_interval(),
-        root_midi + 7,
-    ];
-    let mut out = transform_midi_triad(&seed, op)?;
-    for &m in &sorted {
-        if m >= root_midi.saturating_add(10) {
-            out.push(m);
-        }
-    }
-    out.sort_unstable();
-    out.dedup();
-    Some(out)
+    let moved = transform_triad(&close(root, quality), op)?;
+    let above = sounded.iter().filter(|note| note.get() >= root.get() + 10);
+    Some(tidy(moved.into_iter().chain(above.copied()).collect()))
 }
 
-/// Recognized chord quality returned by [`analyze_chord`].
+/// What kind of chord a set of notes is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChordQuality {
     Single,
@@ -373,7 +335,6 @@ impl ChordQuality {
         }
     }
 
-    #[inline]
     pub const fn triad_quality(self) -> Option<TriadQuality> {
         match self {
             Self::Major
@@ -400,206 +361,325 @@ impl ChordQuality {
     }
 }
 
-/// Structured chord-name analysis produced by [`analyze_chord`].
+/// What a set of notes is as a chord: its root, its kind, and the note in the bass when
+/// that is not the root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ChordAnalysis {
-    pub root_pc: u8,
-    pub bass_pc: Option<u8>,
+pub struct Chord {
+    pub root: PitchClass,
+    pub bass: Option<PitchClass>,
     pub quality: ChordQuality,
 }
 
-impl ChordAnalysis {
-    pub fn name(self) -> String {
-        self.name_in_key(false)
+/// How much less likely a reading is that does not have its root in the bass.
+const INVERSION_PENALTY: u8 = 3;
+
+impl Chord {
+    /// The chord these notes sound, in any octaves, whichever of them is lowest: a
+    /// triad, a power chord, a sixth, seventh, ninth, eleventh or thirteenth, with or
+    /// without its fifth. Of several readings the plainest wins, and one with its root
+    /// in the bass over one without.
+    pub fn of(notes: &[MidiNote]) -> Option<Self> {
+        let bass = notes.iter().min()?.class();
+        let classes = Classes::of(notes);
+        if classes.count() == 1 {
+            return Some(Self {
+                root: bass,
+                bass: None,
+                quality: ChordQuality::Single,
+            });
+        }
+
+        /// Each kind of chord by the classes above its root, and how plain a reading
+        /// it is: the lower the plainer.
+        const TEMPLATES: &[(ChordQuality, Classes, u8)] = &[
+            (ChordQuality::Power, Classes::above_root(&[0, 7]), 0),
+            (ChordQuality::Major, Classes::above_root(&[0, 4, 7]), 0),
+            (ChordQuality::Minor, Classes::above_root(&[0, 3, 7]), 0),
+            (ChordQuality::Diminished, Classes::above_root(&[0, 3, 6]), 1),
+            (ChordQuality::Augmented, Classes::above_root(&[0, 4, 8]), 2),
+            (ChordQuality::Sus4, Classes::above_root(&[0, 5, 7]), 2),
+            (ChordQuality::Sus2, Classes::above_root(&[0, 2, 7]), 3),
+            (ChordQuality::Major7, Classes::above_root(&[0, 4, 7, 11]), 0),
+            (ChordQuality::Minor7, Classes::above_root(&[0, 3, 7, 10]), 0),
+            (
+                ChordQuality::Dominant7,
+                Classes::above_root(&[0, 4, 7, 10]),
+                0,
+            ),
+            (ChordQuality::Dominant7, Classes::above_root(&[0, 4, 10]), 2),
+            (ChordQuality::Major7, Classes::above_root(&[0, 4, 11]), 2),
+            (
+                ChordQuality::HalfDiminished7,
+                Classes::above_root(&[0, 3, 6, 10]),
+                1,
+            ),
+            (
+                ChordQuality::Diminished7,
+                Classes::above_root(&[0, 3, 6, 9]),
+                2,
+            ),
+            (
+                ChordQuality::MinorMajor7,
+                Classes::above_root(&[0, 3, 7, 11]),
+                1,
+            ),
+            (
+                ChordQuality::AugmentedMajor7,
+                Classes::above_root(&[0, 4, 8, 11]),
+                2,
+            ),
+            (ChordQuality::Add9, Classes::above_root(&[0, 2, 4, 7]), 1),
+            (
+                ChordQuality::MinorAdd9,
+                Classes::above_root(&[0, 2, 3, 7]),
+                1,
+            ),
+            (ChordQuality::Major6, Classes::above_root(&[0, 4, 7, 9]), 1),
+            (ChordQuality::Minor6, Classes::above_root(&[0, 3, 7, 9]), 1),
+            (
+                ChordQuality::Major9,
+                Classes::above_root(&[0, 2, 4, 7, 11]),
+                0,
+            ),
+            (
+                ChordQuality::Minor9,
+                Classes::above_root(&[0, 2, 3, 7, 10]),
+                0,
+            ),
+            (
+                ChordQuality::Dominant9,
+                Classes::above_root(&[0, 2, 4, 7, 10]),
+                0,
+            ),
+            (ChordQuality::Major9, Classes::above_root(&[0, 2, 4, 11]), 1),
+            (ChordQuality::Minor9, Classes::above_root(&[0, 2, 3, 10]), 1),
+            (
+                ChordQuality::Dominant9,
+                Classes::above_root(&[0, 2, 4, 10]),
+                1,
+            ),
+            (
+                ChordQuality::Major11,
+                Classes::above_root(&[0, 2, 4, 5, 7, 11]),
+                0,
+            ),
+            (
+                ChordQuality::Minor11,
+                Classes::above_root(&[0, 2, 3, 5, 7, 10]),
+                0,
+            ),
+            (
+                ChordQuality::Dominant11,
+                Classes::above_root(&[0, 2, 4, 5, 7, 10]),
+                0,
+            ),
+            (
+                ChordQuality::Major11,
+                Classes::above_root(&[0, 4, 5, 7, 11]),
+                1,
+            ),
+            (
+                ChordQuality::Minor11,
+                Classes::above_root(&[0, 3, 5, 7, 10]),
+                1,
+            ),
+            (
+                ChordQuality::Dominant11,
+                Classes::above_root(&[0, 2, 5, 7, 10]),
+                1,
+            ),
+            (
+                ChordQuality::Minor11,
+                Classes::above_root(&[0, 2, 3, 5, 10]),
+                1,
+            ),
+            (
+                ChordQuality::Major13,
+                Classes::above_root(&[0, 2, 4, 7, 9, 11]),
+                0,
+            ),
+            (
+                ChordQuality::Minor13,
+                Classes::above_root(&[0, 2, 3, 7, 9, 10]),
+                0,
+            ),
+            (
+                ChordQuality::Dominant13,
+                Classes::above_root(&[0, 2, 4, 7, 9, 10]),
+                0,
+            ),
+            (
+                ChordQuality::Major13,
+                Classes::above_root(&[0, 4, 7, 9, 11]),
+                0,
+            ),
+            (
+                ChordQuality::Minor13,
+                Classes::above_root(&[0, 3, 7, 9, 10]),
+                0,
+            ),
+            (
+                ChordQuality::Dominant13,
+                Classes::above_root(&[0, 4, 7, 9, 10]),
+                0,
+            ),
+            (
+                ChordQuality::Major13,
+                Classes::above_root(&[0, 4, 9, 11]),
+                1,
+            ),
+            (
+                ChordQuality::Dominant13,
+                Classes::above_root(&[0, 4, 9, 10]),
+                1,
+            ),
+            (
+                ChordQuality::Dominant13,
+                Classes::above_root(&[0, 2, 4, 9, 10]),
+                1,
+            ),
+            (
+                ChordQuality::Major13,
+                Classes::above_root(&[0, 2, 4, 9, 11]),
+                1,
+            ),
+            (
+                ChordQuality::Minor13,
+                Classes::above_root(&[0, 2, 3, 9, 10]),
+                1,
+            ),
+        ];
+
+        let mut best: Option<(u8, Self)> = None;
+        for root in (0..12)
+            .map(|up| bass.up(up))
+            .filter(|&root| classes.has(root))
+        {
+            let above = classes.seen_from(root);
+            let inverted = root != bass;
+            for &(quality, template, plainness) in TEMPLATES {
+                let score = plainness + u8::from(inverted) * INVERSION_PENALTY;
+                if above == template && best.is_none_or(|(least, _)| score < least) {
+                    let bass = inverted.then_some(bass);
+                    best = Some((
+                        score,
+                        Self {
+                            root,
+                            bass,
+                            quality,
+                        },
+                    ));
+                }
+            }
+        }
+        best.map(|(_, chord)| chord)
     }
 
-    pub fn name_in_key(self, prefers_flats: bool) -> String {
-        let base = format!(
-            "{}{}",
-            pitch_class_name_in_key(self.root_pc, prefers_flats),
-            self.quality.suffix()
-        );
-        match self.bass_pc {
-            Some(b_pc)
-                if self.quality != ChordQuality::Single && b_pc % 12 != self.root_pc % 12 =>
-            {
-                format!("{base}/{}", pitch_class_name_in_key(b_pc, prefers_flats))
-            }
-            _ => base,
+    /// The chord as it is written: `Cm9`, `G13`, `C/E`.
+    pub fn name(self, spelling: Spelling) -> String {
+        let chord = format!("{}{}", self.root.name(spelling), self.quality.suffix());
+        match self.bass {
+            Some(bass) => format!("{chord}/{}", bass.name(spelling)),
+            None => chord,
         }
     }
 
-    #[inline]
+    /// The major or minor triad at its core, if it has one.
     pub const fn as_triad(self) -> Option<Triad> {
         match self.quality.triad_quality() {
-            Some(q) => Some(Triad::new(self.root_pc, q)),
+            Some(quality) => Some(Triad {
+                root: self.root,
+                quality,
+            }),
             None => None,
         }
     }
 }
 
-const PITCH_CLASS_MASK_ALL: u16 = (1_u16 << 12) - 1;
-const INVERSION_SCORE_PENALTY: u8 = 3;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[inline]
-fn pitch_class_mask(notes: &[u8]) -> u16 {
-    let mut mask = 0_u16;
-    for &m in notes {
-        mask |= 1_u16 << (m % 12);
-    }
-    mask
-}
-
-#[inline]
-const fn interval_mask(intervals: &[u8]) -> u16 {
-    let mut mask = 0_u16;
-    let mut i = 0;
-    while i < intervals.len() {
-        mask |= 1_u16 << (intervals[i] % 12);
-        i += 1;
-    }
-    mask
-}
-
-#[inline]
-const fn rotate_mask_to_root(mask: u16, root_pc: u8) -> u16 {
-    let r = (root_pc % 12) as u32;
-    let low = mask >> r;
-    let high = (mask << (12 - r)) & PITCH_CLASS_MASK_ALL;
-    (low | high) & PITCH_CLASS_MASK_ALL
-}
-
-/// Identify a chord from arbitrary MIDI note numbers (handling inversions, octave doublings,
-/// triads, power chords, 6th/7th/add9/9th/11th/13th chords, shell voicings, and slash-bass notation).
-pub fn analyze_chord(notes: &[u8]) -> Option<ChordAnalysis> {
-    if notes.is_empty() {
-        return None;
-    }
-    let bass_midi = *notes.iter().min()?;
-    let lowest_pc = bass_midi % 12;
-    let mask = pitch_class_mask(notes);
-    let unique_pcs = mask.count_ones();
-    if unique_pcs == 1 {
-        return Some(ChordAnalysis {
-            root_pc: lowest_pc,
-            bass_pc: None,
-            quality: ChordQuality::Single,
-        });
+    fn notes<const N: usize>(numbers: [i32; N]) -> [MidiNote; N] {
+        numbers.map(MidiNote::nearest)
     }
 
-    const TEMPLATES: &[(ChordQuality, u16, u8)] = &[
-        (ChordQuality::Power, interval_mask(&[0, 7]), 0),
-        (ChordQuality::Major, interval_mask(&[0, 4, 7]), 0),
-        (ChordQuality::Minor, interval_mask(&[0, 3, 7]), 0),
-        (ChordQuality::Diminished, interval_mask(&[0, 3, 6]), 1),
-        (ChordQuality::Augmented, interval_mask(&[0, 4, 8]), 2),
-        (ChordQuality::Sus4, interval_mask(&[0, 5, 7]), 2),
-        (ChordQuality::Sus2, interval_mask(&[0, 2, 7]), 3),
-        (ChordQuality::Major7, interval_mask(&[0, 4, 7, 11]), 0),
-        (ChordQuality::Minor7, interval_mask(&[0, 3, 7, 10]), 0),
-        (ChordQuality::Dominant7, interval_mask(&[0, 4, 7, 10]), 0),
-        (ChordQuality::Dominant7, interval_mask(&[0, 4, 10]), 2),
-        (ChordQuality::Major7, interval_mask(&[0, 4, 11]), 2),
-        (
-            ChordQuality::HalfDiminished7,
-            interval_mask(&[0, 3, 6, 10]),
-            1,
-        ),
-        (ChordQuality::Diminished7, interval_mask(&[0, 3, 6, 9]), 2),
-        (ChordQuality::MinorMajor7, interval_mask(&[0, 3, 7, 11]), 1),
-        (
-            ChordQuality::AugmentedMajor7,
-            interval_mask(&[0, 4, 8, 11]),
-            2,
-        ),
-        (ChordQuality::Add9, interval_mask(&[0, 2, 4, 7]), 1),
-        (ChordQuality::MinorAdd9, interval_mask(&[0, 2, 3, 7]), 1),
-        (ChordQuality::Major6, interval_mask(&[0, 4, 7, 9]), 1),
-        (ChordQuality::Minor6, interval_mask(&[0, 3, 7, 9]), 1),
-        (ChordQuality::Major9, interval_mask(&[0, 2, 4, 7, 11]), 0),
-        (ChordQuality::Minor9, interval_mask(&[0, 2, 3, 7, 10]), 0),
-        (ChordQuality::Dominant9, interval_mask(&[0, 2, 4, 7, 10]), 0),
-        (ChordQuality::Major9, interval_mask(&[0, 2, 4, 11]), 1),
-        (ChordQuality::Minor9, interval_mask(&[0, 2, 3, 10]), 1),
-        (ChordQuality::Dominant9, interval_mask(&[0, 2, 4, 10]), 1),
-        (
-            ChordQuality::Major11,
-            interval_mask(&[0, 2, 4, 5, 7, 11]),
-            0,
-        ),
-        (
-            ChordQuality::Minor11,
-            interval_mask(&[0, 2, 3, 5, 7, 10]),
-            0,
-        ),
-        (
-            ChordQuality::Dominant11,
-            interval_mask(&[0, 2, 4, 5, 7, 10]),
-            0,
-        ),
-        (ChordQuality::Major11, interval_mask(&[0, 4, 5, 7, 11]), 1),
-        (ChordQuality::Minor11, interval_mask(&[0, 3, 5, 7, 10]), 1),
-        (
-            ChordQuality::Dominant11,
-            interval_mask(&[0, 2, 5, 7, 10]),
-            1,
-        ),
-        (ChordQuality::Minor11, interval_mask(&[0, 2, 3, 5, 10]), 1),
-        (
-            ChordQuality::Major13,
-            interval_mask(&[0, 2, 4, 7, 9, 11]),
-            0,
-        ),
-        (
-            ChordQuality::Minor13,
-            interval_mask(&[0, 2, 3, 7, 9, 10]),
-            0,
-        ),
-        (
-            ChordQuality::Dominant13,
-            interval_mask(&[0, 2, 4, 7, 9, 10]),
-            0,
-        ),
-        (ChordQuality::Major13, interval_mask(&[0, 4, 7, 9, 11]), 0),
-        (ChordQuality::Minor13, interval_mask(&[0, 3, 7, 9, 10]), 0),
-        (
-            ChordQuality::Dominant13,
-            interval_mask(&[0, 4, 7, 9, 10]),
-            0,
-        ),
-        (ChordQuality::Major13, interval_mask(&[0, 4, 9, 11]), 1),
-        (ChordQuality::Dominant13, interval_mask(&[0, 4, 9, 10]), 1),
-        (
-            ChordQuality::Dominant13,
-            interval_mask(&[0, 2, 4, 9, 10]),
-            1,
-        ),
-        (ChordQuality::Major13, interval_mask(&[0, 2, 4, 9, 11]), 1),
-        (ChordQuality::Minor13, interval_mask(&[0, 2, 3, 9, 10]), 1),
-    ];
+    fn numbers(notes: Vec<MidiNote>) -> Vec<u8> {
+        notes.into_iter().map(MidiNote::get).collect()
+    }
 
-    let mut best: Option<(u8, ChordAnalysis)> = None;
-    for offset in 0..12_u8 {
-        let root_pc = (lowest_pc + offset) % 12;
-        if (mask & (1_u16 << root_pc)) == 0 {
-            continue;
-        }
-        let rel = rotate_mask_to_root(mask, root_pc);
-        for &(quality, tmpl, rank) in TEMPLATES {
-            if rel == tmpl {
-                let is_inverted = root_pc != lowest_pc;
-                let inversion_penalty = u8::from(is_inverted) * INVERSION_SCORE_PENALTY;
-                let score = rank.saturating_add(inversion_penalty);
-                let cand = ChordAnalysis {
-                    root_pc,
-                    bass_pc: is_inverted.then_some(lowest_pc),
-                    quality,
-                };
-                if best.is_none_or(|(best_score, _)| score < best_score) {
-                    best = Some((score, cand));
+    #[test]
+    fn a_set_of_notes_is_named_as_the_plainest_chord_it_sounds() {
+        let name = |chord: &[MidiNote]| Chord::of(chord).map(|chord| chord.name(Spelling::Sharps));
+        assert_eq!(name(&notes([60, 64, 67])).as_deref(), Some("C"));
+        assert_eq!(name(&notes([64, 67, 72])).as_deref(), Some("C/E"));
+        assert_eq!(name(&notes([60, 63, 67, 70, 74])).as_deref(), Some("Cm9"));
+        assert_eq!(name(&notes([62, 65, 69, 72, 76])).as_deref(), Some("Dm9"));
+        assert_eq!(name(&notes([55, 59, 64, 65])).as_deref(), Some("G13"));
+        assert_eq!(name(&notes([60, 72])).as_deref(), Some("C"));
+        assert_eq!(name(&notes([60, 61, 62])), None);
+        assert_eq!(name(&[]), None);
+
+        let d_flat = Chord::of(&notes([61, 65, 68, 72])).unwrap();
+        assert_eq!(d_flat.name(Spelling::Flats), "D♭maj7");
+        assert_eq!(d_flat.name(Spelling::Sharps), "C♯maj7");
+        assert_eq!(d_flat.as_triad(), Some(Triad::major(PitchClass::new(1))));
+        assert_eq!(Chord::of(&notes([60, 67])).unwrap().as_triad(), None);
+    }
+
+    #[test]
+    fn each_move_between_triads_undoes_itself_and_moves_one_voice() {
+        for root in (0..12).map(PitchClass::new) {
+            for triad in [Triad::major(root), Triad::minor(root)] {
+                for op in NeoRiemannianOp::ALL {
+                    let next = triad.transform(op);
+                    assert_eq!(next.transform(op), triad);
+                    let moved = transform_triad(&triad.notes(4), op).unwrap();
+                    assert_eq!(Triad::of(&moved), Some(next));
+                    let kept = moved.iter().zip(triad.notes(4));
+                    assert_eq!(kept.filter(|(moved, was)| *moved == was).count(), 2);
                 }
             }
         }
+        let c = Triad::major(PitchClass::C);
+        assert_eq!(
+            c.transform(NeoRiemannianOp::Parallel)
+                .name(Spelling::Common),
+            "Cm"
+        );
+        assert_eq!(
+            c.transform(NeoRiemannianOp::Leittonwechsel)
+                .name(Spelling::Common),
+            "Em"
+        );
+        assert_eq!(
+            c.transform(NeoRiemannianOp::Relative)
+                .name(Spelling::Common),
+            "Am"
+        );
+        assert_eq!(c.notes(4), notes([60, 64, 67]));
+        assert_eq!(c.classes().map(PitchClass::get), [0, 4, 7]);
+        assert_eq!(Triad::of(&notes([64, 72, 79, 84])), Some(c));
+        assert_eq!(Triad::of(&notes([60, 64])), None);
     }
-    best.map(|(_, analysis)| analysis)
+
+    #[test]
+    fn any_notes_go_through_a_move() {
+        let parallel =
+            |chord: &[MidiNote]| transform_chord(chord, NeoRiemannianOp::Parallel).map(numbers);
+        // One note is the root of a major triad.
+        assert_eq!(parallel(&notes([60])), Some(vec![60, 63, 67]));
+        assert_eq!(parallel(&notes([60, 63, 67])), Some(vec![60, 64, 67]));
+        assert_eq!(parallel(&notes([127])), Some(vec![115, 118, 122]));
+        // A seventh chord moves the triad at its core and keeps its seventh.
+        assert_eq!(
+            parallel(&notes([60, 64, 67, 70])),
+            Some(vec![60, 63, 67, 70])
+        );
+        // Two notes are a triad on the lower: minor if the other is its minor third.
+        assert_eq!(parallel(&notes([60, 63])), Some(vec![60, 64, 67]));
+        assert_eq!(parallel(&notes([60, 62])), Some(vec![60, 63, 67]));
+        assert_eq!(parallel(&notes([60, 62, 74])), Some(vec![60, 63, 67, 74]));
+        assert_eq!(parallel(&[]), None);
+    }
 }

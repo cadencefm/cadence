@@ -16,7 +16,8 @@ use crate::project::{Edit, Project};
 use crate::song;
 use cadence_id::{id, ItemId, LaneId, NodeId, RackId, SectionId};
 use cadence_music::curve::{Point, ValueMode};
-use cadence_music::event::{NoteEvent, NoteGate, Velocity};
+use cadence_music::note::{Note, NoteGate, Tone, Velocity};
+use cadence_music::pitch::Pitch;
 use cadence_music::time::EndRule;
 use cadence_notation::name;
 use cadence_sound::instrument::Instrument;
@@ -77,14 +78,17 @@ fn apply(transform: Transform, main: NodeId, side: NodeId) -> Body {
 /// Nine nodes: a motif that follows a harmony, bass notes made of the same harmony on
 /// the offbeats, a pulse, and the curves that move the pan and the group's level.
 fn material() -> [Edit; 9] {
-    let motif = [1, 3, 5, 8, 7].into_iter().zip(0..).map(|(degree, step)| {
-        let note = NoteEvent::degree(step, degree);
-        note.with_velocity(Velocity::clamped(0.78))
-            .with_gate(NoteGate::clamped(0.68))
+    let motif = (0..).zip([1, 3, 5, 8, 7]).map(|(step, degree)| {
+        let tone = Tone {
+            pitch: Pitch::degree(degree),
+            velocity: Velocity::clamped(0.78),
+            gate: NoteGate::clamped(0.68),
+        };
+        (step, Note::new(tone))
     });
     let motif = Body::Notes {
         length_steps: 5,
-        events: motif.collect(),
+        written: motif.collect(),
     };
     let harmony = [(0, 0.0), (24, -2.0), (32, 2.0), (56, -1.0)];
     let harmony = curve(ValueUnit::Degrees, ValueMode::Hold, 64, &harmony);
@@ -96,13 +100,13 @@ fn material() -> [Edit; 9] {
         velocity: Velocity::clamped(0.84),
         gate: NoteGate::clamped(1.1),
     };
-    let pulse = (0..16).step_by(4).map(|step| {
-        let note = NoteEvent::degree(step, 1);
-        note.with_velocity(Velocity::clamped(0.92))
+    let pulse = Note::new(Tone {
+        velocity: Velocity::clamped(0.92),
+        ..Tone::default()
     });
     let pulse = Body::Notes {
         length_steps: 16,
-        events: pulse.collect(),
+        written: (0..16).step_by(4).map(|step| (step, pulse)).collect(),
     };
     let energy = [(0, 0.65), (64, 0.8), (128, 1.0), (240, 0.75)];
     let energy = curve(ValueUnit::Normalized, ValueMode::Ramp, 256, &energy);

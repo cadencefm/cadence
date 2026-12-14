@@ -4,6 +4,7 @@ use cadence_dsp::sampler_voice::{SampleFrames, SampleLoopMode};
 use cadence_dsp::slice::MAX_SAMPLE_SLICES;
 use cadence_id::{ModuleId, RackId, ZoneId};
 use cadence_notation::name::Name;
+use cadence_notation::note::MidiNote;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -231,7 +232,7 @@ pub const SUPPORTED_SAMPLE_EXTENSIONS: &[&str] =
 
 fn parse_exact_note_token(raw: &str) -> Option<u8> {
     let tok = strip_glued_audio_suffix(raw.trim());
-    cadence_notation::note::parse_scientific_pitch(tok, true)
+    MidiNote::parse(tok).map(MidiNote::get)
 }
 
 fn strip_glued_audio_suffix(tok: &str) -> &str {

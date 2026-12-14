@@ -1,201 +1,216 @@
-//! Pitch arithmetic: scale degrees, stepping within a scale, and note names in a key.
+//! A pitch as a note names it: a degree of whatever scale holds where it sounds, or a
+//! fixed MIDI note.
 
-/// Inclusive bounds on scale degree values (`-127..=128` covers full MIDI `0..=127`
-/// across any `root_midi` and any scale including 12-tone chromatic without clamping).
-pub const MIN_DEGREE: i16 = -127;
-pub const MAX_DEGREE: i16 = 128;
+use crate::scale::Scale;
+use cadence_notation::note::MidiNote;
 
-pub fn pitch_midi(root_midi: u8, scale: &[i8], degree: i16, accidental: i8, semitones: i32) -> u8 {
-    if scale.is_empty() {
-        return 60;
-    }
-    let degree_zero = i32::from(degree) - 1;
-    let scale_length = scale.len() as i32;
-    let octave = degree_zero.div_euclid(scale_length);
-    let offset = i32::from(scale[degree_zero.rem_euclid(scale_length) as usize]);
-    let pitch = i32::from(root_midi) + offset + i32::from(accidental) + octave * 12 + semitones;
-    pitch.clamp(0, 127) as u8
+/// A degree of a scale, raised or lowered by some semitones. Degrees count from 1 at
+/// the root and run on through the octaves either way, so 0 is the note below the root.
+/// The range reaches every MIDI note from any root in any scale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Degree {
+    number: i16,
+    accidental: i8,
 }
 
-pub fn midi_to_degree(
-    root_midi: u8,
-    scale: &[i8],
-    target_midi: u8,
-    transpose_semitones: i32,
-) -> (i16, i8) {
-    if scale.is_empty() {
-        return (1, 0);
-    }
-    let rel = i32::from(target_midi) - i32::from(root_midi) - transpose_semitones;
-    let octave = rel.div_euclid(12);
-    let pc = rel.rem_euclid(12);
-    let scale_len = scale.len() as i32;
+impl Degree {
+    pub const LOWEST: i16 = -127;
+    pub const HIGHEST: i16 = 128;
+    /// The most semitones a degree is raised or lowered by.
+    pub const MOST_ACCIDENTAL: i8 = 6;
+    pub const ROOT: Self = Self {
+        number: 1,
+        accidental: 0,
+    };
 
-    // Pick the nearest unclamped scale tone (checking adjacent octaves for sparse scales),
-    // preferring exact matches (`acc == 0`), then smallest |acc|, then sharps over flats.
-    let mut best_oct_delta = 0i32;
-    let mut best_idx = 0usize;
-    let mut best_acc = i32::MAX;
-    for oct_delta in -1..=1 {
-        for (idx, &s) in scale.iter().enumerate() {
-            let acc = pc - (i32::from(s) + oct_delta * 12);
-            let better =
-                acc.abs() < best_acc.abs() || (acc.abs() == best_acc.abs() && acc > best_acc);
-            if better {
-                best_oct_delta = oct_delta;
-                best_idx = idx;
-                best_acc = acc;
-            }
+    pub const fn new(number: i16, accidental: i8) -> Option<Self> {
+        let in_range = Self::LOWEST <= number && number <= Self::HIGHEST;
+        if in_range && accidental.unsigned_abs() <= Self::MOST_ACCIDENTAL.unsigned_abs() {
+            Some(Self { number, accidental })
+        } else {
+            None
         }
     }
-    let degree = ((octave + best_oct_delta) * scale_len + best_idx as i32 + 1)
-        .clamp(i32::from(MIN_DEGREE), i32::from(MAX_DEGREE)) as i16;
-    let accidental = best_acc.clamp(-6, 6) as i8;
-    (degree, accidental)
-}
 
-/// Authoritative diatonic scale-stepping SPOT: steps `midi` by `degree_delta` scale degrees
-/// in `(root_midi, scale)` and clamps cleanly to `0..=127`.
-///
-/// When `midi` already lies in the scale, advances by exact `degree_delta` scale degrees.
-/// When `midi` is chromatic (between two adjacent scale tones), `+1` resolves to the
-/// immediately higher scale tone and `-1` resolves to the immediately lower scale tone.
-pub fn step_midi_in_scale(midi: u8, degree_delta: i16, root_midi: u8, scale: &[i8]) -> u8 {
-    let clamped_midi = midi.min(127);
-    if degree_delta == 0 {
-        return clamped_midi;
-    }
-    if scale.is_empty() {
-        return (i32::from(clamped_midi) + i32::from(degree_delta)).clamp(0, 127) as u8;
+    /// The degree nearest a number that may be off either end, neither raised nor
+    /// lowered.
+    pub const fn nearest(number: i32) -> Self {
+        Self::ROOT.placed(number.saturating_sub(1))
     }
 
-    let root_pc = i32::from(root_midi % 12);
-    let m = i32::from(clamped_midi);
-    let rel = m - root_pc;
-    let oct = rel.div_euclid(12);
-    let pc = rel.rem_euclid(12);
-    let len = scale.len() as i32;
-
-    let target_idx = if let Some(exact_deg) = scale.iter().position(|&iv| i32::from(iv) == pc) {
-        oct * len + exact_deg as i32 + i32::from(degree_delta)
-    } else {
-        let hi_idx = match scale.iter().position(|&iv| i32::from(iv) > pc) {
-            Some(hi_deg) => oct * len + hi_deg as i32,
-            None => (oct + 1) * len,
+    /// This degree moved to a place in the scale, counted from 0 at the root.
+    const fn placed(self, place: i32) -> Self {
+        let number = place.saturating_add(1);
+        let number = if number < Self::LOWEST as i32 {
+            Self::LOWEST
+        } else if number > Self::HIGHEST as i32 {
+            Self::HIGHEST
+        } else {
+            number as i16
         };
-        let lo_idx = hi_idx - 1;
-        if degree_delta > 0 {
-            lo_idx + i32::from(degree_delta)
-        } else {
-            hi_idx + i32::from(degree_delta)
+        Self {
+            number,
+            accidental: self.accidental,
         }
-    };
+    }
 
-    let out_oct = target_idx.div_euclid(len);
-    let out_deg = target_idx.rem_euclid(len) as usize;
-    let out_midi = out_oct * 12 + root_pc + i32::from(scale[out_deg]);
-    out_midi.clamp(0, 127) as u8
-}
+    pub const fn number(self) -> i16 {
+        self.number
+    }
 
-/// Key-aware enharmonic pitch-class display name (consistent flats `D♭`/`E♭`/`G♭`/`A♭`/`B♭` when
-/// `prefers_flats` is true; consistent sharps `C♯`/`D♯`/`F♯`/`G♯`/`A♯` when `prefers_flats` is false).
-#[inline]
-pub const fn pitch_class_name_in_key(pc: u8, prefers_flats: bool) -> &'static str {
-    const SHARP_NAMES: [&str; 12] = [
-        "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
-    ];
-    const FLAT_NAMES: [&str; 12] = [
-        "C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B",
-    ];
-    if prefers_flats {
-        FLAT_NAMES[(pc % 12) as usize]
-    } else {
-        SHARP_NAMES[(pc % 12) as usize]
+    /// Semitones it is raised by, or lowered by when below zero.
+    pub const fn accidental(self) -> i8 {
+        self.accidental
+    }
+
+    /// Its place in the scale, counted from 0 at the root.
+    pub const fn place(self) -> i32 {
+        self.number as i32 - 1
+    }
+
+    /// The degree so many degrees up, stopping at either end.
+    pub const fn shifted(self, degrees: i32) -> Self {
+        self.placed(self.place().saturating_add(degrees))
     }
 }
 
-/// True when `(root_midi, scale)` belongs to a flat key signature on the circle of fifths
-/// (e.g., `F Major`, `B♭ Major`, `E♭ Major`, `A♭ Major`, `D♭ Major`, `D Minor`, `G Minor`,
-/// `C Minor`, `F Minor`, `B♭ Minor`, `E♭ Minor`, `C Phrygian`, `C Dorian`, etc.), so accidentals
-/// spell enharmonically with flats (`D♭`, `G♭`) instead of sharps (`C♯`, `F♯`).
-pub fn key_prefers_flats(root_midi: u8, scale: &[i8]) -> bool {
-    const MAJOR_FIFTHS: [i8; 12] = [0, -5, 2, -3, 4, -1, 6, 1, -4, 3, -2, 5];
-    let root_pc = root_midi % 12;
-    if matches!(root_pc, 3 | 8 | 10) {
-        return true;
+/// How a note names its pitch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Pitch {
+    /// A degree of the scale. It follows the key, the harmony and transposition.
+    Degree(Degree),
+    /// A fixed MIDI note, as a drum pattern uses. It is never re-pitched: the key, the
+    /// harmony, transposition and range folding leave it as written.
+    Midi(MidiNote),
+}
+
+impl Default for Pitch {
+    fn default() -> Self {
+        Self::Degree(Degree::ROOT)
     }
-    let mut iv_mask = 0_u16;
-    for &iv in scale {
-        iv_mask |= 1_u16 << (i16::from(iv).rem_euclid(12) as u8);
+}
+
+impl From<Degree> for Pitch {
+    fn from(degree: Degree) -> Self {
+        Self::Degree(degree)
     }
-    let has = |semi: u8| (iv_mask & (1_u16 << semi)) != 0;
-    let parent_offset: u8 = if has(3) && !has(4) {
-        if has(1) && has(6) && !has(7) {
-            1 // Locrian -> relative Major +1 semitone
-        } else if has(1) {
-            8 // Phrygian -> relative Major +8 semitones
-        } else if has(9) && !has(8) {
-            10 // Dorian -> relative Major +10 semitones
-        } else {
-            3 // Aeolian / Harmonic / Melodic / Minor Pentatonic / Blues -> +3 semitones
+}
+
+impl From<MidiNote> for Pitch {
+    fn from(note: MidiNote) -> Self {
+        Self::Midi(note)
+    }
+}
+
+impl Pitch {
+    /// The degree nearest a number, neither raised nor lowered.
+    pub const fn degree(number: i16) -> Self {
+        Self::Degree(Degree::nearest(number as i32))
+    }
+
+    /// The pitch so many scale degrees up. A fixed note stays as written.
+    pub const fn shifted(self, degrees: i32) -> Self {
+        match self {
+            Self::Degree(degree) => Self::Degree(degree.shifted(degrees)),
+            Self::Midi(_) => self,
         }
-    } else if has(1) && has(4) {
-        8 // Phrygian Dominant -> flat signature family
-    } else if has(6) && !has(5) {
-        7 // Lydian -> relative Major +7 semitones
-    } else if has(10) && !has(11) {
-        5 // Mixolydian -> relative Major +5 semitones
-    } else {
-        0 // Ionian / Major Pentatonic / Chromatic
-    };
-    let parent_pc = (root_pc + parent_offset) % 12;
-    MAJOR_FIFTHS[parent_pc as usize] < 0
-}
+    }
 
-/// Authoritative sharp-key static display names for all 128 MIDI note numbers (`0..=127`, `C♯`/`D♯`/`F♯`/`G♯`/`A♯`).
-pub const MIDI_NOTE_NAMES_SHARP: [&str; 128] = [
-    "C-1", "C♯-1", "D-1", "D♯-1", "E-1", "F-1", "F♯-1", "G-1", "G♯-1", "A-1", "A♯-1", "B-1", "C0",
-    "C♯0", "D0", "D♯0", "E0", "F0", "F♯0", "G0", "G♯0", "A0", "A♯0", "B0", "C1", "C♯1", "D1",
-    "D♯1", "E1", "F1", "F♯1", "G1", "G♯1", "A1", "A♯1", "B1", "C2", "C♯2", "D2", "D♯2", "E2", "F2",
-    "F♯2", "G2", "G♯2", "A2", "A♯2", "B2", "C3", "C♯3", "D3", "D♯3", "E3", "F3", "F♯3", "G3",
-    "G♯3", "A3", "A♯3", "B3", "C4", "C♯4", "D4", "D♯4", "E4", "F4", "F♯4", "G4", "G♯4", "A4",
-    "A♯4", "B4", "C5", "C♯5", "D5", "D♯5", "E5", "F5", "F♯5", "G5", "G♯5", "A5", "A♯5", "B5", "C6",
-    "C♯6", "D6", "D♯6", "E6", "F6", "F♯6", "G6", "G♯6", "A6", "A♯6", "B6", "C7", "C♯7", "D7",
-    "D♯7", "E7", "F7", "F♯7", "G7", "G♯7", "A7", "A♯7", "B7", "C8", "C♯8", "D8", "D♯8", "E8", "F8",
-    "F♯8", "G8", "G♯8", "A8", "A♯8", "B8", "C9", "C♯9", "D9", "D♯9", "E9", "F9", "F♯9", "G9",
-];
+    /// The pitch so many of its own steps up, as a hand moves it: scale degrees for a
+    /// degree, semitones for a fixed note.
+    pub const fn stepped(self, steps: i32) -> Self {
+        match self {
+            Self::Degree(degree) => Self::Degree(degree.shifted(steps)),
+            Self::Midi(note) => Self::Midi(note.up(steps)),
+        }
+    }
 
-/// Authoritative flat-key static display names for all 128 MIDI note numbers (`0..=127`, `D♭`/`E♭`/`G♭`/`A♭`/`B♭`).
-pub const MIDI_NOTE_NAMES_FLAT: [&str; 128] = [
-    "C-1", "D♭-1", "D-1", "E♭-1", "E-1", "F-1", "G♭-1", "G-1", "A♭-1", "A-1", "B♭-1", "B-1", "C0",
-    "D♭0", "D0", "E♭0", "E0", "F0", "G♭0", "G0", "A♭0", "A0", "B♭0", "B0", "C1", "D♭1", "D1",
-    "E♭1", "E1", "F1", "G♭1", "G1", "A♭1", "A1", "B♭1", "B1", "C2", "D♭2", "D2", "E♭2", "E2", "F2",
-    "G♭2", "G2", "A♭2", "A2", "B♭2", "B2", "C3", "D♭3", "D3", "E♭3", "E3", "F3", "G♭3", "G3",
-    "A♭3", "A3", "B♭3", "B3", "C4", "D♭4", "D4", "E♭4", "E4", "F4", "G♭4", "G4", "A♭4", "A4",
-    "B♭4", "B4", "C5", "D♭5", "D5", "E♭5", "E5", "F5", "G♭5", "G5", "A♭5", "A5", "B♭5", "B5", "C6",
-    "D♭6", "D6", "E♭6", "E6", "F6", "G♭6", "G6", "A♭6", "A6", "B♭6", "B6", "C7", "D♭7", "D7",
-    "E♭7", "E7", "F7", "G♭7", "G7", "A♭7", "A7", "B♭7", "B7", "C8", "D♭8", "D8", "E♭8", "E8", "F8",
-    "G♭8", "G8", "A♭8", "A8", "B♭8", "B8", "C9", "D♭9", "D9", "E♭9", "E9", "F9", "G♭9", "G9",
-];
+    /// How many of its own steps make an octave in a scale.
+    pub const fn octave(self, scale: Scale) -> i32 {
+        match self {
+            Self::Degree(_) => scale.degrees() as i32,
+            Self::Midi(_) => 12,
+        }
+    }
 
-#[inline]
-pub const fn midi_note_str_in_key(midi: u8, prefers_flats: bool) -> &'static str {
-    let idx = (midi & 0x7F) as usize;
-    if prefers_flats {
-        MIDI_NOTE_NAMES_FLAT[idx]
-    } else {
-        MIDI_NOTE_NAMES_SHARP[idx]
+    /// The pitch a chromatic step away, as a hand moves it: a degree is raised or
+    /// lowered, to no more than one sharp or flat, and a fixed note moves a semitone.
+    pub const fn inflected(self, semitones: i8) -> Self {
+        match self {
+            Self::Degree(degree) => {
+                let accidental = degree.accidental.saturating_add(semitones);
+                let accidental = if accidental > 1 {
+                    1
+                } else if accidental < -1 {
+                    -1
+                } else {
+                    accidental
+                };
+                Self::Degree(Degree {
+                    number: degree.number,
+                    accidental,
+                })
+            }
+            Self::Midi(note) => Self::Midi(note.up(semitones as i32)),
+        }
     }
 }
 
-pub fn note_name_in_key(midi: u8, prefers_flats: bool) -> String {
-    let idx = usize::from(midi);
-    if idx < 128 {
-        return midi_note_str_in_key(midi, prefers_flats).to_owned();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_degree_is_a_number_in_reach_of_every_note_and_an_accidental() {
+        let degree = Degree::new(-3, 2).unwrap();
+        assert_eq!(
+            (degree.number(), degree.accidental(), degree.place()),
+            (-3, 2, -4)
+        );
+        assert_eq!(Degree::ROOT, Degree::new(1, 0).unwrap());
+        assert_eq!(Degree::ROOT.place(), 0);
+        assert!(Degree::new(Degree::LOWEST, -6).is_some());
+        assert!(Degree::new(Degree::HIGHEST, 6).is_some());
+        for (number, accidental) in [(-128, 0), (129, 0), (1, 7), (1, -7), (1, i8::MIN)] {
+            assert_eq!(Degree::new(number, accidental), None);
+        }
+        assert_eq!(Degree::nearest(i32::MIN).number(), Degree::LOWEST);
+        assert_eq!(Degree::nearest(4000).number(), Degree::HIGHEST);
     }
-    format!(
-        "{}{}",
-        pitch_class_name_in_key(midi % 12, prefers_flats),
-        i16::from(midi) / 12 - 1
-    )
+
+    #[test]
+    fn shifting_moves_a_degree_and_leaves_a_fixed_note() {
+        let raised = Degree::new(5, 1).unwrap();
+        assert_eq!(raised.shifted(-7), Degree::new(-2, 1).unwrap());
+        assert_eq!(raised.shifted(i32::MAX).number(), Degree::HIGHEST);
+        assert_eq!(raised.shifted(i32::MIN).number(), Degree::LOWEST);
+        assert_eq!(Pitch::degree(3).shifted(2), Pitch::degree(5));
+        let kick = Pitch::Midi(MidiNote::nearest(36));
+        assert_eq!(kick.shifted(5), kick);
+    }
+
+    #[test]
+    fn a_hand_moves_a_degree_by_degrees_and_a_fixed_note_by_semitones() {
+        let kick = Pitch::Midi(MidiNote::nearest(36));
+        assert_eq!(Pitch::degree(3).stepped(-4), Pitch::degree(-1));
+        assert_eq!(kick.stepped(2), Pitch::Midi(MidiNote::nearest(38)));
+        assert_eq!(kick.stepped(-200), Pitch::Midi(MidiNote::LOWEST));
+        let pentatonic = Scale::new(&[0, 3, 5, 7, 10]).unwrap();
+        assert_eq!(Pitch::degree(1).octave(pentatonic), 5);
+        assert_eq!(Pitch::degree(1).octave(Scale::MAJOR), 7);
+        assert_eq!(kick.octave(pentatonic), 12);
+    }
+
+    #[test]
+    fn inflecting_stops_at_one_sharp_or_flat() {
+        let sharp = Pitch::Degree(Degree::new(1, 1).unwrap());
+        let flat = Pitch::Degree(Degree::new(1, -1).unwrap());
+        assert_eq!(Pitch::degree(1).inflected(i8::MAX).inflected(10), sharp);
+        assert_eq!(Pitch::degree(1).inflected(i8::MIN).inflected(-10), flat);
+        assert_eq!(sharp.inflected(-1), Pitch::degree(1));
+        let far = Pitch::Degree(Degree::new(2, 5).unwrap());
+        assert_eq!(far.inflected(-1), Pitch::Degree(Degree::new(2, 1).unwrap()));
+        let note = Pitch::Midi(MidiNote::MIDDLE_C);
+        assert_eq!(note.inflected(-1), Pitch::Midi(MidiNote::nearest(59)));
+    }
 }

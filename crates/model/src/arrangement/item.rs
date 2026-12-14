@@ -2,9 +2,8 @@
 
 use super::context::VoiceContext;
 use cadence_id::{InstanceId, ItemId, LaneId, NodeId};
-use cadence_music::event::{validate_note_event, NoteEvent, StepChange, StepCondition};
+use cadence_music::note::{Note, Written};
 use cadence_music::tempo::MAX_SONG_STEPS;
-use std::collections::HashSet;
 
 /// The most steps a node is read ahead of or behind its clock.
 pub const MAX_OFFSET: u32 = 1_048_576;
@@ -47,7 +46,7 @@ pub struct Play {
     pub context: ContextMode,
     pub voice: VoiceContext,
     /// Steps of this one item that play something other than the node gives.
-    pub exceptions: Vec<StepChange>,
+    pub exceptions: Written,
 }
 
 impl Play {
@@ -59,7 +58,7 @@ impl Play {
             offset: 0,
             context: ContextMode::Follow,
             voice: VoiceContext::default(),
-            exceptions: Vec::new(),
+            exceptions: Written::new(),
         }
     }
 
@@ -115,11 +114,8 @@ pub enum Edit {
     /// Has it play this, or be silent, in place of what it did.
     What(What),
     /// Has one step play these notes in place of what the node gives, or with `None`
-    /// leaves the step to the node. Each note is written at that step.
-    Except {
-        step: u32,
-        events: Option<Vec<NoteEvent>>,
-    },
+    /// leaves the step to the node.
+    Except { step: u32, notes: Option<Vec<Note>> },
 }
 
 /// An item of a sheet. Its start counts from the first step of its sheet: of the song,
@@ -152,15 +148,11 @@ impl Item {
             if play.offset.unsigned_abs() > MAX_OFFSET {
                 return Err(Misplaced::Offset);
             }
-            let mut seen = HashSet::with_capacity(play.exceptions.len());
-            let wrong = play.exceptions.iter().find(|change| {
-                let playable = change.events.iter().all(|event| {
-                    validate_note_event(event).is_ok() && event.condition == StepCondition::ALWAYS
-                });
-                change.step >= length || !seen.insert(change.step) || !playable
-            });
-            if let Some(change) = wrong {
-                return Err(Misplaced::Exception { step: change.step });
+            let past_end = play.exceptions.last_step().filter(|&last| last >= length);
+            let mut notes = play.exceptions.notes();
+            let on_turns = notes.find(|(_, note)| !note.condition.is_always());
+            if let Some(step) = past_end.or(on_turns.map(|(step, _)| step)) {
+                return Err(Misplaced::Exception { step });
             }
         }
         Ok(Self {
@@ -238,7 +230,7 @@ impl Item {
             } => {
                 (lane, start, length) = (on, from, steps);
                 if let What::Play(play) = &mut what {
-                    play.exceptions.retain(|change| change.step < length);
+                    play.exceptions = play.exceptions.window(0..length);
                 }
             }
             Edit::Trim { skip, length: kept } => {
@@ -251,22 +243,15 @@ impl Item {
                     if play.phase == Phase::Restart {
                         play.offset += skip as i32;
                     }
-                    let mut exceptions = Vec::new();
-                    for change in std::mem::take(&mut play.exceptions) {
-                        if (skip..skip + kept).contains(&change.step) {
-                            let step = change.step - skip;
-                            StepChange::write(&mut exceptions, step, Some(change.events));
-                        }
-                    }
-                    play.exceptions = exceptions;
+                    play.exceptions = play.exceptions.window(skip..skip + kept);
                 }
             }
             Edit::What(other) => what = other,
-            Edit::Except { step, events } => {
+            Edit::Except { step, notes } => {
                 let What::Play(play) = &mut what else {
                     return Err(Misplaced::Silence);
                 };
-                StepChange::write(&mut play.exceptions, step, events);
+                play.exceptions.write(step, notes.as_deref());
             }
         }
         *self = Self::new(id, lane, start, length, what)?;
@@ -295,7 +280,7 @@ impl Item {
 mod tests {
     use super::*;
     use cadence_id::id;
-    use cadence_music::event::NoteEvent;
+    use cadence_music::note::StepCondition;
 
     const ITEM: ItemId = id!(ItemId(1));
     const LANE: LaneId = id!(LaneId(1));
@@ -328,7 +313,8 @@ mod tests {
 
     #[test]
     fn an_exception_changes_one_step_of_its_item_once_every_time_round() {
-        let with = |exceptions: Vec<StepChange>| {
+        let with = |exceptions: &[(u32, &[Note])]| {
+            let exceptions = exceptions.iter().copied().collect();
             playing(
                 0,
                 16,
@@ -338,33 +324,28 @@ mod tests {
                 },
             )
         };
-        let note = |step| StepChange {
-            step,
-            events: vec![NoteEvent::degree(step, 2)],
+        let note = [Note::degree(2)];
+        assert!(with(&[(0, &note), (15, &[])]).is_ok());
+        assert_eq!(with(&[(16, &note)]), Err(Misplaced::Exception { step: 16 }));
+        assert_eq!(with(&[(16, &[])]), Err(Misplaced::Exception { step: 16 }));
+        let sometimes = Note {
+            condition: StepCondition::new(1, 2).unwrap(),
+            ..Note::degree(0)
         };
-        assert!(with(vec![note(0), StepChange::rest(15)]).is_ok());
-        assert_eq!(with(vec![note(16)]), Err(Misplaced::Exception { step: 16 }));
         assert_eq!(
-            with(vec![note(3), StepChange::rest(3)]),
-            Err(Misplaced::Exception { step: 3 })
+            with(&[(0, &note), (2, &[sometimes])]),
+            Err(Misplaced::Exception { step: 2 })
         );
-        let sometimes = StepChange {
-            step: 2,
-            events: vec![NoteEvent::degree(2, 0).with_condition(StepCondition::new(1, 2).unwrap())],
-        };
-        assert_eq!(with(vec![sometimes]), Err(Misplaced::Exception { step: 2 }));
     }
 
     #[test]
     fn a_trimmed_item_sounds_over_the_steps_it_keeps_as_it_did() {
-        let note = |step| StepChange {
-            step,
-            events: vec![NoteEvent::degree(step, 2)],
-        };
+        let note = [Note::degree(2)];
+        let written = |steps: &[(u32, &[Note])]| steps.iter().copied().collect::<Written>();
         let play = |phase| Play {
             phase,
             offset: 3,
-            exceptions: vec![note(1), note(5), StepChange::rest(9)],
+            exceptions: written(&[(1, &note), (5, &note), (7, &[]), (9, &[])]),
             ..Play::of(NODE)
         };
         let trimmed = |phase| {
@@ -377,7 +358,7 @@ mod tests {
         assert_eq!((restarted.start(), restarted.length()), (12, 4));
         let kept = restarted.play().unwrap();
         assert_eq!(kept.offset, 7);
-        assert_eq!(kept.exceptions, [note(1)]);
+        assert_eq!(kept.exceptions, written(&[(1, &note), (3, &[])]));
         // A node read on the song's clock or the section's is read where it was.
         assert_eq!(trimmed(Phase::Song).play().unwrap().offset, 3);
         assert_eq!(trimmed(Phase::Section).play().unwrap().offset, 3);

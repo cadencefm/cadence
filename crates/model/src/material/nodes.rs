@@ -150,13 +150,12 @@ impl<F: Fn(NodeId) -> Option<NodeId>> Walk<'_, F> {
         let (kind, period, written, repeats) = match node.body() {
             Body::Notes {
                 length_steps,
-                events,
+                written,
             } => (
                 Kind::Notes,
-                Body::turns(events.iter())
-                    .and_then(|turns| turns.checked_mul(u64::from(*length_steps))),
+                Body::turns(written).and_then(|turns| turns.checked_mul(u64::from(*length_steps))),
                 Some(u64::from(*length_steps)),
-                Body::certain(events.iter()),
+                Body::certain(written),
             ),
             Body::Rhythm { steps } => (Kind::Rhythm, Some(steps.len() as u64), None, true),
             Body::Values { unit, period, .. } | Body::SeededValues { unit, period, .. } => {
@@ -172,18 +171,12 @@ impl<F: Fn(NodeId) -> Option<NodeId>> Walk<'_, F> {
                         kind: base.kind,
                     });
                 }
-                if let Some(outside) = changes
-                    .iter()
-                    .find(|change| u64::from(change.step) >= base.period)
-                {
-                    return Err(Mistyped::StepOutside {
-                        node: id,
-                        step: outside.step,
-                    });
+                let last = changes.last_step();
+                if let Some(step) = last.filter(|&last| u64::from(last) >= base.period) {
+                    return Err(Mistyped::StepOutside { node: id, step });
                 }
-                let events = || changes.iter().flat_map(|change| change.events.iter());
-                let period = Body::turns(events()).and_then(|turns| turns.checked_mul(base.period));
-                let repeats = base.repeats && Body::certain(events());
+                let period = Body::turns(changes).and_then(|turns| turns.checked_mul(base.period));
+                let repeats = base.repeats && Body::certain(changes);
                 (Kind::Notes, period, None, repeats)
             }
             Body::Apply {
@@ -489,7 +482,7 @@ mod tests {
     use super::*;
     use cadence_id::id;
     use cadence_music::curve::{Point, ValueMode};
-    use cadence_music::event::{NoteEvent, NoteGate, StepChange, StepCondition, Velocity};
+    use cadence_music::note::{Note, NoteGate, Probability, StepCondition, Velocity, Written};
     use cadence_notation::name;
     use cadence_sound::param::ParamError;
 
@@ -506,7 +499,7 @@ mod tests {
     fn notes(length_steps: u32) -> Body {
         Body::Notes {
             length_steps,
-            events: vec![NoteEvent::degree(0, 0)],
+            written: [(0, Note::degree(0))].into_iter().collect(),
         }
     }
 
@@ -590,10 +583,13 @@ mod tests {
         assert_eq!(nodes.resolve(NEXT), Err(Mistyped::Missing(NEXT)));
         assert_eq!(nodes.next_id(), Some(NEXT));
 
-        let third_time = NoteEvent::degree(0, 0).with_condition(StepCondition::new(1, 3).unwrap());
+        let third_time = Note {
+            condition: StepCondition::new(1, 3).unwrap(),
+            ..Note::degree(0)
+        };
         let conditional = Body::Notes {
             length_steps: 16,
-            events: vec![third_time],
+            written: [(0, third_time)].into_iter().collect(),
         };
         let nodes = with(&nodes, made(NEXT, conditional)).unwrap();
         let every_third = Resolved {
@@ -641,16 +637,20 @@ mod tests {
         let masked = changed(&masked, [off]).unwrap();
         assert_eq!(repeats(&masked, after), Ok(true));
 
-        let maybe = NoteEvent::degree(0, 0).with_probability(0.5).unwrap();
+        let maybe = Note {
+            probability: Probability::new(0.5).unwrap(),
+            ..Note::degree(0)
+        };
+        let maybe: Written = [(0, maybe)].into_iter().collect();
         let unsure = Body::Notes {
             length_steps: 4,
-            events: vec![maybe.clone()],
+            written: maybe.clone(),
         };
         let nodes = with(&sources(), made(NEXT, unsure)).unwrap();
         assert_eq!(repeats(&nodes, NEXT), Ok(false));
         let varied = Body::Variation {
             base: NOTES,
-            changes: vec![StepChange::events(0, vec![maybe])],
+            changes: maybe,
         };
         let nodes = with(&sources(), made(NEXT, varied)).unwrap();
         assert_eq!(repeats(&nodes, NEXT), Ok(false));
@@ -708,7 +708,7 @@ mod tests {
         assert_eq!(carried(apply(made_notes, DEGREES, &[RHYTHM])), []);
         let varied = Body::Variation {
             base: NOTES,
-            changes: Vec::new(),
+            changes: Written::new(),
         };
         assert_eq!(carried(varied), [NOTES]);
         let off = Body::Apply {
@@ -787,8 +787,8 @@ mod tests {
         );
         let from_values = Transform::NotesFromValues {
             degree_offset: 0,
-            velocity: cadence_music::event::Velocity::DEFAULT,
-            gate: cadence_music::event::NoteGate::DEFAULT,
+            velocity: Velocity::DEFAULT,
+            gate: NoteGate::DEFAULT,
         };
         assert_eq!(
             put(apply(from_values.clone(), DEGREES, &[RHYTHM])),
@@ -1030,7 +1030,7 @@ mod tests {
     fn a_variation_varies_notes_inside_their_period() {
         let variation = |base, step| Body::Variation {
             base,
-            changes: vec![StepChange::rest(step)],
+            changes: [(step, &[][..])].into_iter().collect(),
         };
         let nodes = with(&sources(), made(NEXT, variation(NOTES, 15))).unwrap();
         assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 16));

@@ -11,10 +11,13 @@ use crate::material::transform::Transform;
 use crate::modulation::Modulation;
 use cadence_id::{id, InstanceId, ModulatorId, SectionId};
 use cadence_music::curve::{Point, ValueMode};
-use cadence_music::event::NoteEvent;
+use cadence_music::key::Key;
+use cadence_music::note::Note;
+use cadence_music::scale::Scale;
 use cadence_music::tempo::BarCount;
 use cadence_music::time::TimeSignature;
 use cadence_notation::name;
+use cadence_notation::note::MidiNote;
 use cadence_sound::instrument::Instrument;
 use cadence_sound::mixer::{
     EffectDevice, EffectEdit, EffectKind, EffectKindTag, MixerName, ModKindTag, Modulator,
@@ -42,7 +45,7 @@ fn unnamed(id: NodeId, body: Body) -> Node {
 fn notes(length_steps: u32) -> Body {
     Body::Notes {
         length_steps,
-        events: vec![NoteEvent::degree(0, 0)],
+        written: [(0, Note::degree(0))].into_iter().collect(),
     }
 }
 
@@ -692,7 +695,7 @@ fn a_songs_own_settings_are_checked_with_the_rest() {
 #[test]
 fn what_holds_at_a_place_is_the_instances_settings_over_the_songs() {
     let second = id!(InstanceId(2));
-    let a_minor = cadence_music::key::Key::new(57, vec![0, 2, 3, 5, 7, 8, 10]).unwrap();
+    let a_minor = Key::new(MidiNote::nearest(57), Scale::MINOR);
     let slower = arrangement::Edit::Set {
         param: crate::arrangement::param::ContextParam::Conductor {
             at: IN_VERSE,
@@ -711,7 +714,7 @@ fn what_holds_at_a_place_is_the_instances_settings_over_the_songs() {
         arrangement::Edit::AddInstance(Instance::new(second, VERSE, 128)).into(),
         song::Edit::Harmony(Some(DEGREES)).into(),
         song::Edit::Feel(Some(0.2)).into(),
-        in_verse(Setting::Key(Some(a_minor.clone()))),
+        in_verse(Setting::Key(Some(a_minor))),
         in_verse(stand_in(NOTES, OTHER_NOTES)),
         slower.into(),
         arrangement::Edit::Setting {

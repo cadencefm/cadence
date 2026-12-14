@@ -7,9 +7,7 @@
 
 use super::kind::{Kind, Need, Side, Sides, ValueUnit, DEGREES};
 use crate::measures;
-use cadence_music::event::{
-    NoteGate, Velocity, DEFAULT_GATE, DEFAULT_VELOCITY, MAX_GATE_STEPS, MIN_GATE_STEPS,
-};
+use cadence_music::note::{NoteGate, Velocity};
 use cadence_notation::name::Name;
 use cadence_notation::spec::{Refusal, Span, Spec, Step};
 use cadence_notation::unit;
@@ -227,14 +225,14 @@ impl NodeParam {
                 Step::whole(7.0),
             )
             .resting_at(0.0),
-            Self::NotesVel => share(DEFAULT_VELOCITY),
+            Self::NotesVel => share(Velocity::DEFAULT.as_f32()),
             Self::NotesGate => Spec::logarithmic(
-                MIN_GATE_STEPS,
-                MAX_GATE_STEPS,
+                NoteGate::MIN.as_f32(),
+                NoteGate::MAX.as_f32(),
                 &unit::Steps,
                 Step::ratio(1.15, 1.5),
             )
-            .resting_at(DEFAULT_GATE),
+            .resting_at(NoteGate::DEFAULT.as_f32()),
             Self::TimeNum | Self::TimeDen => multiple(16.0, 4.0),
             Self::EveryInterval => {
                 Spec::whole(2.0, 64.0, &unit::Plain::COUNT, Step::whole(4.0)).resting_at(2.0)

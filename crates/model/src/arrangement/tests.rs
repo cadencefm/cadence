@@ -6,10 +6,12 @@ use super::section::{InstanceEdit, SectionName};
 use super::*;
 use crate::address::Address;
 use cadence_id::{id, RackId};
-use cadence_music::event::{NoteEvent, StepChange};
 use cadence_music::key::Key;
+use cadence_music::note::{Note, Written};
+use cadence_music::scale::Scale;
 use cadence_music::time::TimeSignature;
 use cadence_notation::name::Name;
+use cadence_notation::note::MidiNote;
 
 const RACK: RackId = id!(RackId(1));
 const BASS: LaneId = id!(LaneId(1));
@@ -466,12 +468,12 @@ fn an_item_is_placed_played_and_excepted_where_it_is_written() {
         start,
         length,
     };
-    let except = |step, events| item::Edit::Except { step, events };
-    let fill = || Some(vec![NoteEvent::degree(0, 4)]);
+    let except = |step, notes| item::Edit::Except { step, notes };
+    let fill = [Note::degree(4)];
 
     // An exception is written at its step, and goes when the item ends before it.
     let excepted = [
-        on(1, except(12, fill())),
+        on(1, except(12, Some(fill.to_vec()))),
         on(1, except(2, Some(Vec::new()))),
     ];
     let song = edited(&song(), excepted).unwrap();
@@ -479,14 +481,14 @@ fn an_item_is_placed_played_and_excepted_where_it_is_written() {
         let (_, item) = song.item(item_id(1)).unwrap();
         item.play().unwrap().exceptions.clone()
     };
-    let written = StepChange::events(12, vec![NoteEvent::degree(12, 4)]);
-    assert_eq!(exceptions(&song), [StepChange::rest(2), written]);
+    let written = |steps: &[(u32, &[Note])]| steps.iter().copied().collect::<Written>();
+    assert_eq!(exceptions(&song), written(&[(2, &[]), (12, &fill)]));
     let shorter = edited(&song, [on(1, place(BASS, 8, 8))]).unwrap();
     let (at, item) = shorter.item(item_id(1)).unwrap();
     assert_eq!((at, item.start(), item.end()), (SheetRef::Song, 8, 16));
-    assert_eq!(exceptions(&shorter), [StepChange::rest(2)]);
+    assert_eq!(exceptions(&shorter), written(&[(2, &[])]));
     let left = edited(&shorter, [on(1, except(2, None))]).unwrap();
-    assert_eq!(exceptions(&left), []);
+    assert_eq!(exceptions(&left), Written::new());
 
     // An item stays on its sheet, and lies over nothing else there.
     let moved = edited(&song, [on(2, place(BASS, 60, 16))]).unwrap();
@@ -504,8 +506,11 @@ fn an_item_is_placed_played_and_excepted_where_it_is_written() {
     );
     let refusals = [
         (on(4, place(BASS, 16, 0)), Misplaced::Length),
-        (on(4, except(16, fill())), Misplaced::Exception { step: 16 }),
-        (on(3, except(0, fill())), Misplaced::Silence),
+        (
+            on(4, except(16, Some(fill.to_vec()))),
+            Misplaced::Exception { step: 16 },
+        ),
+        (on(3, except(0, Some(fill.to_vec()))), Misplaced::Silence),
     ];
     for (edit, why) in refusals {
         let Edit::Item { item, .. } = edit else {
@@ -533,7 +538,7 @@ fn an_item_is_placed_played_and_excepted_where_it_is_written() {
 #[test]
 fn a_section_and_an_instance_set_what_sounds_in_them() {
     let other = id!(NodeId(2));
-    let key = Key::new(62, vec![0, 2, 3, 5, 7, 8, 10]).unwrap();
+    let key = Key::new(MidiNote::nearest(62), Scale::MINOR);
     let waltz = TimeSignature::new(3, 4).unwrap();
     let stand_in = |stand_in| Setting::StandIn {
         node: NOTES,
@@ -544,7 +549,7 @@ fn a_section_and_an_instance_set_what_sounds_in_them() {
             section: VERSE,
             edit: section::Edit::Rename(SectionName::new("Refrain").unwrap()),
         },
-        in_verse(Setting::Key(Some(key.clone()))),
+        in_verse(Setting::Key(Some(key))),
         in_verse(Setting::Harmony(Some(other))),
         in_verse(stand_in(Some(other))),
         in_second(Setting::TimeSignature(Some(waltz))),
@@ -829,8 +834,8 @@ fn the_form_is_the_instances_in_the_order_they_play() {
 
 #[test]
 fn an_instance_sets_what_holds_in_it_over_its_section() {
-    let d_minor = Key::new(62, vec![0, 2, 3, 5, 7, 8, 10]).unwrap();
-    let a_minor = Key::new(57, vec![0, 2, 3, 5, 7, 8, 10]).unwrap();
+    let d_minor = Key::new(MidiNote::nearest(62), Scale::MINOR);
+    let a_minor = Key::new(MidiNote::nearest(57), Scale::MINOR);
     let waltz = TimeSignature::new(3, 4).unwrap();
     let curve = id!(NodeId(7));
     let cutoff = Address::Song(ConductorParam::Feel);
@@ -843,12 +848,12 @@ fn an_instance_sets_what_holds_in_it_over_its_section() {
         stand_in: Some(stand_in),
     };
     let edits = [
-        in_verse(Setting::Key(Some(d_minor.clone()))),
+        in_verse(Setting::Key(Some(d_minor))),
         in_verse(Setting::TimeSignature(Some(waltz))),
         in_verse(Setting::Harmony(Some(curve))),
         in_verse(pin(0.1)),
         in_verse(stand_in(id!(NodeId(8)))),
-        in_second(Setting::Key(Some(a_minor.clone()))),
+        in_second(Setting::Key(Some(a_minor))),
         in_second(pin(0.2)),
         in_second(stand_in(id!(NodeId(9)))),
         Edit::Set {

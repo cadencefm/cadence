@@ -32,7 +32,6 @@ dependencies = [
 name = "cadence-music"
 version = "0.3.1"
 dependencies = [
- "anyhow",
  "cadence-dsp",
  "cadence-notation",
 ]

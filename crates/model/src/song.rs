@@ -6,9 +6,11 @@ use crate::measures;
 use crate::timing::{Boundary, LiveTiming};
 use cadence_id::NodeId;
 use cadence_music::key::Key;
+use cadence_music::scale::Scale;
 use cadence_music::tempo::{BarCount, Bpm};
 use cadence_music::time::{EndRule, TimeSignature};
 use cadence_notation::name::Name;
+use cadence_notation::note::MidiNote;
 use cadence_notation::spec::Refusal;
 
 pub type SongName = Name<120>;
@@ -74,10 +76,9 @@ impl Song {
     /// A song with a title and nothing else decided: D minor, common time, sixteen
     /// bars, and a clock that keeps running past the end.
     pub fn titled(title: SongName) -> Self {
-        let d_minor = Key::new(62, vec![0, 2, 3, 5, 7, 8, 10]);
         Self {
             title,
-            key: d_minor.expect("D natural minor is a key"),
+            key: Key::new(MidiNote::nearest(62), Scale::MINOR),
             tempo: Bpm::clamped(f64::from(measures::SONG_TEMPO)),
             time_signature: TimeSignature::COMMON,
             bars: BarCount::default(),

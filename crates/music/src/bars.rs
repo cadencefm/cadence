@@ -37,30 +37,30 @@ impl BarSpan {
     }
 }
 
-/// Authoritative map between song steps (`u64`) and musical bars (`BarSpan`).
+/// Where every bar of a song starts, and its meter.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BarMap {
-    /// Constant meter across the entire timeline (zero allocation, `O(1)` math).
-    Uniform(TimeSignature),
-    /// Variable meter across sections: precomputed prefix up to `tail_start`, followed by
-    /// uniform `default` bars from `tail_start` onward.
-    Variable {
-        default: TimeSignature,
-        bars: Vec<BarSpan>,
-        tail_start: u64,
-    },
+pub struct BarMap {
+    /// The meter of every bar from `tail_start` on.
+    default: TimeSignature,
+    /// The bars before `tail_start`, written out. None when every bar is in `default`.
+    bars: Vec<BarSpan>,
+    tail_start: u64,
 }
 
 impl BarMap {
-    /// Constant-meter bar map.
+    /// The bars of a song in one meter throughout.
     pub const fn uniform(meter: TimeSignature) -> Self {
-        Self::Uniform(meter)
+        Self {
+            default: meter,
+            bars: Vec::new(),
+            tail_start: 0,
+        }
     }
 
     /// The bars of a song in `default` meter but for some stretches, which do not overlap.
     pub fn new(default: TimeSignature, stretches: &[Stretch]) -> Self {
         if stretches.iter().all(|stretch| stretch.meter == default) {
-            return Self::Uniform(default);
+            return Self::uniform(default);
         }
         let meter_at = |step: u64| {
             let inside = stretches
@@ -100,86 +100,43 @@ impl BarMap {
             });
             step += u64::from(length_steps);
         }
-        Self::Variable {
+        Self {
             default,
             bars,
             tail_start: step,
         }
     }
 
-    /// True if every bar shares the same time signature.
+    /// Whether every bar is in the same meter.
     pub fn is_uniform(&self) -> bool {
-        matches!(self, Self::Uniform(_))
+        self.bars.is_empty()
     }
 
-    /// Return the exact [`BarSpan`] for 0-based `bar`.
+    /// The bar so many bars after the tail starts.
+    fn tail_bar(&self, past: u64) -> BarSpan {
+        let steps = self.default.steps_per_bar() as u64;
+        BarSpan {
+            bar: self.bars.len() + past as usize,
+            start_step: self.tail_start + past * steps,
+            length_steps: steps as u32,
+            meter: self.default,
+        }
+    }
+
+    /// A bar, counting from 0.
     pub fn bar_span(&self, bar: usize) -> BarSpan {
-        match self {
-            Self::Uniform(meter) => {
-                let spb = meter.steps_per_bar() as u64;
-                BarSpan {
-                    bar,
-                    start_step: bar as u64 * spb,
-                    length_steps: spb as u32,
-                    meter: *meter,
-                }
-            }
-            Self::Variable {
-                default,
-                bars,
-                tail_start,
-            } => {
-                if let Some(&span) = bars.get(bar) {
-                    span
-                } else {
-                    let spb = default.steps_per_bar() as u64;
-                    let extra = (bar - bars.len()) as u64;
-                    BarSpan {
-                        bar,
-                        start_step: *tail_start + extra * spb,
-                        length_steps: spb as u32,
-                        meter: *default,
-                    }
-                }
-            }
-        }
+        let written = self.bars.get(bar).copied();
+        written.unwrap_or_else(|| self.tail_bar((bar - self.bars.len()) as u64))
     }
 
-    /// Return the [`BarSpan`] containing song `step`.
+    /// The bar a song step is in.
     pub fn bar_at_step(&self, step: u64) -> BarSpan {
-        match self {
-            Self::Uniform(meter) => {
-                let spb = meter.steps_per_bar() as u64;
-                let bar = (step / spb) as usize;
-                BarSpan {
-                    bar,
-                    start_step: bar as u64 * spb,
-                    length_steps: spb as u32,
-                    meter: *meter,
-                }
-            }
-            Self::Variable {
-                default,
-                bars,
-                tail_start,
-            } => {
-                if step < *tail_start && !bars.is_empty() {
-                    let idx = bars
-                        .partition_point(|b| b.start_step <= step)
-                        .saturating_sub(1);
-                    bars[idx]
-                } else {
-                    let spb = default.steps_per_bar() as u64;
-                    let extra = (step - *tail_start) / spb;
-                    BarSpan {
-                        bar: bars.len() + extra as usize,
-                        start_step: *tail_start + extra * spb,
-                        length_steps: spb as u32,
-                        meter: *default,
-                    }
-                }
-            }
+        if step < self.tail_start {
+            let after = self.bars.partition_point(|bar| bar.start_step <= step);
+            return self.bars[after.saturating_sub(1)];
         }
+        let steps = self.default.steps_per_bar() as u64;
+        self.tail_bar((step - self.tail_start) / steps)
     }
 
     /// Inclusive start step of 0-based `bar` (equivalently, the exclusive end step of the first
@@ -207,7 +164,7 @@ impl BarMap {
     pub fn step_to_bar_beat_step(&self, step: u64) -> (usize, usize, usize) {
         let span = self.bar_at_step(step);
         let rel = (step - span.start_step) as usize;
-        let sp_beat = span.meter.steps_per_beat().max(1);
+        let sp_beat = span.meter.steps_per_beat();
         (span.bar + 1, rel / sp_beat + 1, rel % sp_beat + 1)
     }
 
@@ -255,7 +212,7 @@ impl BarMap {
     /// `previous < next` (or `0` at step `0`). Used by live launch quantization.
     pub fn prev_and_next_beat(&self, next: u64) -> (u64, u64) {
         let span = self.bar_at_step(next);
-        let sp_beat = span.meter.steps_per_beat().max(1) as u64;
+        let sp_beat = span.meter.steps_per_beat() as u64;
         let rel = next - span.start_step;
         let upcoming = if rel.is_multiple_of(sp_beat) {
             next
@@ -271,7 +228,7 @@ impl BarMap {
         } else {
             // `next == span.start_step` (> 0): last beat inside the preceding bar.
             let prev_bar = self.bar_span(span.bar - 1);
-            let prev_sp_beat = prev_bar.meter.steps_per_beat().max(1) as u64;
+            let prev_sp_beat = prev_bar.meter.steps_per_beat() as u64;
             let last_rel =
                 (u64::from(prev_bar.length_steps).saturating_sub(1)) / prev_sp_beat * prev_sp_beat;
             prev_bar.start_step + last_rel

@@ -1,28 +1,26 @@
 //! Tempo and song length as checked values.
 
 use crate::time::MAX_STEPS_PER_BAR;
-
-/// The most bars a song may have.
-pub const MAX_BARS: usize = 2048;
-/// Largest authored time span, using the widest bar in every position.
-pub const MAX_SONG_STEPS: usize = MAX_BARS * MAX_STEPS_PER_BAR;
-use anyhow::{ensure, Context, Result};
 use cadence_dsp::math::{
     sanitize_bpm, step_seconds_at_bpm, DEFAULT_TEMPO_BPM, MAX_TEMPO_BPM, MIN_TEMPO_BPM,
 };
-use std::fmt;
 
-/// Positive arrangement horizon, measured in whole bars.
+/// The most bars a song may have.
+pub const MAX_BARS: usize = 2048;
+/// The most steps a song may have: every bar as long as a bar may be.
+pub const MAX_SONG_STEPS: usize = MAX_BARS * MAX_STEPS_PER_BAR;
+
+/// How many bars a song is: at least one and no more than [`MAX_BARS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BarCount(usize);
 
 impl BarCount {
-    pub fn new(bars: usize) -> Result<Self> {
-        ensure!(
-            (1..=MAX_BARS).contains(&bars),
-            "Arrangement must have 1..={MAX_BARS} bars"
-        );
-        Ok(Self(bars))
+    pub const fn new(bars: usize) -> Option<Self> {
+        if 1 <= bars && bars <= MAX_BARS {
+            Some(Self(bars))
+        } else {
+            None
+        }
     }
 
     pub const fn get(self) -> usize {
@@ -36,21 +34,7 @@ impl Default for BarCount {
     }
 }
 
-impl fmt::Display for BarCount {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl TryFrom<usize> for BarCount {
-    type Error = anyhow::Error;
-
-    fn try_from(bars: usize) -> Result<Self> {
-        Self::new(bars)
-    }
-}
-
-/// Validated musical tempo in beats per minute (`20.0..=300.0`, strictly finite).
+/// A tempo in beats a minute, from [`Bpm::MIN`] to [`Bpm::MAX`].
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub struct Bpm(f64);
 
@@ -65,72 +49,61 @@ impl Bpm {
     pub const MAX: Self = Self(MAX_TEMPO_BPM);
     pub const DEFAULT: Self = Self(DEFAULT_TEMPO_BPM);
 
-    /// Construct a validated tempo, rejecting non-finite or out-of-range values.
-    pub fn new(bpm: f64) -> Result<Self> {
-        ensure!(
-            bpm.is_finite() && (MIN_TEMPO_BPM..=MAX_TEMPO_BPM).contains(&bpm),
-            "Tempo must be finite and within {MIN_TEMPO_BPM}..={MAX_TEMPO_BPM} BPM"
-        );
-        Ok(Self(bpm))
+    pub fn new(bpm: f64) -> Option<Self> {
+        (Self::MIN.0..=Self::MAX.0)
+            .contains(&bpm)
+            .then_some(Self(bpm))
     }
 
-    /// Construct a valid tempo by sanitizing non-finite inputs to [`Self::DEFAULT`] and clamping
-    /// into [`MIN_TEMPO_BPM`]`..=`[`MAX_TEMPO_BPM`].
-    #[inline]
+    /// The tempo nearest a number: one out of range stops at the end it is past, and
+    /// one that is no number is the default.
     pub fn clamped(bpm: f64) -> Self {
         Self(sanitize_bpm(bpm))
     }
 
-    /// Parse a user-entered tempo string (e.g. `"128"`, `"124.5"`, `"136 BPM"`).
-    pub fn parse(raw: &str) -> Result<Self> {
-        let trimmed = raw.trim();
-        ensure!(!trimmed.is_empty(), "Tempo value cannot be empty");
-        let lower = trimmed.to_ascii_lowercase();
-        let numeric = lower.strip_suffix("bpm").unwrap_or(&lower).trim();
-        let value: f64 = numeric
-            .parse()
-            .with_context(|| format!("Invalid Tempo value '{raw}'"))?;
-        Self::new(value)
-    }
-
-    #[inline]
     pub const fn as_f64(self) -> f64 {
         self.0
     }
 
-    #[inline]
     pub const fn as_f32(self) -> f32 {
         self.0 as f32
     }
 
-    /// Duration of one 16th-note step in seconds at this tempo.
-    #[inline]
+    /// How many seconds a sixteenth-note step lasts.
     pub fn step_seconds(self) -> f64 {
         step_seconds_at_bpm(self.0)
     }
 }
 
-impl TryFrom<f64> for Bpm {
-    type Error = anyhow::Error;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    fn try_from(value: f64) -> Result<Self> {
-        Self::new(value)
+    #[test]
+    fn a_song_is_from_one_bar_to_the_most() {
+        assert_eq!(BarCount::new(1).map(BarCount::get), Some(1));
+        assert_eq!(BarCount::new(MAX_BARS).map(BarCount::get), Some(MAX_BARS));
+        assert_eq!(
+            (BarCount::new(0), BarCount::new(MAX_BARS + 1)),
+            (None, None)
+        );
+        assert_eq!(BarCount::default().get(), 16);
     }
-}
 
-impl From<Bpm> for f64 {
-    #[inline]
-    fn from(bpm: Bpm) -> Self {
-        bpm.0
-    }
-}
-
-impl fmt::Display for Bpm {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if (self.0 - self.0.round()).abs() < 0.05 {
-            write!(f, "{:.0} BPM", self.0.round())
-        } else {
-            write!(f, "{:.1} BPM", self.0)
+    #[test]
+    fn a_tempo_is_a_number_in_range() {
+        assert_eq!(Bpm::new(20.0), Some(Bpm::MIN));
+        assert_eq!(Bpm::new(300.0), Some(Bpm::MAX));
+        for not_one in [19.9, 300.1, f64::NAN, f64::INFINITY] {
+            assert_eq!(Bpm::new(not_one), None);
         }
+        assert_eq!(Bpm::clamped(1000.0), Bpm::MAX);
+        assert_eq!(Bpm::clamped(0.0), Bpm::MIN);
+        assert_eq!(Bpm::clamped(f64::NAN), Bpm::DEFAULT);
+        assert_eq!(
+            (Bpm::clamped(124.5).as_f64(), Bpm::clamped(124.5).as_f32()),
+            (124.5, 124.5)
+        );
+        assert_eq!(Bpm::clamped(120.0).step_seconds(), 0.125);
     }
 }
