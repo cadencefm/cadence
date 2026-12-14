@@ -5,6 +5,8 @@
 //! a transform applies to a kind is then a fact about the two, read from
 //! [`Kind::offers`], and no transform lists the kinds it accepts.
 
+use super::node::MAX_LITERAL_STEPS;
+use cadence_music::tempo::MAX_SONG_STEPS;
 use std::ops::RangeInclusive;
 
 /// How far a degree may sit from the root, to either side.
@@ -41,6 +43,16 @@ pub enum Kind {
     Rhythm,
     /// A curve of numbers.
     Values(ValueUnit),
+}
+
+impl Kind {
+    /// The most steps something of this kind is written out over.
+    pub const fn longest(self) -> u32 {
+        match self {
+            Self::Notes | Self::Rhythm => MAX_LITERAL_STEPS,
+            Self::Values(_) => MAX_SONG_STEPS as u32,
+        }
+    }
 }
 
 /// What a transform needs of its main input.

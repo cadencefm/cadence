@@ -8,6 +8,7 @@ pub mod draw;
 pub mod driven;
 #[cfg(test)]
 mod fixture;
+pub mod freeze;
 pub mod notes;
 pub mod played;
 pub mod song;

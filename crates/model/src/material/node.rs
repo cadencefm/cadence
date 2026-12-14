@@ -1,12 +1,11 @@
 //! A node of the material graph: something that yields notes, a rhythm or a curve, either
 //! written out or made from other nodes.
 
-use super::kind::{Side, Sides, ValueUnit};
+use super::kind::{Kind, Side, Sides, ValueUnit};
 use super::transform::{lcm, NodeParam, Transform, Unfit};
 use cadence_id::NodeId;
 use cadence_music::curve::{self, Point, ValueMode};
 use cadence_music::note::{Note, Written};
-use cadence_music::tempo::MAX_SONG_STEPS;
 use cadence_notation::name::Name;
 use cadence_sound::param::ParamError;
 
@@ -90,10 +89,11 @@ impl Body {
     /// and a variation, which are as long as what they read.
     pub fn longest(&self) -> Option<u32> {
         match self {
-            Self::Notes { .. } | Self::Rhythm { .. } | Self::Euclidean { .. } => {
-                Some(MAX_LITERAL_STEPS)
+            Self::Notes { .. } => Some(Kind::Notes.longest()),
+            Self::Rhythm { .. } | Self::Euclidean { .. } => Some(Kind::Rhythm.longest()),
+            Self::Values { unit, .. } | Self::SeededValues { unit, .. } => {
+                Some(Kind::Values(*unit).longest())
             }
-            Self::Values { .. } | Self::SeededValues { .. } => Some(MAX_SONG_STEPS as u32),
             Self::Apply { .. } | Self::Variation { .. } => None,
         }
     }
@@ -570,6 +570,7 @@ impl Node {
 mod tests {
     use super::*;
     use cadence_id::id;
+    use cadence_music::tempo::MAX_SONG_STEPS;
     use cadence_notation::name;
 
     const A: NodeId = id!(NodeId(1));
