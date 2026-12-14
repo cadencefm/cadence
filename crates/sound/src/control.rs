@@ -1,5 +1,4 @@
 //! Addressing a control inside one rack: which parameter of which zone, module or cable a path names.
-use cadence_dsp::math::sanitize_clamp_f32;
 
 /// The most per-note controls one note may carry. Control stages in the material graph are
 /// checked against it, a compiled score event holds at most this many locks, and the engine
@@ -517,6 +516,6 @@ pub fn apply_rack_modulation(
 /// as zero and the result stays within `0.0..=1.0`.
 #[inline]
 pub fn ramp_normalized(a: f32, b: f32, frac: f32) -> f32 {
-    let a = sanitize_clamp_f32(a, 0.0, 1.0, 0.0);
-    (a + (sanitize_clamp_f32(b, 0.0, 1.0, 0.0) - a) * frac).clamp(0.0, 1.0)
+    let a = cadence_dsp::math::sanitize_unit(a);
+    (a + (cadence_dsp::math::sanitize_unit(b) - a) * frac).clamp(0.0, 1.0)
 }

@@ -398,11 +398,9 @@ impl<'a> ParamSpec<'a> {
                 }),
             },
             ParamRef::Out { param, .. } => Some(param.normalize(native)),
-            ParamRef::Send { .. } | ParamRef::Macro { .. } => Some(if native.is_finite() {
-                native.clamp(0.0, 1.0)
-            } else {
-                0.0
-            }),
+            ParamRef::Send { .. } | ParamRef::Macro { .. } => {
+                Some(cadence_dsp::math::sanitize_unit(native))
+            }
             ParamRef::Effect { param, .. } => Some(param.normalize(native)),
             ParamRef::RackModLink { .. } => Some(RackModLink::normalize_amount(native)),
             ParamRef::Node { param, .. } => Some(param.normalize(native)),
@@ -441,11 +439,9 @@ impl<'a> ParamSpec<'a> {
                 }
             },
             ParamRef::Out { param, .. } => Some(param.denormalize(norm)),
-            ParamRef::Send { .. } | ParamRef::Macro { .. } => Some(if norm.is_finite() {
-                norm.clamp(0.0, 1.0)
-            } else {
-                0.0
-            }),
+            ParamRef::Send { .. } | ParamRef::Macro { .. } => {
+                Some(cadence_dsp::math::sanitize_unit(norm))
+            }
             ParamRef::Effect { param, .. } => Some(param.denormalize(norm)),
             ParamRef::RackModLink { .. } => Some(RackModLink::denormalize_amount(norm)),
             ParamRef::Node { param, .. } => Some(param.denormalize(norm)),
@@ -570,11 +566,7 @@ impl<'a> ParamSpec<'a> {
         total_frames: usize,
         grooves: &FilterGrooveCatalog,
     ) -> String {
-        let n = if norm.is_finite() {
-            norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let n = cadence_dsp::math::sanitize_unit(norm);
         if let ParamRef::Module { param, .. } = self.address {
             if param.is_frame_based() && total_frames == 0 {
                 return param.format_normalized(n, 0);
@@ -693,11 +685,7 @@ impl<'a> ParamSpec<'a> {
         total_frames: usize,
         grooves: &FilterGrooveCatalog,
     ) -> f32 {
-        let mut norm = if current_norm.is_finite() {
-            current_norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let mut norm = cadence_dsp::math::sanitize_unit(current_norm);
         if dir == 0 {
             return norm;
         }
@@ -1086,11 +1074,7 @@ pub fn format_compiled_target_normalized(
                 .format_normalized(value, 0, grooves)
         }
         CompiledMixerTarget::OutGainScale { .. } => {
-            let sanitized = if value.is_finite() {
-                value.clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
+            let sanitized = cadence_dsp::math::sanitize_unit(value);
             format!("{:.0}%", sanitized * 100.0)
         }
     }

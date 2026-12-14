@@ -74,7 +74,7 @@ impl Project {
         }
     }
 
-    fn resolve_conductor(
+    pub fn resolve_conductor(
         &self,
         anchor: ConductorAnchor,
     ) -> Option<(Option<&SectionInstance>, &Section, u32)> {

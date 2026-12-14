@@ -1,4 +1,44 @@
 //! The evaluator: a project's material read over time.
+use anyhow::Context;
+use cadence_model::material::ConductorAnchor;
+use cadence_model::params::ConductorSlotParam;
+use cadence_model::material::ContextMode;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use cadence_model::material::Id;
+use cadence_model::material::Inheritance;
+use cadence_model::material::InstanceAt;
+use cadence_model::material::Lane;
+use cadence_sound::mixer::LiveFlags;
+use cadence_model::material::MAX_DEPTH;
+use cadence_dsp::math::MAX_TEMPO_BPM;
+use cadence_dsp::math::MIN_TEMPO_BPM;
+use cadence_model::material::Node;
+use cadence_model::material::NodeBody;
+use cadence_model::material::NodeOverrideScope;
+use cadence_model::params::NodeParam;
+use cadence_model::material::NodeType;
+use cadence_model::material::NodeValue;
+use cadence_music::event::NoteEvent;
+use cadence_sound::mixer::OutParam;
+use cadence_model::params::ParamRef;
+use cadence_model::material::Placement;
+use cadence_model::material::PlacementSample;
+use cadence_model::material::PreviewStep;
+use cadence_model::material::Project;
+use anyhow::Result;
+use cadence_model::material::SWING_AMOUNT;
+use cadence_model::material::TransformOp;
+use cadence_sound::mixer::ValueMode;
+use cadence_model::material::ValuePoint;
+use cadence_model::material::ValueUnit;
+use cadence_model::params::VoiceSlotParam;
+use cadence_model::material::VoiceSlots;
+use anyhow::bail;
+use anyhow::ensure;
+use cadence_model::material::eval_value_points;
+use cadence_dsp::math::sanitize_bpm;
+use cadence_model::material::MAX_LITERAL_STEPS;
 
 /// Reads a project's material over time: contexts, driven parameters, node values and events.
 #[derive(Clone, Copy, Debug)]
@@ -34,7 +74,7 @@ pub struct EvalContext<'a> {
 
 impl EvalContext<'_> {
     /// The MIDI note `pitch` sounds in this context's key.
-    pub fn midi_of(&self, pitch: music::Pitch) -> u8 {
+    pub fn midi_of(&self, pitch: cadence_music::event::Pitch) -> u8 {
         pitch.midi(self.root_midi, self.scale)
     }
 }
@@ -50,7 +90,7 @@ type EvalMemoKey = (Id, i64, Option<u64>, Option<NodeOverrideScope>);
 pub(super) struct EvalMemo {
     pub(super) signatures: HashMap<(Id, Option<NodeOverrideScope>), (NodeType, u64)>,
     pub(super) node_values: HashMap<EvalMemoKey, NodeValue>,
-    pub(super) notes: HashMap<EvalMemoKey, Vec<cadence_eval::evaluate::EvaluatedEvent>>,
+    pub(super) notes: HashMap<EvalMemoKey, Vec<crate::evaluate::EvaluatedEvent>>,
     pub(super) rhythm_offsets: HashMap<EvalMemoKey, Vec<f32>>,
 }
 
@@ -111,10 +151,10 @@ impl Evaluator<'_> {
     /// Inside a covering section, resolves section-level overrides (`live value -> direct
     /// modulation -> section value -> macro`) before `Instance.conductor.tempo` ->
     /// `Section.conductor.tempo`. Only when the section inherits (no section override or
-    /// written tempo) does it fall back to `ParamRef::Song { Tempo }` overrides and `self.bpm`,
+    /// written tempo) does it fall back to `ParamRef::Song { Tempo }` overrides and `self.project.bpm`,
     /// clamped to `[MIN_TEMPO_BPM, MAX_TEMPO_BPM]`.
     pub fn tempo_at(&self, song_step: u64, live_values: &[(ParamRef, f32)]) -> f64 {
-        if let Some((inst, sec)) = self.instance_at(song_step) {
+        if let Some((inst, sec)) = self.project.instance_at(song_step) {
             let sec_addr = ParamRef::Section {
                 section: sec.id,
                 slot: ConductorSlotParam::Tempo,
@@ -141,7 +181,7 @@ impl Evaluator<'_> {
             .resolve_dynamic_native_at(song_addr, Some(song_step), live_values)
             .filter(|v| v.is_finite())
             .map(f64::from)
-            .unwrap_or(self.bpm.as_f64());
+            .unwrap_or(self.project.bpm.as_f64());
         sanitize_bpm(bpm)
     }
 
@@ -149,7 +189,7 @@ impl Evaluator<'_> {
     /// Returns `0.0` when `!inherits.feel`; otherwise checks `placement_voice.feel` ->
     /// `lane.voice.feel` (with `ParamRef::Lane { Feel }` dynamic overrides) -> conductor
     /// feel (Section dynamic overrides -> `Instance.conductor.feel` -> `Section.conductor.feel`;
-    /// only if inheriting, falls back to Song dynamic overrides -> `self.feel`).
+    /// only if inheriting, falls back to Song dynamic overrides -> `self.project.feel`).
     pub fn feel_for(
         &self,
         song_step: u64,
@@ -220,7 +260,7 @@ impl Evaluator<'_> {
         anchor: ConductorAnchor,
         live_values: &[(ParamRef, f32)],
     ) -> f32 {
-        if let Some((inst, sec, _)) = self.resolve_conductor(anchor) {
+        if let Some((inst, sec, _)) = self.project.resolve_conductor(anchor) {
             let sec_addr = ParamRef::Section {
                 section: sec.id,
                 slot: ConductorSlotParam::Feel,
@@ -262,7 +302,7 @@ impl Evaluator<'_> {
             OutGainMode::Effective,
             0,
         )? {
-            DynamicValue::Normalized(norm) => self.denormalize_param(address, norm),
+            DynamicValue::Normalized(norm) => self.project.denormalize_param(address, norm),
             DynamicValue::Native(native) => Some(native),
         }
     }
@@ -283,17 +323,17 @@ impl Evaluator<'_> {
         depth: usize,
     ) -> Option<DynamicValue> {
         let direct_gain_scale =
-            address.is_out_gain() && !self.modulations.is_empty() && self.driver(address).is_some();
+            address.is_out_gain() && !self.project.modulations.is_empty() && self.project.driver(address).is_some();
         if direct_gain_scale {
             let fader_dynamic = at
                 .step()
-                .filter(|_| !self.instances.is_empty())
-                .and_then(|step| self.section_value_at(address, step))
+                .filter(|_| !self.project.instances.is_empty())
+                .and_then(|step| self.project.section_value_at(address, step))
                 .map(|native| {
                     DynamicValue::Native(native.clamp(0.0, cadence_dsp::gain::MAX_CHANNEL_GAIN))
                 })
                 .or_else(|| {
-                    (!self.macros.is_empty() && depth < MAX_DEPTH)
+                    (!self.project.macros.is_empty() && depth < MAX_DEPTH)
                         .then(|| self.macro_fanout_at(address, at, live_values, depth))
                         .flatten()
                         .map(DynamicValue::Normalized)
@@ -316,7 +356,7 @@ impl Evaluator<'_> {
                         Some(DynamicValue::Native(native)) => native,
                         Some(DynamicValue::Normalized(norm)) => OutParam::Gain.denormalize(norm),
                         None => self
-                            .read_param_native(address)?
+                            .project.read_param_native(address)?
                             .clamp(0.0, cadence_dsp::gain::MAX_CHANNEL_GAIN),
                     };
                     Some(DynamicValue::Native(
@@ -332,7 +372,7 @@ impl Evaluator<'_> {
                 return Some(DynamicValue::Normalized(norm));
             }
         }
-        if !self.modulations.is_empty() {
+        if !self.project.modulations.is_empty() {
             if let Some((time, step)) = at.modulation_time() {
                 if let Some(norm) =
                     self.modulation_at_depth(address, time, step, live_values, depth)
@@ -341,14 +381,14 @@ impl Evaluator<'_> {
                 }
             }
         }
-        if !self.instances.is_empty() {
+        if !self.project.instances.is_empty() {
             if let Some(step) = at.step() {
-                if let Some(native) = self.section_value_at(address, step) {
+                if let Some(native) = self.project.section_value_at(address, step) {
                     return Some(DynamicValue::Native(native));
                 }
             }
         }
-        if !self.macros.is_empty() && depth < MAX_DEPTH {
+        if !self.project.macros.is_empty() && depth < MAX_DEPTH {
             if let Some(norm) = self.macro_fanout_at(address, at, live_values, depth) {
                 return Some(DynamicValue::Normalized(norm));
             }
@@ -404,7 +444,7 @@ impl Evaluator<'_> {
             };
             let value = self.frame_value_at(address, Some(step), live);
             let value = if frac > 0.0 && self.sound_lane_mode(address) == ValueMode::Ramp {
-                let next = (step.saturating_add(1)) % self.arrangement_steps().max(1) as u64;
+                let next = (step.saturating_add(1)) % self.project.arrangement_steps().max(1) as u64;
                 value.interpolate(self.frame_value_at(address, Some(next), live), frac)
             } else {
                 value
@@ -416,7 +456,7 @@ impl Evaluator<'_> {
 
     /// Context for a chain sounding at `song_step` following conductor context by time.
     pub fn context_at(&self, song_step: u64, inherits: Inheritance) -> EvalContext<'_> {
-        self.context_for(song_step, self.conductor_at(song_step), inherits, &[])
+        self.context_for(song_step, self.project.conductor_at(song_step), inherits, &[])
     }
 
     /// Context for a chain sounding at `song_step` with a resolved conductor anchor
@@ -446,13 +486,13 @@ impl Evaluator<'_> {
         song_step: u64,
         live_values: &'a [(ParamRef, f32)],
     ) -> EvalContext<'a> {
-        let anchor = self.conductor_owner(song_step, placement.context, owner);
+        let anchor = self.project.conductor_owner(song_step, placement.context, owner);
         self.context_for_placement(
             song_step,
             placement.context,
             owner,
             anchor,
-            self.inheritance_in(placement.node, self.override_scope_for(anchor)),
+            self.project.inheritance_in(placement.node, self.project.override_scope_for(anchor)),
             live_values,
         )
     }
@@ -468,9 +508,9 @@ impl Evaluator<'_> {
         inherits: Inheritance,
         live_values: &'a [(ParamRef, f32)],
     ) -> EvalContext<'a> {
-        let override_scope = self.override_scope_for(anchor);
-        let (root_midi, scale) = self.key_for(song_step, anchor);
-        let harmony = match self.harmony_for(song_step, anchor) {
+        let override_scope = self.project.override_scope_for(anchor);
+        let (root_midi, scale) = self.project.key_for(song_step, anchor);
+        let harmony = match self.project.harmony_for(song_step, anchor) {
             Some((curve, time)) if inherits.harmony => self
                 .value_inner_in(
                     curve,
@@ -505,14 +545,14 @@ impl Evaluator<'_> {
     ) -> Option<EvalContext<'a>> {
         match ctx.song_step {
             Some(s) => s.checked_sub(1).map(|prev_step| {
-                let anchor = self.conductor_owner(prev_step, ctx.context_mode, ctx.sheet_owner);
-                let scope = self.override_scope_for(anchor);
+                let anchor = self.project.conductor_owner(prev_step, ctx.context_mode, ctx.sheet_owner);
+                let scope = self.project.override_scope_for(anchor);
                 self.context_for_placement(
                     prev_step,
                     ctx.context_mode,
                     ctx.sheet_owner,
                     anchor,
-                    self.inheritance_in(child, scope),
+                    self.project.inheritance_in(child, scope),
                     ctx.live_values,
                 )
             }),
@@ -523,8 +563,8 @@ impl Evaluator<'_> {
     /// A node evaluated on its own: the song's key, no inherited harmony, no song clock.
     pub fn definition_context(&self) -> EvalContext<'_> {
         EvalContext {
-            root_midi: self.root_midi,
-            scale: &self.scale,
+            root_midi: self.project.root_midi,
+            scale: &self.project.scale,
             harmony: 0,
             song_step: None,
             context_mode: ContextMode::Follow,
@@ -559,8 +599,8 @@ impl Evaluator<'_> {
         if depth >= MAX_DEPTH {
             return None;
         }
-        let m = self.driver(address)?;
-        let scope = self.override_scope_at(song_step);
+        let m = self.project.driver(address)?;
+        let scope = self.project.override_scope_at(song_step);
         self.value_inner_depth(m.node, time, Some(song_step), scope, live_values, depth + 1)
             .ok()
             .filter(|v| v.is_finite())
@@ -574,7 +614,7 @@ impl Evaluator<'_> {
         live_values: &[(ParamRef, f32)],
         depth: usize,
     ) -> Option<f32> {
-        let (mac, binding) = self.controlling_macro(address)?;
+        let (mac, binding) = self.project.controlling_macro(address)?;
         let x = self.resolve_param_depth(
             ParamRef::Macro { index: mac.index },
             at,
@@ -611,7 +651,7 @@ impl Evaluator<'_> {
         match self.dynamic_value_depth(address, at, live_values, out_gain, depth)? {
             DynamicValue::Normalized(norm) => Some(norm.clamp(0.0, 1.0)),
             DynamicValue::Native(native) => self
-                .normalize_param_native_with_frames(address, native, frames)
+                .project.normalize_param_native_with_frames(address, native, frames)
                 .map(|v| v.clamp(0.0, 1.0)),
         }
     }
@@ -645,15 +685,15 @@ impl Evaluator<'_> {
         }
         if let Some((rack_id, param)) = address.as_voice() {
             return self
-                .voice_rack(rack_id)?
+                .project.voice_rack(rack_id)?
                 .voice_patch()?
                 .read_param_normalized(param, frames);
         }
         if let ParamRef::Effect { device, param } = address {
-            return self.device(device)?.1.read_normalized(param);
+            return self.project.device(device)?.1.read_normalized(param);
         }
-        let native = self.read_param_native(address)?;
-        self.normalize_param_native_with_frames(address, native, frames)
+        let native = self.project.read_param_native(address)?;
+        self.project.normalize_param_native_with_frames(address, native, frames)
     }
 
     /// Unified normalized (`0.0..=1.0`) parameter resolution SPOT:
@@ -684,7 +724,7 @@ impl Evaluator<'_> {
         live_values: &[(ParamRef, f32)],
     ) -> Option<f32> {
         self.resolve_dynamic_native_at(address, song_step, live_values)
-            .or_else(|| self.read_param_native(address))
+            .or_else(|| self.project.read_param_native(address))
     }
 
     /// Fast effective value resolver for an active node transform parameter during evaluation.
@@ -730,7 +770,7 @@ impl Evaluator<'_> {
             return Ok(sig);
         }
         let mut sig_memo = HashMap::new();
-        let sig = self.signature_in(id, scope, 0, &mut HashSet::new(), &mut sig_memo)?;
+        let sig = self.project.signature_in(id, scope, 0, &mut HashSet::new(), &mut sig_memo)?;
         for ((nid, _), s) in sig_memo {
             memo.signatures.entry((nid, scope)).or_insert(s);
         }
@@ -758,14 +798,14 @@ impl Evaluator<'_> {
 
     /// Evaluate any node at integer `time` in the project's definition context.
     pub fn evaluate_node(&self, id: Id, time: i64) -> Result<NodeValue> {
-        self.node_type(id)?;
+        self.project.node_type(id)?;
         self.evaluate_inner(&self.definition_context(), id, time, 0)
     }
 
     /// Evaluate any node at integer `time` under an explicit [`EvalContext`] (honoring key,
     /// harmony, song step, scoped `node_overrides`, and live parameter values).
     pub fn evaluate_node_in(&self, ctx: &EvalContext<'_>, id: Id, time: i64) -> Result<NodeValue> {
-        self.node_type_in(id, ctx.override_scope)?;
+        self.project.node_type_in(id, ctx.override_scope)?;
         self.evaluate_inner(ctx, id, time, 0)
     }
 
@@ -791,7 +831,7 @@ impl Evaluator<'_> {
             depth < MAX_DEPTH,
             "Node evaluation exceeds dependency bound"
         );
-        let (id, _) = self.resolve_node_override(ctx.override_scope, id);
+        let (id, _) = self.project.resolve_node_override(ctx.override_scope, id);
         let key = (id, time, ctx.song_step, ctx.override_scope);
         if let Some(value) = memo.node_values.get(&key) {
             return Ok(value.clone());
@@ -832,7 +872,7 @@ impl Evaluator<'_> {
         }
         // Rhythm-typed evaluation.
         let node = self
-            .node(id)
+            .project.node(id)
             .with_context(|| format!("Missing node {id}"))?;
         let value = match &node.body {
             NodeBody::Rhythm { steps } => {
@@ -843,7 +883,7 @@ impl Evaluator<'_> {
                 pulses,
                 steps,
                 rotation,
-            } => NodeValue::Rhythm(music::euclidean_hit(*pulses, *steps, *rotation, time)),
+            } => NodeValue::Rhythm(cadence_music::event::euclidean_hit(*pulses, *steps, *rotation, time)),
             NodeBody::Apply {
                 op,
                 bypassed,
@@ -894,7 +934,7 @@ impl Evaluator<'_> {
                             let prob = self
                                 .effective_node_param(ctx, id, NodeParam::ChanceProb, *probability)
                                 .clamp(0.0, 1.0);
-                            let keep = cadence_eval::evaluate::det_hash(*seed, id, time, 0) < prob;
+                            let keep = crate::evaluate::det_hash(*seed, id, time, 0) < prob;
                             let active = self
                                 .evaluate_memoized(ctx, *main, time, depth + 1, memo)?
                                 .active();
@@ -956,7 +996,7 @@ impl Evaluator<'_> {
     pub fn value_at(&self, id: Id, time: f64) -> Result<f32> {
         ensure!(time.is_finite(), "Value-query time must be finite");
         ensure!(
-            matches!(self.node_type(id)?, NodeType::Values(_)),
+            matches!(self.project.node_type(id)?, NodeType::Values(_)),
             "Expected a value node"
         );
         self.value_inner(id, time)
@@ -973,7 +1013,7 @@ impl Evaluator<'_> {
         song_step: Option<u64>,
         live_values: &[(ParamRef, f32)],
     ) -> Result<f32> {
-        let scope = song_step.and_then(|s| self.override_scope_at(s));
+        let scope = song_step.and_then(|s| self.project.override_scope_at(s));
         self.value_inner_depth(id, time, song_step, scope, live_values, 0)
     }
 
@@ -998,8 +1038,8 @@ impl Evaluator<'_> {
         depth: usize,
     ) -> Result<f32> {
         ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
-        let (id, _) = self.resolve_node_override(scope, id);
-        let node = self.node(id).context("Value source is missing")?;
+        let (id, _) = self.project.resolve_node_override(scope, id);
+        let node = self.project.node(id).context("Value source is missing")?;
         match &node.body {
             NodeBody::Values {
                 period,
@@ -1016,8 +1056,8 @@ impl Evaluator<'_> {
             } => {
                 ensure!(*period > 0, "Seed period is zero");
                 let index = time.floor().rem_euclid(f64::from(*period)) as u64;
-                let v = cadence_eval::evaluate::splitmix64(
-                    seed.wrapping_add(index.wrapping_mul(cadence_eval::evaluate::GOLDEN_RATIO_64)),
+                let v = crate::evaluate::splitmix64(
+                    seed.wrapping_add(index.wrapping_mul(crate::evaluate::GOLDEN_RATIO_64)),
                 );
                 let value = *min + (*max - *min) * ((v >> 40) as f32 / 16_777_215.0);
                 Ok(if *unit == ValueUnit::Degrees {
@@ -1072,8 +1112,8 @@ impl Evaluator<'_> {
                         depth + 1,
                     ),
                     TransformOp::Reverse => {
-                        let period = self.node_period_in(*main, scope)?;
-                        let is_ramp = self.value_mode_in(*main, scope)? == ValueMode::Ramp;
+                        let period = self.project.node_period_in(*main, scope)?;
+                        let is_ramp = self.project.value_mode_in(*main, scope)? == ValueMode::Ramp;
                         self.value_inner_depth(
                             *main,
                             reverse_time_f64(time, period, is_ramp),
@@ -1127,7 +1167,7 @@ impl Evaluator<'_> {
             len <= MAX_LITERAL_STEPS,
             "Preview range exceeds {MAX_LITERAL_STEPS} steps"
         );
-        self.node_type(id)?;
+        self.project.node_type(id)?;
         let ctx = self.definition_context();
         (0..len)
             .map(|i| {
@@ -1144,7 +1184,7 @@ impl Evaluator<'_> {
 
     pub fn preview_notes(&self, id: Id, start: i64, count: usize) -> Result<Vec<Vec<NoteEvent>>> {
         ensure!(
-            self.node_type(id)? == NodeType::Notes,
+            self.project.node_type(id)? == NodeType::Notes,
             "Expected Notes material"
         );
         self.preview_node(id, start, count)?
@@ -1166,14 +1206,14 @@ impl Evaluator<'_> {
         local_step: u32,
         flags: &LiveFlags,
     ) -> Result<PlacementSample> {
-        let block = self.block(id, None).context("Placement does not exist")?;
-        let lane = self.lane(block.lane).context("Lane is missing")?;
+        let block = self.project.block(id, None).context("Placement does not exist")?;
+        let lane = self.project.lane(block.lane).context("Lane is missing")?;
         let place = block.as_play().context("Block is explicit silence")?;
         ensure!(
-            self.node_type(place.node)? == NodeType::Notes,
+            self.project.node_type(place.node)? == NodeType::Notes,
             "Placement node is not Notes"
         );
-        let sheets = self.sheets();
+        let sheets = self.project.sheets();
         self.sample_placement_step(
             &sheets,
             lane,
@@ -1193,18 +1233,18 @@ impl Evaluator<'_> {
         flags: &LiveFlags,
     ) -> Result<Vec<PlacementSample>> {
         let block = self
-            .block(block_id, view_instance)
+            .project.block(block_id, view_instance)
             .context("Block does not exist")?;
         let Some(place) = block.as_play() else {
             return Ok(Vec::new());
         };
-        let lane = self.lane(block.lane).context("Lane is missing")?;
+        let lane = self.project.lane(block.lane).context("Lane is missing")?;
         ensure!(
-            self.node_type(place.node)? == NodeType::Notes,
+            self.project.node_type(place.node)? == NodeType::Notes,
             "Placement node is not Notes"
         );
-        let sheets = self.sheets();
-        let song_steps = self.arrangement_steps() as i64;
+        let sheets = self.project.sheets();
+        let song_steps = self.project.arrangement_steps() as i64;
         let owner = block.home.instance();
         let mut samples = Vec::with_capacity(place.length_steps as usize);
         for local_step in 0..place.length_steps {
@@ -1220,7 +1260,7 @@ impl Evaluator<'_> {
 
     fn sample_placement_step(
         &self,
-        sheets: &super::sheets::Sheets<'_>,
+        sheets: &cadence_model::material::Sheets<'_>,
         lane: &Lane,
         place: &Placement,
         sheet_owner: Option<InstanceAt>,
@@ -1290,7 +1330,7 @@ impl Evaluator<'_> {
         alt: Id,
         step_time: i64,
     ) -> Result<Id> {
-        let period = self.node_period_in(base, scope)? as i64;
+        let period = self.project.node_period_in(base, scope)? as i64;
         Ok(every_target_for_period(
             interval, base, alt, period, step_time,
         ))
@@ -1346,7 +1386,7 @@ impl Evaluator<'_> {
         let mut periods = Vec::with_capacity(1 + side.len());
         let mut total = 0.0_f64;
         for id in std::iter::once(main).chain(side.iter().copied()) {
-            let p = self.node_period_in(id, scope)? as f64;
+            let p = self.project.node_period_in(id, scope)? as f64;
             periods.push((id, p));
             total += p;
         }
@@ -1372,7 +1412,7 @@ impl Evaluator<'_> {
         let mut periods = Vec::with_capacity(count);
         let mut total = 0i64;
         for child in std::iter::once(main).chain(side.iter().copied()) {
-            let p = self.node_period_in(child, scope)? as i64;
+            let p = self.project.node_period_in(child, scope)? as i64;
             periods.push((child, p));
             total += p;
         }
@@ -1393,9 +1433,9 @@ impl Evaluator<'_> {
 
     /// Extract a literal `Rhythm` node from a `Notes` node (source or derived).
     pub fn extract_rhythm(&self, source: Id, id: Id, name: Option<String>) -> Result<Node> {
-        let node = self.node(source).context("Node missing")?;
+        let node = self.project.node(source).context("Node missing")?;
         ensure!(
-            self.node_type(source)? == NodeType::Notes,
+            self.project.node_type(source)? == NodeType::Notes,
             "Extract rhythm requires a Notes node"
         );
         let steps: Vec<bool> = match &node.body {
@@ -1412,7 +1452,7 @@ impl Evaluator<'_> {
                 hits
             }
             _ => {
-                let len = self.editor_period(source)?;
+                let len = self.project.editor_period(source)?;
                 ensure!(
                     (1..=MAX_LITERAL_STEPS).contains(&len),
                     "Node period exceeds {MAX_LITERAL_STEPS} steps"
@@ -1441,18 +1481,18 @@ impl Evaluator<'_> {
 
     /// Extract a literal `Values(Degrees)` (`Hold`) melodic contour from a `Notes` node.
     pub fn extract_contour(&self, source: Id, id: Id, name: Option<String>) -> Result<Node> {
-        let node = self.node(source).context("Node missing")?;
+        let node = self.project.node(source).context("Node missing")?;
         ensure!(
-            self.node_type(source)? == NodeType::Notes,
+            self.project.node_type(source)? == NodeType::Notes,
             "Extract contour requires a Notes node"
         );
-        let pitch_offset = |pitch: music::Pitch| -> f32 {
+        let pitch_offset = |pitch: cadence_music::event::Pitch| -> f32 {
             let degree = match pitch {
-                music::Pitch::Degree { degree, .. } => degree,
-                music::Pitch::Midi(midi) => self.midi_to_degree(midi).0,
+                cadence_music::event::Pitch::Degree { degree, .. } => degree,
+                cadence_music::event::Pitch::Midi(midi) => self.midi_to_degree(midi).0,
             };
             f32::from(
-                (degree - 1).clamp(*super::DEGREE_OFFSET.start(), *super::DEGREE_OFFSET.end()),
+                (degree - 1).clamp(*cadence_model::material::DEGREE_OFFSET.start(), *cadence_model::material::DEGREE_OFFSET.end()),
             )
         };
         let mut points: Vec<ValuePoint> = Vec::new();
@@ -1476,7 +1516,7 @@ impl Evaluator<'_> {
                 *length_steps
             }
             _ => {
-                let len = self.editor_period(source)?;
+                let len = self.project.editor_period(source)?;
                 ensure!(
                     (1..=MAX_LITERAL_STEPS).contains(&len),
                     "Node period exceeds {MAX_LITERAL_STEPS} steps"
@@ -1522,16 +1562,16 @@ impl Evaluator<'_> {
     }
 
     pub fn pitch_midi(&self, degree: i16, accidental: i8, semitones: i32) -> u8 {
-        music::pitch_midi(self.root_midi, &self.scale, degree, accidental, semitones)
+        cadence_music::pitch::pitch_midi(self.project.root_midi, &self.project.scale, degree, accidental, semitones)
     }
 
     pub fn midi_to_degree(&self, midi: u8) -> (i16, i8) {
-        music::midi_to_degree(self.root_midi, &self.scale, midi, 0)
+        cadence_music::pitch::midi_to_degree(self.project.root_midi, &self.project.scale, midi, 0)
     }
 
     /// The MIDI note `pitch` sounds in the project key.
-    pub fn midi_of(&self, pitch: music::Pitch) -> u8 {
-        pitch.midi(self.root_midi, self.scale.as_slice())
+    pub fn midi_of(&self, pitch: cadence_music::event::Pitch) -> u8 {
+        pitch.midi(self.project.root_midi, self.project.scale.as_slice())
     }
 
     pub(super) fn transpose_event(
@@ -1544,7 +1584,7 @@ impl Evaluator<'_> {
             return;
         }
         let moved =
-            |pitch: music::Pitch| pitch.transposed(i32::from(semitones), ctx.root_midi, ctx.scale);
+            |pitch: cadence_music::event::Pitch| pitch.transposed(i32::from(semitones), ctx.root_midi, ctx.scale);
         event.pitch = moved(event.pitch);
         for tone in event.chord_tones_mut() {
             tone.pitch = moved(tone.pitch);
@@ -1558,14 +1598,14 @@ impl Evaluator<'_> {
         ctx: &EvalContext<'_>,
         reader: Option<(&Lane, &Placement)>,
         midi: u8,
-    ) -> Result<music::Pitch> {
+    ) -> Result<cadence_music::event::Pitch> {
         let transpose = reader.map_or(0, |(lane, place)| {
             self.voice_transpose(ctx, lane, Some(place.id), &place.voice)
         });
         // The source degree can lie outside MIDI range before the voice transposes it.
         let (degree, accidental) =
-            music::midi_to_degree(ctx.root_midi, ctx.scale, midi, i32::from(transpose));
-        let written = music::Pitch::Degree { degree, accidental }
+            cadence_music::pitch::midi_to_degree(ctx.root_midi, ctx.scale, midi, i32::from(transpose));
+        let written = cadence_music::event::Pitch::Degree { degree, accidental }
             .shifted_degrees(ctx.harmony.saturating_neg());
         let sounded = written.shifted_degrees(ctx.harmony).transposed(
             i32::from(transpose),
@@ -1658,7 +1698,7 @@ impl Evaluator<'_> {
 
 
 #[inline]
-pub(super) fn lookup_live_value(live_values: &[(ParamRef, f32)], address: ParamRef) -> Option<f32> {
+pub(crate) fn lookup_live_value(live_values: &[(ParamRef, f32)], address: ParamRef) -> Option<f32> {
     live_values
         .iter()
         .rev()
@@ -1666,7 +1706,7 @@ pub(super) fn lookup_live_value(live_values: &[(ParamRef, f32)], address: ParamR
         .map(|(_, value)| value.clamp(0.0, 1.0))
 }
 
-pub(super) fn shift_degrees(event: &mut NoteEvent, offset: i16) {
+pub(crate) fn shift_degrees(event: &mut NoteEvent, offset: i16) {
     if offset == 0 {
         return;
     }
@@ -1736,7 +1776,7 @@ pub(crate) fn timescale_time_f64(time: f64, num: u16, den: u16) -> f64 {
 }
 
 #[inline]
-pub(super) fn in_timescale_window(source: f64, start: f64, end: f64) -> bool {
+pub(crate) fn in_timescale_window(source: f64, start: f64, end: f64) -> bool {
     source >= start - 1e-6 && source < end - 1e-6
 }
 

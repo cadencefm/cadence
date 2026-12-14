@@ -212,11 +212,7 @@ pub fn unison_offsets(
     } else {
         0.0
     });
-    let w = if width.is_finite() {
-        width.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let w = crate::math::sanitize_unit(width);
     let mut out = [UnisonVoiceOffset::default(); MAX_UNISON];
     for (i, slot) in out.iter_mut().take(n).enumerate() {
         let norm = if n == 1 {
@@ -244,11 +240,7 @@ pub fn unison_offsets(
 /// Map normalized `osc_b_fm ∈ [0.0, 1.0]` to linear phase-modulation depth in cycles.
 #[inline]
 pub fn fm_depth_from_amount(fm_amount: f32) -> f64 {
-    let f = f64::from(if fm_amount.is_finite() {
-        fm_amount.clamp(0.0, 1.0)
-    } else {
-        0.0
-    });
+    let f = f64::from(crate::math::sanitize_unit(fm_amount));
     f * f * 2.5
 }
 

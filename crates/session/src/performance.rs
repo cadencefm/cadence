@@ -871,3 +871,16 @@ mod tests {
         assert_eq!(perf.heard_segment().end, EndRule::Stop);
     }
 }
+
+impl Performance {
+    /// Overrides and parameter rides as they stand at `transport_step`, for projecting playheads.
+    pub fn projection_at(&self, transport_step: u64) -> LiveProjection<'_> {
+        LiveProjection {
+            transport_step,
+            segment: Some(self.timeline().segment_at(transport_step)),
+            active: self.active(),
+            live_values: self.live_values(),
+            audition: self.audition,
+        }
+    }
+}

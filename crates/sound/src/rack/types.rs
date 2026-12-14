@@ -1341,11 +1341,7 @@ impl RackZone {
     }
 
     pub fn set_low_vel(&mut self, vel: f32) {
-        let v = if vel.is_finite() {
-            vel.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let v = cadence_dsp::math::sanitize_unit(vel);
         self.low_vel = v;
         if self.low_vel > self.high_vel {
             self.high_vel = self.low_vel;
@@ -1365,11 +1361,7 @@ impl RackZone {
     }
 
     pub fn set_vel_bounds(&mut self, low: f32, high: f32) {
-        let a = if low.is_finite() {
-            low.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let a = cadence_dsp::math::sanitize_unit(low);
         let b = if high.is_finite() {
             high.clamp(0.0, 1.0)
         } else {
@@ -2280,11 +2272,7 @@ impl RackPatch {
         norm: f32,
         total_frames: usize,
     ) -> bool {
-        let n = if norm.is_finite() {
-            norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let n = cadence_dsp::math::sanitize_unit(norm);
         match target {
             InstrumentParam::Rack { param } => {
                 param.write_normalized(self, n);

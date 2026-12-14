@@ -1,15 +1,14 @@
 //! One traversal for point markers and intervals in a placement's source editors.
 use super::consuming_nodes;
-use cadence_model::material::{
-    eval, Id, NodeBody, NodeOverrideScope, NodeType, Placement, Played, Project, TransformOp,
-    MAX_DEPTH, MAX_LITERAL_STEPS, MAX_NODES,
-};
+use cadence_model::material::{Id, NodeBody, NodeOverrideScope, NodeType, Placement, Played, Project, TransformOp,
+    MAX_DEPTH, MAX_LITERAL_STEPS, MAX_NODES};
 use cadence_model::params::NodeParam;
 use cadence_model::params::ParamRef;
 use cadence_sound::mixer::ValueMode;
 use anyhow::{ensure, Context, Result};
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
+use crate::evaluator::Evaluator;
 
 const CLOCK_EPSILON: f64 = 1e-9;
 
@@ -161,8 +160,7 @@ impl<'a> ClockMap<'a> {
                 TransformOp::Shift { steps } => {
                     walk.variable = true;
                     walk.path.push(hop);
-                    let shift = project
-                        .effective_node_param_at(
+                    let shift = Evaluator::new(&project).effective_node_param_at(
                             step,
                             self.live,
                             from,
@@ -186,12 +184,12 @@ impl<'a> ClockMap<'a> {
                     let period = project.node_period_in(*main, scope)?;
                     let ramp = matches!(project.node_type_in(*main, scope)?, NodeType::Values(_))
                         && project.value_mode_in(*main, scope)? == ValueMode::Ramp;
-                    let time = eval::reverse_time_f64(clock.time, period, ramp);
+                    let time = crate::evaluator::reverse_time_f64(clock.time, period, ramp);
                     descend(*main, Clock { time, ..clock }, walk)?;
                 }
                 TransformOp::TimeScale { num, den } => {
                     walk.path.push(hop);
-                    let scale = |t| eval::timescale_time_f64(t, *num, *den);
+                    let scale = |t| crate::evaluator::timescale_time_f64(t, *num, *den);
                     // A rational subdivision can round just below its own cell
                     // boundary when converted back into a song position.
                     let time = scale(clock.time);
@@ -214,7 +212,7 @@ impl<'a> ClockMap<'a> {
                     walk.through_cell(clock);
                     walk.path.push(hop);
                     let alternate = *side.first().context("Every requires an alternative")?;
-                    let chosen = project.resolve_every_target_in(
+                    let chosen = Evaluator::new(&project).resolve_every_target_in(
                         scope,
                         *interval,
                         *main,
@@ -225,7 +223,7 @@ impl<'a> ClockMap<'a> {
                 }
                 TransformOp::Concat => {
                     let (child, time) =
-                        project.resolve_concat_time_in(scope, *main, side, clock.time)?;
+                        Evaluator::new(&project).resolve_concat_time_in(scope, *main, side, clock.time)?;
                     walk.through_cell(clock);
                     hop.concat_entry = (clock.time - time).round() as i64;
                     walk.path.push(hop);

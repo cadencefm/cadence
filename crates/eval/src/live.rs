@@ -5,9 +5,6 @@
 //! segment is present, the arrangement underneath. An optional [`Audition`]
 //! either plays alone (when transport is parked) or layers cleanly into the live
 //! mix on the launch boundary.
-use super::{
-    ContextMode, EventOrigin, Id, Launchable, LiveFlags, MacroControl, Modulation, 
-    Project, VoiceSlots, MAX_BARS};
 use cadence_sound::mixer::{Rack, MAX_VOICE_RACKS};
 use cadence_model::params::AddressClass;
 use cadence_model::params::ParamRef;
@@ -16,6 +13,18 @@ use cadence_playback::score::{LiveWindow, ScoreWindow};
 use cadence_playback::timeline::Segment;
 use anyhow::{ensure, Result};
 use std::borrow::Cow;
+use cadence_model::material::ContextMode;
+use crate::evaluator::Evaluator;
+use cadence_playback::score::EventOrigin;
+use cadence_model::material::Id;
+use cadence_model::material::Launchable;
+use cadence_sound::mixer::LiveFlags;
+use cadence_music::tempo::MAX_BARS;
+use cadence_model::macros::MacroControl;
+use cadence_model::material::Modulation;
+use cadence_model::material::PhaseMode;
+use cadence_model::material::Project;
+use cadence_model::material::VoiceSlots;
 
 pub const LIVE_RING_BARS: usize = 64;
 pub const LIVE_RING_STEPS: u64 = 1024;
@@ -152,9 +161,9 @@ fn window_stop_at(segments: &[LiveSegment<'_>], base: u64, end: u64) -> Option<u
 }
 
 struct ArrangementStepCtx<'a, 'b> {
-    out: &'b mut super::ScoreBuilder,
+    out: &'b mut crate::compile::ScoreBuilder,
     /// What each lane of the segment's song plays.
-    sheets: &'a super::Sheets<'a>,
+    sheets: &'a cadence_model::material::Sheets<'a>,
     segment: Segment,
     step: u64,
     at: usize,
@@ -195,7 +204,7 @@ fn is_sound_modulation(project: &Project, modulation: &Modulation) -> bool {
     }
 }
 
-impl Project {
+impl Evaluator<'_> {
     /// Compiles the live window `[base, base + LIVE_RING_STEPS)`. `self`
     /// supplies the instruments, patches and mixer that are heard now.
     pub fn compile_live(
@@ -228,12 +237,12 @@ impl Project {
     /// The arrangement under a lane with no override, at one transport step.
     fn write_arrangement_step<'a>(
         &'a self,
-        lane: &super::Lane,
+        lane: &cadence_model::material::Lane,
         ctx: &mut ArrangementStepCtx<'a, '_>,
     ) -> Result<()> {
         let Some(song_step) = ctx
             .segment
-            .song_step(ctx.step, self.arrangement_steps() as u64)
+            .song_step(ctx.step, self.project.arrangement_steps() as u64)
         else {
             return Ok(());
         };
@@ -243,7 +252,7 @@ impl Project {
         let Some(place) = played.as_play() else {
             return Ok(());
         };
-        if self.node(place.node).is_none()
+        if self.project.node(place.node).is_none()
             || ctx.skip_rack == Some(lane.rack)
             || ctx.out.rack_index(lane.rack).is_none()
         {
@@ -267,7 +276,7 @@ impl Project {
         )?;
         for event in sounding {
             ctx.out.write_event(
-                self,
+                self.project,
                 super::compile::EventWrite {
                     at: ctx.at,
                     offset: event.offset,
@@ -336,7 +345,7 @@ impl Project {
             (1..=MAX_BARS).contains(&bars),
             "Live window must be 1..{MAX_BARS} bars"
         );
-        let ring = (bars * self.time_signature.steps_per_bar()) as u64;
+        let ring = (bars * self.project.time_signature.steps_per_bar()) as u64;
         self.compile_live_steps_with_grooves(
             flags,
             base,
@@ -384,7 +393,7 @@ impl Project {
             "Live window must be 1..={max_ring} steps"
         );
         let ring = ring_steps;
-        let spb = self.time_signature.steps_per_bar().max(1) as u64;
+        let spb = self.project.time_signature.steps_per_bar().max(1) as u64;
         let bars = (ring.div_ceil(spb) as usize).clamp(1, MAX_BARS);
         ensure!(
             segments.first().is_some_and(|s| s.from <= base),
@@ -400,13 +409,13 @@ impl Project {
         let missing_audition_rack = segments
             .iter()
             .filter_map(|s| s.audition.map(|aud| aud.rack))
-            .find(|&id| self.voice_rack(id).is_none());
+            .find(|&id| self.project.voice_rack(id).is_none());
         let statics: Cow<'_, Project> = if let Some(aud_id) = missing_audition_rack {
             ensure!(
-                self.voice_racks().count() < MAX_VOICE_RACKS,
+                self.project.voice_racks().count() < MAX_VOICE_RACKS,
                 "Cannot synthesize audition voice rack: project already has {MAX_VOICE_RACKS} voice racks"
             );
-            let mut cloned = self.clone();
+            let mut cloned = self.project.clone();
             cloned.racks.push(Rack::voice(
                 aud_id,
                 "Audition Init",
@@ -414,7 +423,7 @@ impl Project {
             ));
             Cow::Owned(cloned)
         } else {
-            Cow::Borrowed(self)
+            Cow::Borrowed(self.project)
         };
         let empty_flags = LiveFlags::default();
         let builder_flags = if solo_audition_any {
@@ -430,7 +439,7 @@ impl Project {
                 }
             }
         }
-        let mut out = statics.score_builder_with_live_and_grooves(
+        let mut out = Evaluator::new(&statics).score_builder_with_live_and_grooves(
             bars,
             ring as usize,
             builder_flags,
@@ -450,7 +459,7 @@ impl Project {
         });
         let mut eval_buf = Vec::with_capacity(4);
         // What each segment's song plays on each lane, resolved once.
-        let sheets: Vec<super::Sheets<'_>> = segments
+        let sheets: Vec<cadence_model::material::Sheets<'_>> = segments
             .iter()
             .map(|segment| segment.song.sheets())
             .collect();
@@ -476,9 +485,9 @@ impl Project {
                 None => step,
             };
             out.step_bpm[at] = if solo_audition {
-                statics.tempo_at(tempo_step, segment.live_values)
+                Evaluator::new(&statics).tempo_at(tempo_step, segment.live_values)
             } else {
-                song.tempo_at(tempo_step, segment.live_values)
+                Evaluator::new(&song).tempo_at(tempo_step, segment.live_values)
             };
 
             if !solo_audition {
@@ -519,7 +528,7 @@ impl Project {
                         continue;
                     };
                     let mut sounding = Vec::with_capacity(4);
-                    song.sounding_events(
+                    Evaluator::new(&song).sounding_events(
                         lane,
                         active.entry.node,
                         ContextMode::Follow,
@@ -571,7 +580,7 @@ impl Project {
                         {
                             continue;
                         }
-                        song.write_arrangement_step(lane, &mut ctx)?;
+                        Evaluator::new(&song).write_arrangement_step(lane, &mut ctx)?;
                     }
                 }
             }
@@ -586,7 +595,7 @@ impl Project {
                     let len = aud.length.max(1) as u64;
                     let pattern_time = ((step - aud.anchor) % len) as i64;
                     eval_buf.clear();
-                    if cadence_eval::evaluate::evaluate_notes_into(
+                    if crate::evaluate::evaluate_notes_into(
                         source,
                         aud.node,
                         pattern_time,
@@ -600,7 +609,7 @@ impl Project {
                                 super::compile::EventWrite {
                                     at,
                                     offset: ev.offset,
-                                    ctx: source.definition_context(),
+                                    ctx: Evaluator::new(&source).definition_context(),
                                     rack: aud.rack,
                                     event: ev.event,
                                     controls: ev.controls,
@@ -660,15 +669,15 @@ impl Project {
     /// `Take::compile` swaps the static `ScoreWindow` at that step.
     pub fn timeline_compatible(&self, next: &Project) -> bool {
         let sound_macros_equal = self
-            .macros
+            .project.macros
             .iter()
             .filter(|m| macro_has_sound_binding(m))
             .eq(next.macros.iter().filter(|m| macro_has_sound_binding(m)));
         let sound_mods_self: Vec<(Id, ParamRef, Id, Option<cadence_sound::mixer::ValueMode>)> = self
-            .modulations
+            .project.modulations
             .iter()
-            .filter(|m| is_sound_modulation(self, m))
-            .map(|m| (m.id, m.target, m.node, self.value_mode(m.node).ok()))
+            .filter(|m| is_sound_modulation(self.project, m))
+            .map(|m| (m.id, m.target, m.node, self.project.value_mode(m.node).ok()))
             .collect();
         let sound_mods_next: Vec<(Id, ParamRef, Id, Option<cadence_sound::mixer::ValueMode>)> = next
             .modulations
@@ -682,7 +691,7 @@ impl Project {
                     cadence_sound::mixer::EffectKind::Filter(patch) => {
                         let compiled = patch
                             .env_node_id
-                            .and_then(|nid| proj.compile_filter_node(nid));
+                            .and_then(|nid| Evaluator::new(&proj).compile_filter_node(nid));
                         Some((dev.id, patch.env_node_id, compiled))
                     }
                     _ => None,
@@ -690,28 +699,28 @@ impl Project {
                 .collect::<Vec<_>>()
         };
 
-        self.racks == next.racks
-            && self.master == next.master
-            && self.ducks == next.ducks
-            && self.bpm == next.bpm
-            && self.time_signature == next.time_signature
-            && self.root_midi == next.root_midi
-            && self.scale == next.scale
+        self.project.racks == next.racks
+            && self.project.master == next.master
+            && self.project.ducks == next.ducks
+            && self.project.bpm == next.bpm
+            && self.project.time_signature == next.time_signature
+            && self.project.root_midi == next.root_midi
+            && self.project.scale == next.scale
             && sound_macros_equal
             && sound_mods_self == sound_mods_next
-            && filter_triggers(self) == filter_triggers(next)
+            && filter_triggers(self.project) == filter_triggers(next)
     }
 
     /// True when any section, instance, modulation, or macro drives or overrides tempo
     /// separately from the top-level song `bpm`.
     fn has_dynamic_tempo(&self) -> bool {
-        self.sections.iter().any(|s| {
+        self.project.sections.iter().any(|s| {
             s.conductor.tempo.is_some() || s.values.iter().any(|(a, _)| is_tempo_address(*a))
-        }) || self.instances.iter().any(|i| {
+        }) || self.project.instances.iter().any(|i| {
             i.conductor.tempo.is_some() || i.values.iter().any(|(a, _)| is_tempo_address(*a))
-        }) || self.modulations.iter().any(|m| is_tempo_address(m.target))
+        }) || self.project.modulations.iter().any(|m| is_tempo_address(m.target))
             || self
-                .macros
+                .project.macros
                 .iter()
                 .any(|m| m.bindings.iter().any(|b| is_tempo_address(b.target)))
     }
@@ -725,8 +734,8 @@ impl Project {
     /// `time_signature`, `root_midi`, `scale`, `harmony`, `feel`, `end`, `ducks`, `modulations`,
     /// and score-bound `macros`) is unchanged.
     pub fn sound_patch_compatible(&self, next: &Project) -> bool {
-        let macros_compatible = self.macros.len() == next.macros.len()
-            && self.macros.iter().zip(&next.macros).all(|(a, b)| {
+        let macros_compatible = self.project.macros.len() == next.macros.len()
+            && self.project.macros.iter().zip(&next.macros).all(|(a, b)| {
                 a.index == b.index
                     && a.bindings == b.bindings
                     && (!macro_has_score_binding(a) || (a.value - b.value).abs() <= f32::EPSILON)
@@ -758,8 +767,8 @@ impl Project {
             }
             _ => false,
         };
-        let racks_structural_equal = self.racks.len() == next.racks.len()
-            && self.racks.iter().zip(&next.racks).all(|(a, b)| {
+        let racks_structural_equal = self.project.racks.len() == next.racks.len()
+            && self.project.racks.iter().zip(&next.racks).all(|(a, b)| {
                 a.id == b.id
                     && a.role() == b.role()
                     && voice_structural_equal(a.voice_patch(), b.voice_patch())
@@ -769,28 +778,28 @@ impl Project {
                         .eq(b.chain.iter().map(|d| d.id))
             })
             && self
-                .master
+                .project.master
                 .chain
                 .iter()
                 .map(|d| d.id)
                 .eq(next.master.chain.iter().map(|d| d.id));
-        let bpm_compatible = (self.bpm.as_f64() - next.bpm.as_f64()).abs() <= f64::EPSILON
-            || (!self.has_dynamic_tempo() && !next.has_dynamic_tempo());
+        let bpm_compatible = (self.project.bpm.as_f64() - next.bpm.as_f64()).abs() <= f64::EPSILON
+            || (!self.has_dynamic_tempo() && !Evaluator::new(&next).has_dynamic_tempo());
 
-        self.title == next.title
-            && self.nodes == next.nodes
-            && self.lanes == next.lanes
-            && self.sections == next.sections
-            && self.instances == next.instances
-            && self.bars == next.bars
-            && self.time_signature == next.time_signature
-            && self.root_midi == next.root_midi
-            && self.scale == next.scale
-            && self.harmony == next.harmony
-            && self.feel == next.feel
-            && self.end == next.end
-            && self.ducks == next.ducks
-            && self.modulations == next.modulations
+        self.project.title == next.title
+            && self.project.nodes == next.nodes
+            && self.project.lanes == next.lanes
+            && self.project.sections == next.sections
+            && self.project.instances == next.instances
+            && self.project.bars == next.bars
+            && self.project.time_signature == next.time_signature
+            && self.project.root_midi == next.root_midi
+            && self.project.scale == next.scale
+            && self.project.harmony == next.harmony
+            && self.project.feel == next.feel
+            && self.project.end == next.end
+            && self.project.ducks == next.ducks
+            && self.project.modulations == next.modulations
             && macros_compatible
             && racks_structural_equal
             && bpm_compatible
@@ -798,7 +807,7 @@ impl Project {
 
     /// Whether a lane override's lane and node still exist in this song.
     pub fn override_valid(&self, state: &Override) -> bool {
-        self.lane(state.lane).is_some() && self.node(state.entry.node).is_some()
+        self.project.lane(state.lane).is_some() && self.project.node(state.entry.node).is_some()
     }
 }
 

@@ -3,12 +3,14 @@
 //! The caller supplies a Project and its matching compiled ScoreWindow from one
 //! accepted revision. Queries never compile, flatten, or edit musical material.
 //! Notes are scheduled events, not measurements of audible voices or FX tails.
-use cadence_model::material::{EventOrigin, Id, NodeValue, Project, MAX_LANES, MAX_NODES, MAX_PLACEMENTS};
+use cadence_model::material::{Id, NodeValue, Project, MAX_LANES, MAX_NODES, MAX_PLACEMENTS};
 use cadence_sound::mixer::{LiveFlags, RackRef, MAX_RACKS};
 use cadence_music::event::MAX_CHORD_TONES;
 use cadence_playback::score::{ScoreEvent, ScoreWindow};
 use anyhow::{ensure, Context, Result};
 use std::collections::HashMap;
+use cadence_playback::score::EventOrigin;
+use crate::evaluator::Evaluator;
 
 /// Up to 128 visible bars (2048 sixteenth-steps) so wide zoom levels never truncate.
 pub const MAX_VISIBLE_STEPS: usize = 2048;
@@ -430,21 +432,21 @@ pub fn inspect_event(
     let sheets = project.sheets();
     let ctx = if let Some(played) = sheets.at(note.lane, step_u64) {
         if let Some(place) = played.as_play() {
-            project.placement_context(place, played.instance, step_u64, &[])
+            Evaluator::new(&project).placement_context(place, played.instance, step_u64, &[])
         } else {
-            let mut ctx = project.definition_context();
+            let mut ctx = Evaluator::new(&project).definition_context();
             ctx.song_step = Some(step_u64);
             ctx.override_scope = project.override_scope_at(step_u64);
             ctx
         }
     } else {
-        let mut ctx = project.definition_context();
+        let mut ctx = Evaluator::new(&project).definition_context();
         ctx.song_step = Some(step_u64);
         ctx.override_scope = project.override_scope_at(step_u64);
         ctx
     };
     let sources =
-        project.trace_source_tree(&ctx, note.node, note.pattern_time, note.local_exception)?;
+        Evaluator::new(&project).trace_source_tree(&ctx, note.node, note.pattern_time, note.local_exception)?;
     Ok(ArrangementInspection { note, sources })
 }
 

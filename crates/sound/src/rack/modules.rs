@@ -453,11 +453,7 @@ impl SamplerParams {
         if !ModuleKindTag::Sampler.params().contains(&param) {
             return false;
         }
-        let n = if norm.is_finite() {
-            norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let n = cadence_dsp::math::sanitize_unit(norm);
         if let Some(control) = self.frame_control(param, total_frames, usize::MAX) {
             if total_frames == 0 {
                 return false;
@@ -1434,11 +1430,7 @@ impl ModuleKind {
         if !self.supports_param(param) {
             return false;
         }
-        let n = if norm.is_finite() {
-            norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let n = cadence_dsp::math::sanitize_unit(norm);
         self.write_native(param, param.denormalize(n, total_frames))
             .is_ok()
     }

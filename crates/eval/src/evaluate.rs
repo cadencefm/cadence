@@ -4,9 +4,11 @@
 //! Offline rendering, the live ring window, and UI projection all evaluate
 //! nodes through this module so they are guaranteed to agree 100%.
 
-use cadence_model::material::{EvalContext, Id, NodeValue, Project};
+use cadence_model::material::{Id, NodeValue, Project};
 use cadence_music::event::NoteEvent;
 use anyhow::Result;
+use crate::evaluator::EvalContext;
+use crate::evaluator::Evaluator;
 
 /// 64-bit golden-ratio Weyl sequence constant (`floor(2^64 / phi)`).
 pub const GOLDEN_RATIO_64: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -59,7 +61,7 @@ pub fn evaluate_notes_into(
     step: i64,
     out: &mut Vec<EvaluatedEvent>,
 ) -> Result<()> {
-    evaluate_notes_in(project, &project.definition_context(), node_id, step, out)
+    evaluate_notes_in(project, &Evaluator::new(&project).definition_context(), node_id, step, out)
 }
 
 /// The same evaluation in a context: the key, inherited harmony, song clock, and
@@ -72,7 +74,7 @@ pub fn evaluate_notes_in(
     out: &mut Vec<EvaluatedEvent>,
 ) -> Result<()> {
     let start = out.len();
-    project.evaluate_notes_events_into(ctx, node_id, step, out)?;
+    Evaluator::new(&project).evaluate_notes_events_into(ctx, node_id, step, out)?;
     if out.len() - start > 1 {
         out[start..].sort_by(|a, b| a.offset.total_cmp(&b.offset));
     }
@@ -88,7 +90,7 @@ pub fn evaluate_notes_at(project: &Project, node_id: Id, step: i64) -> Result<Ve
 
 /// Evaluate any node to its `NodeValue` at `step` in the project's definition context.
 pub fn evaluate_node_at(project: &Project, node_id: Id, step: i64) -> Result<NodeValue> {
-    project.evaluate_node(node_id, step)
+    Evaluator::new(&project).evaluate_node(node_id, step)
 }
 
 #[cfg(test)]

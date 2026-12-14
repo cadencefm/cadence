@@ -131,16 +131,8 @@ pub fn filter_velocity_mod(
     filter_vel_amount: f32,
     base_resonance: f32,
 ) -> AcidAccentMod {
-    let vel = if velocity.is_finite() {
-        velocity.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let env = if filter_envelope.is_finite() {
-        filter_envelope.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let vel = crate::math::sanitize_unit_f64(velocity);
+    let env = crate::math::sanitize_unit_f64(filter_envelope);
     let vel_amt = if filter_vel_amount.is_finite() {
         f64::from(filter_vel_amount)
     } else {

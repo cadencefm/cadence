@@ -23,8 +23,8 @@
 //! downmixes paired with unity-centered stereo buses.
 
 use crate::math::{
-    db_to_lin, lin_to_db, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_sample,
-    sanitize_sample_f64, LIN_FLOOR_F32, SMOOTH_SETTLE_EPS_F64,
+    db_to_lin, lin_to_db, sanitize_clamp_f64, sanitize_sample, sanitize_sample_f64, LIN_FLOOR_F32,
+    SMOOTH_SETTLE_EPS_F64,
 };
 use std::f64::consts::FRAC_PI_4;
 
@@ -306,7 +306,7 @@ pub fn stereo_ms_width_uncorrelated(stereo: [f32; 2], width: f32) -> [f32; 2] {
 /// Single source of truth shared between mixer ducking envelopes and visual curves.
 #[inline]
 pub fn duck_recovery_gain(depth: f32, elapsed_frames: f64, recovery_frames: f64) -> f32 {
-    let depth = sanitize_clamp_f32(depth, 0.0, 1.0, 0.0);
+    let depth = crate::math::sanitize_unit(depth);
     let rec = if recovery_frames.is_finite() {
         recovery_frames.max(1.0)
     } else {

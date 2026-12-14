@@ -1,19 +1,32 @@
 //! Sub-step multi-event (`EvaluatedEvent`) and rhythm-offset node evaluation.
 
-use super::eval::{reverse_step_pair_i64, shift_degrees, timescale_window, EvalMemo};
-use super::{EvalContext, Id, NodeBody, NodeType, Project, TransformOp, ARP_RATE, MAX_DEPTH,
-    RATCHET_COUNT, SWING_AMOUNT, VELOCITY_SCALE};
 use cadence_music::event::NoteGate;
 use cadence_music::event::Velocity;
-use cadence_eval::evaluate::EvaluatedEvent;
-use cadence_model::music::{self};
+use crate::evaluate::EvaluatedEvent;
 use cadence_music::event::NoteEvent;
 use anyhow::{bail, ensure, Context, Result};
 use cadence_model::params::NodeParam;
+use cadence_model::material::ARP_RATE;
+use cadence_model::material::ArpMode;
+use crate::evaluator::EvalContext;
+use crate::evaluator::EvalMemo;
+use crate::evaluator::Evaluator;
+use cadence_model::material::Id;
+use cadence_model::material::MAX_DEPTH;
+use cadence_model::material::NodeBody;
+use cadence_model::material::NodeType;
+use cadence_model::material::Project;
+use cadence_model::material::RATCHET_COUNT;
+use cadence_model::material::SWING_AMOUNT;
+use cadence_model::material::TransformOp;
+use cadence_model::material::VELOCITY_SCALE;
+use crate::evaluator::reverse_step_pair_i64;
+use crate::evaluator::shift_degrees;
+use crate::evaluator::timescale_window;
 
 pub(super) struct ArpTone {
     pub(super) source_step: i64,
-    pitch: music::Pitch,
+    pitch: cadence_music::event::Pitch,
     velocity: Velocity,
     controls: Vec<(String, f32)>,
 }
@@ -29,17 +42,17 @@ fn bake_carryover_key_if_changed(
     if prev_ctx.root_midi == ctx.root_midi && prev_ctx.scale == ctx.scale {
         return;
     }
-    if matches!(event.pitch, music::Pitch::Degree { .. }) {
-        event.pitch = music::Pitch::Midi(prev_ctx.midi_of(event.pitch));
+    if matches!(event.pitch, cadence_music::event::Pitch::Degree { .. }) {
+        event.pitch = cadence_music::event::Pitch::Midi(prev_ctx.midi_of(event.pitch));
     }
     for tone in event.chord_tones_mut() {
-        if matches!(tone.pitch, music::Pitch::Degree { .. }) {
-            tone.pitch = music::Pitch::Midi(prev_ctx.midi_of(tone.pitch));
+        if matches!(tone.pitch, cadence_music::event::Pitch::Degree { .. }) {
+            tone.pitch = cadence_music::event::Pitch::Midi(prev_ctx.midi_of(tone.pitch));
         }
     }
 }
 
-impl Project {
+impl Evaluator<'_> {
     pub(crate) fn evaluate_notes_events_into(
         &self,
         ctx: &EvalContext<'_>,
@@ -88,7 +101,7 @@ impl Project {
             let prob = ev.probability();
             if prob < 1.0
                 && (prob <= 0.0
-                    || cadence_eval::evaluate::det_hash(0, source_id, time, idx as u32) >= prob)
+                    || crate::evaluate::det_hash(0, source_id, time, idx as u32) >= prob)
             {
                 continue;
             }
@@ -142,7 +155,7 @@ impl Project {
         out: &mut Vec<f32>,
     ) -> Result<()> {
         ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
-        let (id, _) = self.resolve_node_override(ctx.override_scope, id);
+        let (id, _) = self.project.resolve_node_override(ctx.override_scope, id);
         let key = (id, time, ctx.song_step, ctx.override_scope);
         if let Some(cached) = memo.rhythm_offsets.get(&key) {
             out.extend_from_slice(cached);
@@ -166,7 +179,7 @@ impl Project {
         out: &mut Vec<f32>,
     ) -> Result<()> {
         let node = self
-            .node(id)
+            .project.node(id)
             .with_context(|| format!("Missing node {id}"))?;
         if self.cached_node_type(ctx.override_scope, id, memo)? == NodeType::Notes {
             let mut tmp = Vec::with_capacity(4);
@@ -215,7 +228,7 @@ impl Project {
                             )?;
                             for off in tmp.drain(..) {
                                 let exact_src = st as f64 + f64::from(off);
-                                if super::eval::in_timescale_window(exact_src, src_start, src_end) {
+                                if crate::evaluator::in_timescale_window(exact_src, src_start, src_end) {
                                     let new_off =
                                         ((exact_src - src_start) / rate).clamp(0.0, 0.9999) as f32;
                                     out.push(new_off);
@@ -300,7 +313,7 @@ impl Project {
                         )?;
                         tmp.sort_by(f32::total_cmp);
                         for (i, off) in tmp.into_iter().enumerate() {
-                            if cadence_eval::evaluate::det_hash(*seed, id, time, i as u32) < prob {
+                            if crate::evaluate::det_hash(*seed, id, time, i as u32) < prob {
                                 out.push(off);
                             }
                         }
@@ -373,7 +386,7 @@ impl Project {
         out: &mut Vec<EvaluatedEvent>,
     ) -> Result<()> {
         ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
-        let (id, _) = self.resolve_node_override(ctx.override_scope, id);
+        let (id, _) = self.project.resolve_node_override(ctx.override_scope, id);
         let key = (id, time, ctx.song_step, ctx.override_scope);
         if let Some(cached) = memo.notes.get(&key) {
             out.extend(cached.iter().cloned());
@@ -472,7 +485,7 @@ impl Project {
                     }
                 }
                 ArpMode::Random => {
-                    let h = cadence_eval::evaluate::det_hash(0x4152_5021, id, tick, 0);
+                    let h = crate::evaluate::det_hash(0x4152_5021, id, tick, 0);
                     ((h * len as f32) as usize).min(len - 1)
                 }
             };
@@ -493,7 +506,7 @@ impl Project {
         out: &mut Vec<EvaluatedEvent>,
     ) -> Result<()> {
         let node = self
-            .node(id)
+            .project.node(id)
             .with_context(|| format!("Missing node {id}"))?;
         match &node.body {
             NodeBody::Notes {
@@ -749,7 +762,7 @@ impl Project {
                                 .round() as i32
                                 + i32::from(deg_off)
                                 + 1)
-                            .clamp(i32::from(music::MIN_DEGREE), i32::from(music::MAX_DEGREE))
+                            .clamp(i32::from(cadence_music::pitch::MIN_DEGREE), i32::from(cadence_music::pitch::MAX_DEGREE))
                                 as i16;
                             let mut event = NoteEvent::degree(0, degree)
                                 .with_velocity(velocity)
@@ -779,7 +792,7 @@ impl Project {
                             )?;
                             for mut ev in tmp.drain(..) {
                                 let exact_src = st as f64 + f64::from(ev.offset);
-                                if super::eval::in_timescale_window(exact_src, src_start, src_end) {
+                                if crate::evaluator::in_timescale_window(exact_src, src_start, src_end) {
                                     let new_off =
                                         ((exact_src - src_start) / rate).clamp(0.0, 0.9999) as f32;
                                     ev.offset = new_off;
@@ -1045,7 +1058,7 @@ impl Project {
                         )?;
                         tmp.sort_by(|a, b| a.offset.total_cmp(&b.offset));
                         for (i, ev) in tmp.into_iter().enumerate() {
-                            if cadence_eval::evaluate::det_hash(*seed, id, time, i as u32) < prob {
+                            if crate::evaluate::det_hash(*seed, id, time, i as u32) < prob {
                                 out.push(ev);
                             }
                         }
@@ -1139,13 +1152,13 @@ impl Project {
                             }
                             m.clamp(lo, hi) as u8
                         };
-                        let folded = |pitch: music::Pitch| match pitch {
-                            music::Pitch::Degree { .. } => music::Pitch::from_midi_in_key(
+                        let folded = |pitch: cadence_music::event::Pitch| match pitch {
+                            cadence_music::event::Pitch::Degree { .. } => cadence_music::event::Pitch::from_midi_in_key(
                                 fold(ctx.midi_of(pitch)),
                                 ctx.root_midi,
                                 ctx.scale,
                             ),
-                            music::Pitch::Midi(_) => pitch,
+                            cadence_music::event::Pitch::Midi(_) => pitch,
                         };
                         for ev in &mut out[start..] {
                             ev.event.pitch = folded(ev.event.pitch);

@@ -240,11 +240,7 @@ impl RackActivityTelemetry {
     /// snapping sub-floor tails strictly to `0.0`.
     #[inline]
     pub fn decay_all(&mut self, factor: f32, floor: f32) {
-        let f = if factor.is_finite() {
-            factor.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let f = cadence_dsp::math::sanitize_unit(factor);
         let mc = usize::from(self.module_count).min(MAX_MODULES_PER_ZONE);
         decay_tracked_peaks(&mut self.module_peaks[..mc], f, floor);
         let cc = usize::from(self.cable_count).min(MAX_CABLES_PER_ZONE);

@@ -8,17 +8,33 @@
 //! scoped `node_overrides`.
 
 use super::compile::{placement_step_source, push_sounding_notes, SoundingNote};
-use super::eval::{reverse_step_i64, timescale_step_i64, timescale_window, EvalMemo};
-use super::{
-    EvalContext, Id, InstanceAt, Node, NodeBody, NodeOverrideScope, NodeType, NodeValue,
-    PlayedKind, Project, Sheet, Sheets, TransformOp, MAX_DEPTH, MAX_NOTE_CONTROLS, MAX_NODES,
-};
-use cadence_playback::arrangement_view::SourcePoint;
-use cadence_eval::evaluate::EvaluatedEvent;
+use crate::evaluate::EvaluatedEvent;
 use cadence_model::params::ParamRef;
 use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
 use cadence_model::params::NodeParam;
+use crate::evaluator::EvalContext;
+use crate::evaluator::EvalMemo;
+use crate::evaluator::Evaluator;
+use cadence_model::material::Id;
+use cadence_model::material::InstanceAt;
+use cadence_model::material::MAX_DEPTH;
+use cadence_model::material::MAX_NODES;
+use cadence_sound::control::MAX_NOTE_CONTROLS;
+use cadence_model::material::Node;
+use cadence_model::material::NodeBody;
+use cadence_model::material::NodeOverrideScope;
+use cadence_model::material::NodeType;
+use cadence_model::material::NodeValue;
+use cadence_model::material::PlayedKind;
+use cadence_model::material::Project;
+use cadence_model::material::Sheet;
+use cadence_model::material::Sheets;
+use crate::arrangement::SourcePoint;
+use cadence_model::material::TransformOp;
+use crate::evaluator::reverse_step_i64;
+use crate::evaluator::timescale_step_i64;
+use crate::evaluator::timescale_window;
 
 /// One evaluated side input sampled by a transform stage during [`Project::trace_node_chain`].
 #[derive(Clone, Debug, PartialEq)]
@@ -123,7 +139,7 @@ pub struct StepTrace {
     pub sounding_notes: Vec<SoundingNote>,
 }
 
-impl Project {
+impl Evaluator<'_> {
     /// Trace exact sheet-resolution provenance and per-stage chain evaluation on `lane_id`
     /// at `song_step`, honoring scoped `node_overrides`, Conductor/Voice context, placement
     /// exceptions, swing carry-over, and `live_values`.
@@ -133,7 +149,7 @@ impl Project {
         song_step: u32,
         live_values: &[(ParamRef, f32)],
     ) -> Result<StepTrace> {
-        let sheets = self.sheets();
+        let sheets = self.project.sheets();
         self.trace_step_with_sheets(&sheets, lane_id, song_step, live_values)
     }
 
@@ -147,15 +163,15 @@ impl Project {
         live_values: &[(ParamRef, f32)],
     ) -> Result<StepTrace> {
         let lane = self
-            .lane(lane_id)
+            .project.lane(lane_id)
             .with_context(|| format!("Lane {lane_id} does not exist"))?;
         let step_u64 = u64::from(song_step);
         let Some(played) = sheets.at(lane_id, step_u64) else {
-            let anchor = self.conductor_at(step_u64);
-            let override_scope = self.override_scope_for(anchor);
-            let (key_root_midi, _) = self.key_for(step_u64, anchor);
+            let anchor = self.project.conductor_at(step_u64);
+            let override_scope = self.project.override_scope_for(anchor);
+            let (key_root_midi, _) = self.project.key_for(step_u64, anchor);
             let harmony_offset = self
-                .harmony_for(step_u64, anchor)
+                .project.harmony_for(step_u64, anchor)
                 .and_then(|(curve, t)| {
                     self.value_inner_in(
                         curve,
@@ -188,7 +204,7 @@ impl Project {
 
         match &played.kind {
             PlayedKind::Silence { id: silence_id, .. } => {
-                let underlying = self.occluded_placement_under_silence(
+                let underlying = self.project.occluded_placement_under_silence(
                     lane,
                     *silence_id,
                     played.instance,
@@ -208,8 +224,8 @@ impl Project {
                     (
                         self.context_for(
                             step_u64,
-                            self.conductor_at(step_u64),
-                            super::Inheritance {
+                            self.project.conductor_at(step_u64),
+                            cadence_model::material::Inheritance {
                                 harmony: true,
                                 feel: true,
                             },
@@ -323,7 +339,7 @@ struct StageChildren {
     tree_children: Vec<(Id, String, i64)>,
 }
 
-impl Project {
+impl Evaluator<'_> {
     fn resolve_stage_children_memoized(
         &self,
         ctx: &EvalContext<'_>,
@@ -411,7 +427,7 @@ impl Project {
                                 let value = self.evaluate_memoized(ctx, *main, step, 1, memo)?;
                                 if value.notes().is_some_and(|notes| {
                                     notes.iter().any(|n| {
-                                        super::eval::in_timescale_window(
+                                        crate::evaluator::in_timescale_window(
                                             step as f64 + f64::from(n.offset()),
                                             start,
                                             end,
@@ -545,8 +561,8 @@ impl Project {
                                         *amount,
                                     )
                                     .clamp(
-                                        *super::SWING_AMOUNT.start(),
-                                        *super::SWING_AMOUNT.end(),
+                                        *cadence_model::material::SWING_AMOUNT.start(),
+                                        *cadence_model::material::SWING_AMOUNT.end(),
                                     );
                                 if prev_shift > 0.0 {
                                     let mut prev = Vec::with_capacity(4);
@@ -594,8 +610,8 @@ impl Project {
                                 )
                                 .round() as i32)
                                 .clamp(
-                                    i32::from(*super::RATCHET_COUNT.start()),
-                                    i32::from(*super::RATCHET_COUNT.end()),
+                                    i32::from(*cadence_model::material::RATCHET_COUNT.start()),
+                                    i32::from(*cadence_model::material::RATCHET_COUNT.end()),
                                 ) as u8;
                             if prev_n > 1 {
                                 let mut prev = Vec::with_capacity(4);
@@ -671,7 +687,7 @@ impl Project {
 
         while let Some((authored_node, stage_time, depth)) = pending.pop() {
             let (effective_node, override_scope) =
-                self.resolve_node_override(ctx.override_scope, authored_node);
+                self.project.resolve_node_override(ctx.override_scope, authored_node);
             if !visited.insert((effective_node, stage_time)) {
                 continue;
             }
@@ -684,7 +700,7 @@ impl Project {
                 "Stage trace exceeds dependency depth {MAX_DEPTH}"
             );
             let node = self
-                .node(effective_node)
+                .project.node(effective_node)
                 .with_context(|| format!("Missing node {effective_node}"))?;
             let node_type = self.cached_node_type(ctx.override_scope, effective_node, &mut memo)?;
             let output = self.evaluate_memoized(ctx, effective_node, stage_time, 0, &mut memo)?;
@@ -708,9 +724,9 @@ impl Project {
                 children.chain_sides.into_iter().enumerate()
             {
                 let (effective_side, side_scope) =
-                    self.resolve_node_override(ctx.override_scope, authored_side);
+                    self.project.resolve_node_override(ctx.override_scope, authored_side);
                 let side_name = self
-                    .node(effective_side)
+                    .project.node(effective_side)
                     .map_or_else(|| format!("Node {effective_side}"), |n| n.display_name());
                 let mut record = |offset, value| {
                     side_inputs.push(SideInputTrace {
@@ -813,7 +829,7 @@ impl Project {
         let mut seen = HashSet::new();
         let mut pending = vec![(root, time, 0usize)];
         while let Some((source, at, depth)) = pending.pop() {
-            let (id, _) = self.resolve_node_override(ctx.override_scope, source);
+            let (id, _) = self.project.resolve_node_override(ctx.override_scope, source);
             if !seen.insert((id, at)) {
                 continue;
             }
@@ -822,7 +838,7 @@ impl Project {
                 "Material step exceeds the graph limit"
             );
             ensure!(depth < MAX_DEPTH, "Material step exceeds the depth limit");
-            let node = self.node(id).context("Material stage missing")?;
+            let node = self.project.node(id).context("Material stage missing")?;
             let value = self.evaluate_memoized(ctx, id, at, 0, &mut memo)?;
             visit(id, &value);
             let children = self.resolve_stage_children_memoized(ctx, id, node, at, &mut memo)?;
@@ -895,9 +911,9 @@ impl Project {
             sources.len() < (MAX_NODES * 2 + 1) * (MAX_NOTE_CONTROLS + 1),
             "Source trace exceeds node budget"
         );
-        let (node, _) = self.resolve_node_override(ctx.override_scope, authored_node);
-        let definition = self.node(node).context("Source node missing")?;
-        let period = self.editor_period(node)?;
+        let (node, _) = self.project.resolve_node_override(ctx.override_scope, authored_node);
+        let definition = self.project.node(node).context("Source node missing")?;
+        let period = self.project.editor_period(node)?;
         let reference_only = !visited.insert((node, time));
         let step = i128::from(time).rem_euclid(period as i128) as usize;
         sources.push(SourcePoint {

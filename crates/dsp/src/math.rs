@@ -179,11 +179,7 @@ pub fn log_to_norm(val: f32, lo: f32, hi: f32) -> f32 {
 pub fn norm_to_log(norm: f32, lo: f32, hi: f32) -> f32 {
     let lo = lo.max(f32::MIN_POSITIVE);
     let hi = hi.max(lo);
-    let n = if norm.is_finite() {
-        norm.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let n = sanitize_unit(norm);
     (lo.ln() + n * (hi.ln() - lo.ln())).exp().clamp(lo, hi)
 }
 
@@ -211,6 +207,18 @@ pub fn sanitize_sample_f64(x: f64) -> f64 {
 #[inline]
 pub fn sanitize_frame(frame: [f32; 2]) -> [f32; 2] {
     [sanitize_sample(frame[0]), sanitize_sample(frame[1])]
+}
+
+/// A normalized value held to `0.0..=1.0`; a non-finite input reads as zero.
+#[inline]
+pub fn sanitize_unit(x: f32) -> f32 {
+    sanitize_clamp_f32(x, 0.0, 1.0, 0.0)
+}
+
+/// [`sanitize_unit`] for `f64`.
+#[inline]
+pub fn sanitize_unit_f64(x: f64) -> f64 {
+    sanitize_clamp_f64(x, 0.0, 1.0, 0.0)
 }
 
 /// Sanitize and clamp an `f32` parameter into `[lo, hi]`, replacing non-finite
@@ -957,7 +965,7 @@ impl PeakHold {
         } else {
             0.0
         };
-        let hold_decay = sanitize_clamp_f32(hold_decay, 0.0, 1.0, 0.0);
+        let hold_decay = sanitize_unit(hold_decay);
         let zero_floor = if zero_floor.is_finite() {
             zero_floor.max(0.0)
         } else {
@@ -1042,14 +1050,14 @@ pub fn one_pole_alpha_secs(dt_secs: f64, tau_secs: f64) -> f64 {
 pub fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
     let a = sanitize_sample(a);
     let b = sanitize_sample(b);
-    let u = sanitize_clamp_f32(t, 0.0, 1.0, 0.0);
+    let u = sanitize_unit(t);
     a + (b - a) * u
 }
 
 /// Stereo linear interpolation across two frames (`t` clamped to `[0.0, 1.0]`).
 #[inline]
 pub fn lerp_stereo_f32(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
-    let u = sanitize_clamp_f32(t, 0.0, 1.0, 0.0);
+    let u = sanitize_unit(t);
     [
         sanitize_sample(a[0]) + (sanitize_sample(b[0]) - sanitize_sample(a[0])) * u,
         sanitize_sample(a[1]) + (sanitize_sample(b[1]) - sanitize_sample(a[1])) * u,
@@ -1065,7 +1073,7 @@ pub fn peak_follower_step(prev: f32, abs_sample: f32, decay: f32) -> f32 {
     } else {
         0.0
     };
-    let d = sanitize_clamp_f32(decay, 0.0, 1.0, 0.0);
+    let d = sanitize_unit(decay);
     let next = (prev * d).max(abs);
     if next < TAIL_SILENCE_FLOOR_F32 {
         0.0
@@ -1133,7 +1141,7 @@ pub fn apply_stereo_edge_fades(
 /// Cubic Hermite smoothstep (`3t² - 2t³`) over `[0.0, 1.0]`, sanitizing non-finite inputs to `0.0`.
 #[inline]
 pub fn smoothstep_f32(t: f32) -> f32 {
-    let u = sanitize_clamp_f32(t, 0.0, 1.0, 0.0);
+    let u = sanitize_unit(t);
     u * u * (3.0 - 2.0 * u)
 }
 

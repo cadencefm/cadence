@@ -1,6 +1,7 @@
 //! Atomic transaction application, `Edit` mutation, unnamed-node garbage collection,
 //! parameter writes, and stale reference pruning.
 
+use super::types::normalized_name;
 use super::{
     Block, BlockKind, ContextMode, Edit, Home, Id, Node, NodeBody, Placement, Project, ValuePoint,
     MAX_LITERAL_STEPS, MAX_TRANSACTION_EDITS,
@@ -281,7 +282,6 @@ impl Project {
 
     /// The project `edits` would produce, validated; `self` is not changed. A caller that must
     /// also see the result compile before accepting it commits by assigning the candidate.
-
     pub fn candidate(&self, edits: &[Edit]) -> Result<Project> {
         ensure!(
             edits.len() <= MAX_TRANSACTION_EDITS,
@@ -423,7 +423,7 @@ impl Project {
             }
             Edit::RenameNode { id, name } => {
                 let node = self.node_mut(*id).context("Node is missing")?;
-                node.name = normalized_opt_name(name);
+                node.name = normalized_name(name.as_deref());
             }
             Edit::SetNote { node, step, events } => {
                 let NodeBody::Notes {
@@ -540,7 +540,7 @@ impl Project {
                     .context("Source node is missing")?
                     .clone();
                 copy.id = *id;
-                copy.name = normalized_opt_name(name);
+                copy.name = normalized_name(name.as_deref());
                 self.nodes.push(copy);
             }
             Edit::SetVariationStep { node, step, events } => {
@@ -1337,13 +1337,6 @@ impl Project {
             matches!(addr, ParamRef::Placement { placement, .. } if !valid.contains(&placement))
         });
     }
-}
-
-fn normalized_opt_name(name: &Option<String>) -> Option<String> {
-    name.as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
 }
 
 fn upsert<T>(items: &mut Vec<T>, value: T, id: impl Fn(&T) -> Id) {

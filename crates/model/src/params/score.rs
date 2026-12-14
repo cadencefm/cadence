@@ -91,11 +91,7 @@ impl Domain {
     }
 
     fn denormalize(self, norm: f32) -> f32 {
-        let n = if norm.is_finite() {
-            norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let n = cadence_dsp::math::sanitize_unit(norm);
         let (lo, hi) = self.bounds;
         if self.taper() == ParamTaper::Logarithmic {
             return norm_to_log(n, lo, hi);

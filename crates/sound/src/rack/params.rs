@@ -190,11 +190,7 @@ impl RackParam {
     }
 
     pub fn denormalize(self, norm: f32) -> f32 {
-        let n = if norm.is_finite() {
-            norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let n = cadence_dsp::math::sanitize_unit(norm);
         let (lo, hi) = self.range();
         if self == Self::Cutoff {
             norm_to_log(n, lo, hi)
@@ -435,11 +431,7 @@ impl ZoneParam {
     }
 
     pub fn denormalize(self, norm: f32) -> f32 {
-        let n = if norm.is_finite() {
-            norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let n = cadence_dsp::math::sanitize_unit(norm);
         let (lo, hi) = self.range();
         let raw = lo + n * (hi - lo);
         match self {
@@ -599,11 +591,7 @@ impl ParamDomain {
     }
 
     fn denormalize(self, norm: f32, sample_frames: usize) -> f32 {
-        let n = if norm.is_finite() {
-            norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let n = cadence_dsp::math::sanitize_unit(norm);
         let (a, b) = self.range();
         match self {
             Self::Log(_, _) => norm_to_log(n, a, b),
@@ -1018,11 +1006,7 @@ impl ModuleParam {
     }
 
     pub fn format_normalized(self, norm: f32, total_frames: usize) -> String {
-        let n = if norm.is_finite() {
-            norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let n = cadence_dsp::math::sanitize_unit(norm);
         if self.is_frame_based() && total_frames == 0 {
             return format!("{:.0}%", n * 100.0);
         }

@@ -109,6 +109,15 @@ impl Node {
         }
     }
 
+    /// A node whose name, if given, is trimmed, and absent when nothing is left.
+    pub fn with_name(id: Id, name: Option<&str>, body: NodeBody) -> Self {
+        Self {
+            id,
+            name: normalized_name(name),
+            body,
+        }
+    }
+
     pub fn named(id: Id, name: impl Into<String>, body: NodeBody) -> Self {
         Self {
             id,
@@ -2166,4 +2175,11 @@ mod tests {
         };
         assert!(matches!(edit, Edit::SetSectionValue { section: 30, .. }));
     }
+}
+
+/// A name as it is stored: trimmed, and absent when nothing is left.
+pub(crate) fn normalized_name(name: Option<&str>) -> Option<String> {
+    name.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }

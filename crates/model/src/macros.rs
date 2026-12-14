@@ -39,11 +39,7 @@ impl MacroBinding {
     /// Evaluate the bound target's normalized `0.0..=1.0` value at macro position `x` in `0.0..=1.0`.
     #[inline]
     pub fn evaluate(&self, x: f32) -> f32 {
-        let t = if x.is_finite() {
-            x.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let t = cadence_dsp::math::sanitize_unit(x);
         (self.min + (self.max - self.min) * t).clamp(0.0, 1.0)
     }
 

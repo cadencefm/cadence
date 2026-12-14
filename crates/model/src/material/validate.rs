@@ -267,7 +267,7 @@ impl Project {
         flags.solo_racks.retain(|id| self.rack(*id).is_some());
     }
 
-    pub(super) fn signature_in(
+    pub fn signature_in(
         &self,
         id: Id,
         scope: Option<NodeOverrideScope>,

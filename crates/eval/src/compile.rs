@@ -1,17 +1,10 @@
 //! Project-to-`ScoreWindow` compilation, unified Sound/Score parameter & Macro resolution,
 //! per-note Control lock resolution, tempo maps, and Filter envelope patterns.
 
-use super::eval::{lookup_live_value, OutGainMode, ParamTime};
-use super::{
-    ContextMode, EvalContext, EventOrigin, Id, Inheritance, InstanceAt, Lane, LiveFlags,
-    MacroControl, NodeBody, NodeType, NodeValue, Placement, Project, TransformOp, ValueUnit,
-    VoiceSlots, MAX_NOTE_CONTROLS,
-};
 use cadence_dsp::env::CompiledFilterPattern;
 use cadence_dsp::env::MAX_FILTER_ENV_STEPS;
 use cadence_sound::mixer::{CompiledMixerTarget, EffectKind, MixerAutomation, MixerBreakpoint, MixerParamTarget, OutParam, Rack, RackRef};
 use cadence_playback::mixer_state::MixerState;
-use cadence_model::music::{self};
 use cadence_music::event::NoteEvent;
 use cadence_music::time::TimeSignature;
 use cadence_sound::control::resolve_control_for_rack;
@@ -26,15 +19,37 @@ use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
 use std::sync::Arc;
 use cadence_music::time::EndRule;
+use cadence_model::material::ContextMode;
+use crate::evaluator::EvalContext;
+use crate::evaluator::Evaluator;
+use cadence_playback::score::EventOrigin;
+use cadence_model::material::Id;
+use cadence_model::material::Inheritance;
+use cadence_model::material::InstanceAt;
+use cadence_model::material::Lane;
+use cadence_sound::mixer::LiveFlags;
+use cadence_sound::control::MAX_NOTE_CONTROLS;
+use cadence_model::macros::MacroControl;
+use cadence_model::material::NodeBody;
+use cadence_model::material::NodeType;
+use cadence_model::material::NodeValue;
+use crate::evaluator::OutGainMode;
+use crate::evaluator::ParamTime;
+use cadence_model::material::Placement;
+use cadence_model::material::Project;
+use cadence_model::material::TransformOp;
+use cadence_model::material::ValueUnit;
+use cadence_model::material::VoiceSlots;
+use crate::evaluator::lookup_live_value;
 
-impl Project {
+impl Evaluator<'_> {
     /// Compile any authored project `Node` (`Notes`, `Rhythm`, `Euclidean`, normalized `Values`,
     /// or transforms thereof) into a fixed-size real-time trigger grid for a `Filter` envelope.
     pub fn compile_filter_node(&self, node_id: Id) -> Option<CompiledFilterPattern> {
-        self.node(node_id)?;
-        let ntype = self.node_type(node_id).ok()?;
+        self.project.node(node_id)?;
+        let ntype = self.project.node_type(node_id).ok()?;
         let period = self
-            .node_period(node_id)
+            .project.node_period(node_id)
             .ok()
             .unwrap_or(16)
             .clamp(1, MAX_FILTER_ENV_STEPS as u64) as usize;
@@ -46,7 +61,7 @@ impl Project {
                 let mut eval_buf = Vec::with_capacity(4);
                 for t in 0..period {
                     eval_buf.clear();
-                    if cadence_eval::evaluate::evaluate_notes_into(self, node_id, t as i64, &mut eval_buf)
+                    if crate::evaluate::evaluate_notes_into(self.project, node_id, t as i64, &mut eval_buf)
                         .is_ok()
                     {
                         let mut hits = Vec::new();
@@ -114,10 +129,10 @@ impl Project {
             }
             NodeType::Values(ValueUnit::Degrees) => None,
             NodeType::Values(ValueUnit::Normalized) => {
-                let smooth_attack = self.value_mode(node_id).ok() == Some(ValueMode::Ramp);
+                let smooth_attack = self.project.value_mode(node_id).ok() == Some(ValueMode::Ramp);
                 // Preserve exact 1/8 (`TimeScale 1/2`) and 1/32 (`TimeScale 2/1`) resolutions
                 // on normalized `Values` so forked multi-resolution filter grooves round-trip identically.
-                let (eval_id, resolution, eval_len) = match &self.node(node_id)?.body {
+                let (eval_id, resolution, eval_len) = match &self.project.node(node_id)?.body {
                     NodeBody::Apply {
                         op: TransformOp::TimeScale { num, den },
                         bypassed: false,
@@ -125,7 +140,7 @@ impl Project {
                         ..
                     } if u32::from(*num) == u32::from(*den) * 2 => {
                         let src_len = self
-                            .node_period(*main)
+                            .project.node_period(*main)
                             .ok()
                             .unwrap_or(16)
                             .clamp(1, MAX_FILTER_ENV_STEPS as u64)
@@ -139,7 +154,7 @@ impl Project {
                         ..
                     } if u32::from(*den) == u32::from(*num) * 2 => {
                         let src_len = self
-                            .node_period(*main)
+                            .project.node_period(*main)
                             .ok()
                             .unwrap_or(16)
                             .clamp(1, MAX_FILTER_ENV_STEPS as u64)
@@ -172,9 +187,9 @@ impl Project {
         filter_grooves: Arc<[CompiledFilterPattern]>,
     ) -> MixerState {
         let mut pruned = flags.clone();
-        self.prune_flags(&mut pruned);
+        self.project.prune_flags(&mut pruned);
         let mut filter_env_triggers = Vec::new();
-        for dev in self.all_effects() {
+        for dev in self.project.all_effects() {
             if let EffectKind::Filter(patch) = dev.kind {
                 if let Some(node_id) = patch.env_node_id {
                     if let Some(compiled) = self.compile_filter_node(node_id) {
@@ -185,7 +200,7 @@ impl Project {
         }
         MixerState {
             automations: Vec::new(),
-            ducks: self.ducks.clone(),
+            ducks: self.project.ducks.clone(),
             flags: pruned,
             filter_env_triggers,
             filter_grooves,
@@ -220,7 +235,7 @@ impl Project {
         live_values: &[(ParamRef, f32)],
         filter_grooves: Arc<[CompiledFilterPattern]>,
     ) -> Result<ScoreWindow> {
-        self.validate()?;
+        self.project.validate()?;
         self.compile_validated_with_grooves(flags, live_values, filter_grooves)
     }
 
@@ -230,9 +245,9 @@ impl Project {
         live_values: &[(ParamRef, f32)],
         filter_grooves: Arc<[CompiledFilterPattern]>,
     ) -> Result<ScoreWindow> {
-        let length = self.arrangement_steps().max(1);
+        let length = self.project.arrangement_steps().max(1);
         let mut out = self.score_builder_with_live_and_grooves(
-            self.bars.get(),
+            self.project.bars.get(),
             length,
             flags,
             live_values,
@@ -242,8 +257,8 @@ impl Project {
             out.step_bpm[at] = self.tempo_at(at as u64, live_values);
         }
         let mut sounding = Vec::with_capacity(4);
-        let sheets = self.sheets();
-        for lane in &self.lanes {
+        let sheets = self.project.sheets();
+        for lane in &self.project.lanes {
             if !flags.lane_enabled(lane.id) {
                 continue;
             }
@@ -270,7 +285,7 @@ impl Project {
                     )?;
                     for event in sounding.drain(..) {
                         out.write_event(
-                            self,
+                            self.project,
                             EventWrite {
                                 at: song_step as usize,
                                 offset: event.offset,
@@ -294,7 +309,7 @@ impl Project {
             }
         }
         let live_addrs: Vec<ParamRef> = live_values.iter().map(|(a, _)| *a).collect();
-        out.write_sound_automation(self, &live_addrs, |at| (self, Some(at as u64), live_values))?;
+        out.write_sound_automation(self.project, &live_addrs, |at| (self.project, Some(at as u64), live_values))?;
         out.finish()
     }
 
@@ -310,21 +325,21 @@ impl Project {
     ) -> Result<ScoreBuilder> {
         let mixer = self.performance_mixer_with_grooves(flags, filter_grooves);
         let mut mod_lanes = VoiceAutomation::default();
-        let (racks, master) = build_score_racks(self, &mut mod_lanes, live_values)?;
+        let (racks, master) = build_score_racks(self.project, &mut mod_lanes, live_values)?;
         Ok(ScoreBuilder {
-            title: self.title.to_string(),
-            bpm: self.bpm.as_f64(),
-            time_signature: self.time_signature,
-            root_midi: self.root_midi,
-            scale: self.scale.clone(),
+            title: self.project.title.to_string(),
+            bpm: self.project.bpm.as_f64(),
+            time_signature: self.project.time_signature,
+            root_midi: self.project.root_midi,
+            scale: self.project.scale.clone(),
             bars,
-            end_rule: self.end,
+            end_rule: self.project.end,
             live_window: None,
             racks,
             master,
             mixer,
             buckets: vec![Vec::new(); length],
-            step_bpm: vec![self.bpm.as_f64(); length],
+            step_bpm: vec![self.project.bpm.as_f64(); length],
             locks: Vec::new(),
             mod_lanes,
             provenance: Vec::new(),
@@ -356,17 +371,17 @@ impl Project {
         let length = base.step_ranges.len().max(1);
         let mut mixer = self.performance_mixer_with_grooves(flags, filter_grooves);
         let mut mod_lanes = VoiceAutomation::default();
-        let (mut racks, master) = build_score_racks(self, &mut mod_lanes, &[])?;
+        let (mut racks, master) = build_score_racks(self.project, &mut mod_lanes, &[])?;
         write_sound_automation_into(
-            self,
+            self.project,
             &mut racks,
             &mut mixer,
             &mut mod_lanes,
             length,
             &[],
-            |at| (self, Some(at as u64), &[]),
+            |at| (self.project, Some(at as u64), &[]),
         )?;
-        let mut next = base.with_sound_updates(self.bpm.as_f64(), racks, master, mixer);
+        let mut next = base.with_sound_updates(self.project.bpm.as_f64(), racks, master, mixer);
         next.mod_lanes = mod_lanes.normalized;
         next.frame_lanes = mod_lanes.frames;
         Ok(next)
@@ -390,16 +405,16 @@ impl Project {
     ) -> Result<()> {
         let inherits_at = |src: StepSource<'_>| -> Inheritance {
             let scope = src.song_step.and_then(|song_step| {
-                let anchor = self.conductor_owner(song_step, context, src.owner);
-                self.override_scope_for(anchor)
+                let anchor = self.project.conductor_owner(song_step, context, src.owner);
+                self.project.override_scope_for(anchor)
             });
-            self.inheritance_in(node, scope)
+            self.project.inheritance_in(node, scope)
         };
         let feel_at = |src: StepSource<'_>, inherits: Inheritance| -> f64 {
             let Some(song_step) = src.song_step else {
                 return 0.0;
             };
-            let owner = self.conductor_owner(song_step, context, src.owner);
+            let owner = self.project.conductor_owner(song_step, context, src.owner);
             f64::from(self.feel_for_placement(
                 song_step,
                 owner,
@@ -590,7 +605,7 @@ impl Project {
     ) -> Result<()> {
         let ctx = match source.song_step {
             Some(song_step) => {
-                let owner = self.conductor_owner(song_step, context, source.owner);
+                let owner = self.project.conductor_owner(song_step, context, source.owner);
                 self.context_for_placement(
                     song_step,
                     context,
@@ -639,7 +654,7 @@ impl Project {
             return Ok(());
         }
         let mut events = Vec::with_capacity(4);
-        cadence_eval::evaluate::evaluate_notes_in(self, &ctx, node, source.time, &mut events)?;
+        crate::evaluate::evaluate_notes_in(self.project, &ctx, node, source.time, &mut events)?;
         for mut ev in events {
             self.apply_voice_for_placement(
                 &ctx,
@@ -803,7 +818,7 @@ impl ScoreBuilder {
         let clamped_offset = offset.clamp(0.0, 0.9999);
         event.set_offset_clamped(clamped_offset);
         event.clear_triggers();
-        music::validate_note_event(&event).with_context(|| {
+        cadence_music::event::validate_note_event(&event).with_context(|| {
             format!("Resolved node {} at step {}", origin.node, origin.song_step)
         })?;
 
@@ -1096,7 +1111,7 @@ fn write_sound_automation_into<'a>(
                 } else {
                     statics
                 };
-                let raw = source.value_inner_at(m.node, step as f64, song_step_opt, live)?;
+                let raw = Evaluator::new(&source).value_inner_at(m.node, step as f64, song_step_opt, live)?;
                 if raw.is_finite() {
                     raw.clamp(0.0, 1.0)
                 } else {
@@ -1122,12 +1137,12 @@ fn write_sound_automation_into<'a>(
 
     // 5. Emit `ModLane` and `MixerAutomation` lanes for all other dynamic Sound targets.
     for addr in sound_targets {
-        let mode = statics.sound_lane_mode(addr);
+        let mode = Evaluator::new(&statics).sound_lane_mode(addr);
         if let Some((rack, target)) = addr.as_voice().filter(|(_, param)| param.is_frame_based()) {
             if let Some(index) = racks.iter().position(|r| r.rack.id == rack) {
                 let values = slots
                     .iter()
-                    .map(|&(song, step, live)| song.frame_value_at(addr, step, live))
+                    .map(|&(song, step, live)| Evaluator::new(&song).frame_value_at(addr, step, live))
                     .collect();
                 mod_lanes.set_frame_lane(ModLane {
                     rack_idx: index as u8,
@@ -1153,9 +1168,8 @@ fn write_sound_automation_into<'a>(
         let mut values = Vec::with_capacity(length);
         for &(song, song_step_opt, live) in &slots {
             let at = ParamTime::from_step(song_step_opt);
-            let value = song
-                .resolve_param_with(addr, at, live, out_gain, 0)
-                .or_else(|| statics.resolve_param_with(addr, at, live, out_gain, 0))
+            let value = Evaluator::new(&song).resolve_param_with(addr, at, live, out_gain, 0)
+                .or_else(|| Evaluator::new(&statics).resolve_param_with(addr, at, live, out_gain, 0))
                 .unwrap_or(0.0);
             let clean = if value.is_finite() {
                 value.clamp(0.0, 1.0)
@@ -1278,14 +1292,14 @@ fn write_sound_automation_into<'a>(
     Ok(())
 }
 
-impl Project {
+impl Evaluator<'_> {
     pub(super) fn sound_lane_mode(&self, target: ParamRef) -> ValueMode {
-        self.driver(target)
+        self.project.driver(target)
             .or_else(|| {
-                let (mac, _) = self.controlling_macro(target)?;
-                self.driver(ParamRef::Macro { index: mac.index })
+                let (mac, _) = self.project.controlling_macro(target)?;
+                self.project.driver(ParamRef::Macro { index: mac.index })
             })
-            .and_then(|m| self.value_mode(m.node).ok())
+            .and_then(|m| self.project.value_mode(m.node).ok())
             .unwrap_or(ValueMode::Hold)
     }
 }

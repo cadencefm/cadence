@@ -3,9 +3,7 @@
 //! These are clocks of active uses, including rests, rather than a reconstruction
 //! from note-on events. The UI supplies the engine's observed position; this module
 //! never extrapolates wall time, moves an edit cursor, or changes authored data.
-use cadence_model::material::{
-    Audition, Id, Override, Project, MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_NODES, MAX_PLACEMENTS,
-};
+use cadence_model::material::{Id,  Project, MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_NODES, MAX_PLACEMENTS};
 use cadence_sound::mixer::{EffectKind, LiveFlags};
 use cadence_playback::timeline::Segment;
 use anyhow::{ensure, Context, Result};
@@ -14,6 +12,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 mod clocks;
 use clocks::ClockMap;
 pub use clocks::SourcePass;
+use crate::live::Audition;
+use crate::live::Override;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PlaybackClock {
@@ -39,19 +39,6 @@ pub struct LiveProjection<'a> {
     pub active: &'a [Override],
     pub live_values: &'a [(cadence_model::params::ParamRef, f32)],
     pub audition: Option<Audition>,
-}
-
-impl<'a> LiveProjection<'a> {
-    /// Capture overrides and parameter rides from the same performance and transport step.
-    pub fn at(performance: &'a cadence_model::live::Performance, transport_step: u64) -> Self {
-        Self {
-            transport_step,
-            segment: Some(performance.timeline().segment_at(transport_step)),
-            active: performance.active(),
-            live_values: performance.live_values(),
-            audition: performance.audition,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

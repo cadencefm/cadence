@@ -235,11 +235,7 @@ impl AdsrState {
         let sustain = if self.one_shot {
             0.0
         } else {
-            f64::from(if sustain.is_finite() {
-                sustain.clamp(0.0, 1.0)
-            } else {
-                0.0
-            })
+            f64::from(crate::math::sanitize_unit(sustain))
         };
         match self.stage {
             AdsrStage::Attack => {

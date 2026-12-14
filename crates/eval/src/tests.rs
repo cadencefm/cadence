@@ -1,7 +1,7 @@
 use super::*;
 use cadence_music::event::NoteGate;
 use cadence_music::event::Velocity;
-use cadence_eval::evaluate::evaluate_notes_at;
+use crate::evaluate::evaluate_notes_at;
 use cadence_sound::mixer::{EffectDevice, EffectKind};
 use cadence_model::music::{self};
 use cadence_music::event::ChordTone;
@@ -461,7 +461,7 @@ fn validated_extreme_degree_compositions_compile_cleanly() {
         "HighNotes",
         NodeBody::Notes {
             length_steps: 1,
-            events: vec![note_ev(0, music::MAX_DEGREE, 0.5)],
+            events: vec![note_ev(0, cadence_music::pitch::MAX_DEGREE, 0.5)],
         },
     ));
     let deg_plus = p.max_id() + 1;
@@ -577,7 +577,7 @@ fn midi_to_degree_unclamped_roundtrips_all_midi_including_chromatic_high_notes()
             for midi in 0u8..=127 {
                 let (deg, acc) = p.midi_to_degree(midi);
                 assert!(
-                    (music::MIN_DEGREE..=music::MAX_DEGREE).contains(&deg),
+                    (cadence_music::pitch::MIN_DEGREE..=cadence_music::pitch::MAX_DEGREE).contains(&deg),
                     "deg {deg} out of bounds for root={root_midi} midi={midi}"
                 );
                 assert!((-6..=6).contains(&acc));
@@ -2229,7 +2229,7 @@ fn a_fixed_note_is_never_re_pitched_by_key_harmony_transposition_or_folding() {
         },
     ));
     let heard = |p: &Project, node: Id, step: i64| {
-        let events = cadence_eval::evaluate::evaluate_notes_at(p, node, step).unwrap();
+        let events = crate::evaluate::evaluate_notes_at(p, node, step).unwrap();
         p.midi_of(events[0].event.pitch)
     };
     let melodic_before = heard(&p, 1, 1);
@@ -2726,8 +2726,8 @@ fn a_section_sets_the_key_and_harmony_for_every_lane_inside_it() {
     p.apply(place(1, 16)).unwrap();
 
     let score = p.compile().unwrap();
-    let in_song = |degree: i16| music::pitch_midi(song_root, &p.scale, degree, 0, 0);
-    let in_chorus = |degree: i16| music::pitch_midi(song_root + 5, &major, degree, 0, 0);
+    let in_song = |degree: i16| cadence_music::pitch::pitch_midi(song_root, &p.scale, degree, 0, 0);
+    let in_chorus = |degree: i16| cadence_music::pitch::pitch_midi(song_root + 5, &major, degree, 0, 0);
     // Bar 1: the song key and the song harmony (+1 degree).
     assert_eq!(sounding(&score, 0), [(0.0, in_song(2))]);
     assert_eq!(sounding(&score, 1), [(0.0, in_song(4))]);
@@ -3214,7 +3214,7 @@ fn a_block_on_any_sheet_is_read_and_written_as_it_lies_on_the_song() {
     let score = restarts.compile().unwrap();
     assert_eq!(
         midi_at(&restarts, &score, 16 + 6),
-        music::pitch_midi(p.root_midi, &p.scale, 5, 0, 0),
+        cadence_music::pitch::pitch_midi(p.root_midi, &p.scale, 5, 0, 0),
         "the block's first step plays the riff's first note"
     );
 
@@ -3279,7 +3279,7 @@ fn a_block_on_any_sheet_is_read_and_written_as_it_lies_on_the_song() {
 fn a_section_plays_its_items_in_every_instance_over_the_song_beneath() {
     let p = song_with_a_chorus_that_plays_a_riff(PhaseMode::Section);
     let score = p.compile().unwrap();
-    let degree = |d: i16| music::pitch_midi(p.root_midi, &p.scale, d, 0, 0);
+    let degree = |d: i16| cadence_music::pitch::pitch_midi(p.root_midi, &p.scale, d, 0, 0);
     let line = |step: u64| degree(if step.is_multiple_of(2) { 1 } else { 3 });
     let riff = |time: u64| degree(5 + (time % 3) as i16);
 
@@ -3347,7 +3347,7 @@ fn a_section_plays_its_items_in_every_instance_over_the_song_beneath() {
 
 #[test]
 fn an_item_reads_its_node_on_the_clock_its_phase_names() {
-    let degree = |p: &Project, d: i16| music::pitch_midi(p.root_midi, &p.scale, d, 0, 0);
+    let degree = |p: &Project, d: i16| cadence_music::pitch::pitch_midi(p.root_midi, &p.scale, d, 0, 0);
 
     // Restart: from the item's own first step, the same in every instance.
     let p = song_with_a_chorus_that_plays_a_riff(PhaseMode::Restart);
@@ -3522,7 +3522,7 @@ fn an_instance_override_plays_in_that_instance_only_over_its_section_and_the_son
     });
     p.validate().unwrap();
     let score = p.compile().unwrap();
-    let degree = |d: i16| music::pitch_midi(p.root_midi, &p.scale, d, 0, 0);
+    let degree = |d: i16| cadence_music::pitch::pitch_midi(p.root_midi, &p.scale, d, 0, 0);
     let riff = |time: u64| degree(5 + (time % 3) as i16);
 
     // The first chorus is untouched.
@@ -3893,7 +3893,7 @@ fn pickups_and_tails_clip_at_song_edges_and_later_instance_wins_overlaps() {
     ];
     p.validate().unwrap();
 
-    let degree = |d: i16| music::pitch_midi(p.root_midi, &p.scale, d, 0, 0);
+    let degree = |d: i16| cadence_music::pitch::pitch_midi(p.root_midi, &p.scale, d, 0, 0);
     let sheets = p.sheets();
     let lane_spans: Vec<_> = sheets
         .lane(30)
@@ -4052,8 +4052,8 @@ fn pickup_and_tail_harmony_clamps_negative_section_clock_without_underflow() {
     p.instances.push(SectionInstance::new(1, 40, 16));
     p.validate().unwrap();
 
-    let song_deg = |d: i16| music::pitch_midi(60, &p.scale, d, 0, 0);
-    let chorus_deg = |d: i16| music::pitch_midi(62, &p.scale, d, 0, 0);
+    let song_deg = |d: i16| cadence_music::pitch::pitch_midi(60, &p.scale, d, 0, 0);
+    let chorus_deg = |d: i16| cadence_music::pitch::pitch_midi(62, &p.scale, d, 0, 0);
     let score = p.compile().unwrap();
     let midi_for = |rack_idx: u8, step: u64| -> u8 {
         score
@@ -4196,7 +4196,7 @@ fn negative_section_offsets_wrap_via_euclidean_modulo() {
     p.instances.push(SectionInstance::new(1, 40, 16));
     p.validate().unwrap();
     let score = p.compile().unwrap();
-    let deg = |d: i16| music::pitch_midi(p.root_midi, &p.scale, d, 0, 0);
+    let deg = |d: i16| cadence_music::pitch::pitch_midi(p.root_midi, &p.scale, d, 0, 0);
     let vals = [2i16, 4, 6];
 
     for song_step in 13..20i64 {
@@ -7301,7 +7301,6 @@ fn mid_span_occluded_placement_does_not_carry_over_feel_from_occluded_prior_step
     );
 }
 
-// From the compiled score's tests: they start from a compiled demo project.
 #[test]
 fn per_hit_lock_count_is_bounded_even_when_the_score_table_is_larger() {
     let mut score = cadence_model::material::Project::demo().compile().unwrap();

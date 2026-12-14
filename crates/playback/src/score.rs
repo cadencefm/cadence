@@ -13,10 +13,8 @@ use cadence_sound::mixer::{
 };
 use cadence_sound::rack::{compile_zone_graph, CompiledZoneGraph, RackPatch};
 
-use cadence_dsp::math::sanitize_clamp_f32;
 use cadence_music::tempo::MAX_BARS;
 use cadence_sound::control::ramp_normalized;
-pub use cadence_sound::mixer::MAX_VOICE_RACKS;
 use cadence_sound::rack::{FrameControls, FrameValue};
 
 /// Where a compiled event came from in the authored project, by identity.
@@ -199,12 +197,7 @@ impl ModLane {
     /// Evaluate a normalized control at a fractional step position.
     #[inline]
     pub fn evaluate(&self, pos: f64) -> f32 {
-        sanitize_clamp_f32(
-            self.sample(pos, ramp_normalized).unwrap_or_default(),
-            0.0,
-            1.0,
-            0.0,
-        )
+        cadence_dsp::math::sanitize_unit(self.sample(pos, ramp_normalized).unwrap_or_default())
     }
 }
 
@@ -215,7 +208,7 @@ impl ModLane<FrameValue> {
             .unwrap_or_default()
     }
 
-    pub(crate) fn sampler(&self) -> Option<(u8, u16, u16)> {
+    pub fn sampler(&self) -> Option<(u8, u16, u16)> {
         match self.target {
             InstrumentParam::Module {
                 zone,

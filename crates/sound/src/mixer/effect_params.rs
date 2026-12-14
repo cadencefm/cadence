@@ -382,11 +382,7 @@ impl EffectParam {
     }
 
     pub fn denormalize(self, value: f32) -> f32 {
-        let n = if value.is_finite() {
-            value.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let n = cadence_dsp::math::sanitize_unit(value);
         let s = self.spec();
         if s.log {
             norm_to_log(n, s.min, s.max)
