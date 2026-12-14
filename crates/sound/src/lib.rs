@@ -4,6 +4,8 @@
 pub mod control;
 pub mod filter_patterns;
 pub mod mixer;
+pub mod param;
 pub mod presets;
 pub mod rack;
 pub mod sample;
+mod steps;

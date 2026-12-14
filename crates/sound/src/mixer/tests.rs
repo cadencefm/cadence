@@ -1,32 +1,44 @@
 use super::*;
+use crate::filter_patterns::FilterGrooveCatalog;
+use crate::param::ParamError;
 use crate::rack::RackPatch;
 use cadence_dsp::delay::DelayMode;
 use cadence_dsp::saturate::DriveMode;
 use cadence_notation::choice::ChoiceEnum;
+use cadence_notation::spec::{Direction, Refusal, Stride};
 
 #[test]
-fn generic_device_parameters_roundtrip_units_and_reject_wrong_device_controls() {
-    let grooves = crate::filter_patterns::FilterGrooveCatalog::empty();
+fn an_effect_holds_the_parameters_of_its_kind_and_refuses_the_rest() {
+    let grooves = FilterGrooveCatalog::empty();
     let mut verb = EffectDevice::reverb(7);
-    let descriptors = verb.parameter_descriptors(&grooves);
-    assert_eq!(descriptors.len(), 6);
-    for descriptor in descriptors {
-        let param = descriptor.param;
-        for value in [0.0, 0.5, 1.0] {
-            verb.write_normalized(param, value).unwrap();
-            assert!((verb.read_normalized(param).unwrap() - value).abs() < 1e-5);
+    assert_eq!(verb.kind.params().len(), 6);
+    for &param in verb.kind.params() {
+        let spec = EffectKindTag::Reverb.spec(param, &grooves).unwrap();
+        for position in [0.0, 0.5, 1.0] {
+            verb.kind.set_position(param, position);
+            let held = verb.kind.param(param).unwrap();
+            assert!((spec.normalize(held) - position).abs() < 1e-5);
         }
     }
     let before = verb.clone();
-    assert!(verb.write_normalized(EffectParam::Feedback, 0.2).is_err());
-    assert!(verb.write_normalized(EffectParam::Mix, f32::NAN).is_err());
+    assert_eq!(
+        verb.kind.set_param(EffectParam::Feedback, 0.2),
+        Err(ParamError::Absent)
+    );
+    assert_eq!(
+        verb.kind.set_param(EffectParam::Mix, f32::NAN),
+        Err(ParamError::Refused(Refusal::NotFinite))
+    );
+    verb.kind.set_position(EffectParam::Feedback, 0.2);
     assert_eq!(verb, before);
-    let decay = EffectParam::Decay.parse_value("850ms", &grooves).unwrap();
-    assert!((EffectParam::Decay.denormalize(decay) - 0.85).abs() < 1e-5);
-    let damping = EffectParam::Damping
-        .parse_value("4.2kHz", &grooves)
-        .unwrap();
-    assert!((EffectParam::Damping.denormalize(damping) - 4200.0).abs() < 0.01);
+    assert!(EffectKindTag::Reverb
+        .spec(EffectParam::Feedback, &grooves)
+        .is_none());
+
+    let decay = EffectParam::Decay.spec().read("850ms").unwrap();
+    assert!((decay - 0.85).abs() < 1e-5);
+    let damping = EffectParam::Damping.spec().read("4.2kHz").unwrap();
+    assert!((damping - 4200.0).abs() < 0.01);
 }
 
 #[test]
@@ -54,7 +66,9 @@ fn unified_rack_topology_and_ducks_validate_as_a_bounded_graph() {
     ducks[0].set_target(RackRef::Rack(1));
 
     // Non-finite duck recovery rejected immediately at mutation.
-    assert!(ducks[0].set_recovery_ms(f32::INFINITY).is_err());
+    assert!(ducks[0]
+        .set_param(DuckParam::Recovery, f32::INFINITY)
+        .is_err());
 }
 
 #[test]
@@ -142,89 +156,94 @@ fn delay_and_drive_modes_roundtrip_params_parsing_and_nudging() {
     assert_eq!(DriveMode::parse("fold"), Some(DriveMode::Fold));
     assert_eq!(DriveMode::parse("invalid"), None);
 
-    assert!(EffectParam::DelayMode.is_discrete());
-    assert!(EffectParam::DriveMode.is_discrete());
-    assert!(EffectParam::FilterMode.is_discrete());
-    assert!(EffectParam::EnvPattern.is_discrete());
-    assert!(!EffectParam::Drive.is_discrete());
-    assert!(!EffectParam::Time.is_discrete());
+    assert!(EffectParam::DelayMode.spec().is_discrete());
+    assert!(EffectParam::DriveMode.spec().is_discrete());
+    assert!(EffectParam::FilterMode.spec().is_discrete());
+    assert!(EffectParam::EnvPattern.spec().is_discrete());
+    assert!(!EffectParam::Drive.spec().is_discrete());
+    assert!(!EffectParam::Time.spec().is_discrete());
 
     for p in EffectParam::ALL {
         assert_eq!(
-            EffectParam::parse(p.name()),
+            EffectParam::parse(p.slug()),
             Some(p),
             "EffectParam::ALL name roundtrip failed for {p:?}"
         );
     }
 
-    let mut delay = EffectDevice::delay(1);
-    let mut drive = EffectDevice::drive(2);
-    let flt = EffectDevice::filter(3);
-    assert_eq!(delay.parse_param("mode"), Some(EffectParam::DelayMode));
+    let named = |name, kind| EffectParam::parse_for_kind(name, kind);
     assert_eq!(
-        delay.parse_param("delay_mode"),
+        named("mode", EffectKindTag::Delay),
         Some(EffectParam::DelayMode)
     );
-    assert_eq!(drive.parse_param("mode"), Some(EffectParam::DriveMode));
     assert_eq!(
-        drive.parse_param("drive_mode"),
+        named("delay_mode", EffectKindTag::Delay),
+        Some(EffectParam::DelayMode)
+    );
+    assert_eq!(
+        named("mode", EffectKindTag::Drive),
         Some(EffectParam::DriveMode)
     );
-    assert_eq!(flt.parse_param("mode"), Some(EffectParam::FilterMode));
-    assert_eq!(EffectDevice::eq(4).parse_param("mode"), None);
-
-    let grooves = crate::filter_patterns::FilterGrooveCatalog::empty();
-    assert_eq!(delay.read_normalized(EffectParam::DelayMode), Some(0.0));
-    delay
-        .nudge(EffectParam::DelayMode, 1, false, &grooves)
-        .unwrap();
-    assert_eq!(delay.read_normalized(EffectParam::DelayMode), Some(1.0));
     assert_eq!(
-        EffectParam::DelayMode.format_normalized(1.0, &grooves),
-        "Stereo"
+        named("drive_mode", EffectKindTag::Drive),
+        Some(EffectParam::DriveMode)
     );
-    let parsed = EffectParam::DelayMode
-        .parse_value("ping-pong", &grooves)
-        .unwrap();
-    delay
-        .write_normalized(EffectParam::DelayMode, parsed)
-        .unwrap();
-    assert_eq!(delay.read_normalized(EffectParam::DelayMode), Some(0.0));
     assert_eq!(
-        EffectParam::DelayMode.format_normalized(0.0, &grooves),
+        named("mode", EffectKindTag::Filter),
+        Some(EffectParam::FilterMode)
+    );
+    assert_eq!(named("mode", EffectKindTag::Eq), None);
+    assert_eq!(named("feedback", EffectKindTag::Eq), None);
+
+    let mut delay = EffectDevice::delay(1);
+    let mode = EffectParam::DelayMode.spec();
+    let held = |device: &EffectDevice, param| device.kind.param(param).unwrap();
+    assert_eq!(
+        mode.write(held(&delay, EffectParam::DelayMode)),
         "Ping-Pong"
     );
+    let next = mode.nudge(
+        held(&delay, EffectParam::DelayMode),
+        Direction::Up,
+        Stride::Fine,
+    );
+    delay.kind.set_param(EffectParam::DelayMode, next).unwrap();
+    assert_eq!(mode.write(held(&delay, EffectParam::DelayMode)), "Stereo");
+    assert_eq!(mode.normalize(held(&delay, EffectParam::DelayMode)), 1.0);
+    let typed = mode.read("ping-pong").unwrap();
+    delay.kind.set_param(EffectParam::DelayMode, typed).unwrap();
+    assert_eq!(mode.normalize(held(&delay, EffectParam::DelayMode)), 0.0);
 
-    assert_eq!(drive.read_normalized(EffectParam::DriveMode), Some(0.0));
-    drive
-        .nudge(EffectParam::DriveMode, 1, false, &grooves)
-        .unwrap();
-    assert_eq!(drive.read_normalized(EffectParam::DriveMode), Some(0.5));
+    let mut drive = EffectDevice::drive(2);
+    let mode = EffectParam::DriveMode.spec();
+    for (position, label) in [(0.5, "Hard Clip"), (1.0, "Fold")] {
+        let next = mode.nudge(
+            held(&drive, EffectParam::DriveMode),
+            Direction::Up,
+            Stride::Fine,
+        );
+        drive.kind.set_param(EffectParam::DriveMode, next).unwrap();
+        assert_eq!(
+            mode.normalize(held(&drive, EffectParam::DriveMode)),
+            position
+        );
+        assert_eq!(mode.write(held(&drive, EffectParam::DriveMode)), label);
+    }
+    let typed = mode.read("hard_clip").unwrap();
+    drive.kind.set_param(EffectParam::DriveMode, typed).unwrap();
     assert_eq!(
-        EffectParam::DriveMode.format_normalized(0.5, &grooves),
-        "Hard Clip"
-    );
-    drive
-        .nudge(EffectParam::DriveMode, 1, false, &grooves)
-        .unwrap();
-    assert_eq!(drive.read_normalized(EffectParam::DriveMode), Some(1.0));
-    assert_eq!(
-        EffectParam::DriveMode.format_normalized(1.0, &grooves),
-        "Fold"
-    );
-    let parsed = EffectParam::DriveMode
-        .parse_value("hard_clip", &grooves)
-        .unwrap();
-    drive
-        .write_normalized(EffectParam::DriveMode, parsed)
-        .unwrap();
-    assert_eq!(
-        drive.native_value(EffectParam::DriveMode),
-        Some(DriveMode::HardClip.to_index() as f32)
+        held(&drive, EffectParam::DriveMode),
+        DriveMode::HardClip.to_index() as f32
     );
 
-    assert!(delay.write_normalized(EffectParam::DriveMode, 0.5).is_err());
-    assert!(drive.write_normalized(EffectParam::DelayMode, 1.0).is_err());
+    assert_eq!(
+        delay.kind.set_param(EffectParam::DriveMode, 1.0),
+        Err(ParamError::Absent)
+    );
+    assert_eq!(
+        drive.kind.set_param(EffectParam::DelayMode, 1.0),
+        Err(ParamError::Absent)
+    );
 }
 
 #[test]
@@ -315,8 +334,8 @@ fn rack_out_send_mod_link_and_duck_enforce_invariants_at_construction_and_mutati
     let mut master = Rack::master();
     assert!(master.set_output(RackRef::Rack(1)).is_err());
     assert!(master.add_send(RackSend::new(5, 0.3).unwrap()).is_err());
-    assert!(master.set_out_gain(-0.1).is_err());
-    assert!(master.set_out_pan(1.5).is_err());
+    assert!(master.set_out_param(OutParam::Gain, -0.1).is_err());
+    assert!(master.set_out_param(OutParam::Pan, 1.5).is_err());
     let non_master_out = OutStrip::new(1.0, 0.0, RackRef::Rack(2), Vec::new()).unwrap();
     let sending_out = OutStrip::new(
         1.0,
@@ -355,9 +374,10 @@ fn rack_out_send_mod_link_and_duck_enforce_invariants_at_construction_and_mutati
     for bad_depth in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
         assert!(Duck::new(1, "Pump", 1, RackRef::Rack(1), bad_depth, 100.0).is_err());
     }
+    let recovery = DuckParam::Recovery.spec().span();
     for bad_rec in [
-        DUCK_RECOVERY_MIN_MS - 1.0,
-        DUCK_RECOVERY_MAX_MS + 1.0,
+        recovery.low - 1.0,
+        recovery.high + 1.0,
         f32::NAN,
         f32::INFINITY,
     ] {
@@ -365,8 +385,8 @@ fn rack_out_send_mod_link_and_duck_enforce_invariants_at_construction_and_mutati
     }
     let mut duck = Duck::new(1, "Pump", 1, RackRef::Rack(1), 0.5, 100.0).unwrap();
     assert!(duck.set_name("").is_err());
-    assert!(duck.set_depth(-0.2).is_err());
-    assert!(duck.set_recovery_ms(5.0).is_err());
+    assert!(duck.set_param(DuckParam::Depth, -0.2).is_err());
+    assert!(duck.set_param(DuckParam::Recovery, 5.0).is_err());
     assert_eq!(duck.name(), "Pump");
     assert_eq!(duck.depth(), 0.5);
     assert_eq!(duck.recovery_ms(), 100.0);

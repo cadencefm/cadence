@@ -144,14 +144,21 @@ pub struct SamplePreview {
     pub level: f32,
 }
 
+impl SampleMetadata {
+    /// The fine tune the file asks for, kept to what a sampler's fine tune
+    /// may be. A file that asks for no finite amount asks for none.
+    pub fn fine_tune(&self) -> f32 {
+        let span = crate::rack::ModuleParam::Fine.spec().span();
+        cadence_dsp::math::sanitize_clamp_f32(self.fine_cents, span.low, span.high, 0.0)
+    }
+}
+
 impl SamplePreview {
     /// Preview the entire sample as a clean one-shot at its embedded root pitch.
     pub fn full(sample: Arc<SampleData>) -> Self {
         let frames = sample.audio.frames();
         let root_midi = sample.meta.root_midi.min(127);
-        let (fine_min, fine_max) = crate::rack::ModuleParam::Fine.range();
-        let fine_cents =
-            cadence_dsp::math::sanitize_clamp_f32(sample.meta.fine_cents, fine_min, fine_max, 0.0);
+        let fine_cents = sample.meta.fine_tune();
         Self {
             sample,
             sample_start: 0,

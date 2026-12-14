@@ -53,9 +53,9 @@ impl RackPreset {
             "Unsupported instrument preset version {}; expected {RACK_PRESET_VERSION}",
             self.version
         );
-        cadence_notation::units::validate_entity_name(&self.name, 80, "Preset")?;
+        cadence_notation::name::validate_entity_name(&self.name, 80, "Preset")?;
         if let Some(cat) = &self.category {
-            cadence_notation::units::validate_entity_name(cat, 48, "Preset category")?;
+            cadence_notation::name::validate_entity_name(cat, 48, "Preset category")?;
         }
         self.patch.validate()
     }

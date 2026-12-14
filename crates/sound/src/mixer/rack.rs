@@ -3,10 +3,14 @@
 
 use super::validate::validate_name;
 use super::{EffectDevice, EffectParam, MAX_SENDS};
-use crate::control::InstrumentParam;
+use crate::control::{Control, Undrivable};
+use crate::param::{ParamError, Unfit};
+use crate::rack::modules::Settings;
 use crate::rack::{EnvModule, LfoModule, ModuleKind, ModuleKindTag, ModuleParam, RackPatch};
+use crate::steps::HUNDREDTHS;
 use anyhow::{bail, ensure, Context, Result};
-use cadence_dsp::gain::{channel_gain_to_norm, norm_to_channel_gain, MAX_CHANNEL_GAIN};
+use cadence_notation::spec::{Refusal, Spec, Step};
+use cadence_notation::unit;
 use std::collections::HashSet;
 use std::fmt;
 
@@ -112,7 +116,7 @@ impl RackRole {
 
 /// One parallel send tap from a `Voice` or `Bus` Rack to a `Return` Rack.
 ///
-/// Target ID positivity and finite `0.0..=1.0` send level are enforced at construction.
+/// Its target is never rack zero and its level is always one [`RackSend::LEVEL`] accepts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RackSend {
     target: u64,
@@ -120,18 +124,13 @@ pub struct RackSend {
 }
 
 impl RackSend {
+    /// What a send's level may be.
+    pub const LEVEL: Spec<'static> = Spec::linear(0.0, 1.0, &unit::Percent::PLAIN, HUNDREDTHS);
+
     pub fn new(target: u64, amount: f32) -> Result<Self> {
         ensure!(target > 0, "Send target rack ID must be nonzero");
-        Self::validate_amount(amount)?;
+        Self::LEVEL.check(amount).context("Send level")?;
         Ok(Self { target, amount })
-    }
-
-    pub fn validate_amount(amount: f32) -> Result<()> {
-        ensure!(
-            amount.is_finite() && (0.0..=1.0).contains(&amount),
-            "Send amount must be within 0..1"
-        );
-        Ok(())
     }
 
     #[inline]
@@ -144,8 +143,8 @@ impl RackSend {
         self.amount
     }
 
-    pub fn set_amount(&mut self, amount: f32) -> Result<()> {
-        Self::validate_amount(amount)?;
+    pub fn set_amount(&mut self, amount: f32) -> Result<(), Refusal> {
+        Self::LEVEL.check(amount)?;
         self.amount = amount;
         Ok(())
     }
@@ -215,47 +214,47 @@ impl RackModKind {
         self.tag().params()
     }
 
-    #[inline]
-    pub fn supports_param(&self, param: ModuleParam) -> bool {
-        self.to_module_kind().supports_param(param)
+    /// What one of this kind's parameters may be, resting where a new
+    /// modulator of this kind has it. Nothing when this kind has no such
+    /// parameter.
+    pub fn spec(self, param: ModuleParam) -> Option<Spec<'static>> {
+        self.tag().spec(param)
     }
 
-    pub fn validate(&self) -> Result<()> {
-        self.to_module_kind().validate()
-    }
-
-    #[inline]
-    pub fn read_native(&self, param: ModuleParam) -> Option<f32> {
-        self.to_module_kind().read_native(param)
-    }
-
-    pub fn write_native(&mut self, param: ModuleParam, value: f32) -> Result<()> {
-        let mut kind = self.to_module_kind();
-        kind.write_native(param, value)?;
-        match kind {
-            ModuleKind::Lfo(lfo) => *self = Self::Lfo(lfo),
-            ModuleKind::Env(env) => *self = Self::Env(env),
-            _ => unreachable!("RackModKind only wraps Lfo or Env"),
+    fn settings(&self) -> &dyn Settings {
+        match self {
+            Self::Lfo(m) => m,
+            Self::Env(m) => m,
         }
-        Ok(())
     }
 
-    #[inline]
-    pub fn read_normalized(&self, param: ModuleParam) -> Option<f32> {
-        self.to_module_kind().read_normalized(param, 0)
+    fn settings_mut(&mut self) -> &mut dyn Settings {
+        match self {
+            Self::Lfo(m) => m,
+            Self::Env(m) => m,
+        }
     }
 
-    pub fn write_normalized(&mut self, param: ModuleParam, norm: f32) -> bool {
-        let mut kind = self.to_module_kind();
-        if !kind.write_normalized(param, norm, 0) {
-            return false;
-        }
-        match kind {
-            ModuleKind::Lfo(lfo) => *self = Self::Lfo(lfo),
-            ModuleKind::Env(env) => *self = Self::Env(env),
-            _ => unreachable!("RackModKind only wraps Lfo or Env"),
-        }
-        true
+    /// The value of a parameter, or nothing when this kind of modulator has
+    /// no such parameter.
+    pub fn param(&self, param: ModuleParam) -> Option<f32> {
+        self.settings().param(param)
+    }
+
+    /// Sets a parameter to a value its specification accepts.
+    pub fn set_param(&mut self, param: ModuleParam, value: f32) -> Result<(), ParamError> {
+        self.settings_mut().set_param(param, value)
+    }
+
+    /// Moves a parameter to a place along its dial, from `0.0` to `1.0`. A
+    /// parameter this kind does not have is left alone. Nothing is allocated.
+    pub fn set_position(&mut self, param: ModuleParam, position: f32) {
+        self.settings_mut().set_position(param, position);
+    }
+
+    /// Whether every parameter holds a value its specification accepts.
+    pub fn check(&self) -> Result<(), Unfit<ModuleParam>> {
+        self.settings().check(self.params())
     }
 
     #[inline]
@@ -264,17 +263,6 @@ impl RackModKind {
             Self::Lfo(_) => RackModKindTag::Lfo,
             Self::Env(_) => RackModKindTag::Env,
         }
-    }
-
-    pub fn nudge_param(&mut self, param: ModuleParam, dir: i8, coarse: bool) -> Result<f32> {
-        let mut kind = self.to_module_kind();
-        let next = kind.nudge_param(param, dir, coarse, 0)?;
-        match kind {
-            ModuleKind::Lfo(lfo) => *self = Self::Lfo(lfo),
-            ModuleKind::Env(env) => *self = Self::Env(env),
-            _ => unreachable!("RackModKind only wraps Lfo or Env"),
-        }
-        Ok(next)
     }
 }
 
@@ -332,7 +320,7 @@ impl RackModTarget {
 
 /// One bipolar modulation link from a [`RackModulator`] to a parameter on the same [`Rack`].
 ///
-/// Positive IDs and finite `-1.0..=1.0` depth are enforced at construction and on mutation.
+/// Its IDs are never zero and its depth is always one [`RackModLink::DEPTH`] accepts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RackModLink {
     id: u16,
@@ -343,27 +331,25 @@ pub struct RackModLink {
 }
 
 impl RackModLink {
+    /// What a link's depth may be, to either side of none.
+    pub const DEPTH: Spec<'static> =
+        Spec::linear(-1.0, 1.0, &unit::Percent::BIPOLAR, HUNDREDTHS).resting_at(0.0);
+
     pub fn new(id: u16, from_mod: u16, target: RackModTarget, amount: f32) -> Result<Self> {
         ensure!(id > 0, "Rack mod link ID must be nonzero");
         ensure!(
             from_mod > 0,
             "Rack mod link source modulator ID must be nonzero"
         );
-        Self::validate_amount(id, amount)?;
+        Self::DEPTH
+            .check(amount)
+            .with_context(|| format!("Rack mod link {id} depth"))?;
         Ok(Self {
             id,
             from_mod,
             target,
             amount,
         })
-    }
-
-    fn validate_amount(id: u16, amount: f32) -> Result<()> {
-        ensure!(
-            amount.is_finite() && (-1.0..=1.0).contains(&amount),
-            "Rack mod link {id} depth must be finite and within -1..=1"
-        );
-        Ok(())
     }
 
     #[inline]
@@ -386,60 +372,24 @@ impl RackModLink {
         self.amount
     }
 
-    pub fn set_amount(&mut self, amount: f32) -> Result<()> {
-        Self::validate_amount(self.id, amount)?;
+    pub fn set_amount(&mut self, amount: f32) -> Result<(), Refusal> {
+        Self::DEPTH.check(amount)?;
         self.amount = amount;
         Ok(())
     }
 
-    /// Infallible real-time update from a normalized `0.0..=1.0` automation value.
-    #[inline]
-    pub fn set_amount_normalized(&mut self, norm: f32) {
-        self.amount = Self::denormalize_amount(norm);
-    }
-
-    #[inline]
-    pub fn normalize_amount(amount: f32) -> f32 {
-        if !amount.is_finite() {
-            0.5
-        } else {
-            ((amount + 1.0) * 0.5).clamp(0.0, 1.0)
-        }
-    }
-
-    #[inline]
-    pub fn denormalize_amount(norm: f32) -> f32 {
-        if !norm.is_finite() {
-            0.0
-        } else {
-            (norm.clamp(0.0, 1.0) * 2.0 - 1.0).clamp(-1.0, 1.0)
-        }
-    }
-
-    /// Parse bipolar modulation depth text (`-100%..+100%` or `-1.0..+1.0`).
-    pub fn parse_amount(raw: &str) -> Result<f32> {
-        let s = raw.trim();
-        let (num_str, is_pct) = match s.strip_suffix('%') {
-            Some(prefix) => (prefix.trim(), true),
-            None => (s, false),
-        };
-        let parsed: f32 = num_str.parse().map_err(|_| {
-            anyhow::anyhow!("Invalid modulation depth '{raw}' (use -100%..+100% or -1..+1)")
-        })?;
-        anyhow::ensure!(parsed.is_finite(), "Modulation depth must be finite");
-        let val = if is_pct || parsed.abs() > 1.0 {
-            parsed / 100.0
-        } else {
-            parsed
-        };
-        Ok(val.clamp(-1.0, 1.0))
+    /// Moves the depth to a place along its dial, from `0.0` to `1.0`.
+    /// Nothing is allocated.
+    pub fn set_position(&mut self, position: f32) {
+        self.amount = Self::DEPTH.denormalize(position);
     }
 }
 
 /// Mandatory terminal output strip on every Sound [`Rack`].
 ///
-/// Gain, pan, send count, and per-strip send target uniqueness are enforced at construction;
-/// role-dependent routing and send eligibility are enforced by [`Rack`].
+/// Its gain and pan are always values [`OutParam::spec`] accepts, and it never holds more
+/// than [`MAX_SENDS`] sends or two to the same rack. Which racks it may route and send to
+/// depends on its rack's role, which [`Rack`] decides.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutStrip {
     gain: f32,
@@ -461,31 +411,14 @@ impl Default for OutStrip {
 
 impl OutStrip {
     pub fn new(gain: f32, pan: f32, output: RackRef, sends: Vec<RackSend>) -> Result<Self> {
-        Self::validate_gain(gain)?;
-        Self::validate_pan(pan)?;
-        Self::validate_sends_list(&sends)?;
-        Ok(Self {
+        let out = Self {
             gain,
             pan,
             output,
             sends,
-        })
-    }
-
-    fn validate_gain(gain: f32) -> Result<()> {
-        ensure!(
-            gain.is_finite() && (0.0..=MAX_CHANNEL_GAIN).contains(&gain),
-            "Out gain must be finite and within 0..{MAX_CHANNEL_GAIN}"
-        );
-        Ok(())
-    }
-
-    fn validate_pan(pan: f32) -> Result<()> {
-        ensure!(
-            pan.is_finite() && (-1.0..=1.0).contains(&pan),
-            "Out pan must be finite and within -1..1"
-        );
-        Ok(())
+        };
+        out.validate()?;
+        Ok(out)
     }
 
     fn validate_sends_list(sends: &[RackSend]) -> Result<()> {
@@ -530,23 +463,42 @@ impl OutStrip {
         self.send(target).map(RackSend::amount)
     }
 
-    pub fn set_gain(&mut self, gain: f32) -> Result<()> {
-        Self::validate_gain(gain)?;
-        self.gain = gain;
+    /// The value of one of the strip's parameters.
+    pub const fn param(&self, param: OutParam) -> f32 {
+        match param {
+            OutParam::Gain => self.gain,
+            OutParam::Pan => self.pan,
+        }
+    }
+
+    /// Sets one of the strip's parameters to a value its specification accepts.
+    pub fn set_param(&mut self, param: OutParam, value: f32) -> Result<(), Refusal> {
+        param.spec().check(value)?;
+        self.store(param, value);
         Ok(())
     }
 
-    pub fn set_pan(&mut self, pan: f32) -> Result<()> {
-        Self::validate_pan(pan)?;
-        self.pan = pan;
-        Ok(())
+    /// Moves one of the strip's parameters to a place along its dial, from
+    /// `0.0` to `1.0`. Nothing is allocated.
+    pub fn set_position(&mut self, param: OutParam, position: f32) {
+        self.store(param, param.spec().denormalize(position));
+    }
+
+    fn store(&mut self, param: OutParam, value: f32) {
+        match param {
+            OutParam::Gain => self.gain = value,
+            OutParam::Pan => self.pan = value,
+        }
     }
 
     pub fn validate(&self) -> Result<()> {
-        Self::validate_gain(self.gain)?;
-        Self::validate_pan(self.pan)?;
-        Self::validate_sends_list(&self.sends)?;
-        Ok(())
+        for &param in OutParam::ALL {
+            param
+                .spec()
+                .check(self.param(param))
+                .with_context(|| format!("Out {}", param.label()))?;
+        }
+        Self::validate_sends_list(&self.sends)
     }
 }
 
@@ -660,12 +612,15 @@ impl Rack {
         Ok(())
     }
 
-    pub fn set_out_gain(&mut self, gain: f32) -> Result<()> {
-        self.out.set_gain(gain)
+    /// Sets one of the output strip's parameters to a value its specification accepts.
+    pub fn set_out_param(&mut self, param: OutParam, value: f32) -> Result<(), Refusal> {
+        self.out.set_param(param, value)
     }
 
-    pub fn set_out_pan(&mut self, pan: f32) -> Result<()> {
-        self.out.set_pan(pan)
+    /// Moves one of the output strip's parameters to a place along its dial,
+    /// from `0.0` to `1.0`. Nothing is allocated.
+    pub fn set_out_position(&mut self, param: OutParam, position: f32) {
+        self.out.set_position(param, position);
     }
 
     pub fn set_output(&mut self, output: RackRef) -> Result<()> {
@@ -735,13 +690,8 @@ impl Rack {
         self.prune_mod_links()
     }
 
-    pub fn with_out_gain(mut self, gain: f32) -> Result<Self> {
-        self.set_out_gain(gain)?;
-        Ok(self)
-    }
-
-    pub fn with_out_pan(mut self, pan: f32) -> Result<Self> {
-        self.set_out_pan(pan)?;
+    pub fn with_out_param(mut self, param: OutParam, value: f32) -> Result<Self, Refusal> {
+        self.set_out_param(param, value)?;
         Ok(self)
     }
 
@@ -822,7 +772,7 @@ impl Rack {
                     .chain
                     .iter()
                     .find(|d| d.id == device)
-                    .is_some_and(|d| d.supports_param(param)),
+                    .is_some_and(|d| d.kind.param(param).is_some()),
             };
             let keep = has_mod && has_target;
             if !keep {
@@ -872,35 +822,47 @@ impl Rack {
         Ok((&self.name, voice))
     }
 
-    /// Validate that `target` is supported and automatable on this Voice Rack.
-    pub fn validate_voice_param(&self, target: InstrumentParam) -> Result<()> {
-        let Some(patch) = self.voice_patch() else {
-            bail!(
-                "Rack '{}' ({}) has no voice patch",
-                self.name,
-                self.role().label()
-            );
-        };
-        patch
-            .validate_automatable_param(target)
-            .with_context(|| format!("Rack {}", self.name))
+    /// Whether a macro, a modulation or a note's control may drive `control`
+    /// on this rack's patch. A rack that plays no voices has nothing to drive.
+    pub fn drivable(&self, control: Control) -> Result<(), Undrivable> {
+        self.voice_patch()
+            .ok_or(Undrivable::Absent)?
+            .drivable(control)
     }
 }
 
-/// Minimum and maximum sidechain [`Duck`] recovery time in milliseconds.
-pub const DUCK_RECOVERY_MIN_MS: f32 = 10.0;
-pub const DUCK_RECOVERY_MAX_MS: f32 = 2000.0;
-
-/// Normalize a sidechain [`Duck`] recovery time (`DUCK_RECOVERY_MIN_MS..=DUCK_RECOVERY_MAX_MS`)
-/// onto `[0.0, 1.0]`.
-#[inline]
-pub fn normalize_duck_recovery_ms(ms: f32) -> f32 {
-    if !ms.is_finite() {
-        return 0.0;
+cadence_notation::define_choice_enum! {
+    /// A parameter of a sidechain [`Duck`].
+    pub enum DuckParam {
+        Depth => ("depth", "Depth"),
+        Recovery => ("recovery", "Recovery", ["recovery_ms", "release"]),
     }
-    ((ms - DUCK_RECOVERY_MIN_MS) / (DUCK_RECOVERY_MAX_MS - DUCK_RECOVERY_MIN_MS)).clamp(0.0, 1.0)
 }
 
+impl DuckParam {
+    /// What this parameter of a duck may be.
+    pub const fn spec(self) -> Spec<'static> {
+        match self {
+            Self::Depth => Spec::linear(
+                0.0,
+                1.0,
+                &unit::Percent::PLAIN,
+                Step::quanta(100.0, 1.0, 10.0),
+            ),
+            Self::Recovery => Spec::linear(
+                10.0,
+                2_000.0,
+                &unit::Milliseconds,
+                Step::quanta(1.0, 5.0, 50.0),
+            )
+            .resting_at(120.0),
+        }
+    }
+}
+
+/// One rack pulling another's level down whenever a lane plays. Its ID is
+/// never zero, its name is a valid mixer name, and its depth and recovery
+/// are always values [`DuckParam::spec`] accepts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Duck {
     id: u64,
@@ -920,36 +882,16 @@ impl Duck {
         depth: f32,
         recovery_ms: f32,
     ) -> Result<Self> {
-        ensure!(id > 0, "Duck ID must be nonzero");
-        let name = name.into();
-        validate_name(&name, "Duck")?;
-        Self::validate_depth(depth)?;
-        Self::validate_recovery_ms(recovery_ms)?;
-        Ok(Self {
+        let duck = Self {
             id,
-            name,
+            name: name.into(),
             source_lane,
             target,
             depth,
             recovery_ms,
-        })
-    }
-
-    pub fn validate_depth(depth: f32) -> Result<()> {
-        ensure!(
-            depth.is_finite() && (0.0..=1.0).contains(&depth),
-            "Duck depth must be 0..1"
-        );
-        Ok(())
-    }
-
-    pub fn validate_recovery_ms(recovery_ms: f32) -> Result<()> {
-        ensure!(
-            recovery_ms.is_finite()
-                && (DUCK_RECOVERY_MIN_MS..=DUCK_RECOVERY_MAX_MS).contains(&recovery_ms),
-            "Duck recovery must be {DUCK_RECOVERY_MIN_MS}..{DUCK_RECOVERY_MAX_MS} ms"
-        );
-        Ok(())
+        };
+        duck.validate()?;
+        Ok(duck)
     }
 
     #[inline]
@@ -997,23 +939,33 @@ impl Duck {
         self.target = target;
     }
 
-    pub fn set_depth(&mut self, depth: f32) -> Result<()> {
-        Self::validate_depth(depth)?;
-        self.depth = depth;
-        Ok(())
+    /// The value of one of the duck's parameters.
+    pub const fn param(&self, param: DuckParam) -> f32 {
+        match param {
+            DuckParam::Depth => self.depth,
+            DuckParam::Recovery => self.recovery_ms,
+        }
     }
 
-    pub fn set_recovery_ms(&mut self, recovery_ms: f32) -> Result<()> {
-        Self::validate_recovery_ms(recovery_ms)?;
-        self.recovery_ms = recovery_ms;
+    /// Sets one of the duck's parameters to a value its specification accepts.
+    pub fn set_param(&mut self, param: DuckParam, value: f32) -> Result<(), Refusal> {
+        param.spec().check(value)?;
+        match param {
+            DuckParam::Depth => self.depth = value,
+            DuckParam::Recovery => self.recovery_ms = value,
+        }
         Ok(())
     }
 
     pub fn validate(&self) -> Result<()> {
         ensure!(self.id > 0, "Duck ID must be nonzero");
         validate_name(&self.name, "Duck")?;
-        Self::validate_depth(self.depth)?;
-        Self::validate_recovery_ms(self.recovery_ms)?;
+        for &param in DuckParam::ALL {
+            param
+                .spec()
+                .check(self.param(param))
+                .with_context(|| format!("Duck {}", param.label()))?;
+        }
         Ok(())
     }
 }
@@ -1027,33 +979,12 @@ cadence_notation::define_choice_enum! {
 }
 
 impl OutParam {
-    /// Normalize a native Out strip parameter value into `0.0..=1.0`.
-    #[inline]
-    pub fn normalize(self, native: f32) -> f32 {
+    /// What this parameter of an output strip may be.
+    pub const fn spec(self) -> Spec<'static> {
         match self {
-            Self::Gain => channel_gain_to_norm(native),
+            Self::Gain => Spec::fader(&unit::Gain, Step::decibels(1.0, 3.0)).resting_at(1.0),
             Self::Pan => {
-                if !native.is_finite() {
-                    0.5
-                } else {
-                    ((native + 1.0) * 0.5).clamp(0.0, 1.0)
-                }
-            }
-        }
-    }
-
-    /// Denormalize a `0.0..=1.0` value into native Out strip units
-    /// (`0.0..=MAX_CHANNEL_GAIN` for `Gain`, `-1.0..=1.0` for `Pan`).
-    #[inline]
-    pub fn denormalize(self, norm: f32) -> f32 {
-        match self {
-            Self::Gain => norm_to_channel_gain(norm),
-            Self::Pan => {
-                if !norm.is_finite() {
-                    0.0
-                } else {
-                    (norm.clamp(0.0, 1.0) * 2.0 - 1.0).clamp(-1.0, 1.0)
-                }
+                Spec::linear(-1.0, 1.0, &unit::Pan, Step::quanta(100.0, 1.0, 10.0)).resting_at(0.0)
             }
         }
     }

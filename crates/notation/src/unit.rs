@@ -25,6 +25,9 @@ pub trait Unit: fmt::Debug {
 
     /// The value a typed text stands for. `text` is trimmed and not empty.
     fn read(&self, text: &str, span: Span) -> Result<f32, Refusal>;
+
+    /// What may be typed, by example.
+    fn hint(&self) -> &'static str;
 }
 
 /// A typed number and whatever is written after it, lowercased:
@@ -109,6 +112,10 @@ impl Unit for Decibels {
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
         measured(text, &[Same(""), Same("db")])
     }
+
+    fn hint(&self) -> &'static str {
+        "dB (e.g. -6db, +3db, 0db)"
+    }
 }
 
 /// A linear gain written in decibels, with `-inf` for silence. It is read in
@@ -172,6 +179,10 @@ impl Unit for Gain {
         }
         Ok(if value == 0.0 { 1.0 } else { db_to_lin(value) })
     }
+
+    fn hint(&self) -> &'static str {
+        "dB or % of unity (e.g. 0, -3, -inf, 50%)"
+    }
 }
 
 /// Hertz, rolling over to kilohertz: `440 Hz`, `1.43 kHz`.
@@ -215,6 +226,10 @@ impl Unit for Hertz {
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
         measured(text, &[Same(""), Same("hz"), Times("khz", 1_000.0)])
     }
+
+    fn hint(&self) -> &'static str {
+        "Hz or kHz (e.g. 1200hz, 1.8khz)"
+    }
 }
 
 /// Seconds as they fit inside a dial: `2.5s`, `12s`.
@@ -252,6 +267,10 @@ impl Unit for Milliseconds {
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
         measured(text, &[Same(""), Same("ms"), Times("s", 1_000.0)])
     }
+
+    fn hint(&self) -> &'static str {
+        "ms or s (e.g. 25ms, 0.4s)"
+    }
 }
 
 /// Seconds: `2.50 s`.
@@ -270,6 +289,10 @@ impl Unit for Seconds {
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
         measured(text, &[Same(""), Same("s"), Over("ms", 1_000.0)])
     }
+
+    fn hint(&self) -> &'static str {
+        "s or ms (e.g. 2.5s, 400ms)"
+    }
 }
 
 /// A ratio written as a percentage: `0.5` is `50%`.
@@ -284,6 +307,8 @@ pub struct Percent {
     pub signed: bool,
     /// Words that stand for zero.
     pub zero_words: &'static [&'static str],
+    /// What may be typed, by example.
+    pub hint: &'static str,
 }
 
 impl Percent {
@@ -291,12 +316,14 @@ impl Percent {
     pub const PLAIN: Self = Self {
         signed: false,
         zero_words: &[],
+        hint: "a ratio or % (e.g. 0.5, 50%)",
     };
 
     /// An amount to either side of zero.
     pub const BIPOLAR: Self = Self {
         signed: true,
         zero_words: &["center", "sym", "off"],
+        hint: "a ratio or % to either side (e.g. +25%, -0.5, center)",
     };
 }
 
@@ -325,6 +352,10 @@ impl Unit for Percent {
         let is_ratio =
             percent.is_none() && number.contains('.') && value.abs() <= span.reach().max(1.0);
         Ok(if is_ratio { value } else { value / 100.0 })
+    }
+
+    fn hint(&self) -> &'static str {
+        self.hint
     }
 }
 
@@ -384,6 +415,10 @@ impl Unit for Pan {
             measured(&lower, &[Same(""), Over("%", 100.0)]).map_err(|_| Refusal::Unreadable)
         }
     }
+
+    fn hint(&self) -> &'static str {
+        "L50 / C / R50, a ratio or % (e.g. -0.5, 20%)"
+    }
 }
 
 /// Semitones: `+7 st`, or `+7.0 st` where fractions of a semitone count.
@@ -428,6 +463,10 @@ impl Unit for Semitones {
             &[Same(""), Same("st"), Same("semi"), Same("semitones")],
         )
     }
+
+    fn hint(&self) -> &'static str {
+        "semitones (e.g. -12, +7st)"
+    }
 }
 
 /// Cents: `+7 ct`.
@@ -446,6 +485,10 @@ impl Unit for Cents {
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
         measured(text, &[Same(""), Same("ct"), Same("cents")])
     }
+
+    fn hint(&self) -> &'static str {
+        "cents (e.g. -12, +7ct)"
+    }
 }
 
 /// An angle in degrees: `90°`.
@@ -459,6 +502,10 @@ impl Unit for Angle {
 
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
         measured(text, &[Same(""), Same("°"), Same("deg")])
+    }
+
+    fn hint(&self) -> &'static str {
+        "degrees (e.g. 90, 180°)"
     }
 }
 
@@ -503,6 +550,14 @@ impl Unit for Octaves {
         }
         measured(text, &[Same(""), Same("oct"), Same("octaves")])
     }
+
+    fn hint(&self) -> &'static str {
+        if self.off_at_zero {
+            "octaves (e.g. +2.5, -1.5, off)"
+        } else {
+            "octaves (e.g. +2.0, -0.5oct)"
+        }
+    }
 }
 
 /// A MIDI note number written by its name: `C3 (48)`.
@@ -532,6 +587,10 @@ impl Unit for Note {
         parse_root_midi(text)
             .map(f32::from)
             .ok_or(Refusal::Unreadable)
+    }
+
+    fn hint(&self) -> &'static str {
+        "MIDI number or note name (e.g. 60, C3, F#4)"
     }
 }
 
@@ -574,6 +633,10 @@ impl Unit for Steps {
         }
         measured(text, &[Same(""), Same("steps"), Same("step"), Same("stp")])
     }
+
+    fn hint(&self) -> &'static str {
+        "16th-note steps or a note fraction (e.g. 3, 1.5, 3/16, 1/8)"
+    }
 }
 
 /// A whole count of steps to either side: `+4`.
@@ -587,6 +650,10 @@ impl Unit for Shift {
 
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
         measured(text, &[Same(""), Same("steps"), Same("step")])
+    }
+
+    fn hint(&self) -> &'static str {
+        "steps (e.g. +1, -4)"
     }
 }
 
@@ -609,6 +676,10 @@ impl Unit for ScaleDegrees {
             &[Same(""), Same("deg"), Same("degree"), Same("degrees")],
         )
     }
+
+    fn hint(&self) -> &'static str {
+        "scale degrees (e.g. -7, +2)"
+    }
 }
 
 /// A whole multiple: `×4`.
@@ -622,6 +693,10 @@ impl Unit for Multiplier {
 
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
         measured(text.trim_start_matches(['×', 'x', 'X']), &[Same("")])
+    }
+
+    fn hint(&self) -> &'static str {
+        "a whole multiple (e.g. 2, ×4)"
     }
 }
 
@@ -651,6 +726,10 @@ impl Unit for Tempo {
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
         measured(text, &[Same(""), Same("bpm")])
     }
+
+    fn hint(&self) -> &'static str {
+        "BPM (e.g. 128, 124.5bpm)"
+    }
 }
 
 /// Bit depth: `12.0 bit`. At full depth nothing is reduced, and it reads `Off`.
@@ -679,6 +758,10 @@ impl Unit for Bits {
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
         measured(text, &[Same(""), Same("bit"), Same("bits")])
     }
+
+    fn hint(&self) -> &'static str {
+        "bits (e.g. 8, 12 bit)"
+    }
 }
 
 /// A compression ratio: `4.0:1`.
@@ -701,6 +784,10 @@ impl Unit for Ratio {
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
         measured(text.strip_suffix(":1").unwrap_or(text), &[Same("")])
     }
+
+    fn hint(&self) -> &'static str {
+        "ratio (e.g. 4, 8:1)"
+    }
 }
 
 /// A filter's Q: `0.71`.
@@ -718,6 +805,10 @@ impl Unit for Quality {
             lower.strip_prefix('q').unwrap_or(&lower),
             &[Same(""), Same("q")],
         )
+    }
+
+    fn hint(&self) -> &'static str {
+        "Q (e.g. 0.7, 2.5, 6.0)"
     }
 }
 
@@ -755,45 +846,48 @@ impl Unit for Plain {
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
         measured(text, &[Same("")])
     }
+
+    fn hint(&self) -> &'static str {
+        "a number (e.g. 2, 0.5)"
+    }
 }
 
-/// A position in a sample, in frames: `12000 (25%)`. The range it is written
-/// within is the sample.
-#[derive(Debug)]
+/// A position in a sample, in frames, with its share of the sample:
+/// `12000 (25%)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frames {
-    /// Whether zero stands for the end of the sample.
-    pub zero_is_end: bool,
+    /// How many frames the sample holds.
+    pub length: usize,
+    /// Whether the position at the very end of the sample is called `End`.
+    pub names_end: bool,
 }
 
 impl Frames {
-    pub const START: Self = Self { zero_is_end: false };
-    pub const END: Self = Self { zero_is_end: true };
-
     fn frame(value: f32) -> usize {
         value.round().max(0.0) as usize
+    }
+
+    fn is_end(&self, frame: usize) -> bool {
+        self.names_end && frame == self.length
     }
 }
 
 impl Unit for Frames {
-    fn write(&self, value: f32, span: Span) -> String {
+    fn write(&self, value: f32, _: Span) -> String {
         let frame = Self::frame(value);
-        let total = Self::frame(span.high);
-        if self.zero_is_end && frame == 0 {
+        if self.is_end(frame) {
             "End".into()
-        } else if total > 0 {
-            let share = frame.min(total) as f32 / total as f32 * 100.0;
+        } else if self.length > 0 {
+            let share = frame.min(self.length) as f32 / self.length as f32 * 100.0;
             format!("{frame} ({share:.0}%)")
         } else {
             format!("{frame}")
         }
     }
 
-    fn write_short(&self, value: f32, span: Span) -> String {
-        let frame = match Self::frame(value) {
-            0 if self.zero_is_end => Self::frame(span.high),
-            frame => frame,
-        };
-        if self.zero_is_end && frame == 0 {
+    fn write_short(&self, value: f32, _: Span) -> String {
+        let frame = Self::frame(value);
+        if self.is_end(frame) {
             "End".into()
         } else if frame >= 100_000 {
             format!("{:.0}k", frame as f64 / 1_000.0)
@@ -805,12 +899,20 @@ impl Unit for Frames {
     }
 
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
-        if self.zero_is_end && matches!(text.to_ascii_lowercase().as_str(), "end" | "full") {
-            return Ok(0.0);
+        if self.names_end && matches!(text.to_ascii_lowercase().as_str(), "end" | "full") {
+            return Ok(self.length as f32);
         }
         text.parse::<usize>()
             .map(|frame| frame as f32)
             .map_err(|_| Refusal::Unreadable)
+    }
+
+    fn hint(&self) -> &'static str {
+        if self.names_end {
+            "a frame number, or end"
+        } else {
+            "a frame number"
+        }
     }
 }
 
@@ -829,6 +931,10 @@ impl Unit for Toggle {
             "off" | "false" | "0" | "no" | "gate" => Ok(0.0),
             _ => Err(Refusal::Unreadable),
         }
+    }
+
+    fn hint(&self) -> &'static str {
+        "on or off"
     }
 }
 
@@ -856,6 +962,10 @@ impl<T: ChoiceEnum> Unit for Choice<T> {
         T::parse(text)
             .map(|choice| choice.to_index() as f32)
             .ok_or(Refusal::Unreadable)
+    }
+
+    fn hint(&self) -> &'static str {
+        "a name or its index"
     }
 }
 
@@ -889,6 +999,10 @@ impl Unit for Listed {
             .position(|label| *label == text)
             .map(|at| self.values[at])
             .ok_or(Refusal::Unreadable)
+    }
+
+    fn hint(&self) -> &'static str {
+        "one of its listed values, as written"
     }
 }
 
@@ -1052,11 +1166,21 @@ mod tests {
     #[test]
     fn frames_name_the_end_and_their_share_of_the_sample() {
         let sample = Span::new(0.0, 48_000.0);
-        assert_eq!(Frames::START.write(12_000.0, sample), "12000 (25%)");
-        assert_eq!(Frames::START.write(0.0, sample), "0 (0%)");
-        assert_eq!(Frames::END.write(0.0, sample), "End");
-        assert_eq!(Frames::END.write_short(0.0, sample), "48.0k");
-        assert_eq!(Frames::END.read("end", sample), Ok(0.0));
-        assert_eq!(Frames::START.read("end", sample), Err(Refusal::Unreadable));
+        let start = Frames {
+            length: 48_000,
+            names_end: false,
+        };
+        let end = Frames {
+            length: 48_000,
+            names_end: true,
+        };
+        assert_eq!(start.write(12_000.0, sample), "12000 (25%)");
+        assert_eq!(start.write(0.0, sample), "0 (0%)");
+        assert_eq!(start.write(48_000.0, sample), "48000 (100%)");
+        assert_eq!(end.write(48_000.0, sample), "End");
+        assert_eq!(end.write_short(48_000.0, sample), "End");
+        assert_eq!(end.write_short(24_000.0, sample), "24.0k");
+        assert_eq!(end.read("end", sample), Ok(48_000.0));
+        assert_eq!(start.read("end", sample), Err(Refusal::Unreadable));
     }
 }

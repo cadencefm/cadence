@@ -1,12 +1,13 @@
-//! The 11 orthogonal Eurorack modules (`Vco`, `Sampler`, `Noise`, `Env`, `Lfo`,
-//! `Filter`, `Vca`, `Drive`, `LoFi`, `Resonator`, `Out`), port compatibility, and cable attenuverter SPOTs.
+//! The modules a zone is patched from, the settings of each kind, and what a
+//! cable into each of their inputs may carry.
 
-use crate::rack::params::{ModuleParam, LFO_DIVISIONS};
-use crate::rack::types::{InPort, LfoShape, PitchTracking, Unit};
+use crate::param::{ParamError, Unfit};
+use crate::rack::params::{ModuleParam, SampleMarker};
+use crate::rack::types::{InPort, LfoShape, PitchTracking};
 use crate::sample::{
     normalize_slices, parse_filename_midi, SampleData, SampleMetadata, SampleSlice,
 };
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use cadence_dsp::env::TriggerMode;
 use cadence_dsp::env::{EnvMode, ModularEnvParams};
 use cadence_dsp::filter::FilterMode;
@@ -17,7 +18,8 @@ use cadence_dsp::sampler_voice::SampleLoopMode;
 use cadence_dsp::saturate::{DriveMode, DrivePatch};
 use cadence_dsp::slice::MAX_SAMPLE_SLICES;
 use cadence_notation::choice::ChoiceEnum;
-use cadence_notation::units::ParamDescriptor;
+use cadence_notation::spec::{Spec, Step};
+use cadence_notation::unit::{self, Frames};
 
 cadence_notation::define_choice_enum! {
     /// Discriminant tag for the 11 modular Eurorack [`ModuleKind`] variants.
@@ -160,11 +162,7 @@ impl ModuleKindTag {
                 ModuleParam::RootMidi,
                 ModuleParam::CoarseTune,
                 ModuleParam::Fine,
-                ModuleParam::SampleStart,
-                ModuleParam::SampleEnd,
                 ModuleParam::LoopMode,
-                ModuleParam::LoopStart,
-                ModuleParam::LoopEnd,
                 ModuleParam::LoopXfade,
                 ModuleParam::OneShot,
                 ModuleParam::Level,
@@ -234,6 +232,13 @@ impl ModuleKindTag {
         }
     }
 
+    /// What one of this kind's parameters may be, resting where a new module
+    /// of this kind has it. Nothing when this kind has no such parameter.
+    pub fn spec(self, param: ModuleParam) -> Option<Spec<'static>> {
+        let rest = self.default_kind().param(param)?;
+        Some(param.spec().resting_at(rest))
+    }
+
     pub fn default_kind(self) -> ModuleKind {
         match self {
             Self::Vco => ModuleKind::Vco(VcoModule::default()),
@@ -286,8 +291,8 @@ impl Default for VcoModule {
     }
 }
 
-/// Stack-only `Copy` snapshot of [`SamplerModule`] synthesis parameters
-/// (omits `path: Option<String>` so real-time voice setup never touches the heap).
+/// How a sampler plays its sample. It is `Copy` and holds no path, so setting
+/// up a voice never touches the heap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SamplerParams {
     pub root_midi: u8,
@@ -322,20 +327,48 @@ impl Default for SamplerParams {
     }
 }
 
-/// Current frame and legal edits for one side of a half-open sample or loop interval.
-struct FrameControl {
-    position: usize,
-    min: usize,
-    max: usize,
+/// One edge of the window or of the loop, measured against a loaded sample.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Marker {
+    frame: usize,
+    least: usize,
+    most: usize,
+    scale: usize,
+    rest: usize,
+    unit: Frames,
+}
+
+impl Marker {
+    /// The frame the marker sits at. An end left open sits at the end of the sample.
+    pub const fn frame(&self) -> usize {
+        self.frame
+    }
+
+    /// The nearest and the farthest frame the marker may move to while the
+    /// marker opposite stays where it is.
+    pub const fn reach(&self) -> (usize, usize) {
+        (self.least, self.most)
+    }
+
+    /// The marker as a dial along the whole sample: where it sits, how it is
+    /// written and read, and how far a nudge moves it.
+    pub fn spec(&self) -> Spec<'_> {
+        dial(self.scale, &self.unit).resting_at(self.rest as f32)
+    }
+}
+
+/// A position along `scale` frames. A nudge moves it a 250th of the way, or a
+/// 25th at a coarse step, and never fewer than 8 or 64 frames.
+fn dial(scale: usize, unit: &Frames) -> Spec<'_> {
+    Spec::whole(
+        0.0,
+        scale as f32,
+        unit,
+        Step::add((scale / 250).max(8) as f32, (scale / 25).max(64) as f32),
+    )
 }
 
 impl SamplerParams {
-    /// Extract stack-only `Copy` synthesis parameters from a [`SamplerModule`].
-    #[inline]
-    pub const fn from_module(m: &SamplerModule) -> Self {
-        m.params()
-    }
-
     /// Playback window and loop configuration for [`cadence_dsp::sampler_voice::SamplerCursor`].
     #[inline]
     pub const fn region(self) -> cadence_dsp::sampler_voice::SamplerRegion {
@@ -349,120 +382,66 @@ impl SamplerParams {
         }
     }
 
-    /// A relinked sample can be shorter than the stored region. The control
-    /// scale must still reach both authored endpoints.
-    fn frame_scale(self, total_frames: usize) -> usize {
-        total_frames.max(self.sample_end).max(self.loop_end)
+    /// A relinked sample can be shorter than the stored region. A marker's
+    /// dial must still reach both authored ends.
+    fn scale(self, frames: usize) -> usize {
+        frames.max(self.sample_end).max(self.loop_end)
     }
 
-    fn frame_control(
-        self,
-        param: ModuleParam,
-        frames: usize,
-        max_end: usize,
-    ) -> Option<FrameControl> {
-        let end_frame = |frame| if frame == 0 { frames } else { frame };
-        let start = |first, end| FrameControl {
-            position: first,
-            min: 0,
-            max: end_frame(end).saturating_sub(1),
-        };
-        let end = |first: usize, end| {
-            let min = first.saturating_add(1);
-            FrameControl {
-                position: end_frame(end),
-                min,
-                max: max_end.max(min),
+    fn stored(&mut self, marker: SampleMarker) -> &mut usize {
+        match marker {
+            SampleMarker::Start => &mut self.sample_start,
+            SampleMarker::End => &mut self.sample_end,
+            SampleMarker::LoopStart => &mut self.loop_start,
+            SampleMarker::LoopEnd => &mut self.loop_end,
+        }
+    }
+
+    /// A marker measured against a sample of `frames` frames, or nothing when
+    /// no sample is loaded.
+    pub fn marker(self, marker: SampleMarker, frames: usize) -> Option<Marker> {
+        if frames == 0 {
+            return None;
+        }
+        let open = |end: usize| if end == 0 { frames } else { end };
+        let (start, end) = match marker {
+            SampleMarker::Start | SampleMarker::End => (self.sample_start, open(self.sample_end)),
+            SampleMarker::LoopStart | SampleMarker::LoopEnd => {
+                (self.loop_start, open(self.loop_end))
             }
         };
-        Some(match param {
-            ModuleParam::SampleStart => start(self.sample_start, self.sample_end),
-            ModuleParam::SampleEnd => end(self.sample_start, self.sample_end),
-            ModuleParam::LoopStart => start(self.loop_start, self.loop_end),
-            ModuleParam::LoopEnd => end(self.loop_start, self.loop_end),
-            _ => return None,
+        let (frame, least, most, rest) = if marker.is_end() {
+            let least = start.saturating_add(1);
+            (end, least, frames.max(least), frames)
+        } else {
+            (start, 0, end.saturating_sub(1), 0)
+        };
+        Some(Marker {
+            frame,
+            least,
+            most,
+            scale: self.scale(frames),
+            rest,
+            unit: Frames {
+                length: frames,
+                names_end: marker.is_end(),
+            },
         })
     }
 
-    pub fn read_normalized(self, param: ModuleParam, total_frames: usize) -> Option<f32> {
-        if let Some(frame) = self.frame_control(param, total_frames, total_frames) {
-            if total_frames == 0 {
-                return None;
-            }
-            return param
-                .normalize_with_frames(frame.position as f32, self.frame_scale(total_frames));
-        }
-        param.normalize_with_frames(self.read_native(param)?, total_frames)
-    }
-
-    pub fn format_param(self, param: ModuleParam, total_frames: usize) -> Option<String> {
-        if let Some(frame) = self.frame_control(param, total_frames, total_frames) {
-            return Some(frame.position.to_string());
-        }
-        Some(param.format_native(self.read_native(param)?, total_frames))
-    }
-
-    #[inline]
-    pub fn read_native(self, param: ModuleParam) -> Option<f32> {
-        match param {
-            ModuleParam::RootMidi => Some(f32::from(self.root_midi)),
-            ModuleParam::CoarseTune => Some(f32::from(self.coarse_semitones)),
-            ModuleParam::Fine => Some(self.fine_cents),
-            ModuleParam::SampleStart => Some(self.sample_start as f32),
-            ModuleParam::SampleEnd => Some(self.sample_end as f32),
-            ModuleParam::LoopMode => Some(self.loop_mode.to_index() as f32),
-            ModuleParam::LoopStart => Some(self.loop_start as f32),
-            ModuleParam::LoopEnd => Some(self.loop_end as f32),
-            ModuleParam::LoopXfade => Some(self.loop_xfade_ms),
-            ModuleParam::OneShot => Some(if self.one_shot { 1.0 } else { 0.0 }),
-            ModuleParam::Level => Some(self.level),
-            _ => None,
-        }
-    }
-
-    pub fn write_native(&mut self, param: ModuleParam, value: f32) -> Result<()> {
-        ensure!(
-            ModuleKindTag::Sampler.params().contains(&param),
-            "{} module does not support parameter {}",
-            ModuleKindTag::Sampler.label(),
-            param.label()
-        );
-        param.validate_native(value)?;
-        match param {
-            ModuleParam::RootMidi => self.root_midi = value.round() as u8,
-            ModuleParam::CoarseTune => self.coarse_semitones = value.round() as i16,
-            ModuleParam::Fine => self.fine_cents = value,
-            ModuleParam::SampleStart
-            | ModuleParam::SampleEnd
-            | ModuleParam::LoopStart
-            | ModuleParam::LoopEnd => {
-                self.set_frame(param, value.round() as usize);
-            }
-            ModuleParam::LoopMode => {
-                self.loop_mode = SampleLoopMode::from_index(value.round().max(0.0) as usize)
-            }
-            ModuleParam::LoopXfade => self.loop_xfade_ms = value,
-            ModuleParam::OneShot => self.one_shot = value >= 0.5,
-            ModuleParam::Level => self.level = value,
-            _ => bail!("Unsupported module parameter"),
-        }
-        Ok(())
-    }
-
-    pub fn write_normalized(&mut self, param: ModuleParam, norm: f32, total_frames: usize) -> bool {
-        if !ModuleKindTag::Sampler.params().contains(&param) {
-            return false;
-        }
-        let n = cadence_dsp::math::sanitize_unit(norm);
-        if let Some(control) = self.frame_control(param, total_frames, usize::MAX) {
-            if total_frames == 0 {
-                return false;
-            }
-            let frame = param.denormalize(n, self.frame_scale(total_frames)) as usize;
-            return self.set_frame(param, frame.clamp(control.min, control.max));
-        }
-        self.write_native(param, param.denormalize(n, total_frames))
-            .is_ok()
+    /// Moves a marker to `frame` in a sample of `frames` frames, stopping
+    /// short of the marker opposite. Gives the frame it comes to rest at, or
+    /// nothing when no sample is loaded.
+    pub fn move_marker(
+        &mut self,
+        marker: SampleMarker,
+        frame: usize,
+        frames: usize,
+    ) -> Option<usize> {
+        let (least, most) = self.marker(marker, frames)?.reach();
+        let frame = frame.clamp(least, most);
+        *self.stored(marker) = frame;
+        Some(frame)
     }
 
     /// Apply simultaneous marker changes to a decoded sample. A native pin
@@ -472,11 +451,15 @@ impl SamplerParams {
         if frames == 0 {
             return;
         }
-        let scale = self.frame_scale(frames);
-        let frame = |param: ModuleParam| match controls.get(param) {
+        let unit = Frames {
+            length: frames,
+            names_end: false,
+        };
+        let along = dial(self.scale(frames), &unit);
+        let frame = |marker: SampleMarker| match controls.get(marker) {
             FrameValue::Written => None,
             FrameValue::Native(n) => Some(n),
-            FrameValue::Normalized(value) => Some(param.denormalize(value, scale) as usize),
+            FrameValue::Normalized(position) => Some(along.denormalize(position) as usize),
         };
         let pair = |start: &mut usize, end: &mut usize, left, right| {
             let first = frame(left);
@@ -504,146 +487,69 @@ impl SamplerParams {
         pair(
             &mut self.sample_start,
             &mut self.sample_end,
-            ModuleParam::SampleStart,
-            ModuleParam::SampleEnd,
+            SampleMarker::Start,
+            SampleMarker::End,
         );
         pair(
             &mut self.loop_start,
             &mut self.loop_end,
-            ModuleParam::LoopStart,
-            ModuleParam::LoopEnd,
+            SampleMarker::LoopStart,
+            SampleMarker::LoopEnd,
         );
     }
 
-    /// Current effective frame in the module's native and display units.
-    pub fn frame_readout(self, param: ModuleParam, frames: usize) -> Option<(usize, f32)> {
-        let frame = self.frame_control(param, frames, frames)?;
-        Some((frame.position, self.read_normalized(param, frames)?))
-    }
-
-    fn set_frame(&mut self, param: ModuleParam, frame: usize) -> bool {
-        match param {
-            ModuleParam::SampleStart => self.sample_start = frame,
-            ModuleParam::SampleEnd => self.sample_end = frame,
-            ModuleParam::LoopStart => self.loop_start = frame,
-            ModuleParam::LoopEnd => self.loop_end = frame,
-            _ => return false,
-        }
-        true
-    }
-
-    /// A looping voice needs a sustained gate and a playable loop window.
-    pub fn set_loop_mode(&mut self, mode: SampleLoopMode, total_frames: usize) {
+    /// Chooses how the sampler loops. A looping voice needs a sustained gate
+    /// and a loop it can play: turning looping on releases one-shot, and a
+    /// loop that ends at or before its start is opened to the end of the
+    /// sample.
+    pub fn set_loop_mode(&mut self, mode: SampleLoopMode) {
         self.loop_mode = mode;
         if mode != SampleLoopMode::Off {
             self.one_shot = false;
-            if self.loop_end <= self.loop_start && total_frames > 1 {
-                self.loop_end = total_frames;
+            if self.loop_end != 0 && self.loop_end <= self.loop_start {
+                self.loop_end = 0;
             }
         }
     }
+}
 
-    /// Emit only values changed by a loop-mode gesture. A neighboring edit
-    /// in the same transaction can independently adjust another sampler field.
-    pub fn loop_mode_changes(
-        mut self,
-        value: f32,
-        total_frames: usize,
-    ) -> Result<impl Iterator<Item = (ModuleParam, f32)>> {
-        let before = self;
-        self.write_native(ModuleParam::LoopMode, value)?;
-        self.set_loop_mode(self.loop_mode, total_frames);
-
-        // The end-of-sample sentinel is exact even for lengths that a native
-        // f32 parameter would round to a neighboring frame.
-        if self.loop_end != before.loop_end && self.loop_end as f32 as usize != self.loop_end {
-            self.loop_end = 0;
+impl Settings for SamplerParams {
+    fn param(&self, param: ModuleParam) -> Option<f32> {
+        match param {
+            ModuleParam::RootMidi => Some(f32::from(self.root_midi)),
+            ModuleParam::CoarseTune => Some(f32::from(self.coarse_semitones)),
+            ModuleParam::Fine => Some(self.fine_cents),
+            ModuleParam::LoopMode => Some(self.loop_mode.to_index() as f32),
+            ModuleParam::LoopXfade => Some(self.loop_xfade_ms),
+            ModuleParam::OneShot => Some(if self.one_shot { 1.0 } else { 0.0 }),
+            ModuleParam::Level => Some(self.level),
+            _ => None,
         }
-        Ok([
-            ModuleParam::LoopMode,
-            ModuleParam::OneShot,
-            ModuleParam::LoopEnd,
-        ]
-        .into_iter()
-        .filter_map(move |param| {
-            let native = self.read_native(param)?;
-            (Some(native) != before.read_native(param)).then_some((param, native))
-        }))
     }
 
-    pub fn nudge_param(
-        &mut self,
-        param: ModuleParam,
-        dir: i8,
-        coarse: bool,
-        total_frames: usize,
-    ) -> Result<f32> {
-        let cap = total_frames.max(1);
-        if param == ModuleParam::LoopMode {
-            self.set_loop_mode(self.loop_mode.cycle(i32::from(dir)), total_frames);
-        } else if let Some(control) = self.frame_control(param, cap, cap) {
-            let step = if coarse {
-                (cap / 25).max(64)
-            } else {
-                (cap / 250).max(8)
-            };
-            let next = if dir > 0 {
-                control.position.saturating_add(step).min(control.max)
-            } else if dir < 0 {
-                control.position.saturating_sub(step).max(control.min)
-            } else {
-                return self.read_native(param).context("Sampler frame missing");
-            };
-            self.set_frame(param, next);
-        } else {
-            let current = self
-                .read_native(param)
-                .context("Sampler parameter missing")?;
-            self.write_native(param, param.nudge_native(current, dir, coarse))?;
+    fn store(&mut self, param: ModuleParam, value: f32) {
+        match param {
+            ModuleParam::RootMidi => self.root_midi = value.round() as u8,
+            ModuleParam::CoarseTune => self.coarse_semitones = value.round() as i16,
+            ModuleParam::Fine => self.fine_cents = value,
+            ModuleParam::LoopMode => {
+                self.set_loop_mode(SampleLoopMode::from_index(value.round().max(0.0) as usize))
+            }
+            ModuleParam::LoopXfade => self.loop_xfade_ms = value,
+            ModuleParam::OneShot => self.one_shot = value >= 0.5,
+            ModuleParam::Level => self.level = value,
+            _ => {}
         }
-        self.read_native(param).context("Sampler parameter missing")
     }
 }
 
-/// First-class modular stereo sample player accepting audio-rate `PitchCv` and external `TrigIn`.
-#[derive(Clone, Debug, PartialEq)]
+/// A sample player: the file it plays, how it plays it, and the slices marked in it.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SamplerModule {
     pub path: Option<String>,
-    pub root_midi: u8,
-    pub coarse_semitones: i16,
-    pub fine_cents: f32,
-    pub sample_start: usize,
-    /// `0` means play to the end of the loaded sample.
-    pub sample_end: usize,
-    pub loop_mode: SampleLoopMode,
-    pub loop_start: usize,
-    pub loop_end: usize,
-    pub loop_xfade_ms: f32,
-    pub one_shot: bool,
-    pub level: f32,
+    pub params: SamplerParams,
     /// Optional slice / cue markers (sorted ascending by frame), synced from/to RIFF `cue `/`labl`.
     pub slices: Vec<SampleSlice>,
-}
-
-impl Default for SamplerModule {
-    fn default() -> Self {
-        let p = SamplerParams::default();
-        Self {
-            path: None,
-            root_midi: p.root_midi,
-            coarse_semitones: p.coarse_semitones,
-            fine_cents: p.fine_cents,
-            sample_start: p.sample_start,
-            sample_end: p.sample_end,
-            loop_mode: p.loop_mode,
-            loop_start: p.loop_start,
-            loop_end: p.loop_end,
-            loop_xfade_ms: p.loop_xfade_ms,
-            one_shot: p.one_shot,
-            level: p.level,
-            slices: Vec::new(),
-        }
-    }
 }
 
 impl SamplerModule {
@@ -652,11 +558,11 @@ impl SamplerModule {
         if frames == 0 {
             return (0, 0);
         }
-        let start = self.sample_start.min(frames - 1);
-        let end = if self.sample_end == 0 {
+        let start = self.params.sample_start.min(frames - 1);
+        let end = if self.params.sample_end == 0 {
             frames
         } else {
-            self.sample_end.clamp(start + 1, frames)
+            self.params.sample_end.clamp(start + 1, frames)
         };
         (start, end)
     }
@@ -689,62 +595,6 @@ impl SamplerModule {
         Ok(markers)
     }
 
-    /// Extract stack-only `Copy` synthesis parameters without cloning `path`.
-    #[inline]
-    pub const fn params(&self) -> SamplerParams {
-        SamplerParams {
-            root_midi: self.root_midi,
-            coarse_semitones: self.coarse_semitones,
-            fine_cents: self.fine_cents,
-            sample_start: self.sample_start,
-            sample_end: self.sample_end,
-            loop_mode: self.loop_mode,
-            loop_start: self.loop_start,
-            loop_end: self.loop_end,
-            loop_xfade_ms: self.loop_xfade_ms,
-            one_shot: self.one_shot,
-            level: self.level,
-        }
-    }
-
-    /// Overwrite all synthesis parameters in place while preserving `path`.
-    #[inline]
-    pub fn apply_params(&mut self, p: SamplerParams) {
-        self.root_midi = p.root_midi;
-        self.coarse_semitones = p.coarse_semitones;
-        self.fine_cents = p.fine_cents;
-        self.sample_start = p.sample_start;
-        self.sample_end = p.sample_end;
-        self.loop_mode = p.loop_mode;
-        self.loop_start = p.loop_start;
-        self.loop_end = p.loop_end;
-        self.loop_xfade_ms = p.loop_xfade_ms;
-        self.one_shot = p.one_shot;
-        self.level = p.level;
-    }
-
-    #[inline]
-    pub fn read_native(&self, param: ModuleParam) -> Option<f32> {
-        self.params().read_native(param)
-    }
-
-    pub fn write_native(&mut self, param: ModuleParam, value: f32) -> Result<()> {
-        let mut p = self.params();
-        p.write_native(param, value)?;
-        self.apply_params(p);
-        Ok(())
-    }
-
-    pub fn write_normalized(&mut self, param: ModuleParam, norm: f32, total_frames: usize) -> bool {
-        let mut p = self.params();
-        if p.write_normalized(param, norm, total_frames) {
-            self.apply_params(p);
-            true
-        } else {
-            false
-        }
-    }
-
     /// Populate pitch & loop fields from raw RIFF `smpl`/`inst` `SampleMetadata` and total frames.
     pub fn apply_metadata(
         &mut self,
@@ -754,25 +604,25 @@ impl SamplerModule {
         fallback_root: u8,
     ) {
         self.path = Some(path_label);
-        self.root_midi = if meta.has_root {
+        self.params.root_midi = if meta.has_root {
             meta.root_midi.min(127)
         } else {
             fallback_root.min(127)
         };
-        self.fine_cents = meta.fine_cents.clamp(-100.0, 100.0);
-        self.sample_start = 0;
-        self.sample_end = frames;
+        self.params.fine_cents = meta.fine_tune();
+        self.params.sample_start = 0;
+        self.params.sample_end = frames;
         if meta.loop_mode != SampleLoopMode::Off && meta.loop_end > meta.loop_start {
-            self.loop_mode = meta.loop_mode;
-            self.loop_start = meta.loop_start.min(frames.saturating_sub(1));
-            self.loop_end = meta.loop_end.min(frames);
-            self.one_shot = false;
-            self.loop_xfade_ms = 4.0;
+            self.params.loop_mode = meta.loop_mode;
+            self.params.loop_start = meta.loop_start.min(frames.saturating_sub(1));
+            self.params.loop_end = meta.loop_end.min(frames);
+            self.params.one_shot = false;
+            self.params.loop_xfade_ms = 4.0;
         } else {
-            self.loop_mode = SampleLoopMode::Off;
-            self.loop_start = 0;
-            self.loop_end = frames;
-            self.one_shot = true;
+            self.params.loop_mode = SampleLoopMode::Off;
+            self.params.loop_start = 0;
+            self.params.loop_end = frames;
+            self.params.one_shot = true;
         }
         self.slices = meta.slices.clone();
         normalize_slices(&mut self.slices, (frames > 0).then_some(frames));
@@ -782,18 +632,18 @@ impl SamplerModule {
     /// pitch, loop, and slice settings, preserving key/velocity bounds from `base` when provided.
     pub fn to_riff_metadata(&self, frames: usize, base: Option<&SampleMetadata>) -> SampleMetadata {
         let mut meta = base.cloned().unwrap_or_default();
-        meta.root_midi = self.root_midi.min(127);
+        meta.root_midi = self.params.root_midi.min(127);
         meta.has_root = true;
-        meta.fine_cents = self.fine_cents.clamp(-100.0, 100.0);
-        if self.loop_mode != SampleLoopMode::Off && frames > 1 {
-            let le = if self.loop_end == 0 {
+        meta.fine_cents = self.params.fine_cents;
+        if self.params.loop_mode != SampleLoopMode::Off && frames > 1 {
+            let le = if self.params.loop_end == 0 {
                 frames
             } else {
-                self.loop_end.min(frames)
+                self.params.loop_end.min(frames)
             };
-            let ls = self.loop_start.min(le.saturating_sub(1));
+            let ls = self.params.loop_start.min(le.saturating_sub(1));
             if le > ls {
-                meta.loop_mode = self.loop_mode;
+                meta.loop_mode = self.params.loop_mode;
                 meta.loop_start = ls;
                 meta.loop_end = le;
             } else {
@@ -1211,10 +1061,6 @@ impl ModuleKind {
         self.tag().params()
     }
 
-    pub fn supports_param(&self, param: ModuleParam) -> bool {
-        self.params().contains(&param)
-    }
-
     pub fn validate(&self) -> Result<()> {
         if let Self::Sampler(smp) = self {
             if let Some(p) = &smp.path {
@@ -1235,90 +1081,99 @@ impl ModuleKind {
                     );
                 }
             }
-            if smp.sample_end > 0 {
+            if smp.params.sample_end > 0 {
                 ensure!(
-                    smp.sample_start < smp.sample_end,
+                    smp.params.sample_start < smp.params.sample_end,
                     "Sampler sample_start ({}) must be less than sample_end ({})",
-                    smp.sample_start,
-                    smp.sample_end
+                    smp.params.sample_start,
+                    smp.params.sample_end
                 );
             }
-            if smp.loop_mode != SampleLoopMode::Off && smp.loop_end > 0 {
+            if smp.params.loop_mode != SampleLoopMode::Off && smp.params.loop_end > 0 {
                 ensure!(
-                    smp.loop_start < smp.loop_end,
+                    smp.params.loop_start < smp.params.loop_end,
                     "Sampler loop_start ({}) must be less than loop_end ({})",
-                    smp.loop_start,
-                    smp.loop_end
+                    smp.params.loop_start,
+                    smp.params.loop_end
                 );
             }
         }
-        if let Self::Lfo(lfo) = self {
-            ensure!(
-                LFO_DIVISIONS.iter().any(
-                    |&d| (d - lfo.division_steps).abs() < crate::rack::params::LFO_DIVISION_EPS
-                ),
-                "LFO division is not a supported musical fraction"
-            );
+        self.check()
+            .with_context(|| format!("{} module", self.label()))
+    }
+}
+
+/// The settings of one kind of module, by the parameter that names each.
+pub(crate) trait Settings {
+    /// The value of a parameter, or nothing when this kind has no such parameter.
+    fn param(&self, param: ModuleParam) -> Option<f32>;
+    /// Stores a value that the parameter's specification has accepted. A
+    /// parameter this kind does not have is left alone.
+    fn store(&mut self, param: ModuleParam, value: f32);
+}
+
+impl dyn Settings + '_ {
+    /// Sets a parameter to a value its specification accepts.
+    pub(crate) fn set_param(&mut self, param: ModuleParam, value: f32) -> Result<(), ParamError> {
+        if self.param(param).is_none() {
+            return Err(ParamError::Absent);
         }
-        for &param in self.params() {
-            let value = self.read_native(param).unwrap_or(f32::NAN);
-            param
-                .validate_native(value)
-                .with_context(|| format!("{} {}", self.label(), param.label()))?;
+        param.spec().check(value)?;
+        self.store(param, value);
+        Ok(())
+    }
+
+    /// Moves a parameter to a place along its dial, from `0.0` to `1.0`.
+    /// Nothing is allocated.
+    pub(crate) fn set_position(&mut self, param: ModuleParam, position: f32) {
+        self.store(param, param.spec().denormalize(position));
+    }
+
+    /// Whether each of `params` that these settings have holds a value its
+    /// specification accepts.
+    pub(crate) fn check(&self, params: &[ModuleParam]) -> Result<(), Unfit<ModuleParam>> {
+        for &param in params {
+            if let Some(value) = self.param(param) {
+                param
+                    .spec()
+                    .check(value)
+                    .map_err(|refusal| Unfit { param, refusal })?;
+            }
         }
         Ok(())
     }
 }
 
-macro_rules! impl_module_params {
+/// Lists which field of a module's settings each of its parameters names.
+macro_rules! impl_settings {
     (
         $(
-            $variant:ident {
+            $module:ty {
                 $( $param:ident => $field:ident : $kind:tt $( ($enum_ty:ty) )? ),+ $(,)?
             }
         ),+ $(,)?
     ) => {
-        impl ModuleKind {
-            pub fn read_native(&self, param: ModuleParam) -> Option<f32> {
-                if let Self::Sampler(m) = self {
-                    return m.read_native(param);
+        $(
+            impl Settings for $module {
+                fn param(&self, param: ModuleParam) -> Option<f32> {
+                    match param {
+                        $( ModuleParam::$param => {
+                            Some(impl_settings!(@read (self.$field), $kind $( ($enum_ty) )?))
+                        } )+
+                        _ => None,
+                    }
                 }
-                match (self, param) {
-                    $(
-                        $(
-                            (Self::$variant(m), ModuleParam::$param) => {
-                                Some(impl_module_params!(@read (m.$field), $kind $( ($enum_ty) )?))
-                            }
-                        )+
-                    )+
-                    _ => None,
-                }
-            }
 
-            pub fn write_native(&mut self, param: ModuleParam, value: f32) -> Result<()> {
-                if let Self::Sampler(m) = self {
-                    return m.write_native(param, value);
+                fn store(&mut self, param: ModuleParam, value: f32) {
+                    match param {
+                        $( ModuleParam::$param => {
+                            self.$field = impl_settings!(@write value, $kind $( ($enum_ty) )?);
+                        } )+
+                        _ => {}
+                    }
                 }
-                ensure!(
-                    self.supports_param(param),
-                    "{} module does not support parameter {}",
-                    self.label(),
-                    param.label()
-                );
-                param.validate_native(value)?;
-                match (self, param) {
-                    $(
-                        $(
-                            (Self::$variant(m), ModuleParam::$param) => {
-                                m.$field = impl_module_params!(@write value, $kind $( ($enum_ty) )?);
-                            }
-                        )+
-                    )+
-                    _ => bail!("Unsupported module parameter"),
-                }
-                Ok(())
             }
-        }
+        )+
     };
     (@read $val:expr, f32) => { $val };
     (@read $val:expr, u8) => { f32::from($val) };
@@ -1330,8 +1185,8 @@ macro_rules! impl_module_params {
     (@write $val:expr, choice($enum_ty:ty)) => { <$enum_ty>::from_index($val.round().max(0.0) as usize) };
 }
 
-impl_module_params! {
-    Vco {
+impl_settings! {
+    VcoModule {
         Waveform      => waveform : choice(Waveform),
         Tune          => tune_semitones : f32,
         Fine          => fine_cents : f32,
@@ -1344,13 +1199,13 @@ impl_module_params! {
         UnisonDetune  => unison_detune_cents : f32,
         UnisonWidth   => unison_width : f32,
     },
-    Noise {
+    NoiseModule {
         NoiseColor => color : choice(NoiseColor),
         HighpassHz => highpass_hz : f32,
         LowpassHz  => lowpass_hz : f32,
         Level      => level : f32,
     },
-    Env {
+    EnvModule {
         EnvMode        => mode : choice(EnvMode),
         Attack         => attack_ms : f32,
         Hold           => hold_ms : f32,
@@ -1362,7 +1217,7 @@ impl_module_params! {
         Bursts         => bursts : u8,
         BurstSpacingMs => burst_spacing_ms : f32,
     },
-    Lfo {
+    LfoModule {
         LfoShape     => shape : choice(LfoShape),
         LfoRate      => rate_hz : f32,
         LfoSync      => sync : bool,
@@ -1370,7 +1225,7 @@ impl_module_params! {
         LfoRetrigger => retrigger : bool,
         LfoBipolar   => bipolar : bool,
     },
-    Filter {
+    FilterModule {
         FilterMode => mode : choice(FilterMode),
         Cutoff     => cutoff_hz : f32,
         Resonance  => resonance : f32,
@@ -1379,11 +1234,11 @@ impl_module_params! {
         VelAmount  => vel_amount : f32,
         Mix        => mix : f32,
     },
-    Vca {
+    VcaModule {
         VcaGain => gain : f32,
         VcaBias => bias : f32,
     },
-    Drive {
+    DriveModule {
         DriveMode => mode : choice(DriveMode),
         Drive     => drive : f32,
         Asymmetry => asymmetry : f32,
@@ -1391,12 +1246,12 @@ impl_module_params! {
         OutputDb  => output_db : f32,
         Mix       => mix : f32,
     },
-    LoFi {
+    LoFiModule {
         Bits         => bits : f32,
         SampleRateHz => rate_hz : f32,
         Mix          => mix : f32,
     },
-    Resonator {
+    ResonatorModule {
         ResonatorMode  => mode : choice(ResonatorMode),
         VcoPitchTrack  => pitch_tracking : choice(PitchTracking),
         Tune           => tune_semitones : f32,
@@ -1408,7 +1263,7 @@ impl_module_params! {
         Position       => position : f32,
         Mix            => mix : f32,
     },
-    Out {
+    OutModule {
         GainDb => gain_db : f32,
         Pan    => pan : f32,
         Spread => spread : f32,
@@ -1416,173 +1271,107 @@ impl_module_params! {
 }
 
 impl ModuleKind {
-    pub fn read_normalized(&self, param: ModuleParam, total_frames: usize) -> Option<f32> {
-        if let Self::Sampler(smp) = self {
-            return smp.params().read_normalized(param, total_frames);
+    pub(crate) fn settings(&self) -> &dyn Settings {
+        match self {
+            Self::Vco(m) => m,
+            Self::Sampler(m) => &m.params,
+            Self::Noise(m) => m,
+            Self::Env(m) => m,
+            Self::Lfo(m) => m,
+            Self::Filter(m) => m,
+            Self::Vca(m) => m,
+            Self::Drive(m) => m,
+            Self::LoFi(m) => m,
+            Self::Resonator(m) => m,
+            Self::Out(m) => m,
         }
-        param.normalize_with_frames(self.read_native(param)?, total_frames)
     }
 
-    pub fn write_normalized(&mut self, param: ModuleParam, norm: f32, total_frames: usize) -> bool {
-        if let Self::Sampler(smp) = self {
-            return smp.write_normalized(param, norm, total_frames);
+    pub(crate) fn settings_mut(&mut self) -> &mut dyn Settings {
+        match self {
+            Self::Vco(m) => m,
+            Self::Sampler(m) => &mut m.params,
+            Self::Noise(m) => m,
+            Self::Env(m) => m,
+            Self::Lfo(m) => m,
+            Self::Filter(m) => m,
+            Self::Vca(m) => m,
+            Self::Drive(m) => m,
+            Self::LoFi(m) => m,
+            Self::Resonator(m) => m,
+            Self::Out(m) => m,
         }
-        if !self.supports_param(param) {
-            return false;
-        }
-        let n = cadence_dsp::math::sanitize_unit(norm);
-        self.write_native(param, param.denormalize(n, total_frames))
-            .is_ok()
     }
 
-    pub fn format_param(&self, param: ModuleParam, total_frames: usize) -> Option<String> {
-        if let Self::Sampler(smp) = self {
-            return smp.params().format_param(param, total_frames);
-        }
-        Some(param.format_native(self.read_native(param)?, total_frames))
+    /// The value of a parameter, or nothing when this kind of module has no
+    /// such parameter.
+    pub fn param(&self, param: ModuleParam) -> Option<f32> {
+        self.settings().param(param)
     }
 
-    pub fn nudge_param(
-        &mut self,
-        param: ModuleParam,
-        dir: i8,
-        coarse: bool,
-        total_frames: usize,
-    ) -> Result<f32> {
-        ensure!(
-            self.supports_param(param),
-            "{} module does not support parameter {}",
-            self.label(),
-            param.label()
-        );
-        if let Self::Sampler(smp) = self {
-            let mut state = smp.params();
-            let next = state.nudge_param(param, dir, coarse, total_frames)?;
-            smp.apply_params(state);
-            return Ok(next);
-        }
-        let cur = self
-            .read_native(param)
-            .context("Missing module parameter")?;
-        let next = param.nudge_native(cur, dir, coarse);
-        self.write_native(param, next)?;
-        Ok(next)
+    /// Sets a parameter to a value its specification accepts.
+    pub fn set_param(&mut self, param: ModuleParam, value: f32) -> Result<(), ParamError> {
+        self.settings_mut().set_param(param, value)
     }
 
-    pub fn descriptors(&self, total_frames: usize) -> Vec<ParamDescriptor> {
-        let group = self.tag().short_badge();
-        self.params()
-            .iter()
-            .enumerate()
-            .map(|(id, &param)| ParamDescriptor {
-                id,
-                module: group,
-                name: param.label(),
-                display: self
-                    .format_param(param, total_frames)
-                    .unwrap_or_else(|| "-".into()),
-                normalized: self.read_normalized(param, total_frames).unwrap_or(0.0),
-            })
-            .collect()
+    /// Moves a parameter to a place along its dial, from `0.0` to `1.0`. A
+    /// parameter this kind does not have is left alone. Nothing is allocated.
+    pub fn set_position(&mut self, param: ModuleParam, position: f32) {
+        self.settings_mut().set_position(param, position);
+    }
+
+    /// Whether every parameter holds a value its specification accepts.
+    pub fn check(&self) -> Result<(), Unfit<ModuleParam>> {
+        self.settings().check(self.params())
     }
 }
 
-/// The destination sets a cable's physical units, symmetric depth limit and initial amount.
-#[derive(Clone, Copy)]
-struct CableDomain {
-    unit: Unit,
-    limit: f32,
-    default: f32,
-    /// Units per native value, fine increment and coarse increment.
-    steps: (f32, f32, f32),
-    hint: &'static str,
-}
-
-impl CableDomain {
-    const PERCENT_STEPS: (f32, f32, f32) = (100.0, 2.0, 10.0);
-    const LEVEL: Self = Self {
-        unit: Unit::Percent,
-        steps: Self::PERCENT_STEPS,
-        limit: 2.0,
-        default: 1.0,
-        hint: "level (-2..+2 or -200%..+200%)",
-    };
-
-    const fn depth(default: f32) -> Self {
-        Self {
-            unit: Unit::Percent,
-            steps: Self::PERCENT_STEPS,
-            limit: 1.0,
-            default,
-            hint: "depth (-1..+1 or -100%..+100%)",
-        }
+/// What the amount of a cable may be. Its destination decides: the input it
+/// arrives at, and for a control input the kind of module that input is on.
+pub const fn cable_amount_spec(target: ModuleKindTag, port: InPort) -> Spec<'static> {
+    const PERCENT: Step<'static> = Step::quanta(100.0, 2.0, 10.0);
+    const fn level() -> Spec<'static> {
+        Spec::linear(-2.0, 2.0, &unit::Percent::BIPOLAR, PERCENT).resting_at(1.0)
     }
-
-    const fn for_input(target: ModuleKindTag, port: InPort) -> Self {
-        match port {
-            InPort::In => Self::LEVEL,
-            InPort::PitchCv => Self {
-                unit: Unit::Semitones,
-                steps: (1.0, 1.0, 12.0),
-                limit: 48.0,
-                default: 12.0,
-                hint: "semitones (-48..+48, e.g. +12st)",
-            },
-            InPort::FmIn => Self::depth(0.35),
-            InPort::PwCv => Self {
-                unit: Unit::Percent,
-                steps: Self::PERCENT_STEPS,
-                limit: 0.45,
-                default: 0.20,
-                hint: "pulse width (-0.45..+0.45 or -45%..+45%)",
-            },
-            InPort::TrigIn => Self {
-                unit: Unit::Plain,
-                steps: (20.0, 1.0, 5.0),
-                limit: 2.0,
-                default: 1.0,
-                hint: "trigger depth (-2..+2)",
-            },
-            InPort::Cv => match target {
-                ModuleKindTag::Filter => Self {
-                    unit: Unit::Octaves,
-                    steps: (20.0, 1.0, 10.0),
-                    limit: 6.0,
-                    default: 2.0,
-                    hint: "octaves (-6..+6, e.g. +2oct)",
-                },
-                ModuleKindTag::Drive | ModuleKindTag::Out => Self::depth(0.5),
-                ModuleKindTag::Resonator => Self::depth(0.35),
-                ModuleKindTag::Vca
-                | ModuleKindTag::Vco
-                | ModuleKindTag::Sampler
-                | ModuleKindTag::Noise
-                | ModuleKindTag::Lfo
-                | ModuleKindTag::Env
-                | ModuleKindTag::LoFi => Self::LEVEL,
-            },
-        }
+    const fn depth(rest: f32) -> Spec<'static> {
+        Spec::linear(-1.0, 1.0, &unit::Percent::BIPOLAR, PERCENT).resting_at(rest)
     }
-}
-
-#[inline]
-pub const fn cable_amount_range(target_kind: ModuleKindTag, to_port: InPort) -> (f32, f32) {
-    let limit = CableDomain::for_input(target_kind, to_port).limit;
-    (-limit, limit)
-}
-
-#[inline]
-pub const fn cable_amount_unit(target_kind: ModuleKindTag, to_port: InPort) -> Unit {
-    CableDomain::for_input(target_kind, to_port).unit
-}
-
-#[inline]
-pub const fn cable_default_amount(target_kind: ModuleKindTag, to_port: InPort) -> f32 {
-    CableDomain::for_input(target_kind, to_port).default
-}
-
-pub const fn cable_units_hint(target_kind: ModuleKindTag, to_port: InPort) -> &'static str {
-    CableDomain::for_input(target_kind, to_port).hint
+    match port {
+        InPort::In => level(),
+        InPort::PitchCv => {
+            Spec::linear(-48.0, 48.0, &unit::Semitones::FRACTIONAL, Step::whole(12.0))
+                .resting_at(12.0)
+        }
+        InPort::FmIn => depth(0.35),
+        InPort::PwCv => {
+            Spec::linear(-0.45, 0.45, &unit::Percent::BIPOLAR, PERCENT).resting_at(0.20)
+        }
+        InPort::TrigIn => Spec::linear(
+            -2.0,
+            2.0,
+            &unit::Plain::SIGNED,
+            Step::quanta(20.0, 1.0, 5.0),
+        )
+        .resting_at(1.0),
+        InPort::Cv => match target {
+            ModuleKindTag::Filter => Spec::linear(
+                -6.0,
+                6.0,
+                &unit::Octaves::PLAIN,
+                Step::quanta(20.0, 1.0, 10.0),
+            )
+            .resting_at(2.0),
+            ModuleKindTag::Drive | ModuleKindTag::Out => depth(0.5),
+            ModuleKindTag::Resonator => depth(0.35),
+            ModuleKindTag::Vca
+            | ModuleKindTag::Vco
+            | ModuleKindTag::Sampler
+            | ModuleKindTag::Noise
+            | ModuleKindTag::Lfo
+            | ModuleKindTag::Env
+            | ModuleKindTag::LoFi => level(),
+        },
+    }
 }
 
 /// Compute the live telemetry signal magnitude carried by a patch cable given its
@@ -1611,102 +1400,12 @@ pub fn cable_signal_level(
     if to_port == InPort::In {
         return src * amt;
     }
-    let ref_depth = cable_default_amount(target_kind, to_port).abs().max(1e-4);
+    let ref_depth = cable_amount_spec(target_kind, to_port)
+        .default()
+        .abs()
+        .max(1e-4);
     let depth_factor = (amt / ref_depth).min(1.0).sqrt();
     (src * depth_factor).clamp(0.0, 1.0)
-}
-
-#[inline]
-pub fn normalize_cable_amount(target_kind: ModuleKindTag, to_port: InPort, amount: f32) -> f32 {
-    let (lo, hi) = cable_amount_range(target_kind, to_port);
-    if !amount.is_finite() {
-        return 0.5;
-    }
-    ((amount - lo) / (hi - lo)).clamp(0.0, 1.0)
-}
-
-#[inline]
-pub fn denormalize_cable_amount(target_kind: ModuleKindTag, to_port: InPort, norm: f32) -> f32 {
-    let (lo, hi) = cable_amount_range(target_kind, to_port);
-    let n = if norm.is_finite() {
-        norm.clamp(0.0, 1.0)
-    } else {
-        0.5
-    };
-    (lo + n * (hi - lo)).clamp(lo, hi)
-}
-
-pub fn format_cable_amount(target_kind: ModuleKindTag, to_port: InPort, amount: f32) -> String {
-    match cable_amount_unit(target_kind, to_port) {
-        Unit::Semitones => format!("{amount:+.1} st"),
-        Unit::Octaves => format!("{amount:+.2} oct"),
-        Unit::Percent => format!("{:+.0}%", amount * 100.0),
-        _ => format!("{amount:+.2}"),
-    }
-}
-
-pub fn format_compact_cable_amount(
-    target_kind: ModuleKindTag,
-    to_port: InPort,
-    amount: f32,
-) -> String {
-    match cable_amount_unit(target_kind, to_port) {
-        Unit::Semitones => cadence_notation::units::format_compact_semitones(amount),
-        Unit::Octaves => cadence_notation::units::format_compact_octaves(amount),
-        Unit::Percent => format!("{:+.0}%", amount * 100.0),
-        _ => format!("{amount:+.2}"),
-    }
-}
-
-pub fn parse_cable_amount(target_kind: ModuleKindTag, to_port: InPort, input: &str) -> Result<f32> {
-    let raw = input.trim();
-    let lower = raw.to_ascii_lowercase().replace(' ', "");
-    let unit = cable_amount_unit(target_kind, to_port);
-    let (num, scale) = match unit {
-        Unit::Semitones => (lower.strip_suffix("st").unwrap_or(&lower), 1.0),
-        Unit::Octaves => (lower.strip_suffix("oct").unwrap_or(&lower), 1.0),
-        Unit::Percent => {
-            if let Some(v) = lower.strip_suffix('%') {
-                (v, 0.01)
-            } else {
-                (lower.as_str(), 1.0)
-            }
-        }
-        _ => (lower.as_str(), 1.0),
-    };
-    let val = num
-        .parse::<f32>()
-        .with_context(|| format!("Invalid cable amount '{raw}'"))?
-        * scale;
-    let (lo, hi) = cable_amount_range(target_kind, to_port);
-    ensure!(
-        val.is_finite() && (lo..=hi).contains(&val),
-        "Cable amount must be finite and within {lo}..={hi}"
-    );
-    Ok(if val == 0.0 { 0.0 } else { val })
-}
-
-pub fn nudge_cable_amount(
-    target_kind: ModuleKindTag,
-    to_port: InPort,
-    current: f32,
-    dir: i8,
-    coarse: bool,
-) -> f32 {
-    let domain = CableDomain::for_input(target_kind, to_port);
-    let (scale, fine, large) = domain.steps;
-    let current = if current.is_finite() {
-        current
-    } else {
-        domain.default
-    };
-    let next = cadence_notation::units::nudge_quantized(current, dir, scale, fine, large, coarse);
-    let clamped = next.clamp(-domain.limit, domain.limit);
-    if clamped.abs() < 1e-6 {
-        0.0
-    } else {
-        clamped
-    }
 }
 
 /// A sampler marker may follow a normalized source, an absolute section pin,
@@ -1717,27 +1416,6 @@ pub enum FrameValue {
     Written,
     Native(usize),
     Normalized(f32),
-}
-
-/// All four markers are sampled before moving either edge of a region.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct FrameControls {
-    pub sample_start: FrameValue,
-    pub sample_end: FrameValue,
-    pub loop_start: FrameValue,
-    pub loop_end: FrameValue,
-}
-
-impl FrameControls {
-    pub fn get(&self, param: ModuleParam) -> FrameValue {
-        match param {
-            ModuleParam::SampleStart => self.sample_start,
-            ModuleParam::SampleEnd => self.sample_end,
-            ModuleParam::LoopStart => self.loop_start,
-            ModuleParam::LoopEnd => self.loop_end,
-            _ => FrameValue::Written,
-        }
-    }
 }
 
 impl FrameValue {
@@ -1753,19 +1431,28 @@ impl FrameValue {
     }
 }
 
-impl FromIterator<(ModuleParam, FrameValue)> for FrameControls {
-    fn from_iter<I: IntoIterator<Item = (ModuleParam, FrameValue)>>(iter: I) -> Self {
-        let mut frames = Self::default();
-        for (param, value) in iter {
-            match param {
-                ModuleParam::SampleStart => frames.sample_start = value,
-                ModuleParam::SampleEnd => frames.sample_end = value,
-                ModuleParam::LoopStart => frames.loop_start = value,
-                ModuleParam::LoopEnd => frames.loop_end = value,
-                _ => {}
-            }
+/// What drives each of a sampler's four markers. All four are sampled before
+/// either edge of a pair moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameControls([FrameValue; SampleMarker::ALL.len()]);
+
+impl FrameControls {
+    pub fn get(&self, marker: SampleMarker) -> FrameValue {
+        self.0[marker.to_index()]
+    }
+
+    pub fn set(&mut self, marker: SampleMarker, value: FrameValue) {
+        self.0[marker.to_index()] = value;
+    }
+}
+
+impl FromIterator<(SampleMarker, FrameValue)> for FrameControls {
+    fn from_iter<I: IntoIterator<Item = (SampleMarker, FrameValue)>>(iter: I) -> Self {
+        let mut controls = Self::default();
+        for (marker, value) in iter {
+            controls.set(marker, value);
         }
-        frames
+        controls
     }
 }
 
@@ -1813,36 +1500,45 @@ mod tests {
     }
 
     #[test]
-    fn loop_mode_updates_preserve_exact_sample_ends_and_release_one_shot() {
-        for frames in [2_400, (1 << f32::MANTISSA_DIGITS) + 1] {
-            let initial = SamplerParams::default();
-            let mut changed = initial;
-            for (param, value) in initial.loop_mode_changes(1.0, frames).unwrap() {
-                changed.write_native(param, value).unwrap();
-            }
-            assert_eq!(changed.loop_mode, SampleLoopMode::Forward);
-            assert!(!changed.one_shot);
-            assert_eq!(
-                changed.format_param(ModuleParam::LoopEnd, frames),
-                Some(frames.to_string())
-            );
-            assert_eq!(changed.loop_mode_changes(1.0, frames).unwrap().count(), 0);
-            assert_eq!(
-                changed
-                    .loop_mode_changes(0.0, frames)
-                    .unwrap()
-                    .collect::<Vec<_>>(),
-                [(ModuleParam::LoopMode, 0.0)]
-            );
-        }
+    fn turning_looping_on_releases_one_shot_and_opens_an_empty_loop() {
+        let mut empty = SamplerParams {
+            loop_start: 400,
+            loop_end: 100,
+            ..Default::default()
+        };
+        assert!(empty.one_shot);
+        empty.set_loop_mode(SampleLoopMode::Forward);
+        assert!(!empty.one_shot);
+        assert_eq!(empty.loop_end, 0);
+        let end = empty.marker(SampleMarker::LoopEnd, 2_400).unwrap();
+        assert_eq!(end.frame(), 2_400);
+        assert_eq!(end.spec().write(end.frame() as f32), "End");
+
+        let mut playable = SamplerParams {
+            loop_start: 100,
+            loop_end: 400,
+            ..Default::default()
+        };
+        playable.set_loop_mode(SampleLoopMode::PingPong);
+        assert_eq!((playable.loop_start, playable.loop_end), (100, 400));
+        playable.set_loop_mode(SampleLoopMode::Off);
+        assert!(!playable.one_shot);
+
+        let mut kind = ModuleKind::Sampler(SamplerModule::default());
+        assert_eq!(kind.param(ModuleParam::OneShot), Some(1.0));
+        kind.set_param(ModuleParam::LoopMode, 1.0).unwrap();
+        assert_eq!(kind.param(ModuleParam::OneShot), Some(0.0));
     }
 
     #[test]
     fn an_unmarked_crop_can_play_without_creating_a_kit_pad() {
         let mut smp = SamplerModule {
             path: Some("kick.wav".into()),
-            sample_start: 64,
-            sample_end: 128,
+            params: SamplerParams {
+                sample_start: 64,
+                sample_end: 128,
+                ..Default::default()
+            },
             slices: vec![
                 crate::sample::SampleSlice {
                     frame: 0,
@@ -1853,12 +1549,11 @@ mod tests {
                     label: None,
                 },
             ],
-            ..Default::default()
         };
         assert!(smp.visible_markers(256).next().is_none());
         assert!(smp.kit_markers(256).is_err());
         assert!(crate::rack::RackPatch::from_sample_slices("Kit", &smp, 256, None).is_err());
-        smp.sample_end = 0;
+        smp.params.sample_end = 0;
         let marker = smp.kit_markers(256).unwrap().next().unwrap();
         assert_eq!(
             (marker.index, marker.start_frame, marker.end_frame),
@@ -1876,12 +1571,14 @@ mod tests {
             ..Default::default()
         };
         let base = params;
-        let controls = FrameControls {
-            sample_start: FrameValue::Native(1_231),
-            sample_end: FrameValue::Native(0),
-            loop_start: FrameValue::Native(1_525),
-            loop_end: FrameValue::Native(99_999),
-        };
+        let controls: FrameControls = [
+            (SampleMarker::Start, FrameValue::Native(1_231)),
+            (SampleMarker::End, FrameValue::Native(0)),
+            (SampleMarker::LoopStart, FrameValue::Native(1_525)),
+            (SampleMarker::LoopEnd, FrameValue::Native(99_999)),
+        ]
+        .into_iter()
+        .collect();
         params.apply_frame_controls(controls, 0);
         assert_eq!(params, base);
         params.apply_frame_controls(Default::default(), 3_001);
@@ -1891,18 +1588,38 @@ mod tests {
         assert_eq!((params.loop_start, params.loop_end), (1_525, 3_001));
         let long = 16_777_219;
         params.apply_frame_controls(
-            FrameControls {
-                sample_start: FrameValue::Native(long - 2),
-                sample_end: FrameValue::Native(0),
-                ..Default::default()
-            },
+            [
+                (SampleMarker::Start, FrameValue::Native(long - 2)),
+                (SampleMarker::End, FrameValue::Native(0)),
+            ]
+            .into_iter()
+            .collect(),
             long,
         );
         assert_eq!((params.sample_start, params.sample_end), (long - 2, long));
     }
 
     #[test]
-    fn sampler_frame_scale_includes_a_longer_stored_loop() {
+    fn a_marker_follows_a_normalized_source_along_the_same_dial_it_shows() {
+        let mut params = SamplerParams {
+            sample_start: 0,
+            sample_end: 0,
+            ..Default::default()
+        };
+        let shown = params.marker(SampleMarker::Start, 4_000).unwrap();
+        let frame = shown.spec().denormalize(0.25) as usize;
+        params.apply_frame_controls(
+            [(SampleMarker::Start, FrameValue::Normalized(0.25))]
+                .into_iter()
+                .collect(),
+            4_000,
+        );
+        assert_eq!((frame, params.sample_start), (1_000, 1_000));
+    }
+
+    #[test]
+    fn a_marker_is_measured_against_the_sample_and_stops_short_of_its_partner() {
+        use cadence_notation::spec::{Direction, Stride};
         let mut state = SamplerParams {
             sample_start: 20,
             sample_end: 0,
@@ -1910,73 +1627,119 @@ mod tests {
             loop_end: 200,
             ..SamplerParams::default()
         };
+        assert_eq!(state.marker(SampleMarker::End, 0), None);
+        assert_eq!(state.move_marker(SampleMarker::End, 50, 0), None);
+
+        // The dial reaches the stored loop end, which lies beyond this sample.
+        let end = state.marker(SampleMarker::End, 100).unwrap();
+        assert_eq!((end.frame(), end.reach()), (100, (21, 100)));
+        assert_eq!(end.spec().normalize(end.frame() as f32), 0.5);
+        assert_eq!(end.spec().write(100.0), "End");
+        assert_eq!(end.spec().write(50.0), "50 (50%)");
+        assert_eq!(end.spec().read("end"), Ok(100.0));
+
+        let start = state.marker(SampleMarker::Start, 100).unwrap();
+        let wanted = start.spec().denormalize(0.9) as usize;
         assert_eq!(
-            state.read_normalized(ModuleParam::SampleEnd, 100),
-            Some(0.5)
-        );
-        assert!(state.write_normalized(ModuleParam::SampleStart, 0.9, 100));
-        assert_eq!(state.sample_start, 99);
-        assert!(state.write_normalized(ModuleParam::LoopStart, 0.75, 100));
-        assert_eq!(state.loop_start, 150);
-        assert_eq!(
-            state
-                .nudge_param(ModuleParam::LoopStart, 1, true, 100)
-                .unwrap(),
-            199.0
-        );
-        assert_eq!(
-            state
-                .nudge_param(ModuleParam::LoopStart, 1, true, 0)
-                .unwrap(),
-            199.0
+            state.move_marker(SampleMarker::Start, wanted, 100),
+            Some(99)
         );
         assert_eq!(
-            state
-                .nudge_param(ModuleParam::LoopEnd, -1, true, 100)
-                .unwrap(),
-            200.0
+            state.move_marker(SampleMarker::LoopStart, 150, 100),
+            Some(150)
+        );
+
+        let loop_start = state.marker(SampleMarker::LoopStart, 100).unwrap();
+        let nudged = loop_start
+            .spec()
+            .nudge(150.0, Direction::Up, Stride::Coarse) as usize;
+        assert_eq!(nudged, 200);
+        assert_eq!(
+            state.move_marker(SampleMarker::LoopStart, nudged, 100),
+            Some(199)
+        );
+
+        let loop_end = state.marker(SampleMarker::LoopEnd, 100).unwrap();
+        let nudged = loop_end
+            .spec()
+            .nudge(200.0, Direction::Down, Stride::Coarse) as usize;
+        assert_eq!(nudged, 136);
+        assert_eq!(
+            state.move_marker(SampleMarker::LoopEnd, nudged, 100),
+            Some(200)
         );
         assert!(state.loop_end > state.loop_start);
     }
 
     #[test]
-    fn sampler_params_spot_delegation_preserves_fields() {
-        let mut module = SamplerModule {
+    fn a_marker_nudge_grows_with_the_sample() {
+        use cadence_notation::spec::{Direction, Stride};
+        let params = SamplerParams::default();
+        let short = params.marker(SampleMarker::Start, 1_000).unwrap();
+        assert_eq!(short.spec().nudge(0.0, Direction::Up, Stride::Fine), 8.0);
+        assert_eq!(short.spec().nudge(0.0, Direction::Up, Stride::Coarse), 64.0);
+        let long = params.marker(SampleMarker::Start, 480_000).unwrap();
+        assert_eq!(long.spec().nudge(0.0, Direction::Up, Stride::Fine), 1_920.0);
+        assert_eq!(
+            long.spec().nudge(0.0, Direction::Up, Stride::Coarse),
+            19_200.0
+        );
+    }
+
+    #[test]
+    fn a_module_holds_only_the_parameters_of_its_kind() {
+        let mut kind = ModuleKind::Sampler(SamplerModule {
             path: Some("drums/kick.wav".into()),
-            root_midi: 48,
-            coarse_semitones: -5,
-            fine_cents: 12.5,
-            sample_start: 100,
-            sample_end: 4000,
-            loop_mode: SampleLoopMode::PingPong,
-            loop_start: 500,
-            loop_end: 3000,
-            loop_xfade_ms: 8.5,
-            one_shot: false,
-            level: 0.85,
-            slices: vec![
-                SampleSlice::new(100, Some("Hit 1".into())),
-                SampleSlice::new(2000, None),
-            ],
-        };
+            params: SamplerParams {
+                root_midi: 48,
+                ..Default::default()
+            },
+            slices: Vec::new(),
+        });
+        assert_eq!(kind.param(ModuleParam::RootMidi), Some(48.0));
+        assert_eq!(kind.param(ModuleParam::Cutoff), None);
+        kind.set_param(ModuleParam::CoarseTune, 7.0).unwrap();
+        assert_eq!(kind.param(ModuleParam::CoarseTune), Some(7.0));
+        assert_eq!(
+            kind.set_param(ModuleParam::Cutoff, 440.0),
+            Err(ParamError::Absent)
+        );
+        assert!(matches!(
+            kind.set_param(ModuleParam::CoarseTune, 7.5),
+            Err(ParamError::Refused(_))
+        ));
+        let before = kind.clone();
+        kind.set_position(ModuleParam::Cutoff, 0.5);
+        assert_eq!(kind, before);
+        kind.set_position(ModuleParam::Level, 0.25);
+        assert_eq!(kind.param(ModuleParam::Level), Some(0.25));
+    }
 
-        // `SamplerParams` Copy snapshot & region extraction.
-        let mut p: SamplerParams = module.params();
-        let copy_check: SamplerParams = p;
-        assert_eq!(p, copy_check);
-        assert_eq!(p.region().sample_start, 100);
-        assert_eq!(p.region().loop_mode, SampleLoopMode::PingPong);
-        assert_eq!(p.read_native(ModuleParam::RootMidi), Some(48.0));
-        assert_eq!(p.read_native(ModuleParam::Cutoff), None);
+    #[test]
+    fn every_kind_of_module_starts_with_values_its_parameters_accept() {
+        for &tag in ModuleKindTag::ALL {
+            let kind = tag.default_kind();
+            assert_eq!(kind.check(), Ok(()), "{}", tag.label());
+            for &param in tag.params() {
+                let spec = tag.spec(param).unwrap();
+                assert_eq!(Some(spec.default()), kind.param(param));
+            }
+        }
+        assert!(ModuleKindTag::Vco.spec(ModuleParam::Cutoff).is_none());
+    }
 
-        // `write_native` & `write_normalized` round-trip via `apply_params` preserving `path`.
-        p.write_native(ModuleParam::CoarseTune, 7.0).unwrap();
-        assert!(p.write_normalized(ModuleParam::SampleStart, 0.25, 4000));
-        assert!(!p.write_normalized(ModuleParam::Cutoff, 0.5, 4000));
-        module.apply_params(p);
-        assert_eq!(module.path.as_deref(), Some("drums/kick.wav"));
-        assert_eq!(module.coarse_semitones, 7);
-        assert_eq!(module.sample_start, 1000);
-        assert_eq!(module.read_native(ModuleParam::CoarseTune), Some(7.0));
+    #[test]
+    fn a_cable_amount_takes_its_range_and_unit_from_its_destination() {
+        let pitch = cable_amount_spec(ModuleKindTag::Vco, InPort::PitchCv);
+        assert_eq!((pitch.span().low, pitch.span().high), (-48.0, 48.0));
+        assert_eq!(pitch.default(), 12.0);
+        assert_eq!(pitch.write(12.0), "+12.0 st");
+        let sweep = cable_amount_spec(ModuleKindTag::Filter, InPort::Cv);
+        assert_eq!(sweep.write(sweep.default()), "+2.00 oct");
+        let level = cable_amount_spec(ModuleKindTag::Vca, InPort::Cv);
+        assert_eq!(level.write(level.default()), "+100%");
+        assert_eq!(level.read("50%"), Ok(0.5));
+        let width = cable_amount_spec(ModuleKindTag::Vco, InPort::PwCv);
+        assert!(width.read("60%").is_err());
     }
 }

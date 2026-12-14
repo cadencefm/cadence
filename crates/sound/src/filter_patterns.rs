@@ -15,6 +15,8 @@
 
 use anyhow::{ensure, Result};
 use cadence_dsp::env::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
+use cadence_notation::spec::{Refusal, Sequence, Span, Spec, Step};
+use cadence_notation::unit::Unit;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -208,12 +210,12 @@ impl FilterEnvPreset {
             "Filter groove {} step velocities must be 0..=127",
             self.id
         );
-        cadence_notation::units::validate_entity_name(
+        cadence_notation::name::validate_entity_name(
             &self.name,
             80,
             &format!("Filter groove {}", self.id),
         )?;
-        cadence_notation::units::validate_entity_name(
+        cadence_notation::name::validate_entity_name(
             &self.category,
             40,
             &format!("Filter groove {} category", self.id),
@@ -544,6 +546,60 @@ impl FilterGrooveCatalog {
             .iter()
             .find(|g| g.name.to_ascii_lowercase().contains(&needle))
             .map(|g| g.id)
+    }
+}
+
+/// The slot a parameter value names.
+pub(crate) fn slot(value: f32) -> u8 {
+    if value.is_finite() {
+        value
+            .round()
+            .clamp(0.0, (FILTER_ENV_PATTERN_COUNT - 1) as f32) as u8
+    } else {
+        0
+    }
+}
+
+impl FilterGrooveCatalog {
+    /// What a filter's pattern parameter may be when this catalog names the
+    /// slots: written by a groove's name, and stepped through the grooves the
+    /// catalog holds.
+    pub fn pattern_spec(&self) -> Spec<'_> {
+        Spec::whole(
+            0.0,
+            (FILTER_ENV_PATTERN_COUNT - 1) as f32,
+            self,
+            Step::Along {
+                order: self,
+                fine: 1,
+                coarse: 5,
+            },
+        )
+    }
+}
+
+impl Unit for FilterGrooveCatalog {
+    fn write(&self, value: f32, _span: Span) -> String {
+        self.preset(slot(value)).name
+    }
+
+    fn read(&self, text: &str, _span: Span) -> Result<f32, Refusal> {
+        if let Ok(slot) = text.parse::<u8>() {
+            return Ok(f32::from(slot));
+        }
+        self.find_by_name(text)
+            .map(f32::from)
+            .ok_or(Refusal::Unreadable)
+    }
+
+    fn hint(&self) -> &'static str {
+        "a groove's number or name"
+    }
+}
+
+impl Sequence for FilterGrooveCatalog {
+    fn step(&self, from: f32, by: i32) -> f32 {
+        f32::from(self.step_id(slot(from), by as isize))
     }
 }
 

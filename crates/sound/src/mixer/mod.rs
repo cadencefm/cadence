@@ -10,14 +10,13 @@ mod validate;
 #[cfg(test)]
 mod tests;
 
-pub use effect_params::{EffectParam, EffectParamDescriptor, ParameterUnit};
-pub use effects::{EffectDevice, EffectKind, EffectKindTag, EffectPatch, FilterEffect};
+pub use effect_params::EffectParam;
+pub use effects::{EffectDevice, EffectKind, EffectKindTag, FilterEffect};
 pub use flags::LiveFlags;
 pub use rack::{
-    normalize_duck_recovery_ms, CompiledMixerTarget, Duck, MixerAutomation, MixerBreakpoint,
-    MixerParamTarget, OutParam, OutStrip, Rack, RackModKind, RackModKindTag, RackModLink,
-    RackModTarget, RackModulator, RackRef, RackRole, RackSend, ValueMode, DUCK_RECOVERY_MAX_MS,
-    DUCK_RECOVERY_MIN_MS,
+    CompiledMixerTarget, Duck, DuckParam, MixerAutomation, MixerBreakpoint, MixerParamTarget,
+    OutParam, OutStrip, Rack, RackModKind, RackModKindTag, RackModLink, RackModTarget,
+    RackModulator, RackRef, RackRole, RackSend, ValueMode,
 };
 pub use validate::{valid_output_targets, validate_mixer_automations, validate_rack_graph};
 

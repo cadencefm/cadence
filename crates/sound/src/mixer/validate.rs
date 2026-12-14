@@ -10,7 +10,7 @@ use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
 
 pub(super) fn validate_name(name: &str, kind: &str) -> Result<()> {
-    cadence_notation::units::validate_entity_name(name, MAX_MIXER_NAME_LEN, kind)
+    cadence_notation::name::validate_entity_name(name, MAX_MIXER_NAME_LEN, kind)
 }
 
 /// Returns true if routing Bus `start_id` to `first_hop` forms a Bus routing cycle.
@@ -199,7 +199,7 @@ pub fn validate_mixer_automations(
                 let device =
                     find_device(device_id).context("Mixer automation device is missing")?;
                 ensure!(
-                    device.supports_param(param),
+                    device.kind.param(param).is_some(),
                     "Mixer automation parameter is unsupported by its device"
                 );
             }
@@ -225,7 +225,7 @@ pub fn validate_mixer_automations(
                     .and_then(|r| r.modulator(modulator))
                     .context("Mixer automation rack modulator is missing")?;
                 ensure!(
-                    m.kind.supports_param(param),
+                    m.kind.param(param).is_some(),
                     "Mixer automation parameter is unsupported by rack modulator '{}'",
                     m.name
                 );
@@ -278,7 +278,7 @@ fn validate_rack_modulators(rack: &Rack) -> Result<()> {
         );
         validate_name(&m.name, "Rack modulator")?;
         m.kind
-            .validate()
+            .check()
             .with_context(|| format!("Rack '{}' modulator '{}'", rack.name, m.name))?;
     }
 
@@ -332,7 +332,7 @@ fn validate_rack_modulators(rack: &Rack) -> Result<()> {
                         )
                     })?;
                 ensure!(
-                    dev.supports_param(param),
+                    dev.kind.param(param).is_some(),
                     "Rack mod link {} on '{}' targets unsupported param {} on effect '{}'",
                     link.id(),
                     rack.name,

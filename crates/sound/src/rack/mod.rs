@@ -15,17 +15,15 @@ pub use compile::{
     compile_zone_graph, CompiledCable, CompiledOp, CompiledZoneGraph, PATCHBAY_COLUMNS,
 };
 pub use modules::{
-    cable_amount_range, cable_amount_unit, cable_default_amount, cable_signal_level,
-    cable_units_hint, denormalize_cable_amount, format_cable_amount, format_compact_cable_amount,
-    normalize_cable_amount, nudge_cable_amount, parse_cable_amount, DriveModule, EnvModule,
-    FilterModule, FrameControls, FrameValue, LfoModule, LoFiModule, ModuleKind, ModuleKindTag,
-    NoiseModule, OutModule, ResonatorModule, SamplerModule, SamplerParams, VcaModule, VcoModule,
-    OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB,
+    cable_amount_spec, cable_signal_level, DriveModule, EnvModule, FilterModule, FrameControls,
+    FrameValue, LfoModule, LoFiModule, Marker, ModuleKind, ModuleKindTag, NoiseModule, OutModule,
+    ResonatorModule, SamplerModule, SamplerParams, VcaModule, VcoModule, OUT_MAX_GAIN_DB,
+    OUT_MIN_GAIN_DB,
 };
-pub use params::{ModuleParam, RackParam, ZoneParam, LFO_DIVISIONS, LFO_DIVISION_LABELS};
+pub use params::{ModuleParam, RackParam, SampleMarker, UpdatePolicy, ZoneParam, LFO_DIVISION};
 pub use types::{
     drum_midi, module_sample_key, InPort, LfoShape, ModuleSampleKey, OutPort, PanelPin, PatchCable,
     PitchTracking, RackModule, RackPatch, RackPatchSpec, RackTemplate, RackZone, RackZoneSpec,
-    Unit, UpdatePolicy, VoiceMode, VoiceSettings, ZoneIds, MAX_CABLES_PER_ZONE, MAX_CHOKE_GROUPS,
-    MAX_MODULES_PER_ZONE, MAX_PANEL_PINS, MAX_RESONATORS_PER_ZONE, MAX_ZONES,
+    VoiceMode, VoiceSettings, ZoneIds, MAX_CABLES_PER_ZONE, MAX_CHOKE_GROUPS, MAX_MODULES_PER_ZONE,
+    MAX_PANEL_PINS, MAX_RESONATORS_PER_ZONE, MAX_ZONES,
 };

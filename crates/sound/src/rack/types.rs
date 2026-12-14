@@ -1,16 +1,14 @@
-//! Core Modular Rack domain types, shared enums, zone/module/cable containers,
-//! sample-bank key derivation, and unified parameter access.
+//! A rack's patch: its zones, their modules and cables, the pins on its
+//! panel, and the value of every parameter an address on it names.
 
-use crate::control::InstrumentParam;
-use crate::rack::modules::{
-    cable_amount_range, format_cable_amount, nudge_cable_amount, parse_cable_amount, ModuleKind,
-    ModuleKindTag, SamplerModule,
-};
-use crate::rack::params::ModuleParam;
+use crate::control::{Control, InstrumentParam, MarkerRef, Undrivable};
+use crate::param::ParamError;
+use crate::rack::modules::{cable_amount_spec, Marker, ModuleKind, ModuleKindTag, SamplerModule};
+use crate::rack::params::{ModuleParam, SampleMarker};
 use crate::rack::{RackParam, ZoneParam};
 use crate::sample::{parse_filename_midi, SampleData, SampleMetadata};
 use anyhow::{bail, ensure, Context, Result};
-use cadence_notation::units::ParamDescriptor;
+use cadence_notation::spec::{Refusal, Spec};
 use std::collections::HashSet;
 
 pub const MAX_ZONES: usize = 32;
@@ -150,41 +148,6 @@ cadence_notation::define_choice_enum! {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UpdatePolicy {
-    Continuous,
-    OnTrigger,
-    Structural,
-}
-
-impl UpdatePolicy {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Continuous => "LIVE",
-            Self::OnTrigger => "TRIG",
-            Self::Structural => "VOICE",
-        }
-    }
-}
-
-/// Physical unit shared across Rack, Zone, Module, and Cable parameter formatting/parsing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unit {
-    Plain,
-    Percent,
-    BipolarPercent,
-    Hz,
-    Ms,
-    Semitones,
-    Cents,
-    Degrees,
-    Octaves,
-    Note,
-    Db,
-    Pan,
-    Bits,
-}
-
 cadence_notation::define_choice_enum! {
     /// Neutral bare engine templates for new instruments and bare default presets.
     pub enum RackTemplate {
@@ -276,9 +239,6 @@ impl Default for VoiceSettings {
 }
 
 impl VoiceSettings {
-    pub const MIN_GLIDE_MS: f32 = 0.0;
-    pub const MAX_GLIDE_MS: f32 = 2_000.0;
-
     pub fn new(
         voice_mode: VoiceMode,
         legato: bool,
@@ -302,25 +262,10 @@ impl VoiceSettings {
         self.glide_ms
     }
 
-    pub fn set_glide_ms(&mut self, glide_ms: f32) -> Result<()> {
-        ensure!(
-            glide_ms.is_finite() && (Self::MIN_GLIDE_MS..=Self::MAX_GLIDE_MS).contains(&glide_ms),
-            "Voice glide_ms must be finite and within {}..={}",
-            Self::MIN_GLIDE_MS,
-            Self::MAX_GLIDE_MS
-        );
+    pub fn set_glide_ms(&mut self, glide_ms: f32) -> Result<(), Refusal> {
+        ZoneParam::Glide.spec().check(glide_ms)?;
         self.glide_ms = glide_ms;
         Ok(())
-    }
-
-    /// Real-time-safe clamped glide setter for audio-thread modulation.
-    #[inline]
-    pub fn set_glide_ms_clamped(&mut self, glide_ms: f32) {
-        self.glide_ms = if glide_ms.is_finite() {
-            glide_ms.clamp(Self::MIN_GLIDE_MS, Self::MAX_GLIDE_MS)
-        } else {
-            Self::MIN_GLIDE_MS
-        };
     }
 
     #[inline]
@@ -335,7 +280,7 @@ impl VoiceSettings {
         self
     }
 
-    pub fn with_glide_ms(mut self, glide_ms: f32) -> Result<Self> {
+    pub fn with_glide_ms(mut self, glide_ms: f32) -> Result<Self, Refusal> {
         self.set_glide_ms(glide_ms)?;
         Ok(self)
     }
@@ -353,14 +298,10 @@ impl VoiceSettings {
     }
 
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.glide_ms.is_finite()
-                && (Self::MIN_GLIDE_MS..=Self::MAX_GLIDE_MS).contains(&self.glide_ms),
-            "Voice glide_ms must be finite and within {}..={}",
-            Self::MIN_GLIDE_MS,
-            Self::MAX_GLIDE_MS
-        );
-        Ok(())
+        ZoneParam::Glide
+            .spec()
+            .check(self.glide_ms)
+            .context("Voice glide")
     }
 }
 
@@ -392,7 +333,7 @@ impl PatchCable {
 /// One curated quick-control pinned to the Rack's top-level Performance Panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PanelPin {
-    pub target: InstrumentParam,
+    pub target: Control,
     pub label: String,
 }
 
@@ -403,28 +344,41 @@ impl PanelPin {
                 zone,
                 module,
                 param,
-            },
+            }
+            .into(),
             label: label.into(),
         }
     }
 
     pub fn cable(zone: u16, cable: u16, label: impl Into<String>) -> Self {
         Self {
-            target: InstrumentParam::Cable { zone, cable },
+            target: InstrumentParam::Cable { zone, cable }.into(),
             label: label.into(),
         }
     }
 
     pub fn zone(zone: u16, param: ZoneParam, label: impl Into<String>) -> Self {
         Self {
-            target: InstrumentParam::Zone { zone, param },
+            target: InstrumentParam::Zone { zone, param }.into(),
+            label: label.into(),
+        }
+    }
+
+    pub fn marker(zone: u16, module: u16, marker: SampleMarker, label: impl Into<String>) -> Self {
+        Self {
+            target: MarkerRef {
+                zone,
+                module,
+                marker,
+            }
+            .into(),
             label: label.into(),
         }
     }
 
     pub fn rack(param: RackParam, label: impl Into<String>) -> Self {
         Self {
-            target: InstrumentParam::Rack { param },
+            target: InstrumentParam::Rack { param }.into(),
             label: label.into(),
         }
     }
@@ -459,7 +413,7 @@ impl RackModule {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(self.id > 0, "Module ID must be nonzero");
-        cadence_notation::units::validate_entity_name(&self.name, 32, "Module")?;
+        cadence_notation::name::validate_entity_name(&self.name, 32, "Module")?;
         ensure!(
             !(self.bypassed && !self.kind.tag().is_bypassable()),
             "Mandatory Out module '{}' (#{}) cannot be bypassed",
@@ -539,10 +493,6 @@ pub struct RackZone {
 
 impl RackZone {
     pub const MAX_NAME_CHARS: usize = 32;
-    pub const MIN_GAIN_DB: f32 = -36.0;
-    pub const MAX_GAIN_DB: f32 = 12.0;
-    pub const MIN_PAN: f32 = -1.0;
-    pub const MAX_PAN: f32 = 1.0;
 
     /// Validate and construct a [`RackZone`] from raw fields.
     pub fn from_spec(spec: RackZoneSpec) -> Result<Self> {
@@ -704,7 +654,7 @@ impl RackZone {
         zone.root_midi = midi;
         if let Some(ModuleKind::Sampler(smp)) = zone.modules.first_mut().map(|m| &mut m.kind) {
             smp.path = Some(path.into());
-            smp.root_midi = midi;
+            smp.params.root_midi = midi;
         }
         zone
     }
@@ -836,6 +786,14 @@ impl RackZone {
         }
     }
 
+    fn module_mut(&mut self, id: u16) -> Option<&mut RackModule> {
+        self.modules.iter_mut().find(|m| m.id == id)
+    }
+
+    fn cable_mut(&mut self, id: u16) -> Option<&mut PatchCable> {
+        self.cables.iter_mut().find(|c| c.id == id)
+    }
+
     pub fn add_module(&mut self, module: RackModule) -> Result<()> {
         self.validate_new_module(&module)?;
         self.modules.push(module);
@@ -909,7 +867,7 @@ impl RackZone {
 
     pub fn rename_module(&mut self, module_id: u16, name: impl AsRef<str>) -> Result<()> {
         let trimmed = name.as_ref().trim();
-        cadence_notation::units::validate_entity_name(trimmed, 32, "Module")?;
+        cadence_notation::name::validate_entity_name(trimmed, 32, "Module")?;
         let module = self
             .modules
             .iter_mut()
@@ -1055,11 +1013,9 @@ impl RackZone {
             .context("Cable target module is missing")?
             .kind
             .tag();
-        let (lo, hi) = cable_amount_range(to_kind, to_port);
-        ensure!(
-            amount.is_finite() && (lo..=hi).contains(&amount),
-            "Cable c{cable_id} amount must be finite and within {lo}..={hi}"
-        );
+        cable_amount_spec(to_kind, to_port)
+            .check(amount)
+            .with_context(|| format!("Cable c{cable_id} amount"))?;
         if let Some(c) = self.cables.iter_mut().find(|c| c.id == cable_id) {
             c.amount = amount;
         }
@@ -1111,14 +1067,9 @@ impl RackZone {
             to_mod.kind.label(),
             to_mod.name
         );
-        let (lo, hi) = cable_amount_range(to_mod.kind.tag(), c.to_port);
-        ensure!(
-            c.amount.is_finite() && (lo..=hi).contains(&c.amount),
-            "Zone '{}' cable #{} amount must be finite and within {lo}..={hi}",
-            self.name,
-            c.id
-        );
-        Ok(())
+        cable_amount_spec(to_mod.kind.tag(), c.to_port)
+            .check(c.amount)
+            .with_context(|| format!("Zone '{}' cable #{} amount", self.name, c.id))
     }
 
     pub fn out_module(&self) -> Option<&RackModule> {
@@ -1143,12 +1094,12 @@ impl RackZone {
         ref_velocity: f32,
     ) -> f32 {
         let ref_vel_db = cadence_dsp::math::lin_to_db(ref_velocity.max(1e-6));
-        let (out_lo, out_hi) = ModuleParam::GainDb.range();
+        let out_gain = ModuleParam::GainDb.spec().span();
         let mut rem_ref_db = ref_vel_db;
         for module in &mut self.modules {
             if let ModuleKind::Out(out) = &mut module.kind {
                 let target = out.gain_db + ref_vel_db;
-                let clamped = target.clamp(out_lo, out_hi);
+                let clamped = out_gain.clamp(target);
                 out.gain_db = clamped;
                 rem_ref_db = target - clamped;
             }
@@ -1161,7 +1112,10 @@ impl RackZone {
                 (channel_gain * master_gain * center_pan_gain).max(1e-6),
             );
         self.gain_db = 0.0;
-        self.pan = (self.pan + inst_rack.pan + channel_pan).clamp(-1.0, 1.0);
+        self.pan = ZoneParam::Pan
+            .spec()
+            .span()
+            .clamp(self.pan + inst_rack.pan + channel_pan);
         post_db
     }
 
@@ -1230,7 +1184,7 @@ impl RackZone {
     }
 
     pub fn validate_name(name: &str) -> Result<()> {
-        cadence_notation::units::validate_entity_name(name, Self::MAX_NAME_CHARS, "Zone")
+        cadence_notation::name::validate_entity_name(name, Self::MAX_NAME_CHARS, "Zone")
     }
 
     pub fn validate_midi_bounds(low: u8, high: u8, root: Option<u8>) -> Result<()> {
@@ -1259,28 +1213,56 @@ impl RackZone {
         Ok(())
     }
 
-    pub fn set_gain_db(&mut self, gain_db: f32) -> Result<()> {
-        ensure!(
-            gain_db.is_finite() && (Self::MIN_GAIN_DB..=Self::MAX_GAIN_DB).contains(&gain_db),
-            "Zone '{}' gain_db must be within {}..={} dB",
-            self.name,
-            Self::MIN_GAIN_DB,
-            Self::MAX_GAIN_DB
-        );
-        self.gain_db = gain_db;
+    /// The value of one of the zone's parameters.
+    pub fn param(&self, param: ZoneParam) -> f32 {
+        match param {
+            ZoneParam::Gain => self.gain_db,
+            ZoneParam::Pan => self.pan,
+            ZoneParam::VoiceMode => self.voice.voice_mode.to_index() as f32,
+            ZoneParam::Legato => f32::from(u8::from(self.voice.legato)),
+            ZoneParam::Glide => self.voice.glide_ms,
+            ZoneParam::PitchTracking => self.voice.pitch_tracking.to_index() as f32,
+            ZoneParam::PhaseReset => f32::from(u8::from(self.voice.phase_reset)),
+            ZoneParam::RootMidi => f32::from(self.root_midi),
+        }
+    }
+
+    /// Sets one of the zone's parameters to a value its specification accepts.
+    pub fn set_param(&mut self, param: ZoneParam, value: f32) -> Result<(), Refusal> {
+        param.spec().check(value)?;
+        self.store(param, value);
         Ok(())
     }
 
-    pub fn set_pan(&mut self, pan: f32) -> Result<()> {
-        ensure!(
-            pan.is_finite() && (Self::MIN_PAN..=Self::MAX_PAN).contains(&pan),
-            "Zone '{}' pan must be within {}..={}",
-            self.name,
-            Self::MIN_PAN,
-            Self::MAX_PAN
-        );
-        self.pan = pan;
-        Ok(())
+    /// Moves one of the zone's parameters to a place along its dial, from
+    /// `0.0` to `1.0`. Nothing is allocated.
+    pub fn set_position(&mut self, param: ZoneParam, position: f32) {
+        self.store(param, param.spec().denormalize(position));
+    }
+
+    /// Stores a value that the parameter's specification has accepted.
+    fn store(&mut self, param: ZoneParam, value: f32) {
+        let index = value.round().max(0.0) as usize;
+        match param {
+            ZoneParam::Gain => self.gain_db = value,
+            ZoneParam::Pan => self.pan = value,
+            ZoneParam::VoiceMode => self.voice.voice_mode = VoiceMode::from_index(index),
+            ZoneParam::Legato => self.voice.legato = value >= 0.5,
+            ZoneParam::Glide => self.voice.glide_ms = value,
+            ZoneParam::PitchTracking => {
+                self.voice.pitch_tracking = PitchTracking::from_index(index)
+            }
+            ZoneParam::PhaseReset => self.voice.phase_reset = value >= 0.5,
+            ZoneParam::RootMidi => self.set_root_midi(value.round() as u8),
+        }
+    }
+
+    /// What the amount of one of the zone's cables may be, which the module
+    /// it arrives at decides. Nothing when there is no such cable.
+    pub fn cable_spec(&self, cable_id: u16) -> Option<Spec<'static>> {
+        let cable = self.cable(cable_id)?;
+        let target = self.module(cable.to_module)?.kind.tag();
+        Some(cable_amount_spec(target, cable.to_port))
     }
 
     pub fn set_low_midi(&mut self, midi: u8) {
@@ -1304,7 +1286,8 @@ impl RackZone {
         if delta != 0 {
             for m in &mut self.modules {
                 if let ModuleKind::Sampler(smp) = &mut m.kind {
-                    smp.root_midi = (i16::from(smp.root_midi) + delta).clamp(0, 127) as u8;
+                    smp.params.root_midi =
+                        (i16::from(smp.params.root_midi) + delta).clamp(0, 127) as u8;
                 }
             }
         }
@@ -1414,21 +1397,12 @@ impl RackZone {
             .with_context(|| format!("Invalid note range for zone '{}'", self.name))?;
         Self::validate_velocity_bounds(self.low_vel, self.high_vel)
             .with_context(|| format!("Invalid velocity range for zone '{}'", self.name))?;
-        ensure!(
-            self.gain_db.is_finite()
-                && (Self::MIN_GAIN_DB..=Self::MAX_GAIN_DB).contains(&self.gain_db),
-            "Zone '{}' gain_db must be within {}..={} dB",
-            self.name,
-            Self::MIN_GAIN_DB,
-            Self::MAX_GAIN_DB
-        );
-        ensure!(
-            self.pan.is_finite() && (Self::MIN_PAN..=Self::MAX_PAN).contains(&self.pan),
-            "Zone '{}' pan must be within {}..={}",
-            self.name,
-            Self::MIN_PAN,
-            Self::MAX_PAN
-        );
+        for param in [ZoneParam::Gain, ZoneParam::Pan] {
+            param
+                .spec()
+                .check(self.param(param))
+                .with_context(|| format!("Zone '{}' {}", self.name, param.label()))?;
+        }
         if let Some(group) = self.choke_group {
             ensure!(
                 (1..=MAX_CHOKE_GROUPS).contains(&group),
@@ -1693,36 +1667,6 @@ impl RackPatch {
         Ok(())
     }
 
-    pub fn set_gain_db(&mut self, value: f32) -> Result<()> {
-        RackParam::Gain.validate_native(value)?;
-        self.gain_db = value;
-        Ok(())
-    }
-
-    pub fn set_pan(&mut self, value: f32) -> Result<()> {
-        RackParam::Pan.validate_native(value)?;
-        self.pan = value;
-        Ok(())
-    }
-
-    pub fn set_tune_semitones(&mut self, value: f32) -> Result<()> {
-        RackParam::Tune.validate_native(value)?;
-        self.tune_semitones = value;
-        Ok(())
-    }
-
-    pub fn set_cutoff_hz(&mut self, value: f32) -> Result<()> {
-        RackParam::Cutoff.validate_native(value)?;
-        self.cutoff_hz = value;
-        Ok(())
-    }
-
-    pub fn set_resonance(&mut self, value: f32) -> Result<()> {
-        RackParam::Resonance.validate_native(value)?;
-        self.resonance = value;
-        Ok(())
-    }
-
     pub fn add_zone(&mut self, zone: RackZone) -> Result<()> {
         self.insert_zone(None, zone)
     }
@@ -1907,7 +1851,7 @@ impl RackPatch {
     /// Pin or reposition a validated quick-control on the performance panel.
     pub fn pin_control(&mut self, pin: PanelPin, index: Option<usize>) -> Result<()> {
         ensure!(
-            self.contains_param(pin.target),
+            self.contains(pin.target),
             "Panel pin '{}' references a missing zone, module, cable, or unsupported parameter",
             pin.display_label()
         );
@@ -2102,89 +2046,161 @@ impl RackPatch {
         self.find_zone_index_by_name(trimmed)
     }
 
-    /// True if `target` addresses a valid existing parameter/cable on this Rack
-    /// (ignoring whether it is automatable).
-    pub fn contains_param(&self, target: InstrumentParam) -> bool {
+    /// What the parameter at an address may be, resting where a new one
+    /// rests. Nothing when the address names nothing on this rack.
+    pub fn spec(&self, target: InstrumentParam) -> Option<Spec<'static>> {
+        let range = self.range(target)?;
         match target {
-            InstrumentParam::Rack { .. } => true,
-            InstrumentParam::Zone { zone, .. } => self.zone(zone).is_some(),
             InstrumentParam::Module {
                 zone,
                 module,
                 param,
-            } => self
-                .zone(zone)
-                .and_then(|z| z.module(module))
-                .is_some_and(|m| m.kind.supports_param(param)),
-            InstrumentParam::Cable { zone, cable } => {
-                self.zone(zone).and_then(|z| z.cable(cable)).is_some()
-            }
+            } => self.zone(zone)?.module(module)?.kind.tag().spec(param),
+            InstrumentParam::Rack { .. }
+            | InstrumentParam::Zone { .. }
+            | InstrumentParam::Cable { .. } => Some(range),
         }
     }
 
-    /// True if `target` exists on this Rack AND is automatable (links/modulations/macros).
-    pub fn supports_automatable_param(&self, target: InstrumentParam) -> bool {
-        target.is_automatable() && self.contains_param(target)
+    /// [`RackPatch::spec`] without regard to where the parameter rests, which
+    /// is all that checking or placing a value needs.
+    fn range(&self, target: InstrumentParam) -> Option<Spec<'static>> {
+        match target {
+            InstrumentParam::Rack { param } => Some(param.spec()),
+            InstrumentParam::Zone { zone, param } => self.zone(zone).map(|_| param.spec()),
+            InstrumentParam::Module {
+                zone,
+                module,
+                param,
+            } => {
+                let kind = &self.zone(zone)?.module(module)?.kind;
+                kind.param(param).map(|_| param.spec())
+            }
+            InstrumentParam::Cable { zone, cable } => self.zone(zone)?.cable_spec(cable),
+        }
     }
 
-    /// Validate that `target` exists on this Rack and is automatable.
-    pub fn validate_automatable_param(&self, target: InstrumentParam) -> Result<()> {
+    fn zone_mut(&mut self, zone_id: u16) -> Option<&mut RackZone> {
+        self.zones.iter_mut().find(|z| z.id == zone_id)
+    }
+
+    /// The value of the parameter at an address, or nothing when the address
+    /// names nothing on this rack.
+    pub fn param(&self, target: InstrumentParam) -> Option<f32> {
         match target {
-            InstrumentParam::Rack { param } => {
-                ensure!(
-                    param.is_automatable(),
-                    "Rack parameter {} cannot be linked or bound",
-                    param.label()
-                );
-            }
+            InstrumentParam::Rack { param } => Some(self.own(param)),
+            InstrumentParam::Zone { zone, param } => Some(self.zone(zone)?.param(param)),
+            InstrumentParam::Module {
+                zone,
+                module,
+                param,
+            } => self.zone(zone)?.module(module)?.kind.param(param),
+            InstrumentParam::Cable { zone, cable } => Some(self.zone(zone)?.cable(cable)?.amount),
+        }
+    }
+
+    /// Sets the parameter at an address to a value its specification accepts.
+    pub fn set_param(&mut self, target: InstrumentParam, value: f32) -> Result<(), ParamError> {
+        let range = self.range(target).ok_or(ParamError::Absent)?;
+        range.check(value)?;
+        self.store(target, value);
+        Ok(())
+    }
+
+    /// Moves the parameter at an address to a place along its dial, from
+    /// `0.0` to `1.0`. An address that names nothing is left alone. Nothing
+    /// is allocated.
+    pub fn set_position(&mut self, target: InstrumentParam, position: f32) {
+        if let Some(range) = self.range(target) {
+            self.store(target, range.denormalize(position));
+        }
+    }
+
+    fn own(&self, param: RackParam) -> f32 {
+        match param {
+            RackParam::Gain => self.gain_db,
+            RackParam::Pan => self.pan,
+            RackParam::Tune => self.tune_semitones,
+            RackParam::Cutoff => self.cutoff_hz,
+            RackParam::Resonance => self.resonance,
+        }
+    }
+
+    /// Stores a value that the specification at `target` has accepted.
+    fn store(&mut self, target: InstrumentParam, value: f32) {
+        match target {
+            InstrumentParam::Rack { param } => match param {
+                RackParam::Gain => self.gain_db = value,
+                RackParam::Pan => self.pan = value,
+                RackParam::Tune => self.tune_semitones = value,
+                RackParam::Cutoff => self.cutoff_hz = value,
+                RackParam::Resonance => self.resonance = value,
+            },
             InstrumentParam::Zone { zone, param } => {
-                let z = self
-                    .zone(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                ensure!(
-                    param.is_automatable(),
-                    "Zone '{}' parameter {} cannot be linked or bound",
-                    z.name,
-                    param.label()
-                );
+                if let Some(z) = self.zone_mut(zone) {
+                    z.store(param, value);
+                }
             }
             InstrumentParam::Module {
                 zone,
                 module,
                 param,
             } => {
-                let z = self
-                    .zone(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                let m = z.module(module).with_context(|| {
-                    format!("Module m{module} does not exist in zone '{}'", z.name)
-                })?;
-                ensure!(
-                    m.kind.supports_param(param),
-                    "Module '{}' ({}) does not support parameter {}",
-                    m.name,
-                    m.kind.label(),
-                    param.label()
-                );
-                ensure!(
-                    param.is_automatable(),
-                    "Module '{}' parameter {} cannot be linked or bound",
-                    m.name,
-                    param.label()
-                );
+                if let Some(m) = self.zone_mut(zone).and_then(|z| z.module_mut(module)) {
+                    m.kind.settings_mut().store(param, value);
+                }
             }
             InstrumentParam::Cable { zone, cable } => {
-                let z = self
-                    .zone(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                ensure!(
-                    z.cable(cable).is_some(),
-                    "Cable c{cable} does not exist in zone '{}'",
-                    z.name
-                );
+                if let Some(c) = self.zone_mut(zone).and_then(|z| z.cable_mut(cable)) {
+                    c.amount = value;
+                }
             }
         }
-        Ok(())
+    }
+
+    /// One of a sampler's markers, measured against its sample of `frames`
+    /// frames. Nothing when there is no such sampler or no sample is loaded.
+    pub fn marker(&self, at: MarkerRef, frames: usize) -> Option<Marker> {
+        self.zone(at.zone)?
+            .sampler(at.module)?
+            .params
+            .marker(at.marker, frames)
+    }
+
+    /// Moves one of a sampler's markers to `frame` in its sample of `frames`
+    /// frames, stopping short of the marker opposite. Gives the frame it
+    /// comes to rest at, or nothing when there is no such sampler or no
+    /// sample is loaded.
+    pub fn move_marker(&mut self, at: MarkerRef, frame: usize, frames: usize) -> Option<usize> {
+        let module = self.zone_mut(at.zone)?.module_mut(at.module)?;
+        let ModuleKind::Sampler(sampler) = &mut module.kind else {
+            return None;
+        };
+        sampler.params.move_marker(at.marker, frame, frames)
+    }
+
+    /// Whether `control` names something on this rack.
+    pub fn contains(&self, control: Control) -> bool {
+        match control {
+            Control::Param(target) => self.range(target).is_some(),
+            Control::Marker(at) => self
+                .zone(at.zone)
+                .is_some_and(|z| z.sampler(at.module).is_some()),
+        }
+    }
+
+    /// Whether a macro, a modulation or a note's control may drive `control`:
+    /// it has to be on this rack, and able to take a new value while a voice
+    /// sounds.
+    pub fn drivable(&self, control: Control) -> Result<(), Undrivable> {
+        if !self.contains(control) {
+            return Err(Undrivable::Absent);
+        }
+        if control.policy().is_automatable() {
+            Ok(())
+        } else {
+            Err(Undrivable::Structural)
+        }
     }
 
     /// Remove any `panel_pins` whose targets no longer exist on this Rack.
@@ -2192,7 +2208,7 @@ impl RackPatch {
         let keep: Vec<bool> = self
             .panel_pins
             .iter()
-            .map(|pin| self.contains_param(pin.target))
+            .map(|pin| self.contains(pin.target))
             .collect();
         let mut idx = 0usize;
         self.panel_pins.retain(|_| {
@@ -2200,257 +2216,6 @@ impl RackPatch {
             idx += 1;
             ok
         });
-    }
-
-    /// Read any Rack/Zone/Module/Cable parameter in its native physical unit.
-    pub fn read_param_native(&self, target: InstrumentParam) -> Option<f32> {
-        match target {
-            InstrumentParam::Rack { param } => Some(param.read_native(self)),
-            InstrumentParam::Zone { zone, param } => Some(param.read_native(self.zone(zone)?)),
-            InstrumentParam::Module {
-                zone,
-                module,
-                param,
-            } => self.zone(zone)?.module(module)?.kind.read_native(param),
-            InstrumentParam::Cable { zone, cable } => Some(self.zone(zone)?.cable(cable)?.amount),
-        }
-    }
-
-    /// Write a validated native-unit value onto any Rack/Zone/Module/Cable parameter.
-    pub fn write_param_native(&mut self, target: InstrumentParam, value: f32) -> Result<()> {
-        match target {
-            InstrumentParam::Rack { param } => param.write_native(self, value),
-            InstrumentParam::Zone { zone, param } => {
-                self.try_edit_zone(zone, |z| param.write_native(z, value))
-            }
-            InstrumentParam::Module {
-                zone,
-                module,
-                param,
-            } => self.try_edit_zone(zone, |z| {
-                z.update_module_kind(module, |kind| kind.write_native(param, value))?
-            }),
-            InstrumentParam::Cable { zone, cable } => {
-                self.try_edit_zone(zone, |z| z.set_cable_amount(cable, value))
-            }
-        }
-    }
-
-    /// Read any Rack/Zone/Module/Cable parameter normalized onto `[0.0, 1.0]`.
-    pub fn read_param_normalized(
-        &self,
-        target: InstrumentParam,
-        total_frames: usize,
-    ) -> Option<f32> {
-        match target {
-            InstrumentParam::Rack { param } => Some(param.read_normalized(self)),
-            InstrumentParam::Zone { zone, param } => Some(param.read_normalized(self.zone(zone)?)),
-            InstrumentParam::Module {
-                zone,
-                module,
-                param,
-            } => self
-                .zone(zone)?
-                .module(module)?
-                .kind
-                .read_normalized(param, total_frames),
-            InstrumentParam::Cable { zone, cable } => {
-                let z = self.zone(zone)?;
-                let c = z.cable(cable)?;
-                let to_kind = z.module(c.to_module)?.kind.tag();
-                Some(crate::rack::modules::normalize_cable_amount(
-                    to_kind, c.to_port, c.amount,
-                ))
-            }
-        }
-    }
-
-    /// Write a normalized `[0.0, 1.0]` value onto any Rack/Zone/Module/Cable parameter.
-    pub fn write_param_normalized(
-        &mut self,
-        target: InstrumentParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        let n = cadence_dsp::math::sanitize_unit(norm);
-        match target {
-            InstrumentParam::Rack { param } => {
-                param.write_normalized(self, n);
-                true
-            }
-            InstrumentParam::Zone { zone, param } => self
-                .edit_zone(zone, |z| param.write_normalized(z, n))
-                .is_some(),
-            InstrumentParam::Module {
-                zone,
-                module,
-                param,
-            } => self
-                .edit_zone(zone, |z| {
-                    z.update_module_kind(module, |kind| {
-                        kind.write_normalized(param, n, total_frames)
-                    })
-                    .unwrap_or(false)
-                })
-                .unwrap_or(false),
-            InstrumentParam::Cable { zone, cable } => self
-                .edit_zone(zone, |z| {
-                    let Some((to_module, to_port)) =
-                        z.cable(cable).map(|c| (c.to_module, c.to_port))
-                    else {
-                        return false;
-                    };
-                    let Some(to_kind) = z.module(to_module).map(|m| m.kind.tag()) else {
-                        return false;
-                    };
-                    let val = crate::rack::modules::denormalize_cable_amount(to_kind, to_port, n);
-                    z.set_cable_amount(cable, val).is_ok()
-                })
-                .unwrap_or(false),
-        }
-    }
-
-    /// Format a parameter's current value in human-readable native units.
-    pub fn format_param(&self, target: InstrumentParam, total_frames: usize) -> Option<String> {
-        match target {
-            InstrumentParam::Rack { param } => Some(param.format_native(param.read_native(self))),
-            InstrumentParam::Zone { zone, param } => {
-                let z = self.zone(zone)?;
-                Some(param.format_native(param.read_native(z)))
-            }
-            InstrumentParam::Module {
-                zone,
-                module,
-                param,
-            } => self
-                .zone(zone)?
-                .module(module)?
-                .kind
-                .format_param(param, total_frames),
-            InstrumentParam::Cable { zone, cable } => {
-                let z = self.zone(zone)?;
-                let c = z.cable(cable)?;
-                let to_kind = z.module(c.to_module)?.kind.tag();
-                Some(format_cable_amount(to_kind, c.to_port, c.amount))
-            }
-        }
-    }
-
-    /// Format a normalized `0.0..=1.0` value for `target` in the context of this Rack.
-    pub fn format_param_normalized(
-        &self,
-        target: InstrumentParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> String {
-        match target {
-            InstrumentParam::Rack { param } => param.format_normalized(norm),
-            InstrumentParam::Zone { param, .. } => param.format_normalized(norm),
-            InstrumentParam::Module { param, .. } => param.format_normalized(norm, total_frames),
-            InstrumentParam::Cable { zone, cable } => {
-                if let Some(z) = self.zone(zone) {
-                    if let Some(c) = z.cable(cable) {
-                        if let Some(m) = z.module(c.to_module) {
-                            let native = crate::rack::modules::denormalize_cable_amount(
-                                m.kind.tag(),
-                                c.to_port,
-                                norm,
-                            );
-                            return format_cable_amount(m.kind.tag(), c.to_port, native);
-                        }
-                    }
-                }
-                let amt = crate::rack::modules::denormalize_cable_amount(
-                    ModuleKindTag::Vca,
-                    InPort::In,
-                    norm,
-                );
-                format_cable_amount(ModuleKindTag::Vca, InPort::In, amt)
-            }
-        }
-    }
-
-    /// Parse a user-supplied native-unit string for `target` on this Rack.
-    pub fn parse_param_value_native(&self, target: InstrumentParam, input: &str) -> Result<f32> {
-        match target {
-            InstrumentParam::Rack { param } => param.parse_value_native(input),
-            InstrumentParam::Zone { param, .. } => param.parse_value_native(input),
-            InstrumentParam::Module { param, .. } => param.parse_value_native(input),
-            InstrumentParam::Cable { zone, cable } => {
-                let z = self
-                    .zone(zone)
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                let c = z
-                    .cable(cable)
-                    .with_context(|| format!("Cable c{cable} does not exist"))?;
-                let to_kind = z
-                    .module(c.to_module)
-                    .context("Cable target module is missing")?
-                    .kind
-                    .tag();
-                parse_cable_amount(to_kind, c.to_port, input)
-            }
-        }
-    }
-
-    /// Nudge any Rack/Zone/Module/Cable parameter in place and return its new native value.
-    pub fn nudge_param(
-        &mut self,
-        target: InstrumentParam,
-        dir: i8,
-        coarse: bool,
-        total_frames: usize,
-    ) -> Result<f32> {
-        match target {
-            InstrumentParam::Rack { param } => {
-                let next = param.nudge_native(param.read_native(self), dir, coarse);
-                param.write_native(self, next)?;
-                Ok(next)
-            }
-            InstrumentParam::Zone { zone, param } => self.try_edit_zone(zone, |z| {
-                let next = param.nudge_native(param.read_native(z), dir, coarse);
-                param.write_native(z, next)?;
-                Ok(next)
-            }),
-            InstrumentParam::Module {
-                zone,
-                module,
-                param,
-            } => self.try_edit_zone(zone, |z| {
-                z.update_module_kind(module, |kind| {
-                    kind.nudge_param(param, dir, coarse, total_frames)
-                })?
-            }),
-            InstrumentParam::Cable { zone, cable } => self.try_edit_zone(zone, |z| {
-                let (to_module, to_port, current) = {
-                    let c = z
-                        .cable(cable)
-                        .with_context(|| format!("Cable c{cable} does not exist"))?;
-                    (c.to_module, c.to_port, c.amount)
-                };
-                let to_kind = z
-                    .module(to_module)
-                    .context("Cable target module is missing")?
-                    .kind
-                    .tag();
-                let next = nudge_cable_amount(to_kind, to_port, current, dir, coarse);
-                z.set_cable_amount(cable, next)?;
-                Ok(next)
-            }),
-        }
-    }
-
-    pub fn descriptors(&self) -> Vec<ParamDescriptor> {
-        RackParam::ALL
-            .into_iter()
-            .map(|p| ParamDescriptor {
-                id: p.id(),
-                module: p.module(),
-                name: p.label(),
-                display: p.format_native(p.read_native(self)),
-                normalized: p.read_normalized(self),
-            })
-            .collect()
     }
 
     /// Build a multi-sampled `RackPatch` from decoded `(name, rel_path, meta, frames)` entries,
@@ -2650,16 +2415,16 @@ impl RackPatch {
             zone.voice.pitch_tracking = PitchTracking::Fixed;
             if let Some(ModuleKind::Sampler(smp)) = zone.modules.first_mut().map(|m| &mut m.kind) {
                 smp.path = source.path.clone();
-                smp.root_midi = midi;
-                smp.coarse_semitones = source.coarse_semitones;
-                smp.fine_cents = source.fine_cents;
-                smp.sample_start = r_start;
-                smp.sample_end = r_end;
-                smp.loop_mode = cadence_dsp::sampler_voice::SampleLoopMode::Off;
-                smp.loop_start = r_start;
-                smp.loop_end = r_end;
-                smp.one_shot = true;
-                smp.level = source.level;
+                smp.params.root_midi = midi;
+                smp.params.coarse_semitones = source.params.coarse_semitones;
+                smp.params.fine_cents = source.params.fine_cents;
+                smp.params.sample_start = r_start;
+                smp.params.sample_end = r_end;
+                smp.params.loop_mode = cadence_dsp::sampler_voice::SampleLoopMode::Off;
+                smp.params.loop_start = r_start;
+                smp.params.loop_end = r_end;
+                smp.params.one_shot = true;
+                smp.params.level = source.params.level;
                 smp.slices.clear();
             }
             zones.push(zone);
@@ -2695,13 +2460,10 @@ impl RackPatch {
             "Rack must have 1..={MAX_ZONES} zones"
         );
         for param in RackParam::ALL {
-            let v = param.read_native(self);
-            let (lo, hi) = param.range();
-            ensure!(
-                v.is_finite() && (lo..=hi).contains(&v),
-                "Rack {} must be finite and within {lo}..={hi}",
-                param.label()
-            );
+            param
+                .spec()
+                .check(self.own(param))
+                .with_context(|| format!("Rack {}", param.label()))?;
         }
         let mut zone_ids = HashSet::with_capacity(self.zones.len());
         for zone in &self.zones {
@@ -2723,7 +2485,7 @@ impl RackPatch {
                 "Panel pin label must be <= 32 printable characters"
             );
             ensure!(
-                self.contains_param(pin.target),
+                self.contains(pin.target),
                 "Panel pin '{}' references a missing zone, module, cable, or unsupported parameter",
                 pin.display_label()
             );

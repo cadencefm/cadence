@@ -1,9 +1,10 @@
-//! Effect mode enums, insert patch structs, `EffectKind`, `EffectDevice`, and `dispatch_effect_kind!`.
+//! The effects a mixer channel can hold, and the settings of each.
 
 use super::validate::validate_name;
-use super::{EffectParam, EffectParamDescriptor};
-use crate::filter_patterns::{FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
-use anyhow::{ensure, Context, Result};
+use super::EffectParam;
+use crate::filter_patterns::FilterGrooveCatalog;
+use crate::param::{ParamError, Unfit};
+use anyhow::{Context, Result};
 use cadence_dsp::biquad::EqPatch;
 use cadence_dsp::chorus::ChorusPatch;
 use cadence_dsp::delay::{DelayMode, DelayPatch};
@@ -12,6 +13,7 @@ use cadence_dsp::filter::{FilterMode, FilterPatch};
 use cadence_dsp::reverb::ReverbPatch;
 use cadence_dsp::saturate::{DriveMode, DrivePatch};
 use cadence_notation::choice::ChoiceEnum;
+use cadence_notation::spec::Spec;
 
 cadence_notation::define_choice_enum! {
     /// Fieldless discriminant tag for all 8 native [`EffectKind`] insert devices.
@@ -69,6 +71,18 @@ impl EffectKindTag {
         }
     }
 
+    /// What one of this kind's parameters may be: where a new effect of this
+    /// kind has it, and a filter's pattern named from `grooves`. Nothing when
+    /// this kind has no such parameter.
+    pub fn spec(self, param: EffectParam, grooves: &FilterGrooveCatalog) -> Option<Spec<'_>> {
+        let rest = self.default_kind().param(param)?;
+        let spec = match param {
+            EffectParam::EnvPattern => grooves.pattern_spec(),
+            _ => param.spec(),
+        };
+        Some(spec.resting_at(rest))
+    }
+
     pub fn default_device(self, id: u64) -> EffectDevice {
         EffectDevice {
             id,
@@ -113,24 +127,12 @@ macro_rules! dispatch_effect_kind {
     };
 }
 
-fn validate_patch_params(kind: &str, entries: &[(EffectParam, f32)]) -> Result<()> {
-    for &(param, value) in entries {
-        let (lo, hi) = param.range();
-        ensure!(
-            value.is_finite() && (lo..=hi).contains(&value),
-            "{kind} {} must be finite and within {lo}..{hi}",
-            param.name()
-        );
-    }
-    Ok(())
-}
-
-/// What the parameter tables ask of an effect's settings: whether every value
-/// is in range, and each value by the parameter that names it.
-pub trait EffectPatch {
-    fn validate(&self) -> Result<()>;
-    fn native_value(&self, param: EffectParam) -> Option<f32>;
-    fn write_native(&mut self, param: EffectParam, value: f32);
+/// The settings of one kind of effect, by the parameter that names each.
+trait EffectPatch {
+    /// The value of a parameter, or nothing when this kind has no such parameter.
+    fn param(&self, param: EffectParam) -> Option<f32>;
+    /// Stores a value that the parameter's specification has accepted.
+    fn store(&mut self, param: EffectParam, value: f32);
 }
 
 /// A filter effect as authored: the kernel's settings, and where its rhythmic
@@ -145,28 +147,20 @@ pub struct FilterEffect {
     pub env_node_id: Option<u64>,
 }
 
-/// Generate `validate`, `native_value`, and `write_native` for an effect patch struct
-/// from a single authoritative parameter-to-field table.
+/// Lists which field of an effect's settings each of its parameters names.
 macro_rules! impl_effect_patch {
-    ($patch:ident, $label:literal, {
+    ($patch:ident, {
         $( $kind:ident $param:ident => $($field:ident).+ $( : $ty:ty )? ),+ $(,)?
     }) => {
         impl EffectPatch for $patch {
-            fn validate(&self) -> Result<()> {
-                validate_patch_params(
-                    $label,
-                    &[ $( (EffectParam::$param, impl_effect_patch!(@read $kind, self.$($field).+)) ),+ ],
-                )
-            }
-
-            fn native_value(&self, param: EffectParam) -> Option<f32> {
+            fn param(&self, param: EffectParam) -> Option<f32> {
                 match param {
                     $( EffectParam::$param => Some(impl_effect_patch!(@read $kind, self.$($field).+)), )+
                     _ => None,
                 }
             }
 
-            fn write_native(&mut self, param: EffectParam, value: f32) {
+            fn store(&mut self, param: EffectParam, value: f32) {
                 match param {
                     $( EffectParam::$param => impl_effect_patch!(@write $kind, self.$($field).+, value $(, $ty)?), )+
                     _ => {}
@@ -183,20 +177,18 @@ macro_rules! impl_effect_patch {
         $field = <$ty>::from_index($val.round().max(0.0) as usize)
     };
     (@write groove_u8, $field:expr, $val:expr) => {
-        $field = $val
-            .round()
-            .clamp(0.0, (FILTER_ENV_PATTERN_COUNT - 1) as f32) as u8
+        $field = crate::filter_patterns::slot($val)
     };
 }
 
-impl_effect_patch!(DelayPatch, "Delay", {
+impl_effect_patch!(DelayPatch, {
     choice DelayMode => mode: DelayMode,
     f32    Time      => steps,
     f32    Feedback  => feedback,
     f32    Mix       => mix,
 });
 
-impl_effect_patch!(EqPatch, "EQ", {
+impl_effect_patch!(EqPatch, {
     f32 Hpf     => hpf_hz,
     f32 Low     => low_db,
     f32 Mid     => mid_db,
@@ -205,14 +197,14 @@ impl_effect_patch!(EqPatch, "EQ", {
     f32 High    => high_db,
 });
 
-impl_effect_patch!(ChorusPatch, "Chorus", {
+impl_effect_patch!(ChorusPatch, {
     f32 Rate  => rate_hz,
     f32 Depth => depth,
     f32 Width => width,
     f32 Mix   => mix,
 });
 
-impl_effect_patch!(DrivePatch, "Drive", {
+impl_effect_patch!(DrivePatch, {
     choice DriveMode => mode: DriveMode,
     f32    Drive     => drive,
     f32    Asymmetry => asymmetry,
@@ -221,7 +213,7 @@ impl_effect_patch!(DrivePatch, "Drive", {
     f32    Mix       => mix,
 });
 
-impl_effect_patch!(ReverbPatch, "Reverb", {
+impl_effect_patch!(ReverbPatch, {
     f32 Size     => size,
     f32 Decay    => decay_seconds,
     f32 Damping  => damping_hz,
@@ -230,7 +222,7 @@ impl_effect_patch!(ReverbPatch, "Reverb", {
     f32 Width    => width,
 });
 
-impl_effect_patch!(FilterEffect, "Filter", {
+impl_effect_patch!(FilterEffect, {
     choice    FilterMode => patch.mode: FilterMode,
     f32       Cutoff     => patch.cutoff_hz,
     f32       Resonance  => patch.resonance,
@@ -241,7 +233,7 @@ impl_effect_patch!(FilterEffect, "Filter", {
     f32       Mix        => patch.mix,
 });
 
-impl_effect_patch!(CompressorPatch, "Compressor", {
+impl_effect_patch!(CompressorPatch, {
     f32 Threshold => threshold_db,
     f32 Ratio     => ratio,
     f32 Attack    => attack_ms,
@@ -250,7 +242,7 @@ impl_effect_patch!(CompressorPatch, "Compressor", {
     f32 Mix       => mix,
 });
 
-impl_effect_patch!(LimiterPatch, "Limiter", {
+impl_effect_patch!(LimiterPatch, {
     f32 Ceiling    => ceiling_db,
     f32 InputDrive => input_drive_db,
     f32 Release    => release_ms,
@@ -289,6 +281,41 @@ impl EffectKind {
     /// Ordered native parameter list for this effect kind.
     pub fn params(&self) -> &'static [EffectParam] {
         self.tag().params()
+    }
+
+    /// The value of a parameter, or nothing when this kind has no such parameter.
+    pub fn param(&self, param: EffectParam) -> Option<f32> {
+        crate::dispatch_effect_kind!(self, p => p.param(param))
+    }
+
+    /// Sets a parameter to a value its specification accepts.
+    pub fn set_param(&mut self, param: EffectParam, value: f32) -> Result<(), ParamError> {
+        if self.param(param).is_none() {
+            return Err(ParamError::Absent);
+        }
+        param.spec().check(value)?;
+        crate::dispatch_effect_kind!(self, p => p.store(param, value));
+        Ok(())
+    }
+
+    /// Moves a parameter to a place along its dial, from `0.0` to `1.0`. A
+    /// parameter this kind does not have is left alone. Nothing is allocated.
+    pub fn set_position(&mut self, param: EffectParam, position: f32) {
+        let value = param.spec().denormalize(position);
+        crate::dispatch_effect_kind!(self, p => p.store(param, value));
+    }
+
+    /// Whether every parameter holds a value its specification accepts.
+    pub fn check(&self) -> Result<(), Unfit<EffectParam>> {
+        for &param in self.params() {
+            if let Some(value) = self.param(param) {
+                param
+                    .spec()
+                    .check(value)
+                    .map_err(|refusal| Unfit { param, refusal })?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -356,91 +383,10 @@ impl EffectDevice {
         }
     }
 
-    pub fn params(&self) -> &'static [EffectParam] {
-        self.kind.params()
-    }
-
-    pub fn parse_param(&self, input: &str) -> Option<EffectParam> {
-        EffectParam::parse_for_kind(&self.kind, input)
-    }
-
-    pub fn supports_param(&self, param: EffectParam) -> bool {
-        self.params().contains(&param)
-    }
-
-    pub fn read_normalized(&self, param: EffectParam) -> Option<f32> {
-        self.native_value(param).map(|v| param.normalize(v))
-    }
-
-    pub fn native_value(&self, param: EffectParam) -> Option<f32> {
-        crate::dispatch_effect_kind!(self.kind, p => p.native_value(param))
-    }
-
-    pub fn write_native(&mut self, param: EffectParam, value: f32) -> Result<()> {
-        ensure!(
-            self.supports_param(param),
-            "Parameter {} is unsupported by {}",
-            param.name(),
-            self.name
-        );
-        param.validate_native(value)?;
-        param.write_kind_native(&mut self.kind, value);
-        Ok(())
-    }
-
-    pub fn write_normalized(&mut self, param: EffectParam, n: f32) -> Result<()> {
-        ensure!(
-            n.is_finite() && (0.0..=1.0).contains(&n),
-            "Effect value must be normalized 0..1"
-        );
-        self.write_native(param, param.denormalize(n))
-    }
-
-    pub fn nudge(
-        &mut self,
-        param: EffectParam,
-        direction: i8,
-        coarse: bool,
-        grooves: &FilterGrooveCatalog,
-    ) -> Result<()> {
-        let next = self.nudge_native(param, direction, coarse, grooves)?;
-        self.write_native(param, next)
-    }
-
-    pub fn nudge_native(
-        &self,
-        param: EffectParam,
-        direction: i8,
-        coarse: bool,
-        grooves: &FilterGrooveCatalog,
-    ) -> Result<f32> {
-        let current = self
-            .native_value(param)
-            .context("Parameter is unsupported")?;
-        Ok(param.nudge_native(current, direction, coarse, grooves))
-    }
-
-    pub fn parameter_descriptors(
-        &self,
-        grooves: &FilterGrooveCatalog,
-    ) -> Vec<EffectParamDescriptor> {
-        self.params()
-            .iter()
-            .filter_map(|&param| {
-                let native_value = self.native_value(param)?;
-                let normalized = param.normalize(native_value);
-                Some(EffectParamDescriptor {
-                    param,
-                    native_value,
-                    normalized,
-                    formatted: param.format_normalized(normalized, grooves),
-                })
-            })
-            .collect()
-    }
-
     pub fn validate(&self) -> Result<()> {
         validate_name(&self.name, "Device")?;
-        crate::dispatch_effect_kind!(self.kind, p => p.validate())
+        self.kind
+            .check()
+            .with_context(|| format!("{} {}", self.kind.label(), self.name))
     }
 }

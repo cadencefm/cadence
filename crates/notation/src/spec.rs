@@ -303,6 +303,10 @@ impl<'a> Spec<'a> {
         self.scale
     }
 
+    pub const fn step(&self) -> Step<'a> {
+        self.step
+    }
+
     /// Whether the value moves in steps instead of continuously.
     pub const fn is_discrete(&self) -> bool {
         matches!(self.scale, Scale::Whole | Scale::Listed(_))
@@ -372,6 +376,11 @@ impl<'a> Spec<'a> {
     /// The value as it fits inside a dial.
     pub fn write_short(&self, value: f32) -> String {
         self.unit.write_short(value, self.span)
+    }
+
+    /// What may be typed for this parameter, by example.
+    pub fn hint(&self) -> &'static str {
+        self.unit.hint()
     }
 
     /// The value a typed text stands for, checked against this parameter.

@@ -5,11 +5,13 @@
 /// sizes its per-voice lock storage by it.
 pub const MAX_NOTE_CONTROLS: usize = 16;
 use crate::rack::types::{RackModule, RackPatch, RackZone};
-use crate::rack::{ModuleParam, RackParam, ZoneParam};
+use crate::rack::{ModuleKindTag, ModuleParam, RackParam, SampleMarker, UpdatePolicy, ZoneParam};
 use cadence_notation::choice::normalize_choice_token;
 use std::fmt;
 
-/// Authored parameter target for instruments (controls, modulations, macros, and panel pins).
+/// A parameter on a rack: one of the rack's own, a zone's, a module's, or the
+/// amount of a cable. Each has a value and a specification, which the rack
+/// answers for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InstrumentParam {
     Rack {
@@ -40,47 +42,85 @@ impl InstrumentParam {
         }
     }
 
-    pub fn is_automatable(self) -> bool {
+    /// When a changed value reaches a voice that is already sounding.
+    pub fn policy(self) -> UpdatePolicy {
         match self {
-            Self::Rack { param } => param.is_automatable(),
-            Self::Zone { param, .. } => param.is_automatable(),
-            Self::Module { param, .. } => param.is_automatable(),
-            Self::Cable { .. } => true,
+            Self::Rack { param } => param.policy(),
+            Self::Zone { param, .. } => param.policy(),
+            Self::Module { param, .. } => param.policy(),
+            Self::Cable { .. } => UpdatePolicy::Continuous,
         }
-    }
-
-    pub fn is_frame_based(self) -> bool {
-        matches!(self, Self::Module { param, .. } if param.is_frame_based())
-    }
-
-    /// Format a normalized `0.0..=1.0` value for this parameter in the context of `rack`
-    /// so cable targets use their destination port's physical unit and range.
-    pub fn format_normalized(self, rack: &RackPatch, norm: f32, total_frames: usize) -> String {
-        rack.format_param_normalized(self, norm, total_frames)
-    }
-
-    /// Unified parameter resolver for a [`RackPatch`].
-    ///
-    /// Delegates to [`RackPathResolver`] so shorthand, qualified paths, cables, panel pins,
-    /// zone parameters, and rack parameters share one canonical resolution order and syntax
-    /// (`'.'` or `':'` separators) across commands and `TransformOp::Control`.
-    pub fn parse_for_rack(name: &str, rack: &RackPatch, require_automatable: bool) -> Option<Self> {
-        RackPathResolver::new(rack, require_automatable)
-            .resolve(name)
-            .ok()
-    }
-
-    /// Resolve a `TransformOp::Control { target }` name deterministically against `rack`
-    /// using [`RackPathResolver`] with automatable-only filtering and explicit ambiguity reporting.
-    pub fn resolve_control_for_rack(
-        name: &str,
-        rack: &RackPatch,
-    ) -> std::result::Result<Self, ControlResolveError> {
-        resolve_control_for_rack(name, rack)
     }
 }
 
-/// Resolution failure for a `TransformOp::Control { target }` control name on a [`RackPatch`].
+/// One marker of one sampler on a rack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MarkerRef {
+    pub zone: u16,
+    pub module: u16,
+    pub marker: SampleMarker,
+}
+
+/// Something on a rack that a panel pin, a macro, a modulation or a note's
+/// control can drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Control {
+    Param(InstrumentParam),
+    Marker(MarkerRef),
+}
+
+impl Control {
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Param(param) => param.short_label(),
+            Self::Marker(at) => at.marker.label(),
+        }
+    }
+
+    /// When a changed value reaches a voice that is already sounding.
+    pub fn policy(self) -> UpdatePolicy {
+        match self {
+            Self::Param(param) => param.policy(),
+            Self::Marker(at) => at.marker.policy(),
+        }
+    }
+}
+
+impl From<InstrumentParam> for Control {
+    fn from(param: InstrumentParam) -> Self {
+        Self::Param(param)
+    }
+}
+
+impl From<MarkerRef> for Control {
+    fn from(marker: MarkerRef) -> Self {
+        Self::Marker(marker)
+    }
+}
+
+/// Why nothing may drive a control while a voice sounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undrivable {
+    /// Nothing on the rack has this address.
+    Absent,
+    /// A new value takes effect only when the voice is rebuilt.
+    Structural,
+}
+
+impl fmt::Display for Undrivable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Absent => f.write_str("nothing on the rack has this address"),
+            Self::Structural => {
+                f.write_str("a new value takes effect only when the voice is rebuilt")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Undrivable {}
+
+/// Why a name did not resolve to one control on a rack.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ControlResolveError {
     NotFound,
@@ -104,32 +144,73 @@ impl fmt::Display for ControlResolveError {
 
 impl std::error::Error for ControlResolveError {}
 
-/// Single authoritative path/control resolver over a [`RackPatch`].
+/// Finds the control a name stands for on one rack.
 ///
-/// Unifies [`InstrumentParam::parse_for_rack`] and [`resolve_control_for_rack`] across both
-/// `'.'` and `':'` path separators, delegating zone ID and module lookup to
-/// `RackPatch::explicit_zone_id` and [`RackZone::resolve_module_id`].
+/// A name is tried in this order:
+/// 1. the label of a panel pin;
+/// 2. a parameter of the rack, or a cable by number (`c3`, `cable3`);
+/// 3. a module's parameter or marker, or a zone's parameter, when exactly one
+///    module or zone has it;
+/// 4. a qualified path: `module.param`, `zone.param`, `zN.param`,
+///    `rack.param`, `bus.param`, `zN.cN`, `zN.cable.N`, `zN.module.param`.
+///
+/// `.` and `:` both separate the parts of a path.
 pub struct RackPathResolver<'a> {
     rack: &'a RackPatch,
     require_automatable: bool,
 }
 
 impl<'a> RackPathResolver<'a> {
-    pub fn new(rack: &'a RackPatch, require_automatable: bool) -> Self {
+    /// Resolves to any control on `rack`.
+    pub fn any(rack: &'a RackPatch) -> Self {
         Self {
             rack,
-            require_automatable,
+            require_automatable: false,
+        }
+    }
+
+    /// Resolves only to controls that can take a new value while a voice sounds.
+    pub fn automatable(rack: &'a RackPatch) -> Self {
+        Self {
+            rack,
+            require_automatable: true,
         }
     }
 
     #[inline]
-    fn allows(&self, param: InstrumentParam) -> bool {
-        !self.require_automatable || param.is_automatable()
+    fn allows(&self, control: Control) -> bool {
+        !self.require_automatable || control.policy().is_automatable()
     }
 
-    fn finish(
-        matches: Vec<(InstrumentParam, String)>,
-    ) -> std::result::Result<InstrumentParam, ControlResolveError> {
+    /// The control of `module` that `tok` names, with its canonical name: one
+    /// of the module's parameters, or on a sampler one of its markers.
+    fn module_control(
+        zone: &RackZone,
+        module: &RackModule,
+        tok: &str,
+    ) -> Option<(Control, &'static str)> {
+        let kind = module.kind.tag();
+        if let Some(param) = ModuleParam::parse_for_kind(tok, kind) {
+            let target = Control::Param(InstrumentParam::Module {
+                zone: zone.id(),
+                module: module.id,
+                param,
+            });
+            return Some((target, param.slug()));
+        }
+        if kind != ModuleKindTag::Sampler {
+            return None;
+        }
+        let marker = SampleMarker::parse(tok)?;
+        let target = MarkerRef {
+            zone: zone.id(),
+            module: module.id,
+            marker,
+        };
+        Some((target.into(), marker.slug()))
+    }
+
+    fn finish(matches: Vec<(Control, String)>) -> Result<Control, ControlResolveError> {
         match matches.len() {
             0 => Err(ControlResolveError::NotFound),
             1 => Ok(matches[0].0),
@@ -191,11 +272,11 @@ impl<'a> RackPathResolver<'a> {
             .collect()
     }
 
-    fn module_label(&self, zone: &RackZone, module: &RackModule, param: ModuleParam) -> String {
+    fn module_label(&self, zone: &RackZone, module: &RackModule, control: &str) -> String {
         if self.rack.zones().len() == 1 {
-            format!("{}.{}", module.name, param.name())
+            format!("{}.{control}", module.name)
         } else {
-            format!("z{}.{}.{}", zone.id(), module.name, param.name())
+            format!("z{}.{}.{control}", zone.id(), module.name)
         }
     }
 
@@ -207,17 +288,14 @@ impl<'a> RackPathResolver<'a> {
         }
     }
 
-    fn resolve_single(
-        &self,
-        tok: &str,
-    ) -> std::result::Result<InstrumentParam, ControlResolveError> {
+    fn resolve_single(&self, tok: &str) -> Result<Control, ControlResolveError> {
         let norm_key = normalize_choice_token(tok);
 
         // Tier 1: curated `panel_pins` label (case/separator-insensitive).
         if let Some(pin) = self.rack.panel_pins().iter().find(|pin| {
             (pin.display_label().eq_ignore_ascii_case(tok)
                 || normalize_choice_token(pin.display_label()) == norm_key)
-                && self.rack.contains_param(pin.target)
+                && self.rack.contains(pin.target)
                 && self.allows(pin.target)
         }) {
             return Ok(pin.target);
@@ -225,7 +303,7 @@ impl<'a> RackPathResolver<'a> {
 
         // Tier 2a: Rack-level parameter name.
         if let Some(param) = RackParam::parse(tok) {
-            let target = InstrumentParam::Rack { param };
+            let target = Control::Param(InstrumentParam::Rack { param });
             if self.allows(target) {
                 return Ok(target);
             }
@@ -235,10 +313,10 @@ impl<'a> RackPathResolver<'a> {
         let mut cable_matches = Vec::new();
         for zone in self.rack.zones() {
             if let Some(cable_id) = parse_prefixed_cable_token(tok, zone) {
-                let target = InstrumentParam::Cable {
+                let target = Control::Param(InstrumentParam::Cable {
                     zone: zone.id(),
                     cable: cable_id,
-                };
+                });
                 if self.allows(target) {
                     cable_matches.push((target, self.cable_label(zone, cable_id)));
                 }
@@ -252,14 +330,9 @@ impl<'a> RackPathResolver<'a> {
         let mut mod_matches = Vec::new();
         for zone in self.rack.zones() {
             for module in zone.modules() {
-                if let Some(param) = ModuleParam::parse_for_kind(tok, module.kind.tag()) {
-                    let target = InstrumentParam::Module {
-                        zone: zone.id(),
-                        module: module.id,
-                        param,
-                    };
+                if let Some((target, name)) = Self::module_control(zone, module, tok) {
                     if self.allows(target) {
-                        mod_matches.push((target, self.module_label(zone, module, param)));
+                        mod_matches.push((target, self.module_label(zone, module, name)));
                     }
                 }
             }
@@ -272,15 +345,15 @@ impl<'a> RackPathResolver<'a> {
         if let Some(param) = ZoneParam::parse(tok) {
             let mut zone_matches = Vec::new();
             for zone in self.rack.zones() {
-                let target = InstrumentParam::Zone {
+                let target = Control::Param(InstrumentParam::Zone {
                     zone: zone.id(),
                     param,
-                };
+                });
                 if self.allows(target) {
                     let label = if self.rack.zones().len() == 1 {
-                        param.name().to_string()
+                        param.slug().to_string()
                     } else {
-                        format!("z{}.{}", zone.id(), param.name())
+                        format!("z{}.{}", zone.id(), param.slug())
                     };
                     zone_matches.push((target, label));
                 }
@@ -297,17 +370,17 @@ impl<'a> RackPathResolver<'a> {
         &self,
         owner_tok: &str,
         param_tok: &str,
-    ) -> std::result::Result<InstrumentParam, ControlResolveError> {
-        let mut matches: Vec<(InstrumentParam, String)> = Vec::new();
+    ) -> Result<Control, ControlResolveError> {
+        let mut matches: Vec<(Control, String)> = Vec::new();
 
         // Explicit 2-part cable (`cable.<id>` / `c.<id>`).
         if owner_tok.eq_ignore_ascii_case("cable") || owner_tok.eq_ignore_ascii_case("c") {
             for zone in self.rack.zones() {
                 if let Some(cable_id) = parse_cable_token(param_tok, zone) {
-                    let target = InstrumentParam::Cable {
+                    let target = Control::Param(InstrumentParam::Cable {
                         zone: zone.id(),
                         cable: cable_id,
-                    };
+                    });
                     if self.allows(target) {
                         matches.push((target, self.cable_label(zone, cable_id)));
                     }
@@ -318,14 +391,9 @@ impl<'a> RackPathResolver<'a> {
         // `<module>.<param>` across all zones.
         for zone in self.rack.zones() {
             for module in self.matching_modules_in_zone(zone, owner_tok) {
-                if let Some(param) = ModuleParam::parse_for_kind(param_tok, module.kind.tag()) {
-                    let target = InstrumentParam::Module {
-                        zone: zone.id(),
-                        module: module.id,
-                        param,
-                    };
+                if let Some((target, name)) = Self::module_control(zone, module, param_tok) {
                     if self.allows(target) {
-                        matches.push((target, self.module_label(zone, module, param)));
+                        matches.push((target, self.module_label(zone, module, name)));
                     }
                 }
             }
@@ -336,21 +404,21 @@ impl<'a> RackPathResolver<'a> {
         let zone_param = ZoneParam::parse(param_tok);
         for zone in &exact_zones {
             if let Some(cable_id) = parse_prefixed_cable_token(param_tok, zone) {
-                let target = InstrumentParam::Cable {
+                let target = Control::Param(InstrumentParam::Cable {
                     zone: zone.id(),
                     cable: cable_id,
-                };
+                });
                 if self.allows(target) {
                     matches.push((target, format!("z{}.c{cable_id}", zone.id())));
                 }
             }
             if let Some(param) = zone_param {
-                let target = InstrumentParam::Zone {
+                let target = Control::Param(InstrumentParam::Zone {
                     zone: zone.id(),
                     param,
-                };
+                });
                 if self.allows(target) {
-                    matches.push((target, format!("z{}.{}", zone.id(), param.name())));
+                    matches.push((target, format!("z{}.{}", zone.id(), param.slug())));
                 }
             }
         }
@@ -360,7 +428,7 @@ impl<'a> RackPathResolver<'a> {
             && (owner_tok.eq_ignore_ascii_case("rack") || owner_tok.eq_ignore_ascii_case("bus"))
         {
             if let Some(param) = RackParam::parse(param_tok) {
-                let target = InstrumentParam::Rack { param };
+                let target = Control::Param(InstrumentParam::Rack { param });
                 if self.allows(target) {
                     return Ok(target);
                 }
@@ -372,21 +440,21 @@ impl<'a> RackPathResolver<'a> {
         if matches.is_empty() {
             for zone in self.matching_zones_substring(owner_tok) {
                 if let Some(cable_id) = parse_prefixed_cable_token(param_tok, zone) {
-                    let target = InstrumentParam::Cable {
+                    let target = Control::Param(InstrumentParam::Cable {
                         zone: zone.id(),
                         cable: cable_id,
-                    };
+                    });
                     if self.allows(target) {
                         matches.push((target, format!("z{}.c{cable_id}", zone.id())));
                     }
                 }
                 if let Some(param) = zone_param {
-                    let target = InstrumentParam::Zone {
+                    let target = Control::Param(InstrumentParam::Zone {
                         zone: zone.id(),
                         param,
-                    };
+                    });
                     if self.allows(target) {
-                        matches.push((target, format!("z{}.{}", zone.id(), param.name())));
+                        matches.push((target, format!("z{}.{}", zone.id(), param.slug())));
                     }
                 }
             }
@@ -400,7 +468,7 @@ impl<'a> RackPathResolver<'a> {
         zone_tok: &str,
         mod_tok: &str,
         param_tok: &str,
-    ) -> std::result::Result<InstrumentParam, ControlResolveError> {
+    ) -> Result<Control, ControlResolveError> {
         let mut zones = self.matching_zones_exact(zone_tok);
         if zones.is_empty() {
             zones = self.matching_zones_substring(zone_tok);
@@ -409,14 +477,14 @@ impl<'a> RackPathResolver<'a> {
             return Err(ControlResolveError::NotFound);
         }
 
-        let mut matches: Vec<(InstrumentParam, String)> = Vec::new();
+        let mut matches: Vec<(Control, String)> = Vec::new();
         for zone in zones {
             if mod_tok.eq_ignore_ascii_case("cable") || mod_tok.eq_ignore_ascii_case("c") {
                 if let Some(cable_id) = parse_cable_token(param_tok, zone) {
-                    let target = InstrumentParam::Cable {
+                    let target = Control::Param(InstrumentParam::Cable {
                         zone: zone.id(),
                         cable: cable_id,
-                    };
+                    });
                     if self.allows(target) {
                         matches.push((target, format!("z{}.c{cable_id}", zone.id())));
                     }
@@ -424,17 +492,9 @@ impl<'a> RackPathResolver<'a> {
                 continue;
             }
             for module in self.matching_modules_in_zone(zone, mod_tok) {
-                if let Some(param) = ModuleParam::parse_for_kind(param_tok, module.kind.tag()) {
-                    let target = InstrumentParam::Module {
-                        zone: zone.id(),
-                        module: module.id,
-                        param,
-                    };
+                if let Some((target, name)) = Self::module_control(zone, module, param_tok) {
                     if self.allows(target) {
-                        matches.push((
-                            target,
-                            format!("z{}.{}.{}", zone.id(), module.name, param.name()),
-                        ));
+                        matches.push((target, format!("z{}.{}.{name}", zone.id(), module.name)));
                     }
                 }
             }
@@ -443,8 +503,8 @@ impl<'a> RackPathResolver<'a> {
         Self::finish(matches)
     }
 
-    /// Resolve a parameter path or control shorthand against this rack.
-    pub fn resolve(&self, name: &str) -> std::result::Result<InstrumentParam, ControlResolveError> {
+    /// The one control `name` stands for on this rack.
+    pub fn resolve(&self, name: &str) -> Result<Control, ControlResolveError> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
             return Err(ControlResolveError::NotFound);
@@ -461,20 +521,6 @@ impl<'a> RackPathResolver<'a> {
             _ => Err(ControlResolveError::NotFound),
         }
     }
-}
-
-/// Deterministically resolve a `TransformOp::Control` target name against `rack` in strict
-/// 4-tier precedence order:
-/// 1. Matching `rack.panel_pins` label (case-insensitive, automatable only)
-/// 2. `RackParam::parse(name)` or prefixed cable ID (`cN`/`cableN`)
-/// 3. Unique matching automatable `ModuleParam` or `ZoneParam` across `rack.zones` (`Ambiguous` if >1)
-/// 4. Qualified `"ModuleName.param"`, `"ZoneName.param"` / `"zN.param"`, `"rack.param"` /
-///    `"bus.param"`, `"zN.cN"` / `"zN.cable.N"`, or `"zN.ModuleName.param"` (supports `'.'` and `':'`).
-pub fn resolve_control_for_rack(
-    name: &str,
-    rack: &RackPatch,
-) -> std::result::Result<InstrumentParam, ControlResolveError> {
-    RackPathResolver::new(rack, true).resolve(name)
 }
 
 fn parse_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option<u16> {
@@ -500,16 +546,6 @@ fn parse_prefixed_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option
     }
     let id = rest.parse::<u16>().ok()?;
     zone.cable(id).map(|c| c.id)
-}
-
-/// Apply a resolved normalized Rack modulation onto a working [`RackPatch`].
-pub fn apply_rack_modulation(
-    rack: &mut RackPatch,
-    param: InstrumentParam,
-    norm: f32,
-    total_frames: usize,
-) -> bool {
-    rack.write_param_normalized(param, norm, total_frames)
 }
 
 /// The value `frac` of the way from normalized control `a` to `b`. A non-finite input reads

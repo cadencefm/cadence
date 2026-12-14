@@ -1,5 +1,6 @@
 use super::*;
-use crate::control::InstrumentParam;
+use crate::control::{Control, InstrumentParam, MarkerRef, Undrivable};
+use crate::param::ParamError;
 use cadence_dsp::env::TriggerMode;
 use cadence_dsp::filter::FilterMode;
 use cadence_dsp::noise::NoiseColor;
@@ -7,6 +8,7 @@ use cadence_dsp::osc::Waveform;
 use cadence_dsp::resonator::ResonatorMode;
 use cadence_dsp::sampler_voice::SampleLoopMode;
 use cadence_notation::choice::ChoiceEnum;
+use cadence_notation::spec::{Direction, Refusal, Stride};
 
 #[test]
 fn shared_enums_roundtrip_slug_label_and_parse_aliases() {
@@ -359,49 +361,134 @@ fn validation_rejects_port_mismatches_missing_or_duplicate_out_and_bad_pins() {
     .is_err());
     let mut single = RackPatch::default_synth();
     assert!(single.remove_zone(1).is_err());
-    assert!(single.set_cutoff_hz(f32::NAN).is_err());
-    assert!(single.set_gain_db(100.0).is_err());
-    assert!(single.set_pan(2.0).is_err());
+    let own = |param| InstrumentParam::Rack { param };
+    assert_eq!(
+        single.set_param(own(RackParam::Cutoff), f32::NAN),
+        Err(ParamError::Refused(Refusal::NotFinite))
+    );
+    assert!(single.set_param(own(RackParam::Gain), 100.0).is_err());
+    assert!(single.set_param(own(RackParam::Pan), 2.0).is_err());
+    assert_eq!(single, RackPatch::default_synth());
 }
 
 #[test]
-fn all_module_params_roundtrip_normalize_format_and_nudge() {
-    for (idx, &param) in ModuleParam::ALL.iter().enumerate() {
-        assert_eq!(param.id(), idx);
-        assert_eq!(ModuleParam::from_slot(idx), Some(param));
-    }
-
+fn a_nudged_module_parameter_is_still_one_its_module_accepts() {
     for &tag in ModuleKindTag::ALL {
-        let mut kind = tag.default_kind();
-        kind.validate().unwrap();
-        let descs = kind.descriptors(48_000);
-        assert_eq!(descs.len(), tag.params().len());
-
         for &param in tag.params() {
-            let v = kind.read_native(param).unwrap();
-            let n = kind.read_normalized(param, 48_000).unwrap();
-            assert!(n.is_finite() && (0.0..=1.0).contains(&n));
-            let formatted = kind.format_param(param, 48_000).unwrap();
-            assert!(!formatted.is_empty());
-
-            // Nudge up and down stays valid!
-            let _ = kind.nudge_param(param, 1, false, 48_000).unwrap();
-            let _ = kind.nudge_param(param, -1, false, 48_000).unwrap();
-            kind.validate()
-                .unwrap_or_else(|e| panic!("{tag:?}.{param:?} invalid after nudge: {e:#}"));
-
-            // Restore native value cleanly.
-            kind.write_native(param, v).unwrap();
+            // A fresh module each time: turning a sampler's looping on also
+            // releases its one-shot, so one parameter can move another.
+            let mut kind = tag.default_kind();
+            let spec = tag.spec(param).unwrap();
+            let held = kind.param(param).unwrap();
+            assert_eq!(spec.default(), held);
+            assert!((0.0..=1.0).contains(&spec.normalize(held)));
+            assert!(!spec.write(held).is_empty());
+            for direction in [Direction::Up, Direction::Down] {
+                let next = spec.nudge(held, direction, Stride::Fine);
+                kind.set_param(param, next)
+                    .unwrap_or_else(|e| panic!("{tag:?}.{param:?} nudged to {next}: {e}"));
+                kind.validate()
+                    .unwrap_or_else(|e| panic!("{tag:?}.{param:?} at {next}: {e:#}"));
+            }
         }
     }
+}
 
-    // Frame-based sampler write_normalized(LoopEnd) must not flip loop_mode.
-    let mut smp = ModuleKind::Sampler(SamplerModule::default());
-    assert!(smp.write_normalized(ModuleParam::LoopEnd, 0.5, 10_000));
-    if let ModuleKind::Sampler(ref s) = smp {
-        assert_eq!(s.loop_mode, SampleLoopMode::Off);
-        assert_eq!(s.loop_end, 5_000);
+#[test]
+fn a_rack_answers_for_every_address_on_it_and_for_no_other() {
+    let mut acid = RackPatch::acid_303();
+    let depth = InstrumentParam::Cable { zone: 1, cable: 5 };
+    assert!((acid.param(depth).unwrap() - 3.2).abs() < 1e-5);
+    acid.set_param(depth, -1.5).unwrap();
+    assert_eq!(acid.spec(depth).unwrap().write(-1.5), "-1.50 oct");
+    acid.set_position(depth, 1.0);
+    assert_eq!(
+        acid.param(depth),
+        Some(acid.spec(depth).unwrap().span().high)
+    );
+
+    let zone = acid.zones()[0].clone();
+    for module in zone.modules() {
+        for &param in ModuleParam::ALL.iter() {
+            let at = InstrumentParam::Module {
+                zone: zone.id(),
+                module: module.id,
+                param,
+            };
+            let on_faceplate = module.kind.params().contains(&param);
+            assert_eq!(acid.spec(at).is_some(), on_faceplate);
+            assert_eq!(acid.param(at).is_some(), on_faceplate);
+            assert_eq!(acid.contains(at.into()), on_faceplate);
+            if !on_faceplate {
+                assert_eq!(acid.set_param(at, 0.0), Err(ParamError::Absent));
+            }
+        }
     }
+    let before = acid.clone();
+    for missing in [
+        InstrumentParam::Cable { zone: 1, cable: 99 },
+        InstrumentParam::Cable { zone: 9, cable: 5 },
+        InstrumentParam::Zone {
+            zone: 9,
+            param: ZoneParam::Gain,
+        },
+    ] {
+        assert!(acid.spec(missing).is_none());
+        assert_eq!(acid.param(missing), None);
+        assert_eq!(acid.set_param(missing, 0.0), Err(ParamError::Absent));
+        acid.set_position(missing, 0.5);
+        assert_eq!(acid.drivable(missing.into()), Err(Undrivable::Absent));
+    }
+    assert_eq!(acid, before);
+}
+
+#[test]
+fn only_what_a_sounding_voice_can_take_up_may_be_driven() {
+    let rack = RackPatch::default_synth();
+    for &param in ZoneParam::ALL.iter() {
+        let control = Control::Param(InstrumentParam::Zone { zone: 1, param });
+        let expected = if param.policy().is_automatable() {
+            Ok(())
+        } else {
+            Err(Undrivable::Structural)
+        };
+        assert_eq!(rack.drivable(control), expected, "{param:?}");
+    }
+    assert_eq!(
+        rack.drivable(
+            InstrumentParam::Rack {
+                param: RackParam::Cutoff
+            }
+            .into()
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_rack_moves_a_samplers_marker_without_changing_how_it_loops() {
+    let mut rack = RackPatch::from_zones("Kit", vec![RackZone::blank_sample(1, "A")]).unwrap();
+    let module = rack.sampler_modules().next().unwrap().2;
+    let at = MarkerRef {
+        zone: 1,
+        module,
+        marker: SampleMarker::LoopEnd,
+    };
+    assert!(rack.contains(at.into()));
+    assert_eq!(rack.marker(at, 0), None);
+    assert_eq!(rack.move_marker(at, 5_000, 0), None);
+    assert_eq!(rack.marker(at, 10_000).unwrap().frame(), 10_000);
+
+    assert_eq!(rack.move_marker(at, 5_000, 10_000), Some(5_000));
+    let sampler = rack.zone(1).unwrap().sampler(module).unwrap();
+    assert_eq!(sampler.params.loop_mode, SampleLoopMode::Off);
+    assert_eq!(sampler.params.loop_end, 5_000);
+    assert_eq!(rack.marker(at, 10_000).unwrap().frame(), 5_000);
+
+    let elsewhere = MarkerRef { module: 99, ..at };
+    assert!(!rack.contains(elsewhere.into()));
+    assert_eq!(rack.marker(elsewhere, 10_000), None);
+    assert_eq!(rack.move_marker(elsewhere, 1, 10_000), None);
 }
 
 #[test]
@@ -447,13 +534,6 @@ fn module_sample_key_is_collision_free_and_multisample_auto_splits_roots() {
     assert_eq!(rack.zones()[0].high_midi() + 1, rack.zones()[1].low_midi());
     assert_eq!(rack.zones()[1].high_midi() + 1, rack.zones()[2].low_midi());
     assert_eq!(rack.sampler_modules().count(), 3);
-
-    // Unified Rack parameter read/write/format for cable amounts.
-    let mut acid = RackPatch::acid_303();
-    let env_mod = InstrumentParam::Cable { zone: 1, cable: 5 };
-    assert!((acid.read_param_native(env_mod).unwrap() - 3.2).abs() < 1e-5);
-    acid.write_param_native(env_mod, -1.5).unwrap();
-    assert_eq!(acid.format_param(env_mod, 0).unwrap(), "-1.50 oct");
 }
 
 #[test]
@@ -584,46 +664,31 @@ fn compiled_post_gate_tail_slots_track_frontier_env_gated_vcas() {
 }
 
 #[test]
-fn frame_based_sampler_params_honor_total_frames_and_zone_param_is_discrete() {
-    assert!(
-        (ModuleParam::SampleStart
-            .normalize_with_frames(1000.0, 4000)
-            .unwrap()
-            - 0.25)
-            .abs()
-            < 1e-6
-    );
-    assert!(
-        (ModuleParam::SampleStart
-            .denormalize_with_frames(0.25, 4000)
-            .unwrap()
-            - 1000.0)
-            .abs()
-            < 1e-4
-    );
+fn a_zone_holds_each_of_its_parameters_within_what_its_specification_accepts() {
+    let mut zone = RackZone::blank_sample(1, "A");
+    for &param in ZoneParam::ALL.iter() {
+        let spec = param.spec();
+        let held = zone.param(param);
+        spec.check(held).unwrap();
+        for position in [0.0, 1.0] {
+            zone.set_position(param, position);
+            assert_eq!(spec.normalize(zone.param(param)), position, "{param:?}");
+        }
+        zone.set_param(param, held).unwrap();
+        assert_eq!(zone.param(param), held);
+    }
+    assert_eq!(zone, RackZone::blank_sample(1, "A"));
+    assert!(zone.set_param(ZoneParam::Gain, 100.0).is_err());
     assert_eq!(
-        ModuleParam::SampleEnd.parse_value_native("end").unwrap(),
-        0.0
+        zone.set_param(ZoneParam::Glide, f32::NAN),
+        Err(Refusal::NotFinite)
     );
-    assert_eq!(
-        ModuleParam::SampleEnd.parse_value_native("FULL").unwrap(),
-        0.0
-    );
-    assert!((ModuleParam::SampleStart.parse_value("2000", 4000).unwrap() - 0.5).abs() < 1e-6);
-    assert_eq!(
-        ModuleParam::SampleStart.normalize_with_frames(100.0, 0),
-        None
-    );
+    assert_eq!(zone, RackZone::blank_sample(1, "A"));
 
-    let mut smp = ModuleKind::Sampler(SamplerModule::default());
-    assert!(!smp.write_normalized(ModuleParam::SampleEnd, 0.5, 0));
-    assert_eq!(smp.read_native(ModuleParam::SampleEnd), Some(0.0));
-    assert!(smp.read_normalized(ModuleParam::SampleEnd, 0).is_none());
-
-    assert!(ZoneParam::VoiceMode.is_discrete());
-    assert!(ZoneParam::Legato.is_discrete());
-    assert!(!ZoneParam::Gain.is_discrete());
-    assert!(!ZoneParam::Pan.is_discrete());
+    assert!(ZoneParam::VoiceMode.spec().is_discrete());
+    assert!(ZoneParam::Legato.spec().is_discrete());
+    assert!(!ZoneParam::Gain.spec().is_discrete());
+    assert!(!ZoneParam::Pan.spec().is_discrete());
 }
 
 #[test]
