@@ -1,0 +1,11 @@
+[package]
+name = "cadence-workspace"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cadence-model = { path = "../model" }
+cadence-playback = { path = "../playback" }
+cadence-session = { path = "../session" }
+cadence-view = { path = "../view" }

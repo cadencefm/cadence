@@ -1,0 +1,14 @@
+# Afterglow, Mix layout: move a fader, undo; then move the fader of a strip whose gain a curve
+# drives. The curve scales the trim, so this writes the trim as well. Reset it with 0 over the
+# fader, then undo once.
+project examples/demo/project.json
+keys z d 3
+drag 561 637 561 700
+shot written
+keys Cmd+z
+drag 1025 648 1025 700
+shot ridden
+move 1025 700
+keys 0
+shot released
+keys Cmd+z

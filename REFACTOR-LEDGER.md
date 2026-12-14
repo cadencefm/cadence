@@ -1,0 +1,2857 @@
+# Restructuring ledger
+
+Working record for the whole-workspace restructuring. Baseline: `191bc75b` on `codex/ownership-review`. The sections above the generated marker are written by hand; everything below it is generated and is replaced on each run.
+
+**Status: direction agreed with the owner on 2026-12-13. Baseline pass and interface review come next; nothing has been cut.**
+
+## Decisions on record
+
+Given by the project owner on 2026-12-13.
+
+- **Decomposition.** The "six orthogonal systems" framing is not the owner's model. Decompose by responsibility and dependency direction, as a large Rust workspace normally is.
+- **Behaviour is the contract.** Every crate, type and interface may change. Features, behaviours and capabilities stay.
+- **Formats may change.** The restructuring ships as a planned release (v0.3.1 or v0.4). No converters ship.
+- **Tuned content keeps its sound.** The `factory-sources` kit racks and the 303 and synth presets were tuned against hardware. Their renders stay identical. Example generators and automation scripts keep working as demonstrations.
+- **Wire and state JSON may change.** The scripts that use the script interface are updated in the same change.
+- **Headless means no GUI and nothing else.** Every other behaviour and capability is identical in every mode.
+- **Verification is by use, not only by test.** Audio is compared by render. Look, feel and consistency are judged by driving the editor through its control interface. The user guide and current behaviour are evidence, not authority.
+- **Break first.** Wrong interfaces are deleted before their replacements exist. No bridges, adapters, forwarders or re-exports hold the old shape up.
+- **The build may be broken between milestones.** The gates certify milestones (`AGENTS.md` section 4). A working branch may be pushed in any state. No force-push.
+- **No defensive guardrails.** Crates carry the layers because that is the architecture. Nothing is added only to stop a contributor misbehaving: no crate per lens, no lint blacklist. Correct structure and documents make the right path the easy one.
+- **`sound` is separate from `model`.**
+- **Undo never crosses a project load.** The owner called the current behaviour a failure to organise state, not a design.
+- **Current behaviour is evidence, not the specification.** A subtle behaviour is reviewed on its merits before it is kept. "The code does this today" settles nothing.
+- **Input is offered to a chain of responders.** Workspace, overlay, tile, lens, widget: each consumes an event or passes it on. A drag, a preview or a dialog goes to the head of the chain and decides there what else may happen while it is open.
+- **Editing while the song plays is the normal case.** Recording, a controller, a client and a drag all happen at once. Nothing is refused merely because something else is in progress.
+- **The revision counts every change that is seen or heard; history counts gestures.** Each motion of a drag advances the revision, as it does today, playing or idle. The gesture is one undo entry.
+- **Gestures belong to the lens that draws them**, not to the renderer.
+- **One call for one operation.** The wire decodes a request straight into the call the editor itself makes.
+- **Selection after undo keeps what still exists** and otherwise falls back. No second history is kept to restore it.
+- **Widgets are a toolkit for Cadence.** Lenses are built from shared widgets and the primitives under them. It is not a general-purpose UI library. A widget is one object: its state, how it answers input, and a view function that returns a description of what it shows. The root collects those descriptions in painter's order.
+- **One layout engine.** Formalise the stack, dock and shedding helpers that already exist into one engine, and convert every ad-hoc layout to it. Lengths come from one table of design-system tokens. The owner checks converted lenses by eye.
+- **Capabilities are traits.**
+- **The oddities seen in use are defects.** Most are bugs or symptoms of poor ownership, unenforced scope and missing single sources of truth.
+
+## Target workspace
+
+Each crate is one layer of the architecture, and its dependencies state what that layer may know. The table lists normal dependencies; nothing else is allowed. Interfaces are still to be designed and reviewed.
+
+| Crate | Owns | Depends on | Ruled out by its manifest |
+|---|---|---|---|
+| `cadence-dsp` | Signal math: filters, delays, gain and pan laws, saturation, meters, interpolation, quantisation | none | DSP that knows racks, mixers or projects |
+| `cadence-audio-codec` | WAV, RIFF and compressed-audio decoding and encoding over bytes | none | A decoder that opens files or knows the model |
+| `cadence-sound` | What a rack is: modules, effects, strips, zones, voices, and their parameter tables | dsp | Sound description that knows arrangements |
+| `cadence-model` | The authored project: material graph, sections, placements, addressing, `Edit` and the single mutation path, validation | sound | An invalid project value; a second way to mutate |
+| `cadence-playback` | The contract between deciding and playing: compiled score, the tempo map, telemetry, and the control side's ends of the channels to the audio thread | sound | Two tempo mappings; the session naming the engine |
+| `cadence-eval` | Evaluator, compiler, trace: project to compiled score | model, playback | Model code that calls the evaluator |
+| `cadence-engine` | Real-time kernel and offline render | dsp, sound, playback | An engine that reads the authored project, evaluates, or decides stem and solo policy |
+| `cadence-audio-io` | Device backends: output and input streams, MIDI ports, enumeration | engine, playback | Backend code in the kernel; an offline render that builds the live plane |
+| `cadence-formats` | File formats: serde types to and from validated model values | model, sound | A decoded project that skipped validation; discovery, threads |
+| `cadence-rbs` | ReBirth song import | model, sound | An importer that reaches format internals |
+| `cadence-store` | The filesystem: bounded reads, atomic writes, locks, paths, sample scanning, journal and decode workers | formats, audio-codec, model | Filesystem, environment or thread use anywhere below the host except here and `audio-io` |
+| `cadence-session` | Document and history, transport, audition, takes, capture, MIDI mapping, asset catalogs | model, eval, playback | An edit that reads focus, a cursor or a tile |
+| `cadence-view` | Frame description as plain data: what each widget shows and the layout vocabulary that arranges it (containers, leaves, sizes as tokens and rules); input event types; the hit map and its typed targets | model (identities only) | A renderer that can name the session |
+| `cadence-workspace` | Tiling, focus, the shared selection subject, overlays, the command catalog and bindings, all user-facing wording. The event type and the chain of responders. The lens contract, the widgets lenses share, and each lens and overlay as a sibling module with private state, including its gestures | session, view, model, sound, playback | Status text composed anywhere else; a renderer or the session reaching lens state |
+| `cadence-scene` | Frame to display list and hit map: the layout engine, the one table of lengths, theme, text and a painter per kind of leaf. Geometry only; what a press or a drag means belongs to the lens | view | Drawing that mutates; pointer code that reads the session |
+| `cadence-gpu` | Display list to a surface or an image | scene | Hit-testing that needs a GPU or a feature flag |
+| `cadence-wire` | Control protocol: request, response and state types, and the one projection of session and workspace state. The driver in the host turns each request into input for the same chain a key enters | workspace, session, view, model, playback | serde outside `formats` and `wire` |
+| `cadence` | Command line, composition, the single session driver, the window shell | all | n/a |
+| `cadence-testkit` | Synthetic audio, in-memory stores, fixtures (dev-dependency only) | model, sound | Test helpers compiled into the shipped crates |
+
+Lenses are sibling modules, not crates. A lens owns its zoom, scroll, tab and cursor; the workspace owns the selection subject that following tiles read. If the workspace crate later becomes a build-time problem it is split along its natural seams, which clean module boundaries make mechanical.
+
+`scene` stays apart from `gpu`: it removes the nine feature gates on headless pointer and screenshot paths.
+
+## Rules the structure carries
+
+- **Authority is a parameter.** A handler receives exactly what it may use, as borrows or narrow capability types. Only the composition point holds the whole session. No operation enum goes in and no outcome enum comes out.
+- **A command is a value only where it must be stored, listed, bound or sent.** That is the user command catalog, `Edit` for history, take changes, and wire requests. Each is defined once. The wire addresses catalog commands by identity instead of mirroring them.
+- **One driver.** The host owns the loop. Windowed and headless modes run the same tick; the window feeds input and presents frames.
+- **Storage interfaces sit beside the values they store.** `store` implements them; the session receives them. The host forwards nothing.
+- **One owner for wording.** Crates below the workspace return typed errors and events. The workspace turns them into text.
+- **Pure crates take values and return values.** Filesystem, environment, threads and clocks live in `store`, `audio-io` and the host. This is a stated convention, not a lint.
+- **History belongs to one document.** Opening or creating a song makes a new document with an empty history, so undo cannot reach the previous song.
+- **A gesture is one transaction.** While it runs its result is audible and visible but provisional, and each step of it advances the revision. Ending it makes one undo entry; cancelling it leaves none. Today each motion event is a separate recorded edit, merged afterwards by matching a key against the undo head.
+- **A trial is a layer, not a lock.** The authored project is the song. Any number of trials may be open over it. A change to the song lands at once, beneath them, and they are laid over the result again. The document never refuses a change because something else is in progress.
+- **Events exist at the edges.** A window, a controller, a control client or a bound key makes one. A responder that accepts it calls the owner directly and returns only "consumed" or "pass". Nothing is sent back up, and no owner subscribes to another.
+- **Interaction policy lives with the responder at the head of the chain.** What a drag, a preview or a dialog lets through is a visible match in its own handler.
+- **One set of operations, one projection.** Keys, pointer, MIDI and the wire reach the same operation. The window and the wire read the same typed projection of session and workspace state. Today the wire and MIDI set tempo through `ScoreEdit::SetTempo` while no editor code constructs it, and the wire state is assembled separately in the host.
+
+## What moves without being rewritten
+
+The evaluator and its memo. DSP internals. The voice pool, scheduler, modular voice, mailboxes and telemetry. The display list, GPU renderer, shaders, text and theme. The control server, recorder and recovery slot machine. Format strictness and bounded reads. These change crate and gain tighter edges. Identical renders and screenshots are the proof.
+
+## Sequence
+
+0. **Baseline, with nothing cut.** Read the user guide. Drive `191bc75b` through the control interface and record workflows as replayable key and pointer sessions with a screenshot per step. Render the audio reference set: example projects, the three kits against the committed `factory-samples`, every preset through a fixed phrase, stems. Keep a built `191bc75b` as the reference editor. Give every file in this ledger a destination crate.
+1. **Interfaces, for review.** The public surface of the seams, written as Rust: session capabilities, the lens contract, the view and scene boundary, the driver.
+2. **The cut.** A new branch. Create the crate graph, move every file to its destination, and delete the relay, the flat re-exports, the GUI-owned loop and its host callback, the duplicate drivers and the tile-less lens state. Nothing compiles.
+3. **Rebuild from the bottom.** One crate at a time, with the compiler's errors as the worklist. A broken call site gets a narrower typed dependency, or its responsibility moves to the owner, or it is deleted. A new dependency edge is a design change and is raised, not added. Each crate finishes with tests against its real interface.
+   - *Sound milestone:* the engine stack builds and every reference render is byte-identical.
+   - *Session milestone:* a scripted headless session runs with no UI crate built.
+   - *Editor milestone:* the reference editor and the new one are driven side by side.
+4. **Close.** Typed wire state. Rewritten documents. The gates in `AGENTS.md`, plus a documentation build. Hardware checks with the owner.
+
+## Verification
+
+- **Sound.** Offline renders are byte-deterministic (checked on nine example projects), so identical hashes prove unchanged audio.
+- **Look, feel and consistency.** The same keys and pointer gestures go to the reference editor and the new one, with a screenshot after each step. Checked on the baseline: one headless process accepts pointer, keys and screenshot requests. Results are sorted three ways: regressions (fixed), deliberate differences (listed), and behaviour in the current editor that looks wrong or awkward (reported to the owner, not changed, while the feature freeze holds).
+- **Tests.** They move with the code they pin, use in-memory stores, and never touch the real configuration path.
+
+## Documents
+
+- `ARCHITECTURE.md` and `docs/spec/` keep intent and behaviour contracts, each tied to a check. Structural rules move into manifests, types and module boundaries. Implementation description moves to rustdoc with intra-doc links.
+- `AGENTS.md` loses the session-facade and outcome-enum mandate and gains the new crate list, a pinned toolchain and a documentation-build gate.
+- `REFACTOR.md` is retired in favour of this ledger.
+- Six features the specs describe were not found in the code and are marked as not yet built unless the owner says otherwise: Standard MIDI File import and export, timed audio regions, retrospective MIDI capture, exposed controls on a material output, Original/Trial comparison, a Diagnostics overlay.
+
+## Observed in use
+
+From driving `191bc75b` through the control interface on 2026-12-13: a headless probe, then the owner's live window with Afterglow open. About 25 interactions across nine lenses. Edits were undone and the session left clean.
+
+Held up:
+
+- **A parked pointer does not redirect keys.** After a keyboard layout switch put a mixer strip under an unmoved pointer, `s` soloed the focused selection's rack. After a one-pixel move it soloed the strip under the pointer.
+- **Away from a target, a key or right-click acts on the lens selection.** Help states this rule; a right-click on empty Material Rack space opened the radial for the cursor step.
+- **A drag is one undo step.** A note drag and a fader drag each undid in one step. The revision advanced seven or eight times during each drag.
+- **Live launch reports itself and leaves the document alone.** "lands at 002.1.1 (in 2 beats)", then "Landed"; revision and unsaved state unchanged.
+- **Tiles follow one shared subject.** Selecting a placement moved the Material Rack, the mixer selection and the Sound Rack link. A pinned tile stayed put when a lens was opened from the Go radial.
+
+Defects. The owner confirmed on 2026-12-13 that most are bugs or symptoms of the structure. They are expected to disappear with the new ownership and are then listed as deliberate differences from the baseline:
+
+- **Undo crosses Open.** A third undo after two note edits replaced Afterglow with the previously open song. The status read "Undid one musical transaction". The restored built-in song showed as unsaved. Redo returned to Afterglow with the Score zoom reset. The code comment at `document.rs:161` says the crossing is intended.
+- **One thing, several names.** The graph lens is "Song Graph" in the Go radial, "SIGNAL GRAPH" in its title and "GRAPH" in the breadcrumb. A strip level is "Gain" while dragging, "Fader" after closing its radial and "trim" in the mixer footer. Bank counts "43 defs" in its header and "43 materials" in the footer; the open status says "definitions".
+- **Text cut short beside free space.** Sound Rack patchbay nodes truncate their detail line while most of the tile is empty. Action Palette descriptions truncate at a fixed column.
+- **Status line.** Maximise, restore and a gutter resize left the previous message standing. Opening a song reports "Opened retained definitions and relationships".
+- **"More Lenses" holds two things that are not lenses:** Jam Mode and Follow Source.
+- **Opening a song replaced the tile layout** and the Output monitor was gone afterwards.
+- **Action Palette matching is loose.** "bank" returned 48 actions; the intended one ranked first.
+
+For the design:
+
+- The subject of a selection belongs to the workspace, not to a lens. Tile-local state is zoom, scroll, tab and cursor.
+- Radials are one mechanism over objects, controls and global menus, which fits one command catalog with typed targets.
+- Wire state reports hover as debug text (`Mixer(Fader(Rack(10)))`) and has no document path or history depth, so a client cannot tell where a save would go.
+
+Seen while recording the first replayable session (`baseline/sessions/01-score-edits.txt`):
+
+- **Selecting a placement that is already visible scrolls the lane list by a row.** The placement moves out from under the pointer, and a second press at the same point lands on the lane above. Measured headless: the click hit placement 150 at y 342; afterwards it sat at y 318.
+- **One placement drag advanced the revision by eight** (2 to 10), and so did each fader drag. One undo restored each. Undo and redo each advance the revision too.
+- **The reply to a pointer request names what is under the pointer as `Debug` text**, for example `Arrange(Placement { lane_id: 117, placement_id: 150, … })`.
+- **`cadence ctl action --help` still describes its argument as a typed `cadence_app::Action`**, a type that no longer exists.
+
+Read in the guide, not yet tried:
+
+- **"Pin" means three things:** a tile that stops following, a parameter value held for a section, and a control placed on the Quick panel. The guide stops to tell them apart.
+- **Three recording switches** with three entry points: Record Audio (`T R R`), Arm Take (Transport radial, Record & Bounce) and MIDI note and CC recording (palette only).
+- **Save inside the groove browser** first restores the filter's previous pattern, discarding the preview the user was hearing.
+- **Leaving the preset browser** takes three presses of `Esc` when a filter is applied.
+
+## Baseline
+
+Untracked, in `baseline/`. It records what the reference editor at `191bc75b` does.
+
+- **Sound:** `baseline/audio.sh` and `baseline/reference/audio-manifest.tsv` (405 files). A second end-to-end run of the script reproduced all 403 files of the first manifest byte for byte, plus the two take renders with the hashes recorded under "Audio reference" below.
+- **Use:** `baseline/replay.py` replays a recorded session headless and writes a transcript after every step: status line, revision, dirty flag, what is under the pointer, and a hash of each screenshot. A session holds only keys, pointer gestures and where to look, so the same file drives the reference and the rebuild.
+- **Recorded so far:** two sessions, 23 steps. One toggles a rhythm step, selects and moves a placement, and undoes and redoes. The other moves two mixer faders, resets one and undoes. Each gave identical transcripts on two replays.
+- **Still to record:** the six exercises in `docs/verification.md` section 5 and the workflows in guide pages 1 to 7.
+- **Closed sets:** "Behaviour inventory" at the end of this file.
+
+## Interfaces for review
+
+The sketch is in `sketch/`, untracked: nine crates with stand-in bodies, 2,995 lines; the layout engine is real code with three tests, which pass. It type-checks (`cargo check --workspace` from that directory). Twenty-three forbidden reaches were each written into a copy and each was rejected by the compiler.
+
+**Agreed with the owner on 2026-12-13:** capabilities as traits; gestures in the lenses; the wire decoding into the same call; the event-driven chain; trials as layers; selection falling back after undo; widgets as a Cadence toolkit.
+
+**What it proposes**
+
+- **Authority is a trait the session implements.** `Read`, `Author`, `Adjust`, `Rewind`, `Conduct`, `Perform`, `Audition`, `Surface`, `Files`; takes, capture, devices, the library and export follow the same pattern. A caller receives the session as the narrowest combination it needs.
+- **Each responder names its own authority in one line.** `trait ScoreSession: Author + Perform + Audition + Conduct {}`; the Mixer has no `Conduct`; the Output monitor has `dyn Read`; the preset browser has `Author + Audition`; a control widget has `dyn Adjust` and nothing else. Widening one is a visible edit to that line.
+- **Input is an `Event`:** a key, a pointer event with the hit map it was made against, a controller message, a command, or a client's change. `Workspace::offer` hands it to the innermost overlay, then a tile that is holding, then the tile it is aimed at, then the workspace itself. A key nobody wanted goes round again as the command it is bound to.
+- **A responder returns `Consumed` or `Pass`.** One that accepts an event acts on the session through its own authority. `ui.hold()` puts it at the head of the chain until `ui.release()`.
+- **The chain continues inside a lens.** The Mixer offers each event to its control widget first.
+- **A widget is one object with a view function.** `workspace::widgets::Control` holds its state, answers input and returns a `ControlView`. The Mixer's own view is composed from it. A control is addressed by parameter, so every fader, knob and slider in every lens is the one widget. A lens that shows forty controls owns one: what is drawn is derived from the song, and only the hand is state.
+- **A view is a tree of nodes.** Containers (row, column, tile) and leaves (label, control, meter, a canvas for one-off drawing). A node's size is `Fixed(Extent)`, `Hug` or `Fill(weight)`, its gaps and padding are `Space` tokens, and `shed(order)` says when it leaves as room runs out. None of the vocabulary accepts a length. The tile splits are rows and columns of the same tree.
+- **One engine assigns every rectangle.** `scene::layout::arrange` measures, shares out spare room by weight and sheds in order. `Metrics` is the one table from token to length, at the active UI scale. A leaf painter draws inside the rectangle it is given and records a typed hit entry. A widget never holds a rectangle.
+- **A painter exists per leaf view type, not per widget.** `cadence-view` holds the view and hit types (`ControlView`, `ControlHit`); `cadence-scene` lays a view out and draws it. A widget composed of other widgets needs no painter. The pieces exist today but are not joined: `ControlView` in `crates/app/src/view/instrument/mod.rs:54`, `draw_rotary_dial` in `crates/gui/src/widgets/rotary_dial.rs:71`, `ControlDrag` in `crates/gui/src/pointer/motion/control.rs:4`, and a second projection, `InteractionView.controls`, to connect them.
+- **A trial is a layer over the authored song.** `open_trial`, `propose`, `keep`, `cancel`, in the spec's own words. Any number may be open. `commit`, `undo` and `redo` act on the authored project beneath them and the trials are laid over the result. Keeping one is one revision and one undo entry. One whose proposal no longer fits what is beneath it shows nothing until it proposes again.
+- **A hand on a control.** `Adjust::grab` returns a `Hand`; the session decides by the parameter precedence whether it rides a live value or writes the song. The caller never chooses.
+- **MIDI is input.** The driver drains controller messages each tick and offers them to the chain. `Surface::meaning` says what one means; a knob that follows focus lands on the focused lens's `controls`.
+- **The document's mutators are visible to one module**, `song`, which also brings the live performance, the engine's score and the take recorder into line. There is no other way to change the project.
+- **A take hears what sounds.** It is told of every proposal as well as every kept change, so a ride recorded during a take keeps its motion.
+- **History is a field of the document.** Opening a song constructs a new document.
+- **Two counters.** The revision advances on every proposal, commit, undo and redo. The version identifies the recorded song. A client's change names the version it was made against, so a drag in flight does not make it stale.
+- **Dirty is a comparison of versions.** Each recorded state of the song has an identity; the song is dirty when the authored version is not the saved one. Undoing back to the saved state is clean.
+- **The scene supplies geometry; the responder supplies meaning.** A hit entry carries identity and the measurements needed to turn pointer travel into musical distance. The drag state machines now in `crates/gui/src/pointer/` become lens and widget code.
+- **Building a frame takes `&self` and `&Session`.**
+- **One loop.** `run(editor, window, control)`: either may be absent. `Editor::offer` is the one entry for every input from every source. A build without a GPU cannot take screenshots and can do everything else.
+- **One command catalog.** A `Command` has one name and one label; keys, the palette, radials, Help, MIDI bindings and the wire read the same table. A command is an event: the responder that understands it consumes it.
+- **One projection for clients.** `wire::state(&Session, &Workspace)` is typed and includes the document path, dirty, undo depth, open trials and whether something holds the head of the chain. Every request that does something is answered with it.
+
+**Rejected by the compiler** (each tried in a copy of the sketch)
+
+| Attempt | Error |
+|---|---|
+| Mixer lens stops the transport | no method `stop` on `dyn MixerSession` |
+| Output monitor opens a trial | no method `open_trial` on `dyn Read` |
+| Score lens saves the song | `dyn ScoreSession: Files` is not satisfied |
+| Score lens steps through history | `dyn ScoreSession: Rewind` is not satisfied |
+| Control widget opens a trial itself | no method `open_trial` on `dyn Adjust` |
+| Preset browser moves the transport | no method `play` on `dyn BrowserSession` |
+| Score lens reads the Mixer's widget state | field `levels` is private |
+| A lens reaches the workspace's overlays | no field `overlays` on `Ui` |
+| A lens puts itself at the head without `hold` | field `holding` is private |
+| Workspace commits on the document directly | method `commit` is private |
+| Session code outside `song` changes the document | method `undo` is private |
+| A second holder copies a trial | `Trial` has no `clone` |
+| Scene names the session, the workspace or the model | no such crate (three attempts) |
+| GPU crate names the session | no such crate |
+| Session names the view, or the workspace's events | no such crate (two attempts) |
+| Frame building ticks the session | cannot borrow as mutable |
+| A lens gives a size, or a gap, as a number | mismatched types (two attempts) |
+| A lens builds a rectangle for its child | mismatched types |
+| A lens asks the engine for a length | no such crate |
+
+**What changes in behaviour**
+
+- A gesture is one undo entry by construction, not by matching a key against the undo head. The revision still advances with every motion.
+- Undo stops at the document's first revision. It cannot reach the previous song.
+- After undo or redo the selection is whatever of it still exists.
+- A change that arrives during a drag or a preview lands beneath it. Today that holds for previews only by suspending and restoring them.
+- `Esc` during a drag cancels it.
+
+**Still open**
+
+- **What each responder lets through.** The sketch's drag keeps the pointer and `Esc` and passes everything else; its preset browser keeps the keyboard and pointer, refuses other commands, and passes the transport, the controller and a client's changes. Each is one match in one handler. They are decided lens by lens, by using the editor, when each is rebuilt.
+- **What a take stores for a trial.** It records each revision in time, as today. A proposal replaces the one before it, so a proposal that is not absolute (a drag that copies) cannot be replayed as plain successive edits. The take needs to know which trial an entry belongs to.
+- **The engine's full vocabulary.** The sketch has rows, columns, tiles and shedding. Still to design from what the lenses need: dock, grid, scroll (which also reports what is visible, replacing the measurement pushed back today), layers for overlays, minimum and maximum on a filling node, and minimum hit sizes. Measured in `crates/gui/src/decks/` (grep counts, tests excluded, not counting 0.0, 0.5, 1.0 and 2.0): 4,470 float literals with 291 distinct values, 311 comparisons of a width or height against a literal, 59 named `f32` constants. The helpers to formalise are `HStack`, `VStack`, `Dock` and `SheddingRow` in `crates/gui/src/widgets/layout_stack.rs` and the seven `SpaceTokens` in `crates/gui/src/metrics.rs:99`.
+- **Converting the lenses.** The cut moves each lens's painter intact as one canvas leaf, verified by screenshot hash. Lenses then convert one at a time, and each is checked by eye at 85%, 100% and 150% and in both themes, since pixels will move.
+- **How much of the deck painters is shared.** `crates/gui/src/widgets/` is 4,643 lines and `crates/gui/src/decks/` is 38,424. Which parts of the decks recur and become leaf widgets, and which are one-off canvases, is not yet measured.
+- **A controller knob has no release.** A sweep should be one undo entry. With layers the session can hold a hand per knob and let go when the knob has been still. The sketch commits each message.
+- **Routing a trial to a second output.** A cue output (on the roadmap, not scoped) would hear a version of the song other than the one playing. The document already holds both versions; which output hears which is the engine's routing. Not designed.
+- **Wording of recorded changes.** Takes store a label string with each change (`crates/formats/src/dto/take.rs:161`). If the workspace owns wording, the Take lens words a change when it shows it and the file stores none.
+- **The authoring vocabulary.** About 150 song operations become functions in the model that return a change. The sketch shows only the raw form, `Event::Change`.
+- **Two edits for one thing.** The wire and MIDI set tempo with `Edit::SetTempo`; Song Properties writes `ParamRef::Song { Tempo }`. One of them goes.
+- **Work that outlives a failed write.** An audio recording or a take stays in memory when its file cannot be written, and the user retries (guide pages 6 and 7). The session holds it; the store returns a typed error; the workspace offers the retry.
+- **A dialog's answer.** A dialog is opened by a responder that wants an answer. The opener reads the answer from the dialog when it closes; nothing is sent. Not sketched.
+- **Paging and scroll.** The scene reports what it measured and the workspace reads it on the next input, as `apply_pane_metrics` does today.
+- **Native file dialogs.** Not sketched.
+
+## Audio reference
+
+Rendered from `191bc75b` on 2026-12-13 with a release build, 48 kHz, isolated config, `--sample-roots-only`. No step failed.
+
+- Every example project in full (9), stems for `demo` and `iron-circuit` over 16 bars, each factory kit through `--render-kit` twice, and the `audition` example's listening passages.
+- The two kit runs are byte-identical, and all 38 rendered kit samples are byte-identical to the committed `factory-samples`.
+- The `demo` render is byte-identical between the debug and release builds.
+- Hashes are a same-host oracle. `docs/verification.md` allows one PCM16 code of rounding across hosts, so they are not a CI test.
+- The 202 audition files are byte-identical across two runs.
+- Both example takes replayed over their projects (`--take … --take-tail-bars 2 --render`) are byte-identical across two runs: `fivefold-live-set` `b5e3a6e896a20552…`, `meridian-lead` `0a3441092b8e664d…` (sha256, first 16 digits).
+- Manifest digest (sha256 of the table below as tab-separated `hash size path` lines): `79ed58ed6afaeddcce5883e43970db783ff360f712578b75751018a17c0e24cc`.
+
+The recipe is `baseline/audio.sh <checkout> <output directory>`.
+
+<details><summary>403 files</summary>
+
+| sha256 | bytes | file |
+|---|---|---|
+| `6b2849b29276a46f5417e6a22b715dd8954381330088ada258f253b0d66f9628` | 743268 | `audition/sounds/current/acid-303/audio.wav` |
+| `8afb3bbca8ddc81c3992065c97f169c0ced0d87702bde219633a248edbab8d92` | 8477 | `audition/sounds/current/acid-303/project.json` |
+| `c4f7199f2187533cf617a52c4268dbbbf212a571dec4599477c36fe921f980e9` | 1707 | `audition/sounds/current/acid-303/report.json` |
+| `2b36cf04b6bf059625353782a8895d86dbacd3e6105a6a38473728431949bb9d` | 743268 | `audition/sounds/current/brass-pad/audio.wav` |
+| `40d1dcac8b25b2ce44fa1a6642856f899d21c3e2a7fd114b1e0f8abac53f5607` | 10560 | `audition/sounds/current/brass-pad/project.json` |
+| `b87fc30ba754e2d5714a486cfea95a007e81dc7b56772d4a8ca1d40f065ce680` | 1708 | `audition/sounds/current/brass-pad/report.json` |
+| `fb2372096b180392c68235fab8eac8d2c6e03926ed957554f1e825dfa941db01` | 743268 | `audition/sounds/current/closed-hat/audio.wav` |
+| `65ac4dd50dfd7acb1d354d2f420d42369f3f40737822c6b8d1880eafc515e475` | 6490 | `audition/sounds/current/closed-hat/project.json` |
+| `302beb30aab8b9a8905751faf647aa21d4aadf485b0c50c8aec5719879581a15` | 1710 | `audition/sounds/current/closed-hat/report.json` |
+| `4ac17116782bc9cbcaf9cdd8cf6ac98767d986ea2b5f0c3d29efe79197384e9b` | 743268 | `audition/sounds/current/edm-kit-seventh/audio.wav` |
+| `f7535417da9b2ecbd6d1031c698e8a8a14ff0a7fdae2856fa11e2b087f9e748e` | 40272 | `audition/sounds/current/edm-kit-seventh/project.json` |
+| `09acc6831f24e45537303c11ad6af44c07e39f2e4223380270e1e28acc8d7c1e` | 2562 | `audition/sounds/current/edm-kit-seventh/report.json` |
+| `bff874abda8d5643df7d137f7755baafb617a743947b89eeafb4d9c4b8f3952f` | 34138 | `audition/sounds/current/edm-kit-seventh/samples/01-bd.wav` |
+| `aa804dd2a1aedcf753d684cba944627306c2732ebabc6b9cdf799b9ce9ce2254` | 29644 | `audition/sounds/current/edm-kit-seventh/samples/02-sd.wav` |
+| `07435ffb2a80aa4fda25d7d204935ae7d2f2c86bd809e6bfafc141da5d074ddb` | 32948 | `audition/sounds/current/edm-kit-seventh/samples/03-lt.wav` |
+| `82b1f829c75e45dad28d4bbddd605ebc21e83fac8a82031630c99b6d171a0436` | 24710 | `audition/sounds/current/edm-kit-seventh/samples/04-mt.wav` |
+| `fb87c722da3bca01e5f68accd84f7aa4067c4bf4e91039eff687369affd6bf50` | 19988 | `audition/sounds/current/edm-kit-seventh/samples/05-ht.wav` |
+| `1f05451a8fb32388f8fb2515940bec1372139d3b815cba5fca02b9499e094c73` | 2882 | `audition/sounds/current/edm-kit-seventh/samples/06-rs.wav` |
+| `3975692b32adc5d0ab498988c7bb85d5b6a3cc17fa00ce6d15a14dbfba93b42d` | 6826 | `audition/sounds/current/edm-kit-seventh/samples/07-ch.wav` |
+| `0f4ac1dee7a9cc3dfb831030b9edca5850d2fb32c7ffe54a00ddf3014773a272` | 32048 | `audition/sounds/current/edm-kit-seventh/samples/08-cp.wav` |
+| `817e31b943964b5d846631fcb5f6234681ca91e5a364d63fb462419ab6386b50` | 138262 | `audition/sounds/current/edm-kit-seventh/samples/09-cr.wav` |
+| `8a7e25b3d0aea5289f9ed00f855ad17a885a0152558c8e058b56c2e8cd860a84` | 95694 | `audition/sounds/current/edm-kit-seventh/samples/10-rd.wav` |
+| `e263b7d2ab91a36844bb11181b9325cebf8b168981f194f6df832b1b759a2824` | 30538 | `audition/sounds/current/edm-kit-seventh/samples/11-oh.wav` |
+| `4bc133875d62e270330471647952834139969a317bcb7b15653b30ce7625765d` | 743268 | `audition/sounds/current/edm-kit-synth-seventh/audio.wav` |
+| `4f949f9ad731f0dd1fb3b63d58c78cf45740273b7112a11386385aad8c2dadb5` | 108825 | `audition/sounds/current/edm-kit-synth-seventh/project.json` |
+| `18dfa64fdd0dac6686105e841c02f553fe915d610b6963d9231eb9c32ea2f836` | 2566 | `audition/sounds/current/edm-kit-synth-seventh/report.json` |
+| `650296cbbd4dac35154e6faa2158cedc720ebc6b4ebcb67b8bd517e866f036c3` | 743268 | `audition/sounds/current/edm-kit-synth-triad/audio.wav` |
+| `196bf8cd284db964487dcd1d19eba96c8772157a475d34175c55a12df27eb12d` | 108331 | `audition/sounds/current/edm-kit-synth-triad/project.json` |
+| `339bd142f8b321635e4ed65c025adfc84617ea227cc713aba5dda91a132a4f1e` | 2568 | `audition/sounds/current/edm-kit-synth-triad/report.json` |
+| `6c97d04aa7a6b2c0f161bf60dfadbcd12bfcc8c3a0a668b5d58cef1e077a900e` | 743268 | `audition/sounds/current/edm-kit-synth/audio.wav` |
+| `48a6ca9390e9b54e02c8dbf83be62381b671059f1a01959b12b5aa18a09f6501` | 90450 | `audition/sounds/current/edm-kit-synth/project.json` |
+| `51ca6e8b8e66a602d13a82c2197421138fa606beb9d128bbc816cf7b665a7eb4` | 1711 | `audition/sounds/current/edm-kit-synth/report.json` |
+| `a0989cb07015ef0a7a7e24077c2cabd7d870e880fbae04438694e8c11550e083` | 743268 | `audition/sounds/current/edm-kit-triad/audio.wav` |
+| `e6c83dccae56a7794646f4d5886e1b4b301a4713a740233df598879a3ba48f52` | 39778 | `audition/sounds/current/edm-kit-triad/project.json` |
+| `499d442a6697e87ab2041121142e28292c2b44eebbe057870c85298e8d9302dc` | 2571 | `audition/sounds/current/edm-kit-triad/report.json` |
+| `bff874abda8d5643df7d137f7755baafb617a743947b89eeafb4d9c4b8f3952f` | 34138 | `audition/sounds/current/edm-kit-triad/samples/01-bd.wav` |
+| `aa804dd2a1aedcf753d684cba944627306c2732ebabc6b9cdf799b9ce9ce2254` | 29644 | `audition/sounds/current/edm-kit-triad/samples/02-sd.wav` |
+| `07435ffb2a80aa4fda25d7d204935ae7d2f2c86bd809e6bfafc141da5d074ddb` | 32948 | `audition/sounds/current/edm-kit-triad/samples/03-lt.wav` |
+| `82b1f829c75e45dad28d4bbddd605ebc21e83fac8a82031630c99b6d171a0436` | 24710 | `audition/sounds/current/edm-kit-triad/samples/04-mt.wav` |
+| `fb87c722da3bca01e5f68accd84f7aa4067c4bf4e91039eff687369affd6bf50` | 19988 | `audition/sounds/current/edm-kit-triad/samples/05-ht.wav` |
+| `1f05451a8fb32388f8fb2515940bec1372139d3b815cba5fca02b9499e094c73` | 2882 | `audition/sounds/current/edm-kit-triad/samples/06-rs.wav` |
+| `3975692b32adc5d0ab498988c7bb85d5b6a3cc17fa00ce6d15a14dbfba93b42d` | 6826 | `audition/sounds/current/edm-kit-triad/samples/07-ch.wav` |
+| `0f4ac1dee7a9cc3dfb831030b9edca5850d2fb32c7ffe54a00ddf3014773a272` | 32048 | `audition/sounds/current/edm-kit-triad/samples/08-cp.wav` |
+| `817e31b943964b5d846631fcb5f6234681ca91e5a364d63fb462419ab6386b50` | 138262 | `audition/sounds/current/edm-kit-triad/samples/09-cr.wav` |
+| `8a7e25b3d0aea5289f9ed00f855ad17a885a0152558c8e058b56c2e8cd860a84` | 95694 | `audition/sounds/current/edm-kit-triad/samples/10-rd.wav` |
+| `e263b7d2ab91a36844bb11181b9325cebf8b168981f194f6df832b1b759a2824` | 30538 | `audition/sounds/current/edm-kit-triad/samples/11-oh.wav` |
+| `13dc2949d893ca5ba3de29592cbf27c6ebe8c497f8d73de7fe70c1e19ace5455` | 743268 | `audition/sounds/current/edm-kit/audio.wav` |
+| `bec38b93142c3e2278c54a73b40c9d3d3ab3759a2a5abdefa9ba320e2bfd8a9b` | 21897 | `audition/sounds/current/edm-kit/project.json` |
+| `5ae11b02705b99f3f609b7089db888b1a6f5b5e3df8428f609d4b3e5bbe59ead` | 1717 | `audition/sounds/current/edm-kit/report.json` |
+| `bff874abda8d5643df7d137f7755baafb617a743947b89eeafb4d9c4b8f3952f` | 34138 | `audition/sounds/current/edm-kit/samples/01-bd.wav` |
+| `aa804dd2a1aedcf753d684cba944627306c2732ebabc6b9cdf799b9ce9ce2254` | 29644 | `audition/sounds/current/edm-kit/samples/02-sd.wav` |
+| `07435ffb2a80aa4fda25d7d204935ae7d2f2c86bd809e6bfafc141da5d074ddb` | 32948 | `audition/sounds/current/edm-kit/samples/03-lt.wav` |
+| `82b1f829c75e45dad28d4bbddd605ebc21e83fac8a82031630c99b6d171a0436` | 24710 | `audition/sounds/current/edm-kit/samples/04-mt.wav` |
+| `fb87c722da3bca01e5f68accd84f7aa4067c4bf4e91039eff687369affd6bf50` | 19988 | `audition/sounds/current/edm-kit/samples/05-ht.wav` |
+| `1f05451a8fb32388f8fb2515940bec1372139d3b815cba5fca02b9499e094c73` | 2882 | `audition/sounds/current/edm-kit/samples/06-rs.wav` |
+| `3975692b32adc5d0ab498988c7bb85d5b6a3cc17fa00ce6d15a14dbfba93b42d` | 6826 | `audition/sounds/current/edm-kit/samples/07-ch.wav` |
+| `0f4ac1dee7a9cc3dfb831030b9edca5850d2fb32c7ffe54a00ddf3014773a272` | 32048 | `audition/sounds/current/edm-kit/samples/08-cp.wav` |
+| `817e31b943964b5d846631fcb5f6234681ca91e5a364d63fb462419ab6386b50` | 138262 | `audition/sounds/current/edm-kit/samples/09-cr.wav` |
+| `8a7e25b3d0aea5289f9ed00f855ad17a885a0152558c8e058b56c2e8cd860a84` | 95694 | `audition/sounds/current/edm-kit/samples/10-rd.wav` |
+| `e263b7d2ab91a36844bb11181b9325cebf8b168981f194f6df832b1b759a2824` | 30538 | `audition/sounds/current/edm-kit/samples/11-oh.wav` |
+| `3c0a325d19c42958f1db17eb6b7b18f0932ec1297ff796695f7c9ebaafcf7cfa` | 743268 | `audition/sounds/current/kick/audio.wav` |
+| `967beb83bf0c27d330c2634087e0161a19326de79ab74de5b9f2f74907febcaf` | 11130 | `audition/sounds/current/kick/project.json` |
+| `ea62d0bb6a003e3266a0eda58bbc5920a4f5ed15b1b86028011c29ce913f00c3` | 1703 | `audition/sounds/current/kick/report.json` |
+| `2a54d9ed3a2dba884a1127e9071c356b9ef5ee6fe7b794b8295342645eaf400a` | 743268 | `audition/sounds/current/open-hat/audio.wav` |
+| `1c15eb9b10befa78c515bc02812bb42f1e865943180d46e8d868771d5ab78240` | 6487 | `audition/sounds/current/open-hat/project.json` |
+| `3496d26e29326b03fcc3ca92215461bbd77c2270526576bfebbe48ee7049ea60` | 1701 | `audition/sounds/current/open-hat/report.json` |
+| `8126eaf59a9d2d91d1a774f62c1facf81d0204d622c4cd24de137a20f9ca0ce8` | 743268 | `audition/sounds/current/pluck/audio.wav` |
+| `06cf1333fc3a0d0b21d58c4332904093b642167c0ed344f327a667ba7b3f4868` | 11483 | `audition/sounds/current/pluck/project.json` |
+| `bc3d13cf6dbbf2ab4547f17e8fc5445bdfb6cb3b82a4469b33fa9fc7d48f6857` | 1576 | `audition/sounds/current/pluck/report.json` |
+| `b22ef19491c3d54d72f13eae578e87392e64b71e912b1e8b35c809d4b8e25a4e` | 743268 | `audition/sounds/current/pulse-lead/audio.wav` |
+| `b99c699139a237cde52490f71d700e0376de347075988f76ae13bacda028c60e` | 12057 | `audition/sounds/current/pulse-lead/project.json` |
+| `e030e05fbdf83169daa5a55b6779b7a40d2968a602159e81a6468f1bbe913334` | 1714 | `audition/sounds/current/pulse-lead/report.json` |
+| `7a166fb58b06c31073d1de3ab012d0e4eff857844ede2d2b9837e602f76a8892` | 743268 | `audition/sounds/current/reese/audio.wav` |
+| `adca7e55922d4237581a07f73df7a6ddb8abd970b2e3c59e6fde413c46dbc5df` | 11175 | `audition/sounds/current/reese/project.json` |
+| `61f8d0944370350ac5880b36fa11df7f48787070b6d4a57d1dd0782ef07519bb` | 1710 | `audition/sounds/current/reese/report.json` |
+| `7cde02140dd8adcb2c8ed0b96b32d56dd14fae4dbec00563a7fd31aba445b171` | 743268 | `audition/sounds/current/snare/audio.wav` |
+| `e16a33a19031a70d5035d9514cd0e1f553c0cda96329f0769306e7d22a179954` | 11142 | `audition/sounds/current/snare/project.json` |
+| `3feca0259aaa68728122a60b101feef22d58787aeb63b7ee03455116fe40c5d8` | 1711 | `audition/sounds/current/snare/report.json` |
+| `bc289e1f253fedb798957e518f3ae840187f283394f01bba94139e9d8e6330e1` | 743268 | `audition/sounds/current/sub-bass/audio.wav` |
+| `26f8830f14dede472cb7a84b64f4041e38528b6f3ff3b887e21c0f036268c261` | 8807 | `audition/sounds/current/sub-bass/project.json` |
+| `99a03debce8804483bf48f31c9704366e37b3513dadbe734b08a6aaca65c155d` | 1707 | `audition/sounds/current/sub-bass/report.json` |
+| `49ad5b3b832e41efacd148543d990919bd0c45e569bacc3e22eef1759eb4d09b` | 743268 | `audition/sounds/current/tr-808-seventh/audio.wav` |
+| `c64abeb8a27792491d5b3a43c07807250be65286cf7c58c5d008b7f3d5b14698` | 48595 | `audition/sounds/current/tr-808-seventh/project.json` |
+| `39a6fe3597969995705e75b03d54f793b5d82cfc9ae961d23270ab670525e163` | 2563 | `audition/sounds/current/tr-808-seventh/report.json` |
+| `10a306af7426ebb60f58dea9ea636b7c0a03ef784383814d4491ac54e5e7f9cb` | 140476 | `audition/sounds/current/tr-808-seventh/samples/01-bd.wav` |
+| `1d9fab3caf98c19edb2954732af61e8127ebb75b728ba37b3e0a006fa013a4fd` | 20948 | `audition/sounds/current/tr-808-seventh/samples/02-sd.wav` |
+| `b676d656f5c5d014422f13d5141294dcf3bc28f78935f5c7c790d72949fef769` | 56474 | `audition/sounds/current/tr-808-seventh/samples/03-lt.wav` |
+| `43dd86c48b520e5a3a1cbeb34b99c1d7202fbfa72ce2949d89ac0b2b2b378b52` | 37274 | `audition/sounds/current/tr-808-seventh/samples/04-mt.wav` |
+| `81aa2a94ce7c4de4c8133ac64379fe4552c58f4ef38a145490b41eda4563f751` | 30074 | `audition/sounds/current/tr-808-seventh/samples/05-ht.wav` |
+| `473a677a495a7da8623d1fbb6724812d4f1df4a5971893cf2a71cb4458fd8440` | 1974 | `audition/sounds/current/tr-808-seventh/samples/06-rs.wav` |
+| `5b96c82ab2876935cc56660b4031fc40a58aa77628679e945d659f6a2e3581ac` | 6796 | `audition/sounds/current/tr-808-seventh/samples/07-ch.wav` |
+| `962b3d170d17ad902d4116c41ee3ec77356e74384240390d630d70a00783670f` | 79566 | `audition/sounds/current/tr-808-seventh/samples/08-cp.wav` |
+| `97f936aaa817c440e86bb5e5a584ac494f1216097a7a2387438491df5d326b51` | 52452 | `audition/sounds/current/tr-808-seventh/samples/09-cb.wav` |
+| `7c3432ffa5c27d3af676ae719701ded036844772b864c45016f840c6c1e42783` | 206838 | `audition/sounds/current/tr-808-seventh/samples/10-cy.wav` |
+| `bd40ff9284dd52e70ae812fd20bd9062e251b6b8ee43eba9ea102c0a16a9cc4a` | 54854 | `audition/sounds/current/tr-808-seventh/samples/11-oh.wav` |
+| `892c25c3ec05186a3a5306a14e8676fded5a38e4ee0430cb8d185048f0a6b470` | 49278 | `audition/sounds/current/tr-808-seventh/samples/12-lc.wav` |
+| `ec16e4ff5fb3ecf79e6d455aa5edb3d305753d9e8fdcd7dcdbe0a02c9fab2605` | 27200 | `audition/sounds/current/tr-808-seventh/samples/13-mc.wav` |
+| `1080488e0f298cb46245d157c690c5547fbd7889ad5fcffa2b19b286471e8a19` | 24296 | `audition/sounds/current/tr-808-seventh/samples/14-hc.wav` |
+| `70f6701c4a0c148f6b351b590a1ff364e870590dbed6aa905343860db7110c63` | 5876 | `audition/sounds/current/tr-808-seventh/samples/15-cl.wav` |
+| `71ae0ce4575e9793a9e4a5f23f0429bd70a8b5f8a12d41bb165f4df7acd34921` | 4564 | `audition/sounds/current/tr-808-seventh/samples/16-ma.wav` |
+| `e9a31953a31bef27d712b69f52d6ba05f69045245dd24bb6b36ac23f1b765228` | 743268 | `audition/sounds/current/tr-808-synth-seventh/audio.wav` |
+| `c3b6e225f594d0e072a79109d239d55972446656ecbf19db16b120e5cf79417f` | 121537 | `audition/sounds/current/tr-808-synth-seventh/project.json` |
+| `8c3d3b39d0a94aabfc047528dd31052b98379c40adf44ae9efd270dec22e3164` | 2555 | `audition/sounds/current/tr-808-synth-seventh/report.json` |
+| `96bec469afdac14533bc6822c4b1437c84efeb93882a82c426eb0d3b7032b2f3` | 743268 | `audition/sounds/current/tr-808-synth-triad/audio.wav` |
+| `918a7f2acf66f9bdd6ff1afb6103c5591fb182251ef906c20a774110a41b80f8` | 121043 | `audition/sounds/current/tr-808-synth-triad/project.json` |
+| `38494b5bf5252a8995146579503e3a2032382c4214553571efbdfa80fb6a8e71` | 2563 | `audition/sounds/current/tr-808-synth-triad/report.json` |
+| `9cdeeb8027afd6925a85a0beb5c3efd6c0f49b4f513f42f8995f9775cc3c14a9` | 743268 | `audition/sounds/current/tr-808-synth/audio.wav` |
+| `1ab13164bfe086ea948a2d467ba2c22304198dbca3bb81e2a9089d51316b404e` | 103160 | `audition/sounds/current/tr-808-synth/project.json` |
+| `8d71a375b70e473542be01c1ff0c21fcca1d71a0ab06d7038f831e4401f82cf3` | 1713 | `audition/sounds/current/tr-808-synth/report.json` |
+| `775ff1aaacd6b7f35df195ba2d84774ae14b5685203ea04f647c13d1cb082001` | 743268 | `audition/sounds/current/tr-808-triad/audio.wav` |
+| `3425af00db0d2ee6b9820082cc6f0fb84e0050e0b0685924bf0b2d4467844198` | 48101 | `audition/sounds/current/tr-808-triad/project.json` |
+| `2f9eac3b1372f953079d89abf0719b6c8060e328c4b956a4ef3dd4a9d88e7223` | 2566 | `audition/sounds/current/tr-808-triad/report.json` |
+| `10a306af7426ebb60f58dea9ea636b7c0a03ef784383814d4491ac54e5e7f9cb` | 140476 | `audition/sounds/current/tr-808-triad/samples/01-bd.wav` |
+| `1d9fab3caf98c19edb2954732af61e8127ebb75b728ba37b3e0a006fa013a4fd` | 20948 | `audition/sounds/current/tr-808-triad/samples/02-sd.wav` |
+| `b676d656f5c5d014422f13d5141294dcf3bc28f78935f5c7c790d72949fef769` | 56474 | `audition/sounds/current/tr-808-triad/samples/03-lt.wav` |
+| `43dd86c48b520e5a3a1cbeb34b99c1d7202fbfa72ce2949d89ac0b2b2b378b52` | 37274 | `audition/sounds/current/tr-808-triad/samples/04-mt.wav` |
+| `81aa2a94ce7c4de4c8133ac64379fe4552c58f4ef38a145490b41eda4563f751` | 30074 | `audition/sounds/current/tr-808-triad/samples/05-ht.wav` |
+| `473a677a495a7da8623d1fbb6724812d4f1df4a5971893cf2a71cb4458fd8440` | 1974 | `audition/sounds/current/tr-808-triad/samples/06-rs.wav` |
+| `5b96c82ab2876935cc56660b4031fc40a58aa77628679e945d659f6a2e3581ac` | 6796 | `audition/sounds/current/tr-808-triad/samples/07-ch.wav` |
+| `962b3d170d17ad902d4116c41ee3ec77356e74384240390d630d70a00783670f` | 79566 | `audition/sounds/current/tr-808-triad/samples/08-cp.wav` |
+| `97f936aaa817c440e86bb5e5a584ac494f1216097a7a2387438491df5d326b51` | 52452 | `audition/sounds/current/tr-808-triad/samples/09-cb.wav` |
+| `7c3432ffa5c27d3af676ae719701ded036844772b864c45016f840c6c1e42783` | 206838 | `audition/sounds/current/tr-808-triad/samples/10-cy.wav` |
+| `bd40ff9284dd52e70ae812fd20bd9062e251b6b8ee43eba9ea102c0a16a9cc4a` | 54854 | `audition/sounds/current/tr-808-triad/samples/11-oh.wav` |
+| `892c25c3ec05186a3a5306a14e8676fded5a38e4ee0430cb8d185048f0a6b470` | 49278 | `audition/sounds/current/tr-808-triad/samples/12-lc.wav` |
+| `ec16e4ff5fb3ecf79e6d455aa5edb3d305753d9e8fdcd7dcdbe0a02c9fab2605` | 27200 | `audition/sounds/current/tr-808-triad/samples/13-mc.wav` |
+| `1080488e0f298cb46245d157c690c5547fbd7889ad5fcffa2b19b286471e8a19` | 24296 | `audition/sounds/current/tr-808-triad/samples/14-hc.wav` |
+| `70f6701c4a0c148f6b351b590a1ff364e870590dbed6aa905343860db7110c63` | 5876 | `audition/sounds/current/tr-808-triad/samples/15-cl.wav` |
+| `71ae0ce4575e9793a9e4a5f23f0429bd70a8b5f8a12d41bb165f4df7acd34921` | 4564 | `audition/sounds/current/tr-808-triad/samples/16-ma.wav` |
+| `282f3672f5be11c404cc476a3044eb88da5848b2c9f6492aa262c8490522b8d6` | 743268 | `audition/sounds/current/tr-808/audio.wav` |
+| `4ba0ace4b32d0e826c65f989297aed77e1da2358ab295f603e17410338552251` | 30218 | `audition/sounds/current/tr-808/project.json` |
+| `43b527d5b8ada1f2b7eef3c4357f0055d7b2dbf38420a3fd990a01911cb44be6` | 1706 | `audition/sounds/current/tr-808/report.json` |
+| `10a306af7426ebb60f58dea9ea636b7c0a03ef784383814d4491ac54e5e7f9cb` | 140476 | `audition/sounds/current/tr-808/samples/01-bd.wav` |
+| `1d9fab3caf98c19edb2954732af61e8127ebb75b728ba37b3e0a006fa013a4fd` | 20948 | `audition/sounds/current/tr-808/samples/02-sd.wav` |
+| `b676d656f5c5d014422f13d5141294dcf3bc28f78935f5c7c790d72949fef769` | 56474 | `audition/sounds/current/tr-808/samples/03-lt.wav` |
+| `43dd86c48b520e5a3a1cbeb34b99c1d7202fbfa72ce2949d89ac0b2b2b378b52` | 37274 | `audition/sounds/current/tr-808/samples/04-mt.wav` |
+| `81aa2a94ce7c4de4c8133ac64379fe4552c58f4ef38a145490b41eda4563f751` | 30074 | `audition/sounds/current/tr-808/samples/05-ht.wav` |
+| `473a677a495a7da8623d1fbb6724812d4f1df4a5971893cf2a71cb4458fd8440` | 1974 | `audition/sounds/current/tr-808/samples/06-rs.wav` |
+| `5b96c82ab2876935cc56660b4031fc40a58aa77628679e945d659f6a2e3581ac` | 6796 | `audition/sounds/current/tr-808/samples/07-ch.wav` |
+| `962b3d170d17ad902d4116c41ee3ec77356e74384240390d630d70a00783670f` | 79566 | `audition/sounds/current/tr-808/samples/08-cp.wav` |
+| `97f936aaa817c440e86bb5e5a584ac494f1216097a7a2387438491df5d326b51` | 52452 | `audition/sounds/current/tr-808/samples/09-cb.wav` |
+| `7c3432ffa5c27d3af676ae719701ded036844772b864c45016f840c6c1e42783` | 206838 | `audition/sounds/current/tr-808/samples/10-cy.wav` |
+| `bd40ff9284dd52e70ae812fd20bd9062e251b6b8ee43eba9ea102c0a16a9cc4a` | 54854 | `audition/sounds/current/tr-808/samples/11-oh.wav` |
+| `892c25c3ec05186a3a5306a14e8676fded5a38e4ee0430cb8d185048f0a6b470` | 49278 | `audition/sounds/current/tr-808/samples/12-lc.wav` |
+| `ec16e4ff5fb3ecf79e6d455aa5edb3d305753d9e8fdcd7dcdbe0a02c9fab2605` | 27200 | `audition/sounds/current/tr-808/samples/13-mc.wav` |
+| `1080488e0f298cb46245d157c690c5547fbd7889ad5fcffa2b19b286471e8a19` | 24296 | `audition/sounds/current/tr-808/samples/14-hc.wav` |
+| `70f6701c4a0c148f6b351b590a1ff364e870590dbed6aa905343860db7110c63` | 5876 | `audition/sounds/current/tr-808/samples/15-cl.wav` |
+| `71ae0ce4575e9793a9e4a5f23f0429bd70a8b5f8a12d41bb165f4df7acd34921` | 4564 | `audition/sounds/current/tr-808/samples/16-ma.wav` |
+| `990deea08f011cccd33fd1647020d8b8ad75ae4380634c93fda14c4dfa85665c` | 743268 | `audition/sounds/current/tr-909-seventh/audio.wav` |
+| `cb74ff58fa504dd465f6c857509b05694ed9d7096ac23b5beb4885785297c56c` | 40270 | `audition/sounds/current/tr-909-seventh/project.json` |
+| `6fa5dd26ca315ecd2bf447150fa932bc532e0fa57bf368e4cfa9c6ea7cdce7f6` | 2564 | `audition/sounds/current/tr-909-seventh/report.json` |
+| `21a35f49bdacb6d9c4ad2e3ec17994f23b573afd7d6dac2c6d104531e1d58079` | 40886 | `audition/sounds/current/tr-909-seventh/samples/01-bd.wav` |
+| `16103ce2580d61f13379276ae36d18e56d9d09ad2baafb048eb562388695ab1e` | 27734 | `audition/sounds/current/tr-909-seventh/samples/02-sd.wav` |
+| `a754dafc5b528bd5ce3bb8e2c54c0e2c411a89d5ffce027e30bb859a3f2be8ee` | 51964 | `audition/sounds/current/tr-909-seventh/samples/03-lt.wav` |
+| `5078bd9bf9e8f64bf4d4f5a22ae92d8158453c9395f852d5c8aa024d758e964a` | 41532 | `audition/sounds/current/tr-909-seventh/samples/04-mt.wav` |
+| `568ce3ea7568805b83e218ad4d52ea01ef3d0ef4a76eae3dd7f1b634b3650d1e` | 33904 | `audition/sounds/current/tr-909-seventh/samples/05-ht.wav` |
+| `24c072c86e3fa032367158da4993ac520720c09329c592bea3067c5c1891e0f2` | 8030 | `audition/sounds/current/tr-909-seventh/samples/06-rs.wav` |
+| `764cb6484ecb2a83fab73b4b94997296b1ff45bf0ab959a059912615f1d22f6f` | 10194 | `audition/sounds/current/tr-909-seventh/samples/07-ch.wav` |
+| `03984766efcf44406861094c882ea856d7e2895ee2ccb11f1b8257ed801a7287` | 44966 | `audition/sounds/current/tr-909-seventh/samples/08-cp.wav` |
+| `714fb71b16119babdfaaf1857cc7a69c4cd0638e7b45dc2763a5752036edec3c` | 165962 | `audition/sounds/current/tr-909-seventh/samples/09-cr.wav` |
+| `37a3b491478af489192865e31f64520866d7502391f0f8f7db53a261b48b2964` | 178130 | `audition/sounds/current/tr-909-seventh/samples/10-rd.wav` |
+| `ba32c3dea585c6f59a5502b61ce76c0afb021c77dc77ed78fb853f61bbb1e536` | 52182 | `audition/sounds/current/tr-909-seventh/samples/11-oh.wav` |
+| `71f2b5dc395fbe1ea2d492fbe9f1bad21b839a22d5f91dd7b777d6d815af3b20` | 743268 | `audition/sounds/current/tr-909-synth-seventh/audio.wav` |
+| `6f7aedeb149dcd99250bc3018b9ec6c179ed91618ea51b1ef0e217d1442ac750` | 104966 | `audition/sounds/current/tr-909-synth-seventh/project.json` |
+| `316b811f2e5b433bb6ebf1f85d3f959d037dfa5f87587f8d3ba5c174ea416a58` | 2555 | `audition/sounds/current/tr-909-synth-seventh/report.json` |
+| `0b4283b626ad8ac6e0fc3070017bbb5c82a4d840ab1141d3118bf12455153a59` | 743268 | `audition/sounds/current/tr-909-synth-triad/audio.wav` |
+| `7478d9b8f0dbc9f16c58a4975d972f643b85dd4ebd3c7069fef1dc2af18ebdc9` | 104472 | `audition/sounds/current/tr-909-synth-triad/project.json` |
+| `d77d46bc0562f6ee3d3987fcd52ba0be6ba7c06850164c29012f49ef3bb1b9eb` | 2564 | `audition/sounds/current/tr-909-synth-triad/report.json` |
+| `5bc0228b80ed3ff8f7758e5084a0a81f1a55f9c5f1772f0613bf624b8f57fba0` | 743268 | `audition/sounds/current/tr-909-synth/audio.wav` |
+| `e84d8efc7295a12273f8442affc61bf591e147f87e8c1e8b70edcff516fb3cec` | 86589 | `audition/sounds/current/tr-909-synth/project.json` |
+| `34cf731d27f8a79c08f7f0bd8920b2586af03093fbbf227b431798560d22d6e2` | 1708 | `audition/sounds/current/tr-909-synth/report.json` |
+| `591460ac2ed3939538f4c8bd480a1cc386bb5f91e2c36f867f5072a3394b3c21` | 743268 | `audition/sounds/current/tr-909-triad/audio.wav` |
+| `23c89e05cb3622b0dbed66e5c2e1afb4564ad74bf6e74dd58c803123bc20cd56` | 39776 | `audition/sounds/current/tr-909-triad/project.json` |
+| `e7d9c1e292c3d8e77515d1bbdac45d5bd17dc18cdc1f4bca4a4d742c7e1dc301` | 2565 | `audition/sounds/current/tr-909-triad/report.json` |
+| `21a35f49bdacb6d9c4ad2e3ec17994f23b573afd7d6dac2c6d104531e1d58079` | 40886 | `audition/sounds/current/tr-909-triad/samples/01-bd.wav` |
+| `16103ce2580d61f13379276ae36d18e56d9d09ad2baafb048eb562388695ab1e` | 27734 | `audition/sounds/current/tr-909-triad/samples/02-sd.wav` |
+| `a754dafc5b528bd5ce3bb8e2c54c0e2c411a89d5ffce027e30bb859a3f2be8ee` | 51964 | `audition/sounds/current/tr-909-triad/samples/03-lt.wav` |
+| `5078bd9bf9e8f64bf4d4f5a22ae92d8158453c9395f852d5c8aa024d758e964a` | 41532 | `audition/sounds/current/tr-909-triad/samples/04-mt.wav` |
+| `568ce3ea7568805b83e218ad4d52ea01ef3d0ef4a76eae3dd7f1b634b3650d1e` | 33904 | `audition/sounds/current/tr-909-triad/samples/05-ht.wav` |
+| `24c072c86e3fa032367158da4993ac520720c09329c592bea3067c5c1891e0f2` | 8030 | `audition/sounds/current/tr-909-triad/samples/06-rs.wav` |
+| `764cb6484ecb2a83fab73b4b94997296b1ff45bf0ab959a059912615f1d22f6f` | 10194 | `audition/sounds/current/tr-909-triad/samples/07-ch.wav` |
+| `03984766efcf44406861094c882ea856d7e2895ee2ccb11f1b8257ed801a7287` | 44966 | `audition/sounds/current/tr-909-triad/samples/08-cp.wav` |
+| `714fb71b16119babdfaaf1857cc7a69c4cd0638e7b45dc2763a5752036edec3c` | 165962 | `audition/sounds/current/tr-909-triad/samples/09-cr.wav` |
+| `37a3b491478af489192865e31f64520866d7502391f0f8f7db53a261b48b2964` | 178130 | `audition/sounds/current/tr-909-triad/samples/10-rd.wav` |
+| `ba32c3dea585c6f59a5502b61ce76c0afb021c77dc77ed78fb853f61bbb1e536` | 52182 | `audition/sounds/current/tr-909-triad/samples/11-oh.wav` |
+| `68a6b12214f971db46590d23281136d928882b6e10fb39d45e782cd482d9f648` | 743268 | `audition/sounds/current/tr-909/audio.wav` |
+| `25b4aa3a70e49285c529d883e24714ebb4236a547b1303f1a3ac7aabf4958e00` | 21893 | `audition/sounds/current/tr-909/project.json` |
+| `33b90d9bb3a145953a3309d8a86f3972c574acd902d371e83d786ef7f73ed3ee` | 1702 | `audition/sounds/current/tr-909/report.json` |
+| `21a35f49bdacb6d9c4ad2e3ec17994f23b573afd7d6dac2c6d104531e1d58079` | 40886 | `audition/sounds/current/tr-909/samples/01-bd.wav` |
+| `16103ce2580d61f13379276ae36d18e56d9d09ad2baafb048eb562388695ab1e` | 27734 | `audition/sounds/current/tr-909/samples/02-sd.wav` |
+| `a754dafc5b528bd5ce3bb8e2c54c0e2c411a89d5ffce027e30bb859a3f2be8ee` | 51964 | `audition/sounds/current/tr-909/samples/03-lt.wav` |
+| `5078bd9bf9e8f64bf4d4f5a22ae92d8158453c9395f852d5c8aa024d758e964a` | 41532 | `audition/sounds/current/tr-909/samples/04-mt.wav` |
+| `568ce3ea7568805b83e218ad4d52ea01ef3d0ef4a76eae3dd7f1b634b3650d1e` | 33904 | `audition/sounds/current/tr-909/samples/05-ht.wav` |
+| `24c072c86e3fa032367158da4993ac520720c09329c592bea3067c5c1891e0f2` | 8030 | `audition/sounds/current/tr-909/samples/06-rs.wav` |
+| `764cb6484ecb2a83fab73b4b94997296b1ff45bf0ab959a059912615f1d22f6f` | 10194 | `audition/sounds/current/tr-909/samples/07-ch.wav` |
+| `03984766efcf44406861094c882ea856d7e2895ee2ccb11f1b8257ed801a7287` | 44966 | `audition/sounds/current/tr-909/samples/08-cp.wav` |
+| `714fb71b16119babdfaaf1857cc7a69c4cd0638e7b45dc2763a5752036edec3c` | 165962 | `audition/sounds/current/tr-909/samples/09-cr.wav` |
+| `37a3b491478af489192865e31f64520866d7502391f0f8f7db53a261b48b2964` | 178130 | `audition/sounds/current/tr-909/samples/10-rd.wav` |
+| `ba32c3dea585c6f59a5502b61ce76c0afb021c77dc77ed78fb853f61bbb1e536` | 52182 | `audition/sounds/current/tr-909/samples/11-oh.wav` |
+| `af607eb952e2f44abf3f0951017ffff3fde9dd80cfbf8ff3b42d576333e3f759` | 743268 | `audition/sounds/current/warm-pad/audio.wav` |
+| `364296b223ce250b366a95658cd6e5b9506f4b46f741e0f7bd093d48dab97f31` | 10881 | `audition/sounds/current/warm-pad/project.json` |
+| `22ec3540de0d699643b7e3ceb0dd17f878992a32ea55029da3c7b2ac146227a6` | 1704 | `audition/sounds/current/warm-pad/report.json` |
+| `28d27b4f2712121db32621b6cec86b13e458bc4df92ec5344223d191470423f2` | 3176 | `audition/sounds/review.md` |
+| `bff874abda8d5643df7d137f7755baafb617a743947b89eeafb4d9c4b8f3952f` | 34138 | `kits-a/edm-kit/audio/01-bd.wav` |
+| `aa804dd2a1aedcf753d684cba944627306c2732ebabc6b9cdf799b9ce9ce2254` | 29644 | `kits-a/edm-kit/audio/02-sd.wav` |
+| `07435ffb2a80aa4fda25d7d204935ae7d2f2c86bd809e6bfafc141da5d074ddb` | 32948 | `kits-a/edm-kit/audio/03-lt.wav` |
+| `82b1f829c75e45dad28d4bbddd605ebc21e83fac8a82031630c99b6d171a0436` | 24710 | `kits-a/edm-kit/audio/04-mt.wav` |
+| `fb87c722da3bca01e5f68accd84f7aa4067c4bf4e91039eff687369affd6bf50` | 19988 | `kits-a/edm-kit/audio/05-ht.wav` |
+| `1f05451a8fb32388f8fb2515940bec1372139d3b815cba5fca02b9499e094c73` | 2882 | `kits-a/edm-kit/audio/06-rs.wav` |
+| `3975692b32adc5d0ab498988c7bb85d5b6a3cc17fa00ce6d15a14dbfba93b42d` | 6826 | `kits-a/edm-kit/audio/07-ch.wav` |
+| `0f4ac1dee7a9cc3dfb831030b9edca5850d2fb32c7ffe54a00ddf3014773a272` | 32048 | `kits-a/edm-kit/audio/08-cp.wav` |
+| `817e31b943964b5d846631fcb5f6234681ca91e5a364d63fb462419ab6386b50` | 138262 | `kits-a/edm-kit/audio/09-cr.wav` |
+| `8a7e25b3d0aea5289f9ed00f855ad17a885a0152558c8e058b56c2e8cd860a84` | 95694 | `kits-a/edm-kit/audio/10-rd.wav` |
+| `e263b7d2ab91a36844bb11181b9325cebf8b168981f194f6df832b1b759a2824` | 30538 | `kits-a/edm-kit/audio/11-oh.wav` |
+| `689ac6e793559d51770d2d22382072c04b58537c5fb24e514ad6a29df7821f02` | 15955 | `kits-a/edm-kit/kit.json` |
+| `e440a4c0b7d03020048c7816e57f4e3c1867da68c4aaa2b22c419ae631eb07a1` | 75217 | `kits-a/edm-kit/synth.json` |
+| `77545a63917a0a4bb44d94f8d71d3808cd201b2b81334cd007f443d90403def6` | 7175 | `kits-a/edm-kit/voices/edm-kit-bd.json` |
+| `4bd09ce6158fe095fd5127aedbb61f1e39044d8a5abf721b361afe3612aa8bea` | 7015 | `kits-a/edm-kit/voices/edm-kit-ch.json` |
+| `493e9ddec202f328f2565b982c48ff613e21b8ed3f61d394b599117fcff74969` | 6110 | `kits-a/edm-kit/voices/edm-kit-cp.json` |
+| `884e32b584fc4b8034d36939d4106f9196adff0ef496e939bf674b3c86d27560` | 8439 | `kits-a/edm-kit/voices/edm-kit-cr.json` |
+| `68cfa03724ef660a9f1a96326741d4fdfdd9c4a20ebf5055c812f6db3f911f6a` | 6000 | `kits-a/edm-kit/voices/edm-kit-ht.json` |
+| `018ac0017e39c7bf2d648498300bea102b62fff7522179c3471beb5ddc4de0b8` | 5998 | `kits-a/edm-kit/voices/edm-kit-lt.json` |
+| `6404d3765c2adbac4167d191eeca107017f032989aebef6e90c0317419d1c7d1` | 6000 | `kits-a/edm-kit/voices/edm-kit-mt.json` |
+| `5f301e1dddb80567090c668fd24482ced3b3e803e48ec69e51605c979327095b` | 8954 | `kits-a/edm-kit/voices/edm-kit-oh.json` |
+| `2da4ca68bfe72eea4eef3b3c17d0b266f6fb36ebde165bdfcf3c536cb2e04cbe` | 8243 | `kits-a/edm-kit/voices/edm-kit-rd.json` |
+| `4b015fda1409fe04ad277b7a6070ed9b720b85ce828c40e5ced0e0d08d3b0f3a` | 6359 | `kits-a/edm-kit/voices/edm-kit-rs.json` |
+| `e72f4a789f9b142aca810c84b5a04bbc24e5858fbbccf73acab38653361709d9` | 7489 | `kits-a/edm-kit/voices/edm-kit-sd.json` |
+| `10a306af7426ebb60f58dea9ea636b7c0a03ef784383814d4491ac54e5e7f9cb` | 140476 | `kits-a/tr-808/audio/01-bd.wav` |
+| `1d9fab3caf98c19edb2954732af61e8127ebb75b728ba37b3e0a006fa013a4fd` | 20948 | `kits-a/tr-808/audio/02-sd.wav` |
+| `b676d656f5c5d014422f13d5141294dcf3bc28f78935f5c7c790d72949fef769` | 56474 | `kits-a/tr-808/audio/03-lt.wav` |
+| `43dd86c48b520e5a3a1cbeb34b99c1d7202fbfa72ce2949d89ac0b2b2b378b52` | 37274 | `kits-a/tr-808/audio/04-mt.wav` |
+| `81aa2a94ce7c4de4c8133ac64379fe4552c58f4ef38a145490b41eda4563f751` | 30074 | `kits-a/tr-808/audio/05-ht.wav` |
+| `473a677a495a7da8623d1fbb6724812d4f1df4a5971893cf2a71cb4458fd8440` | 1974 | `kits-a/tr-808/audio/06-rs.wav` |
+| `5b96c82ab2876935cc56660b4031fc40a58aa77628679e945d659f6a2e3581ac` | 6796 | `kits-a/tr-808/audio/07-ch.wav` |
+| `962b3d170d17ad902d4116c41ee3ec77356e74384240390d630d70a00783670f` | 79566 | `kits-a/tr-808/audio/08-cp.wav` |
+| `97f936aaa817c440e86bb5e5a584ac494f1216097a7a2387438491df5d326b51` | 52452 | `kits-a/tr-808/audio/09-cb.wav` |
+| `7c3432ffa5c27d3af676ae719701ded036844772b864c45016f840c6c1e42783` | 206838 | `kits-a/tr-808/audio/10-cy.wav` |
+| `bd40ff9284dd52e70ae812fd20bd9062e251b6b8ee43eba9ea102c0a16a9cc4a` | 54854 | `kits-a/tr-808/audio/11-oh.wav` |
+| `892c25c3ec05186a3a5306a14e8676fded5a38e4ee0430cb8d185048f0a6b470` | 49278 | `kits-a/tr-808/audio/12-lc.wav` |
+| `ec16e4ff5fb3ecf79e6d455aa5edb3d305753d9e8fdcd7dcdbe0a02c9fab2605` | 27200 | `kits-a/tr-808/audio/13-mc.wav` |
+| `1080488e0f298cb46245d157c690c5547fbd7889ad5fcffa2b19b286471e8a19` | 24296 | `kits-a/tr-808/audio/14-hc.wav` |
+| `70f6701c4a0c148f6b351b590a1ff364e870590dbed6aa905343860db7110c63` | 5876 | `kits-a/tr-808/audio/15-cl.wav` |
+| `71ae0ce4575e9793a9e4a5f23f0429bd70a8b5f8a12d41bb165f4df7acd34921` | 4564 | `kits-a/tr-808/audio/16-ma.wav` |
+| `51c235b8182d7118f432cfa477e52165fafc85f8f5f80bb3e7f1c5887c59ec68` | 23078 | `kits-a/tr-808/kit.json` |
+| `4d42d703143896663f223e45173d56a796b9c3bf594c33728cc0cf619d929302` | 86153 | `kits-a/tr-808/synth.json` |
+| `6c87907cc4fa4cc61a7b438e8dab09f604ac077dc687f9a6fd3986a744f9091a` | 6265 | `kits-a/tr-808/voices/tr-808-bd.json` |
+| `3f90432aeb6e3374f246e3937fabe5d0a8f7dcc3304510bbc95feef2ee9fe312` | 6167 | `kits-a/tr-808/voices/tr-808-cb.json` |
+| `afa5dafc77150775d448e13f6c4ce105520d56ffe36544c15d395cde1874e91e` | 7598 | `kits-a/tr-808/voices/tr-808-ch.json` |
+| `1d8736b73b7f8eb8de75dece96e4b6503379ca3d9074bb2653acb2bb4eb6d2b8` | 3408 | `kits-a/tr-808/voices/tr-808-cl.json` |
+| `dff7d53fc7d46957f007e29e8a23bb96ec537385c560a3d06bef2073c9d3825e` | 5920 | `kits-a/tr-808/voices/tr-808-cp.json` |
+| `639cd14a8b92faa8a4515f716226456ee6796b8f80da670504b446195884eb2f` | 9954 | `kits-a/tr-808/voices/tr-808-cy.json` |
+| `6fd41bdc97cc735ed19d378f7aae444edc85479eeb1af4bb854915ee6d2d3b76` | 4071 | `kits-a/tr-808/voices/tr-808-hc.json` |
+| `2014851cb68c32a256bd692f1da7d3ceab5e5c4633606df4cdf7cf4d71685e77` | 5075 | `kits-a/tr-808/voices/tr-808-ht.json` |
+| `80d5d92bb1073c9ceaab2db9aaa08e62e309193473ec513288cdc3cf7577e6f0` | 4072 | `kits-a/tr-808/voices/tr-808-lc.json` |
+| `1a6f7214c060a598a0240fc630798fb43df2f8b720e726954d7f448b74f253f7` | 5073 | `kits-a/tr-808/voices/tr-808-lt.json` |
+| `0592041e3e04320965bed44d8887224e77fbfbf2dd06a62489bf1867304ae836` | 3206 | `kits-a/tr-808/voices/tr-808-ma.json` |
+| `6235da4e7038c4fe53a2ca4c544f76bef5f07d4fe31540a9965ef8ee167b3219` | 4072 | `kits-a/tr-808/voices/tr-808-mc.json` |
+| `c8043e9dbc9fed15009b2cd30f779f253c52fa914b6543c41a84fda2b30be3dd` | 5075 | `kits-a/tr-808/voices/tr-808-mt.json` |
+| `a7ec27a9fd83bd228512569a35a9312fd86c463bf06132620694c2b001123e8e` | 8129 | `kits-a/tr-808/voices/tr-808-oh.json` |
+| `08edc211384101b5eb1b0e8bd0ff63dde1deadaa8063c1577f69a57279738dfc` | 5162 | `kits-a/tr-808/voices/tr-808-rs.json` |
+| `0a635933c668534bd7b9572015c99edd6b9a8b911ca2686332b96c2c3504f43a` | 6512 | `kits-a/tr-808/voices/tr-808-sd.json` |
+| `21a35f49bdacb6d9c4ad2e3ec17994f23b573afd7d6dac2c6d104531e1d58079` | 40886 | `kits-a/tr-909/audio/01-bd.wav` |
+| `16103ce2580d61f13379276ae36d18e56d9d09ad2baafb048eb562388695ab1e` | 27734 | `kits-a/tr-909/audio/02-sd.wav` |
+| `a754dafc5b528bd5ce3bb8e2c54c0e2c411a89d5ffce027e30bb859a3f2be8ee` | 51964 | `kits-a/tr-909/audio/03-lt.wav` |
+| `5078bd9bf9e8f64bf4d4f5a22ae92d8158453c9395f852d5c8aa024d758e964a` | 41532 | `kits-a/tr-909/audio/04-mt.wav` |
+| `568ce3ea7568805b83e218ad4d52ea01ef3d0ef4a76eae3dd7f1b634b3650d1e` | 33904 | `kits-a/tr-909/audio/05-ht.wav` |
+| `24c072c86e3fa032367158da4993ac520720c09329c592bea3067c5c1891e0f2` | 8030 | `kits-a/tr-909/audio/06-rs.wav` |
+| `764cb6484ecb2a83fab73b4b94997296b1ff45bf0ab959a059912615f1d22f6f` | 10194 | `kits-a/tr-909/audio/07-ch.wav` |
+| `03984766efcf44406861094c882ea856d7e2895ee2ccb11f1b8257ed801a7287` | 44966 | `kits-a/tr-909/audio/08-cp.wav` |
+| `714fb71b16119babdfaaf1857cc7a69c4cd0638e7b45dc2763a5752036edec3c` | 165962 | `kits-a/tr-909/audio/09-cr.wav` |
+| `37a3b491478af489192865e31f64520866d7502391f0f8f7db53a261b48b2964` | 178130 | `kits-a/tr-909/audio/10-rd.wav` |
+| `ba32c3dea585c6f59a5502b61ce76c0afb021c77dc77ed78fb853f61bbb1e536` | 52182 | `kits-a/tr-909/audio/11-oh.wav` |
+| `2ab76228f30844f2aff43c635f37164f5708ea97fc6845ac149a1efc168cd415` | 15953 | `kits-a/tr-909/kit.json` |
+| `101f5ba5077b273eba7aa28391ef287620d7f1824586d77e245ea2e6be1ef6b1` | 71813 | `kits-a/tr-909/synth.json` |
+| `d6826acfa1db0ae644871b18ca0a50094f9073d53933c0a0e429be9df1f8cd47` | 5795 | `kits-a/tr-909/voices/tr-909-bd.json` |
+| `b138429294566bb2ed95b3fc8c93b9a6cc4f19764571211a5aa994b4aa35f4a9` | 6867 | `kits-a/tr-909/voices/tr-909-ch.json` |
+| `b764d096b3b65f3b76b917ace922780e3a668c6ff5ee58caf7e4291f28269db6` | 5902 | `kits-a/tr-909/voices/tr-909-cp.json` |
+| `638253a398196914dde67f19a5bffbb0b7ef4f47a3ddb7a372db34c01608acc4` | 8552 | `kits-a/tr-909/voices/tr-909-cr.json` |
+| `f988c5a7cb1635cb2168485472459692ca5dfc5d5c380c6f3e5c0f2b02e538bc` | 6529 | `kits-a/tr-909/voices/tr-909-ht.json` |
+| `5144c37f4b5d67194496a6e8a60a571425be7560446a2e08abf525e4511b3101` | 6528 | `kits-a/tr-909/voices/tr-909-lt.json` |
+| `60949ea28d2bf9d058e9878785f804ac0bdf1f7e2bab295f2bf70edb09880757` | 6529 | `kits-a/tr-909/voices/tr-909-mt.json` |
+| `e0ce0d56a983e7082250b46100fcc5c9b75c1f686ee84c0b3fd24cdb483ee060` | 6868 | `kits-a/tr-909/voices/tr-909-oh.json` |
+| `ddc931f38bb2d1cc28760eaa11f6f3001ff338304f1f6520b70928e4f51221e3` | 8352 | `kits-a/tr-909/voices/tr-909-rd.json` |
+| `586a48f5a3f04d70eb8802fd374520ff26c15bf30ca74fb6b611d28dafe1ee48` | 5661 | `kits-a/tr-909/voices/tr-909-rs.json` |
+| `00be2c1a07120ed4f14d801a6eb4b778d783e7bf113ad426439ff7f4d0a7bede` | 6727 | `kits-a/tr-909/voices/tr-909-sd.json` |
+| `bff874abda8d5643df7d137f7755baafb617a743947b89eeafb4d9c4b8f3952f` | 34138 | `kits-b/edm-kit/audio/01-bd.wav` |
+| `aa804dd2a1aedcf753d684cba944627306c2732ebabc6b9cdf799b9ce9ce2254` | 29644 | `kits-b/edm-kit/audio/02-sd.wav` |
+| `07435ffb2a80aa4fda25d7d204935ae7d2f2c86bd809e6bfafc141da5d074ddb` | 32948 | `kits-b/edm-kit/audio/03-lt.wav` |
+| `82b1f829c75e45dad28d4bbddd605ebc21e83fac8a82031630c99b6d171a0436` | 24710 | `kits-b/edm-kit/audio/04-mt.wav` |
+| `fb87c722da3bca01e5f68accd84f7aa4067c4bf4e91039eff687369affd6bf50` | 19988 | `kits-b/edm-kit/audio/05-ht.wav` |
+| `1f05451a8fb32388f8fb2515940bec1372139d3b815cba5fca02b9499e094c73` | 2882 | `kits-b/edm-kit/audio/06-rs.wav` |
+| `3975692b32adc5d0ab498988c7bb85d5b6a3cc17fa00ce6d15a14dbfba93b42d` | 6826 | `kits-b/edm-kit/audio/07-ch.wav` |
+| `0f4ac1dee7a9cc3dfb831030b9edca5850d2fb32c7ffe54a00ddf3014773a272` | 32048 | `kits-b/edm-kit/audio/08-cp.wav` |
+| `817e31b943964b5d846631fcb5f6234681ca91e5a364d63fb462419ab6386b50` | 138262 | `kits-b/edm-kit/audio/09-cr.wav` |
+| `8a7e25b3d0aea5289f9ed00f855ad17a885a0152558c8e058b56c2e8cd860a84` | 95694 | `kits-b/edm-kit/audio/10-rd.wav` |
+| `e263b7d2ab91a36844bb11181b9325cebf8b168981f194f6df832b1b759a2824` | 30538 | `kits-b/edm-kit/audio/11-oh.wav` |
+| `689ac6e793559d51770d2d22382072c04b58537c5fb24e514ad6a29df7821f02` | 15955 | `kits-b/edm-kit/kit.json` |
+| `e440a4c0b7d03020048c7816e57f4e3c1867da68c4aaa2b22c419ae631eb07a1` | 75217 | `kits-b/edm-kit/synth.json` |
+| `77545a63917a0a4bb44d94f8d71d3808cd201b2b81334cd007f443d90403def6` | 7175 | `kits-b/edm-kit/voices/edm-kit-bd.json` |
+| `4bd09ce6158fe095fd5127aedbb61f1e39044d8a5abf721b361afe3612aa8bea` | 7015 | `kits-b/edm-kit/voices/edm-kit-ch.json` |
+| `493e9ddec202f328f2565b982c48ff613e21b8ed3f61d394b599117fcff74969` | 6110 | `kits-b/edm-kit/voices/edm-kit-cp.json` |
+| `884e32b584fc4b8034d36939d4106f9196adff0ef496e939bf674b3c86d27560` | 8439 | `kits-b/edm-kit/voices/edm-kit-cr.json` |
+| `68cfa03724ef660a9f1a96326741d4fdfdd9c4a20ebf5055c812f6db3f911f6a` | 6000 | `kits-b/edm-kit/voices/edm-kit-ht.json` |
+| `018ac0017e39c7bf2d648498300bea102b62fff7522179c3471beb5ddc4de0b8` | 5998 | `kits-b/edm-kit/voices/edm-kit-lt.json` |
+| `6404d3765c2adbac4167d191eeca107017f032989aebef6e90c0317419d1c7d1` | 6000 | `kits-b/edm-kit/voices/edm-kit-mt.json` |
+| `5f301e1dddb80567090c668fd24482ced3b3e803e48ec69e51605c979327095b` | 8954 | `kits-b/edm-kit/voices/edm-kit-oh.json` |
+| `2da4ca68bfe72eea4eef3b3c17d0b266f6fb36ebde165bdfcf3c536cb2e04cbe` | 8243 | `kits-b/edm-kit/voices/edm-kit-rd.json` |
+| `4b015fda1409fe04ad277b7a6070ed9b720b85ce828c40e5ced0e0d08d3b0f3a` | 6359 | `kits-b/edm-kit/voices/edm-kit-rs.json` |
+| `e72f4a789f9b142aca810c84b5a04bbc24e5858fbbccf73acab38653361709d9` | 7489 | `kits-b/edm-kit/voices/edm-kit-sd.json` |
+| `10a306af7426ebb60f58dea9ea636b7c0a03ef784383814d4491ac54e5e7f9cb` | 140476 | `kits-b/tr-808/audio/01-bd.wav` |
+| `1d9fab3caf98c19edb2954732af61e8127ebb75b728ba37b3e0a006fa013a4fd` | 20948 | `kits-b/tr-808/audio/02-sd.wav` |
+| `b676d656f5c5d014422f13d5141294dcf3bc28f78935f5c7c790d72949fef769` | 56474 | `kits-b/tr-808/audio/03-lt.wav` |
+| `43dd86c48b520e5a3a1cbeb34b99c1d7202fbfa72ce2949d89ac0b2b2b378b52` | 37274 | `kits-b/tr-808/audio/04-mt.wav` |
+| `81aa2a94ce7c4de4c8133ac64379fe4552c58f4ef38a145490b41eda4563f751` | 30074 | `kits-b/tr-808/audio/05-ht.wav` |
+| `473a677a495a7da8623d1fbb6724812d4f1df4a5971893cf2a71cb4458fd8440` | 1974 | `kits-b/tr-808/audio/06-rs.wav` |
+| `5b96c82ab2876935cc56660b4031fc40a58aa77628679e945d659f6a2e3581ac` | 6796 | `kits-b/tr-808/audio/07-ch.wav` |
+| `962b3d170d17ad902d4116c41ee3ec77356e74384240390d630d70a00783670f` | 79566 | `kits-b/tr-808/audio/08-cp.wav` |
+| `97f936aaa817c440e86bb5e5a584ac494f1216097a7a2387438491df5d326b51` | 52452 | `kits-b/tr-808/audio/09-cb.wav` |
+| `7c3432ffa5c27d3af676ae719701ded036844772b864c45016f840c6c1e42783` | 206838 | `kits-b/tr-808/audio/10-cy.wav` |
+| `bd40ff9284dd52e70ae812fd20bd9062e251b6b8ee43eba9ea102c0a16a9cc4a` | 54854 | `kits-b/tr-808/audio/11-oh.wav` |
+| `892c25c3ec05186a3a5306a14e8676fded5a38e4ee0430cb8d185048f0a6b470` | 49278 | `kits-b/tr-808/audio/12-lc.wav` |
+| `ec16e4ff5fb3ecf79e6d455aa5edb3d305753d9e8fdcd7dcdbe0a02c9fab2605` | 27200 | `kits-b/tr-808/audio/13-mc.wav` |
+| `1080488e0f298cb46245d157c690c5547fbd7889ad5fcffa2b19b286471e8a19` | 24296 | `kits-b/tr-808/audio/14-hc.wav` |
+| `70f6701c4a0c148f6b351b590a1ff364e870590dbed6aa905343860db7110c63` | 5876 | `kits-b/tr-808/audio/15-cl.wav` |
+| `71ae0ce4575e9793a9e4a5f23f0429bd70a8b5f8a12d41bb165f4df7acd34921` | 4564 | `kits-b/tr-808/audio/16-ma.wav` |
+| `51c235b8182d7118f432cfa477e52165fafc85f8f5f80bb3e7f1c5887c59ec68` | 23078 | `kits-b/tr-808/kit.json` |
+| `4d42d703143896663f223e45173d56a796b9c3bf594c33728cc0cf619d929302` | 86153 | `kits-b/tr-808/synth.json` |
+| `6c87907cc4fa4cc61a7b438e8dab09f604ac077dc687f9a6fd3986a744f9091a` | 6265 | `kits-b/tr-808/voices/tr-808-bd.json` |
+| `3f90432aeb6e3374f246e3937fabe5d0a8f7dcc3304510bbc95feef2ee9fe312` | 6167 | `kits-b/tr-808/voices/tr-808-cb.json` |
+| `afa5dafc77150775d448e13f6c4ce105520d56ffe36544c15d395cde1874e91e` | 7598 | `kits-b/tr-808/voices/tr-808-ch.json` |
+| `1d8736b73b7f8eb8de75dece96e4b6503379ca3d9074bb2653acb2bb4eb6d2b8` | 3408 | `kits-b/tr-808/voices/tr-808-cl.json` |
+| `dff7d53fc7d46957f007e29e8a23bb96ec537385c560a3d06bef2073c9d3825e` | 5920 | `kits-b/tr-808/voices/tr-808-cp.json` |
+| `639cd14a8b92faa8a4515f716226456ee6796b8f80da670504b446195884eb2f` | 9954 | `kits-b/tr-808/voices/tr-808-cy.json` |
+| `6fd41bdc97cc735ed19d378f7aae444edc85479eeb1af4bb854915ee6d2d3b76` | 4071 | `kits-b/tr-808/voices/tr-808-hc.json` |
+| `2014851cb68c32a256bd692f1da7d3ceab5e5c4633606df4cdf7cf4d71685e77` | 5075 | `kits-b/tr-808/voices/tr-808-ht.json` |
+| `80d5d92bb1073c9ceaab2db9aaa08e62e309193473ec513288cdc3cf7577e6f0` | 4072 | `kits-b/tr-808/voices/tr-808-lc.json` |
+| `1a6f7214c060a598a0240fc630798fb43df2f8b720e726954d7f448b74f253f7` | 5073 | `kits-b/tr-808/voices/tr-808-lt.json` |
+| `0592041e3e04320965bed44d8887224e77fbfbf2dd06a62489bf1867304ae836` | 3206 | `kits-b/tr-808/voices/tr-808-ma.json` |
+| `6235da4e7038c4fe53a2ca4c544f76bef5f07d4fe31540a9965ef8ee167b3219` | 4072 | `kits-b/tr-808/voices/tr-808-mc.json` |
+| `c8043e9dbc9fed15009b2cd30f779f253c52fa914b6543c41a84fda2b30be3dd` | 5075 | `kits-b/tr-808/voices/tr-808-mt.json` |
+| `a7ec27a9fd83bd228512569a35a9312fd86c463bf06132620694c2b001123e8e` | 8129 | `kits-b/tr-808/voices/tr-808-oh.json` |
+| `08edc211384101b5eb1b0e8bd0ff63dde1deadaa8063c1577f69a57279738dfc` | 5162 | `kits-b/tr-808/voices/tr-808-rs.json` |
+| `0a635933c668534bd7b9572015c99edd6b9a8b911ca2686332b96c2c3504f43a` | 6512 | `kits-b/tr-808/voices/tr-808-sd.json` |
+| `21a35f49bdacb6d9c4ad2e3ec17994f23b573afd7d6dac2c6d104531e1d58079` | 40886 | `kits-b/tr-909/audio/01-bd.wav` |
+| `16103ce2580d61f13379276ae36d18e56d9d09ad2baafb048eb562388695ab1e` | 27734 | `kits-b/tr-909/audio/02-sd.wav` |
+| `a754dafc5b528bd5ce3bb8e2c54c0e2c411a89d5ffce027e30bb859a3f2be8ee` | 51964 | `kits-b/tr-909/audio/03-lt.wav` |
+| `5078bd9bf9e8f64bf4d4f5a22ae92d8158453c9395f852d5c8aa024d758e964a` | 41532 | `kits-b/tr-909/audio/04-mt.wav` |
+| `568ce3ea7568805b83e218ad4d52ea01ef3d0ef4a76eae3dd7f1b634b3650d1e` | 33904 | `kits-b/tr-909/audio/05-ht.wav` |
+| `24c072c86e3fa032367158da4993ac520720c09329c592bea3067c5c1891e0f2` | 8030 | `kits-b/tr-909/audio/06-rs.wav` |
+| `764cb6484ecb2a83fab73b4b94997296b1ff45bf0ab959a059912615f1d22f6f` | 10194 | `kits-b/tr-909/audio/07-ch.wav` |
+| `03984766efcf44406861094c882ea856d7e2895ee2ccb11f1b8257ed801a7287` | 44966 | `kits-b/tr-909/audio/08-cp.wav` |
+| `714fb71b16119babdfaaf1857cc7a69c4cd0638e7b45dc2763a5752036edec3c` | 165962 | `kits-b/tr-909/audio/09-cr.wav` |
+| `37a3b491478af489192865e31f64520866d7502391f0f8f7db53a261b48b2964` | 178130 | `kits-b/tr-909/audio/10-rd.wav` |
+| `ba32c3dea585c6f59a5502b61ce76c0afb021c77dc77ed78fb853f61bbb1e536` | 52182 | `kits-b/tr-909/audio/11-oh.wav` |
+| `2ab76228f30844f2aff43c635f37164f5708ea97fc6845ac149a1efc168cd415` | 15953 | `kits-b/tr-909/kit.json` |
+| `101f5ba5077b273eba7aa28391ef287620d7f1824586d77e245ea2e6be1ef6b1` | 71813 | `kits-b/tr-909/synth.json` |
+| `d6826acfa1db0ae644871b18ca0a50094f9073d53933c0a0e429be9df1f8cd47` | 5795 | `kits-b/tr-909/voices/tr-909-bd.json` |
+| `b138429294566bb2ed95b3fc8c93b9a6cc4f19764571211a5aa994b4aa35f4a9` | 6867 | `kits-b/tr-909/voices/tr-909-ch.json` |
+| `b764d096b3b65f3b76b917ace922780e3a668c6ff5ee58caf7e4291f28269db6` | 5902 | `kits-b/tr-909/voices/tr-909-cp.json` |
+| `638253a398196914dde67f19a5bffbb0b7ef4f47a3ddb7a372db34c01608acc4` | 8552 | `kits-b/tr-909/voices/tr-909-cr.json` |
+| `f988c5a7cb1635cb2168485472459692ca5dfc5d5c380c6f3e5c0f2b02e538bc` | 6529 | `kits-b/tr-909/voices/tr-909-ht.json` |
+| `5144c37f4b5d67194496a6e8a60a571425be7560446a2e08abf525e4511b3101` | 6528 | `kits-b/tr-909/voices/tr-909-lt.json` |
+| `60949ea28d2bf9d058e9878785f804ac0bdf1f7e2bab295f2bf70edb09880757` | 6529 | `kits-b/tr-909/voices/tr-909-mt.json` |
+| `e0ce0d56a983e7082250b46100fcc5c9b75c1f686ee84c0b3fd24cdb483ee060` | 6868 | `kits-b/tr-909/voices/tr-909-oh.json` |
+| `ddc931f38bb2d1cc28760eaa11f6f3001ff338304f1f6520b70928e4f51221e3` | 8352 | `kits-b/tr-909/voices/tr-909-rd.json` |
+| `586a48f5a3f04d70eb8802fd374520ff26c15bf30ca74fb6b611d28dafe1ee48` | 5661 | `kits-b/tr-909/voices/tr-909-rs.json` |
+| `00be2c1a07120ed4f14d801a6eb4b778d783e7bf113ad426439ff7f4d0a7bede` | 6727 | `kits-b/tr-909/voices/tr-909-sd.json` |
+| `a1ee44ff6bdde1324be9ad8075b7b380cf4bfe57f8b73b4fde6e93ea16e2c644` | 23040044 | `renders/demo.debug-build.wav` |
+| `00445e61ce33734c60d4784970722005c515f1e886a6a0177753a3541154ab18` | 8457 | `renders/demo.report.json` |
+| `a1ee44ff6bdde1324be9ad8075b7b380cf4bfe57f8b73b4fde6e93ea16e2c644` | 23040044 | `renders/demo.wav` |
+| `0e61fa32a20a21ac1f63445f82f9f13f5d74eca29766465b73cfb015307f12eb` | 4228 | `renders/drum-machines.report.json` |
+| `bafc749b8c8cf87feef5df0663b617bf0b81a71fe561efdcce9e5e75e1c4594f` | 11567164 | `renders/drum-machines.wav` |
+| `4a4e877549ff14be2c7d6a41b816e150283b0f5d3ffaec8def0c36404e772012` | 8409 | `renders/fivefold-live.report.json` |
+| `d92806fed124633cbbbb069267c89e2c1ca0db35dfe3212cf392098ddc24f3c2` | 20329456 | `renders/fivefold-live.wav` |
+| `60c574848d266bb973e0895b9ac15029518fe9c6283f5e6aa7bb53c5cf70db77` | 5928 | `renders/glass-cathedral.report.json` |
+| `ab71890b55bfcd15fbebd4dc3f65b0db714d0a20f315cb03d24bffa009560fae` | 13653376 | `renders/glass-cathedral.wav` |
+| `4b9f6ca24be91cbb590099ab02be20796a13c5c04bb48f4b7825e37e17a8d89c` | 8520 | `renders/iron-circuit.report.json` |
+| `2f1f0f8b3deab84d3a85796577990d2f22d638f52639575e76834747d4c2ea61` | 16756408 | `renders/iron-circuit.wav` |
+| `6b40b68845590d1c36ad360c573e128ea9f0ae7937730c69c293c8d8dfa1b144` | 4236 | `renders/material-lab.report.json` |
+| `bce4d861741737edf4a7aad85b259485633bab52774ff97ae2624a1f3ff00c2c` | 3388280 | `renders/material-lab.wav` |
+| `8f9456ce068c9e17676b4f0f6f696760e4ad7e175a1b95bcda67efe323c6e0f9` | 4311 | `renders/meridian.report.json` |
+| `fdbea6c92529efe3affef605ffef2c15f95d7421bb13aa948f413d312a245a54` | 5852948 | `renders/meridian.wav` |
+| `1c9c321c9422369030b5b7983f896af98234b76c6d91ca358fd7a02676d7677a` | 3769 | `renders/midnight-pulse.report.json` |
+| `ec3e28d510fbc0100dde9ba31560d91179ab0b246e33c639aee053bf7f6089bb` | 11891656 | `renders/midnight-pulse.wav` |
+| `aac11f3be986c0c82dbc2d1cf93c46dcd5bd5d684967f5c61ee200d3ae6dcddf` | 5085 | `renders/shared-ground.report.json` |
+| `c2ebe4ae1e0db7d376191aa1049256814b4df034b47272f5b9a8c78b6e9edb5a` | 11894752 | `renders/shared-ground.wav` |
+| `6391af4dd14d483c38391fd0e27da4d6849cb58c5fd8acea1127f48fff8ec66d` | 5760044 | `stems/demo/00-Master.wav` |
+| `3fa8bd9ba49f2bfc2b96be782af8e10382ad894f795fe8183de12ae82f4c7f13` | 5760044 | `stems/demo/01-Club-Kick.wav` |
+| `235c4ecb5b581ff0a674796abdf596bf570c27012a273c38743e4241c900b5e5` | 5760044 | `stems/demo/02-EDM-Kit.wav` |
+| `17e181b8c513a37f62fadcaa1dd973b02769d1a2d0ed999a5317bdf34076b8b3` | 5760044 | `stems/demo/03-Tech-Perc.wav` |
+| `2e0c85a1d7864db03802c603d602d54ce2d748998ed40b6699687cd1baef3779` | 5760044 | `stems/demo/04-Sub-Drive.wav` |
+| `fe4775700e34727b5f5b2d76363cfd970f8e6e2c44ec21eb22ba960941f939b6` | 5760044 | `stems/demo/05-Supersaw.wav` |
+| `08c95990761de1bbe5c162c9f87d38808b1f02fe919df2f0ea3478e9cee4c861` | 5760044 | `stems/demo/06-Anthem-Lead.wav` |
+| `a1fb046b493ac491e8808355328e196245b21db93582c10a83d4005b78fcbf24` | 5760044 | `stems/demo/07-Glass-Arp.wav` |
+| `17e181b8c513a37f62fadcaa1dd973b02769d1a2d0ed999a5317bdf34076b8b3` | 5760044 | `stems/demo/08-Shimmer-Bell.wav` |
+| `17e181b8c513a37f62fadcaa1dd973b02769d1a2d0ed999a5317bdf34076b8b3` | 5760044 | `stems/demo/09-FX-Sweep.wav` |
+| `d384580f659f51ea87f5c5cd502359b6a9abaf48872cd5c51935ed4445fe8e53` | 5585500 | `stems/iron-circuit/00-Master.wav` |
+| `3b42274e9ed03b1d903a7c2ae99454d11712a2466a807285021e525444e462b4` | 5585500 | `stems/iron-circuit/01-808-Kick.wav` |
+| `f10ab52cee7819ad9bb2a8413444cfb6f85d3549650958200333cb738edc00a1` | 5585500 | `stems/iron-circuit/02-TR-808.wav` |
+| `b6085d31cdbe21e3de4e7c6048e052682a4a1b2a315e995c75ab0357cfdc04de` | 5585500 | `stems/iron-circuit/03-TR-909.wav` |
+| `fb5666fd91453dc08810222611cdbc1c38007fc410d4d47fe2761b3cf439f763` | 5585500 | `stems/iron-circuit/04-Fold-Bass.wav` |
+| `f8dc19748b366acb66e53a56c1819e2e20d41a22bda65c4a1fed23492fe7c901` | 5585500 | `stems/iron-circuit/05-Acid-303.wav` |
+| `3285a3e36c039567bd21ecc850ad7f1452e556c066aabcad8696ae7ad08cef13` | 5585500 | `stems/iron-circuit/06-Electro-Stab.wav` |
+| `657de9e6eec48305e110133302fda7bc430a38d6c0e293f9c9a698d92bd11593` | 5585500 | `stems/iron-circuit/07-Gate-Pad.wav` |
+
+</details>
+
+<!-- generated below this line; do not edit by hand -->
+
+## File ledger
+
+Generated from `git ls-files` at `191bc75b`: 817 tracked files. Every file has a row; nothing is listed by hand.
+
+A verdict comes from the report named in the *examined by* column. *Depth* says how closely the file was looked at:
+
+- **file**: the file is named in a report and was assessed individually.
+- **module**: the file inherits the verdict given to its module; nobody assessed it individually.
+- **inventory**: listed and sized only (data and generated artefacts).
+- **none**: not examined.
+
+The reports are evidence, not proof: they read excerpts and counted with grep. Claims the plan rests on were re-checked against the source.
+
+### Coverage
+
+| Depth | Files |
+|---|---|
+| file | 335 |
+| module | 272 |
+| inventory | 174 |
+| none | 36 |
+
+### By area
+
+| Area | Files | Text lines | file | module | inventory | none | Verdicts |
+|---|---|---|---|---|---|---|---|
+| `(root files)` | 13 | 5333 | 4 | 0 | 1 | 8 | not examined 8, rewrite 2, rewrite in part 1, generated 1, reshape 1 |
+| `.cargo` | 1 | 4 | 1 | 0 | 0 | 0 | reshape 1 |
+| `.github` | 7 | 399 | 1 | 3 | 0 | 3 | reshape 4, not examined 3 |
+| `assets` | 10 | 232 | 0 | 0 | 0 | 10 | not examined 10 |
+| `crates/app` | 274 | 188659 | 136 | 138 | 0 | 0 | reshape 163, tests 47, keep 33, replace lens model 17, replace 8, move 6 |
+| `crates/core` | 80 | 76334 | 33 | 47 | 0 | 0 | reshape 27, keep 19, split out 19, tests 10, move 3, split 1, move out of core 1 |
+| `crates/engine` | 34 | 33070 | 24 | 10 | 0 | 0 | keep 22, tests 6, reshape 4, split 2 |
+| `crates/formats` | 32 | 19268 | 14 | 18 | 0 | 0 | keep 11, reshape 10, move 5, tests 4, undetermined 2 |
+| `crates/gui` | 122 | 96162 | 68 | 48 | 0 | 6 | reshape 66, keep 27, tests 21, not examined 6, split 2 |
+| `docs` | 3 | 209 | 0 | 1 | 0 | 2 | not examined 2, reshape 1 |
+| `docs/guide` | 9 | 1022 | 8 | 0 | 0 | 1 | keep 7, rewrite with the wire 1, not examined 1 |
+| `docs/screenshots` | 20 | 0 | 0 | 0 | 20 | 0 | regenerate 20 |
+| `docs/spec` | 9 | 2718 | 6 | 0 | 0 | 3 | rewrite per statement 6, not examined 3 |
+| `examples` | 53 | 63706 | 5 | 0 | 48 | 0 | data 48, reshape 5 |
+| `factory-samples` | 38 | 0 | 0 | 0 | 38 | 0 | data 38 |
+| `factory-sources` | 3 | 11623 | 0 | 0 | 3 | 0 | data 3 |
+| `presets` | 64 | 27214 | 0 | 0 | 64 | 0 | data 64 |
+| `src` | 19 | 13845 | 18 | 1 | 0 | 0 | keep 9, reshape 7, replace 1, split 1, tests 1 |
+| `tests` | 16 | 22407 | 11 | 5 | 0 | 0 | tests 16 |
+| `theme` | 3 | 162 | 0 | 0 | 0 | 3 | not examined 3 |
+| `tools` | 7 | 3204 | 6 | 1 | 0 | 0 | keep 6, reshape 1 |
+
+### Not examined
+
+- `.gitattributes`
+- `.github/ISSUE_TEMPLATE/bug_report.yml`
+- `.github/ISSUE_TEMPLATE/config.yml`
+- `.github/ISSUE_TEMPLATE/feature_request.yml`
+- `.gitignore`
+- `CODE_OF_CONDUCT.md`
+- `CONTRIBUTING.md`
+- `LICENSE`
+- `README.md`
+- `SECURITY.md`
+- `assets/icons/cadence-1024.png`
+- `assets/icons/cadence-256.png`
+- `assets/icons/cadence-512.png`
+- `assets/icons/cadence.icns`
+- `assets/icons/cadence.ico`
+- `assets/icons/cadence.svg`
+- `assets/packaging/Info.plist`
+- `assets/packaging/cadence.desktop`
+- `assets/packaging/social-preview.html`
+- `assets/packaging/social-preview.png`
+- `book.toml`
+- `crates/gui/assets/fonts/IntelOneMono-Bold.ttf`
+- `crates/gui/assets/fonts/IntelOneMono-OFL.txt`
+- `crates/gui/assets/fonts/IntelOneMono-Regular.ttf`
+- `crates/gui/assets/fonts/JetBrainsMono-Bold.ttf`
+- `crates/gui/assets/fonts/JetBrainsMono-Regular.ttf`
+- `crates/gui/assets/fonts/OFL.txt`
+- `docs/SUMMARY.md`
+- `docs/guide/README.md`
+- `docs/index.md`
+- `docs/spec/arrangement-space-figure.html`
+- `docs/spec/arrangement-space.svg`
+- `docs/spec/meridian.mp3`
+- `theme/cadence.css`
+- `theme/favicon.png`
+- `theme/favicon.svg`
+
+### Every file
+
+| File | Lines | Examined by | Depth | Verdict | Basis |
+|---|---|---|---|---|---|
+| `.cargo/config.toml` | 4 | formats-tests-tools-ci | file | reshape | compiles the build machine's path into binaries |
+| `.gitattributes` | 14 | none | none | not examined |  |
+| `.github/ISSUE_TEMPLATE/bug_report.yml` | 48 | none | none | not examined |  |
+| `.github/ISSUE_TEMPLATE/config.yml` | 8 | none | none | not examined |  |
+| `.github/ISSUE_TEMPLATE/feature_request.yml` | 35 | none | none | not examined |  |
+| `.github/pull_request_template.md` | 14 | formats-tests-tools-ci | module | reshape | gate 6 text |
+| `.github/workflows/ci.yml` | 155 | formats-tests-tools-ci | file | reshape | gates differ from AGENTS.md section 4; screenshots.yml force-pushes |
+| `.github/workflows/pages.yml` | 64 | formats-tests-tools-ci | module | reshape | gates differ from AGENTS.md section 4; screenshots.yml force-pushes |
+| `.github/workflows/screenshots.yml` | 75 | formats-tests-tools-ci | module | reshape | gates differ from AGENTS.md section 4; screenshots.yml force-pushes |
+| `.gitignore` | 7 | none | none | not examined |  |
+| `AGENTS.md` | 66 | doc-claims, read in full | file | rewrite in part | 49 claims: 5 false, 14 partial; line 21 mandates the relay |
+| `ARCHITECTURE.md` | 318 | doc-claims, read in full | file | rewrite | 266 claims: 138 true, 21 false, 68 partial, 14 stale |
+| `CODE_OF_CONDUCT.md` | 41 | none | none | not examined |  |
+| `CONTRIBUTING.md` | 39 | none | none | not examined |  |
+| `Cargo.lock` | 4347 | n/a | inventory | generated |  |
+| `Cargo.toml` | 142 | formats-tests-tools-ci | file | reshape | no rust-version; three workspace lints; crate list changes |
+| `LICENSE` | 21 | none | none | not examined |  |
+| `README.md` | 208 | none | none | not examined |  |
+| `REFACTOR.md` | 98 | doc-claims | file | rewrite | 82 closed-spine claims: 4 false, 10 partial, 3 stale |
+| `SECURITY.md` | 11 | none | none | not examined |  |
+| `assets/icons/cadence-1024.png` |  | none | none | not examined |  |
+| `assets/icons/cadence-256.png` |  | none | none | not examined |  |
+| `assets/icons/cadence-512.png` |  | none | none | not examined |  |
+| `assets/icons/cadence.icns` |  | none | none | not examined |  |
+| `assets/icons/cadence.ico` |  | none | none | not examined |  |
+| `assets/icons/cadence.svg` | 126 | none | none | not examined |  |
+| `assets/packaging/Info.plist` | 34 | none | none | not examined |  |
+| `assets/packaging/cadence.desktop` | 11 | none | none | not examined |  |
+| `assets/packaging/social-preview.html` | 61 | none | none | not examined |  |
+| `assets/packaging/social-preview.png` |  | none | none | not examined |  |
+| `book.toml` | 21 | none | none | not examined |  |
+| `crates/app/Cargo.toml` | 18 | formats-tests-tools-ci | file | reshape | dependency edges move with the crate split; test-only deps listed as normal deps in core and engine |
+| `crates/app/src/commands/available.rs` | 995 | app | file | reshape | overlapping command identities; keep the binding tables |
+| `crates/app/src/commands/bindings.rs` | 956 | app | module | reshape | overlapping command identities; keep the binding tables |
+| `crates/app/src/commands/browser.rs` | 189 | app | module | reshape | overlapping command identities; keep the binding tables |
+| `crates/app/src/commands/catalog.rs` | 1564 | app | file | reshape | overlapping command identities; keep the binding tables |
+| `crates/app/src/commands/dialog.rs` | 156 | app | module | reshape | overlapping command identities; keep the binding tables |
+| `crates/app/src/commands/help.rs` | 265 | app | module | reshape | overlapping command identities; keep the binding tables |
+| `crates/app/src/commands/hints.rs` | 1524 | app | file | reshape | overlapping command identities; keep the binding tables |
+| `crates/app/src/commands/inserts.rs` | 84 | app | module | reshape | overlapping command identities; keep the binding tables |
+| `crates/app/src/commands/mod.rs` | 580 | app | file | reshape | overlapping command identities; keep the binding tables |
+| `crates/app/src/commands/palette.rs` | 365 | app | file | reshape | overlapping command identities; keep the binding tables |
+| `crates/app/src/commands/performance.rs` | 199 | app | module | reshape | overlapping command identities; keep the binding tables |
+| `crates/app/src/commands/shortcuts.rs` | 700 | app | file | reshape | overlapping command identities; keep the binding tables |
+| `crates/app/src/confirmation.rs` | 393 | app | file | keep | typed decisions; revision-checked preview |
+| `crates/app/src/controller.rs` | 5 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/dispatch/app.rs` | 3596 | read directly | file | replace | relay hub: executors with whole-session authority |
+| `crates/app/src/controller/dispatch/app/material_tests.rs` | 1054 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/src/controller/dispatch/app/menu.rs` | 634 | read directly | module | replace | relay hub: executors with whole-session authority |
+| `crates/app/src/controller/dispatch/app/outcomes.rs` | 1626 | read directly | file | replace | relay hub: executors with whole-session authority |
+| `crates/app/src/controller/dispatch/app/studio.rs` | 475 | read directly | file | replace | relay hub: executors with whole-session authority |
+| `crates/app/src/controller/dispatch/app/target.rs` | 581 | read directly | module | replace | relay hub: executors with whole-session authority |
+| `crates/app/src/controller/dispatch/authoring.rs` | 573 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/bounce.rs` | 944 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/bounce/tests.rs` | 530 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/src/controller/dispatch/clipboard.rs` | 556 | app | module | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/group.rs` | 1175 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/group/notes.rs` | 594 | app | module | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/group/phrase.rs` | 490 | app | module | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/group/stage.rs` | 392 | app | module | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/macros.rs` | 225 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/material.rs` | 1382 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/midi_recording.rs` | 313 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/mixer.rs` | 1215 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/mod.rs` | 55 | read directly | file | replace | glob import; plan relay enums |
+| `crates/app/src/controller/dispatch/parameters.rs` | 585 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/playback.rs` | 16 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/playback/assets.rs` | 652 | app, cross-crate | file | reshape | decode thread in the zero-I/O crate |
+| `crates/app/src/controller/dispatch/playback/assets/decoder.rs` | 400 | app, cross-crate | file | reshape | decode thread in the zero-I/O crate |
+| `crates/app/src/controller/dispatch/playback/assets/decoder/tests.rs` | 262 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/src/controller/dispatch/playback/assets/library.rs` | 122 | app, cross-crate | file | reshape | decode thread in the zero-I/O crate |
+| `crates/app/src/controller/dispatch/playback/assets/publication.rs` | 298 | app, cross-crate | module | reshape | decode thread in the zero-I/O crate |
+| `crates/app/src/controller/dispatch/playback/assets/publication/tests.rs` | 283 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/src/controller/dispatch/playback/assets/waveforms.rs` | 80 | app, cross-crate | file | reshape | decode thread in the zero-I/O crate |
+| `crates/app/src/controller/dispatch/playback/document.rs` | 978 | app | file | keep, reshape edges | edit pipeline sound; reads workspace; impl spread over 18 files |
+| `crates/app/src/controller/dispatch/playback/document/change.rs` | 825 | app | file | keep, reshape edges | edit pipeline sound; reads workspace; impl spread over 18 files |
+| `crates/app/src/controller/dispatch/playback/document/identity.rs` | 137 | app | file | keep, reshape edges | edit pipeline sound; reads workspace; impl spread over 18 files |
+| `crates/app/src/controller/dispatch/playback/document/persistence.rs` | 678 | app | file | keep, reshape edges | edit pipeline sound; reads workspace; impl spread over 18 files |
+| `crates/app/src/controller/dispatch/playback/document/persistence/groove.rs` | 307 | app | file | keep, reshape edges | edit pipeline sound; reads workspace; impl spread over 18 files |
+| `crates/app/src/controller/dispatch/playback/document/preview.rs` | 114 | app | file | keep, reshape edges | edit pipeline sound; reads workspace; impl spread over 18 files |
+| `crates/app/src/controller/dispatch/playback/follow.rs` | 54 | app | module | reshape | publication order sound |
+| `crates/app/src/controller/dispatch/playback/overrides.rs` | 625 | app | module | reshape | publication order sound |
+| `crates/app/src/controller/dispatch/playback/overrides/keep.rs` | 681 | app | file | reshape | publication order sound |
+| `crates/app/src/controller/dispatch/playback/owner.rs` | 1276 | app | file | reshape | publication order sound |
+| `crates/app/src/controller/dispatch/playback/perform.rs` | 763 | app | module | reshape | publication order sound |
+| `crates/app/src/controller/dispatch/playback/perform/take_files.rs` | 42 | app | module | reshape | publication order sound |
+| `crates/app/src/controller/dispatch/playback/preview.rs` | 1043 | app | file | reshape | publication order sound |
+| `crates/app/src/controller/dispatch/playback/sections.rs` | 1158 | app | file | reshape | publication order sound |
+| `crates/app/src/controller/dispatch/playback/transport.rs` | 139 | app | module | reshape | publication order sound |
+| `crates/app/src/controller/dispatch/playback/transport_actions.rs` | 159 | app | module | reshape | publication order sound |
+| `crates/app/src/controller/dispatch/rack.rs` | 697 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/recording.rs` | 518 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/sample.rs` | 906 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/score/globals.rs` | 298 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/score/lanes.rs` | 928 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/score/mod.rs` | 827 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/score/sections.rs` | 445 | app | file | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/session.rs` | 100 | app | module | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/dispatch/tests.rs` | 1029 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/src/controller/dispatch/zones.rs` | 436 | app | module | reshape | planners are pure and stay; impl Document spread across files |
+| `crates/app/src/controller/editor.rs` | 122 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/arrangement.rs` | 609 | app | file | reshape | module-level verdict |
+| `crates/app/src/controller/editor/authoring.rs` | 277 | app | file | reshape | module-level verdict |
+| `crates/app/src/controller/editor/browser.rs` | 410 | app | file | reshape | about ten separate list cursor and scroll implementations |
+| `crates/app/src/controller/editor/control.rs` | 335 | app | file | reshape | module-level verdict |
+| `crates/app/src/controller/editor/editing.rs` | 1761 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/editing/transform.rs` | 308 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/file_hub/actions.rs` | 170 | app | module | reshape | about ten separate list cursor and scroll implementations |
+| `crates/app/src/controller/editor/file_hub/browse.rs` | 924 | app | file | reshape | about ten separate list cursor and scroll implementations |
+| `crates/app/src/controller/editor/file_hub/dialog.rs` | 310 | app | file | reshape | about ten separate list cursor and scroll implementations |
+| `crates/app/src/controller/editor/file_hub/export.rs` | 205 | app | file | reshape | about ten separate list cursor and scroll implementations |
+| `crates/app/src/controller/editor/file_hub/mod.rs` | 1835 | app | file | reshape | about ten separate list cursor and scroll implementations |
+| `crates/app/src/controller/editor/groove_browser.rs` | 417 | app | module | reshape | about ten separate list cursor and scroll implementations |
+| `crates/app/src/controller/editor/groove_browser/tests.rs` | 324 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/src/controller/editor/input/alt.rs` | 82 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/input/decks.rs` | 352 | app | file | reshape | module-level verdict |
+| `crates/app/src/controller/editor/input/jam.rs` | 299 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/input/keyboard.rs` | 51 | app | file | reshape | module-level verdict |
+| `crates/app/src/controller/editor/input/manipulate.rs` | 374 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/input/mod.rs` | 25 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/input/normal.rs` | 442 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/input/overlays.rs` | 165 | app | file | reshape | module-level verdict |
+| `crates/app/src/controller/editor/input/parse.rs` | 393 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/input/prefixes.rs` | 60 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/input/responder.rs` | 176 | app | file | reshape | module-level verdict |
+| `crates/app/src/controller/editor/input/route.rs` | 107 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/input/search.rs` | 143 | app | file | reshape | module-level verdict |
+| `crates/app/src/controller/editor/input/session.rs` | 115 | app | file | reshape | module-level verdict |
+| `crates/app/src/controller/editor/links.rs` | 1227 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/macros.rs` | 284 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/navigation.rs` | 751 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/owner.rs` | 1704 | read directly | file | replace | outcome enums |
+| `crates/app/src/controller/editor/phrase_bloom.rs` | 515 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/phrase_bloom/ghosts.rs` | 679 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/picker.rs` | 705 | app | file | reshape | about ten separate list cursor and scroll implementations |
+| `crates/app/src/controller/editor/pointer/binding.rs` | 184 | read directly, app | module | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/control.rs` | 62 | read directly, app | module | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/drag.rs` | 255 | read directly, app | file | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/gesture.rs` | 89 | read directly, app | module | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/graph.rs` | 64 | read directly, app | module | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/lens.rs` | 651 | read directly, app | file | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/material.rs` | 406 | read directly, app | module | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/mixer.rs` | 50 | read directly, app | file | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/mod.rs` | 269 | read directly, app | file | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/overlay.rs` | 998 | read directly, app | file | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/performance.rs` | 175 | read directly, app | module | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/sample.rs` | 160 | read directly, app | module | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/score.rs` | 339 | read directly, app | file | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/scroll.rs` | 242 | read directly, app | file | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/sound.rs` | 348 | read directly, app | file | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/tests.rs` | 1962 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/src/controller/editor/pointer/viewport.rs` | 205 | read directly, app | file | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/pointer/workspace.rs` | 46 | read directly, app | module | reshape | ops renamed into outcomes |
+| `crates/app/src/controller/editor/preset_browser.rs` | 520 | app | module | reshape | about ten separate list cursor and scroll implementations |
+| `crates/app/src/controller/editor/rack.rs` | 3153 | app | file | reshape | module-level verdict |
+| `crates/app/src/controller/editor/radial/builders.rs` | 3530 | app | file | reshape | second command catalog; labels inline |
+| `crates/app/src/controller/editor/radial/exec.rs` | 652 | app | file | reshape | second command catalog; labels inline |
+| `crates/app/src/controller/editor/radial/leaders.rs` | 598 | app | file | reshape | second command catalog; labels inline |
+| `crates/app/src/controller/editor/radial/mod.rs` | 1085 | app | file | reshape | second command catalog; labels inline |
+| `crates/app/src/controller/editor/sample_deck.rs` | 722 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/selection.rs` | 297 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/song_props.rs` | 535 | app | file | reshape | about ten separate list cursor and scroll implementations |
+| `crates/app/src/controller/editor/value_editor.rs` | 2873 | app | file | reshape | about ten separate list cursor and scroll implementations |
+| `crates/app/src/controller/editor/verbs.rs` | 210 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/editor/workspace.rs` | 854 | app | file | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/workspace/bank.rs` | 571 | app | file | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/workspace/bloom.rs` | 131 | app | module | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/workspace/focus.rs` | 606 | app | module | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/workspace/graph.rs` | 776 | app | file | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/workspace/macros.rs` | 183 | app | file | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/workspace/material.rs` | 757 | app | module | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/workspace/mixer.rs` | 407 | app | file | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/workspace/rack.rs` | 845 | app | file | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/workspace/sample.rs` | 371 | app | file | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/workspace/score.rs` | 780 | app | file | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/workspace/score/marquee.rs` | 221 | app | module | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/workspace/subject.rs` | 755 | app | module | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/workspace/tiles.rs` | 2033 | app | file | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/workspace/viewport.rs` | 120 | app | module | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/workspace/zoom.rs` | 459 | app | file | replace lens model | eight tile-less fallback states; DeckKind ladders |
+| `crates/app/src/controller/editor/zones/edit.rs` | 192 | app | file | reshape | module-level verdict |
+| `crates/app/src/controller/editor/zones/mod.rs` | 215 | app | file | reshape | module-level verdict |
+| `crates/app/src/controller/hardware.rs` | 9 | app | module | reshape | module-level verdict |
+| `crates/app/src/controller/hardware/capture_session.rs` | 24 | app | file | keep | narrow outcomes; move device-lens cursors out |
+| `crates/app/src/controller/hardware/capture_session/audio.rs` | 138 | app | module | keep | narrow outcomes; move device-lens cursors out |
+| `crates/app/src/controller/hardware/capture_session/audio/progress.rs` | 109 | app | module | keep | narrow outcomes; move device-lens cursors out |
+| `crates/app/src/controller/hardware/capture_session/audio/recording.rs` | 364 | app | file | keep | narrow outcomes; move device-lens cursors out |
+| `crates/app/src/controller/hardware/capture_session/midi.rs` | 397 | app | file | keep | narrow outcomes; move device-lens cursors out |
+| `crates/app/src/controller/hardware/capture_session/notes.rs` | 130 | app | module | keep | narrow outcomes; move device-lens cursors out |
+| `crates/app/src/controller/hardware/devices.rs` | 362 | app | file | keep | narrow outcomes; move device-lens cursors out |
+| `crates/app/src/controller/hardware/midi/deck_ui.rs` | 459 | app | module | keep | narrow outcomes; move device-lens cursors out |
+| `crates/app/src/controller/hardware/midi/dispatch.rs` | 433 | app | file | keep | narrow outcomes; move device-lens cursors out |
+| `crates/app/src/controller/hardware/midi/feedback.rs` | 538 | app | file | keep | narrow outcomes; move device-lens cursors out |
+| `crates/app/src/controller/hardware/midi/learn.rs` | 130 | app | module | keep | narrow outcomes; move device-lens cursors out |
+| `crates/app/src/controller/hardware/midi/mod.rs` | 352 | app | file | keep | narrow outcomes; move device-lens cursors out |
+| `crates/app/src/controller/hardware/midi/tests.rs` | 2008 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/src/controller/hardware/owner.rs` | 1182 | app | file | keep | narrow outcomes; move device-lens cursors out |
+| `crates/app/src/controller/hardware/preferences.rs` | 103 | app | module | keep | narrow outcomes; move device-lens cursors out |
+| `crates/app/src/controller/hardware/preferences/store.rs` | 762 | app | file | keep | narrow outcomes; move device-lens cursors out |
+| `crates/app/src/controls.rs` | 1702 | app | module | reshape | two live evaluators; six nudge paths |
+| `crates/app/src/controls/focus.rs` | 390 | app | file | reshape | two live evaluators; six nudge paths |
+| `crates/app/src/drafts/form.rs` | 634 | app | file | reshape | bespoke parsers beside the parameter tables |
+| `crates/app/src/drafts/mod.rs` | 22 | app | module | reshape | bespoke parsers beside the parameter tables |
+| `crates/app/src/drafts/pattern.rs` | 1928 | app | file | reshape | bespoke parsers beside the parameter tables |
+| `crates/app/src/drafts/pattern_choices.rs` | 342 | app | module | reshape | bespoke parsers beside the parameter tables |
+| `crates/app/src/drafts/pattern_view.rs` | 417 | app | file | reshape | bespoke parsers beside the parameter tables |
+| `crates/app/src/drafts/plan.rs` | 1383 | app | file | reshape | bespoke parsers beside the parameter tables |
+| `crates/app/src/drafts/property_sheet.rs` | 268 | app | file | reshape | bespoke parsers beside the parameter tables |
+| `crates/app/src/drafts/workflow.rs` | 2473 | app | file | reshape | bespoke parsers beside the parameter tables |
+| `crates/app/src/drafts/workflow/choices.rs` | 238 | app | module | reshape | bespoke parsers beside the parameter tables |
+| `crates/app/src/drafts/workflow/choices/capture.rs` | 269 | app | module | reshape | bespoke parsers beside the parameter tables |
+| `crates/app/src/drafts/workflow/choices/mixer.rs` | 124 | app | module | reshape | bespoke parsers beside the parameter tables |
+| `crates/app/src/drafts/workflow/choices/modulation.rs` | 430 | app | module | reshape | bespoke parsers beside the parameter tables |
+| `crates/app/src/drafts/workflow/choices/score.rs` | 82 | app | module | reshape | bespoke parsers beside the parameter tables |
+| `crates/app/src/drafts/workflow/choices/sound.rs` | 157 | app | module | reshape | bespoke parsers beside the parameter tables |
+| `crates/app/src/drafts/workflow/selection_tests.rs` | 541 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/src/drafts/workflow_view.rs` | 830 | app | module | reshape | bespoke parsers beside the parameter tables |
+| `crates/app/src/feedback.rs` | 206 | app | module | reshape | module-level verdict |
+| `crates/app/src/generation.rs` | 19 | app | module | keep | typed decisions; revision-checked preview |
+| `crates/app/src/host_io.rs` | 1474 | app | file | reshape | 40-method port mixes filesystem and codecs |
+| `crates/app/src/keys.rs` | 295 | app | file | reshape | module-level verdict |
+| `crates/app/src/layout.rs` | 2008 | app | file | replace lens model | every tile carries every lens's state; keep the tiling tree |
+| `crates/app/src/lib.rs` | 564 | read directly | file | replace | flat re-exports; 23-field Outcome bag |
+| `crates/app/src/links_ui.rs` | 325 | app | module | reshape | module-level verdict |
+| `crates/app/src/live_session.rs` | 318 | app | file | keep | groove mirrors synced at one point |
+| `crates/app/src/live_session/changes.rs` | 643 | app | file | keep | groove mirrors synced at one point |
+| `crates/app/src/live_session/clock.rs` | 167 | app | module | keep | groove mirrors synced at one point |
+| `crates/app/src/live_session/song.rs` | 340 | app | module | keep | groove mirrors synced at one point |
+| `crates/app/src/live_session/staging.rs` | 274 | app | module | keep | groove mirrors synced at one point |
+| `crates/app/src/live_session/takes.rs` | 679 | app | file | keep | groove mirrors synced at one point |
+| `crates/app/src/live_session/takes/files.rs` | 127 | app | file | keep | groove mirrors synced at one point |
+| `crates/app/src/live_session/takes/summary.rs` | 151 | app | module | keep | groove mirrors synced at one point |
+| `crates/app/src/live_session/tests.rs` | 405 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/src/ops/hardware.rs` | 70 | read directly | module | move | op enums belong at the host wire boundary |
+| `crates/app/src/ops/live.rs` | 169 | read directly | module | move | op enums belong at the host wire boundary |
+| `crates/app/src/ops/mod.rs` | 75 | read directly | file | move | op enums belong at the host wire boundary |
+| `crates/app/src/ops/session.rs` | 83 | read directly | module | move | op enums belong at the host wire boundary |
+| `crates/app/src/ops/song.rs` | 698 | read directly | module | move | op enums belong at the host wire boundary |
+| `crates/app/src/ops/view.rs` | 60 | read directly | file | move | op enums belong at the host wire boundary |
+| `crates/app/src/param_ops.rs` | 1549 | app | file | reshape | two live evaluators; six nudge paths |
+| `crates/app/src/param_ops/score.rs` | 184 | app | module | reshape | two live evaluators; six nudge paths |
+| `crates/app/src/preview_browser.rs` | 640 | app | file | keep | typed decisions; revision-checked preview |
+| `crates/app/src/state.rs` | 683 | app | file | reshape | 15-kind overlay enum matched in about 70 places |
+| `crates/app/src/state/help.rs` | 156 | app | file | reshape | 15-kind overlay enum matched in about 70 places |
+| `crates/app/src/state/overlay_identity.rs` | 186 | app | file | keep | stamp invalidates stale row mappings |
+| `crates/app/src/state/settings.rs` | 375 | app | file | reshape | 15-kind overlay enum matched in about 70 places |
+| `crates/app/src/view/arrange.rs` | 2098 | app | file | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/bank.rs` | 400 | app | module | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/composition.rs` | 1608 | app | file | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/effect.rs` | 1744 | app | file | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/graph.rs` | 1194 | app | file | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/instrument/mod.rs` | 1442 | app | file | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/instrument/patchbay.rs` | 276 | app | module | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/instrument/pods.rs` | 1008 | app | file | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/instrument/visuals.rs` | 1044 | app | module | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/instrument/zones.rs` | 184 | app | file | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/interaction.rs` | 547 | app | file | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/live_params.rs` | 685 | app | file | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/macros.rs` | 262 | app | module | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/midi.rs` | 1043 | app | module | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/mixer.rs` | 953 | app | module | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/mod.rs` | 1258 | app | file | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/orbit.rs` | 486 | app | module | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/overlays.rs` | 1488 | app | file | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/pattern.rs` | 3443 | app | file | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/sample.rs` | 535 | app | file | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/take.rs` | 170 | app | module | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/src/view/tests.rs` | 4607 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/src/view/text.rs` | 188 | app | module | reshape | controllers import view types; display text decides behaviour |
+| `crates/app/tests/app_integration.rs` | 63 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/arrange_pattern_bank_workflows.rs` | 943 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/arrangement_workflow.rs` | 5613 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/authoring_draft.rs` | 687 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/chain_workflow.rs` | 627 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/common.rs` | 346 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/deck_workflow.rs` | 1478 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/devices_audio_deck.rs` | 733 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/file_hub_and_assets.rs` | 2618 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/follow_workflow.rs` | 823 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/format.rs` | 132 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/links_and_modulations.rs` | 1624 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/marquee_selection_and_pods.rs` | 1298 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/material_workflow.rs` | 1583 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/modal_authoring.rs` | 787 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/navigation_confirms_and_hints.rs` | 1495 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/nodes_and_chains.rs` | 728 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/overlays_and_palette.rs` | 1425 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/pattern_and_mixer_workflows.rs` | 3468 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/performance_identity.rs` | 173 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/robustness.rs` | 816 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/sample_catalog.rs` | 366 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/sample_deck_and_slicing.rs` | 974 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/search_and_help.rs` | 584 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/sections_and_live_values.rs` | 1181 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/signal_graph.rs` | 1089 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/studio_sculpt_and_orbit.rs` | 707 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/take_workflow.rs` | 996 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/transport_workflow.rs` | 662 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/workflow_drafts.rs` | 1052 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/app_integration/workflow_session.rs` | 832 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/ghost_projection.rs` | 305 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/keep_conductor.rs` | 145 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/keep_range.rs` | 683 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/keymap_input.rs` | 931 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/app/tests/occurrence_workflows.rs` | 1500 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/core/Cargo.toml` | 18 | formats-tests-tools-ci | file | reshape | dependency edges move with the crate split; test-only deps listed as normal deps in core and engine |
+| `crates/core/src/arrangement_view.rs` | 607 | core | module | keep | pure projections |
+| `crates/core/src/assets.rs` | 348 | core | module | reshape | direct filesystem loader beside the injected one |
+| `crates/core/src/assets/bundle.rs` | 202 | core | file | reshape | direct filesystem loader beside the injected one |
+| `crates/core/src/config.rs` | 316 | core | module | move | UI preferences and viewport paging |
+| `crates/core/src/domain.rs` | 434 | core | module | reshape | should be a leaf; imports material, params, dsp |
+| `crates/core/src/dsp/biquad.rs` | 1037 | core | module | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/chorus.rs` | 469 | core | module | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/contract_tests.rs` | 968 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/core/src/dsp/delay.rs` | 969 | core | file | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/dynamics.rs` | 993 | core | module | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/env.rs` | 1852 | core | file | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/filter.rs` | 1356 | core | module | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/gain.rs` | 845 | core | file | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/lofi.rs` | 291 | core | module | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/math.rs` | 1564 | core | file | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/meter.rs` | 153 | core | file | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/mod.rs` | 195 | core | file | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/noise.rs` | 502 | core | module | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/osc.rs` | 728 | core | module | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/resample.rs` | 122 | core | module | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/resonator.rs` | 718 | core | module | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/reverb.rs` | 907 | core | module | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/sampler_voice.rs` | 475 | core | module | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/saturate.rs` | 1670 | core | file | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/dsp/slice.rs` | 911 | core | module | split out | own crate once its imports of mixer, rack, sampler and filter_patterns are reversed; internals keep |
+| `crates/core/src/evaluate.rs` | 491 | core | module | keep | pure projections |
+| `crates/core/src/filter_patterns.rs` | 823 | core | module | reshape | compiled pattern belongs with dsp |
+| `crates/core/src/follow.rs` | 732 | core | module | move | UI preferences and viewport paging |
+| `crates/core/src/lib.rs` | 26 | core | file | reshape | module layering |
+| `crates/core/src/live.rs` | 871 | core | module | keep | pure projections |
+| `crates/core/src/macros.rs` | 154 | core | module | keep | pure data |
+| `crates/core/src/material/compile.rs` | 2065 | core | file | reshape | keep Edit, mutate and the evaluator; private Project fields, typed ids, one transform table |
+| `crates/core/src/material/demo.rs` | 261 | core | file | reshape | keep Edit, mutate and the evaluator; private Project fields, typed ids, one transform table |
+| `crates/core/src/material/eval.rs` | 3111 | core | file | reshape | keep Edit, mutate and the evaluator; private Project fields, typed ids, one transform table |
+| `crates/core/src/material/eval_events.rs` | 1197 | core | module | reshape | keep Edit, mutate and the evaluator; private Project fields, typed ids, one transform table |
+| `crates/core/src/material/live.rs` | 994 | core | file | reshape | keep Edit, mutate and the evaluator; private Project fields, typed ids, one transform table |
+| `crates/core/src/material/meter.rs` | 429 | core | module | reshape | keep Edit, mutate and the evaluator; private Project fields, typed ids, one transform table |
+| `crates/core/src/material/mod.rs` | 53 | core | module | reshape | keep Edit, mutate and the evaluator; private Project fields, typed ids, one transform table |
+| `crates/core/src/material/mutate.rs` | 1455 | core | file | reshape | keep Edit, mutate and the evaluator; private Project fields, typed ids, one transform table |
+| `crates/core/src/material/set.rs` | 386 | core | module | reshape | keep Edit, mutate and the evaluator; private Project fields, typed ids, one transform table |
+| `crates/core/src/material/sheets.rs` | 1015 | core | file | reshape | keep Edit, mutate and the evaluator; private Project fields, typed ids, one transform table |
+| `crates/core/src/material/tests.rs` | 7240 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/core/src/material/trace.rs` | 2154 | core | file | reshape | keep Edit, mutate and the evaluator; private Project fields, typed ids, one transform table |
+| `crates/core/src/material/types.rs` | 2186 | core | file | reshape | keep Edit, mutate and the evaluator; private Project fields, typed ids, one transform table |
+| `crates/core/src/material/validate.rs` | 1310 | core | file | reshape | keep Edit, mutate and the evaluator; private Project fields, typed ids, one transform table |
+| `crates/core/src/midi_map.rs` | 777 | core | module | keep | pure data |
+| `crates/core/src/mixer/effect_params.rs` | 563 | core | file | reshape | EffectDevice and patches all pub; Rack half pub |
+| `crates/core/src/mixer/effects.rs` | 632 | core | file | reshape | EffectDevice and patches all pub; Rack half pub |
+| `crates/core/src/mixer/flags.rs` | 107 | core | module | reshape | EffectDevice and patches all pub; Rack half pub |
+| `crates/core/src/mixer/mod.rs` | 131 | core | module | reshape | EffectDevice and patches all pub; Rack half pub |
+| `crates/core/src/mixer/rack.rs` | 1196 | core | file | reshape | EffectDevice and patches all pub; Rack half pub |
+| `crates/core/src/mixer/tests.rs` | 649 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/core/src/mixer/validate.rs` | 392 | core | module | reshape | EffectDevice and patches all pub; Rack half pub |
+| `crates/core/src/music.rs` | 2163 | core | module | keep | pure |
+| `crates/core/src/params.rs` | 3339 | core | module | reshape | 28 ParamRef ladders; two address-validity rules |
+| `crates/core/src/params/score.rs` | 353 | core | file | reshape | 28 ParamRef ladders; two address-validity rules |
+| `crates/core/src/playback.rs` | 833 | core | module | keep | pure projections |
+| `crates/core/src/playback/clocks.rs` | 502 | core | file | keep | pure projections |
+| `crates/core/src/presets.rs` | 396 | core | module | keep | pure data |
+| `crates/core/src/rack/compile.rs` | 431 | core | file | keep, reshape edges | RackPatch and RackZone encapsulation and parameter tables are sound |
+| `crates/core/src/rack/mod.rs` | 37 | core | module | keep, reshape edges | RackPatch and RackZone encapsulation and parameter tables are sound |
+| `crates/core/src/rack/modules.rs` | 1927 | core | file | keep, reshape edges | RackPatch and RackZone encapsulation and parameter tables are sound |
+| `crates/core/src/rack/params.rs` | 1304 | core | file | keep, reshape edges | RackPatch and RackZone encapsulation and parameter tables are sound |
+| `crates/core/src/rack/templates.rs` | 814 | core | module | keep, reshape edges | RackPatch and RackZone encapsulation and parameter tables are sound |
+| `crates/core/src/rack/tests.rs` | 659 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/core/src/rack/types.rs` | 2879 | core | file | keep, reshape edges | RackPatch and RackZone encapsulation and parameter tables are sound |
+| `crates/core/src/runtime.rs` | 1482 | core, cross-crate | file | move | engine-to-app telemetry contract, not domain |
+| `crates/core/src/sampler.rs` | 2505 | core | module | split | pure codecs stay; library browser and filesystem scanning leave |
+| `crates/core/src/sampler/tests.rs` | 157 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/core/src/score.rs` | 904 | core | file | keep, reshape | boundary type; 19 pub fields |
+| `crates/core/src/store.rs` | 1301 | core, cross-crate | module | move out of core | session lock, env reads, socket paths |
+| `crates/core/src/take.rs` | 1388 | core | module | keep, reshape differ | 406-line hand-written project differ |
+| `crates/core/src/take/review.rs` | 152 | core | module | keep, reshape differ | 406-line hand-written project differ |
+| `crates/core/src/timeline.rs` | 281 | core | file | keep | pure projections |
+| `crates/core/tests/core_integration.rs` | 10 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/core/tests/core_integration/arrangement_projection.rs` | 834 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/core/tests/core_integration/follow_projection.rs` | 409 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/core/tests/core_integration/material_core.rs` | 683 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/core/tests/core_integration/playback_projection.rs` | 541 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/engine/Cargo.toml` | 22 | formats-tests-tools-ci | file | reshape | dependency edges move with the crate split; test-only deps listed as normal deps in core and engine |
+| `crates/engine/src/audio/capture.rs` | 584 | engine | file | keep | real-time kernel; no cross-thread state in voices |
+| `crates/engine/src/audio/engine.rs` | 1074 | engine | file | keep | real-time kernel; no cross-thread state in voices |
+| `crates/engine/src/audio/input.rs` | 633 | engine | file | reshape | backend code mixed with the callback |
+| `crates/engine/src/audio/mod.rs` | 68 | engine | file | reshape | public API |
+| `crates/engine/src/audio/render.rs` | 1326 | engine | file | reshape | 16 entry points; compiles the authored project; second tempo mapping |
+| `crates/engine/src/audio/runtime.rs` | 2271 | engine | file | split | backend, callback driver and control API in one 2,271-line file |
+| `crates/engine/src/audio/scheduler.rs` | 357 | engine | file | keep | real-time kernel; no cross-thread state in voices |
+| `crates/engine/src/audio/shared.rs` | 1428 | engine | file | keep, reshape surface | thread-ownership rules by convention |
+| `crates/engine/src/audio/tests.rs` | 6398 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/engine/src/audio/voice_pool.rs` | 1731 | engine | file | keep | real-time kernel; no cross-thread state in voices |
+| `crates/engine/src/audio/voices.rs` | 520 | engine | file | keep | real-time kernel; no cross-thread state in voices |
+| `crates/engine/src/lib.rs` | 19 | engine | file | keep | deny lints |
+| `crates/engine/src/midi.rs` | 866 | engine | file | keep | lock-free ring with loss accounting |
+| `crates/engine/src/midi/controller.rs` | 192 | engine | file | keep | lock-free ring with loss accounting |
+| `crates/engine/src/mix_engine.rs` | 3219 | engine | file | split | strip processing written out per rack role; 491-line adopt_prepared |
+| `crates/engine/src/mix_engine/tests.rs` | 2536 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/engine/src/modular_voice/mod.rs` | 1530 | engine | file | keep | compiled graph, static dispatch, composes core dsp |
+| `crates/engine/src/modular_voice/nodes/drive.rs` | 220 | engine | module | keep | compiled graph, static dispatch, composes core dsp |
+| `crates/engine/src/modular_voice/nodes/env.rs` | 175 | engine | module | keep | compiled graph, static dispatch, composes core dsp |
+| `crates/engine/src/modular_voice/nodes/filter.rs` | 303 | engine | file | keep | compiled graph, static dispatch, composes core dsp |
+| `crates/engine/src/modular_voice/nodes/lfo.rs` | 135 | engine | module | keep | compiled graph, static dispatch, composes core dsp |
+| `crates/engine/src/modular_voice/nodes/lofi.rs` | 137 | engine | module | keep | compiled graph, static dispatch, composes core dsp |
+| `crates/engine/src/modular_voice/nodes/mod.rs` | 401 | engine | file | keep | compiled graph, static dispatch, composes core dsp |
+| `crates/engine/src/modular_voice/nodes/noise.rs` | 188 | engine | module | keep | compiled graph, static dispatch, composes core dsp |
+| `crates/engine/src/modular_voice/nodes/out.rs` | 173 | engine | module | keep | compiled graph, static dispatch, composes core dsp |
+| `crates/engine/src/modular_voice/nodes/resonator.rs` | 291 | engine | module | keep | compiled graph, static dispatch, composes core dsp |
+| `crates/engine/src/modular_voice/nodes/sampler.rs` | 222 | engine | file | keep | compiled graph, static dispatch, composes core dsp |
+| `crates/engine/src/modular_voice/nodes/vca.rs` | 109 | engine | module | keep | compiled graph, static dispatch, composes core dsp |
+| `crates/engine/src/modular_voice/nodes/vco.rs` | 312 | engine | module | keep | compiled graph, static dispatch, composes core dsp |
+| `crates/engine/src/modular_voice/tests.rs` | 4213 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/engine/src/test_fixtures.rs` | 983 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/engine/tests/engine_integration.rs` | 4 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/engine/tests/engine_integration/live_compile.rs` | 430 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/formats/Cargo.toml` | 22 | formats-tests-tools-ci | file | reshape | dependency edges move with the crate split; test-only deps listed as normal deps in core and engine |
+| `crates/formats/src/bundle.rs` | 65 | formats-tests-tools-ci | module | keep | strict, bounded, no migration code |
+| `crates/formats/src/config.rs` | 123 | formats-tests-tools-ci | module | move | OS discovery belongs to the host |
+| `crates/formats/src/dto/config.rs` | 536 | formats-tests-tools-ci | file | reshape | Project decoded unvalidated; hand-written mirrors; defaults copied from core |
+| `crates/formats/src/dto/inspect.rs` | 258 | formats-tests-tools-ci, cross-crate | file | move | wire projection used only by the host |
+| `crates/formats/src/dto/mod.rs` | 904 | formats-tests-tools-ci | file | reshape | Project decoded unvalidated; hand-written mirrors; defaults copied from core |
+| `crates/formats/src/dto/project.rs` | 2159 | formats-tests-tools-ci | file | reshape | Project decoded unvalidated; hand-written mirrors; defaults copied from core |
+| `crates/formats/src/dto/rack.rs` | 1742 | formats-tests-tools-ci | file | reshape | Project decoded unvalidated; hand-written mirrors; defaults copied from core |
+| `crates/formats/src/dto/take.rs` | 197 | formats-tests-tools-ci | file | keep |  |
+| `crates/formats/src/filter_grooves.rs` | 117 | formats-tests-tools-ci | module | keep | strict, bounded, no migration code |
+| `crates/formats/src/lib.rs` | 260 | formats-tests-tools-ci | file | keep | strict, bounded, no migration code |
+| `crates/formats/src/midi_profile.rs` | 37 | formats-tests-tools-ci | module | keep | strict, bounded, no migration code |
+| `crates/formats/src/presets.rs` | 216 | formats-tests-tools-ci | module | move | OS discovery belongs to the host |
+| `crates/formats/src/preview.rs` | 83 | formats-tests-tools-ci | module | reshape | re-derives fields from raw JSON |
+| `crates/formats/src/project.rs` | 121 | formats-tests-tools-ci | module | keep | strict, bounded, no migration code |
+| `crates/formats/src/rbs/automation.rs` | 1112 | formats-tests-tools-ci | file | reshape | functions of 998, 660 and 564 lines; ambient preset lookup |
+| `crates/formats/src/rbs/calibration.rs` | 1093 | formats-tests-tools-ci | module | undetermined | sized, not reviewed in depth |
+| `crates/formats/src/rbs/controls.rs` | 1113 | formats-tests-tools-ci | file | undetermined | sized, not reviewed in depth |
+| `crates/formats/src/rbs/convert.rs` | 1184 | formats-tests-tools-ci | file | reshape | functions of 998, 660 and 564 lines; ambient preset lookup |
+| `crates/formats/src/rbs/mod.rs` | 231 | formats-tests-tools-ci | module | keep | feature-gated importer |
+| `crates/formats/src/rbs/model.rs` | 345 | formats-tests-tools-ci | module | keep | feature-gated importer |
+| `crates/formats/src/rbs/parse_iff.rs` | 585 | formats-tests-tools-ci | file | keep | feature-gated importer |
+| `crates/formats/src/rbs/parse_smf.rs` | 639 | formats-tests-tools-ci | module | keep | feature-gated importer |
+| `crates/formats/src/rbs/patterns.rs` | 508 | formats-tests-tools-ci | module | reshape | functions of 998, 660 and 564 lines; ambient preset lookup |
+| `crates/formats/src/rbs/sections.rs` | 755 | formats-tests-tools-ci | module | reshape | functions of 998, 660 and 564 lines; ambient preset lookup |
+| `crates/formats/src/rbs/tests.rs` | 2595 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/formats/src/resources.rs` | 75 | formats-tests-tools-ci | module | move | OS discovery belongs to the host |
+| `crates/formats/src/samples.rs` | 44 | formats-tests-tools-ci | module | move | OS discovery belongs to the host |
+| `crates/formats/src/take.rs` | 607 | formats-tests-tools-ci | module | keep | strict, bounded, no migration code |
+| `crates/formats/tests/persistence_codecs.rs` | 1351 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/formats/tests/project_identity.rs` | 170 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/formats/tests/rack_mod_trigger.rs` | 21 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/Cargo.toml` | 29 | formats-tests-tools-ci | file | reshape | dependency edges move with the crate split; test-only deps listed as normal deps in core and engine |
+| `crates/gui/assets/fonts/IntelOneMono-Bold.ttf` |  | none | none | not examined |  |
+| `crates/gui/assets/fonts/IntelOneMono-OFL.txt` | 93 | none | none | not examined |  |
+| `crates/gui/assets/fonts/IntelOneMono-Regular.ttf` |  | none | none | not examined |  |
+| `crates/gui/assets/fonts/JetBrainsMono-Bold.ttf` |  | none | none | not examined |  |
+| `crates/gui/assets/fonts/JetBrainsMono-Regular.ttf` |  | none | none | not examined |  |
+| `crates/gui/assets/fonts/OFL.txt` | 93 | none | none | not examined |  |
+| `crates/gui/src/chrome.rs` | 1406 | gui | file | keep | header scale source |
+| `crates/gui/src/chrome/header.rs` | 595 | gui | file | keep | header scale source |
+| `crates/gui/src/decks/arrange/mod.rs` | 2139 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/arrange/overview.rs` | 432 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/arrange/placements.rs` | 1603 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/arrange/roll.rs` | 259 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/bank.rs` | 2490 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/cable_graph.rs` | 2463 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/composition.rs` | 307 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/effect/drive.rs` | 187 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/effect/dynamics.rs` | 423 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/effect/eq.rs` | 369 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/effect/filter.rs` | 447 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/effect/mod.rs` | 591 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/effect/reverb.rs` | 210 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/effect/time.rs` | 318 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/graph.rs` | 539 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/instrument/bus.rs` | 1715 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/instrument/cards.rs` | 1434 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/instrument/mod.rs` | 214 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/instrument/panel.rs` | 433 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/instrument/patchbay.rs` | 247 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/instrument/tests.rs` | 1576 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/src/decks/instrument/visuals/mod.rs` | 896 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/instrument/visuals/plots.rs` | 1049 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/instrument/zones.rs` | 878 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/macros.rs` | 1196 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/material_rack.rs` | 1280 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/midi.rs` | 2163 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/mixer.rs` | 2622 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/mod.rs` | 1463 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/orbit.rs` | 559 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/output.rs` | 423 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/pattern.rs` | 4252 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/sample.rs` | 1753 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/sound_link.rs` | 54 | gui | module | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/take.rs` | 828 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/decks/vis.rs` | 612 | gui | file | reshape | no lens contract; draw functions up to 1,087 lines |
+| `crates/gui/src/display.rs` | 2164 | gui | file | keep | display list, text atlas, offscreen capture |
+| `crates/gui/src/font.rs` | 1698 | gui | file | keep | display list, text atlas, offscreen capture |
+| `crates/gui/src/gpu/bloom.wgsl` | 57 | gui | module | keep | wgpu confined here; grow-only buffers |
+| `crates/gui/src/gpu/mod.rs` | 1330 | gui | file | keep | wgpu confined here; grow-only buffers |
+| `crates/gui/src/gpu/scope.wgsl` | 79 | gui | module | keep | wgpu confined here; grow-only buffers |
+| `crates/gui/src/gpu/sdf_quad.wgsl` | 189 | gui | module | keep | wgpu confined here; grow-only buffers |
+| `crates/gui/src/gpu/slug.wgsl` | 312 | gui | module | keep | wgpu confined here; grow-only buffers |
+| `crates/gui/src/headless.rs` | 353 | gui | file | keep | display list, text atlas, offscreen capture |
+| `crates/gui/src/hit.rs` | 1692 | gui | file | keep, reshape | shapes and z-order sound; 179 variants with semantics elsewhere |
+| `crates/gui/src/icon.rs` | 222 | gui | file | keep | display list, text atlas, offscreen capture |
+| `crates/gui/src/keys.rs` | 180 | gui | file | keep | display list, text atlas, offscreen capture |
+| `crates/gui/src/layout.rs` | 414 | gui | file | split | pure layout solve stays; session measurement leaves |
+| `crates/gui/src/lib.rs` | 1989 | gui, cross-crate | file | split | owns the main loop and drives the session |
+| `crates/gui/src/metrics.rs` | 318 | gui | file | reshape | three scale values in circulation |
+| `crates/gui/src/overlays/authoring.rs` | 775 | gui | module | keep | sheet shell uniform; jam HUD unscaled |
+| `crates/gui/src/overlays/browser.rs` | 378 | gui | module | keep | sheet shell uniform; jam HUD unscaled |
+| `crates/gui/src/overlays/file_hub.rs` | 713 | gui | file | keep | sheet shell uniform; jam HUD unscaled |
+| `crates/gui/src/overlays/groove_browser.rs` | 192 | gui | module | keep | sheet shell uniform; jam HUD unscaled |
+| `crates/gui/src/overlays/help.rs` | 502 | gui | file | keep | sheet shell uniform; jam HUD unscaled |
+| `crates/gui/src/overlays/hud.rs` | 1131 | gui | file | keep | sheet shell uniform; jam HUD unscaled |
+| `crates/gui/src/overlays/mod.rs` | 609 | gui | file | keep | sheet shell uniform; jam HUD unscaled |
+| `crates/gui/src/overlays/palette.rs` | 205 | gui | module | keep | sheet shell uniform; jam HUD unscaled |
+| `crates/gui/src/overlays/preset_browser.rs` | 132 | gui | module | keep | sheet shell uniform; jam HUD unscaled |
+| `crates/gui/src/overlays/settings.rs` | 125 | gui | module | keep | sheet shell uniform; jam HUD unscaled |
+| `crates/gui/src/overlays/sheet.rs` | 556 | gui | file | keep | sheet shell uniform; jam HUD unscaled |
+| `crates/gui/src/overlays/song_props.rs` | 72 | gui | module | keep | sheet shell uniform; jam HUD unscaled |
+| `crates/gui/src/overlays/split_browser.rs` | 319 | gui | module | keep | sheet shell uniform; jam HUD unscaled |
+| `crates/gui/src/pointer/binding.rs` | 93 | gui | module | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/click.rs` | 1106 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/click/activate.rs` | 450 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/click/controls.rs` | 402 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/click/materials.rs` | 286 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/click/radial.rs` | 537 | gui | module | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/click/selection.rs` | 362 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/click/workspace.rs` | 107 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/drag.rs` | 286 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/geometry.rs` | 1330 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/lens_hit.rs` | 147 | gui | module | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/marquee.rs` | 263 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/mod.rs` | 2071 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/motion.rs` | 173 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/motion/control.rs` | 148 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/motion/material.rs` | 356 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/motion/sample.rs` | 95 | gui | module | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/motion/score.rs` | 249 | gui | module | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/motion/workspace.rs` | 95 | gui | module | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/patch.rs` | 136 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/promote.rs` | 883 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/scroll.rs` | 266 | gui | file | reshape | classifiers with wildcard arms; drawing inside the controller |
+| `crates/gui/src/pointer/tests.rs` | 5098 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/src/pointer/tests/list_tiles.rs` | 405 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/src/pointer/tests/material_gestures.rs` | 219 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/src/pointer/tests/patch_cable.rs` | 235 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/src/pointer/tests/sheet_gestures.rs` | 501 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/src/theme.rs` | 1491 | gui | file | keep | colour construction private |
+| `crates/gui/src/widgets/layout_stack.rs` | 645 | gui | file | reshape | pill primitive unused outside; widgets living in decks |
+| `crates/gui/src/widgets/mod.rs` | 31 | gui | module | reshape | pill primitive unused outside; widgets living in decks |
+| `crates/gui/src/widgets/param_pill_strip.rs` | 608 | gui | module | reshape | pill primitive unused outside; widgets living in decks |
+| `crates/gui/src/widgets/primitives.rs` | 553 | gui | file | reshape | pill primitive unused outside; widgets living in decks |
+| `crates/gui/src/widgets/radial_halo.rs` | 1602 | gui | file | reshape | pill primitive unused outside; widgets living in decks |
+| `crates/gui/src/widgets/rotary_dial.rs` | 232 | gui | module | reshape | pill primitive unused outside; widgets living in decks |
+| `crates/gui/src/widgets/studio.rs` | 972 | gui | file | reshape | pill primitive unused outside; widgets living in decks |
+| `crates/gui/tests/gpu.rs` | 29 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/tests/gpu/arrange_and_graph.rs` | 2333 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/tests/gpu/capture.rs` | 47 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/tests/gpu/common.rs` | 725 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/tests/gpu/fx.rs` | 504 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/tests/gpu/mixer_and_metering.rs` | 766 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/tests/gpu/patterns_and_overlays.rs` | 1677 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/tests/gpu/rack_and_zones.rs` | 1258 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/tests/gpu/sample_deck.rs` | 501 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/tests/gpu/shaders.rs` | 220 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/tests/gpu/staging_macros_devices.rs` | 1131 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/tests/gpu_slug.rs` | 694 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/tests/pointer_hit_dispatch.rs` | 5886 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/tests/pointer_hit_dispatch/lens_sources.rs` | 342 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `crates/gui/tests/pointer_hit_dispatch/sample_markers.rs` | 270 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `docs/SUMMARY.md` | 28 | none | none | not examined |  |
+| `docs/guide/01-quick-tour.md` | 133 | read in full | file | keep, revise names | workflows used for the live pass; lens and object names differ from the editor in places |
+| `docs/guide/02-patterns-and-algebra.md` | 115 | read in full | file | keep, revise names | workflows used for the live pass; lens and object names differ from the editor in places |
+| `docs/guide/03-instruments-and-assets.md` | 133 | read in full | file | keep, revise names | workflows and contracts for the behaviour inventory: preview and keep, rides, recording, takes, devices |
+| `docs/guide/04-mixing-fx-and-routing.md` | 95 | read in full | file | keep, revise names | workflows and contracts for the behaviour inventory: preview and keep, rides, recording, takes, devices |
+| `docs/guide/05-macros-and-modulation.md` | 81 | read in full | file | keep, revise names | workflows and contracts for the behaviour inventory: preview and keep, rides, recording, takes, devices |
+| `docs/guide/06-devices-audio-and-midi.md` | 111 | read in full | file | keep, revise names | workflows and contracts for the behaviour inventory: preview and keep, rides, recording, takes, devices |
+| `docs/guide/07-performing-and-takes.md` | 89 | read in full | file | keep, revise names | workflows and contracts for the behaviour inventory: preview and keep, rides, recording, takes, devices |
+| `docs/guide/08-cli-scripting-and-live-ctl.md` | 202 | read in full | file | rewrite with the wire | documents request shapes and mode strings that will change |
+| `docs/guide/README.md` | 63 | none | none | not examined |  |
+| `docs/index.md` | 80 | none | none | not examined |  |
+| `docs/screenshots/01-arrange.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/02-signal-graph.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/03-mixer.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/04-rack-zones.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/05-rack-panel.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/06-fx-filter-pcf.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/07-macros-deck.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/08-pattern-substeps.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/09-jam-perform.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/10-studio-light.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/11-rack-patchbay.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/12-devices-audio.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/13-devices-midi.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/14-preset-browser.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/15-take-deck.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/16-action-palette.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/17-settings-neon.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/18-sample-deck.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/19-composition-graph.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/screenshots/20-sound-design.png` |  | formats-tests-tools-ci | inventory | regenerate | generated by tools/render_docs_screenshots.rs; CI compares nothing |
+| `docs/spec/arrangement-space-figure.html` | 968 | none | none | not examined |  |
+| `docs/spec/arrangement-space.md` | 533 | specs (read in full) | file | rewrite per statement | 445 statements classified; 19 of 28 checked structural rules false |
+| `docs/spec/arrangement-space.svg` | 298 | none | none | not examined |  |
+| `docs/spec/design-system.md` | 175 | specs (read in full) | file | rewrite per statement | 445 statements classified; 19 of 28 checked structural rules false |
+| `docs/spec/dsp-and-audio-engine.md` | 136 | specs (read in full) | file | rewrite per statement | 445 statements classified; 19 of 28 checked structural rules false |
+| `docs/spec/lenses-and-interaction.md` | 243 | specs (read in full) | file | rewrite per statement | 445 statements classified; 19 of 28 checked structural rules false |
+| `docs/spec/material-and-timing.md` | 214 | specs (read in full) | file | rewrite per statement | 445 statements classified; 19 of 28 checked structural rules false |
+| `docs/spec/meridian.mp3` |  | none | none | not examined |  |
+| `docs/spec/protocols.md` | 151 | specs (read in full) | file | rewrite per statement | 445 statements classified; 19 of 28 checked structural rules false |
+| `docs/verification.md` | 101 | formats-tests-tools-ci | module | reshape | gate 6 text disagrees with AGENTS.md and CI |
+| `examples/agent-session/README.md` | 34 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/agent-session/mixer.jsonl` | 4 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/agent-session/session.jsonl` | 6 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/demo/LICENSE.md` | 5 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/demo/README.md` | 78 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/demo/build.rs` | 3797 | formats-tests-tools-ci | file | reshape | builders of 2,398, 2,128 and 913 lines with copied helpers |
+| `examples/demo/project.json` | 8180 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/demo/samples/arp-pluck.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/demo/samples/brass-pad.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/demo/samples/cyber-hat.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/demo/samples/gated-snare.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/demo/samples/linndrum-kick.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/demo/samples/reese-bass.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/drum-machines/LICENSE.md` | 3 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/drum-machines/README.md` | 32 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/drum-machines/build.jsonl` | 92 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/drum-machines/project.json` | 12444 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/fivefold-live/LICENSE.md` | 5 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/fivefold-live/README.md` | 99 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/fivefold-live/compose.py` | 178 | formats-tests-tools-ci | file | reshape | rewrites its own input; not run in CI |
+| `examples/fivefold-live/perform.keys.jsonl` | 19 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/fivefold-live/project.json` | 4987 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/fivefold-live/samples/clap.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/fivefold-live/setup.keys.jsonl` | 2 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/fivefold-live/takes/set.take.jsonl` | 19 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/glass-cathedral/LICENSE.md` | 5 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/glass-cathedral/README.md` | 66 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/glass-cathedral/build.rs` | 1664 | formats-tests-tools-ci | file | reshape | builders of 2,398, 2,128 and 913 lines with copied helpers |
+| `examples/glass-cathedral/project.json` | 3057 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/iron-circuit/LICENSE.md` | 5 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/iron-circuit/README.md` | 72 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/iron-circuit/build.rs` | 3088 | formats-tests-tools-ci | file | reshape | builders of 2,398, 2,128 and 913 lines with copied helpers |
+| `examples/iron-circuit/project.json` | 8058 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/material-lab/LICENSE.md` | 3 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/material-lab/README.md` | 63 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/material-lab/authoring.keys.jsonl` | 16 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/material-lab/build.jsonl` | 66 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/material-lab/deck.keys.jsonl` | 6 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/material-lab/performance.keys.jsonl` | 9 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/material-lab/project.json` | 1837 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/material-lab/sounds.keys.jsonl` | 9 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/material-lab/transport.keys.jsonl` | 5 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/meridian/LICENSE.md` | 3 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/meridian/README.md` | 38 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/meridian/perform.keys.jsonl` | 4 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/meridian/project.json` | 5182 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/meridian/takes/lead.take.jsonl` | 4 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/midnight-pulse/project.json` | 4812 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/shared-ground/LICENSE.md` | 3 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/shared-ground/README.md` | 45 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/shared-ground/build.jsonl` | 107 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/shared-ground/project.json` | 5300 | formats-tests-tools-ci | inventory | data | inventoried; four script schemas |
+| `examples/support/showcase.rs` | 195 | formats-tests-tools-ci | file | reshape | builders of 2,398, 2,128 and 913 lines with copied helpers |
+| `factory-samples/edm-kit/01-bd.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/edm-kit/02-sd.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/edm-kit/03-lt.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/edm-kit/04-mt.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/edm-kit/05-ht.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/edm-kit/06-rs.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/edm-kit/07-ch.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/edm-kit/08-cp.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/edm-kit/09-cr.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/edm-kit/10-rd.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/edm-kit/11-oh.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/01-bd.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/02-sd.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/03-lt.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/04-mt.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/05-ht.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/06-rs.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/07-ch.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/08-cp.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/09-cb.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/10-cy.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/11-oh.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/12-lc.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/13-mc.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/14-hc.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/15-cl.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-808/16-ma.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-909/01-bd.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-909/02-sd.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-909/03-lt.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-909/04-mt.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-909/05-ht.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-909/06-rs.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-909/07-ch.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-909/08-cp.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-909/09-cr.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-909/10-rd.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-samples/tr-909/11-oh.wav` |  | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-sources/edm-kit/project.json` | 3669 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-sources/tr-808/project.json` | 4399 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `factory-sources/tr-909/project.json` | 3555 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/analog-clap.json` | 203 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/analog-cowbell.json` | 217 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/analog-kick.json` | 312 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/analog-rim.json` | 318 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/analog-snare.json` | 346 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/analog-tom.json` | 346 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/edm-kit-bd.json` | 292 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/edm-kit-ch.json` | 283 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/edm-kit-cp.json` | 258 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/edm-kit-cr.json` | 341 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/edm-kit-ht.json` | 245 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/edm-kit-lt.json` | 245 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/edm-kit-mt.json` | 245 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/edm-kit-oh.json` | 358 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/edm-kit-rd.json` | 332 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/edm-kit-rs.json` | 262 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/edm-kit-sd.json` | 305 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/fm-cymbal.json` | 253 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/fm-hat.json` | 253 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-bd.json` | 257 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-cb.json` | 253 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-ch.json` | 299 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-cl.json` | 146 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-cp.json` | 249 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-cy.json` | 392 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-hc.json` | 171 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-ht.json` | 211 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-lc.json` | 171 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-lt.json` | 211 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-ma.json` | 140 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-mc.json` | 171 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-mt.json` | 211 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-oh.json` | 320 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-rs.json` | 213 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-808-sd.json` | 266 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-909-bd.json` | 241 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-909-ch.json` | 286 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-909-cp.json` | 250 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-909-cr.json` | 346 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-909-ht.json` | 266 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-909-lt.json` | 266 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-909-mt.json` | 266 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-909-oh.json` | 286 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-909-rd.json` | 337 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-909-rs.json` | 233 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/drums/tr-909-sd.json` | 275 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/filter_grooves.json` | 230 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/kits/edm-kit-synth.json` | 3000 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/kits/edm-kit.json` | 666 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/kits/tr-808-synth.json` | 3444 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/kits/tr-808.json` | 961 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/kits/tr-909-synth.json` | 2886 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/kits/tr-909.json` | 666 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/synth/acid-303.json` | 242 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/synth/brass-pad.json` | 307 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/synth/closed-hat.json` | 185 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/synth/kick.json` | 346 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/synth/open-hat.json` | 185 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/synth/pluck.json` | 339 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/synth/pulse-lead.json` | 358 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/synth/reese.json` | 334 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/synth/snare.json` | 346 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/synth/sub-bass.json` | 254 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `presets/synth/warm-pad.json` | 318 | formats-tests-tools-ci | inventory | data | inventoried; regenerated by the factory tool where generated |
+| `src/bin/cadence-midi.rs` | 216 | host | file | keep |  |
+| `src/host/ctl.rs` | 806 | host | file | keep |  |
+| `src/host/gui.rs` | 1012 | host | file | reshape | owns recorder and recovery for one mode only |
+| `src/host/io.rs` | 451 | host | file | keep |  |
+| `src/host/kit_render.rs` | 822 | host | file | replace | kit maths and policy belong below the host |
+| `src/host/mcp.rs` | 984 | host | file | reshape | parallel request builders; separate script envelope |
+| `src/host/mod.rs` | 1357 | host | file | reshape | effect applier keeps; no session driver |
+| `src/host/protocol/listen.rs` | 342 | host | file | reshape | string-valued state; solo rules in the host |
+| `src/host/protocol/mod.rs` | 2488 | host | file | split | 14 responsibilities; untyped responses |
+| `src/host/protocol/state_json.rs` | 223 | host | file | reshape | string-valued state; solo rules in the host |
+| `src/host/protocol/wire/actions.rs` | 1252 | host, gui-host-callers | file | keep | typed, exhaustive, round-trip tested |
+| `src/host/protocol/wire/mod.rs` | 248 | host, gui-host-callers | file | keep | typed, exhaustive, round-trip tested |
+| `src/host/protocol/wire/primitives.rs` | 597 | host, gui-host-callers | file | keep | typed, exhaustive, round-trip tested |
+| `src/host/protocol/wire/tests.rs` | 533 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `src/host/recording.rs` | 355 | host | file | keep |  |
+| `src/host/recovery.rs` | 344 | host | module | keep |  |
+| `src/host/script.rs` | 520 | host | file | reshape | parallel request builders; separate script envelope |
+| `src/lib.rs` | 2 | host | file | keep |  |
+| `src/main.rs` | 1293 | host | file | reshape | 489-line run; no mode type |
+| `tests/audio_invariants.rs` | 1665 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `tests/common/mod.rs` | 208 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `tests/integration.rs` | 28 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `tests/integration/asset_readiness.rs` | 508 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `tests/integration/audio_recording.rs` | 998 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `tests/integration/cli.rs` | 1983 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `tests/integration/ctl_bridge.rs` | 2134 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `tests/integration/dsp_eq_limiter_fm.rs` | 738 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `tests/integration/external_presets.rs` | 2191 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `tests/integration/live_staging_midi_pan.rs` | 1518 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `tests/integration/live_workflow.rs` | 1505 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `tests/integration/macros.rs` | 1531 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `tests/integration/modular_rack.rs` | 1511 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `tests/integration/rack_zones_bounce.rs` | 1476 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `tests/integration/zone_params_and_routing.rs` | 1469 | formats-tests-tools-ci | module | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `tests/rbs_import.rs` | 2944 | formats-tests-tools-ci | file | tests: follow the code | rewritten with the code they pin; hermetic host; shared support |
+| `theme/cadence.css` | 36 | none | none | not examined |  |
+| `theme/favicon.png` |  | none | none | not examined |  |
+| `theme/favicon.svg` | 126 | none | none | not examined |  |
+| `tools/audition.rs` | 265 | formats-tests-tools-ci | file | keep | factory check renders twice and compares |
+| `tools/audition/score.rs` | 169 | formats-tests-tools-ci | file | keep | factory check renders twice and compares |
+| `tools/factory.rs` | 55 | formats-tests-tools-ci | file | keep | factory check renders twice and compares |
+| `tools/factory/catalog.rs` | 353 | formats-tests-tools-ci | file | keep | factory check renders twice and compares |
+| `tools/factory/recipes.rs` | 46 | formats-tests-tools-ci | module | keep | factory check renders twice and compares |
+| `tools/factory/render.rs` | 269 | formats-tests-tools-ci | file | keep | factory check renders twice and compares |
+| `tools/render_docs_screenshots.rs` | 2047 | formats-tests-tools-ci | file | reshape | 1,689-line main; writes project fields directly |
+
+## Document statements
+
+### `ARCHITECTURE.md`, `AGENTS.md` and `REFACTOR.md`: every claim checked against the code
+
+Verdicts are the claims pass's own. `ctrl/`, `app/`, `core/`, `engine/`, `gui/`, `formats/`, `host/` and `root/` abbreviate the crate source directories.
+
+##### ARCHITECTURE.md
+
+| # | Doc:line | Claim | Verdict | Evidence | Note |
+|---|---|---|---|---|---|
+| 1 | A:3 | Doc "describes the target design" | UNCHECKABLE | — | Framing only; every claim below is still checked against the code |
+| 2 | A:9 | No layout or open editor determines musical ownership | UNCHECKABLE | — | Design property |
+| 3 | A:13-16 | Four workflow questions | UNCHECKABLE | — | Product goals |
+| 4 | A:18-25 | Linked spec, guide and verification files exist | TRUE | root/docs/spec/*.md, root/docs/guide/README.md | Anchors exist too |
+| 5 | A:21 | "single-clock timeline" | UNCHECKABLE | core/timeline.rs:112 | Ambiguous summary of a spec; the engine also keeps its own step clock (engine/audio/scheduler.rs:44-60) |
+| 6 | A:22 | Pure DSP library, PDC, 32-bit float | TRUE | core/dsp/, engine/mix_engine.rs | |
+| 7 | A:24 | Textureless Slug typography | TRUE | gui/gpu/mod.rs:184-190 | Glyphs use storage buffers; the only texture is bloom/headless :1213 |
+| 8 | A:25 | `--script`, `--stdio`, `--ctl`, `cadence mcp` interfaces | TRUE | host/script.rs:44, host/protocol/mod.rs:1667, host/ctl.rs, host/mcp.rs:26 | |
+| 9 | A:31 | Six systems on six crates, "so illegal dependencies fail to compile" | PARTIAL | root/Cargo.toml | Crate edges are enforced, but S3 (live) and S4 (workspace) share cadence-app, so S3→S4 is not enforced |
+| 10 | A:35 | S1 "Atomic EditTx" | STALE | core/material/types.rs:753 | Only `enum Edit` exists |
+| 11 | A:35 | S1 Rack-as-Channel, EntityRef, ParamRef/ParamSpec | TRUE | core/mixer/rack.rs:568, core/params.rs:841/975/1521 | |
+| 12 | A:36 | S2 stateless evaluator, ScoreWindow, sub-block engine, PDC | TRUE | core/material/eval.rs:24 | No RefCell in core/material |
+| 13 | A:37 | S3 "Single-Clock Transport · Unified Audition" | PARTIAL | app/live_session.rs:50-58 | Audition is two independent Options resolved by precedence |
+| 14 | A:38 | S4 "Self-Contained Lenses · Composable OverlayStack" | PARTIAL | ctrl/editor/workspace.rs:205-222, app/state.rs:155 | See #194, #143 |
+| 15 | A:39 | S5 "Shared Scene Widgets · Complete Theme Tokens" | PARTIAL | gui/widgets/ | See #225-230 |
+| 16 | A:40 | S6 "All serde DTOs" | TRUE | crates/*/Cargo.toml | serde appears only in formats and the root bin |
+| 17 | A:40 | S6 "Unified HostSession" | FALSE | host/gui.rs:668, host/protocol/mod.rs:1667 | No such type; there are two drivers |
+| 18 | A:42-53 | System dependency arrows | TRUE | Cargo manifests | At crate granularity |
+| 19 | A:60 | Core box: DSP, codecs, ZERO serde | TRUE | root/crates/core/Cargo.toml | Deps: anyhow, symphonia, tempfile, wavicle |
+| 20 | A:61 | Engine ZERO serde | TRUE | root/crates/engine/Cargo.toml | |
+| 21 | A:62 | App ZERO serde | TRUE | root/crates/app/Cargo.toml | Depends on core only |
+| 22 | A:62 | App ZERO I/O | PARTIAL | ctrl/dispatch/playback/assets/decoder.rs:13/68 | Spawns a thread, reads the clock, encodes WAV |
+| 23 | A:63 | GUI ZERO serde | TRUE | root/crates/gui/Cargo.toml | |
+| 24 | A:64 | Formats "owns disk serde" | PARTIAL | root/src/main.rs:408 | Host serializes the render report to disk itself |
+| 25 | A:65 | Host box "HostSession" | STALE | — | Does not exist |
+| 26 | A:65 | Host box "CoreHostIo" | STALE | host/io.rs:33 | It is `FormatsHostIo` |
+| 27 | A:67-75 | Crate edges as drawn, no others | TRUE | Cargo manifests | gui→core and app→formats are dev-deps only |
+| 28 | A:80 | Core owns validated domain primitives | TRUE | core/domain.rs:58/143/219/289 | Project itself has raw fields (#248) |
+| 29 | A:80 | Stateless evaluator, flat ScoreWindow compiler | TRUE | core/material/eval.rs:24, compile.rs | |
+| 30 | A:80 | All pure composable DSP in core | TRUE | core/dsp/ | 23 engine files and 22 app files import it |
+| 31 | A:80 | RIFF codecs and bounded atomic byte I/O helpers | TRUE | core/store.rs:513, core/sampler.rs | Core also reads env (store.rs:96-105, 1008-1030) and the fs directly (sampler.rs:1817-1828) |
+| 32 | A:80 | Core zero serde/serde_json | TRUE | root/crates/core/Cargo.toml | |
+| 33 | A:80 | Core zero audio/MIDI/windowing backends, zero GUI | TRUE | root/crates/core/Cargo.toml | |
+| 34 | A:80 | Core zero third-party song importers | TRUE | formats/lib.rs:20 | core/config.rs:113 mentions `.rbs` only in a comment |
+| 35 | A:81 | Engine: lock-free orchestration, voice pool, router with PDC | TRUE | engine/audio/voice_pool.rs:237, engine/mix_engine.rs | |
+| 36 | A:81 | CPAL/midir streaming, SPSC rings | TRUE | engine/audio/shared.rs:475-508, engine/midi.rs:105 | |
+| 37 | A:81 | Parallel offline WAV/stem rendering | TRUE | engine/audio/render.rs:669 | Determinism not executed |
+| 38 | A:81 | Engine zero serde | TRUE | root/crates/engine/Cargo.toml | |
+| 39 | A:81 | Engine has zero duplicated DSP math | PARTIAL | engine/modular_voice/nodes/mod.rs:58, nodes/sampler.rs:176-178, nodes/filter.rs:255 | Minor pitch/cent arithmetic is re-derived |
+| 40 | A:81 | Zero RT heap allocations | TRUE (spot) | engine/audio/engine.rs:45-73 | Not exhaustively proven |
+| 41 | A:81 | Zero RT locks | TRUE | engine/audio/shared.rs:599-605, runtime.rs:643 | Mutexes exist but only off-RT |
+| 42 | A:81 | Zero unbounded channels | TRUE | engine/ | No mpsc in engine/src |
+| 43 | A:81 | Zero RT panics | PARTIAL | engine/audio/runtime.rs:445 | Slice indexing can panic; lints don't cover indexing |
+| 44 | A:82 | App owns Document undo, live/take state, BSP layout, MIDI/recording coordination | TRUE | ctrl/dispatch/playback/document.rs:150, app/live_session.rs:121, app/layout.rs | |
+| 45 | A:82 | Self-contained Lens controllers | PARTIAL | ctrl/editor/workspace.rs:205-222 | Global `subject` plus fallback_* states |
+| 46 | A:82 | Composable OverlayStack | PARTIAL | app/state.rs:155 | Settings and help are held outside the stack |
+| 47 | A:82 | Pure Rust commands and pointer ops | TRUE | app/commands/catalog.rs:22 | No serde, no `dyn Fn` |
+| 48 | A:82 | Immutable FrameView projection | TRUE | ctrl/dispatch/app.rs:541 | Has RefCell caches at ctrl/editor/workspace/score.rs:21-23 |
+| 49 | A:82 | Zero serde, zero cadence-formats | TRUE | root/crates/app/Cargo.toml | formats is a dev-dep |
+| 50 | A:82 | Zero direct fs/env/audio/MIDI/GPU access | TRUE | — | Every std::fs hit is in cfg(test) (ctrl/editor/rack.rs:1182, value_editor.rs:2709) |
+| 51 | A:82 | All external I/O goes through typed domain methods on HostIo | PARTIAL | app/host_io.rs:136, ctrl/dispatch/playback/document/persistence.rs:507-610 | Raw write_atomic/read_bounded/read_dir; App encodes WAV and RIFF itself |
+| 52 | A:83 | GUI is a native wgpu/winit renderer | PARTIAL | gui/lib.rs:253-293, :1022 | It also owns the event loop and drives `&mut App` |
+| 53 | A:83 | Textureless Slug via skrifa + WGSL | TRUE | gui/gpu/mod.rs:184-190 | |
+| 54 | A:83 | Semantic `&Theme` tokens | TRUE | gui/theme.rs:326-340 | |
+| 55 | A:83 | Shared scene widgets | PARTIAL | gui/widgets/ | See #225-230 |
+| 56 | A:83 | 3-layer DisplayList, co-emitted HitMap, pointer controller | TRUE | gui/display.rs:401-403 | |
+| 57 | A:83 | GUI zero serde | TRUE | root/crates/gui/Cargo.toml | |
+| 58 | A:83 | No domain mutation outside App pointer/command entries | PARTIAL | gui/layout.rs:205, gui/lib.rs:759/800/801/1015/1164 | Calls observe_panes, poll_browser_updates, persist_window_state, etc. |
+| 59 | A:83 | No peeking into App/Project beyond FrameView + HitMap | FALSE | gui/pointer/mod.rs:353, gui/layout.rs:205, gui/overlays/hud.rs:245, gui/lib.rs:1418 | Reads overlay_stamp, layout, config, pane_content, bindings |
+| 60 | A:83 | Zero raw RGBA outside theme.rs | TRUE | gui/theme.rs:17-42 | Caveats: pub `hardware_led(r,g,b,a)` :693; pub `QuadInstance.color_top` gui/display.rs:234 |
+| 61 | A:84 | Formats has all on-disk codecs | PARTIAL | root/src/main.rs:408 | Render report written by the host |
+| 62 | A:84 | Project, bundle, preset, groove, MIDI-profile, config and take DTOs | TRUE | formats/{project,bundle,presets,filter_grooves,midi_profile,config,take}.rs | |
+| 63 | A:84 | Feature-gated rbs importer | TRUE | formats/lib.rs:20 | |
+| 64 | A:84 | "future `.mid` SMF" | UNCHECKABLE | — | Stated as future; none exists |
+| 65 | A:84 | Zero runtime hooks into core/engine/app/gui | TRUE | root/crates/formats/Cargo.toml | Its only normal dep is core, by design |
+| 66 | A:84 | Constructs strictly validated core values | PARTIAL | formats/dto/project.rs:1035-1086 | Builds a raw Project literal; validate() runs afterwards (formats/project.rs:54) |
+| 67 | A:85 | Host owns the CLI | TRUE | root/src/main.rs | clap |
+| 68 | A:85 | Unified HostSession driver for GUI and headless | FALSE | host/gui.rs:668-783, gui/lib.rs:253, host/protocol/mod.rs:1667 | Two drivers; script/mcp/ctl add more |
+| 69 | A:85 | HostIo impl bridges formats to app | TRUE | host/io.rs:33/198 | |
+| 70 | A:85 | Native dialogs | TRUE | root/Cargo.toml | rfd |
+| 71 | A:85 | Hardware audio/MIDI host threads | PARTIAL | host/gui.rs:365/612 | Host only runs a hotplug probe; backends are in engine |
+| 72 | A:85 | Wire/ctl/mcp codec | TRUE | host/protocol/wire/mod.rs:29 | |
+| 73 | A:85 | Host has zero domain rules | PARTIAL | host/protocol/listen.rs:30-130 | Resolves solo targets and mutates LiveFlags |
+| 74 | A:85 | Host has zero DSP math | TRUE | host/mod.rs:186-188 | Calls core::dsp |
+| 75 | A:85 | Host has zero layout logic | UNCHECKABLE | — | Not searched exhaustively |
+| 76 | A:85 | Translates wire DTOs onto app/engine ops | TRUE | host/protocol/wire/actions.rs:73 | |
+| 77 | A:92-94 | Placement binds interval, phase and lane; lane picks instrument | TRUE | core/material/types.rs:468-490 | |
+| 78 | A:94 | Evaluation supplies clock, visit, exceptions | TRUE | core/material/types.rs:478, eval.rs:24 | |
+| 79 | A:99 | Flat DAG, 5 generators, Variation, 18 TransformOps | TRUE | core/material/types.rs | |
+| 80 | A:99 | Sections/Instances; sheets Song→Section→Instance→Live | TRUE | core/material/sheets.rs:500 | |
+| 81 | A:99 | Scoped node_overrides; Conductor/Voice context | TRUE | core/params/score.rs:341, core/material/types.rs:477 | |
+| 82 | A:100 | Material Rack projects from any Node | TRUE | app/layout.rs:140-153 | |
+| 83 | A:101 | Stateless random-access eval, trace_step, Compare | TRUE | core/material/trace.rs:129, ctrl/editor/pointer/score.rs:20 | Overhead claim not measured |
+| 84 | A:103 | Every strip is a Rack ending in a mandatory Out | TRUE | core/mixer/rack.rs:568-574 | `out` is private |
+| 85 | A:103 | +6 dB headroom, equal-power balance with unity center | TRUE | core/dsp/gain.rs:32-36, :568 | |
+| 86 | A:103 | Mute/solo, sends, ducking, metering | TRUE | core/mixer/rack.rs:121, :909 | |
+| 87 | A:104 | Voice racks hold 1..=32 zones; lanes can share a rack | TRUE | core/rack/types.rs:1845, core/material/types.rs:487 | |
+| 88 | A:105 | Bus/Return/Master hold 0 zones | TRUE | core/mixer/rack.rs:558-563 | Only Voice carries a RackPatch |
+| 89 | A:106 | Mixer Lens is only a view | TRUE | gui/decks/mixer.rs:522 | |
+| 90 | A:107 | One typed-port CableGraph renderer | TRUE | gui/decks/cable_graph.rs:219 | |
+| 91 | A:107 | Separate types joined by 3 bridges | TRUE | core/material/types.rs | |
+| 92 | A:109 | Typed output-control bindings; placement varies inputs | FALSE | core/material/types.rs:466-478 | No binding type; Placement has no inputs |
+| 93 | A:111 | Host owns files and decoding | PARTIAL | ctrl/dispatch/sample.rs:819, ctrl/dispatch/playback/document/persistence.rs:581-598 | App encodes and decodes WAV |
+| 94 | A:115-121 | One source per sound; kit renderer reuses the pipeline | UNCHECKABLE | host/kit_render.rs | Content/behavior |
+| 95 | A:122 | Check and rebuild share a recipe; CI runs the factory tool | TRUE | root/tools/factory.rs:18-20, root/.github/workflows/ci.yml:66-67 | |
+| 96 | A:124-126 | No normalization target; reproducibility | UNCHECKABLE | — | |
+| 97 | A:129 | serde only in System 6 | TRUE | crates/*/Cargo.toml | |
+| 98 | A:129 | …specifically formats + src/host/protocol | PARTIAL | root/src/main.rs:408, host/ctl.rs:533/629, host/mcp.rs:65, host/script.rs:66 | Used outside protocol/ |
+| 99 | A:130 | Internal crates use pure Rust types | TRUE | — | No serde derives |
+| 100 | A:131 | Internal flows never build wire RPC enums | TRUE | — | ActionDto exists only in host |
+| 101 | A:131 | No `Option<Option<T>>` quirks internally | FALSE | app/lib.rs:279, core/material/types.rs:993 | `clear_mixer_meters`, `trigger_lane` |
+| 102 | A:131 | No `#[serde(untagged)]` or RPC query variants internally | TRUE | — | untagged only in host/protocol/wire/primitives.rs:226/407 |
+| 103 | A:131 | Wire DTOs use deny_unknown_fields | PARTIAL | host/mcp.rs:572 | 13 Deserialize types lack it; mostly enums/newtypes |
+| 104 | A:131 | `TryFrom<Dto> -> Result<Domain>` | TRUE | host/protocol/wire/actions.rs:73 | |
+| 105 | A:132 | HostIo returns typed Project/Preset/UserConfig/Imported values | PARTIAL | app/host_io.rs:136-232 | No config load; raw-byte methods too |
+| 106 | A:132 | "InstrumentPreset" | STALE | app/host_io.rs | It is `RackPreset` |
+| 107 | A:132 | Production host delegates serialization to formats | TRUE | host/io.rs:236-243 | |
+| 108 | A:132 | In-memory tests store domain values, no JSON | PARTIAL | app/host_io.rs:487, :503 | MemoryHostIo ships in non-test code and stores bytes |
+| 109 | A:135 | Every DSP primitive lives once in core::dsp | PARTIAL | engine/modular_voice/nodes/sampler.rs:176-178 | No dB/log10 duplication; minor pitch math only |
+| 110 | A:137 | EntityRef variants (…Pin…) | PARTIAL | core/params.rs:841 | No Pin; it adds Effect, RackMod, RackModLink, Modulation |
+| 111 | A:137 | Generic verbs implemented once | PARTIAL | app/commands/catalog.rs:37-38 vs :94/:128-130/:152; ctrl/dispatch/mixer.rs:10-24 | Per-entity Rename*/DeleteNode/InspectLane; BypassTarget/MixTarget |
+| 112 | A:138 | One closed ParamRef | TRUE | core/params.rs:1521 | |
+| 113 | A:138 | Single authoritative ParamSpec | PARTIAL | core/params.rs:975 vs core/params/score.rs:341, core/params.rs:307/316 | Parallel parse/format tables |
+| 114 | A:139 | One pure 5-tier resolver | PARTIAL | core/material/eval.rs:643-720 vs app/view/live_params.rs:403-428, :66, :146 | Extra layers in app; out-gain special case at eval.rs:651-694 |
+| 115 | A:139 | Resolver used by compile and live readouts | TRUE | core/material/compile.rs:1492, app/view/live_params.rs:332 | |
+| 116 | A:139 | Value Rule (no normalize round-trips) | UNCHECKABLE | core/material/eval.rs | Behavioral |
+| 117 | A:142 | No post-master soft clip | TRUE | core/dsp/saturate.rs | tanh only there |
+| 118 | A:142 | `hot` latches above 1.0 | TRUE | engine/mix_engine.rs:112 | |
+| 119 | A:142 | `clipped` only on Master > 1.0 or non-finite | TRUE | engine/mix_engine.rs:65-68 | |
+| 120 | A:142 | Clamp only at DAC and WAV export | TRUE | engine/audio/runtime.rs:349-355, render.rs:753/1058 | Other clamps are pan parameters or input/decode (core/sampler.rs:908-910) |
+| 121 | A:143 | Zero audio-thread allocations, locks, panics | PARTIAL | engine/audio/runtime.rs:445 | Indexing can panic |
+| 122 | A:143 | 64-frame event-split sub-blocks | TRUE | core/dsp/math.rs:31, engine/audio/engine.rs:1038 | |
+| 123 | A:143 | Pre-sized off-RT retirement queue | TRUE | engine/mix_engine.rs:491-534 | |
+| 124 | A:143 | Atomics on 128-byte cache lines | TRUE | engine/audio/shared.rs:471, engine/midi.rs:90-92 | |
+| 125 | A:143 | Large structs heap-boxed | TRUE | engine/audio/engine.rs:45-73 | |
+| 126 | A:143 | Error callbacks lock- and alloc-free | TRUE | engine/audio/runtime.rs:2142-2155, input.rs:602-609 | |
+| 127 | A:144 | One engine for all outputs | TRUE | engine/audio/render.rs:2, :669 | |
+| 128 | A:153 | App is the public session facade | TRUE | ctrl/dispatch/app.rs:26-33 | |
+| 129 | A:155 | Playback prepares document and live state together | TRUE | ctrl/dispatch/playback/owner.rs:55-57, :381 | |
+| 130 | A:155 | Editor and Hardware groupings | TRUE | ctrl/editor/owner.rs:105-109, ctrl/hardware/owner.rs:77-79 | |
+| 131 | A:155 | Each group's fields are private in its own module | PARTIAL | ctrl/editor.rs:28, ctrl/hardware.rs:2-5, ctrl/dispatch/playback.rs:2-9 | Fields are private; modules are pub(crate) or pub(in controller) |
+| 132 | A:155 | Peers request operations or read projections | TRUE | — | LiveSession gets `&mut Document`, but both sit inside the Playback group |
+| 133 | A:155 | Only the facade spans groups | TRUE | ctrl/dispatch/app.rs | No cross-group `&mut` found |
+| 134 | A:159 | Document holds Project, flags, identities, undo, dirty, compiled score | TRUE | ctrl/dispatch/playback/document.rs:150, document/identity.rs | |
+| 135 | A:159 | Document has exclusive ownership of these transitions | PARTIAL | ctrl/dispatch/playback/owner.rs:608-625; document.rs:515/710/781 | Playback steps history; pub(crate) setters |
+| 136 | A:160 | LiveSession clock "(Timeline)" | STALE | app/live_session.rs:121 | Field is `transport: Transport` |
+| 137 | A:160 | Overrides, rides, staging, TakeSession | TRUE | app/live_session/takes.rs:130 | |
+| 138 | A:160 | Mutually exclusive Audition state machine | PARTIAL | app/live_session.rs:50-58 | Two Options plus precedence |
+| 139 | A:160 | ScoreAudition / VoiceAudition | STALE | — | It is AuditionMode::Score/Preview |
+| 140 | A:161 | CaptureSession scope, 24-bit audio | TRUE | ctrl/hardware/capture_session.rs:3, core/dsp/math.rs:1000 | |
+| 141 | A:162 | BSP tree, 4 presets, navigation trail | TRUE | app/layout.rs:61-69, ctrl/editor/workspace.rs:207 | |
+| 142 | A:162 | Tile-local selection | PARTIAL | ctrl/editor/workspace.rs:208-222 | Global subject + 9 fallbacks |
+| 143 | A:163 | Ordered overlay stack, uniform routing | PARTIAL | app/state.rs:155, :82-104 | Settings and help outside the Vec |
+| 144 | A:163 | PreviewSession rollback, revision-guarded | TRUE | app/preview_browser.rs:216-232 | |
+| 145 | A:164 | AssetCatalogs contents | TRUE | ctrl/dispatch/playback/assets.rs:195-204 | |
+| 146 | A:164 | Directory scans and resolution via the injected host | TRUE | ctrl/dispatch/playback/assets/library.rs:70-116 | Core SampleLibrary has fs-touching pub APIs (core/sampler.rs:1715, 1817-1828); app uses them only in tests |
+| 147 | A:164 | Request currency and rebasing | UNCHECKABLE | — | Behavioral |
+| 148 | A:165 | Preferences; host persists the whole validated value | TRUE | app/host_io.rs (`save_user_config`), ctrl/dispatch/app.rs:1520 | |
+| 149 | A:166-167 | Input and Feedback owners exist | TRUE | ctrl/editor/owner.rs:108, ctrl/dispatch/app.rs:33 | Behavior unchecked |
+| 150 | A:171 | Crate-root private fields are visible to descendants | TRUE | — | Rust semantics |
+| 151 | A:173 | Session type in a private module, re-exported | TRUE | ctrl/dispatch/mod.rs:4 | |
+| 152 | A:173 | Same rule for child controllers | PARTIAL | ctrl/editor.rs:28 | Playback/Hardware comply (ctrl/dispatch/playback.rs:14, ctrl/hardware.rs:7) |
+| 153 | A:173 | Commands carry data, no callback | TRUE | app/commands/catalog.rs:22 | |
+| 154 | A:175 | One decision point per operation | UNCHECKABLE | — | |
+| 155 | A:177 | Capability entry point list | TRUE | ctrl/dispatch/app.rs:589-682 | |
+| 156 | A:177 | "rather than an omnibus dispatcher" | PARTIAL | app/commands/catalog.rs:22, ctrl/dispatch/app/studio.rs:12 | StudioCommand has 112 variants and fans out to every capability |
+| 157 | A:177 | Each sub-handler has a narrow outcome enum | PARTIAL | ctrl/editor/pointer/sound.rs:44 | confirm/keys have none; names differ |
+| 158 | A:177 | Handlers can't invoke unrelated capabilities | FALSE | ctrl/editor/control.rs:19-20, input/decks.rs:13-39, radial/mod.rs:344 | Outcomes carry whole SongOp/LiveOp/HardwareOp/StudioCommand values |
+| 159 | A:177 | Compound edits carry a typed plan | TRUE | app/drafts/plan.rs, ctrl/dispatch/playback/document/persistence.rs:116 | |
+| 160 | A:177 | Only the facade publishes cross-owner or advances history | FALSE | ctrl/dispatch/playback/owner.rs:381, :608-625; app/live_session/changes.rs:484 | |
+| 161 | A:177 | Separate read-only and telemetry interfaces | PARTIAL | ctrl/dispatch/app.rs | observe_* are `&mut App` methods |
+| 162 | A:179 | `src/host/protocol/wire.rs` | STALE | host/protocol/wire/ | It is a directory |
+| 163 | A:179 | Wire layer owns names, JSON and validation | PARTIAL | host/protocol/mod.rs:50-359/1551, host/mcp.rs:487-666, host/ctl.rs:629 | Spread across host |
+| 164 | A:179 | Decodes into ViewOp…SessionOp | TRUE | host/protocol/wire/mod.rs:29 | |
+| 165 | A:179 | A new variant breaks the exhaustive match | TRUE | host/protocol/wire/actions.rs:123 | No `_ =>` in wire/ |
+| 166 | A:181 | Frame builders can't mutate | TRUE | ctrl/dispatch/app.rs:541 | RefCell caches only |
+| 167 | A:185 | Workspace has a private layout | TRUE | ctrl/editor/workspace.rs:206 | Layout has pub fields, but no `&mut Layout` escapes |
+| 168 | A:188 | Only Document installs project and score | TRUE | ctrl/dispatch/playback/document.rs:765, :905 | |
+| 169 | A:186-193 | Other single-owner decisions | UNCHECKABLE | — | Behavioral |
+| 170 | A:192 | Only bindings resolve shortcut display | PARTIAL | gui/decks/pattern.rs:2534-2538 | Hardcoded "2"…"5", "Esc" |
+| 171 | A:195 | Representation and mutation private to owner | PARTIAL | app/state.rs:556-619, app/layout.rs:356-674, core/material/types.rs:57-90 | |
+| 172 | A:196 | No Deref exposing fields | TRUE | app/view/arrange.rs:1602 | Only a view helper |
+| 173 | A:196 | No second copy of authoritative state | PARTIAL | app/live_session.rs:127 | LiveSession keeps its own groove Vec; Workspace has fallbacks |
+| 174 | A:197 | Exhaustive enums for closed sets | FALSE | core/material/mutate.rs:729 | See #255-259 |
+| 175 | A:197 | Mandatory checks not in overridable defaults | PARTIAL | app/host_io.rs:95, :98 | `is_symlink`, `is_case_insensitive_fs` |
+| 176 | A:198 | One operation per musical action | UNCHECKABLE | ctrl/editor/radial/mod.rs:343-348 | Convergence not traced |
+| 177 | A:199-205 | History/preview ordering invariants | UNCHECKABLE | ctrl/dispatch/playback/owner.rs:608-625 | Structure is consistent |
+| 178 | A:209 | Durable read (DurableDocument) | TRUE | ctrl/dispatch/playback/document/persistence.rs:175 | |
+| 179 | A:209 | Host owns scheduling and atomic publication | PARTIAL | ctrl/dispatch/playback/document/persistence.rs:507-610 | App drives WAV publication |
+| 180 | A:209-215 | Save-destination and chooser behaviors | UNCHECKABLE | — | |
+| 181 | A:215 | Confirmation feeds the same choices to input, hints, buttons | TRUE | app/confirmation.rs:149, app/commands/shortcuts.rs:197 | |
+| 182 | A:219-225 | Resource-ownership behaviors | UNCHECKABLE | — | |
+| 183 | A:229 | Opaque in-memory handles | TRUE | app/preview_browser.rs:217 | `Generation` |
+| 184 | A:231-232 | Zone and capture lifetime behaviors | UNCHECKABLE | — | |
+| 185 | A:233 | Engine owns recording clock and gate | TRUE | engine/audio/capture.rs:207, shared.rs:957 | |
+| 186 | A:233 | Host drains the ring and hands the sealed buffer to Capture | TRUE | host/recording.rs:27, :89 | |
+| 187 | A:233-234 | Retry, Quit, lens-context behaviors | UNCHECKABLE | — | |
+| 188 | A:240 | Document allocates IDs; flag changes skip undo | TRUE | ctrl/dispatch/playback/document.rs:710 | |
+| 189 | A:241 | LiveSession compiles the next window | TRUE | app/live_session.rs:214 | |
+| 190 | A:242-246 | Publication-order and MIDI behaviors | UNCHECKABLE | — | |
+| 191 | A:248 | Host enumerates hardware away from the GUI | PARTIAL | host/gui.rs:365/612 vs :434 | `enumerate_inventory()` runs in the GUI driver |
+| 192 | A:248 | Standalone cadence-midi exists | TRUE | root/Cargo.toml:63, root/src/bin/cadence-midi.rs | |
+| 193 | A:251 | Lens names (Map, Launchpad, …) | PARTIAL | app/layout.rs:192-204 | "Song Graph" and "Bank"; extra Effect lens |
+| 194 | A:252 | Each tile owns viewport and selection | PARTIAL | app/layout.rs:503-564 vs ctrl/editor/workspace.rs:208-222 | |
+| 195 | A:252 | Focus switch changes only the tile ID | PARTIAL | ctrl/editor/workspace/tiles.rs:917-945 | Also mutates the global subject |
+| 196 | A:253 | FocusContext/HoverContext fields | TRUE | ctrl/editor/workspace.rs:175, :189 | |
+| 197 | A:253 | No deck-specific switch ladders | PARTIAL | ctrl/editor/workspace/tiles.rs:937 | Matches on DeckKind |
+| 198 | A:257 | Inverse binding lookup | TRUE | app/commands/shortcuts.rs:20, hints.rs:849 | |
+| 199 | A:257 | `FocusDeck(DeckKind::Pattern)` | STALE | app/commands/catalog.rs:133 | It is `GoDeck` |
+| 200 | A:257 | Consumers never spell keys | PARTIAL | gui/decks/pattern.rs:2534-2538 | |
+| 201 | A:259 | One identity across shortcut/palette/radial | PARTIAL | ctrl/editor/radial/mod.rs:343-348, :605 | Duplicate radial verbs |
+| 202 | A:261-273 | Overlay, hover, occurrence, viewport behaviors | UNCHECKABLE | — | |
+| 203 | A:271 | Core owns pitch math | PARTIAL | app/input/keyboard.rs:29, engine/modular_voice/nodes/mod.rs:58 | |
+| 204 | A:275 | Capacity uses the same geometry as paint and hit | PARTIAL | gui/layout.rs:205 | Separate computation |
+| 205 | A:275 | Bank and Macros tiles own their state | PARTIAL | ctrl/editor/workspace.rs:212-213 | fallback_bank / fallback_macros |
+| 206 | A:279 | Header rows; engine-only telemetry | UNCHECKABLE | — | |
+| 207 | A:282 | InlineRename | STALE | — | Does not exist |
+| 208 | A:282 | Every overlay composes 3 primitives | FALSE | ctrl/editor/file_hub/mod.rs:231, song_props.rs:58, app/state/settings.rs:99, value_editor.rs:245, radial/mod.rs:993, browser.rs:68 | Bespoke states |
+| 209 | A:284 | `FilterPicker<T>` + PreviewSession | TRUE | app/preview_browser.rs:109, :216 | |
+| 210 | A:284 | FilterPicker powers the sample browser and File Hub | PARTIAL | ctrl/editor/browser.rs:68, file_hub/mod.rs:231 | Only Palette, Picker, Preset and Groove browsers use it |
+| 211 | A:285 | PropertySheet shares ParamSpec rules | PARTIAL | app/drafts/property_sheet.rs:12 | Others call only `move_cursor` |
+| 212 | A:285 | InlineEntry | STALE | — | Does not exist |
+| 213 | A:285 | Powers SongProps, Settings, inline entry | PARTIAL | ctrl/editor/value_editor.rs:245 | ValueInput is bespoke |
+| 214 | A:286 | OverlayCard covers Confirm, Help, Inspect, Radial | PARTIAL | app/state.rs:68, :82-104 | OverlayCard = {Help, Inspect, Assets} |
+| 215 | A:286 | `Confirm` type | STALE | app/confirmation.rs:32 | It is `ConfirmAction` |
+| 216 | A:289-290 | Theme token groups | TRUE | gui/theme.rs:326-340 | |
+| 217 | A:290 | Surface "L0–L4 elevation" | PARTIAL | gui/theme.rs:142-152 | Named roles, no ladder |
+| 218 | A:290 | Zero RGBA elsewhere | TRUE | gui/theme.rs:17 | Same caveats as #60 |
+| 219 | A:291 | 6-step FontTokens ramp | TRUE | gui/metrics.rs:48-56 | |
+| 220 | A:291 | Font-size arithmetic forbidden | PARTIAL | gui/decks/pattern.rs:1510/1548/1558, gui/decks/arrange/roll.rs:58, gui/decks/bank.rs:152 | pub f32, not enforced |
+| 221 | A:292 | SpaceTokens fields | TRUE | gui/metrics.rs:99 | |
+| 222 | A:292 | No freehand `N.N * s` formulas | FALSE | gui/chrome.rs:530-564 | About 95 sites |
+| 223 | A:293 | Tint helpers across 3 themes | TRUE | gui/theme.rs:351/474/567 | |
+| 224 | A:293 | Literal `dimmed(c, 0.37)` replaced | FALSE | gui/decks/cable_graph.rs:1290, gui/decks/arrange/mod.rs:786 | About 124 sites |
+| 225 | A:294 | RotaryDial, Pill/PillStrip, StereoMeter/GrMeter, Oscilloscope, RadialHalo in widgets/ | TRUE | gui/widgets/studio.rs:132/500/714 | |
+| 226 | A:294 | ControlRow, ScrollList, SampleWaveform, ResponsePlot, TimeGrid | STALE | — | None exist |
+| 227 | A:294 | CableGraph and OverlaySheet live in widgets/ | FALSE | gui/decks/cable_graph.rs:219, gui/overlays/sheet.rs:14 | |
+| 228 | A:294 | Primitives "live once" | FALSE | gui/widgets/layout_stack.rs:411, gui/widgets/primitives.rs:423, gui/overlays/mod.rs:34 | 3 scrollbars plus bespoke meters |
+| 229 | A:294 | Lenses don't redraw raw quads | FALSE | gui/decks/ | 226 direct `dl.quad`/`rounded`/`polyline` calls |
+| 230 | A:295 | One `Geometry::compute(area, theme)` per Lens | FALSE | gui/overlays/help.rs:41 | No such API; 0-5 geometry structs per deck |
+| 231 | A:296 | Base → BaseFloat → Overlay order | TRUE | gui/display.rs:401-403 | |
+| 232 | A:296 | Clips only via `with_clip`, unbalanced impossible | PARTIAL | gui/display.rs:787 | `with_lens_geometry` also pushes clips; resets guarded only by debug_assert |
+| 233 | A:299 | 9 ops through matching `pointer_*` | TRUE | ctrl/dispatch/app.rs:618-658 | |
+| 234 | A:299 | Controls bind to LensSource | TRUE | ctrl/editor/value_editor.rs:9, :122 | |
+| 235 | A:299 | One handle per visible source; re-check on dispatch | UNCHECKABLE | — | |
+| 236 | A:299 | `pointer/motion/*.rs` pure, no `&mut App` | TRUE | gui/pointer/motion.rs:89 | The coordinator at gui/pointer/drag.rs:39 does take `&mut App` |
+| 237 | A:299 | Drop targets re-resolved on release | UNCHECKABLE | gui/pointer/mod.rs:784-790 | |
+| 238 | A:301 | Renders from `(&FrameView, &Theme)` | PARTIAL | gui/overlays/hud.rs:245 | Reads `app.config()` |
+| 239 | A:302 | Handlers read strictly from FrameView + HitMap | FALSE | gui/pointer/mod.rs:353, :784, :911 | |
+| 240 | A:303 | One interaction-constants table | PARTIAL | gui/pointer/mod.rs:57-113 vs gui/widgets/radial_halo.rs:30, gui/pointer/scroll.rs:72, gui/pointer/click.rs:930, ctrl/editor/workspace/zoom.rs:9 | |
+| 241 | A:303 | Bounds come from core constants | UNCHECKABLE | — | |
+| 242 | A:304 | Every mutation goes through `pointer_*`/view/live/studio | PARTIAL | gui/lib.rs:759/1015/1164 | |
+| 243 | A:304 | `begin_drag`/`end_drag` bracketing | TRUE | ctrl/dispatch/app.rs:687-697 | |
+| 244 | A:312 | Normal deps within boundaries | TRUE | Cargo manifests | |
+| 245 | A:312 | Engine owns hardware backends | TRUE | root/crates/engine/Cargo.toml | cpal, midir |
+| 246 | A:313 | Bpm, EntityName, TimeSignature, NoteGate private | TRUE | core/domain.rs:58/219/289, core/music.rs:69 | |
+| 247 | A:313 | Mandatory `out: OutStrip` | TRUE | core/mixer/rack.rs:574 | |
+| 248 | A:313 | Invalid values cannot propagate | PARTIAL | core/material/types.rs:61-70, core/mixer/rack.rs:571-573 | |
+| 249 | A:314 | `push_clip`/`pop_clip` private | TRUE | gui/display.rs:744/749 | |
+| 250 | A:314 | `Color::rgb` private | TRUE | gui/theme.rs:38 | |
+| 251 | A:314 | `Color::rgba` | STALE | gui/theme.rs:42 | No rgba; `hex` exists |
+| 252 | A:314 | Document mutations private behind validated `commit` | FALSE | ctrl/dispatch/playback/document.rs:710/781/515 | No `commit`; pub(crate)/pub(super) mutators |
+| 253 | A:314 | Sub-controller internals private | PARTIAL | ctrl/hardware.rs:2-5, app/state.rs:556-619 | |
+| 254 | A:315 | Traits sealed and required | PARTIAL | app/host_io.rs:85/136 | Unsealed, with default methods |
+| 255 | A:316 | No `_ =>` on ParamRef | FALSE | core/material/mutate.rs:729, :855 | About 21 sites |
+| 256 | A:316 | …on EntityRef | TRUE | core/params.rs:841 | Nested one at ctrl/editor/value_editor.rs:258 |
+| 257 | A:316 | …on ModuleKind | FALSE | core/mixer/rack.rs, engine/audio/voice_pool.rs | About 31 sites |
+| 258 | A:316 | …on EffectKind | FALSE | app/view/effect.rs:939 | About 30 sites |
+| 259 | A:316 | …on TransformOp | FALSE | core/material/eval.rs:2703-2706 | |
+| 260 | A:316 | …on ConfirmAction | TRUE | app/confirmation.rs:32 | |
+| 261 | A:317 | ParamSpec and ChoiceEnum tables | TRUE | core/params.rs:975, :58 | |
+| 262 | A:317 | `Binding<Command>` | STALE | app/input/responder.rs:113 | `Bindings` / ShortcutIndex |
+| 263 | A:317 | No parallel match tables | PARTIAL | core/params/score.rs:341 | |
+| 264 | A:318 | Boxed MixerEngine, voices, delays, effects | TRUE | engine/audio/engine.rs:60, core/dsp/delay.rs:103 | |
+| 265 | A:318 | Audio-thread allocation test exists | TRUE | engine/mix_engine/tests.rs | Not run |
+| 266 | A:318 | Scale/theme render checks | UNCHECKABLE | — | Process |
+
+##### AGENTS.md
+
+| # | Doc:line | Claim | Verdict | Evidence | Note |
+|---|---|---|---|---|---|
+| 267 | G:15 | Ownership review file exists | TRUE | root/REFACTOR.md | Rest is process |
+| 268 | G:16 | ARCHITECTURE.md and specs are target contracts | UNCHECKABLE | — | Meta; see E |
+| 269 | G:17-18 | Planning process | UNCHECKABLE | — | |
+| 270 | G:19 | Crate-root and pub(crate) fields are visible to siblings | TRUE | — | Rust semantics |
+| 271 | G:19 | Splitting `impl App` doesn't change responsibility | UNCHECKABLE | — | Guidance. `impl App` spans 5 files; `impl Document` spans 18, including app/controls.rs and app/view/graph.rs |
+| 272 | G:20 | Default trait methods can't guarantee checks (compliance) | PARTIAL | app/host_io.rs:95, :98 | |
+| 273 | G:21 | Submit changes via the capability facade | PARTIAL | ctrl/dispatch/app.rs | 46 pub `&mut self` methods besides the 20 entries |
+| 274 | G:21 | Orchestration and publication private to the facade | FALSE | ctrl/dispatch/playback/owner.rs:381, app/live_session/changes.rs:484 | |
+| 275 | G:21 | Handlers and drag drivers can't build unrelated ops | FALSE | ctrl/editor/control.rs:19-20, ctrl/editor/pointer/drag.rs:93 | GUI motion drivers are narrow; editor handlers are not |
+| 276 | G:21 | Wire and JSON only at the host | TRUE | crates/*/Cargo.toml | |
+| 277 | G:21 | Lens builders use the immutable projection | TRUE | ctrl/dispatch/app.rs:541 | |
+| 278 | G:24 | Don't expand existing violations | UNCHECKABLE | — | Admits violations exist |
+| 279 | G:26 | Core contents, DSP in core/src/dsp | TRUE | core/dsp/ | |
+| 280 | G:26 | Core zero serde ("Target") | TRUE | root/crates/core/Cargo.toml | Already met |
+| 281 | G:26 | Core: no audio/MIDI/GUI/song-format deps | TRUE | root/crates/core/Cargo.toml | |
+| 282 | G:26 | Parse-don't-validate | PARTIAL | core/material/types.rs:61-70 | |
+| 283 | G:27 | Formats edge codecs, rbs gated | TRUE | formats/lib.rs:20 | |
+| 284 | G:27 | Constructs strictly validated values | PARTIAL | formats/dto/project.rs:1035-1086 | |
+| 285 | G:27 | Zero hooks into other crates | TRUE | root/crates/formats/Cargo.toml | |
+| 286 | G:28 | Engine scope incl. MIDI I/O | TRUE | engine/midi.rs:105 | |
+| 287 | G:29 | Never re-implement DSP math | PARTIAL | engine/modular_voice/nodes/sampler.rs:176-178 | PCM quantization does use core |
+| 288 | G:30 | Zero RT allocations | TRUE (spot) | engine/audio/engine.rs:45-73 | |
+| 289 | G:30 | Zero RT locks | TRUE | engine/audio/shared.rs:599-605 | Off-RT only |
+| 290 | G:30 | Zero unbounded channels | TRUE | engine/ | |
+| 291 | G:30 | No unwrap/expect/panic on RT paths | TRUE | engine/lib.rs:2-12, engine/audio/runtime.rs:2142-2155 | Indexing still uncovered (:445) |
+| 292 | G:31 | No post-master tanh | TRUE | core/dsp/saturate.rs | |
+| 293 | G:31 | Clamp only at DAC/WAV | TRUE | engine/audio/runtime.rs:349-355 | |
+| 294 | G:31 | hot/clipped semantics | TRUE | engine/mix_engine.rs:65-68, :112 | |
+| 295 | G:32 | Box MixerEngine, Shared, pools, effects | TRUE | engine/audio/engine.rs:52/60, engine/audio/voice_pool.rs:238 | |
+| 296 | G:32 | Tests never overflow the stack | UNCHECKABLE | — | cargo not run |
+| 297 | G:33 | App is zero-I/O | PARTIAL | ctrl/dispatch/playback/assets/decoder.rs:13/68 | |
+| 298 | G:34 | All external I/O via HostIo | PARTIAL | ctrl/dispatch/midi_recording.rs:32, ctrl/dispatch/playback/assets/decoder.rs:68 | Clock and thread; the fs is clean |
+| 299 | G:34 | No new serde/RPC coupling | TRUE | — | |
+| 300 | G:35 | Views compose core::dsp | TRUE | 22 app files | |
+| 301 | G:35 | One precedence resolver | PARTIAL | app/view/live_params.rs:403-428 | |
+| 302 | G:36 | One parameter descriptor/ops layer | PARTIAL | app/param_ops.rs vs core/params/score.rs:341 | |
+| 303 | G:36 | Overlays from shared primitives | PARTIAL | ctrl/editor/file_hub/mod.rs:231 | See #208 |
+| 304 | G:37 | GUI is a pure renderer | FALSE | gui/lib.rs:253-293, :696 | |
+| 305 | G:38 | 100% textureless Slug | TRUE | gui/gpu/mod.rs:184-190 | |
+| 306 | G:38 | Other design-system compliance | UNCHECKABLE | — | |
+| 307 | G:39 | Zero RGBA outside theme.rs | TRUE | gui/theme.rs:17 | |
+| 308 | G:39 | Zero FontTokens arithmetic | PARTIAL | gui/decks/pattern.rs:1510 | |
+| 309 | G:39 | "prefer" tokens over raw floats | UNCHECKABLE | gui/chrome.rs:530-564 | Guidance; about 95 + 124 sites |
+| 310 | G:40 | `with_clip` only | PARTIAL | gui/display.rs:787 | |
+| 311 | G:40 | Pointer handlers read strictly FrameView + HitMap | FALSE | gui/pointer/mod.rs:353 | |
+| 312 | G:40 | Mutate strictly via pointer/command entries | PARTIAL | gui/layout.rs:205 | |
+| 313 | G:41 | Host owns CLI, dialogs, HostIo, codecs | TRUE | host/io.rs:33 | |
+| 314 | G:41 | Unified HostSession | FALSE | host/gui.rs:668, host/protocol/mod.rs:1667 | Name is also stale |
+| 315 | G:41 | Host owns OS/hardware I/O | PARTIAL | root/crates/engine/Cargo.toml | Backends are in engine |
+
+##### REFACTOR.md
+
+| # | Doc:line | Claim | Verdict | Evidence | Note |
+|---|---|---|---|---|---|
+| 316 | R:11 | `crates/app/src/ops.rs` | STALE | app/ops/mod.rs | |
+| 317 | R:11 | `src/host/protocol/wire.rs` | STALE | host/protocol/wire/ | |
+| 318 | R:11 | Entry point list | TRUE | ctrl/dispatch/app.rs:589-682 | |
+| 319 | R:11 | Omnibus `Action` absent | TRUE | — | Only a private enum at ctrl/editor/pointer/lens.rs:212; StudioCommand acts as an omnibus (#156) |
+| 320 | R:11 | `App::apply` absent | TRUE | — | |
+| 321 | R:11 | Internal RPC dispatch absent | TRUE | host/protocol/wire/mod.rs:42 | `HostOp::dispatch` is in host |
+| 322 | R:11 | Wire JSON decoding solely in wire.rs | FALSE | host/protocol/mod.rs:1551, host/mcp.rs:65/587-666, host/ctl.rs:629, host/script.rs:66, host/protocol/state_json.rs:29 | |
+| 323 | R:12 | Sound/Sample/Score/Mixer/RadialOutcome exist | TRUE | ctrl/editor/pointer/sound.rs:44, sample_deck.rs:290, pointer/score.rs:113, pointer/mixer.rs:15, radial/exec.rs:10 | |
+| 324 | R:12 | Confirm/FileHub/Picker/Browser/KeyOutcome | STALE | ctrl/editor/file_hub/mod.rs:493, ctrl/editor/browser.rs:82 | See C |
+| 325 | R:12 | No universal reply channel | FALSE | ctrl/editor/owner.rs:340-352, :1631-1635 | Builds `crate::Outcome` |
+| 326 | R:12 | motion/*.rs never borrow `&mut App` | TRUE | gui/pointer/motion.rs:89 | |
+| 327 | R:13 | Resolver API names exist | TRUE | core/material/eval.rs:1575/1605/112/123 | |
+| 328 | R:13 | One ladder serves eval/compile/UI | PARTIAL | app/view/live_params.rs:403-428, :66, :146, :300-313 | |
+| 329 | R:14 | `MidiSource::overlaps`, `Surface::routes` | TRUE | core/midi_map.rs:87, ctrl/hardware/midi/mod.rs:268 | |
+| 330 | R:14 | Prevents double dispatch | UNCHECKABLE | — | Behavioral |
+| 331 | R:15 | Frozen labels | TRUE | ctrl/dispatch/playback/preview.rs:423-425, app/commands/available.rs:283/514 | |
+| 332 | R:15 | SetPlayback, EnterJam, `TransportCommand::SetTakeArmed` | TRUE | app/commands/available.rs:271, catalog.rs:24, app/commands/mod.rs:99/111 | |
+| 333 | R:15 | Intent cannot invert | UNCHECKABLE | — | |
+| 334 | R:16 | button_views, action_views, CONFIRM_BINDINGS, `CommandView::hints`, FileHubView | TRUE | app/confirmation.rs:149, ctrl/editor/file_hub/mod.rs:34, app/commands/hints.rs:849, app/view/overlays.rs:357 | |
+| 335 | R:17 | `push_clip`/`pop_clip` private | TRUE | gui/display.rs:744/749 | |
+| 336 | R:17 | Color fields and `rgb`/`hex` private | TRUE | gui/theme.rs:17-42 | pub `hardware_led` :693 |
+| 337 | R:17 | All FontTokens arithmetic removed | PARTIAL | gui/decks/pattern.rs:1510/1548/1558, gui/decks/arrange/roll.rs:58, gui/decks/bank.rs:152 | |
+| 338 | R:17 | Compile-time font-token lock | FALSE | gui/metrics.rs:51-56 | pub f32 |
+| 339 | R:17 | `[workspace.lints]` inherited | TRUE | crates/*/Cargo.toml | |
+| 340 | R:17 | Engine deny lints | TRUE | engine/lib.rs:2-12 | |
+| 341 | R:18 | Sheets use `draw_footer_hints` | TRUE | gui/overlays/sheet.rs:497 | Preset/groove browsers go via split_browser |
+| 342 | R:18 | Zero hardcoded key strings | PARTIAL | gui/decks/pattern.rs:2534-2538 | Overlays are clean; the deck prompt is not |
+| 343 | R:18 | ExportRow / RenderNow | TRUE | ctrl/editor/file_hub/mod.rs:283 | |
+| 344 | R:18 | Lowercase `a` accepted | UNCHECKABLE | — | Not traced |
+| 345 | R:18 | `DraftField::searchable` | TRUE | app/drafts/form.rs:139 | |
+| 346 | R:18 | `DirectoryEdit::Replace` | TRUE | ctrl/hardware/preferences/store.rs:149 | |
+| 347 | R:18 | Jam HUD from NOTE_KEYS / midi_note | TRUE | app/view/mod.rs:888-892 | |
+| 348 | R:19 | Zoom, stems, GR header, petal behaviors | UNCHECKABLE | gui/decks/pattern.rs:26 | Visual |
+| 349 | R:19 | `&AudioSnapshot` required | TRUE | gui/pointer/mod.rs:754-758, gui/lib.rs:81-84/655-658 | |
+| 350 | R:19 | One DoubleClick guard; host duplicate deleted | TRUE | gui/pointer/mod.rs:785-790 | |
+| 351 | R:20 | `visit_note_dag_in` + `lane_root_nodes` | TRUE | core/material/eval.rs:2624, compile.rs:235 | |
+| 352 | R:20 | Replaces 7 parallel DAG walkers | PARTIAL | app/view/composition.rs:779-802/144/179, app/drafts/pattern_view.rs:269-283, core/material/validate.rs:266, trace.rs:879, core/playback/clocks.rs:118 | |
+| 353 | R:20 | `check_control_warnings`, `lane_sheet_layers` | TRUE | core/material/compile.rs:297, sheets.rs:500 | |
+| 354 | R:20 | `placement_step_source` delegation | TRUE | core/material/compile.rs:993 | |
+| 355 | R:20 | inspect/clock/trace agree | UNCHECKABLE | core/arrangement_view.rs:421 | |
+| 356 | R:20 | RetiredEffectSink bounded | TRUE | engine/mix_engine.rs:491-534, :1158-1163 | |
+| 357 | R:21 | `groove_bank` GrooveBankRef | TRUE | core/material/types.rs:86, core/filter_patterns.rs:33 | |
+| 358 | R:21 | Bundle grooves; TakeHeader snapshot | TRUE | formats/bundle.rs:42, core/take.rs:40 | |
+| 359 | R:21 | `core/src/assets/bundle.rs` exists | TRUE | core/assets/bundle.rs | |
+| 360 | R:21 | Drift warnings; fallbacks removed | UNCHECKABLE | — | |
+| 361 | R:22 | ReplaceMatching semantics | TRUE | core/store.rs:401, :436 | |
+| 362 | R:22 | Across project saves | PARTIAL | ctrl/dispatch/playback/document/persistence.rs:100-114 | Chosen/Explicit/Copy use Replace |
+| 363 | R:22 | RIFF writebacks; explicit WAV exports | TRUE | ctrl/dispatch/playback/document/persistence.rs:553-557, :199-212 | Engine CLI and take files still use Replace |
+| 364 | R:22 | Preset/profile/groove; bundle dir sync | UNCHECKABLE | — | Not traced |
+| 365 | R:22 | `resolve_output_path` routing | TRUE | ctrl/dispatch/app.rs:1834-1836, ctrl/dispatch/playback/document/persistence.rs:567 | |
+| 366 | R:22 | `paths_equivalent` / `path_within` | TRUE | app/host_io.rs:234/241 | Depend on overridable :98 |
+| 367 | R:23 | Single canonical float helper | PARTIAL | host/protocol/state_json.rs:27 vs host/protocol/mod.rs:543-553 | |
+| 368 | R:23 | Durable fields come from DurableDocument | UNCHECKABLE | ctrl/dispatch/playback/document/persistence.rs:175 | |
+| 369 | R:23 | approx/eps assertions | TRUE | host/script.rs:185-191 | |
+| 370 | R:24 | Suspension only at commit boundary | UNCHECKABLE | ctrl/dispatch/app.rs:2153/2198/2920 | Names exist |
+| 371 | R:24 | `execute_toggle_bypass` deleted | TRUE | — | |
+| 372 | R:24 | GrowingKeeps, rewrite_edits_from_here, remap_material, `Parameters::pair`, param_edits, submit_sheet, WriteAndCue, MacroPosition | TRUE | ctrl/dispatch/playback/overrides/keep.rs:281, ctrl/editor/pointer/drag.rs:90 | |
+| 373 | R:24 | Associated behaviors | UNCHECKABLE | — | |
+| 374 | R:25 | MIDI and recording outcomes | TRUE | ctrl/hardware/midi/dispatch.rs:25/40/87/97, ctrl/hardware/owner.rs:14 | |
+| 375 | R:25 | Pickup against `authored_project` | UNCHECKABLE | — | |
+| 376 | R:25 | Helpers private to Hardware | PARTIAL | ctrl/hardware.rs:2-5, ctrl/dispatch/app.rs:2576 | |
+| 377 | R:25 | Playback owns asset/rack planners | TRUE | ctrl/dispatch/playback/assets.rs:195 | |
+| 378 | R:25 | 20 entries share `run_session` | TRUE | ctrl/dispatch/app.rs:581 | |
+| 379 | R:26 | 6 pure click submodules | TRUE | gui/pointer/click.rs:24 | |
+| 380 | R:26 | MixerGeometry / StripGeometry | TRUE | gui/decks/mixer.rs:522-532, :1396 | |
+| 381 | R:26 | CableGraph / Devices geometries | TRUE | gui/decks/cable_graph.rs, gui/decks/midi.rs | |
+| 382 | R:26 | Grid4x2, InspectorShell, AlertBox geometries | TRUE | gui/overlays/mod.rs:17 | |
+| 383 | R:27 | value_editor uses only authored data | TRUE | ctrl/editor/value_editor.rs:2020, ctrl/dispatch/playback/document/preview.rs:75 | All `.project()` calls are in tests |
+| 384 | R:27 | `validate_entity_rename` | TRUE | ctrl/dispatch/score/globals.rs:8 | |
+| 385 | R:27 | Feedback preserved; helpers unified | UNCHECKABLE | — | |
+| 386 | R:27 | `dispatch/score/*` split | TRUE | ctrl/dispatch/score/ | |
+| 387 | R:27 | picker.rs left generic | FALSE | ctrl/editor/picker.rs:30-60, :341 | About 25 domain `Pick` variants |
+| 388 | R:27 | Wire macro is exhaustive with no wildcards | TRUE | host/protocol/wire/actions.rs:34/73/123 | |
+| 389 | R:28 | RackZone fields private | PARTIAL | core/rack/types.rs | pub muted/solo/voice |
+| 390 | R:28 | RackPatch fields private | TRUE | core/rack/types.rs:1595-1602 | |
+| 391 | R:28 | VoiceSettings | TRUE | — | Pub fields are bool/enum with no invariant |
+| 392 | R:28 | Rack.out private; topology enforced | PARTIAL | core/mixer/rack.rs:571-573 | pub chain, modulators, mod_links |
+| 393 | R:28 | OutStrip, RackSend, RackModLink, Duck private | TRUE | core/mixer/rack.rs:447/121/341/909 | |
+| 394 | R:28 | Key, StepCondition, NoteEvent | TRUE | core/music.rs:534-545 | NoteEvent's pub fields are validated newtypes |
+| 395 | R:28 | `from_spec`, `replace_graph`, `push_chord_tone` | TRUE | core/rack/types.rs:1115, core/music.rs:709 | |
+| 396 | R:28 | TryFrom decoding validates at the boundary | PARTIAL | formats/dto/project.rs:1035-1086 | |
+| 397 | R:28 | Re-clamps removed | UNCHECKABLE | — | |
+
+### `docs/spec/`: every statement classified
+
+Kinds: **A** intent or behaviour contract observable by a musician, a file or a wire client. **B** structural rule (who owns, depends on or may mutate what). **C** implementation description (named Rust items, fields, paths, counts, constants, mechanisms).
+
+Rows: one per paragraph, bullet, table or code block. Headings, navigation lines, horizontal rules, the image line and the "Target design" banner (present in all six files) are not rows. Mixed statements carry the dominant kind and a note.
+
+Check status: `checked: holds` / `checked: false` mean a grep or short read of the source at 191bc75b settled the point named in the note. `unchecked` means not examined, or examined only by a name search that proves nothing. `n/a` marks A rows whose behaviour was not exercised. Nothing was compiled or run. "est." marks a finding established earlier in the session by the parent; "audit" marks an audit claim nobody re-verified.
+
+Homes: `spec` = stay in spec; `types` / `crates` = enforce in types, module visibility or Cargo edges; `rustdoc` = move beside the code; `drop`; `ask` = user decides.
+
+#### arrangement-space.md (533 lines)
+
+| spec:line | kind | paraphrase | home | check | note |
+|---|---|---|---|---|---|
+| arrangement-space.md:3 | A | Scope: nodes, lanes, sections whose sheets override the song, addressing, context | spec | n/a | |
+| arrangement-space.md:13 | A | Ideas stay linked; choose edit reach; decide afterwards what to keep | spec | n/a | |
+| arrangement-space.md:17 | A | Every node addressable by stable id from creation; names optional | spec | n/a | names `Id` |
+| arrangement-space.md:18 | B | Things point at things; no glue object joins two others | types | checked: holds | `Lane.rack`, `Placement.node`, `Apply.main/side` exist; no joining type seen |
+| arrangement-space.md:19 | A | Sheets decide what plays; conductor time or voice decides context | spec | n/a | |
+| arrangement-space.md:20 | B | One ParamRef space; structural edits need transactions; every surface uses one operation | types | unchecked | audit: three command catalogs reconciled by alias tables |
+| arrangement-space.md:26-34 | A | Plane you hear, sheets above it, one shared node graph below | spec | n/a | includes figure pointers |
+| arrangement-space.md:38-43 | A | Four nouns: Node, Lane, Section, Placement | spec | n/a | cells name fields (`rack: Id`, `SectionInstance`) |
+| arrangement-space.md:47 | A | Highest covering item wins per lane; gaps pass; Silence blocks | spec | n/a | |
+| arrangement-space.md:48 | A | Tempo and meter follow song time; key, harmony, feel follow the anchor | spec | n/a | |
+| arrangement-space.md:52 | A | Score connects two graphs; an occurrence identifies the particular use heard | spec | n/a | |
+| arrangement-space.md:54-59 | A | Material Rack versus Sound Rack: what opens, travels, determines, is shared | spec | n/a | |
+| arrangement-space.md:61 | A | Panel opens a stage editor; Patchbay shows how inputs combine | spec | n/a | |
+| arrangement-space.md:63-76 | A | Afterglow: one chord source feeds the pad and the arp | spec | n/a | example diagram |
+| arrangement-space.md:78 | A | Shared-source edits reach both branches; arp-rate edits leave the pad intact | spec | n/a | |
+| arrangement-space.md:80 | A | A material rest and a still-ringing delay are separate facts | spec | n/a | |
+| arrangement-space.md:88 | C | Node carries `Id` (u64) and `name: Option<String>` | rustdoc | checked: holds | contradicts material-and-timing.md:24 (`name?: EntityName`) |
+| arrangement-space.md:89 | A | Any consumer may reference any compatible node; views show pointer counts | spec | checked: holds | only that `pointer_counts` exists (core material/eval.rs:2495) |
+| arrangement-space.md:90 | C | Lists every field that counts as an incoming pointer | rustdoc | checked: holds | named fields exist; the full set was not compared |
+| arrangement-space.md:92 | A | Unnamed unreferenced nodes are collected at commit; named ones stay as unused | spec | checked: holds | only that `gc_unnamed_nodes` exists (mutate.rs:166) |
+| arrangement-space.md:93 | A | Unnamed single-use nodes render inline and stay out of the Bank | spec | checked: holds | only that `is_inline_node` exists (eval.rs:2503) |
+| arrangement-space.md:94 | A | Shared or named nodes appear as cards; referenced nodes cannot be deleted | spec | n/a | |
+| arrangement-space.md:96 | C | Nodes live in one flat table, updated by id | rustdoc | checked: holds | `Project.nodes: Vec<Node>` |
+| arrangement-space.md:100-105 | A | Four statically checked output types, each with a positive period | spec | checked: holds | `NodeType` = Notes, Rhythm, Values(unit) |
+| arrangement-space.md:109 | A | Five source kinds: Notes, Rhythm, Values, SeededValues, Euclidean | spec | checked: holds | `NodeBody` variants match |
+| arrangement-space.md:111 | C | Transform has one main and zero or more side inputs; main defines the chain | rustdoc | checked: holds | `Apply {op, bypassed, main, side}`; `chain` at eval.rs:2536 |
+| arrangement-space.md:113-133 | A | Eighteen transforms with input types and parameter bounds | spec (one copy) | checked: holds | 18 `TransformOp` variants; bounds unchecked; duplicates material-and-timing.md:114-133 |
+| arrangement-space.md:134 | A | Velocity scales inside the chain, so shared chains share the scaling | spec | n/a | |
+| arrangement-space.md:135-140 | A | Control names resolve in four tiers; a seventeenth target rejects the edit | spec; names to rustdoc | checked: holds | `resolve_control_for_rack` params.rs:324, `MAX_LINKS = 16`, four `ControlWarningKind` variants; duplicates material-and-timing.md:56 |
+| arrangement-space.md:142 | A | Bypass passes main through; five transforms cannot bypass | spec | checked: holds | only that `can_bypass` exists (types.rs:1076) |
+| arrangement-space.md:146-150 | C | Variation stores `StepChange { step, events }`, shared with placement exceptions | rustdoc | checked: holds | music.rs:782 |
+| arrangement-space.md:152 | A | A variation step replaces the base step on every pass | spec | n/a | |
+| arrangement-space.md:153 | A | Placement exceptions are unconditional and recur on each visit | spec | n/a | |
+| arrangement-space.md:154 | A | Vary follows its base; Detach makes an independent copy | spec; names to rustdoc | checked: false | `Action::DetachNode` does not exist; `DetachNode` is a `SongOp` variant (app ops/song.rs:91) |
+| arrangement-space.md:155 | A | Edit scope decides whether source, section, visit or local steps change | spec | n/a | |
+| arrangement-space.md:159-163 | C | `Pitch` is `Degree { degree, accidental }` or `Midi(u8)` | rustdoc | checked: holds | music.rs:373 |
+| arrangement-space.md:165 | A | Degree pitches follow key and harmony; MIDI pitches ignore them | spec | n/a | |
+| arrangement-space.md:167-179 | A | Note event fields with ranges and defaults | spec (one copy) | checked: holds | field names match `NoteEvent`; ranges unchecked; names `det_hash`; overlaps material-and-timing.md:76-80,91 |
+| arrangement-space.md:181 | A | Subdivisions, conditions, chords are authored on notes, no notation node | spec | n/a | |
+| arrangement-space.md:183-202 | C | Schema listing for `Node`, `NodeBody`, `NoteEvent` with file paths | rustdoc | checked: holds | both paths exist; variants and field names match |
+| arrangement-space.md:208 | C | Lane holds rack, voice slots, launch slots, song placements | rustdoc | checked: holds | `Lane { id, name, rack, voice, launch, placements }` |
+| arrangement-space.md:210 | B | A lane targets a Voice Rack directly; placements never name a rack | types | checked: holds | `Placement` has no rack field |
+| arrangement-space.md:211 | A | Lanes sharing a rack deliver events ordered by step, offset, lane | spec | n/a | |
+| arrangement-space.md:212 | B | Items on one lane never overlap within one sheet | types | unchecked | |
+| arrangement-space.md:213 | A | Ties arrive in lane order; a mono zone plays the last | spec | n/a | |
+| arrangement-space.md:214 | A | Sidechain ducks are triggered by lanes | spec | checked: holds | `source_lane` exists |
+| arrangement-space.md:216 | C | Compiled events carry lane id and an origin tuple | rustdoc | checked: holds | `EventOrigin` has the seven fields plus `time` |
+| arrangement-space.md:222-261 | C | Schema listing for Section, SectionInstance, Item, Placement | rustdoc | checked: holds | field names match exactly |
+| arrangement-space.md:263 | C | Where song placements, section items and instance overrides are stored | rustdoc | checked: holds | |
+| arrangement-space.md:264 | A | A section is defined once and placed as disjoint, non-nesting instances | spec; invariant in types | unchecked | |
+| arrangement-space.md:265 | A | Pickups and tails extend past section bounds and clip at the song edges | spec | n/a | |
+| arrangement-space.md:266 | A | Instance overrides localise a change to one visit, including pickups | spec | n/a | |
+| arrangement-space.md:267 | A | Silence is content and occludes lower sheets | spec | n/a | |
+| arrangement-space.md:271-278 | A | Sheet stack: Song, Section, Instance, Live | spec | checked: holds | `PerformanceState.active` exists |
+| arrangement-space.md:282-289 | A | Resolution order: Live, later instances first, instance over section, then song | spec | checked: holds | only that `sheets` exists (sheets.rs:488) |
+| arrangement-space.md:293-297 | A | Three phase clocks: Song, Section, Restart | spec | n/a | formulas named with fields |
+| arrangement-space.md:299 | A | Moving shifts the entrance; slipping selects another point in the cycle | spec | n/a | |
+| arrangement-space.md:301 | A | A jump starts at the instance origin; pickups need arrival through earlier steps | spec | n/a | |
+| arrangement-space.md:309 | A | Context splits into shared Conductor and per-voice Voice | spec | n/a | |
+| arrangement-space.md:311-325 | C | `ConductorSlots` and `VoiceSlots` struct listings | rustdoc | checked: holds | fields match |
+| arrangement-space.md:327 | C | Song conductor defaults live on `Project` (`root_midi`, `scale`, …) | rustdoc | checked: holds | contradicts material-and-timing.md:20 (`key: Key`) |
+| arrangement-space.md:329-337 | A | Per-slot combination rules, ranges and where each applies | spec | n/a | |
+| arrangement-space.md:341 | A | Key, harmony, feel resolve from the anchor; tempo and meter by song time | spec | checked: holds | only that the three named functions exist |
+| arrangement-space.md:342 | A | Harmony applies where degree notes enter a chain; pickups read step zero | spec | n/a | includes a Rust cast expression |
+| arrangement-space.md:343 | A | Key is read at degree-to-MIDI resolution and by chromatic transforms | spec | n/a | |
+| arrangement-space.md:344 | A | Transpose adds, dynamics multiplies, feel resolves placement then lane then conductor | spec | checked: holds | only that `sounding_events` exists |
+| arrangement-space.md:345 | A | Absolute notes ignore key, harmony, transpose, range folding | spec | n/a | |
+| arrangement-space.md:346 | A | Active Follow opts out of inherited harmony; active Swing out of feel | spec | checked: holds | only that `inheritance` exists |
+| arrangement-space.md:350-353 | C | `ContextMode` and `ConductorAnchor` enum listings | rustdoc | checked: holds | |
+| arrangement-space.md:355 | C | `Project::conductor_owner` maps a mode to an anchor | rustdoc | checked: holds | function exists; signature not compared |
+| arrangement-space.md:357 | A | Follow resolves the conductor at each event's own song step | spec | n/a | |
+| arrangement-space.md:358 | A | Own anchors to the owning instance across pickups and tails | spec | n/a | |
+| arrangement-space.md:359 | A | Instance mode anchors to one visit; removal resets it to Follow | spec | checked: holds | `reset_instance_context_refs` exists |
+| arrangement-space.md:361 | A | All lanes share one tempo and time signature at each position | spec | n/a | |
+| arrangement-space.md:363-368 | A | Two ways to write a pickup and how each repeats | spec | n/a | |
+| arrangement-space.md:372 | A | A musician can expose named controls on a material output | spec or ask | unchecked | name search found no implementing type |
+| arrangement-space.md:374 | A | Output owns the control default; a use supplies a value; no new precedence tier | spec or ask | unchecked | same |
+| arrangement-space.md:376 | A | Per-note, per-visit and song-ruler clocks stay distinct when material moves | spec | n/a | |
+| arrangement-space.md:382 | A | Launch and release land on a quantised boundary with late tolerance | spec | checked: holds | `Override { lane, entry, anchor }`, `Boundary` variants match |
+| arrangement-space.md:383 | A | Staging lands several gestures on one boundary | spec | checked: holds | `StagedChange` exists (core live.rs:60) |
+| arrangement-space.md:384 | A | A launched item reads conductor by song time and voice from its lane | spec | n/a | |
+| arrangement-space.md:385 | A | Keep writes the heard performance, using visit overrides and Silence as needed | spec | n/a | |
+| arrangement-space.md:389 | A | Any parameter can carry an immediate live value | spec | checked: holds | `Change::LiveValue`, `live_values` exist |
+| arrangement-space.md:390 | A | Driven controls accept a temporary ride; output gain keeps a separate trim | spec | n/a | |
+| arrangement-space.md:391 | A | Release reveals the driver; Keep writes a constant or a breakpoint | spec | n/a | |
+| arrangement-space.md:392 | A | Mute and solo persist with the project, outside undo and revision | spec | checked: holds | `LiveFlags` exists; behaviour not run |
+| arrangement-space.md:400 | B | A ParamRef identifies one control; its spec owns domain and editing rules | types | unchecked | |
+| arrangement-space.md:402-408 | A | Parameter owners and target families | spec | checked: holds | 15 `ParamRef` variants match the table |
+| arrangement-space.md:412-416 | A | Sound, Score and Structural classes and the effect of a change | spec | checked: holds | three `AddressClass` variants; duplicates material-and-timing.md:53-55 |
+| arrangement-space.md:418 | B | Structural node parameters stay static so signatures are static | types | unchecked | |
+| arrangement-space.md:422 | B | Compilation and inspection use the same precedence resolver | types | unchecked | |
+| arrangement-space.md:428 | B | Each input surface routes a command to the same owner | types/crates | unchecked | est.: identities duplicated across `StudioCommand`, `RadialCommand`, `TargetVerb` |
+| arrangement-space.md:430-445 | A | Fourteen musical operations (Place, Launch, Keep, Group, …) | spec | n/a | cells name `Item::Silence`, `Apply.bypassed`, `ContextMode` |
+| arrangement-space.md:451 | A | Evaluation is pure and memoised; renders are bit-identical | spec | checked: holds | est.: nine example renders byte-identical across two runs |
+| arrangement-space.md:452 | B | Offline and live compilation use one sheet and context evaluator | types | unchecked | |
+| arrangement-space.md:453 | A | A rack receives events ordered by step, offset, rack, lane | spec | n/a | |
+| arrangement-space.md:454 | A | Sound changes skip node evaluation; Score changes recompile at the edit boundary | spec | n/a | |
+| arrangement-space.md:455 | B | Live playback and take replay fold through one state transition | types | unchecked | |
+| arrangement-space.md:456 | A | Scores carry per-step tempo when tempo varies | spec | n/a | |
+| arrangement-space.md:457 | B | Limits enforced at construction; format enforced at the codec boundary | types | checked: false | est.: `Project` has 21 public fields; `TryFrom<ProjectDto>` is a struct literal validated afterwards |
+| arrangement-space.md:463 | A | Score and Material Rack together show one moment in two times | spec | n/a | |
+| arrangement-space.md:465 | A | Score lens features | spec (one copy) | n/a | overlaps lenses-and-interaction.md:63 and design-system.md:148-151 |
+| arrangement-space.md:466 | A | Material Rack lens features | spec (one copy) | n/a | overlaps lenses-and-interaction.md:64 |
+| arrangement-space.md:467 | A | Sound Rack and Mixer lens features | spec (one copy) | n/a | overlaps lenses-and-interaction.md:65-66 |
+| arrangement-space.md:468 | A | Map lens zooms out across material and signal topology | spec (one copy) | n/a | |
+| arrangement-space.md:469 | A | Orbit compares phase against a common reference | spec | n/a | |
+| arrangement-space.md:470 | A | Launchpad provides launching, section switching, staging, Keep | spec | n/a | |
+| arrangement-space.md:478 | A | Sixteen-bar example: Verse and Chorus contexts | spec | n/a | |
+| arrangement-space.md:480-487 | A | Per-lane content on each sheet in the example | spec | n/a | |
+| arrangement-space.md:491 | A | Lead pickup: Own hears the Chorus context, Follow the Verse | spec | n/a | |
+| arrangement-space.md:492 | A | Arp across bar 9 follows the conductor; lane dynamics stay | spec | n/a | |
+| arrangement-space.md:493 | A | Releasing a live launch reveals the placement at current song time | spec | n/a | |
+| arrangement-space.md:494 | A | Visit Silence on hats leaves the kick free on the same kit | spec | n/a | |
+| arrangement-space.md:498-511 | A | Eight-bar loop example | spec | n/a | |
+| arrangement-space.md:513-516 | A | Only shared nodes need names; single-use stages stay inline | spec | n/a | four bullets |
+| arrangement-space.md:520 | A | Afterglow form: six sections, eight visits | spec | n/a | |
+| arrangement-space.md:522-527 | A | What the listener hears in the Builds and Drops | spec | n/a | |
+| arrangement-space.md:529 | A | A visit's rate pin and its branch override are independent | spec; names to rustdoc | checked: holds | `ArpRate` exists |
+| arrangement-space.md:531 | A | A lane's phrase is its own; a shared kit's output affects all | spec | n/a | |
+| arrangement-space.md:533 | A | Pointer to the guide on two causes of a missing note | spec | n/a | |
+
+#### material-and-timing.md (214 lines)
+
+| spec:line | kind | paraphrase | home | check | note |
+|---|---|---|---|---|---|
+| material-and-timing.md:3 | B | The song domain is pure in-memory in core; serde stays at the edge | crates | checked: holds | no `serde` in `crates/core` sources or manifest |
+| material-and-timing.md:13 | B | Domain structs carry no serde and enforce invariants by construction | types | checked: false | serde part holds; est.: `Project` has 21 public fields and validates after construction |
+| material-and-timing.md:15-34 | C | `Project` field tree with types and bounds | rustdoc | checked: false | code has `root_midi` + `scale`, not `key: Key`; `feel: Option<f32>`, no `SwingAmount`; node `name: Option<String>`; code adds `version`, `groove_bank` |
+| material-and-timing.md:36-38 | A | Mute and solo are saved beside the project, never undone | spec | checked: holds | `LiveFlags` exists; code keeps a separate `master_muted` field |
+| material-and-timing.md:42 | B | Every strip is a Rack whose Out strip is present by type | types | unchecked | commit f04425ba claims it |
+| material-and-timing.md:44 | A | Voice Rack holds 1 to 32 zones; several lanes may target it | spec | checked: holds | `MAX_ZONES = 32` |
+| material-and-timing.md:45 | A | Bus and Return racks hold no zones and share the processor graph | spec | n/a | |
+| material-and-timing.md:46 | B | Exactly one terminal Master per project | types | checked: holds | `Project.master: Rack` |
+| material-and-timing.md:47 | B | Routing is an acyclic graph ending at Master | types | unchecked | |
+| material-and-timing.md:48 | A | A rack offers up to sixteen curated quick pins | spec | checked: holds | `MAX_PANEL_PINS = 16` |
+| material-and-timing.md:51 | B | One closed `EntityRef` lets structural verbs share one implementation | types | checked: false | code has no `Pin` variant and adds `Effect`, `RackMod`, `RackModLink`, `Modulation`; shared implementation unchecked |
+| material-and-timing.md:52 | B | Every controllable parameter exposes one authoritative `ParamSpec` | types | unchecked | `ParamRef` families match; audit: value editor is a bespoke 22-target type |
+| material-and-timing.md:53-55 | A | Sound, Score, Structural classes; structural is rejected by binders | spec (one copy) | checked: holds | three variants; duplicates arrangement-space.md:412-416 |
+| material-and-timing.md:56 | A | Control names resolve in four tiers with structured warnings | spec (one copy) | checked: holds | duplicates arrangement-space.md:135-140 |
+| material-and-timing.md:60-88 | C | Table of about fifty named capacity constants | rustdoc or ask | checked: false | every value found matches; `MAX_MODULES_PER_SCOPE`, `MAX_CABLES_PER_SCOPE`, `MAX_SENDS_PER_RACK` are `MAX_MODULES_PER_ZONE`, `MAX_CABLES_PER_ZONE`, `MAX_SENDS` in code; `MIN_VELOCITY`/`MAX_VELOCITY` do not exist |
+| material-and-timing.md:91 | C | Note event fields; thirteen built-in scales | rustdoc | checked: holds | `NAMED_SCALES` has 13 entries |
+| material-and-timing.md:92 | A | Valid meters, bar map, bar formatting, snapping, launch boundaries | spec | checked: holds | `BarMap::{Uniform, Variable}` (the representation is C) |
+| material-and-timing.md:93 | A | Sheet precedence and context inheritance, summarised | drop (duplicate) | n/a | restates arrangement-space.md §5-6 |
+| material-and-timing.md:99 | B | Node signatures are validated; cycles, mismatches, excess depth rejected | types | unchecked | |
+| material-and-timing.md:103-110 | A | Six generator kinds with bounds and natural periods | spec | n/a | |
+| material-and-timing.md:114-133 | A | Eighteen transforms: types, bounds, bypass, period, semantics | spec (one copy) | checked: holds | count only; duplicates arrangement-space.md:113-133 |
+| material-and-timing.md:136 | B | Offline, live and preview share one stateless evaluator | types | unchecked | determinism est. (byte-identical renders) |
+| material-and-timing.md:137 | C | Node overrides are threaded through `EvalContext` | rustdoc | checked: false | type is `Vec<(Id, Id)>`; `NodeId` does not exist; `EvalContext` exists |
+| material-and-timing.md:138 | A | Trace reports per-stage values and why a step sounded or not | spec | checked: holds | `Sounded`, `MaterialRest`, `ExplicitSilence` at trace.rs:76-83 |
+| material-and-timing.md:144 | A | Document edits are atomic; failure discards the candidate | spec | checked: false | `EditTx` does not exist as a type |
+| material-and-timing.md:146 | A | Ids are monotonic and never recycled across undo | spec; types | checked: holds | only `pub type Id = u64` (an alias, so not type-enforced) |
+| material-and-timing.md:147 | B | Removing any entity runs one central pruning pass | types | unchecked | |
+| material-and-timing.md:148 | B | Role and kind are fixed per id; racks keep a zone and Out | types | unchecked | |
+| material-and-timing.md:149 | B | All parameter updates flow through one `SetParam` edit | types | checked: false | `Edit` has 72 variants including `SetTempo`, `SetKey`, `SetHarmony`, `SetFeel`, `SetMacroValue`, `SetSectionValue`, `SetInstanceValue` beside `SetParam` |
+| material-and-timing.md:155 | C | `Timeline` is an ordered list of `Segment { from, song, region, end }` | rustdoc | checked: holds | core timeline.rs:11,112 |
+| material-and-timing.md:156 | A | Live changes land on Now, Beat, Bar, Bars or Cycle with late tolerance | spec | checked: holds | `Change` and `Boundary` variants match |
+| material-and-timing.md:157 | A | Staging batches gestures; live playback compiles a rolling horizon | spec | checked: holds | `LIVE_RING_STEPS = 1024` |
+| material-and-timing.md:158 | B | Compilation takes explicit context; no global state or fallback stubs | types | checked: false | `CompileContext` does not exist |
+| material-and-timing.md:162 | A | Timing adjustments resolve in one place for every surface | spec | n/a | |
+| material-and-timing.md:164 | A | Mix and bypass targets are resolved by the owner at execution | spec | n/a | |
+| material-and-timing.md:166 | A | A stage holds the latest intent per lane and one section | spec | n/a | |
+| material-and-timing.md:168 | A | Undo unwinds staged targets first; batches validate again and land together | spec | n/a | |
+| material-and-timing.md:172 | A | Stopped entry writes at the cursor; live entry checks the sounding reader | spec | n/a | |
+| material-and-timing.md:174 | A | Keep played velocity, kit keys and pitch spelling; chord grouping rules | spec | n/a | |
+| material-and-timing.md:178 | A | Keep reconstructs intervals with one effective source and clock | spec | n/a | |
+| material-and-timing.md:180 | A | Replay, then split the interval at jumps, changes and sheet edges | spec | n/a | |
+| material-and-timing.md:181 | A | Map audible pieces to the destination, preserving phase and sharing | spec | n/a | |
+| material-and-timing.md:182 | A | Project launches, notes and rides separately; report unsupported events | spec | n/a | |
+| material-and-timing.md:183 | A | Compare replay with the result; accept as one transaction | spec | n/a | |
+| material-and-timing.md:185 | A | Example: A then B, a gap, and Silence over a sustained sheet | spec | n/a | |
+| material-and-timing.md:191 | C | Both compilations emit one flat `ScoreWindow` | rustdoc | checked: holds | struct exists |
+| material-and-timing.md:193 | C | Window carries meter, tempo and optional per-step tempo | rustdoc | checked: holds | |
+| material-and-timing.md:194 | C | Window racks hold compiled zone graphs, tails, routing order | rustdoc | checked: false | type is `ScoreRack`; `CompiledRack` does not exist; named fields exist |
+| material-and-timing.md:195 | C | Events, step ranges and locks, sorted for constant-time lookup | rustdoc | checked: holds | field names only |
+| material-and-timing.md:196 | C | Sparse modulation lanes and event provenance | rustdoc | checked: holds | field names only |
+| material-and-timing.md:197 | C | Sound-only edits patch compiled racks without evaluating nodes | rustdoc | unchecked | observable part is arrangement-space.md:454 |
+| material-and-timing.md:199 | A | Sampler markers keep native units; crop and loop resolve at trigger | spec | n/a | `frame_lanes` field exists |
+| material-and-timing.md:202 | B | One resolver serves compilation and the live view | types | unchecked | |
+| material-and-timing.md:204-208 | A | Precedence: live value, modulation, pin, macro, written constant | spec | checked: holds | only that `live_values` exists |
+| material-and-timing.md:210 | B | The parameter descriptor owns unit, bounds, taper, grammar, nudge | types | unchecked | |
+| material-and-timing.md:212 | A | Hand edits continue a ride; output gain edits trim | spec | n/a | |
+| material-and-timing.md:214 | A | Output gain composes fader trim, modulation scale and duck | spec | n/a | |
+
+#### dsp-and-audio-engine.md (136 lines)
+
+| spec:line | kind | paraphrase | home | check | note |
+|---|---|---|---|---|---|
+| dsp-and-audio-engine.md:3 | A | Scope: DSP library, rack audio architecture, float chain, real-time contract | spec | n/a | |
+| dsp-and-audio-engine.md:13 | B | All DSP math lives once in core; engine and app only compose it | crates | checked: false | no serde or `std::fs/io/env` in `dsp/` (holds); 17 imports of domain modules inside `dsp/`; est.: engine has its own tempo mapping (render.rs:478) |
+| dsp-and-audio-engine.md:15-33 | C | Seventeen-module inventory of processors and math functions | rustdoc | checked: holds | 31 sampled names all exist; code also has `dsp/meter.rs`, absent from the table |
+| dsp-and-audio-engine.md:39 | B | Every strip is a Rack ending in a mandatory Out | types | unchecked | duplicates material-and-timing.md:42 |
+| dsp-and-audio-engine.md:41 | A | Voice racks own zones, splits, choke groups, voice settings | spec | n/a | |
+| dsp-and-audio-engine.md:42 | A | Buses and returns take modulators and effects with no special cases | spec | n/a | |
+| dsp-and-audio-engine.md:43 | A | Four neutral built-in templates; all presets load from disk | spec | checked: holds | the four names exist as strings |
+| dsp-and-audio-engine.md:46 | C | Modules have click-free bypass and typed stereo ports | rustdoc | unchecked | |
+| dsp-and-audio-engine.md:48-53 | A | Module families and their capabilities | spec; trait to rustdoc | checked: holds | `StereoEffect` has the five named methods plus four more |
+| dsp-and-audio-engine.md:55 | A | Sampler crop and loop resolve at note start against the decoded length | spec | n/a | |
+| dsp-and-audio-engine.md:57 | A | A repeated live attack retargets mono zones without restarting legato | spec | n/a | |
+| dsp-and-audio-engine.md:60 | A | Each cable has a bipolar amount typed to its target port | spec | checked: holds | `PatchCable` exists; fields not compared |
+| dsp-and-audio-engine.md:61 | C | Graphs compile to topological programs; back-edges get one-sample delay | rustdoc | unchecked | observable part: feedback patches never deadlock |
+| dsp-and-audio-engine.md:62 | A | Tails finish naturally before voices or channels sleep | spec | n/a | |
+| dsp-and-audio-engine.md:68 | C | The router runs racks inside fixed, bounded tables | rustdoc | unchecked | |
+| dsp-and-audio-engine.md:70-74 | A | Routing: Voice to Bus or Master, acyclic buses, Returns to Master | spec (one copy) | n/a | duplicates material-and-timing.md:47 |
+| dsp-and-audio-engine.md:75 | C | Each swap recomputes order and retires effects off the audio thread | rustdoc | checked: holds | only that `ActiveEffect` exists (engine mix_engine.rs:364) |
+| dsp-and-audio-engine.md:76 | C | Silent and muted racks skip DSP yet keep meters and tails | rustdoc | unchecked | |
+| dsp-and-audio-engine.md:77 | A | Limiter lookahead is delay-compensated across branches; none means zero latency | spec | checked: holds | only that `limiter_lookahead_frames` exists |
+| dsp-and-audio-engine.md:78 | A | Up to sixteen ducks with quadratic recovery, independent of trim | spec | checked: holds | `MAX_DUCKS = 16` |
+| dsp-and-audio-engine.md:85 | A | No hidden soft clipping anywhere in the chain | spec | n/a | |
+| dsp-and-audio-engine.md:86 | A | Samples clamp only at the DAC and at WAV export | spec | n/a | |
+| dsp-and-audio-engine.md:87-89 | A | `hot` and `clipped` have distinct definitions | spec | n/a | |
+| dsp-and-audio-engine.md:90 | A | Auditions use a post-mute cue bus and stay audible | spec | n/a | |
+| dsp-and-audio-engine.md:91 | A | A trial reaches the existing mix at a boundary without stopping transport | spec | n/a | |
+| dsp-and-audio-engine.md:95 | A | Factory audition measures float signal before conversion; peak and RMS rules | spec | n/a | |
+| dsp-and-audio-engine.md:97 | A | Isolated versus ensemble audition; no automatic normalisation | spec | n/a | |
+| dsp-and-audio-engine.md:99 | A | A kit WAV is one strike; compare matched patterns | spec | n/a | |
+| dsp-and-audio-engine.md:102 | A | Mono constant-power pan law | spec | checked: holds | function exists |
+| dsp-and-audio-engine.md:103 | A | Stereo balance is unity at centre and never boosts | spec | checked: holds | function exists |
+| dsp-and-audio-engine.md:104 | A | Fader taper: 0.75 is unity, 1.0 is +6.02 dB | spec | n/a | |
+| dsp-and-audio-engine.md:112 | B | No heap allocation or drop on the audio thread | types/tests | checked: holds | only that `CheckedAllocator` exists |
+| dsp-and-audio-engine.md:113 | B | No locks, channels or panics on audio paths, including error callbacks | crates (lints) | unchecked | commit e5494758 claims lint denials |
+| dsp-and-audio-engine.md:114 | A | 64-frame sub-blocks; identical output across callback sizes | spec | checked: holds | `AUDIO_SUB_BLOCK_FRAMES = 64`; parity not run |
+| dsp-and-audio-engine.md:115 | C | Voices carry one of five origins; choke 3.5 ms, steal 2 ms | rustdoc; fades in spec | checked: false | code has three: `Sequencer`, `Live`, `Audition` (engine audio/voices.rs:29-34); fades unchecked |
+| dsp-and-audio-engine.md:116 | C | Shared state sits on isolated 128-byte cache lines | rustdoc | checked: holds | `align(128)` appears 7 times |
+| dsp-and-audio-engine.md:117 | B | Large runtime structures are heap-boxed; 256 voices | tests | checked: holds | `VOICES = 256` |
+| dsp-and-audio-engine.md:118 | C | Capture and live tap use bounded rings; off-thread resample and writes | rustdoc | unchecked | |
+| dsp-and-audio-engine.md:119 | B | Playback, bounce, tap, stems and take replay share one engine and clock | types | checked: false | est.: second tempo mapping in engine render.rs:478; 16 public `render_*` entries |
+| dsp-and-audio-engine.md:120 | B | Bounds and defaults derive from the parameter spec, never ad hoc clamps | types | unchecked | |
+| dsp-and-audio-engine.md:124 | A | Each recording reserves an unused destination and publishes exclusively | spec | n/a | |
+| dsp-and-audio-engine.md:126 | A | Decode, assign and compile are accepted together in one undoable edit | spec | n/a | |
+| dsp-and-audio-engine.md:128 | A | Latency compensation arithmetic for captured audio | spec | n/a | |
+| dsp-and-audio-engine.md:130 | A | Rate change, device loss or failure seals the recording at its rate | spec | n/a | |
+| dsp-and-audio-engine.md:132 | A | A failed write retains audio and blocks rearm, replace and exit | spec | n/a | |
+| dsp-and-audio-engine.md:134 | A | Timed regions, trims, slips, fades, crossfades and comping keep sources intact | ask | unchecked | name search found no region or comp type |
+| dsp-and-audio-engine.md:136 | A | One frame-to-song mapping; host prepares media off the audio thread | spec; ownership in crates | checked: false | est.: the decode thread is spawned by `cadence-app` (assets/decoder.rs:66), not the host |
+
+#### protocols.md (151 lines)
+
+| spec:line | kind | paraphrase | home | check | note |
+|---|---|---|---|---|---|
+| protocols.md:3 | A | Scope: disk formats, external song formats, four control surfaces | spec | n/a | |
+| protocols.md:5 | B | serde is confined to the formats crate and the host protocol | crates | checked: holds | none in core; est. none in engine, app, gui |
+| protocols.md:6 | B | The formats crate owns every on-disk DTO and third-party format | crates | checked: false | `.cadence.json` appears nowhere in `crates/` or `src/`; files are `project.json`; `.mid` is "future" |
+| protocols.md:7 | B | The host protocol module owns every wire DTO | crates | checked: holds | est. |
+| protocols.md:8 | B | Every DTO rejects unknown fields and converts once into the domain | types | checked: false | `UserConfigDto` (formats dto/config.rs:338-340) has `#[serde(default)]` and no `deny_unknown_fields`; est.: `TryFrom<ProjectDto>` does not validate |
+| protocols.md:18 | A | File reads are size-bounded; writes are atomic and durable | spec; mechanism to rustdoc | unchecked | |
+| protocols.md:22 | A | Release, project schema, take envelope and wire protocol version independently | spec | n/a | |
+| protocols.md:24 | A | Identity is checked first; a failed load leaves everything intact | spec | n/a | names the formats crate as checker (B) |
+| protocols.md:28-37 | A | Stored artifacts with size caps and format contracts | spec; names to rustdoc | checked: holds | caps 16 MiB, 128 MiB, 32 MiB, 512 KiB, 128 slots match; `cadence-take-journal` thread is in formats (take.rs:291), against ARCHITECTURE.md "zero runtime hooks"; `.cadence.json` false |
+| protocols.md:41 | A | A chooser result belongs to one request; changes invalidate it | spec | n/a | |
+| protocols.md:43 | A | Suggested names publish exclusively; replacement needs approval of that file | spec | n/a | |
+| protocols.md:45 | A | Exports bind their inputs; a stem set publishes whole or not at all | spec | n/a | |
+| protocols.md:49 | A | Save destination rules, including across undo and Open | spec | n/a | |
+| protocols.md:51 | A | Only the originating sheet's save can resume Quit, Open or New | spec | n/a | |
+| protocols.md:53 | A | Recovery keeps flags and sample identity; unopened recovery is preserved | spec | n/a | |
+| protocols.md:57 | A | Bundles keep original bytes, unique names, and report missing media | spec | n/a | |
+| protocols.md:59 | A | Bundles publish only to a new or empty folder | spec | n/a | |
+| protocols.md:63 | A | JSON is classified by content within a bounded budget | spec | n/a | |
+| protocols.md:65 | A | A bank load publishes one table; invalid sources never change the sound silently | spec | n/a | |
+| protocols.md:67 | A | Groove export defaults, approvals and rechecks | spec | checked: holds | both default filenames exist in code |
+| protocols.md:71 | A | Recording starts once the sink accepts the header; journals are created exclusively | spec | n/a | |
+| protocols.md:73 | A | A failed seal keeps the take in memory and blocks replace and exit | spec | n/a | |
+| protocols.md:75 | A | A failed open or seal leaves configuration and layout unchanged | spec | n/a | |
+| protocols.md:77 | A | Retention removes only verified journals it created | spec | n/a | |
+| protocols.md:79 | A | Typed and interactive discard share one confirmation policy | spec | checked: holds | only that `discard_take` exists |
+| protocols.md:85 | B | External formats build validated projects; no format types leak inward | crates | unchecked | `supported_import_formats` exists |
+| protocols.md:89 | A | Standard MIDI File export and import with reported losses | ask | checked: false | no SMF codec; the only `MThd` handling is the ReBirth 1.x container |
+| protocols.md:92 | C | Importer input caps and tick constants | rustdoc | checked: holds | four constants match |
+| protocols.md:93 | A | Supported ReBirth containers and versions | spec | n/a | |
+| protocols.md:94 | A | How ReBirth devices map onto racks, sections and curves | spec | n/a | names several enum variants |
+| protocols.md:100 | A | State carries revision, dirty and preview flag; flags do not bump revision | spec | checked: holds | field names exist |
+| protocols.md:102 | B | Four surfaces share one envelope and dispatch into one session | crates | checked: false | est.: `HostSession` does not exist; three tick implementations |
+| protocols.md:105 | A | Requests are newline JSON capped at 64 KiB, MCP at 1 MiB | spec | checked: holds | 65_536 and 1 MiB |
+| protocols.md:107 | A | Envelope: id, expected revision, compact, exactly one operation | spec | checked: holds | field names exist |
+| protocols.md:108 | A | `action` translates into domain edits, live or session operations | spec | checked: false | names `EditTx`, which does not exist |
+| protocols.md:109 | A | `cue_bar` is zero-based; Listen is one-based half-open; bounce is inclusive | spec | n/a | |
+| protocols.md:110 | A | Bounce and record targets; a zone target expires if removed | spec | checked: holds | `NewSampler`, `ReplaceZone`, `NewZone` exist |
+| protocols.md:111 | A | Generated audio publishes only under an unused filename | spec | n/a | |
+| protocols.md:112 | A | Input telemetry fields and recording recovery commands | spec | checked: holds | field and command names exist |
+| protocols.md:113 | A | `keys` grammar: literals, named keys, chords, text, press and release | spec | n/a | |
+| protocols.md:114 | A | `pointer` gestures use the same path as native input | spec | checked: false | est.: headless pointer is behind the `gui` feature (9 gates in protocol/mod.rs) |
+| protocols.md:115 | A | `meters` returns rack meters, transport, audio health | spec | n/a | |
+| protocols.md:116 | A | `listen` renders bars or captures 0.25 to 30 s live | spec | checked: holds | both bounds are constants in protocol/mod.rs:36-37 |
+| protocols.md:117 | A | `screenshot` renders the live frame offscreen to PNG | spec | checked: holds | est.: two runs byte-identical |
+| protocols.md:118 | A | `--check` prints a JSON health summary with exact sampler ids | spec | n/a | |
+| protocols.md:124 | A | Control socket: path fallback, owner-only, queue 32, 40 s timeouts | spec; numbers to rustdoc | checked: holds | src/host/ctl.rs:89,91,398,429 |
+| protocols.md:125 | A | MCP server exposes seven named tools | spec | checked: holds | tool names exist |
+| protocols.md:126 | C | Key-script runs commands and assertions against `HostSession` | rustdoc | checked: false | type absent; est.: key-script never calls `app.shutdown()` |
+| protocols.md:130 | A | JSONL, ctl and MCP listen share one operation | spec | n/a | |
+| protocols.md:132 | A | Bars are one-based half-open, at most 256; solo semantics | spec | checked: holds | `MAX_LISTEN_BARS = 256` |
+| protocols.md:133 | A | Selector grammar; ambiguity rejects before writing | spec | checked: holds | only that `resolved_solo` exists |
+| protocols.md:134 | A | Float measurements precede fading, clamping, quantisation; −120 dB floor | spec | checked: holds | only that `pre_conversion` exists |
+| protocols.md:135 | A | Master overload or non-finite latches `clipped`; racks may be `hot` | spec | n/a | |
+| protocols.md:136 | A | Live capture reports source measurements and dropped frames | spec | checked: holds | field names exist |
+| protocols.md:137 | A | File measurements describe encoded PCM, including full-scale count | spec | checked: holds | field names exist |
+| protocols.md:143 | C | Kit renderer and recipe file locations | rustdoc | checked: holds | both files exist |
+| protocols.md:145 | A | Kit inputs: dry single-zone voices routed to Master | spec | n/a | |
+| protocols.md:146 | A | Note and choke mapping resolved once and kept in order | spec | n/a | |
+| protocols.md:147 | A | Sample path: solo render, trim at −72 dBFS, 2 ms fade, metadata | spec | n/a | |
+| protocols.md:148 | A | Synth path: fold reference velocity and gains into patch and zone | spec | n/a | |
+| protocols.md:149 | A | Trim applied once per kit; output locations | spec | n/a | |
+| protocols.md:151 | A | Check and rebuild stage in isolation before replacing owned files | spec | n/a | |
+
+#### lenses-and-interaction.md (243 lines)
+
+| spec:line | kind | paraphrase | home | check | note |
+|---|---|---|---|---|---|
+| lenses-and-interaction.md:3 | B | Strict boundary between the session controller and the renderer | crates | checked: false | est.: gui owns the main loop; 47 `&mut App` occurrences in `crates/gui/src` |
+| lenses-and-interaction.md:13 | A | Modeless two-handed studio with two rack axes over the Score | spec | n/a | |
+| lenses-and-interaction.md:15 | A | Selecting a placement opens its upstream graph in Material Rack | spec | n/a | |
+| lenses-and-interaction.md:16 | A | Selecting a lane or bus opens its signal graph in Sound Rack | spec | n/a | |
+| lenses-and-interaction.md:17-19 | A | Two modes only: Studio and Jam | spec | n/a | |
+| lenses-and-interaction.md:20 | A | Left-hand verbs act on the hovered entity, else the selection | spec | n/a | |
+| lenses-and-interaction.md:21 | A | Creation happens in place and commits as one undo step | spec | n/a | |
+| lenses-and-interaction.md:27 | A | Tiled workspace; header and footer keep their geometry | spec | n/a | |
+| lenses-and-interaction.md:31-33 | A | Keys 1 to 5 open Score, Material Rack, Sound Rack, Mixer, Sample | spec | unchecked | |
+| lenses-and-interaction.md:35 | A | Jam, Phrase Bloom and overlays consume input before studio bindings | spec | n/a | |
+| lenses-and-interaction.md:37 | A | A lens command has one destination; a stationary pointer cannot redirect keys | spec | n/a | |
+| lenses-and-interaction.md:39 | A | The command owner supplies labels; show only shortcuts that would work | spec | n/a | B flavour: one command owner |
+| lenses-and-interaction.md:41 | A | Layout presets live under the Layout radial and the palette | spec | n/a | |
+| lenses-and-interaction.md:43-48 | A | Four layout presets and their lenses | spec | n/a | |
+| lenses-and-interaction.md:50 | A | Header and footer navigation controls | spec | n/a | |
+| lenses-and-interaction.md:51 | A | Tile actions; Output monitor behaviour; tile limit and last-tile guard | spec | n/a | |
+| lenses-and-interaction.md:53 | A | Follow retargets a lens to the active context | spec | n/a | |
+| lenses-and-interaction.md:54 | A | Pin locks a lens to its occurrence for comparison | spec | n/a | |
+| lenses-and-interaction.md:55 | A | Edit scope: Source, Section, Visit, Local; Local never mutates shared material | spec | n/a | |
+| lenses-and-interaction.md:56 | B | Each tile owns its lens state; focus never unpacks into global fields | types | checked: false | est.: `DeckState` carries every lens's state (app layout.rs:547); 8 `fallback_*` fields (workspace.rs:211-221) |
+| lenses-and-interaction.md:57 | B | Every lens reports one uniform focus and hover context | types | unchecked | `FocusContext` has the named fields plus `tile`, `kind`, `placement`; uniformity not checked |
+| lenses-and-interaction.md:61-67 | A | Five primary lenses and their capabilities | spec | unchecked | code `DeckKind` uses other names; `DeckKind::Effect` (audit) has no row here |
+| lenses-and-interaction.md:70 | A | Orbit compares phase while keeping Score position | spec | n/a | |
+| lenses-and-interaction.md:71 | A | Sample: waveform, crop, loop, slices, monitor, undoable WAV edits | spec | n/a | |
+| lenses-and-interaction.md:72 | A | Macros: eight dials, bindings, drag-to-bind | spec | n/a | |
+| lenses-and-interaction.md:73 | A | Launchpad: launching, section switcher, staging, Keep | spec | n/a | |
+| lenses-and-interaction.md:74 | A | Take: range selection, Keep, guarded Discard, Save failed path | spec | n/a | |
+| lenses-and-interaction.md:75 | A | Devices: hardware settings, MIDI Learn, MIDI recording toggle | spec | n/a | |
+| lenses-and-interaction.md:76 | A | Output: scope, meters, correlation, clip clear | spec | n/a | |
+| lenses-and-interaction.md:83 | B | The renderer draws only from an immutable frame and theme | crates | checked: false | est.: `populate_live_scene` takes `&mut App` and updates hover |
+| lenses-and-interaction.md:84 | B | Pointer handlers read only the frame and hit map | crates | checked: false | 9 `app.config()` / `project()` / `view_state()` reads in gui; est.: `apply_pane_metrics(&mut App)` |
+| lenses-and-interaction.md:85 | C | Changes cross via `pointer_*` and `view`/`live`/`studio` entries with drag brackets | drop mechanism; keep one-undo-per-drag in spec | checked: holds | `App::studio` (dispatch/app.rs:668) and 15 `pointer_*` functions exist; this is the op-enum calling convention |
+| lenses-and-interaction.md:86 | B | Interaction constants live in one table; domain limits come from core | types | unchecked | audit: constants split across several files |
+| lenses-and-interaction.md:90 | A | Each Score tile keeps its own selection, folds and scroll | spec | n/a | |
+| lenses-and-interaction.md:92 | A | Marquee, Silence and gap selection rules; lost subject cancels | spec | n/a | |
+| lenses-and-interaction.md:94 | A | Sound Rack link destination; Back restores lens, occurrence, cursor | spec | n/a | |
+| lenses-and-interaction.md:96 | A | Opening Material Rack restores step, visit and phase; pinning rules | spec | n/a | |
+| lenses-and-interaction.md:98 | A | Note preview, velocity stem target, drag end on visit change | spec | n/a | |
+| lenses-and-interaction.md:100 | A | Note preview, definition audition and trial are distinct | spec | n/a | |
+| lenses-and-interaction.md:102 | A | Sibling ghosts use the inspected placement's playback clocks | spec | n/a | |
+| lenses-and-interaction.md:104 | A | Cables connect only within the originating voice and tile | spec | n/a | |
+| lenses-and-interaction.md:108 | A | A press captures tile and subject; resize or identity change ends the gesture | spec | n/a | |
+| lenses-and-interaction.md:110 | A | Crop, loop and slice handles stay separately addressable | spec | n/a | |
+| lenses-and-interaction.md:112 | A | Context menu inspects a switch without toggling; double click returns | spec | n/a | |
+| lenses-and-interaction.md:114 | A | Append Pass adds a visit after the last; same operation from both surfaces | spec | checked: holds | only that `AppendPass` exists |
+| lenses-and-interaction.md:116 | A | A sheet click belongs to one sheet and row mapping | spec | n/a | |
+| lenses-and-interaction.md:118 | A | Drag source owns identity; drop is one undoable change | spec | n/a | |
+| lenses-and-interaction.md:120-125 | A | Four drag sources, destinations and the authored change | spec | n/a | |
+| lenses-and-interaction.md:129 | A | Editor separates binding, graph and evaluated stream; layout keeps inspection | spec | n/a | |
+| lenses-and-interaction.md:131 | A | `+ Stage` semantics per scope, in one transaction | spec | n/a | |
+| lenses-and-interaction.md:133 | A | Uses and trace follow actual clocks; Silence keeps inspection | spec | n/a | |
+| lenses-and-interaction.md:137 | A | Audition, Compare and Original/Trial are separate commands | spec | unchecked | name search found no trial type |
+| lenses-and-interaction.md:139 | A | A trial starts from a placement or a stage held at an occurrence | spec | unchecked | |
+| lenses-and-interaction.md:140 | A | Switch Original and Trial on the same transport | spec | unchecked | |
+| lenses-and-interaction.md:141 | A | Show which uses inherit each scope before Keep | spec | unchecked | |
+| lenses-and-interaction.md:142 | A | Keep accepts one edit; Cancel restores; stale trials cannot overwrite | spec | unchecked | |
+| lenses-and-interaction.md:144 | A | Example: arp voicing in the second Build | spec | n/a | |
+| lenses-and-interaction.md:148 | A | Inspection is read-only; Back restores subject and viewport | spec | n/a | |
+| lenses-and-interaction.md:150-156 | A | What can be inspected and followed from five starting points | spec | n/a | |
+| lenses-and-interaction.md:160 | A | Orbit references, labels and alignment display | spec | n/a | |
+| lenses-and-interaction.md:162 | A | Example: 14-step motif, 112 and 896 steps | spec | n/a | |
+| lenses-and-interaction.md:166 | A | Keyboard fit, zoom and reset act on the focused tile | spec | n/a | |
+| lenses-and-interaction.md:168 | A | Wheel and pinch use the tile under the event; gestures never redirect | spec | n/a | |
+| lenses-and-interaction.md:170 | A | After keyboard navigation, keys keep the keyboard selection | spec | n/a | |
+| lenses-and-interaction.md:172 | A | Mixer, Bank and Macros zoom axes and per-tile state | spec | n/a | |
+| lenses-and-interaction.md:173 | A | Scroll moves viewports, never selection; axis lock | spec | n/a | |
+| lenses-and-interaction.md:174 | A | Zoom anchors on the time or pitch under the pointer | spec | n/a | |
+| lenses-and-interaction.md:175 | A | Material time axis range, `F` toggle, legibility rules | spec | checked: holds | only that `MAX_SONG_STEPS` exists |
+| lenses-and-interaction.md:176 | A | Shift gives fine drags; Alt+Click or 0 resets | spec | n/a | |
+| lenses-and-interaction.md:180-189 | A | Eight direct creation gestures and their power paths | spec | n/a | names `InlineRename` (exists) |
+| lenses-and-interaction.md:196 | A | Radials open on right-click or Q, G, T, V, Z | spec | n/a | |
+| lenses-and-interaction.md:198 | A | Hold, aim, release; retreating to the centre cancels | spec | n/a | |
+| lenses-and-interaction.md:199 | A | A quick tap parks the radial open | spec | n/a | |
+| lenses-and-interaction.md:200 | A | Crossing a sculpt petal never changes it | spec | n/a | |
+| lenses-and-interaction.md:201 | B | Radial builders query metadata; no duplicate formatting or wiring | types | checked: false | est.: a radial target is chosen from display group text (radial/builders.rs:287-290) |
+| lenses-and-interaction.md:204 | A | Phrase Bloom key cluster for one-handed sketching | spec | n/a | |
+| lenses-and-interaction.md:210 | B | All overlays live on one stack built from three primitives | types | unchecked | `OverlayStack` exists (app state.rs:155); depth bound not located; audit: about ten hand-rolled list states |
+| lenses-and-interaction.md:212-216 | C | Tier 1: Radial, InlineEntry, Picker, Confirm | rustdoc; Confirm rule in spec | checked: false | `InlineEntry` does not exist; `ValueInput`, `InlineRename`, `FilterPicker` do |
+| lenses-and-interaction.md:217-220 | C | Tier 2: Palette ranking order, Song Properties, Diagnostics | rustdoc; ranking order in spec | checked: false | no `Diagnostics` overlay (one doc-comment hit in core); ranking band names exist |
+| lenses-and-interaction.md:221-226 | C | Tier 3: File Hub, browsers, Settings, Help, capture sheets | rustdoc; rollback and confirm rules in spec | checked: holds | `PreviewSession`, `PropertySheet`, `OverlayCard` exist; behaviours not run; names `Document::dirty()` |
+| lenses-and-interaction.md:232 | A | Review a take, audition it, compare with what Keep writes | spec | n/a | |
+| lenses-and-interaction.md:234 | A | Capture keeps a bounded recent MIDI history for later retention | ask | unchecked | name searches for "retrospective" and history types found nothing |
+| lenses-and-interaction.md:236 | A | Live gestures leave text entry alone; naming a lane arms one stroke | spec | n/a | |
+| lenses-and-interaction.md:237 | A | Staging command behaviour in Studio, review and Jam | spec | n/a | |
+| lenses-and-interaction.md:238 | A | One audition owner; solo when stopped, joins at boundary when playing | spec | n/a | B flavour: one controller |
+| lenses-and-interaction.md:239 | A | MIDI port lifecycle: independent directions, rescan, reconnect rules | spec | n/a | |
+| lenses-and-interaction.md:240 | A | After an input gap, release held notes and clear pickup | spec | n/a | |
+| lenses-and-interaction.md:241 | A | Learn, recording, pickup and auto-map cover all parameter families | spec | unchecked | |
+| lenses-and-interaction.md:242 | A | Audio recording commits a rack, node, lane and placement at once | spec | n/a | |
+| lenses-and-interaction.md:243 | A | Failed recording write offers Retry, Discard, Cancel | spec | n/a | |
+
+#### design-system.md (175 lines)
+
+| spec:line | kind | paraphrase | home | check | note |
+|---|---|---|---|---|---|
+| design-system.md:3 | A | Canonical visual language every lens, widget and overlay follows | spec | n/a | |
+| design-system.md:13 | A | Calm structure supporting clear musical signal | spec | n/a | |
+| design-system.md:16 | A | Structure uses neutral hairline borders | spec | n/a | |
+| design-system.md:17-20 | A | Colour is reserved for focus, musical signal and health | spec | n/a | |
+| design-system.md:21 | A | Resting items never all carry saturated borders | spec | n/a | |
+| design-system.md:23 | A | Hover and selection share bounds; pointer target may extend | spec | n/a | |
+| design-system.md:26-34 | A | Five elevation levels and their surfaces | spec | checked: holds | only that the three theme names exist |
+| design-system.md:37 | B | The theme module solely owns colour, type, spacing, stroke tokens | types | checked: false | `FontTokens` and `SpaceTokens` are not defined in `theme.rs` (they sit with `UiMetrics` in `metrics.rs`) |
+| design-system.md:39 | B | No colour literals outside the theme; construction is private | types | unchecked | commit e5494758 claims `Color` privacy |
+| design-system.md:40 | A | Blending adapts to dark and light polarity | spec | n/a | |
+| design-system.md:42 | B | Six font steps; arithmetic on font sizes is forbidden | types | unchecked | |
+| design-system.md:43 | C | Spacing tokens derive from `UiMetrics` | rustdoc | unchecked | |
+| design-system.md:44 | C | Named radius, stroke and glow tokens | rustdoc | checked: holds | `RadiusTokens`, `StrokeTokens`, `GlowTokens` exist |
+| design-system.md:51 | B | The font parser is used only for metrics and outlines | crates | unchecked | parser named in `font.rs`, `metrics.rs`, `theme.rs` |
+| design-system.md:52 | B | All text and icons render through the vector shader; no atlases | crates | unchecked | `gpu/slug.wgsl` exists |
+| design-system.md:53 | A | Two embedded monospace families; ligatures off | spec | checked: holds | both family names exist |
+| design-system.md:56 | A | Notes and audible change outrank metadata; trials name what is heard | spec | n/a | |
+| design-system.md:57 | A | Dwell or keyboard inspection reveals full details without blocking | spec | n/a | |
+| design-system.md:58 | A | No shortcut walls inside lenses or chrome | spec | n/a | |
+| design-system.md:59 | A | No cryptic single-letter badges | spec | n/a | |
+| design-system.md:62 | A | Every dimension is a 100% baseline; scale runs 0.85 to 1.50 | spec | checked: holds | bounds are `UI_SCALE_MIN/MAX` owned by `cadence_app::view` |
+| design-system.md:64-66 | A | Fonts, chrome, rails, dials, overlays and pointer thresholds scale | spec | n/a | |
+| design-system.md:67 | A | Caps are viewport ratios, never fixed pixel ceilings | spec | n/a | |
+| design-system.md:68 | A | Pointer overlays receive the same scaled theme | spec | unchecked | audit: jam HUD uses unscaled pixels |
+| design-system.md:70 | A | Hairlines, gridlines and accent bars do not scale | spec | n/a | |
+| design-system.md:71 | B | Each lens has one geometry shared by layout, drawing and hit testing | types | checked: false | geometry structs exist for mixer, macros, cable graph, devices, bank; none found for Score, racks, Sample, Take, Orbit; tile header height has two formulas (gui chrome.rs:293, :305) |
+| design-system.md:72 | B | Layout changes are verified at three scales in dark and light | drop (AGENTS.md gate 7 owns it) | unchecked | audit: no golden-image tests |
+| design-system.md:74 | A | Baseline spacing rhythm in pixels | spec or ask | n/a | |
+| design-system.md:82 | A | Header is two fixed rows, 54 px, one geometry for draw and hit | spec | checked: holds | `BASE_TOP_CHROME_H = 54.0` |
+| design-system.md:84-87 | A | Header row contents | spec | n/a | |
+| design-system.md:89 | A | Header keeps Tile, Follow, Help; no preset pills | spec | n/a | |
+| design-system.md:90 | A | Meter visibility: Auto, Always, Off | spec | n/a | |
+| design-system.md:91 | A | Under width pressure, shorten and omit; never a third row | spec | n/a | |
+| design-system.md:95 | A | Footer is one row with three distinct regions | spec | n/a | |
+| design-system.md:97-103 | A | Tile header is 26 px with five slots | spec | checked: holds | `BASE_DECK_FRAME_HEADER_H = 26.0` |
+| design-system.md:109 | B | Every widget is implemented once in the widgets module | crates | checked: false | `widgets/` has six files; the cable graph is in `decks/cable_graph.rs`; no meter or response-plot widget file |
+| design-system.md:112-114 | A | Compact dial: cap, 270° track, value arc, position dot | spec | n/a | |
+| design-system.md:115 | B | Dial values are formatted upstream and never re-parsed in the renderer | types | checked: false | est.: `overlays/file_hub.rs` and `decks/effect/time.rs:46` parse display strings |
+| design-system.md:116 | A | Modulation draws as a violet arc; bindings as a corner dot | spec | n/a | |
+| design-system.md:117 | A | Hero dial is the same geometry, larger | spec | n/a | |
+| design-system.md:119 | A | One Sound Rack link shared by Score bar and Material Rack | spec | n/a | |
+| design-system.md:122 | A | Sound Rack and Material Rack share one visual grammar | spec | n/a | |
+| design-system.md:124-127 | A | Sound Rack Panel: chip strip, quick pins, module drill-in | spec | n/a | |
+| design-system.md:129 | A | Playable controls grouped by output | spec or ask | unchecked | depends on arrangement-space.md:372 |
+| design-system.md:130 | A | Material Rack needs no separate pins tab | spec | n/a | |
+| design-system.md:131 | A | Trace ribbon distinguishes a stage rest from Silence | spec | n/a | |
+| design-system.md:132 | A | Stage strip with sparklines and typed side-input pills | spec | n/a | |
+| design-system.md:133-137 | A | Focused editors for Notes, Rhythm, Values, Transform | spec | n/a | |
+| design-system.md:138 | A | Pinned live stage monitors; Placement Out by default | spec | n/a | |
+| design-system.md:139-140 | A | Patchbays and Map share one typed-port canvas | spec | checked: holds | only that `CableGraph` exists |
+| design-system.md:143 | A | Uniform Out strip anatomy | spec | n/a | |
+| design-system.md:144 | A | Routing cables draw only for the selected or hovered strip | spec | n/a | |
+| design-system.md:145 | A | Route preview shows hidden stages and omitted ends | spec | n/a | |
+| design-system.md:148 | A | Lane header anatomy | spec | n/a | |
+| design-system.md:149 | A | Clip and Silence appearance | spec | n/a | |
+| design-system.md:150 | A | Compare draws input outlined and output filled | spec | n/a | |
+| design-system.md:151 | A | Form rail and inline placement bar contents | spec | n/a | |
+| design-system.md:155 | A | Radial scrim and dashed guide ring | spec | n/a | |
+| design-system.md:156 | A | Crown sits above the top petal | spec | n/a | includes a layout expression |
+| design-system.md:157 | A | Centre hub: cancel circle or Back button | spec | n/a | |
+| design-system.md:158 | A | Aiming ray changes colour when armed | spec | n/a | |
+| design-system.md:159 | A | Uniform capsules; only the aimed petal lights | spec | n/a | |
+| design-system.md:160 | A | Sculpt petals embed a mini arc gauge | spec | n/a | |
+| design-system.md:163-165 | B | Tier 2 and 3 overlays share one sheet primitive; no custom renderers | types | unchecked | `OverlaySheet` exists; `SplitPane` name not found; audit: about ten list implementations |
+| design-system.md:171 | C | Three ordered display layers | rustdoc | checked: holds | `BaseFloat` exists |
+| design-system.md:172 | C | One command stream per layer across three shaders | rustdoc | checked: holds | the four shader files exist |
+| design-system.md:173 | B | Clips are available only through a scoped closure | types | checked: holds | `push_clip` is private (gui display.rs:744) |
+| design-system.md:174 | C | Three-stage HDR pass on a 16-bit float target | rustdoc | checked: false | no `Rgba16` anywhere; `BLOOM_FORMAT = Rgba8Unorm` (gui gpu/mod.rs:17) |
+| design-system.md:175 | A | Rendering idles after one final settling frame | spec | n/a | |
+
+## Behaviour inventory
+
+The closed sets of the reference tree at `191bc75b`. A rebuild offers every member or the ledger says why not. Mapping each member to the oracle that pins it is not done yet.
+
+| Set | Members | Listed from | Checked after the rebuild by |
+|---|---|---|---|
+| Wire actions | 202 | listed by the binary (reply to an unknown action) | Names are free to change. Each maps to a command, an authoring call or a stated removal; the example scripts are rewritten and replayed |
+| Palette and key commands | 112 | `StudioCommand` in `crates/app/src/commands/catalog.rs` | One identity each in the new catalog, or a stated merge; same keys give the same result side by side |
+| Radial commands | 95 | `RadialCommand` in `crates/app/src/controller/editor/radial/mod.rs` | Merged into the same catalog; each radial offers the same choices for the same target |
+| Transport commands | 19 | `TransportCommand` in `crates/app/src/commands/mod.rs` | Merged into the same catalog |
+| Lenses | 13 | `DeckKind` in `crates/app/src/layout.rs` | One lens module each; screenshots at 85, 100 and 150 percent in three themes; workflows driven by hand |
+| Overlays | 15 | `ActiveOverlay` in `crates/app/src/state.rs` | One overlay each, built from shared parts; keys and pointer driven side by side |
+| Layout presets | 4 | `WorkspacePreset` in `crates/app/src/layout.rs` | Same tiles in the same places |
+| Creation forms | 19 | `WorkflowKind` in `crates/app/src/drafts/plan.rs` | Each form creates the same project content |
+| Voice modules | 11 | `ModuleKind` in `crates/core/src/rack/modules.rs` | Audio reference; the module contract matrix |
+| Insert effects | 8 | `EffectKind` in `crates/core/src/mixer/effects.rs` | Audio reference; the effect contract matrix |
+| Material transforms | 18 | `TransformOp` in `crates/core/src/material/types.rs` | Audio reference; evaluator tests |
+| Primitive edits | 72 | `Edit` in `crates/core/src/material/types.rs` | Model tests; take journals replay to identical audio |
+| Command-line flags | 36 | `cadence --help` | Same flags, same outputs for check, render, stems, kit render, import and recover |
+| Control subcommands | 8 | `cadence ctl --help` | Same subcommands over the new protocol |
+
+**Existing tests:** 1875 listed by the test binaries. They follow the code: a test that encodes the old shape is rewritten against the new interface, and the behaviour it pinned stays pinned.
+
+<details><summary>Tests by top-level module</summary>
+
+| Module | Tests |
+|---|---|
+| `controller` | 230 |
+| `dsp` | 117 |
+| `material` | 87 |
+| `decks` | 74 |
+| `audio` | 73 |
+| `view` | 72 |
+| `pointer` | 60 |
+| `arrangement_workflow` | 47 |
+| `host` | 46 |
+| `drafts` | 32 |
+| `modular_voice` | 31 |
+| `mix_engine` | 29 |
+| `cli` | 28 |
+| `material_workflow` | 26 |
+| `file_hub_and_assets` | 25 |
+| `live_workflow` | 22 |
+| `commands` | 22 |
+| `workflow_drafts` | 19 |
+| `overlays` | 18 |
+| `param_ops` | 16 |
+| `pattern_and_mixer_workflows` | 16 |
+| `take_workflow` | 16 |
+| `rack` | 16 |
+| `material_core` | 16 |
+| `rbs` | 16 |
+| `deck_workflow` | 15 |
+| `layout` | 14 |
+| `live_session` | 14 |
+| `sampler` | 14 |
+| `playback_projection` | 13 |
+| `modal_authoring` | 12 |
+| `navigation_confirms_and_hints` | 12 |
+| `robustness` | 12 |
+| `workflow_session` | 12 |
+| `params` | 12 |
+| `widgets` | 12 |
+| `ctl_bridge` | 11 |
+| `transport_workflow` | 11 |
+| `store` | 11 |
+| `arrange_and_graph` | 11 |
+| `external_presets` | 10 |
+| `rack_zones_bounce` | 10 |
+| `asset_readiness` | 9 |
+| `live_staging_midi_pan` | 9 |
+| `macros` | 9 |
+| `preview_browser` | 9 |
+| `authoring_draft` | 9 |
+| `follow_workflow` | 9 |
+| `mixer` | 9 |
+| `arrangement_projection` | 9 |
+| `follow_projection` | 9 |
+| `midi` | 9 |
+| `display` | 9 |
+| `hit` | 9 |
+| `audio_recording` | 8 |
+| `arrange_pattern_bank_workflows` | 8 |
+| `chain_workflow` | 8 |
+| `links_and_modulations` | 8 |
+| `take` | 8 |
+| `live_compile` | 8 |
+| `font` | 8 |
+| `modular_rack` | 7 |
+| `overlays_and_palette` | 7 |
+| `sample_deck_and_slicing` | 7 |
+| `music` | 7 |
+| `chrome` | 7 |
+| `patterns_and_overlays` | 7 |
+| `marquee_selection_and_pods` | 6 |
+| `signal_graph` | 6 |
+| `runtime` | 6 |
+| `tests` | 6 |
+| `lens_sources` | 6 |
+| `cli_tests` | 5 |
+| `dsp_eq_limiter_fm` | 5 |
+| `zone_params_and_routing` | 5 |
+| `controls` | 5 |
+| `devices_audio_deck` | 5 |
+| `sample_catalog` | 5 |
+| `search_and_help` | 5 |
+| `sections_and_live_values` | 5 |
+| `studio_sculpt_and_orbit` | 5 |
+| `live` | 5 |
+| `domain` | 4 |
+| `sample_deck` | 4 |
+| `staging_macros_devices` | 4 |
+| `sample_markers` | 4 |
+| `nodes_and_chains` | 3 |
+| `performance_identity` | 3 |
+| `assets` | 3 |
+| `evaluate` | 3 |
+| `filter_patterns` | 3 |
+| `follow` | 3 |
+| `playback` | 3 |
+| `presets` | 3 |
+| `score` | 3 |
+| `timeline` | 3 |
+| `rack_and_zones` | 3 |
+| `feedback` | 2 |
+| `host_io` | 2 |
+| `format` | 2 |
+| `midi_map` | 2 |
+| `resources` | 2 |
+| `gpu` | 2 |
+| `icon` | 2 |
+| `metrics` | 2 |
+| `theme` | 2 |
+| `fx` | 2 |
+| `mixer_and_metering` | 2 |
+| `shaders` | 2 |
+| `absolute_sample_paths_are_rejected_and_save_stays_portable` | 1 |
+| `all_showcase_examples_and_takes_pass_signal_hygiene` | 1 |
+| `equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler` | 1 |
+| `factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_multistyle_grooves` | 1 |
+| `mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing` | 1 |
+| `no_example_project_or_take_contains_absolute_sample_paths` | 1 |
+| `offline_compile_and_live_ring_window_have_exact_parity` | 1 |
+| `rack_zone_velocity_split_gain_and_choke_invariants` | 1 |
+| `same_host_render_is_sample_deterministic` | 1 |
+| `stock_chords_leave_headroom_on_the_downbeat` | 1 |
+| `unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds` | 1 |
+| `bank_launchpad_populates_all_non_empty_slots_up_to_32_without_altering_song_audio` | 1 |
+| `delay_track_5_and_compressor_track_8_automate_mid_song` | 1 |
+| `delay_track_5_echo_pan_automates_stereo_return_bus_across_bars` | 1 |
+| `dense_drum_steps_over_six_voices_stay_flat_without_dropping_any_hits_and_bpm_scales_909_flam` | 1 |
+| `dense_four_device_mix_with_high_q_pcf_echo_and_automated_gains_stays_unclipped` | 1 |
+| `echo_send_via_channel_sends_and_param_address_send_renders_wet_tail` | 1 |
+| `edit_resize_node_supports_song_length_values_up_to_max_steps` | 1 |
+| `event_driven_sub_bar_segment_coalescing_preserves_phase_and_bar_compactness` | 1 |
+| `import_uses_the_incoming_kits_samples_and_automated_filter_bank` | 1 |
+| `master_level_automation_and_v42_channel_mute_unmute_render_accurately` | 1 |
+| `master_level_zero_renders_true_digital_silence` | 1 |
+| `mixer_channel_pans_target_channel_pan_with_zero_double_panning` | 1 |
+| `mixer_routes_synths_and_drums_through_unity_group_busses` | 1 |
+| `musical_section_detection_tracks_arrangement_form_and_preserves_loop_region` | 1 |
+| `pcf_track_7_honors_native_pattern_decay_and_dynamic_bp_lp_mode_switch` | 1 |
+| `peek_rbs_header_matches_full_import_for_iff_and_1x_smf_without_ghost_909` | 1 |
+| `rbs_import_leaves_macros_unbound_so_direct_knob_edits_take_effect` | 1 |
+| `rbs_rising_edge_fx_reactivation_and_peek_header_loop_end` | 1 |
+| `shipped_multi_vco_drum_kits_automate_all_zone_vcos_and_zero_static_echo_pan` | 1 |
+| `synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips` | 1 |
+| `tb303_cross_bar_slide_lookahead_handles_rest_note_transpose_and_shuffle` | 1 |
+| `tb303_deduplicates_exact_duplicates_and_derives_transposed_parts_with_identical_midi` | 1 |
+| `tb303_down_octave_notes_exact_midi_and_cross_c2_transposition_sharing` | 1 |
+| `tb303_slide_legato_glides_under_max_shuffle_and_accent_barks_cleanly` | 1 |
+| `tb303_tune_uses_exact_rebirth_semitone_table_with_center_deadzone` | 1 |
+| `tr808_and_tr909_global_accent_knob_scales_velocities_across_sections` | 1 |
+| `tr808_and_tr909_tracks_emit_per_zone_drum_automations_without_kit_wide_mismappings` | 1 |
+| `tr808_voice_selectors_support_both_static_and_dynamic_congas_claves_maracas` | 1 |
+| `accelerated_reverse_changes_cells_inside_a_song_step` | 1 |
+| `coincident_stack_readers_draw_each_sibling_once` | 1 |
+| `concat_reusing_the_same_seed_does_not_superimpose_the_next_visit` | 1 |
+| `double_speed_shows_one_pass_including_the_second_source_step_of_each_song_step` | 1 |
+| `each_stack_reader_contributes_only_its_anchored_pass_in_either_input_order` | 1 |
+| `half_speed_includes_later_siblings_with_fractional_positions_and_gates` | 1 |
+| `pinned_occurrence_ignores_a_parallel_placement_reading_the_same_source` | 1 |
+| `reverse_preserves_fractional_onsets_and_stops_gates_at_step_jumps` | 1 |
+| `fixed_notes_can_cross_the_same_harmony_change` | 1 |
+| `transposed_song_cannot_claim_its_unchanged_placement_matches_the_take` | 1 |
+| `unfolding_a_loop_across_a_harmony_change_cannot_retune_the_second_pass` | 1 |
+| `a_changed_section_gets_an_override_only_on_the_selected_visit` | 1 |
+| `a_kept_mute_covers_the_winning_pickup_without_silencing_the_hidden_tail` | 1 |
+| `a_later_gap_preserves_the_earlier_tail_while_a_pickup_overrides_it` | 1 |
+| `a_live_only_take_replays_launches_and_rejects_ambiguous_score_writes` | 1 |
+| `a_loop_keeps_each_pass_with_the_original_restart_phase_and_exceptions` | 1 |
+| `a_loop_relocated_over_another_key_retains_its_original_conductor` | 1 |
+| `a_pickup_and_visit_silence_cover_only_their_heard_steps` | 1 |
+| `a_section_launch_restarts_when_the_next_visit_begins_mid_bar` | 1 |
+| `an_oversized_review_cannot_replace_the_loaded_take` | 1 |
+| `kept_launch_spans_the_incoming_pickup_in_either_storage_order` | 1 |
+| `live_rides_do_not_split_placements_or_detach_their_bindings` | 1 |
+| `mixed_meter_cards_write_exactly_the_marked_passage` | 1 |
+| `recording_mid_bar_never_overwrites_music_outside_the_recording` | 1 |
+| `rejected_split_preserves_the_song_take_and_revision` | 1 |
+| `restoring_a_deleted_lane_requires_an_explicit_destination` | 1 |
+| `restoring_a_replaced_second_phrase_is_one_edit` | 1 |
+| `the_heard_definition_survives_a_changed_visit_substitution` | 1 |
+| `two_phrases_in_one_unedited_take_bar_survive_enter_without_history` | 1 |
+| `uncovered_steps_stay_empty_between_short_phrases` | 1 |
+| `direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly` | 1 |
+| `dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end` | 1 |
+| `modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert` | 1 |
+| `repeat_gating_and_alt_live_layer_isolation_hold_across_studio_and_modals` | 1 |
+| `unified_cursor_pies_q_g_t_z_v_enforce_safe_tags_petal_cap_and_crown_value_entry` | 1 |
+| `a_marquee_on_a_resumed_section_phrase_copies_its_whole_occurrence` | 1 |
+| `adding_a_material_stage_updates_the_heard_chain_for_exactly_the_chosen_scope` | 1 |
+| `bypass_in_build_ii` | 1 |
+| `compare_observes_placement_phase` | 1 |
+| `create_from_a_pinned_visit_stays_in_that_tile_and_starts_an_independent_source` | 1 |
+| `empty_sample_lens_has_no_midi_destination` | 1 |
+| `held_chords_and_substep_controls_trace_the_onsets_that_supply_them` | 1 |
+| `inline_material_rename_is_scoped_while_an_explicit_action_names_the_requested_node` | 1 |
+| `inspecting_silence_keeps_underlying_stages_and_suppresses_placement_out` | 1 |
+| `layout_switch_keeps_the_placed_output_while_inspecting_an_upstream_stage` | 1 |
+| `local_scope_rejects_stage_changes_but_permits_piano_roll_exceptions` | 1 |
+| `mixer_view_in_second_visit` | 1 |
+| `open_second_visit` | 1 |
+| `opening_then_selecting_a_different_visit_updates_trace` | 1 |
+| `orbit_and_score_append_the_same_shared_pass_after_a_later_visit` | 1 |
+| `orbit_hover_retains_the_pinned_visit_while_score_points_to_another_repeat` | 1 |
+| `orbit_reports_hidden_lanes_and_honors_silence_in_the_visible_visit` | 1 |
+| `palette_opens_orbit_on_the_selected_repeat` | 1 |
+| `pinned_orbit_respects_section_instance` | 1 |
+| `reconnecting_a_side_input_on_a_visit_preserves_the_section_and_the_active_stage` | 1 |
+| `reopening_material_from_score_after_orbit_restores_the_clicked_step` | 1 |
+| `score_focus_is_independent_of_pinned_material_rack` | 1 |
+| `score_twins_keep_distinct_visits_marquees_and_folded_rows` | 1 |
+| `selecting_placements_follows_both_visits` | 1 |
+| `time_scale_trace_includes_the_contributing_source_step` | 1 |
+| `upstream_note_edit_reaches_only_the_selected_visit_and_survives_reset` | 1 |
+| `visit_insertion_retains_the_parameter_drivers_that_shape_the_inherited_stage` | 1 |
+| `visit_property_edit_clones_the_inherited_section_stage_and_keeps_the_authored_target` | 1 |
+| `config` | 1 |
+| `all_committed_examples_and_presets_parse_and_roundtrip_identically` | 1 |
+| `document_codec_roundtrips_sections_flags_recovery_and_strictly_rejects_unknown_fields` | 1 |
+| `dto_schemas_enforce_strict_bounds_choice_slugs_and_compact_defaults` | 1 |
+| `factory_filter_grooves_validate_roundtrip_nodes_and_fallback_on_corrupt_roots` | 1 |
+| `generated_note_transforms_reject_bad_velocity_and_gate_at_decode` | 1 |
+| `portable_bundle_accepts_only_one_competing_writer` | 1 |
+| `portable_bundle_copies_samples_and_uses_resolved_hints` | 1 |
+| `portable_bundle_failure_leaves_the_destination_untouched_and_can_be_retried` | 1 |
+| `portable_bundle_leaves_linked_folders_and_unrelated_entries_intact` | 1 |
+| `preset_catalog_scanner_respects_priority_limits_and_skips_groove_banks` | 1 |
+| `project_dto_rejects_invalid_song_fields_and_mismatched_rack_payloads` | 1 |
+| `rack_preset_and_midi_profile_and_filter_grooves_and_config_roundtrip_and_enforce_bounds` | 1 |
+| `take_journal_disk_and_memory_sinks_enforce_caps_recovery_and_strict_schema` | 1 |
+| `take_journal_rejects_oversized_headers_and_never_truncates_an_existing_take` | 1 |
+| `incompatible_project_identity_precedes_unknown_payload_fields_in_any_order` | 1 |
+| `malformed_documents_retain_their_payload_diagnostics` | 1 |
+| `recovery_accepts_a_torn_final_label_and_rejects_a_complete_unplayable_change` | 1 |
+| `rejected_bundle_and_session_files_are_left_intact` | 1 |
+| `take_envelope_and_embedded_project_are_checked_independently` | 1 |
+| `take_recovery_cannot_drop_an_incompatible_project_replacement` | 1 |
+| `trigger_update_preserves_omitted_set_and_clear` | 1 |
+| `keys` | 1 |
+| `common` | 1 |
+| `headless_metal_slug_interleaved_occlusion_rotation_aa_and_zero_alloc_zoom` | 1 |
+| `headless_metal_slug_on_demand_unicode_and_overlay_bloom` | 1 |
+| `headless_metal_slug_renders_both_families_scales_and_themes_cleanly` | 1 |
+| `slug_precompiled_symbol_set_has_distinct_families_and_zero_missing_ui_glyphs` | 1 |
+| `arrange_ruler_mute_solo_placement_move_resize_open_and_zoom_dispatch` | 1 |
+| `bank_launch_macros_dial_and_signal_graph_cable_and_zoom_dispatch` | 1 |
+| `bus_and_master_sound_rack_chain_and_add_effect_radial_dispatch` | 1 |
+| `chrome_play_follow_breadcrumb_and_deck_focus_dispatch` | 1 |
+| `discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_and_narrow_routing_pod` | 1 |
+| `dwell_free_radial_center_cancel_subring_center_back_right_click_pop_and_sculpt_bind` | 1 |
+| `effect_eq_mid_2d_handle_filter_handle_and_bypass_dispatch` | 1 |
+| `fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single_click_sheets` | 1 |
+| `full_length_value_curve_keeps_short_pulses_and_pinch_position` | 1 |
+| `hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_authoring_pills_commit_or_cancel` | 1 |
+| `kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_graph_dive` | 1 |
+| `material_patchbay_gestures_preserve_pinned_siblings_and_the_panel` | 1 |
+| `mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch` | 1 |
+| `output_auto_meter_tracks_the_visible_tiles_when_score_is_maximized` | 1 |
+| `output_body_focus_header_zoom_restore_and_dock` | 1 |
+| `overlays_preset_browser_tabs_backdrop_isolation_file_hub_finder_and_confirm` | 1 |
+| `pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch` | 1 |
+| `rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks` | 1 |
+| `rack_quick_module_cards_header_focus_direct_2d_handle_drag_and_effect_semantic_pods` | 1 |
+| `rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag` | 1 |
+| `record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit` | 1 |
+| `right_click_mixer_radial_petal_drag_scrubs_fader_with_single_undo_and_crown_pops_back` | 1 |
+| `right_click_radial_anchors_without_mutating_toggles` | 1 |
+| `sample_waveform_cursor_slice_crop_loop_drags_and_zoom_dispatch` | 1 |
+| `shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplicate` | 1 |
+| `wheel_and_zoom_use_the_hovered_sound_rack_twin_without_changing_focus` | 1 |
+
+</details>
+
+<details><summary>Wire actions (202)</summary>
+
+`get_state`, `inspect_assets`, `inspect`, `set_arrange_view`, `select_arrangement_event`, `inspect_arrangement_event`, `select_node`, `select_lane`, `select_placement`, `select_rack`, `select_effect`, `open_local_scope`, `zone_select`, `zone_step`, `set_monitor`, `set_deck`, `pin_deck`, `stop_audition`, `stop`, `audio_panic`, `restart_loop`, `stage`, `release_live_values`, `clear_meters`, `audition`, `play`, `cue_selection`, `cue_song`, `cue_bar`, `launch`, `release`, `release_all`, `toggle_lane`, `cancel_pending`, `advance`, `jump_section`, `finish_staging`, `live_value`, `toggle_loop`, `disable_loop`, `clear_loop`, `toggle_follow`, `toggle_take_armed`, `set_lane_muted`, `set_lane_solo`, `set_rack_muted`, `set_rack_solo`, `set_loop_region`, `loop_section`, `set_follow`, `set_take_armed`, `edit`, `transaction`, `create_node`, `rename_node`, `delete_node`, `resize_node`, `set_node_bypass`, `set_note`, `set_rhythm`, `set_value`, `set_value_mode`, `vary_node`, `detach_node`, `set_variation_step`, `fork_node`, `freeze_node`, `extract_rhythm`, `extract_contour`, `wrap`, `unwrap`, `reorder_chain`, `create_lane`, `update_lane`, `placed_lane`, `place_node`, `set_exception`, `rename_lane`, `reorder_lane`, `delete_lane`, `delete_placement`, `delete_section`, `create_section`, `place_section`, `unplace_section`, `move_section_instance`, `rename_section`, `resize_section`, `set_section_key`, `set_section_harmony`, `set_section_tempo`, `set_section_time_signature`, `set_section_feel`, `set_section_value`, `set_instance_conductor`, `set_instance_value`, `set_section_node_override`, `set_instance_node_override`, `capture_section`, `detach_section`, `own_section_block`, `revert_section_block`, `silence_lane`, `update_placement`, `set_tempo`, `set_time_signature`, `set_bars`, `set_key`, `set_title`, `set_timing`, `set_song_harmony`, `set_song_feel`, `set_end_rule`, `add_launchable`, `drop_launchable`, `create_rack`, `set_rack_patch`, `rack_add_module`, `rack_remove_module`, `rack_rename_module`, `rack_set_module_bypass`, `rack_connect_cable`, `rack_disconnect_cable`, `rack_pin_control`, `rack_unpin_control`, `rack_add_modulator`, `rack_remove_modulator`, `rack_set_modulator_bypass`, `rack_set_modulator_trigger_lane`, `rack_add_mod_link`, `rack_remove_mod_link`, `load_preset`, `rename_rack`, `delete_rack`, `delete_duck`, `update_duck`, `add_effect`, `delete_effect`, `move_effect`, `set_effect_bypass`, `rename_effect`, `set_rack_output`, `set_rack_send`, `set_filter_env_source`, `add_duck`, `zone_add`, `zone_duplicate`, `zone_remove`, `zone_set_sample`, `zone_load_preset`, `zone_rename`, `zone_set_range`, `zone_set_velocity`, `zone_set_choke`, `zone_import_folder`, `rack_set_zone_muted`, `rack_set_zone_solo`, `set_sampler_region`, `set_sampler_slices`, `slice_to_rack_kit`, `process_sample`, `set_param`, `delete_modulation`, `add_modulation`, `keep_override`, `keep_range`, `set_macro`, `keep_live_value`, `keep_all_live_values`, `rename_macro`, `bind_macro`, `unbind_macro`, `clear_macro`, `undo`, `redo`, `restart_audio`, `rescan_audio`, `toggle_audio_record`, `stop_audio_record`, `cancel_audio_record`, `cycle_input_monitor`, `set_midi_profile`, `set_midi_pad_mode`, `set_midi_pickup`, `configure_audio_input`, `start_audio_record`, `reload_samples`, `reload_presets`, `reload_groove_bank`, `discard_take`, `load_groove_bank`, `save_bundle`, `save_preset`, `save`, `load`, `import_external`, `new`, `export`, `save_take`, `load_take`, `write_sample_riff_metadata`, `bounce`
+
+</details>
+
+<details><summary>Palette and key commands (112)</summary>
+
+`ToggleJam`, `EnterJam`, `DismissOverlay`, `LeaveJam`, `ToggleHelp`, `OpenPalette`, `PlayOrStopPreview`, `SetPlayback`, `SongProperties`, `BrowsePresets`, `BrowseFilterGrooves`, `RenameEntity`, `DeleteEntity`, `KeepLiveValue`, `KeepAllLiveValues`, `ReleaseLiveValues`, `SetSectionConductor`, `SetSongTimeSignature`, `SetSectionTimeSignature`, `SetNoteSubStepOffset`, `PinValue`, `SetPlacementContext`, `AddEffect`, `OpenDefaultScale`, `CycleTopBarMeter`, `ToggleArrangeLaneMeters`, `JumpSection`, `LoopSection`, `PlaceSection`, `UnplaceSection`, `CaptureSection`, `DetachSection`, `OwnSectionBlock`, `RevertSectionBlock`, `SilenceLaneAtCursor`, `ToggleFoldSharedLanes`, `ExtractRhythm`, `ExtractContour`, `OpenSection`, `OpenNode`, `OpenPlacement`, `OpenMacro`, `SetRackTab`, `SetGraphMode`, `SetDevicesTab`, `OpenRack`, `OpenEffect`, `OpenLane`, `InspectLane`, `ReplacePlacement`, `OpenSaveAs`, `SaveConfig`, `SaveActive`, `Cut`, `Copy`, `Paste`, `PasteInPlace`, `SelectAllContext`, `ReviewStage`, `Transport`, `ToggleForm`, `QuickAddLane`, `MidiLearn`, `ToggleMidiRecord`, `ReloadPresets`, `ReloadSamples`, `BrowseSamples`, `Sample`, `Workflow`, `DiscardTake`, `ToggleLoop`, `CreateNode`, `DeriveNode`, `WrapTransform`, `AddControlTransform`, `AddVelocityTransform`, `ToggleTransformBypass`, `VaryNode`, `DetachNode`, `RenameNode`, `RenameLane`, `RenameEffect`, `ForkFilterGroove`, `SaveFilterGroove`, `GoDeck`, `GoDevices`, `AudioPanic`, `RestartAudio`, `RescanAudio`, `ToggleOutputMonitor`, `LayoutPreset`, `ToggleZoom`, `ZoomViewIn`, `ZoomViewOut`, `ZoomViewReset`, `NewProject`, `FileHub`, `KeepFocusedOverride`, `KeepAllOverrides`, `ReleaseFocusedLane`, `ReleaseAllLanes`, `ForkNode`, `FreezeNode`, `DeleteNode`, `OpenInspect`, `OpenSettings`, `SetTheme`, `OpenHelp`, `OpenAssets`, `Quit`, `Undo`, `Redo`
+
+</details>
+
+<details><summary>Radial commands (95)</summary>
+
+`Studio`, `ToggleBypass`, `ToggleMute`, `ToggleSolo`, `OpenArrangePlacement`, `WrapPlacement`, `OpenWrapPlacementForm`, `ForkPlacement`, `OwnSectionBlock`, `ClearPlacementExceptions`, `DuplicatePlacement`, `BounceLane`, `WrapChainStage`, `UnwrapChainStage`, `CreateAndPlacePatternOnLane`, `PlaceExistingOnLane`, `AuditionLane`, `EditSection`, `AppendSectionPass`, `CreateRootMaterial`, `QuantizePatternNotes`, `PlaceMaterialOnSelectedLane`, `AddMaterialToLaunch`, `EditNodeDefinition`, `PatternTransform`, `DerivePattern`, `ForkNode`, `AuditionNode`, `TogglePatternGhosts`, `PatternVoicing`, `PatternStackVoice`, `PatternTonnetz`, `PatternTieMerge`, `PatternTupletSplit`, `PatternNoteTweak`, `InsertPatternNote`, `DeletePatternNote`, `ToggleRhythmStep`, `ClearRhythmStep`, `NewEuclideanNode`, `SetNodeValueMode`, `DeleteValuePoint`, `AssignValueToParam`, `InspectNode`, `RackAddModule`, `RackTogglePinModule`, `AuditionRack`, `RackAddZone`, `RackOpenWaveform`, `RouteRack`, `ForkGroove`, `MoveEffect`, `MoveEffectRack`, `ShowModLinks`, `AddRackModulator`, `CycleRackModulatorTriggerLane`, `AddRackModLink`, `FocusRackChain`, `AddBusRack`, `AddDuck`, `CreateSend`, `ClearRackMeters`, `BankOpenPattern`, `BankAudition`, `MacroAddBinding`, `ClearMacro`, `InvertMacroBinding`, `ToggleRackPin`, `MidiLearnParam`, `BindParamToMacro`, `AttachModulation`, `UnlinkAllModulations`, `ResetParamDefault`, `ExactParamInput`, `EnterJam`, `OpenLinksMenu`, `FollowSource`, `NavigateEdge`, `WindowCycleFocus`, `WindowTogglePin`, `WindowCloseDeck`, `WindowOnlyDeck`, `WindowFocusDir`, `SetArrangeView`, `TogglePhraseBloom`, `TogglePatternEditScope`, `FinishStaging`, `SetValueInterpolation`, `ResetDeckZoom`, `SetTileKind`, `AddTileKind`, `BranchPattern`, `ClearPattern`, `ClearPatternPitchRow`, `KeepTakeSelection`
+
+</details>
+
+<details><summary>Transport commands (19)</summary>
+
+`ToggleFollow`, `CueBar`, `LoopSection`, `ClearLoop`, `CancelAllPending`, `CycleLaunchBoundary`, `OpenCyclePicker`, `ToggleEditTiming`, `CycleEndRule`, `Stop`, `ToggleTakeArmed`, `SetTakeArmed`, `RestartLoop`, `ToggleAudioRecord`, `OpenRecordDialog`, `CycleInputMonitor`, `CueCursor`, `ClearMeters`, `OpenBounceDialog`
+
+</details>
+
+<details><summary>Lenses (13)</summary>
+
+`Arrange`, `Bank`, `Pattern`, `Orbit`, `Sample`, `Mixer`, `Output`, `Take`, `Graph`, `Midi`, `Macros`, `Rack`, `Effect`
+
+</details>
+
+<details><summary>Overlays (15)</summary>
+
+`Confirm`, `ValueInput`, `Radial`, `Picker`, `Properties`, `Browser`, `PresetBrowser`, `GrooveBrowser`, `SongProperties`, `Palette`, `FileHub`, `Search`, `ArrangementInspect`, `Card`, `Settings`
+
+</details>
+
+<details><summary>Layout presets (4)</summary>
+
+`Compose`, `SoundDesign`, `Mix`, `SongMap`
+
+</details>
+
+<details><summary>Creation forms (19)</summary>
+
+`Rack`, `Lane`, `EditLaunchable`, `FreezeNode`, `Place`, `PlacedLane`, `Section`, `EditSection`, `BusRack`, `Effect`, `Send`, `Duck`, `EditDuck`, `Modulation`, `EditModulation`, `ZoneImportFolder`, `SavePreset`, `Bounce`, `Record`
+
+</details>
+
+<details><summary>Voice modules (11)</summary>
+
+`Vco`, `Sampler`, `Noise`, `Env`, `Lfo`, `Filter`, `Vca`, `Drive`, `LoFi`, `Resonator`, `Out`
+
+</details>
+
+<details><summary>Insert effects (8)</summary>
+
+`Delay`, `Reverb`, `Eq`, `Chorus`, `Drive`, `Filter`, `Compressor`, `Limiter`
+
+</details>
+
+<details><summary>Material transforms (18)</summary>
+
+`Follow`, `Mask`, `Transpose`, `Velocity`, `Shape`, `Control`, `NotesFromValues`, `TimeScale`, `Swing`, `Ratchet`, `Shift`, `Reverse`, `Chance`, `Every`, `Arp`, `RangeFold`, `Concat`, `Stack`
+
+</details>
+
+<details><summary>Primitive edits (72)</summary>
+
+`InsertStage`, `PutNode`, `RemoveNode`, `RenameNode`, `SetNote`, `SetRhythm`, `SetValue`, `ResizeNode`, `ForkNode`, `FreezeNode`, `SetVariationStep`, `SetNodeBypass`, `CreateRack`, `UpdateRackMeta`, `UpdateRackVoice`, `ReplaceRackVoice`, `AddRackZone`, `RemoveRackZone`, `ReorderRackZone`, `AddRackModule`, `RemoveRackModule`, `RenameRackModule`, `SetRackModuleBypass`, `SetRackZoneMuted`, `SetRackZoneSolo`, `ConnectCable`, `DisconnectCable`, `PinPanelControl`, `UnpinPanelControl`, `RemoveRack`, `PutLane`, `RemoveLane`, `ReorderLane`, `AddLaunchable`, `DropLaunchable`, `PutPlacement`, `RemovePlacement`, `SetException`, `PutSection`, `RemoveSection`, `PutInstance`, `RemoveInstance`, `SetSectionValue`, `SetInstanceValue`, `SetSectionNodeOverride`, `SetInstanceNodeOverride`, `AddEffect`, `RemoveEffect`, `MoveEffect`, `UpdateEffect`, `AddRackModulator`, `RemoveRackModulator`, `UpdateRackModulator`, `AddRackModLink`, `RemoveRackModLink`, `SetParam`, `PutModulation`, `RemoveModulation`, `PutDuck`, `RemoveDuck`, `SetTempo`, `SetTimeSignature`, `SetKey`, `SetHarmony`, `SetFeel`, `SetEndRule`, `SetBars`, `RenameProject`, `SetLiveTiming`, `SetMacroValue`, `PutMacro`, `RemoveMacro`
+
+</details>
+
+<details><summary>Command-line flags (36)</summary>
+
+`--audio-device`, `--bars`, `--buffer-size`, `--check`, `--ctl`, `--empty`, `--help`, `--import`, `--key-script`, `--kit-name`, `--list-midi`, `--midi-in`, `--midi-out`, `--out-preset`, `--out-samples`, `--out-synth-preset`, `--out-voices-dir`, `--output`, `--preset-dir`, `--project`, `--recover`, `--render`, `--render-kit`, `--render-report`, `--sample-dir`, `--sample-rate`, `--sample-roots-only`, `--script`, `--session-dir`, `--silent`, `--stdio`, `--stems`, `--take`, `--take-tail-bars`, `--version`, `--write-demo`
+
+</details>
+
+<details><summary>Control subcommands (8)</summary>
+
+`state`, `meters`, `action`, `keys`, `pointer`, `screenshot`, `listen`, `help`
+
+</details>
+
+

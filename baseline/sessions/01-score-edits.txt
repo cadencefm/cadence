@@ -1,0 +1,16 @@
+# Afterglow, Compose layout: toggle a rhythm step, undo; select a placement, move it, undo, redo, undo.
+project examples/demo/project.json
+keys 1 f
+click 176 806
+shot step-toggled
+keys Cmd+z
+click 728 342
+shot placement-selected
+# Selecting scrolled the lane list: the placement is now one row higher.
+drag 728 318 634 318
+shot placement-moved
+keys Cmd+z
+shot move-undone
+keys Cmd+Shift+z
+keys Cmd+z
+keys Cmd+z
