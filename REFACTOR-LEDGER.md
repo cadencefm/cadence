@@ -364,6 +364,19 @@ The sketch is in `sketch/`, untracked: nine crates with stand-in bodies, 2,995 l
 - A change that arrives during a drag or a preview lands beneath it. Today that holds for previews only by suspending and restoring them.
 - `Esc` during a drag cancels it.
 
+**Parameter specification (proposed 2026-12-13, not yet reviewed by the owner).** Read in full for this: the rack, module, effect and score parameter code. Only outlined: zone parameters and the model's `ParamSpec` layer.
+
+- Today eight operations (range, normalise, denormalise, check, write, write short, read, nudge) are implemented five times: by hand per member for `RackParam` and for `ZoneParam`, from a `(domain, unit)` table for `ModuleParam`, from a `(min, max, unit, log)` table for `EffectParam`, and from a `Domain` constant for the three score families. Inside those shared implementations an operation asks which parameter it is in eleven places (`SampleEnd`, `LoopEnd`, `RootMidi`, `CoarseTune`, `LoopXfade`, `Hold`, `BurstSpacingMs`, `EnvDecay`, `Ceiling`, and `Cutoff` twice).
+- Proposed: one `Spec` in `cadence-notation` with three parts, each a closed set, plus the default value.
+  - `Scale`: how the native value maps onto its travel. Linear, logarithmic, whole numbers, one of a list, or a position in a sample of known length.
+  - `Unit`: how the value is written and read back. Decibels, hertz, a note name, a member of a choice, and so on.
+  - `Step`: how far a nudge moves. A number of quanta, a ratio, a whole step, the next entry.
+- `Spec` implements the eight operations once. A parameter enum is a table of name, label, spellings, update policy and `Spec`. No operation matches on a parameter.
+- What depends on context is supplied by the owner when it hands out the specification, so no operation takes extra arguments. A sampler module gives its frame positions a `Scale` that knows the sample's length. A filter effect gives its groove parameter a `Unit` whose choices are the catalog's. The `_with_frames` families and the groove catalog passed through every formatting call go.
+- A failed read or check carries facts (the unit expected, the range). The workspace words it with the parameter's label.
+- Checked against `baseline/reference/params.tsv`: values, text and nudges line for line; errors by kind, since their wording moves.
+- For the owner: per-parameter nudge steps and special texts are reproduced first, exactly, as table entries. Set out as a table they can then be reviewed for which differences are meant. Today there are at least eight nudge rules and five different ratio pairs for logarithmic parameters.
+
 **Still open**
 
 - Where persisted data that is not the project is defined: take data, a MIDI profile and user settings. `formats` must be able to name them and may not depend on `session`, where their logic lives. Options: plain data modules in `model`, or a small crate beside it.
