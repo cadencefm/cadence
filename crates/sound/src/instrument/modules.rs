@@ -1,13 +1,14 @@
 //! The modules a zone is patched from, the settings of each kind, and what a
 //! cable into each of their inputs may carry.
+//!
+//! A module and its settings are plain data. A [graph](super::Graph) checks them on the
+//! way in and never hands them out to be changed, so the ones in a zone are sound.
 
+use super::cable::InPort;
+use super::voice::PitchTracking;
 use crate::instrument::params::{ModuleParam, SampleMarker};
-use crate::instrument::types::{InPort, LfoShape, PitchTracking};
 use crate::param::{ParamError, Unfit};
-use crate::sample::{
-    normalize_slices, parse_filename_midi, SampleData, SampleMetadata, SampleSlice,
-};
-use anyhow::{ensure, Context, Result};
+use crate::sample::{normalize_slices, SampleMetadata, SampleSlice};
 use cadence_dsp::env::TriggerMode;
 use cadence_dsp::env::{EnvMode, ModularEnvParams};
 use cadence_dsp::filter::FilterMode;
@@ -17,9 +18,24 @@ use cadence_dsp::resonator::ResonatorMode;
 use cadence_dsp::sampler_voice::SampleLoopMode;
 use cadence_dsp::saturate::{DriveMode, DrivePatch};
 use cadence_dsp::slice::MAX_SAMPLE_SLICES;
+use cadence_id::ModuleId;
 use cadence_notation::choice::ChoiceEnum;
 use cadence_notation::spec::{Spec, Step};
 use cadence_notation::unit::{self, Frames};
+
+use super::PartName;
+
+cadence_notation::define_choice_enum! {
+    #[derive(Default)]
+    pub enum LfoShape {
+        #[default]
+        Sine => ("sine", "Sine", ["0", "sin"]),
+        Triangle => ("triangle", "Triangle", ["1", "tri"]),
+        Saw => ("saw", "Saw", ["2", "sawtooth"]),
+        Square => ("square", "Square", ["3", "sqr", "pulse"]),
+        SampleHold => ("sample_hold", "Sample/Hold", ["4", "samplehold", "sh", "s_h", "random"]),
+    }
+}
 
 cadence_notation::define_choice_enum! {
     /// Discriminant tag for the 11 modular Eurorack [`ModuleKind`] variants.
@@ -579,36 +595,21 @@ impl SamplerModule {
         crate::sample::slice_markers(&self.slices, start, end)
     }
 
-    /// The kit picker and the resulting notes and pads share this exact cue list.
+    /// The slices a kit is made of: the visible ones, as many as a kit has zones. The
+    /// picker of a kit and the pads it makes go by this one list.
     pub fn kit_markers(
         &self,
         frames: usize,
-    ) -> Result<impl Iterator<Item = crate::sample::SliceMarker<'_>> + Clone> {
-        let mut markers = self
-            .visible_markers(frames)
-            .take(super::MAX_ZONES)
-            .peekable();
-        ensure!(
-            markers.peek().is_some(),
-            "No slice markers in the crop · split the sample, detect transients or use Equal Grid"
-        );
-        Ok(markers)
+    ) -> impl Iterator<Item = crate::sample::SliceMarker<'_>> + Clone {
+        self.visible_markers(frames).take(super::MAX_ZONES)
     }
 
-    /// Populate pitch & loop fields from raw RIFF `smpl`/`inst` `SampleMetadata` and total frames.
-    pub fn apply_metadata(
-        &mut self,
-        path_label: String,
-        meta: &SampleMetadata,
-        frames: usize,
-        fallback_root: u8,
-    ) {
-        self.path = Some(path_label);
-        self.params.root_midi = if meta.has_root {
-            meta.root_midi.min(127)
-        } else {
-            fallback_root.min(127)
-        };
+    /// Takes the sample at `path`, recorded at the key `root`: all of its `frames`
+    /// frames, with the tuning, the loop and the slices its file states. A sample
+    /// whose file states no loop plays once.
+    pub fn load(&mut self, path: String, meta: &SampleMetadata, frames: usize, root: u8) {
+        self.path = Some(path);
+        self.params.root_midi = root.min(super::TOP_KEY);
         self.params.fine_cents = meta.fine_tune();
         self.params.sample_start = 0;
         self.params.sample_end = frames;
@@ -659,14 +660,6 @@ impl SamplerModule {
         meta.slices = self.slices.clone();
         normalize_slices(&mut meta.slices, (frames > 0).then_some(frames));
         meta
-    }
-
-    /// Populate pitch & loop fields when loading a fresh sample from disk.
-    pub fn apply_sample_defaults(&mut self, path_label: String, sample: &SampleData) {
-        let fallback = parse_filename_midi(&sample.name)
-            .or_else(|| parse_filename_midi(&path_label))
-            .unwrap_or(60);
-        self.apply_metadata(path_label, &sample.meta, sample.audio.frames(), fallback);
     }
 }
 
@@ -986,7 +979,7 @@ pub const OUT_MIN_GAIN_DB: f32 = -36.0;
 pub const OUT_MAX_GAIN_DB: f32 = 12.0;
 
 /// Terminal zone output module (DC block + voice safety guard + stereo gain/pan/spread).
-/// Exactly one `OutModule` is required per [`crate::instrument::RackZone`].
+/// A zone's [graph](super::Graph) has exactly one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OutModule {
     pub gain_db: f32,
@@ -1000,6 +993,46 @@ impl Default for OutModule {
             gain_db: 0.0,
             pan: 0.0,
             spread: 0.0,
+        }
+    }
+}
+
+/// The most bytes of text a sampler names its file by.
+pub const MAX_PATH_BYTES: usize = 1024;
+
+/// Why a module's settings cannot go in a zone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Malformed {
+    /// A parameter holds a value its specification refuses.
+    Param(Unfit<ModuleParam>),
+    /// A sampler names its file by nothing, by more than [`MAX_PATH_BYTES`] of text, or
+    /// with a control character.
+    Path,
+    /// A sampler marks more slices than [`MAX_SAMPLE_SLICES`].
+    Slices,
+    /// A sampler plays from at or past where it stops.
+    Crop,
+    /// A sampler loops from at or past where its loop ends.
+    Loop,
+}
+
+/// One module in a zone: which it is, what it is called, what kind it is and how that
+/// kind is set, and whether the signal passes it by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Module {
+    pub id: ModuleId,
+    pub name: PartName,
+    pub kind: ModuleKind,
+    pub bypassed: bool,
+}
+
+impl Module {
+    pub fn new(id: ModuleId, name: PartName, kind: ModuleKind) -> Self {
+        Self {
+            id,
+            name,
+            kind,
+            bypassed: false,
         }
     }
 }
@@ -1061,45 +1094,34 @@ impl ModuleKind {
         self.tag().params()
     }
 
-    pub fn validate(&self) -> Result<()> {
-        if let Self::Sampler(smp) = self {
-            if let Some(p) = &smp.path {
-                ensure!(
-                    !p.trim().is_empty() && p.len() <= 1024 && !p.chars().any(char::is_control),
-                    "Sample path must be 1–1024 printable characters"
-                );
-            }
-            ensure!(
-                smp.slices.len() <= MAX_SAMPLE_SLICES,
-                "Sampler supports at most {MAX_SAMPLE_SLICES} slice markers"
-            );
-            for sl in &smp.slices {
-                if let Some(lbl) = &sl.label {
-                    ensure!(
-                        lbl.chars().count() <= 48 && !lbl.chars().any(char::is_control),
-                        "Sample slice label must be <= 48 printable characters"
-                    );
+    /// Whether these settings can go in a zone: every parameter holds a value its
+    /// specification accepts, and a sampler names its file sensibly and plays and
+    /// loops forwards.
+    pub fn check(&self) -> Result<(), Malformed> {
+        if let Self::Sampler(sampler) = self {
+            if let Some(path) = &sampler.path {
+                let named = !path.trim().is_empty()
+                    && path.len() <= MAX_PATH_BYTES
+                    && !path.chars().any(char::is_control);
+                if !named {
+                    return Err(Malformed::Path);
                 }
             }
-            if smp.params.sample_end > 0 {
-                ensure!(
-                    smp.params.sample_start < smp.params.sample_end,
-                    "Sampler sample_start ({}) must be less than sample_end ({})",
-                    smp.params.sample_start,
-                    smp.params.sample_end
-                );
+            if sampler.slices.len() > MAX_SAMPLE_SLICES {
+                return Err(Malformed::Slices);
             }
-            if smp.params.loop_mode != SampleLoopMode::Off && smp.params.loop_end > 0 {
-                ensure!(
-                    smp.params.loop_start < smp.params.loop_end,
-                    "Sampler loop_start ({}) must be less than loop_end ({})",
-                    smp.params.loop_start,
-                    smp.params.loop_end
-                );
+            let params = &sampler.params;
+            if params.sample_end > 0 && params.sample_start >= params.sample_end {
+                return Err(Malformed::Crop);
+            }
+            let looping = params.loop_mode != SampleLoopMode::Off && params.loop_end > 0;
+            if looping && params.loop_start >= params.loop_end {
+                return Err(Malformed::Loop);
             }
         }
-        self.check()
-            .with_context(|| format!("{} module", self.label()))
+        self.settings()
+            .check(self.params())
+            .map_err(Malformed::Param)
     }
 }
 
@@ -1318,11 +1340,6 @@ impl ModuleKind {
     /// parameter this kind does not have is left alone. Nothing is allocated.
     pub fn set_position(&mut self, param: ModuleParam, position: f32) {
         self.settings_mut().set_position(param, position);
-    }
-
-    /// Whether every parameter holds a value its specification accepts.
-    pub fn check(&self) -> Result<(), Unfit<ModuleParam>> {
-        self.settings().check(self.params())
     }
 }
 
@@ -1551,10 +1568,13 @@ mod tests {
             ],
         };
         assert!(smp.visible_markers(256).next().is_none());
-        assert!(smp.kit_markers(256).is_err());
-        assert!(crate::instrument::RackPatch::from_sample_slices("Kit", &smp, 256, None).is_err());
+        assert!(smp.kit_markers(256).next().is_none());
+        assert_eq!(
+            crate::instrument::Instrument::from_slices("Kit", &smp, 256, None),
+            Err(crate::instrument::samples::Refused::NoSlices)
+        );
         smp.params.sample_end = 0;
-        let marker = smp.kit_markers(256).unwrap().next().unwrap();
+        let marker = smp.kit_markers(256).next().unwrap();
         assert_eq!(
             (marker.index, marker.start_frame, marker.end_frame),
             (1, 128, 256)

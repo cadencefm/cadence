@@ -4,7 +4,7 @@ use super::validate;
 use super::{
     Duck, EffectDevice, EffectKind, Mixer, MixerName, ModLink, Modulator, Rack, Strip, StripRef,
 };
-use crate::instrument::RackPatch;
+use crate::instrument::Instrument;
 use anyhow::{ensure, Context, Result};
 use cadence_id::{DuckId, EffectId, LaneId, LinkId, ModulatorId, RackId};
 
@@ -110,8 +110,8 @@ impl Mixer {
     pub fn set_instrument(
         &mut self,
         rack: RackId,
-        instrument: Option<RackPatch>,
-    ) -> Result<Option<RackPatch>> {
+        instrument: Option<Instrument>,
+    ) -> Result<Option<Instrument>> {
         self.change(|mixer| {
             let rack = mixer.rack_in(rack)?;
             Ok(std::mem::replace(&mut rack.instrument, instrument))

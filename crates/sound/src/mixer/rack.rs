@@ -2,7 +2,7 @@
 
 use super::{MixerName, Strip, StripRef, MAX_SENDS};
 use crate::control::{Control, Undrivable};
-use crate::instrument::RackPatch;
+use crate::instrument::Instrument;
 use anyhow::{ensure, Context, Result};
 use cadence_id::RackId;
 use cadence_notation::spec::{Refusal, Spec};
@@ -72,7 +72,7 @@ impl RackSend {
 pub struct Rack {
     pub(super) id: RackId,
     pub(super) strip: Strip,
-    pub(super) instrument: Option<RackPatch>,
+    pub(super) instrument: Option<Instrument>,
     pub(super) output: StripRef,
     pub(super) sends: Vec<RackSend>,
 }
@@ -90,7 +90,7 @@ impl Rack {
     }
 
     /// A rack that plays notes with `instrument`, feeding the master.
-    pub fn playing(id: RackId, name: MixerName, instrument: RackPatch) -> Result<Self> {
+    pub fn playing(id: RackId, name: MixerName, instrument: Instrument) -> Result<Self> {
         let strip = Strip::named(name);
         Self::new(id, strip, Some(instrument), StripRef::Master, Vec::new())
     }
@@ -98,7 +98,7 @@ impl Rack {
     pub fn new(
         id: RackId,
         strip: Strip,
-        instrument: Option<RackPatch>,
+        instrument: Option<Instrument>,
         output: StripRef,
         sends: Vec<RackSend>,
     ) -> Result<Self> {
@@ -135,7 +135,7 @@ impl Rack {
 
     /// What the rack plays notes with, if anything.
     #[inline]
-    pub const fn instrument(&self) -> Option<&RackPatch> {
+    pub const fn instrument(&self) -> Option<&Instrument> {
         self.instrument.as_ref()
     }
 
@@ -176,11 +176,6 @@ impl Rack {
     /// Whether the rack is whole in itself.
     pub(super) fn check(&self) -> Result<()> {
         self.strip.check()?;
-        if let Some(instrument) = &self.instrument {
-            instrument
-                .validate()
-                .with_context(|| format!("Rack '{}'", self.name()))?;
-        }
         ensure!(
             self.output != self.strip_ref(),
             "Rack '{}' cannot feed itself",

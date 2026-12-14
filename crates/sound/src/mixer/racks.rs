@@ -6,7 +6,7 @@ use super::{
     MAX_SENDS,
 };
 use crate::filter_grooves::GrooveBank;
-use crate::instrument::RackPatch;
+use crate::instrument::Instrument;
 use crate::param::ParamError;
 use anyhow::Result;
 use cadence_id::{DuckId, EffectId, RackId};
@@ -73,12 +73,12 @@ impl Mixer {
     }
 
     /// The instrument of a rack that has one.
-    pub fn instrument(&self, rack: RackId) -> Option<&RackPatch> {
+    pub fn instrument(&self, rack: RackId) -> Option<&Instrument> {
         self.rack(rack)?.instrument()
     }
 
     /// A rack's instrument, to change. It keeps itself whole.
-    pub fn instrument_mut(&mut self, rack: RackId) -> Option<&mut RackPatch> {
+    pub fn instrument_mut(&mut self, rack: RackId) -> Option<&mut Instrument> {
         self.rack_mut(rack)?.instrument.as_mut()
     }
 

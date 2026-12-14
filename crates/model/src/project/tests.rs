@@ -9,7 +9,7 @@ use crate::material::transform::Transform;
 use cadence_id::{id, SectionId};
 use cadence_music::event::NoteEvent;
 use cadence_notation::name;
-use cadence_sound::instrument::RackPatch;
+use cadence_sound::instrument::Instrument;
 use cadence_sound::mixer::{EffectDevice, EffectKindTag, MixerName, ModKindTag, Modulator, Rack};
 use cadence_sound::mixer::{StripRef, ValueMode};
 
@@ -67,7 +67,7 @@ fn song() -> Project {
     ] {
         draft.nodes.put(made);
     }
-    let synth = Rack::playing(SYNTH, name!("Synth"), RackPatch::default_synth()).unwrap();
+    let synth = Rack::playing(SYNTH, name!("Synth"), Instrument::default_synth()).unwrap();
     draft.mixer.add_rack(synth).unwrap();
     draft
         .mixer

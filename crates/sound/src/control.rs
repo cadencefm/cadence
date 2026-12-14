@@ -4,7 +4,7 @@
 /// checked against it, a compiled score event holds at most this many locks, and the engine
 /// sizes its per-voice lock storage by it.
 pub const MAX_NOTE_CONTROLS: usize = 16;
-use crate::instrument::types::{RackModule, RackPatch, RackZone};
+use crate::instrument::{Graph, Instrument, Module, Zone};
 use crate::instrument::{
     ModuleKindTag, ModuleParam, RackParam, SampleMarker, UpdatePolicy, ZoneParam,
 };
@@ -159,13 +159,13 @@ impl std::error::Error for ControlResolveError {}
 ///
 /// `.` and `:` both separate the parts of a path.
 pub struct RackPathResolver<'a> {
-    rack: &'a RackPatch,
+    rack: &'a Instrument,
     require_automatable: bool,
 }
 
 impl<'a> RackPathResolver<'a> {
     /// Resolves to any control on `rack`.
-    pub fn any(rack: &'a RackPatch) -> Self {
+    pub fn any(rack: &'a Instrument) -> Self {
         Self {
             rack,
             require_automatable: false,
@@ -173,7 +173,7 @@ impl<'a> RackPathResolver<'a> {
     }
 
     /// Resolves only to controls that can take a new value while a voice sounds.
-    pub fn automatable(rack: &'a RackPatch) -> Self {
+    pub fn automatable(rack: &'a Instrument) -> Self {
         Self {
             rack,
             require_automatable: true,
@@ -187,15 +187,11 @@ impl<'a> RackPathResolver<'a> {
 
     /// The control of `module` that `tok` names, with its canonical name: one
     /// of the module's parameters, or on a sampler one of its markers.
-    fn module_control(
-        zone: &RackZone,
-        module: &RackModule,
-        tok: &str,
-    ) -> Option<(Control, &'static str)> {
+    fn module_control(zone: ZoneId, module: &Module, tok: &str) -> Option<(Control, &'static str)> {
         let kind = module.kind.tag();
         if let Some(param) = ModuleParam::parse_for_kind(tok, kind) {
             let target = Control::Param(InstrumentParam::Module {
-                zone: zone.id(),
+                zone,
                 module: module.id,
                 param,
             });
@@ -206,7 +202,7 @@ impl<'a> RackPathResolver<'a> {
         }
         let marker = SampleMarker::parse(tok)?;
         let target = MarkerRef {
-            zone: zone.id(),
+            zone,
             module: module.id,
             marker,
         };
@@ -223,43 +219,55 @@ impl<'a> RackPathResolver<'a> {
         }
     }
 
-    fn matching_zones_exact(&self, tok: &str) -> Vec<&'a RackZone> {
+    /// The zones, each with which it is.
+    fn zones(&self) -> impl Iterator<Item = (ZoneId, &'a Zone)> + 'a {
+        self.rack.zones().iter().map(|(id, zone)| (*id, zone))
+    }
+
+    /// The zone a number names, bare or after a `z`, when there is such a zone.
+    fn numbered_zone(&self, trimmed: &str) -> Option<(ZoneId, &'a Zone)> {
+        let digits = trimmed.strip_prefix(['z', 'Z']).unwrap_or(trimmed);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let id = ZoneId::new(digits.parse().ok()?)?;
+        Some((id, self.rack.zone(id)?))
+    }
+
+    fn matching_zones_exact(&self, tok: &str) -> Vec<(ZoneId, &'a Zone)> {
         let trimmed = tok.trim();
         if trimmed.is_empty() {
             return Vec::new();
         }
-        if let Some(explicit_id) = self.rack.explicit_zone_id(trimmed) {
-            return self.rack.zone(explicit_id).into_iter().collect();
+        if let Some(numbered) = self.numbered_zone(trimmed) {
+            return vec![numbered];
         }
         let norm = normalize_choice_token(trimmed);
-        self.rack
-            .zones()
-            .iter()
-            .filter(|z| {
+        self.zones()
+            .filter(|(_, z)| {
                 z.name().eq_ignore_ascii_case(trimmed) || normalize_choice_token(z.name()) == norm
             })
             .collect()
     }
 
-    fn matching_zones_substring(&self, tok: &str) -> Vec<&'a RackZone> {
+    fn matching_zones_substring(&self, tok: &str) -> Vec<(ZoneId, &'a Zone)> {
         let lower = tok.trim().to_ascii_lowercase();
         if lower.is_empty() {
             return Vec::new();
         }
-        self.rack
-            .zones()
-            .iter()
-            .filter(|z| z.name().to_ascii_lowercase().contains(&lower))
+        self.zones()
+            .filter(|(_, z)| z.name().to_ascii_lowercase().contains(&lower))
             .collect()
     }
 
-    fn matching_modules_in_zone(&self, zone: &'a RackZone, tok: &str) -> Vec<&'a RackModule> {
+    fn matching_modules_in_zone(&self, zone: &'a Zone, tok: &str) -> Vec<&'a Module> {
         let trimmed = tok.trim();
         if trimmed.is_empty() {
             return Vec::new();
         }
+        let graph = zone.graph();
         let norm = normalize_choice_token(trimmed);
-        let exact: Vec<&'a RackModule> = zone
+        let exact: Vec<&'a Module> = graph
             .modules()
             .iter()
             .filter(|m| {
@@ -269,25 +277,25 @@ impl<'a> RackPathResolver<'a> {
         if !exact.is_empty() {
             return exact;
         }
-        zone.resolve_module_id(trimmed)
-            .and_then(|id| zone.module(id))
+        module_named(graph, trimmed)
+            .and_then(|id| graph.module(id))
             .into_iter()
             .collect()
     }
 
-    fn module_label(&self, zone: &RackZone, module: &RackModule, control: &str) -> String {
+    fn module_label(&self, zone: ZoneId, module: &Module, control: &str) -> String {
         if self.rack.zones().len() == 1 {
             format!("{}.{control}", module.name)
         } else {
-            format!("z{}.{}.{control}", zone.id(), module.name)
+            format!("z{zone}.{}.{control}", module.name)
         }
     }
 
-    fn cable_label(&self, zone: &RackZone, cable_id: CableId) -> String {
+    fn cable_label(&self, zone: ZoneId, cable_id: CableId) -> String {
         if self.rack.zones().len() == 1 {
             format!("c{cable_id}")
         } else {
-            format!("z{}.c{cable_id}", zone.id())
+            format!("z{zone}.c{cable_id}")
         }
     }
 
@@ -314,14 +322,14 @@ impl<'a> RackPathResolver<'a> {
 
         // Tier 2b: Prefixed cable ID (`cN` / `cableN`).
         let mut cable_matches = Vec::new();
-        for zone in self.rack.zones() {
-            if let Some(cable_id) = parse_prefixed_cable_token(tok, zone) {
+        for (id, zone) in self.zones() {
+            if let Some(cable_id) = parse_prefixed_cable_token(tok, zone.graph()) {
                 let target = Control::Param(InstrumentParam::Cable {
-                    zone: zone.id(),
+                    zone: id,
                     cable: cable_id,
                 });
                 if self.allows(target) {
-                    cable_matches.push((target, self.cable_label(zone, cable_id)));
+                    cable_matches.push((target, self.cable_label(id, cable_id)));
                 }
             }
         }
@@ -331,11 +339,11 @@ impl<'a> RackPathResolver<'a> {
 
         // Tier 3a: Unique matching `ModuleParam` across all zones/modules.
         let mut mod_matches = Vec::new();
-        for zone in self.rack.zones() {
-            for module in zone.modules() {
-                if let Some((target, name)) = Self::module_control(zone, module, tok) {
+        for (id, zone) in self.zones() {
+            for module in zone.graph().modules() {
+                if let Some((target, name)) = Self::module_control(id, module, tok) {
                     if self.allows(target) {
-                        mod_matches.push((target, self.module_label(zone, module, name)));
+                        mod_matches.push((target, self.module_label(id, module, name)));
                     }
                 }
             }
@@ -347,16 +355,13 @@ impl<'a> RackPathResolver<'a> {
         // Tier 3b: Matching `ZoneParam` across zones (unambiguous on single-zone racks).
         if let Some(param) = ZoneParam::parse(tok) {
             let mut zone_matches = Vec::new();
-            for zone in self.rack.zones() {
-                let target = Control::Param(InstrumentParam::Zone {
-                    zone: zone.id(),
-                    param,
-                });
+            for (id, _) in self.zones() {
+                let target = Control::Param(InstrumentParam::Zone { zone: id, param });
                 if self.allows(target) {
                     let label = if self.rack.zones().len() == 1 {
                         param.slug().to_string()
                     } else {
-                        format!("z{}.{}", zone.id(), param.slug())
+                        format!("z{id}.{}", param.slug())
                     };
                     zone_matches.push((target, label));
                 }
@@ -378,25 +383,25 @@ impl<'a> RackPathResolver<'a> {
 
         // Explicit 2-part cable (`cable.<id>` / `c.<id>`).
         if owner_tok.eq_ignore_ascii_case("cable") || owner_tok.eq_ignore_ascii_case("c") {
-            for zone in self.rack.zones() {
-                if let Some(cable_id) = parse_cable_token(param_tok, zone) {
+            for (id, zone) in self.zones() {
+                if let Some(cable_id) = parse_cable_token(param_tok, zone.graph()) {
                     let target = Control::Param(InstrumentParam::Cable {
-                        zone: zone.id(),
+                        zone: id,
                         cable: cable_id,
                     });
                     if self.allows(target) {
-                        matches.push((target, self.cable_label(zone, cable_id)));
+                        matches.push((target, self.cable_label(id, cable_id)));
                     }
                 }
             }
         }
 
         // `<module>.<param>` across all zones.
-        for zone in self.rack.zones() {
+        for (id, zone) in self.zones() {
             for module in self.matching_modules_in_zone(zone, owner_tok) {
-                if let Some((target, name)) = Self::module_control(zone, module, param_tok) {
+                if let Some((target, name)) = Self::module_control(id, module, param_tok) {
                     if self.allows(target) {
-                        matches.push((target, self.module_label(zone, module, name)));
+                        matches.push((target, self.module_label(id, module, name)));
                     }
                 }
             }
@@ -405,23 +410,20 @@ impl<'a> RackPathResolver<'a> {
         // `<zone>.c<id>` and `<zone>.<zone_param>` on exact zone matches.
         let exact_zones = self.matching_zones_exact(owner_tok);
         let zone_param = ZoneParam::parse(param_tok);
-        for zone in &exact_zones {
-            if let Some(cable_id) = parse_prefixed_cable_token(param_tok, zone) {
+        for &(id, zone) in &exact_zones {
+            if let Some(cable_id) = parse_prefixed_cable_token(param_tok, zone.graph()) {
                 let target = Control::Param(InstrumentParam::Cable {
-                    zone: zone.id(),
+                    zone: id,
                     cable: cable_id,
                 });
                 if self.allows(target) {
-                    matches.push((target, format!("z{}.c{cable_id}", zone.id())));
+                    matches.push((target, format!("z{id}.c{cable_id}")));
                 }
             }
             if let Some(param) = zone_param {
-                let target = Control::Param(InstrumentParam::Zone {
-                    zone: zone.id(),
-                    param,
-                });
+                let target = Control::Param(InstrumentParam::Zone { zone: id, param });
                 if self.allows(target) {
-                    matches.push((target, format!("z{}.{}", zone.id(), param.slug())));
+                    matches.push((target, format!("z{id}.{}", param.slug())));
                 }
             }
         }
@@ -441,23 +443,20 @@ impl<'a> RackPathResolver<'a> {
         // Substring zone fallback when no module, exact zone, or rack/bus matched;
         // collect all matches so ambiguous substrings report `Ambiguous`.
         if matches.is_empty() {
-            for zone in self.matching_zones_substring(owner_tok) {
-                if let Some(cable_id) = parse_prefixed_cable_token(param_tok, zone) {
+            for (id, zone) in self.matching_zones_substring(owner_tok) {
+                if let Some(cable_id) = parse_prefixed_cable_token(param_tok, zone.graph()) {
                     let target = Control::Param(InstrumentParam::Cable {
-                        zone: zone.id(),
+                        zone: id,
                         cable: cable_id,
                     });
                     if self.allows(target) {
-                        matches.push((target, format!("z{}.c{cable_id}", zone.id())));
+                        matches.push((target, format!("z{id}.c{cable_id}")));
                     }
                 }
                 if let Some(param) = zone_param {
-                    let target = Control::Param(InstrumentParam::Zone {
-                        zone: zone.id(),
-                        param,
-                    });
+                    let target = Control::Param(InstrumentParam::Zone { zone: id, param });
                     if self.allows(target) {
-                        matches.push((target, format!("z{}.{}", zone.id(), param.slug())));
+                        matches.push((target, format!("z{id}.{}", param.slug())));
                     }
                 }
             }
@@ -481,23 +480,23 @@ impl<'a> RackPathResolver<'a> {
         }
 
         let mut matches: Vec<(Control, String)> = Vec::new();
-        for zone in zones {
+        for (id, zone) in zones {
             if mod_tok.eq_ignore_ascii_case("cable") || mod_tok.eq_ignore_ascii_case("c") {
-                if let Some(cable_id) = parse_cable_token(param_tok, zone) {
+                if let Some(cable_id) = parse_cable_token(param_tok, zone.graph()) {
                     let target = Control::Param(InstrumentParam::Cable {
-                        zone: zone.id(),
+                        zone: id,
                         cable: cable_id,
                     });
                     if self.allows(target) {
-                        matches.push((target, format!("z{}.c{cable_id}", zone.id())));
+                        matches.push((target, format!("z{id}.c{cable_id}")));
                     }
                 }
                 continue;
             }
             for module in self.matching_modules_in_zone(zone, mod_tok) {
-                if let Some((target, name)) = Self::module_control(zone, module, param_tok) {
+                if let Some((target, name)) = Self::module_control(id, module, param_tok) {
                     if self.allows(target) {
-                        matches.push((target, format!("z{}.{}.{name}", zone.id(), module.name)));
+                        matches.push((target, format!("z{id}.{}.{name}", module.name)));
                     }
                 }
             }
@@ -526,7 +525,7 @@ impl<'a> RackPathResolver<'a> {
     }
 }
 
-fn parse_cable_token(tok: &str, zone: &crate::instrument::RackZone) -> Option<CableId> {
+fn parse_cable_token(tok: &str, graph: &Graph) -> Option<CableId> {
     let stripped = tok
         .trim()
         .strip_prefix("cable")
@@ -535,10 +534,10 @@ fn parse_cable_token(tok: &str, zone: &crate::instrument::RackZone) -> Option<Ca
         .or_else(|| tok.trim().strip_prefix('C'))
         .unwrap_or(tok.trim());
     let id = CableId::new(stripped.parse().ok()?)?;
-    zone.cable(id).map(|c| c.id)
+    graph.cable(id).map(|c| c.id)
 }
 
-fn parse_prefixed_cable_token(tok: &str, zone: &crate::instrument::RackZone) -> Option<CableId> {
+fn parse_prefixed_cable_token(tok: &str, graph: &Graph) -> Option<CableId> {
     let t = tok.trim();
     let lower = t.to_ascii_lowercase();
     let rest = lower
@@ -548,7 +547,48 @@ fn parse_prefixed_cable_token(tok: &str, zone: &crate::instrument::RackZone) -> 
         return None;
     }
     let id = CableId::new(rest.parse().ok()?)?;
-    zone.cable(id).map(|c| c.id)
+    graph.cable(id).map(|c| c.id)
+}
+
+/// The module of `graph` that `token` names: by number (`m3`, `3`), by its name, by its
+/// kind when it is the only one of that kind (`filter`, `out`), or by the start of its
+/// name when no other starts so.
+pub fn module_named(graph: &Graph, token: &str) -> Option<ModuleId> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let modules = graph.modules();
+    let digits = trimmed.strip_prefix(['m', 'M']).unwrap_or(trimmed);
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        if let Some(id) = digits.parse().ok().and_then(ModuleId::new) {
+            if graph.module(id).is_some() {
+                return Some(id);
+            }
+        }
+    }
+    let norm = trimmed.to_ascii_lowercase().replace([' ', '-'], "_");
+    if let Some(m) = modules.iter().find(|m| {
+        m.name.eq_ignore_ascii_case(trimmed)
+            || m.name.to_ascii_lowercase().replace([' ', '-'], "_") == norm
+    }) {
+        return Some(m.id);
+    }
+    let only = |matches: &mut dyn Iterator<Item = &Module>| {
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first.id)
+    };
+    if let Some(tag) = ModuleKindTag::parse(trimmed) {
+        if let Some(id) = only(&mut modules.iter().filter(|m| m.kind.tag() == tag)) {
+            return Some(id);
+        }
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    only(
+        &mut modules
+            .iter()
+            .filter(|m| m.name.to_ascii_lowercase().starts_with(&lower)),
+    )
 }
 
 /// The value `frac` of the way from normalized control `a` to `b`. A non-finite input reads

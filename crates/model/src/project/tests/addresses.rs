@@ -84,7 +84,7 @@ fn apply(transform: Transform, main: NodeId) -> Body {
 /// macro in the first slot.
 fn wired() -> Project {
     let mut draft = song().draft();
-    let sampler = Rack::playing(SAMPLER, name!("Sampler"), RackPatch::default_sampler());
+    let sampler = Rack::playing(SAMPLER, name!("Sampler"), Instrument::default_sampler());
     draft.mixer.add_rack(sampler.unwrap()).unwrap();
     let share = Body::Values {
         unit: ValueUnit::Normalized,

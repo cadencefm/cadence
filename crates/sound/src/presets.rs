@@ -3,7 +3,7 @@
 //! No preset is built into the program. A template makes the bare patch a rack starts
 //! from, and everything else comes from files.
 
-use crate::instrument::{RackPatch, RackTemplate};
+use crate::instrument::{Instrument, RackTemplate};
 use cadence_notation::name;
 use cadence_notation::name::Name;
 
@@ -17,7 +17,7 @@ pub type PresetCategory = Name<48>;
 pub struct RackPreset {
     pub name: PresetName,
     pub category: Option<PresetCategory>,
-    pub patch: RackPatch,
+    pub patch: Instrument,
 }
 
 impl RackPreset {
@@ -26,7 +26,7 @@ impl RackPreset {
         Self {
             name: Self::bare_name(template),
             category: None,
-            patch: RackPatch::from_template(template),
+            patch: Instrument::from_template(template),
         }
     }
 
@@ -54,10 +54,10 @@ impl RackPreset {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::instrument::{KeyRange, RackZone};
+    use crate::instrument::{KeyRange, Zone};
     use cadence_id::id;
 
-    fn preset(name: &'static str, category: Option<&'static str>, patch: RackPatch) -> RackPreset {
+    fn preset(name: &'static str, category: Option<&'static str>, patch: Instrument) -> RackPreset {
         RackPreset {
             name: PresetName::new(name).unwrap(),
             category: category.map(|category| PresetCategory::new(category).unwrap()),
@@ -70,30 +70,35 @@ mod tests {
         for &template in RackTemplate::ALL {
             let bare = RackPreset::bare(template);
             assert_eq!(bare.category, None);
-            assert_eq!(bare.patch, RackPatch::from_template(template));
+            assert_eq!(bare.patch, Instrument::from_template(template));
         }
     }
 
     #[test]
     fn a_preset_is_a_kit_by_its_patch_or_its_category() {
         // Zones spread over ranges of keys are played by pitch: a multisample, not a kit.
-        let mut multisample = RackPatch::default_sampler();
-        let mut low = multisample.first_zone().clone().with_id(id!(ZoneId(1)));
-        low.set_name(name!("Low"));
-        low.set_keys(KeyRange::new(24, 59).unwrap());
-        let mut high = multisample.first_zone().clone().with_id(id!(ZoneId(2)));
-        high.set_name(name!("High"));
-        high.set_keys(KeyRange::new(60, 96).unwrap());
-        multisample.replace_zones(vec![low, high]).unwrap();
-        multisample.set_kit_name(None);
+        let split = |name, low, high| {
+            let mut zone = Zone::sample_player(name);
+            zone.set_keys(KeyRange::new(low, high).unwrap());
+            zone
+        };
+        let multisample = Instrument::new(
+            None,
+            vec![
+                (id!(ZoneId(1)), split(name!("Low"), 24, 59)),
+                (id!(ZoneId(2)), split(name!("High"), 60, 96)),
+            ],
+        )
+        .unwrap();
         assert!(!preset("Grand Piano", Some("Keys"), multisample).is_kit());
 
         // Pads that each answer one key are a kit whatever the category says.
-        let pads = RackPatch::from_zones(
+        let pad = |name, key, path| Zone::sample_pad(name, key, path).unwrap();
+        let pads = Instrument::new(
             None,
             vec![
-                RackZone::sample_pad(id!(ZoneId(1)), name!("BD"), 36, "kit/01-bd.wav"),
-                RackZone::sample_pad(id!(ZoneId(2)), name!("SD"), 38, "kit/02-sd.wav"),
+                (id!(ZoneId(1)), pad(name!("BD"), 36, "kit/01-bd.wav")),
+                (id!(ZoneId(2)), pad(name!("SD"), 38, "kit/02-sd.wav")),
             ],
         )
         .unwrap();
@@ -103,9 +108,9 @@ mod tests {
         assert!(preset(
             "One-Pad Kit",
             Some("Drum Kits"),
-            RackPatch::default_sampler()
+            Instrument::default_sampler()
         )
         .is_kit());
-        assert!(!preset("Acid 303", Some("Bass"), RackPatch::acid_303()).is_kit());
+        assert!(!preset("Acid 303", Some("Bass"), Instrument::acid_303()).is_kit());
     }
 }

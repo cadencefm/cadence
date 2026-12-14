@@ -19,7 +19,7 @@ use cadence_notation::name;
 use cadence_notation::spec::{Direction, Scale, Snap, Spec, Step, Stride};
 use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::instrument::{
-    cable_amount_spec, InPort, ModuleKindTag, ModuleParam, RackParam, RackPatch, SampleMarker,
+    cable_amount_spec, InPort, Instrument, ModuleKindTag, ModuleParam, RackParam, SampleMarker,
     SamplerParams, UpdatePolicy, ZoneParam,
 };
 use cadence_sound::mixer::{
@@ -251,7 +251,7 @@ fn main() {
     let golden = std::fs::read_to_string(golden).unwrap();
     let grooves = GrooveBank::empty();
     let mixer = {
-        let lead = Rack::playing(LEAD, name!("Lead"), RackPatch::demo_bass()).expect("a rack");
+        let lead = Rack::playing(LEAD, name!("Lead"), Instrument::demo_bass()).expect("a rack");
         let verb = Rack::empty(VERB, name!("Verb"));
         let mut mixer =
             Mixer::new(Strip::master(), vec![lead, verb], Vec::new()).expect("a whole mixer");

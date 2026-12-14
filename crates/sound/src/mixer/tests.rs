@@ -1,6 +1,6 @@
 use super::*;
 use crate::filter_grooves::GrooveBank;
-use crate::instrument::{ModuleParam, RackPatch};
+use crate::instrument::{Instrument, ModuleParam};
 use crate::param::ParamError;
 use cadence_dsp::delay::DelayMode;
 use cadence_dsp::saturate::DriveMode;
@@ -66,7 +66,7 @@ fn rack(number: u64) -> RackId {
 }
 
 fn playing(id: RackId, name: &str) -> Rack {
-    Rack::playing(id, named(name), RackPatch::demo_bass()).unwrap()
+    Rack::playing(id, named(name), Instrument::demo_bass()).unwrap()
 }
 
 fn empty(id: RackId, name: &str) -> Rack {
@@ -647,7 +647,7 @@ fn a_change_that_would_leave_the_mixer_broken_is_not_made() {
     let extra = rack(MAX_INSTRUMENTS as u64 + 1);
     let racks = racks.chain([empty(extra, "Extra")]).collect();
     let mut full = Mixer::new(Strip::master(), racks, Vec::new()).unwrap();
-    let patch = Some(RackPatch::demo_bass());
+    let patch = Some(Instrument::demo_bass());
     assert!(full.set_instrument(extra, patch.clone()).is_err());
     assert!(full.set_instrument(rack(1), None).unwrap().is_some());
     assert_eq!(full.set_instrument(extra, patch).unwrap(), None);

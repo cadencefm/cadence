@@ -2,9 +2,19 @@
 
 use cadence_dsp::sampler_voice::{SampleFrames, SampleLoopMode};
 use cadence_dsp::slice::MAX_SAMPLE_SLICES;
+use cadence_id::{ModuleId, RackId, ZoneId};
 use cadence_notation::name::Name;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Which sampler: the module, in its zone, in its rack. A sample bank finds a loaded
+/// sample by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ModuleSampleKey {
+    pub rack: RackId,
+    pub zone: ZoneId,
+    pub module: ModuleId,
+}
 
 /// What a slice of a sample is called.
 pub type SliceLabel = Name<48>;
@@ -292,6 +302,25 @@ pub fn slice_regions(
 mod tests {
     use super::*;
     use cadence_dsp::slice::detect_grid_slices;
+
+    #[test]
+    fn a_sample_key_tells_racks_zones_and_modules_apart() {
+        let key = |rack: u64, zone: ZoneId, module: ModuleId| ModuleSampleKey {
+            rack: RackId::new(rack).unwrap(),
+            zone,
+            module,
+        };
+        let (first, second) = (ModuleId::FIRST, ModuleId::FIRST.next().unwrap());
+        let here = key(1, ZoneId::FIRST, first);
+        for elsewhere in [
+            key(1, ZoneId::FIRST, second),
+            key(1, ZoneId::FIRST.next().unwrap(), first),
+            key(2, ZoneId::FIRST, first),
+            key((1 << 31) + 1, ZoneId::FIRST, first),
+        ] {
+            assert_ne!(here, elsewhere);
+        }
+    }
 
     #[test]
     fn cropped_markers_keep_their_source_indices_and_unmarked_audio_still_plays() {
