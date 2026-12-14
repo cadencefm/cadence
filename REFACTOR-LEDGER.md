@@ -42,13 +42,15 @@ Given by the project owner on 2026-12-13.
 
 ## Waiting on the owner
 
-Nothing here blocks the work. Every row has a default in force, and silence keeps it. The numbers are for answering by; the last column says where the detail is in this ledger.
+Nothing here blocks the work. Every row has a default in force, and silence keeps it. The numbers are for answering by and do not change; rows 52 onward were added on a second pass, so each table's numbers have a gap. The last column says where the detail is in this ledger.
+
+**What this section covers, and how that was checked (2026-12-14).** Read for it: every line outside the generated tables that names the owner or asks for confirmation (123 lines), every bullet of the twelve lists of declared changes, the rows of "Kept as found" whose reason is the owner's, "Still open", and "Observed in use". Each is a row here, or is under "Not rows, and why" at the foot of this section. The three generated tables (file ledger, document statements, behaviour inventory) hold verdicts and no questions; a search of them for the owner's name found only file names. A choice written in the ledger without any of those marks could still be missing: the check was a search and a read, not a proof.
 
 **Changed in the rebuild, and it can be heard or seen.** The default is that the change stands. None of the evaluator's changes alters a line of the compiled score of a committed project (see "`cadence-eval` as it now stands"), so they show only in songs that use what they touch.
 
 | # | What changed | Was | Detail |
 |---|---|---|---|
-| 1 | A voice rack and a return soloed together are both heard whole, as any two solos add | Only that voice through that return was heard | "Still open": solo. Built at 5e |
+| 1 | A voice rack and a return soloed together are both heard whole, as any two solos add. Hearing one voice through one return alone would then need the voice's output muted, which no rack has: say if that is something done on purpose | Only that voice through that return was heard | "Still open": solo. Built at 5e |
 | 2 | For the tempo and the conductor's feel the nearest has the say: the instance, then its section, then the song | What moved the section's setting was read before the instance's written one | `cadence-eval`, declared changes |
 | 3 | Past the end of a song that carries on, the tempo holds at the song's last step | The tempo was read at the step the song would have reached | the same |
 | 4 | A note carried over a change of key keeps the key it was written in, and stages above it still move it | It was rewritten as a fixed note that transposition and folding left alone | the same |
@@ -70,6 +72,31 @@ Nothing here blocks the work. Every row has a default in force, and silence keep
 | 20 | Loading a sample into a zone's first sampler moves the zone's root and so every sampler in it; a recorded take's name is read for its pitch | Other samplers stayed; a take's name was not read | "The instrument" |
 | 21 | A sample more than half a semitone off its key is written as the key it is nearest | The stated key was kept and the tuning cut to fifty cents | `cadence-audio-codec`, declared changes |
 | 22 | When a zone is taken out while its voice sounds, a level or pan the note does not hold stays where it last was | It returned to what the note started with | `cadence-engine`, declared changes |
+| 52 | A sample file that gives every key (0 to 127), or every velocity, states none, so a multisample of files that give only their keys no longer puts every zone on every key | Such a file read back as stating every key | `cadence-audio-codec`, declared changes (166 of the 192 changed lines of the samples table) |
+| 53 | A WAV is written at any rate a sample may be read at | Writing was held to 8,000 Hz and up, so a sample at 4,000 to 7,999 Hz could be loaded and not saved | the same |
+| 54 | A WavPack stream made from a WAV keeps what followed the audio in that WAV | Nothing after the audio was read | the same |
+| 55 | A node read for itself has a step before it at every step | None at step zero and below | `cadence-eval`, declared changes |
+| 56 | A rhythm with hits off the grid reads one way: a chance draws once for each hit, a reversal mirrors when each is struck, a stretch takes what falls in its window | Read as a gate, each went by whole steps | the same |
+| 57 | Every setting of a stage that something moves is held within its specification | Some were clamped where they were used and others not | the same |
+| 58 | A hand, a macro or a lane on something that cannot be driven holds nothing; a send is there to move once it has been raised | For the mixer the lane was written whatever it named, and driving a send that was not there made the send | the same; "Addresses, macros, modulations and pins" |
+| 59 | In a passage whose timeline has not begun, a launch is read on the transport's clock, as with no timeline | A launch on its own clock played there and one on the song's clock was silent | `cadence-eval`, declared changes |
+| 60 | An audition names a rack of the mixer; in a song with no rack to play it on it sounds nothing until the session lays a provisional rack, which is not built yet | The evaluator made a rack for it | the same |
+| 61 | Which racks are heard in a live window is read of its first passage | The flags heard now were taken beside each segment's own | the same |
+| 62 | A curve or a line of notes is written out over as many steps as a curve may have, a song's length | Every kind was held to 1,024 steps | the same |
+| 63 | A trail of what a node read holds only what was read: not the other side of an alternation, nor the inputs of a join that are not playing, nor the sides of a stage switched off | Every input was listed, with the step it would have been read at | the same |
+| 64 | Notes written out as a rhythm or as a line are read over the whole round they take, so a note that sounds only on some passes or by chance is there where it sounds | Every written note was taken at its step whatever its condition | the same |
+| 65 | A note's locks on one sampler's start, end and loop edges are applied together; a waiting note whose rack is taken out is dropped when it falls due | One at a time in the order written; dropped when the racks were renumbered | `cadence-engine`, declared changes (c) and (d). No audible difference expected in a committed project |
+| 66 | A ramped mixer lane is kept within 0 to 1, as an instrument lane was | Not held | "Implemented more than once", `cadence-playback`. Mine to confirm against the audio reference at the Sound milestone |
+| 67 | A name is trimmed and never blank, whoever sets it: nodes, lanes, sections, strips, kits | A rename trimmed and a put did not; a blank node name could be stored | "Identities and names", "The arrangement", "The material graph" |
+| 68 | A groove's stored name has no number ("Quarter Pump", in slot 7); `presets/filter_grooves.json` and every project's stored bank fingerprint are rewritten once at the formats step | "07 Quarter Pump" was the stored name | "Identities and names" |
+| 69 | An identity an effect leaves is free for another in the same change: an equalizer out and a reverb in under its number | Refused, "Role and kind are fixed per id" (`material-and-timing.md:148`) | "The one mutation path" |
+| 70 | A node set to stand in for itself is read as itself | Refused | "The arrangement" |
+| 71 | A time scale's two numbers and an every's interval are nudged like any setting; a period too long to count is refused | Nudged only through a special case, a time scale's divisor not at all; a time scale carried on with a saturated number | "The material graph" |
+| 72 | A sample is loaded into a sampler that is named; a load that is refused leaves everything as it was | "The first sampler, whichever it is" was the default; a load could not be refused | "The instrument" |
+| 73 | A pin is refused by the rule for anything that moves a parameter: it is there, and a new value for it builds nothing | A pin was checked for existence and value only | "Addresses, macros, modulations and pins" |
+| 74 | **In the working tree, not committed.** A rack that no soloed rack sends to or outputs through is silent while something is soloed, its tail with it | A return stayed open under a solo of a voice, so what it still held rang out | `Mixer::heard`, step 5e |
+| 75 | **In the working tree, not committed.** A muted rack that is soloed silences the rest whatever feeds it | True of a voice or a bus; a muted return's solo was ignored | the same |
+| 76 | **In the working tree, not committed.** Something tried out on a rack whose fader is all the way down stays on that rack | It was moved to the preview, as on a muted rack | `Pool::render`, step 5e |
 
 **Kept as the editor has it, and it could be otherwise.** The default is as found.
 
@@ -97,6 +124,12 @@ Nothing here blocks the work. Every row has a default in force, and silence keep
 | 42 | A preset is a kit when its category text contains "kit" | A fact of the patch | `presets.rs` |
 | 43 | Something tried out picks its layer by how hard it is struck and is then played at 0.85 of that; a key held by hand is scaled to 0.90 first | One order for both | `Pool::audition` |
 | 44 | `MAX_OFFSET` is 1,048,576 steps, eight times the longest song; no reason for the number is recorded | A bound with a reason | `arrangement/item.rs` |
+| 77 | A muted rack that is soloed is silent; a muted zone that is soloed plays alone | One answer at both levels | `Instrument::zone_audible`; `Mixer::heard` |
+| 78 | Three names: a transform is `Velocity` in the model and `DYNAMICS` on screen; `DelayPatch` and `CompiledFilterPattern` are authoring words on signal types; the instrument's own five parameters are `RackParam` and say `rack` on the wire | One word for each | "Smells" 12-14; `cadence-dsp` names; `RackParam` |
+| 79 | The song's own sheet refuses three things a section's sheet takes: a silence, the section clock, a start before step 0 | The song's sheet takes them | `arrangement/mod.rs` |
+| 80 | A transposition that something moves is rounded to whole semitones at each step | Left fractional | `cadence-eval::played` |
+| 81 | A sampler's root reads back as the key it is nearest: 60 and 50.5 cents sharp reads 61 and 49.5 flat | As it was written | `cadence-audio-codec::stated`; goes with 21 |
+| 82 | `cadence-id` is a crate of its own | Folded into another | "State of the cut" |
 
 **Open in the design.** None has a default yet and none is reached until its layer is; each is under "Still open" in "Interfaces for review".
 
@@ -109,6 +142,25 @@ Nothing here blocks the work. Every row has a default in force, and silence keep
 | 49 | What a ratchet does to audio, and whether an instrument and played audio mix before the rack's inserts | audio as material |
 | 50 | Who words a refusal a musician reads: every refusal below the workspace is now a value with no sentence | the workspace |
 | 51 | What each responder lets through while it holds the keyboard or the pointer | lens by lens, in use |
+| 83 | One measure of musical time: 960 ticks to the quarter note exists only to name durations in the phrase editor, and a note is a step and a fraction of one | the model's time, before the formats |
+| 84 | Awkward in use, read in the guide or seen, and not changed: "pin" means three things; three recording switches with three ways in; saving inside the groove browser discards the preview being heard; leaving the preset browser takes three presses of `Esc`; "More Lenses" holds two things that are not lenses; opening a song replaces the tile layout | the workspace, lens by lens ("Observed in use") |
+
+**Asked on 2026-12-13 and not answered.**
+
+| # | Question | Default |
+|---|---|---|
+| 85 | Six features the specs describe, for which a search by name found no code: Standard MIDI File import and export (`protocols.md:89`); timed audio regions, comping and slip edits (`dsp-and-audio-engine.md:134`); retrospective MIDI capture (`lenses-and-interaction.md:234`); exposed controls on a material output (`arrangement-space.md:372-376`); Original/Trial comparison as distinct from Compare (`lenses-and-interaction.md:137-144`); a Diagnostics overlay (`lenses-and-interaction.md:220`). Does any exist under another name, and is any dead? | Each is marked "not yet built" in the documents, with room left and nothing designed around it |
+
+**Not rows, and why.** Declared changes with no choice in them for a musician or a file:
+
+- *Refusals and faults became values* where they were sentences (every crate). Who words them is row 50.
+- *Types and owners:* a project is four parts; the song's root and scale are a `Key`; the bar map is built from meters; an address is one owner's parameter name; a binding has a start and an end; `Edit` beside each owner; what reads a node is a typed list; nothing is recast into song steps; type names in the arrangement.
+- *The same outcome, reached once:* taking something away stops what moved or held it; a parameter that follows what lies under it is unset by one operation; a refused change leaves everything as it was; an effect moved within its chain keeps its links (as before the rebuild); a song's feel out of range is refused at the edit and not at the end of the draft; a change of several steps is checked at its end; a missing zone is reported before "the last zone stays".
+- *Inside a compiled score:* a marker a macro at rest turns is a lane with a value for every step; a live score carries where playback stops; a score taken up in the middle of a window covers the steps from there; how a view names a note.
+- *The parameter texts and steps* ("Interfaces for review", the table of declared differences): reviewed and agreed 2026-12-13.
+- *The audio node's fit, length and the transforms left to notes:* agreed 2026-12-13.
+- *Saved shapes* that change (the song's placements as items on its sheet, a kit with no name, the groove bank): the formats step rewrites the committed files once, as agreed.
+- *Not verified by anything, which is not a choice but should be known:* decoding Ogg Vorbis inside a WAV, FLAC, Ogg and AIFF is the old code's calls in the old order, with no committed file and no test of any of them.
 
 ## Target workspace
 
