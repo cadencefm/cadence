@@ -8,7 +8,7 @@ Read [`ARCHITECTURE.md`](ARCHITECTURE.md) and this file before designing, editin
 - **Compile-time encapsulation, SPOT & DRY.** Follow the subsystem boundaries in [`ARCHITECTURE.md`](ARCHITECTURE.md). Enforce invariants through types, private fields, cohesive traits, exhaustive matches and Cargo dependency boundaries.
 - **Never use an ad hoc source scanner as a test or architectural guarantee.** Do not write, add or retain a test, script, build step or CI check that searches, tokenizes or parses source code to police architecture, ownership, duplication or code shape. Flag any such check as an engineering violation during review. Remove it, identify the invariant at stake and enforce it at its owner. Test observable behavior through real interfaces. Ordinary source navigation during review is fine.
 - **100% MIT licensed & self-contained tests:** Never read, copy, commit, or depend on the private gitignored `./samples/` folder in code or tests. All tests must build synthetic fixtures (e.g., via `tempfile::tempdir()`) or use committed MIT demo assets.
-- **Pushing to `origin`:** You may push to `origin` after clean, verified local commits or merges. **Never rewrite remote history or force-push** (`--force`, `--force-with-lease`, etc.) without explicit user discussion.
+- **Pushing to `origin`:** Push a working branch whenever a remote copy is useful, whether or not it builds. **Never rewrite remote history or force-push** (`--force`, `--force-with-lease`, etc.) without explicit user discussion.
 
 ### Planning and parallel ownership
 
@@ -53,7 +53,9 @@ While reading or modifying code for your assigned task, actively hunt for struct
 8. **Unbounded I/O or missing dirty-state guards:** Raw `std::fs::read` / `File::open` without bounded caps (`store::read_bounded`), or destructive open/import/load/quit flows that skip `Confirm` (or save the wrong artifact when confirming unsaved takes vs. projects).
 
 ## 4. Verification Gates (Before Completing Work)
-Run all applicable gates after your final edit and report exact results:
+The gates certify a tree that is meant to be whole. While restructuring, expect the workspace not to build and leave it broken: never add a bridge, adapter, forwarder or re-export to keep an intermediate state compiling or passing, and never hold a change back until it is green. Say plainly what builds and what does not.
+
+Run all applicable gates before reporting a restructuring milestone or any other change as complete, and report exact results:
 1. `cargo fmt --all -- --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
 3. `cargo clippy --no-default-features --all-targets -- -D warnings`

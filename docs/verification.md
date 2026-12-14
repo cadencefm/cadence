@@ -12,6 +12,8 @@ Cargo resolves declared dependencies. Rust checks access to private state, the t
 
 ## 2. Mandatory Automated Verification Gates
 
+The gates apply to a tree that is meant to be whole: a milestone, a pull request or a release. A restructuring branch is expected not to build between milestones, and nothing is added to keep it compiling in the meantime. See [AGENTS.md §4](https://github.com/cadencefm/cadence/blob/main/AGENTS.md#4-verification-gates-before-completing-work).
+
 | # | Gate Command | What It Verifies |
 | :--- | :--- | :--- |
 | 1 | `cargo fmt --all -- --check` | Uniform formatting across all crates, tests, and examples |
