@@ -288,6 +288,7 @@ mod tests {
     use crate::voices::fixture::{short_zone, RATE};
     use cadence_dsp::math::db_to_lin;
     use cadence_sound::instrument::Common;
+    use std::f64::consts::TAU;
 
     /// What a note is given by an instrument at rest but for these, and a zone at
     /// rest.
@@ -336,6 +337,33 @@ mod tests {
             assert_eq!(*scope, 0.5 + stereo_mid_f32(*raw));
         }
         assert_eq!(shaping.level(), 1.0);
+    }
+
+    #[test]
+    fn a_wide_open_filter_is_not_run_at_any_rate_and_a_closed_one_is() {
+        for (rate, pitch) in [
+            (24_000.0, 8_500.0),
+            (44_100.0, 16_000.0),
+            (96_000.0, 16_000.0),
+        ] {
+            let sine: Vec<[f32; 2]> = (0..4_096)
+                .map(|n| [(TAU * pitch * f64::from(n) / rate).sin() as f32 * 0.5; 2])
+                .collect();
+            let through = |set: &[(RackParam, f32)]| {
+                let mut shaping = Shaping::new(rate);
+                shaping.snap(&given(set), rate);
+                let mut out = Vec::new();
+                for block in sine.chunks(64) {
+                    out.extend(shaped(&mut shaping, block, false).0);
+                }
+                out
+            };
+            // Open as far as it goes, a filter would still colour a pitch this near the
+            // top of a slow rate: what comes out is what went in.
+            assert_eq!(through(&[(RackParam::Cutoff, 20_000.0)]), sine, "at {rate}");
+            let closed = through(&[(RackParam::Cutoff, 2_000.0)]);
+            assert!(loudest(&closed[2_048..]) < 0.5 * 0.2, "at {rate}");
+        }
     }
 
     #[test]

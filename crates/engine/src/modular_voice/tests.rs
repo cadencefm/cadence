@@ -699,8 +699,10 @@ fn played_both_ways(
     let chunks = [1usize, 7, 13, 64, 31, 64, 19, 64, 64, 64];
     for (ci, &chunk) in chunks.iter().enumerate() {
         if ci == 3 {
-            frame_voice.follow_zone(zone, panned(zone, 0.1), Common::default(), 128.0);
-            block_voice.follow_zone(zone, panned(zone, 0.1), Common::default(), 128.0);
+            frame_voice.set_bpm(128.0);
+            block_voice.set_bpm(128.0);
+            frame_voice.follow_zone(zone, panned(zone, 0.1), Common::default());
+            block_voice.follow_zone(zone, panned(zone, 0.1), Common::default());
         }
         if ci == 5 && test_legato {
             let next_note = start(67, Some(320));
@@ -928,7 +930,8 @@ fn a_note_is_played_from_its_start_to_a_choke_without_the_heap() {
             let f = voice.next_frame(of(&bank));
             assert!(f[0].is_finite() && f[1].is_finite());
         }
-        voice.follow_zone(&zone, zone.playing(), Common::default(), 128.0);
+        voice.set_bpm(128.0);
+        voice.follow_zone(&zone, zone.playing(), Common::default());
         voice
             .stage(&spec(&zone, 48_000.0, 128.0))
             .take_over(start(55, None), true);
@@ -1256,6 +1259,48 @@ fn a_vca_with_bias_keeps_its_voice_sounding_after_the_envelope() {
         "non-zero VCA bias bleed must not be prematurely cut off (active={}, bleed_peak={bleed_peak})",
         biased_voice.is_active()
     );
+}
+
+#[test]
+fn a_sampler_that_plays_once_plays_to_its_samples_end_however_short_its_note() {
+    // Fourteen seconds of sample under a note a tenth of a second long.
+    let sr = 8_000.0_f64;
+    let zone_whose_sampler = |one_shot: bool| {
+        let params = SamplerParams {
+            one_shot,
+            ..SamplerParams::default()
+        };
+        build_zone(
+            vec![
+                module(1, "Smp", sampler(None, params)),
+                module(2, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![cable(1, 1, 2, InPort::In, 1.0)],
+        )
+    };
+    let bank = SampleBank::from([(
+        sample_key(1, 1, 1),
+        synthetic_sample(8_000 * 14, 8_000, 110.0),
+    )]);
+    // The loudest in the tenth of a second from each frame asked, and whether the
+    // voice still sounds fifteen seconds in.
+    let heard = |zone: &Zone, from: [usize; 2]| {
+        let mut voice = sounding(&spec(zone, sr, 120.0), start(60, Some(800)));
+        let frames: Vec<f32> = (0..8_000 * 15)
+            .map(|_| voice.next_frame(of(&bank))[0].abs())
+            .collect();
+        let loudest = from.map(|at| frames[at..at + 800].iter().fold(0.0_f32, |a, &x| a.max(x)));
+        (loudest, voice.is_active())
+    };
+
+    let ([at_thirteen, past_its_end], sounds) =
+        heard(&zone_whose_sampler(true), [104_000, 116_000]);
+    assert!(at_thirteen > 0.1, "{at_thirteen}");
+    assert_eq!((past_its_end, sounds), (0.0, false));
+
+    // One that does not play once ends with its note.
+    let ([at_one, _], sounds) = heard(&zone_whose_sampler(false), [8_000, 116_000]);
+    assert_eq!((at_one, sounds), (0.0, false));
 }
 
 #[test]
@@ -1634,7 +1679,7 @@ fn raising_a_resonators_decay_after_the_tail_began_lets_it_ring_on() {
             voice_after_tail.tail_elapsed_frames > 0,
             "expected voice to have entered tail countdown before modulation"
         );
-        voice_after_tail.follow_zone(&long_zone, long_zone.playing(), Common::default(), 120.0);
+        voice_after_tail.follow_zone(&long_zone, long_zone.playing(), Common::default());
 
         let total = (sr * 2.3) as usize;
         let window_start = (sr * 2.1) as usize;
@@ -2041,7 +2086,7 @@ fn bypassing_a_filter_under_a_note_fades_to_its_input_without_the_heap() {
             let f = live_voice.next_frame(of(&bank));
             assert!(f[0].is_finite() && f[1].is_finite());
         }
-        live_voice.follow_zone(&bypassed, bypassed.playing(), Common::default(), 120.0);
+        live_voice.follow_zone(&bypassed, bypassed.playing(), Common::default());
         for i in 0..2_400 {
             let f = live_voice.next_frame(of(&bank));
             assert!(f[0].is_finite() && f[1].is_finite());

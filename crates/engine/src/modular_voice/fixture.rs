@@ -32,16 +32,16 @@ pub(super) fn c(number: u16) -> CableId {
     CableId::new(number).expect("a cable of a test is numbered from one")
 }
 
-pub(super) fn module(number: u16, name: &str, kind: ModuleKind) -> Module {
+pub(crate) fn module(number: u16, name: &str, kind: ModuleKind) -> Module {
     Module::new(m(number), PartName::new(name).expect("a short name"), kind)
 }
 
-pub(super) fn cable(number: u16, from: u16, to: u16, port: InPort, amount: f32) -> Cable {
+pub(crate) fn cable(number: u16, from: u16, to: u16, port: InPort, amount: f32) -> Cable {
     Cable::new(c(number), m(from), m(to), port, amount)
 }
 
 /// The settings of a sampler that plays the sample at `path`.
-pub(super) fn sampler(path: Option<&str>, params: SamplerParams) -> ModuleKind {
+pub(crate) fn sampler(path: Option<&str>, params: SamplerParams) -> ModuleKind {
     ModuleKind::Sampler(SamplerModule {
         path: path.map(str::to_owned),
         params,
@@ -49,7 +49,7 @@ pub(super) fn sampler(path: Option<&str>, params: SamplerParams) -> ModuleKind {
     })
 }
 
-pub(super) fn build_zone(modules: Vec<Module>, cables: Vec<Cable>) -> Zone {
+pub(crate) fn build_zone(modules: Vec<Module>, cables: Vec<Cable>) -> Zone {
     let graph = Graph::new(modules, cables).expect("the modules and cables of a test fit");
     Zone::new(PartName::new("Test").expect("a short name"), graph)
 }
@@ -165,7 +165,7 @@ pub(super) fn of(bank: &SampleBank) -> Samples<'_> {
     }
 }
 
-pub(super) fn sample(
+pub(crate) fn sample(
     sample_rate: u32,
     left: Box<[f32]>,
     right: Option<Box<[f32]>>,
@@ -176,7 +176,7 @@ pub(super) fn sample(
 }
 
 /// A mono sine.
-pub(super) fn synthetic_sample(frames: usize, sample_rate: u32, freq_hz: f64) -> Arc<SampleData> {
+pub(crate) fn synthetic_sample(frames: usize, sample_rate: u32, freq_hz: f64) -> Arc<SampleData> {
     let left: Box<[f32]> = (0..frames)
         .map(|i| (TAU * freq_hz * i as f64 / f64::from(sample_rate)).sin() as f32)
         .collect::<Vec<_>>()
@@ -185,7 +185,7 @@ pub(super) fn synthetic_sample(frames: usize, sample_rate: u32, freq_hz: f64) ->
 }
 
 /// The power of one frequency in a Hann-windowed stretch of signal.
-pub(super) fn dft_power(samples: &[f64], freq_hz: f64, sr: f64) -> f64 {
+pub(crate) fn dft_power(samples: &[f64], freq_hz: f64, sr: f64) -> f64 {
     let n = samples.len();
     let (mut re, mut im) = (0.0, 0.0);
     for (i, &val) in samples.iter().enumerate() {
@@ -369,7 +369,7 @@ pub(super) fn held_voice_following_an_edited_zone() -> Box<ModularVoice> {
 
     set_amount(&mut zone, 5, 0.0);
 
-    voice.follow_zone(&zone, zone.playing(), Common::default(), 120.0);
+    voice.follow_zone(&zone, zone.playing(), Common::default());
     for _ in 0..4800 {
         voice.next_frame(of(&bank));
     }

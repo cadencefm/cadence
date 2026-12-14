@@ -696,11 +696,10 @@ impl ModularVoice {
 
     /// Takes from the zone as it is now written all that reaches a sounding voice at
     /// once and no lock holds: the settings of its modules, whether each is passed
-    /// by, and the amounts of its cables; with the tempo, and the pan and the tuning
-    /// the voice now has ([`Self::aim`]). A module the voice does not run, or runs as
-    /// another kind, is not followed.
-    pub fn follow_zone(&mut self, zone: &Zone, playing: Playing, common: Common, bpm: f64) {
-        self.set_bpm(bpm);
+    /// by, and the amounts of its cables; with the pan and the tuning the voice now
+    /// has ([`Self::aim`]). A module the voice does not run, or runs as another kind,
+    /// is not followed.
+    pub fn follow_zone(&mut self, zone: &Zone, playing: Playing, common: Common) {
         self.aim(playing, common);
         let Some(graph) = self.graph.as_ref() else {
             return;

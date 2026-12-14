@@ -886,6 +886,53 @@ fn a_sounding_voice_follows_a_zones_level_and_place_but_for_what_is_held() {
 }
 
 #[test]
+fn a_zones_root_moves_each_sampler_as_far_as_itself_and_a_samplers_root_moves_alone() {
+    let sampler = |root_midi: u8| {
+        let params = SamplerParams {
+            root_midi,
+            ..SamplerParams::default()
+        };
+        ModuleKind::Sampler(SamplerModule {
+            params,
+            ..SamplerModule::default()
+        })
+    };
+    let graph = Graph::new(
+        vec![
+            Module::new(m!(1), name!("Low"), sampler(60)),
+            Module::new(m!(2), name!("High"), sampler(72)),
+            Module::new(m!(3), name!("Out"), ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            Cable::new(c!(1), m!(1), m!(3), InPort::In, 0.5),
+            Cable::new(c!(2), m!(2), m!(3), InPort::In, 0.5),
+        ],
+    );
+    let mut layered = Instrument::of(Zone::new(name!("Layered"), graph.unwrap()));
+    let of_sampler = |module| InstrumentParam::Module {
+        zone: z!(1),
+        module,
+        param: ModuleParam::RootMidi,
+    };
+    let roots = |layered: &Instrument| {
+        let zone = layered.first().1.playing().root_midi();
+        let sampler = |module| layered.param(of_sampler(module));
+        (zone, sampler(m!(1)), sampler(m!(2)))
+    };
+    assert_eq!(roots(&layered), (60, Some(60.0), Some(72.0)));
+
+    assert_eq!(layered.set_param(of_sampler(m!(2)), 76.0), Ok(()));
+    assert_eq!(roots(&layered), (60, Some(60.0), Some(76.0)));
+
+    let of_zone = InstrumentParam::Zone {
+        zone: z!(1),
+        param: ZoneParam::RootMidi,
+    };
+    assert_eq!(layered.set_param(of_zone, 64.0), Ok(()));
+    assert_eq!(roots(&layered), (64, Some(64.0), Some(80.0)));
+}
+
+#[test]
 fn a_zones_root_takes_its_samplers_with_it() {
     let mut zone = Zone::sample_pad(name!("Kick"), 36, "kit/kick.wav").unwrap();
     let sampler_root = |zone: &Zone| {

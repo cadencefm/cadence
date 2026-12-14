@@ -171,13 +171,19 @@ pub(crate) fn played<'a>(score: &Score, rack: RackId, tones: &'a Sounded) -> Pla
 /// stretch.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Heard {
-    racks: [f32; MAX_RACKS],
+    racks: [[f32; 2]; MAX_RACKS],
     scopes: [f32; MAX_RACKS],
     pub(crate) preview: f32,
 }
 
 impl Heard {
     pub(crate) fn rack(&self, score: &Score, rack: RackId) -> f32 {
+        let [left, right] = self.sides(score, rack);
+        left.max(right)
+    }
+
+    /// The loudest a rack's sound was on the left and on the right.
+    pub(crate) fn sides(&self, score: &Score, rack: RackId) -> [f32; 2] {
         self.racks[slot(score, rack).index()]
     }
 
@@ -187,17 +193,51 @@ impl Heard {
 }
 
 /// Renders so many frames of the pool's voices, with every rack heard unless
-/// `silenced`, and says how loud everything was.
+/// `silenced` and no samples, and says how loud everything was.
 pub(crate) fn listen(pool: &mut Pool, score: &Score, frames: usize, silenced: bool) -> Heard {
-    let bank = SampleBank::default();
+    let mut heard = Heard::silence();
+    render(
+        pool,
+        score,
+        &SampleBank::default(),
+        frames,
+        silenced,
+        |block| {
+            heard.hear(score, block);
+        },
+    );
+    heard
+}
+
+/// Renders so many frames of the pool's voices playing these samples, and gives
+/// the left side of one rack's sound.
+pub(crate) fn record(
+    pool: &mut Pool,
+    score: &Score,
+    bank: &SampleBank,
+    frames: usize,
+    rack: RackId,
+) -> Vec<f64> {
+    let mut recorded = Vec::with_capacity(frames);
+    let slot = slot(score, rack);
+    render(pool, score, bank, frames, false, |block| {
+        let sound = block.sound(slot).unwrap_or(&[]);
+        recorded.extend(sound.iter().map(|frame| f64::from(frame[0])));
+    });
+    recorded
+}
+
+fn render(
+    pool: &mut Pool,
+    score: &Score,
+    bank: &SampleBank,
+    frames: usize,
+    silenced: bool,
+    mut rendered: impl FnMut(&Block),
+) {
     let samples = Samples {
-        bank: &bank,
+        bank,
         preview: None,
-    };
-    let mut heard = Heard {
-        racks: [0.0; MAX_RACKS],
-        scopes: [0.0; MAX_RACKS],
-        preview: 0.0,
     };
     let mut block = Block::new();
     let mut left = frames;
@@ -205,25 +245,41 @@ pub(crate) fn listen(pool: &mut Pool, score: &Score, frames: usize, silenced: bo
         let now = left.min(64);
         left -= now;
         pool.render(score.sound(), samples, now, |_| !silenced, &mut block, None);
+        rendered(&block);
+    }
+}
+
+impl Heard {
+    fn silence() -> Self {
+        Self {
+            racks: [[0.0; 2]; MAX_RACKS],
+            scopes: [0.0; MAX_RACKS],
+            preview: 0.0,
+        }
+    }
+
+    /// Takes in a block the voices rendered.
+    pub(crate) fn hear(&mut self, score: &Score, block: &Block) {
         for rack in score.sound().mixer().racks() {
             let slot = slot(score, rack.id());
             let index = slot.index();
-            let loudest = |frame: &[f32; 2]| frame[0].abs().max(frame[1].abs());
             if let Some(sound) = block.sound(slot) {
-                let peak = sound.iter().map(loudest).fold(0.0, f32::max);
-                heard.racks[index] = heard.racks[index].max(peak);
+                for frame in sound {
+                    for (peak, side) in self.racks[index].iter_mut().zip(frame) {
+                        *peak = peak.max(side.abs());
+                    }
+                }
             }
             if let Some(scope) = block.scope(slot) {
                 let peak = scope.iter().map(|sample| sample.abs()).fold(0.0, f32::max);
-                heard.scopes[index] = heard.scopes[index].max(peak);
+                self.scopes[index] = self.scopes[index].max(peak);
             }
         }
         if let Some(preview) = block.previewed() {
             let peak = preview.iter().map(|f| f[0].abs().max(f[1].abs()));
-            heard.preview = heard.preview.max(peak.fold(0.0, f32::max));
+            self.preview = self.preview.max(peak.fold(0.0, f32::max));
         }
     }
-    heard
 }
 
 /// How many frames so many milliseconds last.

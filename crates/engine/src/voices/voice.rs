@@ -106,7 +106,6 @@ pub(super) struct Following<'a> {
     pub(super) instrument: &'a Instrument,
     /// Where on the lanes the transport is.
     pub(super) position: f64,
-    pub(super) bpm: f64,
     /// Whether the sound has been written anew since the voice last followed it.
     pub(super) rewritten: bool,
 }
@@ -364,7 +363,6 @@ impl Voice {
             slot,
             instrument,
             position,
-            bpm,
             rewritten,
         } = *following;
         let Some(seat) = self.seat() else {
@@ -407,7 +405,7 @@ impl Voice {
                     return;
                 }
                 self.kernel
-                    .follow_zone(zone, given.playing(), given.common(), bpm);
+                    .follow_zone(zone, given.playing(), given.common());
             }
         }
 

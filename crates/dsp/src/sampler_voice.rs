@@ -395,6 +395,16 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_with_no_end_written_runs_to_the_end_of_what_is_played() {
+        assert_eq!(resolve_loop_bounds(0, 2400, 0, 0), (0, 2400));
+        assert_eq!(resolve_loop_bounds(100, 2400, 0, 0), (100, 2400));
+        // An end that is written stays inside what is played and after the loop's start.
+        assert_eq!(resolve_loop_bounds(0, 2400, 600, 1200), (600, 1200));
+        assert_eq!(resolve_loop_bounds(0, 2400, 600, 5000), (600, 2400));
+        assert_eq!(resolve_loop_bounds(0, 2400, 600, 300), (600, 601));
+    }
+
+    #[test]
     fn forward_loop_with_crossfade_smooths_step_discontinuity() {
         // Construct a sample with a sharp jump from +1.0 at loop end to -1.0 at loop start.
         let sr = 10_000_u32;
