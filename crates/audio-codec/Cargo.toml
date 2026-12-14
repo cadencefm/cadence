@@ -1,0 +1,14 @@
+[package]
+name = "cadence-audio-codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+symphonia.workspace = true
+wavicle.workspace = true
+cadence-dsp.workspace = true
+
+[lints]
+workspace = true

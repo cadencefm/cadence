@@ -11,8 +11,10 @@ audio = ["dep:cpal"]
 midi = ["dep:midir"]
 
 [dependencies]
+cadence-dsp.workspace = true
+cadence-sound.workspace = true
+cadence-playback.workspace = true
 anyhow.workspace = true
-cadence-core.workspace = true
 cpal = { workspace = true, optional = true }
 hound.workspace = true
 midir = { workspace = true, optional = true }

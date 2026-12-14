@@ -2,7 +2,7 @@
 
 Working record for the whole-workspace restructuring. Baseline: `191bc75b` on `codex/ownership-review`. The sections above the generated marker are written by hand; everything below it is generated and is replaced on each run.
 
-**Status: direction agreed with the owner on 2026-12-13. Baseline pass and interface review come next; nothing has been cut.**
+**Status: the cut began on 2026-12-13 on branch `restructure`. The workspace does not build; see "State of the cut".
 
 ## Decisions on record
 
@@ -39,7 +39,7 @@ Each crate is one layer of the architecture, and its dependencies state what tha
 | Crate | Owns | Depends on | Ruled out by its manifest |
 |---|---|---|---|
 | `cadence-dsp` | Signal math: filters, delays, gain and pan laws, saturation, meters, interpolation, quantisation | none | DSP that knows racks, mixers or projects |
-| `cadence-audio-codec` | WAV, RIFF and compressed-audio decoding and encoding over bytes | none | A decoder that opens files or knows the model |
+| `cadence-audio-codec` | WAV, RIFF and compressed-audio decoding and encoding over bytes | dsp (the sample buffer type) | A decoder that opens files or knows the model |
 | `cadence-sound` | What a rack is: modules, effects, strips, zones, voices, and their parameter tables | dsp | Sound description that knows arrangements |
 | `cadence-model` | The authored project: material graph, sections, placements, addressing, `Edit` and the single mutation path, validation | sound | An invalid project value; a second way to mutate |
 | `cadence-playback` | The contract between deciding and playing: compiled score, the tempo map, telemetry, and the control side's ends of the channels to the audio thread | sound | Two tempo mappings; the session naming the engine |
@@ -91,6 +91,40 @@ The evaluator and its memo. DSP internals. The voice pool, scheduler, modular vo
    - *Session milestone:* a scripted headless session runs with no UI crate built.
    - *Editor milestone:* the reference editor and the new one are driven side by side.
 4. **Close.** Typed wire state. Rewritten documents. The gates in `AGENTS.md`, plus a documentation build. Hardware checks with the owner.
+
+## State of the cut
+
+Reference: commit `191bc75b`, kept as a detached worktree with built binaries for baseline comparison. Nothing below is expected to build until its line says so.
+
+**Done**
+
+- The crate graph exists: eighteen library crates and the host package, with the dependencies of the target table declared in their manifests. `cargo metadata` loads the workspace.
+- `cadence-core` is dissolved. Its modules went to:
+
+| Destination | From `crates/core/src/` |
+|---|---|
+| `cadence-dsp` | `dsp/` |
+| `cadence-audio-codec` | `sampler.rs`, `sampler/` |
+| `cadence-sound` | `rack/`, `mixer/`, `params.rs`, `params/`, `filter_patterns.rs`, `presets.rs`, `macros.rs`, `music.rs` |
+| `cadence-model` | `domain.rs`, `material/`, `live.rs`, `take.rs`, `take/`, `midi_map.rs`, `config.rs` |
+| `cadence-playback` | `score.rs`, `timeline.rs`, `runtime.rs`, `playback.rs`, `playback/`, `follow.rs`, `arrangement_view.rs` |
+| `cadence-eval` | `evaluate.rs` |
+| `cadence-store` | `store.rs`, `assets.rs`, `assets/` |
+
+  These are first placements. The modules reference each other in cycles (for example `params` and `material`, `material` and `evaluate`, `score` and `mixer`), so items move again as each crate is made to compile.
+- `crates/app` and `crates/gui` have no manifest. They are source to be rebuilt into `session`, `workspace`, `view`, `scene` and `gpu`, and what is left at the end is deleted. `src/` is the host and does not compile.
+- `audio-io`, `rbs`, `session`, `view`, `workspace`, `scene`, `gpu`, `wire` and `testkit` are empty crates. The agreed interfaces for six of them are in `sketch/`.
+
+**Builds:** nothing yet.
+
+**In progress: `cadence-dsp`.** It must depend on nothing, and today its kernels name types from `mixer`, `rack`, `filter_patterns` and `sampler`. The rule for each:
+
+- **A kernel's settings and modes are defined beside the kernel.** The eight effect patch structs, `DelayMode`, `DriveMode`, `Waveform`, `FilterMode`, `ResonatorMode`, `TriggerMode`, `NoiseColor`, `SampleLoopMode` and the compiled filter pattern move down into `dsp` as plain types. Kernel code does not change, so renders stay identical.
+- **The range a setting is held to is a constant in `dsp`.** The parameter table in `sound` reads those constants, as it already does for drive tone and output.
+- **Names, labels and aliases are not signal math.** They stay above `dsp`: `sound` describes the plain types through traits for now, and the wording moves to the workspace when it is rebuilt.
+- **One sample buffer type, in `dsp`.** `SampleData`, its metadata and slices move down. `cadence-audio-codec` therefore depends on `dsp`, which the target table did not list; it is recorded here as a deliberate edge.
+
+**Not started:** the split of `engine` into `engine` and `audio-io`, of `formats` into `formats` and `rbs`, and everything above `eval`.
 
 ## Verification
 

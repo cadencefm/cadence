@@ -1,0 +1,15 @@
+[package]
+name = "cadence-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+cadence-model.workspace = true
+cadence-eval.workspace = true
+cadence-playback.workspace = true
+cadence-sound.workspace = true
+
+[lints]
+workspace = true

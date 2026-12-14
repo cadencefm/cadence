@@ -1,0 +1,11 @@
+[package]
+name = "cadence-view"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cadence-model.workspace = true
+
+[lints]
+workspace = true

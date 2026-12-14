@@ -1,11 +1,24 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/core",
-    "crates/formats",
+    "crates/dsp",
+    "crates/audio-codec",
+    "crates/sound",
+    "crates/model",
+    "crates/playback",
+    "crates/eval",
     "crates/engine",
-    "crates/app",
-    "crates/gui",
+    "crates/audio-io",
+    "crates/formats",
+    "crates/rbs",
+    "crates/store",
+    "crates/session",
+    "crates/view",
+    "crates/workspace",
+    "crates/scene",
+    "crates/gpu",
+    "crates/wire",
+    "crates/testkit",
 ]
 
 [workspace.package]
@@ -41,11 +54,24 @@ wavicle = { version = "0.1", default-features = false, features = ["decode"] }
 wgpu = "30"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 
-cadence-core = { path = "crates/core" }
-cadence-formats = { path = "crates/formats", default-features = false }
+cadence-dsp = { path = "crates/dsp" }
+cadence-audio-codec = { path = "crates/audio-codec" }
+cadence-sound = { path = "crates/sound" }
+cadence-model = { path = "crates/model" }
+cadence-playback = { path = "crates/playback" }
+cadence-eval = { path = "crates/eval" }
 cadence-engine = { path = "crates/engine", default-features = false }
-cadence-app = { path = "crates/app", default-features = false }
-cadence-gui = { path = "crates/gui" }
+cadence-audio-io = { path = "crates/audio-io" }
+cadence-formats = { path = "crates/formats", default-features = false }
+cadence-rbs = { path = "crates/rbs" }
+cadence-store = { path = "crates/store" }
+cadence-session = { path = "crates/session" }
+cadence-view = { path = "crates/view" }
+cadence-workspace = { path = "crates/workspace" }
+cadence-scene = { path = "crates/scene" }
+cadence-gpu = { path = "crates/gpu" }
+cadence-wire = { path = "crates/wire" }
+cadence-testkit = { path = "crates/testkit" }
 
 [package]
 name = "cadence"
@@ -93,16 +119,24 @@ required-features = ["gui"]
 default = ["audio", "midi", "gui", "rbs"]
 audio = ["cadence-engine/audio"]
 midi = ["cadence-engine/midi"]
-gui = ["dep:cadence-gui", "dep:rfd"]
+gui = ["dep:cadence-gpu", "dep:rfd"]
 rbs = ["cadence-formats/rbs"]
 
 [dependencies]
 anyhow.workspace = true
-cadence-app.workspace = true
-cadence-core.workspace = true
+cadence-audio-io.workspace = true
 cadence-engine.workspace = true
 cadence-formats.workspace = true
-cadence-gui = { workspace = true, optional = true }
+cadence-model.workspace = true
+cadence-playback.workspace = true
+cadence-scene.workspace = true
+cadence-session.workspace = true
+cadence-sound.workspace = true
+cadence-store.workspace = true
+cadence-view.workspace = true
+cadence-wire.workspace = true
+cadence-workspace.workspace = true
+cadence-gpu = { workspace = true, optional = true }
 clap.workspace = true
 rfd = { workspace = true, optional = true }
 serde.workspace = true
@@ -123,7 +157,10 @@ workspace = true
 opt-level = 2
 debug = 0
 
-[profile.dev.package.cadence-core]
+[profile.dev.package.cadence-dsp]
+opt-level = 2
+
+[profile.dev.package.cadence-sound]
 opt-level = 2
 
 [profile.dev.package.cadence-engine]
