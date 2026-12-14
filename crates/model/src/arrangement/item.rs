@@ -2,7 +2,7 @@
 
 use super::context::VoiceContext;
 use cadence_id::{InstanceId, ItemId, LaneId, NodeId};
-use cadence_music::event::{validate_note_event, StepChange, StepCondition};
+use cadence_music::event::{validate_note_event, NoteEvent, StepChange, StepCondition};
 use cadence_music::tempo::MAX_SONG_STEPS;
 use std::collections::HashSet;
 
@@ -94,6 +94,28 @@ pub enum Misplaced {
     /// An exception past the item's end, a second one for a step, one whose notes
     /// cannot be played, or one that sounds only on some turns.
     Exception { step: u32 },
+    /// An exception for a silence, which plays nothing to take exception to.
+    Silence,
+}
+
+/// One change to an item.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// Has it lie on this lane, from this step of its sheet, for this many steps.
+    /// Exceptions past its new end are gone.
+    Place {
+        lane: LaneId,
+        start: i32,
+        length: u32,
+    },
+    /// Has it play this, or be silent, in place of what it did.
+    What(What),
+    /// Has one step play these notes in place of what the node gives, or with `None`
+    /// leaves the step to the node. Each note is written at that step.
+    Except {
+        step: u32,
+        events: Option<Vec<NoteEvent>>,
+    },
 }
 
 /// An item of a sheet. Its start counts from the first step of its sheet: of the song,
@@ -199,6 +221,40 @@ impl Item {
     /// Whether the two lie over each other on one lane.
     pub fn overlaps(&self, other: &Self) -> bool {
         self.lane == other.lane && self.start < other.end() && other.start < self.end()
+    }
+
+    /// Makes one change, or refuses it and stays as it was.
+    pub fn apply(&mut self, edit: Edit) -> Result<(), Misplaced> {
+        let (id, mut lane, mut start, mut length, mut what) = self.clone().into_parts();
+        match edit {
+            Edit::Place {
+                lane: on,
+                start: from,
+                length: steps,
+            } => {
+                (lane, start, length) = (on, from, steps);
+                if let What::Play(play) = &mut what {
+                    play.exceptions.retain(|change| change.step < length);
+                }
+            }
+            Edit::What(other) => what = other,
+            Edit::Except { step, events } => {
+                let What::Play(play) = &mut what else {
+                    return Err(Misplaced::Silence);
+                };
+                StepChange::write(&mut play.exceptions, step, events);
+            }
+        }
+        *self = Self::new(id, lane, start, length, what)?;
+        Ok(())
+    }
+
+    /// The node it plays, to have it play another.
+    pub(super) fn node_mut(&mut self) -> Option<&mut NodeId> {
+        match &mut self.what {
+            What::Play(play) => Some(&mut play.node),
+            What::Silence => None,
+        }
     }
 
     /// Stops reading the conductor in `instance`, reading it where each note sounds.

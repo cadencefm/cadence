@@ -2,6 +2,7 @@
 //! No UI, filesystem, or audio backend dependencies.
 
 mod duck;
+mod edit;
 mod effect_params;
 mod effects;
 mod flags;
@@ -16,6 +17,7 @@ mod strip;
 mod tests;
 
 pub use duck::{Duck, DuckParam};
+pub use edit::{Edit, EffectEdit, ModulatorEdit};
 pub use effect_params::EffectParam;
 pub use effects::{EffectDevice, EffectKind, EffectKindTag, FilterEffect};
 pub use flags::LiveFlags;
@@ -26,7 +28,8 @@ pub use racks::Mixer;
 pub use routing::FedBy;
 pub use strip::{Strip, StripParam, StripRef};
 
-use crate::param::Unfit;
+use crate::instrument;
+use crate::param::{ParamError, Unfit};
 use cadence_id::{DuckId, EffectId, LinkId, ModulatorId, RackId};
 
 pub const MAX_MIXER_NAME_LEN: usize = 80;
@@ -127,4 +130,13 @@ pub enum Refused {
     MovedTwice { link: LinkId, with: LinkId },
     /// A duck pressing on a rack that is not there.
     DuckOnNothing { duck: DuckId, rack: RackId },
+    /// A rack that has nothing to play notes with, asked to change it.
+    PlaysNothing(RackId),
+    /// A change a rack's instrument refused.
+    Instrument {
+        rack: RackId,
+        why: instrument::Refused,
+    },
+    /// A parameter that is not there, or a value its specification refuses.
+    Param { param: MixerParam, why: ParamError },
 }

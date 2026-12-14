@@ -21,6 +21,7 @@ macro_rules! c {
 pub(crate) mod cable;
 pub(crate) mod compile;
 pub mod drum_keys;
+mod edit;
 pub mod graph;
 pub(crate) mod modules;
 pub(crate) mod params;
@@ -35,6 +36,7 @@ mod tests;
 
 pub use cable::{Cable, InPort, OutPort};
 pub use compile::{CompiledCable, CompiledGraph, CompiledOp, PATCHBAY_COLUMNS};
+pub use edit::{Edit, GraphEdit, ZoneEdit};
 pub use graph::{Graph, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE, MAX_RESONATORS_PER_ZONE};
 pub use modules::{
     cable_amount_spec, cable_signal_level, DriveModule, EnvModule, FilterModule, FrameControls,
@@ -148,7 +150,7 @@ pub enum Limit {
 }
 
 /// Why zones are not an instrument, or why an instrument did not take a change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Refused {
     /// An instrument has a zone. This would have left it none.
     NoZones,
@@ -164,6 +166,15 @@ pub enum Refused {
     PinsNothing(Control),
     /// Two pins on one control.
     PinTwice(Control),
+    /// A control that is named and has no pin.
+    NotPinned(Control),
+    /// A change one zone's graph refused.
+    Graph { zone: ZoneId, why: graph::Refused },
+    /// A parameter that is not there, or a value its specification refuses.
+    Param {
+        param: InstrumentParam,
+        why: ParamError,
+    },
 }
 
 /// What a rack plays notes with.
@@ -414,11 +425,10 @@ impl Instrument {
         Ok(())
     }
 
-    /// Takes the pin at a place on the panel off it, and gives it.
-    pub fn unpin(&mut self, at: usize) -> Result<PanelPin, Refused> {
-        if at >= self.panel_pins.len() {
-            return Err(Refused::NoPosition(at));
-        }
+    /// Takes the pin on a control off the panel, and gives it.
+    pub fn unpin(&mut self, control: Control) -> Result<PanelPin, Refused> {
+        let pinned = self.panel_pins.iter().position(|pin| pin.target == control);
+        let at = pinned.ok_or(Refused::NotPinned(control))?;
         Ok(self.panel_pins.remove(at))
     }
 

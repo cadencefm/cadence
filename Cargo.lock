@@ -452,7 +452,6 @@ dependencies = [
 name = "cadence-notation"
 version = "0.3.1"
 dependencies = [
- "anyhow",
  "cadence-dsp",
 ]
 

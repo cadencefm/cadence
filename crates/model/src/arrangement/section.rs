@@ -4,6 +4,8 @@ use super::context::ConductorContext;
 use super::sheet::Sheet;
 use crate::address::Address;
 use cadence_id::{InstanceId, NodeId, SectionId};
+use cadence_music::key::Key;
+use cadence_music::time::TimeSignature;
 use cadence_notation::name::Name;
 
 pub type SectionName = Name<120>;
@@ -40,6 +42,15 @@ impl StandIns {
         if let Some(stand_in) = stand_in.filter(|stand_in| *stand_in != node) {
             self.pairs.push((node, stand_in));
         }
+    }
+
+    /// Has `to` stand in wherever `from` did.
+    pub(super) fn read_instead(&mut self, from: NodeId, to: NodeId) {
+        let stand_ins = self.pairs.iter_mut().map(|(_, stand_in)| stand_in);
+        stand_ins
+            .filter(|stand_in| **stand_in == from)
+            .for_each(|stand_in| *stand_in = to);
+        self.pairs.retain(|(node, stand_in)| node != stand_in);
     }
 }
 
@@ -97,6 +108,59 @@ impl FromIterator<(Address, f32)> for Pins {
     }
 }
 
+/// One change to what a section, or one instance of it, sets for as long as it plays.
+/// Its tempo and its feel are parameters, and are set as parameters are.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Setting {
+    /// Sets the key degree notes are read in, or leaves it to what lies beneath.
+    Key(Option<Key>),
+    /// Sets the degree curve degree notes follow, or leaves it to what lies beneath.
+    Harmony(Option<NodeId>),
+    /// Sets the meter bars are counted in, or leaves it to what lies beneath.
+    TimeSignature(Option<TimeSignature>),
+    /// Holds a parameter at a value, or lets it go.
+    Pin {
+        address: Address,
+        value: Option<f32>,
+    },
+    /// Stands `stand_in` in for a node, or has the node read as itself again.
+    StandIn {
+        node: NodeId,
+        stand_in: Option<NodeId>,
+    },
+}
+
+impl Setting {
+    fn write(self, conductor: &mut ConductorContext, stand_ins: &mut StandIns, pins: &mut Pins) {
+        match self {
+            Self::Key(key) => conductor.key = key,
+            Self::Harmony(harmony) => conductor.harmony = harmony,
+            Self::TimeSignature(meter) => conductor.time_signature = meter,
+            Self::Pin { address, value } => pins.set(address, value),
+            Self::StandIn { node, stand_in } => stand_ins.set(node, stand_in),
+        }
+    }
+}
+
+/// One change to a section.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    Rename(SectionName),
+    /// Has every instance take this many steps of the song.
+    Length(u32),
+    Setting(Setting),
+}
+
+/// One change to an instance.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InstanceEdit {
+    /// Has it be an instance of another section.
+    Section(SectionId),
+    /// Has its first step be at this song step.
+    Start(u32),
+    Setting(Setting),
+}
+
 /// A section: its length, what it sets for everything sounding in it, and the items
 /// every instance of it plays.
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +187,17 @@ impl Section {
             stand_ins: StandIns::default(),
             pins: Pins::default(),
             sheet: Sheet::default(),
+        }
+    }
+
+    /// Makes one change.
+    pub fn apply(&mut self, edit: Edit) {
+        match edit {
+            Edit::Rename(name) => self.name = name,
+            Edit::Length(length) => self.length = length,
+            Edit::Setting(setting) => {
+                setting.write(&mut self.conductor, &mut self.stand_ins, &mut self.pins);
+            }
         }
     }
 }
@@ -152,6 +227,17 @@ impl Instance {
             stand_ins: StandIns::default(),
             pins: Pins::default(),
             sheet: Sheet::default(),
+        }
+    }
+
+    /// Makes one change.
+    pub fn apply(&mut self, edit: InstanceEdit) {
+        match edit {
+            InstanceEdit::Section(section) => self.section = section,
+            InstanceEdit::Start(start) => self.start = start,
+            InstanceEdit::Setting(setting) => {
+                setting.write(&mut self.conductor, &mut self.stand_ins, &mut self.pins);
+            }
         }
     }
 }

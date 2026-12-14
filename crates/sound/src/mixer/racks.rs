@@ -7,7 +7,7 @@ use super::{
 use crate::filter_grooves::GrooveBank;
 use crate::instrument::Instrument;
 use crate::param::ParamError;
-use cadence_id::{DuckId, EffectId, LaneId, LinkId, ModulatorId, RackId};
+use cadence_id::{DuckId, EffectId, LaneId, LinkId, ModulatorId, NodeId, RackId};
 use cadence_notation::spec::Spec;
 
 /// The racks of a song, the master strip they all end in, and the ducks between them.
@@ -121,7 +121,7 @@ impl Mixer {
     }
 
     /// Every strip with its name, the master last.
-    fn strips(&self) -> impl Iterator<Item = (StripRef, &Strip)> {
+    pub fn strips(&self) -> impl Iterator<Item = (StripRef, &Strip)> {
         let racks = self.racks.iter();
         let racks = racks.map(|rack| (rack.strip_ref(), rack.strip()));
         racks.chain(std::iter::once((StripRef::Master, &self.master)))
@@ -348,17 +348,42 @@ impl Mixer {
         Ok(self.ducks.remove(at.ok_or(Refused::NoDuck(id))?))
     }
 
+    fn strips_mut(&mut self) -> impl Iterator<Item = &mut Strip> {
+        let racks = self.racks.iter_mut().map(Rack::strip_mut);
+        racks.chain(std::iter::once(&mut self.master))
+    }
+
+    /// Every lane of the song the mixer names, once for each naming: the lane whose
+    /// notes drive each duck, and the lane each modulator starts over at.
+    pub fn lanes(&self) -> impl Iterator<Item = LaneId> + '_ {
+        let ducked = self.ducks.iter().map(Duck::source_lane);
+        let modulators = self.strips().flat_map(|(_, strip)| strip.modulators());
+        ducked.chain(modulators.filter_map(Modulator::trigger_lane))
+    }
+
     /// A lane is gone from the song. The ducks its notes drove go with it, and the
     /// modulators it started over are started by any note arriving at their strip.
     pub fn forget_lane(&mut self, lane: LaneId) {
         self.ducks.retain(|duck| duck.source_lane() != lane);
-        let racks = self.racks.iter_mut().map(Rack::strip_mut);
-        for strip in racks.chain(std::iter::once(&mut self.master)) {
+        for strip in self.strips_mut() {
             let started = strip.modulators_mut();
             for modulator in started.filter(|held| held.trigger_lane() == Some(lane)) {
                 modulator.set_trigger_lane(None);
             }
         }
+    }
+
+    /// Each effect driven by a node of the song, with that node.
+    pub fn followed(&self) -> impl Iterator<Item = (EffectId, NodeId)> + '_ {
+        let devices = self.strips().flat_map(|(_, strip)| strip.chain());
+        devices.filter_map(|device| Some((device.id(), device.follows()?)))
+    }
+
+    /// A node of the song has another in its place. Every effect that followed `from`
+    /// follows `to`.
+    pub fn follow_instead(&mut self, from: NodeId, to: NodeId) {
+        let devices = self.strips_mut().flat_map(Strip::chain_mut);
+        devices.for_each(|device| device.follow_instead(from, to));
     }
 
     /// The rack a send leaves, when there is a send from it to `target` or there may

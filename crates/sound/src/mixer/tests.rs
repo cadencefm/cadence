@@ -1,12 +1,13 @@
 use super::*;
+use crate::control::InstrumentParam;
 use crate::filter_grooves::GrooveBank;
-use crate::instrument::{Instrument, LfoModule, ModuleParam};
+use crate::instrument::{self, Instrument, LfoModule, ModuleParam, RackParam};
 use crate::param::{ParamError, Unfit};
 use cadence_dsp::delay::DelayMode;
 use cadence_dsp::saturate::DriveMode;
 use cadence_id::{id, DuckId, EffectId, LaneId, LinkId, ModulatorId, RackId};
 use cadence_notation::choice::ChoiceEnum;
-use cadence_notation::spec::{Direction, Refusal, Stride};
+use cadence_notation::spec::{Direction, Refusal, Spec, Stride};
 
 fn named(text: &str) -> MixerName {
     MixerName::new(text).unwrap()
@@ -1001,14 +1002,52 @@ fn a_lane_that_is_gone_drives_nothing() {
     assert_eq!(mixer.next_duck_id(), DuckId::new(3));
     let wobble = mixer.modulator_mut(LEAD, WOBBLE).unwrap();
     wobble.set_trigger_lane(Some(HATS));
+    // Every lane the mixer names is told of, once for each naming.
+    assert_eq!(mixer.lanes().collect::<Vec<_>>(), [HATS, toms, HATS]);
 
     mixer.forget_lane(HATS);
+    assert_eq!(mixer.lanes().collect::<Vec<_>>(), [toms]);
     assert_eq!(mixer.ducks().len(), 1);
     assert_eq!(mixer.duck(PRESS).unwrap().source_lane(), toms);
     let wobble = mixer.strip(LEAD).unwrap().modulator(WOBBLE).unwrap();
     assert_eq!(wobble.trigger_lane(), None);
     assert_eq!(mixer.remove_duck(PRESS), Ok(duck(PRESS, toms)));
     assert_eq!(mixer.remove_duck(PRESS), Err(Refused::NoDuck(PRESS)));
+    whole(&mixer);
+}
+
+#[test]
+fn an_effect_driven_by_a_node_follows_the_node_put_in_its_place() {
+    let mut mixer = patched_mixer();
+    let (rhythm, curve, stage) = (id!(NodeId(1)), id!(NodeId(2)), id!(NodeId(3)));
+    let (sweep, wah) = (id!(EffectId(20)), id!(EffectId(21)));
+    assert_eq!(mixer.followed().count(), 0);
+    for (id, strip, node) in [(sweep, LEAD, rhythm), (wah, StripRef::Master, curve)] {
+        let filter = device(id, EffectKindTag::Filter);
+        let EffectKind::Filter(mut settings) = *filter.kind() else {
+            unreachable!("a filter was asked for");
+        };
+        assert_eq!(filter.follows(), None);
+        settings.env_node_id = Some(node);
+        mixer.add_effect(strip, filter, None).unwrap();
+        let follow = Edit::Effect {
+            effect: id,
+            edit: EffectEdit::Settings(EffectKind::Filter(settings)),
+        };
+        assert_eq!(mixer.apply(follow), Ok(()));
+    }
+    // An effect of another kind follows nothing.
+    assert!(mixer.strips().count() > 1 && mixer.effect(ECHO).unwrap().1.follows().is_none());
+    assert_eq!(
+        mixer.followed().collect::<Vec<_>>(),
+        [(sweep, rhythm), (wah, curve)]
+    );
+    mixer.follow_instead(rhythm, stage);
+    mixer.follow_instead(id!(NodeId(9)), curve);
+    assert_eq!(
+        mixer.followed().collect::<Vec<_>>(),
+        [(sweep, stage), (wah, curve)]
+    );
     whole(&mixer);
 }
 
@@ -1252,4 +1291,217 @@ fn a_send_a_link_and_a_duck_hold_only_values_their_specifications_accept() {
     assert_eq!(duck.name(), "Pump");
     assert_eq!(duck.depth(), 0.5);
     assert_eq!(duck.recovery_ms(), 100.0);
+}
+
+#[test]
+fn an_edit_is_made_or_refused_as_the_operation_it_names_is() {
+    let mut mixer = patched_mixer();
+    let master = StripRef::Master;
+    // Whatever an edit does, made or refused, the mixer is whole after it.
+    let apply = |mixer: &mut Mixer, edit: Edit| {
+        let before = mixer.clone();
+        let made = mixer.apply(edit);
+        whole(mixer);
+        assert!(made.is_ok() || *mixer == before);
+        made
+    };
+
+    // Racks, and what they play notes with.
+    let sub = id!(RackId(3));
+    assert_eq!(apply(&mut mixer, Edit::AddRack(empty(sub, "Sub"))), Ok(()));
+    let twice = Edit::AddRack(empty(sub, "Sub"));
+    assert_eq!(apply(&mut mixer, twice), Err(Refused::RackTwice(sub)));
+    let tune = InstrumentParam::Rack {
+        param: RackParam::Tune,
+    };
+    let tuned = |value| Edit::Instrument {
+        rack: sub,
+        edit: instrument::Edit::Set { param: tune, value },
+    };
+    assert_eq!(
+        apply(&mut mixer, tuned(7.0)),
+        Err(Refused::PlaysNothing(sub))
+    );
+    let bass = Edit::SetInstrument {
+        rack: sub,
+        instrument: Some(Instrument::demo_bass()),
+    };
+    assert_eq!(apply(&mut mixer, bass), Ok(()));
+    assert_eq!(apply(&mut mixer, tuned(7.0)), Ok(()));
+    assert_eq!(mixer.instrument(sub).unwrap().param(tune), Some(7.0));
+    let refused = apply(&mut mixer, tuned(f32::NAN));
+    let not_finite = ParamError::Refused(Refusal::NotFinite);
+    let why = instrument::Refused::Param {
+        param: tune,
+        why: not_finite,
+    };
+    assert_eq!(refused, Err(Refused::Instrument { rack: sub, why }));
+    let nowhere = Edit::Instrument {
+        rack: NOWHERE,
+        edit: instrument::Edit::KitName(None),
+    };
+    assert_eq!(apply(&mut mixer, nowhere), Err(Refused::NoRack(NOWHERE)));
+    let silent = Edit::SetInstrument {
+        rack: sub,
+        instrument: None,
+    };
+    assert_eq!(apply(&mut mixer, silent), Ok(()));
+    assert!(mixer.instrument(sub).is_none());
+
+    // Routing, and parameters by their addresses. Raising a send makes it.
+    let to_room = Edit::Output {
+        rack: sub,
+        to: StripRef::Rack(ROOM),
+    };
+    assert_eq!(apply(&mut mixer, to_room), Ok(()));
+    let raise = |value| Edit::Set {
+        param: send(LEAD_RACK, ROOM),
+        value,
+    };
+    assert_eq!(apply(&mut mixer, raise(0.4)), Ok(()));
+    assert_eq!(mixer.param(send(LEAD_RACK, ROOM)), Some(0.4));
+    let loud = Refused::Param {
+        param: send(LEAD_RACK, ROOM),
+        why: ParamError::Refused(Refusal::OutOfRange(Spec::SHARE.span())),
+    };
+    assert_eq!(apply(&mut mixer, raise(2.0)), Err(loud));
+    let end = Edit::RemoveSend {
+        rack: LEAD_RACK,
+        target: ROOM,
+    };
+    assert_eq!(apply(&mut mixer, end.clone()), Ok(()));
+    let no_send = Refused::NoSend {
+        rack: LEAD_RACK,
+        target: ROOM,
+    };
+    assert_eq!(apply(&mut mixer, end), Err(no_send));
+    assert_eq!(apply(&mut mixer, Edit::RemoveRack(sub)), Ok(()));
+    assert_eq!(
+        apply(&mut mixer, Edit::RemoveRack(sub)),
+        Err(Refused::NoRack(sub))
+    );
+
+    // Effects.
+    let space = Edit::AddEffect {
+        strip: LEAD,
+        effect: device(SPACE, EffectKindTag::Reverb),
+        slot: Some(0),
+    };
+    assert_eq!(apply(&mut mixer, space.clone()), Ok(()));
+    assert_eq!(apply(&mut mixer, space), Err(Refused::EffectTwice(SPACE)));
+    let to_master = Edit::MoveEffect {
+        effect: SPACE,
+        to: master,
+        slot: None,
+    };
+    assert_eq!(apply(&mut mixer, to_master), Ok(()));
+    assert_eq!(mixer.effect(SPACE).map(|(strip, _)| strip), Some(master));
+    let on_space = |edit| Edit::Effect {
+        effect: SPACE,
+        edit,
+    };
+    let hall = on_space(EffectEdit::Rename(named("Hall")));
+    assert_eq!(apply(&mut mixer, hall), Ok(()));
+    assert_eq!(
+        apply(&mut mixer, on_space(EffectEdit::Bypass(true))),
+        Ok(())
+    );
+    let delay = *device(ECHO, EffectKindTag::Delay).kind();
+    let other = Refused::OtherKind {
+        device: SPACE,
+        is: EffectKindTag::Reverb,
+        offered: EffectKindTag::Delay,
+    };
+    let settings = on_space(EffectEdit::Settings(delay));
+    assert_eq!(apply(&mut mixer, settings), Err(other));
+    let reverb = *device(SPACE, EffectKindTag::Reverb).kind();
+    let settings = on_space(EffectEdit::Settings(reverb));
+    assert_eq!(apply(&mut mixer, settings), Ok(()));
+    let held = mixer.effect(SPACE).unwrap().1;
+    assert_eq!((held.name(), held.bypassed()), ("Hall", true));
+    let absent = Edit::Effect {
+        effect: NO_EFFECT,
+        edit: EffectEdit::Bypass(true),
+    };
+    assert_eq!(apply(&mut mixer, absent), Err(Refused::NoEffect(NO_EFFECT)));
+    assert_eq!(apply(&mut mixer, Edit::RemoveEffect(SPACE)), Ok(()));
+    assert_eq!(
+        apply(&mut mixer, Edit::RemoveEffect(SPACE)),
+        Err(Refused::NoEffect(SPACE))
+    );
+
+    // Modulators and their links.
+    let on_wobble = |strip, edit| Edit::Modulator {
+        strip,
+        modulator: WOBBLE,
+        edit,
+    };
+    let sway = on_wobble(LEAD, ModulatorEdit::Rename(named("Sway")));
+    assert_eq!(apply(&mut mixer, sway), Ok(()));
+    let still = on_wobble(LEAD, ModulatorEdit::Bypass(true));
+    assert_eq!(apply(&mut mixer, still), Ok(()));
+    let hats = on_wobble(LEAD, ModulatorEdit::Trigger(Some(HATS)));
+    assert_eq!(apply(&mut mixer, hats), Ok(()));
+    let held = mixer.strip(LEAD).unwrap().modulator(WOBBLE).unwrap();
+    assert_eq!(
+        (held.name(), held.bypassed(), held.trigger_lane()),
+        ("Sway", true, Some(HATS))
+    );
+    let elsewhere = on_wobble(master, ModulatorEdit::Bypass(false));
+    assert_eq!(
+        apply(&mut mixer, elsewhere),
+        Err(Refused::NoModulator(WOBBLE))
+    );
+    let nowhere = on_wobble(StripRef::Rack(NOWHERE), ModulatorEdit::Bypass(false));
+    assert_eq!(apply(&mut mixer, nowhere), Err(Refused::NoRack(NOWHERE)));
+    let slow = Edit::AddModulator {
+        strip: master,
+        modulator: lfo(WOBBLE, "Slow"),
+    };
+    assert_eq!(apply(&mut mixer, slow), Ok(()));
+    let gain = ModTarget::Strip {
+        param: StripParam::Gain,
+    };
+    let swell = Edit::AddLink {
+        strip: master,
+        link: ModLink::new(FIRST_LINK, WOBBLE, gain, 0.5).unwrap(),
+    };
+    assert_eq!(apply(&mut mixer, swell.clone()), Ok(()));
+    assert_eq!(
+        apply(&mut mixer, swell),
+        Err(Refused::LinkTwice(FIRST_LINK))
+    );
+    let unlink = |strip| Edit::RemoveLink {
+        strip,
+        link: FIRST_LINK,
+    };
+    assert_eq!(apply(&mut mixer, unlink(LEAD)), Ok(()));
+    assert_eq!(
+        apply(&mut mixer, unlink(LEAD)),
+        Err(Refused::NoLink(FIRST_LINK))
+    );
+    let unwobble = Edit::RemoveModulator {
+        strip: master,
+        modulator: WOBBLE,
+    };
+    assert_eq!(apply(&mut mixer, unwobble), Ok(()));
+    assert!(mixer.master().links().is_empty());
+
+    // Names and ducks.
+    let main = Edit::Rename {
+        strip: master,
+        name: named("Main"),
+    };
+    assert_eq!(apply(&mut mixer, main), Ok(()));
+    assert_eq!(mixer.master().name(), "Main");
+    let duck = |lane| Duck::new(PUMP, named("Pump"), lane, LEAD, 0.5, 100.0).unwrap();
+    assert_eq!(apply(&mut mixer, Edit::PutDuck(duck(HATS))), Ok(()));
+    let snares = id!(LaneId(41));
+    assert_eq!(apply(&mut mixer, Edit::PutDuck(duck(snares))), Ok(()));
+    assert_eq!(mixer.duck(PUMP).unwrap().source_lane(), snares);
+    assert_eq!(apply(&mut mixer, Edit::RemoveDuck(PUMP)), Ok(()));
+    assert_eq!(
+        apply(&mut mixer, Edit::RemoveDuck(PUMP)),
+        Err(Refused::NoDuck(PUMP))
+    );
 }

@@ -383,6 +383,30 @@ impl EffectDevice {
         Ok(std::mem::replace(&mut self.kind, settings))
     }
 
+    /// The node of the song whose material drives this effect, when one does: the node
+    /// a filter's envelope follows.
+    pub fn follows(&self) -> Option<NodeId> {
+        match &self.kind {
+            EffectKind::Filter(filter) => filter.env_node_id,
+            EffectKind::Delay(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::Eq(_)
+            | EffectKind::Chorus(_)
+            | EffectKind::Drive(_)
+            | EffectKind::Compressor(_)
+            | EffectKind::Limiter(_) => None,
+        }
+    }
+
+    /// Has it follow `to` if it followed `from`.
+    pub(super) fn follow_instead(&mut self, from: NodeId, to: NodeId) {
+        if let EffectKind::Filter(filter) = &mut self.kind {
+            if filter.env_node_id == Some(from) {
+                filter.env_node_id = Some(to);
+            }
+        }
+    }
+
     /// Whether this device starts at a subtle 30% wet mix when it is put on a strip that
     /// carries dry sound, as opposed to one fed only by sends.
     pub fn prefers_subtle_insert_mix(&self) -> bool {

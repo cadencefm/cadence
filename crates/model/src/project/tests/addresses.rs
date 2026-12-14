@@ -3,7 +3,6 @@ use crate::arrangement::context::VoiceParam;
 use crate::arrangement::param::ContextParam;
 use crate::macros::{Binding, Macro};
 use crate::material::transform::NodeParam;
-use crate::modulation::Modulation;
 use cadence_id::{ModuleId, ZoneId};
 use cadence_notation::spec::Refusal;
 use cadence_sound::control::{InstrumentParam, MarkerRef};
@@ -71,40 +70,25 @@ const START: Target = Target::Marker {
     at: SAMPLE_START,
 };
 
-fn apply(transform: Transform, main: NodeId) -> Body {
-    Body::Apply {
-        transform,
-        bypassed: false,
-        main,
-        sides: Vec::new(),
-    }
-}
-
 /// The song with a sampler, a share curve, a transposed and a stretched node, and a
 /// macro in the first slot.
 fn wired() -> Project {
-    let mut draft = song().draft();
     let sampler = Rack::playing(SAMPLER, name!("Sampler"), Instrument::default_sampler());
-    draft.mixer.add_rack(sampler).unwrap();
-    let share = Body::Values {
-        unit: ValueUnit::Normalized,
-        period: 16,
-        mode: ValueMode::Ramp,
-        points: vec![ValuePoint {
-            step: 0,
-            value: 0.5,
-        }],
-    };
-    draft.nodes.put(node(SHARE, share));
+    let share = curve(ValueUnit::Normalized, ValueMode::Ramp, 16, 0.5);
     let transpose = Transform::Transpose { semitones: 0 };
-    draft.nodes.put(node(TRANSPOSED, apply(transpose, NOTES)));
     let scale = Transform::TimeScale { num: 1, den: 1 };
-    draft.nodes.put(node(STRETCHED, apply(scale, NOTES)));
-    draft
-        .macros
-        .set(KNOB, Some(Macro::new(name!("Sweep"))))
-        .unwrap();
-    draft.finish().unwrap()
+    let edits = [
+        mixer::Edit::AddRack(sampler).into(),
+        add(named(SHARE, name!("Share"), share)),
+        add(named(TRANSPOSED, name!("Lifted"), apply(transpose, NOTES))),
+        add(named(STRETCHED, name!("Stretched"), apply(scale, NOTES))),
+        macros::Edit::Add {
+            slot: KNOB,
+            held: Macro::new(name!("Sweep")),
+        }
+        .into(),
+    ];
+    song().edited(edits).unwrap()
 }
 
 const EVERY: [Address; 11] = [
@@ -121,20 +105,84 @@ const EVERY: [Address; 11] = [
     TURNED,
 ];
 
-/// What a change to the wired song is refused for.
-fn refused(change: impl FnOnce(&mut Draft)) -> Option<Refused> {
-    let mut draft = wired().draft();
-    change(&mut draft);
-    draft.finish().err()
+/// What changes to the wired song are refused for, by a change or when the draft
+/// finishes.
+fn refused(edits: impl IntoIterator<Item = Edit>) -> Option<Refused> {
+    wired().edited(edits).err()
 }
 
-fn rising(target: impl Into<Target>, node: NodeId) -> Modulation {
-    Modulation {
+fn rising(target: impl Into<Target>, node: NodeId) -> Edit {
+    let rising = Modulation {
         id: RISE,
         name: name!("Rise"),
         target: target.into(),
         node,
-    }
+    };
+    modulation::Edit::Add(rising).into()
+}
+
+fn bound(target: impl Into<Target>) -> Edit {
+    let binding = Binding::new(target.into(), 0.0, 1.0).unwrap();
+    let slot = KNOB;
+    macros::Edit::Bind { slot, binding }.into()
+}
+
+fn pin(address: Address, value: f32) -> Setting {
+    let value = Some(value);
+    Setting::Pin { address, value }
+}
+
+#[test]
+fn a_parameter_is_set_by_one_change_wherever_it_lives() {
+    assert_eq!(Edit::set(TEMPO, 96.0), Edit::Song(song::Edit::Tempo(96.0)));
+    assert_eq!(
+        Edit::set(FEEL, 0.1),
+        Edit::Song(song::Edit::Feel(Some(0.1)))
+    );
+    assert_eq!(Edit::unset(FEEL), Some(Edit::Song(song::Edit::Feel(None))));
+    let turn = macros::Edit::Turn {
+        slot: KNOB,
+        value: 0.5,
+    };
+    assert_eq!(Edit::set(TURNED, 0.5), Edit::Macros(turn));
+    let Address::Mixer(fader) = FADER else {
+        unreachable!("the fader is the mixer's");
+    };
+    let raise = mixer::Edit::Set {
+        param: fader,
+        value: 1.0,
+    };
+    assert_eq!(Edit::set(FADER, 1.0), Edit::Mixer(raise));
+    let Address::Instrument { rack, param } = CUTOFF else {
+        unreachable!("the cutoff is an instrument's");
+    };
+    let open = instrument::Edit::Set {
+        param,
+        value: 880.0,
+    };
+    let open = mixer::Edit::Instrument { rack, edit: open };
+    assert_eq!(Edit::set(CUTOFF, 880.0), Edit::Mixer(open));
+    let lift = node::Edit::Set {
+        param: NodeParam::Transpose,
+        value: 7.0,
+    };
+    let lift = nodes::Edit::Node {
+        node: TRANSPOSED,
+        edit: lift,
+    };
+    assert_eq!(Edit::set(SEMITONES, 7.0), Edit::Nodes(lift));
+    let Address::Arrangement(lane_feel) = LANE_FEEL else {
+        unreachable!("a lane's feel is the arrangement's");
+    };
+    let swing = |value| arrangement::Edit::Set {
+        param: lane_feel,
+        value,
+    };
+    assert_eq!(
+        Edit::set(LANE_FEEL, 0.2),
+        Edit::Arrangement(swing(Some(0.2)))
+    );
+    assert_eq!(Edit::unset(LANE_FEEL), Some(Edit::Arrangement(swing(None))));
 }
 
 #[test]
@@ -157,11 +205,8 @@ fn a_project_answers_for_every_parameter_in_it() {
             );
             // What the project says a parameter would take is what its owner takes.
             let mut draft = project.draft();
-            assert_eq!(
-                draft.set_param(address, value),
-                asked,
-                "{address:?} {value}"
-            );
+            let set = draft.apply(Edit::set(address, value));
+            assert_eq!(set.is_ok(), asked.is_ok(), "{address:?} {value}");
             let now = draft.parts().written(address);
             let expected = if asked.is_ok() {
                 Some(value)
@@ -246,16 +291,10 @@ fn a_project_answers_for_no_parameter_that_is_not_in_it() {
             "{address:?}"
         );
         let mut draft = project.draft();
-        assert_eq!(
-            draft.set_param(address, 0.0),
-            Err(ParamError::Absent),
-            "{address:?}"
-        );
-        assert_eq!(
-            draft.unset_param(address),
-            Err(Unsettable::Absent),
-            "{address:?}"
-        );
+        assert!(draft.apply(Edit::set(address, 0.0)).is_err(), "{address:?}");
+        if let Some(unset) = Edit::unset(address) {
+            assert!(draft.apply(unset).is_err(), "{address:?}");
+        }
         assert_eq!(draft.finish().as_ref(), Ok(&project), "{address:?}");
     }
 }
@@ -265,22 +304,23 @@ fn a_silence_plays_with_nothing() {
     let quiet = id!(ItemId(2));
     let mut draft = wired().draft();
     let silence = Item::new(quiet, BASS, 0, 16, What::Silence).unwrap();
-    draft
-        .arrangement
-        .put_item(SheetRef::Section(VERSE), silence)
-        .unwrap();
+    assert_eq!(
+        draft.apply(write(SheetRef::Section(VERSE), silence)),
+        Ok(())
+    );
     let dynamics = Address::Arrangement(ContextParam::Item {
         item: quiet,
         param: VoiceParam::Dynamics,
     });
     assert!(!draft.parts().contains(dynamics.into()));
-    assert_eq!(draft.set_param(dynamics, 1.0), Err(ParamError::Absent));
+    assert!(draft.apply(Edit::set(dynamics, 1.0)).is_err());
 }
 
 #[test]
 fn a_parameter_is_left_unset_only_where_something_lies_under_it() {
     let project = wired();
-    for address in EVERY {
+    let follows = [LANE_FEEL, ITEM_DYNAMICS, VERSE_TEMPO, FIRST_FEEL, FEEL];
+    for address in EVERY.into_iter().chain([FEEL]) {
         let mut draft = project.draft();
         let top = draft
             .parts()
@@ -288,15 +328,13 @@ fn a_parameter_is_left_unset_only_where_something_lies_under_it() {
             .unwrap()
             .span()
             .high;
-        draft.set_param(address, top).unwrap();
+        assert_eq!(draft.apply(Edit::set(address, top)), Ok(()), "{address:?}");
         assert_eq!(draft.parts().written(address), Some(top), "{address:?}");
-        let unset = draft.unset_param(address);
-        if address.may_be_unset() {
-            assert_eq!(unset, Ok(()), "{address:?}");
+        let unset = Edit::unset(address);
+        assert_eq!(unset.is_some(), follows.contains(&address), "{address:?}");
+        if let Some(unset) = unset {
+            assert_eq!(draft.apply(unset), Ok(()), "{address:?}");
             assert_eq!(draft.parts().written(address), None, "{address:?}");
-        } else {
-            assert_eq!(unset, Err(Unsettable::AlwaysSet), "{address:?}");
-            assert_eq!(draft.parts().written(address), Some(top), "{address:?}");
         }
     }
 }
@@ -335,8 +373,7 @@ fn only_what_is_there_and_builds_nothing_is_moved() {
         );
     }
 
-    let moved =
-        |target: Target| refused(|draft| draft.modulations.put(rising(target, SHARE)).unwrap());
+    let moved = |target: Target| refused([rising(target, SHARE)]);
     assert_eq!(moved(CUTOFF.into()), None);
     assert_eq!(moved(TURNED.into()), None);
     assert_eq!(moved(START), None);
@@ -349,27 +386,23 @@ fn only_what_is_there_and_builds_nothing_is_moved() {
             why: Undrivable::Structural
         })
     );
-    assert_eq!(
-        moved(on_synth),
-        Some(Refused::Undrivable {
-            by,
-            target: on_synth,
-            why: Undrivable::Absent
-        })
-    );
+    let absent = Refused::Undrivable {
+        by,
+        target: on_synth,
+        why: Undrivable::Absent,
+    };
+    assert_eq!(moved(on_synth), Some(absent.clone()));
+    // What is put on something that was never there is not let go by a later change:
+    // it keeps the draft from finishing.
+    let then = [rising(on_synth, SHARE), Edit::set(TEMPO, 90.0)];
+    assert_eq!(refused(then), Some(absent));
     // Raising the send puts it there to move.
-    assert_eq!(
-        refused(|draft| {
-            draft.set_param(SEND, 0.0).unwrap();
-            draft.modulations.put(rising(SEND, SHARE)).unwrap();
-        }),
-        None
-    );
+    assert_eq!(refused([Edit::set(SEND, 0.0), rising(SEND, SHARE)]), None);
 }
 
 #[test]
 fn a_modulation_follows_a_share() {
-    let following = |node| refused(|draft| draft.modulations.put(rising(CUTOFF, node)).unwrap());
+    let following = |node| refused([rising(CUTOFF, node)]);
     assert_eq!(following(SHARE), None);
     assert_eq!(
         following(DEGREES),
@@ -391,18 +424,13 @@ fn a_modulation_follows_a_share() {
 
 #[test]
 fn a_macro_turns_what_is_there_to_turn() {
-    let bound = |target: Target| {
-        refused(|draft| {
-            let sweep = Binding::new(target, 0.0, 1.0).unwrap();
-            draft.macros.bind(KNOB, sweep).unwrap();
-        })
-    };
-    assert_eq!(bound(FADER.into()), None);
-    assert_eq!(bound(START), None);
-    assert_eq!(bound(ITEM_DYNAMICS.into()), None);
+    let turning = |target: Target| refused([bound(target)]);
+    assert_eq!(turning(FADER.into()), None);
+    assert_eq!(turning(START), None);
+    assert_eq!(turning(ITEM_DYNAMICS.into()), None);
     let by = Driver::Macro(KNOB);
     assert_eq!(
-        bound(SEND.into()),
+        turning(SEND.into()),
         Some(Refused::Undrivable {
             by,
             target: SEND.into(),
@@ -414,12 +442,7 @@ fn a_macro_turns_what_is_there_to_turn() {
 #[test]
 fn a_section_holds_a_parameter_at_a_value_it_takes() {
     let at = SheetRef::Section(VERSE);
-    let held = |address: Address, value: f32| {
-        refused(|draft| {
-            let verse = draft.arrangement.section_mut(VERSE).unwrap();
-            verse.pins.set(address, Some(value));
-        })
-    };
+    let held = |address: Address, value: f32| refused([in_verse(pin(address, value))]);
     assert_eq!(held(CUTOFF, 440.0), None);
     assert_eq!(held(TURNED, 0.25), None);
     assert_eq!(held(SEMITONES, 7.0), None);
@@ -444,10 +467,7 @@ fn a_section_holds_a_parameter_at_a_value_it_takes() {
         })
     );
     let first = SheetRef::Instance(FIRST);
-    let on_first = refused(|draft| {
-        let first = draft.arrangement.instance_mut(FIRST).unwrap();
-        first.pins.set(FADER, Some(f32::NAN));
-    });
+    let on_first = refused([in_first(pin(FADER, f32::NAN))]);
     assert!(matches!(
         on_first,
         Some(Refused::Pinned { at, address: FADER, why: ParamError::Refused(Refusal::NotFinite) }) if at == first
@@ -456,18 +476,16 @@ fn a_section_holds_a_parameter_at_a_value_it_takes() {
 
 #[test]
 fn what_is_taken_away_is_no_longer_moved_or_held() {
-    let mut draft = wired().draft();
-    draft.modulations.put(rising(LANE_FEEL, SHARE)).unwrap();
-    for target in [ITEM_DYNAMICS, SEMITONES, FADER] {
-        let sweep = Binding::new(target.into(), 0.0, 1.0).unwrap();
-        draft.macros.bind(KNOB, sweep).unwrap();
-    }
-    let verse = draft.arrangement.section_mut(VERSE).unwrap();
-    verse.pins.set(LANE_FEEL, Some(0.1));
-    verse.pins.set(FADER, Some(1.0));
-    let first = draft.arrangement.instance_mut(FIRST).unwrap();
-    first.pins.set(SEMITONES, Some(12.0));
-    let wired = draft.finish().unwrap();
+    let driven = [
+        rising(LANE_FEEL, SHARE),
+        bound(ITEM_DYNAMICS),
+        bound(SEMITONES),
+        bound(FADER),
+        in_verse(pin(LANE_FEEL, 0.1)),
+        in_verse(pin(FADER, 1.0)),
+        in_first(pin(SEMITONES, 12.0)),
+    ];
+    let wired = wired().edited(driven).unwrap();
 
     let drivers = |target: Address| wired.parts().drivers(target.into()).collect::<Vec<_>>();
     assert_eq!(
@@ -482,62 +500,76 @@ fn what_is_taken_away_is_no_longer_moved_or_held() {
         [Driver::Macro(KNOB), Driver::Pins(SheetRef::Instance(FIRST))]
     );
     assert_eq!(drivers(TEMPO), []);
+    assert_eq!(wired.parts().driven().count(), 7);
 
     // With the lane go its item, what moved the lane's feel and what held it.
-    let mut draft = wired.draft();
-    draft.remove_lane(BASS).unwrap();
-    let without_lane = draft.finish().unwrap();
+    let without_lane = wired.edited([arrangement::Edit::RemoveLane(BASS).into()]);
+    let without_lane = without_lane.unwrap();
     assert!(without_lane.modulations().is_empty());
-    let knob = without_lane.macros().get(KNOB).unwrap();
-    let turned: Vec<_> = knob
-        .bindings()
-        .iter()
-        .map(|binding| binding.target())
-        .collect();
-    assert_eq!(turned, [SEMITONES.into(), FADER.into()]);
+    let turned = |project: &Project| {
+        let knob = project.macros().get(KNOB).unwrap();
+        let bindings = knob.bindings().iter();
+        bindings.map(|binding| binding.target()).collect::<Vec<_>>()
+    };
+    assert_eq!(turned(&without_lane), [SEMITONES.into(), FADER.into()]);
     let verse = without_lane.arrangement().section(VERSE).unwrap();
     assert_eq!(verse.pins.iter().collect::<Vec<_>>(), [(FADER, 1.0)]);
 
     // With the node go what turned and what held its setting.
-    let mut draft = wired.draft();
-    draft.remove_node(TRANSPOSED).unwrap();
-    let without_node = draft.finish().unwrap();
-    assert_eq!(without_node.macros().get(KNOB).unwrap().bindings().len(), 2);
-    assert!(without_node
-        .arrangement()
-        .instance(FIRST)
-        .unwrap()
-        .pins
-        .is_empty());
+    let without_node = wired.edited([nodes::Edit::Remove(TRANSPOSED).into()]);
+    let without_node = without_node.unwrap();
+    assert_eq!(turned(&without_node), [ITEM_DYNAMICS.into(), FADER.into()]);
+    let first = without_node.arrangement().instance(FIRST).unwrap();
+    assert!(first.pins.is_empty());
     assert_eq!(without_node.modulations().len(), 1);
 
-    // What is taken from one part alone is still named by what moved it, until that
-    // is told to forget. A send taken away is gone as a rack is.
-    let mut draft = wired.draft();
-    draft.set_param(SEND, 0.5).unwrap();
-    draft
-        .macros
-        .bind(KNOB, Binding::new(START, 0.0, 1.0).unwrap())
-        .unwrap();
-    draft
-        .macros
-        .bind(KNOB, Binding::new(SEND.into(), 0.0, 1.0).unwrap())
-        .unwrap();
-    draft.modulations.put(rising(SEND, SHARE)).unwrap();
-    let both = draft.clone().finish().unwrap();
-    assert_eq!(both.macros().get(KNOB).unwrap().bindings().len(), 5);
+    // A node given another definition keeps what moved a setting it still has, and
+    // lets go of what moved one it has no more.
+    let redefined = |transform| {
+        let body = apply(transform, NOTES);
+        let project = wired.edited([redefine(TRANSPOSED, body)]).unwrap();
+        turned(&project)
+    };
+    let all = [ITEM_DYNAMICS.into(), SEMITONES.into(), FADER.into()];
+    assert_eq!(redefined(Transform::Transpose { semitones: 5 }), all);
+    assert_eq!(
+        redefined(Transform::Reverse),
+        [ITEM_DYNAMICS.into(), FADER.into()]
+    );
 
-    draft.mixer.remove_rack(SAMPLER).unwrap();
-    draft.mixer.remove_send(SYNTH, BUS).unwrap();
-    assert!(matches!(
-        draft.clone().finish(),
-        Err(Refused::Undrivable {
-            why: Undrivable::Absent,
-            ..
-        })
-    ));
-    draft.forget_what_is_gone();
-    let without = draft.finish().unwrap();
-    assert_eq!(without.macros().get(KNOB).unwrap().bindings().len(), 3);
+    // With a rack go the markers of its sampler, and a send taken away is gone as a
+    // rack is.
+    let more = [
+        Edit::set(SEND, 0.5),
+        bound(START),
+        bound(SEND),
+        modulation::Edit::Target {
+            modulation: RISE,
+            target: SEND.into(),
+        }
+        .into(),
+    ];
+    let both = wired.edited(more).unwrap();
+    assert_eq!(turned(&both).len(), 5);
+    let taken = [
+        mixer::Edit::RemoveRack(SAMPLER).into(),
+        mixer::Edit::RemoveSend {
+            rack: SYNTH,
+            target: BUS,
+        }
+        .into(),
+    ];
+    let without = both.edited(taken).unwrap();
+    assert_eq!(turned(&without), all);
     assert!(without.modulations().get(RISE).is_none());
+
+    // A macro taken away is turned by nothing.
+    let knob_moved = [modulation::Edit::Target {
+        modulation: RISE,
+        target: TURNED.into(),
+    }
+    .into()];
+    let moved = wired.edited(knob_moved).unwrap();
+    let emptied = moved.edited([macros::Edit::Remove(KNOB).into()]).unwrap();
+    assert!(emptied.modulations().is_empty() && emptied.macros().is_empty());
 }

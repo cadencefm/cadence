@@ -103,15 +103,53 @@ impl Binding {
     }
 }
 
-/// Why a macro did not take a binding, or a slot a macro.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Why a change to a song's macros was not made.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Refused {
     /// The slot holds no macro.
     Empty,
+    /// The slot holds a macro already.
+    Taken,
     /// The macro turns [`MAX_BINDINGS`] targets already.
     Full,
     /// Another macro turns the target. One knob turns a target.
     Turned { target: Target, by: MacroSlot },
+    /// The macro does not turn the target it was to let go.
+    NotBound(Target),
+    /// A place to turn the macro to that lies off its dial.
+    Value(Refusal),
+}
+
+/// One change to a song's macros.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// Puts a macro in an empty slot.
+    Add {
+        slot: MacroSlot,
+        held: Macro,
+    },
+    /// Empties a slot.
+    Remove(MacroSlot),
+    Rename {
+        slot: MacroSlot,
+        name: MacroName,
+    },
+    /// Binds a target to the macro in a slot, in place of the binding the target
+    /// already has there.
+    Bind {
+        slot: MacroSlot,
+        binding: Binding,
+    },
+    /// Has the macro in a slot let a target go.
+    Unbind {
+        slot: MacroSlot,
+        target: Target,
+    },
+    /// Turns the macro in a slot to a value [`Macro::VALUE`] accepts.
+    Turn {
+        slot: MacroSlot,
+        value: f32,
+    },
 }
 
 /// A macro: a knob with a name, how far it is turned, and what it turns. No target is
@@ -142,8 +180,13 @@ impl Macro {
         self.value
     }
 
-    /// Turns it to a value [`Macro::VALUE`] accepts.
-    pub fn set_value(&mut self, value: f32) -> Result<(), Refusal> {
+    /// The same macro turned to a value [`Macro::VALUE`] accepts.
+    pub fn turned(mut self, value: f32) -> Result<Self, Refusal> {
+        self.turn(value)?;
+        Ok(self)
+    }
+
+    fn turn(&mut self, value: f32) -> Result<(), Refusal> {
         Self::VALUE.check(value)?;
         self.value = value;
         Ok(())
@@ -172,8 +215,7 @@ impl Macro {
         Ok(())
     }
 
-    /// Lets a target go.
-    pub fn unbind(&mut self, target: Target) -> Option<Binding> {
+    fn unbind(&mut self, target: Target) -> Option<Binding> {
         let at = self
             .bindings
             .iter()
@@ -203,38 +245,65 @@ impl Macros {
         self.slots[slot.index()].as_ref()
     }
 
-    /// A macro, to turn, to rename, or to have let a target go.
-    pub fn get_mut(&mut self, slot: MacroSlot) -> Option<&mut Macro> {
-        self.slots[slot.index()].as_mut()
-    }
-
     /// The macro that turns a target, when one does.
     pub fn turning(&self, target: Target) -> Option<MacroSlot> {
         let mut held = self.iter();
         held.find_map(|(slot, held)| held.binding(target).map(|_| slot))
     }
 
-    /// Binds a target to the macro in a slot, in place of the binding it already has
-    /// there.
-    pub fn bind(&mut self, slot: MacroSlot, binding: Binding) -> Result<(), Refused> {
-        let target = binding.target;
-        if let Some(by) = self.turning(target).filter(|by| *by != slot) {
-            return Err(Refused::Turned { target, by });
-        }
-        self.get_mut(slot).ok_or(Refused::Empty)?.bind(binding)
-    }
-
-    /// Puts a macro in a slot or empties the slot, giving back what was there.
-    pub fn set(&mut self, slot: MacroSlot, held: Option<Macro>) -> Result<Option<Macro>, Refused> {
-        let bound = held.iter().flat_map(|held| &held.bindings);
-        let turned = bound.into_iter().find_map(|binding| {
-            let by = self.turning(binding.target).filter(|by| *by != slot)?;
+    /// What keeps a macro from turning these targets from a slot: another that turns
+    /// one of them.
+    fn turned_elsewhere<'a>(
+        &self,
+        slot: MacroSlot,
+        targets: impl IntoIterator<Item = &'a Binding>,
+    ) -> Result<(), Refused> {
+        let taken = targets.into_iter().find_map(|binding| {
             let target = binding.target;
+            let by = self.turning(target).filter(|by| *by != slot)?;
             Some(Refused::Turned { target, by })
         });
-        match turned {
-            Some(refused) => Err(refused),
-            None => Ok(std::mem::replace(&mut self.slots[slot.index()], held)),
+        taken.map_or(Ok(()), Err)
+    }
+
+    fn held_mut(&mut self, slot: MacroSlot) -> Result<&mut Macro, Refused> {
+        self.slots[slot.index()].as_mut().ok_or(Refused::Empty)
+    }
+
+    /// Makes one change, or refuses it and stays as it was.
+    pub fn apply(&mut self, edit: Edit) -> Result<(), Refused> {
+        match edit {
+            Edit::Add { slot, held } => {
+                if self.get(slot).is_some() {
+                    return Err(Refused::Taken);
+                }
+                self.turned_elsewhere(slot, &held.bindings)?;
+                self.slots[slot.index()] = Some(held);
+            }
+            Edit::Remove(slot) => {
+                self.slots[slot.index()].take().ok_or(Refused::Empty)?;
+            }
+            Edit::Rename { slot, name } => self.held_mut(slot)?.name = name,
+            Edit::Bind { slot, binding } => {
+                self.turned_elsewhere(slot, [&binding])?;
+                self.held_mut(slot)?.bind(binding)?;
+            }
+            Edit::Unbind { slot, target } => {
+                let let_go = self.held_mut(slot)?.unbind(target);
+                let_go.ok_or(Refused::NotBound(target))?;
+            }
+            Edit::Turn { slot, value } => {
+                let held = self.held_mut(slot)?;
+                held.turn(value).map_err(Refused::Value)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Has no macro turn a target.
+    pub(crate) fn forget(&mut self, target: Target) {
+        for held in self.slots.iter_mut().flatten() {
+            held.unbind(target);
         }
     }
 }
@@ -289,14 +358,33 @@ mod tests {
         Binding::new(target, 0.0, 1.0).unwrap()
     }
 
+    fn knob(name: MacroName) -> Macro {
+        Macro::new(name)
+    }
+
+    fn bind(slot: MacroSlot, binding: Binding) -> Edit {
+        Edit::Bind { slot, binding }
+    }
+
     #[test]
     fn a_macro_is_turned_within_its_range() {
-        let mut knob = Macro::new(name!("Sweep"));
-        assert_eq!(knob.value(), 0.0);
-        knob.set_value(0.75).unwrap();
-        assert!(knob.set_value(1.5).is_err());
-        assert!(knob.set_value(f32::NAN).is_err());
-        assert_eq!(knob.value(), 0.75);
+        let [first, second, ..] = MacroSlot::ALL;
+        let mut macros = Macros::default();
+        let held = knob(name!("Sweep")).turned(0.25).unwrap();
+        assert!(knob(name!("Sweep")).turned(1.5).is_err());
+        assert_eq!(macros.apply(Edit::Add { slot: first, held }), Ok(()));
+        assert_eq!(macros.get(first).map(Macro::value), Some(0.25));
+        let turn = |value| Edit::Turn { slot: first, value };
+        assert_eq!(macros.apply(turn(0.75)), Ok(()));
+        for off in [1.5, -0.1, f32::NAN] {
+            assert!(matches!(macros.apply(turn(off)), Err(Refused::Value(_))));
+        }
+        assert_eq!(macros.get(first).map(Macro::value), Some(0.75));
+        let elsewhere = Edit::Turn {
+            slot: second,
+            value: 0.5,
+        };
+        assert_eq!(macros.apply(elsewhere), Err(Refused::Empty));
     }
 
     #[test]
@@ -304,69 +392,89 @@ mod tests {
         let [first, second, third, ..] = MacroSlot::ALL;
         let mut macros = Macros::default();
         assert!(macros.is_empty());
-        assert_eq!(macros.bind(first, sweep(TEMPO)), Err(Refused::Empty));
+        assert_eq!(macros.apply(bind(first, sweep(TEMPO))), Err(Refused::Empty));
+        let add = |slot, name| Edit::Add {
+            slot,
+            held: knob(name),
+        };
+        assert_eq!(macros.apply(add(first, name!("Sweep"))), Ok(()));
+        assert_eq!(macros.apply(add(second, name!("Filter"))), Ok(()));
         assert_eq!(
-            macros.set(first, Some(Macro::new(name!("Sweep")))),
-            Ok(None)
-        );
-        assert_eq!(
-            macros.set(second, Some(Macro::new(name!("Filter")))),
-            Ok(None)
+            macros.apply(add(first, name!("Again"))),
+            Err(Refused::Taken)
         );
 
-        macros.bind(first, sweep(TEMPO)).unwrap();
-        macros.bind(first, sweep(FEEL)).unwrap();
-        macros
-            .bind(first, Binding::new(TEMPO, 1.0, 0.0).unwrap())
-            .unwrap();
-        let knob = macros.get(first).unwrap();
-        assert_eq!(knob.bindings().len(), 2);
-        assert!(knob.binding(TEMPO).unwrap().is_inverted());
+        macros.apply(bind(first, sweep(TEMPO))).unwrap();
+        macros.apply(bind(first, sweep(FEEL))).unwrap();
+        let down = Binding::new(TEMPO, 1.0, 0.0).unwrap();
+        macros.apply(bind(first, down)).unwrap();
+        let held = macros.get(first).unwrap();
+        assert_eq!(held.bindings().len(), 2);
+        assert!(held.binding(TEMPO).unwrap().is_inverted());
         assert_eq!(macros.turning(TEMPO), Some(first));
         let turned = Refused::Turned {
             target: TEMPO,
             by: first,
         };
-        assert_eq!(macros.bind(second, sweep(TEMPO)), Err(turned));
+        assert_eq!(macros.apply(bind(second, sweep(TEMPO))), Err(turned));
 
-        // A macro lets a target go, and then another may turn it.
-        let knob = macros.get_mut(first).unwrap();
-        assert_eq!(knob.unbind(TEMPO).map(|binding| binding.from()), Some(1.0));
-        assert_eq!(knob.unbind(TEMPO), None);
-        macros.bind(second, sweep(TEMPO)).unwrap();
+        // A target let go may be turned by another macro, and is let go once.
+        let let_go = |slot| Edit::Unbind {
+            slot,
+            target: TEMPO,
+        };
+        assert_eq!(macros.apply(let_go(first)), Ok(()));
+        assert_eq!(macros.apply(let_go(first)), Err(Refused::NotBound(TEMPO)));
+        assert_eq!(macros.apply(let_go(third)), Err(Refused::Empty));
+        macros.apply(bind(second, sweep(TEMPO))).unwrap();
+        assert_eq!(macros.turning(TEMPO), Some(second));
 
-        // A macro put back in a slot brings its bindings, unless another now has one.
-        let taken = macros.set(second, None).unwrap().unwrap();
+        // A macro that comes with what it turns is held to the same rule.
+        let taken = macros.get(second).unwrap().clone();
+        assert_eq!(macros.apply(Edit::Remove(second)), Ok(()));
+        assert_eq!(macros.apply(Edit::Remove(second)), Err(Refused::Empty));
         assert_eq!(macros.turning(TEMPO), None);
-        macros.bind(first, sweep(TEMPO)).unwrap();
-        assert_eq!(macros.set(third, Some(taken.clone())), Err(turned));
-        assert_eq!(
-            macros.set(first, Some(taken)).map(|was| was.is_some()),
-            Ok(true)
-        );
-        let held: Vec<_> = macros
-            .iter()
-            .map(|(slot, held)| (slot.number(), held.value()))
-            .collect();
-        assert_eq!(held, [(1, 0.0)]);
+        macros.apply(bind(first, sweep(TEMPO))).unwrap();
+        let before = macros.clone();
+        let third_too = Edit::Add {
+            slot: third,
+            held: taken,
+        };
+        assert_eq!(macros.apply(third_too), Err(turned));
+        assert_eq!(macros, before);
+
+        let rename = |slot| Edit::Rename {
+            slot,
+            name: name!("Rise"),
+        };
+        assert_eq!(macros.apply(rename(first)), Ok(()));
+        assert_eq!(macros.apply(rename(third)), Err(Refused::Empty));
+        assert_eq!(macros.get(first).unwrap().name.as_str(), "Rise");
+        macros.forget(FEEL);
+        macros.forget(TEMPO);
+        assert!(macros.get(first).unwrap().bindings().is_empty());
     }
 
     #[test]
-    fn a_macro_turns_so_many_targets_and_no_more() {
-        use crate::material::transform::NodeParam;
-        use cadence_id::NodeId;
-        let setting = |node: u64| {
-            let node = NodeId::new(node).unwrap();
-            let param = NodeParam::Transpose;
-            sweep(Address::Node { node, param }.into())
-        };
+    fn a_macro_turns_only_so_many_targets() {
         let slot = MacroSlot::ALL[0];
+        let setting = |node: u64| {
+            let target = Target::Param(Address::Node {
+                node: cadence_id::NodeId::new(node).unwrap(),
+                param: crate::material::transform::NodeParam::Transpose,
+            });
+            sweep(target)
+        };
         let mut macros = Macros::default();
-        macros.set(slot, Some(Macro::new(name!("Wide")))).unwrap();
+        let wide = Edit::Add {
+            slot,
+            held: knob(name!("Wide")),
+        };
+        macros.apply(wide).unwrap();
         for node in 1..=MAX_BINDINGS as u64 {
-            macros.bind(slot, setting(node)).unwrap();
+            macros.apply(bind(slot, setting(node))).unwrap();
         }
-        assert_eq!(macros.bind(slot, setting(99)), Err(Refused::Full));
-        assert_eq!(macros.bind(slot, setting(1)), Ok(()));
+        assert_eq!(macros.apply(bind(slot, setting(99))), Err(Refused::Full));
+        assert_eq!(macros.apply(bind(slot, setting(1))), Ok(()));
     }
 }

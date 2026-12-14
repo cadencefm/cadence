@@ -9,84 +9,21 @@
 
 use crate::address::{Address, Target, Undrivable};
 use crate::arrangement::context::ConductorParam;
-use crate::arrangement::section::Pins;
 use crate::arrangement::{self, Arrangement, Part, SheetRef};
-use crate::groove_bank::GrooveBankRef;
-use crate::macros::{MacroSlot, Macros};
+use crate::macros::{self, MacroSlot, Macros};
 use crate::material::kind::{Kind, ValueUnit};
+use crate::material::node;
 use crate::material::nodes::{self, Mistyped, Nodes};
-use crate::measures;
-use crate::modulation::Modulations;
-use crate::timing::{Boundary, LiveTiming, MAX_BOUNDARY_BARS, MAX_LATE_TOLERANCE};
+use crate::modulation::{self, Modulations};
+use crate::song::{self, Song, SongName};
+use crate::timing::{Boundary, MAX_BOUNDARY_BARS, MAX_LATE_TOLERANCE};
 use cadence_id::{EffectId, InstanceId, ItemId, LaneId, ModulationId, NodeId, RackId};
 use cadence_music::bars::{BarMap, Stretch};
-use cadence_music::key::Key;
-use cadence_music::tempo::{BarCount, Bpm};
-use cadence_music::time::{EndRule, TimeSignature};
-use cadence_notation::name::Name;
-use cadence_notation::spec::Refusal;
-use cadence_sound::mixer::{EffectKind, Mixer, Strip};
+use cadence_music::time::TimeSignature;
+use cadence_sound::instrument;
+use cadence_sound::mixer::{self, Mixer};
 use cadence_sound::param::ParamError;
-
-pub type SongName = Name<120>;
-
-/// What holds for a whole song, wherever a section does not set it otherwise.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Song {
-    pub title: SongName,
-    pub key: Key,
-    pub tempo: Bpm,
-    pub time_signature: TimeSignature,
-    /// How long the song is.
-    pub bars: BarCount,
-    /// The degree curve degree notes follow.
-    pub harmony: Option<NodeId>,
-    /// The swing every lane plays with.
-    pub feel: Option<f32>,
-    /// What playback does at the song's end.
-    pub end: EndRule,
-    pub timing: LiveTiming,
-    /// The groove bank its filters follow.
-    pub groove_bank: Option<GrooveBankRef>,
-}
-
-impl Song {
-    /// A song with a title and nothing else decided: D minor, common time, sixteen
-    /// bars, and a clock that keeps running past the end.
-    pub fn titled(title: SongName) -> Self {
-        let d_minor = Key::new(62, vec![0, 2, 3, 5, 7, 8, 10]);
-        Self {
-            title,
-            key: d_minor.expect("D natural minor is a key"),
-            tempo: Bpm::clamped(f64::from(measures::SONG_TEMPO)),
-            time_signature: TimeSignature::COMMON,
-            bars: BarCount::default(),
-            harmony: None,
-            feel: None,
-            end: EndRule::Continue,
-            timing: LiveTiming::default(),
-            groove_bank: None,
-        }
-    }
-
-    /// The song's tempo, or its feel when it has one.
-    pub fn param(&self, param: ConductorParam) -> Option<f32> {
-        match param {
-            ConductorParam::Tempo => Some(self.tempo.as_f32()),
-            ConductorParam::Feel => self.feel,
-        }
-    }
-
-    /// Sets the song's tempo or feel to a value its specification accepts.
-    pub fn set_param(&mut self, param: ConductorParam, value: f32) -> Result<(), Refusal> {
-        param.spec().check(value)?;
-        match param {
-            ConductorParam::Tempo => self.tempo = Bpm::clamped(f64::from(value)),
-            ConductorParam::Feel => self.feel = Some(value),
-        }
-        Ok(())
-    }
-}
+use std::collections::HashSet;
 
 /// What plays a node that must yield notes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,24 +42,109 @@ pub enum Driver {
     Pins(SheetRef),
 }
 
-/// Why a parameter cannot be left unset.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unsettable {
-    /// Nothing in the project has this address.
-    Absent,
-    /// The parameter always has a value: nothing lies under it to follow.
-    AlwaysSet,
+/// One change to a project: a change to one of its parts.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    Song(song::Edit),
+    Nodes(nodes::Edit),
+    Mixer(mixer::Edit),
+    Arrangement(arrangement::Edit),
+    Modulations(modulation::Edit),
+    Macros(macros::Edit),
 }
 
-/// Why a draft is not a project.
+impl Edit {
+    /// The change that sets the parameter at `address` to a value.
+    pub fn set(address: Address, value: f32) -> Self {
+        match address {
+            Address::Instrument { rack, param } => {
+                let edit = instrument::Edit::Set { param, value };
+                Self::Mixer(mixer::Edit::Instrument { rack, edit })
+            }
+            Address::Mixer(param) => Self::Mixer(mixer::Edit::Set { param, value }),
+            Address::Node { node, param } => {
+                let edit = node::Edit::Set { param, value };
+                Self::Nodes(nodes::Edit::Node { node, edit })
+            }
+            Address::Arrangement(param) => {
+                let value = Some(value);
+                Self::Arrangement(arrangement::Edit::Set { param, value })
+            }
+            Address::Song(ConductorParam::Tempo) => Self::Song(song::Edit::Tempo(value)),
+            Address::Song(ConductorParam::Feel) => Self::Song(song::Edit::Feel(Some(value))),
+            Address::Macro(slot) => Self::Macros(macros::Edit::Turn { slot, value }),
+        }
+    }
+
+    /// The change that leaves the parameter at `address` unset, to follow what lies
+    /// under it. None for a parameter that always has a value.
+    pub fn unset(address: Address) -> Option<Self> {
+        match address {
+            Address::Arrangement(param) => {
+                let value = None;
+                Some(Self::Arrangement(arrangement::Edit::Set { param, value }))
+            }
+            Address::Song(ConductorParam::Feel) => Some(Self::Song(song::Edit::Feel(None))),
+            Address::Song(ConductorParam::Tempo)
+            | Address::Instrument { .. }
+            | Address::Mixer(_)
+            | Address::Node { .. }
+            | Address::Macro(_) => None,
+        }
+    }
+}
+
+impl From<song::Edit> for Edit {
+    fn from(edit: song::Edit) -> Self {
+        Self::Song(edit)
+    }
+}
+
+impl From<nodes::Edit> for Edit {
+    fn from(edit: nodes::Edit) -> Self {
+        Self::Nodes(edit)
+    }
+}
+
+impl From<mixer::Edit> for Edit {
+    fn from(edit: mixer::Edit) -> Self {
+        Self::Mixer(edit)
+    }
+}
+
+impl From<arrangement::Edit> for Edit {
+    fn from(edit: arrangement::Edit) -> Self {
+        Self::Arrangement(edit)
+    }
+}
+
+impl From<modulation::Edit> for Edit {
+    fn from(edit: modulation::Edit) -> Self {
+        Self::Modulations(edit)
+    }
+}
+
+impl From<macros::Edit> for Edit {
+    fn from(edit: macros::Edit) -> Self {
+        Self::Macros(edit)
+    }
+}
+
+/// Why a change to a project was not made, or a draft is not a project.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Refused {
-    /// The nodes do not make a graph.
+    /// A change the song's own settings refused, or a tempo or feel they may not have.
+    Song(song::Refused),
+    /// A change the nodes refused, or nodes that do not make a graph.
     Nodes(nodes::Refused),
-    /// The arrangement is not whole in itself.
+    /// A change the mixer refused.
+    Mixer(mixer::Refused),
+    /// A change the arrangement refused, or an arrangement not whole in itself.
     Arrangement(arrangement::Refused),
-    /// A feel the song's specification refuses.
-    Feel(Refusal),
+    /// A change the modulations refused.
+    Modulations(modulation::Refused),
+    /// A change the macros refused.
+    Macros(macros::Refused),
     /// A launch that waits for no bars or more than [`MAX_BOUNDARY_BARS`], or a late
     /// tolerance past [`MAX_LATE_TOLERANCE`].
     Timing,
@@ -177,6 +199,30 @@ impl From<nodes::Refused> for Refused {
 impl From<arrangement::Refused> for Refused {
     fn from(refused: arrangement::Refused) -> Self {
         Self::Arrangement(refused)
+    }
+}
+
+impl From<song::Refused> for Refused {
+    fn from(refused: song::Refused) -> Self {
+        Self::Song(refused)
+    }
+}
+
+impl From<mixer::Refused> for Refused {
+    fn from(refused: mixer::Refused) -> Self {
+        Self::Mixer(refused)
+    }
+}
+
+impl From<modulation::Refused> for Refused {
+    fn from(refused: modulation::Refused) -> Self {
+        Self::Modulations(refused)
+    }
+}
+
+impl From<macros::Refused> for Refused {
+    fn from(refused: macros::Refused) -> Self {
+        Self::Macros(refused)
     }
 }
 
@@ -287,6 +333,16 @@ impl Project {
         }
     }
 
+    /// The project these changes leave, made in order: each is made, and what they
+    /// leave is whole.
+    pub fn edited(&self, edits: impl IntoIterator<Item = Edit>) -> Result<Self, Refused> {
+        let mut draft = self.draft();
+        for edit in edits {
+            draft.apply(edit)?;
+        }
+        draft.finish()
+    }
+
     /// The meter an instance is in, when it or its section sets one.
     fn meter_of(&self, instance: InstanceId) -> Option<TimeSignature> {
         let instance = self.arrangement.instance(instance)?;
@@ -328,11 +384,11 @@ impl Project {
             mixer,
             arrangement,
             modulations,
-            macros,
+            macros: _,
         } = self;
         let parts = self.parts();
-        if let Some(Err(refusal)) = song.feel.map(|feel| measures::SWING.check(feel)) {
-            return Some(Refused::Feel(refusal));
+        if let Some(refused) = song.refused() {
+            return Some(Refused::Song(refused));
         }
         let bars_fit = match song.timing.launch {
             Boundary::Bars { count } => (1..=MAX_BOUNDARY_BARS).contains(&count),
@@ -397,7 +453,6 @@ impl Project {
             let stood_in = |node| section.stand_ins.get(node);
             if let Some(refused) = harmony(at, section.conductor.harmony)
                 .or_else(|| self.stand_ins(at, section.stand_ins.iter(), stood_in))
-                .or_else(|| parts.pins(at, &section.pins))
             {
                 return Some(refused);
             }
@@ -417,7 +472,6 @@ impl Project {
             };
             if let Some(refused) = harmony(at, instance.conductor.harmony)
                 .or_else(|| self.stand_ins(at, instance.stand_ins.iter(), stood_in))
-                .or_else(|| parts.pins(at, &instance.pins))
             {
                 return Some(refused);
             }
@@ -430,50 +484,45 @@ impl Project {
             return Some(Refused::PastEnd(Part::Item(item.id())));
         }
 
-        let lane = |lane: LaneId| {
-            arrangement
-                .lane(lane)
-                .is_none()
-                .then_some(Refused::NoLane(lane))
-        };
-        if let Some(refused) = mixer
-            .ducks()
-            .iter()
-            .find_map(|duck| lane(duck.source_lane()))
-        {
-            return Some(refused);
+        let gone = |lane: LaneId| arrangement.lane(lane).is_none();
+        if let Some(lane) = mixer.lanes().find(|lane| gone(*lane)) {
+            return Some(Refused::NoLane(lane));
         }
-        let strips = mixer.racks().iter().map(|rack| rack.strip());
-        for strip in std::iter::once(mixer.master()).chain(strips) {
-            let triggers = strip.modulators().iter().filter_map(|m| m.trigger_lane());
-            if let Some(refused) = triggers
-                .into_iter()
-                .find_map(lane)
-                .or_else(|| self.followed(strip))
-            {
-                return Some(refused);
+        for (effect, node) in mixer.followed() {
+            match kind(node) {
+                Err(refused) => return Some(refused),
+                Ok(Kind::Values(ValueUnit::Degrees)) => {
+                    return Some(Refused::FilterFollows { effect, node });
+                }
+                Ok(_) => {}
+            }
+        }
+        for modulation in modulations.iter() {
+            match kind(modulation.node) {
+                Err(refused) => return Some(refused),
+                Ok(Kind::Values(ValueUnit::Normalized)) => {}
+                Ok(_) => {
+                    return Some(Refused::NotAShare {
+                        modulation: modulation.id,
+                        node: modulation.node,
+                    });
+                }
             }
         }
 
-        for modulation in modulations.iter() {
-            let by = Driver::Modulation(modulation.id);
-            let refused = match kind(modulation.node) {
-                Err(refused) => Some(refused),
-                Ok(Kind::Values(ValueUnit::Normalized)) => parts.moved(by, modulation.target),
-                Ok(_) => Some(Refused::NotAShare {
-                    modulation: modulation.id,
-                    node: modulation.node,
-                }),
-            };
-            if refused.is_some() {
-                return refused;
-            }
-        }
-        let mut bound = macros.iter().flat_map(|(slot, held)| {
-            let targets = held.bindings().iter().map(|binding| binding.target());
-            targets.map(move |target| (Driver::Macro(slot), target))
+        let mut driven = parts.driven();
+        let undrivable = driven.find_map(|(by, target)| {
+            let why = parts.drivable(target).err()?;
+            Some(Refused::Undrivable { by, target, why })
         });
-        bound.find_map(|(by, target)| parts.moved(by, target))
+        undrivable.or_else(|| {
+            let held = arrangement.pins();
+            let mut held = held.flat_map(|(at, pins)| pins.iter().map(move |pin| (at, pin)));
+            held.find_map(|(at, (address, value))| {
+                let why = parts.check(address, value).err()?;
+                Some(Refused::Pinned { at, address, why })
+            })
+        })
     }
 
     /// What is wrong with the stand-ins of one section or instance: a pair of two
@@ -502,62 +551,67 @@ impl Project {
         let why = self.nodes.resolves_where(stood_in).err()?;
         Some(Refused::StoodIn { at, why })
     }
-
-    /// What is wrong with the nodes a strip's filters follow.
-    fn followed(&self, strip: &Strip) -> Option<Refused> {
-        strip.chain().iter().find_map(|device| {
-            let EffectKind::Filter(filter) = device.kind() else {
-                return None;
-            };
-            let node = filter.env_node_id?;
-            match self.nodes.resolve(node) {
-                Err(_) => Some(Refused::NoNode(node)),
-                Ok(resolved) if resolved.kind == Kind::Values(ValueUnit::Degrees) => {
-                    Some(Refused::FilterFollows {
-                        effect: device.id(),
-                        node,
-                    })
-                }
-                Ok(_) => None,
-            }
-        })
-    }
 }
 
-impl Parts<'_> {
-    /// What keeps something from moving a target.
-    fn moved(&self, by: Driver, target: Target) -> Option<Refused> {
-        let why = self.drivable(target).err()?;
-        Some(Refused::Undrivable { by, target, why })
+impl<'a> Parts<'a> {
+    /// Everything that moves or holds something, with what it moves or holds: each
+    /// modulation with its target, each macro with each target it turns, and each
+    /// section or instance with each parameter it pins.
+    pub fn driven(&self) -> impl Iterator<Item = (Driver, Target)> + 'a {
+        let modulations = self.modulations.iter();
+        let moved = modulations.map(|held| (Driver::Modulation(held.id), held.target));
+        let turned = self.macros.iter().flat_map(|(slot, held)| {
+            let targets = held.bindings().iter().map(|binding| binding.target());
+            targets.map(move |target| (Driver::Macro(slot), target))
+        });
+        let pinned = self.arrangement.pins().flat_map(|(at, pins)| {
+            let held = pins.iter().map(|(address, _)| Target::Param(address));
+            held.map(move |target| (Driver::Pins(at), target))
+        });
+        moved.chain(turned).chain(pinned)
     }
 
-    /// What is wrong with the pins of one section or instance: a parameter that may not
-    /// be held, or a value its specification refuses.
-    fn pins(&self, at: SheetRef, pins: &Pins) -> Option<Refused> {
-        pins.iter().find_map(|(address, value)| {
-            let held = self.moved(Driver::Pins(at), address.into());
-            held.or_else(|| {
-                let why = self.check(address, value).err()?;
-                Some(Refused::Pinned { at, address, why })
-            })
-        })
+    /// Every node read from outside the graph, once for each reading: by the song's own
+    /// settings, the arrangement, a modulation, or an effect of the mixer.
+    pub fn reads(&self) -> impl Iterator<Item = NodeId> + 'a {
+        let followed = self.mixer.followed().map(|(_, node)| node);
+        let moving = self.modulations.iter().map(|held| held.node);
+        let arranged = self.arrangement.reads();
+        self.song
+            .reads()
+            .chain(arranged)
+            .chain(moving)
+            .chain(followed)
     }
 }
 
 /// A project being changed. Its parts need not be whole together until it is finished.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
-    pub song: Song,
-    pub nodes: nodes::Draft,
-    pub mixer: Mixer,
-    pub arrangement: arrangement::Draft,
-    pub modulations: Modulations,
-    pub macros: Macros,
+    song: Song,
+    nodes: nodes::Draft,
+    mixer: Mixer,
+    arrangement: arrangement::Draft,
+    modulations: Modulations,
+    macros: Macros,
 }
 
 impl Draft {
-    /// The project this draft has become, when it is whole.
-    pub fn finish(self) -> Result<Project, Refused> {
+    /// The project this draft has become, when it is whole. A node with no name that
+    /// nothing reads is not kept, and nothing goes on moving its settings.
+    pub fn finish(mut self) -> Result<Project, Refused> {
+        let held = self.held();
+        loop {
+            let outside: HashSet<NodeId> = self.parts().reads().collect();
+            let dropped = self.nodes.drop_unread(&outside);
+            if dropped.is_empty() {
+                break;
+            }
+            for node in dropped {
+                self.arrangement.forget_node(node);
+            }
+        }
+        self.let_go(held);
         Project::new(
             self.song,
             self.nodes.finish()?,
@@ -580,120 +634,73 @@ impl Draft {
         }
     }
 
-    /// Sets the parameter at `address` to a value its specification accepts.
-    pub fn set_param(&mut self, address: Address, value: f32) -> Result<(), ParamError> {
-        match address {
-            Address::Instrument { rack, param } => {
-                let instrument = self.mixer.instrument_mut(rack);
-                instrument
-                    .ok_or(ParamError::Absent)?
-                    .set_param(param, value)?;
+    /// Makes one change, or refuses it and stays as it was. Whatever moved or held
+    /// something the change takes away lets go of it: a modulation stops, a macro
+    /// unbinds, a pin is lifted. What the draft is left as need not be a project: that
+    /// is for [`Draft::finish`] to say.
+    pub fn apply(&mut self, edit: Edit) -> Result<(), Refused> {
+        let held = self.held();
+        self.change(edit)?;
+        self.let_go(held);
+        Ok(())
+    }
+
+    /// One change to one part, with what follows from it in the others.
+    fn change(&mut self, edit: Edit) -> Result<(), Refused> {
+        match edit {
+            Edit::Song(edit) => self.song.apply(edit)?,
+            Edit::Nodes(nodes::Edit::Remove(node)) => {
+                self.nodes.apply(nodes::Edit::Remove(node))?;
+                self.arrangement.forget_node(node);
             }
-            Address::Mixer(param) => self.mixer.set_param(param, value)?,
-            Address::Node { node, param } => match self.nodes.set_param(node, param, value) {
-                Err(nodes::Refused::Param(why)) => return Err(why),
-                Err(_) => return Err(ParamError::Absent),
-                Ok(()) => {}
-            },
-            Address::Arrangement(param) => self.arrangement.set_param(param, Some(value))?,
-            Address::Song(param) => self.song.set_param(param, value)?,
-            Address::Macro(slot) => {
-                let held = self.macros.get_mut(slot).ok_or(ParamError::Absent)?;
-                held.set_value(value)?;
+            Edit::Nodes(nodes::Edit::InsertStage(stage)) => {
+                let (id, after) = (stage.id(), stage.body().main());
+                self.nodes.apply(nodes::Edit::InsertStage(stage))?;
+                // Everything outside the graph that read the input reads the stage.
+                // A node the input stands in for, or that stands in for it, is left.
+                if let Some(after) = after {
+                    self.song.read_instead(after, id);
+                    self.arrangement.read_instead(after, id);
+                    self.modulations.read_instead(after, id);
+                    self.mixer.follow_instead(after, id);
+                }
             }
+            Edit::Nodes(edit) => self.nodes.apply(edit)?,
+            Edit::Mixer(edit) => self.mixer.apply(edit)?,
+            Edit::Arrangement(arrangement::Edit::RemoveLane(lane)) => {
+                self.arrangement
+                    .apply(arrangement::Edit::RemoveLane(lane))?;
+                self.mixer.forget_lane(lane);
+            }
+            Edit::Arrangement(edit) => self.arrangement.apply(edit)?,
+            Edit::Modulations(edit) => self.modulations.apply(edit)?,
+            Edit::Macros(edit) => self.macros.apply(edit)?,
         }
         Ok(())
     }
 
-    /// Leaves the parameter at `address` unset, to follow what lies under it.
-    pub fn unset_param(&mut self, address: Address) -> Result<(), Unsettable> {
-        match address {
-            Address::Arrangement(param) => match self.arrangement.set_param(param, None) {
-                Ok(()) => Ok(()),
-                Err(_) => Err(Unsettable::Absent),
-            },
-            Address::Song(ConductorParam::Feel) => {
-                self.song.feel = None;
-                Ok(())
-            }
-            _ if self.parts().contains(address.into()) => Err(Unsettable::AlwaysSet),
-            _ => Err(Unsettable::Absent),
-        }
-    }
-
-    /// Has nothing move or hold what is no longer there to move: modulations stop,
-    /// macros let go, and pins are lifted. A send taken away is gone as a rack is.
-    pub fn forget_what_is_gone(&mut self) {
+    /// Everything moved or held that may be moved as the draft now stands.
+    fn held(&self) -> Vec<Target> {
         let parts = self.parts();
-        let gone = |target: Target| parts.drivable(target).is_err();
-        let stopped: Vec<_> = {
-            let all = self.modulations.iter();
-            all.filter(|held| gone(held.target))
-                .map(|held| held.id)
-                .collect()
-        };
-        let let_go: Vec<_> = {
-            let bound = self.macros.iter().flat_map(|(slot, held)| {
-                let targets = held.bindings().iter().map(|binding| binding.target());
-                targets.map(move |target| (slot, target))
-            });
-            bound.filter(|(_, target)| gone(*target)).collect()
-        };
-        let lifted = |pins: &Pins| -> Vec<Address> {
-            let held = pins.iter().map(|(address, _)| address);
-            held.filter(|address| gone((*address).into())).collect()
-        };
-        let sections: Vec<_> = {
-            let all = self.arrangement.sections().iter();
-            all.map(|section| (section.id, lifted(&section.pins)))
-                .collect()
-        };
-        let instances: Vec<_> = {
-            let all = self.arrangement.instances().iter();
-            all.map(|instance| (instance.id, lifted(&instance.pins)))
-                .collect()
-        };
-
-        for id in stopped {
-            self.modulations.remove(id);
-        }
-        for (slot, target) in let_go {
-            if let Some(held) = self.macros.get_mut(slot) {
-                held.unbind(target);
-            }
-        }
-        for (id, addresses) in sections {
-            if let Some(section) = self.arrangement.section_mut(id) {
-                addresses
-                    .into_iter()
-                    .for_each(|address| section.pins.set(address, None));
-            }
-        }
-        for (id, addresses) in instances {
-            if let Some(instance) = self.arrangement.instance_mut(id) {
-                addresses
-                    .into_iter()
-                    .for_each(|address| instance.pins.set(address, None));
-            }
-        }
+        let driven = parts.driven().map(|(_, target)| target);
+        driven
+            .filter(|target| parts.drivable(*target).is_ok())
+            .collect()
     }
 
-    /// Takes a lane away, with everything written for it, everything in the mixer that
-    /// followed it, and everything that moved or held what was its.
-    pub fn remove_lane(&mut self, lane: LaneId) -> Result<arrangement::lane::Lane, Refused> {
-        let removed = self.arrangement.remove_lane(lane)?;
-        self.mixer.forget_lane(lane);
-        self.forget_what_is_gone();
-        Ok(removed)
-    }
-
-    /// Takes a node away, has it stood in for nowhere, and has nothing move or hold its
-    /// settings. What still reads or plays it keeps the draft from finishing.
-    pub fn remove_node(&mut self, node: NodeId) -> Result<crate::material::node::Node, Refused> {
-        let removed = self.nodes.remove(node)?;
-        self.arrangement.forget_node(node);
-        self.forget_what_is_gone();
-        Ok(removed)
+    /// Has nothing move or hold those of `held` that are no longer there to move.
+    /// Something put on what was never there is left, to keep the draft from finishing.
+    fn let_go(&mut self, held: Vec<Target>) {
+        let parts = self.parts();
+        let gone = held
+            .into_iter()
+            .filter(|target| parts.drivable(*target).is_err());
+        let gone: Vec<_> = gone.collect();
+        for target in gone {
+            self.modulations.forget(target);
+            self.macros.forget(target);
+            self.arrangement.forget_pinned(target);
+        }
     }
 }
 

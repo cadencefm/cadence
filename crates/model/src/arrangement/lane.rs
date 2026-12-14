@@ -42,6 +42,23 @@ pub struct Lane {
     pub launch: Vec<Launch>,
 }
 
+/// One change to a lane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Edit {
+    Rename(LaneName),
+    /// Has it play into another rack.
+    Rack(RackId),
+    /// Adds a launch slot after the others, or changes how the slot the lane has for
+    /// the node is read.
+    Launch(Launch),
+    /// Takes the launch slot for a node away.
+    Unlaunch(NodeId),
+}
+
+/// A lane asked to give up a launch slot it does not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotLaunched(pub NodeId);
+
 impl Lane {
     /// A lane that sets nothing and has no launch slots.
     pub fn new(id: LaneId, name: LaneName, rack: RackId) -> Self {
@@ -52,5 +69,25 @@ impl Lane {
             voice: VoiceContext::default(),
             launch: Vec::new(),
         }
+    }
+
+    /// Makes one change, or refuses it and stays as it was.
+    pub fn apply(&mut self, edit: Edit) -> Result<(), NotLaunched> {
+        match edit {
+            Edit::Rename(name) => self.name = name,
+            Edit::Rack(rack) => self.rack = rack,
+            Edit::Launch(launch) => {
+                let held = self.launch.iter_mut().find(|held| held.node == launch.node);
+                match held {
+                    Some(held) => *held = launch,
+                    None => self.launch.push(launch),
+                }
+            }
+            Edit::Unlaunch(node) => {
+                let at = self.launch.iter().position(|held| held.node == node);
+                self.launch.remove(at.ok_or(NotLaunched(node))?);
+            }
+        }
+        Ok(())
     }
 }

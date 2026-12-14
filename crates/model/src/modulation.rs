@@ -19,14 +19,41 @@ pub struct Modulation {
     pub node: NodeId,
 }
 
-/// Why a modulation was not put among a song's.
+/// Why a change to a song's modulations was not made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
     /// There are [`MAX_MODULATIONS`] already.
     Full,
+    /// Two modulations with one identity.
+    Twice(ModulationId),
+    /// No such modulation.
+    Absent(ModulationId),
     /// Another modulation moves the target. Two curves for one target are combined in
     /// the graph, into one node.
     Moved { by: ModulationId },
+}
+
+/// One change to a song's modulations.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// Adds a modulation after the others.
+    Add(Modulation),
+    /// Takes a modulation away.
+    Remove(ModulationId),
+    Rename {
+        modulation: ModulationId,
+        name: ModulationName,
+    },
+    /// Has a modulation move another target.
+    Target {
+        modulation: ModulationId,
+        target: Target,
+    },
+    /// Has a modulation follow another node.
+    Node {
+        modulation: ModulationId,
+        node: NodeId,
+    },
 }
 
 /// The modulations of a song. No two share an identity, and no target is moved by two.
@@ -63,24 +90,53 @@ impl Modulations {
         ModulationId::after(self.held.iter().map(|held| held.id))
     }
 
-    /// Adds a modulation, or puts it in place of the one with its identity.
-    pub fn put(&mut self, modulation: Modulation) -> Result<(), Refused> {
-        let other = self.moving(modulation.target);
-        if let Some(other) = other.filter(|other| other.id != modulation.id) {
-            return Err(Refused::Moved { by: other.id });
-        }
-        match self.held.iter().position(|held| held.id == modulation.id) {
-            Some(at) => self.held[at] = modulation,
-            None if self.held.len() >= MAX_MODULATIONS => return Err(Refused::Full),
-            None => self.held.push(modulation),
+    /// What keeps a modulation from moving a target: another that moves it.
+    fn moved_by_another(&self, id: ModulationId, target: Target) -> Result<(), Refused> {
+        let other = self.moving(target).filter(|other| other.id != id);
+        other.map_or(Ok(()), |other| Err(Refused::Moved { by: other.id }))
+    }
+
+    fn held_mut(&mut self, id: ModulationId) -> Result<&mut Modulation, Refused> {
+        let mut held = self.held.iter_mut();
+        held.find(|held| held.id == id).ok_or(Refused::Absent(id))
+    }
+
+    /// Makes one change, or refuses it and stays as it was.
+    pub fn apply(&mut self, edit: Edit) -> Result<(), Refused> {
+        match edit {
+            Edit::Add(modulation) => {
+                if self.get(modulation.id).is_some() {
+                    return Err(Refused::Twice(modulation.id));
+                }
+                if self.held.len() >= MAX_MODULATIONS {
+                    return Err(Refused::Full);
+                }
+                self.moved_by_another(modulation.id, modulation.target)?;
+                self.held.push(modulation);
+            }
+            Edit::Remove(id) => {
+                let at = self.held.iter().position(|held| held.id == id);
+                self.held.remove(at.ok_or(Refused::Absent(id))?);
+            }
+            Edit::Rename { modulation, name } => self.held_mut(modulation)?.name = name,
+            Edit::Target { modulation, target } => {
+                self.moved_by_another(modulation, target)?;
+                self.held_mut(modulation)?.target = target;
+            }
+            Edit::Node { modulation, node } => self.held_mut(modulation)?.node = node,
         }
         Ok(())
     }
 
-    /// Takes a modulation away.
-    pub fn remove(&mut self, id: ModulationId) -> Option<Modulation> {
-        let at = self.held.iter().position(|held| held.id == id)?;
-        Some(self.held.remove(at))
+    /// Has nothing move a target.
+    pub(crate) fn forget(&mut self, target: Target) {
+        self.held.retain(|held| held.target != target);
+    }
+
+    /// Follows `to` wherever a modulation followed `from`.
+    pub(crate) fn read_instead(&mut self, from: NodeId, to: NodeId) {
+        let following = self.held.iter_mut().filter(|held| held.node == from);
+        following.for_each(|held| held.node = to);
     }
 }
 
@@ -103,27 +159,59 @@ mod tests {
 
     #[test]
     fn no_target_is_moved_by_two_modulations() {
+        let (first, second) = (id!(ModulationId(1)), id!(ModulationId(2)));
+        let (tempo, feel) = (ConductorParam::Tempo, ConductorParam::Feel);
         let mut modulations = Modulations::default();
-        modulations.put(moving(1, ConductorParam::Tempo)).unwrap();
-        let first = id!(ModulationId(1));
+        modulations.apply(Edit::Add(moving(1, tempo))).unwrap();
         assert_eq!(
-            modulations.put(moving(2, ConductorParam::Tempo)),
+            modulations.apply(Edit::Add(moving(2, tempo))),
             Err(Refused::Moved { by: first })
         );
-        modulations.put(moving(2, ConductorParam::Feel)).unwrap();
+        assert_eq!(
+            modulations.apply(Edit::Add(moving(1, feel))),
+            Err(Refused::Twice(first))
+        );
+        modulations.apply(Edit::Add(moving(2, feel))).unwrap();
+
         // One that is already here may be given another target, but not a taken one.
+        let target = |modulation, param| Edit::Target {
+            modulation,
+            target: Address::Song(param).into(),
+        };
         assert_eq!(
-            modulations.put(moving(2, ConductorParam::Tempo)),
+            modulations.apply(target(second, tempo)),
             Err(Refused::Moved { by: first })
         );
-        modulations.put(moving(1, ConductorParam::Tempo)).unwrap();
+        assert_eq!(modulations.apply(target(first, tempo)), Ok(()));
         assert_eq!(modulations.len(), 2);
         assert_eq!(modulations.next_id(), ModulationId::new(3));
-        let tempo = Address::Song(ConductorParam::Tempo).into();
-        assert_eq!(modulations.moving(tempo).map(|held| held.id), Some(first));
-        assert_eq!(modulations.remove(first).map(|held| held.id), Some(first));
-        assert_eq!(modulations.moving(tempo), None);
-        assert_eq!(modulations.remove(first), None);
+        let moved = Address::Song(tempo).into();
+        assert_eq!(modulations.moving(moved).map(|held| held.id), Some(first));
+
+        let other = id!(NodeId(2));
+        let follow = Edit::Node {
+            modulation: second,
+            node: other,
+        };
+        let rename = Edit::Rename {
+            modulation: second,
+            name: name!("Fall"),
+        };
+        assert_eq!(modulations.apply(follow), Ok(()));
+        assert_eq!(modulations.apply(rename), Ok(()));
+        let held = modulations.get(second).unwrap();
+        assert_eq!((held.node, held.name.as_str()), (other, "Fall"));
+        modulations.read_instead(other, id!(NodeId(3)));
+        assert_eq!(modulations.get(second).unwrap().node, id!(NodeId(3)));
+        assert_eq!(modulations.get(first).unwrap().node, id!(NodeId(1)));
+
+        assert_eq!(modulations.apply(Edit::Remove(first)), Ok(()));
+        assert_eq!(modulations.moving(moved), None);
+        let gone = Err(Refused::Absent(first));
+        assert_eq!(modulations.apply(Edit::Remove(first)), gone);
+        assert_eq!(modulations.apply(target(first, tempo)), gone);
+        modulations.forget(Address::Song(feel).into());
+        assert!(modulations.is_empty());
     }
 
     #[test]
@@ -135,12 +223,11 @@ mod tests {
                 node: NodeId::new(id).unwrap(),
                 param: crate::material::transform::NodeParam::Transpose,
             });
-            modulations.put(one).unwrap();
+            modulations.apply(Edit::Add(one)).unwrap();
         }
         assert_eq!(
-            modulations.put(moving(999, ConductorParam::Feel)),
+            modulations.apply(Edit::Add(moving(999, ConductorParam::Feel))),
             Err(Refused::Full)
         );
-        assert!(modulations.put(moving(1, ConductorParam::Feel)).is_ok());
     }
 }

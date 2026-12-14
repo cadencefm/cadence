@@ -664,6 +664,19 @@ impl StepChange {
     pub fn is_rest(&self) -> bool {
         self.events.is_empty()
     }
+
+    /// Writes what one step is replaced by into changes kept in step order, in place
+    /// of what was written for that step; with `None` the step is left as it is. Each
+    /// note is written at that step, whatever step it carries.
+    pub fn write(changes: &mut Vec<Self>, step: u32, events: Option<Vec<NoteEvent>>) {
+        changes.retain(|change| change.step != step);
+        let Some(mut events) = events else {
+            return;
+        };
+        events.iter_mut().for_each(|event| event.step = step);
+        let at = changes.partition_point(|change| change.step < step);
+        changes.insert(at, Self { step, events });
+    }
 }
 
 /// Bjorklund / Bresenham Euclidean rhythm predicate: true when `step` carries a pulse.

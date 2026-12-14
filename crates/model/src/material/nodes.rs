@@ -5,10 +5,8 @@
 //! [`Draft::finish`] it: the only way back to `Nodes`.
 
 use super::kind::{Kind, Need, Side};
-use super::node::{Body, Malformed, Node, NodeName};
-use super::transform::NodeParam;
+use super::node::{self, Body, Node, NodeName};
 use cadence_id::NodeId;
-use cadence_sound::param::ParamError;
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 
@@ -66,10 +64,10 @@ pub enum Refused {
     Absent(NodeId),
     /// A node is read by another and is not there.
     Read { node: NodeId, by: NodeId },
-    /// The node's own definition would be malformed.
-    Malformed(Malformed),
-    /// The node has no such setting, or the setting refuses the value.
-    Param(ParamError),
+    /// A node offered as a stage that reads nothing to come after.
+    NotAStage(NodeId),
+    /// A change one node refused.
+    Node { node: NodeId, why: node::Refused },
     /// The graph would not resolve.
     Mistyped(Mistyped),
 }
@@ -80,16 +78,24 @@ impl From<Mistyped> for Refused {
     }
 }
 
-impl From<Malformed> for Refused {
-    fn from(malformed: Malformed) -> Self {
-        Self::Malformed(malformed)
-    }
-}
-
-impl From<ParamError> for Refused {
-    fn from(error: ParamError) -> Self {
-        Self::Param(error)
-    }
+/// One change to the nodes of a song.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// Adds a node.
+    Add(Node),
+    /// Adds a node as a stage after its main input: every node that read the input
+    /// reads the stage, and the stage reads the input.
+    InsertStage(Node),
+    /// Adds a copy of a node as it now is, under another identity and name.
+    Fork {
+        of: NodeId,
+        id: NodeId,
+        name: Option<NodeName>,
+    },
+    /// Takes a node away.
+    Remove(NodeId),
+    /// Changes one node.
+    Node { node: NodeId, edit: node::Edit },
 }
 
 /// The nodes of a graph or of a draft of one, to read.
@@ -353,58 +359,87 @@ impl Draft {
         }
     }
 
-    /// Adds a node, or puts it in place of the one with its identity.
-    pub fn put(&mut self, node: Node) {
-        let nodes = &mut self.0.nodes;
-        match nodes.iter().position(|held| held.id() == node.id()) {
-            Some(at) => nodes[at] = node,
-            None => nodes.push(node),
+    /// Makes one change, or refuses it and stays as it was. What it leaves need not be
+    /// a graph: that is for [`Draft::finish`] to say.
+    pub fn apply(&mut self, edit: Edit) -> Result<(), Refused> {
+        match edit {
+            Edit::Add(node) => self.add(node),
+            Edit::InsertStage(stage) => {
+                let id = stage.id();
+                let after = stage.body().main().ok_or(Refused::NotAStage(id))?;
+                if !self.contains(after) {
+                    return Err(Refused::Absent(after));
+                }
+                if self.contains(id) {
+                    return Err(Refused::Twice(id));
+                }
+                // The stage is not among them yet, so it goes on reading its input.
+                let readers = self.0.nodes.iter_mut();
+                readers.for_each(|held| held.read_instead(after, id));
+                self.0.nodes.push(stage);
+                Ok(())
+            }
+            Edit::Fork { of, id, name } => {
+                let copy = self.get(of).ok_or(Refused::Absent(of))?.copy_as(id, name);
+                self.add(copy)
+            }
+            Edit::Remove(id) => self.take(id).map(drop),
+            Edit::Node { node, edit } => {
+                let held = self.0.nodes.iter_mut().find(|held| held.id() == node);
+                let held = held.ok_or(Refused::Absent(node))?;
+                held.apply(edit).map_err(|why| Refused::Node { node, why })
+            }
         }
     }
 
-    /// Takes a node away.
-    pub fn remove(&mut self, id: NodeId) -> Result<Node, Refused> {
+    fn add(&mut self, node: Node) -> Result<(), Refused> {
+        if self.contains(node.id()) {
+            return Err(Refused::Twice(node.id()));
+        }
+        self.0.nodes.push(node);
+        Ok(())
+    }
+
+    fn take(&mut self, id: NodeId) -> Result<Node, Refused> {
         let at = self.0.nodes.iter().position(|node| node.id() == id);
         at.map(|at| self.0.nodes.remove(at))
             .ok_or(Refused::Absent(id))
     }
 
-    pub fn rename(&mut self, id: NodeId, name: Option<NodeName>) -> Result<(), Refused> {
-        self.node_mut(id)?.rename(name);
-        Ok(())
-    }
-
-    /// Gives a node another definition.
-    pub fn redefine(&mut self, id: NodeId, body: Body) -> Result<(), Refused> {
-        Ok(self.node_mut(id)?.redefine(body)?)
-    }
-
-    /// Sets one setting of a node's transform.
-    pub fn set_param(&mut self, id: NodeId, param: NodeParam, value: f32) -> Result<(), Refused> {
-        Ok(self.node_mut(id)?.set_param(param, value)?)
-    }
-
-    /// Switches a node's transform off or on.
-    pub fn set_bypassed(&mut self, id: NodeId, bypassed: bool) -> Result<(), Refused> {
-        Ok(self.node_mut(id)?.set_bypassed(bypassed)?)
-    }
-
-    fn node_mut(&mut self, id: NodeId) -> Result<&mut Node, Refused> {
-        let node = self.0.nodes.iter_mut().find(|node| node.id() == id);
-        node.ok_or(Refused::Absent(id))
+    /// Takes away every node with no name that nothing reads: no node here, and
+    /// nothing `outside` the graph. What that leaves unread goes too. Gives the
+    /// identities of those taken.
+    pub(crate) fn drop_unread(&mut self, outside: &HashSet<NodeId>) -> Vec<NodeId> {
+        let mut dropped = Vec::new();
+        loop {
+            let nodes = self.0.nodes.iter();
+            let inside: HashSet<NodeId> = nodes.flat_map(|node| node.body().inputs()).collect();
+            let before = dropped.len();
+            self.0.nodes.retain(|node| {
+                let id = node.id();
+                let kept = node.name().is_some() || outside.contains(&id) || inside.contains(&id);
+                if !kept {
+                    dropped.push(id);
+                }
+                kept
+            });
+            if dropped.len() == before {
+                return dropped;
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::kind::ValueUnit;
-    use super::super::node::ValuePoint;
-    use super::super::transform::Transform;
+    use super::super::transform::{NodeParam, Transform};
     use super::*;
     use cadence_id::id;
-    use cadence_music::curve::ValueMode;
+    use cadence_music::curve::{Point, ValueMode};
     use cadence_music::event::{NoteEvent, StepChange, StepCondition};
     use cadence_notation::name;
+    use cadence_sound::param::ParamError;
 
     fn node(number: u64) -> NodeId {
         NodeId::new(number).unwrap()
@@ -428,7 +463,7 @@ mod tests {
             unit,
             period,
             mode: ValueMode::Hold,
-            points: vec![ValuePoint {
+            points: vec![Point {
                 step: 0,
                 value: 0.0,
             }],
@@ -468,16 +503,22 @@ mod tests {
         Ok(Resolved { kind, period })
     }
 
-    /// The graph a change leaves, when it is still one.
-    fn changed(nodes: &Nodes, change: impl FnOnce(&mut Draft)) -> Result<Nodes, Refused> {
+    /// The graph these edits leave, when each is made and it is still one.
+    fn changed(nodes: &Nodes, edits: impl IntoIterator<Item = Edit>) -> Result<Nodes, Refused> {
         let mut draft = nodes.draft();
-        change(&mut draft);
+        for edit in edits {
+            draft.apply(edit)?;
+        }
         draft.finish()
     }
 
-    /// The graph with one more node, or one put in place of its namesake.
+    /// The graph with one more node.
     fn with(nodes: &Nodes, node: Node) -> Result<Nodes, Refused> {
-        changed(nodes, |draft| draft.put(node))
+        changed(nodes, [Edit::Add(node)])
+    }
+
+    fn on(node: NodeId, edit: node::Edit) -> Edit {
+        Edit::Node { node, edit }
     }
 
     #[test]
@@ -599,7 +640,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 48));
-        let nodes = changed(&nodes, |draft| draft.set_bypassed(NEXT, true).unwrap()).unwrap();
+        let nodes = changed(&nodes, [on(NEXT, node::Edit::Bypass(true))]).unwrap();
         assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 16));
         assert!(nodes.get(NEXT).unwrap().body().is_bypassed());
     }
@@ -624,33 +665,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            changed(&named, |draft| draft
-                .rename(RHYTHM, Some(name!("Lead")))
-                .unwrap()),
+            changed(
+                &named,
+                [on(RHYTHM, node::Edit::Rename(Some(name!("Lead"))))]
+            ),
             Err(Refused::NameTaken(name!("Lead")))
         );
-        assert_eq!(
-            changed(&named, |draft| drop(draft.remove(NEXT))),
-            Ok(nodes.clone())
-        );
+        assert_eq!(changed(&named, [Edit::Remove(NEXT)]), Ok(nodes.clone()));
 
         let masked = with(&nodes, made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM]))).unwrap();
         assert_eq!(
-            changed(&masked, |draft| drop(draft.remove(RHYTHM))),
+            changed(&masked, [Edit::Remove(RHYTHM)]),
             Err(Refused::Read {
                 node: RHYTHM,
                 by: NEXT
             })
         );
-        let both = changed(&masked, |draft| {
-            draft.remove(RHYTHM).unwrap();
-            draft.remove(NEXT).unwrap();
-        });
+        let both = changed(&masked, [Edit::Remove(RHYTHM), Edit::Remove(NEXT)]);
         assert_eq!(both.map(|nodes| nodes.len()), Ok(3));
+        let degrees = node::Edit::Redefine(curve(ValueUnit::Degrees, 4));
         assert_eq!(
-            changed(&masked, |draft| draft
-                .redefine(RHYTHM, curve(ValueUnit::Degrees, 4))
-                .unwrap()),
+            changed(&masked, [on(RHYTHM, degrees)]),
             Err(Refused::Mistyped(Mistyped::Side {
                 node: NEXT,
                 want: Side::Gate,
@@ -660,13 +695,113 @@ mod tests {
         assert_eq!(masked.resolve(RHYTHM), resolved(Kind::Rhythm, 3));
 
         let mut draft = masked.draft();
-        assert_eq!(draft.remove(node(9)), Err(Refused::Absent(node(9))));
         assert_eq!(
-            draft.set_param(NEXT, NodeParam::Transpose, 1.0),
-            Err(Refused::Param(ParamError::Absent))
+            draft.apply(Edit::Remove(node(9))),
+            Err(Refused::Absent(node(9)))
         );
+        let transpose = node::Edit::Set {
+            param: NodeParam::Transpose,
+            value: 1.0,
+        };
+        assert_eq!(
+            draft.apply(on(node(9), transpose.clone())),
+            Err(Refused::Absent(node(9)))
+        );
+        assert_eq!(
+            draft.apply(on(NEXT, transpose)),
+            Err(Refused::Node {
+                node: NEXT,
+                why: node::Refused::Param(ParamError::Absent)
+            })
+        );
+        assert_eq!(
+            draft.apply(Edit::Add(made(NOTES, notes(4)))),
+            Err(Refused::Twice(NOTES))
+        );
+        assert_eq!(draft, masked.draft());
         let twice = vec![made(NOTES, notes(4)), made(NOTES, notes(8))];
         assert_eq!(Nodes::new(twice), Err(Refused::Twice(NOTES)));
+    }
+
+    #[test]
+    fn a_stage_goes_between_its_input_and_what_read_it() {
+        let masked = made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM]));
+        let nodes = with(&sources(), masked).unwrap();
+        let (stage, copy) = (node(6), node(7));
+        let reversed = made(stage, apply(Transform::Reverse, NOTES, &[]));
+        let staged = changed(&nodes, [Edit::InsertStage(reversed.clone())]).unwrap();
+        let reads = |nodes: &Nodes, id| {
+            let inputs = nodes.get(id).unwrap().body().inputs();
+            inputs.collect::<Vec<_>>()
+        };
+        assert_eq!(reads(&staged, NEXT), [stage, RHYTHM]);
+        assert_eq!(reads(&staged, stage), [NOTES]);
+        assert_eq!(
+            staged.readers(NOTES).map(Node::id).collect::<Vec<_>>(),
+            [stage]
+        );
+
+        // A stage after a side input is read as that side, and one that fits nowhere
+        // keeps the draft from finishing.
+        let thinned = made(
+            stage,
+            apply(
+                Transform::Chance {
+                    probability: 0.5,
+                    seed: 1,
+                },
+                RHYTHM,
+                &[],
+            ),
+        );
+        let staged = changed(&nodes, [Edit::InsertStage(thinned)]).unwrap();
+        assert_eq!(reads(&staged, NEXT), [NOTES, stage]);
+        let lifted = made(
+            stage,
+            apply(Transform::Transpose { semitones: 12 }, RHYTHM, &[]),
+        );
+        assert!(matches!(
+            changed(&nodes, [Edit::InsertStage(lifted)]),
+            Err(Refused::Mistyped(Mistyped::Lacks { .. }))
+        ));
+
+        let mut draft = nodes.draft();
+        let source = made(stage, notes(4));
+        assert_eq!(
+            draft.apply(Edit::InsertStage(source)),
+            Err(Refused::NotAStage(stage))
+        );
+        let nowhere = made(stage, apply(Transform::Reverse, node(9), &[]));
+        assert_eq!(
+            draft.apply(Edit::InsertStage(nowhere)),
+            Err(Refused::Absent(node(9)))
+        );
+        let taken = made(NEXT, apply(Transform::Reverse, NOTES, &[]));
+        assert_eq!(
+            draft.apply(Edit::InsertStage(taken)),
+            Err(Refused::Twice(NEXT))
+        );
+        assert_eq!(draft, nodes.draft());
+
+        // A fork is the node as it now is, under another identity and name.
+        let fork = Edit::Fork {
+            of: NEXT,
+            id: copy,
+            name: Some(name!("Take 2")),
+        };
+        let forked = changed(&nodes, [Edit::InsertStage(reversed), fork.clone()]).unwrap();
+        let held = forked.get(copy).unwrap();
+        assert_eq!(held.name(), Some(&name!("Take 2")));
+        assert_eq!(held.body(), forked.get(NEXT).unwrap().body());
+        assert_eq!(reads(&forked, copy), [stage, RHYTHM]);
+        assert_eq!(draft.apply(fork.clone()), Ok(()));
+        assert_eq!(draft.apply(fork), Err(Refused::Twice(copy)));
+        let of_nothing = Edit::Fork {
+            of: node(9),
+            id: node(8),
+            name: None,
+        };
+        assert_eq!(draft.apply(of_nothing), Err(Refused::Absent(node(9))));
     }
 
     #[test]
@@ -674,7 +809,7 @@ mod tests {
         let scale = Transform::TimeScale { num: 1, den: 1 };
         let nodes = with(&sources(), made(NEXT, apply(scale, NOTES, &[]))).unwrap();
         let set = |nodes: &Nodes, param, value| {
-            changed(nodes, |draft| draft.set_param(NEXT, param, value).unwrap()).unwrap()
+            changed(nodes, [on(NEXT, node::Edit::Set { param, value })]).unwrap()
         };
         let nodes = set(&nodes, NodeParam::TimeDen, 2.0);
         assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 32));
@@ -716,7 +851,7 @@ mod tests {
         let nodes = with(&sources(), made(NEXT, variation(NOTES, 15))).unwrap();
         assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 16));
         let redefined =
-            |body: Body| changed(&nodes, |draft| draft.redefine(NEXT, body).unwrap()).map(drop);
+            |body: Body| changed(&nodes, [on(NEXT, node::Edit::Redefine(body))]).map(drop);
         assert_eq!(
             redefined(variation(NOTES, 16)),
             Err(Refused::Mistyped(Mistyped::StepOutside {
@@ -740,11 +875,12 @@ mod tests {
         let five = Body::Rhythm {
             steps: vec![true; 5],
         };
-        let nodes = changed(&sources(), |draft| {
-            draft.put(made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM])));
-            draft.put(made(other, five));
-        })
-        .unwrap();
+        let masked = made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM]));
+        let nodes = changed(
+            &sources(),
+            [Edit::Add(masked), Edit::Add(made(other, five))],
+        );
+        let nodes = nodes.unwrap();
         let stood_in = |id| (id == RHYTHM).then_some(other);
         assert_eq!(
             nodes.resolve_where(NEXT, stood_in),

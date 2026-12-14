@@ -48,9 +48,15 @@ impl Sheet {
         self.items.iter().find(|item| item.id() == id)
     }
 
-    /// An item to change where it lies. Nothing an item lets be changed moves it.
+    /// An item to change where it lies. Nothing an item lets be changed this way moves
+    /// it.
     pub(super) fn get_mut(&mut self, id: ItemId) -> Option<&mut Item> {
         self.items.iter_mut().find(|item| item.id() == id)
+    }
+
+    /// Every item, to change where it lies.
+    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Item> + '_ {
+        self.items.iter_mut()
     }
 
     /// One lane's items, in the order they start.

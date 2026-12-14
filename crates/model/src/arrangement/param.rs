@@ -60,7 +60,11 @@ impl Contents {
 impl Draft {
     /// Sets the parameter at `param` to a value its specification accepts, or with
     /// `None` leaves it unset.
-    pub fn set_param(&mut self, param: ContextParam, value: Option<f32>) -> Result<(), ParamError> {
+    pub(super) fn set_param(
+        &mut self,
+        param: ContextParam,
+        value: Option<f32>,
+    ) -> Result<(), ParamError> {
         match param {
             ContextParam::Lane { lane, param } => {
                 let lane = self.lane_mut(lane).ok_or(ParamError::Absent)?;

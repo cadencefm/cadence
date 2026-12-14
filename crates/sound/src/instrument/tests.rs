@@ -377,8 +377,11 @@ fn a_panel_pins_what_the_instrument_has_and_each_control_once() {
         rack.panel_pins()[0].display_label(),
         gain.target.short_label()
     );
-    assert_eq!(rack.unpin(0), Ok(gain.clone()));
-    assert_eq!(rack.unpin(pinned), Err(Refused::NoPosition(pinned)));
+    assert_eq!(rack.unpin(gain.target), Ok(gain.clone()));
+    assert_eq!(
+        rack.unpin(gain.target),
+        Err(Refused::NotPinned(gain.target))
+    );
 
     assert_eq!(
         rack.set_pins(vec![cutoff.clone(), gain.clone(), cutoff.clone()]),
@@ -850,4 +853,178 @@ fn a_bypassed_module_gates_nothing_and_a_solo_silences_the_rest() {
     kit.change_zone(z!(1), |zone| zone.set_solo(true));
     assert!(kit.any_zone_solo());
     assert_eq!(audible(&kit), [true, false, false, false]);
+}
+
+#[test]
+fn an_edit_is_made_or_refused_as_the_operation_it_names_is() {
+    let mut synth = Instrument::default_synth();
+    // Whatever an edit does, a refused one leaves the instrument as it was.
+    let apply = |instrument: &mut Instrument, edit: Edit| {
+        let before = instrument.clone();
+        let made = instrument.apply(edit);
+        assert!(made.is_ok() || *instrument == before);
+        made
+    };
+    let in_zone = |zone, edit| Edit::Zone { zone, edit };
+    let in_graph = |edit| in_zone(z!(1), ZoneEdit::Graph(edit));
+
+    // Zones.
+    let pad = Edit::AddZone {
+        id: z!(2),
+        zone: Zone::sample_player(name!("Pad")),
+        at: None,
+    };
+    assert_eq!(apply(&mut synth, pad.clone()), Ok(()));
+    assert_eq!(apply(&mut synth, pad), Err(Refused::ZoneTwice(z!(2))));
+    let front = Edit::AddZone {
+        id: z!(3),
+        zone: Zone::sample_player(name!("Front")),
+        at: Some(0),
+    };
+    assert_eq!(apply(&mut synth, front), Ok(()));
+    assert_eq!(synth.first().0, z!(3));
+    let last = Edit::MoveZone { zone: z!(3), to: 2 };
+    assert_eq!(apply(&mut synth, last), Ok(()));
+    assert_eq!(synth.zone_index(z!(3)), Some(2));
+    assert_eq!(apply(&mut synth, Edit::RemoveZone(z!(3))), Ok(()));
+    assert_eq!(
+        apply(&mut synth, Edit::RemoveZone(z!(3))),
+        Err(Refused::NoZone(z!(3)))
+    );
+    assert_eq!(
+        apply(&mut synth, Edit::KitName(Some(name!("Split")))),
+        Ok(())
+    );
+    assert_eq!(synth.kit_name(), Some(&name!("Split")));
+
+    // One zone: what it answers to and whether it sounds.
+    let low = KeyRange::new(0, 59).unwrap();
+    let soft = VelocityRange::new(0.0, 0.5).unwrap();
+    let group = ChokeGroup::new(1);
+    for edit in [
+        ZoneEdit::Rename(name!("Low")),
+        ZoneEdit::Keys(low),
+        ZoneEdit::Velocities(soft),
+        ZoneEdit::Choke(group),
+        ZoneEdit::Mute(true),
+        ZoneEdit::Solo(true),
+    ] {
+        assert_eq!(apply(&mut synth, in_zone(z!(2), edit)), Ok(()));
+    }
+    let held = synth.zone(z!(2)).unwrap();
+    assert_eq!(
+        (held.name(), held.keys(), held.velocities()),
+        (&name!("Low"), low, soft)
+    );
+    assert_eq!(
+        (held.choke_group(), held.muted(), held.solo()),
+        (group, true, true)
+    );
+    let nowhere = in_zone(z!(9), ZoneEdit::Mute(true));
+    assert_eq!(apply(&mut synth, nowhere), Err(Refused::NoZone(z!(9))));
+
+    // Its graph. A refusal says which zone's graph refused.
+    let next = synth.zone(z!(1)).unwrap().graph().next_module_id().unwrap();
+    let drive = module(next, name!("Drive"), ModuleKindTag::Drive);
+    assert_eq!(
+        apply(&mut synth, in_graph(GraphEdit::AddModule(drive.clone()))),
+        Ok(())
+    );
+    let twice = Refused::Graph {
+        zone: z!(1),
+        why: graph::Refused::ModuleTwice(next),
+    };
+    assert_eq!(
+        apply(&mut synth, in_graph(GraphEdit::AddModule(drive))),
+        Err(twice)
+    );
+    let grit = in_graph(GraphEdit::RenameModule {
+        module: next,
+        name: name!("Grit"),
+    });
+    assert_eq!(apply(&mut synth, grit), Ok(()));
+    let off = in_graph(GraphEdit::Bypass {
+        module: next,
+        bypassed: true,
+    });
+    assert_eq!(apply(&mut synth, off), Ok(()));
+    let cable = synth.zone(z!(1)).unwrap().graph().next_cable_id().unwrap();
+    let patch = Cable::new(cable, m!(1), next, InPort::In, 1.0);
+    assert_eq!(
+        apply(&mut synth, in_graph(GraphEdit::Connect(patch))),
+        Ok(())
+    );
+    let hot = in_graph(GraphEdit::Settings {
+        module: next,
+        settings: ModuleKind::Drive(DriveModule {
+            drive: 0.75,
+            ..DriveModule::default()
+        }),
+    });
+    assert_eq!(apply(&mut synth, hot), Ok(()));
+    let held = synth.zone(z!(1)).unwrap().graph();
+    let grit = held.module(next).unwrap();
+    assert_eq!((grit.name.as_str(), grit.bypassed), ("Grit", true));
+    assert_eq!(held.module_param(next, ModuleParam::Drive), Some(0.75));
+    assert_eq!(held.cable(cable), Some(&patch));
+
+    // A pin on a cable goes with the cable, and a pin with the control it is asked off.
+    let pin = PanelPin::cable(z!(1), cable, None);
+    let pinned = Edit::Pin {
+        pin: pin.clone(),
+        at: Some(0),
+    };
+    assert_eq!(apply(&mut synth, pinned), Ok(()));
+    assert_eq!(synth.panel_pins()[0], pin);
+    assert_eq!(
+        apply(&mut synth, in_graph(GraphEdit::Disconnect(cable))),
+        Ok(())
+    );
+    assert!(!synth.panel_pins().contains(&pin));
+    assert_eq!(
+        apply(&mut synth, Edit::Unpin(pin.target)),
+        Err(Refused::NotPinned(pin.target))
+    );
+    let first = synth.panel_pins()[0].target;
+    assert_eq!(apply(&mut synth, Edit::Unpin(first)), Ok(()));
+    assert!(synth.panel_pins().iter().all(|pin| pin.target != first));
+    assert_eq!(
+        apply(&mut synth, in_graph(GraphEdit::RemoveModule(next))),
+        Ok(())
+    );
+    let gone = Refused::Graph {
+        zone: z!(1),
+        why: graph::Refused::NoModule(next),
+    };
+    assert_eq!(
+        apply(&mut synth, in_graph(GraphEdit::RemoveModule(next))),
+        Err(gone)
+    );
+
+    // Parameters, by their addresses.
+    let pan = InstrumentParam::Zone {
+        zone: z!(2),
+        param: ZoneParam::Pan,
+    };
+    let set = |value| Edit::Set { param: pan, value };
+    assert_eq!(apply(&mut synth, set(-0.5)), Ok(()));
+    assert_eq!(synth.param(pan), Some(-0.5));
+    let wide = Refused::Param {
+        param: pan,
+        why: ParamError::Refused(Refusal::OutOfRange(ZoneParam::Pan.spec().span())),
+    };
+    assert_eq!(apply(&mut synth, set(3.0)), Err(wide));
+    let nowhere = InstrumentParam::Zone {
+        zone: z!(9),
+        param: ZoneParam::Pan,
+    };
+    let absent = Refused::Param {
+        param: nowhere,
+        why: ParamError::Absent,
+    };
+    let set = Edit::Set {
+        param: nowhere,
+        value: 0.0,
+    };
+    assert_eq!(apply(&mut synth, set), Err(absent));
 }

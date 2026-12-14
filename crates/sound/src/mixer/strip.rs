@@ -308,6 +308,10 @@ impl Strip {
             .find(|modulator| modulator.id() == id)
     }
 
+    pub(super) fn chain_mut(&mut self) -> impl Iterator<Item = &mut EffectDevice> + '_ {
+        self.chain.iter_mut()
+    }
+
     pub(super) fn modulators_mut(&mut self) -> impl Iterator<Item = &mut Modulator> + '_ {
         self.modulators.iter_mut()
     }

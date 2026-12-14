@@ -261,3 +261,30 @@ fn time_signature_steps_and_compound_beat_grouping() {
     assert!(TimeSignature::new(17, 4).is_err());
     assert!(TimeSignature::new(33, 16).is_err());
 }
+
+#[test]
+fn a_steps_replacement_is_written_in_step_order_in_place_of_the_one_there() {
+    use crate::event::{NoteEvent, StepChange};
+
+    let mut changes = vec![StepChange::rest(2), StepChange::rest(6)];
+    let steps =
+        |changes: &[StepChange]| changes.iter().map(|change| change.step).collect::<Vec<_>>();
+
+    // A note is written at the step asked for, whatever step it carries.
+    StepChange::write(&mut changes, 4, Some(vec![NoteEvent::degree(9, 3)]));
+    assert_eq!(steps(&changes), [2, 4, 6]);
+    assert_eq!(changes[1].events, [NoteEvent::degree(4, 3)]);
+
+    // What is written for a step replaces what was, and an empty replacement is a rest.
+    StepChange::write(&mut changes, 4, Some(Vec::new()));
+    assert_eq!(steps(&changes), [2, 4, 6]);
+    assert!(changes[1].is_rest());
+
+    // Nothing written leaves the step as it is.
+    StepChange::write(&mut changes, 4, None);
+    StepChange::write(&mut changes, 5, None);
+    assert_eq!(steps(&changes), [2, 6]);
+    StepChange::write(&mut changes, 0, Some(Vec::new()));
+    StepChange::write(&mut changes, 9, Some(Vec::new()));
+    assert_eq!(steps(&changes), [0, 2, 6, 9]);
+}

@@ -7,8 +7,6 @@
 
 use crate::arrangement::context::ConductorParam;
 use crate::arrangement::param::ContextParam;
-use crate::arrangement::section::Pins;
-use crate::arrangement::SheetRef;
 use crate::macros::{Macro, MacroSlot};
 use crate::material::transform::NodeParam;
 use crate::project::{Driver, Parts};
@@ -38,16 +36,6 @@ pub enum Address {
     Song(ConductorParam),
     /// How far a macro is turned.
     Macro(MacroSlot),
-}
-
-impl Address {
-    /// Whether the parameter may be left unset, to follow what lies under it.
-    pub const fn may_be_unset(self) -> bool {
-        matches!(
-            self,
-            Self::Arrangement(_) | Self::Song(ConductorParam::Feel)
-        )
-    }
 }
 
 impl From<MixerParam> for Address {
@@ -168,22 +156,8 @@ impl Parts<'_> {
     /// instance that pins it. Which of them is heard at a step is for whoever plays the
     /// song to say.
     pub fn drivers(&self, target: Target) -> impl Iterator<Item = Driver> + '_ {
-        let moved = self.modulations.moving(target);
-        let moved = moved.map(|held| Driver::Modulation(held.id));
-        let turned = self.macros.turning(target).map(Driver::Macro);
-        let pinned = move |pins: &Pins| match target {
-            Target::Param(address) => pins.get(address).is_some(),
-            Target::Marker { .. } => false,
-        };
-        let sections = self.arrangement.sections().iter();
-        let sections = sections.filter(move |section| pinned(&section.pins));
-        let instances = self.arrangement.instances().iter();
-        let instances = instances.filter(move |instance| pinned(&instance.pins));
-        moved
-            .into_iter()
-            .chain(turned)
-            .chain(sections.map(|section| Driver::Pins(SheetRef::Section(section.id))))
-            .chain(instances.map(|instance| Driver::Pins(SheetRef::Instance(instance.id))))
+        let driving = self.driven().filter(move |(_, driven)| *driven == target);
+        driving.map(|(by, _)| by)
     }
 
     /// Whether a macro or a modulation may move `target`, or a section hold it: it is

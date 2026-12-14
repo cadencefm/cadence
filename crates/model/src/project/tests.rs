@@ -2,17 +2,22 @@ use super::*;
 
 mod addresses;
 use crate::arrangement::item::{Item, Play, What};
-use crate::arrangement::lane::{Lane, LaneName, Launch};
-use crate::arrangement::section::{Instance, Section, SectionName};
-use crate::material::node::{Body, Node, ValuePoint};
+use crate::arrangement::lane::{self, Lane, LaneName, Launch};
+use crate::arrangement::section::{self, Instance, InstanceEdit, Section, SectionName, Setting};
+use crate::material::kind::Need;
+use crate::material::node::{Body, Node, NodeName};
 use crate::material::transform::Transform;
-use cadence_id::{id, SectionId};
-use cadence_music::curve::ValueMode;
+use crate::modulation::Modulation;
+use cadence_id::{id, ModulatorId, SectionId};
+use cadence_music::curve::{Point, ValueMode};
 use cadence_music::event::NoteEvent;
+use cadence_music::tempo::BarCount;
 use cadence_notation::name;
 use cadence_sound::instrument::Instrument;
-use cadence_sound::mixer::StripRef;
-use cadence_sound::mixer::{EffectDevice, EffectKindTag, MixerName, ModKindTag, Modulator, Rack};
+use cadence_sound::mixer::{
+    EffectDevice, EffectEdit, EffectKind, EffectKindTag, MixerName, ModKindTag, Modulator,
+    ModulatorEdit, Rack, StripRef,
+};
 
 const SYNTH: RackId = id!(RackId(1));
 const BUS: RackId = id!(RackId(2));
@@ -24,7 +29,11 @@ const OTHER_NOTES: NodeId = id!(NodeId(4));
 const VERSE: SectionId = id!(SectionId(1));
 const FIRST: InstanceId = id!(InstanceId(1));
 
-fn node(id: NodeId, body: Body) -> Node {
+fn named(id: NodeId, name: NodeName, body: Body) -> Node {
+    Node::new(id, Some(name), body).unwrap()
+}
+
+fn unnamed(id: NodeId, body: Body) -> Node {
     Node::new(id, None, body).unwrap()
 }
 
@@ -35,70 +44,132 @@ fn notes(length_steps: u32) -> Body {
     }
 }
 
+fn curve(unit: ValueUnit, mode: ValueMode, period: u32, value: f32) -> Body {
+    Body::Values {
+        unit,
+        period,
+        mode,
+        points: vec![Point { step: 0, value }],
+    }
+}
+
+fn apply(transform: Transform, main: NodeId) -> Body {
+    Body::Apply {
+        transform,
+        bypassed: false,
+        main,
+        sides: Vec::new(),
+    }
+}
+
 fn plays(id: u64, start: i32, node: NodeId) -> Item {
     let play = What::Play(Play::of(node));
     Item::new(ItemId::new(id).unwrap(), BASS, start, 16, play).unwrap()
 }
 
-/// Sixteen bars of common time: a synth and a bus, one lane playing the synth, four
-/// nodes, a 64-step verse at the start, and one item on the song.
-fn song() -> Project {
-    let mut draft = Project::titled(name!("Afterglow")).draft();
-    for made in [
-        node(NOTES, notes(16)),
-        node(
-            RHYTHM,
-            Body::Rhythm {
-                steps: vec![true, false],
-            },
-        ),
-        node(
-            DEGREES,
-            Body::Values {
-                unit: ValueUnit::Degrees,
-                period: 8,
-                mode: ValueMode::Hold,
-                points: vec![ValuePoint {
-                    step: 0,
-                    value: 2.0,
-                }],
-            },
-        ),
-        node(OTHER_NOTES, notes(32)),
-    ] {
-        draft.nodes.put(made);
+fn add(node: Node) -> Edit {
+    nodes::Edit::Add(node).into()
+}
+
+fn redefine(node: NodeId, body: Body) -> Edit {
+    let edit = node::Edit::Redefine(body);
+    nodes::Edit::Node { node, edit }.into()
+}
+
+fn write(at: SheetRef, item: Item) -> Edit {
+    arrangement::Edit::AddItem { at, item }.into()
+}
+
+fn on_bass(edit: lane::Edit) -> Edit {
+    arrangement::Edit::Lane { lane: BASS, edit }.into()
+}
+
+fn in_verse(setting: Setting) -> Edit {
+    let edit = section::Edit::Setting(setting);
+    arrangement::Edit::Section {
+        section: VERSE,
+        edit,
     }
+    .into()
+}
+
+fn in_first(setting: Setting) -> Edit {
+    let edit = InstanceEdit::Setting(setting);
+    arrangement::Edit::Instance {
+        instance: FIRST,
+        edit,
+    }
+    .into()
+}
+
+fn stand_in(node: NodeId, stand_in: NodeId) -> Setting {
+    let stand_in = Some(stand_in);
+    Setting::StandIn { node, stand_in }
+}
+
+/// A filter on the bus that follows a node.
+fn following(effect: EffectId, node: NodeId) -> [Edit; 2] {
+    let name = MixerName::new("Sweep").unwrap();
+    let device = EffectDevice::of(effect, name, EffectKindTag::Filter);
+    let EffectKind::Filter(mut filter) = *device.kind() else {
+        unreachable!("a filter was asked for");
+    };
+    filter.env_node_id = Some(node);
+    let add = mixer::Edit::AddEffect {
+        strip: StripRef::Rack(BUS),
+        effect: device,
+        slot: None,
+    };
+    let follow = mixer::Edit::Effect {
+        effect,
+        edit: EffectEdit::Settings(EffectKind::Filter(filter)),
+    };
+    [add.into(), follow.into()]
+}
+
+/// A modulator on the master that starts over at a lane's notes.
+fn started_by(modulator: ModulatorId, lane: LaneId) -> [Edit; 2] {
+    let strip = StripRef::Master;
+    let name = MixerName::new("Wobble").unwrap();
+    let add = mixer::Edit::AddModulator {
+        strip,
+        modulator: Modulator::of(modulator, name, ModKindTag::Lfo),
+    };
+    let start = mixer::Edit::Modulator {
+        strip,
+        modulator,
+        edit: ModulatorEdit::Trigger(Some(lane)),
+    };
+    [add.into(), start.into()]
+}
+
+/// Sixteen bars of common time: a synth and a bus, one lane playing the synth, four
+/// named nodes, a 64-step verse at the start, and one item on the song.
+fn song() -> Project {
     let synth = Rack::playing(SYNTH, name!("Synth"), Instrument::default_synth());
-    draft.mixer.add_rack(synth).unwrap();
-    draft
-        .mixer
-        .add_rack(Rack::empty(BUS, name!("Bus")))
-        .unwrap();
-    draft
-        .arrangement
-        .put_lane(Lane::new(BASS, LaneName::new("Bass").unwrap(), SYNTH));
-    draft
-        .arrangement
-        .put_section(Section::new(VERSE, SectionName::new("Verse").unwrap(), 64));
-    draft
-        .arrangement
-        .put_instance(Instance::new(FIRST, VERSE, 0));
-    draft
-        .arrangement
-        .put_item(SheetRef::Song, plays(1, 64, NOTES))
-        .unwrap();
-    draft.finish().unwrap()
+    let rhythm = Body::Rhythm {
+        steps: vec![true, false],
+    };
+    let degrees = curve(ValueUnit::Degrees, ValueMode::Hold, 8, 2.0);
+    let edits = [
+        add(named(NOTES, name!("Notes"), notes(16))),
+        add(named(RHYTHM, name!("Rhythm"), rhythm)),
+        add(named(DEGREES, name!("Degrees"), degrees)),
+        add(named(OTHER_NOTES, name!("Other notes"), notes(32))),
+        mixer::Edit::AddRack(synth).into(),
+        mixer::Edit::AddRack(Rack::empty(BUS, name!("Bus"))).into(),
+        arrangement::Edit::AddLane(Lane::new(BASS, LaneName::new("Bass").unwrap(), SYNTH)).into(),
+        arrangement::Edit::AddSection(Section::new(VERSE, SectionName::new("Verse").unwrap(), 64))
+            .into(),
+        arrangement::Edit::AddInstance(Instance::new(FIRST, VERSE, 0)).into(),
+        write(SheetRef::Song, plays(1, 64, NOTES)),
+    ];
+    Project::titled(name!("Afterglow")).edited(edits).unwrap()
 }
 
-/// What a change to the song is refused for.
-fn refused(change: impl FnOnce(&mut Draft)) -> Option<Refused> {
-    let mut draft = song().draft();
-    change(&mut draft);
-    draft.finish().err()
-}
-
-fn verse(draft: &Draft) -> Section {
-    draft.arrangement.section(VERSE).unwrap().clone()
+/// What changes to the song are refused for, by a change or when the draft finishes.
+fn refused(edits: impl IntoIterator<Item = Edit>) -> Option<Refused> {
+    song().edited(edits).err()
 }
 
 #[test]
@@ -122,42 +193,78 @@ fn a_project_is_its_parts_whole_together() {
         ),
         Ok(empty)
     );
-    assert_eq!(refused(|_| {}), None);
+    assert_eq!(refused([]), None);
+    assert_eq!(song.draft().finish().as_ref(), Ok(&song));
+}
+
+#[test]
+fn a_change_goes_to_the_part_it_names_and_a_refused_one_changes_nothing() {
+    let song = song();
+    let mut draft = song.draft();
+    let nowhere = id!(NodeId(9));
+    let refusals: [(Edit, Refused); 6] = [
+        (
+            song::Edit::Tempo(f32::NAN).into(),
+            Refused::Song(song::Refused {
+                param: ConductorParam::Tempo,
+                why: cadence_notation::spec::Refusal::NotFinite,
+            }),
+        ),
+        (
+            nodes::Edit::Remove(nowhere).into(),
+            Refused::Nodes(nodes::Refused::Absent(nowhere)),
+        ),
+        (
+            mixer::Edit::RemoveRack(id!(RackId(9))).into(),
+            Refused::Mixer(mixer::Refused::NoRack(id!(RackId(9)))),
+        ),
+        (
+            arrangement::Edit::RemoveLane(id!(LaneId(9))).into(),
+            Refused::Arrangement(arrangement::Refused::Absent(Part::Lane(id!(LaneId(9))))),
+        ),
+        (
+            modulation::Edit::Remove(id!(ModulationId(9))).into(),
+            Refused::Modulations(modulation::Refused::Absent(id!(ModulationId(9)))),
+        ),
+        (
+            macros::Edit::Remove(MacroSlot::ALL[0]).into(),
+            Refused::Macros(macros::Refused::Empty),
+        ),
+    ];
+    for (edit, refused) in refusals {
+        assert_eq!(draft.apply(edit), Err(refused));
+    }
+    assert_eq!(draft, song.draft());
+
+    // The changes made before a refused one stand in the draft, and in no project.
+    assert_eq!(draft.apply(song::Edit::Tempo(90.0).into()), Ok(()));
+    assert_eq!(draft.parts().song.tempo.as_f32(), 90.0);
+    let both = [
+        song::Edit::Tempo(90.0).into(),
+        nodes::Edit::Remove(nowhere).into(),
+    ];
+    assert!(song.edited(both).is_err());
+    assert_eq!(song.song().tempo.as_f32(), 128.0);
 }
 
 #[test]
 fn a_part_that_is_not_whole_in_itself_keeps_the_draft_from_finishing() {
-    assert!(matches!(
-        refused(|draft| draft.nodes.put(node(
-            NOTES,
-            Body::Apply {
-                transform: Transform::Reverse,
-                bypassed: false,
-                main: NOTES,
-                sides: Vec::new(),
-            }
-        ))),
+    let round = redefine(NOTES, apply(Transform::Reverse, NOTES));
+    assert_eq!(
+        refused([round]),
         Some(Refused::Nodes(nodes::Refused::Mistyped(Mistyped::Cycle(
             NOTES
         ))))
-    ));
+    );
     assert!(matches!(
-        refused(|draft| draft
-            .arrangement
-            .put_item(SheetRef::Song, plays(2, -4, NOTES))
-            .unwrap()),
+        refused([write(SheetRef::Song, plays(2, -4, NOTES))]),
         Some(Refused::Arrangement(arrangement::Refused::OnSong { .. }))
     ));
 }
 
 #[test]
 fn a_lane_plays_a_rack_that_can_be_played() {
-    let on = |rack| {
-        refused(|draft| {
-            let lane = Lane::new(BASS, LaneName::new("Bass").unwrap(), rack);
-            draft.arrangement.put_lane(lane);
-        })
-    };
+    let on = |rack| refused([on_bass(lane::Edit::Rack(rack))]);
     let nowhere = id!(RackId(9));
     assert_eq!(
         on(BUS),
@@ -174,7 +281,7 @@ fn a_lane_plays_a_rack_that_can_be_played() {
         })
     );
     assert_eq!(
-        refused(|draft| drop(draft.mixer.remove_rack(SYNTH))),
+        refused([mixer::Edit::RemoveRack(SYNTH).into()]),
         Some(Refused::Unplayable {
             lane: BASS,
             rack: SYNTH
@@ -186,10 +293,7 @@ fn a_lane_plays_a_rack_that_can_be_played() {
 fn what_is_played_yields_notes() {
     let item = ItemId::new(2).unwrap();
     assert_eq!(
-        refused(|draft| draft
-            .arrangement
-            .put_item(SheetRef::Song, plays(2, 96, RHYTHM))
-            .unwrap()),
+        refused([write(SheetRef::Song, plays(2, 96, RHYTHM))]),
         Some(Refused::NotNotes {
             node: RHYTHM,
             by: Player::Item(item)
@@ -197,19 +301,10 @@ fn what_is_played_yields_notes() {
     );
     let gone = id!(NodeId(9));
     assert_eq!(
-        refused(|draft| draft
-            .arrangement
-            .put_item(SheetRef::Section(VERSE), plays(2, 0, gone))
-            .unwrap()),
+        refused([write(SheetRef::Section(VERSE), plays(2, 0, gone))]),
         Some(Refused::NoNode(gone))
     );
-    let launching = |node| {
-        refused(|draft| {
-            let mut lane = draft.arrangement.lane(BASS).unwrap().clone();
-            lane.launch = vec![Launch::of(node)];
-            draft.arrangement.put_lane(lane);
-        })
-    };
+    let launching = |node| refused([on_bass(lane::Edit::Launch(Launch::of(node)))]);
     assert_eq!(launching(OTHER_NOTES), None);
     assert_eq!(
         launching(DEGREES),
@@ -222,24 +317,19 @@ fn what_is_played_yields_notes() {
 
 #[test]
 fn a_harmony_is_a_degree_curve() {
-    assert_eq!(refused(|draft| draft.song.harmony = Some(DEGREES)), None);
+    let of_song = |node| refused([song::Edit::Harmony(Some(node)).into()]);
+    assert_eq!(of_song(DEGREES), None);
     assert_eq!(
-        refused(|draft| draft.song.harmony = Some(NOTES)),
+        of_song(NOTES),
         Some(Refused::Harmony {
             at: SheetRef::Song,
             node: NOTES
         })
     );
-    let in_verse = |node| {
-        refused(|draft| {
-            let mut verse = verse(draft);
-            verse.conductor.harmony = Some(node);
-            draft.arrangement.put_section(verse);
-        })
-    };
-    assert_eq!(in_verse(DEGREES), None);
+    let of_verse = |node| refused([in_verse(Setting::Harmony(Some(node)))]);
+    assert_eq!(of_verse(DEGREES), None);
     assert_eq!(
-        in_verse(RHYTHM),
+        of_verse(RHYTHM),
         Some(Refused::Harmony {
             at: SheetRef::Section(VERSE),
             node: RHYTHM
@@ -249,14 +339,7 @@ fn a_harmony_is_a_degree_curve() {
 
 #[test]
 fn everything_fits_inside_the_song() {
-    let ends = |start| {
-        refused(|draft| {
-            draft
-                .arrangement
-                .put_item(SheetRef::Song, plays(2, start, NOTES))
-                .unwrap()
-        })
-    };
+    let ends = |start| refused([write(SheetRef::Song, plays(2, start, NOTES))]);
     assert_eq!(ends(240), None);
     assert_eq!(
         ends(241),
@@ -264,28 +347,30 @@ fn everything_fits_inside_the_song() {
     );
     let second = id!(InstanceId(2));
     let placed = |start| {
-        refused(|draft| {
-            draft
-                .arrangement
-                .put_instance(Instance::new(second, VERSE, start))
-        })
+        let instance = Instance::new(second, VERSE, start);
+        refused([arrangement::Edit::AddInstance(instance).into()])
     };
     assert_eq!(placed(192), None);
     assert_eq!(placed(193), Some(Refused::PastEnd(Part::Instance(second))));
+    let two_bars = song::Edit::Bars(BarCount::new(2).unwrap());
     assert_eq!(
-        refused(|draft| draft.song.bars = BarCount::new(2).unwrap()),
+        refused([two_bars.into()]),
         Some(Refused::PastEnd(Part::Section(VERSE)))
     );
 }
 
 #[test]
 fn a_section_in_another_meter_changes_where_the_song_ends() {
-    let mut draft = song().draft();
-    let mut verse = verse(&draft);
-    verse.conductor.time_signature = Some(TimeSignature::new(7, 8).unwrap());
-    verse.length = 56;
-    draft.arrangement.put_section(verse);
-    let song = draft.finish().unwrap();
+    let seven_eight = TimeSignature::new(7, 8).unwrap();
+    let shorter = arrangement::Edit::Section {
+        section: VERSE,
+        edit: section::Edit::Length(56),
+    };
+    let edits = [
+        in_verse(Setting::TimeSignature(Some(seven_eight))),
+        shorter.into(),
+    ];
+    let song = song().edited(edits).unwrap();
     assert!(!song.bar_map().is_uniform());
     assert_eq!(song.bar_map().bar_start(4), 56);
     assert_eq!(song.steps(), 56 + 12 * 16);
@@ -293,13 +378,7 @@ fn a_section_in_another_meter_changes_where_the_song_ends() {
 
 #[test]
 fn a_stand_in_is_of_the_kind_it_stands_in_for_and_leaves_a_graph() {
-    let standing = |node, stand_in| {
-        refused(|draft| {
-            let mut verse = verse(draft);
-            verse.stand_ins.set(node, Some(stand_in));
-            draft.arrangement.put_section(verse);
-        })
-    };
+    let standing = |node, other| refused([in_verse(stand_in(node, other))]);
     let at = SheetRef::Section(VERSE);
     assert_eq!(standing(NOTES, OTHER_NOTES), None);
     assert_eq!(
@@ -313,18 +392,10 @@ fn a_stand_in_is_of_the_kind_it_stands_in_for_and_leaves_a_graph() {
     let gone = id!(NodeId(9));
     assert_eq!(standing(NOTES, gone), Some(Refused::NoNode(gone)));
 
-    let round = refused(|draft| {
-        let reversed = Body::Apply {
-            transform: Transform::Reverse,
-            bypassed: false,
-            main: NOTES,
-            sides: Vec::new(),
-        };
-        draft.nodes.put(node(OTHER_NOTES, reversed));
-        let mut first = draft.arrangement.instance(FIRST).unwrap().clone();
-        first.stand_ins.set(NOTES, Some(OTHER_NOTES));
-        draft.arrangement.put_instance(first);
-    });
+    let round = refused([
+        redefine(OTHER_NOTES, apply(Transform::Reverse, NOTES)),
+        in_first(stand_in(NOTES, OTHER_NOTES)),
+    ]);
     assert_eq!(
         round,
         Some(Refused::StoodIn {
@@ -337,113 +408,285 @@ fn a_stand_in_is_of_the_kind_it_stands_in_for_and_leaves_a_graph() {
 #[test]
 fn the_mixer_follows_lanes_and_nodes_that_are_there() {
     let wobble = id!(ModulatorId(1));
-    let triggered = |lane| {
-        refused(|draft| {
-            let modulator =
-                Modulator::of(wobble, MixerName::new("Wobble").unwrap(), ModKindTag::Lfo);
-            draft
-                .mixer
-                .add_modulator(StripRef::Master, modulator)
-                .unwrap();
-            let held = draft.mixer.modulator_mut(StripRef::Master, wobble);
-            held.unwrap().set_trigger_lane(Some(lane));
-        })
-    };
     let nowhere = id!(LaneId(9));
-    assert_eq!(triggered(BASS), None);
-    assert_eq!(triggered(nowhere), Some(Refused::NoLane(nowhere)));
+    assert_eq!(refused(started_by(wobble, BASS)), None);
+    assert_eq!(
+        refused(started_by(wobble, nowhere)),
+        Some(Refused::NoLane(nowhere))
+    );
 
     let sweep = id!(EffectId(1));
-    let following = |node| {
-        refused(|draft| {
-            let name = MixerName::new("Sweep").unwrap();
-            let device = EffectDevice::of(sweep, name, EffectKindTag::Filter);
-            let EffectKind::Filter(mut filter) = *device.kind() else {
-                unreachable!("a filter was asked for");
-            };
-            filter.env_node_id = Some(node);
-            draft
-                .mixer
-                .add_effect(StripRef::Rack(BUS), device, None)
-                .unwrap();
-            let held = draft.mixer.effect_mut(sweep).unwrap();
-            held.replace_settings(EffectKind::Filter(filter)).unwrap();
-        })
-    };
-    assert_eq!(following(RHYTHM), None);
+    assert_eq!(refused(following(sweep, RHYTHM)), None);
     assert_eq!(
-        following(DEGREES),
+        refused(following(sweep, DEGREES)),
         Some(Refused::FilterFollows {
             effect: sweep,
             node: DEGREES
         })
     );
     let gone = id!(NodeId(9));
-    assert_eq!(following(gone), Some(Refused::NoNode(gone)));
+    assert_eq!(refused(following(sweep, gone)), Some(Refused::NoNode(gone)));
 }
 
 #[test]
 fn a_lane_or_a_node_taken_away_takes_what_followed_it() {
     let wobble = id!(ModulatorId(1));
-    let mut draft = song().draft();
-    let modulator = Modulator::of(wobble, MixerName::new("Wobble").unwrap(), ModKindTag::Lfo);
-    draft
-        .mixer
-        .add_modulator(StripRef::Master, modulator)
-        .unwrap();
-    let held = draft.mixer.modulator_mut(StripRef::Master, wobble);
-    held.unwrap().set_trigger_lane(Some(BASS));
-    let mut verse = verse(&draft);
-    verse.stand_ins.set(OTHER_NOTES, Some(NOTES));
-    draft.arrangement.put_section(verse);
-    let song = draft.finish().unwrap();
+    let mut edits = Vec::from(started_by(wobble, BASS));
+    edits.push(in_verse(stand_in(OTHER_NOTES, NOTES)));
+    let song = song().edited(edits).unwrap();
 
-    let mut draft = song.draft();
-    assert_eq!(draft.remove_lane(BASS).map(|lane| lane.id), Ok(BASS));
-    let without_lane = draft.finish().unwrap();
+    let without_lane = song.edited([arrangement::Edit::RemoveLane(BASS).into()]);
+    let without_lane = without_lane.unwrap();
     assert_eq!(
         without_lane.mixer().master().modulators()[0].trigger_lane(),
         None
     );
     assert_eq!(without_lane.arrangement().items().count(), 0);
 
-    let mut draft = song.draft();
+    let without_node = song.edited([nodes::Edit::Remove(OTHER_NOTES).into()]);
+    let verse = without_node.unwrap();
+    let verse = verse.arrangement().section(VERSE).unwrap();
+    assert!(verse.stand_ins.is_empty());
+
+    // What still plays a node keeps the draft it was taken from from finishing.
     assert_eq!(
-        draft.remove_node(OTHER_NOTES).map(|node| node.id()),
-        Ok(OTHER_NOTES)
+        song.edited([nodes::Edit::Remove(NOTES).into()]).err(),
+        Some(Refused::NoNode(NOTES))
     );
-    let without_node = draft.finish().unwrap();
-    assert!(without_node
+}
+
+#[test]
+fn a_stage_is_read_wherever_its_input_was() {
+    let (curve_id, stage, third) = (id!(NodeId(5)), id!(NodeId(6)), id!(NodeId(7)));
+    let (sweep, rise) = (id!(EffectId(1)), id!(ModulationId(1)));
+    let share = curve(ValueUnit::Normalized, ValueMode::Ramp, 16, 0.5);
+    let tempo: Target = Address::Song(ConductorParam::Tempo).into();
+    let rising = Modulation {
+        id: rise,
+        name: name!("Rise"),
+        target: tempo,
+        node: curve_id,
+    };
+    let mut edits = vec![
+        add(named(curve_id, name!("Share"), share)),
+        add(named(third, name!("Third"), notes(16))),
+        modulation::Edit::Add(rising).into(),
+        song::Edit::Harmony(Some(DEGREES)).into(),
+        on_bass(lane::Edit::Launch(Launch::of(NOTES))),
+        in_verse(stand_in(OTHER_NOTES, NOTES)),
+        in_first(stand_in(NOTES, third)),
+    ];
+    edits.extend(following(sweep, curve_id));
+    let song = song().edited(edits).unwrap();
+
+    // A stage after the notes: the item, the launch slot and the stand-in read it.
+    let lifted = unnamed(stage, apply(Transform::Transpose { semitones: 12 }, NOTES));
+    let staged = song.edited([nodes::Edit::InsertStage(lifted).into()]);
+    let staged = staged.unwrap();
+    let arrangement = staged.arrangement();
+    let (_, item) = arrangement.item(ItemId::new(1).unwrap()).unwrap();
+    assert_eq!(item.play().unwrap().node, stage);
+    assert_eq!(arrangement.lane(BASS).unwrap().launch, [Launch::of(stage)]);
+    let verse = arrangement.section(VERSE).unwrap();
+    assert_eq!(verse.stand_ins.get(OTHER_NOTES), Some(stage));
+    // The notes are still what is stood in for.
+    let first = arrangement.instance(FIRST).unwrap();
+    assert_eq!(first.stand_ins.get(NOTES), Some(third));
+    assert!(!staged.parts().reads().any(|read| read == NOTES));
+    assert_eq!(staged.nodes().readers(NOTES).count(), 1);
+
+    // A stage after the share: the modulation and the filter follow it.
+    let slowed = unnamed(stage, apply(Transform::Reverse, curve_id));
+    let staged = song.edited([nodes::Edit::InsertStage(slowed).into()]);
+    let staged = staged.unwrap();
+    assert_eq!(staged.modulations().get(rise).unwrap().node, stage);
+    assert_eq!(
+        staged.mixer().followed().collect::<Vec<_>>(),
+        [(sweep, stage)]
+    );
+
+    // A stage after the harmony, and one after the node a launch waits for.
+    let waits = Boundary::Cycle { node: DEGREES };
+    let timing = crate::timing::LiveTiming {
+        launch: waits,
+        ..song.song().timing
+    };
+    let turned = unnamed(stage, apply(Transform::Reverse, DEGREES));
+    let staged = song.edited([
+        song::Edit::Timing(timing).into(),
+        nodes::Edit::InsertStage(turned).into(),
+    ]);
+    let staged = staged.unwrap();
+    assert_eq!(staged.song().harmony, Some(stage));
+    assert_eq!(staged.song().timing.launch, Boundary::Cycle { node: stage });
+
+    // A stage that is not what its readers need keeps the draft from finishing.
+    let thinned = Transform::Chance {
+        probability: 0.5,
+        seed: 1,
+    };
+    let rhythm_after_curve = unnamed(stage, apply(thinned, curve_id));
+    assert_eq!(
+        song.edited([nodes::Edit::InsertStage(rhythm_after_curve).into()])
+            .err(),
+        Some(Refused::Nodes(nodes::Refused::Mistyped(Mistyped::Lacks {
+            node: stage,
+            need: Need::Occurrences,
+            kind: Kind::Values(ValueUnit::Normalized)
+        })))
+    );
+}
+
+#[test]
+fn a_node_with_no_name_is_kept_while_something_reads_it() {
+    let (lifted, turned, loose) = (id!(NodeId(5)), id!(NodeId(6)), id!(NodeId(7)));
+    let chain = [
+        add(unnamed(
+            lifted,
+            apply(Transform::Transpose { semitones: 7 }, NOTES),
+        )),
+        add(unnamed(turned, apply(Transform::Reverse, lifted))),
+        add(unnamed(loose, notes(8))),
+        write(SheetRef::Song, plays(2, 96, turned)),
+    ];
+    let song = song().edited(chain).unwrap();
+    let held = |song: &Project| {
+        let mut ids: Vec<_> = song.nodes().iter().map(Node::id).collect();
+        ids.sort();
+        ids
+    };
+    // What nothing read was never kept; what the item plays is, with what that reads.
+    assert_eq!(
+        held(&song),
+        [NOTES, RHYTHM, DEGREES, OTHER_NOTES, lifted, turned]
+    );
+
+    // With the item go the node it played and the one that node read, and what turned
+    // or held a setting of either.
+    let semitones = Address::Node {
+        node: lifted,
+        param: crate::material::transform::NodeParam::Transpose,
+    };
+    let slot = MacroSlot::ALL[0];
+    let sweep = macros::Binding::new(semitones.into(), 0.0, 1.0).unwrap();
+    let driven = [
+        macros::Edit::Add {
+            slot,
+            held: macros::Macro::new(name!("Sweep")),
+        }
+        .into(),
+        macros::Edit::Bind {
+            slot,
+            binding: sweep,
+        }
+        .into(),
+        in_verse(Setting::Pin {
+            address: semitones,
+            value: Some(12.0),
+        }),
+    ];
+    let song = song.edited(driven).unwrap();
+    assert_eq!(song.parts().drivers(semitones.into()).count(), 2);
+    let item = ItemId::new(2).unwrap();
+    let without = song.edited([arrangement::Edit::RemoveItem(item).into()]);
+    let without = without.unwrap();
+    assert_eq!(held(&without), [NOTES, RHYTHM, DEGREES, OTHER_NOTES]);
+    assert_eq!(without.parts().driven().count(), 0);
+
+    // A node that only stands in is read; one only stood in for is not, and what
+    // stood in for it goes with it.
+    let (stood_in_for, standing) = (id!(NodeId(8)), id!(NodeId(9)));
+    let pair = [
+        add(unnamed(stood_in_for, notes(4))),
+        add(unnamed(standing, notes(4))),
+        in_verse(stand_in(stood_in_for, standing)),
+    ];
+    let song = without.edited(pair).unwrap();
+    assert_eq!(held(&song), [NOTES, RHYTHM, DEGREES, OTHER_NOTES]);
+    assert!(song
         .arrangement()
         .section(VERSE)
         .unwrap()
         .stand_ins
         .is_empty());
+    let kept = [
+        add(unnamed(standing, notes(4))),
+        in_verse(stand_in(NOTES, standing)),
+    ];
+    let song = song.edited(kept).unwrap();
+    assert!(song.nodes().contains(standing));
 
-    let mut draft = song.draft();
-    draft.remove_node(NOTES).unwrap();
-    assert_eq!(draft.finish().err(), Some(Refused::NoNode(NOTES)));
+    // A name keeps a node whether or not anything reads it.
+    let name = node::Edit::Rename(Some(name!("Fill")));
+    let edits = [
+        nodes::Edit::Node {
+            node: standing,
+            edit: name,
+        }
+        .into(),
+        in_verse(Setting::StandIn {
+            node: NOTES,
+            stand_in: None,
+        }),
+    ];
+    assert!(song.edited(edits).unwrap().nodes().contains(standing));
 }
 
 #[test]
 fn a_songs_own_settings_are_checked_with_the_rest() {
-    assert_eq!(refused(|draft| draft.song.feel = Some(0.2)), None);
+    let swung = |feel| refused([song::Edit::Feel(Some(feel)).into()]);
+    assert_eq!(swung(0.2), None);
     assert!(matches!(
-        refused(|draft| draft.song.feel = Some(0.9)),
-        Some(Refused::Feel(_))
+        swung(0.9),
+        Some(Refused::Song(song::Refused {
+            param: ConductorParam::Feel,
+            ..
+        }))
     ));
-    let waiting = |launch| refused(|draft| draft.song.timing.launch = launch);
-    assert_eq!(waiting(Boundary::Bars { count: 4 }), None);
-    assert_eq!(waiting(Boundary::Bars { count: 0 }), Some(Refused::Timing));
-    assert_eq!(waiting(Boundary::Bars { count: 65 }), Some(Refused::Timing));
-    assert_eq!(waiting(Boundary::Cycle { node: NOTES }), None);
-    let gone = id!(NodeId(9));
+    let timing = |change: fn(&mut crate::timing::LiveTiming)| {
+        let mut timing = song().song().timing;
+        change(&mut timing);
+        refused([song::Edit::Timing(timing).into()])
+    };
     assert_eq!(
-        waiting(Boundary::Cycle { node: gone }),
-        Some(Refused::NoNode(gone))
+        timing(|timing| timing.launch = Boundary::Bars { count: 4 }),
+        None
     );
     assert_eq!(
-        refused(|draft| draft.song.timing.late_tolerance_steps = 5),
+        timing(|timing| timing.launch = Boundary::Bars { count: 0 }),
         Some(Refused::Timing)
     );
+    assert_eq!(
+        timing(|timing| timing.launch = Boundary::Bars { count: 65 }),
+        Some(Refused::Timing)
+    );
+    assert_eq!(
+        timing(|timing| timing.launch = Boundary::Cycle { node: NOTES }),
+        None
+    );
+    assert_eq!(
+        timing(|timing| timing.launch = Boundary::Cycle {
+            node: id!(NodeId(9))
+        }),
+        Some(Refused::NoNode(id!(NodeId(9))))
+    );
+    assert_eq!(
+        timing(|timing| timing.late_tolerance_steps = 5),
+        Some(Refused::Timing)
+    );
+
+    // A project made of parts is asked what a change is.
+    let by_hand = Song {
+        feel: Some(0.9),
+        ..song().song().clone()
+    };
+    let made = Project::new(
+        by_hand,
+        Nodes::default(),
+        Mixer::default(),
+        Arrangement::default(),
+        Modulations::default(),
+        Macros::default(),
+    );
+    assert!(matches!(made, Err(Refused::Song(_))));
 }

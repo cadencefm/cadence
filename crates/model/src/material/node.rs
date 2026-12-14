@@ -4,7 +4,7 @@
 use super::kind::{Sides, ValueUnit};
 use super::transform::{lcm, NodeParam, Transform, Unfit};
 use cadence_id::NodeId;
-use cadence_music::curve::ValueMode;
+use cadence_music::curve::{self, Point, ValueMode};
 use cadence_music::event::{validate_note_event, NoteEvent, StepChange};
 use cadence_music::tempo::MAX_SONG_STEPS;
 use cadence_notation::name::Name;
@@ -16,13 +16,6 @@ pub const MAX_LITERAL_STEPS: u32 = 1024;
 
 /// What a node is called, when it has a name.
 pub type NodeName = Name<120>;
-
-/// One point of a curve: the step it is at and its value there.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ValuePoint {
-    pub step: u32,
-    pub value: f32,
-}
 
 /// What a node is made of.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,7 +32,7 @@ pub enum Body {
         unit: ValueUnit,
         period: u32,
         mode: ValueMode,
-        points: Vec<ValuePoint>,
+        points: Vec<Point>,
     },
     /// A curve of values drawn between `min` and `max`, the same every time for one seed.
     SeededValues {
@@ -98,9 +91,22 @@ pub enum Malformed {
 }
 
 impl Body {
+    /// The most steps a definition of this kind is written over. None for a transform
+    /// and a variation, which are as long as what they read.
+    pub fn longest(&self) -> Option<u32> {
+        match self {
+            Self::Notes { .. } | Self::Rhythm { .. } | Self::Euclidean { .. } => {
+                Some(MAX_LITERAL_STEPS)
+            }
+            Self::Values { .. } | Self::SeededValues { .. } => Some(MAX_SONG_STEPS as u32),
+            Self::Apply { .. } | Self::Variation { .. } => None,
+        }
+    }
+
     /// The first thing wrong with this definition on its own.
     pub fn malformed(&self) -> Option<Malformed> {
-        let length = |length: u32, most: u32| {
+        let length = |length: u32| {
+            let most = self.longest()?;
             (!(1..=most).contains(&length)).then_some(Malformed::Length { most })
         };
         let unplayable = |events: &[NoteEvent]| {
@@ -113,19 +119,19 @@ impl Body {
             Self::Notes {
                 length_steps,
                 events,
-            } => length(*length_steps, MAX_LITERAL_STEPS)
+            } => length(*length_steps)
                 .or_else(|| {
                     let outside = events.iter().find(|event| event.step >= *length_steps)?;
                     Some(Malformed::Note { step: outside.step })
                 })
                 .or_else(|| unplayable(events)),
-            Self::Rhythm { steps } => length(steps.len() as u32, MAX_LITERAL_STEPS),
+            Self::Rhythm { steps } => length(steps.len() as u32),
             Self::Values {
                 unit,
                 period,
                 mode,
                 points,
-            } => length(*period, MAX_SONG_STEPS as u32).or_else(|| {
+            } => length(*period).or_else(|| {
                 let in_order = points.windows(2).all(|pair| pair[0].step < pair[1].step);
                 let inside = points.last().is_some_and(|last| last.step < *period);
                 if !in_order || !inside || points.len() > *period as usize {
@@ -146,14 +152,15 @@ impl Body {
                 min,
                 max,
                 ..
-            } => length(*period, MAX_SONG_STEPS as u32).or_else(|| {
+            } => length(*period).or_else(|| {
                 if let Some(&value) = [min, max].into_iter().find(|value| !unit.holds(**value)) {
                     return Some(Malformed::Value { unit: *unit, value });
                 }
                 (min > max).then_some(Malformed::SeedRange)
             }),
-            Self::Euclidean { pulses, steps, .. } => length(u32::from(*steps), MAX_LITERAL_STEPS)
-                .or_else(|| (pulses > steps).then_some(Malformed::Pulses)),
+            Self::Euclidean { pulses, steps, .. } => {
+                length(u32::from(*steps)).or_else(|| (pulses > steps).then_some(Malformed::Pulses))
+            }
             Self::Apply {
                 transform,
                 bypassed,
@@ -196,6 +203,11 @@ impl Body {
         main.into_iter().chain(sides.iter().copied())
     }
 
+    /// The node this one is a stage after: its main input.
+    pub fn main(&self) -> Option<NodeId> {
+        self.inputs().next()
+    }
+
     /// Whether this node is written out or generated, reading no other node.
     pub fn is_source(&self) -> bool {
         self.inputs().next().is_none()
@@ -206,21 +218,24 @@ impl Body {
         matches!(self, Self::Apply { bypassed: true, .. })
     }
 
-    /// The same definition reading other nodes: each input is replaced by what `to`
-    /// gives for it.
-    pub fn reading(mut self, mut to: impl FnMut(NodeId) -> NodeId) -> Self {
-        match &mut self {
-            Self::Apply { main, sides, .. } => {
-                *main = to(*main);
-                sides.iter_mut().for_each(|side| *side = to(*side));
-            }
-            Self::Variation { base, .. } => *base = to(*base),
+    /// The nodes this one reads, in the same order, to have it read others.
+    fn inputs_mut(&mut self) -> impl Iterator<Item = &mut NodeId> + '_ {
+        let (main, sides): (Option<&mut NodeId>, &mut [NodeId]) = match self {
+            Self::Apply { main, sides, .. } => (Some(main), sides),
+            Self::Variation { base, .. } => (Some(base), &mut []),
             Self::Notes { .. }
             | Self::Rhythm { .. }
             | Self::Values { .. }
             | Self::SeededValues { .. }
-            | Self::Euclidean { .. } => {}
-        }
+            | Self::Euclidean { .. } => (None, &mut []),
+        };
+        main.into_iter().chain(sides.iter_mut())
+    }
+
+    /// The same definition reading other nodes: each input is replaced by what `to`
+    /// gives for it.
+    pub fn reading(mut self, mut to: impl FnMut(NodeId) -> NodeId) -> Self {
+        self.inputs_mut().for_each(|input| *input = to(*input));
         self
     }
 
@@ -230,6 +245,61 @@ impl Body {
         events
             .map(|event| u64::from(event.condition.every()))
             .try_fold(1, lcm)
+    }
+}
+
+/// One change to a node.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// Gives the node a name, or takes its name away.
+    Rename(Option<NodeName>),
+    /// Gives the node another definition.
+    Redefine(Body),
+    /// Switches the node's transform off or on.
+    Bypass(bool),
+    /// Sets one setting of the node's transform.
+    Set { param: NodeParam, value: f32 },
+    /// Has written-out notes, a rhythm, a curve or a generated rhythm be so many steps
+    /// long. What lay past the new end is gone; a curve left with no point keeps the
+    /// value it read at its first step.
+    Resize(u32),
+    /// Writes the notes of one step of written-out notes, in place of the ones there.
+    Notes { step: u32, events: Vec<NoteEvent> },
+    /// Writes a hit or a rest at one step of a rhythm.
+    Hit { step: u32, on: bool },
+    /// Writes the point of a curve at a step, or takes the point there away.
+    Point { step: u32, value: Option<f32> },
+    /// Has a variation replace one step of what it varies, or with `None` leave that
+    /// step as it is. Replaced by no notes, the step rests.
+    Vary {
+        step: u32,
+        events: Option<Vec<NoteEvent>>,
+    },
+}
+
+/// Why a node did not take a change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Refused {
+    /// The change is for a node made of something else: a note for a rhythm, a length
+    /// for a transform.
+    NotThat,
+    /// A step at or past the node's end.
+    PastEnd { step: u32 },
+    /// The definition the node would have is malformed.
+    Malformed(Malformed),
+    /// The node has no such setting, or the setting refuses the value.
+    Param(ParamError),
+}
+
+impl From<Malformed> for Refused {
+    fn from(malformed: Malformed) -> Self {
+        Self::Malformed(malformed)
+    }
+}
+
+impl From<ParamError> for Refused {
+    fn from(error: ParamError) -> Self {
+        Self::Param(error)
     }
 }
 
@@ -268,6 +338,12 @@ impl Node {
 
     pub fn rename(&mut self, name: Option<NodeName>) {
         self.name = name;
+    }
+
+    /// A copy of this node under another identity and name.
+    pub fn copy_as(&self, id: NodeId, name: Option<NodeName>) -> Self {
+        let body = self.body.clone();
+        Self { id, name, body }
     }
 
     /// Gives the node another definition, when that one is well formed.
@@ -317,6 +393,184 @@ impl Node {
             _ => Err(Malformed::Bypassed),
         }
     }
+
+    /// Reads `to` wherever it read `from`.
+    pub(super) fn read_instead(&mut self, from: NodeId, to: NodeId) {
+        let inputs = self.body.inputs_mut();
+        inputs
+            .filter(|input| **input == from)
+            .for_each(|input| *input = to);
+    }
+
+    /// Writes these notes at one step of written-out notes, in place of the ones there.
+    /// Each is written at that step, whatever step it carries.
+    pub fn write_notes(&mut self, step: u32, events: Vec<NoteEvent>) -> Result<(), Refused> {
+        let Body::Notes {
+            length_steps,
+            events: held,
+        } = &self.body
+        else {
+            return Err(Refused::NotThat);
+        };
+        if step >= *length_steps {
+            return Err(Refused::PastEnd { step });
+        }
+        let elsewhere = held.iter().filter(|event| event.step != step).cloned();
+        let here = events.into_iter().map(|mut event| {
+            event.step = step;
+            event
+        });
+        let mut events: Vec<_> = elsewhere.chain(here).collect();
+        events.sort_by(|a, b| {
+            let by_step = a.step.cmp(&b.step);
+            by_step.then_with(|| a.offset().total_cmp(&b.offset()))
+        });
+        let length_steps = *length_steps;
+        Ok(self.redefine(Body::Notes {
+            length_steps,
+            events,
+        })?)
+    }
+
+    /// Writes a hit or a rest at one step of a rhythm.
+    pub fn write_hit(&mut self, step: u32, on: bool) -> Result<(), Refused> {
+        let Body::Rhythm { steps } = &mut self.body else {
+            return Err(Refused::NotThat);
+        };
+        let held = steps.get_mut(step as usize);
+        *held.ok_or(Refused::PastEnd { step })? = on;
+        Ok(())
+    }
+
+    /// Writes the point of a curve at a step, or with `None` takes the point there
+    /// away. A curve keeps a point.
+    pub fn write_point(&mut self, step: u32, value: Option<f32>) -> Result<(), Refused> {
+        let Body::Values {
+            unit,
+            period,
+            mode,
+            points,
+        } = &self.body
+        else {
+            return Err(Refused::NotThat);
+        };
+        if step >= *period {
+            return Err(Refused::PastEnd { step });
+        }
+        let elsewhere = points.iter().filter(|point| point.step != step);
+        let mut points: Vec<_> = elsewhere.copied().collect();
+        if let Some(value) = value {
+            let at = points.partition_point(|point| point.step < step);
+            points.insert(at, Point { step, value });
+        }
+        let (unit, period, mode) = (*unit, *period, *mode);
+        Ok(self.redefine(Body::Values {
+            unit,
+            period,
+            mode,
+            points,
+        })?)
+    }
+
+    /// Has the node be `length` steps long. Notes and points past the new end are gone,
+    /// and a curve left with none keeps the value it read at its first step. A rhythm
+    /// grows by rests; a generated one keeps as many pulses as fit and turns no further
+    /// than its length. A transform and a variation are as long as what they read.
+    pub fn resize(&mut self, length: u32) -> Result<(), Refused> {
+        let most = self.body.longest().ok_or(Refused::NotThat)?;
+        if !(1..=most).contains(&length) {
+            return Err(Malformed::Length { most }.into());
+        }
+        let resized = match &self.body {
+            Body::Notes { events, .. } => {
+                let inside = events.iter().filter(|event| event.step < length);
+                Body::Notes {
+                    length_steps: length,
+                    events: inside.cloned().collect(),
+                }
+            }
+            Body::Rhythm { steps } => {
+                let mut steps = steps.clone();
+                steps.resize(length as usize, false);
+                Body::Rhythm { steps }
+            }
+            Body::Values {
+                unit,
+                period,
+                mode,
+                points,
+            } => {
+                let inside = points.iter().filter(|point| point.step < length);
+                let mut inside: Vec<_> = inside.copied().collect();
+                if inside.is_empty() {
+                    let at_start = curve::value_at(*period, *mode, points, 0.0);
+                    inside.extend(at_start.map(|value| Point { step: 0, value }));
+                }
+                Body::Values {
+                    unit: *unit,
+                    period: length,
+                    mode: *mode,
+                    points: inside,
+                }
+            }
+            Body::SeededValues {
+                unit,
+                seed,
+                min,
+                max,
+                ..
+            } => Body::SeededValues {
+                unit: *unit,
+                period: length,
+                seed: *seed,
+                min: *min,
+                max: *max,
+            },
+            Body::Euclidean {
+                pulses, rotation, ..
+            } => {
+                // No longer than `MAX_LITERAL_STEPS`, so its length is a `u16` and one
+                // less is an `i16`.
+                let steps = length as u16;
+                let furthest = (steps - 1) as i16;
+                Body::Euclidean {
+                    pulses: (*pulses).min(steps),
+                    steps,
+                    rotation: (*rotation).clamp(-furthest, furthest),
+                }
+            }
+            Body::Apply { .. } | Body::Variation { .. } => return Err(Refused::NotThat),
+        };
+        Ok(self.redefine(resized)?)
+    }
+
+    /// Has a variation replace one step of what it varies with these notes, or with
+    /// `None` leave that step as it is. Each note is written at that step. Whether the
+    /// step is one of what it varies is for the graph to say.
+    pub fn vary(&mut self, step: u32, events: Option<Vec<NoteEvent>>) -> Result<(), Refused> {
+        let Body::Variation { base, changes } = &self.body else {
+            return Err(Refused::NotThat);
+        };
+        let (base, mut changes) = (*base, changes.clone());
+        StepChange::write(&mut changes, step, events);
+        Ok(self.redefine(Body::Variation { base, changes })?)
+    }
+
+    /// Makes one change, or refuses it and stays as it was.
+    pub fn apply(&mut self, edit: Edit) -> Result<(), Refused> {
+        match edit {
+            Edit::Rename(name) => self.rename(name),
+            Edit::Redefine(body) => self.redefine(body)?,
+            Edit::Bypass(bypassed) => self.set_bypassed(bypassed)?,
+            Edit::Set { param, value } => self.set_param(param, value)?,
+            Edit::Resize(length) => self.resize(length)?,
+            Edit::Notes { step, events } => self.write_notes(step, events)?,
+            Edit::Hit { step, on } => self.write_hit(step, on)?,
+            Edit::Point { step, value } => self.write_point(step, value)?,
+            Edit::Vary { step, events } => self.vary(step, events)?,
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -345,7 +599,7 @@ mod tests {
             mode,
             points: points
                 .iter()
-                .map(|&(step, value)| ValuePoint { step, value })
+                .map(|&(step, value)| Point { step, value })
                 .collect(),
         }
     }
@@ -498,6 +752,282 @@ mod tests {
 
         let moved = node.into_body().reading(|_| B);
         assert_eq!(moved.inputs().collect::<Vec<_>>(), [B]);
+    }
+
+    #[test]
+    fn notes_a_hit_and_a_point_are_written_at_a_step_inside_the_node() {
+        let made = |body: Body| Node::new(A, None, body).unwrap();
+        let steps = |node: &Node| match node.body() {
+            Body::Notes { events, .. } => events.iter().map(|event| event.step).collect(),
+            _ => Vec::new(),
+        };
+
+        // Notes replace the ones at their step, are written there whatever step they
+        // carry, and are kept in step order.
+        let mut written = made(notes(8, &[0, 4]));
+        let chord = vec![NoteEvent::degree(7, 2), NoteEvent::degree(7, 4)];
+        assert_eq!(written.write_notes(2, chord), Ok(()));
+        assert_eq!(steps(&written), [0, 2, 2, 4]);
+        assert_eq!(
+            written.write_notes(2, vec![NoteEvent::degree(2, 6)]),
+            Ok(())
+        );
+        assert_eq!(steps(&written), [0, 2, 4]);
+        assert_eq!(written.write_notes(0, Vec::new()), Ok(()));
+        assert_eq!(steps(&written), [2, 4]);
+        let before = written.clone();
+        assert_eq!(
+            written.write_notes(8, Vec::new()),
+            Err(Refused::PastEnd { step: 8 })
+        );
+        assert_eq!(written.write_hit(0, true), Err(Refused::NotThat));
+        assert_eq!(written.write_point(0, Some(0.5)), Err(Refused::NotThat));
+        assert_eq!(written.vary(0, None), Err(Refused::NotThat));
+        assert_eq!(written, before);
+
+        let mut rhythm = made(Body::Rhythm {
+            steps: vec![false; 4],
+        });
+        assert_eq!(rhythm.write_hit(3, true), Ok(()));
+        assert_eq!(
+            rhythm.body(),
+            &Body::Rhythm {
+                steps: vec![false, false, false, true]
+            }
+        );
+        assert_eq!(rhythm.write_hit(4, true), Err(Refused::PastEnd { step: 4 }));
+        assert_eq!(rhythm.write_notes(0, Vec::new()), Err(Refused::NotThat));
+
+        // A point replaces the one at its step. A curve keeps a point, and its values
+        // are its unit's.
+        let share = ValueUnit::Normalized;
+        let mut line = made(curve(share, ValueMode::Ramp, &[(0, 0.0), (8, 1.0)]));
+        assert_eq!(line.write_point(4, Some(0.5)), Ok(()));
+        assert_eq!(line.write_point(8, Some(0.75)), Ok(()));
+        let now = curve(share, ValueMode::Ramp, &[(0, 0.0), (4, 0.5), (8, 0.75)]);
+        assert_eq!(line.body(), &now);
+        assert_eq!(line.write_point(4, None), Ok(()));
+        assert_eq!(line.write_point(8, None), Ok(()));
+        assert_eq!(
+            line.write_point(0, None),
+            Err(Refused::Malformed(Malformed::Points))
+        );
+        let loud = Malformed::Value {
+            unit: share,
+            value: 1.5,
+        };
+        assert_eq!(
+            line.write_point(2, Some(1.5)),
+            Err(Refused::Malformed(loud))
+        );
+        assert_eq!(
+            line.write_point(16, Some(0.5)),
+            Err(Refused::PastEnd { step: 16 })
+        );
+        assert_eq!(line.body(), &curve(share, ValueMode::Ramp, &[(0, 0.0)]));
+    }
+
+    #[test]
+    fn a_node_that_is_written_out_or_generated_is_as_long_as_it_is_made() {
+        let made = |body: Body| Node::new(A, None, body).unwrap();
+        let most = MAX_LITERAL_STEPS;
+
+        let mut written = made(notes(16, &[0, 7, 8, 15]));
+        assert_eq!(written.resize(8), Ok(()));
+        assert_eq!(written.body(), &notes(8, &[0, 7]));
+        assert_eq!(written.resize(32), Ok(()));
+        assert_eq!(written.body(), &notes(32, &[0, 7]));
+        for length in [0, most + 1] {
+            let refused = Refused::Malformed(Malformed::Length { most });
+            assert_eq!(written.resize(length), Err(refused));
+        }
+
+        let mut rhythm = made(Body::Rhythm {
+            steps: vec![true, true, true],
+        });
+        assert_eq!(rhythm.resize(5), Ok(()));
+        assert_eq!(rhythm.resize(4), Ok(()));
+        assert_eq!(
+            rhythm.body(),
+            &Body::Rhythm {
+                steps: vec![true, true, true, false]
+            }
+        );
+
+        // A curve cut short of all its points keeps what it read at its first step:
+        // held, the last point come round; ramped, the way from the last to the first.
+        let share = ValueUnit::Normalized;
+        let cut = |mode| {
+            let mut line = made(curve(share, mode, &[(4, 0.0), (12, 1.0)]));
+            line.resize(4).map(|()| line.into_body())
+        };
+        let at_start = |mode, value| Body::Values {
+            unit: share,
+            period: 4,
+            mode,
+            points: vec![Point { step: 0, value }],
+        };
+        assert_eq!(cut(ValueMode::Hold), Ok(at_start(ValueMode::Hold, 1.0)));
+        assert_eq!(cut(ValueMode::Ramp), Ok(at_start(ValueMode::Ramp, 0.5)));
+        let mut line = made(curve(share, ValueMode::Hold, &[(4, 0.0), (12, 1.0)]));
+        assert_eq!(line.resize(MAX_SONG_STEPS as u32), Ok(()));
+        let longest = Malformed::Length {
+            most: MAX_SONG_STEPS as u32,
+        };
+        assert_eq!(
+            line.resize(MAX_SONG_STEPS as u32 + 1),
+            Err(Refused::Malformed(longest))
+        );
+
+        // A generated rhythm keeps the pulses that fit, and turns no further than it
+        // is long.
+        let euclid = |pulses, steps, rotation| Body::Euclidean {
+            pulses,
+            steps,
+            rotation,
+        };
+        let mut turned = made(euclid(5, 8, -7));
+        assert_eq!(turned.resize(4), Ok(()));
+        assert_eq!(turned.body(), &euclid(4, 4, -3));
+        assert_eq!(turned.resize(1), Ok(()));
+        assert_eq!(turned.body(), &euclid(1, 1, 0));
+        assert_eq!(turned.resize(16), Ok(()));
+        assert_eq!(turned.body(), &euclid(1, 16, 0));
+
+        let mut seeded = made(Body::SeededValues {
+            unit: share,
+            period: 8,
+            seed: 3,
+            min: 0.0,
+            max: 1.0,
+        });
+        assert_eq!(seeded.resize(12), Ok(()));
+        assert!(matches!(
+            seeded.body(),
+            Body::SeededValues {
+                period: 12,
+                seed: 3,
+                ..
+            }
+        ));
+
+        // A transform and a variation are as long as what they read.
+        let mut reversed = made(apply(Transform::Reverse, false, &[]));
+        assert_eq!(reversed.resize(8), Err(Refused::NotThat));
+        assert_eq!(reversed.body().longest(), None);
+    }
+
+    #[test]
+    fn a_change_is_made_or_refused_as_the_operation_it_names_is() {
+        let mut node = Node::new(
+            B,
+            None,
+            apply(Transform::Transpose { semitones: 0 }, false, &[]),
+        )
+        .unwrap();
+        assert_eq!(node.apply(Edit::Rename(Some(name!("Lift")))), Ok(()));
+        assert_eq!(node.apply(Edit::Bypass(true)), Ok(()));
+        let up = Edit::Set {
+            param: NodeParam::Transpose,
+            value: 7.0,
+        };
+        assert_eq!(node.apply(up), Ok(()));
+        assert_eq!(
+            (node.name(), node.body().is_bypassed()),
+            (Some(&name!("Lift")), true)
+        );
+        assert_eq!(node.param(NodeParam::Transpose), Some(7.0));
+        let swing = Edit::Set {
+            param: NodeParam::SwingAmount,
+            value: 0.1,
+        };
+        assert_eq!(node.apply(swing), Err(Refused::Param(ParamError::Absent)));
+        assert_eq!(node.apply(Edit::Resize(8)), Err(Refused::NotThat));
+        let stacked = Edit::Redefine(apply(Transform::Stack, true, &[]));
+        assert!(matches!(node.apply(stacked), Err(Refused::Malformed(_))));
+        assert!(node.body().is_bypassed());
+
+        let copy = node.copy_as(A, None);
+        assert_eq!((copy.id(), copy.name()), (A, None));
+        assert_eq!(copy.body(), node.body());
+        assert_eq!(copy.body().main(), Some(A));
+
+        assert_eq!(node.apply(Edit::Redefine(notes(4, &[0]))), Ok(()));
+        assert_eq!(
+            node.apply(Edit::Bypass(true)),
+            Err(Refused::Malformed(Malformed::Bypassed))
+        );
+        assert_eq!(node.apply(Edit::Resize(8)), Ok(()));
+        let note = Edit::Notes {
+            step: 6,
+            events: vec![NoteEvent::degree(0, 3)],
+        };
+        assert_eq!(node.apply(note), Ok(()));
+        assert_eq!(
+            node.body(),
+            &Body::Notes {
+                length_steps: 8,
+                events: vec![NoteEvent::degree(0, 0), NoteEvent::degree(6, 3)],
+            }
+        );
+        assert_eq!(node.body().main(), None);
+
+        let mut rhythm = Node::new(
+            A,
+            None,
+            Body::Rhythm {
+                steps: vec![false; 2],
+            },
+        )
+        .unwrap();
+        assert_eq!(rhythm.apply(Edit::Hit { step: 1, on: true }), Ok(()));
+        assert_eq!(
+            rhythm.body(),
+            &Body::Rhythm {
+                steps: vec![false, true]
+            }
+        );
+        let mut line = Node::new(
+            A,
+            None,
+            curve(ValueUnit::Normalized, ValueMode::Hold, &[(0, 0.0)]),
+        )
+        .unwrap();
+        let point = Edit::Point {
+            step: 8,
+            value: Some(1.0),
+        };
+        assert_eq!(line.apply(point), Ok(()));
+        let now = curve(
+            ValueUnit::Normalized,
+            ValueMode::Hold,
+            &[(0, 0.0), (8, 1.0)],
+        );
+        assert_eq!(line.body(), &now);
+    }
+
+    #[test]
+    fn a_variation_replaces_a_step_or_leaves_it_as_it_is() {
+        let variation = |changes: Vec<StepChange>| Body::Variation { base: A, changes };
+        let mut varied = Node::new(B, None, variation(vec![StepChange::rest(4)])).unwrap();
+        let fill = vec![NoteEvent::degree(0, 2)];
+        assert_eq!(
+            varied.apply(Edit::Vary {
+                step: 2,
+                events: Some(fill)
+            }),
+            Ok(())
+        );
+        let filled = StepChange::events(2, vec![NoteEvent::degree(2, 2)]);
+        assert_eq!(
+            varied.body(),
+            &variation(vec![filled.clone(), StepChange::rest(4)])
+        );
+        assert_eq!(varied.vary(4, None), Ok(()));
+        assert_eq!(varied.body(), &variation(vec![filled]));
+        assert_eq!(varied.vary(2, Some(Vec::new())), Ok(()));
+        assert_eq!(varied.body(), &variation(vec![StepChange::rest(2)]));
+        assert_eq!(varied.write_notes(2, Vec::new()), Err(Refused::NotThat));
     }
 
     #[test]

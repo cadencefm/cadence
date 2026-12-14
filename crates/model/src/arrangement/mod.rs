@@ -13,11 +13,14 @@ pub mod param;
 pub mod section;
 pub mod sheet;
 
+use crate::address::Target;
 use cadence_id::{InstanceId, ItemId, LaneId, NodeId, SectionId};
 use cadence_music::tempo::MAX_SONG_STEPS;
-use item::{ContextMode, Item, Phase, MAX_OFFSET};
-use lane::{Lane, MAX_LANE_LAUNCHES};
-use section::{Instance, Section};
+use cadence_sound::param::ParamError;
+use item::{ContextMode, Item, Misplaced, Phase, MAX_OFFSET};
+use lane::{Lane, NotLaunched, MAX_LANE_LAUNCHES};
+use param::ContextParam;
+use section::{Instance, Pins, Section, StandIns};
 use sheet::{Clash, Sheet};
 use std::collections::HashSet;
 use std::ops::Deref;
@@ -108,6 +111,59 @@ pub enum Refused {
     LaunchOffset { lane: LaneId, node: NodeId },
     /// Items that do not make a sheet.
     Clash(Clash),
+    /// A change that would leave an item no item.
+    Item { item: ItemId, why: Misplaced },
+    /// A launch slot to take away that the lane does not have.
+    NotLaunched { lane: LaneId, node: NodeId },
+    /// No such parameter, or a value it refuses.
+    Param {
+        param: ContextParam,
+        why: ParamError,
+    },
+}
+
+/// One change to an arrangement.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// Adds a lane below the others.
+    AddLane(Lane),
+    /// Takes a lane away, with everything written for it.
+    RemoveLane(LaneId),
+    /// Moves a lane to a place in the order, counted from the top.
+    MoveLane { lane: LaneId, to: usize },
+    /// Changes one lane.
+    Lane { lane: LaneId, edit: lane::Edit },
+    /// Writes an item on a sheet.
+    AddItem { at: SheetRef, item: Item },
+    /// Takes an item off whichever sheet it is written on.
+    RemoveItem(ItemId),
+    /// Changes one item, on the sheet it is written on.
+    Item { item: ItemId, edit: item::Edit },
+    /// Adds a section.
+    AddSection(Section),
+    /// Takes a section away, with every instance of it.
+    RemoveSection(SectionId),
+    /// Changes one section.
+    Section {
+        section: SectionId,
+        edit: section::Edit,
+    },
+    /// Places a section on the song.
+    AddInstance(Instance),
+    /// Takes an instance away. Items that read the conductor in it read it where their
+    /// notes sound.
+    RemoveInstance(InstanceId),
+    /// Changes one instance.
+    Instance {
+        instance: InstanceId,
+        edit: section::InstanceEdit,
+    },
+    /// Sets a parameter to a value its specification accepts, or with `None` leaves it
+    /// unset to follow what lies beneath.
+    Set {
+        param: ContextParam,
+        value: Option<f32>,
+    },
 }
 
 impl From<Clash> for Refused {
@@ -195,6 +251,35 @@ impl Contents {
     pub fn span(&self, instance: &Instance) -> Option<(u32, u32)> {
         let length = self.section(instance.section)?.length;
         Some((instance.start, instance.start.checked_add(length)?))
+    }
+
+    /// Every node the arrangement reads, once for each place it is read: what its items
+    /// and launch slots play, the harmony its sections and instances set, and what
+    /// stands in for another node. A node only stood in for is not read here.
+    pub fn reads(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let played = self.items().filter_map(|(_, item)| item.play());
+        let played = played.map(|play| play.node);
+        let launches = self.lanes.iter().flat_map(|lane| &lane.launch);
+        let launched = launches.map(|launch| launch.node);
+        let sections = self.sections.iter();
+        let sections = sections.map(|section| (&section.conductor, &section.stand_ins));
+        let instances = self.instances.iter();
+        let instances = instances.map(|instance| (&instance.conductor, &instance.stand_ins));
+        let set = sections
+            .chain(instances)
+            .flat_map(|(conductor, stand_ins)| {
+                let standing_in = stand_ins.iter().map(|(_, stand_in)| stand_in);
+                conductor.harmony.into_iter().chain(standing_in)
+            });
+        played.chain(launched).chain(set)
+    }
+
+    /// What each section and each instance holds parameters at, with whose it is.
+    pub fn pins(&self) -> impl Iterator<Item = (SheetRef, &Pins)> + '_ {
+        let sections = self.sections.iter();
+        let sections = sections.map(|section| (SheetRef::Section(section.id), &section.pins));
+        let instances = self.instances.iter();
+        sections.chain(instances.map(|instance| (SheetRef::Instance(instance.id), &instance.pins)))
     }
 
     /// The lowest identity no lane has had the chance to take.
@@ -374,14 +459,6 @@ impl Deref for Draft {
     }
 }
 
-/// Puts a part in place of the one with its identity, or after the others.
-fn put<T, I: PartialEq>(parts: &mut Vec<T>, part: T, id: impl Fn(&T) -> I) {
-    match parts.iter().position(|held| id(held) == id(&part)) {
-        Some(at) => parts[at] = part,
-        None => parts.push(part),
-    }
-}
-
 /// Takes the part with an identity out.
 fn take<T, I: PartialEq>(parts: &mut Vec<T>, wanted: I, id: impl Fn(&T) -> I) -> Option<T> {
     let at = parts.iter().position(|held| id(held) == wanted)?;
@@ -397,6 +474,103 @@ impl Draft {
         }
     }
 
+    /// Makes one change, or refuses it and stays as it was. What it leaves need not be
+    /// an arrangement: that is for [`Draft::finish`] to say.
+    pub fn apply(&mut self, edit: Edit) -> Result<(), Refused> {
+        match edit {
+            Edit::AddLane(lane) => {
+                if self.lane(lane.id).is_some() {
+                    return Err(Refused::Twice(Part::Lane(lane.id)));
+                }
+                self.0.lanes.push(lane);
+            }
+            Edit::RemoveLane(id) => {
+                take(&mut self.0.lanes, id, |lane| lane.id)
+                    .ok_or(Refused::Absent(Part::Lane(id)))?;
+                self.sheets_mut().for_each(|sheet| sheet.clear_lane(id));
+            }
+            Edit::MoveLane { lane, to } => {
+                if to >= self.0.lanes.len() {
+                    return Err(Refused::NoPosition(to));
+                }
+                let moved = take(&mut self.0.lanes, lane, |lane| lane.id)
+                    .ok_or(Refused::Absent(Part::Lane(lane)))?;
+                self.0.lanes.insert(to, moved);
+            }
+            Edit::Lane { lane, edit } => {
+                let held = self
+                    .lane_mut(lane)
+                    .ok_or(Refused::Absent(Part::Lane(lane)))?;
+                held.apply(edit)
+                    .map_err(|NotLaunched(node)| Refused::NotLaunched { lane, node })?;
+            }
+            Edit::AddItem { at, item } => {
+                if self.item(item.id()).is_some() {
+                    return Err(Refused::Twice(Part::Item(item.id())));
+                }
+                self.sheet_mut(at)?.put(item)?;
+            }
+            Edit::RemoveItem(id) => {
+                let removed = self.sheets_mut().find_map(|sheet| sheet.remove(id));
+                removed.ok_or(Refused::Absent(Part::Item(id)))?;
+            }
+            Edit::Item { item, edit } => {
+                let found = self.sheets_mut().find_map(|sheet| {
+                    let held = sheet.get(item).cloned()?;
+                    Some((sheet, held))
+                });
+                let (sheet, mut changed) = found.ok_or(Refused::Absent(Part::Item(item)))?;
+                changed
+                    .apply(edit)
+                    .map_err(|why| Refused::Item { item, why })?;
+                sheet.put(changed)?;
+            }
+            Edit::AddSection(section) => {
+                if self.section(section.id).is_some() {
+                    return Err(Refused::Twice(Part::Section(section.id)));
+                }
+                self.0.sections.push(section);
+            }
+            Edit::RemoveSection(id) => {
+                take(&mut self.0.sections, id, |section| section.id)
+                    .ok_or(Refused::Absent(Part::Section(id)))?;
+                let of_it = |instance: &Instance| instance.section == id;
+                let placed = self.0.instances.iter().filter(|instance| of_it(instance));
+                let gone: Vec<_> = placed.map(|instance| instance.id).collect();
+                self.0.instances.retain(|instance| !of_it(instance));
+                for instance in gone {
+                    self.forget_instance(instance);
+                }
+            }
+            Edit::Section { section, edit } => {
+                let held = self.section_mut(section);
+                held.ok_or(Refused::Absent(Part::Section(section)))?
+                    .apply(edit);
+            }
+            Edit::AddInstance(instance) => {
+                if self.instance(instance.id).is_some() {
+                    return Err(Refused::Twice(Part::Instance(instance.id)));
+                }
+                self.0.instances.push(instance);
+            }
+            Edit::RemoveInstance(id) => {
+                take(&mut self.0.instances, id, |instance| instance.id)
+                    .ok_or(Refused::Absent(Part::Instance(id)))?;
+                self.forget_instance(id);
+            }
+            Edit::Instance { instance, edit } => {
+                let held = self.instance_mut(instance);
+                held.ok_or(Refused::Absent(Part::Instance(instance)))?
+                    .apply(edit);
+            }
+            Edit::Set { param, value } => {
+                self.set_param(param, value)
+                    .map_err(|why| Refused::Param { param, why })?;
+            }
+        }
+        Ok(())
+    }
+
     fn sheets_mut(&mut self) -> impl Iterator<Item = &mut Sheet> + '_ {
         let sections = self.0.sections.iter_mut().map(|section| &mut section.sheet);
         let instances = self
@@ -409,44 +583,17 @@ impl Draft {
             .chain(instances)
     }
 
-    /// A lane, to change where it stands.
-    pub fn lane_mut(&mut self, id: LaneId) -> Option<&mut Lane> {
+    fn lane_mut(&mut self, id: LaneId) -> Option<&mut Lane> {
         self.0.lanes.iter_mut().find(|lane| lane.id == id)
     }
 
-    /// A section, to change where it stands.
-    pub fn section_mut(&mut self, id: SectionId) -> Option<&mut Section> {
+    fn section_mut(&mut self, id: SectionId) -> Option<&mut Section> {
         self.0.sections.iter_mut().find(|section| section.id == id)
     }
 
-    /// An instance, to change where it stands.
-    pub fn instance_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
+    fn instance_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
         let mut instances = self.0.instances.iter_mut();
         instances.find(|instance| instance.id == id)
-    }
-
-    /// Adds a lane below the others, or puts it in place of the one with its identity.
-    pub fn put_lane(&mut self, lane: Lane) {
-        put(&mut self.0.lanes, lane, |lane| lane.id);
-    }
-
-    /// Takes a lane away, with everything written for it.
-    pub fn remove_lane(&mut self, id: LaneId) -> Result<Lane, Refused> {
-        let lane = take(&mut self.0.lanes, id, |lane| lane.id);
-        self.sheets_mut().for_each(|sheet| sheet.clear_lane(id));
-        lane.ok_or(Refused::Absent(Part::Lane(id)))
-    }
-
-    /// Moves a lane to a place in the order, counted from the top.
-    pub fn reorder_lane(&mut self, id: LaneId, position: usize) -> Result<(), Refused> {
-        if position >= self.0.lanes.len() {
-            return Err(Refused::NoPosition(position));
-        }
-        let lane = take(&mut self.0.lanes, id, |lane| lane.id);
-        self.0
-            .lanes
-            .insert(position, lane.ok_or(Refused::Absent(Part::Lane(id)))?);
-        Ok(())
     }
 
     fn sheet_mut(&mut self, at: SheetRef) -> Result<&mut Sheet, Refused> {
@@ -463,75 +610,58 @@ impl Draft {
         }
     }
 
-    /// Writes an item on a sheet, in place of the one with its identity if that sheet
-    /// has it.
-    pub fn put_item(&mut self, at: SheetRef, item: Item) -> Result<(), Refused> {
-        Ok(self.sheet_mut(at)?.put(item)?)
-    }
-
-    /// Takes an item off whichever sheet it is written on.
-    pub fn remove_item(&mut self, id: ItemId) -> Result<Item, Refused> {
+    /// Has every item that read the conductor in an instance read it where its notes
+    /// sound.
+    fn forget_instance(&mut self, instance: InstanceId) {
         self.sheets_mut()
-            .find_map(|sheet| sheet.remove(id))
-            .ok_or(Refused::Absent(Part::Item(id)))
+            .for_each(|sheet| sheet.forget_instance(instance));
     }
 
-    /// Adds a section, or puts it in place of the one with its identity.
-    pub fn put_section(&mut self, section: Section) {
-        put(&mut self.0.sections, section, |section| section.id);
+    /// What each section and each instance stands in for other nodes.
+    fn stand_ins_mut(&mut self) -> impl Iterator<Item = &mut StandIns> + '_ {
+        let sections = self.0.sections.iter_mut();
+        let sections = sections.map(|section| &mut section.stand_ins);
+        let instances = self.0.instances.iter_mut();
+        sections.chain(instances.map(|instance| &mut instance.stand_ins))
     }
 
-    /// Takes a section away, with every instance of it.
-    pub fn remove_section(&mut self, id: SectionId) -> Result<Section, Refused> {
-        let section = take(&mut self.0.sections, id, |section| section.id)
-            .ok_or(Refused::Absent(Part::Section(id)))?;
-        let of_it = |instance: &Instance| instance.section == id;
-        let gone: Vec<_> = self
-            .0
-            .instances
-            .iter()
-            .filter(|i| of_it(i))
-            .map(|i| i.id)
-            .collect();
-        self.0.instances.retain(|instance| !of_it(instance));
-        for instance in gone {
-            self.sheets_mut()
-                .for_each(|sheet| sheet.forget_instance(instance));
-        }
-        Ok(section)
-    }
-
-    /// Places a section on the song, or puts an instance in place of the one with its
-    /// identity.
-    pub fn put_instance(&mut self, instance: Instance) {
-        put(&mut self.0.instances, instance, |instance| instance.id);
-    }
-
-    /// Takes an instance away. Items that read the conductor in it read it where their
-    /// notes sound.
-    pub fn remove_instance(&mut self, id: InstanceId) -> Result<Instance, Refused> {
-        let instance = take(&mut self.0.instances, id, |instance| instance.id)
-            .ok_or(Refused::Absent(Part::Instance(id)))?;
-        self.sheets_mut()
-            .for_each(|sheet| sheet.forget_instance(id));
-        Ok(instance)
+    /// Has no section and no instance hold a target at a value.
+    pub(crate) fn forget_pinned(&mut self, target: Target) {
+        let Target::Param(address) = target else {
+            return;
+        };
+        let sections = self.0.sections.iter_mut().map(|section| &mut section.pins);
+        let instances = self.0.instances.iter_mut();
+        let pins = sections.chain(instances.map(|instance| &mut instance.pins));
+        pins.for_each(|pins| pins.set(address, None));
     }
 
     /// Has a node read as itself wherever another stood in for it.
-    pub fn forget_node(&mut self, node: NodeId) {
-        let sections = self
-            .0
-            .sections
-            .iter_mut()
-            .map(|section| &mut section.stand_ins);
-        let instances = self
-            .0
-            .instances
-            .iter_mut()
-            .map(|instance| &mut instance.stand_ins);
-        sections
-            .chain(instances)
+    pub(crate) fn forget_node(&mut self, node: NodeId) {
+        self.stand_ins_mut()
             .for_each(|stand_ins| stand_ins.set(node, None));
+    }
+
+    /// Reads `to` wherever the arrangement read `from`: everywhere
+    /// [`Contents::reads`] tells of.
+    pub(crate) fn read_instead(&mut self, from: NodeId, to: NodeId) {
+        let redirect = |read: &mut NodeId| {
+            if *read == from {
+                *read = to;
+            }
+        };
+        let items = self.sheets_mut().flat_map(Sheet::iter_mut);
+        items.filter_map(Item::node_mut).for_each(redirect);
+        let launches = self.0.lanes.iter_mut().flat_map(|lane| &mut lane.launch);
+        launches.map(|launch| &mut launch.node).for_each(redirect);
+        let sections = self.0.sections.iter_mut();
+        let sections = sections.map(|section| &mut section.conductor);
+        let instances = self.0.instances.iter_mut();
+        let conductors = sections.chain(instances.map(|instance| &mut instance.conductor));
+        let harmonies = conductors.filter_map(|conductor| conductor.harmony.as_mut());
+        harmonies.for_each(redirect);
+        self.stand_ins_mut()
+            .for_each(|stand_ins| stand_ins.read_instead(from, to));
     }
 }
 
