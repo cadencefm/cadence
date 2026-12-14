@@ -2,7 +2,7 @@
 //! value may be.
 
 use super::EffectKindTag;
-use crate::filter_patterns::FILTER_ENV_PATTERN_COUNT;
+use crate::filter_grooves::GrooveSlot;
 use crate::steps::{HALVES, HUNDREDTHS};
 use cadence_dsp::delay::DelayMode;
 use cadence_dsp::filter::FilterMode;
@@ -155,8 +155,8 @@ impl EffectParam {
             Self::Release => time(10.0, 1_000.0, Snap::TenthsBelowTen),
             Self::Makeup => level(-6.0, 24.0),
             Self::EnvPattern => Spec::whole(
-                0.0,
-                (FILTER_ENV_PATTERN_COUNT - 1) as f32,
+                GrooveSlot::FIRST.value(),
+                GrooveSlot::LAST.value(),
                 &unit::Plain::COUNT,
                 Step::whole(5.0),
             ),

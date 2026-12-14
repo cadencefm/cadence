@@ -4,12 +4,16 @@ use crate::dto::rack::RackPresetDto;
 use anyhow::{Context, Result};
 use cadence_core::config::UserConfig;
 use cadence_core::filter_patterns::is_filter_groove_bank_path;
-use cadence_core::presets::{
-    preset_id_from_path, PresetCatalog, PresetEntry, RackPreset, MAX_PRESET_BYTES,
-};
+use cadence_core::presets::{preset_id_from_path, PresetCatalog, PresetEntry, RackPreset};
 use cadence_core::store;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+
+/// The most bytes a preset file has: enough for a rack of 32 zones.
+pub const MAX_PRESET_BYTES: u64 = 512 * 1024;
+
+/// The version a preset file states.
+pub const RACK_PRESET_VERSION: u32 = 1;
 
 const MAX_PRESET_FILES: usize = 2_048;
 const MAX_PRESET_SCAN_ITEMS: usize = 16_384;

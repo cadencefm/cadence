@@ -8,6 +8,9 @@ use crate::rack::params::{ModuleParam, SampleMarker};
 use crate::rack::{RackParam, ZoneParam};
 use crate::sample::{parse_filename_midi, SampleData, SampleMetadata};
 use anyhow::{bail, ensure, Context, Result};
+use cadence_id::{id, CableId, ModuleId, RackId, ZoneId};
+use cadence_notation::name;
+use cadence_notation::name::Name;
 use cadence_notation::spec::{Refusal, Spec};
 use std::collections::HashSet;
 
@@ -98,24 +101,13 @@ pub mod drum_midi {
     }
 }
 
-/// Collision-free `SampleBank` lookup key for the `Sampler` module of a rack's zone.
-///
-/// Preserves the full 64-bit rack ID alongside 16-bit `zone_id` and `module_id`
-/// with zero bit truncation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// Which sampler: the module, in its zone, in its rack. A sample bank finds a loaded
+/// sample by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ModuleSampleKey {
-    pub rack_id: u64,
-    pub zone_id: u16,
-    pub module_id: u16,
-}
-
-#[inline]
-pub const fn module_sample_key(rack_id: u64, zone_id: u16, module_id: u16) -> ModuleSampleKey {
-    ModuleSampleKey {
-        rack_id,
-        zone_id,
-        module_id,
-    }
+    pub rack: RackId,
+    pub zone: ZoneId,
+    pub module: ModuleId,
 }
 
 cadence_notation::define_choice_enum! {
@@ -159,17 +151,7 @@ cadence_notation::define_choice_enum! {
     }
 }
 
-impl RackTemplate {
-    pub fn default_preset_name(self) -> &'static str {
-        match self {
-            Self::Synth => "Init Synth",
-            Self::Sampler => "Blank Sampler",
-            Self::Kit => "Blank Kit",
-            Self::SynthKit => "Blank Synth Kit",
-            Self::Modular => "Blank Modular",
-        }
-    }
-}
+impl RackTemplate {}
 
 cadence_notation::define_choice_enum! {
     /// Input port on a Eurorack [`RackModule`].
@@ -305,20 +287,32 @@ impl VoiceSettings {
     }
 }
 
+/// What a zone, a module or a pin on the panel is called.
+pub type PartName = Name<32>;
+
+/// What a rack's kit is called.
+pub type KitName = Name<64>;
+
 /// Directed audio/CV patch cable with inline bipolar attenuverter `amount`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PatchCable {
-    pub id: u16,
-    pub from_module: u16,
+    pub id: CableId,
+    pub from_module: ModuleId,
     pub from_port: OutPort,
-    pub to_module: u16,
+    pub to_module: ModuleId,
     pub to_port: InPort,
     /// Bipolar attenuverter depth (audio gain, pitch semitones, cutoff octaves, etc.).
     pub amount: f32,
 }
 
 impl PatchCable {
-    pub fn new(id: u16, from_module: u16, to_module: u16, to_port: InPort, amount: f32) -> Self {
+    pub fn new(
+        id: CableId,
+        from_module: ModuleId,
+        to_module: ModuleId,
+        to_port: InPort,
+        amount: f32,
+    ) -> Self {
         Self {
             id,
             from_module,
@@ -334,11 +328,17 @@ impl PatchCable {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PanelPin {
     pub target: Control,
-    pub label: String,
+    /// What the pin is called on the panel. Without one it goes by what it drives.
+    pub label: Option<PartName>,
 }
 
 impl PanelPin {
-    pub fn module(zone: u16, module: u16, param: ModuleParam, label: impl Into<String>) -> Self {
+    pub fn module(
+        zone: ZoneId,
+        module: ModuleId,
+        param: ModuleParam,
+        label: Option<PartName>,
+    ) -> Self {
         Self {
             target: InstrumentParam::Module {
                 zone,
@@ -346,25 +346,30 @@ impl PanelPin {
                 param,
             }
             .into(),
-            label: label.into(),
+            label,
         }
     }
 
-    pub fn cable(zone: u16, cable: u16, label: impl Into<String>) -> Self {
+    pub fn cable(zone: ZoneId, cable: CableId, label: Option<PartName>) -> Self {
         Self {
             target: InstrumentParam::Cable { zone, cable }.into(),
-            label: label.into(),
+            label,
         }
     }
 
-    pub fn zone(zone: u16, param: ZoneParam, label: impl Into<String>) -> Self {
+    pub fn zone(zone: ZoneId, param: ZoneParam, label: Option<PartName>) -> Self {
         Self {
             target: InstrumentParam::Zone { zone, param }.into(),
-            label: label.into(),
+            label,
         }
     }
 
-    pub fn marker(zone: u16, module: u16, marker: SampleMarker, label: impl Into<String>) -> Self {
+    pub fn marker(
+        zone: ZoneId,
+        module: ModuleId,
+        marker: SampleMarker,
+        label: Option<PartName>,
+    ) -> Self {
         Self {
             target: MarkerRef {
                 zone,
@@ -372,22 +377,21 @@ impl PanelPin {
                 marker,
             }
             .into(),
-            label: label.into(),
+            label,
         }
     }
 
-    pub fn rack(param: RackParam, label: impl Into<String>) -> Self {
+    pub fn rack(param: RackParam, label: Option<PartName>) -> Self {
         Self {
             target: InstrumentParam::Rack { param }.into(),
-            label: label.into(),
+            label,
         }
     }
 
     pub fn display_label(&self) -> &str {
-        if self.label.trim().is_empty() {
-            self.target.short_label()
-        } else {
-            self.label.as_str()
+        match &self.label {
+            Some(label) => label,
+            None => self.target.short_label(),
         }
     }
 }
@@ -395,25 +399,23 @@ impl PanelPin {
 /// One Eurorack module instance inside a [`RackZone`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct RackModule {
-    pub id: u16,
-    pub name: String,
+    pub id: ModuleId,
+    pub name: PartName,
     pub kind: ModuleKind,
     pub bypassed: bool,
 }
 
 impl RackModule {
-    pub fn new(id: u16, name: impl Into<String>, kind: ModuleKind) -> Self {
+    pub fn new(id: ModuleId, name: PartName, kind: ModuleKind) -> Self {
         Self {
             id,
-            name: name.into(),
+            name,
             kind,
             bypassed: false,
         }
     }
 
     pub fn validate(&self) -> Result<()> {
-        ensure!(self.id > 0, "Module ID must be nonzero");
-        cadence_notation::name::validate_entity_name(&self.name, 32, "Module")?;
         ensure!(
             !(self.bypassed && !self.kind.tag().is_bypassable()),
             "Mandatory Out module '{}' (#{}) cannot be bypassed",
@@ -429,8 +431,8 @@ impl RackModule {
 /// Unvalidated construction input for [`RackZone::from_spec`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct RackZoneSpec {
-    pub id: u16,
-    pub name: String,
+    pub id: ZoneId,
+    pub name: PartName,
     pub low_midi: u8,
     pub high_midi: u8,
     pub root_midi: u8,
@@ -449,8 +451,8 @@ pub struct RackZoneSpec {
 impl Default for RackZoneSpec {
     fn default() -> Self {
         Self {
-            id: 1,
-            name: "Zone".into(),
+            id: ZoneId::FIRST,
+            name: name!("Zone"),
             low_midi: 0,
             high_midi: 127,
             root_midi: 60,
@@ -474,8 +476,8 @@ impl Default for RackZoneSpec {
 /// enforced at construction and on every mutator.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RackZone {
-    id: u16,
-    name: String,
+    id: ZoneId,
+    name: PartName,
     low_midi: u8,
     high_midi: u8,
     root_midi: u8,
@@ -492,8 +494,6 @@ pub struct RackZone {
 }
 
 impl RackZone {
-    pub const MAX_NAME_CHARS: usize = 32;
-
     /// Validate and construct a [`RackZone`] from raw fields.
     pub fn from_spec(spec: RackZoneSpec) -> Result<Self> {
         let zone = Self {
@@ -538,15 +538,14 @@ impl RackZone {
         }
     }
 
-    /// Return a copy/value of this owned zone with a validated nonzero `id`.
-    pub fn with_id(mut self, id: u16) -> Result<Self> {
-        ensure!(id > 0, "Zone ID must be nonzero");
+    /// This zone under another identity.
+    pub fn with_id(mut self, id: ZoneId) -> Self {
         self.id = id;
-        Ok(self)
+        self
     }
 
     #[inline]
-    pub const fn id(&self) -> u16 {
+    pub const fn id(&self) -> ZoneId {
         self.id
     }
 
@@ -615,16 +614,15 @@ impl RackZone {
         self.low_midi == 0 && self.high_midi == 127
     }
 
+    /// The sampler of a zone made by [`Self::blank_sample`], and the output it is
+    /// cabled to.
+    const SAMPLER: ModuleId = id!(ModuleId(1));
+    const OUT: ModuleId = id!(ModuleId(2));
+
     /// Blank full-range sample zone (`[Sampler -> Out]`, `0..=127`, root `C4`).
-    pub fn blank_sample(id: u16, name: impl Into<String>) -> Self {
-        let cleaned = crate::sample::sanitize_printable_label(&name.into(), Self::MAX_NAME_CHARS);
-        let name = if cleaned.is_empty() {
-            "Zone".into()
-        } else {
-            cleaned
-        };
+    pub fn blank_sample(id: ZoneId, name: PartName) -> Self {
         Self {
-            id: id.max(1),
+            id,
             name,
             low_midi: 0,
             high_midi: 127,
@@ -638,15 +636,25 @@ impl RackZone {
             solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
-                RackModule::new(1, "Sampler", ModuleKind::Sampler(SamplerModule::default())),
-                RackModule::new(2, "Out", ModuleKind::Out(Default::default())),
+                RackModule::new(
+                    Self::SAMPLER,
+                    name!("Sampler"),
+                    ModuleKind::Sampler(SamplerModule::default()),
+                ),
+                RackModule::new(Self::OUT, name!("Out"), ModuleKind::Out(Default::default())),
             ],
-            cables: vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)],
+            cables: vec![PatchCable::new(
+                CableId::FIRST,
+                Self::SAMPLER,
+                Self::OUT,
+                InPort::In,
+                1.0,
+            )],
         }
     }
 
     /// Single-MIDI-note drum/sample pad (`[Sampler -> Out]`).
-    pub fn sample_pad(id: u16, name: impl Into<String>, midi: u8, path: impl Into<String>) -> Self {
+    pub fn sample_pad(id: ZoneId, name: PartName, midi: u8, path: impl Into<String>) -> Self {
         let midi = midi.min(127);
         let mut zone = Self::blank_sample(id, name);
         zone.low_midi = midi;
@@ -661,8 +669,8 @@ impl RackZone {
 
     /// Construct a validated sample zone from decoded RIFF `smpl`/`inst` metadata.
     pub fn from_sample_metadata(
-        id: u16,
-        name: impl Into<String>,
+        id: ZoneId,
+        name: PartName,
         rel_path: impl Into<String>,
         meta: &SampleMetadata,
         frames: usize,
@@ -673,18 +681,11 @@ impl RackZone {
         } else {
             fallback_midi.min(127)
         };
-        let raw_name = name.into();
-        let trimmed = raw_name.trim();
-        let clean_name: String = if trimmed.is_empty() {
-            "Zone".into()
-        } else {
-            trimmed.chars().take(Self::MAX_NAME_CHARS).collect()
-        };
-        let mut zone = Self::blank_sample(id, clean_name);
+        let mut zone = Self::blank_sample(id, name);
         zone.low_midi = root;
         zone.high_midi = root;
         zone.root_midi = root;
-        zone.apply_sample_metadata(Some(1), rel_path.into(), meta, frames, root);
+        zone.apply_sample_metadata(Some(Self::SAMPLER), rel_path.into(), meta, frames, root);
         zone
     }
 
@@ -693,7 +694,7 @@ impl RackZone {
     /// updating zone key/velocity bounds when present.
     pub fn apply_sample_metadata(
         &mut self,
-        module_id: Option<u16>,
+        module_id: Option<ModuleId>,
         rel_path: String,
         meta: &SampleMetadata,
         frames: usize,
@@ -755,7 +756,7 @@ impl RackZone {
     /// Apply decoded `SampleData` onto the target (or first) `Sampler` module in this zone.
     pub fn apply_sample_defaults(
         &mut self,
-        module_id: Option<u16>,
+        module_id: Option<ModuleId>,
         path_label: String,
         sample: &SampleData,
     ) -> bool {
@@ -771,26 +772,26 @@ impl RackZone {
         )
     }
 
-    pub fn module(&self, id: u16) -> Option<&RackModule> {
+    pub fn module(&self, id: ModuleId) -> Option<&RackModule> {
         self.modules.iter().find(|m| m.id == id)
     }
 
-    pub fn cable(&self, id: u16) -> Option<&PatchCable> {
+    pub fn cable(&self, id: CableId) -> Option<&PatchCable> {
         self.cables.iter().find(|c| c.id == id)
     }
 
-    pub fn sampler(&self, module_id: u16) -> Option<&SamplerModule> {
+    pub fn sampler(&self, module_id: ModuleId) -> Option<&SamplerModule> {
         match &self.module(module_id)?.kind {
             ModuleKind::Sampler(smp) => Some(smp),
             _ => None,
         }
     }
 
-    fn module_mut(&mut self, id: u16) -> Option<&mut RackModule> {
+    fn module_mut(&mut self, id: ModuleId) -> Option<&mut RackModule> {
         self.modules.iter_mut().find(|m| m.id == id)
     }
 
-    fn cable_mut(&mut self, id: u16) -> Option<&mut PatchCable> {
+    fn cable_mut(&mut self, id: CableId) -> Option<&mut PatchCable> {
         self.cables.iter_mut().find(|c| c.id == id)
     }
 
@@ -846,7 +847,7 @@ impl RackZone {
         Ok(())
     }
 
-    pub fn remove_module(&mut self, module_id: u16) -> Result<RackModule> {
+    pub fn remove_module(&mut self, module_id: ModuleId) -> Result<RackModule> {
         let pos = self
             .modules
             .iter()
@@ -865,19 +866,17 @@ impl RackZone {
         Ok(removed)
     }
 
-    pub fn rename_module(&mut self, module_id: u16, name: impl AsRef<str>) -> Result<()> {
-        let trimmed = name.as_ref().trim();
-        cadence_notation::name::validate_entity_name(trimmed, 32, "Module")?;
+    pub fn rename_module(&mut self, module_id: ModuleId, name: PartName) -> Result<()> {
         let module = self
             .modules
             .iter_mut()
             .find(|m| m.id == module_id)
             .with_context(|| format!("Module m{module_id} does not exist"))?;
-        module.name = trimmed.to_string();
+        module.name = name;
         Ok(())
     }
 
-    pub fn set_module_bypass(&mut self, module_id: u16, bypassed: bool) -> Result<()> {
+    pub fn set_module_bypass(&mut self, module_id: ModuleId, bypassed: bool) -> Result<()> {
         let module = self
             .modules
             .iter_mut()
@@ -895,7 +894,7 @@ impl RackZone {
     /// Edit a module's parameters in place while preserving its module kind tag and invariants.
     pub fn update_module_kind<R>(
         &mut self,
-        module_id: u16,
+        module_id: ModuleId,
         f: impl FnOnce(&mut ModuleKind) -> R,
     ) -> Result<R> {
         let idx = self
@@ -921,7 +920,7 @@ impl RackZone {
     /// Edit a specific `Sampler` module in place with full post-edit validation.
     pub fn update_sampler<R>(
         &mut self,
-        module_id: u16,
+        module_id: ModuleId,
         f: impl FnOnce(&mut SamplerModule) -> R,
     ) -> Result<R> {
         let idx = self
@@ -959,11 +958,6 @@ impl RackZone {
 
     pub fn add_cable(&mut self, cable: PatchCable) -> Result<()> {
         ensure!(
-            cable.id > 0,
-            "Zone '{}' cable ID must be nonzero",
-            self.name
-        );
-        ensure!(
             self.cable(cable.id).is_none(),
             "Cable c{} already exists in zone '{}'",
             cable.id,
@@ -992,7 +986,7 @@ impl RackZone {
         Ok(())
     }
 
-    pub fn remove_cable(&mut self, cable_id: u16) -> Result<PatchCable> {
+    pub fn remove_cable(&mut self, cable_id: CableId) -> Result<PatchCable> {
         let pos = self
             .cables
             .iter()
@@ -1001,7 +995,7 @@ impl RackZone {
         Ok(self.cables.remove(pos))
     }
 
-    pub fn set_cable_amount(&mut self, cable_id: u16, amount: f32) -> Result<()> {
+    pub fn set_cable_amount(&mut self, cable_id: CableId, amount: f32) -> Result<()> {
         let (to_module, to_port) = {
             let cable = self
                 .cable(cable_id)
@@ -1119,27 +1113,19 @@ impl RackZone {
         post_db
     }
 
-    pub fn next_module_id(&self) -> u16 {
-        let max = self.modules.iter().map(|m| m.id).max().unwrap_or(0);
-        max.checked_add(1).unwrap_or_else(|| {
-            (1..=u16::MAX)
-                .find(|&id| self.module(id).is_none())
-                .unwrap_or(u16::MAX)
-        })
+    /// An identity no module here has yet, unless there are none left.
+    pub fn next_module_id(&self) -> Option<ModuleId> {
+        ModuleId::after(self.modules.iter().map(|module| module.id))
     }
 
-    pub fn next_cable_id(&self) -> u16 {
-        let max = self.cables.iter().map(|c| c.id).max().unwrap_or(0);
-        max.checked_add(1).unwrap_or_else(|| {
-            (1..=u16::MAX)
-                .find(|&id| self.cable(id).is_none())
-                .unwrap_or(u16::MAX)
-        })
+    /// An identity no cable here has yet, unless there are none left.
+    pub fn next_cable_id(&self) -> Option<CableId> {
+        CableId::after(self.cables.iter().map(|cable| cable.id))
     }
 
     /// Resolve a module token (`m3`, `3`, module name, or unique kind tag like `filter`/`vca`/`out`)
     /// into its stable `module_id`.
-    pub fn resolve_module_id(&self, token: &str) -> Option<u16> {
+    pub fn resolve_module_id(&self, token: &str) -> Option<ModuleId> {
         let trimmed = token.trim();
         if trimmed.is_empty() {
             return None;
@@ -1149,7 +1135,7 @@ impl RackZone {
             .or_else(|| trimmed.strip_prefix('M'))
             .unwrap_or(trimmed);
         if !stripped.is_empty() && stripped.bytes().all(|b| b.is_ascii_digit()) {
-            if let Ok(id) = stripped.parse::<u16>() {
+            if let Some(id) = stripped.parse().ok().and_then(ModuleId::new) {
                 if self.module(id).is_some() {
                     return Some(id);
                 }
@@ -1183,10 +1169,6 @@ impl RackZone {
         None
     }
 
-    pub fn validate_name(name: &str) -> Result<()> {
-        cadence_notation::name::validate_entity_name(name, Self::MAX_NAME_CHARS, "Zone")
-    }
-
     pub fn validate_midi_bounds(low: u8, high: u8, root: Option<u8>) -> Result<()> {
         ensure!(
             low <= high && high <= 127 && root.is_none_or(|note| note <= 127),
@@ -1206,11 +1188,8 @@ impl RackZone {
         Ok(())
     }
 
-    pub fn set_name(&mut self, name: impl AsRef<str>) -> Result<()> {
-        let trimmed = name.as_ref().trim();
-        Self::validate_name(trimmed)?;
-        self.name = trimmed.to_string();
-        Ok(())
+    pub fn set_name(&mut self, name: PartName) {
+        self.name = name;
     }
 
     /// The value of one of the zone's parameters.
@@ -1259,7 +1238,7 @@ impl RackZone {
 
     /// What the amount of one of the zone's cables may be, which the module
     /// it arrives at decides. Nothing when there is no such cable.
-    pub fn cable_spec(&self, cable_id: u16) -> Option<Spec<'static>> {
+    pub fn cable_spec(&self, cable_id: CableId) -> Option<Spec<'static>> {
         let cable = self.cable(cable_id)?;
         let target = self.module(cable.to_module)?.kind.tag();
         Some(cable_amount_spec(target, cable.to_port))
@@ -1391,8 +1370,6 @@ impl RackZone {
     }
 
     pub fn validate(&self) -> Result<()> {
-        ensure!(self.id > 0, "Zone ID must be nonzero");
-        Self::validate_name(&self.name)?;
         Self::validate_midi_bounds(self.low_midi, self.high_midi, Some(self.root_midi))
             .with_context(|| format!("Invalid note range for zone '{}'", self.name))?;
         Self::validate_velocity_bounds(self.low_vel, self.high_vel)
@@ -1458,7 +1435,6 @@ impl RackZone {
         let mut cable_ids = HashSet::with_capacity(self.cables.len());
         let mut seen_edges = HashSet::with_capacity(self.cables.len());
         for c in &self.cables {
-            ensure!(c.id > 0, "Zone '{}' cable ID must be nonzero", self.name);
             ensure!(
                 cable_ids.insert(c.id),
                 "Zone '{}' has duplicate cable ID {}",
@@ -1482,7 +1458,7 @@ impl RackZone {
 /// Unvalidated construction input for [`RackPatch::from_spec`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct RackPatchSpec {
-    pub kit_name: String,
+    pub kit_name: Option<KitName>,
     pub zones: Vec<RackZone>,
     pub gain_db: f32,
     pub pan: f32,
@@ -1495,7 +1471,7 @@ pub struct RackPatchSpec {
 impl Default for RackPatchSpec {
     fn default() -> Self {
         Self {
-            kit_name: String::new(),
+            kit_name: None,
             zones: Vec::new(),
             gain_db: 0.0,
             pan: 0.0,
@@ -1515,7 +1491,7 @@ impl Default for RackPatchSpec {
 /// construction and on every mutator.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RackPatch {
-    kit_name: String,
+    kit_name: Option<KitName>,
     zones: Vec<RackZone>,
     gain_db: f32,
     pan: f32,
@@ -1535,22 +1511,19 @@ impl Default for RackPatch {
 /// publishing a patch. Observing a smaller patch never makes old IDs available.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ZoneIds {
-    high_water: u16,
+    highest: Option<ZoneId>,
 }
 
 impl ZoneIds {
     pub fn observe(&mut self, patch: &RackPatch) {
-        for zone in &patch.zones {
-            self.high_water = self.high_water.max(zone.id);
-        }
+        let seen = patch.zones.iter().map(|zone| zone.id).max();
+        self.highest = self.highest.max(seen);
     }
 
-    pub fn allocate(&mut self) -> Result<u16> {
-        self.high_water = self
-            .high_water
-            .checked_add(1)
-            .context("Zone identity space exhausted")?;
-        Ok(self.high_water)
+    pub fn allocate(&mut self) -> Result<ZoneId> {
+        let next = ZoneId::after(self.highest).context("Zone identity space exhausted")?;
+        self.highest = Some(next);
+        Ok(next)
     }
 }
 
@@ -1579,10 +1552,10 @@ impl RackPatch {
         })
     }
 
-    /// Construct a multi-zone [`RackPatch`] with validated kit name and unique zones.
-    pub fn from_zones(kit_name: impl Into<String>, zones: Vec<RackZone>) -> Result<Self> {
+    /// A rack of these zones, called `kit_name` if it is a kit.
+    pub fn from_zones(kit_name: Option<KitName>, zones: Vec<RackZone>) -> Result<Self> {
         Self::from_spec(RackPatchSpec {
-            kit_name: kit_name.into(),
+            kit_name,
             zones,
             ..RackPatchSpec::default()
         })
@@ -1613,8 +1586,8 @@ impl RackPatch {
     }
 
     #[inline]
-    pub fn kit_name(&self) -> &str {
-        &self.kit_name
+    pub fn kit_name(&self) -> Option<&KitName> {
+        self.kit_name.as_ref()
     }
 
     #[inline]
@@ -1657,14 +1630,8 @@ impl RackPatch {
         &self.panel_pins
     }
 
-    pub fn set_kit_name(&mut self, name: impl Into<String>) -> Result<()> {
-        let next = name.into();
-        ensure!(
-            next.chars().count() <= 64 && !next.chars().any(char::is_control),
-            "Rack kit_name must be <= 64 printable characters"
-        );
-        self.kit_name = next;
-        Ok(())
+    pub fn set_kit_name(&mut self, name: Option<KitName>) {
+        self.kit_name = name;
     }
 
     pub fn add_zone(&mut self, zone: RackZone) -> Result<()> {
@@ -1696,7 +1663,7 @@ impl RackPatch {
         Ok(())
     }
 
-    pub fn remove_zone(&mut self, zone_id: u16) -> Result<RackZone> {
+    pub fn remove_zone(&mut self, zone_id: ZoneId) -> Result<RackZone> {
         ensure!(
             self.zones.len() > 1,
             "Cannot remove the last zone from Rack"
@@ -1709,7 +1676,7 @@ impl RackPatch {
         Ok(removed)
     }
 
-    pub fn reorder_zone(&mut self, zone_id: u16, target_index: usize) -> Result<()> {
+    pub fn reorder_zone(&mut self, zone_id: ZoneId, target_index: usize) -> Result<()> {
         let pos = self
             .zone_index(zone_id)
             .with_context(|| format!("Zone z{zone_id} does not exist"))?;
@@ -1752,8 +1719,7 @@ impl RackPatch {
         Ok(())
     }
 
-    pub fn reid_zone(&mut self, old_id: u16, new_id: u16) -> Result<()> {
-        ensure!(new_id > 0, "Zone ID must be nonzero");
+    pub fn reid_zone(&mut self, old_id: ZoneId, new_id: ZoneId) -> Result<()> {
         let pos = self
             .zone_index(old_id)
             .with_context(|| format!("Zone z{old_id} does not exist"))?;
@@ -1769,7 +1735,11 @@ impl RackPatch {
     }
 
     /// Edit a zone by ID while preserving all `RackPatch` invariants (including `panel_pins`).
-    pub fn edit_zone<R>(&mut self, zone_id: u16, f: impl FnOnce(&mut RackZone) -> R) -> Option<R> {
+    pub fn edit_zone<R>(
+        &mut self,
+        zone_id: ZoneId,
+        f: impl FnOnce(&mut RackZone) -> R,
+    ) -> Option<R> {
         let zone = self.zones.iter_mut().find(|z| z.id == zone_id)?;
         let out = f(zone);
         self.prune_invalid_pins();
@@ -1779,7 +1749,7 @@ impl RackPatch {
     /// Fallibly edit a zone by ID while preserving all `RackPatch` invariants.
     pub fn try_edit_zone<R>(
         &mut self,
-        zone_id: u16,
+        zone_id: ZoneId,
         f: impl FnOnce(&mut RackZone) -> Result<R>,
     ) -> Result<R> {
         let pos = self
@@ -1828,15 +1798,18 @@ impl RackPatch {
     /// Edit a specific `Sampler` module inside a zone with full post-edit validation.
     pub fn update_sampler<R>(
         &mut self,
-        zone_id: u16,
-        module_id: u16,
+        zone_id: ZoneId,
+        module_id: ModuleId,
         f: impl FnOnce(&mut SamplerModule) -> R,
     ) -> Result<R> {
         self.try_edit_zone(zone_id, |z| z.update_sampler(module_id, f))
     }
 
     /// Rewrite sampler file paths across all zones (e.g. path relativization or rebasing).
-    pub fn rewrite_sampler_paths(&mut self, mut f: impl FnMut(u16, u16, &mut Option<String>)) {
+    pub fn rewrite_sampler_paths(
+        &mut self,
+        mut f: impl FnMut(ZoneId, ModuleId, &mut Option<String>),
+    ) {
         for zone in &mut self.zones {
             let zone_id = zone.id;
             for module in &mut zone.modules {
@@ -1855,12 +1828,7 @@ impl RackPatch {
             "Panel pin '{}' references a missing zone, module, cable, or unsupported parameter",
             pin.display_label()
         );
-        let mut clean = pin;
-        clean.label = clean.label.trim().into();
-        ensure!(
-            clean.label.chars().count() <= 32 && !clean.label.chars().any(char::is_control),
-            "Panel pin label must be <= 32 printable characters"
-        );
+        let clean = pin;
         let mut next = self.panel_pins.clone();
         if let Some(existing) = next.iter().position(|p| p.target == clean.target) {
             next.remove(existing);
@@ -1908,7 +1876,7 @@ impl RackPatch {
     /// as `(zone_id, &RackZone, module_id, &SamplerModule)`.
     pub fn sampler_modules(
         &self,
-    ) -> impl Iterator<Item = (u16, &RackZone, u16, &SamplerModule)> + '_ {
+    ) -> impl Iterator<Item = (ZoneId, &RackZone, ModuleId, &SamplerModule)> + '_ {
         self.zones.iter().flat_map(|zone| {
             zone.modules.iter().filter_map(move |m| match &m.kind {
                 ModuleKind::Sampler(smp) => Some((zone.id, zone, m.id, smp)),
@@ -1932,7 +1900,7 @@ impl RackPatch {
                 .zones
                 .iter()
                 .all(|zone| zone.low_midi == zone.high_midi))
-            || (!self.kit_name.is_empty() && self.zones.len() == 1)
+            || (self.kit_name.is_some() && self.zones.len() == 1)
     }
 
     /// The lowest key any zone answers, the first pad of a kit.
@@ -1940,11 +1908,11 @@ impl RackPatch {
         self.zones.iter().map(|zone| zone.low_midi).min()
     }
 
-    pub fn zone(&self, zone_id: u16) -> Option<&RackZone> {
+    pub fn zone(&self, zone_id: ZoneId) -> Option<&RackZone> {
         self.zones.iter().find(|z| z.id == zone_id)
     }
 
-    pub fn zone_index(&self, zone_id: u16) -> Option<usize> {
+    pub fn zone_index(&self, zone_id: ZoneId) -> Option<usize> {
         self.zones.iter().position(|z| z.id == zone_id)
     }
 
@@ -1972,19 +1940,15 @@ impl RackPatch {
         }
     }
 
-    fn parse_z_prefixed_zone_id(&self, trimmed: &str) -> Option<u16> {
+    fn parse_z_prefixed_zone_id(&self, trimmed: &str) -> Option<ZoneId> {
         let rest = trimmed
             .strip_prefix('z')
             .or_else(|| trimmed.strip_prefix('Z'))?;
         if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        let id = rest.parse::<u16>().ok()?;
-        if self.zone(id).is_some() {
-            Some(id)
-        } else {
-            None
-        }
+        let id = ZoneId::new(rest.parse().ok()?)?;
+        self.zone(id).map(|_| id)
     }
 
     fn find_zone_index_by_name(&self, trimmed: &str) -> Option<usize> {
@@ -2002,19 +1966,19 @@ impl RackPatch {
     }
 
     /// Parse an explicit numeric zone identifier (`z<id>` or bare `<id>`) that exists on this Rack.
-    pub(crate) fn explicit_zone_id(&self, trimmed: &str) -> Option<u16> {
+    pub(crate) fn explicit_zone_id(&self, trimmed: &str) -> Option<ZoneId> {
         if let Some(id) = self.parse_z_prefixed_zone_id(trimmed) {
             return Some(id);
         }
         if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
-            let id = trimmed.parse::<u16>().ok()?;
+            let id = ZoneId::new(trimmed.parse().ok()?)?;
             return self.zone(id).map(|_| id);
         }
         None
     }
 
     /// Resolve a zone token (`z1`, `1`, or case-insensitive zone name) into its stable `zone_id`.
-    pub fn resolve_zone_id(&self, token: &str) -> Option<u16> {
+    pub fn resolve_zone_id(&self, token: &str) -> Option<ZoneId> {
         let trimmed = token.trim();
         if trimmed.is_empty() {
             return None;
@@ -2080,7 +2044,7 @@ impl RackPatch {
         }
     }
 
-    fn zone_mut(&mut self, zone_id: u16) -> Option<&mut RackZone> {
+    fn zone_mut(&mut self, zone_id: ZoneId) -> Option<&mut RackZone> {
         self.zones.iter_mut().find(|z| z.id == zone_id)
     }
 
@@ -2323,12 +2287,13 @@ impl RackPatch {
         unique_roots.sort_unstable();
         unique_roots.dedup();
 
-        let mut used_names: Vec<String> = Vec::with_capacity(selected.len());
+        let mut ids = ZoneIds::default();
+        let mut used_names: Vec<PartName> = Vec::with_capacity(selected.len());
         let mut zones = Vec::with_capacity(selected.len());
-        for (i, entry) in selected.into_iter().enumerate() {
-            let zone_id = (i + 1) as u16;
-            let zone_name =
-                unique_zone_name(entry.name, format!("Zone {zone_id}"), &mut used_names);
+        for entry in selected {
+            let zone_id = ids.allocate()?;
+            let fallback = name!("Zone").numbered(usize::from(zone_id.get()));
+            let zone_name = unique_zone_name(entry.name, fallback, &mut used_names);
 
             let mut zone = RackZone::from_sample_metadata(
                 zone_id,
@@ -2360,7 +2325,7 @@ impl RackPatch {
         }
 
         let patch = Self {
-            kit_name: String::new(),
+            kit_name: None,
             zones,
             gain_db: 0.0,
             pan: 0.0,
@@ -2389,7 +2354,8 @@ impl RackPatch {
         let regions = source.kit_markers(frames)?;
         let pad_count = regions.clone().count();
         let choke = choke_group.map(|g| g.clamp(1, MAX_CHOKE_GROUPS));
-        let mut used_names: Vec<String> = Vec::with_capacity(pad_count);
+        let mut ids = ZoneIds::default();
+        let mut used_names: Vec<PartName> = Vec::with_capacity(pad_count);
         let mut zones = Vec::with_capacity(pad_count);
 
         for (i, marker) in regions.enumerate() {
@@ -2399,13 +2365,10 @@ impl RackPatch {
                 label,
                 ..
             } = marker;
-            let zone_id = (i + 1) as u16;
+            let zone_id = ids.allocate()?;
             let midi = (36usize + i).min(127) as u8;
-            let zone_name = unique_zone_name(
-                label.unwrap_or(""),
-                format!("Slice {:02}", i + 1),
-                &mut used_names,
-            );
+            let fallback = PartName::new(&format!("Slice {:02}", i + 1))?;
+            let zone_name = unique_zone_name(label.unwrap_or(""), fallback, &mut used_names);
 
             let mut zone = RackZone::blank_sample(zone_id, zone_name);
             zone.low_midi = midi;
@@ -2430,14 +2393,12 @@ impl RackPatch {
             zones.push(zone);
         }
 
-        let clean_source = crate::sample::sanitize_printable_label(source_name, 60);
-        let kit_name = if clean_source.is_empty() {
-            "Sliced Kit".into()
-        } else {
-            format!("{clean_source} Kit")
+        let kit_name = match Name::<60>::salvaged(source_name) {
+            Some(source) => KitName::new(&format!("{source} Kit"))?,
+            None => name!("Sliced Kit"),
         };
         let patch = Self {
-            kit_name,
+            kit_name: Some(kit_name),
             zones,
             gain_db: 0.0,
             pan: 0.0,
@@ -2451,10 +2412,6 @@ impl RackPatch {
     }
 
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.kit_name.chars().count() <= 64 && !self.kit_name.chars().any(char::is_control),
-            "Rack kit_name must be <= 64 printable characters"
-        );
         ensure!(
             !self.zones.is_empty() && self.zones.len() <= MAX_ZONES,
             "Rack must have 1..={MAX_ZONES} zones"
@@ -2481,10 +2438,6 @@ impl RackPatch {
         let mut seen_pins = HashSet::with_capacity(self.panel_pins.len());
         for pin in &self.panel_pins {
             ensure!(
-                pin.label.chars().count() <= 32 && !pin.label.chars().any(char::is_control),
-                "Panel pin label must be <= 32 printable characters"
-            );
-            ensure!(
                 self.contains(pin.target),
                 "Panel pin '{}' references a missing zone, module, cable, or unsupported parameter",
                 pin.display_label()
@@ -2497,34 +2450,25 @@ impl RackPatch {
     }
 }
 
-fn unique_zone_name(raw: &str, fallback: String, used: &mut Vec<String>) -> String {
-    let cleaned = crate::sample::sanitize_printable_label(raw, 32);
-    let base = if cleaned.is_empty() {
-        fallback
-    } else {
-        cleaned
-    };
-    let mut zone_name = base.clone();
-    let mut suffix = 2usize;
-    while used
-        .iter()
-        .any(|existing| existing.eq_ignore_ascii_case(&zone_name))
-    {
-        let tag = format!(" {suffix}");
-        let max_base = 32usize.saturating_sub(tag.len());
-        let prefix: String = base.chars().take(max_base).collect();
-        zone_name = format!("{}{tag}", prefix.trim_end());
-        suffix += 1;
+/// What a zone made from `raw` is called: the name the text gives, or `fallback` when it
+/// gives none, numbered if a zone already goes by it.
+fn unique_zone_name(raw: &str, fallback: PartName, used: &mut Vec<PartName>) -> PartName {
+    let base = PartName::salvaged(raw).unwrap_or(fallback);
+    let mut name = base.clone();
+    let mut number = 2;
+    while used.iter().any(|taken| taken.eq_ignore_ascii_case(&name)) {
+        name = base.numbered(number);
+        number += 1;
     }
-    used.push(zone_name.clone());
-    zone_name
+    used.push(name.clone());
+    name
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn pad_zone(id: u16, name: &str, midi: u8) -> RackZone {
+    fn pad_zone(id: ZoneId, name: PartName, midi: u8) -> RackZone {
         let mut zone = RackZone::blank_sample(id, name);
         zone.low_midi = midi;
         zone.high_midi = midi;
@@ -2535,8 +2479,11 @@ mod tests {
     #[test]
     fn rack_is_kit_detects_single_key_pad_kits_with_or_without_kit_name() {
         let unnamed_pad_kit = RackPatch {
-            kit_name: String::new(),
-            zones: vec![pad_zone(1, "Kick", 36), pad_zone(2, "Snare", 38)],
+            kit_name: None,
+            zones: vec![
+                pad_zone(z!(1), name!("Kick"), 36),
+                pad_zone(z!(2), name!("Snare"), 38),
+            ],
             panel_pins: Vec::new(),
             ..RackPatch::default_synth()
         };
@@ -2546,16 +2493,19 @@ mod tests {
         );
 
         let named_pad_kit = RackPatch {
-            kit_name: "TR-909".into(),
-            zones: vec![pad_zone(1, "Kick", 36), pad_zone(2, "Snare", 38)],
+            kit_name: Some(name!("TR-909")),
+            zones: vec![
+                pad_zone(z!(1), name!("Kick"), 36),
+                pad_zone(z!(2), name!("Snare"), 38),
+            ],
             panel_pins: Vec::new(),
             ..RackPatch::default_synth()
         };
         assert!(named_pad_kit.is_kit());
 
         let blank_named_kit = RackPatch {
-            kit_name: "Blank Kit".into(),
-            zones: vec![RackZone::blank_sample(1, "Pad 1")],
+            kit_name: Some(name!("Blank Kit")),
+            zones: vec![RackZone::blank_sample(z!(1), name!("Pad 1"))],
             panel_pins: Vec::new(),
             ..RackPatch::default_synth()
         };
@@ -2565,22 +2515,22 @@ mod tests {
         assert!(!RackPatch::default_sampler().is_kit());
 
         // Multi-zone pitched multisample spans key ranges -> never treated as a fixed-key kit.
-        let mut low = RackZone::blank_sample(1, "Low");
+        let mut low = RackZone::blank_sample(z!(1), name!("Low"));
         low.low_midi = 0;
         low.high_midi = 59;
         low.root_midi = 48;
-        let mut high = RackZone::blank_sample(2, "High");
+        let mut high = RackZone::blank_sample(z!(2), name!("High"));
         high.low_midi = 60;
         high.high_midi = 127;
         high.root_midi = 72;
         let multisample = RackPatch {
-            kit_name: "Grand Piano".into(),
+            kit_name: Some(name!("Grand Piano")),
             zones: vec![low, high],
             panel_pins: Vec::new(),
             ..RackPatch::default_synth()
         };
         assert!(!multisample.is_kit());
 
-        assert!(RackPatch::from_zones("Empty", Vec::new()).is_err());
+        assert!(RackPatch::from_zones(Some(name!("Empty")), Vec::new()).is_err());
     }
 }

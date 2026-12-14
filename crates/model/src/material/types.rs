@@ -84,7 +84,7 @@ pub struct Project {
     /// Assignable Project Macros 1–8 (`index` in `0..8`), omitted when empty.
     pub macros: Vec<MacroControl>,
     /// Optional explicit project filter groove bank reference (portable relative path + fingerprint).
-    pub groove_bank: Option<cadence_sound::filter_patterns::GrooveBankRef>,
+    pub groove_bank: Option<crate::groove_bank::GrooveBankRef>,
     /// Launch and live-edit timing defaults.
     pub timing: LiveTiming,
     /// What song playback does at the end: loop, stop or continue.

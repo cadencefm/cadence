@@ -9,5 +9,6 @@ publish = false
 [workspace]
 
 [dependencies]
+cadence-id = { path = "../../../crates/id" }
 cadence-notation = { path = "../../../crates/notation" }
 cadence-sound = { path = "../../../crates/sound" }

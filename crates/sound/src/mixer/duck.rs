@@ -1,8 +1,8 @@
 //! Ducking: a lane's notes pressing a strip's level down.
 
-use super::validate::validate_name;
-use super::StripRef;
-use anyhow::{ensure, Context, Result};
+use super::{MixerName, StripRef};
+use anyhow::{Context, Result};
+use cadence_id::{DuckId, LaneId};
 use cadence_notation::spec::{Refusal, Spec, Step};
 use cadence_notation::unit;
 
@@ -40,9 +40,9 @@ impl DuckParam {
 /// are always values [`DuckParam::spec`] accepts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Duck {
-    id: u64,
-    name: String,
-    source_lane: u64,
+    id: DuckId,
+    name: MixerName,
+    source_lane: LaneId,
     target: StripRef,
     depth: f32,
     recovery_ms: f32,
@@ -50,27 +50,27 @@ pub struct Duck {
 
 impl Duck {
     pub fn new(
-        id: u64,
-        name: impl Into<String>,
-        source_lane: u64,
+        id: DuckId,
+        name: MixerName,
+        source_lane: LaneId,
         target: StripRef,
         depth: f32,
         recovery_ms: f32,
     ) -> Result<Self> {
         let duck = Self {
             id,
-            name: name.into(),
+            name,
             source_lane,
             target,
             depth,
             recovery_ms,
         };
-        duck.validate()?;
+        duck.check()?;
         Ok(duck)
     }
 
     #[inline]
-    pub const fn id(&self) -> u64 {
+    pub const fn id(&self) -> DuckId {
         self.id
     }
 
@@ -80,7 +80,7 @@ impl Duck {
     }
 
     #[inline]
-    pub const fn source_lane(&self) -> u64 {
+    pub const fn source_lane(&self) -> LaneId {
         self.source_lane
     }
 
@@ -99,14 +99,11 @@ impl Duck {
         self.recovery_ms
     }
 
-    pub fn set_name(&mut self, name: impl Into<String>) -> Result<()> {
-        let next = name.into();
-        validate_name(&next, "Duck")?;
-        self.name = next;
-        Ok(())
+    pub fn set_name(&mut self, name: MixerName) {
+        self.name = name;
     }
 
-    pub fn set_source_lane(&mut self, source_lane: u64) {
+    pub fn set_source_lane(&mut self, source_lane: LaneId) {
         self.source_lane = source_lane;
     }
 
@@ -132,9 +129,7 @@ impl Duck {
         Ok(())
     }
 
-    pub fn validate(&self) -> Result<()> {
-        ensure!(self.id > 0, "Duck ID must be nonzero");
-        validate_name(&self.name, "Duck")?;
+    fn check(&self) -> Result<()> {
         for &param in DuckParam::ALL {
             param
                 .spec()

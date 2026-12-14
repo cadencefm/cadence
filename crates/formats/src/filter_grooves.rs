@@ -4,11 +4,12 @@
 use crate::dto::config::{FilterEnvPresetDto, FilterGrooveFileDto};
 use anyhow::{ensure, Context, Result};
 use cadence_core::config::UserConfig;
-use cadence_core::filter_patterns::{
-    FilterEnvPreset, FilterGrooveCatalog, GrooveBankRef, MAX_FILTER_GROOVES_BYTES,
-};
+use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog, GrooveBankRef};
 use cadence_core::store;
 use std::path::{Path, PathBuf};
+
+/// The most bytes a groove bank file has.
+pub const MAX_FILTER_GROOVES_BYTES: u64 = 512 * 1024;
 
 /// Parse and validate a `filter_grooves.json` payload directly from memory.
 pub fn parse_filter_grooves_json(bytes: &[u8]) -> Result<FilterGrooveCatalog> {

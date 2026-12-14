@@ -8,14 +8,17 @@ use crate::rack::modules::{
 };
 use crate::rack::params::ModuleParam;
 use crate::rack::types::{
-    InPort, LfoShape, PanelPin, PatchCable, PitchTracking, RackModule, RackPatch, RackPatchSpec,
-    RackTemplate, RackZone, RackZoneSpec, VoiceMode, VoiceSettings,
+    InPort, LfoShape, PanelPin, PartName, PatchCable, PitchTracking, RackModule, RackPatch,
+    RackPatchSpec, RackTemplate, RackZone, RackZoneSpec, VoiceMode, VoiceSettings,
 };
 use crate::rack::ZoneParam;
 use cadence_dsp::env::{EnvMode, TriggerMode};
 use cadence_dsp::filter::FilterMode;
 use cadence_dsp::noise::NoiseColor;
 use cadence_dsp::osc::Waveform;
+
+use cadence_id::ZoneId;
+use cadence_notation::name;
 
 fn build_zone(spec: RackZoneSpec) -> RackZone {
     RackZone::from_spec(spec).expect("built-in template zone must be valid")
@@ -42,12 +45,12 @@ impl RackPatch {
     /// with curated top-level `panel_pins`.
     pub fn default_synth() -> Self {
         let zone = build_zone(RackZoneSpec {
-            name: "Synth".into(),
+            name: name!("Synth"),
             modules: vec![
-                RackModule::new(1, "VCO 1", ModuleKind::Vco(VcoModule::default())),
+                RackModule::new(m!(1), name!("VCO 1"), ModuleKind::Vco(VcoModule::default())),
                 RackModule::new(
-                    2,
-                    "Filter",
+                    m!(2),
+                    name!("Filter"),
                     ModuleKind::Filter(FilterModule {
                         mode: FilterMode::LowPass,
                         cutoff_hz: 7_000.0,
@@ -58,10 +61,10 @@ impl RackPatch {
                         mix: 1.0,
                     }),
                 ),
-                RackModule::new(3, "VCA", ModuleKind::Vca(VcaModule::default())),
+                RackModule::new(m!(3), name!("VCA"), ModuleKind::Vca(VcaModule::default())),
                 RackModule::new(
-                    4,
-                    "Amp Env",
+                    m!(4),
+                    name!("Amp Env"),
                     ModuleKind::Env(EnvModule {
                         mode: EnvMode::Adsr,
                         attack_ms: 4.0,
@@ -76,8 +79,8 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    5,
-                    "Filter Env",
+                    m!(5),
+                    name!("Filter Env"),
                     ModuleKind::Env(EnvModule {
                         mode: EnvMode::Adsr,
                         attack_ms: 2.0,
@@ -91,30 +94,30 @@ impl RackPatch {
                         burst_spacing_ms: 10.0,
                     }),
                 ),
-                RackModule::new(6, "Out", ModuleKind::Out(OutModule::default())),
+                RackModule::new(m!(6), name!("Out"), ModuleKind::Out(OutModule::default())),
             ],
             cables: vec![
-                PatchCable::new(1, 1, 2, InPort::In, 1.0),
-                PatchCable::new(2, 2, 3, InPort::In, 1.0),
-                PatchCable::new(3, 3, 6, InPort::In, 1.0),
-                PatchCable::new(4, 4, 3, InPort::Cv, 1.0),
-                PatchCable::new(5, 5, 2, InPort::Cv, 0.0),
+                PatchCable::new(c!(1), m!(1), m!(2), InPort::In, 1.0),
+                PatchCable::new(c!(2), m!(2), m!(3), InPort::In, 1.0),
+                PatchCable::new(c!(3), m!(3), m!(6), InPort::In, 1.0),
+                PatchCable::new(c!(4), m!(4), m!(3), InPort::Cv, 1.0),
+                PatchCable::new(c!(5), m!(5), m!(2), InPort::Cv, 0.0),
             ],
             ..RackZoneSpec::default()
         });
         build_patch(RackPatchSpec {
             zones: vec![zone],
             panel_pins: vec![
-                PanelPin::module(1, 2, ModuleParam::Cutoff, "Cutoff"),
-                PanelPin::module(1, 2, ModuleParam::Resonance, "Res"),
-                PanelPin::cable(1, 5, "Env Mod"),
-                PanelPin::module(1, 2, ModuleParam::Drive, "Drive"),
-                PanelPin::module(1, 4, ModuleParam::Attack, "Attack"),
-                PanelPin::module(1, 4, ModuleParam::Decay, "Decay"),
-                PanelPin::module(1, 4, ModuleParam::Sustain, "Sustain"),
-                PanelPin::module(1, 4, ModuleParam::Release, "Release"),
-                PanelPin::module(1, 6, ModuleParam::Pan, "Pan"),
-                PanelPin::module(1, 1, ModuleParam::Waveform, "Wave"),
+                PanelPin::module(z!(1), m!(2), ModuleParam::Cutoff, Some(name!("Cutoff"))),
+                PanelPin::module(z!(1), m!(2), ModuleParam::Resonance, Some(name!("Res"))),
+                PanelPin::cable(z!(1), c!(5), Some(name!("Env Mod"))),
+                PanelPin::module(z!(1), m!(2), ModuleParam::Drive, Some(name!("Drive"))),
+                PanelPin::module(z!(1), m!(4), ModuleParam::Attack, Some(name!("Attack"))),
+                PanelPin::module(z!(1), m!(4), ModuleParam::Decay, Some(name!("Decay"))),
+                PanelPin::module(z!(1), m!(4), ModuleParam::Sustain, Some(name!("Sustain"))),
+                PanelPin::module(z!(1), m!(4), ModuleParam::Release, Some(name!("Release"))),
+                PanelPin::module(z!(1), m!(6), ModuleParam::Pan, Some(name!("Pan"))),
+                PanelPin::module(z!(1), m!(1), ModuleParam::Waveform, Some(name!("Wave"))),
             ],
             ..RackPatchSpec::default()
         })
@@ -124,12 +127,16 @@ impl RackPatch {
     /// `Sampler -> Filter (LP12 @ 18.5 kHz) -> VCA -> Out`, `Amp Env -> VCA.Cv`.
     pub fn default_sampler() -> Self {
         let zone = build_zone(RackZoneSpec {
-            name: "Sampler".into(),
+            name: name!("Sampler"),
             modules: vec![
-                RackModule::new(1, "Sampler", ModuleKind::Sampler(SamplerModule::default())),
                 RackModule::new(
-                    2,
-                    "Filter",
+                    m!(1),
+                    name!("Sampler"),
+                    ModuleKind::Sampler(SamplerModule::default()),
+                ),
+                RackModule::new(
+                    m!(2),
+                    name!("Filter"),
                     ModuleKind::Filter(FilterModule {
                         mode: FilterMode::LowPass,
                         cutoff_hz: 18_500.0,
@@ -140,10 +147,10 @@ impl RackPatch {
                         mix: 1.0,
                     }),
                 ),
-                RackModule::new(3, "VCA", ModuleKind::Vca(VcaModule::default())),
+                RackModule::new(m!(3), name!("VCA"), ModuleKind::Vca(VcaModule::default())),
                 RackModule::new(
-                    4,
-                    "Amp Env",
+                    m!(4),
+                    name!("Amp Env"),
                     ModuleKind::Env(EnvModule {
                         mode: EnvMode::Adsr,
                         attack_ms: 1.5,
@@ -157,28 +164,28 @@ impl RackPatch {
                         burst_spacing_ms: 10.0,
                     }),
                 ),
-                RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+                RackModule::new(m!(5), name!("Out"), ModuleKind::Out(OutModule::default())),
             ],
             cables: vec![
-                PatchCable::new(1, 1, 2, InPort::In, 1.0),
-                PatchCable::new(2, 2, 3, InPort::In, 1.0),
-                PatchCable::new(3, 3, 5, InPort::In, 1.0),
-                PatchCable::new(4, 4, 3, InPort::Cv, 1.0),
+                PatchCable::new(c!(1), m!(1), m!(2), InPort::In, 1.0),
+                PatchCable::new(c!(2), m!(2), m!(3), InPort::In, 1.0),
+                PatchCable::new(c!(3), m!(3), m!(5), InPort::In, 1.0),
+                PatchCable::new(c!(4), m!(4), m!(3), InPort::Cv, 1.0),
             ],
             ..RackZoneSpec::default()
         });
         build_patch(RackPatchSpec {
             zones: vec![zone],
             panel_pins: vec![
-                PanelPin::module(1, 1, ModuleParam::RootMidi, "Root"),
-                PanelPin::module(1, 1, ModuleParam::CoarseTune, "Coarse"),
-                PanelPin::module(1, 2, ModuleParam::Cutoff, "Cutoff"),
-                PanelPin::module(1, 2, ModuleParam::Resonance, "Res"),
-                PanelPin::module(1, 4, ModuleParam::Attack, "Attack"),
-                PanelPin::module(1, 4, ModuleParam::Decay, "Decay"),
-                PanelPin::module(1, 4, ModuleParam::Sustain, "Sustain"),
-                PanelPin::module(1, 4, ModuleParam::Release, "Release"),
-                PanelPin::module(1, 5, ModuleParam::Pan, "Pan"),
+                PanelPin::module(z!(1), m!(1), ModuleParam::RootMidi, Some(name!("Root"))),
+                PanelPin::module(z!(1), m!(1), ModuleParam::CoarseTune, Some(name!("Coarse"))),
+                PanelPin::module(z!(1), m!(2), ModuleParam::Cutoff, Some(name!("Cutoff"))),
+                PanelPin::module(z!(1), m!(2), ModuleParam::Resonance, Some(name!("Res"))),
+                PanelPin::module(z!(1), m!(4), ModuleParam::Attack, Some(name!("Attack"))),
+                PanelPin::module(z!(1), m!(4), ModuleParam::Decay, Some(name!("Decay"))),
+                PanelPin::module(z!(1), m!(4), ModuleParam::Sustain, Some(name!("Sustain"))),
+                PanelPin::module(z!(1), m!(4), ModuleParam::Release, Some(name!("Release"))),
+                PanelPin::module(z!(1), m!(5), ModuleParam::Pan, Some(name!("Pan"))),
             ],
             ..RackPatchSpec::default()
         })
@@ -188,8 +195,8 @@ impl RackPatch {
     /// ready for Sample Browser (`B`), `:zone add`, or `:zone import`.
     pub fn default_kit() -> Self {
         build_patch(RackPatchSpec {
-            kit_name: "Kit".into(),
-            zones: vec![RackZone::blank_sample(1, "Zone 1")],
+            kit_name: Some(name!("Kit")),
+            zones: vec![RackZone::blank_sample(z!(1), name!("Zone 1"))],
             ..RackPatchSpec::default()
         })
     }
@@ -214,16 +221,16 @@ impl RackPatch {
         };
 
         let bd = build_zone(RackZoneSpec {
-            id: 1,
-            name: "BD".into(),
+            id: z!(1),
+            name: name!("BD"),
             low_midi: 36,
             high_midi: 36,
             root_midi: 36,
             voice: fixed_voice,
             modules: vec![
                 RackModule::new(
-                    1,
-                    "Kick Core",
+                    m!(1),
+                    name!("Kick Core"),
                     ModuleKind::Vco(VcoModule {
                         waveform: Waveform::Triangle,
                         pitch_tracking: PitchTracking::Fixed,
@@ -233,34 +240,42 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    2,
-                    "Pitch Env",
+                    m!(2),
+                    name!("Pitch Env"),
                     one_shot_env(EnvMode::HoldDecay, 0.1, 4.0, 80.0),
                 ),
-                RackModule::new(3, "Body Env", one_shot_env(EnvMode::Adsr, 0.2, 0.0, 380.0)),
-                RackModule::new(4, "Body VCA", ModuleKind::Vca(VcaModule::default())),
-                RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+                RackModule::new(
+                    m!(3),
+                    name!("Body Env"),
+                    one_shot_env(EnvMode::Adsr, 0.2, 0.0, 380.0),
+                ),
+                RackModule::new(
+                    m!(4),
+                    name!("Body VCA"),
+                    ModuleKind::Vca(VcaModule::default()),
+                ),
+                RackModule::new(m!(5), name!("Out"), ModuleKind::Out(OutModule::default())),
             ],
             cables: vec![
-                PatchCable::new(1, 2, 1, InPort::PitchCv, 24.0),
-                PatchCable::new(2, 1, 4, InPort::In, 1.0),
-                PatchCable::new(3, 3, 4, InPort::Cv, 1.0),
-                PatchCable::new(4, 4, 5, InPort::In, 0.90),
+                PatchCable::new(c!(1), m!(2), m!(1), InPort::PitchCv, 24.0),
+                PatchCable::new(c!(2), m!(1), m!(4), InPort::In, 1.0),
+                PatchCable::new(c!(3), m!(3), m!(4), InPort::Cv, 1.0),
+                PatchCable::new(c!(4), m!(4), m!(5), InPort::In, 0.90),
             ],
             ..RackZoneSpec::default()
         });
 
         let sd = build_zone(RackZoneSpec {
-            id: 2,
-            name: "SD".into(),
+            id: z!(2),
+            name: name!("SD"),
             low_midi: 37,
             high_midi: 37,
             root_midi: 37,
             voice: fixed_voice,
             modules: vec![
                 RackModule::new(
-                    1,
-                    "Shell VCO",
+                    m!(1),
+                    name!("Shell VCO"),
                     ModuleKind::Vco(VcoModule {
                         waveform: Waveform::Triangle,
                         pitch_tracking: PitchTracking::Fixed,
@@ -270,13 +285,13 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    2,
-                    "Snap Pitch",
+                    m!(2),
+                    name!("Snap Pitch"),
                     one_shot_env(EnvMode::HoldDecay, 0.1, 2.0, 26.0),
                 ),
                 RackModule::new(
-                    3,
-                    "Snappy Wire",
+                    m!(3),
+                    name!("Snappy Wire"),
                     ModuleKind::Noise(NoiseModule {
                         color: NoiseColor::White,
                         highpass_hz: 1_450.0,
@@ -284,24 +299,32 @@ impl RackPatch {
                         level: 0.90,
                     }),
                 ),
-                RackModule::new(4, "Snare Env", one_shot_env(EnvMode::Adsr, 0.2, 0.0, 195.0)),
-                RackModule::new(5, "Snare VCA", ModuleKind::Vca(VcaModule::default())),
-                RackModule::new(6, "Out", ModuleKind::Out(OutModule::default())),
+                RackModule::new(
+                    m!(4),
+                    name!("Snare Env"),
+                    one_shot_env(EnvMode::Adsr, 0.2, 0.0, 195.0),
+                ),
+                RackModule::new(
+                    m!(5),
+                    name!("Snare VCA"),
+                    ModuleKind::Vca(VcaModule::default()),
+                ),
+                RackModule::new(m!(6), name!("Out"), ModuleKind::Out(OutModule::default())),
             ],
             cables: vec![
-                PatchCable::new(1, 2, 1, InPort::PitchCv, 10.0),
-                PatchCable::new(2, 1, 5, InPort::In, 0.72),
-                PatchCable::new(3, 3, 5, InPort::In, 0.78),
-                PatchCable::new(4, 4, 5, InPort::Cv, 1.0),
-                PatchCable::new(5, 5, 6, InPort::In, 0.88),
+                PatchCable::new(c!(1), m!(2), m!(1), InPort::PitchCv, 10.0),
+                PatchCable::new(c!(2), m!(1), m!(5), InPort::In, 0.72),
+                PatchCable::new(c!(3), m!(3), m!(5), InPort::In, 0.78),
+                PatchCable::new(c!(4), m!(4), m!(5), InPort::Cv, 1.0),
+                PatchCable::new(c!(5), m!(5), m!(6), InPort::In, 0.88),
             ],
             ..RackZoneSpec::default()
         });
 
-        let make_hat = |id: u16, name: &str, midi: u8, cutoff_hz: f32, decay_ms: f32| {
+        let make_hat = |id: ZoneId, name: PartName, midi: u8, cutoff_hz: f32, decay_ms: f32| {
             build_zone(RackZoneSpec {
                 id,
-                name: name.into(),
+                name,
                 low_midi: midi,
                 high_midi: midi,
                 root_midi: midi,
@@ -309,8 +332,8 @@ impl RackPatch {
                 voice: fixed_voice,
                 modules: vec![
                     RackModule::new(
-                        1,
-                        "Hat Metal",
+                        m!(1),
+                        name!("Hat Metal"),
                         ModuleKind::Noise(NoiseModule {
                             color: NoiseColor::White,
                             highpass_hz: 4_800.0,
@@ -319,8 +342,8 @@ impl RackPatch {
                         }),
                     ),
                     RackModule::new(
-                        2,
-                        "Hat HPF",
+                        m!(2),
+                        name!("Hat HPF"),
                         ModuleKind::Filter(FilterModule {
                             mode: FilterMode::HighPass,
                             cutoff_hz,
@@ -332,38 +355,42 @@ impl RackPatch {
                         }),
                     ),
                     RackModule::new(
-                        3,
-                        "Hat Env",
+                        m!(3),
+                        name!("Hat Env"),
                         one_shot_env(EnvMode::HoldDecay, 0.2, 4.0, decay_ms),
                     ),
-                    RackModule::new(4, "Hat VCA", ModuleKind::Vca(VcaModule::default())),
-                    RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+                    RackModule::new(
+                        m!(4),
+                        name!("Hat VCA"),
+                        ModuleKind::Vca(VcaModule::default()),
+                    ),
+                    RackModule::new(m!(5), name!("Out"), ModuleKind::Out(OutModule::default())),
                 ],
                 cables: vec![
-                    PatchCable::new(1, 1, 2, InPort::In, 1.0),
-                    PatchCable::new(2, 2, 4, InPort::In, 1.0),
-                    PatchCable::new(3, 3, 4, InPort::Cv, 1.0),
-                    PatchCable::new(4, 4, 5, InPort::In, 0.85),
+                    PatchCable::new(c!(1), m!(1), m!(2), InPort::In, 1.0),
+                    PatchCable::new(c!(2), m!(2), m!(4), InPort::In, 1.0),
+                    PatchCable::new(c!(3), m!(3), m!(4), InPort::Cv, 1.0),
+                    PatchCable::new(c!(4), m!(4), m!(5), InPort::In, 0.85),
                 ],
                 ..RackZoneSpec::default()
             })
         };
 
-        let ch = make_hat(3, "CH", 42, 3_600.0, 82.0);
-        let oh = make_hat(4, "OH", 46, 3_000.0, 460.0);
+        let ch = make_hat(z!(3), name!("CH"), 42, 3_600.0, 82.0);
+        let oh = make_hat(z!(4), name!("OH"), 46, 3_000.0, 460.0);
 
         build_patch(RackPatchSpec {
-            kit_name: "Synth Kit".into(),
+            kit_name: Some(name!("Synth Kit")),
             zones: vec![bd, sd, ch, oh],
             panel_pins: vec![
-                PanelPin::module(1, 1, ModuleParam::FixedHz, "BD Tune"),
-                PanelPin::module(1, 3, ModuleParam::Decay, "BD Decay"),
-                PanelPin::module(2, 1, ModuleParam::FixedHz, "SD Tune"),
-                PanelPin::module(2, 4, ModuleParam::Decay, "SD Decay"),
-                PanelPin::module(3, 2, ModuleParam::Cutoff, "CH Tone"),
-                PanelPin::module(3, 3, ModuleParam::Decay, "CH Decay"),
-                PanelPin::module(4, 2, ModuleParam::Cutoff, "OH Tone"),
-                PanelPin::module(4, 3, ModuleParam::Decay, "OH Decay"),
+                PanelPin::module(z!(1), m!(1), ModuleParam::FixedHz, Some(name!("BD Tune"))),
+                PanelPin::module(z!(1), m!(3), ModuleParam::Decay, Some(name!("BD Decay"))),
+                PanelPin::module(z!(2), m!(1), ModuleParam::FixedHz, Some(name!("SD Tune"))),
+                PanelPin::module(z!(2), m!(4), ModuleParam::Decay, Some(name!("SD Decay"))),
+                PanelPin::module(z!(3), m!(2), ModuleParam::Cutoff, Some(name!("CH Tone"))),
+                PanelPin::module(z!(3), m!(3), ModuleParam::Decay, Some(name!("CH Decay"))),
+                PanelPin::module(z!(4), m!(2), ModuleParam::Cutoff, Some(name!("OH Tone"))),
+                PanelPin::module(z!(4), m!(3), ModuleParam::Decay, Some(name!("OH Decay"))),
             ],
             ..RackPatchSpec::default()
         })
@@ -372,10 +399,10 @@ impl RackPatch {
     /// Minimal empty Eurorack canvas (`[Out]`) ready for modular patching from scratch.
     pub fn blank_modular() -> Self {
         let zone = build_zone(RackZoneSpec {
-            name: "Main".into(),
+            name: name!("Main"),
             modules: vec![RackModule::new(
-                1,
-                "Out",
+                m!(1),
+                name!("Out"),
                 ModuleKind::Out(OutModule::default()),
             )],
             ..RackZoneSpec::default()
@@ -390,7 +417,7 @@ impl RackPatch {
     /// `Amp Env -> VCA.Cv`, `Filter Env -> AcidFilter.Cv`) with curated 303 `panel_pins`.
     pub fn acid_303() -> Self {
         let zone = build_zone(RackZoneSpec {
-            name: "Acid 303".into(),
+            name: name!("Acid 303"),
             voice: VoiceSettings::default()
                 .with_voice_mode(VoiceMode::Mono)
                 .with_legato(true)
@@ -398,8 +425,8 @@ impl RackPatch {
                 .expect("valid template glide"),
             modules: vec![
                 RackModule::new(
-                    1,
-                    "VCO",
+                    m!(1),
+                    name!("VCO"),
                     ModuleKind::Vco(VcoModule {
                         waveform: Waveform::Saw,
                         level: 0.85,
@@ -407,8 +434,8 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    2,
-                    "Acid Filter",
+                    m!(2),
+                    name!("Acid Filter"),
                     ModuleKind::Filter(FilterModule {
                         mode: FilterMode::AcidLowPass,
                         cutoff_hz: 320.0,
@@ -419,10 +446,10 @@ impl RackPatch {
                         mix: 1.0,
                     }),
                 ),
-                RackModule::new(3, "VCA", ModuleKind::Vca(VcaModule::default())),
+                RackModule::new(m!(3), name!("VCA"), ModuleKind::Vca(VcaModule::default())),
                 RackModule::new(
-                    4,
-                    "Amp Env",
+                    m!(4),
+                    name!("Amp Env"),
                     ModuleKind::Env(EnvModule {
                         mode: EnvMode::Adsr,
                         attack_ms: 1.5,
@@ -437,8 +464,8 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    5,
-                    "Filter Env",
+                    m!(5),
+                    name!("Filter Env"),
                     ModuleKind::Env(EnvModule {
                         mode: EnvMode::Adsr,
                         attack_ms: 1.0,
@@ -452,28 +479,28 @@ impl RackPatch {
                         burst_spacing_ms: 10.0,
                     }),
                 ),
-                RackModule::new(6, "Out", ModuleKind::Out(OutModule::default())),
+                RackModule::new(m!(6), name!("Out"), ModuleKind::Out(OutModule::default())),
             ],
             cables: vec![
-                PatchCable::new(1, 1, 2, InPort::In, 1.0),
-                PatchCable::new(2, 2, 3, InPort::In, 1.0),
-                PatchCable::new(3, 3, 6, InPort::In, 1.0),
-                PatchCable::new(4, 4, 3, InPort::Cv, 1.0),
-                PatchCable::new(5, 5, 2, InPort::Cv, 3.2),
+                PatchCable::new(c!(1), m!(1), m!(2), InPort::In, 1.0),
+                PatchCable::new(c!(2), m!(2), m!(3), InPort::In, 1.0),
+                PatchCable::new(c!(3), m!(3), m!(6), InPort::In, 1.0),
+                PatchCable::new(c!(4), m!(4), m!(3), InPort::Cv, 1.0),
+                PatchCable::new(c!(5), m!(5), m!(2), InPort::Cv, 3.2),
             ],
             ..RackZoneSpec::default()
         });
         build_patch(RackPatchSpec {
             zones: vec![zone],
             panel_pins: vec![
-                PanelPin::module(1, 1, ModuleParam::Waveform, "Wave"),
-                PanelPin::module(1, 1, ModuleParam::Tune, "Tune"),
-                PanelPin::module(1, 2, ModuleParam::Cutoff, "Cutoff"),
-                PanelPin::module(1, 2, ModuleParam::Resonance, "Res"),
-                PanelPin::cable(1, 5, "Env Mod"),
-                PanelPin::module(1, 5, ModuleParam::Decay, "Decay"),
-                PanelPin::module(1, 2, ModuleParam::VelAmount, "Accent"),
-                PanelPin::zone(1, ZoneParam::Glide, "Glide"),
+                PanelPin::module(z!(1), m!(1), ModuleParam::Waveform, Some(name!("Wave"))),
+                PanelPin::module(z!(1), m!(1), ModuleParam::Tune, Some(name!("Tune"))),
+                PanelPin::module(z!(1), m!(2), ModuleParam::Cutoff, Some(name!("Cutoff"))),
+                PanelPin::module(z!(1), m!(2), ModuleParam::Resonance, Some(name!("Res"))),
+                PanelPin::cable(z!(1), c!(5), Some(name!("Env Mod"))),
+                PanelPin::module(z!(1), m!(5), ModuleParam::Decay, Some(name!("Decay"))),
+                PanelPin::module(z!(1), m!(2), ModuleParam::VelAmount, Some(name!("Accent"))),
+                PanelPin::zone(z!(1), ZoneParam::Glide, Some(name!("Glide"))),
             ],
             ..RackPatchSpec::default()
         })
@@ -482,7 +509,7 @@ impl RackPatch {
     /// Self-contained dual-VCO mono lead Rack used by `Project::demo()`.
     pub fn demo_lead() -> Self {
         let zone = build_zone(RackZoneSpec {
-            name: "Lead".into(),
+            name: name!("Lead"),
             voice: VoiceSettings::default()
                 .with_voice_mode(VoiceMode::Mono)
                 .with_legato(true)
@@ -490,8 +517,8 @@ impl RackPatch {
                 .expect("valid template glide"),
             modules: vec![
                 RackModule::new(
-                    1,
-                    "VCO A",
+                    m!(1),
+                    name!("VCO A"),
                     ModuleKind::Vco(VcoModule {
                         waveform: Waveform::Pulse,
                         pulse_width: 0.42,
@@ -500,8 +527,8 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    2,
-                    "VCO B",
+                    m!(2),
+                    name!("VCO B"),
                     ModuleKind::Vco(VcoModule {
                         waveform: Waveform::Saw,
                         fine_cents: 5.0,
@@ -510,8 +537,8 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    3,
-                    "Sub",
+                    m!(3),
+                    name!("Sub"),
                     ModuleKind::Vco(VcoModule {
                         waveform: Waveform::Sine,
                         tune_semitones: -12.0,
@@ -520,8 +547,8 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    4,
-                    "Filter",
+                    m!(4),
+                    name!("Filter"),
                     ModuleKind::Filter(FilterModule {
                         mode: FilterMode::LowPass,
                         cutoff_hz: 5_000.0,
@@ -532,10 +559,10 @@ impl RackPatch {
                         mix: 1.0,
                     }),
                 ),
-                RackModule::new(5, "VCA", ModuleKind::Vca(VcaModule::default())),
+                RackModule::new(m!(5), name!("VCA"), ModuleKind::Vca(VcaModule::default())),
                 RackModule::new(
-                    6,
-                    "Amp Env",
+                    m!(6),
+                    name!("Amp Env"),
                     ModuleKind::Env(EnvModule {
                         mode: EnvMode::Adsr,
                         attack_ms: 3.0,
@@ -550,8 +577,8 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    7,
-                    "Filter Env",
+                    m!(7),
+                    name!("Filter Env"),
                     ModuleKind::Env(EnvModule {
                         mode: EnvMode::Adsr,
                         attack_ms: 2.0,
@@ -566,8 +593,8 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    8,
-                    "LFO",
+                    m!(8),
+                    name!("LFO"),
                     ModuleKind::Lfo(LfoModule {
                         shape: LfoShape::Sine,
                         rate_hz: 5.0,
@@ -578,8 +605,8 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    9,
-                    "Out",
+                    m!(9),
+                    name!("Out"),
                     ModuleKind::Out(OutModule {
                         gain_db: 0.0,
                         pan: 0.0,
@@ -588,28 +615,28 @@ impl RackPatch {
                 ),
             ],
             cables: vec![
-                PatchCable::new(1, 1, 4, InPort::In, 1.0),
-                PatchCable::new(2, 2, 4, InPort::In, 1.0),
-                PatchCable::new(3, 3, 4, InPort::In, 1.0),
-                PatchCable::new(4, 4, 5, InPort::In, 1.0),
-                PatchCable::new(5, 5, 9, InPort::In, 1.0),
-                PatchCable::new(6, 6, 5, InPort::Cv, 1.0),
-                PatchCable::new(7, 7, 4, InPort::Cv, 1.0),
-                PatchCable::new(8, 8, 1, InPort::PitchCv, 0.07),
-                PatchCable::new(9, 8, 1, InPort::PwCv, 0.08),
+                PatchCable::new(c!(1), m!(1), m!(4), InPort::In, 1.0),
+                PatchCable::new(c!(2), m!(2), m!(4), InPort::In, 1.0),
+                PatchCable::new(c!(3), m!(3), m!(4), InPort::In, 1.0),
+                PatchCable::new(c!(4), m!(4), m!(5), InPort::In, 1.0),
+                PatchCable::new(c!(5), m!(5), m!(9), InPort::In, 1.0),
+                PatchCable::new(c!(6), m!(6), m!(5), InPort::Cv, 1.0),
+                PatchCable::new(c!(7), m!(7), m!(4), InPort::Cv, 1.0),
+                PatchCable::new(c!(8), m!(8), m!(1), InPort::PitchCv, 0.07),
+                PatchCable::new(c!(9), m!(8), m!(1), InPort::PwCv, 0.08),
             ],
             ..RackZoneSpec::default()
         });
         build_patch(RackPatchSpec {
             zones: vec![zone],
             panel_pins: vec![
-                PanelPin::module(1, 1, ModuleParam::Waveform, "Wave"),
-                PanelPin::module(1, 4, ModuleParam::Cutoff, "Cutoff"),
-                PanelPin::module(1, 4, ModuleParam::Resonance, "Res"),
-                PanelPin::cable(1, 7, "Env Mod"),
-                PanelPin::module(1, 6, ModuleParam::Decay, "Decay"),
-                PanelPin::module(1, 6, ModuleParam::Release, "Release"),
-                PanelPin::module(1, 9, ModuleParam::Pan, "Pan"),
+                PanelPin::module(z!(1), m!(1), ModuleParam::Waveform, Some(name!("Wave"))),
+                PanelPin::module(z!(1), m!(4), ModuleParam::Cutoff, Some(name!("Cutoff"))),
+                PanelPin::module(z!(1), m!(4), ModuleParam::Resonance, Some(name!("Res"))),
+                PanelPin::cable(z!(1), c!(7), Some(name!("Env Mod"))),
+                PanelPin::module(z!(1), m!(6), ModuleParam::Decay, Some(name!("Decay"))),
+                PanelPin::module(z!(1), m!(6), ModuleParam::Release, Some(name!("Release"))),
+                PanelPin::module(z!(1), m!(9), ModuleParam::Pan, Some(name!("Pan"))),
             ],
             ..RackPatchSpec::default()
         })
@@ -618,7 +645,7 @@ impl RackPatch {
     /// Self-contained warm mono bass Rack used by `Project::demo()`.
     pub fn demo_bass() -> Self {
         let zone = build_zone(RackZoneSpec {
-            name: "Bass".into(),
+            name: name!("Bass"),
             voice: VoiceSettings::default()
                 .with_voice_mode(VoiceMode::Mono)
                 .with_legato(true)
@@ -626,8 +653,8 @@ impl RackPatch {
                 .expect("valid template glide"),
             modules: vec![
                 RackModule::new(
-                    1,
-                    "VCO",
+                    m!(1),
+                    name!("VCO"),
                     ModuleKind::Vco(VcoModule {
                         waveform: Waveform::Sine,
                         level: 0.90,
@@ -635,8 +662,8 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    2,
-                    "Sub",
+                    m!(2),
+                    name!("Sub"),
                     ModuleKind::Vco(VcoModule {
                         waveform: Waveform::Sine,
                         tune_semitones: -12.0,
@@ -645,8 +672,8 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    3,
-                    "Filter",
+                    m!(3),
+                    name!("Filter"),
                     ModuleKind::Filter(FilterModule {
                         mode: FilterMode::LowPass,
                         cutoff_hz: 950.0,
@@ -657,10 +684,10 @@ impl RackPatch {
                         mix: 1.0,
                     }),
                 ),
-                RackModule::new(4, "VCA", ModuleKind::Vca(VcaModule::default())),
+                RackModule::new(m!(4), name!("VCA"), ModuleKind::Vca(VcaModule::default())),
                 RackModule::new(
-                    5,
-                    "Amp Env",
+                    m!(5),
+                    name!("Amp Env"),
                     ModuleKind::Env(EnvModule {
                         mode: EnvMode::Adsr,
                         attack_ms: 3.0,
@@ -674,24 +701,24 @@ impl RackPatch {
                         burst_spacing_ms: 10.0,
                     }),
                 ),
-                RackModule::new(6, "Out", ModuleKind::Out(OutModule::default())),
+                RackModule::new(m!(6), name!("Out"), ModuleKind::Out(OutModule::default())),
             ],
             cables: vec![
-                PatchCable::new(1, 1, 3, InPort::In, 1.0),
-                PatchCable::new(2, 2, 3, InPort::In, 1.0),
-                PatchCable::new(3, 3, 4, InPort::In, 1.0),
-                PatchCable::new(4, 4, 6, InPort::In, 1.0),
-                PatchCable::new(5, 5, 4, InPort::Cv, 1.0),
+                PatchCable::new(c!(1), m!(1), m!(3), InPort::In, 1.0),
+                PatchCable::new(c!(2), m!(2), m!(3), InPort::In, 1.0),
+                PatchCable::new(c!(3), m!(3), m!(4), InPort::In, 1.0),
+                PatchCable::new(c!(4), m!(4), m!(6), InPort::In, 1.0),
+                PatchCable::new(c!(5), m!(5), m!(4), InPort::Cv, 1.0),
             ],
             ..RackZoneSpec::default()
         });
         build_patch(RackPatchSpec {
             zones: vec![zone],
             panel_pins: vec![
-                PanelPin::module(1, 3, ModuleParam::Cutoff, "Cutoff"),
-                PanelPin::module(1, 3, ModuleParam::Drive, "Drive"),
-                PanelPin::module(1, 5, ModuleParam::Decay, "Decay"),
-                PanelPin::module(1, 5, ModuleParam::Release, "Release"),
+                PanelPin::module(z!(1), m!(3), ModuleParam::Cutoff, Some(name!("Cutoff"))),
+                PanelPin::module(z!(1), m!(3), ModuleParam::Drive, Some(name!("Drive"))),
+                PanelPin::module(z!(1), m!(5), ModuleParam::Decay, Some(name!("Decay"))),
+                PanelPin::module(z!(1), m!(5), ModuleParam::Release, Some(name!("Release"))),
             ],
             ..RackPatchSpec::default()
         })
@@ -701,13 +728,13 @@ impl RackPatch {
     /// post-filter transient click Noise branch) used by `Project::demo()`.
     pub fn demo_kick() -> Self {
         let zone = build_zone(RackZoneSpec {
-            name: "Kick".into(),
+            name: name!("Kick"),
             root_midi: 33,
             voice: VoiceSettings::default().with_pitch_tracking(PitchTracking::Fixed),
             modules: vec![
                 RackModule::new(
-                    1,
-                    "Body VCO",
+                    m!(1),
+                    name!("Body VCO"),
                     ModuleKind::Vco(VcoModule {
                         waveform: Waveform::Sine,
                         level: 0.98,
@@ -715,8 +742,8 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    2,
-                    "Pitch Env",
+                    m!(2),
+                    name!("Pitch Env"),
                     ModuleKind::Env(EnvModule {
                         mode: EnvMode::HoldDecay,
                         attack_ms: 0.1,
@@ -731,8 +758,8 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    3,
-                    "Filter",
+                    m!(3),
+                    name!("Filter"),
                     ModuleKind::Filter(FilterModule {
                         mode: FilterMode::LowPass,
                         cutoff_hz: 11_000.0,
@@ -743,10 +770,14 @@ impl RackPatch {
                         mix: 1.0,
                     }),
                 ),
-                RackModule::new(4, "Body VCA", ModuleKind::Vca(VcaModule::default())),
                 RackModule::new(
-                    5,
-                    "Amp Env",
+                    m!(4),
+                    name!("Body VCA"),
+                    ModuleKind::Vca(VcaModule::default()),
+                ),
+                RackModule::new(
+                    m!(5),
+                    name!("Amp Env"),
                     ModuleKind::Env(EnvModule {
                         mode: EnvMode::Adsr,
                         attack_ms: 0.4,
@@ -761,8 +792,8 @@ impl RackPatch {
                     }),
                 ),
                 RackModule::new(
-                    6,
-                    "Click Noise",
+                    m!(6),
+                    name!("Click Noise"),
                     ModuleKind::Noise(NoiseModule {
                         color: NoiseColor::White,
                         highpass_hz: 2_800.0,
@@ -770,10 +801,14 @@ impl RackPatch {
                         level: 0.12,
                     }),
                 ),
-                RackModule::new(7, "Click VCA", ModuleKind::Vca(VcaModule::default())),
                 RackModule::new(
-                    8,
-                    "Click Env",
+                    m!(7),
+                    name!("Click VCA"),
+                    ModuleKind::Vca(VcaModule::default()),
+                ),
+                RackModule::new(
+                    m!(8),
+                    name!("Click Env"),
                     ModuleKind::Env(EnvModule {
                         mode: EnvMode::Adsr,
                         attack_ms: 0.1,
@@ -787,28 +822,28 @@ impl RackPatch {
                         burst_spacing_ms: 10.0,
                     }),
                 ),
-                RackModule::new(9, "Out", ModuleKind::Out(OutModule::default())),
+                RackModule::new(m!(9), name!("Out"), ModuleKind::Out(OutModule::default())),
             ],
             cables: vec![
-                PatchCable::new(1, 2, 1, InPort::PitchCv, 31.0),
-                PatchCable::new(2, 1, 3, InPort::In, 1.0),
-                PatchCable::new(3, 3, 4, InPort::In, 1.0),
-                PatchCable::new(4, 5, 4, InPort::Cv, 1.0),
-                PatchCable::new(5, 4, 9, InPort::In, 1.0),
-                PatchCable::new(6, 6, 7, InPort::In, 1.0),
-                PatchCable::new(7, 8, 7, InPort::Cv, 1.0),
-                PatchCable::new(8, 7, 9, InPort::In, 1.0),
+                PatchCable::new(c!(1), m!(2), m!(1), InPort::PitchCv, 31.0),
+                PatchCable::new(c!(2), m!(1), m!(3), InPort::In, 1.0),
+                PatchCable::new(c!(3), m!(3), m!(4), InPort::In, 1.0),
+                PatchCable::new(c!(4), m!(5), m!(4), InPort::Cv, 1.0),
+                PatchCable::new(c!(5), m!(4), m!(9), InPort::In, 1.0),
+                PatchCable::new(c!(6), m!(6), m!(7), InPort::In, 1.0),
+                PatchCable::new(c!(7), m!(8), m!(7), InPort::Cv, 1.0),
+                PatchCable::new(c!(8), m!(7), m!(9), InPort::In, 1.0),
             ],
             ..RackZoneSpec::default()
         });
         build_patch(RackPatchSpec {
             zones: vec![zone],
             panel_pins: vec![
-                PanelPin::cable(1, 1, "Sweep"),
-                PanelPin::module(1, 2, ModuleParam::Decay, "Pitch Dec"),
-                PanelPin::module(1, 5, ModuleParam::Decay, "Body Dec"),
-                PanelPin::module(1, 6, ModuleParam::Level, "Click"),
-                PanelPin::module(1, 3, ModuleParam::Drive, "Drive"),
+                PanelPin::cable(z!(1), c!(1), Some(name!("Sweep"))),
+                PanelPin::module(z!(1), m!(2), ModuleParam::Decay, Some(name!("Pitch Dec"))),
+                PanelPin::module(z!(1), m!(5), ModuleParam::Decay, Some(name!("Body Dec"))),
+                PanelPin::module(z!(1), m!(6), ModuleParam::Level, Some(name!("Click"))),
+                PanelPin::module(z!(1), m!(3), ModuleParam::Drive, Some(name!("Drive"))),
             ],
             ..RackPatchSpec::default()
         })

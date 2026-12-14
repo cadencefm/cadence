@@ -2,6 +2,23 @@
 //! DSP-backed modules, parameter metadata, topological DAG compiler, and bare
 //! neutral engine templates.
 
+/// The zone, module or cable that a built-in template or a test numbers, as its identity.
+macro_rules! z {
+    ($n:literal) => {
+        cadence_id::id!(ZoneId($n))
+    };
+}
+macro_rules! m {
+    ($n:literal) => {
+        cadence_id::id!(ModuleId($n))
+    };
+}
+macro_rules! c {
+    ($n:literal) => {
+        cadence_id::id!(CableId($n))
+    };
+}
+
 pub(crate) mod compile;
 pub(crate) mod modules;
 pub(crate) mod params;
@@ -22,8 +39,8 @@ pub use modules::{
 };
 pub use params::{ModuleParam, RackParam, SampleMarker, UpdatePolicy, ZoneParam, LFO_DIVISION};
 pub use types::{
-    drum_midi, module_sample_key, InPort, LfoShape, ModuleSampleKey, OutPort, PanelPin, PatchCable,
-    PitchTracking, RackModule, RackPatch, RackPatchSpec, RackTemplate, RackZone, RackZoneSpec,
-    VoiceMode, VoiceSettings, ZoneIds, MAX_CABLES_PER_ZONE, MAX_CHOKE_GROUPS, MAX_MODULES_PER_ZONE,
+    drum_midi, InPort, LfoShape, ModuleSampleKey, OutPort, PanelPin, PatchCable, PitchTracking,
+    RackModule, RackPatch, RackPatchSpec, RackTemplate, RackZone, RackZoneSpec, VoiceMode,
+    VoiceSettings, ZoneIds, MAX_CABLES_PER_ZONE, MAX_CHOKE_GROUPS, MAX_MODULES_PER_ZONE,
     MAX_PANEL_PINS, MAX_RESONATORS_PER_ZONE, MAX_ZONES,
 };

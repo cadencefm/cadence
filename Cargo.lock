@@ -424,6 +424,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadence-id"
+version = "0.3.1"
+
+[[package]]
 name = "cadence-model"
 version = "0.3.1"
 dependencies = [
@@ -495,6 +499,7 @@ version = "0.3.1"
 dependencies = [
  "anyhow",
  "cadence-dsp",
+ "cadence-id",
  "cadence-notation",
 ]
 

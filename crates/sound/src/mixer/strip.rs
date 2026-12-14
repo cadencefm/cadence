@@ -1,11 +1,12 @@
 //! The strip a rack's sound leaves through, and the one in front of the output.
 
-use super::validate::validate_name;
 use super::{
-    EffectDevice, ModLink, ModTarget, Modulator, RackSend, MAX_CHAIN_EFFECTS, MAX_MODULATORS,
-    MAX_MOD_LINKS,
+    EffectDevice, MixerName, ModLink, ModTarget, Modulator, RackSend, MAX_CHAIN_EFFECTS,
+    MAX_MODULATORS, MAX_MOD_LINKS,
 };
 use anyhow::{ensure, Context, Result};
+use cadence_id::{EffectId, LinkId, ModulatorId, RackId};
+use cadence_notation::name;
 use cadence_notation::spec::{Refusal, Spec, Step};
 use cadence_notation::unit;
 use std::collections::HashSet;
@@ -14,7 +15,7 @@ use std::fmt;
 /// Names a strip: the one in front of the output, or the one a rack ends in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StripRef {
-    Rack(u64),
+    Rack(RackId),
     Master,
 }
 
@@ -35,7 +36,7 @@ impl StripRef {
 
     /// The rack this strip ends, unless it is the master.
     #[inline]
-    pub const fn rack(self) -> Option<u64> {
+    pub const fn rack(self) -> Option<RackId> {
         match self {
             Self::Rack(id) => Some(id),
             Self::Master => None,
@@ -48,7 +49,7 @@ impl StripRef {
             return Some(Self::Master);
         }
         let (kind, id) = input.split_once(':')?;
-        let id = id.parse().ok()?;
+        let id = RackId::new(id.parse().ok()?)?;
         match kind {
             "rack" => Some(Self::Rack(id)),
             _ => None,
@@ -84,7 +85,7 @@ const MASTER_HEADROOM: f32 = 0.72;
 /// Every rack ends in one, and the master is one and nothing more: it has nowhere to
 /// send its sound and nothing to play, because a strip has no fields to say so with.
 ///
-/// Its name is a valid mixer name, its gain and pan are values [`StripParam::spec`]
+/// Its gain and pan are values [`StripParam::spec`]
 /// accepts, its chain and modulators stay within their limits, and every link runs
 /// from a modulator that is here to an effect that is here or to the strip itself. A
 /// link may also move a send; whether that send is there is for the strip's rack to
@@ -93,10 +94,13 @@ const MASTER_HEADROOM: f32 = 0.72;
 /// A rack has an output, and the master is a strip:
 ///
 /// ```
+/// use cadence_id::{id, RackId};
+/// use cadence_notation::name;
 /// use cadence_sound::mixer::{Mixer, Rack, StripRef};
+/// let bass = id!(RackId(1));
 /// let mut mixer = Mixer::default();
-/// mixer.add_rack(Rack::empty(1, "Bass").unwrap()).unwrap();
-/// assert_eq!(mixer.rack(1).unwrap().output(), StripRef::Master);
+/// mixer.add_rack(Rack::empty(bass, name!("Bass"))).unwrap();
+/// assert_eq!(mixer.rack(bass).unwrap().output(), StripRef::Master);
 /// assert_eq!(mixer.master().name(), "Master");
 /// ```
 ///
@@ -111,8 +115,9 @@ const MASTER_HEADROOM: f32 = 0.72;
 /// no send can be said to leave it:
 ///
 /// ```compile_fail
+/// use cadence_id::{id, RackId};
 /// use cadence_sound::mixer::{MixerParam, StripRef};
-/// let from_master = MixerParam::Send { rack: StripRef::Master, target: 1 };
+/// let from_master = MixerParam::Send { rack: StripRef::Master, target: id!(RackId(1)) };
 /// ```
 ///
 /// and a strip in a mixer changes only through the mixer:
@@ -120,11 +125,11 @@ const MASTER_HEADROOM: f32 = 0.72;
 /// ```compile_fail
 /// use cadence_sound::mixer::Mixer;
 /// let mut mixer = Mixer::default();
-/// mixer.master().name = "Main".into();
+/// mixer.master().name = cadence_notation::name!("Main");
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Strip {
-    pub(super) name: String,
+    pub(super) name: MixerName,
     pub(super) chain: Vec<EffectDevice>,
     pub(super) modulators: Vec<Modulator>,
     pub(super) links: Vec<ModLink>,
@@ -134,14 +139,21 @@ pub struct Strip {
 
 impl Strip {
     /// A strip with nothing on it, at unity and centred.
-    pub fn named(name: impl Into<String>) -> Result<Self> {
-        Self::new(name, Vec::new(), Vec::new(), Vec::new(), 1.0, 0.0)
+    pub fn named(name: MixerName) -> Self {
+        Self {
+            name,
+            chain: Vec::new(),
+            modulators: Vec::new(),
+            links: Vec::new(),
+            gain: 1.0,
+            pan: 0.0,
+        }
     }
 
     /// The strip in front of the output as a new song has it.
     pub fn master() -> Self {
         Self {
-            name: "Master".into(),
+            name: name!("Master"),
             chain: Vec::new(),
             modulators: Vec::new(),
             links: Vec::new(),
@@ -151,7 +163,7 @@ impl Strip {
     }
 
     pub fn new(
-        name: impl Into<String>,
+        name: MixerName,
         chain: Vec<EffectDevice>,
         modulators: Vec<Modulator>,
         links: Vec<ModLink>,
@@ -159,7 +171,7 @@ impl Strip {
         pan: f32,
     ) -> Result<Self> {
         let strip = Self {
-            name: name.into(),
+            name,
             chain,
             modulators,
             links,
@@ -181,7 +193,7 @@ impl Strip {
         &self.chain
     }
 
-    pub fn effect(&self, device: u64) -> Option<&EffectDevice> {
+    pub fn effect(&self, device: EffectId) -> Option<&EffectDevice> {
         self.chain.iter().find(|effect| effect.id == device)
     }
 
@@ -190,7 +202,7 @@ impl Strip {
         &self.modulators
     }
 
-    pub fn modulator(&self, id: u16) -> Option<&Modulator> {
+    pub fn modulator(&self, id: ModulatorId) -> Option<&Modulator> {
         self.modulators.iter().find(|modulator| modulator.id == id)
     }
 
@@ -199,7 +211,7 @@ impl Strip {
         &self.links
     }
 
-    pub fn link(&self, id: u16) -> Option<&ModLink> {
+    pub fn link(&self, id: LinkId) -> Option<&ModLink> {
         self.links.iter().find(|link| link.id() == id)
     }
 
@@ -221,16 +233,14 @@ impl Strip {
         }
     }
 
-    /// An ID no modulator here has yet.
-    pub fn next_modulator_id(&self) -> u16 {
-        let highest = self.modulators.iter().map(|m| m.id).max();
-        highest.unwrap_or(0).saturating_add(1)
+    /// An identity no modulator here has yet, unless there are none left.
+    pub fn next_modulator_id(&self) -> Option<ModulatorId> {
+        ModulatorId::after(self.modulators.iter().map(|modulator| modulator.id))
     }
 
-    /// An ID no link here has yet.
-    pub fn next_link_id(&self) -> u16 {
-        let highest = self.links.iter().map(ModLink::id).max();
-        highest.unwrap_or(0).saturating_add(1)
+    /// An identity no link here has yet, unless there are none left.
+    pub fn next_link_id(&self) -> Option<LinkId> {
+        LinkId::after(self.links.iter().map(ModLink::id))
     }
 
     /// Sets one of the strip's parameters to a value its specification accepts.
@@ -253,17 +263,17 @@ impl Strip {
         }
     }
 
-    pub(super) fn effect_mut(&mut self, device: u64) -> Option<&mut EffectDevice> {
+    pub(super) fn effect_mut(&mut self, device: EffectId) -> Option<&mut EffectDevice> {
         self.chain.iter_mut().find(|effect| effect.id == device)
     }
 
-    pub(super) fn modulator_mut(&mut self, id: u16) -> Option<&mut Modulator> {
+    pub(super) fn modulator_mut(&mut self, id: ModulatorId) -> Option<&mut Modulator> {
         self.modulators
             .iter_mut()
             .find(|modulator| modulator.id == id)
     }
 
-    pub(super) fn link_mut(&mut self, id: u16) -> Option<&mut ModLink> {
+    pub(super) fn link_mut(&mut self, id: LinkId) -> Option<&mut ModLink> {
         self.links.iter_mut().find(|link| link.id() == id)
     }
 
@@ -287,7 +297,6 @@ impl Strip {
     /// Whether the strip is whole in itself. Links to sends are left to
     /// [`Self::check_send_links`].
     pub(super) fn check(&self) -> Result<()> {
-        validate_name(&self.name, "Strip")?;
         for &param in StripParam::ALL {
             param
                 .spec()
@@ -299,9 +308,6 @@ impl Strip {
             self.chain.len() <= MAX_CHAIN_EFFECTS,
             "At most {MAX_CHAIN_EFFECTS} effects per strip are supported"
         );
-        for effect in &self.chain {
-            effect.validate()?;
-        }
 
         ensure!(
             self.modulators.len() <= MAX_MODULATORS,

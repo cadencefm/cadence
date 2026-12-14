@@ -1,10 +1,9 @@
 //! The effects a mixer channel can hold, and the settings of each.
 
-use super::validate::validate_name;
-use super::EffectParam;
-use crate::filter_patterns::FilterGrooveCatalog;
+use super::{EffectParam, MixerName};
+use crate::filter_grooves::{GrooveBank, GrooveSlot};
 use crate::param::{ParamError, Unfit};
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
 use cadence_dsp::biquad::EqPatch;
 use cadence_dsp::chorus::ChorusPatch;
 use cadence_dsp::delay::{DelayMode, DelayPatch};
@@ -12,6 +11,7 @@ use cadence_dsp::dynamics::{CompressorPatch, LimiterPatch};
 use cadence_dsp::filter::{FilterMode, FilterPatch};
 use cadence_dsp::reverb::ReverbPatch;
 use cadence_dsp::saturate::{DriveMode, DrivePatch};
+use cadence_id::{EffectId, NodeId};
 use cadence_notation::choice::ChoiceEnum;
 use cadence_notation::spec::Spec;
 
@@ -74,22 +74,13 @@ impl EffectKindTag {
     /// What one of this kind's parameters may be: where a new effect of this
     /// kind has it, and a filter's pattern named from `grooves`. Nothing when
     /// this kind has no such parameter.
-    pub fn spec(self, param: EffectParam, grooves: &FilterGrooveCatalog) -> Option<Spec<'_>> {
+    pub fn spec(self, param: EffectParam, grooves: &GrooveBank) -> Option<Spec<'_>> {
         let rest = self.default_kind().param(param)?;
         let spec = match param {
             EffectParam::EnvPattern => grooves.pattern_spec(),
             _ => param.spec(),
         };
         Some(spec.resting_at(rest))
-    }
-
-    pub fn default_device(self, id: u64) -> EffectDevice {
-        EffectDevice {
-            id,
-            name: self.label().into(),
-            bypassed: false,
-            kind: self.default_kind(),
-        }
     }
 }
 
@@ -140,11 +131,11 @@ trait EffectPatch {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FilterEffect {
     pub patch: FilterPatch,
-    /// Groove in the external bank (`0..=127`), used when `env_node_id` is `None`.
-    pub env_pattern: u8,
+    /// The slot of the groove bank the envelope follows, unless a node drives it.
+    pub env_pattern: GrooveSlot,
     /// A project node (`Notes`, `Rhythm`, `Euclidean`, normalized `Values`, or a
     /// transform of one) that drives the envelope directly from authored material.
-    pub env_node_id: Option<u64>,
+    pub env_node_id: Option<NodeId>,
 }
 
 /// Lists which field of an effect's settings each of its parameters names.
@@ -170,14 +161,14 @@ macro_rules! impl_effect_patch {
     };
     (@read f32, $field:expr) => { $field };
     (@read choice, $field:expr) => { $field.to_index() as f32 };
-    (@read groove_u8, $field:expr) => { f32::from($field) };
+    (@read groove, $field:expr) => { $field.value() };
 
     (@write f32, $field:expr, $val:expr) => { $field = $val };
     (@write choice, $field:expr, $val:expr, $ty:ty) => {
         $field = <$ty>::from_index($val.round().max(0.0) as usize)
     };
-    (@write groove_u8, $field:expr, $val:expr) => {
-        $field = crate::filter_patterns::slot($val)
+    (@write groove, $field:expr, $val:expr) => {
+        $field = GrooveSlot::nearest($val)
     };
 }
 
@@ -227,7 +218,7 @@ impl_effect_patch!(FilterEffect, {
     f32       Cutoff     => patch.cutoff_hz,
     f32       Resonance  => patch.resonance,
     f32       Drive      => patch.drive,
-    groove_u8 EnvPattern => env_pattern,
+    groove EnvPattern => env_pattern,
     f32       EnvAmount  => patch.env_amount,
     f32       EnvDecay   => patch.env_decay_ms,
     f32       Mix        => patch.mix,
@@ -319,30 +310,40 @@ impl EffectKind {
     }
 }
 
-/// One effect in a strip's chain. Its name is a valid mixer name and every parameter
-/// of its kind holds a value its specification accepts.
+/// One effect in a strip's chain. Every parameter of its kind holds a value its
+/// specification accepts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectDevice {
-    pub(super) id: u64,
-    pub(super) name: String,
+    pub(super) id: EffectId,
+    pub(super) name: MixerName,
     pub(super) bypassed: bool,
     pub(super) kind: EffectKind,
 }
 
 impl EffectDevice {
-    pub fn new(id: u64, name: impl Into<String>, bypassed: bool, kind: EffectKind) -> Result<Self> {
-        let device = Self {
+    pub fn new(id: EffectId, name: MixerName, bypassed: bool, kind: EffectKind) -> Result<Self> {
+        kind.check()
+            .with_context(|| format!("{} {name}", kind.label()))?;
+        Ok(Self {
             id,
-            name: name.into(),
+            name,
             bypassed,
             kind,
-        };
-        device.validate()?;
-        Ok(device)
+        })
+    }
+
+    /// A new effect of `kind`, set as that kind starts out.
+    pub fn of(id: EffectId, name: MixerName, kind: EffectKindTag) -> Self {
+        Self {
+            id,
+            name,
+            bypassed: false,
+            kind: kind.default_kind(),
+        }
     }
 
     #[inline]
-    pub const fn id(&self) -> u64 {
+    pub const fn id(&self) -> EffectId {
         self.id
     }
 
@@ -361,46 +362,6 @@ impl EffectDevice {
         &self.kind
     }
 
-    pub fn delay(id: u64) -> Self {
-        EffectKindTag::Delay.default_device(id)
-    }
-    pub fn reverb(id: u64) -> Self {
-        EffectKindTag::Reverb.default_device(id)
-    }
-    pub fn eq(id: u64) -> Self {
-        EffectKindTag::Eq.default_device(id)
-    }
-    pub fn chorus(id: u64) -> Self {
-        EffectKindTag::Chorus.default_device(id)
-    }
-    pub fn drive(id: u64) -> Self {
-        EffectKindTag::Drive.default_device(id)
-    }
-    pub fn filter(id: u64) -> Self {
-        EffectKindTag::Filter.default_device(id)
-    }
-    pub fn compressor(id: u64) -> Self {
-        EffectKindTag::Compressor.default_device(id)
-    }
-    pub fn limiter(id: u64) -> Self {
-        EffectKindTag::Limiter.default_device(id)
-    }
-
-    /// Construct a default `EffectDevice` from a canonical or alias kind name.
-    pub fn from_kind_name(id: u64, kind: &str) -> Option<Self> {
-        EffectKindTag::parse(kind).map(|tag| tag.default_device(id))
-    }
-
-    /// Whether `kind` is a recognized effect kind alias for `AddEffect`.
-    pub fn is_kind_name(kind: &str) -> bool {
-        EffectKindTag::parse(kind).is_some()
-    }
-
-    /// Usage hint listing all effect kind names.
-    pub fn kind_names_hint() -> &'static str {
-        "delay, reverb, eq, chorus, drive, filter, comp, limiter"
-    }
-
     /// Whether this device starts at a subtle 30% wet mix when it is put on a strip that
     /// carries dry sound, as opposed to one fed only by sends.
     pub fn prefers_subtle_insert_mix(&self) -> bool {
@@ -415,13 +376,5 @@ impl EffectDevice {
             }
             _ => 0,
         }
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        ensure!(self.id > 0, "Effect device ID must be nonzero");
-        validate_name(&self.name, "Device")?;
-        self.kind
-            .check()
-            .with_context(|| format!("{} {}", self.kind.label(), self.name))
     }
 }

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/id",
     "crates/dsp",
     "crates/audio-codec",
     "crates/notation",
@@ -56,6 +57,7 @@ wavicle = { version = "0.1", default-features = false, features = ["decode"] }
 wgpu = "30"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 
+cadence-id = { path = "crates/id" }
 cadence-dsp = { path = "crates/dsp" }
 cadence-audio-codec = { path = "crates/audio-codec" }
 cadence-notation = { path = "crates/notation" }

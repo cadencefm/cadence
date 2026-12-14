@@ -6,6 +6,7 @@
 pub const MAX_NOTE_CONTROLS: usize = 16;
 use crate::rack::types::{RackModule, RackPatch, RackZone};
 use crate::rack::{ModuleKindTag, ModuleParam, RackParam, SampleMarker, UpdatePolicy, ZoneParam};
+use cadence_id::{CableId, ModuleId, ZoneId};
 use cadence_notation::choice::normalize_choice_token;
 use std::fmt;
 
@@ -18,17 +19,17 @@ pub enum InstrumentParam {
         param: RackParam,
     },
     Zone {
-        zone: u16,
+        zone: ZoneId,
         param: ZoneParam,
     },
     Module {
-        zone: u16,
-        module: u16,
+        zone: ZoneId,
+        module: ModuleId,
         param: ModuleParam,
     },
     Cable {
-        zone: u16,
-        cable: u16,
+        zone: ZoneId,
+        cable: CableId,
     },
 }
 
@@ -56,8 +57,8 @@ impl InstrumentParam {
 /// One marker of one sampler on a rack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MarkerRef {
-    pub zone: u16,
-    pub module: u16,
+    pub zone: ZoneId,
+    pub module: ModuleId,
     pub marker: SampleMarker,
 }
 
@@ -280,7 +281,7 @@ impl<'a> RackPathResolver<'a> {
         }
     }
 
-    fn cable_label(&self, zone: &RackZone, cable_id: u16) -> String {
+    fn cable_label(&self, zone: &RackZone, cable_id: CableId) -> String {
         if self.rack.zones().len() == 1 {
             format!("c{cable_id}")
         } else {
@@ -523,7 +524,7 @@ impl<'a> RackPathResolver<'a> {
     }
 }
 
-fn parse_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option<u16> {
+fn parse_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option<CableId> {
     let stripped = tok
         .trim()
         .strip_prefix("cable")
@@ -531,11 +532,11 @@ fn parse_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option<u16> {
         .or_else(|| tok.trim().strip_prefix('c'))
         .or_else(|| tok.trim().strip_prefix('C'))
         .unwrap_or(tok.trim());
-    let id = stripped.parse::<u16>().ok()?;
+    let id = CableId::new(stripped.parse().ok()?)?;
     zone.cable(id).map(|c| c.id)
 }
 
-fn parse_prefixed_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option<u16> {
+fn parse_prefixed_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option<CableId> {
     let t = tok.trim();
     let lower = t.to_ascii_lowercase();
     let rest = lower
@@ -544,7 +545,7 @@ fn parse_prefixed_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option
     if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let id = rest.parse::<u16>().ok()?;
+    let id = CableId::new(rest.parse().ok()?)?;
     zone.cable(id).map(|c| c.id)
 }
 

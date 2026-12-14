@@ -32,6 +32,9 @@ pub use routing::FedBy;
 pub use strip::{Strip, StripParam, StripRef};
 
 pub const MAX_MIXER_NAME_LEN: usize = 80;
+
+/// What a strip, an effect, a modulator or a duck is called.
+pub type MixerName = cadence_notation::name::Name<MAX_MIXER_NAME_LEN>;
 /// How many racks a song may hold.
 pub const MAX_RACKS: usize = 24;
 /// How many of a song's racks may have an instrument.

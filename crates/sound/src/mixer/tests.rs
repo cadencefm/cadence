@@ -1,16 +1,26 @@
 use super::*;
-use crate::filter_patterns::FilterGrooveCatalog;
+use crate::filter_grooves::GrooveBank;
 use crate::param::ParamError;
 use crate::rack::{ModuleParam, RackPatch};
 use cadence_dsp::delay::DelayMode;
 use cadence_dsp::saturate::DriveMode;
+use cadence_id::{id, DuckId, EffectId, LaneId, LinkId, ModulatorId, RackId};
 use cadence_notation::choice::ChoiceEnum;
 use cadence_notation::spec::{Direction, Refusal, Stride};
 
+fn named(text: &str) -> MixerName {
+    MixerName::new(text).unwrap()
+}
+
+/// A device of a kind with the settings the kind starts from.
+fn device(id: EffectId, kind: EffectKindTag) -> EffectDevice {
+    EffectDevice::of(id, named(kind.label()), kind)
+}
+
 #[test]
 fn an_effect_holds_the_parameters_of_its_kind_and_refuses_the_rest() {
-    let grooves = FilterGrooveCatalog::empty();
-    let mut verb = EffectDevice::reverb(7);
+    let grooves = GrooveBank::empty();
+    let mut verb = device(ECHO, EffectKindTag::Reverb);
     assert_eq!(verb.kind.params().len(), 6);
     for &param in verb.kind.params() {
         let spec = EffectKindTag::Reverb.spec(param, &grooves).unwrap();
@@ -41,27 +51,35 @@ fn an_effect_holds_the_parameters_of_its_kind_and_refuses_the_rest() {
     assert!((damping - 4200.0).abs() < 0.01);
 }
 
-const KICK: u64 = 1;
-const SNARE: u64 = 2;
-const BASS: u64 = 3;
-const DRUMS: u64 = 4;
-const VERB: u64 = 5;
+const KICK: RackId = id!(RackId(1));
+const SNARE: RackId = id!(RackId(2));
+const BASS: RackId = id!(RackId(3));
+const DRUMS: RackId = id!(RackId(4));
+const VERB: RackId = id!(RackId(5));
+const STEM: RackId = id!(RackId(6));
+/// A rack no mixer here holds.
+const NOWHERE: RackId = id!(RackId(99));
 
-fn playing(id: u64, name: &str) -> Rack {
-    Rack::playing(id, name, RackPatch::demo_bass()).unwrap()
+/// Racks by number, for a test that needs many.
+fn rack(number: u64) -> RackId {
+    RackId::new(number).unwrap()
 }
 
-fn empty(id: u64, name: &str) -> Rack {
-    Rack::empty(id, name).unwrap()
+fn playing(id: RackId, name: &str) -> Rack {
+    Rack::playing(id, named(name), RackPatch::demo_bass()).unwrap()
 }
 
-fn feeding(id: u64, output: u64, sends: &[u64]) -> Rack {
+fn empty(id: RackId, name: &str) -> Rack {
+    Rack::empty(id, named(name))
+}
+
+fn feeding(id: RackId, output: RackId, sends: &[RackId]) -> Rack {
     let sends = sends.iter().map(|&to| RackSend::new(to, 0.5).unwrap());
-    let strip = Strip::named(format!("Rack {id}")).unwrap();
+    let strip = Strip::named(named("Fed"));
     Rack::new(id, strip, None, StripRef::Rack(output), sends.collect()).unwrap()
 }
 
-fn send(rack: u64, target: u64) -> MixerParam {
+fn send(rack: RackId, target: RackId) -> MixerParam {
     MixerParam::Send { rack, target }
 }
 
@@ -85,109 +103,138 @@ fn song() -> Mixer {
 #[test]
 fn a_mixer_is_whole_or_is_not_made() {
     let made = |racks: Vec<Rack>| Mixer::new(Strip::master(), racks, Vec::new());
+    let (a, b, c) = (KICK, SNARE, BASS);
     assert!(Mixer::default().racks().is_empty());
     assert_eq!(Mixer::default().master().name(), "Master");
-    made(vec![empty(1, "A"), feeding(2, 1, &[]), feeding(3, 2, &[1])]).unwrap();
+    made(vec![empty(a, "A"), feeding(b, a, &[]), feeding(c, b, &[a])]).unwrap();
 
     // Two racks with one identity, and a rack feeding one that is not there.
-    assert!(made(vec![empty(1, "A"), empty(1, "B")]).is_err());
-    assert!(made(vec![feeding(1, 9, &[])]).is_err());
-    assert!(made(vec![empty(1, "A"), feeding(2, 1, &[9])]).is_err());
+    assert!(made(vec![empty(a, "A"), empty(a, "B")]).is_err());
+    assert!(made(vec![feeding(a, NOWHERE, &[])]).is_err());
+    assert!(made(vec![empty(a, "A"), feeding(b, a, &[NOWHERE])]).is_err());
     // Round by outputs, and round by an output and a send.
-    assert!(made(vec![feeding(1, 2, &[]), feeding(2, 1, &[])]).is_err());
-    assert!(made(vec![empty(1, "A"), feeding(2, 1, &[3]), feeding(3, 2, &[])]).is_err());
+    assert!(made(vec![feeding(a, b, &[]), feeding(b, a, &[])]).is_err());
+    assert!(made(vec![empty(a, "A"), feeding(b, a, &[c]), feeding(c, b, &[])]).is_err());
 
-    let many = |count: u64, rack: fn(u64, &str) -> Rack| (1..=count).map(move |id| rack(id, "R"));
-    made(many(MAX_RACKS as u64, empty).collect()).unwrap();
-    assert!(made(many(MAX_RACKS as u64 + 1, empty).collect()).is_err());
-    made(many(MAX_INSTRUMENTS as u64, playing).collect()).unwrap();
-    assert!(made(many(MAX_INSTRUMENTS as u64 + 1, playing).collect()).is_err());
+    let many = |count: usize, made: fn(RackId, &str) -> Rack| {
+        (1..=count as u64).map(move |number| made(rack(number), "R"))
+    };
+    made(many(MAX_RACKS, empty).collect()).unwrap();
+    assert!(made(many(MAX_RACKS + 1, empty).collect()).is_err());
+    made(many(MAX_INSTRUMENTS, playing).collect()).unwrap();
+    assert!(made(many(MAX_INSTRUMENTS + 1, playing).collect()).is_err());
 
     // One effect identity on two strips.
     let with_delay = |name: &str| {
-        let chain = vec![EffectDevice::delay(7)];
-        Strip::new(name, chain, Vec::new(), Vec::new(), 1.0, 0.0).unwrap()
+        let chain = vec![device(ECHO, EffectKindTag::Delay)];
+        Strip::new(named(name), chain, Vec::new(), Vec::new(), 1.0, 0.0).unwrap()
     };
-    let lead = Rack::new(1, with_delay("Lead"), None, StripRef::Master, Vec::new()).unwrap();
+    let lead = Rack::new(a, with_delay("Lead"), None, StripRef::Master, Vec::new()).unwrap();
     assert!(Mixer::new(with_delay("Master"), vec![lead], Vec::new()).is_err());
 
     // A duck pressing on a strip that is not there.
-    let duck = |target| Duck::new(1, "Pump", 1, target, 0.5, 100.0).unwrap();
-    let ducked = |target| Mixer::new(Strip::master(), vec![empty(1, "A")], vec![duck(target)]);
+    let duck = |target| Duck::new(PUMP, named("Pump"), HATS, target, 0.5, 100.0).unwrap();
+    let ducked = |target| Mixer::new(Strip::master(), vec![empty(a, "A")], vec![duck(target)]);
     ducked(StripRef::Master).unwrap();
-    ducked(StripRef::Rack(1)).unwrap();
-    assert!(ducked(StripRef::Rack(2)).is_err());
+    ducked(StripRef::Rack(a)).unwrap();
+    assert!(ducked(StripRef::Rack(NOWHERE)).is_err());
 }
 
 #[test]
 fn a_rack_is_whole_in_itself_or_is_not_made() {
-    let made = |id: u64, output: StripRef, sends: &[u64]| {
+    let (lead, other, third) = (KICK, SNARE, BASS);
+    let made = |output: StripRef, sends: &[RackId]| {
         let sends = sends.iter().map(|&to| RackSend::new(to, 0.5).unwrap());
-        let strip = Strip::named("Lead").unwrap();
-        Rack::new(id, strip, None, output, sends.collect())
+        Rack::new(
+            lead,
+            Strip::named(named("Lead")),
+            None,
+            output,
+            sends.collect(),
+        )
     };
-    made(1, StripRef::Master, &[2, 3]).unwrap();
-    assert!(made(0, StripRef::Master, &[]).is_err());
-    assert!(made(1, StripRef::Rack(1), &[]).is_err());
-    assert!(made(1, StripRef::Master, &[1]).is_err());
-    assert!(made(1, StripRef::Master, &[2, 2]).is_err());
-    let too_many: Vec<u64> = (2..=MAX_SENDS as u64 + 2).collect();
-    assert!(made(1, StripRef::Master, &too_many).is_err());
+    made(StripRef::Master, &[other, third]).unwrap();
+    // Into itself by its output or by a send, and two sends to one rack.
+    assert!(made(StripRef::Rack(lead), &[]).is_err());
+    assert!(made(StripRef::Master, &[lead]).is_err());
+    assert!(made(StripRef::Master, &[other, other]).is_err());
+    let too_many: Vec<RackId> = (2..=MAX_SENDS as u64 + 2).map(rack).collect();
+    assert!(made(StripRef::Master, &too_many).is_err());
 
-    assert!(Rack::empty(1, "   ").is_err());
-    assert!(Rack::empty(1, "Lead\n").is_err());
-    let rack = Rack::playing(1, "Lead", RackPatch::demo_bass()).unwrap();
+    let playing = playing(lead, "Lead");
     assert_eq!(
-        (rack.id(), rack.name(), rack.output()),
-        (1, "Lead", StripRef::Master)
+        (playing.id(), playing.name(), playing.output()),
+        (lead, "Lead", StripRef::Master)
     );
-    assert!(rack.instrument().is_some() && empty(2, "Bus").instrument().is_none());
+    assert!(playing.instrument().is_some() && empty(other, "Bus").instrument().is_none());
+}
+
+/// The identities the things on a strip go by in these tests.
+const ECHO: EffectId = id!(EffectId(7));
+const SPACE: EffectId = id!(EffectId(8));
+const NO_EFFECT: EffectId = id!(EffectId(99));
+const WOBBLE: ModulatorId = id!(ModulatorId(1));
+const NO_MODULATOR: ModulatorId = id!(ModulatorId(9));
+const FIRST_LINK: LinkId = id!(LinkId(1));
+const SECOND_LINK: LinkId = id!(LinkId(2));
+const PUMP: DuckId = id!(DuckId(1));
+const PRESS: DuckId = id!(DuckId(2));
+const HATS: LaneId = id!(LaneId(40));
+
+fn lfo(id: ModulatorId, name: &str) -> Modulator {
+    Modulator::of(id, named(name), ModKindTag::Lfo)
 }
 
 #[test]
 fn a_strip_is_whole_in_itself_or_is_not_made() {
-    let lfo = || vec![Modulator::of(1, "Wobble", ModKindTag::Lfo).unwrap()];
+    let wobble = || vec![lfo(WOBBLE, "Wobble")];
     let pan = ModTarget::Strip {
         param: StripParam::Pan,
     };
     let feedback = ModTarget::Effect {
-        device: 7,
+        device: ECHO,
         param: EffectParam::Feedback,
     };
     let threshold = ModTarget::Effect {
-        device: 7,
+        device: ECHO,
         param: EffectParam::Threshold,
     };
-    let link = |id, from, target| ModLink::new(id, from, target, 0.25).unwrap();
-    let made = |chain, modulators, links| Strip::new("Lead", chain, modulators, links, 1.0, 0.0);
-    let delay = || vec![EffectDevice::delay(7)];
+    let link = |id, target| ModLink::new(id, WOBBLE, target, 0.25).unwrap();
+    let made =
+        |chain, modulators, links| Strip::new(named("Lead"), chain, modulators, links, 1.0, 0.0);
+    let delay = || vec![device(ECHO, EffectKindTag::Delay)];
+    let both = vec![link(FIRST_LINK, pan), link(SECOND_LINK, feedback)];
 
-    made(delay(), lfo(), vec![link(1, 1, pan), link(2, 1, feedback)]).unwrap();
+    made(delay(), wobble(), both).unwrap();
     // A link from a modulator that is not there, to an effect that is not there, to a
     // parameter the effect does not have, and twice to one parameter.
-    assert!(made(delay(), Vec::new(), vec![link(1, 1, pan)]).is_err());
-    assert!(made(Vec::new(), lfo(), vec![link(1, 1, feedback)]).is_err());
-    assert!(made(delay(), lfo(), vec![link(1, 1, threshold)]).is_err());
-    assert!(made(delay(), lfo(), vec![link(1, 1, pan), link(2, 1, pan)]).is_err());
-    assert!(made(delay(), lfo(), vec![link(1, 1, pan), link(1, 1, feedback)]).is_err());
+    assert!(made(delay(), Vec::new(), vec![link(FIRST_LINK, pan)]).is_err());
+    assert!(made(Vec::new(), wobble(), vec![link(FIRST_LINK, feedback)]).is_err());
+    assert!(made(delay(), wobble(), vec![link(FIRST_LINK, threshold)]).is_err());
+    let twice = vec![link(FIRST_LINK, pan), link(SECOND_LINK, pan)];
+    assert!(made(delay(), wobble(), twice).is_err());
+    let one_identity = vec![link(FIRST_LINK, pan), link(FIRST_LINK, feedback)];
+    assert!(made(delay(), wobble(), one_identity).is_err());
 
-    let chain = |count: u64| (1..=count).map(EffectDevice::delay).collect();
-    made(chain(MAX_CHAIN_EFFECTS as u64), Vec::new(), Vec::new()).unwrap();
-    assert!(made(chain(MAX_CHAIN_EFFECTS as u64 + 1), Vec::new(), Vec::new()).is_err());
-    assert!(made(vec![EffectDevice::delay(0)], Vec::new(), Vec::new()).is_err());
+    let chain = |count: usize| {
+        let devices = (1..=count as u64).map(|number| EffectId::new(number).unwrap());
+        devices.map(|id| device(id, EffectKindTag::Delay)).collect()
+    };
+    made(chain(MAX_CHAIN_EFFECTS), Vec::new(), Vec::new()).unwrap();
+    assert!(made(chain(MAX_CHAIN_EFFECTS + 1), Vec::new(), Vec::new()).is_err());
 
+    let bare = |gain, pan| Strip::new(named("Lead"), Vec::new(), Vec::new(), Vec::new(), gain, pan);
     for bad in [-1.01, 1.01, f32::NAN, f32::INFINITY] {
-        assert!(Strip::new("Lead", Vec::new(), Vec::new(), Vec::new(), 1.0, bad).is_err());
+        assert!(bare(1.0, bad).is_err());
     }
-    assert!(Strip::new("Lead", Vec::new(), Vec::new(), Vec::new(), -0.1, 0.0).is_err());
-    assert!(Strip::named("").is_err());
+    assert!(bare(-0.1, 0.0).is_err());
 
     // A link may move a send only where its rack holds that send. The master holds none.
-    let to_send = vec![link(1, 1, ModTarget::Send { target: 5 })];
-    let sending = Strip::new("Lead", Vec::new(), lfo(), to_send, 1.0, 0.0).unwrap();
-    let held = vec![RackSend::new(5, 0.5).unwrap()];
-    Rack::new(1, sending.clone(), None, StripRef::Master, held).unwrap();
-    assert!(Rack::new(1, sending.clone(), None, StripRef::Master, Vec::new()).is_err());
+    let to_send = vec![link(FIRST_LINK, ModTarget::Send { target: VERB })];
+    let sending = Strip::new(named("Lead"), Vec::new(), wobble(), to_send, 1.0, 0.0).unwrap();
+    let held = vec![RackSend::new(VERB, 0.5).unwrap()];
+    Rack::new(KICK, sending.clone(), None, StripRef::Master, held).unwrap();
+    assert!(Rack::new(KICK, sending.clone(), None, StripRef::Master, Vec::new()).is_err());
     assert!(Mixer::new(sending, Vec::new(), Vec::new()).is_err());
 }
 
@@ -203,7 +250,7 @@ fn what_a_rack_is_called_follows_from_what_feeds_it() {
     assert_eq!(fed(&mixer, KICK), by(true, 0, 0));
     assert_eq!(fed(&mixer, DRUMS), by(false, 2, 0));
     assert_eq!(fed(&mixer, VERB), by(false, 0, 2));
-    assert_eq!(mixer.fed_by(9), None);
+    assert_eq!(mixer.fed_by(NOWHERE), None);
     assert_eq!(mixer.members(StripRef::Rack(DRUMS)), vec![KICK, SNARE]);
     assert_eq!(mixer.members(StripRef::Master), vec![BASS, DRUMS, VERB]);
     assert_eq!(mixer.send_columns(), vec![VERB]);
@@ -225,14 +272,14 @@ fn nothing_may_feed_what_feeds_it_by_output_or_by_send() {
     assert!(mixer.set_output(DRUMS, StripRef::Rack(KICK)).is_err());
     assert!(mixer.set_output(VERB, StripRef::Rack(SNARE)).is_err());
     assert!(mixer.set_output(KICK, StripRef::Rack(KICK)).is_err());
-    assert!(mixer.set_output(KICK, StripRef::Rack(9)).is_err());
-    assert!(mixer.set_output(9, StripRef::Master).is_err());
+    assert!(mixer.set_output(KICK, StripRef::Rack(NOWHERE)).is_err());
+    assert!(mixer.set_output(NOWHERE, StripRef::Master).is_err());
     for (from, to) in [
         (VERB, SNARE),
         (DRUMS, KICK),
         (KICK, KICK),
-        (KICK, 9),
-        (9, KICK),
+        (KICK, NOWHERE),
+        (NOWHERE, KICK),
     ] {
         assert_eq!(mixer.param(send(from, to)), None);
         assert_eq!(
@@ -243,7 +290,7 @@ fn nothing_may_feed_what_feeds_it_by_output_or_by_send() {
     assert_eq!(mixer, song());
 
     // What is offered is what is accepted, for every pair of racks.
-    let ids: Vec<u64> = mixer.racks().iter().map(Rack::id).collect();
+    let ids: Vec<RackId> = mixer.racks().iter().map(Rack::id).collect();
     for &from in &ids {
         let offered = mixer.may_feed_any(from);
         for &to in &ids {
@@ -277,28 +324,28 @@ fn every_rack_sounds_after_what_feeds_it() {
     assert!(place(SNARE) < place(VERB) && place(VERB) < place(DRUMS));
 }
 
-const LEAD: StripRef = StripRef::Rack(1);
+const LEAD_RACK: RackId = id!(RackId(1));
+const ROOM: RackId = id!(RackId(2));
+const LEAD: StripRef = StripRef::Rack(LEAD_RACK);
 
 /// A lead with a delay, a modulator and a link, and a reverb beside it.
 fn patched_mixer() -> Mixer {
-    let racks = vec![playing(1, "Lead"), empty(2, "Verb")];
+    let racks = vec![playing(LEAD_RACK, "Lead"), empty(ROOM, "Verb")];
     let mut mixer = Mixer::new(Strip::master(), racks, Vec::new()).unwrap();
-    mixer
-        .add_effect(LEAD, EffectDevice::delay(7), None)
-        .unwrap();
-    let wobble = Modulator::of(1, "Wobble", ModKindTag::Lfo).unwrap();
-    mixer.add_modulator(LEAD, wobble).unwrap();
+    let echo = device(ECHO, EffectKindTag::Delay);
+    mixer.add_effect(LEAD, echo, None).unwrap();
+    mixer.add_modulator(LEAD, lfo(WOBBLE, "Wobble")).unwrap();
     let pan = ModTarget::Strip {
         param: StripParam::Pan,
     };
-    let link = ModLink::new(1, 1, pan, 0.25).unwrap();
+    let link = ModLink::new(FIRST_LINK, WOBBLE, pan, 0.25).unwrap();
     mixer.add_link(LEAD, link).unwrap();
     mixer
 }
 
 #[test]
 fn a_mixer_answers_for_every_parameter_on_it_and_for_no_other() {
-    let grooves = FilterGrooveCatalog::default();
+    let grooves = GrooveBank::empty();
     let mut mixer = patched_mixer();
     let here = [
         MixerParam::Strip {
@@ -309,22 +356,22 @@ fn a_mixer_answers_for_every_parameter_on_it_and_for_no_other() {
             strip: LEAD,
             param: StripParam::Pan,
         },
-        send(1, 2),
+        send(LEAD_RACK, ROOM),
         // One kind of rack: the reverb may send to the lead as the lead may to it,
         // until one of them does.
-        send(2, 1),
+        send(ROOM, LEAD_RACK),
         MixerParam::Effect {
-            device: 7,
+            device: ECHO,
             param: EffectParam::Feedback,
         },
         MixerParam::Modulator {
             strip: LEAD,
-            modulator: 1,
+            modulator: WOBBLE,
             param: ModuleParam::LfoRate,
         },
         MixerParam::ModLink {
             strip: LEAD,
-            link: 1,
+            link: FIRST_LINK,
         },
     ];
     for param in here {
@@ -347,34 +394,34 @@ fn a_mixer_answers_for_every_parameter_on_it_and_for_no_other() {
 
     let nowhere = [
         MixerParam::Strip {
-            strip: StripRef::Rack(9),
+            strip: StripRef::Rack(NOWHERE),
             param: StripParam::Gain,
         },
-        send(1, 1),
-        send(1, 9),
-        send(9, 1),
+        send(LEAD_RACK, LEAD_RACK),
+        send(LEAD_RACK, NOWHERE),
+        send(NOWHERE, LEAD_RACK),
         MixerParam::Effect {
-            device: 99,
+            device: NO_EFFECT,
             param: EffectParam::Feedback,
         },
         // A delay has no threshold, and an LFO has no cutoff.
         MixerParam::Effect {
-            device: 7,
+            device: ECHO,
             param: EffectParam::Threshold,
         },
         MixerParam::Modulator {
             strip: LEAD,
-            modulator: 1,
+            modulator: WOBBLE,
             param: ModuleParam::Cutoff,
         },
         MixerParam::Modulator {
             strip: LEAD,
-            modulator: 9,
+            modulator: NO_MODULATOR,
             param: ModuleParam::LfoRate,
         },
         MixerParam::ModLink {
             strip: StripRef::Master,
-            link: 1,
+            link: FIRST_LINK,
         },
     ];
     let before = mixer.clone();
@@ -396,44 +443,60 @@ fn a_mixer_answers_for_every_parameter_on_it_and_for_no_other() {
 #[test]
 fn a_send_is_silent_until_a_value_raises_it() {
     let mut mixer = patched_mixer();
-    let raised = |mixer: &Mixer| mixer.rack(1).unwrap().sends().len();
-    assert_eq!((mixer.param(send(1, 2)), raised(&mixer)), (Some(0.0), 0));
-    assert!(mixer.contains(send(1, 2)) && !mixer.drivable(send(1, 2)));
+    let raised = |mixer: &Mixer| mixer.rack(LEAD_RACK).unwrap().sends().len();
+    assert_eq!(
+        (mixer.param(send(LEAD_RACK, ROOM)), raised(&mixer)),
+        (Some(0.0), 0)
+    );
+    assert!(mixer.contains(send(LEAD_RACK, ROOM)) && !mixer.drivable(send(LEAD_RACK, ROOM)));
 
     // Nothing is made while the song plays, and nothing by a refused value.
-    mixer.set_position(send(1, 2), 1.0);
+    mixer.set_position(send(LEAD_RACK, ROOM), 1.0);
     assert!(matches!(
-        mixer.set_param(send(1, 2), 2.0),
+        mixer.set_param(send(LEAD_RACK, ROOM), 2.0),
         Err(ParamError::Refused(Refusal::OutOfRange(_)))
     ));
-    assert_eq!((mixer.param(send(1, 2)), raised(&mixer)), (Some(0.0), 0));
+    assert_eq!(
+        (mixer.param(send(LEAD_RACK, ROOM)), raised(&mixer)),
+        (Some(0.0), 0)
+    );
 
-    mixer.set_param(send(1, 2), 0.4).unwrap();
-    assert_eq!((mixer.param(send(1, 2)), raised(&mixer)), (Some(0.4), 1));
-    assert!(mixer.drivable(send(1, 2)));
-    mixer.set_position(send(1, 2), 1.0);
-    assert_eq!((mixer.param(send(1, 2)), raised(&mixer)), (Some(1.0), 1));
+    mixer.set_param(send(LEAD_RACK, ROOM), 0.4).unwrap();
+    assert_eq!(
+        (mixer.param(send(LEAD_RACK, ROOM)), raised(&mixer)),
+        (Some(0.4), 1)
+    );
+    assert!(mixer.drivable(send(LEAD_RACK, ROOM)));
+    mixer.set_position(send(LEAD_RACK, ROOM), 1.0);
+    assert_eq!(
+        (mixer.param(send(LEAD_RACK, ROOM)), raised(&mixer)),
+        (Some(1.0), 1)
+    );
     // The lead now feeds the reverb, so the reverb may not send back.
-    assert_eq!(mixer.param(send(2, 1)), None);
+    assert_eq!(mixer.param(send(ROOM, LEAD_RACK)), None);
 
-    mixer.remove_send(1, 2).unwrap();
-    assert_eq!((mixer.param(send(1, 2)), raised(&mixer)), (Some(0.0), 0));
-    assert!(mixer.remove_send(1, 2).is_err());
+    mixer.remove_send(LEAD_RACK, ROOM).unwrap();
+    assert_eq!(
+        (mixer.param(send(LEAD_RACK, ROOM)), raised(&mixer)),
+        (Some(0.0), 0)
+    );
+    assert!(mixer.remove_send(LEAD_RACK, ROOM).is_err());
 }
 
 #[test]
 fn a_rack_has_room_for_so_many_sends_and_no_more() {
-    let racks = (1..=MAX_SENDS as u64 + 2).map(|id| empty(id, "R"));
+    let first = rack(1);
+    let racks = (1..=MAX_SENDS as u64 + 2).map(|number| empty(rack(number), "R"));
     let mut mixer = Mixer::new(Strip::master(), racks.collect(), Vec::new()).unwrap();
     for target in 2..=MAX_SENDS as u64 + 1 {
-        mixer.set_param(send(1, target), 0.5).unwrap();
+        mixer.set_param(send(first, rack(target)), 0.5).unwrap();
     }
-    let last = send(1, MAX_SENDS as u64 + 2);
+    let last = send(first, rack(MAX_SENDS as u64 + 2));
     assert_eq!(mixer.param(last), None);
     assert_eq!(mixer.set_param(last, 0.5), Err(ParamError::Absent));
     // A send it already holds is still its to set.
-    mixer.set_param(send(1, 2), 0.25).unwrap();
-    mixer.remove_send(1, 2).unwrap();
+    mixer.set_param(send(first, rack(2)), 0.25).unwrap();
+    mixer.remove_send(first, rack(2)).unwrap();
     mixer.set_param(last, 0.5).unwrap();
 }
 
@@ -453,14 +516,14 @@ fn automation_is_checked_against_what_the_mixer_holds() {
         param: StripParam::Pan,
     };
     let threshold = MixerParam::Effect {
-        device: 7,
+        device: ECHO,
         param: EffectParam::Threshold,
     };
     let shape = |strip| CompiledMixerTarget::GainScale { strip };
     mixer.check_automations(&[lane(pan.into())], 16).unwrap();
     mixer.check_automations(&[lane(shape(LEAD))], 16).unwrap();
     assert!(mixer
-        .check_automations(&[lane(shape(StripRef::Rack(9)))], 16)
+        .check_automations(&[lane(shape(StripRef::Rack(NOWHERE)))], 16)
         .is_err());
     assert!(mixer
         .check_automations(&[lane(threshold.into())], 16)
@@ -471,39 +534,42 @@ fn automation_is_checked_against_what_the_mixer_holds() {
 
     // A send has to have been raised before automation may move it.
     assert!(mixer
-        .check_automations(&[lane(send(1, 2).into())], 16)
+        .check_automations(&[lane(send(LEAD_RACK, ROOM).into())], 16)
         .is_err());
-    mixer.set_param(send(1, 2), 0.2).unwrap();
+    mixer.set_param(send(LEAD_RACK, ROOM), 0.2).unwrap();
     mixer
-        .check_automations(&[lane(send(1, 2).into())], 16)
+        .check_automations(&[lane(send(LEAD_RACK, ROOM).into())], 16)
         .unwrap();
 }
 
 #[test]
 fn removing_a_rack_mends_what_fed_it() {
     let mut mixer = song();
-    let stem = empty(6, "Stem");
+    let stem = empty(STEM, "Stem");
     mixer.add_rack(stem).unwrap();
-    mixer.set_output(DRUMS, StripRef::Rack(6)).unwrap();
-    let duck = |id, target| Duck::new(id, "Pump", 1, target, 0.5, 100.0).unwrap();
-    mixer.put_duck(duck(1, StripRef::Rack(DRUMS))).unwrap();
-    mixer.put_duck(duck(2, StripRef::Rack(BASS))).unwrap();
+    mixer.set_output(DRUMS, StripRef::Rack(STEM)).unwrap();
+    let duck = |id, target| Duck::new(id, named("Pump"), HATS, target, 0.5, 100.0).unwrap();
+    mixer.put_duck(duck(PUMP, StripRef::Rack(DRUMS))).unwrap();
+    mixer.put_duck(duck(PRESS, StripRef::Rack(BASS))).unwrap();
     // The snare's send to the reverb is moved by a modulator on the snare.
     let snare = StripRef::Rack(SNARE);
-    let swell = Modulator::of(1, "Swell", ModKindTag::Env).unwrap();
+    let swell = Modulator::of(WOBBLE, named("Swell"), ModKindTag::Env);
     mixer.add_modulator(snare, swell).unwrap();
     let to_verb = ModTarget::Send { target: VERB };
     mixer
-        .add_link(snare, ModLink::new(1, 1, to_verb, 0.5).unwrap())
+        .add_link(
+            snare,
+            ModLink::new(FIRST_LINK, WOBBLE, to_verb, 0.5).unwrap(),
+        )
         .unwrap();
 
     // The drums go where their bus went, and the duck on the bus goes with it.
     let removed = mixer.remove_rack(DRUMS).unwrap();
     assert_eq!(removed.name(), "Drums");
-    assert_eq!(mixer.rack(KICK).unwrap().output(), StripRef::Rack(6));
-    assert_eq!(mixer.members(StripRef::Rack(6)), vec![KICK, SNARE]);
+    assert_eq!(mixer.rack(KICK).unwrap().output(), StripRef::Rack(STEM));
+    assert_eq!(mixer.members(StripRef::Rack(STEM)), vec![KICK, SNARE]);
     assert_eq!(mixer.ducks().len(), 1);
-    assert!(mixer.duck(2).is_some() && mixer.remove_rack(DRUMS).is_err());
+    assert!(mixer.duck(PRESS).is_some() && mixer.remove_rack(DRUMS).is_err());
 
     // Sends to the reverb end with it, and so does the link that moved one.
     mixer.remove_rack(VERB).unwrap();
@@ -519,44 +585,61 @@ fn a_change_that_would_leave_the_mixer_broken_is_not_made() {
     let before = mixer.clone();
     // An effect identity that is taken, a chain that is full, a slot past the end.
     assert!(mixer
-        .add_effect(StripRef::Master, EffectDevice::reverb(7), None)
+        .add_effect(StripRef::Master, device(ECHO, EffectKindTag::Reverb), None)
         .is_err());
     assert!(mixer
-        .add_effect(LEAD, EffectDevice::reverb(8), Some(5))
+        .add_effect(LEAD, device(SPACE, EffectKindTag::Reverb), Some(5))
         .is_err());
     assert!(mixer
-        .add_effect(StripRef::Rack(9), EffectDevice::reverb(8), None)
+        .add_effect(
+            StripRef::Rack(NOWHERE),
+            device(SPACE, EffectKindTag::Reverb),
+            None
+        )
         .is_err());
     // A modulator identity that is taken, and links that run from or to nothing.
-    let lfo = |id| Modulator::of(id, "Again", ModKindTag::Lfo).unwrap();
-    assert!(mixer.add_modulator(LEAD, lfo(1)).is_err());
+    assert!(mixer.add_modulator(LEAD, lfo(WOBBLE, "Again")).is_err());
     let link = |id, from, target| ModLink::new(id, from, target, 0.1).unwrap();
     let gain = ModTarget::Strip {
         param: StripParam::Gain,
     };
-    assert!(mixer.add_link(LEAD, link(2, 9, gain)).is_err());
     assert!(mixer
-        .add_link(LEAD, link(2, 1, ModTarget::Send { target: 2 }))
+        .add_link(LEAD, link(SECOND_LINK, NO_MODULATOR, gain))
         .is_err());
-    assert!(mixer.add_link(StripRef::Master, link(1, 1, gain)).is_err());
+    assert!(mixer
+        .add_link(
+            LEAD,
+            link(SECOND_LINK, WOBBLE, ModTarget::Send { target: ROOM })
+        )
+        .is_err());
+    assert!(mixer
+        .add_link(StripRef::Master, link(FIRST_LINK, WOBBLE, gain))
+        .is_err());
     // A rack that is here already, a duck on nothing, an effect that cannot change kind.
-    assert!(mixer.add_rack(empty(2, "Again")).is_err());
-    let duck = Duck::new(1, "Pump", 1, StripRef::Rack(9), 0.5, 100.0).unwrap();
+    assert!(mixer.add_rack(empty(ROOM, "Again")).is_err());
+    let duck = Duck::new(
+        PUMP,
+        named("Pump"),
+        HATS,
+        StripRef::Rack(NOWHERE),
+        0.5,
+        100.0,
+    )
+    .unwrap();
     assert!(mixer.put_duck(duck).is_err());
-    let reverb = *EffectDevice::reverb(1).kind();
-    assert!(mixer.replace_effect_settings(7, reverb).is_err());
-    assert!(mixer.rename(LEAD, "  ").is_err());
-    assert!(mixer.rename_effect(7, "Ec\nho").is_err());
+    let reverb = *device(SPACE, EffectKindTag::Reverb).kind();
+    assert!(mixer.replace_effect_settings(ECHO, reverb).is_err());
     assert_eq!(mixer, before);
 
     // The seventeenth instrument is one too many.
-    let racks = (1..=MAX_INSTRUMENTS as u64).map(|id| playing(id, "R"));
-    let extra = empty(99, "Extra");
-    let mut full = Mixer::new(Strip::master(), racks.chain([extra]).collect(), Vec::new()).unwrap();
+    let racks = (1..=MAX_INSTRUMENTS as u64).map(|number| playing(rack(number), "R"));
+    let extra = rack(MAX_INSTRUMENTS as u64 + 1);
+    let racks = racks.chain([empty(extra, "Extra")]).collect();
+    let mut full = Mixer::new(Strip::master(), racks, Vec::new()).unwrap();
     let patch = Some(RackPatch::demo_bass());
-    assert!(full.set_instrument(99, patch.clone()).is_err());
-    assert!(full.set_instrument(1, None).unwrap().is_some());
-    assert_eq!(full.set_instrument(99, patch).unwrap(), None);
+    assert!(full.set_instrument(extra, patch.clone()).is_err());
+    assert!(full.set_instrument(rack(1), None).unwrap().is_some());
+    assert_eq!(full.set_instrument(extra, patch).unwrap(), None);
 }
 
 #[test]
@@ -564,56 +647,59 @@ fn what_is_on_a_strip_is_put_there_and_taken_away_through_the_mixer() {
     let mut mixer = patched_mixer();
     let master = StripRef::Master;
     mixer
-        .add_effect(LEAD, EffectDevice::reverb(8), Some(0))
+        .add_effect(LEAD, device(SPACE, EffectKindTag::Reverb), Some(0))
         .unwrap();
-    let chain = |mixer: &Mixer, strip| -> Vec<u64> {
+    let chain = |mixer: &Mixer, strip| -> Vec<EffectId> {
         let chain = mixer.strip(strip).unwrap().chain();
         chain.iter().map(EffectDevice::id).collect()
     };
-    assert_eq!(chain(&mixer, LEAD), vec![8, 7]);
-    assert_eq!(mixer.effect(7).map(|(strip, _)| strip), Some(LEAD));
+    assert_eq!(chain(&mixer, LEAD), vec![SPACE, ECHO]);
+    assert_eq!(mixer.effect(ECHO).map(|(strip, _)| strip), Some(LEAD));
 
     // A link moves the delay's feedback. Moving the delay to the master ends it.
     let feedback = ModTarget::Effect {
-        device: 7,
+        device: ECHO,
         param: EffectParam::Feedback,
     };
-    let link = ModLink::new(2, 1, feedback, 0.5).unwrap();
+    let link = ModLink::new(SECOND_LINK, WOBBLE, feedback, 0.5).unwrap();
     mixer.add_link(LEAD, link).unwrap();
-    mixer.move_effect(7, master, None).unwrap();
+    mixer.move_effect(ECHO, master, None).unwrap();
     assert_eq!(
         (chain(&mixer, LEAD), chain(&mixer, master)),
-        (vec![8], vec![7])
+        (vec![SPACE], vec![ECHO])
     );
-    assert!(mixer.strip(LEAD).unwrap().link(2).is_none());
-    assert!(mixer.strip(LEAD).unwrap().link(1).is_some());
+    assert!(mixer.strip(LEAD).unwrap().link(SECOND_LINK).is_none());
+    assert!(mixer.strip(LEAD).unwrap().link(FIRST_LINK).is_some());
 
-    mixer.rename_effect(7, "  Echo ").unwrap();
-    mixer.set_effect_bypassed(7, true).unwrap();
-    let echo = mixer.effect(7).unwrap().1;
+    mixer.rename_effect(ECHO, named("Echo")).unwrap();
+    mixer.set_effect_bypassed(ECHO, true).unwrap();
+    let echo = mixer.effect(ECHO).unwrap().1;
     assert_eq!((echo.name(), echo.bypassed()), ("Echo", true));
-    assert_eq!(mixer.remove_effect(7).unwrap().name(), "Echo");
-    assert!(mixer.remove_effect(7).is_err() && mixer.effect(7).is_none());
+    assert_eq!(mixer.remove_effect(ECHO).unwrap().name(), "Echo");
+    assert!(mixer.remove_effect(ECHO).is_err() && mixer.effect(ECHO).is_none());
 
     // Taking a modulator away ends the links that ran from it.
-    mixer.rename_modulator(LEAD, 1, "Sway").unwrap();
-    mixer.set_modulator_bypassed(LEAD, 1, true).unwrap();
-    mixer.set_modulator_trigger(LEAD, 1, Some(40)).unwrap();
-    let sway = mixer.strip(LEAD).unwrap().modulator(1).unwrap();
+    mixer.rename_modulator(LEAD, WOBBLE, named("Sway")).unwrap();
+    mixer.set_modulator_bypassed(LEAD, WOBBLE, true).unwrap();
+    mixer
+        .set_modulator_trigger(LEAD, WOBBLE, Some(HATS))
+        .unwrap();
+    let sway = mixer.strip(LEAD).unwrap().modulator(WOBBLE).unwrap();
     assert_eq!(
         (sway.name(), sway.bypassed(), sway.trigger_lane()),
-        ("Sway", true, Some(40))
+        ("Sway", true, Some(HATS))
     );
-    assert_eq!(mixer.strip(LEAD).unwrap().next_modulator_id(), 2);
-    assert_eq!(mixer.strip(LEAD).unwrap().next_link_id(), 2);
-    mixer.remove_modulator(LEAD, 1).unwrap();
+    let lead = mixer.strip(LEAD).unwrap();
+    assert_eq!(lead.next_modulator_id(), ModulatorId::new(2));
+    assert_eq!(lead.next_link_id(), Some(SECOND_LINK));
+    mixer.remove_modulator(LEAD, WOBBLE).unwrap();
     assert!(mixer.strip(LEAD).unwrap().links().is_empty());
-    assert!(mixer.remove_link(LEAD, 1).is_err());
+    assert!(mixer.remove_link(LEAD, FIRST_LINK).is_err());
 
-    mixer.rename(master, " Main ").unwrap();
-    mixer.rename(LEAD, "Solo").unwrap();
+    mixer.rename(master, named("Main")).unwrap();
+    mixer.rename(LEAD, named("Solo")).unwrap();
     assert_eq!(
-        (mixer.master().name(), mixer.rack(1).unwrap().name()),
+        (mixer.master().name(), mixer.rack(LEAD_RACK).unwrap().name()),
         ("Main", "Solo")
     );
 }
@@ -621,19 +707,22 @@ fn what_is_on_a_strip_is_put_there_and_taken_away_through_the_mixer() {
 #[test]
 fn a_lane_that_is_gone_drives_nothing() {
     let mut mixer = patched_mixer();
-    let duck = |id, lane| Duck::new(id, "Pump", lane, LEAD, 0.5, 100.0).unwrap();
-    mixer.put_duck(duck(1, 40)).unwrap();
-    mixer.put_duck(duck(2, 41)).unwrap();
-    mixer.put_duck(duck(2, 42)).unwrap();
+    let duck = |id, lane| Duck::new(id, named("Pump"), lane, LEAD, 0.5, 100.0).unwrap();
+    let (snares, toms) = (id!(LaneId(41)), id!(LaneId(42)));
+    mixer.put_duck(duck(PUMP, HATS)).unwrap();
+    mixer.put_duck(duck(PRESS, snares)).unwrap();
+    mixer.put_duck(duck(PRESS, toms)).unwrap();
     assert_eq!(mixer.ducks().len(), 2);
-    mixer.set_modulator_trigger(LEAD, 1, Some(40)).unwrap();
+    mixer
+        .set_modulator_trigger(LEAD, WOBBLE, Some(HATS))
+        .unwrap();
 
-    mixer.forget_lane(40);
+    mixer.forget_lane(HATS);
     assert_eq!(mixer.ducks().len(), 1);
-    assert_eq!(mixer.duck(2).unwrap().source_lane(), 42);
-    let wobble = mixer.strip(LEAD).unwrap().modulator(1).unwrap();
+    assert_eq!(mixer.duck(PRESS).unwrap().source_lane(), toms);
+    let wobble = mixer.strip(LEAD).unwrap().modulator(WOBBLE).unwrap();
     assert_eq!(wobble.trigger_lane(), None);
-    assert!(mixer.remove_duck(2).is_ok() && mixer.remove_duck(2).is_err());
+    assert!(mixer.remove_duck(PRESS).is_ok() && mixer.remove_duck(PRESS).is_err());
 }
 
 #[test]
@@ -641,24 +730,28 @@ fn the_master_is_muted_as_a_rack_is_and_only_a_rack_is_soloed() {
     let mut flags = LiveFlags::default();
     flags.set_strip_muted(StripRef::Master, true);
     flags.set_strip_muted(LEAD, true);
-    flags.set_rack_solo(2, true);
+    flags.set_rack_solo(ROOM, true);
     assert!(flags.strip_muted(StripRef::Master) && flags.strip_muted(LEAD));
-    assert!(flags.rack_solo(2) && !flags.rack_solo(1));
+    assert!(flags.rack_solo(ROOM) && !flags.rack_solo(LEAD_RACK));
     flags.set_strip_muted(StripRef::Master, false);
     flags.set_strip_muted(LEAD, false);
-    flags.set_rack_solo(2, false);
+    flags.set_rack_solo(ROOM, false);
     assert!(flags.is_empty());
 }
 
 #[test]
 fn effect_device_reports_exact_limiter_lookahead_latency() {
-    let lim = EffectDevice::limiter(1);
+    let lim = device(ECHO, EffectKindTag::Limiter);
     assert_eq!(lim.latency_frames(44_100), 66);
     assert_eq!(lim.latency_frames(48_000), 72);
     assert_eq!(lim.latency_frames(96_000), 144);
-    assert_eq!(EffectDevice::eq(2).latency_frames(48_000), 0);
-    assert_eq!(EffectDevice::compressor(3).latency_frames(48_000), 0);
-    assert_eq!(EffectDevice::reverb(4).latency_frames(48_000), 0);
+    for immediate in [
+        EffectKindTag::Eq,
+        EffectKindTag::Compressor,
+        EffectKindTag::Reverb,
+    ] {
+        assert_eq!(device(ECHO, immediate).latency_frames(48_000), 0);
+    }
 }
 
 #[test]
@@ -725,7 +818,7 @@ fn delay_and_drive_modes_roundtrip_params_parsing_and_nudging() {
     assert_eq!(named("mode", EffectKindTag::Eq), None);
     assert_eq!(named("feedback", EffectKindTag::Eq), None);
 
-    let mut delay = EffectDevice::delay(1);
+    let mut delay = device(ECHO, EffectKindTag::Delay);
     let mode = EffectParam::DelayMode.spec();
     let held = |device: &EffectDevice, param| device.kind.param(param).unwrap();
     assert_eq!(
@@ -744,7 +837,7 @@ fn delay_and_drive_modes_roundtrip_params_parsing_and_nudging() {
     delay.kind.set_param(EffectParam::DelayMode, typed).unwrap();
     assert_eq!(mode.normalize(held(&delay, EffectParam::DelayMode)), 0.0);
 
-    let mut drive = EffectDevice::drive(2);
+    let mut drive = device(SPACE, EffectKindTag::Drive);
     let mode = EffectParam::DriveMode.spec();
     for (position, label) in [(0.5, "Hard Clip"), (1.0, "Fold")] {
         let next = mode.nudge(
@@ -779,35 +872,28 @@ fn delay_and_drive_modes_roundtrip_params_parsing_and_nudging() {
 #[test]
 fn mixer_choice_enums_and_effect_kind_tag_dispatch_roundtrip() {
     for &tag in EffectKindTag::ALL {
-        let dev = tag.default_device(42);
+        let dev = device(ECHO, tag);
         assert_eq!(dev.kind.tag(), tag);
         assert_eq!(dev.kind.label(), tag.label());
         assert_eq!(dev.kind.short_tag(), tag.short_tag());
         assert_eq!(dev.kind.params(), tag.params());
         assert_eq!(EffectKindTag::parse(tag.slug()), Some(tag));
-        assert!(dev.validate().is_ok());
-        assert_eq!(EffectDevice::from_kind_name(42, tag.slug()), Some(dev));
     }
-    assert_eq!(
-        EffectDevice::from_kind_name(1, "comp").map(|d| d.kind.tag()),
-        Some(EffectKindTag::Compressor)
-    );
-    assert_eq!(
-        EffectDevice::from_kind_name(1, "sat").map(|d| d.kind.tag()),
-        Some(EffectKindTag::Drive)
-    );
-    assert_eq!(
-        EffectDevice::from_kind_name(1, "lim").map(|d| d.kind.tag()),
-        Some(EffectKindTag::Limiter)
-    );
-    assert!(StripRef::Master.is_master());
-    assert!(!StripRef::Rack(1).is_master());
+    for (short, kind) in [
+        ("comp", EffectKindTag::Compressor),
+        ("sat", EffectKindTag::Drive),
+        ("lim", EffectKindTag::Limiter),
+    ] {
+        assert_eq!(EffectKindTag::parse(short), Some(kind));
+    }
+    assert!(StripRef::Master.is_master() && !LEAD.is_master());
     assert_eq!(StripRef::parse("master"), Some(StripRef::Master));
-    assert_eq!(StripRef::parse("rack:7"), Some(StripRef::Rack(7)));
-    assert_eq!(StripRef::Rack(7).to_string(), "rack:7");
+    assert_eq!(StripRef::parse("rack:7"), Some(StripRef::Rack(rack(7))));
+    assert_eq!(StripRef::parse("rack:0"), None);
+    assert_eq!(StripRef::Rack(rack(7)).to_string(), "rack:7");
     assert_eq!(
-        (StripRef::Rack(7).rack(), StripRef::Master.rack()),
-        (Some(7), None)
+        (LEAD.rack(), StripRef::Master.rack()),
+        (Some(LEAD_RACK), None)
     );
 
     fn round_cycle<T: ChoiceEnum + std::fmt::Debug>(v: T) {
@@ -822,11 +908,10 @@ fn mixer_choice_enums_and_effect_kind_tag_dispatch_roundtrip() {
 
 #[test]
 fn a_send_a_link_and_a_duck_hold_only_values_their_specifications_accept() {
-    assert!(RackSend::new(0, 0.5).is_err());
     for bad in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
-        assert!(RackSend::new(5, bad).is_err());
+        assert!(RackSend::new(VERB, bad).is_err());
     }
-    let mut send = RackSend::new(5, 0.4).unwrap();
+    let mut send = RackSend::new(VERB, 0.4).unwrap();
     assert!(send.set_amount(f32::NAN).is_err());
     assert!(send.set_amount(1.2).is_err());
     assert_eq!(send.amount(), 0.4);
@@ -834,36 +919,27 @@ fn a_send_a_link_and_a_duck_hold_only_values_their_specifications_accept() {
     let target = ModTarget::Strip {
         param: StripParam::Gain,
     };
-    assert!(ModLink::new(0, 1, target, 0.5).is_err());
-    assert!(ModLink::new(1, 0, target, 0.5).is_err());
     for bad in [-1.01, 1.01, f32::NAN, f32::NEG_INFINITY] {
-        assert!(ModLink::new(1, 1, target, bad).is_err());
+        assert!(ModLink::new(FIRST_LINK, WOBBLE, target, bad).is_err());
     }
-    let mut link = ModLink::new(1, 1, target, -0.5).unwrap();
+    let mut link = ModLink::new(FIRST_LINK, WOBBLE, target, -0.5).unwrap();
     assert!(link.set_amount(2.0).is_err());
     assert_eq!(link.amount(), -0.5);
 
-    assert!(Modulator::of(0, "Wobble", ModKindTag::Lfo).is_err());
-    assert!(Modulator::of(1, "  ", ModKindTag::Env).is_err());
-
-    let lead = StripRef::Rack(1);
-    assert!(Duck::new(0, "Pump", 1, lead, 0.5, 100.0).is_err());
-    assert!(Duck::new(1, "   ", 1, lead, 0.5, 100.0).is_err());
-    assert!(Duck::new(1, "Pump\n", 1, lead, 0.5, 100.0).is_err());
+    let duck = |depth, recovery| Duck::new(PUMP, named("Pump"), HATS, LEAD, depth, recovery);
     for bad_depth in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
-        assert!(Duck::new(1, "Pump", 1, lead, bad_depth, 100.0).is_err());
+        assert!(duck(bad_depth, 100.0).is_err());
     }
     let recovery = DuckParam::Recovery.spec().span();
-    for bad_rec in [
+    for bad_recovery in [
         recovery.low - 1.0,
         recovery.high + 1.0,
         f32::NAN,
         f32::INFINITY,
     ] {
-        assert!(Duck::new(1, "Pump", 1, lead, 0.5, bad_rec).is_err());
+        assert!(duck(0.5, bad_recovery).is_err());
     }
-    let mut duck = Duck::new(1, "Pump", 1, lead, 0.5, 100.0).unwrap();
-    assert!(duck.set_name("").is_err());
+    let mut duck = duck(0.5, 100.0).unwrap();
     assert!(duck.set_param(DuckParam::Depth, -0.2).is_err());
     assert!(duck.set_param(DuckParam::Recovery, 5.0).is_err());
     assert_eq!(duck.name(), "Pump");

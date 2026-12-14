@@ -7,6 +7,7 @@
 use crate::rack::modules::ModuleKindTag;
 use crate::rack::types::{InPort, OutPort, RackZone, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
 use anyhow::{ensure, Context, Result};
+use cadence_id::{CableId, ModuleId, ZoneId};
 
 /// Human-readable column header names matching `ModuleKindTag::column()` (`0..=3`).
 pub const PATCHBAY_COLUMNS: [&str; 4] = ["SOURCES", "MODULATORS", "PROCESSORS", "VCA / OUT"];
@@ -15,7 +16,7 @@ pub const PATCHBAY_COLUMNS: [&str; 4] = ["SOURCES", "MODULATORS", "PROCESSORS", 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompiledOp {
     /// Stable authored [`crate::rack::RackModule::id`].
-    pub module_id: u16,
+    pub module_id: ModuleId,
     /// Original index inside `RackZone::modules`.
     pub module_index: u8,
     /// Module kind tag for fast branch dispatch.
@@ -32,7 +33,7 @@ pub struct CompiledOp {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CompiledCable {
     /// Stable authored [`crate::rack::PatchCable::id`].
-    pub cable_id: u16,
+    pub cable_id: CableId,
     /// Original index inside `RackZone::cables`.
     pub cable_index: u8,
     /// Source execution slot (`0..ops.len()`).
@@ -54,15 +55,15 @@ pub struct CompiledCable {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompiledZoneGraph {
     /// Stable authored [`RackZone::id`].
-    pub zone_id: u16,
+    pub zone_id: ZoneId,
     /// Modules in deterministic topological execution order (`len <= MAX_MODULES_PER_ZONE`).
     pub ops: Box<[CompiledOp]>,
     /// Cables grouped contiguously by `to_slot` so each op scans only its incoming slice.
     pub cables: Box<[CompiledCable]>,
     /// Sorted `(module_id, slot)` map for O(log N) lookup without HashMaps.
-    pub module_slot_by_id: Box<[(u16, u8)]>,
+    pub module_slot_by_id: Box<[(ModuleId, u8)]>,
     /// Sorted `(cable_id, compiled_cable_index)` map for O(log N) live cable modulation updates.
-    pub cable_index_by_id: Box<[(u16, u8)]>,
+    pub cable_index_by_id: Box<[(CableId, u8)]>,
     /// Execution slot of the zone's mandatory `Out` module.
     pub out_slot: u8,
     /// Execution slots of `Env` modules that gate voice lifetime (patched to `Vca.Cv` or
@@ -88,7 +89,7 @@ pub struct CompiledZoneGraph {
 impl CompiledZoneGraph {
     /// O(log N) lookup of topological execution slot from stable `module_id`.
     #[inline]
-    pub fn slot_for_module(&self, module_id: u16) -> Option<usize> {
+    pub fn slot_for_module(&self, module_id: ModuleId) -> Option<usize> {
         self.module_slot_by_id
             .binary_search_by_key(&module_id, |&(id, _)| id)
             .ok()
@@ -97,7 +98,7 @@ impl CompiledZoneGraph {
 
     /// O(log N) lookup of index into `self.cables` from stable `cable_id`.
     #[inline]
-    pub fn cable_index_for_id(&self, cable_id: u16) -> Option<usize> {
+    pub fn cable_index_for_id(&self, cable_id: CableId) -> Option<usize> {
         self.cable_index_by_id
             .binary_search_by_key(&cable_id, |&(id, _)| id)
             .ok()
@@ -133,7 +134,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
     );
 
     // Map stable module_id -> original index inside zone.modules.
-    let mut id_to_orig: Vec<(u16, usize)> =
+    let mut id_to_orig: Vec<(ModuleId, usize)> =
         modules.iter().enumerate().map(|(i, m)| (m.id, i)).collect();
     id_to_orig.sort_unstable_by_key(|&(id, _)| id);
     for pair in id_to_orig.windows(2) {
@@ -145,7 +146,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         );
     }
 
-    let orig_for_id = |id: u16| -> Option<usize> {
+    let orig_for_id = |id: ModuleId| -> Option<usize> {
         id_to_orig
             .binary_search_by_key(&id, |&(mid, _)| mid)
             .ok()
@@ -173,7 +174,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         }
     }
 
-    let node_key = |idx: usize| -> (u8, u16) {
+    let node_key = |idx: usize| -> (u8, ModuleId) {
         let m = &modules[idx];
         (m.kind.column(), m.id)
     };
@@ -390,14 +391,14 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         post_gate_tail_slots.sort_unstable();
     }
 
-    let mut module_slot_by_id: Vec<(u16, u8)> = ops
+    let mut module_slot_by_id: Vec<(ModuleId, u8)> = ops
         .iter()
         .enumerate()
         .map(|(slot, op)| (op.module_id, slot as u8))
         .collect();
     module_slot_by_id.sort_unstable_by_key(|&(id, _)| id);
 
-    let mut cable_index_by_id: Vec<(u16, u8)> = compiled_cables
+    let mut cable_index_by_id: Vec<(CableId, u8)> = compiled_cables
         .iter()
         .enumerate()
         .map(|(idx, c)| (c.cable_id, idx as u8))

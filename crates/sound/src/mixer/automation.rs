@@ -2,6 +2,7 @@
 
 use super::{EffectParam, StripParam, StripRef};
 use crate::rack::ModuleParam;
+use cadence_id::{EffectId, LinkId, ModulatorId, RackId};
 
 /// One parameter somewhere in a [`super::Mixer`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -9,17 +10,20 @@ pub enum MixerParam {
     /// The fader or pan of a strip.
     Strip { strip: StripRef, param: StripParam },
     /// How much of `rack`'s sound is sent to `target`.
-    Send { rack: u64, target: u64 },
+    Send { rack: RackId, target: RackId },
     /// A parameter of an effect, wherever its strip is.
-    Effect { device: u64, param: EffectParam },
+    Effect {
+        device: EffectId,
+        param: EffectParam,
+    },
     /// A parameter of one of a strip's modulators.
     Modulator {
         strip: StripRef,
-        modulator: u16,
+        modulator: ModulatorId,
         param: ModuleParam,
     },
     /// The depth of one of a strip's modulation links.
-    ModLink { strip: StripRef, link: u16 },
+    ModLink { strip: StripRef, link: LinkId },
 }
 
 impl MixerParam {

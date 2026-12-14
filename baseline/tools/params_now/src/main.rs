@@ -11,9 +11,10 @@
 //! yet, `GONE` where they no longer keep that fact, and `NO SAMPLE` where the
 //! table asks about a sampler's marker with no sample to measure it against.
 
-use cadence_notation::choice::ChoiceEnum;
+use cadence_id::{id, LinkId, ModulatorId, RackId};
+use cadence_notation::name;
 use cadence_notation::spec::{Direction, Scale, Snap, Spec, Step, Stride};
-use cadence_sound::filter_patterns::FilterGrooveCatalog;
+use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::mixer::{
     DuckParam, EffectParam, Mixer, MixerParam, ModKindTag, ModLink, ModTarget, Modulator, Rack,
     RackSend, Strip, StripParam, StripRef,
@@ -167,9 +168,13 @@ fn scale(spec: &Spec<'_>) -> &'static str {
     }
 }
 
+/// The two racks of the mixer the address lines are asked of.
+const LEAD: RackId = id!(RackId(1));
+const VERB: RackId = id!(RackId(2));
+
 /// Every parameter's specification, one row each.
 fn table() {
-    let grooves = FilterGrooveCatalog::default();
+    let grooves = GrooveBank::empty();
     let mut rows: Vec<(&str, String, Spec<'_>)> = Vec::new();
     for p in RackParam::ALL {
         rows.push(("rack", p.slug().into(), p.spec()));
@@ -241,19 +246,19 @@ fn main() {
         return table();
     }
     let golden = std::fs::read_to_string(golden).unwrap();
-    let grooves = FilterGrooveCatalog::default();
+    let grooves = GrooveBank::empty();
     let mixer = {
-        let lead = Rack::playing(1, "Lead", RackPatch::demo_bass()).expect("a rack");
-        let verb = Rack::empty(2, "Verb").expect("a rack");
+        let lead = Rack::playing(LEAD, name!("Lead"), RackPatch::demo_bass()).expect("a rack");
+        let verb = Rack::empty(VERB, name!("Verb"));
         let mut mixer =
             Mixer::new(Strip::master(), vec![lead, verb], Vec::new()).expect("a whole mixer");
-        let lead = StripRef::Rack(1);
-        let wobble = Modulator::of(1, "Wobble", ModKindTag::Lfo).expect("a modulator");
+        let lead = StripRef::Rack(LEAD);
+        let wobble = Modulator::of(ModulatorId::FIRST, name!("Wobble"), ModKindTag::Lfo);
         mixer.add_modulator(lead, wobble).expect("room for it");
         let pan = ModTarget::Strip {
             param: StripParam::Pan,
         };
-        let link = ModLink::new(1, 1, pan, 0.0).expect("a link");
+        let link = ModLink::new(LinkId::FIRST, ModulatorId::FIRST, pan, 0.0).expect("a link");
         mixer.add_link(lead, link).expect("room for it");
         mixer
     };
@@ -320,7 +325,7 @@ fn main() {
                 ..plain(cable(name))
             }),
             "address" => {
-                let lead = StripRef::Rack(1);
+                let lead = StripRef::Rack(LEAD);
                 let param = match name {
                     "out.gain" => Some(MixerParam::Strip {
                         strip: lead,
@@ -330,10 +335,13 @@ fn main() {
                         strip: lead,
                         param: StripParam::Pan,
                     }),
-                    "send" => Some(MixerParam::Send { rack: 1, target: 2 }),
+                    "send" => Some(MixerParam::Send {
+                        rack: LEAD,
+                        target: VERB,
+                    }),
                     "mod_link" => Some(MixerParam::ModLink {
                         strip: lead,
-                        link: 1,
+                        link: LinkId::FIRST,
                     }),
                     _ => None,
                 };

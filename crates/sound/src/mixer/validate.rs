@@ -3,14 +3,10 @@
 use super::routing;
 use super::{
     CompiledMixerTarget, Mixer, MixerAutomation, MAX_DUCKS, MAX_EFFECT_DEVICES, MAX_INSTRUMENTS,
-    MAX_MIXER_AUTOMATIONS, MAX_MIXER_NAME_LEN, MAX_RACKS,
+    MAX_MIXER_AUTOMATIONS, MAX_RACKS,
 };
 use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
-
-pub(super) fn validate_name(name: &str, kind: &str) -> Result<()> {
-    cadence_notation::name::validate_entity_name(name, MAX_MIXER_NAME_LEN, kind)
-}
 
 /// Checks a mixer whole: every strip and rack in itself, then what only the mixer
 /// can see across them.

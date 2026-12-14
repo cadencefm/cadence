@@ -1,12 +1,12 @@
 //! What moves a strip's parameters by itself: its modulators, and the links from them.
 
-use super::validate::validate_name;
-use super::{EffectParam, StripParam};
+use super::{EffectParam, MixerName, StripParam};
 use crate::param::{ParamError, Unfit};
 use crate::rack::modules::Settings;
 use crate::rack::{EnvModule, LfoModule, ModuleKind, ModuleKindTag, ModuleParam};
 use crate::steps::HUNDREDTHS;
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
+use cadence_id::{EffectId, LaneId, LinkId, ModulatorId, RackId};
 use cadence_notation::spec::{Refusal, Spec};
 use cadence_notation::unit;
 
@@ -129,24 +129,21 @@ impl ModKind {
 /// One modulator on a strip. Its ID is never zero and its name is a valid mixer name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Modulator {
-    pub(super) id: u16,
-    pub(super) name: String,
+    pub(super) id: ModulatorId,
+    pub(super) name: MixerName,
     pub(super) kind: ModKind,
     pub(super) bypassed: bool,
-    pub(super) trigger_lane: Option<u64>,
+    pub(super) trigger_lane: Option<LaneId>,
 }
 
 impl Modulator {
     pub fn new(
-        id: u16,
-        name: impl Into<String>,
+        id: ModulatorId,
+        name: MixerName,
         kind: ModKind,
         bypassed: bool,
-        trigger_lane: Option<u64>,
+        trigger_lane: Option<LaneId>,
     ) -> Result<Self> {
-        let name = name.into();
-        ensure!(id > 0, "Modulator ID must be nonzero");
-        validate_name(&name, "Modulator")?;
         kind.check()
             .with_context(|| format!("Modulator '{name}'"))?;
         Ok(Self {
@@ -159,12 +156,18 @@ impl Modulator {
     }
 
     /// A new modulator of `kind`, set as that kind starts out.
-    pub fn of(id: u16, name: impl Into<String>, kind: ModKindTag) -> Result<Self> {
-        Self::new(id, name, kind.default_kind(), false, None)
+    pub fn of(id: ModulatorId, name: MixerName, kind: ModKindTag) -> Self {
+        Self {
+            id,
+            name,
+            kind: kind.default_kind(),
+            bypassed: false,
+            trigger_lane: None,
+        }
     }
 
     #[inline]
-    pub const fn id(&self) -> u16 {
+    pub const fn id(&self) -> ModulatorId {
         self.id
     }
 
@@ -186,7 +189,7 @@ impl Modulator {
     /// The lane whose notes start this modulator over. With none, any note arriving at
     /// its strip does.
     #[inline]
-    pub const fn trigger_lane(&self) -> Option<u64> {
+    pub const fn trigger_lane(&self) -> Option<LaneId> {
         self.trigger_lane
     }
 }
@@ -197,9 +200,12 @@ pub enum ModTarget {
     /// The strip's own fader or pan.
     Strip { param: StripParam },
     /// The level of a send the strip's rack holds.
-    Send { target: u64 },
+    Send { target: RackId },
     /// A parameter of an effect in the strip's chain.
-    Effect { device: u64, param: EffectParam },
+    Effect {
+        device: EffectId,
+        param: EffectParam,
+    },
 }
 
 impl ModTarget {
@@ -215,11 +221,11 @@ impl ModTarget {
 /// One modulator of a strip moving one parameter of the same strip, or of the rack it
 /// ends.
 ///
-/// Its IDs are never zero and its depth is always one [`ModLink::DEPTH`] accepts.
+/// Its depth is always one [`ModLink::DEPTH`] accepts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModLink {
-    id: u16,
-    from_mod: u16,
+    id: LinkId,
+    from_mod: ModulatorId,
     target: ModTarget,
     /// Bipolar normalized modulation depth (`-1.0..=1.0`).
     amount: f32,
@@ -230,12 +236,7 @@ impl ModLink {
     pub const DEPTH: Spec<'static> =
         Spec::linear(-1.0, 1.0, &unit::Percent::BIPOLAR, HUNDREDTHS).resting_at(0.0);
 
-    pub fn new(id: u16, from_mod: u16, target: ModTarget, amount: f32) -> Result<Self> {
-        ensure!(id > 0, "Modulation link ID must be nonzero");
-        ensure!(
-            from_mod > 0,
-            "Modulation link source modulator ID must be nonzero"
-        );
+    pub fn new(id: LinkId, from_mod: ModulatorId, target: ModTarget, amount: f32) -> Result<Self> {
         Self::DEPTH
             .check(amount)
             .with_context(|| format!("Modulation link {id} depth"))?;
@@ -248,12 +249,12 @@ impl ModLink {
     }
 
     #[inline]
-    pub const fn id(&self) -> u16 {
+    pub const fn id(&self) -> LinkId {
         self.id
     }
 
     #[inline]
-    pub const fn from_mod(&self) -> u16 {
+    pub const fn from_mod(&self) -> ModulatorId {
         self.from_mod
     }
 

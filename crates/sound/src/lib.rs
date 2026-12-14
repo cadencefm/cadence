@@ -2,7 +2,7 @@
 //! they play, and the tables that describe their parameters.
 
 pub mod control;
-pub mod filter_patterns;
+pub mod filter_grooves;
 pub mod mixer;
 pub mod param;
 pub mod presets;

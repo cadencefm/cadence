@@ -5,17 +5,18 @@ use super::{
     Duck, EffectDevice, MixerAutomation, MixerParam, ModLink, Rack, RackSend, Strip, StripRef,
     MAX_SENDS,
 };
-use crate::filter_patterns::FilterGrooveCatalog;
+use crate::filter_grooves::GrooveBank;
 use crate::param::ParamError;
 use crate::rack::RackPatch;
 use anyhow::Result;
+use cadence_id::{DuckId, EffectId, RackId};
 use cadence_notation::spec::Spec;
 
 /// The racks of a song, the master strip they all end in, and the ducks between them.
 ///
 /// It is whole when made, and stays whole through its own operations, which are the
 /// only way to change it: every rack feeds racks that are here, nothing feeds what
-/// feeds it, every effect has an ID of its own, and every duck presses on a strip that
+/// feeds it, every effect has an identity of its own, and every duck presses on a strip that
 /// is here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mixer {
@@ -60,7 +61,7 @@ impl Mixer {
         &self.ducks
     }
 
-    pub fn rack(&self, id: u64) -> Option<&Rack> {
+    pub fn rack(&self, id: RackId) -> Option<&Rack> {
         self.racks.iter().find(|rack| rack.id == id)
     }
 
@@ -72,22 +73,22 @@ impl Mixer {
     }
 
     /// The instrument of a rack that has one.
-    pub fn instrument(&self, rack: u64) -> Option<&RackPatch> {
+    pub fn instrument(&self, rack: RackId) -> Option<&RackPatch> {
         self.rack(rack)?.instrument()
     }
 
     /// A rack's instrument, to change. It keeps itself whole.
-    pub fn instrument_mut(&mut self, rack: u64) -> Option<&mut RackPatch> {
+    pub fn instrument_mut(&mut self, rack: RackId) -> Option<&mut RackPatch> {
         self.rack_mut(rack)?.instrument.as_mut()
     }
 
     /// An effect by its ID, with the strip whose chain holds it.
-    pub fn effect(&self, device: u64) -> Option<(StripRef, &EffectDevice)> {
+    pub fn effect(&self, device: EffectId) -> Option<(StripRef, &EffectDevice)> {
         self.strips()
             .find_map(|(at, strip)| Some((at, strip.effect(device)?)))
     }
 
-    pub fn duck(&self, id: u64) -> Option<&Duck> {
+    pub fn duck(&self, id: DuckId) -> Option<&Duck> {
         self.ducks.iter().find(|duck| duck.id() == id)
     }
 
@@ -100,7 +101,7 @@ impl Mixer {
         racks.chain(std::iter::once((StripRef::Master, &self.master)))
     }
 
-    pub(super) fn rack_mut(&mut self, id: u64) -> Option<&mut Rack> {
+    pub(super) fn rack_mut(&mut self, id: RackId) -> Option<&mut Rack> {
         self.racks.iter_mut().find(|rack| rack.id == id)
     }
 
@@ -111,7 +112,7 @@ impl Mixer {
         }
     }
 
-    pub(super) fn effect_mut(&mut self, device: u64) -> Option<&mut EffectDevice> {
+    pub(super) fn effect_mut(&mut self, device: EffectId) -> Option<&mut EffectDevice> {
         let racks = self.racks.iter_mut().map(|rack| &mut rack.strip);
         racks
             .chain(std::iter::once(&mut self.master))
@@ -120,7 +121,7 @@ impl Mixer {
 
     /// The rack a send leaves, when there is a send from it to `target` or there may
     /// be one: both racks are here, sending closes no loop, and the rack has room.
-    fn sender(&self, rack: u64, target: u64) -> Option<&Rack> {
+    fn sender(&self, rack: RackId, target: RackId) -> Option<&Rack> {
         let from = self.rack(rack)?;
         let open = from.send(target).is_some()
             || (from.sends.len() < MAX_SENDS && self.may_feed(rack, target));
@@ -129,11 +130,7 @@ impl Mixer {
 
     /// What the parameter at `param` may be, if there is such a parameter here.
     /// `grooves` names the patterns a filter's groove is chosen from.
-    pub fn spec<'a>(
-        &self,
-        param: MixerParam,
-        grooves: &'a FilterGrooveCatalog,
-    ) -> Option<Spec<'a>> {
+    pub fn spec<'a>(&self, param: MixerParam, grooves: &'a GrooveBank) -> Option<Spec<'a>> {
         match param {
             MixerParam::Strip { strip, param } => self.strip(strip).map(|_| param.spec()),
             MixerParam::Send { rack, target } => self.sender(rack, target).map(|_| RackSend::LEVEL),

@@ -1,6 +1,7 @@
 //! Live mute and solo flags for lanes, racks and the master.
 
 use super::StripRef;
+use cadence_id::{LaneId, RackId};
 use std::collections::BTreeSet;
 
 /// Live mute and solo flags for lanes, racks and the master.
@@ -8,10 +9,10 @@ use std::collections::BTreeSet;
 /// Saved with the project as you left them, never undone, never a song revision.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveFlags {
-    pub muted_lanes: BTreeSet<u64>,
-    pub solo_lanes: BTreeSet<u64>,
-    pub muted_racks: BTreeSet<u64>,
-    pub solo_racks: BTreeSet<u64>,
+    pub muted_lanes: BTreeSet<LaneId>,
+    pub solo_lanes: BTreeSet<LaneId>,
+    pub muted_racks: BTreeSet<RackId>,
+    pub solo_racks: BTreeSet<RackId>,
     pub master_muted: bool,
 }
 
@@ -24,11 +25,11 @@ impl LiveFlags {
             && !self.master_muted
     }
 
-    pub fn lane_muted(&self, lane: u64) -> bool {
+    pub fn lane_muted(&self, lane: LaneId) -> bool {
         self.muted_lanes.contains(&lane)
     }
 
-    pub fn lane_solo(&self, lane: u64) -> bool {
+    pub fn lane_solo(&self, lane: LaneId) -> bool {
         self.solo_lanes.contains(&lane)
     }
 
@@ -36,11 +37,11 @@ impl LiveFlags {
         !self.solo_lanes.is_empty()
     }
 
-    pub fn lane_enabled(&self, lane: u64) -> bool {
+    pub fn lane_enabled(&self, lane: LaneId) -> bool {
         !self.lane_muted(lane) && (!self.any_lane_solo() || self.lane_solo(lane))
     }
 
-    pub fn set_lane_muted(&mut self, lane: u64, muted: bool) {
+    pub fn set_lane_muted(&mut self, lane: LaneId, muted: bool) {
         if muted {
             self.muted_lanes.insert(lane);
         } else {
@@ -48,7 +49,7 @@ impl LiveFlags {
         }
     }
 
-    pub fn set_lane_solo(&mut self, lane: u64, solo: bool) {
+    pub fn set_lane_solo(&mut self, lane: LaneId, solo: bool) {
         if solo {
             self.solo_lanes.insert(lane);
         } else {
@@ -64,7 +65,7 @@ impl LiveFlags {
     }
 
     /// Whether a rack is soloed. The master is not a rack and has no solo.
-    pub fn rack_solo(&self, rack: u64) -> bool {
+    pub fn rack_solo(&self, rack: RackId) -> bool {
         self.solo_racks.contains(&rack)
     }
 
@@ -80,7 +81,7 @@ impl LiveFlags {
         }
     }
 
-    pub fn set_rack_solo(&mut self, rack: u64, solo: bool) {
+    pub fn set_rack_solo(&mut self, rack: RackId, solo: bool) {
         if solo {
             self.solo_racks.insert(rack);
         } else {

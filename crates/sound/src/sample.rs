@@ -2,45 +2,18 @@
 
 use cadence_dsp::sampler_voice::{SampleFrames, SampleLoopMode};
 use cadence_dsp::slice::MAX_SAMPLE_SLICES;
+use cadence_notation::name::Name;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// One slice / cue marker inside an audio sample (frame offset + optional RIFF `labl` name).
+/// What a slice of a sample is called.
+pub type SliceLabel = Name<48>;
+
+/// One slice of a sample: the frame it starts at, and the label its file gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SampleSlice {
     pub frame: usize,
-    pub label: Option<String>,
-}
-
-/// Strip control characters (`\r`, `\n`, `\t`, NUL, etc.) from external metadata labels
-/// so imported slice/zone names always satisfy printable validation invariants.
-pub(crate) fn sanitize_printable_label(raw: &str, max_chars: usize) -> String {
-    let mut cleaned = String::with_capacity(raw.len());
-    let mut last_was_ctrl_space = false;
-    for ch in raw.chars() {
-        if ch.is_control() {
-            if matches!(ch, '\t' | '\n' | '\r') && !last_was_ctrl_space {
-                cleaned.push(' ');
-                last_was_ctrl_space = true;
-            }
-        } else {
-            cleaned.push(ch);
-            last_was_ctrl_space = false;
-        }
-    }
-    cleaned.trim().chars().take(max_chars).collect()
-}
-
-impl SampleSlice {
-    pub fn new(frame: usize, label: Option<String>) -> Self {
-        let cleaned = label
-            .map(|s| sanitize_printable_label(&s, 48))
-            .filter(|s| !s.is_empty());
-        Self {
-            frame,
-            label: cleaned,
-        }
-    }
+    pub label: Option<SliceLabel>,
 }
 
 /// Sort, deduplicate, optionally clamp against `frames`, and cap `slices` to `MAX_SAMPLE_SLICES`.
@@ -51,14 +24,6 @@ pub fn normalize_slices(slices: &mut Vec<SampleSlice>, frames: Option<usize>) {
             return;
         }
         slices.retain(|s| s.frame < total);
-    }
-    for s in slices.iter_mut() {
-        if let Some(lbl) = s.label.take() {
-            let trimmed = sanitize_printable_label(&lbl, 48);
-            if !trimmed.is_empty() {
-                s.label = Some(trimmed);
-            }
-        }
     }
     slices.sort_by_key(|s| s.frame);
     let mut deduped: Vec<SampleSlice> = Vec::with_capacity(slices.len().min(MAX_SAMPLE_SLICES));
@@ -303,7 +268,7 @@ pub fn slice_markers(
                 index,
                 start_frame: marker.frame,
                 end_frame: end,
-                label: marker.label.as_deref(),
+                label: marker.label.as_ref().map(SliceLabel::as_str),
             })
         })
 }
@@ -330,7 +295,7 @@ mod tests {
 
     #[test]
     fn cropped_markers_keep_their_source_indices_and_unmarked_audio_still_plays() {
-        let markers = [0, 100, 200, 300].map(|frame| SampleSlice::new(frame, None));
+        let markers = [0, 100, 200, 300].map(|frame| SampleSlice { frame, label: None });
         let visible: Vec<_> = slice_markers(&markers, 100, 300)
             .map(|m| (m.index, m.start_frame, m.end_frame))
             .collect();
@@ -362,7 +327,7 @@ mod tests {
             .enumerate()
             .map(|(i, &frame)| SampleSlice {
                 frame,
-                label: Some(format!("Hit {}", i + 1)),
+                label: SliceLabel::salvaged(&format!("Hit {}", i + 1)),
             })
             .collect();
         let regions = slice_regions(&slices, 0, 4_800);

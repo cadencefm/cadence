@@ -1,20 +1,21 @@
 //! A rack: something to play notes with, or nothing, and the strip its sound leaves by.
 
-use super::{Strip, StripRef, MAX_SENDS};
+use super::{MixerName, Strip, StripRef, MAX_SENDS};
 use crate::control::{Control, Undrivable};
 use crate::rack::RackPatch;
 use crate::steps::HUNDREDTHS;
 use anyhow::{ensure, Context, Result};
+use cadence_id::RackId;
 use cadence_notation::spec::{Refusal, Spec};
 use cadence_notation::unit;
 use std::collections::HashSet;
 
 /// A share of a rack's sound sent to another rack beside its output.
 ///
-/// Its target is never rack zero and its level is always one [`RackSend::LEVEL`] accepts.
+/// Its level is always one [`RackSend::LEVEL`] accepts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RackSend {
-    target: u64,
+    target: RackId,
     amount: f32,
 }
 
@@ -22,14 +23,13 @@ impl RackSend {
     /// What a send's level may be.
     pub const LEVEL: Spec<'static> = Spec::linear(0.0, 1.0, &unit::Percent::PLAIN, HUNDREDTHS);
 
-    pub fn new(target: u64, amount: f32) -> Result<Self> {
-        ensure!(target > 0, "Send target rack ID must be nonzero");
+    pub fn new(target: RackId, amount: f32) -> Result<Self> {
         Self::LEVEL.check(amount).context("Send level")?;
         Ok(Self { target, amount })
     }
 
     /// A send nothing passes through yet.
-    pub(super) const fn silent(target: u64) -> Self {
+    pub(super) const fn silent(target: RackId) -> Self {
         Self {
             target,
             amount: 0.0,
@@ -37,7 +37,7 @@ impl RackSend {
     }
 
     #[inline]
-    pub const fn target(&self) -> u64 {
+    pub const fn target(&self) -> RackId {
         self.target
     }
 
@@ -66,13 +66,13 @@ impl RackSend {
 /// racks send it. A rack is called a bus or a return for what feeds it, which
 /// [`super::Mixer::fed_by`] reports; it is not made as one.
 ///
-/// Its ID is never zero, its strip is whole, its instrument is valid, and it holds at
+/// Its strip is whole, its instrument is valid, and it holds at
 /// most [`MAX_SENDS`] sends, no two to one rack and none to itself. Whether the racks
 /// it feeds are there, and whether feeding them closes a loop, is for the
 /// [`super::Mixer`] that holds it to say.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rack {
-    pub(super) id: u64,
+    pub(super) id: RackId,
     pub(super) strip: Strip,
     pub(super) instrument: Option<RackPatch>,
     pub(super) output: StripRef,
@@ -81,18 +81,24 @@ pub struct Rack {
 
 impl Rack {
     /// A rack that sounds only what arrives at it, feeding the master.
-    pub fn empty(id: u64, name: impl Into<String>) -> Result<Self> {
-        Self::new(id, Strip::named(name)?, None, StripRef::Master, Vec::new())
+    pub fn empty(id: RackId, name: MixerName) -> Self {
+        Self {
+            id,
+            strip: Strip::named(name),
+            instrument: None,
+            output: StripRef::Master,
+            sends: Vec::new(),
+        }
     }
 
     /// A rack that plays notes with `instrument`, feeding the master.
-    pub fn playing(id: u64, name: impl Into<String>, instrument: RackPatch) -> Result<Self> {
-        let strip = Strip::named(name)?;
+    pub fn playing(id: RackId, name: MixerName, instrument: RackPatch) -> Result<Self> {
+        let strip = Strip::named(name);
         Self::new(id, strip, Some(instrument), StripRef::Master, Vec::new())
     }
 
     pub fn new(
-        id: u64,
+        id: RackId,
         strip: Strip,
         instrument: Option<RackPatch>,
         output: StripRef,
@@ -110,7 +116,7 @@ impl Rack {
     }
 
     #[inline]
-    pub const fn id(&self) -> u64 {
+    pub const fn id(&self) -> RackId {
         self.id
     }
 
@@ -146,17 +152,17 @@ impl Rack {
         &self.sends
     }
 
-    pub fn send(&self, target: u64) -> Option<&RackSend> {
+    pub fn send(&self, target: RackId) -> Option<&RackSend> {
         self.sends.iter().find(|send| send.target() == target)
     }
 
     /// Every rack this one feeds, by its output or by a send.
-    pub(super) fn feeds(&self) -> impl Iterator<Item = u64> + '_ {
+    pub(super) fn feeds(&self) -> impl Iterator<Item = RackId> + '_ {
         let sends = self.sends.iter().map(RackSend::target);
         self.output.rack().into_iter().chain(sends)
     }
 
-    pub(super) fn send_mut(&mut self, target: u64) -> Option<&mut RackSend> {
+    pub(super) fn send_mut(&mut self, target: RackId) -> Option<&mut RackSend> {
         self.sends.iter_mut().find(|send| send.target() == target)
     }
 
@@ -171,7 +177,6 @@ impl Rack {
 
     /// Whether the rack is whole in itself.
     pub(super) fn check(&self) -> Result<()> {
-        ensure!(self.id > 0, "Rack ID must be nonzero");
         self.strip.check()?;
         if let Some(instrument) = &self.instrument {
             instrument
