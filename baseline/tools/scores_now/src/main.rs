@@ -292,8 +292,9 @@ fn origins(
     flags: &LiveFlags,
 ) -> Result<(), Uncompiled> {
     let mut origins = Vec::new();
-    walk.sung(flags, |lane, shown, song_step, played: Played| {
-        let item = shown.laid.item();
+    walk.sung(flags, |spot, played: Played| {
+        let (lane, song_step) = (spot.lane, spot.song_step);
+        let item = spot.shown.laid.item();
         let node = item.play().map(|play| play.node.get());
         let from = (lane.rack.get(), lane.id.get(), item.id().get());
         let read = (node.unwrap_or(0), played.node_step, played.exception);
