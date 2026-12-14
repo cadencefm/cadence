@@ -23,10 +23,7 @@ impl Sheet {
     pub fn new(items: Vec<Item>) -> Result<Self, Clash> {
         let mut sheet = Self::default();
         for item in items {
-            if sheet.get(item.id()).is_some() {
-                return Err(Clash::Twice(item.id()));
-            }
-            sheet.put(item)?;
+            sheet.add(item)?;
         }
         Ok(sheet)
     }
@@ -64,9 +61,19 @@ impl Sheet {
         self.items.iter().filter(move |item| item.lane() == lane)
     }
 
-    /// Writes an item, in place of the one with its identity if there is one. An item
-    /// that would lie over another on its lane is refused.
-    pub fn put(&mut self, item: Item) -> Result<(), Clash> {
+    /// Writes a new item. One whose identity is already here, or that would lie over
+    /// another on its lane, is refused.
+    pub fn add(&mut self, item: Item) -> Result<(), Clash> {
+        if self.get(item.id()).is_some() {
+            return Err(Clash::Twice(item.id()));
+        }
+        self.replace(item)
+    }
+
+    /// Writes an item in place of the one with its identity: how an item that has been
+    /// changed is put back. One that would now lie over another on its lane is refused,
+    /// and the sheet is left as it was.
+    pub(super) fn replace(&mut self, item: Item) -> Result<(), Clash> {
         let clash = self
             .items
             .iter()
@@ -123,9 +130,11 @@ mod tests {
     fn a_sheet_keeps_each_lane_free_of_overlaps_and_in_order() {
         let mut sheet = Sheet::new(vec![item(1, LANE, 16, 16), item(2, LANE, 0, 16)]).unwrap();
         assert_eq!(ids(&sheet), [2, 1]);
-        assert_eq!(sheet.put(item(3, OTHER, 8, 16)), Ok(()));
+        assert_eq!(sheet.add(item(3, OTHER, 8, 16)), Ok(()));
+        let again = Clash::Twice(ItemId::new(3).unwrap());
+        assert_eq!(sheet.add(item(3, OTHER, 32, 16)), Err(again));
         assert_eq!(
-            sheet.put(item(4, LANE, 8, 16)),
+            sheet.add(item(4, LANE, 8, 16)),
             Err(Clash::Overlap {
                 item: ItemId::new(4).unwrap(),
                 with: ItemId::new(2).unwrap()
@@ -140,10 +149,10 @@ mod tests {
     }
 
     #[test]
-    fn an_item_put_again_moves_and_does_not_clash_with_itself() {
+    fn an_item_put_back_moves_and_does_not_clash_with_itself() {
         let mut sheet = Sheet::new(vec![item(1, LANE, 0, 16), item(2, LANE, 16, 16)]).unwrap();
-        assert_eq!(sheet.put(item(1, LANE, 4, 12)), Ok(()));
-        assert_eq!(sheet.put(item(1, LANE, 32, 8)), Ok(()));
+        assert_eq!(sheet.replace(item(1, LANE, 4, 12)), Ok(()));
+        assert_eq!(sheet.replace(item(1, LANE, 32, 8)), Ok(()));
         assert_eq!(ids(&sheet), [2, 1]);
         assert_eq!(sheet.len(), 2);
         assert!(sheet.remove(ItemId::new(2).unwrap()).is_some());

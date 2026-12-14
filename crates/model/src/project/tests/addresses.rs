@@ -48,12 +48,12 @@ const ITEM_DYNAMICS: Address = Address::Arrangement(ContextParam::Item {
     item: ITEM,
     param: VoiceParam::Dynamics,
 });
-const VERSE_TEMPO: Address = Address::Arrangement(ContextParam::Section {
-    section: VERSE,
+const VERSE_TEMPO: Address = Address::Arrangement(ContextParam::Conductor {
+    at: IN_VERSE,
     param: ConductorParam::Tempo,
 });
-const FIRST_FEEL: Address = Address::Arrangement(ContextParam::Instance {
-    instance: FIRST,
+const FIRST_FEEL: Address = Address::Arrangement(ContextParam::Conductor {
+    at: IN_FIRST,
     param: ConductorParam::Feel,
 });
 const TEMPO: Address = Address::Song(ConductorParam::Tempo);
@@ -264,12 +264,12 @@ fn a_project_answers_for_no_parameter_that_is_not_in_it() {
             item: id!(ItemId(9)),
             param: VoiceParam::Feel,
         }),
-        Address::Arrangement(ContextParam::Section {
-            section: id!(SectionId(9)),
+        Address::Arrangement(ContextParam::Conductor {
+            at: SettingsRef::Section(id!(SectionId(9))),
             param: ConductorParam::Tempo,
         }),
-        Address::Arrangement(ContextParam::Instance {
-            instance: id!(InstanceId(9)),
+        Address::Arrangement(ContextParam::Conductor {
+            at: SettingsRef::Instance(id!(InstanceId(9))),
             param: ConductorParam::Tempo,
         }),
         Address::Macro(MacroSlot::ALL[7]),
@@ -441,7 +441,7 @@ fn a_macro_turns_what_is_there_to_turn() {
 
 #[test]
 fn a_section_holds_a_parameter_at_a_value_it_takes() {
-    let at = SheetRef::Section(VERSE);
+    let at = IN_VERSE;
     let held = |address: Address, value: f32| refused([in_verse(pin(address, value))]);
     assert_eq!(held(CUTOFF, 440.0), None);
     assert_eq!(held(TURNED, 0.25), None);
@@ -466,7 +466,7 @@ fn a_section_holds_a_parameter_at_a_value_it_takes() {
             why: Undrivable::Structural
         })
     );
-    let first = SheetRef::Instance(FIRST);
+    let first = IN_FIRST;
     let on_first = refused([in_first(pin(FADER, f32::NAN))]);
     assert!(matches!(
         on_first,
@@ -490,14 +490,11 @@ fn what_is_taken_away_is_no_longer_moved_or_held() {
     let drivers = |target: Address| wired.parts().drivers(target.into()).collect::<Vec<_>>();
     assert_eq!(
         drivers(LANE_FEEL),
-        [
-            Driver::Modulation(RISE),
-            Driver::Pins(SheetRef::Section(VERSE))
-        ]
+        [Driver::Modulation(RISE), Driver::Pins(IN_VERSE)]
     );
     assert_eq!(
         drivers(SEMITONES),
-        [Driver::Macro(KNOB), Driver::Pins(SheetRef::Instance(FIRST))]
+        [Driver::Macro(KNOB), Driver::Pins(IN_FIRST)]
     );
     assert_eq!(drivers(TEMPO), []);
     assert_eq!(wired.parts().driven().count(), 7);
@@ -513,14 +510,17 @@ fn what_is_taken_away_is_no_longer_moved_or_held() {
     };
     assert_eq!(turned(&without_lane), [SEMITONES.into(), FADER.into()]);
     let verse = without_lane.arrangement().section(VERSE).unwrap();
-    assert_eq!(verse.pins.iter().collect::<Vec<_>>(), [(FADER, 1.0)]);
+    assert_eq!(
+        verse.settings.pins.iter().collect::<Vec<_>>(),
+        [(FADER, 1.0)]
+    );
 
     // With the node go what turned and what held its setting.
     let without_node = wired.edited([nodes::Edit::Remove(TRANSPOSED).into()]);
     let without_node = without_node.unwrap();
     assert_eq!(turned(&without_node), [ITEM_DYNAMICS.into(), FADER.into()]);
     let first = without_node.arrangement().instance(FIRST).unwrap();
-    assert!(first.pins.is_empty());
+    assert!(first.settings.pins.is_empty());
     assert_eq!(without_node.modulations().len(), 1);
 
     // A node given another definition keeps what moved a setting it still has, and
@@ -598,7 +598,7 @@ fn everything_that_reads_a_node_is_in_one_list() {
         readers(NOTES),
         [Reader::Node(TRANSPOSED), Reader::Node(STRETCHED), item]
     );
-    let at = SheetRef::Instance(FIRST);
+    let at = IN_FIRST;
     let stands = arrangement::Reader::StandIn { at, of: NOTES };
     assert_eq!(readers(OTHER_NOTES), [Reader::Arrangement(stands)]);
     assert_eq!(

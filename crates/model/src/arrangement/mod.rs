@@ -22,7 +22,7 @@ use cadence_sound::param::ParamError;
 use item::{ContextMode, Item, Misplaced, Phase, MAX_OFFSET};
 use lane::{Lane, NotLaunched, MAX_LANE_LAUNCHES};
 use param::ContextParam;
-use section::{Instance, Pins, Section, StandIns};
+use section::{Instance, Section, Setting, Settings, SettingsRef};
 use sheet::{Clash, Sheet};
 use std::collections::HashSet;
 use std::ops::Deref;
@@ -35,6 +35,16 @@ pub enum SheetRef {
     Instance(InstanceId),
 }
 
+impl From<SettingsRef> for SheetRef {
+    /// The sheet of whatever holds the settings.
+    fn from(at: SettingsRef) -> Self {
+        match at {
+            SettingsRef::Section(section) => Self::Section(section),
+            SettingsRef::Instance(instance) => Self::Instance(instance),
+        }
+    }
+}
+
 /// What in an arrangement reads a node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Reader {
@@ -43,9 +53,9 @@ pub enum Reader {
     /// A launch slot of a lane.
     Launch(LaneId),
     /// The harmony a section or an instance sets.
-    Harmony(SheetRef),
+    Harmony(SettingsRef),
     /// A section or an instance that has it stand in for the node `of`.
-    StandIn { at: SheetRef, of: NodeId },
+    StandIn { at: SettingsRef, of: NodeId },
 }
 
 /// Something an arrangement holds one of per identity.
@@ -55,6 +65,16 @@ pub enum Part {
     Section(SectionId),
     Instance(InstanceId),
     Item(ItemId),
+}
+
+impl From<SettingsRef> for Part {
+    /// The section or the instance that holds the settings.
+    fn from(at: SettingsRef) -> Self {
+        match at {
+            SettingsRef::Section(section) => Self::Section(section),
+            SettingsRef::Instance(instance) => Self::Instance(instance),
+        }
+    }
 }
 
 /// Something an arrangement holds only so many of.
@@ -173,6 +193,8 @@ pub enum Edit {
         instance: InstanceId,
         edit: section::InstanceEdit,
     },
+    /// Changes what a section or an instance sets.
+    Setting { at: SettingsRef, setting: Setting },
     /// Sets a parameter to a value its specification accepts, or with `None` leaves it
     /// unset to follow what lies beneath.
     Set {
@@ -275,23 +297,8 @@ impl Contents {
             let slots = lane.launch.iter();
             slots.map(move |launch| (Reader::Launch(lane.id), launch.node))
         });
-        let sections = self.sections.iter().map(|section| {
-            let at = SheetRef::Section(section.id);
-            (at, &section.conductor, &section.stand_ins)
-        });
-        let instances = self.instances.iter().map(|instance| {
-            let at = SheetRef::Instance(instance.id);
-            (at, &instance.conductor, &instance.stand_ins)
-        });
-        let set = sections
-            .chain(instances)
-            .flat_map(|(at, conductor, stand_ins)| {
-                let harmony = conductor.harmony.map(|node| (Reader::Harmony(at), node));
-                let standing_in = stand_ins
-                    .iter()
-                    .map(move |(of, stand_in)| (Reader::StandIn { at, of }, stand_in));
-                harmony.into_iter().chain(standing_in)
-            });
+        let settings = self.settings();
+        let set = settings.flat_map(|(at, settings)| settings.readers(at));
         played.chain(launched).chain(set)
     }
 
@@ -300,12 +307,20 @@ impl Contents {
         self.readers().map(|(_, node)| node)
     }
 
-    /// What each section and each instance holds parameters at, with whose it is.
-    pub fn pins(&self) -> impl Iterator<Item = (SheetRef, &Pins)> + '_ {
+    /// What each section sets, then what each instance sets, with whose it is.
+    pub fn settings(&self) -> impl Iterator<Item = (SettingsRef, &Settings)> + '_ {
         let sections = self.sections.iter();
-        let sections = sections.map(|section| (SheetRef::Section(section.id), &section.pins));
+        let sections = sections.map(|held| (SettingsRef::Section(held.id), &held.settings));
         let instances = self.instances.iter();
-        sections.chain(instances.map(|instance| (SheetRef::Instance(instance.id), &instance.pins)))
+        sections.chain(instances.map(|held| (SettingsRef::Instance(held.id), &held.settings)))
+    }
+
+    /// What one section or one instance sets.
+    pub fn settings_of(&self, at: SettingsRef) -> Option<&Settings> {
+        match at {
+            SettingsRef::Section(id) => self.section(id).map(|section| &section.settings),
+            SettingsRef::Instance(id) => self.instance(id).map(|instance| &instance.settings),
+        }
     }
 
     /// The lowest identity no lane has had the chance to take.
@@ -532,7 +547,7 @@ impl Draft {
                 if self.item(item.id()).is_some() {
                     return Err(Refused::Twice(Part::Item(item.id())));
                 }
-                self.sheet_mut(at)?.put(item)?;
+                self.sheet_mut(at)?.add(item)?;
             }
             Edit::RemoveItem(id) => {
                 let removed = self.sheets_mut().find_map(|sheet| sheet.remove(id));
@@ -547,7 +562,7 @@ impl Draft {
                 changed
                     .apply(edit)
                     .map_err(|why| Refused::Item { item, why })?;
-                sheet.put(changed)?;
+                sheet.replace(changed)?;
             }
             Edit::AddSection(section) => {
                 if self.section(section.id).is_some() {
@@ -586,6 +601,10 @@ impl Draft {
                 let held = self.instance_mut(instance);
                 held.ok_or(Refused::Absent(Part::Instance(instance)))?
                     .apply(edit);
+            }
+            Edit::Setting { at, setting } => {
+                let settings = self.settings_of_mut(at);
+                settings.ok_or(Refused::Absent(at.into()))?.apply(setting);
             }
             Edit::Set { param, value } => {
                 self.set_param(param, value)
@@ -641,12 +660,22 @@ impl Draft {
             .for_each(|sheet| sheet.forget_instance(instance));
     }
 
-    /// What each section and each instance stands in for other nodes.
-    fn stand_ins_mut(&mut self) -> impl Iterator<Item = &mut StandIns> + '_ {
+    /// What each section and each instance sets.
+    fn settings_mut(&mut self) -> impl Iterator<Item = &mut Settings> + '_ {
         let sections = self.0.sections.iter_mut();
-        let sections = sections.map(|section| &mut section.stand_ins);
+        let sections = sections.map(|section| &mut section.settings);
         let instances = self.0.instances.iter_mut();
-        sections.chain(instances.map(|instance| &mut instance.stand_ins))
+        sections.chain(instances.map(|instance| &mut instance.settings))
+    }
+
+    fn settings_of_mut(&mut self, at: SettingsRef) -> Option<&mut Settings> {
+        match at {
+            SettingsRef::Section(id) => self.section_mut(id).map(|section| &mut section.settings),
+            SettingsRef::Instance(id) => {
+                let instance = self.instance_mut(id);
+                instance.map(|instance| &mut instance.settings)
+            }
+        }
     }
 
     /// Has no section and no instance hold a target at a value.
@@ -654,16 +683,14 @@ impl Draft {
         let Target::Param(address) = target else {
             return;
         };
-        let sections = self.0.sections.iter_mut().map(|section| &mut section.pins);
-        let instances = self.0.instances.iter_mut();
-        let pins = sections.chain(instances.map(|instance| &mut instance.pins));
-        pins.for_each(|pins| pins.set(address, None));
+        self.settings_mut()
+            .for_each(|settings| settings.pins.set(address, None));
     }
 
     /// Has a node read as itself wherever another stood in for it.
     pub(crate) fn forget_node(&mut self, node: NodeId) {
-        self.stand_ins_mut()
-            .for_each(|stand_ins| stand_ins.set(node, None));
+        self.settings_mut()
+            .for_each(|settings| settings.stand_ins.set(node, None));
     }
 
     /// Reads `to` wherever the arrangement read `from`: everywhere
@@ -678,14 +705,8 @@ impl Draft {
         items.filter_map(Item::node_mut).for_each(redirect);
         let launches = self.0.lanes.iter_mut().flat_map(|lane| &mut lane.launch);
         launches.map(|launch| &mut launch.node).for_each(redirect);
-        let sections = self.0.sections.iter_mut();
-        let sections = sections.map(|section| &mut section.conductor);
-        let instances = self.0.instances.iter_mut();
-        let conductors = sections.chain(instances.map(|instance| &mut instance.conductor));
-        let harmonies = conductors.filter_map(|conductor| conductor.harmony.as_mut());
-        harmonies.for_each(redirect);
-        self.stand_ins_mut()
-            .for_each(|stand_ins| stand_ins.read_instead(from, to));
+        self.settings_mut()
+            .for_each(|settings| settings.read_instead(from, to));
     }
 }
 

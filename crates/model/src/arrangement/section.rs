@@ -1,7 +1,9 @@
-//! A section: a stretch of music defined once and placed on the song as instances.
+//! A section: a stretch of music defined once and placed on the song as instances, and
+//! what a section and each instance of it set for as long as they play.
 
 use super::context::ConductorContext;
 use super::sheet::Sheet;
+use super::Reader;
 use crate::address::Address;
 use cadence_id::{InstanceId, NodeId, SectionId};
 use cadence_music::key::Key;
@@ -130,16 +132,54 @@ pub enum Setting {
     },
 }
 
-impl Setting {
-    fn write(self, conductor: &mut ConductorContext, stand_ins: &mut StandIns, pins: &mut Pins) {
-        match self {
-            Self::Key(key) => conductor.key = key,
-            Self::Harmony(harmony) => conductor.harmony = harmony,
-            Self::TimeSignature(meter) => conductor.time_signature = meter,
-            Self::Pin { address, value } => pins.set(address, value),
-            Self::StandIn { node, stand_in } => stand_ins.set(node, stand_in),
+/// What a section, or one instance of it, sets for as long as it plays: what holds for
+/// everything sounding in it, the nodes it reads for others, and the parameters it
+/// holds at a value. Each is left to what lies beneath until it is set.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Settings {
+    pub conductor: ConductorContext,
+    pub stand_ins: StandIns,
+    pub pins: Pins,
+}
+
+impl Settings {
+    /// Makes one change.
+    pub fn apply(&mut self, setting: Setting) {
+        match setting {
+            Setting::Key(key) => self.conductor.key = key,
+            Setting::Harmony(harmony) => self.conductor.harmony = harmony,
+            Setting::TimeSignature(meter) => self.conductor.time_signature = meter,
+            Setting::Pin { address, value } => self.pins.set(address, value),
+            Setting::StandIn { node, stand_in } => self.stand_ins.set(node, stand_in),
         }
     }
+
+    /// The nodes these settings read, with what reads each: the harmony, and every
+    /// node that stands in for another. A node only stood in for is not read.
+    pub(super) fn readers(&self, at: SettingsRef) -> impl Iterator<Item = (Reader, NodeId)> + '_ {
+        let harmony = self.conductor.harmony;
+        let harmony = harmony.map(|node| (Reader::Harmony(at), node));
+        let stand_ins = self.stand_ins.iter();
+        let standing_in =
+            stand_ins.map(move |(of, stand_in)| (Reader::StandIn { at, of }, stand_in));
+        harmony.into_iter().chain(standing_in)
+    }
+
+    /// Reads `to` wherever these settings read `from`.
+    pub(super) fn read_instead(&mut self, from: NodeId, to: NodeId) {
+        if self.conductor.harmony == Some(from) {
+            self.conductor.harmony = Some(to);
+        }
+        self.stand_ins.read_instead(from, to);
+    }
+}
+
+/// Names the settings of a section, or of one instance of one. The song's own settings
+/// are its [`Song`](crate::song::Song), which stands nothing in and holds nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SettingsRef {
+    Section(SectionId),
+    Instance(InstanceId),
 }
 
 /// One change to a section.
@@ -148,7 +188,6 @@ pub enum Edit {
     Rename(SectionName),
     /// Has every instance take this many steps of the song.
     Length(u32),
-    Setting(Setting),
 }
 
 /// One change to an instance.
@@ -158,7 +197,6 @@ pub enum InstanceEdit {
     Section(SectionId),
     /// Has its first step be at this song step.
     Start(u32),
-    Setting(Setting),
 }
 
 /// A section: its length, what it sets for everything sounding in it, and the items
@@ -170,9 +208,7 @@ pub struct Section {
     /// How many steps of the song an instance takes. Items may start before and end
     /// after, as pickups and tails.
     pub length: u32,
-    pub conductor: ConductorContext,
-    pub stand_ins: StandIns,
-    pub pins: Pins,
+    pub settings: Settings,
     pub sheet: Sheet,
 }
 
@@ -183,9 +219,7 @@ impl Section {
             id,
             name,
             length,
-            conductor: ConductorContext::default(),
-            stand_ins: StandIns::default(),
-            pins: Pins::default(),
+            settings: Settings::default(),
             sheet: Sheet::default(),
         }
     }
@@ -195,9 +229,6 @@ impl Section {
         match edit {
             Edit::Rename(name) => self.name = name,
             Edit::Length(length) => self.length = length,
-            Edit::Setting(setting) => {
-                setting.write(&mut self.conductor, &mut self.stand_ins, &mut self.pins);
-            }
         }
     }
 }
@@ -210,9 +241,7 @@ pub struct Instance {
     pub section: SectionId,
     /// The song step its first step is at.
     pub start: u32,
-    pub conductor: ConductorContext,
-    pub stand_ins: StandIns,
-    pub pins: Pins,
+    pub settings: Settings,
     pub sheet: Sheet,
 }
 
@@ -223,9 +252,7 @@ impl Instance {
             id,
             section,
             start,
-            conductor: ConductorContext::default(),
-            stand_ins: StandIns::default(),
-            pins: Pins::default(),
+            settings: Settings::default(),
             sheet: Sheet::default(),
         }
     }
@@ -235,9 +262,6 @@ impl Instance {
         match edit {
             InstanceEdit::Section(section) => self.section = section,
             InstanceEdit::Start(start) => self.start = start,
-            InstanceEdit::Setting(setting) => {
-                setting.write(&mut self.conductor, &mut self.stand_ins, &mut self.pins);
-            }
         }
     }
 }

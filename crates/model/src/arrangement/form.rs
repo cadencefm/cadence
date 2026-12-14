@@ -1,7 +1,8 @@
 //! The form of a song: its sections where their instances place them, in the order they
 //! play, and what each sets for everything sounding in it.
 
-use super::section::{Instance, Section};
+use super::context::ConductorContext;
+use super::section::{Instance, Section, Settings};
 use super::Contents;
 use crate::address::Address;
 use cadence_id::{InstanceId, NodeId, SectionId};
@@ -33,51 +34,61 @@ impl<'a> Placed<'a> {
         (u64::from(self.start())..self.end()).contains(&song_step)
     }
 
+    /// What the instance sets, then what its section sets where the instance leaves
+    /// it unset.
+    fn settings(&self) -> (&'a Settings, &'a Settings) {
+        (&self.instance.settings, &self.section.settings)
+    }
+
+    fn conductors(&self) -> (&'a ConductorContext, &'a ConductorContext) {
+        let (own, shared) = self.settings();
+        (&own.conductor, &shared.conductor)
+    }
+
     pub fn key(&self) -> Option<&'a Key> {
-        let (instance, section) = (self.instance, self.section);
-        instance
-            .conductor
-            .key
-            .as_ref()
-            .or(section.conductor.key.as_ref())
+        let (own, shared) = self.conductors();
+        own.key.as_ref().or(shared.key.as_ref())
     }
 
     pub fn time_signature(&self) -> Option<TimeSignature> {
-        let own = self.instance.conductor.time_signature;
-        own.or(self.section.conductor.time_signature)
+        let (own, shared) = self.conductors();
+        own.time_signature.or(shared.time_signature)
     }
 
     /// The degree curve degree notes follow here, read from this place's first step.
     pub fn harmony(&self) -> Option<NodeId> {
-        let own = self.instance.conductor.harmony;
-        own.or(self.section.conductor.harmony)
+        let (own, shared) = self.conductors();
+        own.harmony.or(shared.harmony)
     }
 
     pub fn tempo(&self) -> Option<Bpm> {
-        let own = self.instance.conductor.tempo();
-        own.or(self.section.conductor.tempo())
+        let (own, shared) = self.conductors();
+        own.tempo().or(shared.tempo())
     }
 
     pub fn feel(&self) -> Option<f32> {
-        let own = self.instance.conductor.feel();
-        own.or(self.section.conductor.feel())
+        let (own, shared) = self.conductors();
+        own.feel().or(shared.feel())
     }
 
     /// The node read here wherever `node` is named.
     pub fn stand_in(&self, node: NodeId) -> Option<NodeId> {
-        let own = self.instance.stand_ins.get(node);
-        own.or_else(|| self.section.stand_ins.get(node))
+        let (own, shared) = self.settings();
+        let stood_in = own.stand_ins.get(node);
+        stood_in.or_else(|| shared.stand_ins.get(node))
     }
 
     /// Whether any node is read for another here.
     pub fn stands_in(&self) -> bool {
-        !(self.instance.stand_ins.is_empty() && self.section.stand_ins.is_empty())
+        let (own, shared) = self.settings();
+        !(own.stand_ins.is_empty() && shared.stand_ins.is_empty())
     }
 
     /// The value a parameter is held at here.
     pub fn pinned(&self, address: Address) -> Option<f32> {
-        let own = self.instance.pins.get(address);
-        own.or_else(|| self.section.pins.get(address))
+        let (own, shared) = self.settings();
+        let held = own.pins.get(address);
+        held.or_else(|| shared.pins.get(address))
     }
 }
 

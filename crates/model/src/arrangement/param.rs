@@ -2,8 +2,9 @@
 //! section or an instance sets. Each is set, or left unset to follow what lies under it.
 
 use super::context::{ConductorParam, VoiceParam};
+use super::section::SettingsRef;
 use super::{Contents, Draft};
-use cadence_id::{InstanceId, ItemId, LaneId, SectionId};
+use cadence_id::{ItemId, LaneId};
 use cadence_notation::spec::Spec;
 use cadence_sound::param::ParamError;
 
@@ -14,14 +15,10 @@ pub enum ContextParam {
     Lane { lane: LaneId, param: VoiceParam },
     /// What one item plays with, over its lane's.
     Item { item: ItemId, param: VoiceParam },
-    /// What a section sets for everything sounding in it.
-    Section {
-        section: SectionId,
-        param: ConductorParam,
-    },
-    /// What one instance sets, over its section's.
-    Instance {
-        instance: InstanceId,
+    /// What a section sets for everything sounding in it, or one instance sets over
+    /// its section's.
+    Conductor {
+        at: SettingsRef,
         param: ConductorParam,
     },
 }
@@ -36,10 +33,7 @@ impl Contents {
                 let (_, item) = self.item(item)?;
                 item.play().map(|_| param.spec())
             }
-            ContextParam::Section { section, param } => self.section(section).map(|_| param.spec()),
-            ContextParam::Instance { instance, param } => {
-                self.instance(instance).map(|_| param.spec())
-            }
+            ContextParam::Conductor { at, param } => self.settings_of(at).map(|_| param.spec()),
         }
     }
 
@@ -49,10 +43,7 @@ impl Contents {
         match param {
             ContextParam::Lane { lane, param } => self.lane(lane)?.voice.get(param),
             ContextParam::Item { item, param } => self.item(item)?.1.play()?.voice.get(param),
-            ContextParam::Section { section, param } => self.section(section)?.conductor.get(param),
-            ContextParam::Instance { instance, param } => {
-                self.instance(instance)?.conductor.get(param)
-            }
+            ContextParam::Conductor { at, param } => self.settings_of(at)?.conductor.get(param),
         }
     }
 }
@@ -75,13 +66,9 @@ impl Draft {
                 let voice = item.and_then(|item| item.voice_mut());
                 voice.ok_or(ParamError::Absent)?.set(param, value)?;
             }
-            ContextParam::Section { section, param } => {
-                let section = self.section_mut(section).ok_or(ParamError::Absent)?;
-                section.conductor.set(param, value)?;
-            }
-            ContextParam::Instance { instance, param } => {
-                let instance = self.instance_mut(instance).ok_or(ParamError::Absent)?;
-                instance.conductor.set(param, value)?;
+            ContextParam::Conductor { at, param } => {
+                let settings = self.settings_of_mut(at).ok_or(ParamError::Absent)?;
+                settings.conductor.set(param, value)?;
             }
         }
         Ok(())

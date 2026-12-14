@@ -10,6 +10,7 @@
 use crate::address::{Address, Target, Undrivable};
 use crate::arrangement::context::ConductorParam;
 use crate::arrangement::laid::Lay;
+use crate::arrangement::section::{SettingsRef, StandIns};
 use crate::arrangement::{self, Arrangement, Part, SheetRef};
 use crate::macros::{self, MacroSlot, Macros};
 use crate::material::kind::{Kind, ValueUnit};
@@ -39,7 +40,7 @@ pub enum Driver {
     Modulation(ModulationId),
     Macro(MacroSlot),
     /// The pins of a section or of an instance.
-    Pins(SheetRef),
+    Pins(SettingsRef),
 }
 
 /// What reads a node.
@@ -175,12 +176,12 @@ pub enum Refused {
     NotNotes { node: NodeId, by: Player },
     /// A node stood in for by one of another kind.
     StandIn {
-        at: SheetRef,
+        at: SettingsRef,
         node: NodeId,
         stand_in: NodeId,
     },
     /// Nodes that do not make a graph where a section or an instance stands some in.
-    StoodIn { at: SheetRef, why: Mistyped },
+    StoodIn { at: SettingsRef, why: Mistyped },
     /// A section longer than the song, or an instance or an item of the song's own
     /// sheet ending past its end.
     PastEnd(Part),
@@ -199,7 +200,7 @@ pub enum Refused {
     },
     /// A parameter held at a value its specification refuses.
     Pinned {
-        at: SheetRef,
+        at: SettingsRef,
         address: Address,
         why: ParamError,
     },
@@ -452,26 +453,28 @@ impl Project {
         let steps = self.steps();
         let past = |end: i64| end > steps as i64;
         for section in arrangement.sections() {
-            let at = SheetRef::Section(section.id);
+            let at = SettingsRef::Section(section.id);
             if past(i64::from(section.length)) {
                 return Some(Refused::PastEnd(Part::Section(section.id)));
             }
-            let stood_in = |node| section.stand_ins.get(node);
-            if let Some(refused) = harmony(at, section.conductor.harmony)
-                .or_else(|| self.stand_ins(at, section.stand_ins.iter(), stood_in))
+            let set = &section.settings;
+            let stood_in = |node| set.stand_ins.get(node);
+            if let Some(refused) = harmony(at.into(), set.conductor.harmony)
+                .or_else(|| self.stand_ins(at, &set.stand_ins, stood_in))
             {
                 return Some(refused);
             }
         }
         for placed in arrangement.form() {
             let instance = placed.instance;
-            let at = SheetRef::Instance(instance.id);
+            let at = SettingsRef::Instance(instance.id);
             if past(placed.end() as i64) {
                 return Some(Refused::PastEnd(Part::Instance(instance.id)));
             }
+            let set = &instance.settings;
             let stood_in = |node| placed.stand_in(node);
-            if let Some(refused) = harmony(at, instance.conductor.harmony)
-                .or_else(|| self.stand_ins(at, instance.stand_ins.iter(), stood_in))
+            if let Some(refused) = harmony(at.into(), set.conductor.harmony)
+                .or_else(|| self.stand_ins(at, &set.stand_ins, stood_in))
             {
                 return Some(refused);
             }
@@ -516,8 +519,8 @@ impl Project {
             Some(Refused::Undrivable { by, target, why })
         });
         undrivable.or_else(|| {
-            let held = arrangement.pins();
-            let mut held = held.flat_map(|(at, pins)| pins.iter().map(move |pin| (at, pin)));
+            let held = arrangement.settings();
+            let mut held = held.flat_map(|(at, set)| set.pins.iter().map(move |pin| (at, pin)));
             held.find_map(|(at, (address, value))| {
                 let why = parts.check(address, value).err()?;
                 Some(Refused::Pinned { at, address, why })
@@ -529,13 +532,11 @@ impl Project {
     /// kinds, or a graph that does not resolve with all that apply there stood in.
     fn stand_ins(
         &self,
-        at: SheetRef,
-        pairs: impl Iterator<Item = (NodeId, NodeId)>,
+        at: SettingsRef,
+        pairs: &StandIns,
         stood_in: impl Fn(NodeId) -> Option<NodeId>,
     ) -> Option<Refused> {
-        let mut any = false;
-        for (node, stand_in) in pairs {
-            any = true;
+        for (node, stand_in) in pairs.iter() {
             match (self.nodes.resolve(node), self.nodes.resolve(stand_in)) {
                 (Err(_), _) => return Some(Refused::NoNode(node)),
                 (_, Err(_)) => return Some(Refused::NoNode(stand_in)),
@@ -545,7 +546,7 @@ impl Project {
                 _ => {}
             }
         }
-        if !any {
+        if pairs.is_empty() {
             return None;
         }
         let why = self.nodes.resolves_where(stood_in).err()?;
@@ -564,8 +565,8 @@ impl<'a> Parts<'a> {
             let targets = held.bindings().iter().map(|binding| binding.target());
             targets.map(move |target| (Driver::Macro(slot), target))
         });
-        let pinned = self.arrangement.pins().flat_map(|(at, pins)| {
-            let held = pins.iter().map(|(address, _)| Target::Param(address));
+        let pinned = self.arrangement.settings().flat_map(|(at, set)| {
+            let held = set.pins.iter().map(|(address, _)| Target::Param(address));
             held.map(move |target| (Driver::Pins(at), target))
         });
         moved.chain(turned).chain(pinned)

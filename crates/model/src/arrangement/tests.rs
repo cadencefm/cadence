@@ -2,7 +2,7 @@ use super::context::{ConductorParam, VoiceParam};
 use super::item::{Phase, Play, What};
 use super::laid::Shown;
 use super::lane::{LaneName, Launch};
-use super::section::{InstanceEdit, SectionName, Setting};
+use super::section::{InstanceEdit, SectionName};
 use super::*;
 use crate::address::Address;
 use cadence_id::{id, RackId};
@@ -18,6 +18,19 @@ const NOTES: NodeId = id!(NodeId(1));
 const VERSE: SectionId = id!(SectionId(1));
 const FIRST: InstanceId = id!(InstanceId(1));
 const SECOND: InstanceId = id!(InstanceId(2));
+
+const IN_VERSE: SettingsRef = SettingsRef::Section(VERSE);
+const IN_SECOND: SettingsRef = SettingsRef::Instance(SECOND);
+
+fn in_verse(setting: Setting) -> Edit {
+    let at = IN_VERSE;
+    Edit::Setting { at, setting }
+}
+
+fn in_second(setting: Setting) -> Edit {
+    let at = IN_SECOND;
+    Edit::Setting { at, setting }
+}
 
 fn item_id(number: u64) -> ItemId {
     ItemId::new(number).unwrap()
@@ -522,14 +535,6 @@ fn a_section_and_an_instance_set_what_sounds_in_them() {
     let other = id!(NodeId(2));
     let key = Key::new(62, vec![0, 2, 3, 5, 7, 8, 10]).unwrap();
     let waltz = TimeSignature::new(3, 4).unwrap();
-    let in_verse = |setting| Edit::Section {
-        section: VERSE,
-        edit: section::Edit::Setting(setting),
-    };
-    let in_second = |setting| Edit::Instance {
-        instance: SECOND,
-        edit: InstanceEdit::Setting(setting),
-    };
     let stand_in = |stand_in| Setting::StandIn {
         node: NOTES,
         stand_in,
@@ -546,8 +551,8 @@ fn a_section_and_an_instance_set_what_sounds_in_them() {
         in_second(stand_in(Some(other))),
         in_second(stand_in(None)),
         Edit::Set {
-            param: ContextParam::Instance {
-                instance: SECOND,
+            param: ContextParam::Conductor {
+                at: IN_SECOND,
                 param: ConductorParam::Tempo,
             },
             value: Some(90.0),
@@ -557,16 +562,22 @@ fn a_section_and_an_instance_set_what_sounds_in_them() {
     let (verse, second) = (song.section(VERSE).unwrap(), song.instance(SECOND).unwrap());
     assert_eq!(verse.name.as_str(), "Refrain");
     assert_eq!(
-        (verse.conductor.key.as_ref(), verse.conductor.harmony),
+        (
+            verse.settings.conductor.key.as_ref(),
+            verse.settings.conductor.harmony
+        ),
         (Some(&key), Some(other))
     );
-    assert_eq!(verse.stand_ins.get(NOTES), Some(other));
-    assert_eq!(second.conductor.time_signature, Some(waltz));
-    assert_eq!(second.conductor.get(ConductorParam::Tempo), Some(90.0));
-    assert!(second.stand_ins.is_empty());
+    assert_eq!(verse.settings.stand_ins.get(NOTES), Some(other));
+    assert_eq!(second.settings.conductor.time_signature, Some(waltz));
+    assert_eq!(
+        second.settings.conductor.get(ConductorParam::Tempo),
+        Some(90.0)
+    );
+    assert!(second.settings.stand_ins.is_empty());
 
     let cleared = edited(&song, [in_verse(Setting::Key(None))]).unwrap();
-    assert_eq!(cleared.section(VERSE).unwrap().conductor.key, None);
+    assert_eq!(cleared.section(VERSE).unwrap().settings.conductor.key, None);
 
     // A parameter is set where it is, or the edit says why not.
     let lane_feel = ContextParam::Lane {
@@ -592,6 +603,30 @@ fn a_section_and_an_instance_set_what_sounds_in_them() {
         Ok(())
     );
     assert_eq!(draft.written(lane_feel), Some(0.25));
+
+    // A section or an instance that is not there sets nothing, and has no settings to
+    // ask after.
+    let (no_section, no_instance) = (id!(SectionId(9)), id!(InstanceId(9)));
+    let nowhere = [
+        (SettingsRef::Section(no_section), Part::Section(no_section)),
+        (
+            SettingsRef::Instance(no_instance),
+            Part::Instance(no_instance),
+        ),
+    ];
+    for (at, part) in nowhere {
+        let setting = Setting::Harmony(Some(other));
+        let refused = draft.apply(Edit::Setting { at, setting });
+        assert_eq!(refused, Err(Refused::Absent(part)));
+        assert!(draft.settings_of(at).is_none());
+        let param = ConductorParam::Tempo;
+        assert!(draft.spec(ContextParam::Conductor { at, param }).is_none());
+    }
+    // Every section's settings are told of, then every instance's.
+    let whose: Vec<_> = draft.settings().map(|(at, _)| at).collect();
+    let first = SettingsRef::Instance(FIRST);
+    assert_eq!(whose, [IN_VERSE, first, IN_SECOND]);
+    assert_eq!(SheetRef::from(IN_SECOND), SheetRef::Instance(SECOND));
 }
 
 #[test]
@@ -612,14 +647,6 @@ fn what_the_arrangement_reads_can_be_read_from_another_node() {
         node,
         stand_in: Some(stand_in),
     };
-    let in_verse = |setting| Edit::Section {
-        section: VERSE,
-        edit: section::Edit::Setting(setting),
-    };
-    let in_second = |setting| Edit::Instance {
-        instance: SECOND,
-        edit: InstanceEdit::Setting(setting),
-    };
     let reading = [
         Edit::Lane {
             lane: BASS,
@@ -637,7 +664,7 @@ fn what_the_arrangement_reads_can_be_read_from_another_node() {
         reads.sort();
         reads
     };
-    let second = SheetRef::Instance(SECOND);
+    let second = IN_SECOND;
     let by_second = song.readers().filter(|(reader, _)| {
         matches!(reader, Reader::Harmony(at) | Reader::StandIn { at, .. } if *at == second)
     });
@@ -670,12 +697,12 @@ fn what_the_arrangement_reads_can_be_read_from_another_node() {
     // standing in for itself.
     let second = draft.instance(SECOND).unwrap();
     assert_eq!(
-        second.stand_ins.iter().collect::<Vec<_>>(),
+        second.settings.stand_ins.iter().collect::<Vec<_>>(),
         [(NOTES, other)]
     );
     let verse = draft.section(VERSE).unwrap();
-    assert_eq!(verse.stand_ins.get(other), Some(third));
-    assert_eq!(verse.conductor.harmony, Some(third));
+    assert_eq!(verse.settings.stand_ins.get(other), Some(third));
+    assert_eq!(verse.settings.conductor.harmony, Some(third));
     assert_eq!(draft.lane(BASS).unwrap().launch, [Launch::of(third)]);
 }
 
@@ -686,16 +713,9 @@ fn a_node_taken_away_is_stood_in_for_nowhere() {
         node,
         stand_in: Some(stand_in),
     };
-    let in_second = |setting| Edit::Instance {
-        instance: SECOND,
-        edit: InstanceEdit::Setting(setting),
-    };
     let mut draft = song().draft();
     let stood_in = [
-        Edit::Section {
-            section: VERSE,
-            edit: section::Edit::Setting(stand_in(NOTES, other)),
-        },
+        in_verse(stand_in(NOTES, other)),
         in_second(stand_in(NOTES, other)),
         in_second(stand_in(other, NOTES)),
     ];
@@ -704,10 +724,11 @@ fn a_node_taken_away_is_stood_in_for_nowhere() {
     }
     draft.forget_node(NOTES);
     let song = draft.finish().unwrap();
-    assert!(song.section(VERSE).unwrap().stand_ins.is_empty());
+    assert!(song.section(VERSE).unwrap().settings.stand_ins.is_empty());
     assert_eq!(
         song.instance(SECOND)
             .unwrap()
+            .settings
             .stand_ins
             .iter()
             .collect::<Vec<_>>(),
@@ -813,14 +834,6 @@ fn an_instance_sets_what_holds_in_it_over_its_section() {
     let waltz = TimeSignature::new(3, 4).unwrap();
     let curve = id!(NodeId(7));
     let cutoff = Address::Song(ConductorParam::Feel);
-    let in_section = |setting| Edit::Section {
-        section: VERSE,
-        edit: section::Edit::Setting(setting),
-    };
-    let in_second = |setting| Edit::Instance {
-        instance: SECOND,
-        edit: InstanceEdit::Setting(setting),
-    };
     let pin = |value| Setting::Pin {
         address: cutoff,
         value: Some(value),
@@ -830,24 +843,24 @@ fn an_instance_sets_what_holds_in_it_over_its_section() {
         stand_in: Some(stand_in),
     };
     let edits = [
-        in_section(Setting::Key(Some(d_minor.clone()))),
-        in_section(Setting::TimeSignature(Some(waltz))),
-        in_section(Setting::Harmony(Some(curve))),
-        in_section(pin(0.1)),
-        in_section(stand_in(id!(NodeId(8)))),
+        in_verse(Setting::Key(Some(d_minor.clone()))),
+        in_verse(Setting::TimeSignature(Some(waltz))),
+        in_verse(Setting::Harmony(Some(curve))),
+        in_verse(pin(0.1)),
+        in_verse(stand_in(id!(NodeId(8)))),
         in_second(Setting::Key(Some(a_minor.clone()))),
         in_second(pin(0.2)),
         in_second(stand_in(id!(NodeId(9)))),
         Edit::Set {
-            param: ContextParam::Section {
-                section: VERSE,
+            param: ContextParam::Conductor {
+                at: IN_VERSE,
                 param: ConductorParam::Tempo,
             },
             value: Some(90.0),
         },
         Edit::Set {
-            param: ContextParam::Instance {
-                instance: SECOND,
+            param: ContextParam::Conductor {
+                at: IN_SECOND,
                 param: ConductorParam::Feel,
             },
             value: Some(0.25),

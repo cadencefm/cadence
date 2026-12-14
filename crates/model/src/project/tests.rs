@@ -4,7 +4,7 @@ mod addresses;
 mod controls;
 use crate::arrangement::item::{Item, Play, What};
 use crate::arrangement::lane::{self, Lane, LaneName, Launch};
-use crate::arrangement::section::{self, Instance, InstanceEdit, Section, SectionName, Setting};
+use crate::arrangement::section::{self, Instance, Section, SectionName, Setting};
 use crate::material::kind::Need;
 use crate::material::node::{Body, Node, NodeName};
 use crate::material::transform::Transform;
@@ -86,22 +86,17 @@ fn on_bass(edit: lane::Edit) -> Edit {
     arrangement::Edit::Lane { lane: BASS, edit }.into()
 }
 
+const IN_VERSE: SettingsRef = SettingsRef::Section(VERSE);
+const IN_FIRST: SettingsRef = SettingsRef::Instance(FIRST);
+
 fn in_verse(setting: Setting) -> Edit {
-    let edit = section::Edit::Setting(setting);
-    arrangement::Edit::Section {
-        section: VERSE,
-        edit,
-    }
-    .into()
+    let at = IN_VERSE;
+    arrangement::Edit::Setting { at, setting }.into()
 }
 
 fn in_first(setting: Setting) -> Edit {
-    let edit = InstanceEdit::Setting(setting);
-    arrangement::Edit::Instance {
-        instance: FIRST,
-        edit,
-    }
-    .into()
+    let at = IN_FIRST;
+    arrangement::Edit::Setting { at, setting }.into()
 }
 
 fn stand_in(node: NodeId, stand_in: NodeId) -> Setting {
@@ -381,7 +376,7 @@ fn a_section_in_another_meter_changes_where_the_song_ends() {
 #[test]
 fn a_stand_in_is_of_the_kind_it_stands_in_for_and_leaves_a_graph() {
     let standing = |node, other| refused([in_verse(stand_in(node, other))]);
-    let at = SheetRef::Section(VERSE);
+    let at = IN_VERSE;
     assert_eq!(standing(NOTES, OTHER_NOTES), None);
     assert_eq!(
         standing(NOTES, RHYTHM),
@@ -401,7 +396,7 @@ fn a_stand_in_is_of_the_kind_it_stands_in_for_and_leaves_a_graph() {
     assert_eq!(
         round,
         Some(Refused::StoodIn {
-            at: SheetRef::Instance(FIRST),
+            at: IN_FIRST,
             why: Mistyped::Cycle(NOTES)
         })
     );
@@ -448,7 +443,7 @@ fn a_lane_or_a_node_taken_away_takes_what_followed_it() {
     let without_node = song.edited([nodes::Edit::Remove(OTHER_NOTES).into()]);
     let verse = without_node.unwrap();
     let verse = verse.arrangement().section(VERSE).unwrap();
-    assert!(verse.stand_ins.is_empty());
+    assert!(verse.settings.stand_ins.is_empty());
 
     // What still plays a node keeps the draft it was taken from from finishing.
     assert_eq!(
@@ -490,10 +485,10 @@ fn a_stage_is_read_wherever_its_input_was() {
     assert_eq!(item.play().unwrap().node, stage);
     assert_eq!(arrangement.lane(BASS).unwrap().launch, [Launch::of(stage)]);
     let verse = arrangement.section(VERSE).unwrap();
-    assert_eq!(verse.stand_ins.get(OTHER_NOTES), Some(stage));
+    assert_eq!(verse.settings.stand_ins.get(OTHER_NOTES), Some(stage));
     // The notes are still what is stood in for.
     let first = arrangement.instance(FIRST).unwrap();
-    assert_eq!(first.stand_ins.get(NOTES), Some(third));
+    assert_eq!(first.settings.stand_ins.get(NOTES), Some(third));
     assert!(!staged.parts().reads().any(|read| read == NOTES));
     assert_eq!(staged.nodes().readers(NOTES).count(), 1);
 
@@ -609,6 +604,7 @@ fn a_node_with_no_name_is_kept_while_something_reads_it() {
         .arrangement()
         .section(VERSE)
         .unwrap()
+        .settings
         .stand_ins
         .is_empty());
     let kept = [
@@ -698,8 +694,8 @@ fn what_holds_at_a_place_is_the_instances_settings_over_the_songs() {
     let second = id!(InstanceId(2));
     let a_minor = cadence_music::key::Key::new(57, vec![0, 2, 3, 5, 7, 8, 10]).unwrap();
     let slower = arrangement::Edit::Set {
-        param: crate::arrangement::param::ContextParam::Section {
-            section: VERSE,
+        param: crate::arrangement::param::ContextParam::Conductor {
+            at: IN_VERSE,
             param: ConductorParam::Tempo,
         },
         value: Some(90.0),
@@ -718,9 +714,9 @@ fn what_holds_at_a_place_is_the_instances_settings_over_the_songs() {
         in_verse(Setting::Key(Some(a_minor.clone()))),
         in_verse(stand_in(NOTES, OTHER_NOTES)),
         slower.into(),
-        arrangement::Edit::Instance {
-            instance: second,
-            edit: InstanceEdit::Setting(Setting::Harmony(Some(DEGREES))),
+        arrangement::Edit::Setting {
+            at: SettingsRef::Instance(second),
+            setting: Setting::Harmony(Some(DEGREES)),
         }
         .into(),
         write(SheetRef::Section(VERSE), tail),
