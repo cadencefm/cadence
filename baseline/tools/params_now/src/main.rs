@@ -18,13 +18,13 @@ use cadence_model::material::transform::NodeParam;
 use cadence_notation::name;
 use cadence_notation::spec::{Direction, Scale, Snap, Spec, Step, Stride};
 use cadence_sound::filter_grooves::GrooveBank;
+use cadence_sound::instrument::{
+    cable_amount_spec, InPort, ModuleKindTag, ModuleParam, RackParam, RackPatch, SampleMarker,
+    SamplerParams, UpdatePolicy, ZoneParam,
+};
 use cadence_sound::mixer::{
     DuckParam, EffectParam, Mixer, MixerParam, ModKindTag, ModLink, ModTarget, Modulator, Rack,
     RackSend, Strip, StripParam, StripRef,
-};
-use cadence_sound::rack::{
-    cable_amount_spec, InPort, ModuleKindTag, ModuleParam, RackParam, RackPatch, SampleMarker,
-    SamplerParams, UpdatePolicy, ZoneParam,
 };
 use std::io::Write as _;
 

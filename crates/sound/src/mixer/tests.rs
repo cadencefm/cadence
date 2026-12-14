@@ -1,7 +1,7 @@
 use super::*;
 use crate::filter_grooves::GrooveBank;
+use crate::instrument::{ModuleParam, RackPatch};
 use crate::param::ParamError;
-use crate::rack::{ModuleParam, RackPatch};
 use cadence_dsp::delay::DelayMode;
 use cadence_dsp::saturate::DriveMode;
 use cadence_id::{id, DuckId, EffectId, LaneId, LinkId, ModulatorId, RackId};

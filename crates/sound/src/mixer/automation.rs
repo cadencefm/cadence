@@ -1,7 +1,7 @@
 //! Addresses of the parameters a mixer holds, and automation compiled against them.
 
 use super::{EffectParam, StripParam, StripRef};
-use crate::rack::ModuleParam;
+use crate::instrument::ModuleParam;
 use cadence_id::{EffectId, LinkId, ModulatorId, RackId};
 
 /// One parameter somewhere in a [`super::Mixer`].

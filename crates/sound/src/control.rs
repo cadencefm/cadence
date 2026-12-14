@@ -4,8 +4,10 @@
 /// checked against it, a compiled score event holds at most this many locks, and the engine
 /// sizes its per-voice lock storage by it.
 pub const MAX_NOTE_CONTROLS: usize = 16;
-use crate::rack::types::{RackModule, RackPatch, RackZone};
-use crate::rack::{ModuleKindTag, ModuleParam, RackParam, SampleMarker, UpdatePolicy, ZoneParam};
+use crate::instrument::types::{RackModule, RackPatch, RackZone};
+use crate::instrument::{
+    ModuleKindTag, ModuleParam, RackParam, SampleMarker, UpdatePolicy, ZoneParam,
+};
 use cadence_id::{CableId, ModuleId, ZoneId};
 use cadence_notation::choice::normalize_choice_token;
 use std::fmt;
@@ -524,7 +526,7 @@ impl<'a> RackPathResolver<'a> {
     }
 }
 
-fn parse_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option<CableId> {
+fn parse_cable_token(tok: &str, zone: &crate::instrument::RackZone) -> Option<CableId> {
     let stripped = tok
         .trim()
         .strip_prefix("cable")
@@ -536,7 +538,7 @@ fn parse_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option<CableId>
     zone.cable(id).map(|c| c.id)
 }
 
-fn parse_prefixed_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option<CableId> {
+fn parse_prefixed_cable_token(tok: &str, zone: &crate::instrument::RackZone) -> Option<CableId> {
     let t = tok.trim();
     let lower = t.to_ascii_lowercase();
     let rest = lower

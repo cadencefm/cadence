@@ -3,9 +3,9 @@
 
 pub mod control;
 pub mod filter_grooves;
+pub mod instrument;
 pub mod mixer;
 pub mod param;
 pub mod presets;
-pub mod rack;
 pub mod sample;
 mod steps;

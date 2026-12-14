@@ -3,7 +3,7 @@
 //! No preset is built into the program. A template makes the bare patch a rack starts
 //! from, and everything else comes from files.
 
-use crate::rack::{RackPatch, RackTemplate};
+use crate::instrument::{RackPatch, RackTemplate};
 use cadence_notation::name;
 use cadence_notation::name::Name;
 
@@ -54,7 +54,7 @@ impl RackPreset {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rack::RackZone;
+    use crate::instrument::RackZone;
     use cadence_id::id;
 
     fn preset(name: &'static str, category: Option<&'static str>, patch: RackPatch) -> RackPreset {

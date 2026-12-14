@@ -1,8 +1,8 @@
 //! The parameters of a rack, a zone and a module: what each is called and
 //! what its value may be.
 
-use crate::rack::modules::{ModuleKindTag, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
-use crate::rack::types::{LfoShape, PitchTracking, VoiceMode};
+use crate::instrument::modules::{ModuleKindTag, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
+use crate::instrument::types::{LfoShape, PitchTracking, VoiceMode};
 use crate::steps::{FIFTIETHS, HALVES};
 use cadence_dsp::env::{EnvMode, TriggerMode};
 use cadence_dsp::filter::FilterMode;

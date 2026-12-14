@@ -4,7 +4,7 @@ use super::validate;
 use super::{
     Duck, EffectDevice, EffectKind, Mixer, MixerName, ModLink, Modulator, Rack, Strip, StripRef,
 };
-use crate::rack::RackPatch;
+use crate::instrument::RackPatch;
 use anyhow::{ensure, Context, Result};
 use cadence_id::{DuckId, EffectId, LaneId, LinkId, ModulatorId, RackId};
 

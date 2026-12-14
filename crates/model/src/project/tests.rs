@@ -9,9 +9,9 @@ use crate::material::transform::Transform;
 use cadence_id::{id, SectionId};
 use cadence_music::event::NoteEvent;
 use cadence_notation::name;
+use cadence_sound::instrument::RackPatch;
 use cadence_sound::mixer::{EffectDevice, EffectKindTag, MixerName, ModKindTag, Modulator, Rack};
 use cadence_sound::mixer::{StripRef, ValueMode};
-use cadence_sound::rack::RackPatch;
 
 const SYNTH: RackId = id!(RackId(1));
 const BUS: RackId = id!(RackId(2));

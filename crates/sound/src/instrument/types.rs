@@ -2,10 +2,12 @@
 //! panel, and the value of every parameter an address on it names.
 
 use crate::control::{Control, InstrumentParam, MarkerRef, Undrivable};
+use crate::instrument::modules::{
+    cable_amount_spec, Marker, ModuleKind, ModuleKindTag, SamplerModule,
+};
+use crate::instrument::params::{ModuleParam, SampleMarker};
+use crate::instrument::{RackParam, ZoneParam};
 use crate::param::ParamError;
-use crate::rack::modules::{cable_amount_spec, Marker, ModuleKind, ModuleKindTag, SamplerModule};
-use crate::rack::params::{ModuleParam, SampleMarker};
-use crate::rack::{RackParam, ZoneParam};
 use crate::sample::{parse_filename_midi, SampleData, SampleMetadata};
 use anyhow::{bail, ensure, Context, Result};
 use cadence_id::{id, CableId, ModuleId, RackId, ZoneId};

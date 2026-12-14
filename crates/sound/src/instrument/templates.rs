@@ -2,16 +2,16 @@
 //! `default_kit`, `blank_modular`) and canonical modular Rack builders (`acid_303`,
 //! and self-contained demo voices).
 
-use crate::rack::modules::{
+use crate::instrument::modules::{
     EnvModule, FilterModule, LfoModule, ModuleKind, NoiseModule, OutModule, SamplerModule,
     VcaModule, VcoModule,
 };
-use crate::rack::params::ModuleParam;
-use crate::rack::types::{
+use crate::instrument::params::ModuleParam;
+use crate::instrument::types::{
     InPort, LfoShape, PanelPin, PartName, PatchCable, PitchTracking, RackModule, RackPatch,
     RackPatchSpec, RackTemplate, RackZone, RackZoneSpec, VoiceMode, VoiceSettings,
 };
-use crate::rack::ZoneParam;
+use crate::instrument::ZoneParam;
 use cadence_dsp::env::{EnvMode, TriggerMode};
 use cadence_dsp::filter::FilterMode;
 use cadence_dsp::noise::NoiseColor;

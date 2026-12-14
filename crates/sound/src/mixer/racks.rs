@@ -6,8 +6,8 @@ use super::{
     MAX_SENDS,
 };
 use crate::filter_grooves::GrooveBank;
+use crate::instrument::RackPatch;
 use crate::param::ParamError;
-use crate::rack::RackPatch;
 use anyhow::Result;
 use cadence_id::{DuckId, EffectId, RackId};
 use cadence_notation::spec::Spec;

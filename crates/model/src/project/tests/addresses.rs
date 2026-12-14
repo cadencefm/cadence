@@ -8,8 +8,8 @@ use cadence_id::{ModuleId, ZoneId};
 use cadence_notation::spec::Refusal;
 use cadence_sound::control::{InstrumentParam, MarkerRef};
 use cadence_sound::filter_grooves::GrooveBank;
+use cadence_sound::instrument::{RackParam, SampleMarker, ZoneParam};
 use cadence_sound::mixer::{MixerParam, StripParam};
-use cadence_sound::rack::{RackParam, SampleMarker, ZoneParam};
 
 const SAMPLER: RackId = id!(RackId(3));
 const SHARE: NodeId = id!(NodeId(5));

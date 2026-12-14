@@ -1,9 +1,9 @@
 //! The modules a zone is patched from, the settings of each kind, and what a
 //! cable into each of their inputs may carry.
 
+use crate::instrument::params::{ModuleParam, SampleMarker};
+use crate::instrument::types::{InPort, LfoShape, PitchTracking};
 use crate::param::{ParamError, Unfit};
-use crate::rack::params::{ModuleParam, SampleMarker};
-use crate::rack::types::{InPort, LfoShape, PitchTracking};
 use crate::sample::{
     normalize_slices, parse_filename_midi, SampleData, SampleMetadata, SampleSlice,
 };
@@ -986,7 +986,7 @@ pub const OUT_MIN_GAIN_DB: f32 = -36.0;
 pub const OUT_MAX_GAIN_DB: f32 = 12.0;
 
 /// Terminal zone output module (DC block + voice safety guard + stereo gain/pan/spread).
-/// Exactly one `OutModule` is required per [`crate::rack::RackZone`].
+/// Exactly one `OutModule` is required per [`crate::instrument::RackZone`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OutModule {
     pub gain_db: f32,
@@ -1552,7 +1552,7 @@ mod tests {
         };
         assert!(smp.visible_markers(256).next().is_none());
         assert!(smp.kit_markers(256).is_err());
-        assert!(crate::rack::RackPatch::from_sample_slices("Kit", &smp, 256, None).is_err());
+        assert!(crate::instrument::RackPatch::from_sample_slices("Kit", &smp, 256, None).is_err());
         smp.params.sample_end = 0;
         let marker = smp.kit_markers(256).unwrap().next().unwrap();
         assert_eq!(

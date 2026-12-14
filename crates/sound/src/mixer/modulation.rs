@@ -1,9 +1,9 @@
 //! What moves a strip's parameters by itself: its modulators, and the links from them.
 
 use super::{EffectParam, MixerName, StripParam};
+use crate::instrument::modules::Settings;
+use crate::instrument::{EnvModule, LfoModule, ModuleKind, ModuleKindTag, ModuleParam};
 use crate::param::{ParamError, Unfit};
-use crate::rack::modules::Settings;
-use crate::rack::{EnvModule, LfoModule, ModuleKind, ModuleKindTag, ModuleParam};
 use anyhow::{Context, Result};
 use cadence_id::{EffectId, LaneId, LinkId, ModulatorId, RackId};
 use cadence_notation::spec::{Refusal, Spec, Step};

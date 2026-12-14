@@ -2,7 +2,7 @@
 
 use super::{MixerName, Strip, StripRef, MAX_SENDS};
 use crate::control::{Control, Undrivable};
-use crate::rack::RackPatch;
+use crate::instrument::RackPatch;
 use anyhow::{ensure, Context, Result};
 use cadence_id::RackId;
 use cadence_notation::spec::{Refusal, Spec};

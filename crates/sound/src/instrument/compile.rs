@@ -4,18 +4,20 @@
 //! feedback edge flags (`feedback: true`), per-module contiguous incoming cable
 //! slices, voice-lifetime envelope detection, and SPOT Patchbay column layout.
 
-use crate::rack::modules::ModuleKindTag;
-use crate::rack::types::{InPort, OutPort, RackZone, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
+use crate::instrument::modules::ModuleKindTag;
+use crate::instrument::types::{
+    InPort, OutPort, RackZone, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
+};
 use anyhow::{ensure, Context, Result};
 use cadence_id::{CableId, ModuleId, ZoneId};
 
 /// Human-readable column header names matching `ModuleKindTag::column()` (`0..=3`).
 pub const PATCHBAY_COLUMNS: [&str; 4] = ["SOURCES", "MODULATORS", "PROCESSORS", "VCA / OUT"];
 
-/// Compiled execution slot for one [`crate::rack::RackModule`] inside a [`RackZone`].
+/// Compiled execution slot for one [`crate::instrument::RackModule`] inside a [`RackZone`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompiledOp {
-    /// Stable authored [`crate::rack::RackModule::id`].
+    /// Stable authored [`crate::instrument::RackModule::id`].
     pub module_id: ModuleId,
     /// Original index inside `RackZone::modules`.
     pub module_index: u8,
@@ -32,7 +34,7 @@ pub struct CompiledOp {
 /// Compiled patch cable in topological slot coordinates, grouped by destination `to_slot`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CompiledCable {
-    /// Stable authored [`crate::rack::PatchCable::id`].
+    /// Stable authored [`crate::instrument::PatchCable::id`].
     pub cable_id: CableId,
     /// Original index inside `RackZone::cables`.
     pub cable_index: u8,

@@ -113,7 +113,7 @@ impl SampleMetadata {
     /// The fine tune the file asks for, kept to what a sampler's fine tune
     /// may be. A file that asks for no finite amount asks for none.
     pub fn fine_tune(&self) -> f32 {
-        let span = crate::rack::ModuleParam::Fine.spec().span();
+        let span = crate::instrument::ModuleParam::Fine.spec().span();
         cadence_dsp::math::sanitize_clamp_f32(self.fine_cents, span.low, span.high, 0.0)
     }
 }
