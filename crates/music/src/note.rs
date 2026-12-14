@@ -254,12 +254,24 @@ impl Retrigger {
     }
 }
 
-/// One tone: its pitch, how hard it is played and how long it is held.
+/// One tone: its pitch, how hard it is played and how long it is held. As written its
+/// pitch is a [`Pitch`]; as it sounds, the note a key gives that pitch.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Tone {
-    pub pitch: Pitch,
+pub struct Tone<P = Pitch> {
+    pub pitch: P,
     pub velocity: Velocity,
     pub gate: NoteGate,
+}
+
+impl<P> Tone<P> {
+    /// The same tone at another pitch.
+    pub fn pitched<Q>(self, pitch: Q) -> Tone<Q> {
+        Tone {
+            pitch,
+            velocity: self.velocity,
+            gate: self.gate,
+        }
+    }
 }
 
 impl From<Pitch> for Tone {
@@ -271,26 +283,27 @@ impl From<Pitch> for Tone {
     }
 }
 
-/// The tones a note sounds together: one, or a chord of up to [`Tones::MOST`]. The
-/// first is the one the note is known by.
+/// The tones a note sounds together: one, or a chord of up to [`MOST_TONES`]. The first
+/// is the one the note is known by.
 #[derive(Clone, Copy)]
-pub struct Tones {
-    tones: [Tone; Self::MOST],
+pub struct Tones<P = Pitch> {
+    tones: [Tone<P>; MOST_TONES],
     len: u8,
 }
 
-impl Tones {
-    pub const MOST: usize = 6;
+/// The most tones a note sounds together.
+pub const MOST_TONES: usize = 6;
 
-    pub fn one(tone: Tone) -> Self {
+impl<P: Copy> Tones<P> {
+    pub fn one(tone: Tone<P>) -> Self {
         Self {
-            tones: [tone; Self::MOST],
+            tones: [tone; MOST_TONES],
             len: 1,
         }
     }
 
     /// These tones, when there is at least one and no more than a note sounds.
-    pub fn new(tones: &[Tone]) -> Option<Self> {
+    pub fn new(tones: &[Tone<P>]) -> Option<Self> {
         let (&lead, others) = tones.split_first()?;
         let mut together = Self::one(lead);
         others
@@ -300,12 +313,12 @@ impl Tones {
     }
 
     /// The tone the note is known by.
-    pub fn lead(&self) -> Tone {
+    pub fn lead(&self) -> Tone<P> {
         self.tones[0]
     }
 
     /// Adds a tone, unless the note already sounds as many as it may.
-    pub fn push(&mut self, tone: Tone) -> bool {
+    pub fn push(&mut self, tone: Tone<P>) -> bool {
         let Some(free) = self.tones.get_mut(usize::from(self.len)) else {
             return false;
         };
@@ -316,7 +329,7 @@ impl Tones {
 
     /// Takes a tone away and gives it, unless it is the only one or there is none
     /// there.
-    pub fn remove(&mut self, index: usize) -> Option<Tone> {
+    pub fn remove(&mut self, index: usize) -> Option<Tone<P>> {
         let len = usize::from(self.len);
         if len == 1 || index >= len {
             return None;
@@ -326,29 +339,39 @@ impl Tones {
         self.len -= 1;
         Some(removed)
     }
+
+    /// Each tone changed, in the same order.
+    pub fn map<Q: Copy>(&self, mut change: impl FnMut(Tone<P>) -> Tone<Q>) -> Tones<Q> {
+        let mut changed = Tones::one(change(self.lead()));
+        for &tone in &self[1..] {
+            changed.tones[usize::from(changed.len)] = change(tone);
+            changed.len += 1;
+        }
+        changed
+    }
 }
 
-impl Deref for Tones {
-    type Target = [Tone];
+impl<P> Deref for Tones<P> {
+    type Target = [Tone<P>];
 
-    fn deref(&self) -> &[Tone] {
+    fn deref(&self) -> &[Tone<P>] {
         &self.tones[..usize::from(self.len)]
     }
 }
 
-impl DerefMut for Tones {
-    fn deref_mut(&mut self) -> &mut [Tone] {
+impl<P> DerefMut for Tones<P> {
+    fn deref_mut(&mut self) -> &mut [Tone<P>] {
         &mut self.tones[..usize::from(self.len)]
     }
 }
 
-impl PartialEq for Tones {
+impl<P: PartialEq> PartialEq for Tones<P> {
     fn eq(&self, other: &Self) -> bool {
         **self == **other
     }
 }
 
-impl fmt::Debug for Tones {
+impl<P: fmt::Debug> fmt::Debug for Tones<P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(self.iter()).finish()
     }
@@ -657,14 +680,19 @@ mod tests {
 
     #[test]
     fn a_note_sounds_from_one_tone_to_six() {
-        assert_eq!(Tones::new(&[]), None);
+        assert_eq!(Tones::<Pitch>::new(&[]), None);
         assert_eq!(Tones::new(&[tone(1); 7]), None);
         let mut chord = Tones::new(&[tone(1), tone(3), tone(5)]).unwrap();
         assert_eq!((chord.len(), chord.lead()), (3, tone(1)));
         assert_eq!(*chord, [tone(1), tone(3), tone(5)]);
         assert!(chord.push(tone(7)) && chord.push(tone(9)) && chord.push(tone(11)));
         assert!(!chord.push(tone(13)));
-        assert_eq!(chord.len(), Tones::MOST);
+        let sounded = chord.map(|tone| tone.pitched(MidiNote::MIDDLE_C));
+        assert_eq!(sounded.len(), MOST_TONES);
+        assert!(sounded.iter().zip(chord.iter()).all(|(sounded, written)| {
+            sounded.pitch == MidiNote::MIDDLE_C && sounded.velocity == written.velocity
+        }));
+        assert_eq!(chord.len(), MOST_TONES);
 
         assert_eq!(chord.remove(0), Some(tone(1)));
         assert_eq!(chord.lead(), tone(3));

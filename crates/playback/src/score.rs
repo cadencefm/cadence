@@ -1,779 +1,648 @@
-//! Flat executable score (`ScoreWindow`) shared by real-time playback,
-//! offline WAV rendering, asset readiness, and arrangement projection.
+//! The compiled score: what sounds at each step, and the sound it is played with.
+//!
+//! A score is made through a [`Builder`], which refuses what could not be played, so a
+//! score that exists is whole: every event plays a rack that has an instrument, every
+//! lock is one that instrument takes, and every lane is as long as the score.
 
-use crate::mixer_state::MixerState;
-use anyhow::{ensure, Context, Result};
-use cadence_music::event::MAX_CHORD_TONES;
-use cadence_music::time::{EndRule, TimeSignature};
-use cadence_sound::control::{InstrumentParam, MAX_NOTE_CONTROLS};
-use cadence_sound::mixer::ValueMode;
-use cadence_sound::mixer::{
-    validate_mixer_automations, validate_rack_graph, CompiledMixerTarget, EffectDevice,
-    MixerParamTarget, OutParam, Rack, RackRef, RackRole, MAX_RACKS,
-};
-use cadence_sound::rack::{compile_zone_graph, CompiledZoneGraph, RackPatch};
+use crate::sound::{Slot, Sound};
+use cadence_dsp::math::sanitize_unit;
+use cadence_id::{LaneId, RackId};
+use cadence_music::note::{Offset, Tones};
+use cadence_music::tempo::{Bpm, MAX_SONG_STEPS};
+use cadence_music::time::EndRule;
+use cadence_notation::note::MidiNote;
+use cadence_sound::control::{Control, Undrivable, MAX_NOTE_CONTROLS};
+use std::collections::BTreeSet;
+use std::fmt;
 
-use cadence_music::tempo::MAX_BARS;
-use cadence_sound::control::ramp_normalized;
-use cadence_sound::rack::{FrameControls, FrameValue};
+/// The tones of an event as they sound: each pitch the note its key gave it.
+pub type Sounded = Tones<MidiNote>;
 
-/// Where a compiled event came from in the authored project, by identity.
-#[derive(Clone, Debug, PartialEq)]
-pub struct EventOrigin {
-    pub song_step: u32,
-    pub lane: u64,
-    pub placement: u64,
-    pub node: u64,
-    pub rack: u64,
-    pub pattern_time: i64,
-    pub local_exception: bool,
-}
-
-/// Transport step window covered by a live ring score.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LiveWindow {
-    /// First transport step represented in the ring (inclusive).
-    pub start: u64,
-    /// Exclusive upper bound (`start + ring_steps`).
-    pub end: u64,
-    /// Transport step where playback stops, when the song's end rule is Stop.
-    pub stop_at: Option<u64>,
-}
-
-impl LiveWindow {
-    pub fn contains(self, step: u64) -> bool {
-        step >= self.start && step < self.end
-    }
-
-    pub fn length(self) -> u64 {
-        self.end.saturating_sub(self.start).max(1)
-    }
-
-    pub fn slot(self, step: u64) -> usize {
-        (step % self.length()) as usize
-    }
-}
-
-/// One resolved chord tone attached to a `ScoreEvent`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ResolvedChordTone {
-    pub midi: u8,
-    pub velocity: f32,
-    pub gate: f32,
-}
-
-/// One per-hit normalized parameter lock attached to a `ScoreEvent`.
+/// A control of the rack an event plays, set for that event alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ParamLock {
-    pub target: InstrumentParam,
-    pub value: f32,
+pub struct Lock {
+    control: Control,
+    position: f32,
 }
 
-/// One compiled Sound Rack entry inside a [`ScoreWindow`] (`Voice`, `Bus`, or `Return`).
-///
-/// Maps 1:1 to a slot index in the runtime router (`0..MAX_RACKS`), holding both the
-/// authored `Rack` (voice patch, stereo effect chain, and terminal `OutStrip`) and the
-/// pre-compiled flat zone DAGs for `Voice` Racks with zero duplication.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ScoreRack {
-    pub rack: Rack,
-    /// Pre-compiled flat topological DAGs aligned 1:1 with `the voice patch’s zones` (empty for Bus/Return).
-    pub compiled_zones: Vec<CompiledZoneGraph>,
-}
-
-impl ScoreRack {
-    pub fn new(rack: Rack) -> Self {
+impl Lock {
+    /// A control at a position from 0 to 1. One outside is brought to the nearest end,
+    /// and one that is not a number to 0.
+    pub fn new(control: Control, position: f32) -> Self {
         Self {
-            rack,
-            compiled_zones: Vec::new(),
+            control,
+            position: sanitize_unit(position),
         }
     }
 
-    #[inline]
-    pub const fn id(&self) -> u64 {
-        self.rack.id
+    pub const fn control(&self) -> Control {
+        self.control
     }
 
-    #[inline]
-    pub fn name(&self) -> &str {
-        &self.rack.name
-    }
-
-    #[inline]
-    pub const fn role(&self) -> RackRole {
-        self.rack.role()
-    }
-
-    #[inline]
-    pub fn voice(&self) -> Option<&RackPatch> {
-        self.rack.voice_patch()
-    }
-
-    #[inline]
-    pub fn voice_mut(&mut self) -> Option<&mut RackPatch> {
-        self.rack.voice_patch_mut()
-    }
-
-    /// Re-compile all `the voice patch’s zones` into flat [`CompiledZoneGraph`] programs.
-    /// Must be called after any static macro mutation so `CompiledCable.amount` matches `rack`.
-    pub fn compile_zones(&mut self) -> Result<()> {
-        self.compiled_zones.clear();
-        let Some(voice) = self.rack.voice_patch() else {
-            return Ok(());
-        };
-        self.compiled_zones.reserve(voice.zones().len());
-        for zone in voice.zones() {
-            self.compiled_zones.push(compile_zone_graph(zone)?);
-        }
-        Ok(())
-    }
-
-    /// Look up the compiled DAG for stable `zone_id`.
-    #[inline]
-    pub fn compiled_zone(&self, zone_id: u16) -> Option<&CompiledZoneGraph> {
-        self.compiled_zones.iter().find(|g| g.zone_id == zone_id)
-    }
-
-    /// True if any zone inside this Rack contains a `Sampler` module.
-    pub fn has_samplers(&self) -> bool {
-        self.rack.voice_patch().is_some_and(RackPatch::has_samplers)
+    pub const fn position(&self) -> f32 {
+        self.position
     }
 }
 
-/// One scheduled note hit (possibly polyphonic chord + per-hit parameter locks)
-/// at fractional offset `offset ∈ [0.0, 1.0)` inside a 16th-note step.
+/// Something sounding on a rack at a step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Event {
+    rack: Slot,
+    lane: Option<LaneId>,
+    offset: Offset,
+    tones: Sounded,
+    /// Where its locks start among the score's, and how many they are.
+    locks: (u32, u16),
+}
+
+impl Event {
+    /// The rack that plays it, as a slot of the score's sound.
+    pub const fn rack(&self) -> Slot {
+        self.rack
+    }
+
+    /// The lane it was written on, when it comes from one.
+    pub const fn lane(&self) -> Option<LaneId> {
+        self.lane
+    }
+
+    /// Where in its step it starts.
+    pub const fn offset(&self) -> Offset {
+        self.offset
+    }
+
+    pub const fn tones(&self) -> &Sounded {
+        &self.tones
+    }
+}
+
+/// What stretch of the transport a score covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Span {
+    /// A whole song from its first step, and what happens at its end.
+    Song { end: EndRule },
+    /// A window that slides along with a live transport: the score's steps from
+    /// transport step `from`, each held in the slot its transport step falls on when
+    /// counted round the window. `stop_at` is the transport step playback stops at,
+    /// when what is playing ends by stopping.
+    Live { from: u64, stop_at: Option<u64> },
+}
+
+/// How fast a score plays: one tempo, or a tempo for each step.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ScoreEvent {
-    /// Dense index into [`ScoreWindow::racks`] (always targeting a `RackRole::Voice` Rack).
-    pub rack_idx: u8,
-    pub lane_id: Option<u64>,
-    /// Fractional position inside the 16th-note step (`0.0 <= offset < 1.0`).
-    pub offset: f32,
-    pub midi: u8,
-    pub velocity: f32,
-    pub gate: f32,
-    pub chord: [ResolvedChordTone; MAX_CHORD_TONES],
-    pub chord_len: u8,
-    pub lock_start: u32,
-    pub lock_len: u16,
+pub struct Tempo {
+    base: Bpm,
+    /// Empty when every step is at `base`.
+    steps: Vec<Bpm>,
 }
 
-impl ScoreEvent {
-    pub fn chord_tones(&self) -> &[ResolvedChordTone] {
-        let len = usize::from(self.chord_len).min(self.chord.len());
-        &self.chord[..len]
-    }
-}
-
-/// One modulation lane targeting a Voice Rack parameter.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ModLane<T = f32> {
-    /// Dense index into [`ScoreWindow::racks`] (always targeting a Voice Rack).
-    pub rack_idx: u8,
-    pub target: InstrumentParam,
-    pub mode: ValueMode,
-    pub values: Vec<T>,
-}
-
-impl<T: Copy> ModLane<T> {
-    #[inline]
-    fn sample(&self, pos: f64, ramp: impl FnOnce(T, T, f32) -> T) -> Option<T> {
-        let len = self.values.len();
-        if len == 0 || !pos.is_finite() {
-            return self.values.first().copied();
-        }
-        let wrapped = pos.rem_euclid(len as f64);
-        let cur = (wrapped.floor() as usize) % len;
-        let first = self.values[cur];
-        if self.mode == ValueMode::Hold || len == 1 {
-            return Some(first);
-        }
-        let frac = ((wrapped - wrapped.floor()) as f32).clamp(0.0, 1.0);
-        Some(ramp(first, self.values[(cur + 1) % len], frac))
-    }
-}
-
-impl ModLane {
-    /// Evaluate a normalized control at a fractional step position.
-    #[inline]
-    pub fn evaluate(&self, pos: f64) -> f32 {
-        cadence_dsp::math::sanitize_unit(self.sample(pos, ramp_normalized).unwrap_or_default())
-    }
-}
-
-impl ModLane<FrameValue> {
-    #[inline]
-    pub fn trigger_value(&self, pos: f64) -> FrameValue {
-        self.sample(pos, FrameValue::interpolate)
-            .unwrap_or_default()
-    }
-
-    pub fn sampler(&self) -> Option<(u8, u16, u16)> {
-        match self.target {
-            InstrumentParam::Module {
-                zone,
-                module,
-                param,
-            } if param.is_frame_based() => Some((self.rack_idx, zone, module)),
-            _ => None,
+impl Tempo {
+    pub const fn steady(base: Bpm) -> Self {
+        Self {
+            base,
+            steps: Vec::new(),
         }
     }
-}
 
-/// Flat executable score for a finite song or live sliding ring.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ScoreWindow {
-    pub title: String,
-    pub bpm: f64,
-    pub time_signature: TimeSignature,
-    pub root_midi: u8,
-    pub scale: Vec<i8>,
-    pub bars: usize,
-    pub end_rule: EndRule,
-    pub live_window: Option<LiveWindow>,
-    /// All compiled user Sound Racks (`Voice`, `Bus`, `Return`), indexed 1:1 by router slot.
-    pub racks: Vec<ScoreRack>,
-    /// Singular terminal Master Sound Rack.
-    pub master: Rack,
-    /// Compiled runtime mixer state (automations, ducks, live flags, filter grooves).
-    pub mixer: MixerState,
-    /// Flat per-step events sorted by `(step_slot, offset, rack_idx)`.
-    pub events: Vec<ScoreEvent>,
-    /// `(start, end)` bounds into `events` for each step slot `0..timeline_steps`.
-    pub step_ranges: Vec<(u32, u32)>,
-    /// Per-step effective tempo in BPM aligned 1:1 with `step_ranges`; empty means constant `self.bpm`.
-    pub step_bpm: Vec<f64>,
-    /// Flat per-event parameter locks referenced by `ScoreEvent::{lock_start, lock_len}`.
-    pub locks: Vec<ParamLock>,
-    /// Active continuous/step voice modulations (Value Rule: unmodulated params absent).
-    pub mod_lanes: Vec<ModLane>,
-    /// Grouped by rack, zone and sampler. Read at note-on only.
-    pub frame_lanes: Vec<ModLane<FrameValue>>,
-    /// Sorted unique Voice Rack IDs that emit at least one event in this window.
-    pub required_rack_ids: Vec<u64>,
-    /// Provenance records linking emitted events back to source lanes, placements, and nodes.
-    pub provenance: Vec<EventOrigin>,
-}
-
-impl ScoreWindow {
-    /// Yield only samplers on the triggered zone, with both bounds resolved together.
-    pub fn sampler_controls(
-        &self,
-        rack: u8,
-        zone: u16,
-        pos: f64,
-    ) -> impl Iterator<Item = (u16, FrameControls)> + '_ {
-        let lanes = &self.frame_lanes;
-        let start = lanes.partition_point(|l| l.sampler() < Some((rack, zone, 0)));
-        lanes[start..]
-            .chunk_by(|a, b| a.sampler() == b.sampler())
-            .map_while(move |group| {
-                let (r, z, module) = group.first()?.sampler()?;
-                if (r, z) != (rack, zone) {
-                    return None;
-                }
-                let controls = group
-                    .iter()
-                    .filter_map(|lane| {
-                        let InstrumentParam::Module { param, .. } = lane.target else {
-                            return None;
-                        };
-                        Some((param, lane.trigger_value(pos)))
-                    })
-                    .collect();
-                Some((module, controls))
-            })
-    }
-
-    pub fn bars(&self) -> usize {
-        self.bars.max(1)
-    }
-
-    pub fn arrangement_steps(&self) -> usize {
-        if self.step_ranges.is_empty() {
-            self.bars() * self.time_signature.steps_per_bar()
+    /// The song's own tempo with the tempo of each step. Steps that all keep the
+    /// song's tempo are a steady tempo, so that a new one takes hold at once.
+    pub fn stepped(base: Bpm, steps: Vec<Bpm>) -> Self {
+        let near = |step: &Bpm| (step.as_f64() - base.as_f64()).abs() < 1e-9;
+        if steps.iter().all(near) {
+            Self::steady(base)
         } else {
-            self.step_ranges.len()
+            Self { base, steps }
         }
     }
 
-    pub fn step_seconds(&self) -> f64 {
-        cadence_dsp::math::step_seconds_at_bpm(self.bpm)
+    /// The song's own tempo.
+    pub const fn base(&self) -> Bpm {
+        self.base
     }
 
-    /// Effective tempo in BPM at `step_slot` (`self.step_bpm` when present, otherwise `self.bpm`).
-    #[inline]
-    pub fn bpm_at(&self, step_slot: usize) -> f64 {
-        self.step_bpm.get(step_slot).copied().unwrap_or(self.bpm)
+    /// The tempo of a step, by its slot in the score.
+    pub fn at(&self, slot: usize) -> Bpm {
+        self.steps.get(slot).copied().unwrap_or(self.base)
     }
 
-    pub fn rack_index(&self, id: u64) -> Option<usize> {
-        self.racks.iter().position(|r| r.rack.id == id)
+    pub fn is_steady(&self) -> bool {
+        self.steps.is_empty()
     }
+}
 
-    pub fn rack(&self, id: u64) -> Option<&Rack> {
-        self.racks.iter().find(|r| r.rack.id == id).map(|r| &r.rack)
-    }
+/// Why a score is not made, or does not take an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// A score has at least one step and no more than a song may.
+    Steps,
+    /// The tempo is written for a different number of steps.
+    Tempo,
+    /// The sound is written for a different number of steps.
+    Sound { score: usize, sound: usize },
+    /// No such step.
+    PastEnd { step: usize },
+    /// The sound has no such rack.
+    NoRack(RackId),
+    /// The rack has no instrument to play it.
+    Silent(RackId),
+    /// The rack's instrument does not take a lock on that control.
+    Lock(Undrivable),
+    /// One control is locked twice by one event.
+    LockedTwice,
+    /// An event has more locks than a voice holds.
+    TooManyLocks,
+    /// More events or locks than a score addresses.
+    TooMuch,
+    /// The racks are not the ones the score was made with, in their places.
+    OtherRacks,
+}
 
-    pub fn rack_mut(&mut self, id: u64) -> Option<&mut Rack> {
-        self.racks
-            .iter_mut()
-            .find(|r| r.rack.id == id)
-            .map(|r| &mut r.rack)
-    }
-
-    pub fn rack_ref(&self, rack: RackRef) -> Option<&Rack> {
-        match rack {
-            RackRef::Master => Some(&self.master),
-            RackRef::Rack(id) => self.rack(id),
-        }
-    }
-
-    pub fn rack_ref_mut(&mut self, rack: RackRef) -> Option<&mut Rack> {
-        match rack {
-            RackRef::Master => Some(&mut self.master),
-            RackRef::Rack(id) => self.rack_mut(id),
-        }
-    }
-
-    pub fn rack_name(&self, rack: RackRef) -> Option<&str> {
-        match rack {
-            RackRef::Master => Some(self.master.name.as_str()),
-            RackRef::Rack(id) => self.rack(id).map(|r| r.name.as_str()),
-        }
-    }
-
-    /// Iterate over every chain effect device across all user Racks and Master.
-    pub fn all_effects(&self) -> impl Iterator<Item = &EffectDevice> {
-        self.racks
-            .iter()
-            .flat_map(|r| r.rack.chain.iter())
-            .chain(self.master.chain.iter())
-    }
-
-    /// Map an absolute transport step to its slot in `step_ranges` (`0..timeline_steps`).
-    #[inline]
-    pub fn step_slot(&self, abs_step: u64) -> Option<usize> {
-        let len = self.step_ranges.len();
-        if len == 0 {
-            return None;
-        }
-        if let Some(window) = self.live_window {
-            if !window.contains(abs_step) {
-                return None;
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Steps => write!(f, "a score has from 1 to {MAX_SONG_STEPS} steps"),
+            Self::Tempo => f.write_str("the tempo is written for a different number of steps"),
+            Self::Sound { score, sound } => {
+                write!(f, "the score has {score} steps and its sound {sound}")
             }
-            Some(window.slot(abs_step).min(len - 1))
-        } else {
-            if matches!(self.end_rule, EndRule::Continue | EndRule::Stop) && abs_step >= len as u64
+            Self::PastEnd { step } => write!(f, "the score has no step {step}"),
+            Self::NoRack(rack) => write!(f, "the sound has no rack {rack}"),
+            Self::Silent(rack) => write!(f, "rack {rack} has no instrument"),
+            Self::Lock(why) => write!(f, "the instrument takes no lock there: {why}"),
+            Self::LockedTwice => f.write_str("one control is locked twice by one event"),
+            Self::TooManyLocks => {
+                write!(f, "an event has at most {MAX_NOTE_CONTROLS} locks")
+            }
+            Self::TooMuch => f.write_str("more events or locks than a score addresses"),
+            Self::OtherRacks => f.write_str("the racks are not the ones the score was made with"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+fn fitted(steps: usize, tempo: &Tempo, sound: &Sound) -> Result<(), Refused> {
+    if !(1..=MAX_SONG_STEPS).contains(&steps) {
+        return Err(Refused::Steps);
+    }
+    if !tempo.is_steady() && tempo.steps.len() != steps {
+        return Err(Refused::Tempo);
+    }
+    if sound.steps() != steps {
+        return Err(Refused::Sound {
+            score: steps,
+            sound: sound.steps(),
+        });
+    }
+    Ok(())
+}
+
+/// What sounds at each step, and the sound it is played with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Score {
+    span: Span,
+    tempo: Tempo,
+    /// For each step, where its events start and end among `events`.
+    steps: Vec<(u32, u32)>,
+    /// Step by step. Within a step in the order they start, then by rack, then in the
+    /// order of their lanes.
+    events: Vec<Event>,
+    locks: Vec<Lock>,
+    /// The racks that play at least one event, in the order of their identities.
+    sounding: Vec<RackId>,
+    sound: Sound,
+}
+
+impl Score {
+    pub const fn span(&self) -> Span {
+        self.span
+    }
+
+    pub const fn tempo(&self) -> &Tempo {
+        &self.tempo
+    }
+
+    pub const fn sound(&self) -> &Sound {
+        &self.sound
+    }
+
+    /// How many steps it holds.
+    pub fn steps(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// The slot that holds a transport step, when the score covers it. A song that
+    /// loops covers every step; one that ends covers none past its end.
+    pub fn slot(&self, transport: u64) -> Option<usize> {
+        let steps = self.steps.len() as u64;
+        let covered = match self.span {
+            Span::Live { from, .. } => (from..from.saturating_add(steps)).contains(&transport),
+            Span::Song { end } => end == EndRule::Loop || transport < steps,
+        };
+        covered.then_some((transport % steps) as usize)
+    }
+
+    /// The events of a slot, in the order they sound.
+    pub fn events_in(&self, slot: usize) -> &[Event] {
+        let Some(&(start, end)) = self.steps.get(slot) else {
+            return &[];
+        };
+        &self.events[start as usize..end as usize]
+    }
+
+    /// The events of a transport step, in the order they sound.
+    pub fn events_at(&self, transport: u64) -> &[Event] {
+        self.slot(transport)
+            .map_or(&[], |slot| self.events_in(slot))
+    }
+
+    /// The locks of one of this score's events.
+    pub fn locks(&self, event: &Event) -> &[Lock] {
+        let (start, count) = event.locks;
+        let start = start as usize;
+        self.locks
+            .get(start..start + usize::from(count))
+            .unwrap_or(&[])
+    }
+
+    /// The racks that play at least one event, in the order of their identities.
+    pub fn sounding(&self) -> &[RackId] {
+        &self.sounding
+    }
+
+    /// The same events played with another sound and at another tempo. The sound has
+    /// the racks this score was made with, in their places, and its instruments take
+    /// every lock.
+    pub fn played_with(&self, tempo: Tempo, sound: Sound) -> Result<Self, Refused> {
+        fitted(self.steps(), &tempo, &sound)?;
+        let ids = |sound: &Sound| {
+            let racks = sound.mixer().racks().iter();
+            racks.map(|rack| rack.id()).collect::<Vec<_>>()
+        };
+        if ids(&sound) != ids(&self.sound) {
+            return Err(Refused::OtherRacks);
+        }
+        for event in &self.events {
+            let rack = sound.rack(event.rack).ok_or(Refused::OtherRacks)?;
+            if rack.instrument().is_none() {
+                return Err(Refused::Silent(rack.id()));
+            }
+            for lock in self.locks(event) {
+                rack.drivable(lock.control).map_err(Refused::Lock)?;
+            }
+        }
+        Ok(Self {
+            tempo,
+            sound,
+            ..self.clone()
+        })
+    }
+}
+
+/// Makes a score, event by event.
+#[derive(Clone, Debug)]
+pub struct Builder {
+    span: Span,
+    tempo: Tempo,
+    sound: Sound,
+    /// The lanes of the song, in its order.
+    lanes: Vec<LaneId>,
+    /// The events of each step, each with where its lane lies among the lanes.
+    steps: Vec<Vec<(usize, Event)>>,
+    locks: Vec<Lock>,
+    sounding: BTreeSet<RackId>,
+}
+
+impl Builder {
+    /// A score of so many steps with nothing sounding yet. `lanes` are the song's, in
+    /// its order: events that reach one rack at the same instant sound in that order,
+    /// and those of no lane after them.
+    pub fn new(
+        span: Span,
+        steps: usize,
+        tempo: Tempo,
+        sound: Sound,
+        lanes: impl IntoIterator<Item = LaneId>,
+    ) -> Result<Self, Refused> {
+        fitted(steps, &tempo, &sound)?;
+        Ok(Self {
+            span,
+            tempo,
+            sound,
+            lanes: lanes.into_iter().collect(),
+            steps: vec![Vec::new(); steps],
+            locks: Vec::new(),
+            sounding: BTreeSet::new(),
+        })
+    }
+
+    /// The sound the score is played with.
+    pub const fn sound(&self) -> &Sound {
+        &self.sound
+    }
+
+    /// How many steps the score has.
+    pub fn steps(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// Sounds these tones on a rack at a slot of the score, with these controls of the
+    /// rack locked for them.
+    pub fn play(
+        &mut self,
+        slot: usize,
+        rack: RackId,
+        lane: Option<LaneId>,
+        offset: Offset,
+        tones: Sounded,
+        locks: &[Lock],
+    ) -> Result<(), Refused> {
+        if slot >= self.steps.len() {
+            return Err(Refused::PastEnd { step: slot });
+        }
+        let at = self.sound.slot_of(rack).ok_or(Refused::NoRack(rack))?;
+        let held = self.sound.rack(at).ok_or(Refused::NoRack(rack))?;
+        if held.instrument().is_none() {
+            return Err(Refused::Silent(rack));
+        }
+        if locks.len() > MAX_NOTE_CONTROLS {
+            return Err(Refused::TooManyLocks);
+        }
+        for (index, lock) in locks.iter().enumerate() {
+            held.drivable(lock.control).map_err(Refused::Lock)?;
+            if locks[..index]
+                .iter()
+                .any(|other| other.control == lock.control)
             {
-                return None;
+                return Err(Refused::LockedTwice);
             }
-            Some((abs_step % len as u64) as usize)
         }
-    }
-
-    /// Zero-allocation slice of all events (including sub-step events) firing during `abs_step`.
-    #[inline]
-    pub fn step_events(&self, abs_step: u64) -> &[ScoreEvent] {
-        let Some(slot) = self.step_slot(abs_step) else {
-            return &[];
+        let start = u32::try_from(self.locks.len()).map_err(|_| Refused::TooMuch)?;
+        let order = |held: &LaneId| Some(*held) == lane;
+        let order = self.lanes.iter().position(order).unwrap_or(usize::MAX);
+        let event = Event {
+            rack: at,
+            lane,
+            offset,
+            tones,
+            // No more than `MAX_NOTE_CONTROLS`.
+            locks: (start, locks.len() as u16),
         };
-        let Some(&(start, end)) = self.step_ranges.get(slot) else {
-            return &[];
-        };
-        self.events.get(start as usize..end as usize).unwrap_or(&[])
-    }
-
-    /// First event emitted by Rack slot `rack_idx` at `abs_step`, if any.
-    #[inline]
-    pub fn event_for(&self, rack_idx: usize, abs_step: u64) -> Option<&ScoreEvent> {
-        self.step_events(abs_step)
-            .iter()
-            .find(|ev| usize::from(ev.rack_idx) == rack_idx)
-    }
-
-    /// Zero-allocation slice of per-hit parameter locks for `event`.
-    #[inline]
-    pub fn event_locks(&self, event: &ScoreEvent) -> &[ParamLock] {
-        let start = event.lock_start as usize;
-        let Some(end) = start.checked_add(usize::from(event.lock_len)) else {
-            return &[];
-        };
-        self.locks.get(start..end).unwrap_or(&[])
-    }
-
-    /// Find an effect device on any Rack or Master by its stable ID.
-    pub fn find_device(&self, id: u64) -> Option<(RackRef, &EffectDevice)> {
-        for r in &self.racks {
-            if let Some(dev) = r.rack.chain.iter().find(|d| d.id == id) {
-                return Some((RackRef::Rack(r.rack.id), dev));
-            }
-        }
-        if let Some(dev) = self.master.chain.iter().find(|d| d.id == id) {
-            return Some((RackRef::Master, dev));
-        }
-        None
-    }
-
-    pub fn read_mixer_param(&self, target: impl Into<CompiledMixerTarget>) -> Option<f32> {
-        match target.into() {
-            CompiledMixerTarget::Param(MixerParamTarget::Out { rack, param }) => {
-                let out = self.rack_ref(rack)?.out();
-                Some(match param {
-                    OutParam::Gain => param.normalize(out.gain()),
-                    OutParam::Pan => param.normalize(out.pan()),
-                })
-            }
-            CompiledMixerTarget::OutGainScale { rack } => self.rack_ref(rack).map(|_| 1.0),
-            CompiledMixerTarget::Param(MixerParamTarget::Send { rack, target }) => {
-                let out = match rack {
-                    RackRef::Rack(id) => self.rack(id)?.out(),
-                    RackRef::Master => return None,
-                };
-                Some(out.send_amount(target).unwrap_or(0.0))
-            }
-            CompiledMixerTarget::Param(MixerParamTarget::Device { device_id, param }) => {
-                self.find_device(device_id)?.1.read_normalized(param)
-            }
-            CompiledMixerTarget::Param(MixerParamTarget::RackMod {
-                rack,
-                modulator,
-                param,
-            }) => self
-                .rack_ref(rack)?
-                .modulator(modulator)?
-                .kind
-                .read_normalized(param),
-            CompiledMixerTarget::Param(MixerParamTarget::RackModLink { rack, link }) => {
-                Some(cadence_sound::mixer::RackModLink::normalize_amount(
-                    self.rack_ref(rack)?.mod_link(link)?.amount(),
-                ))
-            }
-        }
-    }
-
-    /// Resolve a mixer parameter at `song_step`, applying mixer automation if present.
-    pub fn resolve_mixer_param(
-        &self,
-        target: impl Into<CompiledMixerTarget>,
-        song_step: f64,
-    ) -> f32 {
-        let target = target.into();
-        let base = self.read_mixer_param(target).unwrap_or(0.0);
-        self.mixer
-            .automations
-            .iter()
-            .find(|lane| lane.target == target)
-            .map_or(base, |lane| {
-                cadence_sound::mixer::resolve_automation(
-                    lane,
-                    song_step,
-                    self.arrangement_steps() as u32,
-                )
-            })
-    }
-
-    /// Whether a specific mixer parameter has an active automation lane (Value Rule guard).
-    pub fn has_mixer_automation(&self, target: impl Into<CompiledMixerTarget>) -> bool {
-        let target = target.into();
-        self.mixer
-            .automations
-            .iter()
-            .any(|lane| lane.target == target)
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        cadence_music::tempo::Bpm::new(self.bpm)?;
-        ensure!(
-            (1..=MAX_BARS).contains(&self.bars),
-            "Score bars must be 1..={MAX_BARS}"
-        );
-        ensure!(
-            self.racks.len() <= MAX_RACKS,
-            "At most {MAX_RACKS} racks are supported"
-        );
-        let rack_refs: Vec<&Rack> = self.racks.iter().map(|r| &r.rack).collect();
-        validate_rack_graph(&self.master, &rack_refs, &self.mixer.ducks)?;
-        validate_mixer_automations(
-            &self.master,
-            &rack_refs,
-            &self.mixer.automations,
-            self.arrangement_steps() as u32,
-        )?;
-        for sr in &self.racks {
-            if let Some(voice) = sr.rack.voice_patch() {
-                ensure!(
-                    sr.compiled_zones.len() == voice.zones().len(),
-                    "Score rack '{}' compiled zone graph count mismatch",
-                    sr.rack.name
-                );
-                for (zone, graph) in voice.zones().iter().zip(&sr.compiled_zones) {
-                    ensure!(
-                        graph.zone_id == zone.id(),
-                        "Score rack '{}' compiled zone ID {} does not match zone {}",
-                        sr.rack.name,
-                        graph.zone_id,
-                        zone.id()
-                    );
-                    let op_count = graph.ops.len();
-                    ensure!(
-                        op_count == zone.modules().len()
-                            && graph.column_layout.len() == op_count
-                            && usize::from(graph.out_slot) < op_count,
-                        "Score rack '{}' zone '{}' has invalid compiled op bounds",
-                        sr.rack.name,
-                        zone.name()
-                    );
-                    for op in &graph.ops {
-                        ensure!(
-                            usize::from(op.module_index) < zone.modules().len(),
-                            "Score rack '{}' zone '{}' op module_index out of bounds",
-                            sr.rack.name,
-                            zone.name()
-                        );
-                        let cable_end = usize::from(op.in_cable_start)
-                            .checked_add(usize::from(op.in_cable_len));
-                        ensure!(
-                            cable_end.is_some_and(|e| e <= graph.cables.len()),
-                            "Score rack '{}' zone '{}' op cable slice out of bounds",
-                            sr.rack.name,
-                            zone.name()
-                        );
-                    }
-                    for cable in &graph.cables {
-                        ensure!(
-                            usize::from(cable.from_slot) < op_count
-                                && usize::from(cable.to_slot) < op_count
-                                && cable.amount.is_finite(),
-                            "Score rack '{}' zone '{}' compiled cable out of bounds",
-                            sr.rack.name,
-                            zone.name()
-                        );
-                    }
-                    for &slot in graph
-                        .lifetime_envs
-                        .iter()
-                        .chain(graph.env_gated_vcas.iter())
-                        .chain(graph.post_gate_tail_slots.iter())
-                        .chain(graph.sampler_slots.iter())
-                    {
-                        ensure!(
-                            usize::from(slot) < op_count,
-                            "Score rack '{}' zone '{}' compiled slot index out of bounds",
-                            sr.rack.name,
-                            zone.name()
-                        );
-                    }
-                }
-            } else {
-                ensure!(
-                    sr.compiled_zones.is_empty(),
-                    "Non-voice rack '{}' must have empty compiled_zones",
-                    sr.rack.name
-                );
-            }
-        }
-        self.time_signature.validate()?;
-        ensure!(
-            !self.step_ranges.is_empty()
-                && self.step_ranges.len() <= cadence_music::tempo::MAX_SONG_STEPS,
-            "Score step_ranges length {} out of bounds",
-            self.step_ranges.len()
-        );
-        for &(start, end) in &self.step_ranges {
-            ensure!(
-                start <= end && (end as usize) <= self.events.len(),
-                "Score step_ranges entry ({start}, {end}) exceeds events length {}",
-                self.events.len()
-            );
-        }
-        ensure!(
-            self.step_bpm.is_empty() || self.step_bpm.len() == self.step_ranges.len(),
-            "Score step_bpm length must be empty or match step_ranges"
-        );
-        for &bpm in &self.step_bpm {
-            cadence_music::tempo::Bpm::new(bpm).context("Invalid per-step tempo")?;
-        }
-        for ev in &self.events {
-            let rack = self.racks.get(usize::from(ev.rack_idx)).with_context(|| {
-                format!(
-                    "Score event rack_idx {} out of bounds ({} racks)",
-                    ev.rack_idx,
-                    self.racks.len()
-                )
-            })?;
-            ensure!(
-                rack.rack.role() == RackRole::Voice,
-                "Score event rack_idx {} targets non-voice rack '{}'",
-                ev.rack_idx,
-                rack.rack.name
-            );
-            ensure!(
-                ev.offset.is_finite() && (0.0..1.0).contains(&ev.offset),
-                "Score event offset {} must be finite in [0.0, 1.0)",
-                ev.offset
-            );
-            ensure!(ev.midi <= 127, "Score event midi {} out of bounds", ev.midi);
-            cadence_music::event::Velocity::new(ev.velocity)
-                .with_context(|| format!("Score event velocity {} out of bounds", ev.velocity))?;
-            ensure!(
-                ev.gate.is_finite() && ev.gate > 0.0,
-                "Score event gate {} must be finite and > 0",
-                ev.gate
-            );
-            ensure!(
-                usize::from(ev.chord_len) <= ev.chord.len(),
-                "Score event chord_len {} exceeds max {}",
-                ev.chord_len,
-                ev.chord.len()
-            );
-            for tone in &ev.chord[..usize::from(ev.chord_len)] {
-                ensure!(
-                    tone.midi <= 127
-                        && cadence_music::event::Velocity::new(tone.velocity).is_ok()
-                        && tone.gate.is_finite()
-                        && tone.gate > 0.0,
-                    "Score event chord tone out of bounds"
-                );
-            }
-            ensure!(
-                usize::from(ev.lock_len) <= MAX_NOTE_CONTROLS,
-                "Score event has {} per-note controls, exceeding the maximum of {MAX_NOTE_CONTROLS}",
-                ev.lock_len
-            );
-            let lock_end = (ev.lock_start as usize).checked_add(usize::from(ev.lock_len));
-            ensure!(
-                lock_end.is_some_and(|e| e <= self.locks.len()),
-                "Score event lock range ({}, +{}) exceeds locks length {}",
-                ev.lock_start,
-                ev.lock_len,
-                self.locks.len()
-            );
-        }
-        for lock in &self.locks {
-            ensure!(
-                lock.value.is_finite() && (0.0..=1.0).contains(&lock.value),
-                "Score param lock value {} must be finite in [0.0, 1.0]",
-                lock.value
-            );
-        }
-        let mut previous = None;
-        for lane in &self.frame_lanes {
-            let key = lane
-                .sampler()
-                .context("Frame automation requires a sampler marker")?;
-            ensure!(
-                previous.is_none_or(|prev| prev <= key),
-                "Sampler lanes must be grouped by module"
-            );
-            previous = Some(key);
-            let rack = self
-                .racks
-                .get(usize::from(lane.rack_idx))
-                .context("Sampler lane rack missing")?;
-            rack.rack.validate_voice_param(lane.target)?;
-            ensure!(
-                !lane.values.is_empty()
-                    && lane.values.iter().all(
-                        |v| !matches!(v, FrameValue::Normalized(n) if !(0.0..=1.0).contains(n))
-                    ),
-                "Invalid sampler automation"
-            );
-        }
-        for lane in &self.mod_lanes {
-            ensure!(
-                !lane.target.is_frame_based(),
-                "Sampler markers require frame automation"
-            );
-            let rack = self
-                .racks
-                .get(usize::from(lane.rack_idx))
-                .with_context(|| {
-                    format!(
-                        "Score mod_lane rack_idx {} out of bounds ({} racks)",
-                        lane.rack_idx,
-                        self.racks.len()
-                    )
-                })?;
-            ensure!(
-                rack.rack.role() == RackRole::Voice,
-                "Score mod_lane rack_idx {} targets non-voice rack '{}'",
-                lane.rack_idx,
-                rack.rack.name
-            );
-            ensure!(
-                !lane.values.is_empty(),
-                "Score mod_lane values must not be empty"
-            );
-            ensure!(
-                lane.values
-                    .iter()
-                    .all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
-                "Score mod_lane values must be finite in [0.0, 1.0]"
-            );
-        }
+        self.locks.extend_from_slice(locks);
+        self.steps[slot].push((order, event));
+        self.sounding.insert(rack);
         Ok(())
     }
 
-    /// Fast sound-only patch update: updates BPM, compiled Racks, Master, and runtime mixer
-    /// state while reusing all evaluated events, locks, modulations, and provenance.
-    pub fn with_sound_updates(
-        &self,
-        bpm: f64,
-        racks: Vec<ScoreRack>,
-        master: Rack,
-        mixer: MixerState,
-    ) -> Self {
-        let mut next = self.clone();
-        next.bpm = bpm;
-        next.racks = racks;
-        next.master = master;
-        next.mixer = mixer;
-        next
+    /// The score.
+    pub fn finish(self) -> Result<Score, Refused> {
+        let mut events = Vec::new();
+        let mut steps = Vec::with_capacity(self.steps.len());
+        for mut step in self.steps {
+            step.sort_by(|(lane_a, a), (lane_b, b)| {
+                let (a_starts, b_starts) = (a.offset.get(), b.offset.get());
+                let starts = a_starts.total_cmp(&b_starts);
+                starts.then(a.rack.cmp(&b.rack)).then(lane_a.cmp(lane_b))
+            });
+            let start = u32::try_from(events.len()).map_err(|_| Refused::TooMuch)?;
+            events.extend(step.into_iter().map(|(_, event)| event));
+            let end = u32::try_from(events.len()).map_err(|_| Refused::TooMuch)?;
+            steps.push((start, end));
+        }
+        Ok(Score {
+            span: self.span,
+            tempo: self.tempo,
+            steps,
+            events,
+            locks: self.locks,
+            sounding: self.sounding.into_iter().collect(),
+            sound: self.sound,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cadence_id::id;
+    use cadence_music::note::{NoteGate, Tone, Velocity};
+    use cadence_sound::control::InstrumentParam;
+    use cadence_sound::instrument::{Instrument, RackParam, ZoneParam};
+    use cadence_sound::mixer::{LiveFlags, Mixer, MixerName, Rack, Strip};
+    use std::sync::Arc;
+
+    const LEAD: RackId = id!(RackId(1));
+    const ROOM: RackId = id!(RackId(2));
+    const BASS: RackId = id!(RackId(3));
+    const NOWHERE: RackId = id!(RackId(99));
+    const FIRST: LaneId = id!(LaneId(1));
+    const SECOND: LaneId = id!(LaneId(2));
+
+    /// Two synths with an empty rack between them.
+    fn sound(steps: usize) -> Sound {
+        let named = |text| MixerName::new(text).unwrap();
+        let racks = vec![
+            Rack::playing(LEAD, named("Lead"), Instrument::default()),
+            Rack::empty(ROOM, named("Room")),
+            Rack::playing(BASS, named("Bass"), Instrument::default()),
+        ];
+        let mixer = Mixer::new(Strip::master(), racks, Vec::new()).unwrap();
+        Sound::new(mixer, LiveFlags::default(), Arc::from([]), steps)
+    }
+
+    fn tempo() -> Tempo {
+        Tempo::steady(Bpm::new(120.0).unwrap())
+    }
+
+    fn looping(steps: usize) -> Builder {
+        let span = Span::Song { end: EndRule::Loop };
+        Builder::new(span, steps, tempo(), sound(steps), [FIRST, SECOND]).unwrap()
+    }
+
+    fn note(number: i32) -> Sounded {
+        Tones::one(Tone {
+            pitch: MidiNote::nearest(number),
+            velocity: Velocity::DEFAULT,
+            gate: NoteGate::DEFAULT,
+        })
+    }
+
+    fn gain(position: f32) -> Lock {
+        let gain = InstrumentParam::Rack {
+            param: RackParam::Gain,
+        };
+        Lock::new(gain.into(), position)
+    }
 
     #[test]
-    fn score_window_validate_checks_mixer_topology() {
-        let mut score = ScoreWindow {
-            title: "Test".into(),
-            bpm: 120.0,
-            time_signature: TimeSignature::COMMON,
-            root_midi: 60,
-            scale: vec![0, 2, 4, 5, 7, 9, 11],
-            bars: 1,
-            end_rule: EndRule::Loop,
-            live_window: None,
-            racks: Vec::new(),
-            master: Rack::master(),
-            mixer: MixerState::default(),
-            events: Vec::new(),
-            step_ranges: vec![(0, 0); 16],
-            step_bpm: Vec::new(),
-            locks: Vec::new(),
-            mod_lanes: Vec::new(),
-            frame_lanes: Vec::new(),
-            required_rack_ids: Vec::new(),
-            provenance: Vec::new(),
+    fn events_sound_in_the_order_they_start_then_by_rack_then_by_lane() {
+        let mut score = looping(4);
+        let late = Offset::new(0.5).unwrap();
+        let mut play = |rack, lane, offset, number| {
+            score
+                .play(1, rack, lane, offset, note(number), &[])
+                .unwrap();
         };
-        score.validate().unwrap();
-        assert_eq!(score.bpm_at(0), 120.0);
+        play(BASS, Some(FIRST), Offset::START, 36);
+        play(LEAD, None, Offset::START, 60);
+        play(LEAD, Some(SECOND), Offset::START, 62);
+        play(LEAD, Some(FIRST), late, 67);
+        play(LEAD, Some(FIRST), Offset::START, 64);
+        let score = score.finish().unwrap();
+        let heard = |slot| {
+            let events = score.events_in(slot).iter();
+            events
+                .map(|event| event.tones().lead().pitch.get())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(heard(1), [64, 62, 60, 36, 67]);
+        assert_eq!(heard(0), []);
+        assert_eq!(heard(9), []);
+        let first = score.events_in(1)[0];
+        assert_eq!((first.lane(), first.offset()), (Some(FIRST), Offset::START));
+        assert_eq!(score.sound().rack(first.rack()).map(Rack::id), Some(LEAD));
+        assert_eq!(score.sounding(), [LEAD, BASS]);
+        assert_eq!(score.steps(), 4);
+    }
 
-        score.step_bpm = vec![124.0; 16];
-        score.step_bpm[8] = 128.0;
-        score.validate().unwrap();
-        assert_eq!(score.bpm_at(0), 124.0);
-        assert_eq!(score.bpm_at(8), 128.0);
-        assert_eq!(score.bpm_at(999), 120.0);
+    #[test]
+    fn an_event_plays_a_rack_with_an_instrument_at_a_step_of_the_score() {
+        let mut score = looping(4);
+        let mut play = |slot, rack| score.play(slot, rack, None, Offset::START, note(60), &[]);
+        assert_eq!(play(4, LEAD), Err(Refused::PastEnd { step: 4 }));
+        assert_eq!(play(0, NOWHERE), Err(Refused::NoRack(NOWHERE)));
+        assert_eq!(play(0, ROOM), Err(Refused::Silent(ROOM)));
+        assert_eq!(play(3, LEAD), Ok(()));
+    }
 
-        score.step_bpm = vec![120.0; 4];
-        assert!(score.validate().is_err());
-        score.step_bpm.clear();
+    #[test]
+    fn an_event_locks_controls_its_instrument_takes_each_once() {
+        let mut score = looping(4);
+        let mut play = |locks: &[Lock]| score.play(0, LEAD, None, Offset::START, note(60), locks);
+        let zone = sound(4).mixer().instrument(LEAD).unwrap().zones()[0].0;
+        let structural = InstrumentParam::Zone {
+            zone,
+            param: ZoneParam::VoiceMode,
+        };
+        assert_eq!(
+            play(&[Lock::new(structural.into(), 0.0)]),
+            Err(Refused::Lock(Undrivable::Structural))
+        );
+        assert_eq!(play(&[gain(0.2), gain(0.4)]), Err(Refused::LockedTwice));
+        assert_eq!(
+            play(&[gain(0.5); MAX_NOTE_CONTROLS + 1]),
+            Err(Refused::TooManyLocks)
+        );
+        assert_eq!(play(&[]), Ok(()));
+        assert_eq!(play(&[gain(1.5)]), Ok(()));
+        let score = score.finish().unwrap();
+        let [bare, locked] = score.events_in(0) else {
+            panic!("two events were played");
+        };
+        assert_eq!(score.locks(bare), []);
+        assert_eq!(score.locks(locked), [gain(1.0)]);
+        assert_eq!(gain(f32::NAN).position(), 0.0);
+    }
 
-        assert!(score.master.set_out_gain(f32::NAN).is_err());
+    #[test]
+    fn a_score_covers_a_song_or_a_window_of_the_transport() {
+        let over = |span| {
+            let mut score = Builder::new(span, 4, tempo(), sound(4), []).unwrap();
+            let once = score.play(1, LEAD, None, Offset::START, note(60), &[]);
+            once.unwrap();
+            score.finish().unwrap()
+        };
+        let looping = over(Span::Song { end: EndRule::Loop });
+        assert_eq!((looping.slot(1), looping.slot(5)), (Some(1), Some(1)));
+        assert_eq!(looping.events_at(5).len(), 1);
+        for end in [EndRule::Stop, EndRule::Continue] {
+            let ending = over(Span::Song { end });
+            assert_eq!((ending.slot(3), ending.slot(4)), (Some(3), None));
+            assert_eq!(
+                (ending.events_at(1).len(), ending.events_at(5).len()),
+                (1, 0)
+            );
+            assert_eq!(ending.span(), Span::Song { end });
+        }
+        // A live window holds each transport step in the slot it falls on counted
+        // round the window, wherever the window starts.
+        let live = over(Span::Live {
+            from: 6,
+            stop_at: None,
+        });
+        assert_eq!(
+            (live.slot(5), live.slot(6), live.slot(9)),
+            (None, Some(2), Some(1))
+        );
+        assert_eq!(live.slot(10), None);
+        assert_eq!((live.events_at(9).len(), live.events_at(6).len()), (1, 0));
+    }
+
+    #[test]
+    fn a_score_has_steps_a_tempo_and_a_sound_that_fit_each_other() {
+        let span = Span::Song { end: EndRule::Stop };
+        let make = |steps, tempo: Tempo, sound: Sound| {
+            Builder::new(span, steps, tempo, sound, []).map(|_| ())
+        };
+        assert_eq!(make(0, tempo(), sound(0)), Err(Refused::Steps));
+        let many = MAX_SONG_STEPS + 1;
+        assert_eq!(make(many, tempo(), sound(many)), Err(Refused::Steps));
+        let mismatch = Refused::Sound { score: 4, sound: 8 };
+        assert_eq!(make(4, tempo(), sound(8)), Err(mismatch));
+
+        let bpm = |bpm| Bpm::new(bpm).unwrap();
+        let base = bpm(120.0);
+        let rising = Tempo::stepped(base, vec![bpm(120.0), bpm(124.0), bpm(128.0)]);
+        assert_eq!(make(4, rising.clone(), sound(4)), Err(Refused::Tempo));
+        assert_eq!(make(3, rising.clone(), sound(3)), Ok(()));
+        assert_eq!(
+            (rising.at(0), rising.at(2), rising.at(9)),
+            (base, bpm(128.0), base)
+        );
+        assert!(!rising.is_steady() && rising.base() == base);
+        // Steps that all keep the song's tempo are one tempo, whatever their number.
+        let level = Tempo::stepped(base, vec![base; 3]);
+        assert!(level.is_steady());
+        assert_eq!(make(4, level, sound(4)), Ok(()));
+    }
+
+    #[test]
+    fn the_same_events_are_played_with_another_sound_of_the_same_racks() {
+        let mut score = looping(4);
+        let locked = score.play(0, BASS, Some(FIRST), Offset::START, note(36), &[gain(0.5)]);
+        locked.unwrap();
+        let score = score.finish().unwrap();
+        let faster = Tempo::steady(Bpm::new(140.0).unwrap());
+
+        let again = score.played_with(faster.clone(), sound(4)).unwrap();
+        assert_eq!(again.tempo(), &faster);
+        assert_eq!(again.events_in(0), score.events_in(0));
+        assert_eq!(again.locks(&again.events_in(0)[0]), [gain(0.5)]);
+
+        let mismatch = Refused::Sound { score: 4, sound: 8 };
+        assert_eq!(score.played_with(faster.clone(), sound(8)), Err(mismatch));
+        let named = |text| MixerName::new(text).unwrap();
+        let with = |racks: Vec<Rack>| {
+            let mixer = Mixer::new(Strip::master(), racks, Vec::new()).unwrap();
+            Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4)
+        };
+        let fewer = with(vec![Rack::playing(
+            LEAD,
+            named("Lead"),
+            Instrument::default(),
+        )]);
+        assert_eq!(
+            score.played_with(faster.clone(), fewer),
+            Err(Refused::OtherRacks)
+        );
+        let silenced = with(vec![
+            Rack::playing(LEAD, named("Lead"), Instrument::default()),
+            Rack::empty(ROOM, named("Room")),
+            Rack::empty(BASS, named("Bass")),
+        ]);
+        assert_eq!(
+            score.played_with(faster, silenced),
+            Err(Refused::Silent(BASS))
+        );
     }
 }

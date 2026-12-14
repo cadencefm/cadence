@@ -1,22 +1,52 @@
-//! Pure musical timeline mapping transport steps onto song steps, loop passes,
-//! and end-of-song rules.
-use cadence_music::time::EndRule;
+//! The timeline: which step of the song each step of the transport plays, through loop
+//! passes and past the song's end.
 
-/// One contiguous mapping from transport steps onto the song.
-///
-/// Starting at transport step `from`, the song is at `song`. If `region` is
-/// `Some((start, length))`, song steps at or past `start` repeat `[start, start + length)`.
-/// Otherwise `end` decides what happens once the song reaches its length.
+use cadence_music::time::EndRule;
+use std::num::NonZeroU64;
+
+/// A stretch of a song that repeats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region {
+    start: u64,
+    length: NonZeroU64,
+}
+
+impl Region {
+    /// `length` steps from `start`. A region has at least one step, and ends at a step
+    /// that can be counted.
+    pub fn new(start: u64, length: u64) -> Option<Self> {
+        let length = NonZeroU64::new(length)?;
+        start.checked_add(length.get())?;
+        Some(Self { start, length })
+    }
+
+    pub const fn start(self) -> u64 {
+        self.start
+    }
+
+    pub const fn length(self) -> u64 {
+        self.length.get()
+    }
+
+    /// The step after its last.
+    pub const fn end(self) -> u64 {
+        self.start + self.length.get()
+    }
+}
+
+/// One stretch of the transport and the song it plays: from transport step `from` the
+/// song is at step `song`. With a region, the song repeats it once it is reached.
+/// Otherwise `end` says what happens when the song runs out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub from: u64,
     pub song: u64,
-    pub region: Option<(u64, u64)>,
+    pub region: Option<Region>,
     pub end: EndRule,
 }
 
 impl Segment {
-    pub const fn new(from: u64, song: u64, region: Option<(u64, u64)>, end: EndRule) -> Self {
+    pub const fn new(from: u64, song: u64, region: Option<Region>, end: EndRule) -> Self {
         Self {
             from,
             song,
@@ -25,89 +55,64 @@ impl Segment {
         }
     }
 
-    pub fn validate(&self) -> anyhow::Result<()> {
-        if let Some((start, len)) = self.region {
-            anyhow::ensure!(len > 0, "Timeline segment loop region length must be > 0");
-            anyhow::ensure!(
-                start.checked_add(len).is_some(),
-                "Timeline segment loop region overflows step range"
-            );
-        }
-        Ok(())
+    /// How far into the song the transport is, counted without its region or its end.
+    fn reached(&self, transport: u64) -> Option<u64> {
+        self.song.checked_add(transport.checked_sub(self.from)?)
     }
 
-    /// The song step heard at `transport`, or `None` past a continuing/stopping end
-    /// or before `self.from`.
-    pub fn song_step(&self, transport: u64, song_length: u64) -> Option<u64> {
-        let delta = transport.checked_sub(self.from)?;
-        let mut step = self.song.checked_add(delta)?;
-        if let Some((start, len)) = self.region {
-            if len > 0 && step >= start {
-                step = start + (step - start) % len;
+    /// The song step at `transport` whatever the song's length: through the region, and
+    /// on past where the song now ends. None before the segment starts.
+    pub fn song_step_unbounded(&self, transport: u64) -> Option<u64> {
+        let reached = self.reached(transport)?;
+        Some(match self.region {
+            Some(region) if reached >= region.start() => {
+                region.start() + (reached - region.start()) % region.length()
             }
-        }
+            _ => reached,
+        })
+    }
+
+    /// The song step heard at `transport`. None before the segment starts, and past the
+    /// end of a song that does not loop.
+    pub fn song_step(&self, transport: u64, song_length: u64) -> Option<u64> {
+        let step = self.song_step_unbounded(transport)?;
         if song_length == 0 {
             return None;
         }
-        if step >= song_length {
-            return match self.end {
-                EndRule::Loop => Some(step % song_length),
-                EndRule::Stop | EndRule::Continue => None,
-            };
+        match self.end {
+            _ if step < song_length => Some(step),
+            EndRule::Loop => Some(step % song_length),
+            EndRule::Stop | EndRule::Continue => None,
         }
-        Some(step)
     }
 
-    /// The song step at `transport` without wrapping or stopping at the song's
-    /// current length (used when extending a song past its end, e.g. Keep).
-    pub fn song_step_unbounded(&self, transport: u64) -> Option<u64> {
-        let delta = transport.checked_sub(self.from)?;
-        let mut step = self.song.checked_add(delta)?;
-        if let Some((start, len)) = self.region {
-            if len > 0 && step >= start {
-                step = start + (step - start) % len;
-            }
-        }
-        Some(step)
-    }
-
-    /// Transport step at which this segment stops automatically, if `EndRule::Stop`
-    /// is active and no loop region keeps it cycling.
+    /// The transport step playback stops at by itself: where a song that ends by
+    /// stopping runs out, unless a region keeps it going round.
     pub fn stop_at(&self, song_length: u64) -> Option<u64> {
-        if self.end != EndRule::Stop || self.region.is_some_and(|(_, len)| len > 0) {
+        if self.end != EndRule::Stop || self.region.is_some() {
             return None;
         }
-        if self.song >= song_length {
-            Some(self.from)
-        } else {
-            self.from.checked_add(song_length - self.song)
-        }
+        self.from.checked_add(song_length.saturating_sub(self.song))
     }
 
-    /// Transport step at which the current loop pass (or full-song loop pass)
-    /// finishes after `transport`.
+    /// The transport step at which the pass of the region, or of a looping song, that
+    /// is playing at `transport` ends.
     pub fn pass_end(&self, transport: u64, song_length: u64) -> Option<u64> {
-        let delta = transport.checked_sub(self.from)?;
-        let raw = self.song.checked_add(delta)?;
-        if let Some((start, len)) = self.region {
-            if len == 0 {
-                return None;
+        let reached = self.reached(transport)?;
+        let left = match self.region {
+            Some(region) if reached < region.start() => region.end() - reached,
+            Some(region) => region.length() - (reached - region.start()) % region.length(),
+            None if self.end == EndRule::Loop && song_length > 0 => {
+                song_length - reached % song_length
             }
-            if raw < start {
-                return transport.checked_add((start - raw).checked_add(len)?);
-            }
-            let offset = (raw - start) % len;
-            return transport.checked_add(len - offset);
-        }
-        if self.end == EndRule::Loop && song_length > 0 {
-            let offset = raw % song_length;
-            return transport.checked_add(song_length - offset);
-        }
-        None
+            None => return None,
+        };
+        transport.checked_add(left)
     }
 }
 
-/// Ordered, non-empty sequence of [`Segment`] transitions over transport time.
+/// The segments a transport plays through, in the order they take over. There is
+/// always one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Timeline {
     segments: Vec<Segment>,
@@ -124,73 +129,56 @@ impl Timeline {
         &self.segments
     }
 
-    /// The active segment at `transport`.
-    pub fn segment_at(&self, transport: u64) -> Segment {
-        let index = self.segments.partition_point(|s| s.from <= transport);
-        self.segments[index.saturating_sub(1)]
+    /// How many segments have taken over by `transport`, the first included.
+    fn landed(&self, transport: u64) -> usize {
+        let landed = self.segments.partition_point(|held| held.from <= transport);
+        landed.max(1)
     }
 
-    /// The song step heard at `transport`, or `None` past a continuing/stopping end.
+    /// The segment playing at `transport`.
+    pub fn segment_at(&self, transport: u64) -> Segment {
+        self.segments[self.landed(transport) - 1]
+    }
+
+    /// The song step heard at `transport`.
     pub fn song_step(&self, transport: u64, song_length: u64) -> Option<u64> {
         self.segment_at(transport).song_step(transport, song_length)
     }
 
-    /// Active loop region `(start, length)` at `transport`, if looping.
-    pub fn looping_at(&self, transport: u64) -> Option<(u64, u64)> {
+    /// The region repeating at `transport`.
+    pub fn looping_at(&self, transport: u64) -> Option<Region> {
         self.segment_at(transport).region
     }
 
-    /// Transport step where the current loop or song pass ends after `transport`.
+    /// The transport step at which the pass playing at `transport` ends.
     pub fn pass_end(&self, transport: u64, song_length: u64) -> Option<u64> {
         self.segment_at(transport).pass_end(transport, song_length)
     }
 
-    /// Transport step where playback stops automatically if the segment active at
-    /// `transport` reaches a stopping end before any later remap.
+    /// The transport step playback stops at by itself, if the segment playing at
+    /// `transport` runs out before another takes over.
     pub fn stop_at(&self, transport: u64, song_length: u64) -> Option<u64> {
-        let index = self.segments.partition_point(|s| s.from <= transport);
-        let seg = self.segments[index.saturating_sub(1)];
-        let stop = seg.stop_at(song_length)?;
-        let next_from = self.segments.get(index).map(|s| s.from);
-        if next_from.is_some_and(|next| next <= stop) {
-            return None;
-        }
-        Some(stop)
+        let landed = self.landed(transport);
+        let stop = self.segments[landed - 1].stop_at(song_length)?;
+        let next = self.segments.get(landed);
+        next.is_none_or(|next| next.from > stop).then_some(stop)
     }
 
-    /// Schedule or apply a new segment starting at `segment.from`, replacing any
-    /// segments at or after `segment.from`.
+    /// Has a segment take over at its first step, in place of any that would have
+    /// taken over then or later.
     pub fn remap(&mut self, segment: Segment) {
-        self.segments.retain(|s| s.from < segment.from);
+        self.segments.retain(|held| held.from < segment.from);
         self.segments.push(segment);
     }
 
-    /// Cancel any scheduled remaps starting strictly after `transport` (keeping at
-    /// least the initial segment).
+    /// Forgets the segments that have not taken over by `transport`.
     pub fn cancel_after(&mut self, transport: u64) {
-        if self.segments.len() <= 1 {
-            return;
-        }
-        let keep = self
-            .segments
-            .partition_point(|s| s.from <= transport)
-            .max(1);
-        self.segments.truncate(keep);
+        self.segments.truncate(self.landed(transport));
     }
 
-    /// The last landed segment at or before `transport`.
-    pub fn landed(&self, transport: u64) -> Segment {
-        self.segment_at(transport)
-    }
-
-    /// Drop historical segments strictly superseded at `transport` so live memory
-    /// stays bounded.
+    /// Forgets the segments that stopped playing before `transport`.
     pub fn prune_before(&mut self, transport: u64) {
-        let index = self.segments.partition_point(|s| s.from <= transport);
-        let first = index.saturating_sub(1);
-        if first > 0 {
-            self.segments.drain(0..first);
-        }
+        self.segments.drain(..self.landed(transport) - 1);
     }
 }
 
@@ -222,16 +210,24 @@ mod tests {
         assert_eq!(stopping.stop_at(0, len), Some(64));
         assert_eq!(stopping.stop_at(16, len), Some(64));
 
-        // Zero-length region does not loop, so EndRule::Stop still fires at song end.
-        let zero_region_stop = Segment::new(0, 0, Some((16, 0)), EndRule::Stop);
-        assert_eq!(zero_region_stop.stop_at(len), Some(64));
+        // A segment that starts past the song's end stops where it starts.
+        let late = Segment::new(8, 70, None, EndRule::Stop);
+        assert_eq!(late.stop_at(len), Some(8));
+        assert_eq!(late.song_step(8, len), None);
+        assert_eq!(late.song_step_unbounded(8), Some(70));
+        assert_eq!(late.song_step(7, len), None);
+        // A region has at least a step and an end that can be counted.
+        assert_eq!(Region::new(16, 0), None);
+        assert_eq!(Region::new(u64::MAX, 1), None);
+        let region = Region::new(16, 8).unwrap();
+        assert_eq!((region.start(), region.length(), region.end()), (16, 8, 24));
     }
 
     #[test]
     fn exact_loop_passes_and_pass_end() {
         let len = 256;
-        let tl = Timeline::new(Segment::new(16, 64, Some((64, 32)), EndRule::Stop));
-        assert_eq!(tl.looping_at(16), Some((64, 32)));
+        let tl = Timeline::new(Segment::new(16, 64, Region::new(64, 32), EndRule::Stop));
+        assert_eq!(tl.looping_at(16), Region::new(64, 32));
         assert_eq!(tl.song_step(16, len), Some(64));
         assert_eq!(tl.song_step(47, len), Some(95));
         assert_eq!(tl.song_step(48, len), Some(64));
@@ -242,7 +238,7 @@ mod tests {
         assert_eq!(tl.stop_at(16, len), None, "looping prevents auto-stop");
 
         // Entering a loop region from before its start plays up to start + len on pass 1.
-        let lead_in = Timeline::new(Segment::new(0, 48, Some((64, 32)), EndRule::Loop));
+        let lead_in = Timeline::new(Segment::new(0, 48, Region::new(64, 32), EndRule::Loop));
         assert_eq!(lead_in.song_step(0, len), Some(48));
         assert_eq!(lead_in.song_step(16, len), Some(64));
         assert_eq!(lead_in.song_step(48, len), Some(64));
@@ -254,13 +250,13 @@ mod tests {
     fn remap_lands_on_its_step_cancel_and_prune_work() {
         let len = 256;
         let mut tl = Timeline::new(Segment::new(0, 0, None, EndRule::Loop));
-        tl.remap(Segment::new(64, 128, Some((128, 64)), EndRule::Loop));
+        tl.remap(Segment::new(64, 128, Region::new(128, 64), EndRule::Loop));
         assert_eq!(tl.song_step(63, len), Some(63));
         assert_eq!(tl.song_step(64, len), Some(128));
         assert_eq!(tl.song_step(127, len), Some(191));
         assert_eq!(tl.song_step(128, len), Some(128));
-        assert_eq!(tl.landed(63).from, 0);
-        assert_eq!(tl.landed(64).from, 64);
+        assert_eq!(tl.segment_at(63).from, 0);
+        assert_eq!(tl.segment_at(64).from, 64);
 
         // Replacing at same step replaces the segment; cancelling drops future ones.
         tl.remap(Segment::new(64, 192, None, EndRule::Stop));
