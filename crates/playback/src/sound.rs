@@ -1,12 +1,12 @@
-//! What a score is played with: the mixer as it stands, each instrument compiled for
-//! the voices that play it, and how every parameter that moves does.
+//! What a score is played with: the mixer as it stands, and how every parameter that
+//! moves does. Each zone of each instrument carries the order its own graph runs in.
 
 use crate::moving::Moving;
 use cadence_dsp::env::CompiledFilterPattern;
 use cadence_id::{EffectId, ModuleId, RackId, ZoneId};
 use cadence_sound::control::{InstrumentParam, MarkerRef, Undrivable};
 use cadence_sound::filter_grooves::GrooveSlot;
-use cadence_sound::instrument::{CompiledGraph, FrameControls, FrameValue};
+use cadence_sound::instrument::{FrameControls, FrameValue};
 use cadence_sound::mixer::{LiveFlags, Mixer, MixerParam, Rack, StripRef};
 use std::fmt;
 use std::sync::Arc;
@@ -96,9 +96,6 @@ impl From<Undrivable> for Undriven {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sound {
     mixer: Mixer,
-    /// The compiled graph of every zone, for each rack in the mixer's order. A rack
-    /// that plays nothing has none.
-    graphs: Vec<Vec<CompiledGraph>>,
     flags: LiveFlags,
     /// How many steps every lane is written over.
     steps: usize,
@@ -119,13 +116,7 @@ impl Sound {
         grooves: Arc<[CompiledFilterPattern]>,
         steps: usize,
     ) -> Self {
-        let compiled = |rack: &Rack| {
-            let zones = rack.instrument().map(|instrument| instrument.zones());
-            let graphs = zones.into_iter().flatten();
-            graphs.map(|(_, zone)| zone.graph().compile()).collect()
-        };
         Self {
-            graphs: mixer.racks().iter().map(compiled).collect(),
             mixer,
             flags,
             steps,
@@ -161,19 +152,6 @@ impl Sound {
     /// The rack in a slot this sound gave.
     pub fn rack(&self, slot: Slot) -> Option<&Rack> {
         self.mixer.racks().get(slot.index())
-    }
-
-    /// The compiled graph of each zone of the rack in a slot, in the order of its
-    /// instrument's zones. None for a rack that plays nothing.
-    pub fn graphs(&self, slot: Slot) -> &[CompiledGraph] {
-        self.graphs.get(slot.index()).map_or(&[], Vec::as_slice)
-    }
-
-    /// The compiled graph of one zone.
-    pub fn graph(&self, slot: Slot, zone: ZoneId) -> Option<&CompiledGraph> {
-        let zones = self.rack(slot)?.instrument()?.zones();
-        let index = zones.iter().position(|(id, _)| *id == zone)?;
-        self.graphs(slot).get(index)
     }
 
     /// The parameters of instruments that move.
@@ -392,19 +370,16 @@ mod tests {
     }
 
     #[test]
-    fn each_instrument_is_compiled_zone_by_zone() {
+    fn a_rack_is_found_by_the_slot_its_identity_has() {
         let sound = sound(16);
         let lead = sound.slot_of(LEAD).unwrap();
         let room = sound.slot_of(ROOM).unwrap();
         assert_eq!((lead.index(), room.index()), (0, 1));
         assert_eq!(sound.slot_of(NOWHERE), None);
         assert_eq!(sound.rack(lead).map(Rack::id), Some(LEAD));
-        let zones = sound.rack(lead).unwrap().instrument().unwrap().zones();
-        assert_eq!(sound.graphs(lead).len(), zones.len());
-        let (zone, held) = &zones[0];
-        assert_eq!(sound.graph(lead, *zone), Some(&held.graph().compile()));
-        assert!(sound.graphs(room).is_empty());
-        assert_eq!(sound.graph(room, *zone), None);
+        assert!(sound.rack(lead).unwrap().instrument().is_some());
+        assert_eq!(sound.rack(room).map(Rack::id), Some(ROOM));
+        assert!(sound.rack(room).unwrap().instrument().is_none());
     }
 
     #[test]

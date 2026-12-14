@@ -103,7 +103,7 @@ fn every_built_in_instrument_is_made_of_its_parts_and_runs_forward() {
                 Ok(graph),
                 "{name}"
             );
-            let compiled = graph.compile();
+            let compiled = graph.compiled();
             assert!(!compiled.has_feedback(), "{name} has no loop");
             for c in compiled.cables() {
                 assert!(c.from_slot < c.to_slot, "{name}: a cable runs forward");
@@ -140,7 +140,7 @@ fn the_envelopes_that_open_the_way_out_decide_when_a_voice_is_over() {
         ],
     );
     // The amp envelope, and not the filter's.
-    let compiled = synth.first().1.graph().compile();
+    let compiled = synth.first().1.graph().compiled();
     assert_eq!(compiled.lifetime_envs().len(), 1);
     assert_eq!(
         compiled.ops()[usize::from(compiled.lifetime_envs()[0])].module_id,
@@ -148,7 +148,7 @@ fn the_envelopes_that_open_the_way_out_decide_when_a_voice_is_over() {
     );
     // The kick's body and its click, and not its pitch envelope.
     let kick = Instrument::demo_kick();
-    assert_eq!(kick.first().1.graph().compile().lifetime_envs().len(), 2);
+    assert_eq!(kick.first().1.graph().compiled().lifetime_envs().len(), 2);
 }
 
 #[test]
@@ -164,9 +164,11 @@ fn a_cable_that_closes_a_loop_carries_the_sample_before() {
     });
     assert_eq!(patched, Some(Ok(())));
 
+    // The order is the one a graph made of the same modules and cables has.
     let graph = rack.first().1.graph();
-    let compiled = graph.compile();
-    assert_eq!(compiled, graph.compile());
+    let compiled = graph.compiled();
+    let again = Graph::new(graph.modules().to_vec(), graph.cables().to_vec()).unwrap();
+    assert_eq!(compiled, again.compiled());
     assert!(compiled.has_feedback());
     assert_eq!(compiled.ops().len(), graph.modules().len());
 
@@ -181,6 +183,55 @@ fn a_cable_that_closes_a_loop_carries_the_sample_before() {
     for c in compiled.cables() {
         assert_eq!(c.feedback, c.from_slot >= c.to_slot);
     }
+}
+
+#[test]
+fn a_graph_keeps_the_order_it_runs_in_through_every_change() {
+    // The order a graph made anew of the same modules and cables has.
+    let afresh = |graph: &Graph| {
+        let made = Graph::new(graph.modules().to_vec(), graph.cables().to_vec()).unwrap();
+        made.compiled().clone()
+    };
+    let mut rack = Instrument::default_synth();
+    let changed = |rack: &mut Instrument, change: &dyn Fn(&mut Graph)| {
+        rack.change_zone(z!(1), |zone| change(zone.graph_mut()));
+        let graph = rack.first().1.graph();
+        assert_eq!(graph.compiled(), &afresh(graph));
+        graph.compiled().clone()
+    };
+
+    let as_made = changed(&mut rack, &|_| {});
+    let with_drive = changed(&mut rack, &|graph| {
+        let drive = module(m!(7), name!("Drive"), ModuleKindTag::Drive);
+        assert_eq!(graph.add_module(drive), Ok(()));
+    });
+    assert_eq!(with_drive.ops().len(), as_made.ops().len() + 1);
+    let cabled = changed(&mut rack, &|graph| {
+        let into = Cable::new(c!(10), m!(2), m!(7), InPort::In, 0.8);
+        assert_eq!(graph.add_cable(into), Ok(()));
+    });
+    assert_eq!(cabled.cables().len(), with_drive.cables().len() + 1);
+    let passed_by = changed(&mut rack, &|graph| {
+        assert_eq!(graph.set_bypass(m!(3), true), Ok(()));
+    });
+    assert!(passed_by.lifetime_envs().is_empty());
+    let uncabled = changed(&mut rack, &|graph| {
+        assert!(graph.remove_cable(c!(10)).is_ok());
+    });
+    assert_eq!(uncabled.cables().len(), with_drive.cables().len());
+    let without = changed(&mut rack, &|graph| {
+        assert!(graph.remove_module(m!(7)).is_ok());
+    });
+    assert_eq!(without.ops().len(), as_made.ops().len());
+
+    // An amount set through the instrument, by value and along its dial.
+    let cable = rack.first().1.graph().cables()[0].id;
+    let amount = InstrumentParam::Cable { zone: z!(1), cable };
+    let top = rack.spec(amount).unwrap().denormalize(1.0);
+    rack.set_position(amount, 1.0);
+    let graph = rack.first().1.graph();
+    assert_eq!(graph.cable(cable).unwrap().amount, top);
+    assert_eq!(graph.compiled(), &afresh(graph));
 }
 
 #[test]
@@ -639,7 +690,7 @@ fn what_sounds_after_the_gate_closes_is_what_lies_past_the_gated_amplifiers() {
             .iter()
             .map(|&(id, kind)| module(id, name!("Part"), kind))
             .collect();
-        Graph::new(modules, cables).unwrap().compile()
+        Graph::new(modules, cables).unwrap().compiled().clone()
     };
 
     // An envelope on the output itself: nothing upstream is past the gate, though an
@@ -786,6 +837,55 @@ fn a_zone_holds_each_of_its_parameters_within_what_its_specification_accepts() {
 }
 
 #[test]
+fn how_a_zone_plays_a_note_moves_alone_as_it_does_in_the_zone() {
+    for param in ZoneParam::ALL {
+        for position in [0.0, 0.3, 1.0] {
+            let mut zone = Zone::sample_player(name!("A"));
+            let mut alone = zone.playing();
+            alone.set_position(param, position);
+            zone.set_position(param, position);
+            assert_eq!(alone, zone.playing(), "{param:?} at {position}");
+            assert_eq!(alone.param(param), zone.param(param));
+        }
+    }
+}
+
+#[test]
+fn a_sounding_voice_follows_a_zones_level_and_place_but_for_what_is_held() {
+    let rest = Playing::default();
+    // Every parameter at the end of its dial it does not rest nearest.
+    let mut written = rest;
+    for param in ZoneParam::ALL {
+        let end = if param.spec().normalize(rest.param(param)) < 0.5 {
+            1.0
+        } else {
+            0.0
+        };
+        written.set_position(param, end);
+        assert_ne!(written.param(param), rest.param(param), "{param:?}");
+    }
+    // The level and the place reach a voice that is sounding, and nothing else does.
+    let mut sounding = rest;
+    sounding.follow(written, |_| false);
+    for param in ZoneParam::ALL {
+        let at_once = param.policy() == UpdatePolicy::Continuous;
+        let expected = if at_once { written } else { rest };
+        assert_eq!(sounding.param(param), expected.param(param), "{param:?}");
+    }
+    assert_eq!(
+        (sounding.gain_db(), sounding.pan()),
+        (written.gain_db(), written.pan())
+    );
+    // What a note holds stays where the note put it.
+    let mut sounding = rest;
+    sounding.follow(written, |param| param == ZoneParam::Pan);
+    assert_eq!(
+        (sounding.gain_db(), sounding.pan()),
+        (written.gain_db(), rest.pan())
+    );
+}
+
+#[test]
 fn a_zones_root_takes_its_samplers_with_it() {
     let mut zone = Zone::sample_pad(name!("Kick"), 36, "kit/kick.wav").unwrap();
     let sampler_root = |zone: &Zone| {
@@ -795,20 +895,20 @@ fn a_zones_root_takes_its_samplers_with_it() {
             .params
             .root_midi
     };
-    assert_eq!((zone.root_midi(), sampler_root(&zone)), (36, 36));
+    assert_eq!((zone.playing().root_midi(), sampler_root(&zone)), (36, 36));
     assert!(zone.keys().is_one_key());
     assert!(zone.matches(36, 1.0) && !zone.matches(37, 1.0));
 
     zone.move_root(48);
-    assert_eq!((zone.root_midi(), sampler_root(&zone)), (48, 48));
+    assert_eq!((zone.playing().root_midi(), sampler_root(&zone)), (48, 48));
     assert_eq!(zone.set_param(ZoneParam::RootMidi, 41.0), Ok(()));
-    assert_eq!((zone.root_midi(), sampler_root(&zone)), (41, 41));
+    assert_eq!((zone.playing().root_midi(), sampler_root(&zone)), (41, 41));
     assert_eq!(zone.keys(), KeyRange::only(36).unwrap());
 
     // A key past the top one is the top one, and blanks are no path.
     let top = Zone::sample_pad(name!("Top"), 200, "kit/top.wav").unwrap();
     assert_eq!(
-        (top.keys(), top.root_midi()),
+        (top.keys(), top.playing().root_midi()),
         (KeyRange::only(TOP_KEY).unwrap(), TOP_KEY)
     );
     assert_eq!(
@@ -826,7 +926,7 @@ fn a_bypassed_module_gates_nothing_and_a_solo_silences_the_rest() {
         Some(Err(graph::Refused::NotBypassable(out)))
     );
 
-    let before = rack.first().1.graph().compile();
+    let before = rack.first().1.graph().compiled().clone();
     assert_eq!(before.lifetime_envs().len(), 1);
     assert_eq!(before.env_gated_vcas().len(), 1);
     // With its amplifier passed by, the envelope no longer decides when a voice is over.
@@ -834,7 +934,7 @@ fn a_bypassed_module_gates_nothing_and_a_solo_silences_the_rest() {
         rack.change_zone(z!(1), |zone| zone.graph_mut().set_bypass(m!(3), true)),
         Some(Ok(()))
     );
-    let after = rack.first().1.graph().compile();
+    let after = rack.first().1.graph().compiled();
     assert!(after.env_gated_vcas().is_empty());
     assert!(after.lifetime_envs().is_empty());
 

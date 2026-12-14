@@ -1,11 +1,11 @@
 //! A zone's graph: its modules and the cables between them.
 
 use super::cable::{Cable, InPort};
+use super::compile::{compile, CompiledGraph};
 use super::modules::{
     cable_amount_spec, Malformed, Module, ModuleKind, ModuleKindTag, OutModule, SamplerModule,
 };
 use super::params::{ModuleParam, SampleMarker};
-use super::range::TOP_KEY;
 use super::PartName;
 use cadence_id::{id, CableId, ModuleId};
 use cadence_notation::name;
@@ -83,6 +83,9 @@ pub struct Graph {
     cables: Vec<Cable>,
     /// Where the output is among the modules.
     out: usize,
+    /// The modules and cables in the order they run, as they now are. It is large, and
+    /// kept apart so that a graph, and the zone that holds it, stay small to move.
+    compiled: Box<CompiledGraph>,
 }
 
 impl Graph {
@@ -92,8 +95,8 @@ impl Graph {
 
     /// A sampler with no sample yet, cabled to the output.
     pub fn sample_player() -> Self {
-        Self {
-            modules: vec![
+        Self::of(
+            vec![
                 Module::new(
                     Self::SAMPLER,
                     name!("Sampler"),
@@ -105,14 +108,26 @@ impl Graph {
                     ModuleKind::Out(OutModule::default()),
                 ),
             ],
-            cables: vec![Cable::new(
+            vec![Cable::new(
                 CableId::FIRST,
                 Self::SAMPLER,
                 Self::OUT,
                 InPort::In,
                 1.0,
             )],
-            out: 1,
+            1,
+        )
+    }
+
+    /// A graph of modules and cables that are known to make one, with its output at
+    /// `out` among the modules.
+    fn of(modules: Vec<Module>, cables: Vec<Cable>, out: usize) -> Self {
+        let compiled = Box::new(compile(&modules, &cables, out));
+        Self {
+            modules,
+            cables,
+            out,
+            compiled,
         }
     }
 
@@ -140,16 +155,25 @@ impl Graph {
         if count(&modules, ModuleKindTag::Resonator) > MAX_RESONATORS_PER_ZONE {
             return Err(Refused::Full(Limit::Resonators));
         }
-        let graph = Self {
-            modules,
-            cables: Vec::new(),
-            out,
-        };
-        cables.into_iter().try_fold(graph, |mut graph, cable| {
+        let mut graph = Self::of(modules, Vec::new(), out);
+        for cable in cables {
             graph.fits(&cable)?;
             graph.cables.push(cable);
-            Ok(graph)
-        })
+        }
+        graph.put_in_order();
+        Ok(graph)
+    }
+
+    /// The graph in the order it runs. It is this graph's own and follows every change
+    /// to it, so a zone and the order its modules run in are never two things.
+    #[inline]
+    pub fn compiled(&self) -> &CompiledGraph {
+        &self.compiled
+    }
+
+    /// Works the order out again after the modules or the cables have changed.
+    fn put_in_order(&mut self) {
+        *self.compiled = compile(&self.modules, &self.cables, self.out);
     }
 
     /// The modules, in the order they were added.
@@ -170,11 +194,6 @@ impl Graph {
 
     pub fn cable(&self, id: CableId) -> Option<&Cable> {
         self.cables.iter().find(|cable| cable.id == id)
-    }
-
-    /// Where the output is among [`Self::modules`].
-    pub(super) fn out_index(&self) -> usize {
-        self.out
     }
 
     /// The output, which every graph has.
@@ -236,6 +255,7 @@ impl Graph {
             _ => {}
         }
         self.modules.push(module);
+        self.put_in_order();
         Ok(())
     }
 
@@ -252,6 +272,7 @@ impl Graph {
         }
         self.cables
             .retain(|cable| cable.from_module != id && cable.to_module != id);
+        self.put_in_order();
         Ok(removed)
     }
 
@@ -268,6 +289,7 @@ impl Graph {
             return Err(Refused::NotBypassable(id));
         }
         self.modules[at].bypassed = bypassed;
+        self.put_in_order();
         Ok(())
     }
 
@@ -300,6 +322,7 @@ impl Graph {
         }
         self.fits(&cable)?;
         self.cables.push(cable);
+        self.put_in_order();
         Ok(())
     }
 
@@ -310,7 +333,9 @@ impl Graph {
             .iter()
             .position(|cable| cable.id == id)
             .ok_or(Refused::NoCable(id))?;
-        Ok(self.cables.remove(at))
+        let removed = self.cables.remove(at);
+        self.put_in_order();
+        Ok(removed)
     }
 
     /// Whether `cable` could be added: it is not here already, nor is another between
@@ -378,6 +403,7 @@ impl Graph {
     pub(super) fn store_cable_amount(&mut self, id: CableId, amount: f32) {
         if let Some(cable) = self.cables.iter_mut().find(|cable| cable.id == id) {
             cable.amount = amount;
+            self.compiled.set_amount(id, amount);
         }
     }
 
@@ -403,8 +429,7 @@ impl Graph {
     pub(super) fn move_sampler_roots(&mut self, keys: i16) {
         for module in &mut self.modules {
             if let ModuleKind::Sampler(sampler) = &mut module.kind {
-                let moved = i16::from(sampler.params.root_midi) + keys;
-                sampler.params.root_midi = moved.clamp(0, i16::from(TOP_KEY)) as u8;
+                sampler.params.move_root(keys);
             }
         }
     }

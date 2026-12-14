@@ -1,14 +1,24 @@
 //! A zone's graph put in the order it runs.
 //!
-//! A [`CompiledGraph`] is made only by [`Graph::compile`]. It holds everything inline,
-//! so a voice keeps the graph it was struck with by copying the value, and running it
-//! touches no heap: the modules in an order in which each comes after what feeds it, the
-//! cables grouped by the module they arrive at, a cable that runs backwards marked to
-//! carry the sample before, and which envelopes decide when a voice is over.
+//! A [`CompiledGraph`] is made only by a [`Graph`], which keeps its own through every
+//! change ([`Graph::compiled`](super::graph::Graph::compiled)). It
+//! holds everything inline, so a voice keeps the graph it was struck with by copying
+//! the value, and running it touches no heap: the modules in an order in which each
+//! comes after what feeds it, the cables grouped by the module they arrive at, a cable
+//! that runs backwards marked to carry the sample before, and which envelopes decide
+//! when a voice is over.
+//!
+//! Modules are ordered so that each comes after what feeds it, and among those free to
+//! come next by the column they sit in and then by identity, so one graph always
+//! compiles the same way. A cable that closes a loop, or runs from a module into
+//! itself, is marked as feedback; every other cable runs from an earlier module to a
+//! later one.
+//!
+//! [`Graph`]: super::graph::Graph
 
-use super::cable::{InPort, OutPort};
-use super::graph::{Graph, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
-use super::modules::ModuleKindTag;
+use super::cable::{Cable, InPort, OutPort};
+use super::graph::{MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
+use super::modules::{Module, ModuleKindTag};
 use cadence_id::{CableId, ModuleId};
 use std::fmt;
 use std::ops::Range;
@@ -57,6 +67,10 @@ impl<T: Copy, const N: usize> Inline<T, N> {
     fn as_slice(&self) -> &[T] {
         &self.held[..self.len]
     }
+
+    fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.held[..self.len]
+    }
 }
 
 impl<T: Copy + PartialEq, const N: usize> PartialEq for Inline<T, N> {
@@ -76,7 +90,7 @@ impl<T: Copy + fmt::Debug, const N: usize> fmt::Debug for Inline<T, N> {
 pub struct CompiledOp {
     /// Which module it is.
     pub module_id: ModuleId,
-    /// Where it is among [`Graph::modules`].
+    /// Where it is among [`Graph::modules`](super::graph::Graph::modules).
     pub module_index: u8,
     /// What kind of module it is.
     pub kind: ModuleKindTag,
@@ -90,7 +104,7 @@ pub struct CompiledOp {
 pub struct CompiledCable {
     /// Which cable it is.
     pub cable_id: CableId,
-    /// Where it is among [`Graph::cables`].
+    /// Where it is among [`Graph::cables`](super::graph::Graph::cables).
     pub cable_index: u8,
     /// The module it leaves, and by which output.
     pub from_slot: u8,
@@ -109,7 +123,7 @@ pub struct CompiledCable {
 /// Places in the order a graph runs in: `0` runs first.
 type Slots = Inline<u8, MAX_MODULES_PER_ZONE>;
 
-/// A [`Graph`] in the order it runs.
+/// A [`Graph`](super::graph::Graph) in the order it runs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompiledGraph {
     ops: Inline<CompiledOp, MAX_MODULES_PER_ZONE>,
@@ -209,22 +223,20 @@ impl CompiledGraph {
     }
 }
 
-impl Graph {
-    /// This graph in the order it runs.
-    ///
-    /// Modules are ordered so that each comes after what feeds it, and among those
-    /// free to come next by the column they sit in and then by identity, so one graph
-    /// always compiles the same way. A cable that closes a loop, or runs from a module
-    /// into itself, is marked as feedback and carries the sample before; every other
-    /// cable runs from an earlier module to a later one.
-    pub fn compile(&self) -> CompiledGraph {
-        compile(self)
+impl CompiledGraph {
+    /// Takes the amount one of its cables was just given. A cable it does not have is
+    /// left alone. Nothing is allocated.
+    pub(super) fn set_amount(&mut self, cable: CableId, amount: f32) {
+        let place = self.cable_index_for_id(cable);
+        if let Some(compiled) = place.and_then(|place| self.cables.as_mut_slice().get_mut(place)) {
+            compiled.amount = amount;
+        }
     }
 }
 
-fn compile(graph: &Graph) -> CompiledGraph {
-    let modules = graph.modules();
-    let cables = graph.cables();
+/// The modules and cables of a graph, with its output at `out` among the modules, in
+/// the order they run.
+pub(super) fn compile(modules: &[Module], cables: &[Cable], out: usize) -> CompiledGraph {
     let n = modules.len();
     let index_of = |id: ModuleId| modules.iter().position(|module| module.id == id);
 
@@ -304,7 +316,7 @@ fn compile(graph: &Graph) -> CompiledGraph {
     compiled_cables.sort_by_key(|c| (c.to_slot, c.to_port as u8, c.cable_id));
 
     let mut ops: Vec<CompiledOp> = Vec::with_capacity(n);
-    let out_slot = slot_of_orig[graph.out_index()];
+    let out_slot = slot_of_orig[out];
     let mut sampler_slots: Vec<u8> = Vec::new();
     let mut cable_cursor = 0usize;
 
@@ -523,7 +535,7 @@ mod tests {
             })
             .unwrap();
         let compiled = |rack: &Instrument| {
-            let graph = rack.zone(z!(1)).unwrap().graph().compile();
+            let graph = rack.zone(z!(1)).unwrap().graph().compiled();
             graph.cables()[graph.cable_index_for_id(cable).unwrap()].amount
         };
         assert_eq!(compiled(&rack), 0.75);

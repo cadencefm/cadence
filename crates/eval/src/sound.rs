@@ -590,11 +590,16 @@ mod tests {
         let wired = |project: &Project| {
             let compiled = sound(project, &[]);
             assert_eq!(compiled.params(), []);
-            let rack = compiled.slot_of(RACK).expect("the rack sounds");
-            let graph = compiled.graph(rack, ZoneId::FIRST).expect("its one zone");
-            let index = graph.cable_index_for_id(cable).expect("the cable");
             let at_rest = compiled.mixer().instrument(RACK).unwrap();
-            (at_rest.param(amount), graph.cables()[index].amount)
+            let graph = at_rest.zone(ZoneId::FIRST).expect("its one zone").graph();
+            let index = graph
+                .compiled()
+                .cable_index_for_id(cable)
+                .expect("the cable");
+            (
+                at_rest.param(amount),
+                graph.compiled().cables()[index].amount,
+            )
         };
         assert_eq!(wired(&written), (Some(0.0), 0.0));
         // Three quarters turned, the macro has the dial seven eighths along: four and

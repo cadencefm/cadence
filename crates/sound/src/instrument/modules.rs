@@ -326,6 +326,17 @@ pub struct SamplerParams {
     pub level: f32,
 }
 
+impl SamplerParams {
+    /// Moves the root by `keys`, no further than the lowest key or the top one. A
+    /// zone whose root moves takes its samplers with it by this much, so that each
+    /// sample still sounds at the pitch it did against the zone.
+    #[inline]
+    pub fn move_root(&mut self, keys: i16) {
+        let moved = i16::from(self.root_midi) + keys;
+        self.root_midi = moved.clamp(0, i16::from(super::TOP_KEY)) as u8;
+    }
+}
+
 impl Default for SamplerParams {
     fn default() -> Self {
         Self {

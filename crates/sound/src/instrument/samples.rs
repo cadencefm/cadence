@@ -85,7 +85,7 @@ impl Zone {
         let mut zone = Self::sample_player(name);
         zone.move_root(unpitched.min(TOP_KEY));
         zone.set_keys(KeyRange::nearest(
-            sample.pitch().unwrap_or(zone.root_midi()),
+            sample.pitch().unwrap_or(zone.playing().root_midi()),
         ));
         zone.load_sample(Graph::SAMPLER, sample)?;
         Ok(zone)
@@ -103,7 +103,7 @@ impl Zone {
         module: ModuleId,
         sample: &Sample<'_>,
     ) -> Result<(), graph::Refused> {
-        let root = sample.pitch().unwrap_or(self.root_midi());
+        let root = sample.pitch().unwrap_or(self.playing().root_midi());
         let (leads, loaded) = {
             let graph = self.graph();
             let Some(sampler) = graph.sampler(module) else {
@@ -282,7 +282,11 @@ impl Instrument {
             zone.set_keys(KeyRange::nearest(key));
             zone.move_root(key);
             zone.set_choke_group(choke_group);
-            zone.set_voice(zone.voice().with_pitch_tracking(PitchTracking::Fixed));
+            zone.set_voice(
+                zone.playing()
+                    .voice()
+                    .with_pitch_tracking(PitchTracking::Fixed),
+            );
             let mut pad = SamplerModule {
                 path: Some(path.clone()),
                 ..SamplerModule::default()
@@ -404,7 +408,10 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            (zone.root_midi(), sampler_root(&zone, Graph::SAMPLER)),
+            (
+                zone.playing().root_midi(),
+                sampler_root(&zone, Graph::SAMPLER)
+            ),
             (48, 48)
         );
         assert_eq!(zone.keys(), KeyRange::new(40, 52).unwrap());
@@ -428,7 +435,10 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            (zone.root_midi(), sampler_root(&zone, Graph::SAMPLER)),
+            (
+                zone.playing().root_midi(),
+                sampler_root(&zone, Graph::SAMPLER)
+            ),
             (48, 48)
         );
         assert_eq!(zone.keys(), KeyRange::new(40, 52).unwrap());
@@ -436,14 +446,14 @@ mod tests {
         let made = Zone::from_sample(name!("Pad"), &sample("Pad", "pad.wav", &stated(62)), 36);
         let made = made.unwrap();
         assert_eq!(
-            (made.root_midi(), made.keys()),
+            (made.playing().root_midi(), made.keys()),
             (62, KeyRange::only(62).unwrap())
         );
         let unpitched = silent();
         let made = Zone::from_sample(name!("Hit"), &sample("Hit", "hit.wav", &unpitched), 36);
         let made = made.unwrap();
         assert_eq!(
-            (made.root_midi(), made.keys()),
+            (made.playing().root_midi(), made.keys()),
             (36, KeyRange::only(36).unwrap())
         );
         assert_eq!(sampler_root(&made, Graph::SAMPLER), 36);
@@ -472,7 +482,7 @@ mod tests {
             zone.load_sample(layer, &sample("Top", "top.wav", &stated(72))),
             Ok(())
         );
-        assert_eq!(zone.root_midi(), 50);
+        assert_eq!(zone.playing().root_midi(), 50);
         assert_eq!(
             (
                 sampler_root(&zone, Graph::SAMPLER),
@@ -484,7 +494,7 @@ mod tests {
         let low = stated(40);
         let low = sample("Low", "low.wav", &low);
         assert_eq!(zone.load_sample(Graph::SAMPLER, &low), Ok(()));
-        assert_eq!(zone.root_midi(), 50);
+        assert_eq!(zone.playing().root_midi(), 50);
         assert_eq!(
             (
                 sampler_root(&zone, Graph::SAMPLER),
@@ -545,7 +555,7 @@ mod tests {
                 (
                     id.get(),
                     zone.name().as_str(),
-                    zone.root_midi(),
+                    zone.playing().root_midi(),
                     keys.low(),
                     keys.high(),
                 )
@@ -597,7 +607,13 @@ mod tests {
         let pads: Vec<_> = rack
             .zones()
             .iter()
-            .map(|(_, zone)| (zone.name().as_str(), zone.root_midi(), zone.keys()))
+            .map(|(_, zone)| {
+                (
+                    zone.name().as_str(),
+                    zone.playing().root_midi(),
+                    zone.keys(),
+                )
+            })
             .collect();
         let key = |key| KeyRange::only(key).unwrap();
         assert_eq!(
@@ -621,7 +637,7 @@ mod tests {
         let roots: Vec<_> = rack
             .zones()
             .iter()
-            .map(|(_, zone)| zone.root_midi())
+            .map(|(_, zone)| zone.playing().root_midi())
             .collect();
         assert_eq!(roots, [33, 60, 61]);
         assert_eq!(Instrument::from_samples(&[]), Err(Refused::NoSamples));
@@ -639,7 +655,7 @@ mod tests {
         let roots: Vec<_> = rack
             .zones()
             .iter()
-            .map(|(_, zone)| zone.root_midi())
+            .map(|(_, zone)| zone.playing().root_midi())
             .collect();
         assert_eq!(roots.len(), MAX_ZONES);
         assert_eq!(
@@ -692,18 +708,21 @@ mod tests {
             .zones()
             .iter()
             .map(|(id, zone)| {
-                assert_eq!((zone.choke_group(), zone.voice()), (hats, fixed));
+                assert_eq!((zone.choke_group(), zone.playing().voice()), (hats, fixed));
                 let pad = zone.graph().sampler(Graph::SAMPLER).unwrap();
                 assert_eq!(pad.path, source.path);
                 assert_eq!((pad.params.coarse_semitones, pad.params.level), (-2, 0.5));
                 assert_eq!(pad.params.loop_mode, SampleLoopMode::Off);
                 assert!(pad.params.one_shot && pad.slices.is_empty());
-                assert_eq!(pad.params.root_midi, zone.root_midi());
-                assert_eq!(zone.keys(), KeyRange::only(zone.root_midi()).unwrap());
+                assert_eq!(pad.params.root_midi, zone.playing().root_midi());
+                assert_eq!(
+                    zone.keys(),
+                    KeyRange::only(zone.playing().root_midi()).unwrap()
+                );
                 (
                     id.get(),
                     zone.name().as_str(),
-                    zone.root_midi(),
+                    zone.playing().root_midi(),
                     pad.params.sample_start,
                     pad.params.sample_end,
                 )

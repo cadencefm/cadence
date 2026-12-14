@@ -19,6 +19,7 @@ macro_rules! c {
 }
 
 pub(crate) mod cable;
+mod common;
 pub(crate) mod compile;
 pub mod drum_keys;
 mod edit;
@@ -35,6 +36,7 @@ pub(crate) mod zone;
 mod tests;
 
 pub use cable::{Cable, InPort, OutPort};
+pub use common::Common;
 pub use compile::{Column, CompiledCable, CompiledGraph, CompiledOp};
 pub use edit::{Edit, GraphEdit, ZoneEdit};
 pub use graph::{Graph, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE, MAX_RESONATORS_PER_ZONE};
@@ -47,7 +49,7 @@ pub use modules::{
 pub use params::{ModuleParam, RackParam, SampleMarker, UpdatePolicy, ZoneParam, LFO_DIVISION};
 pub use range::{ChokeGroup, KeyRange, MidiVelocities, VelocityRange, TOP_KEY};
 pub use templates::RackTemplate;
-pub use voice::{PitchTracking, VoiceMode, VoiceSettings};
+pub use voice::{PitchTracking, Playing, VoiceMode, VoiceSettings};
 pub use zone::Zone;
 
 use crate::control::{Control, InstrumentParam, MarkerRef, Undrivable};
@@ -189,11 +191,7 @@ pub enum Refused {
 pub struct Instrument {
     kit_name: Option<KitName>,
     zones: Vec<(ZoneId, Zone)>,
-    gain_db: f32,
-    pan: f32,
-    tune_semitones: f32,
-    cutoff_hz: f32,
-    resonance: f32,
+    common: Common,
     panel_pins: Vec<PanelPin>,
 }
 
@@ -224,15 +222,10 @@ impl Instrument {
     /// panel. Whoever calls has seen to it that there is a zone, no more than an
     /// instrument has, and no identity twice.
     fn at_rest(kit_name: Option<KitName>, zones: Vec<(ZoneId, Zone)>) -> Self {
-        let rest = |param: RackParam| param.spec().default();
         Self {
             kit_name,
             zones,
-            gain_db: rest(RackParam::Gain),
-            pan: rest(RackParam::Pan),
-            tune_semitones: rest(RackParam::Tune),
-            cutoff_hz: rest(RackParam::Cutoff),
-            resonance: rest(RackParam::Resonance),
+            common: Common::default(),
             panel_pins: Vec::new(),
         }
     }
@@ -274,29 +267,11 @@ impl Instrument {
         ZoneId::after(self.zones.iter().map(|(id, _)| *id))
     }
 
+    /// What it does to every voice it sounds: its level and pan, its tuning and its
+    /// filter. Everything a [`RackParam`] names.
     #[inline]
-    pub const fn gain_db(&self) -> f32 {
-        self.gain_db
-    }
-
-    #[inline]
-    pub const fn pan(&self) -> f32 {
-        self.pan
-    }
-
-    #[inline]
-    pub const fn tune_semitones(&self) -> f32 {
-        self.tune_semitones
-    }
-
-    #[inline]
-    pub const fn cutoff_hz(&self) -> f32 {
-        self.cutoff_hz
-    }
-
-    #[inline]
-    pub const fn resonance(&self) -> f32 {
-        self.resonance
+    pub const fn common(&self) -> Common {
+        self.common
     }
 
     /// The pins on the panel, in their order.
@@ -507,7 +482,7 @@ impl Instrument {
     /// nothing here.
     pub fn param(&self, target: InstrumentParam) -> Option<f32> {
         match target {
-            InstrumentParam::Rack { param } => Some(self.own(param)),
+            InstrumentParam::Rack { param } => Some(self.common.param(param)),
             InstrumentParam::Zone { zone, param } => Some(self.zone(zone)?.param(param)),
             InstrumentParam::Module {
                 zone,
@@ -541,26 +516,10 @@ impl Instrument {
         }
     }
 
-    fn own(&self, param: RackParam) -> f32 {
-        match param {
-            RackParam::Gain => self.gain_db,
-            RackParam::Pan => self.pan,
-            RackParam::Tune => self.tune_semitones,
-            RackParam::Cutoff => self.cutoff_hz,
-            RackParam::Resonance => self.resonance,
-        }
-    }
-
     /// Stores a value that the specification at `target` has accepted.
     fn store(&mut self, target: InstrumentParam, value: f32) {
         match target {
-            InstrumentParam::Rack { param } => match param {
-                RackParam::Gain => self.gain_db = value,
-                RackParam::Pan => self.pan = value,
-                RackParam::Tune => self.tune_semitones = value,
-                RackParam::Cutoff => self.cutoff_hz = value,
-                RackParam::Resonance => self.resonance = value,
-            },
+            InstrumentParam::Rack { param } => self.common.store(param, value),
             InstrumentParam::Zone { zone, param } => {
                 if let Some(zone) = self.zone_mut(zone) {
                     zone.store(param, value);
