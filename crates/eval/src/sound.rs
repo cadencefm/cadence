@@ -1,0 +1,560 @@
+//! The sound a score is played with: the mixer as the song leaves it at rest, and
+//! everything that moves as the song goes by.
+//!
+//! A target that can be somewhere at one step and elsewhere at another is given a lane,
+//! with a value for each step of the score. A target only a macro at rest turns is set
+//! where the macro has it, once. A strip whose gain a modulation moves keeps its fader
+//! and is given a second lane, which scales what the fader lets through.
+
+use crate::driven::{Gain, Moment, Moved};
+use crate::stream::Hit;
+use crate::walk::Walk;
+use cadence_dsp::env::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
+use cadence_id::{NodeId, RackId};
+use cadence_model::address::{Address, Target};
+use cadence_model::material::kind::{Kind, ValueUnit};
+use cadence_music::curve::ValueMode;
+use cadence_playback::moving::Moving;
+use cadence_playback::sound::{MixerTarget, Sound, Undriven};
+use cadence_sound::control::{InstrumentParam, MarkerRef};
+use cadence_sound::instrument::FrameValue;
+use cadence_sound::mixer::{LiveFlags, MixerParam};
+
+/// How far into a step a hit must fall for a pattern to be made at twice the steps to
+/// the bar, with the hit in the second half of its step.
+const LATE_HIT: f32 = 0.125;
+/// The least a curve must be at for a pattern to trigger there.
+const FAINTEST: f32 = 0.005;
+/// The hardest a pattern triggers.
+const HARDEST: f32 = 127.0;
+
+/// What a pattern triggers at for a share of the hardest: never nothing.
+fn level(share: f32) -> u8 {
+    (share.clamp(0.0, 1.0) * HARDEST)
+        .round()
+        .clamp(1.0, HARDEST) as u8
+}
+
+/// Something of the sound that can be held away from what is written for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    Instrument {
+        rack: RackId,
+        param: InstrumentParam,
+    },
+    Mixer(MixerParam),
+    Marker {
+        rack: RackId,
+        at: MarkerRef,
+    },
+}
+
+impl Part {
+    /// The part of the sound a target is, when it is one. Nodes, the arrangement, the
+    /// song and the macros are read as the song is, and are no part of the sound.
+    fn of(target: Target) -> Option<Self> {
+        match target {
+            Target::Marker { rack, at } => Some(Self::Marker { rack, at }),
+            Target::Param(Address::Instrument { rack, param }) => {
+                Some(Self::Instrument { rack, param })
+            }
+            Target::Param(Address::Mixer(param)) => Some(Self::Mixer(param)),
+            Target::Param(
+                Address::Node { .. }
+                | Address::Arrangement(_)
+                | Address::Song(_)
+                | Address::Macro(_),
+            ) => None,
+        }
+    }
+
+    fn target(self) -> Target {
+        match self {
+            Self::Instrument { rack, param } => Address::Instrument { rack, param }.into(),
+            Self::Mixer(param) => Address::Mixer(param).into(),
+            Self::Marker { rack, at } => Target::Marker { rack, at },
+        }
+    }
+}
+
+impl<'a> Walk<'a> {
+    /// Every part of the sound that something in the project or a hand can hold away
+    /// from what is written for it, each once. A hand on what cannot be driven holds
+    /// nothing.
+    fn held_sound(&self) -> Vec<Part> {
+        let parts = self.parts;
+        let driven = parts.driven().map(|(_, target)| target);
+        let hands = self.held.iter().map(|(target, _)| *target);
+        let hands = hands.filter(|target| parts.drivable(*target).is_ok());
+        let mut held: Vec<Part> = Vec::new();
+        for part in driven.chain(hands).filter_map(Part::of) {
+            if !held.contains(&part) {
+                held.push(part);
+            }
+        }
+        held
+    }
+
+    /// Whether what moves a target moves it smoothly from step to step: the curve of
+    /// its modulation, or of the modulation of the macro that turns it.
+    fn lane_mode(&self, target: Target) -> ValueMode {
+        let modulations = self.parts.modulations;
+        let own = modulations.moving(target);
+        let moving = own.or_else(|| {
+            let slot = self.parts.macros.turning(target)?;
+            modulations.moving(Target::Param(Address::Macro(slot)))
+        });
+        let place = self.alone().place;
+        moving.map_or(ValueMode::Hold, |held| self.mode(held.node, &place, 0))
+    }
+
+    /// The gain a lane of a target carries: the fader alone for a strip that is
+    /// scaled, and for anything else what is heard.
+    fn carried(&self, target: Target) -> Gain {
+        match self.scaled(target) {
+            Some(_) => Gain::Fader,
+            None => Gain::Heard,
+        }
+    }
+
+    /// The sound of a score of so many steps. `song_step` says which step of the song
+    /// each step of the score plays, and of a step that plays none nothing that changes
+    /// with the song is read.
+    pub fn sound(
+        &mut self,
+        flags: &LiveFlags,
+        steps: usize,
+        song_step: impl Fn(usize) -> Option<u64>,
+    ) -> Result<Sound, Undriven> {
+        let parts = self.parts;
+        let held = self.held_sound();
+        let (moving, resting): (Vec<Part>, Vec<Part>) = held.iter().partition(|part| {
+            let target = part.target();
+            self.moves(target, self.carried(target), 0)
+        });
+
+        // What nothing moves is set once, where a macro at rest has it, before the
+        // instruments are compiled.
+        let mut mixer = parts.mixer.clone();
+        let mut markers_at_rest = Vec::new();
+        for part in resting {
+            let at_rest = self.moved(part.target(), Moment::Still, Gain::Fader, 0);
+            let Some(Moved::Position(along)) = at_rest else {
+                continue;
+            };
+            match part {
+                Part::Instrument { rack, param } => {
+                    if let Some(instrument) = mixer.instrument_mut(rack) {
+                        instrument.set_position(param, along);
+                    }
+                }
+                Part::Mixer(param) => mixer.set_position(param, along),
+                // A marker is measured against its sample, which only who plays it has.
+                Part::Marker { rack, at } => markers_at_rest.push((rack, at, along)),
+            }
+        }
+
+        let lane = |id| parts.arrangement.lane(id).is_some();
+        let flags = flags.only(lane, |id| parts.mixer.rack(id).is_some());
+        let mut sound = Sound::new(mixer, flags, self.grooves.patterns(), steps);
+        let moments: Vec<Moment> = (0..steps).map(|slot| song_step(slot).into()).collect();
+
+        for part in &held {
+            let target = part.target();
+            let Some(strip) = self.scaled(target) else {
+                continue;
+            };
+            let scale = moments.iter().map(|&moment| self.gain_scale(strip, moment));
+            let scale: Vec<f32> = scale.collect();
+            if let Some(moving) = Moving::new(self.lane_mode(target), scale) {
+                sound.drive_mixer(MixerTarget::GainScale(strip), moving)?;
+            }
+        }
+
+        for part in moving {
+            let target = part.target();
+            let (mode, gain) = (self.lane_mode(target), self.carried(target));
+            let along = |walk: &mut Self, address: Address| {
+                let along = moments.iter().map(|&moment| {
+                    let along = walk.position(address, moment, gain);
+                    along.unwrap_or(0.0)
+                });
+                Moving::new(mode, along.collect::<Vec<f32>>())
+            };
+            match part {
+                Part::Instrument { rack, param } => {
+                    if let Some(moving) = along(self, Address::Instrument { rack, param }) {
+                        sound.drive(rack, param, moving)?;
+                    }
+                }
+                Part::Mixer(param) => {
+                    if let Some(moving) = along(self, Address::Mixer(param)) {
+                        sound.drive_mixer(param, moving)?;
+                    }
+                }
+                Part::Marker { rack, at } => {
+                    let frames = moments.iter().map(|&moment| self.marker(target, moment));
+                    let frames: Vec<FrameValue> = frames.collect();
+                    if let Some(moving) = Moving::new(mode, frames) {
+                        sound.drive_marker(rack, at, moving)?;
+                    }
+                }
+            }
+        }
+
+        for (rack, at, along) in markers_at_rest {
+            let frames = std::iter::repeat_n(FrameValue::Normalized(along), steps);
+            if let Some(moving) = Moving::new(ValueMode::Hold, frames) {
+                sound.drive_marker(rack, at, moving)?;
+            }
+        }
+
+        for (effect, node) in parts.mixer.followed() {
+            if let Some(pattern) = self.pattern(node) {
+                sound.follow(effect, pattern)?;
+            }
+        }
+        Ok(sound)
+    }
+
+    /// The pattern a filter is triggered by when it follows a node, over one round of
+    /// the node read for itself. Nothing for a node that cannot be followed.
+    ///
+    /// A curve triggers wherever it is above nothing, as hard as it is high, with a
+    /// step of the pattern for each step of what the curve is made from: one stretched
+    /// to twice or half its pace is a pattern of thirty-two or eight steps to the bar.
+    /// Notes and rhythms trigger where they are struck, as hard as they are struck, and
+    /// a hit well into its step makes the pattern one of thirty-two steps to the bar.
+    pub fn pattern(&mut self, node: NodeId) -> Option<CompiledFilterPattern> {
+        let seat = self.alone();
+        let resolved = self.resolved(node, &seat.place).ok()?;
+        let most = MAX_FILTER_ENV_STEPS;
+        let period = resolved.period.clamp(1, most as u64) as usize;
+        let mut steps = [0_u8; MAX_FILTER_ENV_STEPS];
+        let pattern = |resolution, length: usize, smooth_attack, steps| CompiledFilterPattern {
+            resolution,
+            length: length.clamp(1, most) as u8,
+            smooth_attack,
+            steps,
+        };
+        match resolved.kind {
+            Kind::Values(ValueUnit::Degrees) => None,
+            Kind::Values(ValueUnit::Normalized) => {
+                let (num, den) = match self.rate(node, &seat.place, 0) {
+                    (num, den) if num == den * 2 => (2, 1),
+                    (num, den) if den == num * 2 => (1, 2),
+                    _ => (1, 1),
+                };
+                let resolution = (16 * num / den) as u8;
+                let length = (resolved.period * num / den).clamp(1, most as u64) as usize;
+                for (slot, step) in steps[..length].iter_mut().enumerate() {
+                    let time = (slot as u64 * den) as f64 / num as f64;
+                    let share = self.curve(node, time, &seat).unwrap_or(0.0).clamp(0.0, 1.0);
+                    if share > FAINTEST {
+                        *step = level(share);
+                    }
+                }
+                let smooth = self.mode(node, &seat.place, 0) == ValueMode::Ramp;
+                Some(pattern(resolution, length, smooth, steps))
+            }
+            Kind::Notes | Kind::Rhythm => {
+                let hits = (0..period).map(|step| {
+                    let hits = self.hits(node, step as i64, &seat);
+                    hits.unwrap_or_default()
+                });
+                let hits: Vec<_> = hits.collect();
+                let late = |hit: &Hit| hit.offset.get() >= LATE_HIT;
+                let halved = hits.iter().flatten().any(late) && period <= most / 2;
+                let length = if halved { period * 2 } else { period };
+                for (step, hits) in hits.iter().enumerate() {
+                    for hit in hits.iter().filter(|hit| hit.level.as_f32() > 0.0) {
+                        let slot = match halved {
+                            true => step * 2 + usize::from(late(hit)),
+                            false => step,
+                        };
+                        let slot = &mut steps[slot.min(length - 1)];
+                        *slot = (*slot).max(level(hit.level.as_f32()));
+                    }
+                }
+                let resolution = if halved { 32 } else { 16 };
+                Some(pattern(resolution, length, false, steps))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::{at, band, curve, degree, n, notes, rhythm, song, stage, RACK};
+    use cadence_id::{id, ModulationId};
+    use cadence_model::arrangement::section::{Instance, Section, Setting, SettingsRef};
+    use cadence_model::arrangement::Edit as Arrange;
+    use cadence_model::macros::{Binding, Edit as Turn, Macro, MacroSlot};
+    use cadence_model::material::transform::Transform;
+    use cadence_model::modulation::{Edit as Modulate, Modulation};
+    use cadence_model::project::{Edit, Project};
+    use cadence_music::note::{Note, Tone, Velocity};
+    use cadence_notation::name;
+    use cadence_sound::control::InstrumentParam;
+    use cadence_sound::filter_grooves::GrooveBank;
+    use cadence_sound::instrument::{Instrument, RackParam, SampleMarker};
+    use cadence_sound::mixer::{self, Rack};
+    use cadence_sound::mixer::{StripParam, StripRef};
+
+    const STEPS: usize = 8;
+
+    fn on_rack(param: RackParam) -> Address {
+        Address::Instrument {
+            rack: RACK,
+            param: InstrumentParam::Rack { param },
+        }
+    }
+
+    const MASTER_GAIN: MixerParam = MixerParam::Strip {
+        strip: StripRef::Master,
+        param: StripParam::Gain,
+    };
+
+    fn moving(number: u64, target: Target, node: u64) -> Edit {
+        let id = ModulationId::new(number).unwrap();
+        let (name, node) = (name!("Moving"), n(node));
+        Edit::Modulations(Modulate::Add(Modulation {
+            id,
+            name,
+            target,
+            node,
+        }))
+    }
+
+    /// A band with a curve that rises over four steps and one that holds at half.
+    fn curved() -> Project {
+        let rising = [(0, 0.0), (4, 1.0)];
+        band([
+            (1, curve(ValueUnit::Normalized, ValueMode::Ramp, 8, &rising)),
+            (
+                2,
+                curve(ValueUnit::Normalized, ValueMode::Hold, 4, &[(0, 0.5)]),
+            ),
+        ])
+    }
+
+    fn sound(project: &Project, held: &[(Target, f32)]) -> Sound {
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::holding(project.parts(), &grooves, held);
+        let sound = walk.sound(&LiveFlags::default(), STEPS, |slot| Some(slot as u64));
+        sound.expect("the sound compiles")
+    }
+
+    #[test]
+    fn what_moves_is_given_a_lane_and_what_a_macro_at_rest_turns_is_set_once() {
+        let slot = MacroSlot::new(1).unwrap();
+        let (cutoff, pan) = (on_rack(RackParam::Cutoff), on_rack(RackParam::Pan));
+        let turned = [
+            Turn::Add {
+                slot,
+                held: Macro::new(name!("Width")),
+            },
+            Turn::Bind {
+                slot,
+                binding: Binding::new(pan.into(), 0.0, 1.0).unwrap(),
+            },
+            Turn::Turn { slot, value: 0.75 },
+        ];
+        let project = curved().edited([moving(1, cutoff.into(), 1)]).unwrap();
+        let project = project.edited(turned.map(Edit::Macros)).unwrap();
+        let compiled = sound(&project, &[]);
+
+        let [lane] = compiled.params() else {
+            panic!("one lane, for the cutoff");
+        };
+        let rack = RackParam::Cutoff;
+        assert_eq!(lane.at.control, InstrumentParam::Rack { param: rack });
+        assert_eq!(lane.moving.mode(), ValueMode::Ramp);
+        assert_eq!(lane.moving.values()[..5], [0.0, 0.25, 0.5, 0.75, 1.0]);
+        // Three quarters of the way round its dial, a pan is halfway to the right.
+        let at_rest = compiled.mixer().instrument(RACK).unwrap();
+        let pan_at = InstrumentParam::Rack {
+            param: RackParam::Pan,
+        };
+        assert_eq!(at_rest.param(pan_at), Some(0.5));
+
+        // A macro that is itself moved moves what it turns.
+        let dial = Target::Param(Address::Macro(slot));
+        let swept = project.edited([moving(2, dial, 1)]).unwrap();
+        let compiled = sound(&swept, &[]);
+        let turned = compiled
+            .params()
+            .iter()
+            .find(|lane| lane.at.control == pan_at);
+        let turned = turned.expect("a lane for the pan");
+        assert_eq!(turned.moving.values()[..5], [0.0, 0.25, 0.5, 0.75, 1.0]);
+    }
+
+    #[test]
+    fn a_strip_whose_gain_is_modulated_is_scaled_and_keeps_its_fader() {
+        let project = curved().edited([moving(1, Target::Param(MASTER_GAIN.into()), 2)]);
+        let project = project.unwrap();
+        let compiled = sound(&project, &[]);
+        let [lane] = compiled.mixed() else {
+            panic!("one lane, scaling the master");
+        };
+        assert_eq!(lane.at, MixerTarget::GainScale(StripRef::Master));
+        assert_eq!(lane.moving.values(), [0.5; STEPS]);
+
+        // A section that pins the fader moves the fader, and the scale stays.
+        let section = id!(SectionId(1));
+        let pin = Setting::Pin {
+            address: MASTER_GAIN.into(),
+            value: Some(0.25),
+        };
+        let pinned = [
+            Arrange::AddSection(Section::new(section, name!("Quiet"), 4)),
+            Arrange::AddInstance(Instance::new(id!(InstanceId(1)), section, 4)),
+            Arrange::Setting {
+                at: SettingsRef::Section(section),
+                setting: pin,
+            },
+        ];
+        let written = project.parts().written(MASTER_GAIN.into()).unwrap();
+        let project = project.edited(pinned.map(Edit::Arrangement)).unwrap();
+        let compiled = sound(&project, &[]);
+        let fader = compiled.moving(MASTER_GAIN).expect("a lane for the fader");
+        let along = |value| StripParam::Gain.spec().normalize(value);
+        assert_eq!(fader.values()[3..5], [along(written), along(0.25)]);
+        let scale = compiled.moving(MixerTarget::GainScale(StripRef::Master));
+        assert_eq!(scale.map(Moving::values), Some(&[0.5; STEPS][..]));
+    }
+
+    #[test]
+    fn a_hand_holds_a_parameter_for_every_step_and_one_on_nothing_is_left_out() {
+        let cutoff = on_rack(RackParam::Cutoff);
+        let nowhere = Address::Instrument {
+            rack: id!(RackId(9)),
+            param: InstrumentParam::Rack {
+                param: RackParam::Cutoff,
+            },
+        };
+        let held = [(cutoff.into(), 0.3), (nowhere.into(), 0.9)];
+        let compiled = sound(&curved(), &held);
+        let [lane] = compiled.params() else {
+            panic!("one lane, for the cutoff that is held");
+        };
+        assert_eq!(lane.moving.values(), [0.3; STEPS]);
+    }
+
+    #[test]
+    fn a_marker_is_left_along_its_dial_for_whoever_has_the_sample() {
+        let sampler = Rack::playing(RACK, name!("Chop"), Instrument::default_sampler());
+        let half = curve(ValueUnit::Normalized, ValueMode::Hold, 4, &[(0, 0.5)]);
+        let project = song([(1, half)])
+            .edited([mixer::Edit::AddRack(sampler).into()])
+            .unwrap();
+        let instrument = project.parts().mixer.instrument(RACK).unwrap();
+        let (zone, _, module, _) = instrument.samplers().next().unwrap();
+        let at = MarkerRef {
+            zone,
+            module,
+            marker: SampleMarker::Start,
+        };
+        let start = Target::Marker { rack: RACK, at };
+        let frames = |project: &Project| {
+            let compiled = sound(project, &[]);
+            let [lane] = compiled.marker_lanes() else {
+                panic!("one lane, for the start of the sample");
+            };
+            assert_eq!(lane.at.control, at);
+            lane.moving.values().to_vec()
+        };
+
+        let slot = MacroSlot::new(1).unwrap();
+        let turned = [
+            Turn::Add {
+                slot,
+                held: Macro::new(name!("Chop")),
+            },
+            Turn::Bind {
+                slot,
+                binding: Binding::new(start, 0.0, 1.0).unwrap(),
+            },
+            Turn::Turn { slot, value: 0.25 },
+        ];
+        let at_rest = project.edited(turned.map(Edit::Macros)).unwrap();
+        assert_eq!(frames(&at_rest), [FrameValue::Normalized(0.25); STEPS]);
+        assert_eq!(sound(&project, &[]).marker_lanes(), []);
+
+        let moved = project.edited([moving(1, start, 1)]).unwrap();
+        assert_eq!(frames(&moved), [FrameValue::Normalized(0.5); STEPS]);
+    }
+
+    fn followed(project: &Project, node: u64) -> (u8, Vec<u8>, bool) {
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let pattern = walk
+            .pattern(n(node))
+            .expect("something a filter can follow");
+        let steps = pattern.steps[..usize::from(pattern.length)].to_vec();
+        (pattern.resolution, steps, pattern.smooth_attack)
+    }
+
+    fn struck(velocity: f32) -> Note {
+        Note::new(Tone {
+            velocity: Velocity::clamped(velocity),
+            ..degree(1).tones.lead()
+        })
+    }
+
+    #[test]
+    fn a_filter_follows_hits_a_sixteenth_each_and_as_hard_as_they_are_struck() {
+        let nodes = [
+            (1, rhythm("x..x")),
+            (2, notes(4, &[(0, struck(0.5)), (2, struck(1.0))])),
+        ];
+        let project = band(nodes);
+        assert_eq!(followed(&project, 1), (16, vec![127, 0, 0, 127], false));
+        assert_eq!(followed(&project, 2), (16, vec![64, 0, 127, 0], false));
+    }
+
+    #[test]
+    fn a_hit_well_into_its_step_has_a_filter_follow_at_twice_the_steps() {
+        let late = (1, notes(2, &[(0, struck(1.0)), (1, at(struck(0.5), 0.5))]));
+        let project = band([late]);
+        assert_eq!(followed(&project, 1), (32, vec![127, 0, 0, 64], false));
+    }
+
+    #[test]
+    fn a_filter_follows_a_curve_a_step_for_each_step_of_what_it_is_made_from() {
+        let gate = [(0, 1.0), (2, 0.0)];
+        let nodes = [
+            (1, curve(ValueUnit::Normalized, ValueMode::Hold, 4, &gate)),
+            (2, stage(Transform::TimeScale { num: 2, den: 1 }, 1, &[])),
+            (3, stage(Transform::TimeScale { num: 1, den: 2 }, 1, &[])),
+            (4, curve(ValueUnit::Normalized, ValueMode::Ramp, 4, &gate)),
+            (5, curve(ValueUnit::Degrees, ValueMode::Hold, 4, &gate)),
+        ];
+        let project = band(nodes);
+        assert_eq!(followed(&project, 1), (16, vec![127, 127, 0, 0], false));
+        assert_eq!(followed(&project, 2), (32, vec![127, 127, 0, 0], false));
+        assert_eq!(followed(&project, 3), (8, vec![127, 127, 0, 0], false));
+        assert!(followed(&project, 4).2);
+
+        // Degrees are not a share of anything.
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        assert_eq!(walk.pattern(n(5)), None);
+    }
+
+    #[test]
+    fn the_flags_of_what_is_gone_are_left_behind() {
+        let mut flags = LiveFlags::default();
+        flags.muted_racks.extend([RACK, id!(RackId(9))]);
+        let project = curved();
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let compiled = walk.sound(&flags, STEPS, |slot| Some(slot as u64)).unwrap();
+        assert_eq!(
+            compiled.flags().muted_racks.iter().collect::<Vec<_>>(),
+            [&RACK]
+        );
+    }
+}

@@ -1,0 +1,17 @@
+# Compiles songs with the rebuilt crates and writes them as the golden score tables
+# are written. Its own workspace, so the editor's workspace does not build it.
+[package]
+name = "scores-now"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+cadence-dsp = { path = "../../../crates/dsp" }
+cadence-eval = { path = "../../../crates/eval" }
+cadence-id = { path = "../../../crates/id" }
+cadence-model = { path = "../../../crates/model" }
+cadence-playback = { path = "../../../crates/playback" }
+cadence-sound = { path = "../../../crates/sound" }

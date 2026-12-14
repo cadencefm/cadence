@@ -359,30 +359,6 @@ impl Project {
         draft.finish()
     }
 
-    /// Where each bar of the song starts and what meter it is in.
-    pub fn bar_map(&self) -> BarMap {
-        let form = self.arrangement.form();
-        let stretches = form.iter().filter_map(|placed| {
-            Some(Stretch {
-                from: u64::from(placed.start()),
-                until: placed.end(),
-                meter: placed.time_signature()?,
-            })
-        });
-        let stretches: Vec<_> = stretches.collect();
-        BarMap::new(self.song.time_signature, &stretches)
-    }
-
-    /// How many steps long the song is.
-    pub fn steps(&self) -> u64 {
-        self.bar_map().bar_start(self.song.bars.get())
-    }
-
-    /// What every lane plays or is silent for once the sheets lie over one another.
-    pub fn lay(&self) -> Lay<'_> {
-        self.arrangement.lay(self.steps())
-    }
-
     /// The first thing that keeps these parts from being a project together.
     fn broken(&self) -> Option<Refused> {
         let Self {
@@ -450,7 +426,7 @@ impl Project {
             }
         }
 
-        let steps = self.steps();
+        let steps = parts.steps();
         let past = |end: i64| end > steps as i64;
         for section in arrangement.sections() {
             let at = SettingsRef::Section(section.id);
@@ -555,6 +531,30 @@ impl Project {
 }
 
 impl<'a> Parts<'a> {
+    /// Where each bar of the song starts and what meter it is in.
+    pub fn bar_map(&self) -> BarMap {
+        let form = self.arrangement.form();
+        let stretches = form.iter().filter_map(|placed| {
+            Some(Stretch {
+                from: u64::from(placed.start()),
+                until: placed.end(),
+                meter: placed.time_signature()?,
+            })
+        });
+        let stretches: Vec<_> = stretches.collect();
+        BarMap::new(self.song.time_signature, &stretches)
+    }
+
+    /// How many steps long the song is.
+    pub fn steps(&self) -> u64 {
+        self.bar_map().bar_start(self.song.bars.get())
+    }
+
+    /// What every lane plays or is silent for once the sheets lie over one another.
+    pub fn lay(&self) -> Lay<'a> {
+        self.arrangement.lay(self.steps())
+    }
+
     /// Everything that moves or holds something, with what it moves or holds: each
     /// modulation with its target, each macro with each target it turns, and each
     /// section or instance with each parameter it pins.

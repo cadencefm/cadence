@@ -1,7 +1,12 @@
 //! Small songs for the tests of this crate: nodes given by number, and nothing else
 //! unless a test adds it.
 
-use cadence_id::NodeId;
+use crate::played::Played;
+use crate::walk::Walk;
+use cadence_id::{id, ItemId, LaneId, NodeId, RackId};
+use cadence_model::arrangement::item::{Item, Play, What};
+use cadence_model::arrangement::lane::Lane;
+use cadence_model::arrangement::{self, SheetRef};
 use cadence_model::material::kind::ValueUnit;
 use cadence_model::material::node::{Body, Node, NodeName};
 use cadence_model::material::nodes;
@@ -15,6 +20,12 @@ use cadence_music::pitch::Pitch;
 use cadence_music::scale::Scale;
 use cadence_notation::name;
 use cadence_notation::note::MidiNote;
+use cadence_sound::instrument::Instrument;
+use cadence_sound::mixer::{self, Rack};
+
+/// The one rack of a band, and the one lane that plays it.
+pub const RACK: RackId = id!(RackId(1));
+pub const LANE: LaneId = id!(LaneId(1));
 
 pub fn n(number: u64) -> NodeId {
     NodeId::new(number).expect("a node of a test is numbered from one")
@@ -95,4 +106,50 @@ pub fn stage(transform: Transform, main: u64, sides: &[u64]) -> Body {
         main: n(main),
         sides: sides.iter().map(|&side| n(side)).collect(),
     }
+}
+
+/// A song of these nodes with one lane, on a rack that plays notes.
+pub fn band(nodes: impl IntoIterator<Item = (u64, Body)>) -> Project {
+    let rack = Rack::playing(RACK, name!("Lead"), Instrument::demo_lead());
+    let lane = Lane::new(LANE, name!("Lead"), RACK);
+    let edits = [
+        mixer::Edit::AddRack(rack).into(),
+        arrangement::Edit::AddLane(lane).into(),
+    ];
+    let made = song(nodes).edited(edits);
+    made.expect("a lane on a rack")
+}
+
+pub fn item_id(number: u64) -> ItemId {
+    ItemId::new(number).expect("an item of a test is numbered from one")
+}
+
+/// The edit that writes an item on the band's lane, from a step of the song.
+pub fn item(number: u64, play: Play, start: u32, length: u32) -> Edit {
+    let item = Item::new(
+        item_id(number),
+        LANE,
+        start as i32,
+        length,
+        What::Play(play),
+    );
+    let item = item.expect("an item within the song");
+    let at = SheetRef::Song;
+    arrangement::Edit::AddItem { at, item }.into()
+}
+
+/// What the band's lane sounds at a step of the song.
+pub fn heard(walk: &mut Walk<'_>, song_step: u32) -> Vec<Played> {
+    let parts = walk.parts;
+    let lane = parts.arrangement.lane(LANE).expect("the lane of a band");
+    let lay = parts.lay();
+    let shows = |shown: &&_| {
+        let shown: &cadence_model::arrangement::laid::Shown<'_> = shown;
+        (shown.from..shown.until).contains(&song_step)
+    };
+    let shown = lay.lane(LANE).iter().find(shows);
+    shown.map_or_else(Vec::new, |shown| {
+        let played = walk.played(lane, shown, song_step);
+        played.expect("the lane reads")
+    })
 }

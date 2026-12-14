@@ -15,13 +15,16 @@ use cadence_model::material::transform::{NodeParam, Transform};
 use cadence_music::note::{Offset, Velocity};
 use cadence_music::rhythm::euclidean_hit;
 
-/// Something struck at a point within a step.
-pub(crate) trait Struck<'a>: Clone {
+/// Something at a point within a step.
+pub(crate) trait Timed: Sized {
     fn offset(&self) -> Offset;
 
-    /// The same struck elsewhere in a step.
+    /// The same elsewhere in a step.
     fn at(self, offset: Offset) -> Self;
+}
 
+/// Something struck at a point within a step, as the walk reads it.
+pub(crate) trait Struck<'a>: Timed + Clone {
     /// The same where time runs `rate` times as fast: what lasts, lasts that much less.
     fn squeezed(self, rate: f32) -> Self;
 
@@ -178,12 +181,12 @@ impl<'a, S: Struck<'a>> Yield<'a> for Vec<S> {
 /// holds and `by` how late this step is played; an even step is played on time, and is
 /// joined by whatever `before`, the step before it with how late that was played, pushed
 /// past its own end. What an odd step pushes past its end is left for the next.
-pub(crate) fn swung<'a, S: Struck<'a>>(
+pub(crate) fn swung<T: Timed>(
     odd: bool,
-    now: Vec<S>,
+    now: Vec<T>,
     by: f64,
-    before: Option<(Vec<S>, f64)>,
-) -> Vec<S> {
+    before: Option<(Vec<T>, f64)>,
+) -> Vec<T> {
     if odd {
         if by <= 0.0 {
             return now;
@@ -229,7 +232,7 @@ impl Hit {
     }
 }
 
-impl<'a> Struck<'a> for Hit {
+impl Timed for Hit {
     fn offset(&self) -> Offset {
         self.offset
     }
@@ -237,7 +240,9 @@ impl<'a> Struck<'a> for Hit {
     fn at(self, offset: Offset) -> Self {
         Self { offset, ..self }
     }
+}
 
+impl<'a> Struck<'a> for Hit {
     fn squeezed(self, _rate: f32) -> Self {
         self
     }

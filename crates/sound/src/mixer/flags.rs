@@ -25,6 +25,20 @@ impl LiveFlags {
             && !self.master_muted
     }
 
+    /// These flags for the lanes and racks that are still there. A lane or a rack that
+    /// is gone mutes nothing and solos nothing.
+    pub fn only(&self, lane: impl Fn(LaneId) -> bool, rack: impl Fn(RackId) -> bool) -> Self {
+        let lanes = |held: &BTreeSet<LaneId>| held.iter().copied().filter(|id| lane(*id)).collect();
+        let racks = |held: &BTreeSet<RackId>| held.iter().copied().filter(|id| rack(*id)).collect();
+        Self {
+            muted_lanes: lanes(&self.muted_lanes),
+            solo_lanes: lanes(&self.solo_lanes),
+            muted_racks: racks(&self.muted_racks),
+            solo_racks: racks(&self.solo_racks),
+            master_muted: self.master_muted,
+        }
+    }
+
     pub fn lane_muted(&self, lane: LaneId) -> bool {
         self.muted_lanes.contains(&lane)
     }

@@ -175,8 +175,8 @@ fn refused(edits: impl IntoIterator<Item = Edit>) -> Option<Refused> {
 #[test]
 fn a_project_is_its_parts_whole_together() {
     let song = song();
-    assert_eq!(song.steps(), 256);
-    assert!(song.bar_map().is_uniform());
+    assert_eq!(song.parts().steps(), 256);
+    assert!(song.parts().bar_map().is_uniform());
     assert_eq!(song.song().title.as_str(), "Afterglow");
     assert_eq!(song.nodes().len(), 4);
     assert_eq!(song.mixer().racks().len(), 2);
@@ -371,9 +371,9 @@ fn a_section_in_another_meter_changes_where_the_song_ends() {
         shorter.into(),
     ];
     let song = song().edited(edits).unwrap();
-    assert!(!song.bar_map().is_uniform());
-    assert_eq!(song.bar_map().bar_start(4), 56);
-    assert_eq!(song.steps(), 56 + 12 * 16);
+    assert!(!song.parts().bar_map().is_uniform());
+    assert_eq!(song.parts().bar_map().bar_start(4), 56);
+    assert_eq!(song.parts().steps(), 56 + 12 * 16);
 }
 
 #[test]
@@ -753,7 +753,7 @@ fn what_holds_at_a_place_is_the_instances_settings_over_the_songs() {
 
     // The verse's item runs twelve steps past the verse and lies over the song's item
     // there; where it sounds past the verse, it is still played in its instance.
-    let lay = song.lay();
+    let lay = song.parts().lay();
     let shown: Vec<_> = lay.lane(BASS).iter().collect();
     let stretches = shown.iter().map(|shown| {
         let within = shown.laid.within().map(|placed| placed.instance.id);

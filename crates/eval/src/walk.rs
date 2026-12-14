@@ -11,6 +11,7 @@ use crate::notes::Sounding;
 use cadence_id::{InstanceId, NodeId};
 use cadence_model::address::Target;
 use cadence_model::arrangement::laid::Laid;
+use cadence_model::controls::NoteControls;
 use cadence_model::material::node::Body;
 use cadence_model::material::nodes::{Mistyped, Resolved, MAX_DEPTH};
 use cadence_model::material::transform::{NodeParam, Transform};
@@ -55,13 +56,7 @@ pub enum Whose<'a> {
     Song,
     /// What an item is played in, from the first song step it shows at. Nothing of it
     /// is read from before that step.
-    Item {
-        laid: Laid<'a>,
-        from: u32,
-        /// Whether its degree notes follow the harmony around it. They do unless a
-        /// stage its notes pass follows a curve of its own.
-        harmony: bool,
-    },
+    Item { laid: Laid<'a>, from: u32 },
 }
 
 /// Where a node is read: whose settings hold, and at which step of the song.
@@ -189,6 +184,9 @@ pub struct Walk<'a> {
     /// Where along its dial a hand holds each target, the last said first to count.
     pub(crate) held: &'a [(Target, f32)],
     resolved: HashMap<(NodeId, Option<InstanceId>), Resolved>,
+    taken: HashMap<(NodeId, Option<InstanceId>), Taken>,
+    /// What the control stages lock on each lane's rack, once it has been asked for.
+    pub(crate) controls: Option<NoteControls>,
     pub(crate) notes: HashMap<Remembered, Vec<Sounding<'a>>>,
 }
 
@@ -206,6 +204,8 @@ impl<'a> Walk<'a> {
             grooves,
             held,
             resolved: HashMap::new(),
+            taken: HashMap::new(),
+            controls: None,
             notes: HashMap::new(),
         }
     }
@@ -226,9 +226,11 @@ impl<'a> Walk<'a> {
             Whose::Alone => return Some(self.alone()),
             Whose::Song => place(self.parts.scope_at(song_step), 0),
             Whose::Item { from, .. } if song_step < u64::from(from) => return None,
-            Whose::Item { laid, harmony, .. } => {
+            Whose::Item { laid, .. } => {
                 let scope = self.parts.scope_of(&laid, song_step);
-                let followed = scope.harmony().filter(|_| harmony);
+                let played = laid.item().play().map(|play| play.node);
+                let follows = played.is_some_and(|node| self.takes(node, &scope).harmony);
+                let followed = scope.harmony().filter(|_| follows);
                 let moved = followed.and_then(|(curve, origin)| {
                     let seat = Seat {
                         whose: Whose::Song,
@@ -243,17 +245,21 @@ impl<'a> Walk<'a> {
         Some(Seat { whose, place })
     }
 
-    /// What the notes a node sounds in a place take from the song around them. Every
-    /// stage the notes pass is asked, whichever input they come by, and a stage switched
-    /// off does not count.
-    pub fn taken(&self, node: NodeId, place: &Place<'a>) -> Taken {
+    /// What the notes a node sounds where a scope holds take from the song around them.
+    /// Every stage the notes pass is asked, whichever input they come by, and a stage
+    /// switched off does not count.
+    pub fn takes(&mut self, node: NodeId, scope: &Scope<'a>) -> Taken {
+        let key = (node, scope.within().map(|placed| placed.instance.id));
+        if let Some(&taken) = self.taken.get(&key) {
+            return taken;
+        }
         let mut taken = Taken {
             harmony: true,
             feel: true,
         };
         let (mut seen, mut ahead) = (Vec::new(), vec![node]);
         while let Some(next) = ahead.pop() {
-            let Ok(id) = self.stood_in(next, place) else {
+            let Ok(id) = self.stood_in(next, scope) else {
                 continue;
             };
             let body = self.parts.nodes.get(id).map(|node| node.body());
@@ -276,6 +282,7 @@ impl<'a> Walk<'a> {
             }
             ahead.extend(body.carried());
         }
+        self.taken.insert(key, taken);
         taken
     }
 
@@ -300,11 +307,11 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The node read wherever `id` is named in a place.
-    pub(crate) fn stood_in(&self, id: NodeId, place: &Place<'a>) -> Result<NodeId, Unread> {
+    /// The node read wherever `id` is named where a scope holds.
+    pub(crate) fn stood_in(&self, id: NodeId, scope: &Scope<'a>) -> Result<NodeId, Unread> {
         let mut read = id;
         for _ in 0..MAX_DEPTH {
-            match place.scope.stand_in(read) {
+            match scope.stand_in(read) {
                 Some(stand_in) => read = stand_in,
                 None => return Ok(read),
             }
@@ -329,7 +336,8 @@ impl<'a> Walk<'a> {
     /// next. A stage that changes time keeps what its input does, and one that plays
     /// several inputs moves if any of them does.
     pub(crate) fn mode(&self, id: NodeId, place: &Place<'a>, depth: usize) -> ValueMode {
-        let read = self.stood_in(id, place).ok().filter(|_| depth < MAX_DEPTH);
+        let scope = &place.scope;
+        let read = self.stood_in(id, scope).ok().filter(|_| depth < MAX_DEPTH);
         let body = read.and_then(|read| Some(self.parts.nodes.get(read)?.body()));
         match body {
             Some(Body::Values { mode, .. }) => *mode,
@@ -344,6 +352,31 @@ impl<'a> Walk<'a> {
                 }
             }
             _ => ValueMode::Hold,
+        }
+    }
+
+    /// How many steps of what a node is made from pass in one of its own, in a place:
+    /// the stretches along its main input, one after another. A stage switched off
+    /// stretches nothing.
+    pub(crate) fn rate(&self, id: NodeId, place: &Place<'a>, depth: usize) -> (u64, u64) {
+        let read = self.stood_in(id, &place.scope).ok();
+        let read = read.filter(|_| depth < MAX_DEPTH);
+        let body = read.and_then(|read| Some(self.parts.nodes.get(read)?.body()));
+        let Some(Body::Apply {
+            transform,
+            bypassed,
+            main,
+            ..
+        }) = body
+        else {
+            return (1, 1);
+        };
+        let (num, den) = self.rate(*main, place, depth + 1);
+        match transform {
+            Transform::TimeScale { num: by, den: over } if !bypassed => {
+                (num * u64::from(*by), den * u64::from(*over))
+            }
+            _ => (num, den),
         }
     }
 
@@ -366,7 +399,7 @@ impl<'a> Walk<'a> {
         if depth >= MAX_DEPTH {
             return Err(Mistyped::TooDeep.into());
         }
-        let id = self.stood_in(id, &seat.place)?;
+        let id = self.stood_in(id, &seat.place.scope)?;
         if let Some(read) = Y::recalled(self, (id, when), seat) {
             return Ok(read);
         }
@@ -519,10 +552,10 @@ mod tests {
         ];
         let project = song(nodes);
         let grooves = GrooveBank::empty();
-        let walk = Walk::new(project.parts(), &grooves);
+        let mut walk = Walk::new(project.parts(), &grooves);
         let place = walk.alone().place;
-        let taken = |node| {
-            let taken = walk.taken(n(node), &place);
+        let mut taken = |node| {
+            let taken = walk.takes(n(node), &place.scope);
             (taken.harmony, taken.feel)
         };
         assert_eq!(taken(1), (true, true));

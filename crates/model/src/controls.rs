@@ -48,6 +48,14 @@ impl NoteControls {
         &self.locks
     }
 
+    /// The control a stage locks where its lane plays it. None for a stage whose name
+    /// is no one control of the lane's rack, and for one no chain of the lane's reaches
+    /// before another stage has locked the same control.
+    pub fn control(&self, stage: Stage) -> Option<Control> {
+        let mut locks = self.locks.iter();
+        locks.find_map(|(locking, control)| (*locking == stage).then_some(*control))
+    }
+
     /// Each stage at fault, once for each lane it is at fault on.
     pub fn faults(&self) -> &[(Stage, Why)] {
         &self.faults

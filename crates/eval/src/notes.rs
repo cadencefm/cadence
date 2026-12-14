@@ -3,7 +3,7 @@
 
 use crate::clock::{self, late, Landed, EDGE};
 use crate::draw::{draw, ARP_SEED};
-use crate::stream::{swung, Hit, Struck};
+use crate::stream::{swung, Hit, Struck, Timed};
 use crate::walk::{remembered, Place, Seat, Stage, Unread, Walk};
 use cadence_dsp::math::sanitize_unit;
 use cadence_id::NodeId;
@@ -62,6 +62,19 @@ impl<'a> Sounding<'a> {
         let key = self.key;
         self.tones = self.tones.map(|tone| change(tone, key));
         self
+    }
+
+    /// The same so many semitones up, in its own key.
+    pub(crate) fn transposed(self, semitones: i32) -> Self {
+        self.retoned(|tone, key| tone.pitched(key.transposed(tone.pitch, semitones)))
+    }
+
+    /// The same played a share as hard.
+    pub(crate) fn played_at(self, share: f32) -> Self {
+        self.retoned(|tone, _| Tone {
+            velocity: tone.velocity.scaled(share),
+            ..tone
+        })
     }
 
     /// The note each tone sounds.
@@ -165,7 +178,7 @@ fn arp_turn(mode: ArpMode, stage: NodeId, tick: i64, held: usize) -> usize {
     }
 }
 
-impl<'a> Struck<'a> for Sounding<'a> {
+impl Timed for Sounding<'_> {
     fn offset(&self) -> Offset {
         self.offset
     }
@@ -173,7 +186,9 @@ impl<'a> Struck<'a> for Sounding<'a> {
     fn at(self, offset: Offset) -> Self {
         Self { offset, ..self }
     }
+}
 
+impl<'a> Struck<'a> for Sounding<'a> {
     fn squeezed(self, rate: f32) -> Self {
         self.retoned(|tone, _| Tone {
             gate: NoteGate::clamped(tone.gate.as_f32() / rate),
@@ -261,21 +276,14 @@ impl<'a> Struck<'a> for Sounding<'a> {
             Transform::Transpose { .. } => {
                 let semitones = walk.setting(id, NodeParam::Transpose, seat).round() as i32;
                 let notes = input(walk, step, seat)?;
-                let moved = |note: Self| {
-                    note.retoned(|tone, key| tone.pitched(key.transposed(tone.pitch, semitones)))
-                };
-                Ok(notes.into_iter().map(moved).collect())
+                let moved = notes.into_iter().map(|note| note.transposed(semitones));
+                Ok(moved.collect())
             }
             Transform::Velocity { .. } => {
                 let scale = walk.setting(id, NodeParam::Velocity, seat);
                 let notes = input(walk, step, seat)?;
-                let scaled = |note: Self| {
-                    note.retoned(|tone, _| Tone {
-                        velocity: tone.velocity.scaled(scale),
-                        ..tone
-                    })
-                };
-                Ok(notes.into_iter().map(scaled).collect())
+                let scaled = notes.into_iter().map(|note| note.played_at(scale));
+                Ok(scaled.collect())
             }
             Transform::Shape => {
                 let (level, length) = (stage.side(0)?, stage.sides.get(1).copied());

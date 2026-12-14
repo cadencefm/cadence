@@ -63,9 +63,9 @@ impl Project {
     pub fn lands(&self, boundary: Boundary, next: u64) -> Result<u64, Mistyped> {
         let (previous, upcoming) = match boundary {
             Boundary::Now => return Ok(next),
-            Boundary::Beat => self.bar_map().prev_and_next_beat(next),
-            Boundary::Bar => self.bar_map().prev_and_next_bar_group(next, 1),
-            Boundary::Bars { count } => self.bar_map().prev_and_next_bar_group(next, count),
+            Boundary::Beat => self.parts().bar_map().prev_and_next_beat(next),
+            Boundary::Bar => self.parts().bar_map().prev_and_next_bar_group(next, 1),
+            Boundary::Bars { count } => self.parts().bar_map().prev_and_next_bar_group(next, count),
             Boundary::Cycle { node } => {
                 let period = self.nodes().resolve(node)?.period;
                 let previous = next.saturating_sub(1) / period * period;

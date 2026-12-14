@@ -2,11 +2,15 @@
 //! at any moment of the song.
 
 pub mod clock;
+pub mod conductor;
 mod curve;
 pub mod draw;
 pub mod driven;
 #[cfg(test)]
 mod fixture;
 pub mod notes;
+pub mod played;
+pub mod song;
+pub mod sound;
 pub mod stream;
 pub mod walk;

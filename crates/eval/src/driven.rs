@@ -127,8 +127,7 @@ impl<'a> Walk<'a> {
         if depth >= MAX_DEPTH {
             return None;
         }
-        let scaled = strip_gain(target).filter(|_| self.parts.modulations.moving(target).is_some());
-        if let Some(strip) = scaled {
+        if let Some(strip) = self.scaled(target) {
             return self.strip_gain(strip, target, moment, gain, depth);
         }
         if let Some(along) = self.hand(target) {
@@ -141,6 +140,60 @@ impl<'a> Walk<'a> {
             return Some(Moved::Value(value));
         }
         self.turned(target, moment, depth).map(Moved::Position)
+    }
+
+    /// The strip a target is the gain of, where a modulation moves that gain. Such a
+    /// strip keeps its fader where it is, and what moves its gain scales what the fader
+    /// lets through.
+    pub(crate) fn scaled(&self, target: Target) -> Option<StripRef> {
+        let moved = self.parts.modulations.moving(target).is_some();
+        strip_gain(target).filter(|_| moved)
+    }
+
+    /// How much of what a fader lets through a hand or a modulation leaves.
+    fn scale(&mut self, target: Target, moment: Moment, depth: usize) -> Option<f32> {
+        match self.hand(target) {
+            Some(scale) => Some(scale),
+            None => self.modulated(target, moment, depth),
+        }
+    }
+
+    /// How much of what a strip's fader lets through is heard at a moment, where a
+    /// modulation moves the strip's gain: all of it when nothing holds it then.
+    pub(crate) fn gain_scale(&mut self, strip: StripRef, moment: Moment) -> f32 {
+        let gain = MixerParam::Strip {
+            strip,
+            param: StripParam::Gain,
+        };
+        let scale = self.scale(Target::Param(gain.into()), moment, 0);
+        scale.unwrap_or(1.0)
+    }
+
+    /// Whether a target can be somewhere at one step of the song and elsewhere at
+    /// another: a hand holds it, a modulation moves it, a section or an instance pins
+    /// it, or the macro that turns it is itself moved. For the fader of a strip whose
+    /// gain a modulation moves, the hand and the modulation do not count: they scale
+    /// what the fader lets through.
+    pub(crate) fn moves(&self, target: Target, gain: Gain, depth: usize) -> bool {
+        if depth >= MAX_DEPTH {
+            return false;
+        }
+        let modulated = self.parts.modulations.moving(target).is_some();
+        let scaled = gain == Gain::Fader && self.scaled(target).is_some();
+        if !scaled && (modulated || self.hand(target).is_some()) {
+            return true;
+        }
+        let mut settings = self.parts.arrangement.settings();
+        let pinned = match target {
+            Target::Param(address) => settings.any(|(_, set)| set.pins.get(address).is_some()),
+            Target::Marker { .. } => false,
+        };
+        let turning = self.parts.macros.turning(target);
+        pinned
+            || turning.is_some_and(|slot| {
+                let dial = Target::Param(Address::Macro(slot));
+                self.moves(dial, Gain::Heard, depth + 1)
+            })
     }
 
     /// The gain of a strip a modulation moves: the fader where a pin, a macro or what is
@@ -164,10 +217,7 @@ impl<'a> Walk<'a> {
         if gain == Gain::Fader {
             return fader;
         }
-        let scale = match self.hand(target) {
-            Some(scale) => Some(scale),
-            None => self.modulated(target, moment, depth),
-        };
+        let scale = self.scale(target, moment, depth);
         if scale.is_none() && fader.is_none() {
             return None;
         }
@@ -184,13 +234,19 @@ impl<'a> Walk<'a> {
     /// it, or what is written. Nothing when it is unset and nothing holds it, and
     /// nothing when it is not there.
     pub fn value(&mut self, address: Address, moment: Moment) -> Option<f32> {
-        match self.moved(Target::Param(address), moment, Gain::Heard, 0) {
-            Some(Moved::Value(value)) => Some(value),
-            Some(Moved::Position(along)) => {
+        let driven = self.driven(address, moment);
+        driven.or_else(|| self.parts.written(address))
+    }
+
+    /// The value something holds a parameter at at a moment, in its own measure:
+    /// nothing when only what is written says what it is.
+    pub(crate) fn driven(&mut self, address: Address, moment: Moment) -> Option<f32> {
+        match self.moved(Target::Param(address), moment, Gain::Heard, 0)? {
+            Moved::Value(value) => Some(value),
+            Moved::Position(along) => {
                 let spec = self.parts.spec(address, self.grooves)?;
                 Some(spec.denormalize(along))
             }
-            None => self.parts.written(address),
         }
     }
 

@@ -267,7 +267,7 @@ mod tests {
     fn the_built_in_sketch_is_a_whole_song() {
         let sketch = Project::sketch();
         assert_eq!(sketch.song().title.as_str(), "Material Sketch");
-        assert_eq!(sketch.steps(), 256);
+        assert_eq!(sketch.parts().steps(), 256);
         assert_eq!(sketch.nodes().len(), 9);
         assert_eq!(sketch.mixer().racks().len(), 5);
         assert_eq!(sketch.arrangement().lanes().len(), 3);
@@ -288,7 +288,7 @@ mod tests {
         );
 
         // Both sections lie end to end over the whole song, and the lead plays in both.
-        let lay = sketch.lay();
+        let lay = sketch.parts().lay();
         let lead: Vec<_> = lay.lane(LEAD).iter().collect();
         let stretches = lead.iter().map(|shown| (shown.from, shown.until));
         assert_eq!(stretches.collect::<Vec<_>>(), [(0, 64), (64, 256)]);
