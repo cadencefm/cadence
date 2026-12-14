@@ -1,4 +1,5 @@
-//! Real-time Eurorack modular DSP synthesis, sampler voices, mixer engine, audio output, WAV export, and MIDI.
+//! What plays a compiled score: the voices of its racks, their mixing, and the audio
+//! and MIDI devices they reach.
 #![cfg_attr(
     not(test),
     deny(
@@ -10,10 +11,7 @@
         clippy::unreachable
     )
 )]
-pub mod audio;
-pub mod midi;
-pub mod mix_engine;
 pub mod modular_voice;
 
 #[cfg(test)]
-pub(crate) mod test_fixtures;
+mod heap_probe;

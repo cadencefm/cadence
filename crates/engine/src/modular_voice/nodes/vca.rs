@@ -1,17 +1,13 @@
 //! Voltage-controlled amplifier and 4-quadrant audio-rate ring modulator voice node.
 
-use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule,
-};
-use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{smooth_step_f32, TAIL_SILENCE_FLOOR_F64};
-use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, VcaModule};
+use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
+use cadence_dsp::math::{smooth_step_f32, TAIL_SILENCE_FLOOR_F64};
+use cadence_sound::instrument::VcaModule;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct VcaNode {
     current: VcaModule,
-    pub target: VcaModule,
+    target: VcaModule,
     has_cv: bool,
 }
 
@@ -35,47 +31,11 @@ impl VcaNode {
 }
 
 impl VoiceModule for VcaNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Vca
-    }
+    type Settings = VcaModule;
 
     #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Vca(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::Vca,
-            |k| match k {
-                ModuleKind::Vca(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
-    }
-
-    #[inline]
-    fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>) {
-        let ModuleKind::Vca(s) = src else {
-            return;
-        };
-        if !locks.is_module_locked(module_id, ModuleParam::VcaGain) {
-            self.target.gain = s.gain;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::VcaBias) {
-            self.target.bias = s.bias;
-        }
+    fn target(&mut self) -> &mut VcaModule {
+        &mut self.target
     }
 
     #[inline]

@@ -1,20 +1,15 @@
 //! White/Pink noise generator voice node with independent TPT 1-pole HPF and LPF band shaping.
 
-use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule,
-};
-use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{
-    mix_seed, smooth_step_f32, LogSmoother, NoiseGen, TptOnePoleHpf, TptOnePoleLpf,
-    NOISE_HPF_BYPASS_HZ, NOISE_LPF_BYPASS_HZ,
-};
-use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, NoiseModule};
+use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
+use cadence_dsp::biquad::{TptOnePoleHpf, TptOnePoleLpf};
+use cadence_dsp::math::{smooth_step_f32, LogSmoother};
+use cadence_dsp::noise::{mix_seed, NoiseGen, NOISE_HPF_BYPASS_HZ, NOISE_LPF_BYPASS_HZ};
+use cadence_sound::instrument::NoiseModule;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct NoiseNode {
     current: NoiseModule,
-    pub target: NoiseModule,
+    target: NoiseModule,
     gen: NoiseGen,
     hpf: TptOnePoleHpf,
     lpf: TptOnePoleLpf,
@@ -42,65 +37,20 @@ impl NoiseNode {
             lp,
         }
     }
-
-    #[cfg(test)]
-    pub(in crate::modular_voice) fn cached_filter_sr_bits(&self) -> (u64, u64) {
-        (self.cached_hp_key.1, self.cached_lp_key.1)
-    }
 }
 
 impl VoiceModule for NoiseNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Noise
-    }
+    type Settings = NoiseModule;
 
     #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Noise(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::Noise,
-            |k| match k {
-                ModuleKind::Noise(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
+    fn target(&mut self) -> &mut NoiseModule {
+        &mut self.target
     }
 
     #[inline]
     fn sync_target_logs(&mut self) {
         self.hp.set_target(f64::from(self.target.highpass_hz));
         self.lp.set_target(f64::from(self.target.lowpass_hz));
-    }
-
-    #[inline]
-    fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>) {
-        let ModuleKind::Noise(s) = src else {
-            return;
-        };
-        if !locks.is_module_locked(module_id, ModuleParam::HighpassHz) {
-            self.target.highpass_hz = s.highpass_hz;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::LowpassHz) {
-            self.target.lowpass_hz = s.lowpass_hz;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::Level) {
-            self.target.level = s.level;
-        }
-        self.sync_target_logs();
     }
 
     #[inline]
@@ -130,7 +80,7 @@ impl VoiceModule for NoiseNode {
             return;
         }
 
-        let seed = mix_seed(ctx.base_seed, u32::from(ctx.mod_id));
+        let seed = mix_seed(ctx.base_seed, u32::from(ctx.module.get()));
         self.gen = NoiseGen::new(seed, ctx.sample_rate);
         self.hp = LogSmoother::new(f64::from(noise.highpass_hz), 20.0);
         self.lp = LogSmoother::new(f64::from(noise.lowpass_hz), 20.0);

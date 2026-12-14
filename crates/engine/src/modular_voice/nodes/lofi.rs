@@ -1,19 +1,15 @@
 //! Lo-Fi bit-depth quantizer and sample-rate decimator voice node.
 
-use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule,
-};
-use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{
-    smooth_step_f32, LoFiProcessor, LogSmoother, ModalResonator, LOFI_MAX_RATE_HZ, LOFI_MIN_RATE_HZ,
-};
-use cadence_core::rack::{LoFiModule, ModuleKind, ModuleKindTag, ModuleParam};
+use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
+use cadence_dsp::lofi::{LoFiProcessor, LOFI_MAX_RATE_HZ, LOFI_MIN_RATE_HZ};
+use cadence_dsp::math::{smooth_step_f32, LogSmoother};
+use cadence_dsp::resonator::ModalResonator;
+use cadence_sound::instrument::LoFiModule;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct LoFiNode {
     current: LoFiModule,
-    pub target: LoFiModule,
+    target: LoFiModule,
     proc: LoFiProcessor,
     rate: LogSmoother,
 }
@@ -35,56 +31,16 @@ impl LoFiNode {
 }
 
 impl VoiceModule for LoFiNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::LoFi
-    }
+    type Settings = LoFiModule;
 
     #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::LoFi(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::LoFi,
-            |k| match k {
-                ModuleKind::LoFi(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
+    fn target(&mut self) -> &mut LoFiModule {
+        &mut self.target
     }
 
     #[inline]
     fn sync_target_logs(&mut self) {
         self.rate.set_target(f64::from(self.target.rate_hz));
-    }
-
-    #[inline]
-    fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>) {
-        let ModuleKind::LoFi(s) = src else {
-            return;
-        };
-        if !locks.is_module_locked(module_id, ModuleParam::Bits) {
-            self.target.bits = s.bits;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::SampleRateHz) {
-            self.target.rate_hz = s.rate_hz;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::Mix) {
-            self.target.mix = s.mix;
-        }
-        self.sync_target_logs();
     }
 
     #[inline]

@@ -1,16 +1,17 @@
 //! Multi-mode ZDF filter voice node (SVF 12 dB, Acid ladder 18/24 dB, and TPT 6 dB LPF).
 
-use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule,
+use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
+use cadence_dsp::biquad::TptOnePoleLpf;
+use cadence_dsp::filter::{
+    filter_velocity_mod, AcidCoeffs, AcidLadder, FilterMode, Svf, SvfCoeffs,
 };
-use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{
-    clamp_freq_hz, control_stride_mask, filter_velocity_mod, mix_stereo_f64, octaves_to_ratio_f64,
-    sanitize_clamp_f32, sanitize_clamp_f64, smooth_step_f32, AcidCoeffs, AcidLadder, LogSmoother,
-    ModalResonator, SoftClipCoeffs, Svf, SvfCoeffs, TptOnePoleLpf,
+use cadence_dsp::math::{
+    clamp_freq_hz, control_stride_mask, mix_stereo_f64, octaves_to_ratio_f64, sanitize_clamp_f32,
+    sanitize_clamp_f64, smooth_step_f32, LogSmoother,
 };
-use cadence_core::rack::{FilterMode, FilterModule, ModuleKind, ModuleKindTag, ModuleParam};
+use cadence_dsp::resonator::ModalResonator;
+use cadence_dsp::saturate::SoftClipCoeffs;
+use cadence_sound::instrument::FilterModule;
 
 const FILTER_CV_RATE_HZ: f64 = 12_000.0;
 const BIG_CV_JUMP_OCTAVES: f64 = 0.25;
@@ -18,14 +19,13 @@ const BIG_CV_JUMP_OCTAVES: f64 = 0.25;
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct FilterNode {
     current: FilterModule,
-    pub target: FilterModule,
+    target: FilterModule,
     svf: Svf,
     acid: AcidLadder,
     one_pole: TptOnePoleLpf,
     svf_coeffs: SvfCoeffs,
     acid_coeffs: AcidCoeffs,
     cutoff: LogSmoother,
-    pub effective_cutoff_hz: f32,
     last_cv_octaves: f64,
     cv_sub_counter: u32,
     cv_subrate_mask: u32,
@@ -49,7 +49,6 @@ impl FilterNode {
             svf_coeffs: SvfCoeffs::new(sample_rate, fc, params.resonance),
             acid_coeffs: AcidCoeffs::new(sample_rate, fc, params.resonance),
             cutoff: LogSmoother::new(f64::from(params.cutoff_hz), 20.0),
-            effective_cutoff_hz: fc as f32,
             last_cv_octaves: f64::NAN,
             cv_sub_counter: 0,
             cv_subrate_mask: control_stride_mask(sample_rate, FILTER_CV_RATE_HZ),
@@ -65,9 +64,12 @@ impl FilterNode {
         }
     }
 
-    #[cfg(test)]
-    pub(in crate::modular_voice) fn cv_subrate_mask(&self) -> u32 {
-        self.cv_subrate_mask
+    /// How much a note's velocity opens it when an envelope drives it: only an acid
+    /// filter that takes velocity is opened so.
+    #[inline]
+    pub(in crate::modular_voice) fn accent_amount(&self) -> Option<f32> {
+        let accented = self.target.mode == FilterMode::AcidLowPass && self.target.vel_amount > 0.0;
+        accented.then_some(self.target.vel_amount)
     }
 
     #[inline]
@@ -103,65 +105,16 @@ impl FilterNode {
 }
 
 impl VoiceModule for FilterNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Filter
-    }
+    type Settings = FilterModule;
 
     #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Filter(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::Filter,
-            |k| match k {
-                ModuleKind::Filter(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
+    fn target(&mut self) -> &mut FilterModule {
+        &mut self.target
     }
 
     #[inline]
     fn sync_target_logs(&mut self) {
         self.cutoff.set_target(f64::from(self.target.cutoff_hz));
-    }
-
-    #[inline]
-    fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>) {
-        let ModuleKind::Filter(s) = src else {
-            return;
-        };
-        if !locks.is_module_locked(module_id, ModuleParam::Cutoff) {
-            self.target.cutoff_hz = s.cutoff_hz;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::Resonance) {
-            self.target.resonance = s.resonance;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::Drive) {
-            self.target.drive = s.drive;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::KeyTrack) {
-            self.target.key_tracking = s.key_tracking;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::VelAmount) {
-            self.target.vel_amount = s.vel_amount;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::Mix) {
-            self.target.mix = s.mix;
-        }
-        self.sync_target_logs();
     }
 
     #[inline]
@@ -190,7 +143,6 @@ impl VoiceModule for FilterNode {
                 self.cutoff.snap_to_target();
             }
             let fc = clamp_freq_hz(self.cutoff.current(), 20.0, sr, 1_000.0);
-            self.effective_cutoff_hz = fc as f32;
             self.update_coeffs(sr, self.current.mode, fc, self.current.resonance);
             return;
         }
@@ -208,7 +160,6 @@ impl VoiceModule for FilterNode {
             sr.to_bits(),
         );
         self.cutoff = LogSmoother::new(f64::from(flt.cutoff_hz), 20.0);
-        self.effective_cutoff_hz = fc as f32;
         self.last_cv_octaves = f64::NAN;
         self.has_cv = ctx.has_cv;
     }
@@ -272,7 +223,6 @@ impl VoiceModule for FilterNode {
                 sr,
                 1_000.0,
             );
-            self.effective_cutoff_hz = fc as f32;
             self.update_coeffs(sr, flt.mode, fc, vel_mod.resonance);
         }
 

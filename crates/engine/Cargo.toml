@@ -12,6 +12,8 @@ midi = ["dep:midir"]
 
 [dependencies]
 cadence-dsp.workspace = true
+cadence-id.workspace = true
+cadence-notation.workspace = true
 cadence-sound.workspace = true
 cadence-playback.workspace = true
 anyhow.workspace = true

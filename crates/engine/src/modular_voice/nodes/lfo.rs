@@ -1,17 +1,15 @@
 //! Tempo-syncable multi-shape LFO voice node with Sample/Hold PRNG.
 
-use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule,
-};
-use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{phase_wrap, LogSmoother, XorShift32};
-use cadence_core::rack::{LfoModule, ModuleKind, ModuleKindTag, ModuleParam};
+use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
+use cadence_dsp::math::LogSmoother;
+use cadence_dsp::noise::XorShift32;
+use cadence_dsp::osc::phase_wrap;
+use cadence_sound::instrument::LfoModule;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct LfoNode {
     current: LfoModule,
-    pub target: LfoModule,
+    target: LfoModule,
     phase: f64,
     rng: XorShift32,
     hold: f64,
@@ -33,50 +31,16 @@ impl LfoNode {
 }
 
 impl VoiceModule for LfoNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Lfo
-    }
+    type Settings = LfoModule;
 
     #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Lfo(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::Lfo,
-            |k| match k {
-                ModuleKind::Lfo(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
+    fn target(&mut self) -> &mut LfoModule {
+        &mut self.target
     }
 
     #[inline]
     fn sync_target_logs(&mut self) {
         self.rate.set_target(f64::from(self.target.rate_hz));
-    }
-
-    #[inline]
-    fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>) {
-        let ModuleKind::Lfo(s) = src else {
-            return;
-        };
-        if !locks.is_module_locked(module_id, ModuleParam::LfoRate) {
-            self.target.rate_hz = s.rate_hz;
-        }
-        self.sync_target_logs();
     }
 
     #[inline]
@@ -104,7 +68,7 @@ impl VoiceModule for LfoNode {
         }
 
         let mut rng = XorShift32::new(ctx.base_seed.wrapping_add(0xa511_e9b3).wrapping_add(
-            u32::from(ctx.mod_id).wrapping_mul(cadence_core::dsp::SECONDARY_WEYL_SALT_32),
+            u32::from(ctx.module.get()).wrapping_mul(cadence_dsp::noise::SECONDARY_WEYL_SALT_32),
         ));
         self.hold = rng.next_bipolar_f64();
         self.rng = rng;

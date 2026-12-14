@@ -1,17 +1,17 @@
 //! Bandlimited PolyBLEP/PolyBLAMP VCO voice node with unison and 2x oversampled through-zero FM.
 
 use super::{
-    resolve_tracked_pitch_hz, tracked_pitch_arg, tracked_pitch_arg_to_hz,
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TrackedPitch, TriggerCtx, TriggerState,
-    VoiceLocks, VoiceModule,
+    resolve_tracked_pitch_hz, tracked_pitch_arg, tracked_pitch_arg_to_hz, NodeInputs, ProcessCtx,
+    TrackedPitch, TriggerCtx, TriggerState, VoiceModule,
 };
-use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{
-    mix_seed, phase_wrap, sanitize_clamp_f64, smooth_step_f32, step_vco_bank, step_vco_bank_fm_2x,
-    unison_gain_comp, unison_offsets, Halfband2x, LogSmoother, VcoStepParams, XorShift32,
-    MAX_UNISON, NYQUIST_SAFE_RATIO,
+use cadence_dsp::math::{sanitize_clamp_f64, smooth_step_f32, LogSmoother, NYQUIST_SAFE_RATIO};
+use cadence_dsp::noise::{mix_seed, XorShift32};
+use cadence_dsp::osc::{
+    phase_wrap, step_vco_bank, step_vco_bank_fm_2x, unison_gain_comp, unison_offsets,
+    VcoStepParams, MAX_UNISON,
 };
-use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, PitchTracking, VcoModule};
+use cadence_dsp::saturate::Halfband2x;
+use cadence_sound::instrument::{PitchTracking, VcoModule};
 
 const VCO_MIN_HZ: f64 = 0.01;
 const VCO_FALLBACK_HZ: f64 = 440.0;
@@ -23,7 +23,7 @@ const UNISON_PHASE_OFFSETS: [f64; MAX_UNISON - 1] = [0.071, 0.223, 0.467, 0.823,
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct VcoNode {
     current: VcoModule,
-    pub target: VcoModule,
+    target: VcoModule,
     phases: [f64; MAX_UNISON],
     fm_os: Halfband2x,
     prev_fm_2x: f64,
@@ -58,11 +58,13 @@ impl VcoNode {
     }
 
     fn compute_fresh_phases(vco: VcoModule, ctx: &TriggerCtx) -> [f64; MAX_UNISON] {
-        let mut seed = XorShift32::new(mix_seed(ctx.base_seed, u32::from(ctx.mod_id)));
-        let mut unison_seed =
-            XorShift32::new(ctx.base_seed.wrapping_add(0x69a4_2b17).wrapping_add(
-                u32::from(ctx.mod_id).wrapping_mul(cadence_core::dsp::SECONDARY_WEYL_SALT_32),
-            ));
+        let mut seed = XorShift32::new(mix_seed(ctx.base_seed, u32::from(ctx.module.get())));
+        let mut unison_seed = XorShift32::new(
+            ctx.base_seed.wrapping_add(0x69a4_2b17).wrapping_add(
+                u32::from(ctx.module.get())
+                    .wrapping_mul(cadence_dsp::noise::SECONDARY_WEYL_SALT_32),
+            ),
+        );
         let phase0_deg = phase_wrap(f64::from(vco.phase_deg) / 360.0);
         let base_hz = resolve_tracked_pitch_hz(
             TrackedPitch {
@@ -121,68 +123,16 @@ impl VcoNode {
 }
 
 impl VoiceModule for VcoNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Vco
-    }
+    type Settings = VcoModule;
 
     #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Vco(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::Vco,
-            |k| match k {
-                ModuleKind::Vco(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
+    fn target(&mut self) -> &mut VcoModule {
+        &mut self.target
     }
 
     #[inline]
     fn sync_target_logs(&mut self) {
         self.fixed_hz.set_target(f64::from(self.target.fixed_hz));
-    }
-
-    #[inline]
-    fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>) {
-        let ModuleKind::Vco(s) = src else {
-            return;
-        };
-        if !locks.is_module_locked(module_id, ModuleParam::Tune) {
-            self.target.tune_semitones = s.tune_semitones;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::Fine) {
-            self.target.fine_cents = s.fine_cents;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::PulseWidth) {
-            self.target.pulse_width = s.pulse_width;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::Level) {
-            self.target.level = s.level;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::FixedHz) {
-            self.target.fixed_hz = s.fixed_hz;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::UnisonDetune) {
-            self.target.unison_detune_cents = s.unison_detune_cents;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::UnisonWidth) {
-            self.target.unison_width = s.unison_width;
-        }
-        self.sync_target_logs();
     }
 
     #[inline]

@@ -1,10 +1,10 @@
 //! Sample-accurate step clock and zero-allocation sub-step event scheduler.
 use super::*;
 use cadence_core::dsp::mix_seed;
-use cadence_sound::control::MAX_NOTE_CONTROLS;
 use cadence_core::mixer::MAX_RACKS;
 use cadence_core::params::{InstrumentParam, RackParam};
 use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow};
+use cadence_sound::control::MAX_NOTE_CONTROLS;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) const SUB_EVENT_QUEUE: usize = 256;

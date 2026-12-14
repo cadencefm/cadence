@@ -7,61 +7,7 @@ use cadence_core::mixer::{
 use cadence_core::params::ValueMode;
 use cadence_core::rack::RackPatch;
 use cadence_core::score::ScoreRack;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
-thread_local! {
-    static COUNT_HEAP: Cell<bool> = const { Cell::new(false) };
-    static HEAP_OPS: Cell<usize> = const { Cell::new(0) };
-}
-
-struct CheckedAllocator;
-#[global_allocator]
-static ALLOCATOR: CheckedAllocator = CheckedAllocator;
-
-fn count_heap() {
-    if COUNT_HEAP.try_with(Cell::get).unwrap_or(false) {
-        let _ = HEAP_OPS.try_with(|n| n.set(n.get() + 1));
-    }
-}
-
-unsafe impl GlobalAlloc for CheckedAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count_heap();
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        count_heap();
-        unsafe { System.alloc_zeroed(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        count_heap();
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        count_heap();
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-}
-
-pub(crate) fn assert_no_heap_operations(run: impl FnOnce()) {
-    struct Guard;
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            COUNT_HEAP.with(|value| value.set(false));
-        }
-    }
-    HEAP_OPS.with(|value| value.set(0));
-    COUNT_HEAP.with(|value| value.set(true));
-    let guard = Guard;
-    run();
-    drop(guard);
-    assert_eq!(
-        HEAP_OPS.with(Cell::get),
-        0,
-        "processing/adoption must neither allocate nor free"
-    );
-}
+use crate::heap_probe::assert_no_heap_operations;
 
 const RATE: u32 = 48_000;
 

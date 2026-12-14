@@ -1,39 +1,62 @@
 //! Modular stereo sample-player voice node backed by [`SamplerParams`] and [`SamplerCursor`].
 
-use super::{
-    NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks, VoiceModule, TRIG_THRESHOLD,
+use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule, TRIG_THRESHOLD};
+use cadence_dsp::math::{
+    decay_coeff_60db_ms, semitones_to_ratio_f64, smooth_step_f32, smooth_step_f64, FAST_RELEASE_MS,
+    TAIL_SILENCE_FLOOR_F64,
 };
-use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{
-    decay_coeff_60db_ms, semitones_to_ratio_f64, smooth_step_f32, smooth_step_f64, SamplerCursor,
-    FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
-};
-use cadence_core::rack::{
-    ModuleKind, ModuleKindTag, ModuleParam, ModuleSampleKey, SampleLoopMode, SamplerParams,
-};
+use cadence_dsp::sampler_voice::{SampleLoopMode, SamplerCursor};
+use cadence_sound::instrument::{FrameControls, SamplerParams};
+use cadence_sound::sample::{ModuleSampleKey, SampleData};
+
+/// Where a sampler's sample comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::modular_voice) enum Source {
+    /// The song's sample bank, under the sampler's key. `place` is where the sample
+    /// lay in the bank when it was last found, which saves finding it again.
+    Bank {
+        key: ModuleSampleKey,
+        place: Option<usize>,
+    },
+    /// The sample being auditioned by itself.
+    Preview,
+}
+
+impl Source {
+    /// The song's bank, for a sampler not yet looked up in it.
+    pub(in crate::modular_voice) const fn bank(key: ModuleSampleKey) -> Self {
+        Self::Bank { key, place: None }
+    }
+
+    fn same_sample(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Preview, Self::Preview) => true,
+            (Self::Bank { key, .. }, Self::Bank { key: other, .. }) => key == other,
+            _ => false,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct SamplerNode {
     current: SamplerParams,
-    pub target: SamplerParams,
-    pub cursor: SamplerCursor,
-    pub releasing: bool,
+    target: SamplerParams,
+    cursor: SamplerCursor,
+    releasing: bool,
     stopped: bool,
-    pub release_gain: f64,
+    release_gain: f64,
     release_coeff: f64,
     coarse_smooth: f64,
     prev_trig: f64,
     has_trig_in: bool,
-    pub sample_key: ModuleSampleKey,
-    pub cached_bank_idx: Option<usize>,
-    pub is_preview: bool,
-    pub last_step_ratio: f64,
+    source: Source,
+    last_step_ratio: f64,
     cached_ratio_key: (u64, u32, u64),
 }
 
 impl SamplerNode {
     #[inline]
-    pub(super) fn new(params: SamplerParams, sample_rate: f64) -> Self {
+    pub(super) fn new(params: SamplerParams, sample_rate: f64, source: Source) -> Self {
         Self {
             current: params,
             target: params,
@@ -45,50 +68,61 @@ impl SamplerNode {
             coarse_smooth: f64::from(params.coarse_semitones),
             prev_trig: 0.0,
             has_trig_in: false,
-            sample_key: ModuleSampleKey::default(),
-            cached_bank_idx: None,
-            is_preview: false,
+            source,
             last_step_ratio: 1.0,
             cached_ratio_key: (u64::MAX, u32::MAX, u64::MAX),
+        }
+    }
+
+    /// Says where its sample comes from. What it knew of where the sample lies in a
+    /// bank is kept while it is the same sampler's.
+    #[inline]
+    pub(super) fn play_from(&mut self, source: Source) {
+        if !self.source.same_sample(source) {
+            self.source = source;
+        }
+    }
+
+    /// Sets, for the note about to start, what is counted in frames of its sample.
+    #[inline]
+    pub(in crate::modular_voice) fn set_frames(&mut self, controls: FrameControls, frames: usize) {
+        self.target.apply_frame_controls(controls, frames);
+    }
+
+    /// Whether the note about to start plays its sample through once whatever the
+    /// key does.
+    #[inline]
+    pub(in crate::modular_voice) fn plays_once(&self) -> bool {
+        self.target.one_shot && self.target.loop_mode == SampleLoopMode::Off
+    }
+
+    #[inline]
+    pub(in crate::modular_voice) fn is_playing(&self) -> bool {
+        self.cursor.is_playing()
+    }
+
+    #[inline]
+    pub(in crate::modular_voice) fn is_releasing(&self) -> bool {
+        !self.cursor.is_playing() || self.releasing
+    }
+
+    /// How loud its release has left it: nothing once it has stopped.
+    #[inline]
+    pub(in crate::modular_voice) fn level(&self) -> f64 {
+        if self.cursor.is_playing() {
+            self.release_gain
+        } else {
+            0.0
         }
     }
 }
 
 impl VoiceModule for SamplerNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Sampler
-    }
+    type Settings = SamplerParams;
 
     #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Sampler(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        self.target.write_normalized(param, norm, total_frames)
-    }
-
-    #[inline]
-    fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>) {
-        let ModuleKind::Sampler(s) = src else {
-            return;
-        };
-        if !locks.is_module_locked(module_id, ModuleParam::CoarseTune) {
-            self.target.coarse_semitones = s.coarse_semitones;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::Fine) {
-            self.target.fine_cents = s.fine_cents;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::Level) {
-            self.target.level = s.level;
-        }
+    fn target(&mut self) -> &mut SamplerParams {
+        &mut self.target
     }
 
     #[inline]
@@ -145,27 +179,22 @@ impl VoiceModule for SamplerNode {
             }
             self.prev_trig = inputs.trig_in;
         }
-        let maybe_sample = if self.is_preview {
-            ctx.preview
-        } else if let Some((_, data)) = self
-            .cached_bank_idx
-            .and_then(|idx| ctx.bank.get(idx))
-            .filter(|(k, _)| *k == self.sample_key)
-        {
-            Some(data)
-        } else if let Some((idx, data)) =
-            cadence_core::runtime::lookup_sample_in_bank(ctx.bank, self.sample_key)
-        {
-            self.cached_bank_idx = Some(idx);
-            Some(data)
-        } else {
-            self.cached_bank_idx = None;
-            None
+        let sample = match &mut self.source {
+            Source::Preview => ctx.preview,
+            Source::Bank { key, place } => {
+                let held = place.and_then(|place| ctx.bank.at(place, *key));
+                let found = held.map(|sample| (*place, sample)).or_else(|| {
+                    let (place, sample) = ctx.bank.find(*key)?;
+                    Some((Some(place), sample))
+                });
+                *place = found.and_then(|(place, _)| place);
+                found.map(|(_, sample)| &**sample)
+            }
         };
         if !self.cursor.is_playing() {
             return [0.0, 0.0];
         }
-        let Some(sample) = maybe_sample.filter(|data| data.frames > 0) else {
+        let Some(sample) = sample.map(SampleData::audio) else {
             self.cursor.stop();
             return [0.0, 0.0];
         };
@@ -177,11 +206,11 @@ impl VoiceModule for SamplerNode {
             + f64::from(smp.fine_cents) * 0.01
             + inputs.pitch_cv)
             .clamp(-96.0, 96.0);
-        let ratio_key = (semis.to_bits(), sample.sample_rate, sr.to_bits());
+        let ratio_key = (semis.to_bits(), sample.sample_rate(), sr.to_bits());
         if ratio_key != self.cached_ratio_key {
             self.cached_ratio_key = ratio_key;
             self.last_step_ratio =
-                (f64::from(sample.sample_rate) / sr) * semitones_to_ratio_f64(semis);
+                (f64::from(sample.sample_rate()) / sr) * semitones_to_ratio_f64(semis);
         }
         let step_ratio = self.last_step_ratio;
         let raw = self.cursor.step(sample, smp.region(), step_ratio, sr);

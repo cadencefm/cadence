@@ -7,7 +7,7 @@
 use super::cable::InPort;
 use super::compile::Column;
 use super::voice::PitchTracking;
-use crate::instrument::params::{ModuleParam, SampleMarker};
+use crate::instrument::params::{ModuleParam, SampleMarker, UpdatePolicy};
 use crate::param::{ParamError, Unfit};
 use crate::sample::{FineTune, Loop, SampleData, SampleMetadata, SliceMarker, Slices};
 use cadence_dsp::env::TriggerMode;
@@ -1271,35 +1271,70 @@ impl_settings! {
     },
 }
 
-/// Gives the settings of each kind the way a voice moves its own copy of them for
-/// one note.
-macro_rules! impl_dial {
-    ($($settings:ty),+ $(,)?) => {
+/// The settings of one kind of module, apart from which file a sampler plays: what a
+/// voice copies when a note starts, and moves while the note sounds.
+pub trait ModuleSettings: Copy {
+    /// The kind of module these are the settings of.
+    const KIND: ModuleKindTag;
+
+    /// These settings of a module, or nothing when the module is of another kind.
+    fn of(kind: &ModuleKind) -> Option<Self>;
+
+    /// Moves a parameter to a place along its dial, from `0.0` to `1.0`. A parameter
+    /// these settings do not have is left alone. Nothing is allocated.
+    fn set_position(&mut self, param: ModuleParam, position: f32);
+
+    /// Takes from `written` every setting that reaches a sounding voice at once (see
+    /// [`UpdatePolicy::Continuous`]), but for those `held` names. Nothing is allocated.
+    fn follow(&mut self, written: &Self, held: impl Fn(ModuleParam) -> bool);
+}
+
+/// Lists the settings of each kind beside the kind, and how a module of that kind
+/// gives them.
+macro_rules! impl_module_settings {
+    ($($settings:ty => $kind:ident(|$module:ident| $given:expr)),+ $(,)?) => {
         $(
-            impl $settings {
-                /// Moves a parameter to a place along its dial, from `0.0` to `1.0`. A
-                /// parameter these settings do not have is left alone. Nothing is
-                /// allocated.
-                pub fn set_position(&mut self, param: ModuleParam, position: f32) {
+            impl ModuleSettings for $settings {
+                const KIND: ModuleKindTag = ModuleKindTag::$kind;
+
+                fn of(kind: &ModuleKind) -> Option<Self> {
+                    match kind {
+                        ModuleKind::$kind($module) => Some($given),
+                        _ => None,
+                    }
+                }
+
+                fn set_position(&mut self, param: ModuleParam, position: f32) {
                     (self as &mut dyn Settings).set_position(param, position);
+                }
+
+                fn follow(&mut self, written: &Self, held: impl Fn(ModuleParam) -> bool) {
+                    for &param in Self::KIND.params() {
+                        if param.policy() != UpdatePolicy::Continuous || held(param) {
+                            continue;
+                        }
+                        if let Some(value) = written.param(param) {
+                            self.store(param, value);
+                        }
+                    }
                 }
             }
         )+
     };
 }
 
-impl_dial!(
-    VcoModule,
-    SamplerParams,
-    NoiseModule,
-    EnvModule,
-    LfoModule,
-    FilterModule,
-    VcaModule,
-    DriveModule,
-    LoFiModule,
-    ResonatorModule,
-    OutModule,
+impl_module_settings!(
+    VcoModule => Vco(|m| *m),
+    SamplerParams => Sampler(|m| m.params),
+    NoiseModule => Noise(|m| *m),
+    EnvModule => Env(|m| *m),
+    LfoModule => Lfo(|m| *m),
+    FilterModule => Filter(|m| *m),
+    VcaModule => Vca(|m| *m),
+    DriveModule => Drive(|m| *m),
+    LoFiModule => LoFi(|m| *m),
+    ResonatorModule => Resonator(|m| *m),
+    OutModule => Out(|m| *m),
 );
 
 impl ModuleKind {
@@ -1752,49 +1787,129 @@ mod tests {
         assert!(ModuleKindTag::Vco.spec(ModuleParam::Cutoff).is_none());
     }
 
+    /// A module of the kind `S` is the settings of, holding them.
+    fn holding<S: ModuleSettings + Settings>(settings: S) -> ModuleKind {
+        let mut module = S::KIND.default_kind();
+        for &param in S::KIND.params() {
+            let value = settings.param(param).unwrap();
+            module.settings_mut().store(param, value);
+        }
+        let given = S::of(&module).unwrap();
+        for &param in S::KIND.params() {
+            assert_eq!(
+                given.param(param),
+                settings.param(param),
+                "{:?} {param:?}",
+                S::KIND
+            );
+        }
+        module
+    }
+
+    fn each_kind(check: impl Fn(&dyn Fn(ModuleKindTag) -> bool)) {
+        // Every kind is checked, and none twice.
+        let seen = std::cell::RefCell::new(Vec::new());
+        check(&|kind| {
+            seen.borrow_mut().push(kind);
+            true
+        });
+        assert_eq!(seen.into_inner(), ModuleKindTag::ALL);
+    }
+
+    macro_rules! for_each_settings {
+        ($check:ident) => {
+            each_kind(|seen| {
+                seen($check::<VcoModule>());
+                seen($check::<SamplerParams>());
+                seen($check::<NoiseModule>());
+                seen($check::<EnvModule>());
+                seen($check::<LfoModule>());
+                seen($check::<FilterModule>());
+                seen($check::<VcaModule>());
+                seen($check::<DriveModule>());
+                seen($check::<LoFiModule>());
+                seen($check::<ResonatorModule>());
+                seen($check::<OutModule>());
+            })
+        };
+    }
+
     #[test]
     fn the_settings_of_a_kind_move_along_a_dial_alone_as_they_do_in_a_module() {
-        /// Every parameter of the kind, moved to each end of its dial and a quarter
-        /// along it, on the settings alone and on a module that holds them.
-        fn agrees<S: Copy + Default>(
-            dial: fn(&mut S, ModuleParam, f32),
-            held: fn(S) -> ModuleKind,
-        ) {
-            let kind = held(S::default()).tag();
-            for &param in kind.params() {
+        fn agrees<S: ModuleSettings + Settings + Default>() -> ModuleKindTag {
+            for &param in S::KIND.params() {
                 let at = |position: f32| {
-                    let (mut alone, mut module) = (S::default(), held(S::default()));
-                    dial(&mut alone, param, position);
+                    let (mut alone, mut module) = (S::default(), holding(S::default()));
+                    alone.set_position(param, position);
                     module.set_position(param, position);
-                    assert_eq!(held(alone), module, "{kind:?} {param:?} at {position}");
+                    assert_eq!(holding(alone), module, "{:?} {param:?}", S::KIND);
                     module
                 };
                 at(0.25);
-                assert_ne!(at(0.0), at(1.0), "{kind:?} {param:?} is one of its own");
+                assert_ne!(
+                    at(0.0),
+                    at(1.0),
+                    "{:?} {param:?} is one of its own",
+                    S::KIND
+                );
             }
             // A parameter of another kind is left alone.
-            let mut other = ModuleKindTag::ALL.iter().flat_map(|tag| tag.params());
-            let other = other.find(|param| held(S::default()).param(**param).is_none());
+            let other = ModuleParam::ALL.iter();
+            let other = other
+                .copied()
+                .find(|param| !S::KIND.params().contains(param));
             let mut alone = S::default();
-            dial(&mut alone, *other.unwrap(), 0.75);
-            assert_eq!(held(alone), held(S::default()), "{kind:?}");
+            alone.set_position(other.unwrap(), 0.75);
+            assert_eq!(holding(alone), holding(S::default()), "{:?}", S::KIND);
+            S::KIND
         }
-        agrees(VcoModule::set_position, ModuleKind::Vco);
-        agrees(SamplerParams::set_position, |params| {
-            ModuleKind::Sampler(SamplerModule {
-                params,
-                ..SamplerModule::default()
-            })
-        });
-        agrees(NoiseModule::set_position, ModuleKind::Noise);
-        agrees(EnvModule::set_position, ModuleKind::Env);
-        agrees(LfoModule::set_position, ModuleKind::Lfo);
-        agrees(FilterModule::set_position, ModuleKind::Filter);
-        agrees(VcaModule::set_position, ModuleKind::Vca);
-        agrees(DriveModule::set_position, ModuleKind::Drive);
-        agrees(LoFiModule::set_position, ModuleKind::LoFi);
-        agrees(ResonatorModule::set_position, ModuleKind::Resonator);
-        agrees(OutModule::set_position, ModuleKind::Out);
+        for_each_settings!(agrees);
+    }
+
+    #[test]
+    fn settings_follow_what_is_written_in_all_that_reaches_a_sounding_voice_at_once() {
+        fn follows<S: ModuleSettings + Settings + Default>() -> ModuleKindTag {
+            let mut written = S::default();
+            for &param in S::KIND.params() {
+                let rest = S::default().param(param);
+                let far = [0.25, 0.75, 1.0, 0.0].into_iter().find(|&position| {
+                    let mut moved = S::default();
+                    moved.set_position(param, position);
+                    moved.param(param) != rest
+                });
+                written.set_position(param, far.unwrap());
+            }
+            let live = |param: &&ModuleParam| param.policy() == UpdatePolicy::Continuous;
+            let held = S::KIND.params().iter().find(live).copied();
+            let unmoved = S::default();
+
+            let mut sounding = S::default();
+            sounding.follow(&written, |param| Some(param) == held);
+            for &param in S::KIND.params() {
+                let taken = param.policy() == UpdatePolicy::Continuous && Some(param) != held;
+                let from = if taken { &written } else { &unmoved };
+                assert_eq!(
+                    sounding.param(param),
+                    from.param(param),
+                    "{:?} {param:?}",
+                    S::KIND
+                );
+            }
+
+            sounding.follow(&written, |_| false);
+            for &param in S::KIND.params() {
+                let taken = param.policy() == UpdatePolicy::Continuous;
+                let from = if taken { &written } else { &unmoved };
+                assert_eq!(
+                    sounding.param(param),
+                    from.param(param),
+                    "{:?} {param:?}",
+                    S::KIND
+                );
+            }
+            S::KIND
+        }
+        for_each_settings!(follows);
     }
 
     #[test]

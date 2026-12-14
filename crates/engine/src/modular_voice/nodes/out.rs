@@ -2,28 +2,22 @@
 //! constant-power (`-3.01 dB` center) voice/zone panner, and transparent `+12.04 dBFS`
 //! anti-blowup safety guard (`voice_guard_f64`).
 //!
-//! Uses [`pan_mono_equal_power_f64`] intentionally as the voice/zone tier of
-//! `cadence_core::dsp::gain`'s three-tier stereo pan contract, preserving constant
-//! stereo power (`L² + R² == 1.0`) across `[-1.0, 1.0]` for both mono and stereo voices.
+//! Pans with [`pan_mono_equal_power_f64`], the law [`cadence_dsp::gain`] gives a voice
+//! and its zone: stereo power is constant (`L² + R² == 1.0`) across `[-1.0, 1.0]` for
+//! mono and stereo voices alike.
 
-use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule,
-};
-use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{
-    db_to_lin_f64, pan_mono_equal_power_f64, sanitize_clamp_f32, sanitize_clamp_f64,
-    smooth_step_f32, stereo_ms_decode_f64, stereo_ms_encode_f64, voice_guard_f64, DcBlocker,
-    ModalResonator,
-};
-use cadence_core::rack::{
-    ModuleKind, ModuleKindTag, ModuleParam, OutModule, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB,
-};
+use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
+use cadence_dsp::biquad::DcBlocker;
+use cadence_dsp::gain::{pan_mono_equal_power_f64, stereo_ms_decode_f64, stereo_ms_encode_f64};
+use cadence_dsp::math::{db_to_lin_f64, sanitize_clamp_f32, sanitize_clamp_f64, smooth_step_f32};
+use cadence_dsp::resonator::ModalResonator;
+use cadence_dsp::saturate::voice_guard_f64;
+use cadence_sound::instrument::{OutModule, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct OutNode {
     current: OutModule,
-    pub target: OutModule,
+    target: OutModule,
     dc_blocker: DcBlocker,
     has_cv: bool,
     cached_gain_db_bits: u32,
@@ -57,50 +51,11 @@ impl OutNode {
 }
 
 impl VoiceModule for OutNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Out
-    }
+    type Settings = OutModule;
 
     #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Out(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::Out,
-            |k| match k {
-                ModuleKind::Out(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
-    }
-
-    #[inline]
-    fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>) {
-        let ModuleKind::Out(s) = src else {
-            return;
-        };
-        if !locks.is_module_locked(module_id, ModuleParam::GainDb) {
-            self.target.gain_db = s.gain_db;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::Pan) {
-            self.target.pan = s.pan;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::Spread) {
-            self.target.spread = s.spread;
-        }
+    fn target(&mut self) -> &mut OutModule {
+        &mut self.target
     }
 
     #[inline]

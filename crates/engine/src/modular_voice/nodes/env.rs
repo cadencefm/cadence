@@ -1,20 +1,16 @@
 //! ADSR / Hold-Decay modular envelope voice node with pre-delay, multi-burst, and external TrigIn.
 
-use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule, TRIG_THRESHOLD,
-};
-use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{acid_filter_decay_ms, smooth_step_f32, ModularEnv};
-use cadence_core::rack::{
-    EnvModule, FilterMode, ModuleKind, ModuleKindTag, ModuleParam, TriggerMode,
-};
+use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule, TRIG_THRESHOLD};
+use cadence_dsp::env::{ModularEnv, TriggerMode};
+use cadence_dsp::filter::{acid_filter_decay_ms, FilterMode};
+use cadence_dsp::math::smooth_step_f32;
+use cadence_sound::instrument::EnvModule;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct EnvNode {
-    pub current: EnvModule,
-    pub target: EnvModule,
-    pub env: ModularEnv,
+    current: EnvModule,
+    target: EnvModule,
+    env: ModularEnv,
     prev_trig: f64,
     has_trig_in: bool,
     stopped: bool,
@@ -32,47 +28,37 @@ impl EnvNode {
             stopped: false,
         }
     }
+
+    /// Whether it runs through once whatever the key does: as the note it is sounding
+    /// has it, or with `next` as the note about to start will.
+    #[inline]
+    pub(in crate::modular_voice) fn runs_once(&self, next: bool) -> bool {
+        let env = if next { self.target } else { self.current };
+        env.trigger_mode == TriggerMode::OneShot
+    }
+
+    #[inline]
+    pub(in crate::modular_voice) fn is_releasing(&self) -> bool {
+        self.env.is_releasing()
+    }
+
+    #[inline]
+    pub(in crate::modular_voice) fn is_done(&self) -> bool {
+        self.env.is_done()
+    }
+
+    #[inline]
+    pub(in crate::modular_voice) fn level(&self) -> f64 {
+        self.env.level()
+    }
 }
 
 impl VoiceModule for EnvNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Env
-    }
+    type Settings = EnvModule;
 
     #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Env(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::Env,
-            |k| match k {
-                ModuleKind::Env(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
-    }
-
-    #[inline]
-    fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>) {
-        let ModuleKind::Env(s) = src else {
-            return;
-        };
-        if !locks.is_module_locked(module_id, ModuleParam::Sustain) {
-            self.target.sustain = s.sustain;
-        }
+    fn target(&mut self) -> &mut EnvModule {
+        &mut self.target
     }
 
     #[inline]

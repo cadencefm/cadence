@@ -41,8 +41,8 @@ pub use graph::{Graph, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE, MAX_RESONATORS
 pub use modules::{
     cable_amount_spec, cable_signal_level, DriveModule, EnvModule, FilterModule, FrameControls,
     FrameValue, LfoModule, LfoShape, LoFiModule, Malformed, Marker, Module, ModuleKind,
-    ModuleKindTag, NoiseModule, OutModule, ResonatorModule, SamplerModule, SamplerParams,
-    VcaModule, VcoModule, MAX_PATH_BYTES, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB,
+    ModuleKindTag, ModuleSettings, NoiseModule, OutModule, ResonatorModule, SamplerModule,
+    SamplerParams, VcaModule, VcoModule, MAX_PATH_BYTES, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB,
 };
 pub use params::{ModuleParam, RackParam, SampleMarker, UpdatePolicy, ZoneParam, LFO_DIVISION};
 pub use range::{ChokeGroup, KeyRange, MidiVelocities, VelocityRange, TOP_KEY};

@@ -1,5 +1,5 @@
-//! Self-contained per-module voice nodes, uniform [`VoiceModule`] lifecycle trait,
-//! and exhaustive zero-cost static dispatch (`dispatch_module_node!`).
+//! One node for each kind of module a voice runs, the contract they share
+//! ([`VoiceModule`]), and static dispatch over the closed set of them.
 
 mod drive;
 mod env;
@@ -25,14 +25,17 @@ pub(super) use sampler::SamplerNode;
 pub(super) use vca::VcaNode;
 pub(super) use vco::VcoNode;
 
-use super::{ModuleParams, VoiceLockKey};
-use cadence_core::dsp::{
-    midi_to_hz, sanitize_clamp_f64, semitones_to_ratio_f64, stereo_mid_f64, ModalResonator,
+pub(super) use sampler::Source;
+
+use cadence_dsp::gain::stereo_mid_f64;
+use cadence_dsp::math::{midi_to_hz, sanitize_clamp_f64, semitones_to_ratio_f64};
+use cadence_dsp::resonator::ModalResonator;
+use cadence_id::ModuleId;
+use cadence_playback::samples::SampleBank;
+use cadence_sound::instrument::{
+    ModuleKind, ModuleKindTag, ModuleParam, ModuleSettings, PitchTracking,
 };
-use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, PitchTracking};
-use cadence_core::runtime::SampleBank;
-use cadence_core::sampler::SampleData;
-use std::sync::Arc;
+use cadence_sound::sample::SampleData;
 
 /// Rising/falling gate trigger threshold for `InPort::TrigIn` edge detection.
 pub(super) const TRIG_THRESHOLD: f64 = 0.5;
@@ -98,31 +101,12 @@ pub(super) fn resolve_tracked_pitch_hz(
     tracked_pitch_arg_to_hz(pitch.mode, pitch_arg, fixed_hz, min_hz, max_hz, fallback_hz)
 }
 
-/// Read-only view of the voice's inline per-voice P-lock table.
-#[derive(Clone, Copy)]
-pub(super) struct VoiceLocks<'a> {
-    keys: &'a [Option<VoiceLockKey>],
-}
-
-impl<'a> VoiceLocks<'a> {
-    #[inline]
-    pub(super) fn new(keys: &'a [Option<VoiceLockKey>]) -> Self {
-        Self { keys }
-    }
-
-    #[inline]
-    pub(super) fn is_module_locked(self, module_id: u16, param: ModuleParam) -> bool {
-        self.keys
-            .contains(&Some(VoiceLockKey::Module { module_id, param }))
-    }
-}
-
 /// Immutable per-slot context passed into [`VoiceModule::on_trigger`].
 #[derive(Clone, Copy)]
 pub(super) struct TriggerCtx {
     pub sample_rate: f64,
     pub bpm: f64,
-    pub mod_id: u16,
+    pub module: ModuleId,
     pub base_seed: u32,
     pub clock: f64,
     pub vel: f32,
@@ -175,48 +159,24 @@ pub(super) struct ProcessCtx<'a> {
     pub use_fallback_gate: bool,
     pub fallback_env: f64,
     pub bank: &'a SampleBank,
-    pub preview: Option<&'a Arc<SampleData>>,
+    pub preview: Option<&'a SampleData>,
     pub resonator_banks: &'a mut [ModalResonator],
 }
 
-/// Delegate normalized parameter writes on a `Copy` module struct straight to
-/// `cadence-core`'s `ModuleKind::write_normalized` SPOT with zero heap allocations.
-#[inline]
-pub(super) fn write_copy_module_normalized<T: Copy>(
-    target: &mut T,
-    wrap: fn(T) -> ModuleKind,
-    unwrap: fn(ModuleKind) -> Option<T>,
-    param: ModuleParam,
-    norm: f32,
-    total_frames: usize,
-) -> bool {
-    let mut kind = wrap(*target);
-    if !kind.write_normalized(param, norm, total_frames) {
-        return false;
-    }
-    if let Some(updated) = unwrap(kind) {
-        *target = updated;
-        true
-    } else {
-        false
-    }
-}
-
-/// Uniform zero-cost lifecycle contract implemented by all 11 modular voice nodes.
+/// What every node of a voice does. A node keeps two copies of its module's settings:
+/// the ones it is moving towards and the ones it has reached.
 pub(super) trait VoiceModule {
-    fn tag(&self) -> ModuleKindTag;
-    fn target_params(&self) -> ModuleParams;
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool;
+    /// The settings of its kind of module.
+    type Settings: ModuleSettings;
 
+    /// The settings it is moving towards.
+    fn target(&mut self) -> &mut Self::Settings;
+
+    /// Points whatever follows a setting along a law of its own (a frequency smoothed
+    /// in octaves) at where the setting now is.
     #[inline]
     fn sync_target_logs(&mut self) {}
 
-    fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>);
     fn on_trigger(&mut self, ctx: &TriggerCtx, state: &mut TriggerState<'_>);
     fn smooth_step(&mut self, s64: f64);
 
@@ -240,8 +200,41 @@ pub(super) trait VoiceModule {
     }
 }
 
-/// Single unified node slot owning its `current` params, `target` params, and DSP state,
-/// making cross-variant param/state mismatches structurally unrepresentable.
+/// Points a node at a module's settings. False when the module is of another kind
+/// than the node, which is left as it was.
+#[inline]
+fn staged<N: VoiceModule>(node: &mut N, kind: &ModuleKind) -> bool {
+    match N::Settings::of(kind) {
+        Some(settings) => {
+            *node.target() = settings;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Takes from a module every setting that reaches a sounding voice at once, but for
+/// those `held` names.
+#[inline]
+fn followed<N: VoiceModule>(
+    node: &mut N,
+    written: &ModuleKind,
+    held: impl Fn(ModuleParam) -> bool,
+) {
+    if let Some(written) = N::Settings::of(written) {
+        node.target().follow(&written, held);
+        node.sync_target_logs();
+    }
+}
+
+/// The kind of module a node runs.
+#[inline]
+fn kind_of<N: VoiceModule>(_: &N) -> ModuleKindTag {
+    N::Settings::KIND
+}
+
+/// The node in one slot of a voice: the settings and the signal state of one kind of
+/// module, which cannot be of two kinds.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ModuleNode {
     Vco(VcoNode),
@@ -263,7 +256,7 @@ impl Default for ModuleNode {
     }
 }
 
-/// Exhaustive zero-cost static dispatch across all 11 [`ModuleNode`] variants.
+/// Runs the same code on the node of whichever kind a slot holds.
 macro_rules! dispatch_module_node {
     ($node:expr, |$inner:ident| $body:expr) => {
         match $node {
@@ -283,11 +276,14 @@ macro_rules! dispatch_module_node {
 }
 
 impl ModuleNode {
+    /// A node for a module, at rest. A sampler is told where its sample comes from.
     #[inline]
-    pub(super) fn from_kind(kind: &ModuleKind, sample_rate: f64) -> Self {
+    fn from_kind(kind: &ModuleKind, sample_rate: f64, source: Source) -> Self {
         match kind {
             ModuleKind::Vco(m) => Self::Vco(VcoNode::new(*m)),
-            ModuleKind::Sampler(m) => Self::Sampler(SamplerNode::new(m.params(), sample_rate)),
+            ModuleKind::Sampler(m) => {
+                Self::Sampler(SamplerNode::new(m.params, sample_rate, source))
+            }
             ModuleKind::Noise(m) => Self::Noise(NoiseNode::new(*m, sample_rate)),
             ModuleKind::Env(m) => Self::Env(EnvNode::new(*m, sample_rate)),
             ModuleKind::Lfo(m) => Self::Lfo(LfoNode::new(*m)),
@@ -300,63 +296,40 @@ impl ModuleNode {
         }
     }
 
-    /// Stage base zone parameters into `target` without disturbing existing `current`
-    /// or DSP state when the slot already holds the same module variant.
+    /// Points the node at a module's settings for the note about to start. A node
+    /// that already runs this kind of module keeps the settings it has reached and
+    /// its signal state; one of another kind is replaced.
     #[inline]
-    pub(super) fn stage_from_kind(&mut self, kind: &ModuleKind, sample_rate: f64) {
-        match (self, kind) {
-            (Self::Vco(n), ModuleKind::Vco(m)) => n.target = *m,
-            (Self::Sampler(n), ModuleKind::Sampler(m)) => n.target = m.params(),
-            (Self::Noise(n), ModuleKind::Noise(m)) => n.target = *m,
-            (Self::Env(n), ModuleKind::Env(m)) => n.target = *m,
-            (Self::Lfo(n), ModuleKind::Lfo(m)) => n.target = *m,
-            (Self::Filter(n), ModuleKind::Filter(m)) => n.target = *m,
-            (Self::Vca(n), ModuleKind::Vca(m)) => n.target = *m,
-            (Self::Drive(n), ModuleKind::Drive(m)) => n.target = *m,
-            (Self::LoFi(n), ModuleKind::LoFi(m)) => n.target = *m,
-            (Self::Resonator(n), ModuleKind::Resonator(m)) => n.target = *m,
-            (Self::Out(n), ModuleKind::Out(m)) => n.target = *m,
-            (slot, other) => *slot = Self::from_kind(other, sample_rate),
+    pub(super) fn stage(&mut self, kind: &ModuleKind, sample_rate: f64, source: Source) {
+        if !dispatch_module_node!(self, |n| staged(n, kind)) {
+            *self = Self::from_kind(kind, sample_rate, source);
+        } else if let Self::Sampler(sampler) = self {
+            sampler.play_from(source);
         }
     }
 
     #[inline]
     pub(super) fn tag(&self) -> ModuleKindTag {
-        dispatch_module_node!(self, |n| n.tag())
+        dispatch_module_node!(self, |n| kind_of(n))
     }
 
+    /// Moves one of the settings the node is moving towards to a place along its
+    /// dial. A parameter its kind does not have is left alone.
     #[inline]
-    pub(super) fn target_params(&self) -> ModuleParams {
-        dispatch_module_node!(self, |n| n.target_params())
+    pub(super) fn dial(&mut self, param: ModuleParam, position: f32) {
+        dispatch_module_node!(self, |n| n.target().set_position(param, position))
     }
 
+    /// Takes from a module every setting that reaches a sounding voice at once, but
+    /// for those `held` names. A module of another kind is not followed.
     #[inline]
-    pub(super) fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        dispatch_module_node!(self, |n| n.write_target_normalized(
-            param,
-            norm,
-            total_frames
-        ))
+    pub(super) fn follow(&mut self, written: &ModuleKind, held: impl Fn(ModuleParam) -> bool) {
+        dispatch_module_node!(self, |n| followed(n, written, &held))
     }
 
     #[inline]
     pub(super) fn sync_target_logs(&mut self) {
         dispatch_module_node!(self, |n| n.sync_target_logs())
-    }
-
-    #[inline]
-    pub(super) fn update_continuous(
-        &mut self,
-        src: &ModuleKind,
-        module_id: u16,
-        locks: VoiceLocks<'_>,
-    ) {
-        dispatch_module_node!(self, |n| n.update_continuous(src, module_id, locks))
     }
 
     #[inline]

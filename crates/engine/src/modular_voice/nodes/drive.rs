@@ -1,23 +1,23 @@
 //! 2x oversampled multi-mode waveshaper voice node with asymmetry, DC blocker, and tone LPF.
 
-use super::{
-    write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
-    VoiceModule,
+use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
+use cadence_dsp::biquad::{DcBlocker, TptOnePoleLpf};
+use cadence_dsp::math::{
+    db_to_lin_f64, mix_stereo_f64, sanitize_clamp_f32, sanitize_clamp_f64, smooth_step_f32,
+    LogSmoother,
 };
-use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{
-    db_to_lin_f64, mix_stereo_f64, sanitize_clamp_f32, sanitize_clamp_f64,
-    shape_drive_oversampled_2x_coeffs, smooth_step_f32, DcBlocker, DriveShaperCoeffs, Halfband2x,
-    Halfband2xDryAlign, LogSmoother, ModalResonator, TptOnePoleLpf, DRIVE_MAX_OUTPUT_DB,
-    DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
+use cadence_dsp::resonator::ModalResonator;
+use cadence_dsp::saturate::{
+    shape_drive_oversampled_2x_coeffs, DriveMode, DriveShaperCoeffs, Halfband2x,
+    Halfband2xDryAlign, DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB,
+    DRIVE_MIN_TONE_HZ,
 };
-use cadence_core::mixer::DriveMode;
-use cadence_core::rack::{DriveModule, ModuleKind, ModuleKindTag, ModuleParam};
+use cadence_sound::instrument::DriveModule;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct DriveNode {
     current: DriveModule,
-    pub target: DriveModule,
+    target: DriveModule,
     os: Halfband2x,
     dry_align: Halfband2xDryAlign,
     tone_lpf: TptOnePoleLpf,
@@ -62,70 +62,19 @@ impl DriveNode {
             cached_out_gain: db_to_lin_f64(f64::from(clamped_db)),
         }
     }
-
-    #[cfg(test)]
-    pub(in crate::modular_voice) fn cached_tone_sr_bits(&self) -> u64 {
-        self.cached_tone_key.1
-    }
 }
 
 impl VoiceModule for DriveNode {
-    #[inline]
-    fn tag(&self) -> ModuleKindTag {
-        ModuleKindTag::Drive
-    }
+    type Settings = DriveModule;
 
     #[inline]
-    fn target_params(&self) -> ModuleParams {
-        ModuleParams::Drive(self.target)
-    }
-
-    #[inline]
-    fn write_target_normalized(
-        &mut self,
-        param: ModuleParam,
-        norm: f32,
-        total_frames: usize,
-    ) -> bool {
-        write_copy_module_normalized(
-            &mut self.target,
-            ModuleKind::Drive,
-            |k| match k {
-                ModuleKind::Drive(m) => Some(m),
-                _ => None,
-            },
-            param,
-            norm,
-            total_frames,
-        )
+    fn target(&mut self) -> &mut DriveModule {
+        &mut self.target
     }
 
     #[inline]
     fn sync_target_logs(&mut self) {
         self.tone.set_target(f64::from(self.target.tone_hz));
-    }
-
-    #[inline]
-    fn update_continuous(&mut self, src: &ModuleKind, module_id: u16, locks: VoiceLocks<'_>) {
-        let ModuleKind::Drive(s) = src else {
-            return;
-        };
-        if !locks.is_module_locked(module_id, ModuleParam::Drive) {
-            self.target.drive = s.drive;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::Asymmetry) {
-            self.target.asymmetry = s.asymmetry;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::ToneHz) {
-            self.target.tone_hz = s.tone_hz;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::OutputDb) {
-            self.target.output_db = s.output_db;
-        }
-        if !locks.is_module_locked(module_id, ModuleParam::Mix) {
-            self.target.mix = s.mix;
-        }
-        self.sync_target_logs();
     }
 
     #[inline]
