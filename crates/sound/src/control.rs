@@ -1,4 +1,9 @@
 //! Addressing a control inside one rack: which parameter of which zone, module or cable a path names.
+
+/// The most per-note controls one note may carry. Control stages in the material graph are
+/// checked against it, a compiled score event holds at most this many locks, and the engine
+/// sizes its per-voice lock storage by it.
+pub const MAX_NOTE_CONTROLS: usize = 16;
 use crate::rack::types::{RackModule, RackPatch, RackZone};
 use crate::rack::{ModuleParam, RackParam, ZoneParam};
 use cadence_notation::choice::normalize_choice_token;

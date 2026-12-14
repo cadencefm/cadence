@@ -1,10 +1,10 @@
 //! Data-driven MIDI controller mapping, MIDI Learn targets, device profiles,
 //! and semantic bi-directional hardware feedback (RGB pad LEDs, OLED display,
 //! transport LEDs, and CC echo). Zero hardware/IO dependencies.
-use crate::params::ParamRef;
+use cadence_model::params::ParamRef;
 use anyhow::{ensure, Result};
 use std::collections::HashSet;
-use crate::midi_map::MidiValueMode;
+use cadence_model::midi_map::MidiValueMode;
 
 pub const MAX_MIDI_PROFILE_BYTES: u64 = 128 * 1024;
 
@@ -763,7 +763,7 @@ mod tests {
         mapping.min = f32::NAN;
         assert!(mapping.validate().is_err());
 
-        let mut cfg = crate::config::UserConfig::default();
+        let mut cfg = cadence_model::config::UserConfig::default();
         cfg.midi_mappings.push(mapping);
         assert!(cfg.validate().is_err());
 

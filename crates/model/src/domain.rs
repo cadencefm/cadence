@@ -4,16 +4,8 @@
 //! fallible constructors so invalid tempos, velocities, gates, or entity names
 //! cannot silently propagate through memory or require scattered defensive checks.
 
-use cadence_dsp::math::{
-    sanitize_bpm, sanitize_clamp_f32, step_seconds_at_bpm, DEFAULT_TEMPO_BPM, MAX_TEMPO_BPM,
-    MIN_TEMPO_BPM,
-};
-use cadence_music::event::DEFAULT_GATE;
-use cadence_music::event::DEFAULT_VELOCITY;
-use cadence_music::event::MAX_GATE_STEPS;
-use cadence_music::event::MIN_GATE_STEPS;
+use anyhow::{bail, Result};
 use cadence_notation::units::validate_entity_name;
-use anyhow::{bail, ensure, Context, Result};
 use std::fmt;
 use std::ops::Deref;
 
@@ -98,6 +90,8 @@ pub type MacroName = EntityName<32>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cadence_music::event::{NoteGate, Velocity};
+    use cadence_music::tempo::{BarCount, Bpm};
 
     #[test]
     fn arrangement_horizon_is_nonzero_and_bounded() {

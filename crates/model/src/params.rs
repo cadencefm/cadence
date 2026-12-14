@@ -1,43 +1,23 @@
 //! Every addressable parameter of a project: what it is, where it lives, and how its value is described.
-use cadence_sound::mixer::CompiledMixerTarget;
-use cadence_sound::filter_patterns::FilterGrooveCatalog;
-use cadence_sound::rack::types::InPort;
-use cadence_sound::control::InstrumentParam;
+use anyhow::{bail, ensure, Result};
 use cadence_dsp::gain::MAX_CHANNEL_GAIN;
-use cadence_sound::mixer::MixerParamTarget;
-use cadence_sound::rack::modules::ModuleKindTag;
-use cadence_sound::mixer::OutParam;
-use cadence_sound::mixer::OutStrip;
-use cadence_sound::mixer::RackModLink;
-use cadence_sound::mixer::RackRef;
-use anyhow::Result;
-use cadence_sound::rack::modules::SamplerModule;
-use anyhow::bail;
-use cadence_sound::rack::modules::cable_amount_range;
-use cadence_sound::rack::modules::cable_default_amount;
-use cadence_sound::rack::modules::cable_units_hint;
-use cadence_sound::rack::modules::denormalize_cable_amount;
-use anyhow::ensure;
-use cadence_sound::rack::modules::format_cable_amount;
-use cadence_sound::rack::modules::format_compact_cable_amount;
-use cadence_notation::units::format_compact_db;
-use cadence_notation::units::format_compact_pan;
-use cadence_notation::units::format_pan;
-use cadence_dsp::math::lin_to_db;
-use cadence_sound::rack::modules::normalize_cable_amount;
-use cadence_sound::rack::modules::nudge_cable_amount;
-use cadence_sound::rack::modules::parse_cable_amount;
-use cadence_notation::units::parse_channel_gain;
-use cadence_notation::units::parse_pan;
-use cadence_notation::units::parse_percent;
-use crate::params::ConductorSlotParam;
-use crate::params::NodeParam;
-use crate::params::VoiceSlotParam;
-use cadence_sound::mixer::EffectParam;
-use cadence_sound::rack::params::ModuleParam;
-use cadence_sound::rack::params::RackParam;
-use cadence_sound::rack::params::ZoneParam;
+use cadence_dsp::math::{lin_to_db, LIN_FLOOR_F32};
+use cadence_notation::units::{
+    format_compact_db, format_compact_pan, format_pan, nudge_quantized, parse_channel_gain,
+    parse_pan, parse_percent,
+};
+use cadence_sound::control::InstrumentParam;
+use cadence_sound::filter_patterns::FilterGrooveCatalog;
+use cadence_sound::mixer::{
+    CompiledMixerTarget, EffectParam, MixerParamTarget, OutParam, OutStrip, RackModLink, RackRef,
+};
+use cadence_sound::rack::{
+    cable_amount_range, cable_default_amount, cable_units_hint, denormalize_cable_amount,
+    format_cable_amount, format_compact_cable_amount, normalize_cable_amount, nudge_cable_amount,
+    parse_cable_amount, InPort, ModuleKindTag, ModuleParam, RackParam, SamplerModule, ZoneParam,
+};
 
+mod project;
 mod score;
 
 /// Dispatch and persistence class of a [`ParamRef`].
@@ -1101,8 +1081,10 @@ pub fn format_compiled_target_normalized(
     grooves: &FilterGrooveCatalog,
 ) -> String {
     match target {
-        CompiledMixerTarget::Param(target) => ParamSpec::from_address(ParamRef::from(target), None, None)
-            .format_normalized(value, 0, grooves),
+        CompiledMixerTarget::Param(target) => {
+            ParamSpec::from_address(ParamRef::from(target), None, None)
+                .format_normalized(value, 0, grooves)
+        }
         CompiledMixerTarget::OutGainScale { .. } => {
             let sanitized = if value.is_finite() {
                 value.clamp(0.0, 1.0)
@@ -1117,6 +1099,15 @@ pub fn format_compiled_target_normalized(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cadence_dsp::math::db_to_lin;
+    use cadence_notation::choice::ChoiceEnum;
+    use cadence_notation::units::{
+        format_hz, parse_db, parse_hz, parse_midi_note, parse_ms, parse_normalized,
+        parse_percent_in, parse_percent_or_unit,
+    };
+    use cadence_sound::control::{resolve_control_for_rack, ControlResolveError};
+    use cadence_sound::mixer::ValueMode;
+    use cadence_sound::rack::RackPatch;
 
     #[test]
     fn parse_for_rack_resolves_explicit_paths_cables_pins_and_shorthand() {
@@ -1779,7 +1770,8 @@ mod tests {
             smooth_attack: false,
             steps: vec![127, 0, 100, 0],
         };
-        let cat = cadence_sound::filter_patterns::FilterGrooveCatalog::from_grooves(vec![groove]).unwrap();
+        let cat = cadence_sound::filter_patterns::FilterGrooveCatalog::from_grooves(vec![groove])
+            .unwrap();
         assert_eq!(
             EffectParam::EnvPattern.format_native(9.0, &cat),
             "09 Acid Pulse"
@@ -1807,7 +1799,9 @@ mod tests {
     #[test]
     fn entity_ref_and_param_spec_cover_all_param_variants_with_roundtrip_and_compact_dial() {
         use crate::material::{Node, NodeBody, Project, TransformOp};
-        use cadence_sound::mixer::{EffectDevice, Rack, RackModLink, RackModTarget, RackModulator, RackSend};
+        use cadence_sound::mixer::{
+            EffectDevice, Rack, RackModLink, RackModTarget, RackModulator, RackSend,
+        };
 
         let mut project = Project::demo();
         let voice_rack_id = project

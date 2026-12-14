@@ -1,7 +1,7 @@
 //! Sample-accurate step clock and zero-allocation sub-step event scheduler.
 use super::*;
 use cadence_core::dsp::mix_seed;
-use cadence_core::material::MAX_LINKS;
+use cadence_sound::control::MAX_NOTE_CONTROLS;
 use cadence_core::mixer::MAX_RACKS;
 use cadence_core::params::{InstrumentParam, RackParam};
 use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow};
@@ -24,7 +24,7 @@ struct PendingSubEvent {
     seed: u32,
     rack_id: u64,
     event: ScoreEvent,
-    locks: [ParamLock; MAX_LINKS],
+    locks: [ParamLock; MAX_NOTE_CONTROLS],
     lock_count: usize,
 }
 
@@ -256,10 +256,10 @@ impl StepScheduler {
                 ^ rack_id
                 ^ sub_ord.wrapping_mul(cadence_core::dsp::SECONDARY_WEYL_SALT_32);
             let locks = project.event_locks(ev);
-            if locks.len() > MAX_LINKS {
+            if locks.len() > MAX_NOTE_CONTROLS {
                 event_overflows.fetch_add(1, Ordering::Relaxed);
             }
-            let locks = &locks[..locks.len().min(MAX_LINKS)];
+            let locks = &locks[..locks.len().min(MAX_NOTE_CONTROLS)];
             if ev.offset <= 1e-4 {
                 on_immediate(ev, locks, seed, abs_step as f64);
             } else {
@@ -268,7 +268,7 @@ impl StepScheduler {
                 let fire_frame = self.frame.saturating_add(delay);
                 if let Some(queue_slot) = self.pending_sub.iter_mut().find(|s| s.is_none()) {
                     // Delayed hits outlive this score borrow and any intervening publication.
-                    let mut inline_locks = [EMPTY_LOCK; MAX_LINKS];
+                    let mut inline_locks = [EMPTY_LOCK; MAX_NOTE_CONTROLS];
                     inline_locks[..locks.len()].copy_from_slice(locks);
                     *queue_slot = Some(PendingSubEvent {
                         fire_frame,
@@ -339,7 +339,7 @@ impl StepScheduler {
             if let Some(pending) = self.pending_sub[idx].take() {
                 self.pending_count = self.pending_count.saturating_sub(1);
                 let mod_pos = pending.abs_step as f64 + f64::from(pending.event.offset);
-                let count = pending.lock_count.min(MAX_LINKS);
+                let count = pending.lock_count.min(MAX_NOTE_CONTROLS);
                 on_due(
                     &pending.event,
                     &pending.locks[..count],

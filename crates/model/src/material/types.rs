@@ -1,22 +1,20 @@
 //! Core retained-material domain types, constants, and entity lookups.
 
-use super::{BarMap, LiveTiming, MacroControl};
-use cadence_music::event::NoteGate;
-use cadence_music::event::Velocity;
-use cadence_sound::mixer::{Duck, EffectDevice, EffectKind, OutStrip, Rack, RackRef, RackRole, RackSend};
-use cadence_music::event::NoteEvent;
-use cadence_music::event::StepChange;
-use cadence_music::time::TimeSignature;
-use crate::params::AddressClass;
-use crate::params::ParamRef;
-use cadence_sound::mixer::ValueMode;
-use cadence_sound::rack::{PanelPin, PatchCable, RackModule, RackPatch, RackZone};
+use super::{BarMap, LiveTiming};
+use crate::macros::MacroControl;
+use crate::params::{AddressClass, ParamRef};
+use crate::params::{ConductorSlotParam, NodeParam, VoiceSlotParam};
 use anyhow::{bail, ensure, Result};
-use std::ops::RangeInclusive;
+use cadence_music::event::{NoteEvent, StepChange};
+use cadence_music::event::{NoteGate, Velocity};
 use cadence_music::time::EndRule;
-use crate::params::ConductorSlotParam;
-use crate::params::NodeParam;
-use crate::params::VoiceSlotParam;
+use cadence_music::time::TimeSignature;
+use cadence_sound::mixer::ValueMode;
+use cadence_sound::mixer::{
+    Duck, EffectDevice, EffectKind, OutStrip, Rack, RackRef, RackRole, RackSend,
+};
+use cadence_sound::rack::{PanelPin, PatchCable, RackModule, RackPatch, RackZone};
+use std::ops::RangeInclusive;
 
 pub const MAX_DERIVED_OFFSET: u32 = 1_048_576;
 
@@ -34,7 +32,6 @@ pub const MAX_LANE_LAUNCHABLES: usize = 32;
 pub const MAX_LAUNCHABLES: usize = 512;
 pub const MAX_PLACEMENTS: usize = 4096;
 pub const MAX_DEPTH: usize = 32;
-pub const MAX_LINKS: usize = 16;
 pub const MAX_GLOBAL_MODULATIONS: usize = 256;
 pub const MAX_SECTIONS: usize = 256;
 /// How many times sections can be placed on the song in all.
@@ -715,17 +712,6 @@ pub struct Modulation {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct EventOrigin {
-    pub song_step: u32,
-    pub lane: Id,
-    pub placement: Id,
-    pub node: Id,
-    pub rack: Id,
-    pub pattern_time: i64,
-    pub local_exception: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct PreviewStep {
     pub time: i64,
     pub value: NodeValue,
@@ -794,13 +780,6 @@ pub enum Edit {
         source: Id,
         id: Id,
         name: Option<String>,
-    },
-    FreezeNode {
-        source: Id,
-        id: Id,
-        name: Option<String>,
-        start: i64,
-        length: usize,
     },
     SetVariationStep {
         node: Id,

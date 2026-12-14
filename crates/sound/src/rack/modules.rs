@@ -384,7 +384,7 @@ impl SamplerParams {
         })
     }
 
-    pub(crate) fn read_normalized(self, param: ModuleParam, total_frames: usize) -> Option<f32> {
+    pub fn read_normalized(self, param: ModuleParam, total_frames: usize) -> Option<f32> {
         if let Some(frame) = self.frame_control(param, total_frames, total_frames) {
             if total_frames == 0 {
                 return None;
@@ -395,7 +395,7 @@ impl SamplerParams {
         param.normalize_with_frames(self.read_native(param)?, total_frames)
     }
 
-    pub(crate) fn format_param(self, param: ModuleParam, total_frames: usize) -> Option<String> {
+    pub fn format_param(self, param: ModuleParam, total_frames: usize) -> Option<String> {
         if let Some(frame) = self.frame_control(param, total_frames, total_frames) {
             return Some(frame.position.to_string());
         }
@@ -575,7 +575,7 @@ impl SamplerParams {
         }))
     }
 
-    pub(crate) fn nudge_param(
+    pub fn nudge_param(
         &mut self,
         param: ModuleParam,
         dir: i8,

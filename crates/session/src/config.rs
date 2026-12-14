@@ -1,7 +1,7 @@
 //! Persisted user preferences (`config.json`), loaded on startup and edited live
 //! via Cadence's Settings modal (`g,` or `:settings`).
 use cadence_playback::follow::FollowMode;
-use crate::midi_map::MidiMapping;
+use cadence_model::midi_map::MidiMapping;
 use cadence_playback::runtime::{
     AudioInputMode, AudioInputRequest, AudioStreamRequest, InputMonitorMode,
     MAX_AUDIO_BUFFER_FRAMES, MAX_AUDIO_LATENCY_TRIM_MS, MAX_AUDIO_SAMPLE_RATE,
@@ -9,10 +9,10 @@ use cadence_playback::runtime::{
 };
 use anyhow::{ensure, Result};
 use std::path::PathBuf;
-use crate::config::FontFamily;
-use crate::midi_map::MidiPadMode;
-use crate::config::ThemeId;
-use crate::config::TopBarMeterMode;
+use cadence_model::config::FontFamily;
+use cadence_model::midi_map::MidiPadMode;
+use cadence_model::config::ThemeId;
+use cadence_model::config::TopBarMeterMode;
 
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1440;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 900;
@@ -318,3 +318,20 @@ mod tests {
         assert!(invalid.validate().is_err());
     }
 }
+
+// From `Project::empty_with_config`; to become `UserConfig::new_project`.
+    /// Empty project pre-populated with user preferences (`default_bpm`, `default_root_midi`, `default_scale`).
+    pub fn empty_with_config(config: &crate::config::UserConfig) -> Self {
+        let mut project = Self::empty();
+        if config.default_bpm.is_finite() {
+            project.bpm = cadence_music::tempo::Bpm::clamped(config.default_bpm);
+        }
+        project.root_midi = config
+            .default_root_midi
+            .clamp(MIN_DEFAULT_ROOT_MIDI, MAX_DEFAULT_ROOT_MIDI);
+        if let Some(scale) = cadence_music::scale::named_scale(&config.default_scale) {
+            project.scale = scale;
+        }
+        project
+    }
+

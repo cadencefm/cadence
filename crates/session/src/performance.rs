@@ -5,11 +5,11 @@
 //! song revision. Song edits made while performing are applied to the document
 //! at once (so editors show them), and the performance records the document
 //! snapshot to be *heard* from the change's boundary.
-use crate::material::{
+use cadence_model::material::{
     Audition, Boundary, Edit, Id, Launchable, LiveFlags, LiveSegment, Override, Project,
     LIVE_RING_STEPS,
 };
-use crate::params::ParamRef;
+use cadence_model::params::ParamRef;
 use cadence_sound::rack::RackPatch;
 use cadence_playback::score::ScoreWindow;
 use cadence_playback::timeline::{Segment, Timeline};
@@ -644,12 +644,12 @@ pub(crate) fn launch_into(
 }
 
 /// `bar.beat.step`, one-based, for a transport step under `bar_map`.
-pub fn position_label_in(step: u64, bar_map: &crate::material::BarMap) -> String {
+pub fn position_label_in(step: u64, bar_map: &cadence_model::material::BarMap) -> String {
     bar_map.format_pos(step)
 }
 
 /// Beats (rounded up) until `at`, from the step about to play under `bar_map`.
-pub fn beats_until_in(next_step: u64, at: u64, bar_map: &crate::material::BarMap) -> u64 {
+pub fn beats_until_in(next_step: u64, at: u64, bar_map: &cadence_model::material::BarMap) -> u64 {
     let spb = (bar_map.bar_at_step(next_step).meter.steps_per_beat() as u64).max(1);
     at.saturating_sub(next_step).div_ceil(spb)
 }
@@ -658,9 +658,9 @@ pub fn beats_until_in(next_step: u64, at: u64, bar_map: &crate::material::BarMap
 mod tests {
     use super::*;
     use cadence_sound::mixer::RackRef;
-    use crate::params::ConductorSlotParam;
+    use cadence_model::params::ConductorSlotParam;
     use cadence_sound::rack::RackParam;
-    use crate::params::VoiceSlotParam;
+    use cadence_model::params::VoiceSlotParam;
 
     #[test]
     fn boundary_never_snaps_backward_on_exact_boundary_and_update_heard_preserves_pending() {

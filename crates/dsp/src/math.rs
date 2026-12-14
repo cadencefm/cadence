@@ -12,7 +12,7 @@ pub const DB_CEILING_F32: f32 = 300.0;
 pub const DB_CEILING_F64: f64 = 300.0;
 
 /// Linear amplitude corresponding to `-120.0 dB` (`10^(-120/20) == 1e-6`).
-pub(crate) const LIN_FLOOR_F32: f32 = 1e-6;
+pub const LIN_FLOOR_F32: f32 = 1e-6;
 pub(crate) const LIN_FLOOR_F64: f64 = 1e-6;
 
 /// Subnormal flush threshold (`< 1e-24 => 0.0`).

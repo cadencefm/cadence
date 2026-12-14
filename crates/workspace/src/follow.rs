@@ -4,7 +4,7 @@
 //! The immutable query also works for a one-shot/headless snapshot with no history.
 use cadence_model::material::{BarMap, Id, Project, MAX_BARS, MAX_NODES, MAX_PLACEMENTS};
 use cadence_sound::mixer::LiveFlags;
-use crate::playback::{
+use cadence_playback::playback::{
     pattern_playback, pattern_playback_live, LiveProjection, PatternPlayback, PlaybackClock,
     PlaybackRequest, PlaybackScope,
 };

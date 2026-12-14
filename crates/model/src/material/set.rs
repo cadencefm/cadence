@@ -152,7 +152,6 @@ pub fn edit_label(edit: &Edit) -> &'static str {
         | Edit::RenameNode { .. }
         | Edit::ResizeNode { .. }
         | Edit::ForkNode { .. }
-        | Edit::FreezeNode { .. }
         | Edit::SetNodeBypass { .. } => "node",
         Edit::SetNote { .. }
         | Edit::SetRhythm { .. }
@@ -291,8 +290,7 @@ impl Project {
 mod tests {
     use super::*;
     use crate::material::{Node, NodeBody};
-    use crate::params::NodeParam;
-    use crate::params::ParamRef;
+    use crate::params::{NodeParam, ParamRef};
 
     #[test]
     fn boundary_cycle_parses_labels_and_computes_node_period() {

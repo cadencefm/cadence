@@ -3,22 +3,22 @@ use cadence_music::event::NoteGate;
 use cadence_music::event::Velocity;
 use cadence_eval::evaluate::evaluate_notes_at;
 use cadence_sound::mixer::{EffectDevice, EffectKind};
-use crate::music::{self};
+use cadence_model::music::{self};
 use cadence_music::event::ChordTone;
 use cadence_music::time::EndRule;
 use cadence_music::event::NoteEvent;
 use cadence_music::event::Pitch;
 use cadence_music::event::StepChange;
 use cadence_sound::control::resolve_control_for_rack;
-use crate::params::AddressClass;
-use crate::params::ConductorSlotParam;
+use cadence_model::params::AddressClass;
+use cadence_model::params::ConductorSlotParam;
 use cadence_sound::control::ControlResolveError;
 use cadence_sound::control::InstrumentParam;
-use crate::params::NodeParam;
-use crate::params::ParamRef;
+use cadence_model::params::NodeParam;
+use cadence_model::params::ParamRef;
 use cadence_sound::rack::RackParam;
 use cadence_sound::mixer::ValueMode;
-use crate::params::VoiceSlotParam;
+use cadence_model::params::VoiceSlotParam;
 use cadence_sound::rack::{InPort, LoFiModule, ModuleKind, ModuleParam, PanelPin, PatchCable, RackModule, RackPatch, RackZone, ZoneParam};
 
 fn note_ev(step: u32, degree: i16, gate: f32) -> NoteEvent {
@@ -1095,7 +1095,7 @@ fn rack_voice_and_patchbay_edits_enforce_invariants() {
 
 #[test]
 fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values() {
-    use crate::macros::{MacroBinding, MacroControl};
+    use cadence_model::macros::{MacroBinding, MacroControl};
     use cadence_sound::mixer::Rack;
 
     let mut p = Project::demo();
@@ -1304,11 +1304,11 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
 
 #[test]
 fn typed_rack_and_effect_edits_enforce_structural_invariants_and_round_trip() {
-    use crate::macros::{MacroBinding, MacroControl};
+    use cadence_model::macros::{MacroBinding, MacroControl};
     use cadence_sound::mixer::{EffectKind, EffectParam, OutParam, Rack, RackRef, RackRole, RackSend};
     use cadence_dsp::biquad::EqPatch;
-    use crate::params::ParamRef;
-    use crate::take::diff_project_edits;
+    use cadence_model::params::ParamRef;
+    use cadence_model::take::diff_project_edits;
 
     let mut p = Project::demo();
     let voice_id = p.voice_racks().next().unwrap().id;
@@ -1711,7 +1711,7 @@ fn reorder_lane_moves_lane_validates_bounds_and_round_trips_diff() {
         "missing lane id must fail"
     );
 
-    let edits = crate::take::diff_project_edits(&before, &after);
+    let edits = cadence_model::take::diff_project_edits(&before, &after);
     assert!(edits.iter().any(|e| matches!(
         e,
         Edit::ReorderLane {
@@ -2266,9 +2266,9 @@ fn a_fixed_note_is_never_re_pitched_by_key_harmony_transposition_or_folding() {
 
 #[test]
 fn placement_param_address_evaluates_live_macro_and_prunes_on_remove() {
-    use crate::macros::{MacroBinding, MacroControl};
-    use crate::params::ParamRef;
-    use crate::params::VoiceSlotParam;
+    use cadence_model::macros::{MacroBinding, MacroControl};
+    use cadence_model::params::ParamRef;
+    use cadence_model::params::VoiceSlotParam;
 
     let mut p = Project::demo();
     let pl_id = p.lanes[0].placements[0].id;
@@ -2995,7 +2995,7 @@ fn demo_gain_curve(score: &cadence_playback::score::ScoreWindow) -> Vec<f32> {
 
 #[test]
 fn a_live_value_is_heard_in_place_of_the_curve_until_it_is_released() {
-    use crate::live::Performance;
+    use cadence_model::live::Performance;
     let p = Project::demo();
     let target = p.modulations[0].target;
     assert!(p.is_driven(target));
@@ -3046,8 +3046,8 @@ fn a_live_value_is_heard_in_place_of_the_curve_until_it_is_released() {
 
 #[test]
 fn a_take_replays_live_values_on_the_steps_they_were_set_and_released() {
-    use crate::live::Performance;
-    use crate::take::{TakeChange, TakeJournal};
+    use cadence_model::live::Performance;
+    use cadence_model::take::{TakeChange, TakeJournal};
     let p = Project::demo();
     let target = p.modulations[0].target;
     let flags = LiveFlags::default();
@@ -4360,7 +4360,7 @@ fn test_voice_rack(id: Id, name: &str, voice: RackPatch) -> cadence_sound::mixer
 
 #[test]
 fn unnamed_zero_pointer_gc_fixed_point_and_inline_detection() {
-    use crate::macros::{MacroBinding, MacroControl};
+    use cadence_model::macros::{MacroBinding, MacroControl};
     use cadence_dsp::filter::FilterPatch;
 
     let mut p = Project::empty();
@@ -5392,7 +5392,7 @@ fn control_four_tier_resolution_and_check_control_warnings() {
     ));
 
     // Chain: Note -> unresolved -> ambiguous -> duplicate ("cutoff" + "Filter B.cutoff") ->
-    // plus 17 distinct valid targets (> MAX_LINKS = 16) to verify warning + lock cap.
+    // plus 17 distinct valid targets (> MAX_NOTE_CONTROLS = 16) to verify warning + lock cap.
     let targets = [
         "missing_param",
         "drive",              // ambiguous
@@ -5413,7 +5413,7 @@ fn control_four_tier_resolution_and_check_control_warnings() {
         "z1.Filter A.cutoff", // valid #14
         "z1.Filter A.drive",  // valid #15
         "z2.Filter A.cutoff", // valid #16
-        "z2.Osc A.detune",    // valid #17 -> exceeds MAX_LINKS (16)!
+        "z2.Osc A.detune",    // valid #17 -> exceeds MAX_NOTE_CONTROLS (16)!
     ];
     let mut head = 1;
     for (idx, target) in targets.iter().enumerate() {
@@ -5461,7 +5461,7 @@ fn control_four_tier_resolution_and_check_control_warnings() {
     );
     assert!(
         warnings.iter().any(
-            |w| matches!(w.kind, ControlWarningKind::ExceedsMaxLinks { .. })
+            |w| matches!(w.kind, ControlWarningKind::ExceedsMaxControls { .. })
                 && w.message.contains("exceeds maximum")
         ),
         "expected over-limit warning, got: {warnings:?}"
@@ -5541,7 +5541,7 @@ fn control_four_tier_resolution_and_check_control_warnings() {
     for result in [p.compile(), live(&p)] {
         let error = result.unwrap_err().to_string();
         assert!(
-            error.contains(&format!("maximum of {MAX_LINKS} per-note controls")),
+            error.contains(&format!("maximum of {MAX_NOTE_CONTROLS} per-note controls")),
             "{error}"
         );
         assert!(error.contains("z2.Osc A.detune"), "{error}");
@@ -5572,7 +5572,7 @@ fn control_four_tier_resolution_and_check_control_warnings() {
     let target = resolve_control_for_rack("cutoff", p.racks[0].voice_patch().unwrap()).unwrap();
     for score in [p.compile().unwrap(), live(&p).unwrap()] {
         let ev = &score.step_events(0)[0];
-        assert_eq!(usize::from(ev.lock_len), MAX_LINKS);
+        assert_eq!(usize::from(ev.lock_len), MAX_NOTE_CONTROLS);
         let resolved = score.event_locks(ev);
         assert_eq!(
             resolved.iter().filter(|lock| lock.target == target).count(),
@@ -5852,9 +5852,9 @@ fn conductor_vs_voice_context_modes_pickup_clamping_and_instance_removal() {
 
 #[test]
 fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
-    use crate::live::Performance;
-    use crate::macros::{MacroBinding, MacroControl};
-    use crate::take::{Take, TakeChange, TakeEvent, TakeHeader, TAKE_VERSION};
+    use cadence_model::live::Performance;
+    use cadence_model::macros::{MacroBinding, MacroControl};
+    use cadence_model::take::{Take, TakeChange, TakeEvent, TakeHeader, TAKE_VERSION};
     use cadence_playback::timeline::Segment;
 
     let mut p = Project::empty();
@@ -6215,7 +6215,7 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
 
 #[test]
 fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides() {
-    use crate::macros::{MacroBinding, MacroControl};
+    use cadence_model::macros::{MacroBinding, MacroControl};
     use cadence_sound::mixer::{Duck, RackRef};
 
     let mut base = Project::demo();
@@ -6357,7 +6357,7 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
 
 #[test]
 fn conductor_slot_precedence_resolves_section_before_song_overrides() {
-    use crate::macros::{MacroBinding, MacroControl};
+    use cadence_model::macros::{MacroBinding, MacroControl};
 
     let mut project = Project::empty();
     project.bars = cadence_music::tempo::BarCount::new(4).unwrap(); // 64 steps
@@ -7000,7 +7000,7 @@ fn is_inline_node_sample_placement_step_and_adjacent_event_substep_invariants() 
 fn resolve_param_at_composes_fader_trim_and_multiplicative_out_gain_scale() {
     use cadence_sound::mixer::{OutParam, Rack, RackRef};
     use cadence_sound::rack::ModuleParam;
-    use crate::params::ParamRef;
+    use cadence_model::params::ParamRef;
     use cadence_sound::mixer::ValueMode;
 
     assert_eq!(
@@ -7066,14 +7066,14 @@ fn resolve_param_at_composes_fader_trim_and_multiplicative_out_gain_scale() {
 
 #[test]
 fn values_shift_honors_dynamic_shift_steps_and_swing_carryover_respects_context_mode() {
-    use crate::material::{
+    use cadence_model::material::{
         ContextMode, Item, Key, Lane, Modulation, Node, NodeBody, Placement, Section,
         SectionInstance, TransformOp, ValuePoint, ValueUnit,
     };
     use cadence_sound::mixer::{LiveFlags, OutParam, Rack, RackRef};
     use cadence_music::event::NoteEvent;
-    use crate::params::NodeParam;
-    use crate::params::ParamRef;
+    use cadence_model::params::NodeParam;
+    use cadence_model::params::ParamRef;
     use cadence_sound::mixer::ValueMode;
     use cadence_sound::rack::RackPatch;
 
@@ -7250,5 +7250,53 @@ fn put_lane_dropping_placement_prunes_dangling_placement_refs() {
     assert!(
         !p.modulations.iter().any(|m| m.target == target),
         "PutLane dropping a placement must prune dangling ParamRef::Placement references"
+    );
+}
+
+// From the model's sheet tests: it compiles, so it is the compiler's to check.
+#[test]
+fn mid_span_occluded_placement_does_not_carry_over_feel_from_occluded_prior_step() {
+    let mut p = Project::empty();
+    p.bars = cadence_music::tempo::BarCount::new(1).unwrap(); // 16 steps
+    p.feel = Some(0.45); // heavy swing carries late odd-step notes into the next even step
+    p.racks
+        .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
+    p.nodes.push(Node::named(
+        1,
+        "LateHit",
+        NodeBody::Notes {
+            length_steps: 4,
+            events: vec![
+                // Odd step 1 with offset 0.70 + 0.45 swing = 1.15 -> carries into step 2!
+                NoteEvent::degree(1, 1).with_offset(0.70).unwrap(),
+            ],
+        },
+    ));
+    let mut lane = Lane::new(20, "Lead", 10);
+    lane.placements.push(Placement::new(100, 1, 0, 16));
+    p.lanes.push(lane);
+
+    // Silence step 1 specifically so placement 100 is visible on [0..1) and [2..16).
+    let mut sec = Section::new(30, "S", 16);
+    sec.items.push(Item::Silence {
+        id: 500,
+        lane: 20,
+        start_step: 1,
+        length_steps: 1,
+    });
+    p.sections.push(sec);
+    p.instances.push(SectionInstance::new(40, 30, 0));
+    p.validate().unwrap();
+
+    let compiled = p.compile().unwrap();
+    let compiled_at_2 = compiled.step_events(2);
+    let resolved_at_2 = p.resolve_placement(100, 2).unwrap();
+    assert!(
+        compiled_at_2.is_empty(),
+        "compiled step 2 must have no feel carry-over from occluded step 1"
+    );
+    assert!(
+        resolved_at_2.events.is_empty(),
+        "resolve_placement(step 2) must match compile() and omit feel carry-over from occluded step 1"
     );
 }

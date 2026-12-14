@@ -9,8 +9,8 @@ use super::{
     ContextMode, EventOrigin, Id, Launchable, LiveFlags, MacroControl, Modulation, 
     Project, VoiceSlots, MAX_BARS};
 use cadence_sound::mixer::{Rack, MAX_VOICE_RACKS};
-use crate::params::AddressClass;
-use crate::params::ParamRef;
+use cadence_model::params::AddressClass;
+use cadence_model::params::ParamRef;
 use cadence_sound::rack::RackPatch;
 use cadence_playback::score::{LiveWindow, ScoreWindow};
 use cadence_playback::timeline::Segment;
@@ -805,12 +805,12 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::macros::{MacroBinding, MacroControl};
-    use crate::material::{Key, Node, NodeBody, TransformOp};
-    use crate::params::ConductorSlotParam;
-    use crate::params::NodeParam;
+    use cadence_model::macros::{MacroBinding, MacroControl};
+    use cadence_model::material::{Key, Node, NodeBody, TransformOp};
+    use cadence_model::params::ConductorSlotParam;
+    use cadence_model::params::NodeParam;
     use cadence_sound::rack::RackParam;
-    use crate::params::VoiceSlotParam;
+    use cadence_model::params::VoiceSlotParam;
 
     #[test]
     fn timeline_compatible_and_sound_patch_compatible_classify_sound_vs_score_edits() {

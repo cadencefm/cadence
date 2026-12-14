@@ -155,9 +155,33 @@ Test accounting against the reference commit. `dsp::` ran 117: 115 are in `caden
 - `MixerParamTarget::format_normalized` and its compiled twin are gone from `sound`; formatting goes through `ParamSpec` in the model.
 - Two items the model's mutation path calls are now `pub`: `Rack::require_voice_patch_mut` and the three `RackPatch::demo_*` builders.
 
-**Next: `cadence-model`**, then `audio-codec`, `playback`, `eval`, `engine`.
+**`cadence-model` as it now stands.** The library builds and 33 tests pass. It holds the authored project and nothing that evaluates, compiles or performs it.
+
+- The evaluator was 159 methods on `Project` in five files. 56 of them never evaluate and stay here: `material/graph.rs` (a node's type and period, pointers, scoped overrides, the one walker over reachable stages), `material/form.rs` (which section instance covers a song step; its key, meter and harmony) and `params/project.rs` (whether an address exists, its specification, written value and name). The other 103 are in `cadence-eval`.
+- `material/controls.rs` holds the static analysis of per-note controls and its warnings, which was in the compiler file. `material/diff.rs` holds `diff_project_edits`, which was in the take module.
+- `Edit::FreezeNode` is gone. It evaluated a node inside the mutation path. Freezing is the evaluator's work and produces an `Edit::PutNode`.
+- `Project::apply` and `apply_transaction` validate and return nothing; they no longer compile a score. `Project::candidate` returns the validated result without committing, for a caller that must see it compile first.
+- `Project::empty_with_config` is gone from here; a project made from preferences belongs with the preferences.
+- Left for `cadence-session`, parked uncompiled: the performance (`live.rs`), takes, MIDI mapping and user configuration. Left for `cadence-workspace`: transport-follow paging.
+- `MAX_LINKS` is now `cadence_sound::control::MAX_NOTE_CONTROLS`, since the model, the compiled score and the engine all size by it. `EventOrigin` moved to the compiled score's module.
+- Not done: the 7,254-line material test file went to `cadence-eval` whole and has to be split back by what each test exercises, so the model's test accounting is open. One test-only method waits on that and fails the model's clippy until then.
+
+**Next: `cadence-playback` and `cadence-eval`**, then `audio-codec`, `engine`.
 
 **Not started:** the split of `engine` into `engine` and `audio-io`, of `formats` into `formats` and `rbs`, and everything above `eval`.
+
+## Implemented more than once
+
+Every crate is checked for this before it counts as brought in, and what is found is fixed in the rebuild. The signs looked for: a closed set matched in many separate functions; one algorithm written out again per output type, per precision, or with and without a context; a type whose methods are spread across files; a family of functions the caller must choose between. A scratch survey points at places to read; a row below is stated only after reading the code, unless it says otherwise.
+
+| Where | The one thing | How many times it is written | What replaces it | When |
+|---|---|---|---|---|
+| `cadence-eval` (was `material/eval*`, `compile`, `live`, `trace`, and the playhead clocks) | Walking the material graph | `Shift` and `Reverse` are handled in 9 functions each, `TimeScale` in 11, `Every` and `Concat` in 12. There is one interpreter per output type (notes, triggers, trigger offsets, values, value mode), plus type and period, parameter validation, input roles, the trace and the playheads. The app adds 206 mentions of `TransformOp::` in 23 files | One walker that owns override resolution, bypass, the depth bound, memoisation and where each transform sends time. One definition per transform: its type and period rule, bounds, inputs and effect. The trace and the playheads observe that walk | After the audio reference is live, since this arithmetic is what the tuned content depends on |
+| `cadence-notation`, `cadence-sound`, `cadence-model` | Describing a parameter: unit, range, taper, formatting, parsing, nudging | Four unit vocabularies: `sound::rack::Unit` (13 members), `sound::rack::params::ParamDomain` (7), `sound::mixer::ParameterUnit` (14) and `model::params::score::Unit` (9), with `ParamTaper` and `ParamSpec` laid over them. About thirty free `format_*` and `parse_*` functions. In the model, 13 functions each match all 15 kinds of `ParamRef` (`from_address`, `normalize`, `denormalize`, `validate_native`, `parse`, `format`, `format_compact_dial`, `nudge_native`, `read_param_native`, `param_address_exists`, `param_label`, `validate_address`, `set_param`). Four address enums | One `Unit` and one parameter specification that normalise, format, parse and nudge in one implementation. Each parameter enum supplies a table of specifications. An address resolves to its owner and a specification, and nothing else matches on address kinds | Same, and before `session` and `workspace` are built on it |
+| `cadence-model` | The project | `Project` has 156 methods in 10 files over public fields. `Edit` has 71 variants; 23 are `Set*` beside a general `SetParam`, and 14 `Remove*`, 8 `Put*`, 6 `Add*` repeat per entity kind | Collections that own their queries, read-only views for graph, form and sheets, and private fields so a project value is always valid. A setter that is a parameter goes through `SetParam`. Typed identities in place of one `u64` alias for nodes, lanes, racks, sections and placements | With the model's privacy step, before `formats` is rebuilt |
+| `cadence-sound` and the app (survey only, not yet read) | Describing a kind of module or effect | `ModuleKind` and `ModuleKindTag` are matched in full by 43 functions across the repository (sound 13, engine 3, app 8, formats 2, examples 12); `EffectKind` and its tag by 18 | One descriptor per kind (label, tag, ports, parameters) that lenses read. Constructing the DSP per kind and converting to a file format each stay one match | When `workspace` is built |
+
+Checked and not of this kind: `cadence-dsp` (the envelope's stage machine is four functions in one file; the `f32`/`f64` twins are listed below), `cadence-music` (`NoteEvent` has 32 methods, all guarding its own private fields), and `RackPatch` and `RackZone` in `cadence-sound` (69 and 63 methods, checked accessors over private fields, apart from their part in the parameter row above).
 
 ## Kept as found, could be better
 
@@ -184,6 +208,9 @@ Choices in the existing code that the rebuild has carried forward so far, each w
 | `cadence-music::tempo`, `cadence-dsp::math` | Tempo limits, `sanitize_bpm` and `step_seconds_at_bpm` are defined in the signal crate, and `Bpm` is built on them | Tempo defined in `music`; kernels take seconds | The tempo-synced delay reads tempo directly; changing it touches signal code |
 | `cadence-music::event::NoteEvent` | One struct serves as the authored note, the evaluated note and the note the engine schedules, with a clamping setter for the evaluator beside the checked one | A written note and a sounding note as two types | It is the centre of the evaluator; decide when `eval` is rebuilt |
 | `cadence-notation::units` | About thirty free functions (`format_db`, `parse_hz`, `nudge_log`, …) chosen by the caller per parameter | A `Unit` that formats, parses and nudges its own values, so a parameter names its unit once | Same row as the two unit vocabularies above; wants doing before the workspace is built on it |
+| `cadence-model`, identities | `type Id = u64` names nodes, lanes, racks, sections, instances, placements and devices alike | A type per kind of identity, so a lane id cannot be passed where a node id is expected | Touches every signature in the model and evaluator; listed in the project row of "Implemented more than once" |
+| `cadence-eval`, context families | `compile`, `compile_with_flags`, `compile_with_live`, `compile_with_grooves` and a dozen similar families pass the same three values (live flags, live values, filter grooves) | One value for what is being performed, given once | Part of the evaluator rebuild |
+| `cadence-playback::runtime` | One 1,480-line module holds audio device requests and status, capture, telemetry, MIDI messages and the sample bank | A module per subject | Do when `playback` is made to compile |
 
 ## Verification
 
@@ -314,6 +341,8 @@ The sketch is in `sketch/`, untracked: nine crates with stand-in bodies, 2,995 l
 - `Esc` during a drag cancels it.
 
 **Still open**
+
+- Where persisted data that is not the project is defined: take data, a MIDI profile and user settings. `formats` must be able to name them and may not depend on `session`, where their logic lives. Options: plain data modules in `model`, or a small crate beside it.
 
 - **What each responder lets through.** The sketch's drag keeps the pointer and `Esc` and passes everything else; its preset browser keeps the keyboard and pointer, refuses other commands, and passes the transport, the controller and a client's changes. Each is one match in one handler. They are decided lens by lens, by using the editor, when each is rebuilt.
 - **What a take stores for a trial.** It records each revision in time, as today. A proposal replaces the one before it, so a proposal that is not absolute (a drag that copies) cannot be replayed as plain successive edits. The take needs to know which trial an entry belongs to.

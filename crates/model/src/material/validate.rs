@@ -1,18 +1,21 @@
 //! Project structural validation, node type/period signature checks, and dependency queries.
 
-use super::{ConductorSlots, ContextMode, Id, Item, Lane, LiveFlags, NodeBody, NodeOverrideScope,
-    NodeType,  Project, TransformOp, ValueUnit, VoiceSlots, ARP_RATE, CHANCE_PROBABILITY,
-    DEGREE_OFFSET, EVERY_INTERVAL, MAX_COMBINE_INPUTS, MAX_DEPTH, MAX_DERIVED_OFFSET,
-    MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NAME_LEN, MAX_NODES, MAX_PLACEMENTS,
-    MAX_PROJECT_MACROS, MAX_SECTIONS, MAX_SECTION_INSTANCES, RATCHET_COUNT, SHIFT_STEPS,
-    SWING_AMOUNT, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION};
-use cadence_sound::mixer::{validate_rack_graph, EffectKind, Rack, RackRef, RackRole, MAX_RACKS};
-use crate::music::{self};
-use cadence_music::event::StepChange;
-use cadence_music::event::StepCondition;
+use super::{
+    ConductorSlots, ContextMode, Id, Item, Lane, NodeBody, NodeOverrideScope, NodeType, Project,
+    TransformOp, ValueUnit, VoiceSlots, ARP_RATE, CHANCE_PROBABILITY, DEGREE_OFFSET,
+    EVERY_INTERVAL, MAX_COMBINE_INPUTS, MAX_DEPTH, MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS,
+    MAX_LANES, MAX_LITERAL_STEPS, MAX_NAME_LEN, MAX_NODES, MAX_PLACEMENTS, MAX_SECTIONS,
+    MAX_SECTION_INSTANCES, RATCHET_COUNT, SHIFT_STEPS, SWING_AMOUNT, TIME_SCALE_FACTOR,
+    TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
+};
+use crate::macros::MAX_PROJECT_MACROS;
+use crate::material::{ArpMode, PhaseMode};
 use crate::params::ParamRef;
-use cadence_sound::mixer::ValueMode;
 use anyhow::{ensure, Context, Result};
+use cadence_music::event::{StepChange, StepCondition};
+use cadence_sound::mixer::LiveFlags;
+use cadence_sound::mixer::ValueMode;
+use cadence_sound::mixer::{validate_rack_graph, EffectKind, Rack, RackRef, RackRole, MAX_RACKS};
 use std::collections::{HashMap, HashSet};
 
 impl Project {
@@ -186,7 +189,7 @@ impl Project {
         let stopped = self.visit_note_dag_in(
             std::iter::once(node_id),
             None,
-            super::eval::DagWalkOptions::ACTIVE_FULL_SUBGRAPH,
+            super::graph::DagWalkOptions::ACTIVE_FULL_SUBGRAPH,
             |node| {
                 let non_periodic = match &node.body {
                     NodeBody::Notes { events, .. } => {
@@ -626,7 +629,7 @@ impl Project {
                             "Note event step {} exceeds node length {length_steps}",
                             ev.step
                         );
-                        music::validate_note_event(ev)?;
+                        cadence_music::event::validate_note_event(ev)?;
                     }
                 }
                 NodeBody::Rhythm { steps } => ensure!(
@@ -703,7 +706,7 @@ impl Project {
                             "Variation step changes must have unique steps inside base period {base_period}"
                         );
                         for ev in &change.events {
-                            music::validate_note_event(ev)?;
+                            cadence_music::event::validate_note_event(ev)?;
                         }
                     }
                 }
@@ -964,7 +967,8 @@ impl Project {
             );
         }
         if let Some(tempo) = conductor.tempo {
-            cadence_music::tempo::Bpm::new(tempo).with_context(|| format!("Invalid tempo of {owner}"))?;
+            cadence_music::tempo::Bpm::new(tempo)
+                .with_context(|| format!("Invalid tempo of {owner}"))?;
         }
         if let Some(feel) = conductor.feel {
             ensure!(
@@ -1273,7 +1277,7 @@ fn valid_exceptions(exceptions: &[StepChange], length_steps: u32) -> Result<()> 
             "Placement exceptions must have unique relative positions inside their placement"
         );
         for ev in &local.events {
-            music::validate_note_event(ev)?;
+            cadence_music::event::validate_note_event(ev)?;
             // An exception addresses one occurrence, not another repeating source.
             ensure!(
                 ev.condition == StepCondition::ALWAYS,

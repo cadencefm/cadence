@@ -4,15 +4,13 @@ use super::{
     Lane, Launchable, LiveTiming, Modulation, Node, NodeBody, Placement, Project, Section,
     SectionInstance, TransformOp, ValuePoint, ValueUnit, DEFAULT_PROJECT_BPM, VERSION,
 };
-use cadence_music::event::NoteGate;
-use cadence_music::event::Velocity;
-use cadence_sound::mixer::{Duck, EffectDevice, OutParam, Rack, RackRef};
-use cadence_music::event::NoteEvent;
-use cadence_music::time::TimeSignature;
 use crate::params::ParamRef;
+use cadence_music::event::NoteEvent;
+use cadence_music::event::{NoteGate, Velocity};
+use cadence_music::time::{EndRule, TimeSignature};
 use cadence_sound::mixer::ValueMode;
+use cadence_sound::mixer::{Duck, EffectDevice, OutParam, Rack, RackRef};
 use cadence_sound::rack::RackPatch;
-use cadence_music::time::EndRule;
 
 impl Project {
     pub fn empty() -> Self {
@@ -40,22 +38,6 @@ impl Project {
             end: EndRule::Continue,
             groove_bank: None,
         }
-    }
-
-    /// Empty project pre-populated with user preferences (`default_bpm`, `default_root_midi`, `default_scale`).
-    pub fn empty_with_config(config: &crate::config::UserConfig) -> Self {
-        use crate::config::{MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_ROOT_MIDI};
-        let mut project = Self::empty();
-        if config.default_bpm.is_finite() {
-            project.bpm = cadence_music::tempo::Bpm::clamped(config.default_bpm);
-        }
-        project.root_midi = config
-            .default_root_midi
-            .clamp(MIN_DEFAULT_ROOT_MIDI, MAX_DEFAULT_ROOT_MIDI);
-        if let Some(scale) = cadence_music::scale::named_scale(&config.default_scale) {
-            project.scale = scale;
-        }
-        project
     }
 
     /// Small self-contained construction example. Root demo builders may extend

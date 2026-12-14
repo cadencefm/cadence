@@ -11,14 +11,14 @@ use super::compile::{placement_step_source, push_sounding_notes, SoundingNote};
 use super::eval::{reverse_step_i64, timescale_step_i64, timescale_window, EvalMemo};
 use super::{
     EvalContext, Id, InstanceAt, Node, NodeBody, NodeOverrideScope, NodeType, NodeValue,
-    PlayedKind, Project, Sheet, Sheets, TransformOp, MAX_DEPTH, MAX_LINKS, MAX_NODES,
+    PlayedKind, Project, Sheet, Sheets, TransformOp, MAX_DEPTH, MAX_NOTE_CONTROLS, MAX_NODES,
 };
 use cadence_playback::arrangement_view::SourcePoint;
 use cadence_eval::evaluate::EvaluatedEvent;
-use crate::params::ParamRef;
+use cadence_model::params::ParamRef;
 use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
-use crate::params::NodeParam;
+use cadence_model::params::NodeParam;
 
 /// One evaluated side input sampled by a transform stage during [`Project::trace_node_chain`].
 #[derive(Clone, Debug, PartialEq)]
@@ -892,7 +892,7 @@ impl Project {
     ) -> Result<()> {
         ensure!(depth < MAX_DEPTH, "Source trace exceeds dependency depth");
         ensure!(
-            sources.len() < (MAX_NODES * 2 + 1) * (MAX_LINKS + 1),
+            sources.len() < (MAX_NODES * 2 + 1) * (MAX_NOTE_CONTROLS + 1),
             "Source trace exceeds node budget"
         );
         let (node, _) = self.resolve_node_override(ctx.override_scope, authored_node);
@@ -939,7 +939,7 @@ mod tests {
     use super::*;
     use cadence_music::event::NoteGate;
     use cadence_music::event::Velocity;
-    use crate::material::{
+    use cadence_model::material::{
         ArpMode, Edit, Item, Lane, LiveFlags, Modulation, Node, NodeBody, Placement, Section,
         SectionInstance, ValuePoint, ValueUnit,
     };
@@ -952,7 +952,7 @@ mod tests {
     use cadence_sound::mixer::ValueMode;
     use cadence_playback::playback::{pattern_playback, PlaybackClock, PlaybackRequest, PlaybackScope};
     use cadence_sound::rack::RackPatch;
-    use crate::take::diff_project_edits;
+    use cadence_model::take::diff_project_edits;
 
     /// Build a reusable two-visit (`Build I` + `Build II`) song matching the shared
     /// upstream `Chord Cell` + `Harmony` -> `Pad Chords (Follow)` + `Arp Shimmer (Mask(Arp))`
@@ -1991,7 +1991,7 @@ mod tests {
         assert!(
             !warnings.iter().any(|w| matches!(
                 w.kind,
-                crate::material::ControlWarningKind::DuplicateTarget { .. }
+                cadence_model::material::ControlWarningKind::DuplicateTarget { .. }
             )),
             "mutually exclusive Every branches must not emit DuplicateTarget: {warnings:?}"
         );
@@ -2015,7 +2015,7 @@ mod tests {
         assert!(
             nested_warnings.iter().any(|w| matches!(
                 w.kind,
-                crate::material::ControlWarningKind::DuplicateTarget { .. }
+                cadence_model::material::ControlWarningKind::DuplicateTarget { .. }
             )),
             "outer Control wrapping branch Control on same target must emit DuplicateTarget"
         );
@@ -2093,7 +2093,7 @@ mod tests {
 
         let mut sec = Section::new(30, "Verse", 16);
         sec.conductor.key =
-            Some(crate::material::Key::new(65, vec![0, 2, 4, 5, 7, 9, 11]).unwrap());
+            Some(cadence_model::material::Key::new(65, vec![0, 2, 4, 5, 7, 9, 11]).unwrap());
         sec.conductor.harmony = Some(5); // +2 degrees
         p.sections.push(sec);
         p.instances.push(SectionInstance::new(40, 30, 0));

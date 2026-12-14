@@ -1,25 +1,20 @@
 //! Musical units shared by transforms, voice slots and the conductor.
 //! The address identifies the owner. The domain determines how a value is edited.
 use super::ParamTaper;
-use cadence_dsp::{math::{MAX_TEMPO_BPM, MIN_TEMPO_BPM}};
 use crate::material::{
     ARP_RATE, CHANCE_PROBABILITY, DEFAULT_PROJECT_BPM, DEGREE_OFFSET, RATCHET_COUNT, SHIFT_STEPS,
     SWING_AMOUNT, TRANSPOSE_SEMITONES, VELOCITY_SCALE,
 };
-use cadence_music::event::DEFAULT_GATE;
-use cadence_music::event::DEFAULT_VELOCITY;
-use cadence_music::event::MAX_GATE_STEPS;
-use cadence_music::event::MIN_GATE_STEPS;
-use cadence_notation::note::note_name;
+use crate::params::{ConductorSlotParam, NodeParam, VoiceSlotParam};
 use anyhow::{ensure, Context, Result};
-use cadence_notation::units::format_compact_semitones;
-use cadence_notation::units::format_compact_steps;
-use cadence_dsp::math::log_to_norm;
-use cadence_dsp::math::norm_to_log;
-use cadence_notation::units::parse_percent_or_unit;
-use crate::params::ConductorSlotParam;
-use crate::params::NodeParam;
-use crate::params::VoiceSlotParam;
+use cadence_dsp::math::{log_to_norm, norm_to_log};
+use cadence_dsp::math::{MAX_TEMPO_BPM, MIN_TEMPO_BPM};
+use cadence_music::event::{DEFAULT_GATE, DEFAULT_VELOCITY, MAX_GATE_STEPS, MIN_GATE_STEPS};
+use cadence_notation::note::note_name;
+use cadence_notation::units::{
+    format_compact_semitones, format_compact_steps, nudge_log, nudge_quantized, parse_midi_or_note,
+    parse_percent_or_unit,
+};
 
 #[derive(Clone, Copy)]
 enum Unit {

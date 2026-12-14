@@ -1,7 +1,7 @@
 //! Flat executable score (`ScoreWindow`) shared by real-time playback,
 //! offline WAV rendering, asset readiness, and arrangement projection.
 
-use cadence_model::material::{EventOrigin, Id, MAX_LINKS};
+use cadence_sound::control::MAX_NOTE_CONTROLS;
 use cadence_sound::mixer::{validate_mixer_automations, validate_rack_graph, CompiledMixerTarget, EffectDevice, MixerParamTarget, OutParam, Rack, RackRef, RackRole, MAX_RACKS};
 use crate::mixer_state::MixerState;
 use cadence_music::time::EndRule;
@@ -13,6 +13,18 @@ use cadence_sound::rack::{compile_zone_graph, CompiledZoneGraph, ModuleParam, Ra
 use anyhow::{ensure, Context, Result};
 
 pub use cadence_sound::mixer::MAX_VOICE_RACKS;
+
+/// Where a compiled event came from in the authored project, by identity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EventOrigin {
+    pub song_step: u32,
+    pub lane: u64,
+    pub placement: u64,
+    pub node: u64,
+    pub rack: u64,
+    pub pattern_time: i64,
+    pub local_exception: bool,
+}
 
 /// Transport step window covered by a live ring score.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +87,7 @@ impl ScoreRack {
     }
 
     #[inline]
-    pub const fn id(&self) -> Id {
+    pub const fn id(&self) -> u64 {
         self.rack.id
     }
 
@@ -131,7 +143,7 @@ impl ScoreRack {
 pub struct ScoreEvent {
     /// Dense index into [`ScoreWindow::racks`] (always targeting a `RackRole::Voice` Rack).
     pub rack_idx: u8,
-    pub lane_id: Option<Id>,
+    pub lane_id: Option<u64>,
     /// Fractional position inside the 16th-note step (`0.0 <= offset < 1.0`).
     pub offset: f32,
     pub midi: u8,
@@ -277,7 +289,7 @@ pub struct ScoreWindow {
     /// Grouped by rack, zone and sampler. Read at note-on only.
     pub frame_lanes: Vec<ModLane<FrameValue>>,
     /// Sorted unique Voice Rack IDs that emit at least one event in this window.
-    pub required_rack_ids: Vec<Id>,
+    pub required_rack_ids: Vec<u64>,
     /// Provenance records linking emitted events back to source lanes, placements, and nodes.
     pub provenance: Vec<EventOrigin>,
 }
@@ -334,15 +346,15 @@ impl ScoreWindow {
         self.step_bpm.get(step_slot).copied().unwrap_or(self.bpm)
     }
 
-    pub fn rack_index(&self, id: Id) -> Option<usize> {
+    pub fn rack_index(&self, id: u64) -> Option<usize> {
         self.racks.iter().position(|r| r.rack.id == id)
     }
 
-    pub fn rack(&self, id: Id) -> Option<&Rack> {
+    pub fn rack(&self, id: u64) -> Option<&Rack> {
         self.racks.iter().find(|r| r.rack.id == id).map(|r| &r.rack)
     }
 
-    pub fn rack_mut(&mut self, id: Id) -> Option<&mut Rack> {
+    pub fn rack_mut(&mut self, id: u64) -> Option<&mut Rack> {
         self.racks
             .iter_mut()
             .find(|r| r.rack.id == id)
@@ -660,8 +672,8 @@ impl ScoreWindow {
                 );
             }
             ensure!(
-                usize::from(ev.lock_len) <= MAX_LINKS,
-                "Score event has {} per-note controls, exceeding the maximum of {MAX_LINKS}",
+                usize::from(ev.lock_len) <= MAX_NOTE_CONTROLS,
+                "Score event has {} per-note controls, exceeding the maximum of {MAX_NOTE_CONTROLS}",
                 ev.lock_len
             );
             let lock_end = (ev.lock_start as usize).checked_add(usize::from(ev.lock_len));
@@ -810,9 +822,9 @@ mod tests {
             value: 0.5,
         };
         let first = score.locks.len();
-        score.locks.extend(std::iter::repeat_n(lock, MAX_LINKS + 1));
+        score.locks.extend(std::iter::repeat_n(lock, MAX_NOTE_CONTROLS + 1));
         score.events[0].lock_start = first as u32;
-        score.events[0].lock_len = MAX_LINKS as u16;
+        score.events[0].lock_len = MAX_NOTE_CONTROLS as u16;
         score.validate().unwrap();
         score.events[0].lock_len += 1;
         let error = score.validate().unwrap_err().to_string();

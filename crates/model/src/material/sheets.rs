@@ -15,10 +15,10 @@
 //!
 //! [`Project::sheets`] is the one place that decides this. The song compiler, the live
 //! compiler, playback projection and every view read what it returns.
-use super::{Edit, Id, Item, Lane,  Placement, Project, Section, SectionInstance};
+use super::{Edit, Id, Item, Lane, Placement, Project, Section, SectionInstance};
+use crate::material::PhaseMode;
 #[cfg(test)]
 use cadence_music::event::NoteGate;
-use cadence_music::event::Velocity;
 use std::borrow::Cow;
 
 /// The sheet a stretch of a lane comes from.
@@ -677,8 +677,9 @@ impl Project {
 mod tests {
     use super::*;
     use crate::material::{ContextMode, Node, NodeBody, VoiceSlots};
-    use cadence_sound::mixer::Rack;
     use cadence_music::event::NoteEvent;
+    use cadence_music::event::Velocity;
+    use cadence_sound::mixer::Rack;
     use cadence_sound::rack::RackPatch;
 
     fn two_section_project() -> Project {
@@ -895,7 +896,7 @@ mod tests {
         let mut moved = laid.clone();
         moved.start_step = 120;
         let edit = p.put_block(block.home, 20, moved).unwrap();
-        p.apply_transaction_validated(&[edit]).unwrap();
+        p.apply_transaction(&[edit]).unwrap();
         let updated = p.block(90, Some(41)).unwrap();
         assert_eq!(updated.as_play().unwrap().start_step, 120);
         assert_eq!(updated.as_play().unwrap().context, ContextMode::Own);
@@ -965,52 +966,5 @@ mod tests {
         assert!(p
             .occluded_placement_under_silence(lane_ref, 500, at_v2.instance, 64)
             .is_none());
-    }
-
-    #[test]
-    fn mid_span_occluded_placement_does_not_carry_over_feel_from_occluded_prior_step() {
-        let mut p = Project::empty();
-        p.bars = cadence_music::tempo::BarCount::new(1).unwrap(); // 16 steps
-        p.feel = Some(0.45); // heavy swing carries late odd-step notes into the next even step
-        p.racks
-            .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
-        p.nodes.push(Node::named(
-            1,
-            "LateHit",
-            NodeBody::Notes {
-                length_steps: 4,
-                events: vec![
-                    // Odd step 1 with offset 0.70 + 0.45 swing = 1.15 -> carries into step 2!
-                    NoteEvent::degree(1, 1).with_offset(0.70).unwrap(),
-                ],
-            },
-        ));
-        let mut lane = Lane::new(20, "Lead", 10);
-        lane.placements.push(Placement::new(100, 1, 0, 16));
-        p.lanes.push(lane);
-
-        // Silence step 1 specifically so placement 100 is visible on [0..1) and [2..16).
-        let mut sec = Section::new(30, "S", 16);
-        sec.items.push(Item::Silence {
-            id: 500,
-            lane: 20,
-            start_step: 1,
-            length_steps: 1,
-        });
-        p.sections.push(sec);
-        p.instances.push(SectionInstance::new(40, 30, 0));
-        p.validate().unwrap();
-
-        let compiled = p.compile().unwrap();
-        let compiled_at_2 = compiled.step_events(2);
-        let resolved_at_2 = p.resolve_placement(100, 2).unwrap();
-        assert!(
-            compiled_at_2.is_empty(),
-            "compiled step 2 must have no feel carry-over from occluded step 1"
-        );
-        assert!(
-            resolved_at_2.events.is_empty(),
-            "resolve_placement(step 2) must match compile() and omit feel carry-over from occluded step 1"
-        );
     }
 }

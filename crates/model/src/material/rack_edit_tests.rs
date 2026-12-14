@@ -1,5 +1,7 @@
 //! Rack modulators, links and mixer targets as the project edits and addresses them.
 
+use crate::params::format_compiled_target_normalized;
+use cadence_dsp::gain::{CHANNEL_GAIN_UNITY_NORM, MAX_CHANNEL_GAIN};
 use cadence_sound::mixer::*;
 
 #[test]
@@ -140,9 +142,9 @@ fn rack_modulators_and_links_validate_edit_prune_and_diff_cleanly() {
         .is_err());
 
     // take::diff_project_edits round-trips modulators + links + params cleanly.
-    let diff = crate::take::diff_project_edits(&before, &project);
+    let diff = crate::material::diff_project_edits(&before, &project);
     let mut replayed = before.clone();
-    replayed.apply_transaction_validated(&diff).unwrap();
+    replayed.apply_transaction(&diff).unwrap();
     assert_eq!(
         replayed.rack(bus_id).unwrap().modulators,
         project.rack(bus_id).unwrap().modulators
@@ -200,22 +202,34 @@ fn out_strip_validates_plus_6db_headroom_and_formats_normalized_targets() {
         rack: RackRef::Master,
         param: OutParam::Gain,
     };
-    assert_eq!(gain_target.format_normalized(0.0, &grooves), "-inf dB");
     assert_eq!(
-        gain_target.format_normalized(CHANNEL_GAIN_UNITY_NORM, &grooves),
+        format_compiled_target_normalized(gain_target.into(), 0.0, &grooves),
+        "-inf dB"
+    );
+    assert_eq!(
+        format_compiled_target_normalized(gain_target.into(), CHANNEL_GAIN_UNITY_NORM, &grooves),
         "+0.0 dB"
     );
-    assert_eq!(gain_target.format_normalized(1.0, &grooves), "+6.0 dB");
+    assert_eq!(
+        format_compiled_target_normalized(gain_target.into(), 1.0, &grooves),
+        "+6.0 dB"
+    );
 
     let scale_target = CompiledMixerTarget::OutGainScale {
         rack: RackRef::Master,
     };
-    assert_eq!(scale_target.format_normalized(0.75, &grooves), "75%");
+    assert_eq!(
+        format_compiled_target_normalized(scale_target, 0.75, &grooves),
+        "75%"
+    );
     let send_target = MixerParamTarget::Send {
         rack: RackRef::Rack(1),
         target: 2,
     };
-    assert_eq!(send_target.format_normalized(0.5, &grooves), "50%");
+    assert_eq!(
+        format_compiled_target_normalized(send_target.into(), 0.5, &grooves),
+        "50%"
+    );
 
     assert_eq!(normalize_duck_recovery_ms(DUCK_RECOVERY_MIN_MS), 0.0);
     assert_eq!(normalize_duck_recovery_ms(DUCK_RECOVERY_MAX_MS), 1.0);

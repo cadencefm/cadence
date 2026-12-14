@@ -6,7 +6,7 @@
 use cadence_model::material::{EventOrigin, Id, NodeValue, Project, MAX_LANES, MAX_NODES, MAX_PLACEMENTS};
 use cadence_sound::mixer::{LiveFlags, RackRef, MAX_RACKS};
 use cadence_music::event::MAX_CHORD_TONES;
-use crate::score::{ScoreEvent, ScoreWindow};
+use cadence_playback::score::{ScoreEvent, ScoreWindow};
 use anyhow::{ensure, Context, Result};
 use std::collections::HashMap;
 

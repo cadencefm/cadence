@@ -7,7 +7,7 @@ use cadence_model::material::{
     Audition, Id, Override, Project, MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_NODES, MAX_PLACEMENTS,
 };
 use cadence_sound::mixer::{EffectKind, LiveFlags};
-use crate::timeline::Segment;
+use cadence_playback::timeline::Segment;
 use anyhow::{ensure, Context, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
 

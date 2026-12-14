@@ -1,8 +1,8 @@
 //! Shared transport coordinates for reviewing and keeping a recorded performance.
 
 use super::{Take, MAX_IN_MEMORY_TAKE_EVENTS};
-use crate::live::PerformanceState;
-use crate::material::{BarMap, BarSpan};
+use cadence_model::live::PerformanceState;
+use cadence_model::material::{BarMap, BarSpan};
 use cadence_music::time::MAX_STEPS_PER_BAR;
 use cadence_playback::timeline::Segment;
 use anyhow::{ensure, Context, Result};

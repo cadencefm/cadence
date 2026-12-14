@@ -6,10 +6,10 @@ use super::{EvalContext, Id, NodeBody, NodeType, Project, TransformOp, ARP_RATE,
 use cadence_music::event::NoteGate;
 use cadence_music::event::Velocity;
 use cadence_eval::evaluate::EvaluatedEvent;
-use crate::music::{self};
+use cadence_model::music::{self};
 use cadence_music::event::NoteEvent;
 use anyhow::{bail, ensure, Context, Result};
-use crate::params::NodeParam;
+use cadence_model::params::NodeParam;
 
 pub(super) struct ArpTone {
     pub(super) source_step: i64,
