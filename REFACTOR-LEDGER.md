@@ -118,7 +118,7 @@ Reference: commit `191bc75b`, kept as a detached worktree with built binaries fo
 - `crates/app` and `crates/gui` have no manifest. They are source to be rebuilt into `session`, `workspace`, `view`, `scene` and `gpu`, and what is left at the end is deleted. `src/` is the host and does not compile.
 - `audio-io`, `rbs`, `session`, `view`, `workspace`, `scene`, `gpu`, `wire` and `testkit` are empty crates. The agreed interfaces for six of them are in `sketch/`.
 
-**Builds:** `cadence-dsp`, `cadence-notation`, `cadence-music` and `cadence-sound`. `cadence-playback` (10 errors) and `cadence-model` (118) built before the parameter system was rebuilt beneath them and do not now; they are rebuilt against it in steps 2 and 3, not patched. Nothing above them builds. Building is reported, not required: what is known to be wrong inside a crate in this table has a row under "Implemented more than once" or "Kept as found, could be better", and nothing is deferred without one.
+**Builds:** `cadence-dsp`, `cadence-notation`, `cadence-music` and `cadence-sound`. `cadence-playback` (8 errors) and `cadence-model` (122) built before the parameter system was rebuilt beneath them and do not now; they are rebuilt against it in steps 2 and 3, not patched. Nothing above them builds. Building is reported, not required: what is known to be wrong inside a crate in this table has a row under "Implemented more than once" or "Kept as found, could be better", and nothing is deferred without one.
 
 | Crate | Depends on | check | clippy `-D warnings` | tests | `cargo doc -D warnings` |
 |---|---|---|---|---|---|
@@ -126,8 +126,8 @@ Reference: commit `191bc75b`, kept as a detached worktree with built binaries fo
 | `cadence-notation` | dsp, `anyhow` | pass | pass | 21 pass | pass |
 | `cadence-music` | notation, dsp, `anyhow` | pass | pass | 7 pass | pass |
 | `cadence-sound` | notation, dsp, `anyhow` | pass | pass | 40 pass | pass |
-| `cadence-playback` | sound, music, notation, dsp, `anyhow` | 10 errors: it names operations `sound` no longer has | not run | not run | not run |
-| `cadence-model` | sound, music, notation, dsp, `anyhow` | 118 errors: its `ParamSpec` layer and mutation path name operations `sound` and `notation` no longer have | not run | not run | not run |
+| `cadence-playback` | sound, music, notation, dsp, `anyhow` | 8 errors: it names operations `sound` no longer has | not run | not run | not run |
+| `cadence-model` | sound, music, notation, dsp, `anyhow` | 122 errors: its `ParamSpec` layer and mutation path name operations `sound` and `notation` no longer have | not run | not run | not run |
 
 Test accounting against the reference commit. `dsp::` ran 117: 115 are in `cadence-dsp` and 2 (labelled slice markers) are in `cadence-sound`. `rack::`, `mixer::`, `filter_patterns::` and `presets::` ran 31: 28 are in `cadence-sound`, and 3 that exercise project edits, project addresses or material nodes wait in `cadence-model` (`material/rack_edit_tests.rs`, `material/groove_nodes.rs`). `music::` ran 7: all 7 are in `cadence-music`. `params::` ran 12; all 12 wait in `crates/model/src/params.rs`, and the ones about units and choices belong in `cadence-notation`, which has no tests of its own until they move.
 
