@@ -8,6 +8,7 @@
 use crate::clock::{late, Landed, Mirror, Stretch};
 use crate::draw::draw;
 use crate::notes::Sounding;
+use crate::trail::Seen;
 use crate::walk::{Seat, Stage, Unread, Walk, Yield};
 use cadence_id::NodeId;
 use cadence_model::material::node::Body;
@@ -35,6 +36,9 @@ pub(crate) trait Struck<'a>: Timed + Clone {
 
     /// Keeps what was read of a node at a step.
     fn kept(_read: &[Self], _walk: &mut Walk<'a>, _id: NodeId, _step: i64, _seat: &Seat<'a>) {}
+
+    /// What a trail of readings shows of what was struck in a step.
+    fn seen(read: &[Self]) -> Seen<'a>;
 
     /// What a node that is no transform strikes in a step.
     fn written(
@@ -65,6 +69,14 @@ impl<'a, S: Struck<'a>> Yield<'a> for Vec<S> {
 
     fn moved(when: i64, steps: i64) -> i64 {
         when + steps
+    }
+
+    fn time(when: i64) -> f64 {
+        when as f64
+    }
+
+    fn seen(&self) -> Seen<'a> {
+        S::seen(self)
     }
 
     fn recalled(walk: &Walk<'a>, (id, step): (NodeId, i64), seat: &Seat<'a>) -> Option<Self> {
@@ -217,7 +229,7 @@ pub struct Hit {
 }
 
 impl Hit {
-    const ON_THE_STEP: Self = Self {
+    pub(crate) const ON_THE_STEP: Self = Self {
         offset: Offset::START,
         level: Velocity::MAX,
     };
@@ -245,6 +257,10 @@ impl Timed for Hit {
 impl<'a> Struck<'a> for Hit {
     fn squeezed(self, _rate: f32) -> Self {
         self
+    }
+
+    fn seen(read: &[Self]) -> Seen<'a> {
+        Seen::Hits(read.to_vec())
     }
 
     fn written(

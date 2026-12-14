@@ -2,6 +2,7 @@
 
 use crate::clock;
 use crate::draw;
+use crate::trail::Seen;
 use crate::walk::{Seat, Stage, Unread, Walk, Yield};
 use cadence_id::NodeId;
 use cadence_model::material::kind::ValueUnit;
@@ -17,6 +18,14 @@ impl<'a> Yield<'a> for f32 {
 
     fn moved(when: f64, steps: i64) -> f64 {
         when + steps as f64
+    }
+
+    fn time(when: f64) -> f64 {
+        when
+    }
+
+    fn seen(&self) -> Seen<'a> {
+        Seen::Value(*self)
     }
 
     fn written(

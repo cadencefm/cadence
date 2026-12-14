@@ -8,6 +8,7 @@
 
 use crate::clock;
 use crate::notes::Sounding;
+use crate::trail::{Seen, Trail};
 use cadence_id::{InstanceId, NodeId, RackId};
 use cadence_model::address::Target;
 use cadence_model::arrangement::laid::Laid;
@@ -115,6 +116,12 @@ pub(crate) trait Yield<'a>: Sized {
     /// The same reading so many steps on.
     fn moved(when: Self::When, steps: i64) -> Self::When;
 
+    /// A reading's place on the clock of what is read, in steps.
+    fn time(when: Self::When) -> f64;
+
+    /// What a trail of readings shows of this one.
+    fn seen(&self) -> Seen<'a>;
+
     /// What was read here before, when that is kept.
     fn recalled(_walk: &Walk<'a>, _key: (NodeId, Self::When), _seat: &Seat<'a>) -> Option<Self> {
         None
@@ -192,6 +199,8 @@ pub struct Walk<'a> {
     /// names none.
     pub(crate) named: HashMap<(RackId, NodeId), Option<Control>>,
     pub(crate) notes: HashMap<Remembered, Vec<Sounding<'a>>>,
+    /// Every reading of a node made, while they are being noted.
+    pub(crate) trail: Option<Trail<'a>>,
 }
 
 impl<'a> Walk<'a> {
@@ -211,6 +220,7 @@ impl<'a> Walk<'a> {
             taken: HashMap::new(),
             named: HashMap::new(),
             notes: HashMap::new(),
+            trail: None,
         }
     }
 
@@ -394,7 +404,8 @@ impl<'a> Walk<'a> {
         spec.span().clamp(value.unwrap_or(spec.default()))
     }
 
-    /// Reads a node.
+    /// Reads a node. Every reading of every node is made here, which is what lets a
+    /// trail of them be kept.
     pub(crate) fn read<Y: Yield<'a>>(
         &mut self,
         id: NodeId,
@@ -405,10 +416,30 @@ impl<'a> Walk<'a> {
         if depth >= MAX_DEPTH {
             return Err(Mistyped::TooDeep.into());
         }
+        let asked = id;
         let id = self.stood_in(id, &seat.place.scope)?;
-        if let Some(read) = Y::recalled(self, (id, when), seat) {
-            return Ok(read);
+        let noted = self.trail.as_mut();
+        let noted = noted.map(|trail| trail.begin(asked, id, Y::time(when)));
+        let recalled = Y::recalled(self, (id, when), seat);
+        let again = recalled.is_some();
+        let read = match recalled {
+            Some(read) => Ok(read),
+            None => self.made(id, when, seat, depth),
+        };
+        if let (Some(trail), Some(noted)) = (self.trail.as_mut(), noted) {
+            trail.end(noted, read.as_ref().map(Y::seen).map_err(|why| *why), again);
         }
+        read
+    }
+
+    /// Reads a node that was not read here before.
+    fn made<Y: Yield<'a>>(
+        &mut self,
+        id: NodeId,
+        when: Y::When,
+        seat: &Seat<'a>,
+        depth: usize,
+    ) -> Result<Y, Unread> {
         let node = self.parts.nodes.get(id).ok_or(Mistyped::Missing(id))?;
         let deeper = depth + 1;
         let read = match node.body() {
@@ -537,6 +568,11 @@ mod tests {
             read[0].sounded().lead().pitch.get()
         };
         assert_eq!((sounded(7), sounded(8), sounded(12)), (72, 79, 72));
+        // A trail says both which node was asked for and which was read in its place.
+        let seat = walk.seat(Whose::Song, 8).unwrap();
+        let (_, trail) = walk.traced(|walk| walk.notes(n(3), 8, &seat));
+        let read: Vec<_> = trail.iter().map(|read| (read.asked, read.node)).collect();
+        assert_eq!(read, [(n(3), n(3)), (n(1), n(2))]);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 use crate::clock::{self, late, Landed, EDGE};
 use crate::draw::{draw, ARP_SEED};
 use crate::stream::{swung, Hit, Struck, Timed};
+use crate::trail::Seen;
 use crate::walk::{remembered, Place, Seat, Stage, Unread, Walk};
 use cadence_dsp::math::sanitize_unit;
 use cadence_id::NodeId;
@@ -194,6 +195,10 @@ impl<'a> Struck<'a> for Sounding<'a> {
             gate: NoteGate::clamped(tone.gate.as_f32() / rate),
             ..tone
         })
+    }
+
+    fn seen(read: &[Self]) -> Seen<'a> {
+        Seen::Notes(read.to_vec())
     }
 
     fn recalled(walk: &Walk<'a>, id: NodeId, step: i64, seat: &Seat<'a>) -> Option<Vec<Self>> {

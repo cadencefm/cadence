@@ -7,13 +7,17 @@
 //! written again as conditions. A rhythm is written as a hit wherever anything is
 //! struck in the step. A curve is written as a point a step, and moves between them as
 //! the node does.
+//!
+//! Notes can be written out as something else as well, over one round of them: as the
+//! rhythm they are struck in, and as the line they take through the scale.
 
 use crate::walk::{Unread, Walk};
 use cadence_id::NodeId;
-use cadence_model::material::kind::Kind;
+use cadence_model::material::kind::{Kind, ValueUnit, DEGREES};
 use cadence_model::material::node::Body;
-use cadence_music::curve::Point;
+use cadence_music::curve::{Point, ValueMode};
 use cadence_music::note::{Note, Probability, Retrigger, StepCondition, Written};
+use cadence_music::pitch::Pitch;
 
 /// Why a node was not written out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,16 +93,81 @@ impl<'a> Walk<'a> {
         };
         Ok(body)
     }
+
+    /// How many steps one round of a node of notes takes, when something of `kind` may
+    /// be written out that long.
+    fn round(&mut self, node: NodeId, kind: Kind) -> Result<u32, Unfrozen> {
+        let seat = self.alone();
+        let resolved = self.resolved(node, &seat.place)?;
+        if resolved.kind != Kind::Notes {
+            return Err(Unread::Kind(node).into());
+        }
+        let most = kind.longest();
+        let steps = u32::try_from(resolved.period).ok();
+        let steps = steps.filter(|steps| (1..=most).contains(steps));
+        steps.ok_or(Unfrozen::Stretch { most })
+    }
+
+    /// The rhythm a node of notes is struck in, over one round of it: a hit at every
+    /// step a note is struck in.
+    pub fn rhythm_of(&mut self, node: NodeId) -> Result<Body, Unfrozen> {
+        let steps = self.round(node, Kind::Rhythm)?;
+        let seat = self.alone();
+        let mut hit = Vec::with_capacity(steps as usize);
+        for step in 0..steps {
+            hit.push(!self.hits(node, i64::from(step), &seat)?.is_empty());
+        }
+        Ok(Body::Rhythm { steps: hit })
+    }
+
+    /// The line a node of notes takes through the scale, over one round of it: a held
+    /// curve of degrees, counted from the root, with a point wherever the first note
+    /// struck in a step is on another degree than the one before. A fixed note counts
+    /// as the degree it is spelled as in the key it is read in.
+    pub fn contour_of(&mut self, node: NodeId) -> Result<Body, Unfrozen> {
+        let unit = ValueUnit::Degrees;
+        let steps = self.round(node, Kind::Values(unit))?;
+        let seat = self.alone();
+        let mut points: Vec<Point> = Vec::new();
+        for step in 0..steps {
+            let struck = self.notes(node, i64::from(step), &seat)?;
+            let first = struck
+                .iter()
+                .min_by(|a, b| a.offset.get().total_cmp(&b.offset.get()));
+            let Some(first) = first else {
+                continue;
+            };
+            let degree = match first.tones.lead().pitch {
+                Pitch::Degree(degree) => degree,
+                Pitch::Midi(note) => first.key.spell(note),
+            };
+            let within = i32::from(*DEGREES.start())..=i32::from(*DEGREES.end());
+            let value = degree.place().clamp(*within.start(), *within.end()) as f32;
+            if points.last().is_none_or(|last| last.value != value) {
+                points.push(Point { step, value });
+            }
+        }
+        if points.is_empty() {
+            points.push(Point {
+                step: 0,
+                value: 0.0,
+            });
+        }
+        Ok(Body::Values {
+            unit,
+            period: steps,
+            mode: ValueMode::Hold,
+            points,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fixture::{at, curve, degree, n, node, notes, rhythm, song, stage};
-    use cadence_model::material::kind::ValueUnit;
     use cadence_model::material::transform::Transform;
     use cadence_model::project::Project;
-    use cadence_music::curve::ValueMode;
     use cadence_sound::filter_grooves::GrooveBank;
 
     fn frozen(project: &Project, node: u64, from: i64, steps: u32) -> Result<Body, Unfrozen> {
@@ -195,6 +264,53 @@ mod tests {
             panic!("a curve is written out as a curve");
         };
         assert_eq!((*mode, *period), (ValueMode::Ramp, 4));
+    }
+
+    #[test]
+    fn notes_are_written_out_as_the_rhythm_they_are_struck_in() {
+        // Two notes over four steps, the second late in its step, read backwards.
+        let written = [(0, degree(1)), (1, at(degree(3), 0.5))];
+        let nodes = [
+            (1, notes(4, &written)),
+            (2, stage(Transform::Reverse, 1, &[])),
+        ];
+        let project = song(nodes);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        assert_eq!(walk.rhythm_of(n(1)), Ok(rhythm("xx..")));
+        // Backwards, the first note is struck last, and the late one in the step that
+        // mirrors the one it began in.
+        assert_eq!(walk.rhythm_of(n(2)), Ok(rhythm(".x.x")));
+        // A rhythm is not notes.
+        let project = song([(1, rhythm("x."))]);
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let not_notes = Unfrozen::Unread(Unread::Kind(n(1)));
+        assert_eq!(walk.rhythm_of(n(1)), Err(not_notes));
+        assert_eq!(walk.contour_of(n(1)), Err(not_notes));
+    }
+
+    #[test]
+    fn notes_are_written_out_as_the_line_they_take_through_the_scale() {
+        // The first note struck in a step counts; a step with none holds the line; a
+        // fixed note is the degree it is spelled as, and E above middle C is the third.
+        let written = [
+            (0, degree(1)),
+            (1, at(degree(5), 0.5)),
+            (1, degree(3)),
+            (3, crate::fixture::fixed(64)),
+            (4, degree(4)),
+        ];
+        let project = song([(1, notes(6, &written))]);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let points = [(0, 0.0), (1, 2.0), (4, 3.0)];
+        let line = curve(ValueUnit::Degrees, ValueMode::Hold, 6, &points);
+        assert_eq!(walk.contour_of(n(1)), Ok(line));
+        // Notes with nothing in them are a flat line.
+        let project = song([(1, notes(2, &[]))]);
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let flat = curve(ValueUnit::Degrees, ValueMode::Hold, 2, &[(0, 0.0)]);
+        assert_eq!(walk.contour_of(n(1)), Ok(flat));
     }
 
     #[test]
