@@ -31,7 +31,7 @@ use cadence_playback::sound::{Sound, Undriven};
 use cadence_playback::timeline::Segment;
 use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::mixer::LiveFlags;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 /// A node a lane was made to play by hand, in the place of what is written for the
 /// lane.
@@ -104,6 +104,58 @@ pub struct Window<'a> {
     pub grooves: &'a GrooveBank,
 }
 
+/// A stretch of a live transport of any length, read back as the passages heard over
+/// it: a take played again.
+#[derive(Clone, Copy, Debug)]
+pub struct Run<'a> {
+    /// The transport step it begins at.
+    pub from: u64,
+    pub steps: u64,
+    /// What is heard from its first step.
+    pub now: Passage<'a>,
+    /// Each passage that begins later, with the transport step it begins at, in the
+    /// order they begin.
+    pub later: &'a [(u64, Passage<'a>)],
+    pub grooves: &'a GrooveBank,
+}
+
+impl<'a> Run<'a> {
+    /// The windows that cover the run end to end, none of more than `most` steps. A
+    /// window has one mixer and one say on which racks are heard, so a new one begins
+    /// with each passage that brings another of either, and otherwise where the one
+    /// before is full.
+    pub fn windows(&self, most: NonZeroUsize) -> Vec<Window<'a>> {
+        let end = self.from.saturating_add(self.steps);
+        let most = u64::try_from(most.get()).unwrap_or(u64::MAX);
+        let (mut from, mut now, mut later) = (self.from, self.now, self.later);
+        let mut windows = Vec::new();
+        while from < end {
+            // What is heard at the window's first step is the last passage begun by it.
+            let begun = later.partition_point(|(at, _)| *at <= from);
+            now = later[..begun].last().map_or(now, |(_, passage)| *passage);
+            later = &later[begun..];
+            let full = from.saturating_add(most).min(end);
+            let within = later.partition_point(|(at, _)| *at < full);
+            let mut apart = later[..within].iter();
+            let apart = apart.position(|(_, next)| !now.holds(next, self.grooves));
+            let until = apart.map_or(full, |apart| later[apart].0);
+            // A passage that begins where the window ends is the next window's.
+            let held = later[..within].partition_point(|(at, _)| *at < until);
+            windows.push(Window {
+                from,
+                // No longer than `most`, which is a `usize`.
+                steps: usize::try_from(until - from).unwrap_or(usize::MAX),
+                now,
+                later: &later[..held],
+                audition: None,
+                grooves: self.grooves,
+            });
+            from = until;
+        }
+        windows
+    }
+}
+
 /// Where the song is at a transport step of a passage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Reached {
@@ -122,6 +174,9 @@ struct Reached {
 /// filters follows. A change to either is heard from a window's first step, or not
 /// until a window begins with it.
 pub fn waits(now: Parts<'_>, next: Parts<'_>, grooves: &GrooveBank) -> bool {
+    if same(now, next) {
+        return true;
+    }
     if now.mixer != next.mixer {
         return false;
     }
@@ -130,7 +185,23 @@ pub fn waits(now: Parts<'_>, next: Parts<'_>, grooves: &GrooveBank) -> bool {
     followed.all(|(_, node)| was.pattern(node) == will.pattern(node))
 }
 
+/// Whether two readings of a song are of one song as it stands, part for part.
+fn same(one: Parts<'_>, other: Parts<'_>) -> bool {
+    std::ptr::eq(one.song, other.song)
+        && std::ptr::eq(one.nodes, other.nodes)
+        && std::ptr::eq(one.mixer, other.mixer)
+        && std::ptr::eq(one.arrangement, other.arrangement)
+        && std::ptr::eq(one.modulations, other.modulations)
+        && std::ptr::eq(one.macros, other.macros)
+}
+
 impl Passage<'_> {
+    /// Whether a window that begins with this passage can have `next` as a later one:
+    /// its song can wait, and the same racks are heard.
+    fn holds(&self, next: &Passage<'_>, grooves: &GrooveBank) -> bool {
+        self.flags.same_racks(next.flags) && waits(self.song, next.song, grooves)
+    }
+
     /// Where a song of `length` steps is at a transport step.
     fn reached(&self, step: u64, length: u64) -> Reached {
         let unplaced = Reached {
@@ -945,7 +1016,7 @@ mod tests {
 #[cfg(test)]
 mod changes {
     use super::*;
-    use crate::fixture::{band, degree, item, n, notes, rhythm};
+    use crate::fixture::{band, degree, item, n, notes, rhythm, LANE, RACK};
     use cadence_id::id;
     use cadence_model::address::Address;
     use cadence_model::arrangement::context::ConductorParam;
@@ -957,6 +1028,7 @@ mod changes {
     use cadence_notation::name;
     use cadence_sound::mixer::{self, EffectDevice, EffectKind, FilterEffect};
     use cadence_sound::mixer::{MixerParam, StripParam, StripRef};
+    use std::num::NonZeroUsize;
 
     const MASTER_GAIN: MixerParam = MixerParam::Strip {
         strip: StripRef::Master,
@@ -1035,6 +1107,80 @@ mod changes {
         let quieter = Edit::set(Address::Mixer(MASTER_GAIN), 0.25);
         assert!(!waits(&now.edited([quieter]).unwrap()));
         assert!(!waits(&redefined(&now, 2, rhythm("x-x-"))));
+    }
+
+    #[test]
+    fn a_run_is_cut_into_windows_where_one_is_full_and_where_the_mixer_or_its_racks_change() {
+        let first = filtered();
+        let rewritten = redefined(&first, 1, notes(1, &[(0, degree(3))]));
+        let quieter = Edit::set(Address::Mixer(MASTER_GAIN), 0.25);
+        let quieter = rewritten.edited([quieter]).unwrap();
+        let grooves = GrooveBank::empty();
+        let heard = LiveFlags::default();
+        let lane_muted = LiveFlags {
+            muted_lanes: [LANE].into(),
+            ..LiveFlags::default()
+        };
+        let rack_muted = LiveFlags {
+            muted_racks: [RACK].into(),
+            ..LiveFlags::default()
+        };
+        let passage = |project, flags| window(project, flags, &grooves).now;
+        // The song as it was; its notes rewritten at step 10; a lane muted at 20; the
+        // master turned down at 30; a rack muted at 40; and the song again at 40.
+        let later = [
+            (10, passage(&rewritten, &heard)),
+            (20, passage(&rewritten, &lane_muted)),
+            (30, passage(&quieter, &lane_muted)),
+            (40, passage(&quieter, &heard)),
+            (40, passage(&quieter, &rack_muted)),
+        ];
+        let run = Run {
+            from: 4,
+            steps: 60,
+            now: passage(&first, &heard),
+            later: &later,
+            grooves: &grooves,
+        };
+        let cut = |most: usize| {
+            let windows = run.windows(NonZeroUsize::new(most).unwrap());
+            let cut = windows.iter().map(|window| {
+                let later: Vec<u64> = window.later.iter().map(|(at, _)| *at).collect();
+                (window.from, window.steps, later)
+            });
+            cut.collect::<Vec<_>>()
+        };
+        // New notes and a muted lane are later passages of one window. Another mixer
+        // and another rack muted each begin a window of their own.
+        assert_eq!(
+            cut(1024),
+            [(4, 26, vec![10, 20]), (30, 10, vec![]), (40, 24, vec![])]
+        );
+        // A full window ends where it is full, and the next begins with what was last
+        // heard in it.
+        assert_eq!(
+            cut(12),
+            [
+                (4, 12, vec![10]),
+                (16, 12, vec![20]),
+                (28, 2, vec![]),
+                (30, 10, vec![]),
+                (40, 12, vec![]),
+                (52, 12, vec![])
+            ]
+        );
+        let windows = run.windows(NonZeroUsize::new(12).unwrap());
+        assert!(std::ptr::eq(
+            windows[1].now.song.nodes,
+            rewritten.parts().nodes
+        ));
+        assert!(std::ptr::eq(windows[4].now.flags, &rack_muted));
+        // Every window of a run compiles, and the windows cover it end to end.
+        for window in &windows {
+            window.compile().unwrap();
+        }
+        let covered: usize = windows.iter().map(|window| window.steps).sum();
+        assert_eq!(covered, 60);
     }
 
     #[test]

@@ -111,7 +111,7 @@ ident!(u64: RackId, EffectId, DuckId, LaneId, NodeId, ModulationId, SectionId, I
 ident!(u16: ModulatorId, LinkId, ZoneId, ModuleId, CableId);
 
 /// The choice a file names by its slug.
-fn choice<T: ChoiceEnum>(slug: &str) -> Option<T> {
+pub fn choice<T: ChoiceEnum>(slug: &str) -> Option<T> {
     T::ALL.iter().copied().find(|choice| choice.slug() == slug)
 }
 
@@ -355,9 +355,23 @@ pub fn grooves(path: &Path) -> Result<GrooveBank, Unreadable> {
 
 /// The project a file describes, with what of it was left out.
 pub fn read(path: &Path) -> Result<Read, Unreadable> {
-    let json = open(path)?;
+    read_value(&open(path)?)
+}
+
+/// The definition of a node an object of a file gives, with what of it was left out.
+pub fn body(json: &Json) -> Result<(Option<Body>, Vec<String>), Unreadable> {
     let doc = Doc::default();
-    let file = Obj::of(&doc, String::new(), &json)?;
+    let body = Obj::of(&doc, String::new(), json)?;
+    let mut reader = Reader::titled("A node");
+    let made = reader.body("the node", &body)?;
+    unread(&doc, "", json, &mut reader.left_out);
+    Ok((made, reader.left_out))
+}
+
+/// The project a file's contents describe, with what of it was left out.
+pub fn read_value(json: &Json) -> Result<Read, Unreadable> {
+    let doc = Doc::default();
+    let file = Obj::of(&doc, String::new(), json)?;
     if file.u64("version")? != 3 {
         return Err("a project file of another version".into());
     }
@@ -418,7 +432,7 @@ pub fn read(path: &Path) -> Result<Read, Unreadable> {
         reader.settings(instance, SettingsRef::Instance(id))?;
     }
     let flags = reader.flags(&file)?;
-    unread(&doc, "", &json, &mut reader.left_out);
+    unread(&doc, "", json, &mut reader.left_out);
     reader.finish(flags, &nodes)
 }
 

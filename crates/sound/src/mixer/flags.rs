@@ -39,6 +39,14 @@ impl LiveFlags {
         }
     }
 
+    /// Whether the same racks are heard under these flags as under `other`: the racks
+    /// muted, the racks soloed and the master. Lanes are not asked about.
+    pub fn same_racks(&self, other: &Self) -> bool {
+        self.muted_racks == other.muted_racks
+            && self.solo_racks == other.solo_racks
+            && self.master_muted == other.master_muted
+    }
+
     pub fn lane_muted(&self, lane: LaneId) -> bool {
         self.muted_lanes.contains(&lane)
     }

@@ -27,7 +27,7 @@ DECLARED = [
     ),
     (
         "a live window carries where playback stops, and no end rule",
-        lambda side, f: f[0].startswith("live@") and f[1:3] == ["head", "end"],
+        lambda side, f: f[0].startswith(("live@", "take@")) and f[1:3] == ["head", "end"],
     ),
 ]
 

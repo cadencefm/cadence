@@ -8,11 +8,12 @@
 //! fields, separated by tabs. Racks are named by identity and parameters by name.
 //!
 //! The songs are the one a session starts with and the committed projects, which are
-//! read by [`old_project`]. Beside each project's table goes `<name>.left-out.txt`:
+//! read by [`old_project`], and the committed takes, read by [`old_take`]. Beside each project's table goes `<name>.left-out.txt`:
 //! what its file holds that the project made of it does not.
 
 mod live;
 mod old_project;
+mod old_take;
 
 use cadence_dsp::env::CompiledFilterPattern;
 use cadence_eval::played::Played;
@@ -41,6 +42,11 @@ const PROJECTS: [&str; 12] = [
     "factory-sources/edm-kit",
     "factory-sources/tr-808",
     "factory-sources/tr-909",
+];
+
+const TAKES: [&str; 2] = [
+    "examples/fivefold-live/takes/set",
+    "examples/meridian/takes/lead",
 ];
 
 fn root() -> PathBuf {
@@ -402,6 +408,32 @@ fn main() {
         eprintln!("{name}: holds {}", census(&read.project));
         match song(&read.project, &read.flags, &grooves) {
             Ok(out) => write(format!("{table}.tsv"), out),
+            Err(why) => eprintln!("{name}: not compiled: {why:?}"),
+        }
+    }
+    for name in TAKES {
+        let table = name.replace('/', "-");
+        let take = match old_take::read(&root.join(format!("{name}.take.jsonl"))) {
+            Ok(take) => take,
+            Err(why) => {
+                eprintln!("{name}: not read: {why}");
+                continue;
+            }
+        };
+        let left_out: String = take
+            .left_out
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect();
+        write(format!("{table}.left-out.txt"), left_out);
+        let changes = take.states.len() - 1;
+        eprintln!(
+            "{name}: read, {} left out, heard anew at {changes} steps",
+            take.left_out.len()
+        );
+        let mut out = String::new();
+        match live::take(&mut out, &take, &grooves) {
+            Ok(()) => write(format!("{table}.tsv"), out),
             Err(why) => eprintln!("{name}: not compiled: {why:?}"),
         }
     }
