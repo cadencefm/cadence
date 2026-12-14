@@ -1,80 +1,111 @@
-//! The decoded samples a score needs, keyed by the module that plays each.
-use cadence_sound::rack::ModuleSampleKey;
-use cadence_sound::sample::SampleData;
+//! The decoded samples a score's sampler modules play.
+
+use cadence_sound::sample::{ModuleSampleKey, SampleData};
 use std::sync::Arc;
 
-pub type SampleBank = Vec<(ModuleSampleKey, Arc<SampleData>)>;
+/// The decoded sample of each sampler module that has one, found by the module that
+/// plays it. Finding one neither allocates nor waits, so the audio side may ask while it
+/// renders.
+#[derive(Clone, Debug, Default)]
+pub struct SampleBank(Box<[(ModuleSampleKey, Arc<SampleData>)]>);
 
-/// Sort a [`SampleBank`] in ascending key order (deduplicating duplicate keys,
-/// preserving the first entry per key) so real-time audio lookups run in strict
-/// `O(log N)` binary search with zero allocations.
-#[inline]
-pub fn sort_sample_bank(bank: &mut SampleBank) {
-    if !bank.is_sorted_by_key(|(key, _)| *key) {
-        bank.sort_by_key(|(key, _)| *key);
+impl<const N: usize> From<[(ModuleSampleKey, Arc<SampleData>); N]> for SampleBank {
+    fn from(samples: [(ModuleSampleKey, Arc<SampleData>); N]) -> Self {
+        samples.into_iter().collect()
     }
-    bank.dedup_by_key(|(key, _)| *key);
 }
 
-/// Strict `O(log N)` binary-search lookup inside a sorted [`SampleBank`],
-/// returning `(slot_index, &Arc<SampleData>)`.
-#[inline]
-pub fn lookup_sample_in_bank(
-    bank: &[(ModuleSampleKey, Arc<SampleData>)],
-    key: ModuleSampleKey,
-) -> Option<(usize, &Arc<SampleData>)> {
-    debug_assert!(
-        bank.is_sorted_by_key(|(id, _)| *id),
-        "SampleBank must be sorted by key before binary-search lookup"
-    );
-    bank.binary_search_by_key(&key, |(id, _)| *id)
-        .ok()
-        .map(|idx| (idx, &bank[idx].1))
+impl FromIterator<(ModuleSampleKey, Arc<SampleData>)> for SampleBank {
+    /// Of two samples given for one module the first is kept.
+    fn from_iter<I: IntoIterator<Item = (ModuleSampleKey, Arc<SampleData>)>>(samples: I) -> Self {
+        let mut samples: Vec<_> = samples.into_iter().collect();
+        samples.sort_by_key(|(key, _)| *key);
+        samples.dedup_by_key(|(key, _)| *key);
+        Self(samples.into_boxed_slice())
+    }
+}
+
+impl SampleBank {
+    /// How many modules have a sample.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Each module that has a sample, with it.
+    pub fn iter(&self) -> impl Iterator<Item = (ModuleSampleKey, &Arc<SampleData>)> {
+        self.0.iter().map(|(key, sample)| (*key, sample))
+    }
+
+    /// A module's sample.
+    pub fn get(&self, key: ModuleSampleKey) -> Option<&Arc<SampleData>> {
+        self.find(key).map(|(_, sample)| sample)
+    }
+
+    /// A module's sample and its place in the bank, to hand to [`Self::at`] the next
+    /// time the same module asks.
+    pub fn find(&self, key: ModuleSampleKey) -> Option<(usize, &Arc<SampleData>)> {
+        let place = self.0.binary_search_by_key(&key, |(held, _)| *held).ok()?;
+        Some((place, &self.0[place].1))
+    }
+
+    /// A module's sample at the place [`Self::find`] gave for it, in this bank or
+    /// another. None when the place is not that module's here, and the module is to
+    /// find it again.
+    pub fn at(&self, place: usize, key: ModuleSampleKey) -> Option<&Arc<SampleData>> {
+        let (held, sample) = self.0.get(place)?;
+        (*held == key).then_some(sample)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use cadence_dsp::sampler_voice::SampleFrames;
+    use cadence_id::{ModuleId, RackId, ZoneId};
+    use cadence_sound::sample::SampleMetadata;
+
+    fn of(frames: usize) -> Arc<SampleData> {
+        let audio = SampleFrames::new(48_000, vec![0.25; frames].into_boxed_slice(), None);
+        Arc::new(SampleData::new(audio.unwrap(), SampleMetadata::default()).unwrap())
+    }
+
+    fn key(rack: u64) -> ModuleSampleKey {
+        ModuleSampleKey {
+            rack: RackId::new(rack).unwrap(),
+            zone: ZoneId::new(1).unwrap(),
+            module: ModuleId::new(1).unwrap(),
+        }
+    }
 
     #[test]
-    fn sample_bank_sort_dedup_and_binary_search_lookup() {
-        let mk = |name: &str, frames: usize| {
-            Arc::new(SampleData {
-                path_label: format!("{name}.wav"),
-                resolved_path: std::path::PathBuf::from(format!("{name}.wav")),
-                name: name.into(),
-                channels: 1,
-                audio: SampleFrames::new(48_000, vec![0.25; frames].into_boxed_slice(), None)
-                    .expect("a mono buffer has no second channel to mismatch"),
-                peaks: vec![(0.25, 0.25); 1].into_boxed_slice(),
-                meta: cadence_sound::sample::SampleMetadata::default(),
-            })
-        };
-        let k10 = cadence_sound::rack::module_sample_key(10, 1, 1);
-        let k15 = cadence_sound::rack::module_sample_key(15, 1, 1);
-        let k20 = cadence_sound::rack::module_sample_key(20, 1, 1);
-        let k30 = cadence_sound::rack::module_sample_key(30, 1, 1);
-        let mut bank: SampleBank = vec![
-            (k30, mk("thirty", 30)),
-            (k10, mk("ten-first", 10)),
-            (k20, mk("twenty", 20)),
-            (k10, mk("ten-dup", 99)),
-        ];
-        sort_sample_bank(&mut bank);
+    fn a_bank_finds_a_modules_sample_however_they_were_given() {
+        let given = [(30, 30), (10, 10), (20, 20), (10, 99)];
+        let bank: SampleBank = given.map(|(rack, frames)| (key(rack), of(frames))).into();
         assert_eq!(bank.len(), 3);
-        assert_eq!(bank[0].0, k10);
-        assert_eq!(
-            bank[0].1.audio.frames(),
-            10,
-            "stable sort + dedup preserves first entry"
-        );
-        assert_eq!(bank[1].0, k20);
-        assert_eq!(bank[2].0, k30);
+        // Of the two given for one module, the first.
+        assert_eq!(bank.get(key(10)).unwrap().frames(), 10);
+        assert_eq!(bank.get(key(20)).unwrap().frames(), 20);
+        assert_eq!(bank.get(key(30)).unwrap().frames(), 30);
+        assert!(bank.get(key(15)).is_none());
+        let keys: Vec<_> = bank.iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, [key(10), key(20), key(30)]);
+        assert!(SampleBank::default().is_empty());
+    }
 
-        let (idx, data) = lookup_sample_in_bank(&bank, k20).expect("present key");
-        assert_eq!(idx, 1);
-        assert_eq!(data.audio.frames(), 20);
-        assert!(lookup_sample_in_bank(&bank, k15).is_none());
+    #[test]
+    fn a_place_found_holds_for_as_long_as_it_is_that_modules() {
+        let bank: SampleBank = [(key(20), of(20)), (key(30), of(30))].into();
+        let (place, sample) = bank.find(key(30)).unwrap();
+        assert_eq!(sample.frames(), 30);
+        assert_eq!(bank.at(place, key(30)).unwrap().frames(), 30);
+        // A bank published with another module before it has moved the place on.
+        let wider: SampleBank = [(key(10), of(10)), (key(20), of(20)), (key(30), of(30))].into();
+        assert!(wider.at(place, key(30)).is_none());
+        assert_eq!(wider.find(key(30)).unwrap().0, place + 1);
+        assert!(wider.at(9, key(30)).is_none());
     }
 }

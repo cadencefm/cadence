@@ -3,6 +3,7 @@
 //! transport is at.
 
 pub mod moving;
+pub mod samples;
 pub mod score;
 pub mod sound;
 pub mod timeline;
