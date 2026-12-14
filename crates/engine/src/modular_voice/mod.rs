@@ -4,6 +4,8 @@
 //! Once a voice is made nothing here allocates, locks or panics. All the signal math
 //! is `cadence_dsp`'s.
 
+#[cfg(test)]
+pub(crate) mod fixture;
 mod nodes;
 
 use cadence_dsp::gain::stereo_mid_f64;
@@ -1280,3 +1282,6 @@ fn gather_node_inputs<const WATCHED: bool>(
     }
     inputs
 }
+
+#[cfg(test)]
+mod tests;

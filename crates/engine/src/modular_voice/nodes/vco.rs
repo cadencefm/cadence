@@ -260,3 +260,255 @@ impl VoiceModule for VcoNode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::modular_voice::fixture::{
+        adjust, build_zone, cable, default_synth_zone, dft_power,
+        held_voice_following_an_edited_zone, m, module, of, sounding, spec, start,
+    };
+    use crate::modular_voice::nodes::ModuleNode;
+    use cadence_dsp::osc::Waveform;
+    use cadence_playback::samples::SampleBank;
+    use cadence_sound::instrument::{
+        InPort, ModuleKind, OutModule, PitchTracking, VcoModule, Zone,
+    };
+
+    /// The default synth with one sine, its filter wide open and its envelope at full level.
+    fn sine_through_an_open_filter() -> Zone {
+        let mut zone = default_synth_zone();
+        adjust(&mut zone, 1, |kind| {
+            if let ModuleKind::Vco(vco) = kind {
+                vco.waveform = Waveform::Sine;
+                vco.level = 0.8;
+                vco.unison_voices = 1;
+                vco.unison_detune_cents = 40.0;
+                vco.unison_width = 0.0;
+            }
+        });
+
+        adjust(&mut zone, 2, |kind| {
+            if let ModuleKind::Filter(flt) = kind {
+                flt.cutoff_hz = 20_000.0;
+                flt.resonance = 0.0;
+                flt.drive = 0.0;
+            }
+        });
+
+        adjust(&mut zone, 4, |kind| {
+            if let ModuleKind::Env(env) = kind {
+                env.attack_ms = 1.0;
+                env.decay_ms = 1.0;
+                env.sustain = 1.0;
+            }
+        });
+
+        zone
+    }
+
+    #[test]
+    fn a_vco_fed_back_into_its_own_fm_input_gains_harmonics_within_full_scale() {
+        // Self-FM (`VCO -> VCO.FmIn` feedback edge) adds harmonics over pure sine and stays bounded.
+        let pure_zone = build_zone(
+            vec![
+                module(
+                    1,
+                    "VCO",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        level: 0.85,
+                        ..VcoModule::default()
+                    }),
+                ),
+                module(2, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![cable(1, 1, 2, InPort::In, 1.0)],
+        );
+        let mut self_fm_zone = pure_zone.clone();
+        // Musical DX7 feedback regime (`amt = 0.25` -> ~0.83 rad feedback index -> rich saw-like harmonics).
+        self_fm_zone
+            .graph_mut()
+            .add_cable(cable(2, 1, 1, InPort::FmIn, 0.25))
+            .unwrap();
+        let mut chaotic_fm_zone = pure_zone.clone();
+        // Extreme chaotic self-FM (`amt = 0.85`) must remain strictly finite and bounded!
+        chaotic_fm_zone
+            .graph_mut()
+            .add_cable(cable(2, 1, 1, InPort::FmIn, 0.85))
+            .unwrap();
+
+        let g_fm = self_fm_zone.graph().compiled();
+        let g_chaos = chaotic_fm_zone.graph().compiled();
+        assert!(g_fm.has_feedback());
+        assert!(g_chaos.has_feedback());
+
+        let bank = SampleBank::default();
+        let mut v_pure = sounding(&spec(&pure_zone, 48_000.0, 120.0), start(69, None));
+        let mut v_fm = sounding(&spec(&self_fm_zone, 48_000.0, 120.0), start(69, None));
+        let mut v_chaos = sounding(&spec(&chaotic_fm_zone, 48_000.0, 120.0), start(69, None));
+
+        let mut pure_buf = Vec::with_capacity(4800);
+        let mut fm_buf = Vec::with_capacity(4800);
+        for i in 0..9600 {
+            let p = v_pure.next_frame(of(&bank));
+            let f = v_fm.next_frame(of(&bank));
+            let c = v_chaos.next_frame(of(&bank));
+            assert!(f[0].is_finite() && f[1].is_finite() && f[0].abs() <= 1.0);
+            assert!(c[0].is_finite() && c[1].is_finite() && c[0].abs() <= 1.0);
+            if i >= 4800 {
+                pure_buf.push(f64::from(p[0]));
+                fm_buf.push(f64::from(f[0]));
+            }
+        }
+        let h2_pure = dft_power(&pure_buf, 880.0, 48_000.0);
+        let h2_fm = dft_power(&fm_buf, 880.0, 48_000.0);
+        assert!(
+            h2_fm > h2_pure * 1000.0 && h2_fm > 1e-3,
+            "z-1 self-FM must generate rich 2nd harmonic: pure={h2_pure}, fm={h2_fm}"
+        );
+    }
+
+    #[test]
+    fn audio_rate_fm_puts_sidebands_at_the_sum_and_the_difference() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+
+        // Audio-rate 2x through-zero linear FM: 660 Hz Sine modulating 440 Hz Sine.
+        let fm_zone = build_zone(
+            vec![
+                module(
+                    1,
+                    "Carrier",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        pitch_tracking: PitchTracking::Fixed,
+                        fixed_hz: 440.0,
+                        level: 0.9,
+                        ..VcoModule::default()
+                    }),
+                ),
+                module(
+                    2,
+                    "Mod",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        pitch_tracking: PitchTracking::Fixed,
+                        fixed_hz: 660.0,
+                        level: 1.0,
+                        ..VcoModule::default()
+                    }),
+                ),
+                module(3, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![
+                cable(1, 2, 1, InPort::FmIn, 0.55),
+                cable(2, 1, 3, InPort::In, 1.0),
+            ],
+        );
+        let mut v_fm = sounding(&spec(&fm_zone, sr, 120.0), start(60, None));
+        let mut fm_samples = Vec::with_capacity(9600);
+        for i in 0..14_400 {
+            let f = v_fm.next_frame(of(&bank));
+            assert!(f[0].is_finite() && f[0].abs() <= 1.0);
+            if i >= 4800 {
+                fm_samples.push(f64::from(f[0]));
+            }
+        }
+        // Sidebands at |440 - 660| = 220 Hz and 440 + 660 = 1100 Hz must be strong!
+        let sb_lo = dft_power(&fm_samples, 220.0, sr);
+        let sb_hi = dft_power(&fm_samples, 1100.0, sr);
+        assert!(
+            sb_lo > 1e-3 && sb_hi > 1e-3,
+            "FM sidebands at 220 Hz ({sb_lo}) and 1100 Hz ({sb_hi}) must be prominent"
+        );
+    }
+
+    #[test]
+    fn unison_detune_puts_energy_beside_the_note() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        let zone = sine_through_an_open_filter();
+
+        // 7-voice unison produces detuned sidebands & stereo width when width=1.0, mono when width=0.0.
+        let mut uni_zone = zone.clone();
+        adjust(&mut uni_zone, 1, |kind| {
+            if let ModuleKind::Vco(vco) = kind {
+                vco.unison_voices = 7;
+                vco.unison_detune_cents = 40.0;
+                vco.unison_width = 1.0;
+            }
+        });
+
+        let mut v_wide = sounding(&spec(&uni_zone, sr, 120.0), start(69, None));
+        let mut wide_l = Vec::with_capacity(24_000);
+        for i in 0..28_800 {
+            let f = v_wide.next_frame(of(&bank));
+            assert!(f[0].is_finite() && f[1].is_finite());
+            if i >= 4800 {
+                wide_l.push(f64::from(f[0]));
+            }
+        }
+        let lower_side = 440.0 * 2.0_f64.powf(-40.0 / 1200.0);
+        assert!(
+            dft_power(&wide_l, lower_side, sr) > 1e-4,
+            "unison lower -40c sideband must be audible"
+        );
+    }
+
+    #[test]
+    fn unison_width_spreads_the_voices_across_the_stereo_field() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        let zone = sine_through_an_open_filter();
+
+        // 7-voice unison produces detuned sidebands & stereo width when width=1.0, mono when width=0.0.
+        let mut uni_zone = zone.clone();
+        adjust(&mut uni_zone, 1, |kind| {
+            if let ModuleKind::Vco(vco) = kind {
+                vco.unison_voices = 7;
+                vco.unison_detune_cents = 40.0;
+                vco.unison_width = 1.0;
+            }
+        });
+
+        let mut v_wide = sounding(&spec(&uni_zone, sr, 120.0), start(69, None));
+        let mut stereo_diff = 0.0;
+        for _ in 0..28_800 {
+            let f = v_wide.next_frame(of(&bank));
+            stereo_diff += f64::from((f[0] - f[1]).abs());
+        }
+        assert!(
+            stereo_diff > 100.0,
+            "7-voice wide unison must produce stereo image"
+        );
+
+        adjust(&mut uni_zone, 1, |kind| {
+            if let ModuleKind::Vco(vco) = kind {
+                vco.unison_width = 0.0;
+            }
+        });
+
+        let mut v_mono = sounding(&spec(&uni_zone, sr, 120.0), start(69, None));
+        for _ in 0..4800 {
+            let f = v_mono.next_frame(of(&bank));
+            assert!(
+                (f[0] - f[1]).abs() < 1e-6,
+                "width=0 unison must stay centered mono"
+            );
+        }
+    }
+
+    #[test]
+    fn a_waveform_written_to_the_zone_waits_for_the_next_note() {
+        let voice = held_voice_following_an_edited_zone();
+        let slot = voice.graph().and_then(|graph| graph.slot_for_module(m(1)));
+        let ModuleNode::Vco(node) = &voice.nodes[slot.unwrap()] else {
+            panic!("expected Vco");
+        };
+        assert_eq!(
+            node.target.waveform,
+            Waveform::Saw,
+            "OnTrigger waveform must not mutate mid-voice"
+        );
+    }
+}

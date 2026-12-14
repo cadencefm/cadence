@@ -251,3 +251,128 @@ impl VoiceModule for FilterNode {
         self.svf.quiet() && self.acid.quiet() && self.one_pole.quiet()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heap_probe::assert_no_heap_operations;
+    use crate::modular_voice::fixture::{
+        acid_zone, held_voice_following_an_edited_zone, lfo_swept_filter_zone, m, of, sounding,
+        spec, start,
+    };
+    use crate::modular_voice::nodes::ModuleNode;
+    use crate::modular_voice::{ModularVoice, VoiceStart};
+    use cadence_playback::samples::SampleBank;
+
+    fn filter(voice: &ModularVoice, slot: usize) -> &FilterNode {
+        match &voice.nodes[slot] {
+            ModuleNode::Filter(node) => node,
+            _ => panic!("expected FilterNode at slot {slot}"),
+        }
+    }
+
+    /// The cutoff the first filter of a voice is running at, with all that moves it.
+    fn running_cutoff_hz(voice: &ModularVoice) -> f32 {
+        let cutoff = voice.running().iter().find_map(|node| match node {
+            ModuleNode::Filter(flt) => Some(f64::from_bits(flt.cached_coeff_key.1) as f32),
+            _ => None,
+        });
+        cutoff.expect("a filter in the zone")
+    }
+
+    #[test]
+    fn an_accented_note_opens_an_acid_filter_further() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        let zone = acid_zone();
+
+        let mut v_norm = sounding(
+            &spec(&zone, sr, 120.0),
+            VoiceStart {
+                velocity: 0.70,
+                ..start(45, Some(4800))
+            },
+        );
+        let mut v_acc = sounding(
+            &spec(&zone, sr, 120.0),
+            VoiceStart {
+                velocity: 0.98,
+                ..start(45, Some(4800))
+            },
+        );
+
+        // After 2 ms (96 frames), accented Acid 303 opens filter cutoff significantly higher!
+        for _ in 0..96 {
+            v_norm.next_frame(of(&bank));
+            v_acc.next_frame(of(&bank));
+        }
+        let cut_norm = running_cutoff_hz(&v_norm);
+        let cut_acc = running_cutoff_hz(&v_acc);
+        assert!(
+            cut_acc > cut_norm * 2.0,
+            "Acid accent must open cutoff dramatically: norm={cut_norm} Hz vs acc={cut_acc} Hz"
+        );
+    }
+
+    #[test]
+    fn a_cutoff_a_note_holds_stays_while_a_free_resonance_follows_the_zone() {
+        let voice = held_voice_following_an_edited_zone();
+        let slot = voice.graph().and_then(|graph| graph.slot_for_module(m(2)));
+        let f = filter(&voice, slot.unwrap()).target;
+        assert!(
+            (f.cutoff_hz - 7_000.0).abs() < 2.0,
+            "locked cutoff drifted: {}",
+            f.cutoff_hz
+        );
+        assert!(
+            (f.resonance - 0.75).abs() < 1e-4,
+            "unlocked resonance missed: {}",
+            f.resonance
+        );
+    }
+
+    #[test]
+    fn the_cv_sub_rate_follows_the_sample_rate() {
+        let bank = SampleBank::default();
+        let zone = lfo_swept_filter_zone();
+        let graph = zone.graph().compiled();
+        let filter_slot = graph.slot_for_module(m(2)).unwrap();
+
+        let expected_cases = [
+            (8_000.0_f64, 0_u32),
+            (44_100.0, 3),
+            (48_000.0, 3),
+            (96_000.0, 7),
+            (192_000.0, 15),
+        ];
+
+        for (sr, exp_flt_mask) in expected_cases {
+            let voice = sounding(&spec(&zone, sr, 120.0), start(60, None));
+            assert_eq!(
+                filter(&voice, filter_slot).cv_subrate_mask,
+                exp_flt_mask,
+                "sr={sr}: unexpected FilterNode cv_subrate_mask"
+            );
+        }
+
+        // Taking a note over at another rate sets the mask again, without the heap.
+        let mut voice = sounding(&spec(&zone, 48_000.0, 120.0), start(60, None));
+        assert_no_heap_operations(|| {
+            for (sr, exp_flt_mask) in [
+                (96_000.0, 7_u32),
+                (192_000.0, 15),
+                (44_100.0, 3),
+                (48_000.0, 3),
+            ] {
+                voice
+                    .stage(&spec(&zone, sr, 120.0))
+                    .take_over(start(64, None), true);
+                assert_eq!(filter(&voice, filter_slot).cv_subrate_mask, exp_flt_mask);
+                for _ in 0..128 {
+                    let f = voice.next_frame(of(&bank));
+                    assert!(f[0].is_finite() && f[1].is_finite());
+                }
+            }
+        });
+    }
+}

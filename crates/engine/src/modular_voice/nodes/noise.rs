@@ -136,3 +136,115 @@ impl VoiceModule for NoiseNode {
         [v, v]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::modular_voice::fixture::{
+        body_and_noise_zone, build_zone, cable, m, module, noise_through_a_drive, of, sounding,
+        spec, start,
+    };
+    use crate::modular_voice::nodes::ModuleNode;
+    use cadence_dsp::noise::NoiseColor;
+    use cadence_playback::samples::SampleBank;
+    use cadence_sound::instrument::{InPort, ModuleKind, NoiseModule, OutModule};
+
+    #[test]
+    fn noise_patched_past_a_lowpass_keeps_its_highs() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        let zone = body_and_noise_zone();
+        let mut voice = sounding(&spec(&zone, sr, 120.0), start(48, Some(100)));
+        // Advance 50 ms (2400 frames): BodyEnv (5 ms) is done, NoiseEnv (300 ms) is still active!
+        let mut late_energy = 0.0;
+        let mut hf_diff = 0.0;
+        let mut prev = 0.0;
+        for i in 0..4800 {
+            let f = voice.next_frame(of(&bank));
+            if i >= 2400 {
+                let s = f64::from(f[0]);
+                late_energy += s * s;
+                hf_diff += (s - prev).powi(2);
+                prev = s;
+            }
+        }
+        assert!(
+            late_energy > 1.0,
+            "post-filter noise must remain audible: {late_energy}"
+        );
+        assert!(
+            hf_diff > late_energy * 0.8,
+            "4 kHz HPF post-filter noise must preserve HF crispness: hf_diff={hf_diff}, energy={late_energy}"
+        );
+    }
+
+    #[test]
+    fn pink_noise_tilts_lower_than_white() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        // Pink vs White noise spectral tilt check (mean squared sample delta / energy).
+        let measure_hf_ratio = |color: NoiseColor| -> f64 {
+            let nz = build_zone(
+                vec![
+                    module(
+                        1,
+                        "N",
+                        ModuleKind::Noise(NoiseModule {
+                            color,
+                            highpass_hz: 20.0,
+                            lowpass_hz: 20_000.0,
+                            level: 0.8,
+                        }),
+                    ),
+                    module(2, "Out", ModuleKind::Out(OutModule::default())),
+                ],
+                vec![cable(1, 1, 2, InPort::In, 1.0)],
+            );
+            let mut vn = sounding(&spec(&nz, sr, 120.0), start(60, None));
+            let (mut e, mut d, mut last) = (0.0, 0.0, 0.0);
+            for _ in 0..16_000 {
+                let s = f64::from(vn.next_frame(of(&bank))[0]);
+                e += s * s;
+                d += (s - last).powi(2);
+                last = s;
+            }
+            d / e.max(1e-12)
+        };
+        let white_tilt = measure_hf_ratio(NoiseColor::White);
+        let pink_tilt = measure_hf_ratio(NoiseColor::Pink);
+        assert!(
+            pink_tilt < white_tilt * 0.45,
+            "Pink noise must have much warmer HF/LF ratio than White: pink={pink_tilt:.3} vs white={white_tilt:.3}"
+        );
+    }
+
+    #[test]
+    fn a_take_over_at_another_rate_retunes_the_noise_filters() {
+        let empty_bank = SampleBank::default();
+        let z_sr = noise_through_a_drive();
+        let g_sr = z_sr.graph().compiled();
+        let mut v_sr = sounding(&spec(&z_sr, 48_000.0, 120.0), start(60, None));
+        for _ in 0..64 {
+            let _ = v_sr.next_frame(of(&empty_bank));
+        }
+        v_sr.stage(&spec(&z_sr, 96_000.0, 120.0))
+            .take_over(start(62, None), true);
+        // Run enough frames to pass control_tick; NoiseNode cached keys must refresh for 96 kHz.
+        let mut energy = 0.0_f64;
+        for _ in 0..256 {
+            let f = v_sr.next_frame(of(&empty_bank));
+            assert!(f[0].is_finite() && f[1].is_finite());
+            energy += f64::from(f[0] * f[0]);
+        }
+        assert!(energy > 0.0);
+        // Verify NoiseNode filter caches refreshed for 96 kHz.
+        let noise_slot = g_sr.slot_for_module(m(1)).unwrap();
+        if let ModuleNode::Noise(ref n) = v_sr.nodes[noise_slot] {
+            assert_eq!(
+                (n.cached_hp_key.1, n.cached_lp_key.1),
+                (96_000.0_f64.to_bits(), 96_000.0_f64.to_bits())
+            );
+        } else {
+            panic!("expected NoiseNode at slot {noise_slot}");
+        }
+    }
+}

@@ -256,3 +256,286 @@ impl VoiceModule for SamplerNode {
         self.release_coeff = choke_coeff;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::modular_voice::fixture::{
+        build_zone, cable, dft_power, in_rack, module, of, sample_key, sampler, sounding, spec,
+        start, synthetic_sample,
+    };
+    use crate::modular_voice::ZoneTriggerSpec;
+    use cadence_dsp::env::{EnvMode, TriggerMode};
+    use cadence_dsp::filter::FilterMode;
+    use cadence_playback::samples::SampleBank;
+    use cadence_sound::instrument::{
+        EnvModule, FilterModule, InPort, LfoModule, LfoShape, ModuleKind, OutModule, SamplerParams,
+    };
+    use std::sync::Arc;
+
+    #[test]
+    fn pitch_cv_of_an_octave_plays_a_sample_an_octave_up() {
+        let sr = 24_000.0;
+        let sample = synthetic_sample(4800, sr as u32, 220.0);
+        let rack = 7u64;
+        let key = sample_key(rack, 1, 1);
+        let bank = SampleBank::from([(key, Arc::clone(&sample))]);
+
+        // Sampler with +12 st PitchCv from HoldDecay Env -> shifts 220 Hz sample up to 440 Hz!
+        let pitched_zone = build_zone(
+            vec![
+                module(
+                    1,
+                    "Smp",
+                    sampler(
+                        Some("./test.wav"),
+                        SamplerParams {
+                            root_midi: 60,
+                            sample_end: 4800,
+                            one_shot: true,
+                            ..SamplerParams::default()
+                        },
+                    ),
+                ),
+                module(
+                    2,
+                    "PEnv",
+                    ModuleKind::Env(EnvModule {
+                        mode: EnvMode::HoldDecay,
+                        hold_ms: 250.0, // stays at +1.0 for entire 200ms sample!
+                        decay_ms: 50.0,
+                        trigger_mode: TriggerMode::OneShot,
+                        ..EnvModule::default()
+                    }),
+                ),
+                module(
+                    3,
+                    "LP",
+                    ModuleKind::Filter(FilterModule {
+                        mode: FilterMode::LowPass,
+                        cutoff_hz: 12_000.0,
+                        ..FilterModule::default()
+                    }),
+                ),
+                module(4, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![
+                cable(1, 2, 1, InPort::PitchCv, 12.0), // +12 st octave up!
+                cable(2, 1, 3, InPort::In, 1.0),
+                cable(3, 3, 4, InPort::In, 1.0),
+            ],
+        );
+        let mut voice = sounding(
+            &ZoneTriggerSpec {
+                samples: in_rack(rack),
+                ..spec(&pitched_zone, sr, 120.0)
+            },
+            start(60, None),
+        );
+        let mut buf = Vec::with_capacity(2000);
+        for i in 0..2200 {
+            let f = voice.next_frame(of(&bank));
+            if i >= 200 {
+                buf.push(f64::from(f[0]));
+            }
+        }
+        let p220 = dft_power(&buf, 220.0, sr);
+        let p440 = dft_power(&buf, 440.0, sr);
+        assert!(
+            p440 > p220 * 50.0 && p440 > 1e-2,
+            "Sampler +12 st PitchCv must play 220 Hz sample at 440 Hz: p220={p220}, p440={p440}"
+        );
+        // Let one-shot sample finish: voice must deactivate cleanly!
+        for _ in 0..10_000 {
+            voice.next_frame(of(&bank));
+        }
+        assert!(
+            !voice.is_active(),
+            "one-shot sampler zone must terminate after sample_end"
+        );
+    }
+
+    #[test]
+    fn a_trigger_input_strikes_a_sampler_again_on_each_rising_edge() {
+        let sr = 24_000.0;
+        let rack = 7u64;
+        let key = sample_key(rack, 1, 1);
+        // TrigIn retrigger: Square LFO at 20 Hz (50ms period) retriggers a short 10ms (exact 5-cycle) sample twice!
+        let short_sample = synthetic_sample(240, sr as u32, 500.0); // 10 ms, exact 5 cycles (zero DC integral)
+        let short_bank = SampleBank::from([(key, short_sample)]);
+        let trig_zone = build_zone(
+            vec![
+                module(
+                    1,
+                    "Smp",
+                    sampler(
+                        Some("./short.wav"),
+                        SamplerParams {
+                            root_midi: 60,
+                            sample_end: 240,
+                            one_shot: true,
+                            ..SamplerParams::default()
+                        },
+                    ),
+                ),
+                module(
+                    2,
+                    "Clock",
+                    ModuleKind::Lfo(LfoModule {
+                        shape: LfoShape::Square,
+                        rate_hz: 20.0, // 1200 frames/cycle at 24 kHz
+                        retrigger: true,
+                        bipolar: true,
+                        ..LfoModule::default()
+                    }),
+                ),
+                module(3, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![
+                cable(1, 2, 1, InPort::TrigIn, 1.0),
+                cable(2, 1, 3, InPort::In, 1.0),
+            ],
+        );
+        let mut vt = sounding(
+            &ZoneTriggerSpec {
+                samples: in_rack(rack),
+                ..spec(&trig_zone, sr, 120.0)
+            },
+            start(60, None),
+        );
+        let mut frames = Vec::with_capacity(1600);
+        for _ in 0..1600 {
+            frames.push(vt.next_frame(of(&short_bank))[0].abs());
+        }
+        let burst1 = frames[10..200].iter().copied().fold(0.0_f32, f32::max);
+        let gap = frames[800..1150].iter().copied().fold(0.0_f32, f32::max);
+        let burst2 = frames[1210..1400].iter().copied().fold(0.0_f32, f32::max);
+        assert!(
+            burst1 > 0.2,
+            "initial LFO rising edge triggers sampler: {burst1}"
+        );
+        assert!(
+            gap < 0.002,
+            "silence between LFO retriggers after DC settle: {gap}"
+        );
+        assert!(
+            burst2 > 0.2,
+            "second LFO rising edge retriggers sampler: {burst2}"
+        );
+    }
+
+    #[test]
+    fn a_sampler_struck_again_keeps_the_pitch_of_a_sample_at_another_rate() {
+        let engine_sr = 48_000.0_f64;
+        let sample_sr = 44_100_u32;
+        let base_hz = 440.0_f64;
+        // 44.1 kHz sample played on a 48 kHz engine one octave above root (midi 72 vs root 60):
+        // expected played frequency is 880 Hz (step_ratio = (44100/48000) * 2.0 != 1.0).
+        let sample = synthetic_sample(sample_sr as usize, sample_sr, base_hz);
+        let zone = build_zone(
+            vec![
+                module(
+                    1,
+                    "Smp",
+                    sampler(
+                        None,
+                        SamplerParams {
+                            root_midi: 60,
+                            one_shot: false,
+                            ..SamplerParams::default()
+                        },
+                    ),
+                ),
+                module(2, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![cable(1, 1, 2, InPort::In, 1.0)],
+        );
+        let sample_key = sample_key(1, 1, 1);
+        let bank = SampleBank::from([(sample_key, sample)]);
+
+        let mut voice = sounding(&spec(&zone, engine_sr, 120.0), start(72, Some(2400)));
+        let mut first_buf = Vec::with_capacity(2048);
+        for _ in 0..2048 {
+            first_buf.push(f64::from(voice.next_frame(of(&bank))[0]));
+        }
+        let expected_hz = base_hz * 2.0; // 880 Hz
+        let wrong_unity_hz = base_hz * (engine_sr / f64::from(sample_sr)); // ~478.9 Hz if step_ratio==1.0
+        let p1_expected = dft_power(&first_buf, expected_hz, engine_sr);
+        let p1_wrong = dft_power(&first_buf, wrong_unity_hz, engine_sr);
+        assert!(
+            p1_expected > p1_wrong * 50.0,
+            "first trigger should play at {expected_hz} Hz (p_exp={p1_expected}, p_wrong={p1_wrong})"
+        );
+
+        // A take-over without legato at the same MIDI note & sample rate must NOT fall back to ratio 1.0.
+        voice
+            .stage(&spec(&zone, engine_sr, 120.0))
+            .take_over(start(72, Some(2400)), false);
+        let mut second_buf = Vec::with_capacity(2048);
+        for _ in 0..2048 {
+            second_buf.push(f64::from(voice.next_frame(of(&bank))[0]));
+        }
+        let p2_expected = dft_power(&second_buf, expected_hz, engine_sr);
+        let p2_wrong = dft_power(&second_buf, wrong_unity_hz, engine_sr);
+        assert!(
+            p2_expected > p2_wrong * 50.0,
+            "a note struck again without legato must keep {expected_hz} Hz ratio (p_exp={p2_expected}, p_wrong={p2_wrong})"
+        );
+    }
+
+    #[test]
+    fn a_sampler_stopped_by_a_forced_release_is_not_struck_again_by_its_trigger_input() {
+        let sr = 24_000.0;
+        // Sampler driven by LFO TrigIn must likewise block retriggers after force_release.
+        let key = sample_key(1, 1, 1);
+        let sample = synthetic_sample(480, sr as u32, 440.0);
+        let smp_bank = SampleBank::from([(key, sample)]);
+        let smp_trig_zone = build_zone(
+            vec![
+                module(
+                    1,
+                    "Smp",
+                    sampler(
+                        Some("./hit.wav"),
+                        SamplerParams {
+                            root_midi: 60,
+                            sample_end: 480,
+                            one_shot: true,
+                            ..SamplerParams::default()
+                        },
+                    ),
+                ),
+                module(
+                    2,
+                    "Clock",
+                    ModuleKind::Lfo(LfoModule {
+                        shape: LfoShape::Square,
+                        rate_hz: 25.0,
+                        retrigger: true,
+                        bipolar: true,
+                        ..LfoModule::default()
+                    }),
+                ),
+                module(3, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![
+                cable(1, 2, 1, InPort::TrigIn, 1.0),
+                cable(2, 1, 3, InPort::In, 1.0),
+            ],
+        );
+        let mut sv = sounding(&spec(&smp_trig_zone, sr, 120.0), start(60, None));
+        for _ in 0..600 {
+            let _ = sv.next_frame(of(&smp_bank));
+        }
+        sv.force_release();
+        for _ in 0..12_000 {
+            let _ = sv.next_frame(of(&smp_bank));
+            if !sv.is_active() {
+                break;
+            }
+        }
+        assert!(
+            !sv.is_active(),
+            "SamplerNode TrigIn voice must retire cleanly after force_release"
+        );
+    }
+}
