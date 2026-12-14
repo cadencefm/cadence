@@ -9,6 +9,7 @@
 pub mod context;
 pub mod item;
 pub mod lane;
+pub mod param;
 pub mod section;
 pub mod sheet;
 
@@ -408,6 +409,22 @@ impl Draft {
             .chain(instances)
     }
 
+    /// A lane, to change where it stands.
+    pub fn lane_mut(&mut self, id: LaneId) -> Option<&mut Lane> {
+        self.0.lanes.iter_mut().find(|lane| lane.id == id)
+    }
+
+    /// A section, to change where it stands.
+    pub fn section_mut(&mut self, id: SectionId) -> Option<&mut Section> {
+        self.0.sections.iter_mut().find(|section| section.id == id)
+    }
+
+    /// An instance, to change where it stands.
+    pub fn instance_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
+        let mut instances = self.0.instances.iter_mut();
+        instances.find(|instance| instance.id == id)
+    }
+
     /// Adds a lane below the others, or puts it in place of the one with its identity.
     pub fn put_lane(&mut self, lane: Lane) {
         put(&mut self.0.lanes, lane, |lane| lane.id);
@@ -436,17 +453,11 @@ impl Draft {
         match at {
             SheetRef::Song => Ok(&mut self.0.song),
             SheetRef::Section(id) => {
-                let section = self.0.sections.iter_mut().find(|section| section.id == id);
-                let sheet = section.map(|section| &mut section.sheet);
+                let sheet = self.section_mut(id).map(|section| &mut section.sheet);
                 sheet.ok_or(Refused::Absent(Part::Section(id)))
             }
             SheetRef::Instance(id) => {
-                let instance = self
-                    .0
-                    .instances
-                    .iter_mut()
-                    .find(|instance| instance.id == id);
-                let sheet = instance.map(|instance| &mut instance.sheet);
+                let sheet = self.instance_mut(id).map(|instance| &mut instance.sheet);
                 sheet.ok_or(Refused::Absent(Part::Instance(id)))
             }
         }

@@ -1,4 +1,6 @@
 use super::*;
+
+mod addresses;
 use crate::arrangement::item::{Item, Play, What};
 use crate::arrangement::lane::{Lane, LaneName, Launch};
 use crate::arrangement::section::{Instance, Section, SectionName};
@@ -113,7 +115,9 @@ fn a_project_is_its_parts_whole_together() {
             empty.song().clone(),
             Nodes::default(),
             Mixer::default(),
-            Arrangement::default()
+            Arrangement::default(),
+            Modulations::default(),
+            Macros::default(),
         ),
         Ok(empty)
     );

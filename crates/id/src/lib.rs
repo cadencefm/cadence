@@ -97,6 +97,8 @@ in_the_song! {
     LaneId;
     /// A node of the material graph.
     NodeId;
+    /// A modulation: a curve moving one parameter as the song plays.
+    ModulationId;
     /// A section: a stretch of music defined once and placed on the song.
     SectionId;
     /// One placing of a section on the song.

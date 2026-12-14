@@ -380,6 +380,16 @@ fn a_mixer_answers_for_every_parameter_on_it_and_for_no_other() {
         let spec = mixer.spec(param, &grooves).expect(&label);
         assert!(spec.check(mixer.param(param).unwrap()).is_ok(), "{label}");
         let top = spec.span().high;
+        // What the mixer says it would take is what it takes.
+        for value in [top, spec.span().low, top + 1.0, f32::NAN] {
+            let asked = mixer.check(param, value);
+            assert_eq!(
+                asked,
+                mixer.clone().set_param(param, value),
+                "{label} {value}"
+            );
+            assert_eq!(asked.is_ok(), spec.check(value).is_ok(), "{label} {value}");
+        }
         mixer.set_param(param, top).expect(&label);
         assert_eq!(mixer.param(param), Some(top), "{label}");
         mixer.set_position(param, 0.0);
@@ -430,6 +440,7 @@ fn a_mixer_answers_for_every_parameter_on_it_and_for_no_other() {
         assert!(mixer.spec(param, &grooves).is_none(), "{label}");
         assert_eq!(mixer.param(param), None, "{label}");
         assert!(!mixer.contains(param) && !mixer.drivable(param), "{label}");
+        assert_eq!(mixer.check(param, 0.0), Err(ParamError::Absent), "{label}");
         assert_eq!(
             mixer.set_param(param, 0.0),
             Err(ParamError::Absent),

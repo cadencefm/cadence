@@ -3,7 +3,7 @@
 
 use crate::rack::modules::{ModuleKindTag, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
 use crate::rack::types::{LfoShape, PitchTracking, VoiceMode};
-use crate::steps::{FIFTIETHS, HALVES, HUNDREDTHS};
+use crate::steps::{FIFTIETHS, HALVES};
 use cadence_dsp::env::{EnvMode, TriggerMode};
 use cadence_dsp::filter::FilterMode;
 use cadence_dsp::lofi::{LOFI_MAX_BITS, LOFI_MAX_RATE_HZ, LOFI_MIN_BITS, LOFI_MIN_RATE_HZ};
@@ -85,7 +85,7 @@ impl RackParam {
             }
             Self::Cutoff => Spec::logarithmic(30.0, 20_000.0, &unit::Hertz, Step::ratio(1.1, 1.4))
                 .resting_at(20_000.0),
-            Self::Resonance => Spec::linear(0.0, 0.92, &unit::Percent::PLAIN, HUNDREDTHS),
+            Self::Resonance => Spec::linear(0.0, 0.92, &unit::Percent::PLAIN, Step::HUNDREDTHS),
         }
     }
 
@@ -283,11 +283,6 @@ const fn structural(spec: Spec<'static>) -> Row {
     }
 }
 
-/// A share from nothing to all.
-const fn share() -> Spec<'static> {
-    Spec::linear(0.0, 1.0, &unit::Percent::PLAIN, HUNDREDTHS)
-}
-
 /// A frequency spread by ratio.
 const fn frequency(low: f32, high: f32) -> Spec<'static> {
     Spec::logarithmic(low, high, &unit::Hertz, TENTH_MORE)
@@ -333,19 +328,24 @@ impl ModuleParam {
                 SEMITONE,
             )),
             Self::Fine => live(Spec::linear(-100.0, 100.0, &unit::Cents, CENT)),
-            Self::PulseWidth => live(Spec::linear(0.05, 0.95, &unit::Percent::PLAIN, HUNDREDTHS)),
+            Self::PulseWidth => live(Spec::linear(
+                0.05,
+                0.95,
+                &unit::Percent::PLAIN,
+                Step::HUNDREDTHS,
+            )),
             Self::Phase => on_trigger(Spec::linear(
                 0.0,
                 360.0,
                 &unit::Angle,
                 Step::grid(5.0, 45.0),
             )),
-            Self::Level => live(share()),
+            Self::Level => live(Spec::SHARE),
             Self::VcoPitchTrack => on_trigger(Spec::choice::<PitchTracking>()),
             Self::FixedHz => live(frequency(20.0, 20_000.0)),
             Self::UnisonVoices => on_trigger(count(1.0, 7.0)),
             Self::UnisonDetune => live(Spec::linear(0.0, 50.0, &unit::Cents, CENT)),
-            Self::UnisonWidth => live(share()),
+            Self::UnisonWidth => live(Spec::SHARE),
 
             Self::RootMidi => on_trigger(Spec::whole(0.0, 127.0, &unit::Note, SEMITONE)),
             Self::CoarseTune => live(Spec::whole(-48.0, 48.0, &unit::Semitones::WHOLE, SEMITONE)),
@@ -371,7 +371,7 @@ impl ModuleParam {
                 Step::quanta(2.0, 1.0, 10.0),
             )),
             Self::Decay | Self::Release => on_trigger(time(1.0, 20_000.0)),
-            Self::Sustain => live(share()),
+            Self::Sustain => live(Spec::SHARE),
             Self::TriggerMode => on_trigger(Spec::choice::<TriggerMode>()),
             Self::DelayMs => on_trigger(Spec::linear(
                 0.0,
@@ -394,8 +394,13 @@ impl ModuleParam {
 
             Self::FilterMode => on_trigger(Spec::choice::<FilterMode>()),
             Self::Cutoff => live(frequency(20.0, 20_000.0)),
-            Self::Resonance => live(Spec::linear(0.0, 0.95, &unit::Percent::PLAIN, HUNDREDTHS)),
-            Self::Drive | Self::KeyTrack | Self::Mix => live(share()),
+            Self::Resonance => live(Spec::linear(
+                0.0,
+                0.95,
+                &unit::Percent::PLAIN,
+                Step::HUNDREDTHS,
+            )),
+            Self::Drive | Self::KeyTrack | Self::Mix => live(Spec::SHARE),
             Self::VelAmount => live(Spec::linear(
                 0.0,
                 4.0,
@@ -403,8 +408,13 @@ impl ModuleParam {
                 Step::quanta(20.0, 1.0, 10.0),
             )),
 
-            Self::VcaGain => live(Spec::linear(0.0, 2.0, &unit::Percent::PLAIN, HUNDREDTHS)),
-            Self::VcaBias => live(share()),
+            Self::VcaGain => live(Spec::linear(
+                0.0,
+                2.0,
+                &unit::Percent::PLAIN,
+                Step::HUNDREDTHS,
+            )),
+            Self::VcaBias => live(Spec::SHARE),
 
             Self::DriveMode => on_trigger(Spec::choice::<DriveMode>()),
             Self::Asymmetry => live(Spec::linear(
@@ -436,10 +446,10 @@ impl ModuleParam {
                 HALVES,
             )),
             Self::Pan => live(Spec::linear(-1.0, 1.0, &unit::Pan, FIFTIETHS)),
-            Self::Spread => live(share()),
+            Self::Spread => live(Spec::SHARE),
 
             Self::ResonatorMode => on_trigger(Spec::choice::<ResonatorMode>()),
-            Self::Structure | Self::Brightness | Self::Position => live(share()),
+            Self::Structure | Self::Brightness | Self::Position => live(Spec::SHARE),
             Self::ResonatorDecay => live(time(RESONATOR_MIN_DECAY_MS, RESONATOR_MAX_DECAY_MS)),
         }
     }

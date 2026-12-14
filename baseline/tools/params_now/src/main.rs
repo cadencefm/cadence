@@ -13,6 +13,7 @@
 
 use cadence_id::{id, LinkId, ModulatorId, RackId};
 use cadence_model::arrangement::context::{ConductorParam, VoiceParam};
+use cadence_model::macros::Macro;
 use cadence_model::material::transform::NodeParam;
 use cadence_notation::name;
 use cadence_notation::spec::{Direction, Scale, Snap, Spec, Step, Stride};
@@ -359,9 +360,12 @@ fn main() {
                     }),
                     _ => None,
                 };
-                param
-                    .and_then(|param| mixer.spec(param, &grooves))
-                    .map(plain)
+                match name {
+                    "macro" => Some(plain(Macro::VALUE)),
+                    _ => param
+                        .and_then(|param| mixer.spec(param, &grooves))
+                        .map(plain),
+                }
             }
             _ => None,
         };

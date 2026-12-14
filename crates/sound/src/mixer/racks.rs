@@ -148,6 +148,33 @@ impl Mixer {
         }
     }
 
+    /// The values the parameter at `param` takes, however they are named and wherever
+    /// a new one rests.
+    fn range(&self, param: MixerParam) -> Option<Spec<'static>> {
+        match param {
+            MixerParam::Strip { strip, param } => self.strip(strip).map(|_| param.spec()),
+            MixerParam::Send { rack, target } => self.sender(rack, target).map(|_| RackSend::LEVEL),
+            MixerParam::Effect { device, param } => {
+                let held = self.effect(device)?.1.kind.param(param);
+                held.map(|_| param.spec())
+            }
+            MixerParam::Modulator {
+                strip,
+                modulator,
+                param,
+            } => self.strip(strip)?.modulator(modulator)?.kind.spec(param),
+            MixerParam::ModLink { strip, link } => {
+                self.strip(strip)?.link(link).map(|_| ModLink::DEPTH)
+            }
+        }
+    }
+
+    /// Whether the parameter at `param` would take `value`.
+    pub fn check(&self, param: MixerParam, value: f32) -> Result<(), ParamError> {
+        let range = self.range(param).ok_or(ParamError::Absent)?;
+        Ok(range.check(value)?)
+    }
+
     /// The value at `param`. A send that has never been raised is silent.
     pub fn param(&self, param: MixerParam) -> Option<f32> {
         match param {

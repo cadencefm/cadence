@@ -2063,10 +2063,15 @@ impl RackPatch {
         }
     }
 
+    /// Whether the parameter at an address would take `value`.
+    pub fn check(&self, target: InstrumentParam, value: f32) -> Result<(), ParamError> {
+        let range = self.range(target).ok_or(ParamError::Absent)?;
+        Ok(range.check(value)?)
+    }
+
     /// Sets the parameter at an address to a value its specification accepts.
     pub fn set_param(&mut self, target: InstrumentParam, value: f32) -> Result<(), ParamError> {
-        let range = self.range(target).ok_or(ParamError::Absent)?;
-        range.check(value)?;
+        self.check(target, value)?;
         self.store(target, value);
         Ok(())
     }

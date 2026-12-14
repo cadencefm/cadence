@@ -16,15 +16,12 @@ use cadence_sound::mixer::{
 use cadence_sound::rack::{PanelPin, PatchCable, RackModule, RackPatch, RackZone};
 use std::ops::RangeInclusive;
 
-
 /// Schema of a native project, including a project embedded in a take.
 pub const VERSION: u32 = 3;
 /// Default tempo (BPM) for a new empty [`Project`] and [`ConductorSlotParam::Tempo`] reset.
 pub const DEFAULT_PROJECT_BPM: f64 = 128.0;
 pub const MAX_NAME_LEN: usize = 120;
-pub const MAX_GLOBAL_MODULATIONS: usize = 256;
 pub const MAX_TRANSACTION_EDITS: usize = 16_384;
-
 
 pub type Id = u64;
 
@@ -51,15 +48,6 @@ impl NodeValue {
             Self::Value(_) => false,
         }
     }
-}
-
-/// Global value-curve modulation driving any automatable [`ParamRef`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct Modulation {
-    pub id: Id,
-    pub name: String,
-    pub target: ParamRef,
-    pub node: Id,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -451,32 +439,6 @@ impl Project {
         slots
     }
 
-    pub fn macro_control(&self, index: u8) -> Option<&MacroControl> {
-        self.macros.iter().find(|m| m.index == index)
-    }
-
-    pub fn macro_control_mut(&mut self, index: u8) -> Option<&mut MacroControl> {
-        self.macros.iter_mut().find(|m| m.index == index)
-    }
-
-    /// Effective dispatch class of `address` in this project.
-    /// A `ParamRef::Macro` classifies as `Score` if any of its bindings targets a
-    /// `Score` address, and `Sound` otherwise.
-    pub fn address_class(&self, address: ParamRef) -> AddressClass {
-        if let ParamRef::Macro { index } = address {
-            if let Some(mac) = self.macro_control(index) {
-                if mac
-                    .bindings
-                    .iter()
-                    .any(|b| b.target.static_class() == AddressClass::Score)
-                {
-                    return AddressClass::Score;
-                }
-            }
-            return AddressClass::Sound;
-        }
-        address.static_class()
-    }
 }
 
 /// A unit-range amount as a whole percentage.

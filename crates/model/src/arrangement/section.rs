@@ -2,6 +2,7 @@
 
 use super::context::ConductorContext;
 use super::sheet::Sheet;
+use crate::address::Address;
 use cadence_id::{InstanceId, NodeId, SectionId};
 use cadence_notation::name::Name;
 
@@ -53,6 +54,49 @@ impl FromIterator<(NodeId, NodeId)> for StandIns {
     }
 }
 
+/// Parameters held at a value for as long as a section or one instance of it plays,
+/// whatever is written where each parameter lives.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pins {
+    held: Vec<(Address, f32)>,
+}
+
+impl Pins {
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    /// Each parameter held, with the value it is held at.
+    pub fn iter(&self) -> impl Iterator<Item = (Address, f32)> + '_ {
+        self.held.iter().copied()
+    }
+
+    /// The value a parameter is held at, when it is held.
+    pub fn get(&self, address: Address) -> Option<f32> {
+        let held = self.held.iter().find(|(pinned, _)| *pinned == address);
+        held.map(|(_, value)| *value)
+    }
+
+    /// Holds a parameter at a value, or lets it go.
+    pub fn set(&mut self, address: Address, value: Option<f32>) {
+        self.held.retain(|(pinned, _)| *pinned != address);
+        if let Some(value) = value {
+            self.held.push((address, value));
+        }
+    }
+}
+
+impl FromIterator<(Address, f32)> for Pins {
+    /// The last value given for a parameter is the one it is held at.
+    fn from_iter<T: IntoIterator<Item = (Address, f32)>>(pins: T) -> Self {
+        let mut held = Self::default();
+        for (address, value) in pins {
+            held.set(address, Some(value));
+        }
+        held
+    }
+}
+
 /// A section: its length, what it sets for everything sounding in it, and the items
 /// every instance of it plays.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +108,7 @@ pub struct Section {
     pub length: u32,
     pub conductor: ConductorContext,
     pub stand_ins: StandIns,
+    pub pins: Pins,
     pub sheet: Sheet,
 }
 
@@ -76,6 +121,7 @@ impl Section {
             length,
             conductor: ConductorContext::default(),
             stand_ins: StandIns::default(),
+            pins: Pins::default(),
             sheet: Sheet::default(),
         }
     }
@@ -91,6 +137,7 @@ pub struct Instance {
     pub start: u32,
     pub conductor: ConductorContext,
     pub stand_ins: StandIns,
+    pub pins: Pins,
     pub sheet: Sheet,
 }
 
@@ -103,6 +150,7 @@ impl Instance {
             start,
             conductor: ConductorContext::default(),
             stand_ins: StandIns::default(),
+            pins: Pins::default(),
             sheet: Sheet::default(),
         }
     }

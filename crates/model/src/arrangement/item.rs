@@ -179,6 +179,14 @@ impl Item {
         }
     }
 
+    /// What it plays with, to set, unless it is a silence.
+    pub(super) fn voice_mut(&mut self) -> Option<&mut VoiceContext> {
+        match &mut self.what {
+            What::Play(play) => Some(&mut play.voice),
+            What::Silence => None,
+        }
+    }
+
     pub fn is_silence(&self) -> bool {
         matches!(self.what, What::Silence)
     }

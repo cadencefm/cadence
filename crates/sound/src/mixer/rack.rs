@@ -3,11 +3,9 @@
 use super::{MixerName, Strip, StripRef, MAX_SENDS};
 use crate::control::{Control, Undrivable};
 use crate::rack::RackPatch;
-use crate::steps::HUNDREDTHS;
 use anyhow::{ensure, Context, Result};
 use cadence_id::RackId;
 use cadence_notation::spec::{Refusal, Spec};
-use cadence_notation::unit;
 use std::collections::HashSet;
 
 /// A share of a rack's sound sent to another rack beside its output.
@@ -21,7 +19,7 @@ pub struct RackSend {
 
 impl RackSend {
     /// What a send's level may be.
-    pub const LEVEL: Spec<'static> = Spec::linear(0.0, 1.0, &unit::Percent::PLAIN, HUNDREDTHS);
+    pub const LEVEL: Spec<'static> = Spec::SHARE;
 
     pub fn new(target: RackId, amount: f32) -> Result<Self> {
         Self::LEVEL.check(amount).context("Send level")?;

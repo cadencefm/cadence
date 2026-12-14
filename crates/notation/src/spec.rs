@@ -119,6 +119,9 @@ pub enum Step<'a> {
 }
 
 impl Step<'static> {
+    /// Hundredths, five at a coarse step: how a share is nudged.
+    pub const HUNDREDTHS: Self = Self::quanta(100.0, 1.0, 5.0);
+
     pub const fn quanta(per_unit: f32, fine: f32, coarse: f32) -> Self {
         Self::Quanta {
             per_unit,
@@ -237,6 +240,11 @@ pub struct Spec<'a> {
     scale: Scale<'a>,
     unit: &'a dyn Unit,
     step: Step<'a>,
+}
+
+impl Spec<'static> {
+    /// A share from nothing to all, read as a percentage.
+    pub const SHARE: Self = Self::linear(0.0, 1.0, &crate::unit::Percent::PLAIN, Step::HUNDREDTHS);
 }
 
 impl<'a> Spec<'a> {

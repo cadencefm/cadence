@@ -1,259 +1,209 @@
-//! Parameter addresses read against a project: whether an address exists, its
-//! specification, its written value, and its name.
-use crate::material::{Id, Modulation, Node, Project};
-use crate::params::{
-    ConductorSlotParam, EntityRef, ParamContext, ParamRef, ParamSpec, VoiceSlotParam,
-};
-use cadence_sound::control::InstrumentParam;
-use cadence_sound::mixer::{OutParam, Rack, RackModTarget, RackRef, RackRole};
+//! What an address and what it belongs to are called on screen: badges, labels and names.
+
+/// Closed universal identifier for every addressable domain entity in a Cadence [`crate::material::Project`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntityRef {
+    Song,
+    Section(u64),
+    Instance(u64),
+    Node(u64),
+    Lane(u64),
+    Placement(u64),
+    Rack(RackRef),
+    Zone { rack: u64, zone: u16 },
+    Module { rack: u64, zone: u16, module: u16 },
+    Cable { rack: u64, zone: u16, cable: u16 },
+    Effect(u64),
+    RackMod { rack: RackRef, modulator: u16 },
+    RackModLink { rack: RackRef, link: u16 },
+    Send { rack: RackRef, target: u64 },
+    Duck(u64),
+    Modulation(u64),
+    Macro(u8),
+}
+
+impl EntityRef {
+    /// Short uppercase category badge for this entity.
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Song => "SONG",
+            Self::Section(_) => "SEC",
+            Self::Instance(_) => "INST",
+            Self::Node(_) => "NODE",
+            Self::Lane(_) => "LANE",
+            Self::Placement(_) => "PL",
+            Self::Rack(_) => "RACK",
+            Self::Zone { .. } => "ZONE",
+            Self::Module { .. } | Self::RackMod { .. } => "MOD",
+            Self::Cable { .. } => "CABLE",
+            Self::Effect(_) => "FX",
+            Self::RackModLink { .. } => "LINK",
+            Self::Send { .. } => "SEND",
+            Self::Duck(_) => "DUCK",
+            Self::Modulation(_) => "LNK",
+            Self::Macro(_) => "MACRO",
+        }
+    }
+}
+
+/// Semantic target category for any [`ParamRef`] (parameter badges, macro target accents,
+/// and bind-target prompts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ParamTargetKind {
+    Rack,
+    Zone,
+    Module,
+    Cable,
+    Effect,
+    Out,
+    Send,
+    Macro,
+    Node,
+    Lane,
+    Placement,
+    Song,
+    Section,
+}
+
+impl ParamTargetKind {
+    /// All parameter target kinds in canonical display order.
+    pub const ALL: [Self; 13] = [
+        Self::Rack,
+        Self::Zone,
+        Self::Module,
+        Self::Cable,
+        Self::Effect,
+        Self::Out,
+        Self::Send,
+        Self::Macro,
+        Self::Node,
+        Self::Lane,
+        Self::Placement,
+        Self::Song,
+        Self::Section,
+    ];
+
+    /// Short uppercase badge label rendered in Macro strips and parameter prompts.
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Rack => "RACK",
+            Self::Zone => "ZONE",
+            Self::Module => "MOD",
+            Self::Cable => "CABLE",
+            Self::Effect => "FX",
+            Self::Out => "OUT",
+            Self::Send => "SEND",
+            Self::Macro => "MACRO",
+            Self::Node => "NODE",
+            Self::Lane => "LANE",
+            Self::Placement => "PL",
+            Self::Song => "SONG",
+            Self::Section => "SEC",
+        }
+    }
+}
+
+/// A compiled automation target's normalized value, written the way its parameter is read.
+pub fn format_compiled_target_normalized(
+    target: CompiledMixerTarget,
+    value: f32,
+    grooves: &FilterGrooveCatalog,
+) -> String {
+    match target {
+        CompiledMixerTarget::Param(target) => {
+            ParamSpec::from_address(ParamRef::from(target), None, None)
+                .format_normalized(value, 0, grooves)
+        }
+        CompiledMixerTarget::OutGainScale { .. } => {
+            let sanitized = cadence_dsp::math::sanitize_unit(value);
+            format!("{:.0}%", sanitized * 100.0)
+        }
+    }
+}
+
+impl ParamRef {
+    /// Short human-readable parameter name without parent entity prefix.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Rack { param, .. } => param.label(),
+            Self::Zone { param, .. } => param.label(),
+            Self::Module { param, .. } => param.label(),
+            Self::Cable { .. } => "Cable Amount",
+            Self::Out { param, .. } => param.label(),
+            Self::Send { .. } => "Send",
+            Self::Effect { param, .. } => param.label(),
+            Self::RackMod { param, .. } => param.label(),
+            Self::RackModLink { .. } => "Mod Depth",
+            Self::Macro { .. } => "Macro",
+            Self::Node { param, .. } => param.label(),
+            Self::Lane { slot, .. } | Self::Placement { slot, .. } => slot.label(),
+            Self::Song { slot } | Self::Section { slot, .. } => slot.label(),
+        }
+    }
+}
+
+impl ParamRef {
+    /// Owning [`EntityRef`] targeted by this parameter address.
+    #[inline]
+    pub const fn entity(self) -> EntityRef {
+        match self {
+            Self::Rack { rack, .. } => EntityRef::Rack(RackRef::Rack(rack)),
+            Self::Zone { rack, zone, .. } => EntityRef::Zone { rack, zone },
+            Self::Module {
+                rack, zone, module, ..
+            } => EntityRef::Module { rack, zone, module },
+            Self::Cable { rack, zone, cable } => EntityRef::Cable { rack, zone, cable },
+            Self::Out { rack, .. } => EntityRef::Rack(rack),
+            Self::Send { rack, target } => EntityRef::Send { rack, target },
+            Self::Effect { device, .. } => EntityRef::Effect(device),
+            Self::RackMod {
+                rack, modulator, ..
+            } => EntityRef::RackMod { rack, modulator },
+            Self::RackModLink { rack, link } => EntityRef::RackModLink { rack, link },
+            Self::Macro { index } => EntityRef::Macro(index),
+            Self::Node { node, .. } => EntityRef::Node(node),
+            Self::Lane { lane, .. } => EntityRef::Lane(lane),
+            Self::Placement { placement, .. } => EntityRef::Placement(placement),
+            Self::Song { .. } => EntityRef::Song,
+            Self::Section { section, .. } => EntityRef::Section(section),
+        }
+    }
+}
+
+impl ParamRef {
+    /// Semantic parameter target category for this address.
+    #[inline]
+    pub const fn target_kind(self) -> ParamTargetKind {
+        match self {
+            Self::Rack { .. } => ParamTargetKind::Rack,
+            Self::Zone { .. } => ParamTargetKind::Zone,
+            Self::Module { .. } | Self::RackMod { .. } => ParamTargetKind::Module,
+            Self::Cable { .. } | Self::RackModLink { .. } => ParamTargetKind::Cable,
+            Self::Effect { .. } => ParamTargetKind::Effect,
+            Self::Out { .. } => ParamTargetKind::Out,
+            Self::Send { .. } => ParamTargetKind::Send,
+            Self::Macro { .. } => ParamTargetKind::Macro,
+            Self::Node { .. } => ParamTargetKind::Node,
+            Self::Lane { .. } => ParamTargetKind::Lane,
+            Self::Placement { .. } => ParamTargetKind::Placement,
+            Self::Song { .. } => ParamTargetKind::Song,
+            Self::Section { .. } => ParamTargetKind::Section,
+        }
+    }
+}
+
+impl ParamRef {
+    /// Short uppercase category badge for this parameter address.
+    #[inline]
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Out { .. } => "OUT",
+            _ => self.entity().badge(),
+        }
+    }
+}
 
 impl Project {
-    /// The modulation driving `target` (the last one written if multiple exist).
-    pub fn driver(&self, target: ParamRef) -> Option<&Modulation> {
-        self.modulations.iter().rev().find(|m| m.target == target)
-    }
-
-    /// True when `target` is driven by a modulation, a section/instance pinned value,
-    /// or a macro binding.
-    pub fn is_driven(&self, target: ParamRef) -> bool {
-        self.driver(target).is_some()
-            || self
-                .sections
-                .iter()
-                .any(|s| s.values.iter().any(|(a, _)| *a == target))
-            || self
-                .instances
-                .iter()
-                .any(|i| i.values.iter().any(|(a, _)| *a == target))
-            || self
-                .macros
-                .iter()
-                .any(|m| m.bindings.iter().any(|b| b.target == target))
-    }
-
-    /// Native value pinned for `address` at `song_step` by the covering section instance
-    /// (`Instance.values` wins over `Section.values`).
-    pub fn section_value_at(&self, address: ParamRef, song_step: u64) -> Option<f32> {
-        let (instance, section) = self.instance_at(song_step)?;
-        instance
-            .values
-            .iter()
-            .rev()
-            .find(|(addr, _)| *addr == address)
-            .or_else(|| {
-                section
-                    .values
-                    .iter()
-                    .rev()
-                    .find(|(addr, _)| *addr == address)
-            })
-            .map(|(_, value)| *value)
-    }
-
-    /// Read the written constant native value at `address`. Optional slots (`Lane.voice.feel`,
-    /// `Section.conductor.{tempo,feel}`) return `None` when unset so inheritance falls through.
-    pub fn read_param_native(&self, address: ParamRef) -> Option<f32> {
-        if let Some((rack_id, param)) = address.as_voice() {
-            return self
-                .voice_rack(rack_id)?
-                .voice_patch()?
-                .read_param_native(param);
-        }
-        match address {
-            ParamRef::Out { rack, param } => {
-                let out = self.rack_out(rack)?;
-                Some(match param {
-                    OutParam::Gain => out.gain(),
-                    OutParam::Pan => out.pan(),
-                })
-            }
-            ParamRef::Send { rack, target } => {
-                let RackRef::Rack(id) = rack else {
-                    return None;
-                };
-                let src = self.rack(id)?;
-                if !src.role().can_send() {
-                    return None;
-                }
-                if !self
-                    .rack(target)
-                    .is_some_and(|r| r.role() == RackRole::Return)
-                {
-                    return None;
-                }
-                Some(src.out().send_amount(target).unwrap_or(0.0))
-            }
-            ParamRef::Effect { device, param } => self.device(device)?.1.native_value(param),
-            ParamRef::RackMod {
-                rack,
-                modulator,
-                param,
-            } => self
-                .rack_ref(rack)?
-                .modulator(modulator)?
-                .kind
-                .read_native(param),
-            ParamRef::RackModLink { rack, link } => {
-                Some(self.rack_ref(rack)?.mod_link(link)?.amount())
-            }
-            ParamRef::Macro { index } => self.macro_control(index).map(|m| m.value),
-            ParamRef::Node { node, param } => self.node(node)?.body.read_param(param),
-            ParamRef::Lane { lane, slot } => {
-                let l = self.lane(lane)?;
-                match slot {
-                    VoiceSlotParam::Transpose => Some(f32::from(l.voice.transpose.unwrap_or(0))),
-                    VoiceSlotParam::Dynamics => Some(l.voice.dynamics.unwrap_or(1.0)),
-                    VoiceSlotParam::Feel => l.voice.feel,
-                }
-            }
-            ParamRef::Placement { placement, slot } => {
-                let (_, pl) = self.any_placement(placement)?;
-                match slot {
-                    VoiceSlotParam::Transpose => Some(f32::from(pl.voice.transpose.unwrap_or(0))),
-                    VoiceSlotParam::Dynamics => Some(pl.voice.dynamics.unwrap_or(1.0)),
-                    VoiceSlotParam::Feel => pl.voice.feel,
-                }
-            }
-            ParamRef::Song { slot } => Some(match slot {
-                ConductorSlotParam::Tempo => self.bpm.as_f32(),
-                ConductorSlotParam::Feel => self.feel.unwrap_or(0.0),
-            }),
-            ParamRef::Section { section, slot } => self.section(section)?.conductor.get_slot(slot),
-            ParamRef::Rack { .. }
-            | ParamRef::Zone { .. }
-            | ParamRef::Module { .. }
-            | ParamRef::Cable { .. } => unreachable!(),
-        }
-    }
-
-    /// True when `address` refers to an existing entity and supported parameter in this project.
-    pub fn param_address_exists(&self, address: ParamRef) -> bool {
-        match address {
-            ParamRef::Rack { rack, .. } => self.voice_rack(rack).is_some(),
-            ParamRef::Zone { rack, zone, .. } => self
-                .voice_rack(rack)
-                .and_then(|r| r.voice_patch()?.zone(zone))
-                .is_some(),
-            ParamRef::Module {
-                rack,
-                zone,
-                module,
-                param,
-            } => self
-                .voice_rack(rack)
-                .and_then(|r| r.voice_patch()?.zone(zone))
-                .and_then(|z| z.module(module))
-                .is_some_and(|m| m.kind.supports_param(param)),
-            ParamRef::Cable { rack, zone, cable } => self
-                .voice_rack(rack)
-                .and_then(|r| r.voice_patch()?.zone(zone))
-                .and_then(|z| {
-                    let c = z.cable(cable)?;
-                    z.module(c.to_module)
-                })
-                .is_some(),
-            ParamRef::Out { rack, .. } => self.rack_ref(rack).is_some(),
-            ParamRef::Send { rack, target } => {
-                let RackRef::Rack(id) = rack else {
-                    return false;
-                };
-                self.rack(id).is_some_and(|src| src.role().can_send())
-                    && self
-                        .rack(target)
-                        .is_some_and(|dst| dst.role() == RackRole::Return)
-            }
-            ParamRef::Effect { device, param } => self
-                .device(device)
-                .is_some_and(|(_, dev)| dev.supports_param(param)),
-            ParamRef::RackMod {
-                rack,
-                modulator,
-                param,
-            } => self
-                .rack_ref(rack)
-                .and_then(|r| r.modulator(modulator))
-                .is_some_and(|m| m.kind.supports_param(param)),
-            ParamRef::RackModLink { rack, link } => {
-                self.rack_ref(rack).and_then(|r| r.mod_link(link)).is_some()
-            }
-            ParamRef::Macro { index } => self.macro_control(index).is_some(),
-            ParamRef::Node { node, param } => self
-                .node(node)
-                .and_then(|n| n.body.read_param(param))
-                .is_some(),
-            ParamRef::Lane { lane, .. } => self.lane(lane).is_some(),
-            ParamRef::Placement { placement, .. } => self.any_placement(placement).is_some(),
-            ParamRef::Song { .. } => true,
-            ParamRef::Section { section, .. } => self.section(section).is_some(),
-        }
-    }
-
-    /// Resolve the authoritative descriptor for an existing project parameter.
-    pub fn param_spec(&self, address: ParamRef) -> Option<ParamSpec<'_>> {
-        self.param_address_exists(address)
-            .then(|| self.param_spec_or_fallback(address))
-    }
-
-    /// Detached addresses may still supply static display labels and hints.
-    pub fn param_spec_or_fallback(&self, address: ParamRef) -> ParamSpec<'_> {
-        let default_override = match address {
-            ParamRef::Cable { rack, zone, cable } => {
-                let context = self
-                    .voice_patch(rack)
-                    .and_then(|patch| patch.zone(zone))
-                    .and_then(|z| {
-                        let c = z.cable(cable)?;
-                        Some(ParamContext::Cable(
-                            z.module(c.to_module)?.kind.tag(),
-                            c.to_port,
-                        ))
-                    });
-                return ParamSpec::from_address(address, context, None);
-            }
-            ParamRef::Module {
-                rack,
-                zone,
-                module,
-                param,
-            } => {
-                let kind = self
-                    .voice_patch(rack)
-                    .and_then(|patch| patch.zone(zone))
-                    .and_then(|zone| zone.module(module))
-                    .map(|m| &m.kind);
-                let context = match kind {
-                    Some(cadence_sound::rack::ModuleKind::Sampler(smp))
-                        if param.is_frame_based()
-                            || param == cadence_sound::rack::ModuleParam::LoopMode =>
-                    {
-                        Some(ParamContext::Sampler(smp))
-                    }
-                    _ => None,
-                };
-                let default = kind.and_then(|kind| kind.tag().default_kind().read_native(param));
-                return ParamSpec::from_address(address, context, default);
-            }
-            ParamRef::Effect { device, param } => self
-                .device(device)
-                .and_then(|(_, d)| d.kind.tag().default_device(0).read_normalized(param))
-                .map(|n| param.denormalize(n)),
-            ParamRef::RackMod {
-                rack,
-                modulator,
-                param,
-            } => self
-                .rack_ref(rack)
-                .and_then(|r| r.modulator(modulator))
-                .and_then(|m| m.kind.kind_tag().default_kind().read_native(param)),
-            ParamRef::Section { slot, .. } => Some(match slot {
-                ConductorSlotParam::Tempo => self.bpm.as_f32(),
-                ConductorSlotParam::Feel => self.feel.unwrap_or(0.0),
-            }),
-            _ => None,
-        };
-        ParamSpec::from_address(address, None, default_override)
-    }
-
     /// Human-readable display name for any [`EntityRef`] in this project.
     pub fn entity_name(&self, entity: EntityRef) -> String {
         match entity {
@@ -356,7 +306,9 @@ impl Project {
             }
         }
     }
+}
 
+impl Project {
     /// Human-readable short label for a [`RackModTarget`] on `rack`.
     pub fn format_rack_mod_target(&self, rack: RackRef, target: RackModTarget) -> String {
         match target {
@@ -374,7 +326,9 @@ impl Project {
             }
         }
     }
+}
 
+impl Project {
     /// Human-readable short Voice Rack parameter label using zone/module/cable names.
     pub fn format_voice_param_short(&self, rack: Id, param: InstrumentParam) -> String {
         let patch = self.voice_rack(rack).and_then(Rack::voice_patch);
@@ -415,7 +369,9 @@ impl Project {
             }
         }
     }
+}
 
+impl Project {
     /// Canonical human-readable label for any [`ParamRef`] (controls, status messages,
     /// ValueInput headers, and Macro bindings).
     pub fn param_label(&self, address: ParamRef) -> String {
@@ -517,7 +473,9 @@ impl Project {
             }
         }
     }
+}
 
+impl Project {
     /// Context-qualified target label for modulation/links rows and consumer chips (includes
     /// owning Rack prefix for inserts and owning Lane prefix for placements).
     pub fn param_target_label(&self, target: ParamRef) -> String {
@@ -572,57 +530,5 @@ impl Project {
             }
             other => self.param_label(other),
         }
-    }
-
-    /// Normalize a native-unit `value` for `address` into `0.0..=1.0`.
-    pub fn normalize_param_native(&self, address: ParamRef, native: f32) -> Option<f32> {
-        self.normalize_param_native_with_frames(address, native, 0)
-    }
-
-    /// Normalize a native-unit value into `0.0..=1.0` for `address`, supplying `total_frames`
-    /// for frame-based `Sampler` parameters.
-    pub fn normalize_param_native_with_frames(
-        &self,
-        address: ParamRef,
-        native: f32,
-        total_frames: usize,
-    ) -> Option<f32> {
-        self.param_spec(address)?.normalize(native, total_frames)
-    }
-
-    /// Denormalize a normalized `0.0..=1.0` value into native units for `address`.
-    pub fn denormalize_param(&self, address: ParamRef, norm: f32) -> Option<f32> {
-        self.denormalize_param_with_frames(address, norm, 0)
-    }
-
-    /// Denormalize a normalized `0.0..=1.0` value into native units for `address`, supplying
-    /// `total_frames` for frame-based `Sampler` parameters.
-    pub fn denormalize_param_with_frames(
-        &self,
-        address: ParamRef,
-        norm: f32,
-        total_frames: usize,
-    ) -> Option<f32> {
-        self.param_spec(address)?.denormalize(norm, total_frames)
-    }
-
-    /// The last binding in macro application order determines this address.
-    pub fn controlling_macro(
-        &self,
-        address: ParamRef,
-    ) -> Option<(&crate::macros::MacroControl, &crate::macros::MacroBinding)> {
-        if matches!(address, ParamRef::Macro { .. }) {
-            return None;
-        }
-        self.macros
-            .iter()
-            .filter_map(|control| {
-                let binding = control
-                    .bindings
-                    .iter()
-                    .find(|binding| binding.target == address)?;
-                Some((control, binding))
-            })
-            .max_by_key(|(control, _)| control.index)
     }
 }

@@ -84,19 +84,6 @@ impl SheetEdits {
 }
 
 impl Project {
-    fn prune_address_refs(&mut self, mut remove_addr: impl FnMut(ParamRef) -> bool) {
-        self.modulations.retain(|m| !remove_addr(m.target));
-        for sec in &mut self.sections {
-            sec.values.retain(|(addr, _)| !remove_addr(*addr));
-        }
-        for inst in &mut self.instances {
-            inst.values.retain(|(addr, _)| !remove_addr(*addr));
-        }
-        for mac in &mut self.macros {
-            mac.bindings.retain(|b| !remove_addr(b.target));
-        }
-    }
-
     fn prune_stale_voice_refs(&mut self, rack_id: Id) {
         if let Some(voice) = self.rack_mut(rack_id).and_then(|r| r.voice_patch_mut()) {
             voice.prune_invalid_pins();
@@ -111,29 +98,6 @@ impl Project {
                     if id == rack_id && !voice.supports_automatable_param(param)
             )
         });
-    }
-
-    fn prune_macro_bindings(&mut self) {
-        if self.macros.is_empty() {
-            return;
-        }
-        let valid_targets: Vec<Vec<ParamRef>> = self
-            .macros
-            .iter()
-            .map(|m| {
-                m.bindings
-                    .iter()
-                    .filter(|b| {
-                        !matches!(b.target, ParamRef::Macro { .. })
-                            && self.validate_address(b.target).is_ok()
-                    })
-                    .map(|b| b.target)
-                    .collect()
-            })
-            .collect();
-        for (mac, keep) in self.macros.iter_mut().zip(valid_targets) {
-            mac.bindings.retain(|b| keep.contains(&b.target));
-        }
     }
 
     fn reset_instance_context_refs(&mut self, inst_id: Id) {

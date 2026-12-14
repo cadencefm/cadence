@@ -3,7 +3,7 @@
 
 use super::EffectKindTag;
 use crate::filter_grooves::GrooveSlot;
-use crate::steps::{HALVES, HUNDREDTHS};
+use crate::steps::HALVES;
 use cadence_dsp::delay::DelayMode;
 use cadence_dsp::filter::FilterMode;
 use cadence_dsp::saturate::{
@@ -56,11 +56,6 @@ cadence_notation::define_choice_enum! {
 
 /// A time or an amount in tenths, five at a coarse step.
 const TENTHS: Step<'static> = Step::quanta(10.0, 1.0, 5.0);
-
-/// A share from nothing to all.
-const fn share() -> Spec<'static> {
-    Spec::linear(0.0, 1.0, &unit::Percent::PLAIN, HUNDREDTHS)
-}
 
 /// A frequency spread by ratio.
 const fn frequency(low: f32, high: f32) -> Spec<'static> {
@@ -136,8 +131,8 @@ impl EffectParam {
     pub const fn spec(self) -> Spec<'static> {
         match self {
             Self::Time => Spec::linear(0.5, 32.0, &unit::Steps, Step::quanta(4.0, 1.0, 4.0)),
-            Self::Feedback => Spec::linear(0.0, 0.88, &unit::Percent::PLAIN, HUNDREDTHS),
-            Self::Mix | Self::Size | Self::Width | Self::Depth | Self::Drive => share(),
+            Self::Feedback => Spec::linear(0.0, 0.88, &unit::Percent::PLAIN, Step::HUNDREDTHS),
+            Self::Mix | Self::Size | Self::Width | Self::Depth | Self::Drive => Spec::SHARE,
             Self::Decay => Spec::linear(0.2, 12.0, &unit::Seconds, TENTHS),
             Self::Damping => frequency(500.0, 18_000.0),
             Self::Predelay => Spec::linear(0.0, 120.0, &unit::Milliseconds, Step::whole(10.0)),
@@ -148,7 +143,7 @@ impl EffectParam {
             Self::Output => level(DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB),
             Self::FilterMode => Spec::choice::<FilterMode>(),
             Self::Cutoff => frequency(20.0, 18_000.0),
-            Self::Resonance => Spec::linear(0.0, 0.95, &unit::Percent::PLAIN, HUNDREDTHS),
+            Self::Resonance => Spec::linear(0.0, 0.95, &unit::Percent::PLAIN, Step::HUNDREDTHS),
             Self::Threshold => level(-48.0, 0.0),
             Self::Ratio => Spec::logarithmic(1.0, 20.0, &unit::Ratio, HALVES),
             Self::Attack => time(0.5, 100.0, Snap::TenthsBelowTen),
@@ -170,7 +165,7 @@ impl EffectParam {
             Self::InputDrive => level(0.0, 24.0),
             Self::DelayMode => Spec::choice::<DelayMode>(),
             Self::DriveMode => Spec::choice::<DriveMode>(),
-            Self::Asymmetry => Spec::linear(-1.0, 1.0, &unit::Percent::BIPOLAR, HUNDREDTHS),
+            Self::Asymmetry => Spec::linear(-1.0, 1.0, &unit::Percent::BIPOLAR, Step::HUNDREDTHS),
         }
     }
 

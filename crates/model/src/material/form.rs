@@ -149,3 +149,24 @@ impl Project {
         Some((self.harmony?, song_step))
     }
 }
+
+impl Project {
+    /// Native value pinned for `address` at `song_step` by the covering section instance
+    /// (`Instance.values` wins over `Section.values`).
+    pub fn section_value_at(&self, address: ParamRef, song_step: u64) -> Option<f32> {
+        let (instance, section) = self.instance_at(song_step)?;
+        instance
+            .values
+            .iter()
+            .rev()
+            .find(|(addr, _)| *addr == address)
+            .or_else(|| {
+                section
+                    .values
+                    .iter()
+                    .rev()
+                    .find(|(addr, _)| *addr == address)
+            })
+            .map(|(_, value)| *value)
+    }
+}

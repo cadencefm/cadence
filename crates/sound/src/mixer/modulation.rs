@@ -4,10 +4,9 @@ use super::{EffectParam, MixerName, StripParam};
 use crate::param::{ParamError, Unfit};
 use crate::rack::modules::Settings;
 use crate::rack::{EnvModule, LfoModule, ModuleKind, ModuleKindTag, ModuleParam};
-use crate::steps::HUNDREDTHS;
 use anyhow::{Context, Result};
 use cadence_id::{EffectId, LaneId, LinkId, ModulatorId, RackId};
-use cadence_notation::spec::{Refusal, Spec};
+use cadence_notation::spec::{Refusal, Spec, Step};
 use cadence_notation::unit;
 
 cadence_notation::define_choice_enum! {
@@ -234,7 +233,7 @@ pub struct ModLink {
 impl ModLink {
     /// What a link's depth may be, to either side of none.
     pub const DEPTH: Spec<'static> =
-        Spec::linear(-1.0, 1.0, &unit::Percent::BIPOLAR, HUNDREDTHS).resting_at(0.0);
+        Spec::linear(-1.0, 1.0, &unit::Percent::BIPOLAR, Step::HUNDREDTHS).resting_at(0.0);
 
     pub fn new(id: LinkId, from_mod: ModulatorId, target: ModTarget, amount: f32) -> Result<Self> {
         Self::DEPTH
