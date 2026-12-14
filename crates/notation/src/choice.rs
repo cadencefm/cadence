@@ -1,5 +1,4 @@
 //! Closed sets of named choices: their slugs, labels and the spellings accepted for them.
-use anyhow::{Context, Result};
 
 /// Normalize a user-entered choice or parameter token for case- and separator-insensitive matching.
 pub fn normalize_choice_token(input: &str) -> String {
@@ -214,18 +213,6 @@ macro_rules! define_choice_enum {
             }
         }
     };
-}
-
-/// Format a numeric choice index as the matching [`ChoiceEnum`] variant label.
-#[inline]
-pub fn format_choice_index<T: ChoiceEnum>(value: f32) -> &'static str {
-    T::from_index(value.round().max(0.0) as usize).label()
-}
-
-/// Parse a [`ChoiceEnum`] token into its `f32` discriminant index.
-#[inline]
-pub fn parse_choice_index<T: ChoiceEnum>(raw: &str, err: &'static str) -> Result<f32> {
-    T::parse(raw).map(|m| m.to_index() as f32).context(err)
 }
 
 /// Names a closed set of modes that another crate defines. Every member must

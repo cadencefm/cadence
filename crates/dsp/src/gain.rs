@@ -23,7 +23,7 @@
 //! downmixes paired with unity-centered stereo buses.
 
 use crate::math::{
-    db_to_lin, lin_to_db, sanitize_clamp_f64, sanitize_sample, sanitize_sample_f64, LIN_FLOOR_F32,
+    db_to_lin, lin_to_db, sanitize_clamp_f64, sanitize_sample, sanitize_sample_f64,
     SMOOTH_SETTLE_EPS_F64,
 };
 use std::f64::consts::FRAC_PI_4;
@@ -118,35 +118,6 @@ pub fn nudge_channel_gain_db(gain: f32, delta_db: f32) -> f32 {
             db_to_lin(db.min(MAX_CHANNEL_GAIN_DB)).clamp(0.0, MAX_CHANNEL_GAIN)
         }
     }
-}
-
-/// Format a linear amplitude/gain in decibels without unit suffix (`"-inf"`, `"+0.0"`, `"-6.0"`, `"+4.0"`).
-///
-/// Returns `"-inf"` when non-finite or `<= LIN_FLOOR_F32`, and normalizes `"-0.0"` to `"+0.0"`.
-pub fn format_db_value(gain: f32) -> String {
-    if !gain.is_finite() || gain <= LIN_FLOOR_F32 {
-        "-inf".into()
-    } else {
-        let formatted = format!("{:+.1}", lin_to_db(gain));
-        if formatted == "-0.0" {
-            "+0.0".into()
-        } else {
-            formatted
-        }
-    }
-}
-
-/// Fixed 6-character right-aligned decibel readout (`"  -inf"`, `"  +0.0"`, `" -18.4"`, `"-118.2"`).
-///
-/// Prevents horizontal text jitter in live level readouts across silence, nominal, and hot signals.
-pub fn format_db_fixed(gain: f32) -> String {
-    let raw = format_db_value(gain);
-    format!("{raw:>6}")
-}
-
-/// Format a linear channel gain with `" dB"` suffix (`"-inf dB"`, `"+0.0 dB"`, `"+6.0 dB"`).
-pub fn format_gain_db(gain: f32) -> String {
-    format!("{} dB", format_db_value(gain))
 }
 
 /// Constant-power mono panner (`-3.01 dB` center, `L² + R² == 1.0` across `-1.0..=1.0`).
@@ -675,48 +646,6 @@ mod tests {
         assert_eq!(nudge_channel_gain_db(1.25, 0.0), 1.25);
         assert_eq!(nudge_channel_gain_db(1.25, f32::NAN), 1.25);
         assert_eq!(nudge_channel_gain_db(f32::NAN, 0.0), 0.0);
-    }
-
-    #[test]
-    fn format_db_value_and_gain_db_normalize_zero_and_silence() {
-        assert_eq!(format_db_value(0.0), "-inf");
-        assert_eq!(format_db_value(LIN_FLOOR_F32), "-inf");
-        assert_eq!(format_db_value(-1.0), "-inf");
-        assert_eq!(format_db_value(f32::NAN), "-inf");
-        assert_eq!(format_db_value(1.0), "+0.0");
-        assert_eq!(format_db_value(db_to_lin(-0.02)), "+0.0");
-        assert_eq!(format_db_value(db_to_lin(-6.0)), "-6.0");
-        assert_eq!(format_db_value(db_to_lin(6.0)), "+6.0");
-        assert_eq!(format_db_value(MAX_CHANNEL_GAIN), "+6.0");
-
-        assert_eq!(format_gain_db(0.0), "-inf dB");
-        assert_eq!(format_gain_db(1.0), "+0.0 dB");
-        assert_eq!(format_gain_db(db_to_lin(3.5)), "+3.5 dB");
-
-        for g in [
-            0.0,
-            LIN_FLOOR_F32,
-            -1.0,
-            f32::NAN,
-            db_to_lin(-118.2),
-            db_to_lin(-18.4),
-            db_to_lin(-6.0),
-            db_to_lin(-0.02),
-            1.0,
-            db_to_lin(2.3),
-            MAX_CHANNEL_GAIN,
-        ] {
-            let fixed = format_db_fixed(g);
-            assert_eq!(
-                fixed.chars().count(),
-                6,
-                "format_db_fixed({g}) must always occupy 6 monospace columns, got {fixed:?}"
-            );
-        }
-        assert_eq!(format_db_fixed(0.0), "  -inf");
-        assert_eq!(format_db_fixed(1.0), "  +0.0");
-        assert_eq!(format_db_fixed(db_to_lin(-18.4)), " -18.4");
-        assert_eq!(format_db_fixed(db_to_lin(-118.2)), "-118.2");
     }
 
     #[test]

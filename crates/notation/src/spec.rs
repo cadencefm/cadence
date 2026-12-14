@@ -1,0 +1,612 @@
+//! What a parameter's value may be: its range, how it lies along a dial, how it
+//! is written and read, and how far a nudge moves it.
+//!
+//! A parameter is described once, as a [`Spec`]. Every operation on its value is
+//! implemented here, so no parameter carries its own arithmetic or its own text.
+
+use crate::choice::ChoiceEnum;
+use crate::unit::{Choice, Listed, Toggle, Unit};
+use cadence_dsp::gain::{
+    channel_gain_to_norm, norm_to_channel_gain, nudge_channel_gain_db, MAX_CHANNEL_GAIN,
+};
+use cadence_dsp::math::{log_to_norm, norm_to_log, sanitize_unit};
+use std::fmt;
+
+/// How close to a whole number a value on a [`Scale::Whole`] must be.
+const WHOLE_TOLERANCE: f32 = 1e-4;
+
+/// How close to an entry a value on a [`Scale::Listed`] must be.
+pub(crate) const LISTED_TOLERANCE: f32 = 1e-4;
+
+/// An inclusive range of native values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Span {
+    pub low: f32,
+    pub high: f32,
+}
+
+impl Span {
+    pub const fn new(low: f32, high: f32) -> Self {
+        Self { low, high }
+    }
+
+    pub fn contains(self, value: f32) -> bool {
+        (self.low..=self.high).contains(&value)
+    }
+
+    pub fn clamp(self, value: f32) -> f32 {
+        value.clamp(self.low, self.high)
+    }
+
+    pub fn width(self) -> f32 {
+        self.high - self.low
+    }
+
+    /// The largest distance from zero the range reaches.
+    pub fn reach(self) -> f32 {
+        self.low.abs().max(self.high.abs())
+    }
+}
+
+/// How native values lie along a dial.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scale<'a> {
+    /// Evenly.
+    Linear,
+    /// By ratio: equal turns multiply the value by equal amounts.
+    Logarithmic,
+    /// Evenly, and only on whole numbers.
+    Whole,
+    /// Only these values, evenly spaced.
+    Listed(&'a [f32]),
+    /// By the channel fader law, from silence to the fader's ceiling.
+    Fader,
+}
+
+/// How a multiplied value is tidied after a [`Step::Ratio`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Snap {
+    /// Left as it is.
+    None,
+    /// To the nearest whole number.
+    Whole,
+    /// To a tenth below ten, to a whole number from ten up.
+    TenthsBelowTen,
+}
+
+impl Snap {
+    fn apply(self, value: f32) -> f32 {
+        match self {
+            Self::None => value,
+            Self::Whole => value.round(),
+            Self::TenthsBelowTen if value < 10.0 => (value * 10.0).round() / 10.0,
+            Self::TenthsBelowTen => value.round(),
+        }
+    }
+}
+
+/// An order of values that someone else keeps, such as a catalog.
+pub trait Sequence: fmt::Debug {
+    /// The entry `by` places after `from`, stopping at either end.
+    fn step(&self, from: f32, by: i32) -> f32;
+}
+
+/// How far one nudge moves a value. Each rule has a fine and a coarse amount.
+#[derive(Clone, Copy, Debug)]
+pub enum Step<'a> {
+    /// Snap to a grid of `per_unit` cells to one, then move by a count of cells.
+    Quanta {
+        per_unit: f32,
+        fine: f32,
+        coarse: f32,
+    },
+    /// Snap to the grid of the amount itself, then move by one amount.
+    Grid { fine: f32, coarse: f32 },
+    /// Add the amount.
+    Add { fine: f32, coarse: f32 },
+    /// Add this fraction of the whole range.
+    Fraction { fine: f32, coarse: f32 },
+    /// Multiply or divide by the amount.
+    Ratio { fine: f32, coarse: f32, snap: Snap },
+    /// Move a linear gain by this many decibels.
+    Decibels { fine: f32, coarse: f32 },
+    /// Move this many places along an order kept elsewhere.
+    Along {
+        order: &'a dyn Sequence,
+        fine: i32,
+        coarse: i32,
+    },
+}
+
+impl Step<'static> {
+    pub const fn quanta(per_unit: f32, fine: f32, coarse: f32) -> Self {
+        Self::Quanta {
+            per_unit,
+            fine,
+            coarse,
+        }
+    }
+
+    /// One whole number at a time, or `coarse` of them.
+    pub const fn whole(coarse: f32) -> Self {
+        Self::quanta(1.0, 1.0, coarse)
+    }
+
+    pub const fn grid(fine: f32, coarse: f32) -> Self {
+        Self::Grid { fine, coarse }
+    }
+
+    pub const fn add(fine: f32, coarse: f32) -> Self {
+        Self::Add { fine, coarse }
+    }
+
+    pub const fn fraction(fine: f32, coarse: f32) -> Self {
+        Self::Fraction { fine, coarse }
+    }
+
+    pub const fn ratio(fine: f32, coarse: f32) -> Self {
+        Self::Ratio {
+            fine,
+            coarse,
+            snap: Snap::None,
+        }
+    }
+
+    pub const fn snapped_ratio(fine: f32, coarse: f32, snap: Snap) -> Self {
+        Self::Ratio { fine, coarse, snap }
+    }
+
+    pub const fn decibels(fine: f32, coarse: f32) -> Self {
+        Self::Decibels { fine, coarse }
+    }
+}
+
+/// Which way a nudge moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Down,
+    Up,
+}
+
+impl Direction {
+    const fn sign(self) -> f32 {
+        match self {
+            Self::Down => -1.0,
+            Self::Up => 1.0,
+        }
+    }
+}
+
+/// How far a nudge moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stride {
+    Fine,
+    Coarse,
+}
+
+impl Stride {
+    fn pick<T>(self, fine: T, coarse: T) -> T {
+        match self {
+            Self::Fine => fine,
+            Self::Coarse => coarse,
+        }
+    }
+}
+
+/// Why a value or a typed text was not accepted. It carries the facts; whoever
+/// shows it to a person chooses the words.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Refusal {
+    /// Nothing was typed.
+    Empty,
+    /// The text is not a value in this unit.
+    Unreadable,
+    /// The text names a unit this parameter is not measured in.
+    WrongUnit,
+    /// The value is not a finite number.
+    NotFinite,
+    /// The value lies outside the range.
+    OutOfRange(Span),
+    /// The value is not a whole number.
+    NotWhole,
+    /// The value is not one of the listed values.
+    NotListed,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("no value given"),
+            Self::Unreadable => f.write_str("not a value in this unit"),
+            Self::WrongUnit => f.write_str("a different unit"),
+            Self::NotFinite => f.write_str("not a finite number"),
+            Self::OutOfRange(span) => write!(f, "outside {}..={}", span.low, span.high),
+            Self::NotWhole => f.write_str("not a whole number"),
+            Self::NotListed => f.write_str("not one of the listed values"),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// Everything about a parameter's value.
+#[derive(Clone, Copy, Debug)]
+pub struct Spec<'a> {
+    span: Span,
+    default: f32,
+    scale: Scale<'a>,
+    unit: &'a dyn Unit,
+    step: Step<'a>,
+}
+
+impl<'a> Spec<'a> {
+    /// A value spread evenly from `low` to `high`.
+    pub const fn linear(low: f32, high: f32, unit: &'a dyn Unit, step: Step<'a>) -> Self {
+        Self::new(Span::new(low, high), Scale::Linear, unit, step)
+    }
+
+    /// A positive value spread by ratio from `low` to `high`.
+    pub const fn logarithmic(low: f32, high: f32, unit: &'a dyn Unit, step: Step<'a>) -> Self {
+        Self::new(Span::new(low, high), Scale::Logarithmic, unit, step)
+    }
+
+    /// A whole number from `low` to `high`.
+    pub const fn whole(low: f32, high: f32, unit: &'a dyn Unit, step: Step<'a>) -> Self {
+        Self::new(Span::new(low, high), Scale::Whole, unit, step)
+    }
+
+    /// One of a list of values, written by its label.
+    pub const fn listed(list: &'a Listed) -> Self {
+        let values = list.values();
+        Self::new(
+            Span::new(values[0], values[values.len() - 1]),
+            Scale::Listed(values),
+            list,
+            Step::Along {
+                order: list,
+                fine: 1,
+                coarse: 1,
+            },
+        )
+    }
+
+    /// A linear channel gain on the fader law.
+    pub const fn fader(unit: &'a dyn Unit, step: Step<'a>) -> Self {
+        Self::new(Span::new(0.0, MAX_CHANNEL_GAIN), Scale::Fader, unit, step)
+    }
+
+    const fn new(span: Span, scale: Scale<'a>, unit: &'a dyn Unit, step: Step<'a>) -> Self {
+        Self {
+            span,
+            default: span.low,
+            scale,
+            unit,
+            step,
+        }
+    }
+
+    /// The same parameter resting at `default` instead of at the bottom of its range.
+    pub const fn resting_at(mut self, default: f32) -> Self {
+        self.default = default;
+        self
+    }
+
+    pub const fn span(&self) -> Span {
+        self.span
+    }
+
+    pub const fn default(&self) -> f32 {
+        self.default
+    }
+
+    pub const fn scale(&self) -> Scale<'a> {
+        self.scale
+    }
+
+    /// Whether the value moves in steps instead of continuously.
+    pub const fn is_discrete(&self) -> bool {
+        matches!(self.scale, Scale::Whole | Scale::Listed(_))
+    }
+
+    /// Whether the range extends to both sides of zero.
+    pub fn is_bipolar(&self) -> bool {
+        self.span.low < 0.0 && self.span.high > 0.0
+    }
+
+    /// Where `value` sits along the dial, from `0.0` to `1.0`. A value that is
+    /// not a finite number sits at the bottom.
+    pub fn normalize(&self, value: f32) -> f32 {
+        if !value.is_finite() {
+            return 0.0;
+        }
+        let Span { low, high } = self.span;
+        match self.scale {
+            Scale::Linear | Scale::Whole => ((value - low) / (high - low)).clamp(0.0, 1.0),
+            Scale::Logarithmic => log_to_norm(value, low, high),
+            Scale::Listed(values) => entry_index(values, value) as f32 / (values.len() - 1) as f32,
+            Scale::Fader => channel_gain_to_norm(value),
+        }
+    }
+
+    /// The value at `position` along the dial.
+    pub fn denormalize(&self, position: f32) -> f32 {
+        let n = sanitize_unit(position);
+        let Span { low, high } = self.span;
+        match self.scale {
+            Scale::Linear => (low + n * (high - low)).clamp(low, high),
+            Scale::Whole => (low + n * (high - low)).round().clamp(low, high),
+            Scale::Logarithmic => norm_to_log(n, low, high),
+            Scale::Listed(values) => values[(n * (values.len() - 1) as f32).round() as usize],
+            Scale::Fader => norm_to_channel_gain(n),
+        }
+    }
+
+    /// Whether `value` is one this parameter can hold.
+    pub fn check(&self, value: f32) -> Result<(), Refusal> {
+        if !value.is_finite() {
+            return Err(Refusal::NotFinite);
+        }
+        if !self.span.contains(value) {
+            return Err(Refusal::OutOfRange(self.span));
+        }
+        match self.scale {
+            Scale::Whole if (value - value.round()).abs() >= WHOLE_TOLERANCE => {
+                Err(Refusal::NotWhole)
+            }
+            Scale::Listed(values)
+                if !values
+                    .iter()
+                    .any(|entry| (entry - value).abs() < LISTED_TOLERANCE) =>
+            {
+                Err(Refusal::NotListed)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The value in full.
+    pub fn write(&self, value: f32) -> String {
+        self.unit.write(value, self.span)
+    }
+
+    /// The value as it fits inside a dial.
+    pub fn write_short(&self, value: f32) -> String {
+        self.unit.write_short(value, self.span)
+    }
+
+    /// The value a typed text stands for, checked against this parameter.
+    pub fn read(&self, text: &str) -> Result<f32, Refusal> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(Refusal::Empty);
+        }
+        let value = self.unit.read(text, self.span)?;
+        self.check(value)?;
+        Ok(positive_zero(match self.scale {
+            Scale::Whole => value.round(),
+            _ => value,
+        }))
+    }
+
+    /// The value one nudge away, kept inside the range. A value that is not a
+    /// finite number is nudged from the default.
+    pub fn nudge(&self, value: f32, direction: Direction, stride: Stride) -> f32 {
+        let current = if value.is_finite() {
+            value
+        } else {
+            self.default
+        };
+        let sign = direction.sign();
+        let next = match self.step {
+            Step::Quanta {
+                per_unit,
+                fine,
+                coarse,
+            } => ((current * per_unit).round() + sign * stride.pick(fine, coarse)) / per_unit,
+            Step::Grid { fine, coarse } => {
+                let amount = stride.pick(fine, coarse);
+                (current / amount).round() * amount + sign * amount
+            }
+            Step::Add { fine, coarse } => current + sign * stride.pick(fine, coarse),
+            Step::Fraction { fine, coarse } => {
+                current + sign * (self.span.width() * stride.pick(fine, coarse))
+            }
+            Step::Ratio { fine, coarse, snap } => {
+                let factor = stride.pick(fine, coarse);
+                snap.apply(match direction {
+                    Direction::Up => current * factor,
+                    Direction::Down => current / factor,
+                })
+            }
+            Step::Decibels { fine, coarse } => {
+                nudge_channel_gain_db(current, sign * stride.pick(fine, coarse))
+            }
+            Step::Along {
+                order,
+                fine,
+                coarse,
+            } => {
+                let places = stride.pick(fine, coarse);
+                order.step(
+                    current,
+                    match direction {
+                        Direction::Up => places,
+                        Direction::Down => -places,
+                    },
+                )
+            }
+        };
+        positive_zero(self.span.clamp(next))
+    }
+}
+
+impl Spec<'static> {
+    /// One of a closed set of named choices, held as its index.
+    pub const fn choice<T: ChoiceEnum>() -> Self {
+        Self::whole(
+            0.0,
+            (T::ALL.len() - 1) as f32,
+            &Choice::<T>::UNIT,
+            Step::whole(1.0),
+        )
+    }
+
+    /// Off or on, held as `0.0` or `1.0`.
+    pub const fn toggle() -> Self {
+        Self::whole(0.0, 1.0, &Toggle, Step::whole(1.0))
+    }
+}
+
+/// The place of `value` in `values`, or the first place when it is not listed.
+pub(crate) fn entry_index(values: &[f32], value: f32) -> usize {
+    values
+        .iter()
+        .position(|entry| (entry - value).abs() < LISTED_TOLERANCE)
+        .unwrap_or(0)
+}
+
+/// Zero without a sign, so a value that reads `-0` is never stored or shown.
+fn positive_zero(value: f32) -> f32 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::unit::{Decibels, Gain, Hertz, Milliseconds, Note, Percent, Plain};
+    use Direction::{Down, Up};
+    use Stride::{Coarse, Fine};
+
+    const CUTOFF: Spec<'static> =
+        Spec::logarithmic(30.0, 20_000.0, &Hertz, Step::ratio(1.1, 1.4)).resting_at(20_000.0);
+    const TRIM: Spec<'static> =
+        Spec::linear(-24.0, 12.0, &Decibels, Step::quanta(2.0, 1.0, 4.0)).resting_at(0.0);
+    const ROOT: Spec<'static> = Spec::whole(0.0, 127.0, &Note, Step::whole(12.0)).resting_at(60.0);
+    const DIVISIONS: Listed = Listed::new(&[0.25, 0.5, 1.0, 2.0], &["1/64", "1/32", "1/16", "1/8"]);
+    const DIVISION: Spec<'static> = Spec::listed(&DIVISIONS);
+    const FADER: Spec<'static> = Spec::fader(&Gain, Step::decibels(1.0, 3.0)).resting_at(1.0);
+
+    #[test]
+    fn each_scale_maps_its_ends_onto_the_ends_of_the_dial() {
+        for spec in [CUTOFF, TRIM, ROOT, DIVISION, FADER] {
+            let Span { low, high } = spec.span();
+            assert_eq!(spec.normalize(low), 0.0, "{spec:?}");
+            assert_eq!(spec.normalize(high), 1.0, "{spec:?}");
+            // The logarithmic law reaches its ends to within rounding.
+            assert!(
+                (spec.denormalize(0.0) - low).abs() <= low.abs() * 1e-6,
+                "{spec:?}"
+            );
+            assert!(
+                (spec.denormalize(1.0) - high).abs() <= high.abs() * 1e-6,
+                "{spec:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_position_off_the_dial_or_not_a_number_is_held_to_the_dial() {
+        assert_eq!(TRIM.denormalize(1.5), 12.0);
+        assert_eq!(TRIM.denormalize(-0.5), -24.0);
+        assert_eq!(TRIM.denormalize(f32::NAN), -24.0);
+        assert_eq!(TRIM.normalize(f32::NAN), 0.0);
+        assert_eq!(TRIM.normalize(40.0), 1.0);
+    }
+
+    #[test]
+    fn whole_and_listed_scales_land_on_their_values() {
+        assert_eq!(ROOT.denormalize(0.5), 64.0);
+        assert_eq!(DIVISION.denormalize(0.4), 0.5);
+        assert_eq!(DIVISION.normalize(1.0), 2.0 / 3.0);
+        assert!(ROOT.is_discrete() && DIVISION.is_discrete() && !TRIM.is_discrete());
+    }
+
+    #[test]
+    fn a_value_is_refused_with_the_reason() {
+        assert_eq!(TRIM.check(f32::INFINITY), Err(Refusal::NotFinite));
+        assert_eq!(TRIM.check(12.5), Err(Refusal::OutOfRange(TRIM.span())));
+        assert_eq!(ROOT.check(60.5), Err(Refusal::NotWhole));
+        assert_eq!(DIVISION.check(0.75), Err(Refusal::NotListed));
+        assert_eq!(TRIM.check(-6.0), Ok(()));
+        assert_eq!(DIVISION.check(0.5), Ok(()));
+    }
+
+    #[test]
+    fn reading_checks_the_range_and_settles_the_value() {
+        assert_eq!(TRIM.read("  -6 dB "), Ok(-6.0));
+        assert_eq!(TRIM.read("   "), Err(Refusal::Empty));
+        assert_eq!(TRIM.read("+13"), Err(Refusal::OutOfRange(TRIM.span())));
+        assert_eq!(TRIM.read("440hz"), Err(Refusal::WrongUnit));
+        assert_eq!(ROOT.read("C4"), Ok(60.0));
+        assert_eq!(DIVISION.read("1/8"), Ok(2.0));
+        assert_eq!(DIVISION.read("1/4"), Err(Refusal::Unreadable));
+        assert!(TRIM.read("-0").is_ok_and(|zero| zero.is_sign_positive()));
+    }
+
+    #[test]
+    fn a_nudge_snaps_to_its_grid_and_stays_inside_the_range() {
+        assert_eq!(TRIM.nudge(-6.2, Up, Fine), -5.5);
+        assert_eq!(TRIM.nudge(-6.2, Down, Coarse), -8.0);
+        assert_eq!(TRIM.nudge(12.0, Up, Coarse), 12.0);
+        assert_eq!(TRIM.nudge(f32::NAN, Up, Fine), 0.5);
+        assert_eq!(ROOT.nudge(60.0, Up, Coarse), 72.0);
+        assert_eq!(ROOT.nudge(120.0, Up, Coarse), 127.0);
+    }
+
+    #[test]
+    fn each_step_rule_moves_as_it_says() {
+        let angle = Spec::linear(0.0, 360.0, &Plain::COUNT, Step::grid(5.0, 45.0));
+        assert_eq!(angle.nudge(47.0, Up, Fine), 50.0);
+        assert_eq!(angle.nudge(47.0, Up, Coarse), 90.0);
+
+        let fade = Spec::linear(0.0, 500.0, &Milliseconds, Step::add(1.0, 5.0));
+        assert_eq!(fade.nudge(2.5, Down, Coarse), 0.0);
+
+        let share = Spec::linear(0.0, 4.0, &Percent::PLAIN, Step::fraction(0.01, 0.05));
+        assert_eq!(share.nudge(1.0, Up, Coarse), 1.2);
+
+        assert_eq!(CUTOFF.nudge(1_000.0, Up, Fine), 1_100.0);
+        assert_eq!(CUTOFF.nudge(1_100.0, Down, Fine), 1_100.0 / 1.1);
+
+        let decay = Spec::logarithmic(
+            1.0,
+            2_000.0,
+            &Milliseconds,
+            Step::snapped_ratio(1.12, 1.4, Snap::TenthsBelowTen),
+        );
+        assert_eq!(decay.nudge(5.0, Up, Fine), 5.6);
+        assert_eq!(decay.nudge(100.0, Up, Fine), 112.0);
+
+        assert_eq!(DIVISION.nudge(0.5, Up, Fine), 1.0);
+        assert_eq!(DIVISION.nudge(2.0, Up, Coarse), 2.0);
+        assert_eq!(DIVISION.nudge(0.25, Down, Fine), 0.25);
+    }
+
+    #[test]
+    fn a_fader_moves_in_decibels_and_leaves_silence_at_its_floor() {
+        assert_eq!(FADER.write(FADER.nudge(1.0, Down, Coarse)), "-3.0 dB");
+        assert_eq!(FADER.write(FADER.nudge(0.0, Up, Fine)), "-60.0 dB");
+        assert_eq!(FADER.nudge(0.0, Down, Fine), 0.0);
+        assert_eq!(FADER.write_short(0.0), "-inf");
+        assert_eq!(FADER.read("-inf"), Ok(0.0));
+    }
+
+    #[test]
+    fn a_choice_and_a_toggle_are_whole_numbers_with_names() {
+        let mode = Spec::choice::<cadence_dsp::filter::FilterMode>();
+        assert_eq!(mode.span(), Span::new(0.0, 4.0));
+        assert_eq!(mode.read("acid"), Ok(3.0));
+        assert_eq!(mode.write(3.0), "Acid LP");
+        assert_eq!(mode.nudge(4.0, Up, Fine), 4.0);
+        assert_eq!(mode.read("nope"), Err(Refusal::Unreadable));
+
+        let toggle = Spec::toggle();
+        assert_eq!(toggle.read("on"), Ok(1.0));
+        assert_eq!(toggle.denormalize(0.6), 1.0);
+        assert_eq!(toggle.nudge(1.0, Down, Fine), 0.0);
+    }
+}
