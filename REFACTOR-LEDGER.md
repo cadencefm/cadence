@@ -361,6 +361,52 @@ Choices in the existing code that the rebuild has carried forward so far, each w
 | `cadence-sound::mixer::CompiledMixerTarget` | Whether a modulation of an output's gain replaces the fader or multiplies it is decided where modulation is compiled (the evaluator), and shows in `sound` as the `GainScale` target. The model's `multiplicative_mod` flag restated it for views | One statement of the rule beside the target | Step 4, with the evaluator |
 | Items opened to `pub` because their caller is now in another crate | `notation`: `nudge_quantized`, `nudge_log`, `format_choice_index`, `parse_choice_index`, `parse_midi_or_note`. `dsp`: `LIN_FLOOR_F32`. `music`: `NoteEvent::set_offset_clamped`. `sound`: the sampler parameter view's `read_normalized`, `format_param` and `nudge_param`, `FrameValue::interpolate`, `Rack::require_voice_patch_mut`, `RackPatch::demo_*`. `model`: `Project::resolve_conductor`, `signature_in`. `playback`: `ModLane::sampler` | Each is either part of a deliberate interface or private again | Reviewed as its owning crate is rebuilt (steps 2 to 4); none was opened to get round a check |
 
+## Smells and follow-ups reported
+
+Every smell or follow-up named in a report, one row each, so none lives only in a conversation. A row is added in the same commit as the work it was seen in, and its status changes when the thing is fixed or decided. Locations are as they were when reported; code in `crates/app`, `crates/gui` and the reference commit has not moved since.
+
+| Reported | Where | What | Status |
+|---|---|---|---|
+| 12-13 | `crates/app/src/controller/dispatch/app.rs:587-611` | `view`, `live` and `hardware` promise they cannot change the document, and each dispatches through `&mut App` | Open. Goes with the relay, when the session and workspace are rebuilt |
+| 12-13 | `crates/app/src/lib.rs:67`, `crates/app/src/controller/dispatch/mod.rs:2` | Flat re-exports and glob imports erase the module paths that carry ownership | Open. Same step |
+| 12-13 | `cadence-app`: `Document` (16 files), `OverlayStack` (13 files) | The largest shared-private scopes | Open. Same step |
+| 12-13 | `ARCHITECTURE.md:179`, `REFACTOR.md:11` | Cite `src/host/protocol/wire.rs`, which is now a directory | Open. The documents are rewritten against the built structure (see "Documents") |
+| 12-13 | `cadence-app`, about 581 `_ =>` arms | Catch-all arms where the rule is exhaustive matches | Open. Audited as each owner is rebuilt; the rebuilt crates have none over their own enums |
+| 12-13 | `src/main.rs:250-252` | `cadence ctl action --help` describes a type that no longer exists | Open. Host step |
+| 12-13 | `crates/app/src/controller/dispatch/score/globals.rs:110-112`, `crates/app/src/controller/editor/song_props.rs:378` | Tempo is written two ways: an edit from the wire and MIDI, a parameter from Song Properties | Open. Model part (f): one way to set what is a parameter |
+| 12-13 | `crates/formats/src/dto/take.rs:161` | Each recorded change in a take stores its status wording | Open. Formats step; wording is the workspace's |
+| 12-13 | `crates/app/src/controller/dispatch/playback/document.rs:721-735` | A gesture is recognised by matching a key against the undo head | Open. Decided (a gesture is one transaction); built with the session |
+| 12-14 | `crates/app/src/controller/dispatch/app.rs:3166-3191` | `with_authored_song` suspends and restores a preview by hand | Open. Decided (provisional changes are layers); built with the session |
+| 12-14 | `crates/core/src/take.rs:62-69` at the reference commit | A take has no entry for a provisional change, so a drag is recorded as separate edits | Open. Listed under "Still open"; decided with the take's rebuild |
+| 12-14 | `crates/gui/src/decks/mixer.rs:946`, `:1435`; `crates/gui/src/decks/pattern.rs:228`, `:2544` | Rectangles, proportions and insets as raw numbers | Open. Lens conversion to the layout engine |
+| 12-14 | `crates/model/src/material/types.rs:113,121` and `validate.rs:598` at `63c48647` | `with_name` trimmed and `named` did not; a blank node name was an error in one place and dropped in two | Fixed in `19a70f9f`: a node's name is a `NodeName` or nothing |
+| 12-14 | `crates/playback/src/capture.rs:23`, `crates/playback/src/device.rs:37,66,102,171` | Hand-written `from_u8` decoders | Open. Playback step |
+| 12-14 | `crates/playback/src/device.rs:110,180`, `crates/playback/src/capture.rs:32` | User-facing wording in the contract crate | Open. Playback step; row under "Kept as found" |
+| 12-14 | `crates/sound/src/rack/params.rs:1242-1280`, `crates/sound/src/mixer/effect_params.rs:271-330` at `dc1e073b` | Nudge steps chosen by matching on parameter names | Fixed in `89771e02`: a step is part of each parameter's specification |
+| 12-14 | `crates/eval/src/evaluate.rs:58-93` | Four free functions that only forward to `Evaluator` methods | Open. Step 4 |
+| 12-14 | `crates/eval/src/compile.rs:1115` | One unit clamp falls back to 1.0 where every other falls back to 0.0 | Open. Step 4; to be judged, not copied |
+| 12-14 | `crates/model/src/material/validate.rs:270-539` at `63c48647` | `signature_in` typed the graph with one arm per transform | Fixed in `19a70f9f`: one table and one walk |
+| 12-14 | `crates/model/src/material/types.rs` (`impl Project`, rack and device lookups) | Ten rack and device lookups on `Project` that belong to the mixer | Open. Model part (d): `Project` holds a `Mixer` |
+| 12-14 | `crates/playback/src/score.rs:235-239`, `:496` | The compiled score holds master, racks and ducks loose and rebuilds a list to validate them | Open. Playback step: it holds a `Mixer` |
+| 12-14 | `crates/model/src/params.rs` (`from_voice`, `as_voice`), `params/project.rs:122`, `material/mutate.rs` (`unreachable!`) | Four voice kinds flattened into `ParamRef`, with conversions and unreachable arms to undo it | Open. Model part (e) |
+| 12-14 | `crates/app/src/controls.rs:51-131` | `DuckField`: a parameter family with its own format, parse and nudge | Open. Waits on whether a duck's depth and recovery get an address (the owner's) |
+| 12-14 | `crates/audio-codec/src/sampler.rs:198-237` | The fine-tune range as a literal in five places | Open. Audio-codec step |
+| 12-14 | `crates/model/src/material/transform.rs`, `crates/model/src/measures.rs` | One measure under two names: the transform is Velocity, the lane's setting is Dynamics | Kept. One specification now (`measures::DYNAMICS`); the two labels are what the editor shows, so renaming either is the owner's |
+| 12-14 | `crates/model/src/material/validate.rs:279` | Every project-wide check in one function, local and cross-owner together | Open. Model part (d); the local ones are rebuilt in `Nodes` and `Arrangement` |
+| 12-14 | `crates/model/src/material/sheets.rs:103`, `:180` | `BlockKind` and `PlayedKind`: two more shapes of an item | Open. Model part (g); row under "Implemented more than once" |
+| 12-14 | `crates/model/src/material/mutate.rs:825` | Putting a placement removed its identity from the song's lanes only | Settled in `d7bad197`: an identity on two sheets is refused when a draft finishes, and moving an item is a removal and a put in one draft |
+| 12-14 | `crates/model/src/material/types.rs:37-38` | The project holds a root and a scale loose beside `Key` | Open. Model part (d) |
+| 12-14 | `crates/music/src/pitch.rs:8`, `:121` | The music functions take a root and a scale as a loose pair | Open. With the evaluator; row under "Implemented more than once" |
+| 12-14 | `crates/music/src/time.rs:163`, `crates/music/src/event.rs:681` | A time signature and a note's pitch are checked after they are made | Open. `music`'s own pass; rows under "Kept as found" |
+| 12-14 | `crates/sound/src/mixer/automation.rs:98` | `ValueMode` is defined with the mixer's automation and used by the model's curves | Open. Playback step; row under "Kept as found" |
+| 12-13, by the previous agent | `crates/app/src/controller/dispatch/rack.rs:647-653`, `crates/app/src/controller/editor/rack.rs:2709-2716` | Re-patching a cable clones a zone's modules and cables and replaces the whole graph | Open. `RackZone::replace_graph` is still the only way (`crates/sound/src/rack/types.rs:1020`); a checked single-cable change belongs with the zone's operations |
+| 12-13, by the previous agent | `crates/app/src/view/instrument/patchbay.rs:49` | A "No zones" placeholder for a state a patch can no longer be in | Open. Workspace step |
+| 12-13, by the previous agent | `crates/app/src/controller/dispatch/mixer.rs:377-381`, `:525-529` | Modulator and link limits checked in the app as well as by the edit | Owner fixed in `63c48647` (one statement in `crates/sound/src/mixer/mod.rs:47-48`, checked by the strip); the app's copies go with the app |
+| 12-13, by the previous agent | `crates/core/src/score.rs:131`, `crates/engine/src/audio/scheduler.rs:329`, `crates/engine/src/audio/engine.rs:1062` at the reference commit | `ScoreEvent` has public unchecked `offset` and `gate`, so the engine guards against them | Open. Playback and engine steps |
+| 12-13, by the previous agent | `crates/app/src/controller/editor/editing.rs:104-111`, `crates/app/src/view/arrange.rs:1052`, `crates/app/src/view/orbit.rs:126` | `VoiceProperties` and `SoundingNote.offset` are raw numbers clamped where they are shown | Open. Workspace step |
+| 12-13, by the previous agent | `tests/audio_invariants.rs:437` | A Unix-only path used to test that an absolute path is refused | Open. Tests are rebuilt last |
+| 12-13, by the previous agent | `tools/audition/score.rs:96-111`, `examples/{demo,glass-cathedral,iron-circuit}/build.rs` | Note builders duplicated across the example builders | Open. Examples step |
+
 ## Verification
 
 - **Sound.** Offline renders are byte-deterministic (checked on nine example projects), so identical hashes prove unchanged audio.
