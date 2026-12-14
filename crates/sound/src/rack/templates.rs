@@ -2,18 +2,21 @@
 //! `default_kit`, `blank_modular`) and canonical modular Rack builders (`acid_303`,
 //! and self-contained demo voices).
 
-use crate::dsp::env::EnvMode;
-use crate::params::ZoneParam;
 use crate::rack::modules::{
     EnvModule, FilterModule, LfoModule, ModuleKind, NoiseModule, OutModule, SamplerModule,
     VcaModule, VcoModule,
 };
 use crate::rack::params::ModuleParam;
 use crate::rack::types::{
-    FilterMode, InPort, LfoShape, NoiseColor, PanelPin, PatchCable, PitchTracking, RackModule,
-    RackPatch, RackPatchSpec, RackTemplate, RackZone, RackZoneSpec, TriggerMode, VoiceMode,
-    VoiceSettings, Waveform,
+    InPort, LfoShape, PanelPin, PatchCable, PitchTracking, RackModule, RackPatch, RackPatchSpec,
+    RackTemplate, RackZone, RackZoneSpec, VoiceMode, VoiceSettings,
 };
+use crate::rack::ZoneParam;
+use cadence_dsp::env::EnvMode;
+use cadence_dsp::env::TriggerMode;
+use cadence_dsp::filter::FilterMode;
+use cadence_dsp::noise::NoiseColor;
+use cadence_dsp::osc::Waveform;
 
 fn build_zone(spec: RackZoneSpec) -> RackZone {
     RackZone::from_spec(spec).expect("built-in template zone must be valid")
@@ -478,7 +481,7 @@ impl RackPatch {
     }
 
     /// Self-contained dual-VCO mono lead Rack used by `Project::demo()`.
-    pub(crate) fn demo_lead() -> Self {
+    pub fn demo_lead() -> Self {
         let zone = build_zone(RackZoneSpec {
             name: "Lead".into(),
             voice: VoiceSettings::default()
@@ -614,7 +617,7 @@ impl RackPatch {
     }
 
     /// Self-contained warm mono bass Rack used by `Project::demo()`.
-    pub(crate) fn demo_bass() -> Self {
+    pub fn demo_bass() -> Self {
         let zone = build_zone(RackZoneSpec {
             name: "Bass".into(),
             voice: VoiceSettings::default()
@@ -697,7 +700,7 @@ impl RackPatch {
 
     /// Self-contained modular analog kick Rack (Sine VCO + HoldDecay pitch sweep + parallel
     /// post-filter transient click Noise branch) used by `Project::demo()`.
-    pub(crate) fn demo_kick() -> Self {
+    pub fn demo_kick() -> Self {
         let zone = build_zone(RackZoneSpec {
             name: "Kick".into(),
             root_midi: 33,

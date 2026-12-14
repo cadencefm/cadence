@@ -2,14 +2,13 @@
 //! parallel sends, sidechain ducks, and compiled mixer automation targets.
 
 use super::validate::validate_name;
-use super::{
-    channel_gain_to_norm, norm_to_channel_gain, EffectDevice, EffectParam, MAX_CHANNEL_GAIN,
-    MAX_SENDS,
-};
-use crate::filter_patterns::FilterGrooveCatalog;
-use crate::params::{InstrumentParam, ValueMode};
+use super::{EffectDevice, EffectParam, MAX_SENDS};
+use crate::control::InstrumentParam;
 use crate::rack::{EnvModule, LfoModule, ModuleKind, ModuleKindTag, ModuleParam, RackPatch};
 use anyhow::{bail, ensure, Context, Result};
+use cadence_dsp::gain::channel_gain_to_norm;
+use cadence_dsp::gain::norm_to_channel_gain;
+use cadence_dsp::gain::MAX_CHANNEL_GAIN;
 use std::collections::HashSet;
 use std::fmt;
 
@@ -811,7 +810,7 @@ impl Rack {
     }
 
     /// Remove any [`RackModLink`] whose source modulator or destination effect/send no longer exists.
-    /// Returns the removed link IDs so callers can prune dependent [`crate::params::ParamRef`] refs.
+    /// Returns the removed link IDs so callers can prune dependent parameter references.
     pub fn prune_mod_links(&mut self) -> Vec<u16> {
         let mut removed = Vec::new();
         self.mod_links.retain(|link| {
@@ -867,7 +866,7 @@ impl Rack {
     }
 
     /// Borrow the label and patch together for voice-only edits and diagnostics.
-    pub(crate) fn require_voice_patch_mut(&mut self) -> Result<(&str, &mut RackPatch)> {
+    pub fn require_voice_patch_mut(&mut self) -> Result<(&str, &mut RackPatch)> {
         let role = self.role();
         let RackKind::Voice(voice) = &mut self.kind else {
             bail!("Rack '{}' ({}) has no voice patch", self.name, role.label());
@@ -1087,30 +1086,6 @@ pub enum MixerParamTarget {
     },
 }
 
-impl From<MixerParamTarget> for crate::params::ParamRef {
-    #[inline]
-    fn from(target: MixerParamTarget) -> Self {
-        match target {
-            MixerParamTarget::Out { rack, param } => Self::Out { rack, param },
-            MixerParamTarget::Send { rack, target } => Self::Send { rack, target },
-            MixerParamTarget::Device { device_id, param } => Self::Effect {
-                device: device_id,
-                param,
-            },
-            MixerParamTarget::RackMod {
-                rack,
-                modulator,
-                param,
-            } => Self::RackMod {
-                rack,
-                modulator,
-                param,
-            },
-            MixerParamTarget::RackModLink { rack, link } => Self::RackModLink { rack, link },
-        }
-    }
-}
-
 impl MixerParamTarget {
     pub fn label(self) -> String {
         match self {
@@ -1125,21 +1100,16 @@ impl MixerParamTarget {
             Self::RackModLink { rack, link } => format!("{rack} mod-link:{link} depth"),
         }
     }
-
-    pub fn format_normalized(self, value: f32, grooves: &FilterGrooveCatalog) -> String {
-        crate::params::ParamSpec::from_address(crate::params::ParamRef::from(self), None, None)
-            .format_normalized(value, 0, grooves)
-    }
 }
 
-/// Compiled-only automation target in a flat [`crate::score::ScoreWindow`] router.
+/// Compiled-only automation target in a compiled score's router.
 /// Keeps internal multiplicative `OutGainScale` envelopes out of the public
 /// serializable [`MixerParamTarget`] address space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CompiledMixerTarget {
     Param(MixerParamTarget),
     /// Internal multiplicative level-shape envelope (`0.0..=1.0`) driven by a direct
-    /// modulation (or live ride) of `ParamRef::Out { param: OutParam::Gain, .. }`.
+    /// modulation (or live ride) of a rack's output gain.
     OutGainScale {
         rack: RackRef,
     },
@@ -1166,20 +1136,6 @@ impl CompiledMixerTarget {
             Self::OutGainScale { rack } => format!("{rack} Level Shape"),
         }
     }
-
-    pub fn format_normalized(self, value: f32, grooves: &FilterGrooveCatalog) -> String {
-        match self {
-            Self::Param(target) => target.format_normalized(value, grooves),
-            Self::OutGainScale { .. } => {
-                let sanitized = if value.is_finite() {
-                    value.clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                format!("{:.0}%", sanitized * 100.0)
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1193,4 +1149,22 @@ pub struct MixerAutomation {
     pub target: CompiledMixerTarget,
     pub mode: ValueMode,
     pub points: Vec<MixerBreakpoint>,
+}
+
+crate::define_choice_enum! {
+    /// Interpolation mode for `Values` nodes and compiled automation/modulation lanes:
+    /// `Hold` latches each breakpoint until the next; `Ramp` interpolates linearly in
+    /// normalized space across audio control blocks.
+    #[derive(Default)]
+    pub enum ValueMode {
+        #[default]
+        Hold => ("hold", "HOLD"),
+        Ramp => ("ramp", "RAMP"),
+    }
+}
+
+impl ValueMode {
+    pub fn toggle(self) -> Self {
+        self.cycle(1)
+    }
 }

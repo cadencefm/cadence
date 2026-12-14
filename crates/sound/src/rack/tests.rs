@@ -1,5 +1,12 @@
 use super::*;
-use crate::params::InstrumentParam;
+use crate::choice::ChoiceEnum;
+use crate::control::InstrumentParam;
+use cadence_dsp::env::TriggerMode;
+use cadence_dsp::filter::FilterMode;
+use cadence_dsp::noise::NoiseColor;
+use cadence_dsp::osc::Waveform;
+use cadence_dsp::resonator::ResonatorMode;
+use cadence_dsp::sampler_voice::SampleLoopMode;
 
 #[test]
 fn shared_enums_roundtrip_slug_label_and_parse_aliases() {
@@ -414,19 +421,19 @@ fn module_sample_key_is_collision_free_and_multisample_auto_splits_roots() {
         (
             "Strings C3".into(),
             "strings_c3.wav".into(),
-            crate::sampler::SampleMetadata::default(),
+            crate::sample::SampleMetadata::default(),
             48_000,
         ),
         (
             "Strings C4".into(),
             "strings_c4.wav".into(),
-            crate::sampler::SampleMetadata::default(),
+            crate::sample::SampleMetadata::default(),
             48_000,
         ),
         (
             "Strings C5".into(),
             "strings_c5.wav".into(),
-            crate::sampler::SampleMetadata::default(),
+            crate::sample::SampleMetadata::default(),
             48_000,
         ),
     ];

@@ -150,37 +150,6 @@ impl ScoreEvent {
     }
 }
 
-/// A sampler marker may follow a normalized source, an absolute section pin,
-/// or the module's authored window. Only the trigger knows the decoded bounds.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub enum FrameValue {
-    #[default]
-    Written,
-    Native(usize),
-    Normalized(f32),
-}
-
-/// All four markers are sampled before moving either edge of a region.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct FrameControls {
-    pub sample_start: FrameValue,
-    pub sample_end: FrameValue,
-    pub loop_start: FrameValue,
-    pub loop_end: FrameValue,
-}
-
-impl FrameControls {
-    pub fn get(&self, param: ModuleParam) -> FrameValue {
-        match param {
-            ModuleParam::SampleStart => self.sample_start,
-            ModuleParam::SampleEnd => self.sample_end,
-            ModuleParam::LoopStart => self.loop_start,
-            ModuleParam::LoopEnd => self.loop_end,
-            _ => FrameValue::Written,
-        }
-    }
-}
-
 impl FromIterator<(ModuleParam, FrameValue)> for FrameControls {
     fn from_iter<I: IntoIterator<Item = (ModuleParam, FrameValue)>>(iter: I) -> Self {
         let mut frames = Self::default();

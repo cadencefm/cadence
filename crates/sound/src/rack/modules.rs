@@ -1,18 +1,25 @@
 //! The 11 orthogonal Eurorack modules (`Vco`, `Sampler`, `Noise`, `Env`, `Lfo`,
 //! `Filter`, `Vca`, `Drive`, `LoFi`, `Resonator`, `Out`), port compatibility, and cable attenuverter SPOTs.
 
-use crate::dsp::env::{EnvMode, ModularEnvParams};
-use crate::mixer::{DriveMode, DrivePatch};
+use crate::choice::ChoiceEnum;
 use crate::rack::params::{ModuleParam, LFO_DIVISIONS};
-use crate::rack::types::{
-    FilterMode, InPort, LfoShape, NoiseColor, PitchTracking, ResonatorMode, TriggerMode, Unit,
-    Waveform,
-};
-use crate::sampler::{
-    normalize_slices, parse_filename_midi, ParamDescriptor, SampleData, SampleLoopMode,
-    SampleMetadata, SampleSlice, MAX_SAMPLE_SLICES,
-};
+use crate::rack::types::{InPort, LfoShape, PitchTracking, Unit};
+use crate::sample::normalize_slices;
+use crate::sample::parse_filename_midi;
+use crate::sample::SampleData;
+use crate::sample::SampleMetadata;
+use crate::sample::SampleSlice;
+use crate::units::ParamDescriptor;
 use anyhow::{bail, ensure, Context, Result};
+use cadence_dsp::env::TriggerMode;
+use cadence_dsp::env::{EnvMode, ModularEnvParams};
+use cadence_dsp::filter::FilterMode;
+use cadence_dsp::noise::NoiseColor;
+use cadence_dsp::osc::Waveform;
+use cadence_dsp::resonator::ResonatorMode;
+use cadence_dsp::sampler_voice::SampleLoopMode;
+use cadence_dsp::saturate::{DriveMode, DrivePatch};
+use cadence_dsp::slice::MAX_SAMPLE_SLICES;
 
 crate::define_choice_enum! {
     /// Discriminant tag for the 11 modular Eurorack [`ModuleKind`] variants.
@@ -331,10 +338,10 @@ impl SamplerParams {
         m.params()
     }
 
-    /// Playback window and loop configuration for [`crate::dsp::SamplerCursor`].
+    /// Playback window and loop configuration for [`cadence_dsp::sampler_voice::SamplerCursor`].
     #[inline]
-    pub const fn region(self) -> crate::dsp::SamplerRegion {
-        crate::dsp::SamplerRegion {
+    pub const fn region(self) -> cadence_dsp::sampler_voice::SamplerRegion {
+        cadence_dsp::sampler_voice::SamplerRegion {
             sample_start: self.sample_start,
             sample_end: self.sample_end,
             loop_mode: self.loop_mode,
@@ -467,8 +474,7 @@ impl SamplerParams {
     /// Apply simultaneous marker changes to a decoded sample. A native pin
     /// never travels through a normalized float. Unassigned modules keep their
     /// original window, including the zero end-of-sample sentinel.
-    pub fn apply_frame_controls(&mut self, controls: crate::score::FrameControls, frames: usize) {
-        use crate::score::FrameValue;
+    pub fn apply_frame_controls(&mut self, controls: FrameControls, frames: usize) {
         if frames == 0 {
             return;
         }
@@ -668,16 +674,16 @@ impl SamplerModule {
     pub fn visible_markers(
         &self,
         frames: usize,
-    ) -> impl Iterator<Item = crate::dsp::SliceMarker<'_>> + Clone {
+    ) -> impl Iterator<Item = crate::sample::SliceMarker<'_>> + Clone {
         let (start, end) = self.crop_bounds(frames);
-        crate::dsp::slice_markers(&self.slices, start, end)
+        crate::sample::slice_markers(&self.slices, start, end)
     }
 
     /// The kit picker and the resulting notes and pads share this exact cue list.
     pub fn kit_markers(
         &self,
         frames: usize,
-    ) -> Result<impl Iterator<Item = crate::dsp::SliceMarker<'_>> + Clone> {
+    ) -> Result<impl Iterator<Item = crate::sample::SliceMarker<'_>> + Clone> {
         let mut markers = self
             .visible_markers(frames)
             .take(super::MAX_ZONES)
@@ -816,7 +822,7 @@ impl SamplerModule {
         let fallback = parse_filename_midi(&sample.name)
             .or_else(|| parse_filename_midi(&path_label))
             .unwrap_or(60);
-        self.apply_metadata(path_label, &sample.meta, sample.frames, fallback);
+        self.apply_metadata(path_label, &sample.meta, sample.audio.frames(), fallback);
     }
 }
 
@@ -920,8 +926,8 @@ impl LfoModule {
     pub fn effective_hz(&self, bpm: f64) -> f64 {
         if self.sync {
             let safe_bpm = bpm.clamp(
-                crate::dsp::math::MIN_TEMPO_BPM,
-                crate::dsp::math::MAX_TEMPO_BPM,
+                cadence_dsp::math::MIN_TEMPO_BPM,
+                cadence_dsp::math::MAX_TEMPO_BPM,
             );
             (safe_bpm / 15.0) / f64::from(self.division_steps.max(0.25))
         } else {
@@ -933,12 +939,12 @@ impl LfoModule {
     /// Returns `[-1.0, 1.0]` when `bipolar == true` or `[0.0, 1.0]` when `bipolar == false`.
     #[inline]
     pub fn eval_sample(&self, phase: f64, hold: f64) -> f64 {
-        let p = crate::dsp::phase_wrap(phase);
+        let p = cadence_dsp::osc::phase_wrap(phase);
         let bipolar = match self.shape {
-            LfoShape::Sine => crate::dsp::ideal_waveform_f64(Waveform::Sine, p, 0.5),
-            LfoShape::Triangle => crate::dsp::ideal_waveform_f64(Waveform::Triangle, p, 0.5),
-            LfoShape::Saw => crate::dsp::ideal_waveform_f64(Waveform::Saw, p, 0.5),
-            LfoShape::Square => crate::dsp::ideal_waveform_f64(Waveform::Pulse, p, 0.5),
+            LfoShape::Sine => cadence_dsp::osc::ideal_waveform_f64(Waveform::Sine, p, 0.5),
+            LfoShape::Triangle => cadence_dsp::osc::ideal_waveform_f64(Waveform::Triangle, p, 0.5),
+            LfoShape::Saw => cadence_dsp::osc::ideal_waveform_f64(Waveform::Saw, p, 0.5),
+            LfoShape::Square => cadence_dsp::osc::ideal_waveform_f64(Waveform::Pulse, p, 0.5),
             LfoShape::SampleHold => hold.clamp(-1.0, 1.0),
         };
         if self.bipolar {
@@ -958,28 +964,28 @@ impl LfoModule {
             0.0
         };
         let phase = if self.sync {
-            crate::dsp::phase_wrap(safe_steps / f64::from(self.division_steps.max(0.25)))
+            cadence_dsp::osc::phase_wrap(safe_steps / f64::from(self.division_steps.max(0.25)))
         } else {
             let safe_bpm = bpm.clamp(
-                crate::dsp::math::MIN_TEMPO_BPM,
-                crate::dsp::math::MAX_TEMPO_BPM,
+                cadence_dsp::math::MIN_TEMPO_BPM,
+                cadence_dsp::math::MAX_TEMPO_BPM,
             );
             let seconds = safe_steps * (15.0 / safe_bpm);
-            crate::dsp::phase_wrap(seconds * f64::from(self.rate_hz))
+            cadence_dsp::osc::phase_wrap(seconds * f64::from(self.rate_hz))
         };
         let hold = if self.shape == LfoShape::SampleHold {
             let cycle = if self.sync {
                 (safe_steps / f64::from(self.division_steps.max(0.25))).floor() as u32
             } else {
                 let safe_bpm = bpm.clamp(
-                    crate::dsp::math::MIN_TEMPO_BPM,
-                    crate::dsp::math::MAX_TEMPO_BPM,
+                    cadence_dsp::math::MIN_TEMPO_BPM,
+                    cadence_dsp::math::MAX_TEMPO_BPM,
                 );
                 ((safe_steps * (15.0 / safe_bpm)) * f64::from(self.rate_hz)).floor() as u32
             };
-            let mut rng = crate::dsp::XorShift32::new(
+            let mut rng = cadence_dsp::noise::XorShift32::new(
                 cycle
-                    .wrapping_mul(crate::dsp::SECONDARY_WEYL_SALT_32)
+                    .wrapping_mul(cadence_dsp::noise::SECONDARY_WEYL_SALT_32)
                     .wrapping_add(0xa511_e9b3),
             );
             rng.next_bipolar_f64()
@@ -1039,7 +1045,7 @@ impl Default for VcaModule {
 }
 
 /// Multi-mode waveshaper (`Tape`, `HardClip`, `Fold`) with bipolar asymmetry, tone LPF,
-/// output trim, and dry/wet mix, backed directly by `crate::dsp::saturate`.
+/// output trim, and dry/wet mix, backed directly by `cadence_dsp::saturate`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DriveModule {
     pub mode: DriveMode,
@@ -1655,8 +1661,8 @@ pub fn format_compact_cable_amount(
     amount: f32,
 ) -> String {
     match cable_amount_unit(target_kind, to_port) {
-        Unit::Semitones => crate::params::format_compact_semitones(amount),
-        Unit::Octaves => crate::params::format_compact_octaves(amount),
+        Unit::Semitones => crate::units::format_compact_semitones(amount),
+        Unit::Octaves => crate::units::format_compact_octaves(amount),
         Unit::Percent => format!("{:+.0}%", amount * 100.0),
         _ => format!("{amount:+.2}"),
     }
@@ -1704,7 +1710,7 @@ pub fn nudge_cable_amount(
     } else {
         domain.default
     };
-    let next = crate::params::nudge_quantized(current, dir, scale, fine, large, coarse);
+    let next = crate::units::nudge_quantized(current, dir, scale, fine, large, coarse);
     let clamped = next.clamp(-domain.limit, domain.limit);
     if clamped.abs() < 1e-6 {
         0.0
@@ -1716,7 +1722,7 @@ pub fn nudge_cable_amount(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::params::ChoiceEnum;
+    use crate::choice::ChoiceEnum;
 
     fn assert_choice_contract<T: ChoiceEnum + std::fmt::Debug>() {
         let n = T::ALL.len();
@@ -1788,11 +1794,11 @@ mod tests {
             sample_start: 64,
             sample_end: 128,
             slices: vec![
-                crate::sampler::SampleSlice {
+                crate::sample::SampleSlice {
                     frame: 0,
                     label: None,
                 },
-                crate::sampler::SampleSlice {
+                crate::sample::SampleSlice {
                     frame: 128,
                     label: None,
                 },
@@ -1812,7 +1818,6 @@ mod tests {
 
     #[test]
     fn sampler_frame_pins_resolve_pairs_once_against_the_decoded_sample() {
-        use crate::score::{FrameControls, FrameValue};
         let mut params = SamplerParams {
             sample_start: 100,
             sample_end: 800,
@@ -1923,5 +1928,36 @@ mod tests {
         assert_eq!(module.coarse_semitones, 7);
         assert_eq!(module.sample_start, 1000);
         assert_eq!(module.read_native(ModuleParam::CoarseTune), Some(7.0));
+    }
+}
+
+/// A sampler marker may follow a normalized source, an absolute section pin,
+/// or the module's authored window. Only the trigger knows the decoded bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum FrameValue {
+    #[default]
+    Written,
+    Native(usize),
+    Normalized(f32),
+}
+
+/// All four markers are sampled before moving either edge of a region.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameControls {
+    pub sample_start: FrameValue,
+    pub sample_end: FrameValue,
+    pub loop_start: FrameValue,
+    pub loop_end: FrameValue,
+}
+
+impl FrameControls {
+    pub fn get(&self, param: ModuleParam) -> FrameValue {
+        match param {
+            ModuleParam::SampleStart => self.sample_start,
+            ModuleParam::SampleEnd => self.sample_end,
+            ModuleParam::LoopStart => self.loop_start,
+            ModuleParam::LoopEnd => self.loop_end,
+            _ => FrameValue::Written,
+        }
     }
 }

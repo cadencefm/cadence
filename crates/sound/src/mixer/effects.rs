@@ -2,25 +2,30 @@
 
 use super::validate::validate_name;
 use super::{EffectParam, EffectParamDescriptor};
+use crate::choice::ChoiceEnum;
 use crate::filter_patterns::{FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
-use crate::rack::FilterMode;
 use anyhow::{ensure, Context, Result};
+use cadence_dsp::biquad::EqPatch;
+use cadence_dsp::chorus::ChorusPatch;
+use cadence_dsp::delay::DelayMode;
+use cadence_dsp::delay::DelayPatch;
+use cadence_dsp::dynamics::CompressorPatch;
+use cadence_dsp::dynamics::LimiterPatch;
+use cadence_dsp::filter::FilterMode;
+use cadence_dsp::filter::FilterPatch;
+use cadence_dsp::reverb::ReverbPatch;
+use cadence_dsp::saturate::DriveMode;
+use cadence_dsp::saturate::DrivePatch;
 
-crate::define_choice_enum! {
-    /// Stereo routing topology for [`DelayPatch`] and [`crate::dsp::Delay`].
-    #[derive(Default)]
-    pub enum DelayMode [array] {
-        #[default]
+crate::describe_choice! {
+    cadence_dsp::delay::DelayMode {
         PingPong => ("ping_pong", "Ping-Pong", ["0", "pingpong", "pp", "ping"]),
         Stereo => ("stereo", "Stereo", ["1", "dual", "st"]),
     }
 }
 
-crate::define_choice_enum! {
-    /// Waveshaper circuit mode for [`DrivePatch`] and [`crate::dsp::Drive`].
-    #[derive(Default)]
-    pub enum DriveMode [array] {
-        #[default]
+crate::describe_choice! {
+    cadence_dsp::saturate::DriveMode {
         Tape => ("tape", "Tape", ["0", "tube", "warm", "soft", "analog"]),
         HardClip => ("hard_clip", "Hard Clip", ["1", "hardclip", "hard", "clip", "dist", "diode", "fuzz"]),
         Fold => ("fold", "Fold", ["2", "wavefold", "wave_fold", "west", "west_coast"]),
@@ -77,7 +82,7 @@ impl EffectKindTag {
             Self::Eq => EffectKind::Eq(EqPatch::default()),
             Self::Chorus => EffectKind::Chorus(ChorusPatch::default()),
             Self::Drive => EffectKind::Drive(DrivePatch::default()),
-            Self::Filter => EffectKind::Filter(FilterPatch::default()),
+            Self::Filter => EffectKind::Filter(FilterEffect::default()),
             Self::Compressor => EffectKind::Compressor(CompressorPatch::default()),
             Self::Limiter => EffectKind::Limiter(LimiterPatch::default()),
         }
@@ -139,30 +144,50 @@ fn validate_patch_params(kind: &str, entries: &[(EffectParam, f32)]) -> Result<(
     Ok(())
 }
 
+/// What the parameter tables ask of an effect's settings: whether every value
+/// is in range, and each value by the parameter that names it.
+pub trait EffectPatch {
+    fn validate(&self) -> Result<()>;
+    fn native_value(&self, param: EffectParam) -> Option<f32>;
+    fn write_native(&mut self, param: EffectParam, value: f32);
+}
+
+/// A filter effect as authored: the kernel's settings, and where its rhythmic
+/// envelope comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FilterEffect {
+    pub patch: FilterPatch,
+    /// Groove in the external bank (`0..=127`), used when `env_node_id` is `None`.
+    pub env_pattern: u8,
+    /// A project node (`Notes`, `Rhythm`, `Euclidean`, normalized `Values`, or a
+    /// transform of one) that drives the envelope directly from authored material.
+    pub env_node_id: Option<u64>,
+}
+
 /// Generate `validate`, `native_value`, and `write_native` for an effect patch struct
 /// from a single authoritative parameter-to-field table.
 macro_rules! impl_effect_patch {
     ($patch:ident, $label:literal, {
-        $( $kind:ident $param:ident => $field:ident $( : $ty:ty )? ),+ $(,)?
+        $( $kind:ident $param:ident => $($field:ident).+ $( : $ty:ty )? ),+ $(,)?
     }) => {
-        impl $patch {
-            pub fn validate(&self) -> Result<()> {
+        impl EffectPatch for $patch {
+            fn validate(&self) -> Result<()> {
                 validate_patch_params(
                     $label,
-                    &[ $( (EffectParam::$param, impl_effect_patch!(@read $kind, self.$field)) ),+ ],
+                    &[ $( (EffectParam::$param, impl_effect_patch!(@read $kind, self.$($field).+)) ),+ ],
                 )
             }
 
-            pub(super) fn native_value(&self, param: EffectParam) -> Option<f32> {
+            fn native_value(&self, param: EffectParam) -> Option<f32> {
                 match param {
-                    $( EffectParam::$param => Some(impl_effect_patch!(@read $kind, self.$field)), )+
+                    $( EffectParam::$param => Some(impl_effect_patch!(@read $kind, self.$($field).+)), )+
                     _ => None,
                 }
             }
 
-            pub(super) fn write_native(&mut self, param: EffectParam, value: f32) {
+            fn write_native(&mut self, param: EffectParam, value: f32) {
                 match param {
-                    $( EffectParam::$param => impl_effect_patch!(@write $kind, self.$field, value $(, $ty)?), )+
+                    $( EffectParam::$param => impl_effect_patch!(@write $kind, self.$($field).+, value $(, $ty)?), )+
                     _ => {}
                 }
             }
@@ -224,15 +249,15 @@ impl_effect_patch!(ReverbPatch, "Reverb", {
     f32 Width    => width,
 });
 
-impl_effect_patch!(FilterPatch, "Filter", {
-    choice    FilterMode => mode: FilterMode,
-    f32       Cutoff     => cutoff_hz,
-    f32       Resonance  => resonance,
-    f32       Drive      => drive,
+impl_effect_patch!(FilterEffect, "Filter", {
+    choice    FilterMode => patch.mode: FilterMode,
+    f32       Cutoff     => patch.cutoff_hz,
+    f32       Resonance  => patch.resonance,
+    f32       Drive      => patch.drive,
     groove_u8 EnvPattern => env_pattern,
-    f32       EnvAmount  => env_amount,
-    f32       EnvDecay   => env_decay_ms,
-    f32       Mix        => mix,
+    f32       EnvAmount  => patch.env_amount,
+    f32       EnvDecay   => patch.env_decay_ms,
+    f32       Mix        => patch.mix,
 });
 
 impl_effect_patch!(CompressorPatch, "Compressor", {
@@ -258,7 +283,7 @@ pub enum EffectKind {
     Eq(EqPatch),
     Chorus(ChorusPatch),
     Drive(DrivePatch),
-    Filter(FilterPatch),
+    Filter(FilterEffect),
     Compressor(CompressorPatch),
     Limiter(LimiterPatch),
 }
@@ -344,7 +369,7 @@ impl EffectDevice {
     pub fn latency_frames(&self, sample_rate: u32) -> u32 {
         match self.kind {
             EffectKind::Limiter(_) => {
-                crate::dsp::dynamics::limiter_lookahead_frames(f64::from(sample_rate)) as u32
+                cadence_dsp::dynamics::limiter_lookahead_frames(f64::from(sample_rate)) as u32
             }
             _ => 0,
         }

@@ -1,13 +1,18 @@
 //! Core Modular Rack domain types, shared enums, zone/module/cable containers,
 //! sample-bank key derivation, and unified parameter access.
 
-use crate::params::{InstrumentParam, RackParam, ZoneParam};
+use crate::control::InstrumentParam;
 use crate::rack::modules::{
     cable_amount_range, format_cable_amount, nudge_cable_amount, parse_cable_amount, ModuleKind,
     ModuleKindTag, SamplerModule,
 };
 use crate::rack::params::ModuleParam;
-use crate::sampler::{parse_filename_midi, ParamDescriptor, SampleData, SampleMetadata};
+use crate::rack::RackParam;
+use crate::rack::ZoneParam;
+use crate::sample::parse_filename_midi;
+use crate::sample::SampleData;
+use crate::sample::SampleMetadata;
+use crate::units::ParamDescriptor;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
 
@@ -118,21 +123,17 @@ pub const fn module_sample_key(rack_id: u64, zone_id: u16, module_id: u16) -> Mo
     }
 }
 
-crate::define_choice_enum! {
-    #[derive(Default)]
-    pub enum Waveform {
+crate::describe_choice! {
+    cadence_dsp::osc::Waveform {
         Sine => ("sine", "Sine", ["0", "sin"]),
         Triangle => ("triangle", "Triangle", ["1", "tri"]),
-        #[default]
         Saw => ("saw", "Saw", ["2", "sawtooth"]),
         Pulse => ("pulse", "Pulse", ["3", "square", "sqr"]),
     }
 }
 
-crate::define_choice_enum! {
-    #[derive(Default)]
-    pub enum FilterMode {
-        #[default]
+crate::describe_choice! {
+    cadence_dsp::filter::FilterMode {
         LowPass => ("low_pass", "Low-pass", ["0", "lp", "lp12", "lp_12", "lowpass", "low_pass_12", "lowpass12"]),
         BandPass => ("band_pass", "Band-pass", ["1", "bp", "bandpass"]),
         HighPass => ("high_pass", "High-pass", ["2", "hp", "highpass"]),
@@ -141,11 +142,8 @@ crate::define_choice_enum! {
     }
 }
 
-crate::define_choice_enum! {
-    /// Physical modal resonator geometry for [`crate::rack::ResonatorModule`].
-    #[derive(Default)]
-    pub enum ResonatorMode {
-        #[default]
+crate::describe_choice! {
+    cadence_dsp::resonator::ResonatorMode {
         String => ("string", "String", ["0", "str", "pluck", "wire"]),
         Bar => ("bar", "Bar", ["1", "marimba", "beam", "chime", "vibe"]),
         Membrane => ("membrane", "Membrane", ["2", "mem", "drum", "head", "skin"]),
@@ -183,19 +181,15 @@ crate::define_choice_enum! {
     }
 }
 
-crate::define_choice_enum! {
-    #[derive(Default)]
-    pub enum TriggerMode {
-        #[default]
+crate::describe_choice! {
+    cadence_dsp::env::TriggerMode {
         Gate => ("gate", "Gate", ["0", "adsr"]),
         OneShot => ("one_shot", "One-shot", ["1", "oneshot", "perc", "trigger"]),
     }
 }
 
-crate::define_choice_enum! {
-    #[derive(Default)]
-    pub enum NoiseColor {
-        #[default]
+crate::describe_choice! {
+    cadence_dsp::noise::NoiseColor {
         White => ("white", "White", ["0", "w"]),
         Pink => ("pink", "Pink", ["1", "p"]),
     }
@@ -510,7 +504,7 @@ impl RackModule {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(self.id > 0, "Module ID must be nonzero");
-        crate::params::validate_entity_name(&self.name, 32, "Module")?;
+        crate::units::validate_entity_name(&self.name, 32, "Module")?;
         ensure!(
             !(self.bypassed && !self.kind.tag().is_bypassable()),
             "Mandatory Out module '{}' (#{}) cannot be bypassed",
@@ -718,7 +712,7 @@ impl RackZone {
 
     /// Blank full-range sample zone (`[Sampler -> Out]`, `0..=127`, root `C4`).
     pub fn blank_sample(id: u16, name: impl Into<String>) -> Self {
-        let cleaned = crate::sampler::sanitize_printable_label(&name.into(), Self::MAX_NAME_CHARS);
+        let cleaned = crate::sample::sanitize_printable_label(&name.into(), Self::MAX_NAME_CHARS);
         let name = if cleaned.is_empty() {
             "Zone".into()
         } else {
@@ -863,7 +857,13 @@ impl RackZone {
         let fallback = parse_filename_midi(&sample.name)
             .or_else(|| parse_filename_midi(&path_label))
             .unwrap_or(self.root_midi);
-        self.apply_sample_metadata(module_id, path_label, &sample.meta, sample.frames, fallback)
+        self.apply_sample_metadata(
+            module_id,
+            path_label,
+            &sample.meta,
+            sample.audio.frames(),
+            fallback,
+        )
     }
 
     pub fn module(&self, id: u16) -> Option<&RackModule> {
@@ -954,7 +954,7 @@ impl RackZone {
 
     pub fn rename_module(&mut self, module_id: u16, name: impl AsRef<str>) -> Result<()> {
         let trimmed = name.as_ref().trim();
-        crate::params::validate_entity_name(trimmed, 32, "Module")?;
+        crate::units::validate_entity_name(trimmed, 32, "Module")?;
         let module = self
             .modules
             .iter_mut()
@@ -1177,7 +1177,7 @@ impl RackZone {
     ///
     /// Reference bake velocity is folded into `Out.gain_db` so playback at velocity `1.0`
     /// drives `OutNode`'s soft safety guard identically to the baked WAV render; the remaining
-    /// post-`Out` gain (including center-pan parity from `crate::dsp::pan_mono_equal_power(0.0)`)
+    /// post-`Out` gain (including center-pan parity from `cadence_dsp::gain::pan_mono_equal_power(0.0)`)
     /// is returned in dB for the caller to lift onto `RackPatch.gain_db` + relative `zone.gain_db`.
     pub fn fold_channel_mix(
         &mut self,
@@ -1187,7 +1187,7 @@ impl RackZone {
         master_gain: f32,
         ref_velocity: f32,
     ) -> f32 {
-        let ref_vel_db = crate::dsp::lin_to_db(ref_velocity.max(1e-6));
+        let ref_vel_db = cadence_dsp::math::lin_to_db(ref_velocity.max(1e-6));
         let (out_lo, out_hi) = ModuleParam::GainDb.range();
         let mut rem_ref_db = ref_vel_db;
         for module in &mut self.modules {
@@ -1198,11 +1198,13 @@ impl RackZone {
                 rem_ref_db = target - clamped;
             }
         }
-        let center_pan_gain = crate::dsp::pan_mono_equal_power(0.0)[0];
+        let center_pan_gain = cadence_dsp::gain::pan_mono_equal_power(0.0)[0];
         let post_db = self.gain_db
             + inst_rack.gain_db
             + rem_ref_db
-            + crate::dsp::lin_to_db((channel_gain * master_gain * center_pan_gain).max(1e-6));
+            + cadence_dsp::math::lin_to_db(
+                (channel_gain * master_gain * center_pan_gain).max(1e-6),
+            );
         self.gain_db = 0.0;
         self.pan = (self.pan + inst_rack.pan + channel_pan).clamp(-1.0, 1.0);
         post_db
@@ -1273,7 +1275,7 @@ impl RackZone {
     }
 
     pub fn validate_name(name: &str) -> Result<()> {
-        crate::params::validate_entity_name(name, Self::MAX_NAME_CHARS, "Zone")
+        crate::units::validate_entity_name(name, Self::MAX_NAME_CHARS, "Zone")
     }
 
     pub fn validate_midi_bounds(low: u8, high: u8, root: Option<u8>) -> Result<()> {
@@ -2683,7 +2685,7 @@ impl RackPatch {
         let mut zones = Vec::with_capacity(pad_count);
 
         for (i, marker) in regions.enumerate() {
-            let crate::dsp::SliceMarker {
+            let crate::sample::SliceMarker {
                 start_frame: r_start,
                 end_frame: r_end,
                 label,
@@ -2710,7 +2712,7 @@ impl RackPatch {
                 smp.fine_cents = source.fine_cents;
                 smp.sample_start = r_start;
                 smp.sample_end = r_end;
-                smp.loop_mode = crate::sampler::SampleLoopMode::Off;
+                smp.loop_mode = cadence_dsp::sampler_voice::SampleLoopMode::Off;
                 smp.loop_start = r_start;
                 smp.loop_end = r_end;
                 smp.one_shot = true;
@@ -2720,7 +2722,7 @@ impl RackPatch {
             zones.push(zone);
         }
 
-        let clean_source = crate::sampler::sanitize_printable_label(source_name, 60);
+        let clean_source = crate::sample::sanitize_printable_label(source_name, 60);
         let kit_name = if clean_source.is_empty() {
             "Sliced Kit".into()
         } else {
@@ -2791,7 +2793,7 @@ impl RackPatch {
 }
 
 fn unique_zone_name(raw: &str, fallback: String, used: &mut Vec<String>) -> String {
-    let cleaned = crate::sampler::sanitize_printable_label(raw, 32);
+    let cleaned = crate::sample::sanitize_printable_label(raw, 32);
     let base = if cleaned.is_empty() {
         fallback
     } else {
@@ -2875,5 +2877,12 @@ mod tests {
         assert!(!multisample.is_kit());
 
         assert!(RackPatch::from_zones("Empty", Vec::new()).is_err());
+    }
+}
+
+crate::describe_choice! {
+    cadence_dsp::env::EnvMode {
+        Adsr => ("adsr", "ADSR", ["0"]),
+        HoldDecay => ("hold_decay", "Hold-Decay", ["1", "holddecay", "hd", "hold", "decay", "perc"]),
     }
 }

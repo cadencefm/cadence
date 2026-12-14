@@ -1,18 +1,35 @@
 //! Effect parameter metadata, units, normalization, formatting, and value parsing.
 
-use super::{DelayMode, DriveMode, EffectKind};
-use crate::dsp::saturate::{
+use super::EffectKind;
+use crate::choice::format_choice_index;
+use crate::choice::normalize_choice_token;
+use crate::choice::parse_choice_index;
+use crate::filter_patterns::{FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
+use crate::mixer::effects::EffectPatch;
+use crate::units::format_compact_db;
+use crate::units::format_compact_hz;
+use crate::units::format_compact_ms;
+use crate::units::format_compact_octaves;
+use crate::units::format_compact_ratio;
+use crate::units::format_compact_seconds;
+use crate::units::format_compact_steps;
+use crate::units::format_db;
+use crate::units::format_hz;
+use crate::units::nudge_log;
+use crate::units::nudge_quantized;
+use crate::units::parse_db;
+use crate::units::parse_hz;
+use crate::units::parse_ms;
+use crate::units::parse_percent_or_unit;
+use anyhow::{bail, ensure, Context, Result};
+use cadence_dsp::delay::DelayMode;
+use cadence_dsp::filter::FilterMode;
+use cadence_dsp::math::log_to_norm;
+use cadence_dsp::math::norm_to_log;
+use cadence_dsp::saturate::DriveMode;
+use cadence_dsp::saturate::{
     DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
 };
-use crate::filter_patterns::{FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
-use crate::params::{
-    format_choice_index, format_compact_db, format_compact_hz, format_compact_ms,
-    format_compact_octaves, format_compact_ratio, format_compact_seconds, format_compact_steps,
-    format_db, format_hz, log_to_norm, norm_to_log, normalize_choice_token, nudge_log,
-    nudge_quantized, parse_choice_index, parse_db, parse_hz, parse_ms, parse_percent_or_unit,
-};
-use crate::rack::FilterMode;
-use anyhow::{bail, ensure, Context, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParameterUnit {

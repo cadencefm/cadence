@@ -115,13 +115,14 @@ Reference: commit `191bc75b`, kept as a detached worktree with built binaries fo
 - `crates/app` and `crates/gui` have no manifest. They are source to be rebuilt into `session`, `workspace`, `view`, `scene` and `gpu`, and what is left at the end is deleted. `src/` is the host and does not compile.
 - `audio-io`, `rbs`, `session`, `view`, `workspace`, `scene`, `gpu`, `wire` and `testkit` are empty crates. The agreed interfaces for six of them are in `sketch/`.
 
-**Builds:** `cadence-dsp` only.
+**Builds:** `cadence-dsp` and `cadence-sound`. Nothing above them.
 
-| Crate | check | clippy `-D warnings` | tests | `cargo doc -D warnings` |
-|---|---|---|---|---|
-| `cadence-dsp` | pass | pass | 115 pass | pass |
+| Crate | Depends on | check | clippy `-D warnings` | tests | `cargo doc -D warnings` |
+|---|---|---|---|---|---|
+| `cadence-dsp` | nothing | pass | pass | 115 pass | pass |
+| `cadence-sound` | dsp, `anyhow` | pass | pass | 30 pass | pass |
 
-The reference commit runs 117 tests under `dsp::`. The two not in `cadence-dsp` test slice markers with labels; they wait in `crates/sound/src/sample_slices.rs` with the functions they test, and do not compile yet.
+Test accounting against the reference commit. `dsp::` ran 117: 115 are in `cadence-dsp` and 2 (labelled slice markers) are in `cadence-sound`. `rack::`, `mixer::`, `filter_patterns::` and `presets::` ran 31: 28 are in `cadence-sound`, and 3 that exercise project edits, project addresses or material nodes wait in `cadence-model` (`material/rack_edit_tests.rs`, `material/groove_nodes.rs`). `params::` ran 12; all 12 wait in `crates/model/src/params.rs`, and the ones about units and choices belong back in `sound`.
 
 **`cadence-dsp` as it now stands.** It depends on nothing, including no external crate.
 
@@ -134,7 +135,18 @@ The reference commit runs 117 tests under `dsp::`. The two not in `cadence-dsp` 
 - The modules are public and there is no flat root: `cadence_dsp::filter::Svf`, not 262 names re-exported by hand from one list. Nine items that were public only inside the old crate are now `pub(crate)`.
 - Offline buffer edits return `BufferError`, a typed error, in place of `anyhow`.
 
-**Next: `cadence-sound`**, then `audio-codec`, `model`, `playback`, `eval`, `engine`. `cadence-audio-codec` will depend on `sound` and `dsp`: it decodes into the sample types `sound` defines.
+**`cadence-sound` as it now stands.** No filesystem access, no threads, and nothing from the model or the score.
+
+- The old `params` module is split by what it knows. `sound` has `choice` (named closed sets), `units` (how a value is written and read) and `control` (addressing a control inside one rack). The project-wide address, `ParamRef` with `ParamSpec` and `EntityRef`, went up to `cadence-model::params`.
+- `sample` defines what a decoded sample is. `SampleData` holds its audio as `cadence_dsp::sampler_voice::SampleFrames`, so the path, name, peaks and metadata no longer travel into the signal crate.
+- `FilterEffect` is the authored filter: the kernel's `FilterPatch` plus the groove or node its envelope follows. `EffectKind::Filter` carries it.
+- `EffectPatch` is a trait, since the settings types are defined in `dsp`. Modes defined in `dsp` are named here with `describe_choice!`, which must name every member.
+- Nothing is forwarded. `rack` and `mixer` no longer re-export `EnvMode`, `SampleLoopMode`, the gain functions or `dispatch_effect_kind`; a caller names the crate that defines the item.
+- Went up to `cadence-model`: `music`, `macros`, a groove written out as material nodes, and a mixer target as a project address. Went up to `cadence-playback`: `MixerState`. Came down from the score: `FrameControls` and `FrameValue`, which are a sampler module's markers. Came down from `music`: MIDI note names, as `note`.
+- `MixerParamTarget::format_normalized` and its compiled twin are gone from `sound`; formatting goes through `ParamSpec` in the model.
+- Two items the model's mutation path calls are now `pub`: `Rack::require_voice_patch_mut` and the three `RackPatch::demo_*` builders.
+
+**Next: `cadence-model`**, then `audio-codec`, `playback`, `eval`, `engine`.
 
 **Not started:** the split of `engine` into `engine` and `audio-io`, of `formats` into `formats` and `rbs`, and everything above `eval`.
 
@@ -152,6 +164,14 @@ Choices in the existing code that the rebuild has carried forward so far, each w
 | `cadence-dsp` names | `DelayPatch`, `CompiledFilterPattern`: authoring words on signal types | `delay::Settings`, `env::StepGrid` | Naming only, and every caller is being rewritten anyway, so this is the cheap moment. Owner's call on the vocabulary |
 | `cadence-dsp::slice::BufferError` | The sentences a musician reads are still produced by the error's `Display` | The error carries facts; the workspace owns the wording | The workspace does not exist yet |
 | `cadence-dsp::math` | Tempo limits and `step_seconds_at_bpm` live with signal math because the delay syncs to tempo | Musical time in one place below both | Needs the placement of `music` and `timeline` settled first |
+| `cadence-sound::mixer::EffectParam` | One flat enum of 35 parameters shared by eight effects; asking a delay for its ceiling answers `None` | A parameter enum per effect, so a pairing that does not exist cannot be written | It changes how every effect parameter is addressed, on the wire and in MIDI maps. Belongs with the authoring vocabulary |
+| `cadence-sound`, two unit vocabularies | `rack::Unit` and `mixer::ParameterUnit` describe units separately, with about thirty free `format_*` and `parse_*` functions in `units` | One `Unit` type that formats, parses and nudges its own values | A real consolidation, and the answer to "one descriptor layer". Wants doing before the workspace is built on it |
+| `cadence-sound`, choice spellings | Each mode accepts a list of spellings, including its index as a string (`"0"`, `"303"`, `"west_coast"`) | The domain knows a mode's one name; other spellings belong to whatever parses commands | Whether anyone relies on the aliases is the owner's to say |
+| `cadence-sound`, addresses | `InstrumentParam`, `MixerParamTarget`, `CompiledMixerTarget` and the model's `ParamRef` are four ways to name a parameter, with conversions between them | One address | The largest SPOT question in the domain; listed under "Still open" as the authoring vocabulary |
+| `cadence-sound::mixer::FilterEffect`, `LiveFlags` | A rack effect and the mute flags point at material nodes and lanes by raw `u64`, because `sound` cannot name the model's id types | The binding held by the model as a relation, or an id type both can name | Needs the model's shape settled |
+| `cadence-sound::filter_patterns`, `presets` | Catalogs carry discovery over directory roots (with an injected reader) and file-name rules | Catalogs as plain data; discovery in the store | The store is not rebuilt yet |
+| `cadence-sound::rack::RackPatch::demo_*` | Demo content is built by methods on the domain type | Content built by a content module from public constructors | Small; move when `Project::demo` is placed |
+| `cadence-sound`, mutators | Checked mutators the project's mutation path calls are `pub`, since that path is now in another crate | Fine where the mutator keeps the type's invariants; each one opened is recorded above | Watch the list as the model is rebuilt |
 
 ## Verification
 

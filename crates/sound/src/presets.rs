@@ -53,9 +53,9 @@ impl RackPreset {
             "Unsupported instrument preset version {}; expected {RACK_PRESET_VERSION}",
             self.version
         );
-        crate::params::validate_entity_name(&self.name, 80, "Preset")?;
+        crate::units::validate_entity_name(&self.name, 80, "Preset")?;
         if let Some(cat) = &self.category {
-            crate::params::validate_entity_name(cat, 48, "Preset category")?;
+            crate::units::validate_entity_name(cat, 48, "Preset category")?;
         }
         self.patch.validate()
     }

@@ -1,28 +1,50 @@
 //! Unified parameter metadata, domains, normalization, formatting, parsing,
 //! and nudging for `RackParam`, `ZoneParam`, and `ModuleParam`.
 
-use crate::dsp::env::EnvMode;
-use crate::dsp::lofi::{LOFI_MAX_BITS, LOFI_MAX_RATE_HZ, LOFI_MIN_BITS, LOFI_MIN_RATE_HZ};
-use crate::dsp::math::{log_to_norm, norm_to_log};
-use crate::dsp::resonator::{RESONATOR_MAX_DECAY_MS, RESONATOR_MIN_DECAY_MS};
-use crate::dsp::saturate::{
-    DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
-};
-use crate::mixer::DriveMode;
-use crate::params::{
-    format_choice_index, format_compact_bits, format_compact_cents, format_compact_db,
-    format_compact_frames, format_compact_hz, format_compact_ms, format_compact_octaves,
-    format_compact_pan, format_compact_semitones, format_db, format_hz, format_ms, format_pan,
-    normalize_choice_token, nudge_log, nudge_quantized, parse_choice_index, parse_db, parse_hz,
-    parse_midi_or_note, parse_ms, parse_pan, parse_percent_or_unit,
-};
+use crate::choice::format_choice_index;
+use crate::choice::normalize_choice_token;
+use crate::choice::parse_choice_index;
+use crate::choice::ChoiceEnum;
 use crate::rack::modules::{ModuleKindTag, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
 use crate::rack::types::{
-    FilterMode, LfoShape, NoiseColor, PitchTracking, RackPatch, RackZone, ResonatorMode,
-    TriggerMode, Unit, UpdatePolicy, VoiceMode, VoiceSettings, Waveform,
+    LfoShape, PitchTracking, RackPatch, RackZone, Unit, UpdatePolicy, VoiceMode, VoiceSettings,
 };
-use crate::sampler::SampleLoopMode;
+use crate::units::format_compact_bits;
+use crate::units::format_compact_cents;
+use crate::units::format_compact_db;
+use crate::units::format_compact_frames;
+use crate::units::format_compact_hz;
+use crate::units::format_compact_ms;
+use crate::units::format_compact_octaves;
+use crate::units::format_compact_pan;
+use crate::units::format_compact_semitones;
+use crate::units::format_db;
+use crate::units::format_hz;
+use crate::units::format_ms;
+use crate::units::format_pan;
+use crate::units::nudge_log;
+use crate::units::nudge_quantized;
+use crate::units::parse_db;
+use crate::units::parse_hz;
+use crate::units::parse_midi_or_note;
+use crate::units::parse_ms;
+use crate::units::parse_pan;
+use crate::units::parse_percent_or_unit;
 use anyhow::{anyhow, ensure, Context, Result};
+use cadence_dsp::env::EnvMode;
+use cadence_dsp::env::TriggerMode;
+use cadence_dsp::filter::FilterMode;
+use cadence_dsp::lofi::{LOFI_MAX_BITS, LOFI_MAX_RATE_HZ, LOFI_MIN_BITS, LOFI_MIN_RATE_HZ};
+use cadence_dsp::math::{log_to_norm, norm_to_log};
+use cadence_dsp::noise::NoiseColor;
+use cadence_dsp::osc::Waveform;
+use cadence_dsp::resonator::ResonatorMode;
+use cadence_dsp::resonator::{RESONATOR_MAX_DECAY_MS, RESONATOR_MIN_DECAY_MS};
+use cadence_dsp::sampler_voice::SampleLoopMode;
+use cadence_dsp::saturate::DriveMode;
+use cadence_dsp::saturate::{
+    DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
+};
 
 pub const LFO_DIVISIONS: &[f32] = &[
     0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 32.0, 64.0,
@@ -375,7 +397,7 @@ impl ZoneParam {
             Self::Legato | Self::PhaseReset => if v >= 0.5 { "On" } else { "Off" }.into(),
             Self::Glide => format_compact_ms(v),
             Self::PitchTracking => format_choice_index::<PitchTracking>(v).into(),
-            Self::RootMidi => crate::music::note_name(v.round().clamp(0.0, 127.0) as u8),
+            Self::RootMidi => crate::note::note_name(v.round().clamp(0.0, 127.0) as u8),
         }
     }
 
@@ -460,7 +482,7 @@ impl ZoneParam {
             Self::PitchTracking => format_choice_index::<PitchTracking>(v).into(),
             Self::RootMidi => {
                 let midi = v.round().clamp(0.0, 127.0) as u8;
-                format!("{} ({midi})", crate::music::note_name(midi))
+                format!("{} ({midi})", crate::note::note_name(midi))
             }
         }
     }
@@ -867,11 +889,11 @@ impl ModuleParam {
             Unit::Cents => format_compact_cents(v),
             Unit::Degrees => format!("{v:.0}°"),
             Unit::Octaves => format_compact_octaves(v),
-            Unit::Note => crate::music::note_name(v.round().clamp(0.0, 127.0) as u8),
+            Unit::Note => crate::note::note_name(v.round().clamp(0.0, 127.0) as u8),
             Unit::Db => format_compact_db(v),
             Unit::Pan => format_compact_pan(v),
             Unit::Bits => {
-                if v >= crate::dsp::lofi::LOFI_BYPASS_BITS {
+                if v >= cadence_dsp::lofi::LOFI_BYPASS_BITS {
                     "Off".into()
                 } else {
                     format_compact_bits(v)
@@ -996,12 +1018,12 @@ impl ModuleParam {
             Unit::Octaves => format!("{v:+.2} oct"),
             Unit::Note => {
                 let midi = v.round().clamp(0.0, 127.0) as u8;
-                format!("{} ({midi})", crate::music::note_name(midi))
+                format!("{} ({midi})", crate::note::note_name(midi))
             }
             Unit::Db => format_db(v),
             Unit::Pan => format_pan(v),
             Unit::Bits => {
-                if v >= crate::dsp::lofi::LOFI_BYPASS_BITS {
+                if v >= cadence_dsp::lofi::LOFI_BYPASS_BITS {
                     "24 bit (Off)".into()
                 } else {
                     format!("{v:.1} bit")
