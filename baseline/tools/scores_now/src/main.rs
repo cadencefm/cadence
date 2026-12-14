@@ -20,6 +20,8 @@ use cadence_sound::mixer::{LiveFlags, MixerParam, StripRef};
 use std::fmt::Write as _;
 use std::path::Path;
 
+mod live;
+
 fn strip(strip: StripRef) -> String {
     match strip {
         StripRef::Master => "master".into(),
@@ -279,6 +281,7 @@ fn song(project: &Project, flags: &LiveFlags, grooves: &GrooveBank) -> String {
     let compiled = walk.song(flags).expect("the song compiles");
     score(&mut out, "song", &compiled);
     origins(&mut out, "song", &mut walk, compiled.sound().flags());
+    live::windows(&mut out, project, flags, grooves);
     out
 }
 

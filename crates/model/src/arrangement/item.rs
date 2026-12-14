@@ -23,6 +23,18 @@ cadence_notation::define_choice_enum! {
     }
 }
 
+impl Phase {
+    /// Where the clock is when the song is at `song_step`, for what has played for
+    /// `played` steps in an instance that begins at song step `origin`.
+    pub fn reads(self, song_step: i64, origin: i64, played: i64) -> i64 {
+        match self {
+            Self::Song => song_step,
+            Self::Section => song_step - origin,
+            Self::Restart => played,
+        }
+    }
+}
+
 /// Where an item reads the conductor's key, harmony and feel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ContextMode {

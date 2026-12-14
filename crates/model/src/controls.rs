@@ -48,14 +48,6 @@ impl NoteControls {
         &self.locks
     }
 
-    /// The control a stage locks where its lane plays it. None for a stage whose name
-    /// is no one control of the lane's rack, and for one no chain of the lane's reaches
-    /// before another stage has locked the same control.
-    pub fn control(&self, stage: Stage) -> Option<Control> {
-        let mut locks = self.locks.iter();
-        locks.find_map(|(locking, control)| (*locking == stage).then_some(*control))
-    }
-
     /// Each stage at fault, once for each lane it is at fault on.
     pub fn faults(&self) -> &[(Stage, Why)] {
         &self.faults
@@ -66,6 +58,20 @@ impl NoteControls {
         let mut locks = self.locks.iter();
         locks.any(|(stage, locked)| stage.rack == rack && *locked == control)
     }
+}
+
+/// Has one more control stage hold a control of the rack that plays its notes, after
+/// the stages nearer whoever plays them have held theirs. A control held already stays
+/// the nearer stage's, and no more are held than a note carries.
+pub fn hold(held: &mut Vec<Control>, control: Control) -> Result<(), Why> {
+    if held.contains(&control) {
+        return Err(Why::Twice(control));
+    }
+    if held.len() >= MAX_NOTE_CONTROLS {
+        return Err(Why::TooMany);
+    }
+    held.push(control);
+    Ok(())
 }
 
 /// One lane's notes followed back from what it plays, in one scope.
@@ -124,20 +130,17 @@ impl<F: Fn(NodeId) -> Option<NodeId>> Trace<'_, F> {
             rack: self.rack,
             node,
         };
-        let fault = match self.instrument.note_control(name) {
-            Err(unresolved) => Some(Why::Unresolved(unresolved)),
-            Ok(control) if self.held.contains(&control) => Some(Why::Twice(control)),
-            Ok(control) => {
-                self.held.push(control);
-                if !self.found.locks.contains(&(stage, control)) {
-                    self.found.locks.push((stage, control));
-                }
-                (self.held.len() > MAX_NOTE_CONTROLS).then_some(Why::TooMany)
-            }
-        };
-        let fault = fault.map(|why| (stage, why));
-        if let Some(fault) = fault.filter(|fault| !self.found.faults.contains(fault)) {
-            self.found.faults.push(fault);
+        let named = self.instrument.note_control(name);
+        let named = named.map_err(Why::Unresolved);
+        let held = named.and_then(|control| {
+            hold(&mut self.held, control)?;
+            Ok(control)
+        });
+        match held.map(|control| (stage, control)) {
+            Ok(lock) if self.found.locks.contains(&lock) => {}
+            Ok(lock) => self.found.locks.push(lock),
+            Err(why) if self.found.faults.contains(&(stage, why.clone())) => {}
+            Err(why) => self.found.faults.push((stage, why)),
         }
     }
 }

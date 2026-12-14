@@ -1,24 +1,28 @@
 //! What a lane sounds at a step of the song.
 //!
-//! An item plays its node, or its own notes where it has some for the step. The lane and
-//! the item then play those notes with their voice: a transposition, which adds, and a
-//! dynamic, which multiplies. Last comes the feel, which plays every second step of the
-//! song late: the item's, else the lane's, else the conductor's, and none for a chain
-//! that swings itself.
+//! A lane plays an item, or a node launched over what is written for it. An item plays
+//! its node, or its own notes where it has some for the step. The lane and the item then
+//! play those notes with their voice: a transposition, which adds, and a dynamic, which
+//! multiplies. Last comes the feel, which plays every second step of the song late: the
+//! item's, else the lane's, else the conductor's, and none for a chain that swings
+//! itself.
 
 use crate::driven::Moment;
 use crate::notes::{struck, Sounding};
 use crate::stream::{swung, Timed};
 use crate::walk::{Unread, Walk, Whose};
+use cadence_id::{ItemId, NodeId, RackId};
 use cadence_model::arrangement::context::VoiceParam;
 use cadence_model::arrangement::laid::Shown;
 use cadence_model::arrangement::lane::Lane;
 use cadence_model::arrangement::param::ContextParam;
-use cadence_model::controls::{NoteControls, Stage};
+use cadence_model::controls::hold;
+use cadence_model::material::node::Body;
+use cadence_model::material::transform::Transform;
 use cadence_model::measures;
-use cadence_music::note::Offset;
+use cadence_music::note::{Note, Offset};
 use cadence_playback::score::{Lock, Sounded};
-use cadence_sound::control::MAX_NOTE_CONTROLS;
+use cadence_sound::control::Control;
 
 /// A dynamic this near to one leaves notes as hard as they were written.
 const EVEN: f32 = 1e-6;
@@ -30,11 +34,54 @@ pub struct Played {
     pub tones: Sounded,
     /// What it holds its rack's controls at, the innermost stage's first.
     pub locks: Vec<Lock>,
-    /// The step of the item's node it was read at.
+    /// The step of the node it was read at.
     pub node_step: i64,
-    /// Whether it is one of the item's own notes for the step, played in the place of
+    /// Whether it is one of an item's own notes for the step, played in the place of
     /// its node's.
     pub exception: bool,
+}
+
+/// Where a node and the song are when a lane reads the node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct At {
+    pub node_step: i64,
+    pub song_step: u64,
+}
+
+/// One reading of what a lane plays.
+#[derive(Clone, Copy)]
+struct Reading<'a> {
+    whose: Whose<'a>,
+    node: NodeId,
+    at: At,
+    /// The item that plays the node, whose voice and feel are over the lane's.
+    item: Option<ItemId>,
+    /// The item's own notes for the step, played in the place of the node's.
+    own: Option<&'a [Note]>,
+}
+
+impl<'a> Reading<'a> {
+    /// What an item plays at a song step of a stretch it shows over. A silence plays
+    /// nothing.
+    fn of_item(shown: &Shown<'a>, song_step: u32) -> Option<Self> {
+        let laid = shown.laid;
+        let play = laid.item().play()?;
+        let at = i64::from(song_step);
+        let own = laid.step_at(at).and_then(|step| play.exceptions.at(step));
+        Some(Self {
+            whose: Whose::Item {
+                laid,
+                from: shown.from,
+            },
+            node: play.node,
+            at: At {
+                node_step: laid.node_time(at)?,
+                song_step: u64::from(song_step),
+            },
+            item: Some(laid.item().id()),
+            own,
+        })
+    }
 }
 
 /// A note with the lane's and the item's voice, and where it was read.
@@ -56,28 +103,38 @@ impl Timed for Voiced<'_> {
 }
 
 impl<'a> Walk<'a> {
-    /// What every control stage locks on the rack of each lane that plays it.
-    fn controls(&mut self) -> &NoteControls {
-        let parts = self.parts;
-        self.controls.get_or_insert_with(|| parts.note_controls())
+    /// The control of a rack a control stage names. None for a rack that plays no notes,
+    /// and for a name that is no one control of the rack.
+    fn named(&mut self, rack: RackId, stage: NodeId) -> Option<Control> {
+        if let Some(&named) = self.named.get(&(rack, stage)) {
+            return named;
+        }
+        let instrument = self.parts.mixer.instrument(rack);
+        let name = match self.parts.nodes.get(stage).map(|node| node.body()) {
+            Some(Body::Apply {
+                transform: Transform::Control { target },
+                ..
+            }) => Some(target),
+            _ => None,
+        };
+        let named = instrument
+            .zip(name)
+            .and_then(|(instrument, name)| instrument.note_control(name).ok());
+        self.named.insert((rack, stage), named);
+        named
     }
 
-    /// The controls a note holds on a lane's rack: the stage nearest the lane has the
-    /// say over one two stages name, and of more than a note carries, the nearest to
-    /// the lane are kept.
-    fn locks(&mut self, lane: &Lane, note: &Sounding<'a>) -> Vec<Lock> {
-        if note.locks.is_empty() {
-            return Vec::new();
-        }
-        let controls = self.controls();
+    /// The controls a note holds on a rack: each control stage it passed names one of
+    /// the rack's, and the model's rule says which of them hold, the stage nearest
+    /// whoever plays the note first.
+    pub(crate) fn locks(&mut self, rack: RackId, note: &Sounding<'a>) -> Vec<Lock> {
+        let mut held = Vec::new();
         let mut locks: Vec<Lock> = Vec::new();
-        for &(node, position) in note.locks.iter().rev() {
-            let (lane, rack) = (lane.id, lane.rack);
-            let Some(control) = controls.control(Stage { lane, rack, node }) else {
+        for &(stage, position) in note.locks.iter().rev() {
+            let Some(control) = self.named(rack, stage) else {
                 continue;
             };
-            let taken = locks.iter().any(|lock| lock.control() == control);
-            if !taken && locks.len() < MAX_NOTE_CONTROLS {
+            if hold(&mut held, control).is_ok() {
                 locks.push(Lock::new(control, position));
             }
         }
@@ -85,113 +142,138 @@ impl<'a> Walk<'a> {
         locks
     }
 
-    /// How late a lane plays an item at a song step of a stretch it shows over, were
-    /// the step one that is played late.
-    fn feel(&mut self, lane: &Lane, shown: &Shown<'a>, song_step: u32) -> f64 {
-        let laid = shown.laid;
-        let Some(play) = laid.item().play() else {
+    /// How late a lane plays a reading, were its step one that is played late.
+    fn feel(&mut self, lane: &Lane, reading: &Reading<'a>) -> f64 {
+        let At { song_step, .. } = reading.at;
+        let Some(seat) = self.seat(reading.whose, song_step) else {
             return 0.0;
         };
-        let scope = self.parts.scope_of(&laid, u64::from(song_step));
-        if !self.takes(play.node, &scope).feel {
+        let scope = seat.place.scope;
+        if !self.takes(reading.node, &scope).feel {
             return 0.0;
         }
-        let moment = Moment::Step(u64::from(song_step));
+        let moment = Moment::Step(song_step);
         let param = VoiceParam::Feel;
-        let item = laid.item().id();
-        let own = [
-            ContextParam::Item { item, param },
-            ContextParam::Lane {
-                lane: lane.id,
-                param,
-            },
-        ];
-        let mut own = own.into_iter();
+        let of_item = reading.item.map(|item| ContextParam::Item { item, param });
+        let of_lane = ContextParam::Lane {
+            lane: lane.id,
+            param,
+        };
+        let mut own = of_item.into_iter().chain([of_lane]);
         let feel = own.find_map(|at| self.value(at.into(), moment));
         let feel = feel.unwrap_or_else(|| self.conducted_feel(&scope, moment));
         f64::from(measures::SWING.span().clamp(feel))
     }
 
-    /// The notes of an item at a song step of a stretch it shows over, with the
-    /// lane's and the item's voice and before any feel.
-    fn voiced(
-        &mut self,
-        lane: &Lane,
-        shown: &Shown<'a>,
-        song_step: u32,
-    ) -> Result<Vec<Voiced<'a>>, Unread> {
-        let laid = shown.laid;
-        let whose = Whose::Item {
-            laid,
-            from: shown.from,
-        };
-        let at = i64::from(song_step);
-        let played = laid.item().play().zip(laid.node_time(at));
-        let seat = self.seat(whose, u64::from(song_step));
-        let (Some((play, node_step)), Some(seat)) = (played, seat) else {
+    /// The notes of a reading with the lane's and the item's voice, before any feel.
+    fn voiced(&mut self, lane: &Lane, reading: &Reading<'a>) -> Result<Vec<Voiced<'a>>, Unread> {
+        let At {
+            node_step,
+            song_step,
+        } = reading.at;
+        let Some(seat) = self.seat(reading.whose, song_step) else {
             return Ok(Vec::new());
         };
-        let own = laid.step_at(at).and_then(|step| play.exceptions.at(step));
-        let notes = match own {
-            Some(notes) => struck(notes, play.node, node_step, None, &seat.place),
-            None => self.notes(play.node, node_step, &seat)?,
+        let notes = match reading.own {
+            Some(notes) => struck(notes, reading.node, node_step, None, &seat.place),
+            None => self.notes(reading.node, node_step, &seat)?,
         };
-        let moment = Moment::Step(u64::from(song_step));
-        let item = laid.item().id();
+        let moment = Moment::Step(song_step);
         let mut set = |param| {
-            let lane = ContextParam::Lane {
+            let of_lane = ContextParam::Lane {
                 lane: lane.id,
                 param,
             };
-            let item = ContextParam::Item { item, param };
-            [lane, item].map(|at| self.value(at.into(), moment))
+            let of_item = reading.item.map(|item| ContextParam::Item { item, param });
+            let set = [Some(of_lane), of_item].into_iter().flatten();
+            set.filter_map(|at| self.value(at.into(), moment))
+                .collect::<Vec<f32>>()
         };
-        let transpose = set(VoiceParam::Transpose).map(|by| by.map_or(0, |by| by.round() as i32));
-        let transpose: i32 = transpose.iter().sum();
-        let dynamics = set(VoiceParam::Dynamics).map(|share| share.unwrap_or(1.0));
-        let dynamics: f32 = dynamics.iter().product();
+        let transpose = set(VoiceParam::Transpose);
+        let transpose: i32 = transpose.iter().map(|by| by.round() as i32).sum();
+        let dynamics: f32 = set(VoiceParam::Dynamics).iter().product();
         let voiced = notes.into_iter().map(|note| {
             let note = note.transposed(transpose);
             let even = (dynamics - 1.0).abs() <= EVEN;
             Voiced {
                 note: if even { note } else { note.played_at(dynamics) },
                 node_step,
-                exception: own.is_some(),
+                exception: reading.own.is_some(),
             }
         });
         Ok(voiced.collect())
     }
 
-    /// What an item sounds on its lane at a song step of a stretch it shows over.
-    /// Every second step of the song is played late by the feel, and what that pushes
-    /// past the end of its step sounds in the next, where the stretch reaches it.
+    /// What a lane sounds for a reading. Every second step of the song is played late
+    /// by the feel, and what the reading before pushed past the end of its step sounds
+    /// in this one.
+    fn heard(
+        &mut self,
+        lane: &Lane,
+        now: Reading<'a>,
+        before: Option<Reading<'a>>,
+    ) -> Result<Vec<Played>, Unread> {
+        let late = |reading: &Reading<'a>| reading.at.song_step % 2 == 1;
+        let notes = self.voiced(lane, &now)?;
+        let (by, before) = if late(&now) {
+            (self.feel(lane, &now), None)
+        } else {
+            let before = before.filter(late).map(|before| {
+                let by = self.feel(lane, &before);
+                (before, by)
+            });
+            let pushed = match before.filter(|(_, by)| *by > 0.0) {
+                Some((before, by)) => Some((self.voiced(lane, &before)?, by)),
+                None => None,
+            };
+            (0.0, pushed)
+        };
+        let heard = swung(late(&now), notes, by, before);
+        let played = heard.into_iter().map(|voiced| Played {
+            offset: voiced.note.offset,
+            tones: voiced.note.sounded(),
+            locks: self.locks(lane.rack, &voiced.note),
+            node_step: voiced.node_step,
+            exception: voiced.exception,
+        });
+        Ok(played.collect())
+    }
+
+    /// What an item sounds on its lane at a song step of a stretch it shows over. What
+    /// the feel pushes past the end of a step sounds in the next, where the stretch
+    /// reaches it.
     pub fn played(
         &mut self,
         lane: &Lane,
         shown: &Shown<'a>,
         song_step: u32,
     ) -> Result<Vec<Played>, Unread> {
-        let late = song_step % 2 == 1;
-        let now = self.voiced(lane, shown, song_step)?;
-        let (by, before) = if late {
-            (self.feel(lane, shown, song_step), None)
-        } else if song_step > shown.from {
-            let by = self.feel(lane, shown, song_step - 1);
-            let pushed = by > 0.0;
-            let before = pushed.then(|| self.voiced(lane, shown, song_step - 1));
-            (0.0, before.transpose()?.map(|before| (before, by)))
-        } else {
-            (0.0, None)
+        let Some(now) = Reading::of_item(shown, song_step) else {
+            return Ok(Vec::new());
         };
-        let heard = swung(late, now, by, before);
-        let played = heard.into_iter().map(|voiced| Played {
-            offset: voiced.note.offset,
-            tones: voiced.note.sounded(),
-            locks: self.locks(lane, &voiced.note),
-            node_step: voiced.node_step,
-            exception: voiced.exception,
-        });
-        Ok(played.collect())
+        let reaches = song_step > shown.from;
+        let before = reaches.then(|| Reading::of_item(shown, song_step - 1));
+        self.heard(lane, now, before.flatten())
+    }
+
+    /// What a node launched on a lane sounds, read at `now`. It is played where the
+    /// song is, in whatever holds there, with the lane's voice and no item's. `before`
+    /// is where the launch was a step earlier, when it was already playing.
+    pub fn launched(
+        &mut self,
+        lane: &Lane,
+        node: NodeId,
+        now: At,
+        before: Option<At>,
+    ) -> Result<Vec<Played>, Unread> {
+        let reading = |at| Reading {
+            whose: Whose::Launch { node },
+            node,
+            at,
+            item: None,
+            own: None,
+        };
+        self.heard(lane, reading(now), before.map(reading))
     }
 }
 

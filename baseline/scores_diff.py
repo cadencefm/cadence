@@ -24,6 +24,10 @@ DECLARED = [
         "a score no longer carries the song's title, key, meter or bar count",
         lambda side, f: side == "golden" and f[1] == "head" and f[2] in GONE_HEAD,
     ),
+    (
+        "a live window carries where playback stops, and no end rule",
+        lambda side, f: f[0].startswith("live@") and f[1:3] == ["head", "end"],
+    ),
 ]
 
 

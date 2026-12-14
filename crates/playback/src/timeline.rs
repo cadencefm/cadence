@@ -86,6 +86,22 @@ impl Segment {
         }
     }
 
+    /// The song step a clock that follows the song reads at `transport`: the step
+    /// heard, and past the end of a song that does not loop, the step the song would
+    /// have reached. None before the segment starts.
+    pub fn song_step_onward(&self, transport: u64, song_length: u64) -> Option<u64> {
+        let heard = self.song_step(transport, song_length);
+        heard.or_else(|| self.song_step_unbounded(transport))
+    }
+
+    /// The song step the song's own settings are read at: the step heard, and past the
+    /// end of a song that does not loop, its last. None before the segment starts.
+    pub fn song_step_held(&self, transport: u64, song_length: u64) -> Option<u64> {
+        let reached = self.song_step_unbounded(transport)?;
+        let heard = self.song_step(transport, song_length);
+        Some(heard.unwrap_or(reached.min(song_length.saturating_sub(1))))
+    }
+
     /// The transport step playback stops at by itself: where a song that ends by
     /// stopping runs out, unless a region keeps it going round.
     pub fn stop_at(&self, song_length: u64) -> Option<u64> {
@@ -209,6 +225,21 @@ mod tests {
         assert_eq!(stopping.song_step(64, len), None);
         assert_eq!(stopping.stop_at(0, len), Some(64));
         assert_eq!(stopping.stop_at(16, len), Some(64));
+
+        // Past the end of a song that does not loop, a clock runs on and the song's own
+        // settings stay at its last step.
+        for segment in [continuing.segment_at(0), stopping.segment_at(0)] {
+            assert_eq!(segment.song_step_onward(63, len), Some(63));
+            assert_eq!(segment.song_step_onward(70, len), Some(70));
+            assert_eq!(segment.song_step_held(63, len), Some(63));
+            assert_eq!(segment.song_step_held(70, len), Some(63));
+        }
+        let looping = looping.segment_at(0);
+        assert_eq!(looping.song_step_onward(70, len), Some(6));
+        assert_eq!(looping.song_step_held(70, len), Some(6));
+        let later = Segment::new(8, 0, None, EndRule::Continue);
+        assert_eq!(later.song_step_onward(7, len), None);
+        assert_eq!(later.song_step_held(7, len), None);
 
         // A segment that starts past the song's end stops where it starts.
         let late = Segment::new(8, 70, None, EndRule::Stop);

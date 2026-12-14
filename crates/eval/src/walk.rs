@@ -8,16 +8,16 @@
 
 use crate::clock;
 use crate::notes::Sounding;
-use cadence_id::{InstanceId, NodeId};
+use cadence_id::{InstanceId, NodeId, RackId};
 use cadence_model::address::Target;
 use cadence_model::arrangement::laid::Laid;
-use cadence_model::controls::NoteControls;
 use cadence_model::material::node::Body;
 use cadence_model::material::nodes::{Mistyped, Resolved, MAX_DEPTH};
 use cadence_model::material::transform::{NodeParam, Transform};
 use cadence_model::project::Parts;
 use cadence_model::scope::Scope;
 use cadence_music::curve::ValueMode;
+use cadence_sound::control::Control;
 use cadence_sound::filter_grooves::GrooveBank;
 use std::collections::HashMap;
 
@@ -57,6 +57,9 @@ pub enum Whose<'a> {
     /// What an item is played in, from the first song step it shows at. Nothing of it
     /// is read from before that step.
     Item { laid: Laid<'a>, from: u32 },
+    /// Whatever holds at each song step, for a node launched over the song: its degree
+    /// notes follow the harmony there as an item's do.
+    Launch { node: NodeId },
 }
 
 /// Where a node is read: whose settings hold, and at which step of the song.
@@ -185,8 +188,9 @@ pub struct Walk<'a> {
     pub(crate) held: &'a [(Target, f32)],
     resolved: HashMap<(NodeId, Option<InstanceId>), Resolved>,
     taken: HashMap<(NodeId, Option<InstanceId>), Taken>,
-    /// What the control stages lock on each lane's rack, once it has been asked for.
-    pub(crate) controls: Option<NoteControls>,
+    /// The control of a rack each control stage has been found to name, or that it
+    /// names none.
+    pub(crate) named: HashMap<(RackId, NodeId), Option<Control>>,
     pub(crate) notes: HashMap<Remembered, Vec<Sounding<'a>>>,
 }
 
@@ -205,7 +209,7 @@ impl<'a> Walk<'a> {
             held,
             resolved: HashMap::new(),
             taken: HashMap::new(),
-            controls: None,
+            named: HashMap::new(),
             notes: HashMap::new(),
         }
     }
@@ -222,26 +226,28 @@ impl<'a> Walk<'a> {
             song_step: Some(song_step),
             harmony,
         };
-        let place = match whose {
+        let (scope, played) = match whose {
             Whose::Alone => return Some(self.alone()),
-            Whose::Song => place(self.parts.scope_at(song_step), 0),
+            Whose::Song => (self.parts.scope_at(song_step), None),
             Whose::Item { from, .. } if song_step < u64::from(from) => return None,
             Whose::Item { laid, .. } => {
-                let scope = self.parts.scope_of(&laid, song_step);
                 let played = laid.item().play().map(|play| play.node);
-                let follows = played.is_some_and(|node| self.takes(node, &scope).harmony);
-                let followed = scope.harmony().filter(|_| follows);
-                let moved = followed.and_then(|(curve, origin)| {
-                    let seat = Seat {
-                        whose: Whose::Song,
-                        place: place(scope, 0),
-                    };
-                    let time = song_step.saturating_sub(u64::from(origin)) as f64;
-                    self.read::<f32>(curve, time, &seat, 0).ok()
-                });
-                place(scope, moved.map_or(0, |degrees| degrees.round() as i32))
+                (self.parts.scope_of(&laid, song_step), played)
             }
+            Whose::Launch { node } => (self.parts.scope_at(song_step), Some(node)),
         };
+        let follows = played.is_some_and(|node| self.takes(node, &scope).harmony);
+        let followed = scope.harmony().filter(|_| follows);
+        let moved = followed.and_then(|(curve, origin)| {
+            let seat = Seat {
+                whose: Whose::Song,
+                place: place(scope, 0),
+            };
+            let time = song_step.saturating_sub(u64::from(origin)) as f64;
+            self.read::<f32>(curve, time, &seat, 0).ok()
+        });
+        let harmony = moved.map_or(0, |degrees| degrees.round() as i32);
+        let place = place(scope, harmony);
         Some(Seat { whose, place })
     }
 

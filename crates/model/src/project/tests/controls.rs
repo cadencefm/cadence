@@ -144,7 +144,8 @@ fn a_note_carries_only_so_many_controls() {
     let play = on_bass(lane::Edit::Launch(Launch::of(last)));
     let song = curved().edited(stages.chain([play])).unwrap();
     let controls = song.parts().note_controls();
-    assert_eq!(controls.locks().len(), names.len());
+    // The stage farthest from the lane is the one too many, and holds nothing.
+    assert_eq!(controls.locks().len(), MAX_NOTE_CONTROLS);
     assert_eq!(controls.faults(), [(stage(first), Why::TooMany)]);
 }
 

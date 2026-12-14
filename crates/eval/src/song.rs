@@ -1,12 +1,14 @@
 //! A song compiled: everything it plays from its first step to its last, and the
 //! sound it plays it with.
 
+use crate::driven::Moment;
 use crate::played::Played;
+use crate::sound::{sound, Readers};
 use crate::walk::{Unread, Walk};
 use cadence_model::arrangement::laid::Shown;
 use cadence_model::arrangement::lane::Lane;
 use cadence_playback::score::{self, Builder, Score, Span, Tempo};
-use cadence_playback::sound::Undriven;
+use cadence_playback::sound::{Sound, Undriven};
 use cadence_sound::mixer::LiveFlags;
 
 /// Why a song did not compile.
@@ -18,6 +20,9 @@ pub enum Uncompiled {
     Undriven(Undriven),
     /// The score did not take what it was given.
     Refused(score::Refused),
+    /// A score given a new sound covers another stretch of the transport than the one
+    /// the sound was made for.
+    Elsewhere,
 }
 
 impl From<Unread> for Uncompiled {
@@ -44,6 +49,7 @@ impl std::fmt::Display for Uncompiled {
             Self::Unread(why) => why.fmt(f),
             Self::Undriven(why) => why.fmt(f),
             Self::Refused(why) => why.fmt(f),
+            Self::Elsewhere => f.write_str("the score covers another stretch of the transport"),
         }
     }
 }
@@ -78,14 +84,32 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
+    /// The tempo each step of the song is played at, and the sound it is played with.
+    fn tempo_and_sound(&mut self, flags: &LiveFlags) -> Result<(Tempo, Sound), Undriven> {
+        let parts = self.parts;
+        let steps = parts.steps().max(1) as usize;
+        let every = |slot| (0, Moment::Step(slot as u64));
+        let sound = sound(&mut Readers::one(self), flags, steps, every)?;
+        let tempo = (0..steps).map(|step| self.tempo(step as u64));
+        Ok((Tempo::stepped(parts.song.tempo, tempo.collect()), sound))
+    }
+
+    /// A score of the song at the tempo and with the sound the song has now, its notes
+    /// left as they were read. It is for a change that leaves every note as it was:
+    /// nothing here reads the notes again to find out.
+    pub fn resounded(&mut self, score: &Score, flags: &LiveFlags) -> Result<Score, Uncompiled> {
+        let Span::Song { .. } = score.span() else {
+            return Err(Uncompiled::Elsewhere);
+        };
+        let (tempo, sound) = self.tempo_and_sound(flags)?;
+        Ok(score.played_with(tempo, sound)?)
+    }
+
     /// The song as a score: every step of it, at the tempo each is played at.
     pub fn song(&mut self, flags: &LiveFlags) -> Result<Score, Uncompiled> {
         let parts = self.parts;
-        let steps = parts.steps().max(1) as usize;
-        let sound = self.sound(flags, steps, |slot| Some(slot as u64))?;
-        let flags = sound.flags().clone();
-        let tempo = (0..steps).map(|step| self.tempo(step as u64));
-        let tempo = Tempo::stepped(parts.song.tempo, tempo.collect());
+        let (tempo, sound) = self.tempo_and_sound(flags)?;
+        let (steps, flags) = (sound.steps(), sound.flags().clone());
         let span = Span::Song {
             end: parts.song.end,
         };

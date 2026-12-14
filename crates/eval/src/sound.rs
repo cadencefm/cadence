@@ -18,7 +18,7 @@ use cadence_playback::moving::Moving;
 use cadence_playback::sound::{MixerTarget, Sound, Undriven};
 use cadence_sound::control::{InstrumentParam, MarkerRef};
 use cadence_sound::instrument::FrameValue;
-use cadence_sound::mixer::{LiveFlags, MixerParam};
+use cadence_sound::mixer::{LiveFlags, MixerParam, StripRef};
 
 /// How far into a step a hit must fall for a pattern to be made at twice the steps to
 /// the bar, with the hit in the second half of its step.
@@ -77,6 +77,198 @@ impl Part {
     }
 }
 
+/// The walks a score is read by: one, or one for each passage of a window. All of them
+/// read one mixer.
+pub(crate) struct Readers<'w, 'a> {
+    pub first: &'w mut Walk<'a>,
+    pub later: &'w mut [Walk<'a>],
+}
+
+impl<'w, 'a> Readers<'w, 'a> {
+    /// One walk that reads every step.
+    pub fn one(walk: &'w mut Walk<'a>) -> Self {
+        Self {
+            first: walk,
+            later: &mut [],
+        }
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Walk<'a>> {
+        std::iter::once(&*self.first).chain(self.later.iter())
+    }
+
+    fn each(&mut self) -> impl Iterator<Item = &mut Walk<'a>> {
+        std::iter::once(&mut *self.first).chain(self.later.iter_mut())
+    }
+
+    /// The walk that reads a passage, the first being passage 0. A passage there is no
+    /// walk for is read by the first.
+    pub fn of(&mut self, passage: usize) -> &mut Walk<'a> {
+        let later = passage.checked_sub(1);
+        match later.and_then(|later| self.later.get_mut(later)) {
+            Some(walk) => walk,
+            None => self.first,
+        }
+    }
+}
+
+/// A part of the sound something holds, as a score takes it.
+struct Held {
+    part: Part,
+    /// The strip it is the gain of, where a modulation moves that gain in any passage.
+    scaled: Option<StripRef>,
+    /// Whether it glides from step to step in any passage.
+    mode: ValueMode,
+    /// Whether it is somewhere at one step and elsewhere at another.
+    moves: bool,
+}
+
+impl Held {
+    /// The gain a lane of the part carries: the fader alone for a strip that is scaled,
+    /// and for anything else what is heard.
+    fn gain(&self) -> Gain {
+        match self.scaled {
+            Some(_) => Gain::Fader,
+            None => Gain::Heard,
+        }
+    }
+}
+
+/// The sound of a score of so many steps. `reading` says which passage each step of the
+/// score belongs to and the moment of the song it plays; at [`Moment::Still`] nothing
+/// that changes with the song is read.
+///
+/// A part is given a lane when any passage has it somewhere at one step and elsewhere
+/// at another, and when two passages have it at rest in different places. Each step of
+/// a lane is read by the walk of its passage. The mixer, and what its filters follow,
+/// are the first walk's.
+pub(crate) fn sound<'a>(
+    readers: &mut Readers<'_, 'a>,
+    flags: &LiveFlags,
+    steps: usize,
+    reading: impl Fn(usize) -> (usize, Moment),
+) -> Result<Sound, Undriven> {
+    let source = readers.first.parts.mixer;
+    let grooves = readers.first.grooves;
+    let mut parts: Vec<Part> = Vec::new();
+    for part in readers.all().flat_map(|walk| walk.held_sound()) {
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+
+    // What nothing moves is set once, where a macro at rest has it, before the
+    // instruments are compiled.
+    let mut mixer = source.clone();
+    let mut markers_at_rest = Vec::new();
+    let mut held: Vec<Held> = Vec::new();
+    for part in parts {
+        let target = part.target();
+        let scaled = readers.all().find_map(|walk| walk.scaled(target));
+        let glides = |walk: &Walk<'a>| walk.lane_mode(target) == ValueMode::Ramp;
+        let mode = match readers.all().any(glides) {
+            true => ValueMode::Ramp,
+            false => ValueMode::Hold,
+        };
+        let mut part = Held {
+            part,
+            scaled,
+            mode,
+            moves: false,
+        };
+        let gain = part.gain();
+        let rests = readers
+            .each()
+            .map(|walk| walk.moved(target, Moment::Still, Gain::Fader, 0));
+        let rests: Vec<Option<Moved>> = rests.collect();
+        let moved = readers.all().any(|walk| walk.moves(target, gain, 0));
+        part.moves = moved || rests.windows(2).any(|pair| pair[0] != pair[1]);
+        if let (false, Some(Some(Moved::Position(along)))) = (part.moves, rests.first()) {
+            match part.part {
+                Part::Instrument { rack, param } => {
+                    if let Some(instrument) = mixer.instrument_mut(rack) {
+                        instrument.set_position(param, *along);
+                    }
+                }
+                Part::Mixer(param) => mixer.set_position(param, *along),
+                // A marker is measured against its sample, which only who plays it has.
+                Part::Marker { rack, at } => markers_at_rest.push((rack, at, *along)),
+            }
+        }
+        held.push(part);
+    }
+
+    let lane = |id| {
+        let has = |walk: &Walk<'a>| walk.parts.arrangement.lane(id).is_some();
+        readers.all().any(has)
+    };
+    let flags = flags.only(lane, |id| source.rack(id).is_some());
+    let mut sound = Sound::new(mixer, flags, grooves.patterns(), steps);
+    let read: Vec<(usize, Moment)> = (0..steps).map(reading).collect();
+
+    for part in &held {
+        let Some(strip) = part.scaled else {
+            continue;
+        };
+        let scale = read.iter().map(|&(passage, moment)| {
+            let walk = readers.of(passage);
+            walk.gain_scale(strip, moment)
+        });
+        let scale: Vec<f32> = scale.collect();
+        if let Some(moving) = Moving::new(part.mode, scale) {
+            sound.drive_mixer(MixerTarget::GainScale(strip), moving)?;
+        }
+    }
+
+    for part in held.iter().filter(|part| part.moves) {
+        let (mode, gain) = (part.mode, part.gain());
+        let mut along = |address: Address| {
+            let along = read.iter().map(|&(passage, moment)| {
+                let along = readers.of(passage).position(address, moment, gain);
+                along.unwrap_or(0.0)
+            });
+            Moving::new(mode, along.collect::<Vec<f32>>())
+        };
+        match part.part {
+            Part::Instrument { rack, param } => {
+                if let Some(moving) = along(Address::Instrument { rack, param }) {
+                    sound.drive(rack, param, moving)?;
+                }
+            }
+            Part::Mixer(param) => {
+                if let Some(moving) = along(Address::Mixer(param)) {
+                    sound.drive_mixer(param, moving)?;
+                }
+            }
+            Part::Marker { rack, at } => {
+                let target = part.part.target();
+                let frames = read.iter().map(|&(passage, moment)| {
+                    let walk = readers.of(passage);
+                    walk.marker(target, moment)
+                });
+                let frames: Vec<FrameValue> = frames.collect();
+                if let Some(moving) = Moving::new(mode, frames) {
+                    sound.drive_marker(rack, at, moving)?;
+                }
+            }
+        }
+    }
+
+    for (rack, at, along) in markers_at_rest {
+        let frames = std::iter::repeat_n(FrameValue::Normalized(along), steps);
+        if let Some(moving) = Moving::new(ValueMode::Hold, frames) {
+            sound.drive_marker(rack, at, moving)?;
+        }
+    }
+
+    for (effect, node) in source.followed() {
+        if let Some(pattern) = readers.first.pattern(node) {
+            sound.follow(effect, pattern)?;
+        }
+    }
+    Ok(sound)
+}
+
 impl<'a> Walk<'a> {
     /// Every part of the sound that something in the project or a hand can hold away
     /// from what is written for it, each once. A hand on what cannot be driven holds
@@ -106,115 +298,6 @@ impl<'a> Walk<'a> {
         });
         let place = self.alone().place;
         moving.map_or(ValueMode::Hold, |held| self.mode(held.node, &place, 0))
-    }
-
-    /// The gain a lane of a target carries: the fader alone for a strip that is
-    /// scaled, and for anything else what is heard.
-    fn carried(&self, target: Target) -> Gain {
-        match self.scaled(target) {
-            Some(_) => Gain::Fader,
-            None => Gain::Heard,
-        }
-    }
-
-    /// The sound of a score of so many steps. `song_step` says which step of the song
-    /// each step of the score plays, and of a step that plays none nothing that changes
-    /// with the song is read.
-    pub fn sound(
-        &mut self,
-        flags: &LiveFlags,
-        steps: usize,
-        song_step: impl Fn(usize) -> Option<u64>,
-    ) -> Result<Sound, Undriven> {
-        let parts = self.parts;
-        let held = self.held_sound();
-        let (moving, resting): (Vec<Part>, Vec<Part>) = held.iter().partition(|part| {
-            let target = part.target();
-            self.moves(target, self.carried(target), 0)
-        });
-
-        // What nothing moves is set once, where a macro at rest has it, before the
-        // instruments are compiled.
-        let mut mixer = parts.mixer.clone();
-        let mut markers_at_rest = Vec::new();
-        for part in resting {
-            let at_rest = self.moved(part.target(), Moment::Still, Gain::Fader, 0);
-            let Some(Moved::Position(along)) = at_rest else {
-                continue;
-            };
-            match part {
-                Part::Instrument { rack, param } => {
-                    if let Some(instrument) = mixer.instrument_mut(rack) {
-                        instrument.set_position(param, along);
-                    }
-                }
-                Part::Mixer(param) => mixer.set_position(param, along),
-                // A marker is measured against its sample, which only who plays it has.
-                Part::Marker { rack, at } => markers_at_rest.push((rack, at, along)),
-            }
-        }
-
-        let lane = |id| parts.arrangement.lane(id).is_some();
-        let flags = flags.only(lane, |id| parts.mixer.rack(id).is_some());
-        let mut sound = Sound::new(mixer, flags, self.grooves.patterns(), steps);
-        let moments: Vec<Moment> = (0..steps).map(|slot| song_step(slot).into()).collect();
-
-        for part in &held {
-            let target = part.target();
-            let Some(strip) = self.scaled(target) else {
-                continue;
-            };
-            let scale = moments.iter().map(|&moment| self.gain_scale(strip, moment));
-            let scale: Vec<f32> = scale.collect();
-            if let Some(moving) = Moving::new(self.lane_mode(target), scale) {
-                sound.drive_mixer(MixerTarget::GainScale(strip), moving)?;
-            }
-        }
-
-        for part in moving {
-            let target = part.target();
-            let (mode, gain) = (self.lane_mode(target), self.carried(target));
-            let along = |walk: &mut Self, address: Address| {
-                let along = moments.iter().map(|&moment| {
-                    let along = walk.position(address, moment, gain);
-                    along.unwrap_or(0.0)
-                });
-                Moving::new(mode, along.collect::<Vec<f32>>())
-            };
-            match part {
-                Part::Instrument { rack, param } => {
-                    if let Some(moving) = along(self, Address::Instrument { rack, param }) {
-                        sound.drive(rack, param, moving)?;
-                    }
-                }
-                Part::Mixer(param) => {
-                    if let Some(moving) = along(self, Address::Mixer(param)) {
-                        sound.drive_mixer(param, moving)?;
-                    }
-                }
-                Part::Marker { rack, at } => {
-                    let frames = moments.iter().map(|&moment| self.marker(target, moment));
-                    let frames: Vec<FrameValue> = frames.collect();
-                    if let Some(moving) = Moving::new(mode, frames) {
-                        sound.drive_marker(rack, at, moving)?;
-                    }
-                }
-            }
-        }
-
-        for (rack, at, along) in markers_at_rest {
-            let frames = std::iter::repeat_n(FrameValue::Normalized(along), steps);
-            if let Some(moving) = Moving::new(ValueMode::Hold, frames) {
-                sound.drive_marker(rack, at, moving)?;
-            }
-        }
-
-        for (effect, node) in parts.mixer.followed() {
-            if let Some(pattern) = self.pattern(node) {
-                sound.follow(effect, pattern)?;
-            }
-        }
-        Ok(sound)
     }
 
     /// The pattern a filter is triggered by when it follows a node, over one round of
@@ -339,11 +422,17 @@ mod tests {
         ])
     }
 
-    fn sound(project: &Project, held: &[(Target, f32)]) -> Sound {
+    /// The sound of a score that plays the song from its first step.
+    fn flagged(project: &Project, held: &[(Target, f32)], flags: &LiveFlags) -> Sound {
         let grooves = GrooveBank::empty();
         let mut walk = Walk::holding(project.parts(), &grooves, held);
-        let sound = walk.sound(&LiveFlags::default(), STEPS, |slot| Some(slot as u64));
+        let every = |slot| (0, Moment::Step(slot as u64));
+        let sound = super::sound(&mut Readers::one(&mut walk), flags, STEPS, every);
         sound.expect("the sound compiles")
+    }
+
+    fn sound(project: &Project, held: &[(Target, f32)]) -> Sound {
+        flagged(project, held, &LiveFlags::default())
     }
 
     #[test]
@@ -548,10 +637,7 @@ mod tests {
     fn the_flags_of_what_is_gone_are_left_behind() {
         let mut flags = LiveFlags::default();
         flags.muted_racks.extend([RACK, id!(RackId(9))]);
-        let project = curved();
-        let grooves = GrooveBank::empty();
-        let mut walk = Walk::new(project.parts(), &grooves);
-        let compiled = walk.sound(&flags, STEPS, |slot| Some(slot as u64)).unwrap();
+        let compiled = flagged(&curved(), &[], &flags);
         assert_eq!(
             compiled.flags().muted_racks.iter().collect::<Vec<_>>(),
             [&RACK]

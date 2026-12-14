@@ -9,7 +9,7 @@
 //! [`Contents::lay`] is the one place that decides this.
 
 use super::form::Placed;
-use super::item::{Item, Phase};
+use super::item::Item;
 use super::{Contents, SheetRef};
 use cadence_id::{InstanceId, ItemId, LaneId};
 
@@ -68,11 +68,10 @@ impl<'a> Laid<'a> {
     /// none.
     pub fn node_time(&self, song_step: i64) -> Option<i64> {
         let play = self.item.play()?;
-        let on_clock = match play.phase {
-            Phase::Song => song_step,
-            Phase::Section => song_step - i64::from(self.origin()),
-            Phase::Restart => song_step - self.start(),
-        };
+        let played = song_step - self.start();
+        let on_clock = play
+            .phase
+            .reads(song_step, i64::from(self.origin()), played);
         Some(on_clock + i64::from(play.offset))
     }
 

@@ -1,0 +1,1073 @@
+//! A window of a live transport compiled: what is heard over a stretch of transport
+//! steps while a song is played by hand.
+//!
+//! A window is read passage by passage. A passage is the song as it stands from one
+//! transport step until the next passage begins: where its timeline has the song, what
+//! is launched over its lanes, which lanes are heard and what hands hold. A change that
+//! waits for a boundary begins a passage there, so the steps before it are played as
+//! the song was.
+//!
+//! On a lane with a launch only the launch plays. Any other lane plays what is written
+//! for it where the timeline has the song, and nothing where there is no timeline or
+//! the song has run out. A launch's clock runs on past the end of a song that does not
+//! loop, while the tempo and everything of the sound stay as they were at the song's
+//! last step.
+//!
+//! A window has one mixer, the first passage's, and the first passage says which racks
+//! are heard: the sound is as it is now, whatever a later passage holds.
+
+use crate::driven::Moment;
+use crate::played::{At, Played};
+use crate::song::Uncompiled;
+use crate::sound::{sound, Readers};
+use crate::walk::{Unread, Walk};
+use cadence_id::{ItemId, LaneId, NodeId, RackId};
+use cadence_model::address::Target;
+use cadence_model::arrangement::lane::Launch;
+use cadence_model::project::Parts;
+use cadence_music::tempo::Bpm;
+use cadence_playback::score::{Builder, Score, Span, Tempo};
+use cadence_playback::sound::{Sound, Undriven};
+use cadence_playback::timeline::Segment;
+use cadence_sound::filter_grooves::GrooveBank;
+use cadence_sound::mixer::LiveFlags;
+use std::num::NonZeroU32;
+
+/// A node a lane was made to play by hand, in the place of what is written for the
+/// lane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Launched {
+    pub lane: LaneId,
+    pub launch: Launch,
+    /// The transport step it plays from. Before it the lane is silent.
+    pub since: u64,
+}
+
+/// A node heard for itself on a rack, round and round, in the place of whatever the
+/// lanes play on that rack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Audition {
+    pub node: NodeId,
+    pub rack: RackId,
+    /// The transport step it plays from.
+    pub since: u64,
+    /// How many steps of the node go round.
+    pub length: NonZeroU32,
+    /// Whether nothing else is heard, as when the transport stands still: no lane
+    /// plays, nothing moves the sound, and no rack is muted.
+    pub alone: bool,
+}
+
+/// What a window plays from one transport step until its next passage begins.
+#[derive(Clone, Copy, Debug)]
+pub struct Passage<'a> {
+    /// The song. Of its mixer nothing is read but in the passage a window begins with.
+    pub song: Parts<'a>,
+    /// Which lanes are heard. Which racks are is read only of the passage a window
+    /// begins with.
+    pub flags: &'a LiveFlags,
+    pub launched: &'a [Launched],
+    /// Where the song is. With none, and before it begins, nothing written for a lane
+    /// plays and the transport step is read as the song's.
+    pub timeline: Option<Segment>,
+    /// Where along its dial a hand holds each target, the last said first to count.
+    pub held: &'a [(Target, f32)],
+}
+
+/// Where a note a window sounds came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Origin {
+    /// The transport step it sounds in.
+    pub step: u64,
+    pub rack: RackId,
+    /// None for a node auditioned.
+    pub lane: Option<LaneId>,
+    /// None for a node launched or auditioned.
+    pub item: Option<ItemId>,
+    pub node: NodeId,
+}
+
+/// A stretch of a live transport and what is heard over it.
+#[derive(Clone, Copy, Debug)]
+pub struct Window<'a> {
+    /// The transport step it begins at.
+    pub from: u64,
+    /// How many transport steps it covers. Each is held in the slot its number falls
+    /// on when counted round the window.
+    pub steps: usize,
+    /// What is heard from its first step.
+    pub now: Passage<'a>,
+    /// Each passage that begins later, with the transport step it begins at. At a step
+    /// the last of those begun by it is heard.
+    pub later: &'a [(u64, Passage<'a>)],
+    pub audition: Option<Audition>,
+    pub grooves: &'a GrooveBank,
+}
+
+/// Where the song is at a transport step of a passage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Reached {
+    /// The song step heard: none with no timeline, and none past the end of a song
+    /// that does not loop.
+    heard: Option<u64>,
+    /// The song step a clock that follows the song reads.
+    onward: u64,
+    /// The song step the song's own settings are read at.
+    held: u64,
+}
+
+/// Whether a song as it is about to be can wait for a boundary, to be heard as a later
+/// passage of a window that begins with the song as it is. It can when everything a
+/// window has one of is the same in both, which is the mixer and what each of its
+/// filters follows. A change to either is heard from a window's first step, or not
+/// until a window begins with it.
+pub fn waits(now: Parts<'_>, next: Parts<'_>, grooves: &GrooveBank) -> bool {
+    if now.mixer != next.mixer {
+        return false;
+    }
+    let (mut was, mut will) = (Walk::new(now, grooves), Walk::new(next, grooves));
+    let mut followed = now.mixer.followed();
+    followed.all(|(_, node)| was.pattern(node) == will.pattern(node))
+}
+
+impl Passage<'_> {
+    /// Where a song of `length` steps is at a transport step.
+    fn reached(&self, step: u64, length: u64) -> Reached {
+        let unplaced = Reached {
+            heard: None,
+            onward: step,
+            held: step,
+        };
+        let Some(timeline) = self.timeline else {
+            return unplaced;
+        };
+        let onward = timeline.song_step_onward(step, length);
+        let held = timeline.song_step_held(step, length);
+        match onward.zip(held) {
+            Some((onward, held)) => Reached {
+                heard: timeline.song_step(step, length),
+                onward,
+                held,
+            },
+            None => unplaced,
+        }
+    }
+}
+
+impl Launched {
+    /// Where the launched node and the song are at a transport step. None before the
+    /// launch plays.
+    fn at(&self, song: Parts<'_>, reached: Reached, step: u64) -> Option<At> {
+        let played = i64::try_from(step.checked_sub(self.since)?).ok()?;
+        let song_step = i64::try_from(reached.onward).ok()?;
+        let within = song.scope_at(reached.onward).within();
+        let origin = within.map_or(0, |placed| i64::from(placed.start()));
+        let on_clock = self.launch.phase.reads(song_step, origin, played);
+        Some(At {
+            node_step: on_clock + i64::from(self.launch.offset),
+            song_step: reached.onward,
+        })
+    }
+}
+
+impl<'a> Window<'a> {
+    /// The transport step after its last.
+    fn end(&self) -> u64 {
+        self.from.saturating_add(self.steps as u64)
+    }
+
+    /// The slot a transport step is held in.
+    fn slot(&self, step: u64) -> usize {
+        (step % (self.steps.max(1) as u64)) as usize
+    }
+
+    /// Its passages in order, each with the transport step it begins at.
+    fn passages(&self) -> impl Iterator<Item = (u64, &Passage<'a>)> {
+        let later = self.later.iter().map(|(from, passage)| (*from, passage));
+        std::iter::once((self.from, &self.now)).chain(later)
+    }
+
+    /// Which of its passages is heard at a transport step, the first being 0.
+    fn heard(&self, step: u64) -> usize {
+        let begun = self.later.iter().rposition(|(from, _)| *from <= step);
+        begun.map_or(0, |later| later + 1)
+    }
+
+    fn passage(&self, index: usize) -> &Passage<'a> {
+        let later = index.checked_sub(1).and_then(|later| self.later.get(later));
+        later.map_or(&self.now, |(_, passage)| passage)
+    }
+
+    /// Whether only its audition is heard.
+    fn alone(&self) -> bool {
+        self.audition.is_some_and(|audition| audition.alone)
+    }
+
+    /// A walk for each passage, all reading the mixer of the first.
+    fn walks(&self) -> (Walk<'a>, Vec<Walk<'a>>) {
+        let mixer = self.now.song.mixer;
+        let walk = |passage: &Passage<'a>| {
+            let song = Parts {
+                mixer,
+                ..passage.song
+            };
+            Walk::holding(song, self.grooves, passage.held)
+        };
+        let later = self.later.iter().map(|(_, passage)| walk(passage));
+        (walk(&self.now), later.collect())
+    }
+
+    /// The transport step playback stops at by itself: where the song of a passage
+    /// that ends by stopping runs out while that passage is still the one heard.
+    fn stop_at(&self, lengths: &[u64]) -> Option<u64> {
+        let passages = self.passages().zip(lengths).enumerate();
+        passages
+            .into_iter()
+            .find_map(|(index, ((begins, passage), length))| {
+                let stop = passage.timeline?.stop_at(*length)?;
+                let stop = stop.max(begins).max(self.from);
+                (stop <= self.end() && self.heard(stop) == index).then_some(stop)
+            })
+    }
+
+    /// Every note the window sounds, a transport step at a time: what the lanes of the
+    /// passage heard there play, in their order, then the audition.
+    ///
+    /// A lane sounds nothing where it is muted or silenced by another's solo, where the
+    /// audition has its rack, and where the window's mixer has no instrument for it. A
+    /// launch of a node the song does not hold sounds nothing, and so does an audition
+    /// of what cannot be read as notes.
+    fn notes<E: From<Unread>>(
+        &self,
+        readers: &mut Readers<'_, 'a>,
+        mut each: impl FnMut(Origin, Played) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mixer = self.now.song.mixer;
+        let songs = self.passages().map(|(_, passage)| {
+            let song = passage.song;
+            (song.steps(), song.lay())
+        });
+        let songs: Vec<_> = songs.collect();
+        let audition = self
+            .audition
+            .filter(|audition| mixer.instrument(audition.rack).is_some());
+        for step in self.from..self.end() {
+            let index = self.heard(step);
+            let passage = self.passage(index);
+            let Some((length, lay)) = songs.get(index) else {
+                continue;
+            };
+            let reached = passage.reached(step, *length);
+            let walk = readers.of(index);
+            let auditioned = audition.filter(|audition| step >= audition.since);
+            let lanes = match self.alone() {
+                true => &[][..],
+                false => passage.song.arrangement.lanes(),
+            };
+            for lane in lanes {
+                let taken = auditioned.is_some_and(|audition| audition.rack == lane.rack);
+                let silent = !passage.flags.lane_enabled(lane.id);
+                if taken || silent || mixer.instrument(lane.rack).is_none() {
+                    continue;
+                }
+                let launched = passage
+                    .launched
+                    .iter()
+                    .find(|launched| launched.lane == lane.id);
+                let (item, node, played) = match launched {
+                    Some(launched) => {
+                        let node = launched.launch.node;
+                        let now = launched.at(passage.song, reached, step);
+                        let Some(now) = now.filter(|_| passage.song.nodes.get(node).is_some())
+                        else {
+                            continue;
+                        };
+                        let before = step.checked_sub(1).and_then(|before| {
+                            let reached = passage.reached(before, *length);
+                            launched.at(passage.song, reached, before)
+                        });
+                        (None, node, walk.launched(lane, node, now, before)?)
+                    }
+                    None => {
+                        let heard = reached.heard.and_then(|step| u32::try_from(step).ok());
+                        let shown =
+                            heard.and_then(|step| Some((step, lay.at(lane.id, step.into())?)));
+                        let Some((song_step, shown)) = shown else {
+                            continue;
+                        };
+                        let item = shown.laid.item();
+                        let Some(play) = item.play() else {
+                            continue;
+                        };
+                        let played = walk.played(lane, shown, song_step)?;
+                        (Some(item.id()), play.node, played)
+                    }
+                };
+                for played in played {
+                    let origin = Origin {
+                        step,
+                        rack: lane.rack,
+                        lane: Some(lane.id),
+                        item,
+                        node,
+                    };
+                    each(origin, played)?;
+                }
+            }
+            if let Some(audition) = auditioned {
+                let round = u64::from(audition.length.get());
+                let node_step = ((step - audition.since) % round) as i64;
+                let seat = walk.alone();
+                let notes = walk.notes(audition.node, node_step, &seat);
+                for note in notes.unwrap_or_default() {
+                    let origin = Origin {
+                        step,
+                        rack: audition.rack,
+                        lane: None,
+                        item: None,
+                        node: audition.node,
+                    };
+                    let played = Played {
+                        offset: note.offset,
+                        tones: note.sounded(),
+                        locks: walk.locks(audition.rack, &note),
+                        node_step,
+                        exception: false,
+                    };
+                    each(origin, played)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Every note the window sounds and where each came from, a transport step at a
+    /// time.
+    pub fn sounded<E: From<Unread>>(
+        &self,
+        each: impl FnMut(Origin, Played) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let (mut first, mut later) = self.walks();
+        let mut readers = Readers {
+            first: &mut first,
+            later: &mut later,
+        };
+        self.notes(&mut readers, each)
+    }
+
+    /// The tempo each step of the window is played at, and the sound it is played
+    /// with.
+    fn tempo_and_sound(&self, readers: &mut Readers<'_, 'a>) -> Result<(Tempo, Sound), Undriven> {
+        let alone = self.alone();
+        let lengths: Vec<u64> = self
+            .passages()
+            .map(|(_, passage)| passage.song.steps())
+            .collect();
+
+        // The passage each slot is read in, and the song step its settings are read at.
+        let mut read = vec![(0, 0); self.steps];
+        for step in self.from..self.end() {
+            let index = self.heard(step);
+            let length = lengths.get(index).copied().unwrap_or(0);
+            if let Some(slot) = read.get_mut(self.slot(step)) {
+                *slot = (index, self.passage(index).reached(step, length).held);
+            }
+        }
+
+        let flags = match alone {
+            true => LiveFlags::default(),
+            false => self.now.flags.clone(),
+        };
+        let moment = |slot: usize| {
+            let (passage, held) = read.get(slot).copied().unwrap_or((0, 0));
+            match alone {
+                true => (passage, Moment::Still),
+                false => (passage, Moment::Step(held)),
+            }
+        };
+        let sound = sound(readers, &flags, self.steps, moment)?;
+        let tempo = read
+            .iter()
+            .map(|&(passage, held)| readers.of(passage).tempo(held));
+        let tempo: Vec<Bpm> = tempo.collect();
+        Ok((Tempo::stepped(self.now.song.song.tempo, tempo), sound))
+    }
+
+    /// A score of the window at the tempo and with the sound its songs have now, its
+    /// notes left as they were read. It is for a change that leaves every note as it
+    /// was: nothing here reads the notes again to find out.
+    pub fn resounded(&self, score: &Score) -> Result<Score, Uncompiled> {
+        let from = match score.span() {
+            Span::Live { from, .. } => Some(from),
+            Span::Song { .. } => None,
+        };
+        if from != Some(self.from) {
+            return Err(Uncompiled::Elsewhere);
+        }
+        let (mut first, mut later) = self.walks();
+        let mut readers = Readers {
+            first: &mut first,
+            later: &mut later,
+        };
+        let (tempo, sound) = self.tempo_and_sound(&mut readers)?;
+        Ok(score.played_with(tempo, sound)?)
+    }
+
+    /// The window as a score.
+    pub fn compile(&self) -> Result<Score, Uncompiled> {
+        let (mut first, mut later) = self.walks();
+        let mut readers = Readers {
+            first: &mut first,
+            later: &mut later,
+        };
+        let (tempo, sound) = self.tempo_and_sound(&mut readers)?;
+        let lengths = self.passages().map(|(_, passage)| passage.song.steps());
+        let lengths: Vec<u64> = lengths.collect();
+        let span = Span::Live {
+            from: self.from,
+            stop_at: self.stop_at(&lengths).filter(|_| !self.alone()),
+        };
+        let mut lanes: Vec<LaneId> = Vec::new();
+        for (_, passage) in self.passages() {
+            for lane in passage.song.arrangement.lanes() {
+                if !lanes.contains(&lane.id) {
+                    lanes.push(lane.id);
+                }
+            }
+        }
+        let mut builder = Builder::new(span, self.steps, tempo, sound, lanes)?;
+        self.notes(&mut readers, |origin, played: Played| {
+            let Origin { rack, lane, .. } = origin;
+            let Played { offset, tones, .. } = played;
+            builder.play(
+                self.slot(origin.step),
+                rack,
+                lane,
+                offset,
+                tones,
+                &played.locks,
+            )?;
+            Ok::<(), Uncompiled>(())
+        })?;
+        Ok(builder.finish()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::{band, curve, degree, item, item_id, n, node, notes, stage, LANE, RACK};
+    use cadence_id::id;
+    use cadence_model::address::Address;
+    use cadence_model::arrangement::context::ConductorParam;
+    use cadence_model::arrangement::item::{Edit as Change, Item, Phase, Play, What};
+    use cadence_model::arrangement::lane::Lane;
+    use cadence_model::arrangement::param::ContextParam;
+    use cadence_model::arrangement::section::{Instance, Section, Setting, SettingsRef};
+    use cadence_model::arrangement::{Edit as Arrange, SheetRef};
+    use cadence_model::material::kind::ValueUnit;
+    use cadence_model::material::transform::{ControlName, Transform};
+    use cadence_model::project::{Edit, Project};
+    use cadence_model::song;
+    use cadence_music::curve::ValueMode;
+    use cadence_music::time::EndRule;
+    use cadence_notation::name;
+    use cadence_sound::control::InstrumentParam;
+    use cadence_sound::instrument::{Instrument, RackParam};
+    use cadence_sound::mixer::{self, Rack};
+
+    /// A band whose lane plays, over the whole song, a node that goes round four
+    /// steps: notes 60, 62, 64 and 65. A second node is note 67 on every step.
+    fn round() -> Project {
+        let steps = [degree(1), degree(2), degree(3), degree(4)];
+        let steps: Vec<_> = (0..).zip(steps).collect();
+        let nodes = [(1, notes(4, &steps)), (2, notes(1, &[(0, degree(5))]))];
+        let made = band(nodes).edited([item(1, Play::of(n(1)), 0, 256)]);
+        made.unwrap()
+    }
+
+    fn ending(project: &Project, end: EndRule) -> Project {
+        project.edited([Edit::Song(song::Edit::End(end))]).unwrap()
+    }
+
+    /// The song played from its first step at transport step 0, with nothing launched
+    /// and nothing held.
+    fn playing<'a>(project: &'a Project, flags: &'a LiveFlags) -> Passage<'a> {
+        let song = project.parts();
+        Passage {
+            song,
+            flags,
+            launched: &[],
+            timeline: Some(Segment::new(0, 0, None, song.song.end)),
+            held: &[],
+        }
+    }
+
+    fn window<'a>(from: u64, now: Passage<'a>, grooves: &'a GrooveBank) -> Window<'a> {
+        Window {
+            from,
+            steps: 8,
+            now,
+            later: &[],
+            audition: None,
+            grooves,
+        }
+    }
+
+    /// The note sounded in each slot of a window of eight steps, where one is.
+    fn sounded(window: &Window<'_>) -> [Option<u8>; 8] {
+        let score = window.compile().expect("the window compiles");
+        std::array::from_fn(|slot| {
+            let events = score.events_in(slot);
+            assert!(
+                events.len() <= 1,
+                "one lane and one audition never both sound"
+            );
+            events.first().map(|event| event.tones().lead().pitch.get())
+        })
+    }
+
+    fn launched(phase: Phase, offset: i32, since: u64) -> [Launched; 1] {
+        let launch = Launch {
+            node: n(1),
+            phase,
+            offset,
+        };
+        [Launched {
+            lane: LANE,
+            launch,
+            since,
+        }]
+    }
+
+    /// A song with a section laid twice, whose sheet has a pickup and a silence over
+    /// what the song writes, a harmony the degrees follow, a feel, and an instance
+    /// that plays slower and in its own harmony.
+    fn arranged() -> Project {
+        let (section, first, second) = (id!(SectionId(1)), id!(InstanceId(1)), id!(InstanceId(2)));
+        let rising = curve(
+            ValueUnit::Degrees,
+            ValueMode::Hold,
+            8,
+            &[(0, 0.0), (4, 2.0)],
+        );
+        let falling = curve(
+            ValueUnit::Degrees,
+            ValueMode::Hold,
+            4,
+            &[(0, 0.0), (2, -1.0)],
+        );
+        let on_sheet = |number, start, what| {
+            let item = Item::new(item_id(number), LANE, start, 3, what).unwrap();
+            let at = SheetRef::Section(section);
+            Arrange::AddItem { at, item }
+        };
+        let slower = ContextParam::Conductor {
+            at: SettingsRef::Instance(second),
+            param: ConductorParam::Tempo,
+        };
+        let edits: Vec<Edit> = vec![
+            node(3, rising),
+            node(4, falling),
+            Edit::Song(song::Edit::Harmony(Some(n(3)))),
+            Edit::Song(song::Edit::Feel(Some(0.2))),
+            Arrange::AddSection(Section::new(section, name!("Turn"), 16)).into(),
+            Arrange::AddInstance(Instance::new(first, section, 16)).into(),
+            Arrange::AddInstance(Instance::new(second, section, 48)).into(),
+            on_sheet(2, -2, What::Play(Play::of(n(2)))).into(),
+            on_sheet(3, 6, What::Silence).into(),
+            Arrange::Setting {
+                at: SettingsRef::Instance(second),
+                setting: Setting::Harmony(Some(n(4))),
+            }
+            .into(),
+            Edit::set(slower.into(), 90.0),
+        ];
+        round().edited(edits).unwrap()
+    }
+
+    #[test]
+    fn a_window_over_a_song_sounds_what_the_song_does() {
+        for project in [Project::sketch(), arranged()] {
+            a_window_sounds_the_song(&project);
+        }
+        // The second is the harder song: its tempo changes, its odd steps are late,
+        // and it is silent where a sheet says so.
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let project = arranged();
+        let song = Walk::new(project.parts(), &grooves).song(&flags).unwrap();
+        assert!(!song.tempo().is_steady());
+        assert!(song.events_in(1)[0].offset().get() > 0.0);
+        assert!(song.events_in(22).is_empty());
+    }
+
+    fn a_window_sounds_the_song(sketch: &Project) {
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let song = Walk::new(sketch.parts(), &grooves).song(&flags).unwrap();
+        let live = Window {
+            steps: song.steps(),
+            ..window(0, playing(sketch, &flags), &grooves)
+        };
+        let live = live.compile().unwrap();
+        // The same notes with the same locks, in whatever order each wrote them.
+        let events = |score: &Score, slot| {
+            let events = score.events_in(slot).iter().map(|event| {
+                let (rack, lane) = (event.rack(), event.lane());
+                let locks = score.locks(event).to_vec();
+                (rack, lane, event.offset(), *event.tones(), locks)
+            });
+            events.collect::<Vec<_>>()
+        };
+        for slot in 0..song.steps() {
+            assert_eq!(events(&live, slot), events(&song, slot), "step {slot}");
+        }
+        assert_eq!(live.tempo(), song.tempo());
+        assert_eq!(live.sound(), song.sound());
+        assert_eq!(live.sounding(), song.sounding());
+    }
+
+    #[test]
+    fn each_step_is_held_in_the_slot_its_number_falls_on() {
+        let project = ending(&round(), EndRule::Loop);
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        // From transport step 254 the song plays its last two steps, then its first
+        // six: steps 256 to 261 fall on slots 0 to 5, and steps 254 and 255 on 6 and 7.
+        let live = window(254, playing(&project, &flags), &grooves);
+        let heard = [60, 62, 64, 65, 60, 62, 64, 65].map(Some);
+        assert_eq!(sounded(&live), heard);
+        let score = live.compile().unwrap();
+        let from = 254;
+        assert_eq!(
+            score.span(),
+            Span::Live {
+                from,
+                stop_at: None
+            }
+        );
+    }
+
+    #[test]
+    fn past_the_end_of_a_song_that_carries_on_nothing_written_plays() {
+        let project = round();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let live = window(254, playing(&project, &flags), &grooves);
+        let mut heard = [None; 8];
+        heard[6..].copy_from_slice(&[Some(64), Some(65)]);
+        assert_eq!(sounded(&live), heard);
+    }
+
+    #[test]
+    fn a_launch_plays_in_the_place_of_its_lane_and_keeps_its_clock_past_the_end() {
+        let project = round();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let over = |launched| {
+            let now = Passage {
+                launched,
+                ..playing(&project, &flags)
+            };
+            sounded(&window(254, now, &grooves))
+        };
+        // The song's clock runs on: step 256 is the node's first again.
+        let on_song = launched(Phase::Song, 0, 0);
+        assert_eq!(over(&on_song), [60, 62, 64, 65, 60, 62, 64, 65].map(Some));
+        // Two steps along it.
+        let along = launched(Phase::Song, 2, 0);
+        assert_eq!(over(&along), [64, 65, 60, 62, 64, 65, 60, 62].map(Some));
+        // Its own clock counts from where it landed, and before that the lane is
+        // silent: what is written for it does not play under a launch.
+        let restarted = launched(Phase::Restart, 0, 256);
+        let silent = [None, None];
+        let heard = [60, 62, 64, 65, 60, 62].map(Some);
+        assert_eq!(over(&restarted), [&heard[..], &silent[..]].concat()[..]);
+    }
+
+    #[test]
+    fn a_launch_on_the_clock_of_a_section_counts_from_where_the_instance_begins() {
+        let section = id!(SectionId(1));
+        let edits: [Edit; 2] = [
+            Arrange::AddSection(Section::new(section, name!("Turn"), 16)).into(),
+            Arrange::AddInstance(Instance::new(id!(InstanceId(1)), section, 2)).into(),
+        ];
+        let project = round().edited(edits).unwrap();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let launched = launched(Phase::Section, 0, 0);
+        let now = Passage {
+            launched: &launched,
+            ..playing(&project, &flags)
+        };
+        // Outside an instance the clock is the song's; the instance begins at step 2.
+        let heard = [60, 62, 60, 62, 64, 65, 60, 62].map(Some);
+        assert_eq!(sounded(&window(0, now, &grooves)), heard);
+    }
+
+    #[test]
+    fn with_no_timeline_only_what_is_launched_plays_on_the_transport_clock() {
+        let project = round();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let silent = Passage {
+            timeline: None,
+            ..playing(&project, &flags)
+        };
+        assert_eq!(sounded(&window(0, silent, &grooves)), [None; 8]);
+        let launched = launched(Phase::Song, 0, 0);
+        let now = Passage {
+            launched: &launched,
+            ..silent
+        };
+        let heard = [62, 64, 65, 60, 62, 64, 65, 60].map(Some);
+        assert_eq!(
+            sounded(&window(1, now, &grooves)),
+            [&heard[7..], &heard[..7]].concat()[..]
+        );
+    }
+
+    #[test]
+    fn a_later_passage_is_heard_from_its_step_and_the_song_as_it_was_before() {
+        let before = round();
+        let cutoff = Address::Instrument {
+            rack: RACK,
+            param: InstrumentParam::Rack {
+                param: RackParam::Cutoff,
+            },
+        };
+        let other = Arrange::Item {
+            item: item_id(1),
+            edit: Change::What(What::Play(Play::of(n(2)))),
+        };
+        let after = before.edited([Edit::from(other)]).unwrap();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let (low, high) = ([(cutoff.into(), 0.25)], [(cutoff.into(), 0.75)]);
+        let now = Passage {
+            held: &low,
+            ..playing(&before, &flags)
+        };
+        let then = Passage {
+            held: &high,
+            ..playing(&after, &flags)
+        };
+        let later = [(4, then)];
+        let live = Window {
+            later: &later,
+            ..window(0, now, &grooves)
+        };
+        let heard = [60, 62, 64, 65, 67, 67, 67, 67].map(Some);
+        assert_eq!(sounded(&live), heard);
+
+        // The hand that moves at the boundary is one lane, read passage by passage.
+        let score = live.compile().unwrap();
+        let [lane] = score.sound().params() else {
+            panic!("one lane, for the cutoff");
+        };
+        assert_eq!(lane.moving.values(), [[0.25; 4], [0.75; 4]].concat());
+    }
+
+    #[test]
+    fn a_lane_on_a_rack_the_window_has_no_instrument_for_sounds_nothing() {
+        let before = round();
+        let (rack, lane) = (id!(RackId(2)), id!(LaneId(2)));
+        let item = Item::new(item_id(2), lane, 0, 256, What::Play(Play::of(n(2))));
+        let edits: [Edit; 3] = [
+            mixer::Edit::AddRack(Rack::playing(rack, name!("Bass"), Instrument::demo_bass()))
+                .into(),
+            Arrange::AddLane(Lane::new(lane, name!("Bass"), rack)).into(),
+            Arrange::AddItem {
+                at: SheetRef::Song,
+                item: item.unwrap(),
+            }
+            .into(),
+        ];
+        let after = before.edited(edits).unwrap();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let later = [(4, playing(&after, &flags))];
+        let live = Window {
+            later: &later,
+            ..window(0, playing(&before, &flags), &grooves)
+        };
+        // The new lane's rack is in the later song's mixer alone, and a window has
+        // the first passage's: the lane waits until its rack is heard.
+        assert_eq!(sounded(&live), [60, 62, 64, 65, 60, 62, 64, 65].map(Some));
+        let heard = window(0, playing(&after, &flags), &grooves)
+            .compile()
+            .unwrap();
+        assert_eq!(heard.events_in(0).len(), 2);
+    }
+
+    #[test]
+    fn an_audition_takes_its_rack_and_alone_it_is_all_that_is_heard() {
+        let project = ending(&round(), EndRule::Stop);
+        let mut flags = LiveFlags::default();
+        flags.muted_racks.insert(RACK);
+        let grooves = GrooveBank::empty();
+        let audition = |alone| Audition {
+            node: n(2),
+            rack: RACK,
+            since: 4,
+            length: NonZeroU32::MIN,
+            alone,
+        };
+        let live = |alone| Window {
+            audition: Some(audition(alone)),
+            ..window(0, playing(&project, &flags), &grooves)
+        };
+        let with = live(false);
+        assert_eq!(sounded(&with), [60, 62, 64, 65, 67, 67, 67, 67].map(Some));
+        let score = with.compile().unwrap();
+        assert_eq!(score.events_in(4)[0].lane(), None);
+        assert!(score.sound().flags().muted_racks.contains(&RACK));
+
+        let alone = live(true);
+        let heard = [
+            None,
+            None,
+            None,
+            None,
+            Some(67),
+            Some(67),
+            Some(67),
+            Some(67),
+        ];
+        assert_eq!(sounded(&alone), heard);
+        let score = alone.compile().unwrap();
+        assert!(score.sound().flags().muted_racks.is_empty());
+    }
+
+    #[test]
+    fn playback_stops_where_a_song_that_stops_runs_out_while_it_is_the_one_heard() {
+        let stopping = ending(&round(), EndRule::Stop);
+        let looping = ending(&round(), EndRule::Loop);
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let stop_at = |later: &[(u64, Passage<'_>)]| {
+            let live = Window {
+                later,
+                ..window(252, playing(&stopping, &flags), &grooves)
+            };
+            match live.compile().unwrap().span() {
+                Span::Live { stop_at, .. } => stop_at,
+                Span::Song { .. } => panic!("a window is live"),
+            }
+        };
+        assert_eq!(stop_at(&[]), Some(256));
+        // A song that loops takes over before the end, or only after it.
+        assert_eq!(stop_at(&[(255, playing(&looping, &flags))]), None);
+        assert_eq!(stop_at(&[(257, playing(&looping, &flags))]), Some(256));
+        // Before the window reaches it, the end is out of sight.
+        let early = window(0, playing(&stopping, &flags), &grooves);
+        let from = 0;
+        let span = Span::Live {
+            from,
+            stop_at: None,
+        };
+        assert_eq!(early.compile().unwrap().span(), span);
+    }
+
+    #[test]
+    fn past_the_end_the_tempo_stays_as_it_was_at_the_last_step() {
+        let section = id!(SectionId(1));
+        let tempo = ContextParam::Conductor {
+            at: SettingsRef::Section(section),
+            param: ConductorParam::Tempo,
+        };
+        let edits = [
+            Edit::set(Address::Song(ConductorParam::Tempo), 120.0),
+            Arrange::AddSection(Section::new(section, name!("Slow"), 2)).into(),
+            Arrange::AddInstance(Instance::new(id!(InstanceId(1)), section, 254)).into(),
+            Edit::set(tempo.into(), 90.0),
+        ];
+        let project = round().edited(edits).unwrap();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let score = window(252, playing(&project, &flags), &grooves)
+            .compile()
+            .unwrap();
+        let at = |step: usize| score.tempo().at(step % 8).as_f64();
+        assert_eq!(
+            [at(253), at(254), at(255), at(256), at(259)],
+            [120.0, 90.0, 90.0, 90.0, 90.0]
+        );
+    }
+
+    #[test]
+    fn a_launch_takes_its_own_lane_alone_and_its_notes_hold_the_controls_of_the_rack() {
+        // A second lane on the same rack, and a node the song lays nowhere: a note
+        // through a stage that holds the rack's cutoff.
+        let second = id!(LaneId(2));
+        let level = curve(ValueUnit::Normalized, ValueMode::Hold, 1, &[(0, 0.25)]);
+        let held = Transform::Control {
+            target: ControlName::new("cutoff").unwrap(),
+        };
+        let nodes = [
+            (1, notes(1, &[(0, degree(1))])),
+            (2, notes(1, &[(0, degree(5))])),
+            (3, level),
+            (4, stage(held, 2, &[3])),
+        ];
+        let edits: [Edit; 2] = [
+            item(1, Play::of(n(1)), 0, 256),
+            Arrange::AddLane(Lane::new(second, name!("Second"), RACK)).into(),
+        ];
+        let project = band(nodes).edited(edits).unwrap();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let launched = [Launched {
+            lane: second,
+            launch: Launch::of(n(4)),
+            since: 2,
+        }];
+        let live = Window {
+            from: 0,
+            steps: 4,
+            now: Passage {
+                song: project.parts(),
+                flags: &flags,
+                launched: &launched,
+                timeline: Some(Segment::new(0, 0, None, EndRule::Loop)),
+                held: &[],
+            },
+            later: &[],
+            audition: None,
+            grooves: &grooves,
+        };
+        let score = live.compile().unwrap();
+        let lanes = |slot| {
+            let events = score.events_in(slot).iter();
+            events.map(|event| event.lane()).collect::<Vec<_>>()
+        };
+        assert_eq!(lanes(1), [Some(LANE)]);
+        assert_eq!(lanes(2), [Some(LANE), Some(second)]);
+        let launched = &score.events_in(2)[1];
+        let [lock] = score.locks(launched) else {
+            panic!("the stage holds one control");
+        };
+        let lead = project.parts().mixer.instrument(RACK).unwrap();
+        let cutoff = lead.note_control("cutoff").unwrap();
+        assert_eq!((lock.control(), lock.position()), (cutoff, 0.25));
+    }
+}
+
+#[cfg(test)]
+mod changes {
+    use super::*;
+    use crate::fixture::{band, degree, item, n, notes, rhythm};
+    use cadence_id::id;
+    use cadence_model::address::Address;
+    use cadence_model::arrangement::context::ConductorParam;
+    use cadence_model::arrangement::item::Play;
+    use cadence_model::material::node;
+    use cadence_model::material::nodes;
+    use cadence_model::project::{Edit, Project};
+    use cadence_music::time::EndRule;
+    use cadence_notation::name;
+    use cadence_sound::mixer::{self, EffectDevice, EffectKind, FilterEffect};
+    use cadence_sound::mixer::{MixerParam, StripParam, StripRef};
+
+    const MASTER_GAIN: MixerParam = MixerParam::Strip {
+        strip: StripRef::Master,
+        param: StripParam::Gain,
+    };
+
+    /// A band that plays a note on every step, whose master has a filter that follows
+    /// a rhythm.
+    fn filtered() -> Project {
+        let follows = FilterEffect {
+            env_node_id: Some(n(2)),
+            ..FilterEffect::default()
+        };
+        let filter = EffectDevice::new(
+            id!(EffectId(1)),
+            name!("Gate"),
+            false,
+            EffectKind::Filter(follows),
+        );
+        let edits: [Edit; 2] = [
+            item(1, Play::of(n(1)), 0, 256),
+            mixer::Edit::AddEffect {
+                strip: StripRef::Master,
+                effect: filter.unwrap(),
+                slot: None,
+            }
+            .into(),
+        ];
+        let nodes = [(1, notes(1, &[(0, degree(1))])), (2, rhythm("x---"))];
+        band(nodes).edited(edits).unwrap()
+    }
+
+    fn redefined(
+        project: &Project,
+        number: u64,
+        body: cadence_model::material::node::Body,
+    ) -> Project {
+        let edit = nodes::Edit::Node {
+            node: n(number),
+            edit: node::Edit::Redefine(body),
+        };
+        project.edited([Edit::from(edit)]).unwrap()
+    }
+
+    /// Sixteen steps of a song that goes round, from transport step 8.
+    fn window<'a>(
+        project: &'a Project,
+        flags: &'a LiveFlags,
+        grooves: &'a GrooveBank,
+    ) -> Window<'a> {
+        Window {
+            from: 8,
+            steps: 16,
+            now: Passage {
+                song: project.parts(),
+                flags,
+                launched: &[],
+                timeline: Some(Segment::new(0, 0, None, EndRule::Loop)),
+                held: &[],
+            },
+            later: &[],
+            audition: None,
+            grooves,
+        }
+    }
+
+    #[test]
+    fn a_change_waits_unless_it_is_to_the_mixer_or_to_what_a_filter_follows() {
+        let now = filtered();
+        let grooves = GrooveBank::empty();
+        let waits = |next: &Project| waits(now.parts(), next.parts(), &grooves);
+        assert!(waits(&now));
+        assert!(waits(&redefined(&now, 1, notes(1, &[(0, degree(3))]))));
+        let slower = Edit::set(Address::Song(ConductorParam::Tempo), 90.0);
+        assert!(waits(&now.edited([slower]).unwrap()));
+        let quieter = Edit::set(Address::Mixer(MASTER_GAIN), 0.25);
+        assert!(!waits(&now.edited([quieter]).unwrap()));
+        assert!(!waits(&redefined(&now, 2, rhythm("x-x-"))));
+    }
+
+    #[test]
+    fn a_score_takes_the_sound_and_the_tempo_as_they_are_now_and_keeps_its_notes() {
+        let before = filtered();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let edits = [
+            Edit::set(Address::Mixer(MASTER_GAIN), 0.25),
+            Edit::set(Address::Song(ConductorParam::Tempo), 90.0),
+        ];
+        let after = before.edited(edits).unwrap();
+        let song = Walk::new(before.parts(), &grooves).song(&flags).unwrap();
+        let mut walk = Walk::new(after.parts(), &grooves);
+        let resounded = walk.resounded(&song, &flags).unwrap();
+        assert_eq!(resounded, walk.song(&flags).unwrap());
+
+        let live = window(&before, &flags, &grooves).compile().unwrap();
+        let resounded = window(&after, &flags, &grooves).resounded(&live).unwrap();
+        assert_eq!(
+            resounded,
+            window(&after, &flags, &grooves).compile().unwrap()
+        );
+
+        // A score is given the sound of the stretch it covers and no other.
+        assert_eq!(walk.resounded(&live, &flags), Err(Uncompiled::Elsewhere));
+        assert_eq!(
+            window(&after, &flags, &grooves).resounded(&song),
+            Err(Uncompiled::Elsewhere)
+        );
+        let elsewhere = Window {
+            from: 24,
+            ..window(&after, &flags, &grooves)
+        };
+        assert_eq!(elsewhere.resounded(&live), Err(Uncompiled::Elsewhere));
+    }
+}
