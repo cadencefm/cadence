@@ -10,5 +10,6 @@ publish = false
 
 [dependencies]
 cadence-id = { path = "../../../crates/id" }
+cadence-model = { path = "../../../crates/model" }
 cadence-notation = { path = "../../../crates/notation" }
 cadence-sound = { path = "../../../crates/sound" }

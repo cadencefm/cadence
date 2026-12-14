@@ -59,7 +59,10 @@ mod tests {
         assert_eq!(kept.path(), "presets/filter_grooves.json");
         assert_eq!(kept.fingerprint(), fingerprint);
         for refused in ["", "  ", "/etc/grooves.json", "\\grooves.json", "a\nb.json"] {
-            assert!(GrooveBankRef::new(refused, fingerprint).is_err(), "{refused:?}");
+            assert!(
+                GrooveBankRef::new(refused, fingerprint).is_err(),
+                "{refused:?}"
+            );
         }
         let long = "g".repeat(MAX_GROOVE_BANK_PATH_LEN + 1);
         assert!(GrooveBankRef::new(&long, fingerprint).is_err());

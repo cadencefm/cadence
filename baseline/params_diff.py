@@ -85,6 +85,15 @@ DECLARED = [
         and r[4].replace(".0 st", " st") == r[5],
     ),
     (
+        "a length in steps reads a note fraction wherever it is typed (a gate refused 1/4)",
+        lambda r, f: r[0] == "node"
+        and r[1] == "notes_gate"
+        and r[2] in READS
+        and "/" in r[3]
+        and r[4].startswith("ERR")
+        and number(r[5]) is not None,
+    ),
+    (
         "steps are written with one decimal from ten up",
         lambda r, f: r[:2] == ("effect", "time")
         and r[2] in WRITES

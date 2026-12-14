@@ -78,24 +78,6 @@ pub fn eval_value_points(
 }
 
 impl Project {
-    pub fn node_type(&self, id: Id) -> Result<NodeType> {
-        self.node_type_in(id, None)
-    }
-
-    pub fn node_type_in(&self, id: Id, scope: Option<NodeOverrideScope>) -> Result<NodeType> {
-        self.signature_in(id, scope, 0, &mut HashSet::new(), &mut HashMap::new())
-            .map(|x| x.0)
-    }
-
-    pub fn node_period(&self, id: Id) -> Result<u64> {
-        self.node_period_in(id, None)
-    }
-
-    pub fn node_period_in(&self, id: Id, scope: Option<NodeOverrideScope>) -> Result<u64> {
-        self.signature_in(id, scope, 0, &mut HashSet::new(), &mut HashMap::new())
-            .map(|x| x.1)
-    }
-
     /// Resolve the active `NodeOverrideScope` for a conductor anchor.
     pub fn override_scope_for(&self, anchor: ConductorAnchor) -> Option<NodeOverrideScope> {
         match anchor {

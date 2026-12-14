@@ -218,84 +218,6 @@ impl Domain {
     }
 }
 
-impl NodeParam {
-    const fn domain(self) -> Domain {
-        match self {
-            Self::Transpose => Domain::TRANSPOSE,
-            Self::Velocity => Domain::DYNAMICS,
-            Self::SwingAmount => Domain::SWING,
-            Self::RatchetCount => Domain {
-                unit: Unit::Multiplier,
-                bounds: (*RATCHET_COUNT.start() as f32, *RATCHET_COUNT.end() as f32),
-                default: 1.0,
-                fine: 1.0,
-                coarse: 2.0,
-                hint: "1..8 (e.g. 2, ×4)",
-            },
-            Self::ShiftSteps => Domain {
-                unit: Unit::Shift,
-                bounds: (*SHIFT_STEPS.start() as f32, *SHIFT_STEPS.end() as f32),
-                default: 0.0,
-                fine: 1.0,
-                coarse: 4.0,
-                hint: "steps (-64..+64, e.g. +1, -4)",
-            },
-            Self::ChanceProb => Domain {
-                unit: Unit::Percent,
-                bounds: (*CHANCE_PROBABILITY.start(), *CHANCE_PROBABILITY.end()),
-                default: 1.0,
-                fine: 5.0,
-                coarse: 15.0,
-                hint: "0.0..1.0 or 0%..100% (e.g. 50%)",
-            },
-            Self::ArpRate => Domain {
-                unit: Unit::Multiplier,
-                bounds: (*ARP_RATE.start() as f32, *ARP_RATE.end() as f32),
-                default: 1.0,
-                fine: 1.0,
-                coarse: 1.0,
-                hint: "1..4 (e.g. 1, ×2)",
-            },
-            Self::RangeLow | Self::RangeHigh => Domain {
-                unit: Unit::MidiNote,
-                bounds: (0.0, 127.0),
-                default: if matches!(self, Self::RangeLow) {
-                    36.0
-                } else {
-                    84.0
-                },
-                fine: 1.0,
-                coarse: 12.0,
-                hint: "MIDI 0–127 or note name (e.g. C3, F#4)",
-            },
-            Self::DegreeOffset => Domain {
-                unit: Unit::Degrees,
-                bounds: (*DEGREE_OFFSET.start() as f32, *DEGREE_OFFSET.end() as f32),
-                default: 0.0,
-                fine: 1.0,
-                coarse: 7.0,
-                hint: "scale degrees (-63..+63, e.g. -7, +2)",
-            },
-            Self::NotesVel => Domain {
-                unit: Unit::Percent,
-                bounds: (0.0, 1.0),
-                default: DEFAULT_VELOCITY,
-                fine: 5.0,
-                coarse: 15.0,
-                hint: "0.0..1.0 or 0%..100% (e.g. 80%)",
-            },
-            Self::NotesGate => Domain {
-                unit: Unit::Gate,
-                bounds: (MIN_GATE_STEPS, MAX_GATE_STEPS),
-                default: DEFAULT_GATE,
-                fine: 1.15,
-                coarse: 1.5,
-                hint: "16th-note steps (0.05..64, e.g. 0.75, 2)",
-            },
-        }
-    }
-}
-
 impl VoiceSlotParam {
     const fn domain(self) -> Domain {
         match self {
@@ -349,4 +271,4 @@ macro_rules! score_operations {
         }
     )+};
 }
-score_operations!(NodeParam, VoiceSlotParam, ConductorSlotParam);
+score_operations!(VoiceSlotParam, ConductorSlotParam);

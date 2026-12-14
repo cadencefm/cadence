@@ -1,0 +1,716 @@
+//! Every node of a song as one value: a graph in which each node has a kind and a
+//! period, and nothing reads what is not there.
+
+use super::kind::{Kind, Need, Side};
+use super::node::{Body, Malformed, Node, NodeName};
+use super::transform::NodeParam;
+use cadence_id::NodeId;
+use cadence_sound::param::ParamError;
+use std::collections::{HashMap, HashSet};
+
+/// The most nodes a song holds.
+pub const MAX_NODES: usize = 4096;
+
+/// The most nodes between a node and the farthest source it is made from, itself
+/// included.
+pub const MAX_DEPTH: usize = 32;
+
+/// What a node yields and how many steps it takes to come round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    pub kind: Kind,
+    pub period: u64,
+}
+
+/// Why a node has no kind or no period.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mistyped {
+    /// A node that is read and is not there.
+    Missing(NodeId),
+    /// A node that reads itself, directly or through others.
+    Cycle(NodeId),
+    /// A chain of nodes longer than [`MAX_DEPTH`].
+    TooDeep,
+    /// A node whose main input's kind does not offer what it needs.
+    Lacks {
+        node: NodeId,
+        need: Need,
+        kind: Kind,
+    },
+    /// A node with a side input of the wrong kind.
+    Side {
+        node: NodeId,
+        want: Side,
+        kind: Kind,
+    },
+    /// A node whose period is more than can be counted.
+    TooLong(NodeId),
+    /// A variation that changes a step past the end of what it varies.
+    StepOutside { node: NodeId, step: u32 },
+}
+
+/// Why a change to the nodes was not made.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refused {
+    /// There are [`MAX_NODES`] already.
+    Full,
+    /// Two nodes with one identity.
+    Twice(NodeId),
+    /// Two nodes with one name.
+    NameTaken(NodeName),
+    /// No such node.
+    Absent(NodeId),
+    /// The node is read by another.
+    Read { node: NodeId, by: NodeId },
+    /// The node's own definition would be malformed.
+    Malformed(Malformed),
+    /// The node has no such setting, or the setting refuses the value.
+    Param(ParamError),
+    /// The graph would not resolve.
+    Mistyped(Mistyped),
+}
+
+impl From<Mistyped> for Refused {
+    fn from(mistyped: Mistyped) -> Self {
+        Self::Mistyped(mistyped)
+    }
+}
+
+impl From<Malformed> for Refused {
+    fn from(malformed: Malformed) -> Self {
+        Self::Malformed(malformed)
+    }
+}
+
+impl From<ParamError> for Refused {
+    fn from(error: ParamError) -> Self {
+        Self::Param(error)
+    }
+}
+
+/// The nodes of a song. Every one resolves: [`Nodes::resolve`] answers for each.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Nodes {
+    nodes: Vec<Node>,
+}
+
+/// One walk of the graph. What it has resolved is remembered by depth as well as by
+/// node, so a node shared by two chains is still held to the limit on the longer.
+struct Walk<'a, F> {
+    nodes: &'a Nodes,
+    replaced: F,
+    path: Vec<NodeId>,
+    seen: HashMap<(NodeId, usize), Resolved>,
+}
+
+impl<F: Fn(NodeId) -> Option<NodeId>> Walk<'_, F> {
+    fn resolve(&mut self, id: NodeId, depth: usize) -> Result<Resolved, Mistyped> {
+        if depth >= MAX_DEPTH {
+            return Err(Mistyped::TooDeep);
+        }
+        if let Some(&resolved) = self.seen.get(&(id, depth)) {
+            return Ok(resolved);
+        }
+        if self.path.contains(&id) {
+            return Err(Mistyped::Cycle(id));
+        }
+        self.path.push(id);
+        let resolved = match (self.replaced)(id) {
+            Some(_) if self.path.len() > MAX_DEPTH => Err(Mistyped::TooDeep),
+            Some(replacement) => self.resolve(replacement, depth),
+            None => self.define(id, depth),
+        };
+        self.path.pop();
+        let resolved = resolved?;
+        self.seen.insert((id, depth), resolved);
+        Ok(resolved)
+    }
+
+    fn define(&mut self, id: NodeId, depth: usize) -> Result<Resolved, Mistyped> {
+        let node = self.nodes.get(id).ok_or(Mistyped::Missing(id))?;
+        let (kind, period) = match node.body() {
+            Body::Notes {
+                length_steps,
+                events,
+            } => (
+                Kind::Notes,
+                Body::turns(events.iter())
+                    .and_then(|turns| turns.checked_mul(u64::from(*length_steps))),
+            ),
+            Body::Rhythm { steps } => (Kind::Rhythm, Some(steps.len() as u64)),
+            Body::Values { unit, period, .. } | Body::SeededValues { unit, period, .. } => {
+                (Kind::Values(*unit), Some(u64::from(*period)))
+            }
+            Body::Euclidean { steps, .. } => (Kind::Rhythm, Some(u64::from(*steps))),
+            Body::Variation { base, changes } => {
+                let base = self.resolve(*base, depth + 1)?;
+                if !base.kind.offers(Need::Notes) {
+                    return Err(Mistyped::Lacks {
+                        node: id,
+                        need: Need::Notes,
+                        kind: base.kind,
+                    });
+                }
+                if let Some(outside) = changes
+                    .iter()
+                    .find(|change| u64::from(change.step) >= base.period)
+                {
+                    return Err(Mistyped::StepOutside {
+                        node: id,
+                        step: outside.step,
+                    });
+                }
+                let events = changes.iter().flat_map(|change| change.events.iter());
+                let period = Body::turns(events).and_then(|turns| turns.checked_mul(base.period));
+                (Kind::Notes, period)
+            }
+            Body::Apply {
+                transform,
+                bypassed,
+                main,
+                sides,
+            } => {
+                let kind = transform.kind();
+                let main = self.resolve(*main, depth + 1)?;
+                if !main.kind.offers(kind.needs()) {
+                    return Err(Mistyped::Lacks {
+                        node: id,
+                        need: kind.needs(),
+                        kind: main.kind,
+                    });
+                }
+                let want = kind.sides().each;
+                let mut periods = Vec::with_capacity(sides.len());
+                for &side in sides {
+                    let side = self.resolve(side, depth + 1)?;
+                    if !want.accepts(side.kind, main.kind) {
+                        return Err(Mistyped::Side {
+                            node: id,
+                            want,
+                            kind: side.kind,
+                        });
+                    }
+                    periods.push(side.period);
+                }
+                let period = if *bypassed {
+                    Some(main.period)
+                } else {
+                    transform.period(main.period, &periods)
+                };
+                (kind.yields(main.kind), period)
+            }
+        };
+        match period {
+            Some(period) if period > 0 => Ok(Resolved { kind, period }),
+            _ => Err(Mistyped::TooLong(id)),
+        }
+    }
+}
+
+impl Nodes {
+    /// These nodes as a graph, when no two share an identity or a name and every one
+    /// resolves.
+    pub fn new(nodes: Vec<Node>) -> Result<Self, Refused> {
+        let nodes = Self { nodes };
+        nodes.whole()?;
+        Ok(nodes)
+    }
+
+    fn whole(&self) -> Result<(), Refused> {
+        if self.nodes.len() > MAX_NODES {
+            return Err(Refused::Full);
+        }
+        let mut ids = HashSet::with_capacity(self.nodes.len());
+        let mut names = HashSet::new();
+        for node in &self.nodes {
+            if !ids.insert(node.id()) {
+                return Err(Refused::Twice(node.id()));
+            }
+            if let Some(name) = node.name().filter(|name| !names.insert(name.as_str())) {
+                return Err(Refused::NameTaken(name.clone()));
+            }
+        }
+        let mut walk = self.walk(|_| None);
+        for node in &self.nodes {
+            walk.resolve(node.id(), 0)?;
+        }
+        Ok(())
+    }
+
+    fn walk<F: Fn(NodeId) -> Option<NodeId>>(&self, replaced: F) -> Walk<'_, F> {
+        Walk {
+            nodes: self,
+            replaced,
+            path: Vec::new(),
+            seen: HashMap::new(),
+        }
+    }
+
+    /// Makes a change and keeps it only if the graph is still whole.
+    fn change<T>(
+        &mut self,
+        change: impl FnOnce(&mut Vec<Node>) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
+        let before = self.nodes.clone();
+        let done = change(&mut self.nodes).and_then(|done| self.whole().map(|()| done));
+        if done.is_err() {
+            self.nodes = before;
+        }
+        done
+    }
+
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// The nodes, in the order they were added.
+    pub fn iter(&self) -> impl Iterator<Item = &Node> + '_ {
+        self.nodes.iter()
+    }
+
+    pub fn get(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.iter().find(|node| node.id() == id)
+    }
+
+    pub fn contains(&self, id: NodeId) -> bool {
+        self.get(id).is_some()
+    }
+
+    /// The lowest identity no node has had the chance to take.
+    pub fn next_id(&self) -> Option<NodeId> {
+        NodeId::after(self.nodes.iter().map(Node::id))
+    }
+
+    /// The nodes that read `id` directly.
+    pub fn readers(&self, id: NodeId) -> impl Iterator<Item = &Node> + '_ {
+        self.nodes
+            .iter()
+            .filter(move |node| node.body().inputs().any(|input| input == id))
+    }
+
+    /// What a node yields and how long it takes to come round.
+    pub fn resolve(&self, id: NodeId) -> Result<Resolved, Mistyped> {
+        self.resolve_where(id, |_| None)
+    }
+
+    /// The same where some nodes are stood in for by others: wherever a node is read,
+    /// what `replaced` gives for it is read in its place.
+    pub fn resolve_where(
+        &self,
+        id: NodeId,
+        replaced: impl Fn(NodeId) -> Option<NodeId>,
+    ) -> Result<Resolved, Mistyped> {
+        self.walk(replaced).resolve(id, 0)
+    }
+
+    /// Adds a node, or puts it in place of the one with its identity.
+    pub fn put(&mut self, node: Node) -> Result<(), Refused> {
+        self.change(|nodes| {
+            match nodes.iter().position(|held| held.id() == node.id()) {
+                Some(at) => nodes[at] = node,
+                None if nodes.len() >= MAX_NODES => return Err(Refused::Full),
+                None => nodes.push(node),
+            }
+            Ok(())
+        })
+    }
+
+    /// Takes a node away, unless another reads it.
+    pub fn remove(&mut self, id: NodeId) -> Result<Node, Refused> {
+        if let Some(reader) = self.readers(id).next() {
+            return Err(Refused::Read {
+                node: id,
+                by: reader.id(),
+            });
+        }
+        let at = self.nodes.iter().position(|node| node.id() == id);
+        at.map(|at| self.nodes.remove(at))
+            .ok_or(Refused::Absent(id))
+    }
+
+    pub fn rename(&mut self, id: NodeId, name: Option<NodeName>) -> Result<(), Refused> {
+        self.edit(id, |node| {
+            node.rename(name);
+            Ok(())
+        })
+    }
+
+    /// Gives a node another definition.
+    pub fn redefine(&mut self, id: NodeId, body: Body) -> Result<(), Refused> {
+        self.edit(id, |node| Ok(node.redefine(body)?))
+    }
+
+    /// Sets one setting of a node's transform.
+    pub fn set_param(&mut self, id: NodeId, param: NodeParam, value: f32) -> Result<(), Refused> {
+        self.edit(id, |node| Ok(node.set_param(param, value)?))
+    }
+
+    /// Switches a node's transform off or on.
+    pub fn set_bypassed(&mut self, id: NodeId, bypassed: bool) -> Result<(), Refused> {
+        self.edit(id, |node| Ok(node.set_bypassed(bypassed)?))
+    }
+
+    fn edit(
+        &mut self,
+        id: NodeId,
+        edit: impl FnOnce(&mut Node) -> Result<(), Refused>,
+    ) -> Result<(), Refused> {
+        self.change(|nodes| {
+            let node = nodes.iter_mut().find(|node| node.id() == id);
+            edit(node.ok_or(Refused::Absent(id))?)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::kind::ValueUnit;
+    use super::super::node::ValuePoint;
+    use super::super::transform::Transform;
+    use super::*;
+    use cadence_id::id;
+    use cadence_music::event::{NoteEvent, StepChange, StepCondition};
+    use cadence_notation::name;
+    use cadence_sound::mixer::ValueMode;
+
+    fn node(number: u64) -> NodeId {
+        NodeId::new(number).unwrap()
+    }
+
+    const NOTES: NodeId = id!(NodeId(1));
+    const RHYTHM: NodeId = id!(NodeId(2));
+    const DEGREES: NodeId = id!(NodeId(3));
+    const SHARE: NodeId = id!(NodeId(4));
+    const NEXT: NodeId = id!(NodeId(5));
+
+    fn notes(length_steps: u32) -> Body {
+        Body::Notes {
+            length_steps,
+            events: vec![NoteEvent::degree(0, 0)],
+        }
+    }
+
+    fn curve(unit: ValueUnit, period: u32) -> Body {
+        Body::Values {
+            unit,
+            period,
+            mode: ValueMode::Hold,
+            points: vec![ValuePoint {
+                step: 0,
+                value: 0.0,
+            }],
+        }
+    }
+
+    fn apply(transform: Transform, main: NodeId, sides: &[NodeId]) -> Body {
+        Body::Apply {
+            transform,
+            bypassed: false,
+            main,
+            sides: sides.to_vec(),
+        }
+    }
+
+    fn made(id: NodeId, body: Body) -> Node {
+        Node::new(id, None, body).unwrap()
+    }
+
+    /// Notes over 16 steps, a rhythm over 3, a degree curve over 8 and a share over 12.
+    fn sources() -> Nodes {
+        Nodes::new(vec![
+            made(NOTES, notes(16)),
+            made(
+                RHYTHM,
+                Body::Rhythm {
+                    steps: vec![true, false, false],
+                },
+            ),
+            made(DEGREES, curve(ValueUnit::Degrees, 8)),
+            made(SHARE, curve(ValueUnit::Normalized, 12)),
+        ])
+        .unwrap()
+    }
+
+    fn resolved(kind: Kind, period: u64) -> Result<Resolved, Mistyped> {
+        Ok(Resolved { kind, period })
+    }
+
+    #[test]
+    fn a_source_has_its_own_kind_and_period() {
+        let nodes = sources();
+        assert_eq!(nodes.resolve(NOTES), resolved(Kind::Notes, 16));
+        assert_eq!(nodes.resolve(RHYTHM), resolved(Kind::Rhythm, 3));
+        assert_eq!(
+            nodes.resolve(DEGREES),
+            resolved(Kind::Values(ValueUnit::Degrees), 8)
+        );
+        assert_eq!(nodes.resolve(NEXT), Err(Mistyped::Missing(NEXT)));
+        assert_eq!(nodes.next_id(), Some(NEXT));
+
+        let third_time = NoteEvent::degree(0, 0).with_condition(StepCondition::new(1, 3).unwrap());
+        let mut nodes = nodes;
+        let conditional = Body::Notes {
+            length_steps: 16,
+            events: vec![third_time],
+        };
+        nodes.put(made(NEXT, conditional)).unwrap();
+        assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 48));
+    }
+
+    #[test]
+    fn a_transform_is_typed_by_what_it_needs_and_what_its_sides_must_be() {
+        let mut nodes = sources();
+        let mut put = |body: Body| {
+            let result = nodes.put(made(NEXT, body));
+            result.map(|()| nodes.resolve(NEXT).unwrap())
+        };
+        let lacks = |need, kind| {
+            Err(Refused::Mistyped(Mistyped::Lacks {
+                node: NEXT,
+                need,
+                kind,
+            }))
+        };
+        let side = |want, kind| {
+            Err(Refused::Mistyped(Mistyped::Side {
+                node: NEXT,
+                want,
+                kind,
+            }))
+        };
+        let (degrees, share) = (ValueUnit::Degrees, ValueUnit::Normalized);
+        let ok = |kind, period| Ok(Resolved { kind, period });
+
+        assert_eq!(
+            put(apply(Transform::Reverse, DEGREES, &[])),
+            ok(Kind::Values(degrees), 8)
+        );
+        assert_eq!(
+            put(apply(Transform::Follow, NOTES, &[DEGREES])),
+            ok(Kind::Notes, 16)
+        );
+        assert_eq!(
+            put(apply(Transform::Follow, NOTES, &[SHARE])),
+            side(Side::Curve(degrees), Kind::Values(share))
+        );
+        assert_eq!(
+            put(apply(Transform::Follow, RHYTHM, &[DEGREES])),
+            lacks(Need::Notes, Kind::Rhythm)
+        );
+        assert_eq!(
+            put(apply(Transform::Mask, NOTES, &[RHYTHM])),
+            ok(Kind::Notes, 48)
+        );
+        assert_eq!(
+            put(apply(Transform::Mask, NOTES, &[SHARE])),
+            side(Side::Gate, Kind::Values(share))
+        );
+        let chance = Transform::Chance {
+            probability: 0.5,
+            seed: 1,
+        };
+        assert_eq!(put(apply(chance.clone(), RHYTHM, &[])), ok(Kind::Rhythm, 3));
+        assert_eq!(
+            put(apply(chance, SHARE, &[])),
+            lacks(Need::Occurrences, Kind::Values(share))
+        );
+        assert_eq!(
+            put(apply(Transform::Transpose { semitones: 12 }, RHYTHM, &[])),
+            lacks(Need::Pitch, Kind::Rhythm)
+        );
+        let from_values = Transform::NotesFromValues {
+            degree_offset: 0,
+            velocity: cadence_music::event::Velocity::DEFAULT,
+            gate: cadence_music::event::NoteGate::DEFAULT,
+        };
+        assert_eq!(
+            put(apply(from_values.clone(), DEGREES, &[RHYTHM])),
+            ok(Kind::Notes, 24)
+        );
+        assert_eq!(
+            put(apply(from_values, NOTES, &[RHYTHM])),
+            lacks(Need::Curve(degrees), Kind::Notes)
+        );
+        assert_eq!(
+            put(apply(Transform::Stack, RHYTHM, &[RHYTHM])),
+            ok(Kind::Rhythm, 3)
+        );
+        assert_eq!(
+            put(apply(Transform::Stack, RHYTHM, &[NOTES])),
+            side(Side::Same, Kind::Notes)
+        );
+        assert_eq!(
+            put(apply(Transform::Concat, SHARE, &[SHARE])),
+            ok(Kind::Values(share), 24)
+        );
+        assert_eq!(
+            put(apply(Transform::Shape, NOTES, &[SHARE, SHARE])),
+            ok(Kind::Notes, 48)
+        );
+    }
+
+    #[test]
+    fn a_transform_switched_off_passes_its_main_input_through() {
+        let mut nodes = sources();
+        nodes
+            .put(made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM])))
+            .unwrap();
+        assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 48));
+        nodes.set_bypassed(NEXT, true).unwrap();
+        assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 16));
+        assert!(nodes.get(NEXT).unwrap().body().is_bypassed());
+    }
+
+    #[test]
+    fn a_change_that_would_leave_the_graph_broken_is_not_made() {
+        let mut nodes = sources();
+        let before = nodes.clone();
+        assert_eq!(
+            nodes.put(made(NEXT, apply(Transform::Reverse, NEXT, &[]))),
+            Err(Refused::Mistyped(Mistyped::Cycle(NEXT)))
+        );
+        assert_eq!(
+            nodes.put(made(NEXT, apply(Transform::Reverse, node(9), &[]))),
+            Err(Refused::Mistyped(Mistyped::Missing(node(9))))
+        );
+        assert_eq!(
+            nodes.put(Node::new(NEXT, Some(name!("Lead")), notes(4)).unwrap()),
+            Ok(())
+        );
+        assert_eq!(
+            nodes.rename(RHYTHM, Some(name!("Lead"))),
+            Err(Refused::NameTaken(name!("Lead")))
+        );
+        nodes.remove(NEXT).unwrap();
+        assert_eq!(nodes, before);
+
+        nodes
+            .put(made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM])))
+            .unwrap();
+        assert_eq!(
+            nodes.remove(RHYTHM),
+            Err(Refused::Read {
+                node: RHYTHM,
+                by: NEXT
+            })
+        );
+        assert_eq!(
+            nodes.redefine(RHYTHM, curve(ValueUnit::Degrees, 4)),
+            Err(Refused::Mistyped(Mistyped::Side {
+                node: NEXT,
+                want: Side::Gate,
+                kind: Kind::Values(ValueUnit::Degrees)
+            }))
+        );
+        assert_eq!(nodes.resolve(RHYTHM), resolved(Kind::Rhythm, 3));
+        assert_eq!(nodes.remove(node(9)), Err(Refused::Absent(node(9))));
+        assert_eq!(
+            nodes.set_param(NEXT, NodeParam::Transpose, 1.0),
+            Err(Refused::Param(ParamError::Absent))
+        );
+        let twice = vec![made(NOTES, notes(4)), made(NOTES, notes(8))];
+        assert_eq!(Nodes::new(twice), Err(Refused::Twice(NOTES)));
+    }
+
+    #[test]
+    fn a_setting_that_changes_the_period_is_resolved_again() {
+        let mut nodes = sources();
+        let scale = Transform::TimeScale { num: 1, den: 1 };
+        nodes.put(made(NEXT, apply(scale, NOTES, &[]))).unwrap();
+        nodes.set_param(NEXT, NodeParam::TimeDen, 2.0).unwrap();
+        assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 32));
+        nodes.set_param(NEXT, NodeParam::TimeNum, 4.0).unwrap();
+        assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 8));
+        assert!(NodeParam::TimeNum.is_structural() && !NodeParam::Transpose.is_structural());
+    }
+
+    #[test]
+    fn a_chain_is_held_to_its_depth_however_its_nodes_are_shared() {
+        let mut chain = vec![made(node(1), notes(16))];
+        for number in 2..=(MAX_DEPTH as u64) {
+            chain.push(made(
+                node(number),
+                apply(Transform::Reverse, node(number - 1), &[]),
+            ));
+        }
+        let mut nodes = Nodes::new(chain).unwrap();
+        let deepest = node(MAX_DEPTH as u64);
+        let past = node(MAX_DEPTH as u64 + 1);
+        assert_eq!(
+            nodes.put(made(past, apply(Transform::Reverse, deepest, &[]))),
+            Err(Refused::Mistyped(Mistyped::TooDeep))
+        );
+        assert_eq!(
+            nodes.put(made(past, apply(Transform::Stack, node(1), &[deepest]))),
+            Err(Refused::Mistyped(Mistyped::TooDeep))
+        );
+        assert_eq!(
+            nodes.put(made(past, apply(Transform::Stack, node(1), &[node(2)]))),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_variation_varies_notes_inside_their_period() {
+        let mut nodes = sources();
+        let variation = |base, step| Body::Variation {
+            base,
+            changes: vec![StepChange::rest(step)],
+        };
+        nodes.put(made(NEXT, variation(NOTES, 15))).unwrap();
+        assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 16));
+        assert_eq!(
+            nodes.redefine(NEXT, variation(NOTES, 16)),
+            Err(Refused::Mistyped(Mistyped::StepOutside {
+                node: NEXT,
+                step: 16
+            }))
+        );
+        assert_eq!(
+            nodes.redefine(NEXT, variation(RHYTHM, 0)),
+            Err(Refused::Mistyped(Mistyped::Lacks {
+                node: NEXT,
+                need: Need::Notes,
+                kind: Kind::Rhythm
+            }))
+        );
+    }
+
+    #[test]
+    fn a_node_stood_in_for_is_read_as_its_stand_in() {
+        let mut nodes = sources();
+        nodes
+            .put(made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM])))
+            .unwrap();
+        let other = node(6);
+        nodes
+            .put(made(
+                other,
+                Body::Rhythm {
+                    steps: vec![true; 5],
+                },
+            ))
+            .unwrap();
+        let stood_in = |id| (id == RHYTHM).then_some(other);
+        assert_eq!(
+            nodes.resolve_where(NEXT, stood_in),
+            resolved(Kind::Notes, 80)
+        );
+        assert_eq!(
+            nodes.resolve_where(RHYTHM, stood_in),
+            resolved(Kind::Rhythm, 5)
+        );
+        assert_eq!(nodes.resolve(NEXT), resolved(Kind::Notes, 48));
+        let wrong = |id| (id == RHYTHM).then_some(SHARE);
+        assert!(matches!(
+            nodes.resolve_where(NEXT, wrong),
+            Err(Mistyped::Side { .. })
+        ));
+        let round = |id| (id == RHYTHM).then_some(NEXT);
+        assert_eq!(nodes.resolve_where(NEXT, round), Err(Mistyped::Cycle(NEXT)));
+    }
+}

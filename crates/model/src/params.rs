@@ -33,24 +33,6 @@ pub enum AddressClass {
 }
 
 cadence_notation::define_choice_enum! {
-    /// Addressable scalar parameters on musical transform [`crate::material::Node`]s.
-    pub enum NodeParam {
-        Transpose => ("transpose", "Transpose", ["semitones", "semi", "st"]),
-        Velocity => ("velocity", "Velocity", ["vel", "scale", "velocity_scale"]),
-        SwingAmount => ("swing_amount", "Swing", ["swing", "amount"]),
-        RatchetCount => ("ratchet_count", "Ratchet", ["ratchet", "count"]),
-        ShiftSteps => ("shift_steps", "Shift", ["shift", "steps"]),
-        ChanceProb => ("chance_prob", "Chance", ["chance", "probability", "prob"]),
-        ArpRate => ("arp_rate", "Arp Rate", ["arp", "rate"]),
-        RangeLow => ("range_low", "Range Low", ["low", "low_midi"]),
-        RangeHigh => ("range_high", "Range High", ["high", "high_midi"]),
-        DegreeOffset => ("degree_offset", "Degree Offset", ["degree", "offset"]),
-        NotesVel => ("notes_vel", "Notes Velocity", ["note_vel", "notes_velocity"]),
-        NotesGate => ("notes_gate", "Notes Gate", ["note_gate", "gate"]),
-    }
-}
-
-cadence_notation::define_choice_enum! {
     /// Addressable voice-level context slots on a [`crate::material::Lane`] (or placement).
     pub enum VoiceSlotParam {
         Transpose => ("transpose", "Transpose", ["semitones", "semi", "st"]),

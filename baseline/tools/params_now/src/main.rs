@@ -12,6 +12,7 @@
 //! table asks about a sampler's marker with no sample to measure it against.
 
 use cadence_id::{id, LinkId, ModulatorId, RackId};
+use cadence_model::material::transform::NodeParam;
 use cadence_notation::name;
 use cadence_notation::spec::{Direction, Scale, Snap, Spec, Step, Stride};
 use cadence_sound::filter_grooves::GrooveBank;
@@ -323,6 +324,10 @@ fn main() {
             "cable" => Some(Now {
                 checks: false,
                 ..plain(cable(name))
+            }),
+            "node" => NodeParam::parse(name).map(|p| Now {
+                label: Some(p.label()),
+                ..plain(p.spec())
             }),
             "address" => {
                 let lead = StripRef::Rack(LEAD);
