@@ -9,7 +9,7 @@ use crate::unit::{Choice, Listed, Toggle, Unit};
 use cadence_dsp::gain::{
     channel_gain_to_norm, norm_to_channel_gain, nudge_channel_gain_db, MAX_CHANNEL_GAIN,
 };
-use cadence_dsp::math::{log_to_norm, norm_to_log, sanitize_unit};
+use cadence_dsp::math::{log_to_norm, norm_to_log};
 use std::fmt;
 
 /// How close to a whole number a value on a [`Scale::Whole`] must be.
@@ -318,11 +318,13 @@ impl<'a> Spec<'a> {
     }
 
     /// Where `value` sits along the dial, from `0.0` to `1.0`. A value that is
-    /// not a finite number sits at the bottom.
+    /// not a finite number sits where the parameter rests.
     pub fn normalize(&self, value: f32) -> f32 {
-        if !value.is_finite() {
-            return 0.0;
-        }
+        let value = if value.is_finite() {
+            value
+        } else {
+            self.default
+        };
         let Span { low, high } = self.span;
         match self.scale {
             Scale::Linear | Scale::Whole => ((value - low) / (high - low)).clamp(0.0, 1.0),
@@ -332,9 +334,13 @@ impl<'a> Spec<'a> {
         }
     }
 
-    /// The value at `position` along the dial.
+    /// The value at `position` along the dial. A position that is not a
+    /// finite number gives the value the parameter rests at.
     pub fn denormalize(&self, position: f32) -> f32 {
-        let n = sanitize_unit(position);
+        if !position.is_finite() {
+            return self.default;
+        }
+        let n = position.clamp(0.0, 1.0);
         let Span { low, high } = self.span;
         match self.scale {
             Scale::Linear => (low + n * (high - low)).clamp(low, high),
@@ -518,12 +524,21 @@ mod tests {
     }
 
     #[test]
-    fn a_position_off_the_dial_or_not_a_number_is_held_to_the_dial() {
+    fn a_position_off_the_dial_is_held_to_the_dial() {
         assert_eq!(TRIM.denormalize(1.5), 12.0);
         assert_eq!(TRIM.denormalize(-0.5), -24.0);
-        assert_eq!(TRIM.denormalize(f32::NAN), -24.0);
-        assert_eq!(TRIM.normalize(f32::NAN), 0.0);
         assert_eq!(TRIM.normalize(40.0), 1.0);
+    }
+
+    #[test]
+    fn what_is_not_a_number_rests_where_the_parameter_rests() {
+        for broken in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(TRIM.denormalize(broken), 0.0);
+            assert_eq!(TRIM.normalize(broken), TRIM.normalize(0.0));
+            let unity = TRIM.resting_at(6.0);
+            assert_eq!(unity.denormalize(broken), 6.0);
+            assert_eq!(unity.normalize(broken), unity.normalize(6.0));
+        }
     }
 
     #[test]

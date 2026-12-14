@@ -66,7 +66,7 @@ DECLARED = [
         lambda r, f: r[4].startswith("ERR") and r[5].startswith("ERR"),
     ),
     (
-        "a value that is not a finite number sits at the bottom of the dial",
+        "a value or position that is not a finite number rests where the parameter rests",
         lambda r, f: r[2] in ("normalize", "denormalize", "format_normalized")
         and r[3] == "NaN",
     ),
