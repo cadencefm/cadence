@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+pub mod material;
+
 pub struct Project;
 
 impl Project {

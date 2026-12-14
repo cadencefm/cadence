@@ -436,6 +436,21 @@ The sketch is in `sketch/`, untracked: nine crates with stand-in bodies, 2,995 l
 
 *For the model step.* An address resolves to its owner and that owner's `Spec`; `ParamSpec`, `ParamTaper`, `ParamContext` and the functions over fifteen address kinds go. The three score families become tables like the others. Capabilities that belonged to the address, not the value, need a home there: whether a pin can be cleared, whether a modulation multiplies (an output's gain), and whether a mixer address can be automated.
 
+**Material kinds and plain audio (sketched 2026-12-13, `sketch/crates/model/src/material.rs`; not yet reviewed by the owner).** The typing and the algebra only, as asked. Nothing is built; it is built after the Sound milestone.
+
+- **Today.** `signature_in` (`crates/model/src/material/validate.rs:270-539`) types the graph: one function matching all eighteen transforms, each arm restating its own side count, kind check and period rule, each refusal a sentence. The evaluator then matches the transforms again.
+- **Sketched.** A kind of yield offers things: a place in time, separate occurrences, a pitch, a level, being notes, being a curve in a unit. A transform states the one thing it needs of its main input, what its side inputs must be, and its period rule. The resolver is one walk that names no transform, and a refusal is a fact (`Lacks { need: Pitch, kind: Rhythm }`).
+- **Audio is a fourth kind** that offers time, occurrences, a pitch and a level. The table agreed with the owner then falls out of what each transform needs, with no audio case written per transform: shift, reverse, time-scale, every and concat (time); chance (occurrences); transpose (pitch); dynamics (level). Follow, arp, range fold and notes-from-values need notes, so they refuse audio: pitch logic on audio is out of scope by decision.
+- **An audio node yields regions**, as a notes node yields notes: a span of a recording placed in time, with a pitch offset, a gain, a direction and how it fits its time. The evaluator moves regions about and never reads a sample; the engine reads the recording when it plays one. Reverse twice is the identity; half speed doubles the steps and reads the same frames.
+
+*For the owner in it.*
+
+- **Stretch or varispeed belongs to the audio node** (`Fit::{Stretch, Varispeed, Natural}`), not to time-scale. The node has to answer the same question when the tempo changes, so it is one property of the recording (a loop stretches, a one-shot plays at its own speed), and time-scale stays one transform for every kind with no setting that means nothing to notes.
+- **An audio node states its length in steps**, as a notes node does. Its period is then known without the tempo or the recording.
+- **Left at today's rule (notes only), open for audio:** stack (layering audio is a mix, and reads naturally), mask (a rhythm gating audio), swing, ratchet, shape (a level curve over audio). Control stays per note.
+- **Not in the sketch:** where regions are heard (my proposal: through their lane's rack, after its voices) and how an `AudioId` finds its recording.
+- **Seen in today's rules while reading them:** swing accepts notes and refuses a rhythm, while chance accepts both; stack refuses curves and concat accepts them; the transform is `Velocity` in the model and its parameter is `DYNAMICS`. Each is reproduced in the sketch except the name, which is `Dynamics`.
+
 **Still open**
 
 - **How an address learns a sample's length.** A marker is measured against a loaded sample, and `sound` takes the length as an argument. Whoever resolves a `MarkerRef` for a view, a nudge or an automation lane has to have it: the session's sample bank knows, the model does not.
