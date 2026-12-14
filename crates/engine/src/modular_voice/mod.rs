@@ -19,9 +19,9 @@ use cadence_id::{CableId, ModuleId, RackId, ZoneId};
 use cadence_notation::note::MidiNote;
 use cadence_playback::samples::SampleBank;
 use cadence_sound::instrument::{
-    cable_amount_spec, cable_signal_level, CompiledCable, CompiledGraph, FrameControls, InPort,
-    ModuleKindTag, ModuleParam, PitchTracking, UpdatePolicy, VoiceMode, VoiceSettings, Zone,
-    MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE, MAX_RESONATORS_PER_ZONE,
+    cable_amount_spec, cable_signal_level, Common, CompiledCable, CompiledGraph, FrameControls,
+    InPort, ModuleKindTag, ModuleParam, PitchTracking, Playing, UpdatePolicy, VoiceMode,
+    VoiceSettings, Zone, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE, MAX_RESONATORS_PER_ZONE,
 };
 use cadence_sound::sample::{ModuleSampleKey, SampleData};
 use nodes::{ModuleNode, NodeInputs, ProcessCtx, Source, TriggerCtx, TriggerState};
@@ -67,18 +67,17 @@ pub enum SampleSource {
 /// A zone as one note plays it.
 #[derive(Clone, Copy)]
 pub struct ZoneTriggerSpec<'a> {
+    /// The zone as it is written, which carries the order its graph runs in.
     pub zone: &'a Zone,
-    /// The zone's graph in the order it runs.
-    pub graph: &'a CompiledGraph,
     pub samples: SampleSource,
     pub sample_rate: f64,
     pub bpm: f64,
-    /// How the zone's voices are played, with whatever moves or locks it for this note.
-    pub voice: VoiceSettings,
-    /// The zone's root key, likewise.
-    pub root: u8,
-    pub zone_pan: f32,
-    pub rack_tune: f32,
+    /// How the zone plays this note: as written, with whatever moves or locks it for
+    /// the note. A root that is not the zone's own takes the samplers' roots with it.
+    pub playing: Playing,
+    /// What the zone's instrument does to this note, likewise. A voice takes its
+    /// tuning from it; the rest is applied to what the voice gives out.
+    pub common: Common,
 }
 
 /// The samples a voice may play from while it renders.
@@ -425,15 +424,14 @@ impl ModularVoice {
     pub fn stage(&mut self, spec: &ZoneTriggerSpec<'_>) -> Staged<'_> {
         let ZoneTriggerSpec {
             zone,
-            graph,
             samples,
             sample_rate,
             bpm,
-            voice,
-            root,
-            zone_pan,
-            rack_tune,
+            playing,
+            common,
         } = *spec;
+        let graph = zone.graph().compiled();
+        let root_moved = i16::from(playing.root_midi()) - i16::from(zone.playing().root_midi());
         let sr = sanitize_sample_rate(sample_rate).clamp(8_000.0, 384_000.0);
         let held = self.graph.as_ref().filter(|_| self.active);
         let same_modules = held.is_some_and(|held| held.same_modules(graph));
@@ -441,10 +439,10 @@ impl ModularVoice {
         self.control_mask = control_stride_mask(sr, VOICE_CONTROL_RATE_HZ);
         self.bpm = sanitize_bpm(bpm);
         self.smoothing = one_pole_coeff_ms(5.0, sr);
-        self.voice_settings = voice;
+        self.voice_settings = playing.voice();
         self.sync_glide_coeff();
-        self.zone_root_midi = root.min(127);
-        self.set_pan_and_tune(zone_pan, rack_tune);
+        self.zone_root_midi = playing.root_midi();
+        self.aim(playing, common);
         self.locks = Locks::NONE;
 
         let modules = zone.graph().modules();
@@ -464,6 +462,9 @@ impl ModularVoice {
                 }),
             };
             node.stage(&module.kind, sr, source);
+            if let (ModuleNode::Sampler(sampler), true) = (&mut *node, root_moved != 0) {
+                sampler.move_root(root_moved);
+            }
             let passed_by = module.bypassed && module.kind.tag().is_bypassable();
             *bypass = if passed_by { 1.0 } else { 0.0 };
         }
@@ -670,11 +671,12 @@ impl ModularVoice {
         }
     }
 
-    /// Moves the zone's pan and the rack's tune, which a sounding voice follows.
+    /// Moves towards the zone's pan and its instrument's tuning as the voice now has
+    /// them, which are all of the two that a voice applies itself.
     #[inline]
-    pub fn set_pan_and_tune(&mut self, zone_pan: f32, rack_tune: f32) {
-        self.target_zone_pan = sanitize_sample(zone_pan).clamp(-1.0, 1.0);
-        self.target_rack_tune = f64::from(sanitize_sample(rack_tune).clamp(-24.0, 24.0));
+    pub fn aim(&mut self, playing: Playing, common: Common) {
+        self.target_zone_pan = playing.pan();
+        self.target_rack_tune = f64::from(common.tune_semitones());
     }
 
     /// The node that runs a module.
@@ -686,12 +688,12 @@ impl ModularVoice {
 
     /// Takes from the zone as it is now written all that reaches a sounding voice at
     /// once and no lock holds: the settings of its modules, whether each is passed
-    /// by, and the amounts of its cables; with the zone's pan, the rack's tune and
-    /// the tempo. A module the voice does not run, or runs as another kind, is not
-    /// followed.
-    pub fn follow_zone(&mut self, zone: &Zone, zone_pan: f32, rack_tune: f32, bpm: f64) {
+    /// by, and the amounts of its cables; with the tempo, and the pan and the tuning
+    /// the voice now has ([`Self::aim`]). A module the voice does not run, or runs as
+    /// another kind, is not followed.
+    pub fn follow_zone(&mut self, zone: &Zone, playing: Playing, common: Common, bpm: f64) {
         self.set_bpm(bpm);
-        self.set_pan_and_tune(zone_pan, rack_tune);
+        self.aim(playing, common);
         let Some(graph) = self.graph.as_ref() else {
             return;
         };

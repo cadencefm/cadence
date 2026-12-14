@@ -83,6 +83,13 @@ impl SamplerNode {
         }
     }
 
+    /// Moves, for the note about to start, the key its sample is tuned against, by as
+    /// many keys as the note moves its zone's root.
+    #[inline]
+    pub(in crate::modular_voice) fn move_root(&mut self, keys: i16) {
+        self.target.move_root(keys);
+    }
+
     /// Sets, for the note about to start, what is counted in frames of its sample.
     #[inline]
     pub(in crate::modular_voice) fn set_frames(&mut self, controls: FrameControls, frames: usize) {

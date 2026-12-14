@@ -256,6 +256,30 @@ impl Score {
             .map_or(&[], |slot| self.events_in(slot))
     }
 
+    /// Where the transport comes to rest when playing reaches a step it stops at: a
+    /// song that ends by stopping goes back to its start, and a live window stops
+    /// where it was told to.
+    pub fn stops_at(&self, transport: u64) -> Option<u64> {
+        match self.span {
+            Span::Live { stop_at, .. } => stop_at.filter(|&stop| transport >= stop),
+            Span::Song { end } => {
+                (end == EndRule::Stop && transport >= self.steps.len() as u64).then_some(0)
+            }
+        }
+    }
+
+    /// Where the lanes of this score's sound are read for a place on the transport,
+    /// in steps, which may fall within a step. A song that plays on past its end
+    /// holds what its last step has.
+    pub fn lanes_at(&self, transport: f64) -> f64 {
+        match self.span {
+            Span::Song {
+                end: EndRule::Continue,
+            } => transport.min(self.steps.len().saturating_sub(1) as f64),
+            Span::Song { .. } | Span::Live { .. } => transport,
+        }
+    }
+
     /// The locks of one of this score's events.
     pub fn locks(&self, event: &Event) -> &[Lock] {
         let (start, count) = event.locks;
@@ -576,6 +600,36 @@ mod tests {
         );
         assert_eq!(live.slot(10), None);
         assert_eq!((live.events_at(9).len(), live.events_at(6).len()), (1, 0));
+
+        // Playing stops on reaching the end of a song that ends by stopping, and goes
+        // back to the start; a live window stops where it is told to, and stays.
+        let stopping = over(Span::Song { end: EndRule::Stop });
+        assert_eq!(
+            (stopping.stops_at(3), stopping.stops_at(4)),
+            (None, Some(0))
+        );
+        assert_eq!((looping.stops_at(4), live.stops_at(99)), (None, None));
+        let told = over(Span::Live {
+            from: 6,
+            stop_at: Some(8),
+        });
+        assert_eq!(
+            (told.stops_at(7), told.stops_at(8), told.stops_at(9)),
+            (None, Some(8), Some(8))
+        );
+
+        // Lanes are read where the transport is. Only a song that plays on past its
+        // end holds what its last step has.
+        let on = over(Span::Song {
+            end: EndRule::Continue,
+        });
+        assert_eq!(
+            (on.lanes_at(2.5), on.lanes_at(3.5), on.lanes_at(9.0)),
+            (2.5, 3.0, 3.0)
+        );
+        for score in [&looping, &live] {
+            assert_eq!((score.lanes_at(2.5), score.lanes_at(9.25)), (2.5, 9.25));
+        }
     }
 
     #[test]
