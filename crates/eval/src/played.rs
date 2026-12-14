@@ -21,6 +21,8 @@ use cadence_model::material::node::Body;
 use cadence_model::material::transform::Transform;
 use cadence_model::measures;
 use cadence_music::note::{Note, Offset};
+use cadence_music::pitch::Pitch;
+use cadence_notation::note::MidiNote;
 use cadence_playback::score::{Lock, Sounded};
 use cadence_sound::control::Control;
 
@@ -165,6 +167,38 @@ impl<'a> Walk<'a> {
         f64::from(measures::SWING.span().clamp(feel))
     }
 
+    /// What the lane and then the item set of a voice at a reading, each that sets it.
+    fn voice(&mut self, lane: &Lane, reading: &Reading<'a>, param: VoiceParam) -> Vec<f32> {
+        let moment = Moment::Step(reading.at.song_step);
+        let of_lane = ContextParam::Lane {
+            lane: lane.id,
+            param,
+        };
+        let of_item = reading.item.map(|item| ContextParam::Item { item, param });
+        let set = [Some(of_lane), of_item].into_iter().flatten();
+        set.filter_map(|at| self.value(at.into(), moment)).collect()
+    }
+
+    /// How many semitones the lane's and the item's voice move the notes of a reading.
+    fn transposition(&mut self, lane: &Lane, reading: &Reading<'a>) -> i32 {
+        let moved = self.voice(lane, reading, VoiceParam::Transpose);
+        moved.iter().map(|by| by.round() as i32).sum()
+    }
+
+    /// The degree to write for a reading to sound `note`: the reading run backwards
+    /// through the voice and then the harmony. None where nothing is read, and where
+    /// no degree written there sounds the note.
+    fn spelled(&mut self, lane: &Lane, reading: &Reading<'a>, note: MidiNote) -> Option<Pitch> {
+        let seat = self.seat(reading.whose, reading.at.song_step)?;
+        let (key, harmony) = (seat.place.scope.key(), seat.place.harmony);
+        let transpose = self.transposition(lane, reading);
+        let heard = Pitch::Degree(key.spell_under(note, transpose));
+        let written = heard.shifted(harmony.saturating_neg());
+        // Played again it has to come out as the note: a degree stops at either end.
+        let played = key.transposed(written.shifted(harmony), transpose);
+        (key.note(played) == note).then_some(written)
+    }
+
     /// The notes of a reading with the lane's and the item's voice, before any feel.
     fn voiced(&mut self, lane: &Lane, reading: &Reading<'a>) -> Result<Vec<Voiced<'a>>, Unread> {
         let At {
@@ -178,20 +212,9 @@ impl<'a> Walk<'a> {
             Some(notes) => struck(notes, reading.node, node_step, None, &seat.place),
             None => self.notes(reading.node, node_step, &seat)?,
         };
-        let moment = Moment::Step(song_step);
-        let mut set = |param| {
-            let of_lane = ContextParam::Lane {
-                lane: lane.id,
-                param,
-            };
-            let of_item = reading.item.map(|item| ContextParam::Item { item, param });
-            let set = [Some(of_lane), of_item].into_iter().flatten();
-            set.filter_map(|at| self.value(at.into(), moment))
-                .collect::<Vec<f32>>()
-        };
-        let transpose = set(VoiceParam::Transpose);
-        let transpose: i32 = transpose.iter().map(|by| by.round() as i32).sum();
-        let dynamics: f32 = set(VoiceParam::Dynamics).iter().product();
+        let transpose = self.transposition(lane, reading);
+        let dynamics = self.voice(lane, reading, VoiceParam::Dynamics);
+        let dynamics: f32 = dynamics.iter().product();
         let voiced = notes.into_iter().map(|note| {
             let note = note.transposed(transpose);
             let even = (dynamics - 1.0).abs() <= EVEN;
@@ -254,6 +277,22 @@ impl<'a> Walk<'a> {
         let reaches = song_step > shown.from;
         let before = reaches.then(|| Reading::of_item(shown, song_step - 1));
         self.heard(lane, now, before.flatten())
+    }
+
+    /// The degree to write at a song step of an item's node for the item to sound
+    /// `note` there on its lane: what [`Walk::played`] reads, run backwards through the
+    /// lane's and the item's transposition and the harmony the item follows. None for a
+    /// silence, and where no degree written there sounds the note. Whether a note is
+    /// written as a degree at all, or as the fixed note it is, is the writer's to say.
+    pub fn written(
+        &mut self,
+        lane: &Lane,
+        shown: &Shown<'a>,
+        song_step: u32,
+        note: MidiNote,
+    ) -> Option<Pitch> {
+        let reading = Reading::of_item(shown, song_step)?;
+        self.spelled(lane, &reading, note)
     }
 
     /// What a node launched on a lane sounds, read at `now`. It is played where the
@@ -366,6 +405,62 @@ mod tests {
         assert_eq!(pitch(&heard[0]), 65);
         let velocity = heard[0].tones.lead().velocity;
         assert_eq!(velocity, Velocity::DEFAULT.scaled(0.25));
+    }
+
+    #[test]
+    fn a_note_is_written_as_the_degree_that_sounds_it_under_the_voice_and_the_harmony() {
+        // Two degrees up from step 2, under a lane a tone up and an item a fourth down.
+        let harmony = curve(
+            ValueUnit::Degrees,
+            ValueMode::Hold,
+            4,
+            &[(0, 0.0), (2, 2.0)],
+        );
+        let edits = [
+            item(1, Play::of(n(1)), 0, 4),
+            Edit::Song(cadence_model::song::Edit::Harmony(Some(n(2)))),
+            voice(true, VoiceParam::Transpose, 2.0),
+            voice(false, VoiceParam::Transpose, -5.0),
+        ];
+        let project = band([rising(), (2, harmony)]).edited(edits).unwrap();
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let parts = walk.parts;
+        let lane = parts.arrangement.lane(LANE).unwrap();
+        let lay = parts.lay();
+        let shown = &lay.lane(LANE)[0];
+        let midi = |number| MidiNote::new(number).unwrap();
+        let mut written = |step, note| walk.written(lane, shown, step, midi(note));
+
+        // What the item sounds at a step is written as the degree its node has there.
+        for (step, degree) in [(0, 1), (1, 2), (2, 3), (3, 4)] {
+            let grooves = GrooveBank::empty();
+            let sounded = pitch(&heard(&mut Walk::new(project.parts(), &grooves), step)[0]);
+            let degree = cadence_music::pitch::Degree::new(degree, 0).unwrap();
+            assert_eq!(written(step, sounded), Some(Pitch::Degree(degree)));
+        }
+        // The voice is three semitones down, so middle C is written as the note three
+        // semitones above it, which C major spells as its second degree raised. Where
+        // the harmony is two degrees up, it is written two degrees lower still.
+        let raised_second = cadence_music::pitch::Degree::new(2, 1).unwrap();
+        assert_eq!(written(0, 60), Some(Pitch::Degree(raised_second)));
+        assert_eq!(
+            written(2, 60),
+            Some(Pitch::Degree(raised_second).shifted(-2))
+        );
+        // Whatever is written this way sounds the note it was written for, from the
+        // lowest note to the highest, where the harmony moves it and where it does not.
+        for (step, note) in [(0, 0), (1, 37), (2, 61), (3, 127), (2, 0), (0, 127)] {
+            let pitch_written = written(step, note).expect("a degree for the note");
+            let notes = vec![Note::of(pitch_written)];
+            let edit = cadence_model::material::node::Edit::Notes { step, notes };
+            let node = n(1);
+            let edit = cadence_model::material::nodes::Edit::Node { node, edit };
+            let rewritten = project.edited([Edit::from(edit)]).unwrap();
+            let grooves = GrooveBank::empty();
+            let mut walk = Walk::new(rewritten.parts(), &grooves);
+            assert_eq!(pitch(&heard(&mut walk, step)[0]), note);
+        }
     }
 
     #[test]
