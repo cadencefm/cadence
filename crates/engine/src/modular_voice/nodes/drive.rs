@@ -80,16 +80,16 @@ impl VoiceModule for DriveNode {
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         let drv = self.target;
-        if ctx.eff_legato {
+        if ctx.carrying_on {
             self.current.mode = drv.mode;
         } else {
             self.current = drv;
         }
 
-        if ctx.eff_retarget {
+        if ctx.taking_over {
             self.dc_blocker.set_sample_rate(ctx.sample_rate);
             self.tone.set_target(f64::from(drv.tone_hz));
-            if !ctx.eff_legato {
+            if !ctx.carrying_on {
                 self.tone.snap_to_target();
                 let hz = self.tone.current();
                 self.tone_lpf.set_cutoff(ctx.sample_rate, hz);

@@ -60,10 +60,10 @@ impl VoiceModule for OutNode {
 
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
-        if !ctx.eff_legato {
+        if !ctx.carrying_on {
             self.current = self.target;
         }
-        if ctx.eff_retarget {
+        if ctx.taking_over {
             self.dc_blocker.set_sample_rate(ctx.sample_rate);
             self.has_cv = ctx.has_cv;
             return;

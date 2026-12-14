@@ -46,7 +46,7 @@ impl VoiceModule for LfoNode {
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         let lfo = self.target;
-        if ctx.eff_legato {
+        if ctx.carrying_on {
             self.current.shape = lfo.shape;
             self.current.sync = lfo.sync;
             self.current.division_steps = lfo.division_steps;
@@ -56,9 +56,9 @@ impl VoiceModule for LfoNode {
             self.current = lfo;
         }
 
-        if ctx.eff_retarget {
+        if ctx.taking_over {
             self.rate.set_target(f64::from(lfo.rate_hz));
-            if !ctx.eff_legato {
+            if !ctx.carrying_on {
                 self.rate.snap_to_target();
                 if lfo.retrigger {
                     self.phase = 0.0;

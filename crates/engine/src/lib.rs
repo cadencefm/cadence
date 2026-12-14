@@ -12,6 +12,8 @@
     )
 )]
 pub mod modular_voice;
+pub mod scheduler;
+pub mod voices;
 
 #[cfg(test)]
 mod heap_probe;

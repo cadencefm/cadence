@@ -22,5 +22,8 @@ hound.workspace = true
 midir = { workspace = true, optional = true }
 tempfile.workspace = true
 
+[dev-dependencies]
+cadence-music.workspace = true
+
 [lints]
 workspace = true

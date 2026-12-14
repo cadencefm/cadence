@@ -937,7 +937,7 @@ fn a_note_is_played_from_its_start_to_a_choke_without_the_heap() {
             assert!(f[0].is_finite() && f[1].is_finite());
         }
         voice.note_off();
-        voice.choke(48_000.0);
+        voice.choke();
         for _ in 0..512 {
             let f = voice.next_frame(of(&bank));
             assert!(f[0].is_finite() && f[1].is_finite());

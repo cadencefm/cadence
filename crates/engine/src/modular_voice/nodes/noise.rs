@@ -56,17 +56,17 @@ impl VoiceModule for NoiseNode {
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         let noise = self.target;
-        if ctx.eff_legato {
+        if ctx.carrying_on {
             self.current.color = noise.color;
         } else {
             self.current = noise;
         }
 
-        if ctx.eff_retarget {
+        if ctx.taking_over {
             self.gen.set_sample_rate(ctx.sample_rate);
             self.hp.set_target(f64::from(noise.highpass_hz));
             self.lp.set_target(f64::from(noise.lowpass_hz));
-            if !ctx.eff_legato {
+            if !ctx.carrying_on {
                 self.hp.snap_to_target();
                 self.lp.snap_to_target();
                 let hp_hz = self.hp.current();

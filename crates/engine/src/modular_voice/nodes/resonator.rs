@@ -91,14 +91,14 @@ impl VoiceModule for ResonatorNode {
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, state: &mut TriggerState<'_>) {
         let res = self.target;
-        if ctx.eff_legato {
+        if ctx.carrying_on {
             self.current.mode = res.mode;
             self.current.pitch_tracking = res.pitch_tracking;
         } else {
             self.current = res;
         }
 
-        if ctx.eff_retarget {
+        if ctx.taking_over {
             let bidx = usize::from(self.bank_idx);
             state.next_res_bank = state.next_res_bank.max(bidx + 1);
             if let Some(bank) = state.resonator_banks.get_mut(bidx) {
@@ -109,7 +109,7 @@ impl VoiceModule for ResonatorNode {
             self.has_cv = ctx.has_cv;
             self.fixed_hz.set_target(f64::from(res.fixed_hz));
             self.decay.set_target(f64::from(res.decay_ms));
-            if !ctx.eff_legato {
+            if !ctx.carrying_on {
                 self.fixed_hz.snap_to_target();
                 self.decay.snap_to_target();
                 self.applied = None;

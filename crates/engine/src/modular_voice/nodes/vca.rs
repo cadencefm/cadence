@@ -40,7 +40,7 @@ impl VoiceModule for VcaNode {
 
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
-        if !ctx.eff_legato {
+        if !ctx.carrying_on {
             self.current = self.target;
         }
         self.has_cv = ctx.has_cv;

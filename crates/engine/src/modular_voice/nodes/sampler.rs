@@ -137,7 +137,7 @@ impl VoiceModule for SamplerNode {
         self.stopped = false;
         let smp = self.target;
         self.release_coeff = decay_coeff_60db_ms(FAST_RELEASE_MS, ctx.sample_rate);
-        if ctx.eff_legato {
+        if ctx.carrying_on {
             self.current.root_midi = smp.root_midi;
             self.current.sample_start = smp.sample_start;
             self.current.sample_end = smp.sample_end;

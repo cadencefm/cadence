@@ -121,7 +121,7 @@ impl VoiceModule for FilterNode {
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         let prev_mode = self.current.mode;
         let flt = self.target;
-        if ctx.eff_legato {
+        if ctx.carrying_on {
             self.current.mode = flt.mode;
         } else {
             self.current = flt;
@@ -130,7 +130,7 @@ impl VoiceModule for FilterNode {
         let sr = ctx.sample_rate;
         self.cv_subrate_mask = control_stride_mask(sr, FILTER_CV_RATE_HZ);
         self.cv_sub_counter = 0;
-        if ctx.eff_retarget {
+        if ctx.taking_over {
             if prev_mode != flt.mode {
                 self.svf.reset();
                 self.acid.reset();
@@ -139,7 +139,7 @@ impl VoiceModule for FilterNode {
             }
             self.has_cv = ctx.has_cv;
             self.cutoff.set_target(f64::from(flt.cutoff_hz));
-            if !ctx.eff_legato {
+            if !ctx.carrying_on {
                 self.cutoff.snap_to_target();
             }
             let fc = clamp_freq_hz(self.cutoff.current(), 20.0, sr, 1_000.0);

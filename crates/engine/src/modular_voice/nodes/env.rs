@@ -65,7 +65,7 @@ impl VoiceModule for EnvNode {
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         self.stopped = false;
         let target = self.target;
-        if ctx.eff_legato {
+        if ctx.carrying_on {
             self.current.mode = target.mode;
             self.current.attack_ms = target.attack_ms;
             self.current.hold_ms = target.hold_ms;
@@ -89,10 +89,10 @@ impl VoiceModule for EnvNode {
             );
         }
 
-        if ctx.eff_retarget {
+        if ctx.taking_over {
             if ctx.has_trig_in {
                 self.has_trig_in = true;
-            } else if ctx.eff_legato {
+            } else if ctx.carrying_on {
                 let mut next_env = ModularEnv::new(ctx.sample_rate, dsp_params);
                 next_env.adopt_progress_from(self.env);
                 self.env = next_env;
@@ -475,7 +475,7 @@ mod tests {
             retrigger_peak > 0.2,
             "fresh trigger must clear EnvNode::stopped latch: {retrigger_peak}"
         );
-        voice.choke(sr);
+        voice.choke();
         for _ in 0..12_000 {
             let _ = voice.next_frame(of(&bank));
             if !voice.is_active() {

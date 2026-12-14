@@ -113,15 +113,15 @@ pub(super) struct TriggerCtx {
     pub target_note_pitch: f64,
     pub target_rack_tune: f64,
     pub phase_reset: bool,
-    pub eff_retarget: bool,
-    pub eff_legato: bool,
+    pub taking_over: bool,
+    pub carrying_on: bool,
     pub has_fm_in: bool,
     pub has_trig_in: bool,
     pub has_cv: bool,
     pub acid_vel_amount: Option<f32>,
 }
 
-/// Shared mutable trigger-allocation state carried across module slots during `finalize_trigger`.
+/// What the modules of a zone share out between them as a note starts.
 pub(super) struct TriggerState<'a> {
     pub resonator_banks: &'a mut [ModalResonator],
     pub next_res_bank: usize,

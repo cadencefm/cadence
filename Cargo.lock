@@ -385,6 +385,7 @@ dependencies = [
  "anyhow",
  "cadence-dsp",
  "cadence-id",
+ "cadence-music",
  "cadence-notation",
  "cadence-playback",
  "cadence-sound",

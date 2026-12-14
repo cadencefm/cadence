@@ -20,6 +20,7 @@ use cadence_dsp::saturate::voice_guard_f64;
 use cadence_id::{CableId, ModuleId, RackId, ZoneId};
 use cadence_notation::note::MidiNote;
 use cadence_playback::samples::SampleBank;
+use cadence_sound::control::MAX_NOTE_CONTROLS;
 use cadence_sound::instrument::{
     cable_amount_spec, cable_signal_level, Common, CompiledCable, CompiledGraph, FrameControls,
     InPort, ModuleKindTag, ModuleParam, PitchTracking, Playing, UpdatePolicy, VoiceMode,
@@ -37,8 +38,9 @@ const MAX_RESONATOR_TAIL_SEC: f64 = 28.0;
 /// stretches a decay, twice over for -120 dB, with room to spare.
 const RESONATOR_TAIL_SAFETY_MULT: f64 = 3.2;
 
-/// The most settings one note's locks hold of its voice.
-pub const MAX_VOICE_LOCKS: usize = 32;
+/// The most settings one note holds of its voice: as many as a note carries locks,
+/// each of which holds one.
+const MAX_VOICE_LOCKS: usize = MAX_NOTE_CONTROLS;
 
 /// How a note starts a voice.
 #[derive(Clone, Copy, Debug)]
@@ -126,7 +128,8 @@ impl Locks {
         self.held[..self.count].contains(&Some(held))
     }
 
-    /// Holds one more. Past [`MAX_VOICE_LOCKS`] nothing more is held.
+    /// Holds one more. A note has no more locks than there is room for; were it
+    /// handed more, the rest would move the voice and not be held.
     #[inline]
     fn hold(&mut self, held: Held) {
         if self.holds(held) {
@@ -211,7 +214,9 @@ pub struct Staged<'v> {
 
 impl Staged<'_> {
     /// Moves a setting of a module to a place along its dial for this note. `hold`
-    /// keeps what is written to the zone from moving it while the note sounds.
+    /// keeps what is written to the zone from moving it while the note sounds. A
+    /// module the zone does not have is passed over, as is a cable or a sampler below:
+    /// a note that waited to start may name what was since taken out of its zone.
     #[inline]
     pub fn dial(&mut self, module: ModuleId, param: ModuleParam, position: f32, hold: bool) {
         if let Some(node) = self.voice.node_mut(module) {
@@ -256,10 +261,18 @@ impl Staged<'_> {
     }
 }
 
+/// The lowest rate a voice runs at; a slower one is run as this.
+const LOWEST_RATE: f64 = 8_000.0;
+
+/// The rate a voice runs at when it is asked for `sample_rate`.
+fn voice_rate(sample_rate: f64) -> f64 {
+    sanitize_sample_rate(sample_rate).max(LOWEST_RATE)
+}
+
 impl ModularVoice {
     /// A silent voice, on the heap.
     pub fn idle(sample_rate: f64) -> Box<Self> {
-        let sr = sanitize_sample_rate(sample_rate).clamp(8_000.0, 384_000.0);
+        let sr = voice_rate(sample_rate);
         Box::new(Self {
             active: false,
             released: true,
@@ -434,7 +447,7 @@ impl ModularVoice {
         } = *spec;
         let graph = zone.graph().compiled();
         let root_moved = i16::from(playing.root_midi()) - i16::from(zone.playing().root_midi());
-        let sr = sanitize_sample_rate(sample_rate).clamp(8_000.0, 384_000.0);
+        let sr = voice_rate(sample_rate);
         let held = self.graph.as_ref().filter(|_| self.active);
         let same_modules = held.is_some_and(|held| held.same_modules(graph));
         self.sample_rate = sr;
@@ -523,11 +536,11 @@ impl ModularVoice {
         })
     }
 
-    /// Starts a note on the zone that was staged. With `is_retarget` the voice carries
-    /// on from the note it is sounding instead of starting from rest, and with
-    /// `request_legato` its envelopes carry on too, where they are not releasing and
-    /// do not run through once whatever the key does.
-    fn begin(&mut self, start: VoiceStart, is_retarget: bool, request_legato: bool) {
+    /// Starts a note on the zone that was staged. With `take_over` a voice that is
+    /// sounding carries on from its note instead of starting from rest, and with
+    /// `legato` its envelopes carry on too, where they are not releasing and do not
+    /// run through once whatever the key does.
+    fn begin(&mut self, start: VoiceStart, take_over: bool, legato: bool) {
         let sr = self.sample_rate;
         let vel = sanitize_sample(start.velocity).clamp(0.0, 1.0);
         self.target_velocity = f64::from(vel);
@@ -536,12 +549,9 @@ impl ModularVoice {
         let prev_all_one_shot = self.all_lifetime_envs_one_shot(false);
         let next_all_one_shot = self.all_lifetime_envs_one_shot(true);
 
-        let eff_retarget = is_retarget && was_active;
-        let eff_legato = eff_retarget
-            && request_legato
-            && !was_releasing
-            && !prev_all_one_shot
-            && !next_all_one_shot;
+        let taking_over = take_over && was_active;
+        let carrying_on =
+            taking_over && legato && !was_releasing && !prev_all_one_shot && !next_all_one_shot;
 
         let target_pitch = if self.voice_settings.pitch_tracking == PitchTracking::Fixed {
             f64::from(self.zone_root_midi)
@@ -550,16 +560,13 @@ impl ModularVoice {
         };
         self.target_note_pitch = target_pitch;
         self.sync_glide_coeff();
-        if eff_retarget && self.voice_settings.glide_ms() > 0.0 {
-            // The glide carries on from wherever the voice's pitch is.
-        } else if let Some(prev_pitch) = start.glide_from_pitch.filter(|p| {
-            p.is_finite()
-                && self.voice_settings.glide_ms() > 0.0
-                && self.voice_settings.pitch_tracking != PitchTracking::Fixed
-        }) {
-            self.note_pitch = prev_pitch.clamp(0.0, 127.0);
-        } else {
-            self.note_pitch = target_pitch;
+        // A glide that carries on does so from wherever the voice's pitch is. Any other
+        // note starts on its pitch, or where the note before it ended when it glides.
+        if !(taking_over && self.voice_settings.glide_ms() > 0.0) {
+            let glides = self.voice_settings.glide_ms() > 0.0
+                && self.voice_settings.pitch_tracking != PitchTracking::Fixed;
+            let from = start.glide_from_pitch.filter(|p| p.is_finite() && glides);
+            self.note_pitch = from.map_or(target_pitch, |from| from.clamp(0.0, 127.0));
         }
 
         // What the zone makes its sound from decides how its voice ends.
@@ -595,7 +602,6 @@ impl ModularVoice {
         self.released = false;
         self.age = 0;
         self.gate_frames = start.gate_frames;
-        self.tail_frames = (sr * DEFAULT_TAIL_TIMEOUT_SEC) as u32;
         self.tail_elapsed_frames = 0;
         self.control_counter = 0;
         self.fallback_env = 1.0;
@@ -609,7 +615,7 @@ impl ModularVoice {
         };
         let base_seed = start.seed.max(1);
 
-        if !eff_legato {
+        if !carrying_on {
             self.velocity = self.target_velocity;
             self.zone_pan = self.target_zone_pan;
             self.rack_tune = self.target_rack_tune;
@@ -617,7 +623,7 @@ impl ModularVoice {
             self.bypass_mix[..op_count].copy_from_slice(&self.bypass_target[..op_count]);
         }
 
-        if !eff_retarget {
+        if !taking_over {
             for s in 0..op_count {
                 self.slots[s] = [0.0; 2];
                 self.prev_slots[s] = [0.0; 2];
@@ -644,8 +650,8 @@ impl ModularVoice {
                 target_note_pitch: self.target_note_pitch,
                 target_rack_tune: self.target_rack_tune,
                 phase_reset: self.voice_settings.phase_reset,
-                eff_retarget,
-                eff_legato,
+                taking_over,
+                carrying_on,
                 has_fm_in: arrives_at(graph, s, InPort::FmIn),
                 has_trig_in: arrives_at(graph, s, InPort::TrigIn),
                 has_cv: arrives_at(graph, s, InPort::Cv),
@@ -792,11 +798,11 @@ impl ModularVoice {
 
     /// Cuts the note off in a few milliseconds, as one of a choke group is cut by
     /// another. Bursts and delays still to come are dropped.
-    pub fn choke(&mut self, sample_rate: f64) {
+    pub fn choke(&mut self) {
         if !self.active {
             return;
         }
-        let sr = sanitize_sample_rate(sample_rate);
+        let sr = self.sample_rate;
         let choke_coeff = decay_coeff_60db_ms(CHOKE_MS, sr);
         self.released = true;
         self.fallback_releasing = true;
