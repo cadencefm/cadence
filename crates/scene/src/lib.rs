@@ -7,14 +7,18 @@
 
 pub mod display;
 pub mod layout;
+pub mod metrics;
 pub mod text;
+pub mod theme;
 
 use cadence_view::frame::{Frame, Measured};
 use cadence_view::hit::{ControlHit, Entry, HitMap, Rect, Target};
 use cadence_view::layout::Content;
 pub use display::DisplayList;
 use display::{Color, Quad};
-use layout::{arrange, Metrics, Placed};
+use layout::{arrange, Placed};
+use metrics::Metrics;
+use text::Family;
 
 /// The room there is to draw in, in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,9 +55,7 @@ pub struct Scene {
 
 /// Lays a frame out in a viewport.
 pub fn compose(frame: &Frame, viewport: Viewport) -> Scene {
-    let metrics = Metrics {
-        scale: frame.appearance.ui_scale,
-    };
+    let metrics = Metrics::new(frame.appearance.ui_scale, Family::default());
     let screen = viewport.rect();
     let mut placed = Vec::new();
     arrange(&frame.root, screen, None, &metrics, &mut placed);

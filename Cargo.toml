@@ -48,6 +48,7 @@ clap = { version = "4", features = ["derive"] }
 cpal = "0.18"
 rtrb = "0.4"
 triple_buffer = "9"
+skrifa = "0.50"
 cadence-id = { path = "crates/id" }
 cadence-dsp = { path = "crates/dsp" }
 cadence-notation = { path = "crates/notation" }

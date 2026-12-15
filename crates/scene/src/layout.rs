@@ -1,44 +1,12 @@
 //! The layout engine.
 //!
-//! One function turns a tree of nodes into rectangles, and one table turns the design
-//! system's names into lengths. No other code decides where anything goes.
+//! One function turns a tree of nodes into rectangles, reading lengths from the one
+//! table ([`crate::metrics`]). No other code decides where anything goes.
 
+use crate::metrics::Metrics;
 use cadence_view::frame::TileId;
 use cadence_view::hit::Rect;
-use cadence_view::layout::{Content, Extent, Node, Size, Space, Stack};
-
-/// The design system's lengths at one UI scale.
-#[derive(Clone, Copy)]
-pub struct Metrics {
-    pub scale: f32,
-}
-
-impl Metrics {
-    pub fn space(&self, space: Space) -> f32 {
-        self.scale
-            * match space {
-                Space::None => 0.0,
-                Space::Xs => 2.0,
-                Space::Sm => 4.0,
-                Space::Md => 8.0,
-                Space::Lg => 12.0,
-            }
-    }
-
-    pub fn extent(&self, extent: Extent) -> f32 {
-        self.scale
-            * match extent {
-                Extent::Row => 20.0,
-                Extent::Dial => 36.0,
-                Extent::Meter => 8.0,
-                Extent::Strip => 64.0,
-            }
-    }
-
-    fn text(&self, characters: usize) -> f32 {
-        self.scale * 7.0 * characters as f32
-    }
-}
+use cadence_view::layout::{Content, Extent, Node, Size, Stack, TextSize};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Axis {
@@ -83,8 +51,8 @@ fn along<'a>(
     metrics: &Metrics,
     placed: &mut Vec<Placed<'a>>,
 ) {
-    let pad = metrics.space(stack.pad);
-    let gap = metrics.space(stack.gap);
+    let pad = metrics.length(stack.pad);
+    let gap = metrics.length(stack.gap);
     let inner = Rect {
         x: within.x + pad,
         y: within.y + pad,
@@ -153,7 +121,7 @@ fn needed(kept: &[&Node], axis: Axis, gap: f32, metrics: &Metrics) -> f32 {
 /// that fills asks for nothing and takes what is spare.
 fn wanted(node: &Node, axis: Axis, metrics: &Metrics) -> f32 {
     match node.size {
-        Size::Fixed(extent) => metrics.extent(extent),
+        Size::Fixed(extent) => metrics.length(extent),
         Size::Fill(_) => 0.0,
         Size::Hug => content(node, axis, metrics),
     }
@@ -166,11 +134,14 @@ fn content(node: &Node, axis: Axis, metrics: &Metrics) -> f32 {
         Content::Column(stack) => stacked(Axis::Down, axis, stack, metrics),
         Content::Tile(_, child) => content(child, axis, metrics),
         Content::Label(text) => match axis {
-            Axis::Across => metrics.text(text.chars().count()),
-            Axis::Down => metrics.extent(Extent::Row),
+            Axis::Across => {
+                let size = metrics.length(TextSize::Body);
+                metrics.font(false).width(text, size)
+            }
+            Axis::Down => metrics.length(Extent::Row),
         },
-        Content::Control(_) => metrics.extent(Extent::Dial),
-        Content::Meter { .. } => metrics.extent(Extent::Meter),
+        Content::Control(_) => metrics.length(Extent::Dial),
+        Content::Meter { .. } => metrics.length(Extent::Meter),
         Content::Score(_) => 0.0,
     }
 }
@@ -178,9 +149,9 @@ fn content(node: &Node, axis: Axis, metrics: &Metrics) -> f32 {
 /// A stack's content: the sum of its children along its own axis, and the
 /// largest of them across it.
 fn stacked(own: Axis, asked: Axis, stack: &Stack, metrics: &Metrics) -> f32 {
-    let pad = 2.0 * metrics.space(stack.pad);
+    let pad = 2.0 * metrics.length(stack.pad);
     if own == asked {
-        let gaps = metrics.space(stack.gap) * stack.children.len().saturating_sub(1) as f32;
+        let gaps = metrics.length(stack.gap) * stack.children.len().saturating_sub(1) as f32;
         let children: f32 = stack
             .children
             .iter()
@@ -200,10 +171,11 @@ fn stacked(own: Axis, asked: Axis, stack: &Stack, metrics: &Metrics) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::Family;
     use cadence_model::address::Address;
     use cadence_model::arrangement::context::ConductorParam;
     use cadence_view::frame::ControlView;
-    use cadence_view::layout::{column, control, label, meter};
+    use cadence_view::layout::{column, control, label, meter, Space};
 
     fn strip() -> Node {
         let gain = ControlView {
@@ -229,7 +201,8 @@ mod tests {
             h: height,
         };
         let mut placed = Vec::new();
-        arrange(node, within, None, &Metrics { scale }, &mut placed);
+        let metrics = Metrics::new(scale, Family::default());
+        arrange(node, within, None, &metrics, &mut placed);
         placed
             .iter()
             .filter_map(|item| match item.node.content {

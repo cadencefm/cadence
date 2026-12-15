@@ -14,15 +14,53 @@ pub enum Space {
     Sm,
     Md,
     Lg,
+    /// Between one tile and the next, and around them all.
+    Tile,
 }
 
-/// A named size from the design system.
+/// A named length from the design system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Extent {
+    /// A line of controls or of text.
     Row,
+    /// Each of the studio header's two rows.
+    HeaderRow,
+    /// The studio footer.
+    FooterRow,
+    /// The bar across the top of a tile.
+    TileHeader,
+    /// A timeline's bar ruler.
+    Ruler,
+    /// A lane of the Score.
+    Lane,
+    /// The narrowest a rail beside a canvas is.
+    RailLeast,
+    /// The widest a rail beside a canvas is.
+    RailMost,
+    /// A stripe of colour along an edge, which stays crisp at every scale.
+    Stripe,
     Dial,
     Meter,
+    /// A mixer strip.
     Strip,
+}
+
+/// A size of text, from the design system's ramp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextSize {
+    Title,
+    Body,
+    Small,
+    Caption,
+    Micro,
+    Nano,
+}
+
+/// A named part of the room a node's container has along its axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Share {
+    /// A rail beside a canvas: the Score's lane gutter.
+    Rail,
 }
 
 /// How much room a node takes along its container's axis.

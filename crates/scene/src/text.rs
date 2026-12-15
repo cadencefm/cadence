@@ -1,6 +1,14 @@
-//! The faces text is set in.
+//! The faces text is set in, and how much room a line of it takes.
 //!
-//! Both families are monospaced, so figures line up in columns whatever they say.
+//! Both families are monospaced, so figures line up in columns whatever they say, and
+//! a line's width is its count of characters times one advance. [`Font`] is the one
+//! owner of a text's width and a line's height: the layout measures with it, a painter
+//! places a line's baseline with it, and whatever draws the line draws it where it is
+//! told.
+
+use skrifa::instance::{LocationRef, Size};
+use skrifa::{FontRef, MetadataProvider};
+use std::borrow::Cow;
 
 /// A family of faces the editor is set in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -29,5 +37,165 @@ pub const fn font(family: Family, face: Face) -> &'static [u8] {
             include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf")
         }
         (Family::JetBrains, Face::Bold) => include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
+    }
+}
+
+/// What is written in the place of what a line has no room for.
+pub const ELLIPSIS: char = '\u{2026}';
+
+/// A face's measures, each a share of an em.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Font {
+    face: Face,
+    /// How far one character moves the next along.
+    advance: f32,
+    /// From the baseline up to the top of the tallest letters.
+    ascent: f32,
+    /// From the baseline down to the bottom of the lowest letters.
+    descent: f32,
+    /// The room the face asks for between one line and the next.
+    gap: f32,
+}
+
+impl Font {
+    /// The measures a face's font file states.
+    pub fn of(family: Family, face: Face) -> Self {
+        let font = FontRef::new(font(family, face));
+        let font = font.expect("the editor's own fonts are OpenType");
+        let metrics = font.metrics(Size::unscaled(), LocationRef::default());
+        let em = f32::from(metrics.units_per_em);
+        let zero = font.charmap().map('0').unwrap_or_default();
+        let glyphs = font.glyph_metrics(Size::unscaled(), LocationRef::default());
+        let advance = glyphs.advance_width(zero).unwrap_or_default();
+        Self {
+            face,
+            advance: advance / em,
+            ascent: metrics.ascent / em,
+            descent: -metrics.descent / em,
+            gap: metrics.leading / em,
+        }
+    }
+
+    pub const fn face(&self) -> Face {
+        self.face
+    }
+
+    /// How wide `text` is set at `size` points to the em.
+    pub fn width(&self, text: &str, size: f32) -> f32 {
+        text.chars().count() as f32 * self.advance * size
+    }
+
+    /// How tall a line is at `size` points to the em: what the face asks for between
+    /// one baseline and the next.
+    pub fn line(&self, size: f32) -> f32 {
+        (self.ascent + self.descent + self.gap) * size
+    }
+
+    /// How far below the top of a line its baseline is, with the gap shared above and
+    /// below the letters.
+    pub fn baseline(&self, size: f32) -> f32 {
+        (self.gap / 2.0 + self.ascent) * size
+    }
+
+    /// `text` as it fits in `room` points at `size`: whole where it fits, and otherwise
+    /// as much of its start as leaves room for an ellipsis. Nothing where not even the
+    /// ellipsis fits.
+    pub fn fitted<'t>(&self, text: &'t str, size: f32, room: f32) -> Cow<'t, str> {
+        if self.width(text, size) <= room {
+            return Cow::Borrowed(text);
+        }
+        let cell = self.advance * size;
+        let cells = if cell > 0.0 { room / cell } else { 0.0 };
+        let kept = (cells.floor() as usize).saturating_sub(1);
+        if cells < 1.0 {
+            return Cow::Borrowed("");
+        }
+        let mut shortened: String = text.chars().take(kept).collect();
+        shortened.push(ELLIPSIS);
+        Cow::Owned(shortened)
+    }
+}
+
+/// The two faces of the family the editor is set in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Faces {
+    regular: Font,
+    bold: Font,
+}
+
+impl Faces {
+    pub fn of(family: Family) -> Self {
+        Self {
+            regular: Font::of(family, Face::Regular),
+            bold: Font::of(family, Face::Bold),
+        }
+    }
+
+    /// The bold face where a text is strong, the regular one otherwise.
+    pub const fn font(&self, strong: bool) -> &Font {
+        if strong {
+            &self.bold
+        } else {
+            &self.regular
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FAMILIES: [Family; 2] = [Family::IntelOne, Family::JetBrains];
+
+    #[test]
+    fn every_face_of_both_families_states_its_measures() {
+        for family in FAMILIES {
+            for face in [Face::Regular, Face::Bold] {
+                let font = Font::of(family, face);
+                assert!(
+                    font.advance > 0.3 && font.advance < 1.0,
+                    "{family:?} {face:?}"
+                );
+                assert!(font.ascent > font.descent && font.descent > 0.0);
+                assert!(font.gap >= 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_is_as_wide_as_its_characters_whatever_they_are() {
+        let font = Font::of(Family::IntelOne, Face::Regular);
+        let digit = font.width("0", 10.0);
+        assert_eq!(font.width("128.0", 10.0), 5.0 * digit);
+        assert_eq!(font.width("Wil.", 10.0), 4.0 * digit);
+        assert_eq!(font.width("", 10.0), 0.0);
+        assert_eq!(font.width("0", 20.0), 2.0 * digit);
+    }
+
+    #[test]
+    fn a_bold_line_is_as_wide_as_a_regular_one() {
+        for family in FAMILIES {
+            let regular = Font::of(family, Face::Regular);
+            let bold = Font::of(family, Face::Bold);
+            assert_eq!(regular.width("Bass", 12.0), bold.width("Bass", 12.0));
+        }
+    }
+
+    #[test]
+    fn a_baseline_sits_between_the_top_and_the_bottom_of_its_line() {
+        let font = Font::of(Family::JetBrains, Face::Regular);
+        let (line, baseline) = (font.line(12.0), font.baseline(12.0));
+        assert!(baseline > line / 2.0 && baseline < line);
+        assert!((line - (baseline + font.descent * 12.0 + font.gap * 6.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_line_with_no_room_for_all_of_it_keeps_its_start_and_ends_in_an_ellipsis() {
+        let font = Font::of(Family::IntelOne, Face::Regular);
+        let cell = font.width("0", 10.0);
+        assert_eq!(font.fitted("Bassline", 10.0, 8.0 * cell), "Bassline");
+        assert_eq!(font.fitted("Bassline", 10.0, 5.5 * cell), "Bass\u{2026}");
+        assert_eq!(font.fitted("Bassline", 10.0, cell), "\u{2026}");
+        assert_eq!(font.fitted("Bassline", 10.0, 0.5 * cell), "");
     }
 }
