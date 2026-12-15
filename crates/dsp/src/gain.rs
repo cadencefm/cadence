@@ -18,7 +18,7 @@
 //! downmixes paired with unity-centered stereo buses.
 
 use crate::fade::TAIL_SILENCE_FLOOR;
-use crate::finite::{sanitize_clamp, sanitize_sample};
+use crate::finite::{sanitize_at_least, sanitize_clamp, sanitize_sample};
 use crate::float::Float;
 use crate::level::{db_to_lin, lin_to_db, LIN_FLOOR};
 use std::f64::consts::FRAC_PI_4;
@@ -245,11 +245,7 @@ pub fn stereo_ms_width_uncorrelated<F: Float>(stereo: [F; 2], width: F) -> [F; 2
 #[inline]
 pub fn duck_recovery_gain(depth: f32, elapsed_frames: f64, recovery_frames: f64) -> f32 {
     let depth = crate::finite::sanitize_unit(depth);
-    let rec = if recovery_frames.is_finite() {
-        recovery_frames.max(1.0)
-    } else {
-        1.0
-    };
+    let rec = sanitize_at_least(recovery_frames, 1.0);
     let elapsed = if elapsed_frames.is_finite() {
         elapsed_frames.max(0.0)
     } else {

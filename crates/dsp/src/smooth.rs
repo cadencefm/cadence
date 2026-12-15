@@ -1,7 +1,7 @@
 //! Moving a value to where it is going over time: one-pole coefficients and the
 //! smoothers built on them.
 
-use crate::finite::{sanitize_clamp, sanitize_sample};
+use crate::finite::{sanitize_at_least, sanitize_clamp, sanitize_sample};
 use crate::float::Float;
 use crate::rate::sanitize_sample_rate;
 
@@ -231,11 +231,7 @@ impl LogSmoother {
     /// Create a log-domain smoother clamped strictly inside `[min_val, max_val]`.
     #[inline]
     pub fn new_clamped(initial: f64, min_val: f64, max_val: f64) -> Self {
-        let min_v = if min_val.is_finite() {
-            min_val.max(f64::MIN_POSITIVE)
-        } else {
-            f64::MIN_POSITIVE
-        };
+        let min_v = sanitize_at_least(min_val, f64::MIN_POSITIVE);
         let max_v = if max_val.is_nan() {
             f64::INFINITY
         } else {
@@ -252,15 +248,14 @@ impl LogSmoother {
         s
     }
 
-    /// A value held to its range: one past an end is that end, and one that is not a
-    /// number, or has no end where the range has none, is the lowest.
+    /// A value held to its range, by [`sanitize_clamp`] where it has a top and by
+    /// [`sanitize_at_least`] where it has none; one that is not a number is the lowest.
     #[inline]
     fn clamp_val(&self, value: f64) -> f64 {
-        let held = sanitize_clamp(value, self.min_val, self.max_val, self.min_val);
-        if held.is_finite() {
-            held
+        if self.max_val.is_finite() {
+            sanitize_clamp(value, self.min_val, self.max_val, self.min_val)
         } else {
-            self.min_val
+            sanitize_at_least(value, self.min_val)
         }
     }
 

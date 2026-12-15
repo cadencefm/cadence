@@ -1,6 +1,6 @@
 //! The sample rate, and the slower rates work is done at beneath it.
 
-use crate::finite::sanitize_clamp;
+use crate::finite::{sanitize_at_least, sanitize_clamp};
 
 /// Maximum event-free audio processing sub-block length in sample frames.
 ///
@@ -24,11 +24,7 @@ pub fn sanitize_sample_rate(sample_rate: f64) -> f64 {
 #[inline]
 pub fn clamp_freq_hz(freq_hz: f64, min_hz: f64, sample_rate: f64, fallback_hz: f64) -> f64 {
     let sr = sanitize_sample_rate(sample_rate);
-    let lo = if min_hz.is_finite() {
-        min_hz.max(0.0)
-    } else {
-        0.0
-    };
+    let lo = sanitize_at_least(min_hz, 0.0);
     let hi = (sr * NYQUIST_SAFE_RATIO).max(lo);
     sanitize_clamp(freq_hz, lo, hi, fallback_hz)
 }

@@ -38,6 +38,18 @@ pub fn sanitize_clamp<F: Float>(x: F, lo: F, hi: F, fallback: F) -> F {
     }
 }
 
+/// A value held to `lo` and above, for a setting with a bottom and no top: one under the
+/// bottom, one that is not a number, and one with no end are each the bottom, there being
+/// no top for one with no end to be at.
+#[inline]
+pub fn sanitize_at_least<F: Float>(x: F, lo: F) -> F {
+    if x.is_finite() && x > lo {
+        x
+    } else {
+        lo
+    }
+}
+
 /// The value, or zero if it is not a number, has no end, or is too small to stay a
 /// normal one.
 ///
@@ -104,6 +116,27 @@ mod tests {
         for value in [-1.0, 5.0, 20.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(sanitize_clamp(value, 10.0, 0.0, 3.0), 10.0, "{value}");
         }
+    }
+
+    #[test]
+    fn a_setting_with_no_top_is_its_bottom_when_under_it_not_a_number_or_endless() {
+        for lo in [0.0, 0.1, 1.0] {
+            assert_eq!(sanitize_at_least(lo + 2.5, lo), lo + 2.5);
+            assert_eq!(sanitize_at_least(lo, lo), lo);
+            assert_eq!(sanitize_at_least(lo - 0.05, lo), lo);
+            assert_eq!(sanitize_at_least(-1e9, lo), lo);
+            for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert_eq!(sanitize_at_least(value, lo), lo, "{value} over {lo}");
+            }
+        }
+        // However far above the bottom, a number is itself, at either width.
+        assert_eq!(sanitize_at_least(f64::MAX, 0.0), f64::MAX);
+        assert_eq!(sanitize_at_least(f32::MAX, 0.0), f32::MAX);
+        assert_eq!(sanitize_at_least(f32::INFINITY, 0.5), 0.5);
+        assert_eq!(
+            sanitize_at_least(-0.0_f32, 0.0).to_bits(),
+            0.0_f32.to_bits()
+        );
     }
 
     #[test]

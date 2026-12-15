@@ -2,7 +2,7 @@
 //! through-zero FM), ideal UI waveform evaluation, constant-power unison helpers,
 //! and 2× polyphase-halfband oversampled through-zero linear FM.
 
-use crate::finite::{sanitize_clamp, sanitize_sample};
+use crate::finite::{sanitize_at_least, sanitize_clamp, sanitize_sample};
 use crate::float::Float;
 use crate::gain::pan_mono_equal_power;
 use crate::pitch::semitones_to_ratio;
@@ -59,7 +59,7 @@ impl PhaseClock {
     /// Return the number of completed cycles, including sample-and-hold transitions.
     #[inline]
     pub fn advance(&mut self, frames: usize, hz: f64, sample_rate: f64) -> u32 {
-        let rate = sanitize_sample(hz).max(0.0) / sample_rate.max(1.0);
+        let rate = sanitize_at_least(hz, 0.0) / sample_rate.max(1.0);
         if rate != self.cycles_per_frame {
             self.anchor = self.phase();
             self.frames = 0;
@@ -261,7 +261,7 @@ pub fn step_vco_bank(
 ) -> [f64; 2] {
     let count = params.unison_count.clamp(1, MAX_UNISON);
     let sr = sanitize_sample_rate(params.sample_rate);
-    let base_hz = sanitize_sample(params.base_hz).max(0.0);
+    let base_hz = sanitize_at_least(params.base_hz, 0.0);
     let level = sanitize_sample(params.level);
     let nyq_cap = sr * NYQUIST_SAFE_RATIO;
     if count == 1 {
@@ -272,7 +272,7 @@ pub fn step_vco_bank(
     }
     let mut acc = [0.0_f64; 2];
     for copy in 0..count {
-        let ratio = sanitize_sample(unison_ratios[copy]).max(0.0);
+        let ratio = sanitize_at_least(unison_ratios[copy], 0.0);
         let dt = (base_hz * ratio).min(nyq_cap) / sr;
         let val = oscillator_sample(params.waveform, phases[copy], dt, params.pw) * level;
         phases[copy] = phase_wrap(phases[copy] + dt);
@@ -302,7 +302,7 @@ pub fn step_vco_bank_fm_2x(
 ) -> [f64; 2] {
     let count = params.unison_count.clamp(1, MAX_UNISON);
     let sr = sanitize_sample_rate(params.sample_rate);
-    let base_hz = sanitize_sample(params.base_hz).max(0.0);
+    let base_hz = sanitize_at_least(params.base_hz, 0.0);
     let level = sanitize_sample(params.level);
     let fm_cycles = sanitize_sample(fm_cycles);
     let nyq_cap = sr * NYQUIST_SAFE_RATIO;
@@ -333,7 +333,7 @@ pub fn step_vco_bank_fm_2x(
         let mut acc0 = [0.0_f64; 2];
         let mut acc1 = [0.0_f64; 2];
         for copy in 0..count {
-            let ratio = sanitize_sample(unison_ratios[copy]).max(0.0);
+            let ratio = sanitize_at_least(unison_ratios[copy], 0.0);
             let half_dt = ((base_hz * ratio).min(nyq_cap) / sr) * 0.5;
             let s0 = oscillator_sample(
                 params.waveform,

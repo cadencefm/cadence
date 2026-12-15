@@ -7,7 +7,7 @@
 
 use crate::bounds;
 use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR};
-use crate::finite::{sanitize_clamp, sanitize_frame, sanitize_sample};
+use crate::finite::{sanitize_at_least, sanitize_clamp, sanitize_frame};
 use crate::float::Float;
 use crate::gain::mix_stereo;
 use crate::level::{db_to_lin, lin_to_db};
@@ -95,7 +95,7 @@ pub fn soft_knee_gr_db<F: Float>(input_db: F, threshold_db: F, ratio: F, knee_db
     } else {
         F::ZERO
     };
-    let knee = sanitize_sample(knee_db).max(F::ZERO);
+    let knee = sanitize_at_least(knee_db, F::ZERO);
     let over = input_db - threshold_db;
     if knee <= F::of(1e-6) {
         if over <= F::ZERO {

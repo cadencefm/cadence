@@ -10,7 +10,8 @@ use crate::biquad::DcBlocker;
 use crate::bounds;
 use crate::fade::{BypassFader, BypassStep, Crossing, Crossover, Weight};
 use crate::finite::{
-    flush_denormal, sanitize_clamp, sanitize_frame, sanitize_sample, sanitize_unit,
+    flush_denormal, sanitize_at_least, sanitize_clamp, sanitize_frame, sanitize_sample,
+    sanitize_unit,
 };
 use crate::gain::mix_stereo;
 use crate::high_cut::HighCut;
@@ -378,7 +379,7 @@ impl DriveShaperCoeffs {
 #[inline]
 fn soft_knee(x: f64, knee: f64, headroom: f64) -> f64 {
     let x = sanitize_sample(x);
-    let knee = if knee.is_finite() { knee.max(0.0) } else { 0.0 };
+    let knee = sanitize_at_least(knee, 0.0);
     let a = x.abs();
     if a <= knee {
         return x;

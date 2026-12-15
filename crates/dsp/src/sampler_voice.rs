@@ -2,7 +2,7 @@
 //! stereo sample lookup and [`SamplerCursor`] supporting One-Shot (`Off`),
 //! crossfaded `Forward` looping, and crossfaded `PingPong` looping.
 
-use crate::finite::sanitize_sample;
+use crate::finite::{sanitize_at_least, sanitize_sample};
 use crate::interp::hermite4;
 use crate::rate::sanitize_sample_rate;
 
@@ -249,11 +249,7 @@ impl SamplerCursor {
             self.playing = false;
             return [0.0, 0.0];
         }
-        let step_ratio = if step_ratio.is_finite() {
-            step_ratio.max(0.0)
-        } else {
-            0.0
-        };
+        let step_ratio = sanitize_at_least(step_ratio, 0.0);
         let sr = sanitize_sample_rate(sample_rate);
         let start = region.sample_start.min(sample.frames().saturating_sub(1));
         let end = if region.sample_end == 0 {
@@ -265,7 +261,7 @@ impl SamplerCursor {
         let looped = played_loop(start, end, region.loop_start, region.loop_end);
         match (region.loop_mode, looped) {
             (SampleLoopMode::Forward, Some((l_start, l_end))) => {
-                let xfade_ms = f64::from(sanitize_sample(region.loop_xfade_ms).max(0.0));
+                let xfade_ms = f64::from(sanitize_at_least(region.loop_xfade_ms, 0.0));
                 let xfade_frames = ((xfade_ms * 0.001) * f64::from(sample.sample_rate())) as usize;
                 let frames = l_end - l_start;
                 let xf = xfade_frames.min(frames / 2).min(frames - MIN_LOOP_FRAMES);
@@ -288,7 +284,7 @@ impl SamplerCursor {
                 let lo = l_start as f64;
                 let hi = (l_end - 1) as f64;
                 let mut out = sample_hermite_stereo_f64(sample, self.pos, start, l_end);
-                let xfade_ms = f64::from(sanitize_sample(region.loop_xfade_ms).max(0.0));
+                let xfade_ms = f64::from(sanitize_at_least(region.loop_xfade_ms, 0.0));
                 let xfade_frames = ((xfade_ms * 0.001) * f64::from(sample.sample_rate())) as usize;
                 let xf = xfade_frames.min((l_end - l_start - 1) / 2);
                 if xf > 0 {

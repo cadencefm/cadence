@@ -8,7 +8,9 @@
 
 use crate::bounds;
 use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR};
-use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame, sanitize_sample};
+use crate::finite::{
+    flush_denormal, sanitize_at_least, sanitize_clamp, sanitize_frame, sanitize_sample,
+};
 use crate::float::Float;
 use crate::gain::mix_stereo;
 use crate::level::{db_to_lin, lin_to_db};
@@ -135,7 +137,7 @@ impl BiquadCoeffs {
     pub fn highpass(sample_rate: f64, freq_hz: f64, q: f64) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
         let f = clamp_freq_hz(freq_hz, 10.0, sr, 10.0);
-        let q = sanitize_sample(q).max(0.1);
+        let q = sanitize_at_least(q, 0.1);
         let w0 = TAU * f / sr;
         let cos_w0 = w0.cos();
         let alpha = w0.sin() / (2.0 * q);
@@ -185,7 +187,7 @@ impl BiquadCoeffs {
         let sr = sanitize_sample_rate(sample_rate);
         let a = db_to_lin(gain_db * 0.5);
         let f = clamp_freq_hz(freq_hz, 20.0, sr, 20.0);
-        let q = sanitize_sample(q).max(0.1);
+        let q = sanitize_at_least(q, 0.1);
         let w0 = TAU * f / sr;
         let cos_w0 = w0.cos();
         let alpha = w0.sin() / (2.0 * q);
