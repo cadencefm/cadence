@@ -5,7 +5,7 @@ use super::kind::{Kind, Side, Sides, ValueUnit};
 use super::transform::{lcm, NodeParam, Transform, Unfit};
 use cadence_id::NodeId;
 use cadence_music::curve::{Curve, NotACurve, Point, ValueMode};
-use cadence_music::note::{Note, Written};
+use cadence_music::note::{Note, StepCondition, Written};
 use cadence_notation::name::Name;
 use cadence_sound::param::ParamError;
 
@@ -255,18 +255,87 @@ impl Body {
         main.into_iter().chain(sides.iter().copied())
     }
 
-    /// Whether none of these notes is left to chance.
-    pub(super) fn certain(written: &Written) -> bool {
-        let mut notes = written.notes();
-        notes.all(|(_, note)| note.probability.is_certain())
+    /// The notes it writes of its own: written-out notes, or what a variation writes
+    /// over what it varies.
+    fn own_notes(&self) -> Option<&Written> {
+        match self {
+            Self::Notes { written, .. } => Some(written),
+            Self::Variation { changes, .. } => Some(changes),
+            Self::Rhythm { .. }
+            | Self::Values { .. }
+            | Self::SeededValues { .. }
+            | Self::Euclidean { .. }
+            | Self::Apply { .. } => None,
+        }
+    }
+}
+
+/// What a node's own notes say of how it comes round, kept with them as they are
+/// written, so that reading the node looks at none of them: how many are left to chance,
+/// and how many sound once in every so many turns, for each count of turns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Turning {
+    by_chance: usize,
+    /// The notes that sound once in every so many turns, by that count, from 1 up to
+    /// [`StepCondition::MAX_EVERY`]. None is counted at 0, which no note is.
+    every: [usize; StepCondition::MAX_EVERY as usize + 1],
+}
+
+impl Turning {
+    /// What the notes a definition writes of its own say.
+    fn of(body: &Body) -> Self {
+        let mut turning = Self::default();
+        let written = body.own_notes().into_iter();
+        turning.write(written.flat_map(|written| written.notes().map(|(_, note)| note)));
+        turning
     }
 
-    /// How many times a node goes round before notes that sound only on some turns have
-    /// all had theirs.
-    pub(super) fn turns(written: &Written) -> Option<u64> {
-        let every = written.notes().map(|(_, note)| note.condition.every());
-        every.map(u64::from).try_fold(1, lcm)
+    /// Counts these notes as written.
+    fn write<'a>(&mut self, notes: impl IntoIterator<Item = &'a Note>) {
+        for note in notes {
+            looked_at();
+            self.every[usize::from(note.condition.every())] += 1;
+            self.by_chance += usize::from(!note.probability.is_certain());
+        }
     }
+
+    /// Counts these notes, each counted as written before, as taken away.
+    fn take<'a>(&mut self, notes: impl IntoIterator<Item = &'a Note>) {
+        for note in notes {
+            looked_at();
+            self.every[usize::from(note.condition.every())] -= 1;
+            self.by_chance -= usize::from(!note.probability.is_certain());
+        }
+    }
+
+    /// How many times the node goes round before the notes that sound only on some turns
+    /// have all had theirs.
+    fn turns(&self) -> Option<u64> {
+        let held = self.every.iter().enumerate();
+        let every = held.filter(|(_, held)| **held > 0);
+        every.map(|(every, _)| every as u64).try_fold(1, lcm)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many notes have been looked at to say how their nodes come round.
+    static LOOKED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one note looked at to say how its node comes round.
+fn looked_at() {
+    #[cfg(test)]
+    LOOKED_AT.with(|looked| looked.set(looked.get() + 1));
+}
+
+/// What `during` gives, and how many notes it looked at to say how their nodes come
+/// round.
+#[cfg(test)]
+pub(crate) fn notes_looked_at<T>(during: impl FnOnce() -> T) -> (T, usize) {
+    let before = LOOKED_AT.with(std::cell::Cell::get);
+    let given = during();
+    (given, LOOKED_AT.with(std::cell::Cell::get) - before)
 }
 
 /// One change to a node.
@@ -327,6 +396,8 @@ pub struct Node {
     id: NodeId,
     name: Option<NodeName>,
     body: Body,
+    /// What its own notes say of how it comes round, kept as they are written.
+    turning: Turning,
 }
 
 impl Node {
@@ -334,7 +405,12 @@ impl Node {
     pub fn new(id: NodeId, name: Option<NodeName>, body: Body) -> Result<Self, Malformed> {
         match body.malformed() {
             Some(wrong) => Err(wrong),
-            None => Ok(Self { id, name, body }),
+            None => Ok(Self {
+                id,
+                name,
+                turning: Turning::of(&body),
+                body,
+            }),
         }
     }
 
@@ -354,6 +430,17 @@ impl Node {
         self.body
     }
 
+    /// How many times it goes round before the notes of its own that sound only on some
+    /// turns have all had theirs: once, with none.
+    pub(super) fn turns(&self) -> Option<u64> {
+        self.turning.turns()
+    }
+
+    /// Whether none of its own notes is left to chance.
+    pub(super) fn certain(&self) -> bool {
+        self.turning.by_chance == 0
+    }
+
     pub fn rename(&mut self, name: Option<NodeName>) {
         self.name = name;
     }
@@ -361,7 +448,13 @@ impl Node {
     /// A copy of this node under another identity and name.
     pub fn copy_as(&self, id: NodeId, name: Option<NodeName>) -> Self {
         let body = self.body.clone();
-        Self { id, name, body }
+        let turning = self.turning;
+        Self {
+            id,
+            name,
+            body,
+            turning,
+        }
     }
 
     /// Gives the node another definition, when that one is well formed.
@@ -369,6 +462,7 @@ impl Node {
         match body.malformed() {
             Some(wrong) => Err(wrong),
             None => {
+                self.turning = Turning::of(&body);
                 self.body = body;
                 Ok(())
             }
@@ -422,16 +516,19 @@ impl Node {
 
     /// Writes these notes at one step of written-out notes, in place of the ones there.
     pub fn write_notes(&mut self, step: u32, notes: &[Note]) -> Result<(), Refused> {
+        let Self { body, turning, .. } = self;
         let Body::Notes {
             length_steps,
             written,
-        } = &mut self.body
+        } = body
         else {
             return Err(Refused::NotThat);
         };
         if step >= *length_steps {
             return Err(Refused::PastEnd { step });
         }
+        turning.take(written.at(step).into_iter().flatten());
+        turning.write(notes);
         written.write(step, Some(notes).filter(|notes| !notes.is_empty()));
         Ok(())
     }
@@ -550,9 +647,12 @@ impl Node {
     /// `None` leave that step as it is. Whether the step is one of what it varies is for
     /// the graph to say.
     pub fn vary(&mut self, step: u32, notes: Option<&[Note]>) -> Result<(), Refused> {
-        let Body::Variation { changes, .. } = &mut self.body else {
+        let Self { body, turning, .. } = self;
+        let Body::Variation { changes, .. } = body else {
             return Err(Refused::NotThat);
         };
+        turning.take(changes.at(step).into_iter().flatten());
+        turning.write(notes.into_iter().flatten());
         changes.write(step, notes);
         Ok(())
     }
@@ -578,6 +678,7 @@ impl Node {
 mod tests {
     use super::*;
     use cadence_id::id;
+    use cadence_music::note::Probability;
     use cadence_notation::name;
 
     const A: NodeId = id!(NodeId(1));
@@ -1051,5 +1152,116 @@ mod tests {
         assert_eq!(varied.vary(2, Some(&[])), Ok(()));
         assert_eq!(varied.body(), &variation(&[(2, &[])]));
         assert_eq!(varied.write_notes(2, &[]), Err(Refused::NotThat));
+    }
+
+    /// A note on the `turn`th pass of every `every`, as likely to sound as `chance`.
+    fn sometimes(turn: u8, every: u8, chance: f32) -> Note {
+        Note {
+            condition: StepCondition::new(turn, every).unwrap(),
+            probability: Probability::new(chance).unwrap(),
+            ..Note::degree(0)
+        }
+    }
+
+    /// The node its own identity, name and definition make afresh.
+    fn afresh(node: &Node) -> Result<Node, Malformed> {
+        Node::new(node.id(), node.name().cloned(), node.body().clone())
+    }
+
+    /// Makes each change to `node`, which is then the node its definition makes afresh,
+    /// and gives how often it goes round and whether it is certain after each.
+    fn came_round(node: &mut Node, edits: Vec<Edit>) -> Vec<(Option<u64>, bool)> {
+        let mut came_round = Vec::new();
+        for edit in edits {
+            assert_eq!(node.apply(edit), Ok(()));
+            assert_eq!(afresh(node).as_ref(), Ok(&*node));
+            came_round.push((node.turns(), node.certain()));
+        }
+        came_round
+    }
+
+    #[test]
+    fn written_out_notes_come_round_as_they_say_whatever_wrote_them() {
+        let mut phrase = Node::new(A, None, notes(16, &[0])).unwrap();
+        let edits = vec![
+            Edit::Notes {
+                step: 1,
+                notes: vec![sometimes(1, 3, 1.0)],
+            },
+            Edit::Notes {
+                step: 2,
+                notes: vec![sometimes(2, 4, 1.0), sometimes(1, 1, 0.5)],
+            },
+            Edit::Notes {
+                step: 1,
+                notes: vec![sometimes(3, 3, 1.0), sometimes(1, 3, 0.25)],
+            },
+            Edit::Notes {
+                step: 2,
+                notes: vec![],
+            },
+            Edit::Resize(1),
+            Edit::Redefine(with_note(notes(8, &[]), 7, sometimes(5, 16, 1.0))),
+            Edit::Resize(7),
+        ];
+        assert_eq!(
+            came_round(&mut phrase, edits),
+            [
+                (Some(3), true),
+                (Some(12), false),
+                (Some(12), false),
+                (Some(3), false),
+                (Some(1), true),
+                (Some(16), true),
+                (Some(1), true),
+            ]
+        );
+        let past_end = Edit::Notes {
+            step: 7,
+            notes: vec![sometimes(1, 2, 0.5)],
+        };
+        assert_eq!(phrase.apply(past_end), Err(Refused::PastEnd { step: 7 }));
+        assert_eq!((phrase.turns(), phrase.certain()), (Some(1), true));
+    }
+
+    #[test]
+    fn a_variation_comes_round_as_what_it_writes_says_whatever_wrote_it() {
+        let variation = Body::Variation {
+            base: A,
+            changes: [(9, sometimes(1, 6, 1.0))].into_iter().collect(),
+        };
+        let mut varied = Node::new(B, None, variation).unwrap();
+        assert_eq!((varied.turns(), varied.certain()), (Some(6), true));
+        let copy = varied.copy_as(A, None);
+        assert_eq!(afresh(&copy).as_ref(), Ok(&copy));
+        let edits = vec![
+            Edit::Vary {
+                step: 3,
+                notes: Some(vec![sometimes(2, 2, 1.0)]),
+            },
+            Edit::Vary {
+                step: 5,
+                notes: Some(vec![]),
+            },
+            Edit::Vary {
+                step: 9,
+                notes: Some(vec![sometimes(1, 5, 0.5)]),
+            },
+            Edit::Vary {
+                step: 3,
+                notes: None,
+            },
+            Edit::Redefine(Body::Rhythm { steps: vec![true] }),
+        ];
+        assert_eq!(
+            came_round(&mut varied, edits),
+            [
+                (Some(6), true),
+                (Some(6), true),
+                (Some(10), false),
+                (Some(5), false),
+                (Some(1), true),
+            ]
+        );
     }
 }

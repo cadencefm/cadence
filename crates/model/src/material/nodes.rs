@@ -270,21 +270,21 @@ where
     }
 
     /// What the node at a place in the list yields, `depth` nodes below where the walk
-    /// started.
+    /// started. It looks at what the node reads, as many as
+    /// [`MAX_COMBINE_INPUTS`](super::transform::MAX_COMBINE_INPUTS), and at what the node
+    /// holds of itself, never at each of its notes, hits or points.
     fn define(&mut self, at: usize, depth: usize) -> Result<Known, M::Halt> {
         let nodes = self.nodes;
         let node = &nodes.nodes[at];
         let id = node.id();
         let mut height = 1;
         let (kind, period, written, repeats) = match node.body() {
-            Body::Notes {
-                length_steps,
-                written,
-            } => (
+            Body::Notes { length_steps, .. } => (
                 Kind::Notes,
-                Body::turns(written).and_then(|turns| turns.checked_mul(u64::from(*length_steps))),
+                node.turns()
+                    .and_then(|turns| turns.checked_mul(u64::from(*length_steps))),
                 Some(u64::from(*length_steps)),
-                Body::certain(written),
+                node.certain(),
             ),
             Body::Rhythm { steps } => (Kind::Rhythm, Some(steps.len() as u64), None, true),
             Body::Values { unit, period, .. } | Body::SeededValues { unit, period, .. } => {
@@ -305,8 +305,10 @@ where
                 if let Some(step) = last.filter(|&last| u64::from(last) >= base.period) {
                     return Err(Mistyped::StepOutside { node: id, step }.into());
                 }
-                let period = Body::turns(changes).and_then(|turns| turns.checked_mul(base.period));
-                let repeats = base.repeats && Body::certain(changes);
+                let period = node
+                    .turns()
+                    .and_then(|turns| turns.checked_mul(base.period));
+                let repeats = base.repeats && node.certain();
                 (Kind::Notes, period, None, repeats)
             }
             Body::Apply {
@@ -531,7 +533,8 @@ impl From<Spent> for Halt {
 }
 
 /// What one reading is: a piece of the work of checking a song's sections and
-/// instances, each no larger however large the song is.
+/// instances, each no larger however large the song is. Finding a node or a stand-in by
+/// its identity is a binary search among them, and costs their logarithm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reading {
     /// A stand-in a section or an instance holds, looked at, followed, compared, kept or
@@ -541,10 +544,14 @@ pub(crate) enum Reading {
     /// marking what may read otherwise anywhere.
     Marked,
     /// A node resolved below a stand-in, or taken up again above what is stood in for,
-    /// where a section or an instance may read it otherwise than the song does.
+    /// where a section or an instance may read it otherwise than the song does: what it
+    /// reads, as many as [`MAX_COMBINE_INPUTS`](super::transform::MAX_COMBINE_INPUTS),
+    /// looked up, and what it holds of itself looked at, never each of its notes, hits
+    /// or points.
     Node,
     /// A node followed, and looked round, for a modulation that may come round where a
-    /// section or an instance stands something in.
+    /// section or an instance stands something in: what it reads, and the curve of each
+    /// modulation that moves it, looked at.
     Followed,
 }
 

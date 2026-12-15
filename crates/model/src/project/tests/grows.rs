@@ -7,6 +7,7 @@
 
 use super::shapes::*;
 use super::*;
+use crate::material::node::notes_looked_at;
 
 /// How many times as many readings checking a song four times as large may spend:
 /// `4 × (1 + log₂ 4)`.
@@ -268,4 +269,62 @@ fn instances_that_each_follow_their_sections_stand_ins_again_spend_no_more_than_
         assert!(spent <= most, "{spent}");
         assert_eq!(project.map(|_| spent), expected);
     }
+}
+
+/// What making a song's nodes and checking the song each look at of notes, to say how
+/// their nodes come round, and what checking it spends in all and of nodes resolved
+/// again.
+fn looked_at(shape: impl FnOnce() -> Shape) -> [usize; 4] {
+    let (shape, made) = notes_looked_at(shape);
+    let ((project, tally), checked) = notes_looked_at(|| shape.counted());
+    assert_eq!(project.err(), None);
+    let readings = tally.readings;
+    [made, checked, readings.spent(), readings.of(Reading::Node)]
+}
+
+#[test]
+fn a_phrase_read_below_a_stand_in_in_every_place_looks_at_its_notes_once() {
+    // The phrase says how it comes round as its notes are written, and walking it below
+    // what it stands in for looks at none of them, however many places and notes there
+    // are. Of eighty places the first stands another phrase in for it, as do the four
+    // instances of that section, and it is walked in the other seventy-five; of three
+    // hundred and twenty, in three hundred and fifteen.
+    let read =
+        |instances, steps| looked_at(|| notes_stood_in(Places::quartered(instances), steps, 4));
+    assert_eq!(
+        [read(64, 16), read(256, 16), read(64, 64), read(256, 64)],
+        [
+            [16 * 4, 0, 747, 75],
+            [16 * 4, 0, 3_003, 315],
+            [64 * 4, 0, 747, 75],
+            [64 * 4, 0, 3_003, 315],
+        ]
+    );
+}
+
+#[test]
+fn variations_read_otherwise_in_every_place_look_at_their_notes_once() {
+    // Each of sixteen variations says how it comes round as its changes are written, and
+    // reading it again in each place, over what the place stands in for what it varies,
+    // looks at none of them: eighty places read each of the sixteen otherwise, and three
+    // hundred and twenty, whether the variations vary one phrase or two.
+    let read = |instances, bases, steps| {
+        looked_at(|| varied_everywhere(Places::quartered(instances), bases, 16, steps, 4))
+    };
+    assert_eq!(
+        [
+            read(64, 1, 16),
+            read(256, 1, 16),
+            read(64, 1, 64),
+            read(64, 2, 16),
+            read(256, 2, 64),
+        ],
+        [
+            [16 * 16 * 4, 0, 1_856, 80 * 16],
+            [16 * 16 * 4, 0, 7_376, 320 * 16],
+            [16 * 64 * 4, 0, 1_856, 80 * 16],
+            [16 * 16 * 4, 0, 2_336, 80 * 16],
+            [16 * 64 * 4, 0, 9_296, 320 * 16],
+        ]
+    );
 }

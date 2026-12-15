@@ -99,7 +99,12 @@ pub enum Limit {
     /// Readings checking the sections and instances spends, between them all. Every
     /// piece of that work is a reading, spent before it is done, and the check stops
     /// where one more would pass the limit; besides them it reads the graph and the
-    /// modulations once for the whole song.
+    /// modulations once for the whole song. A reading costs no more however large the
+    /// song is, but for the logarithm of a lookup by identity: a node resolved looks up
+    /// what it reads, as many as sixteen, and at what it holds of itself, never at each
+    /// of its notes, hits or points; a node followed round a modulation looks at what it
+    /// reads and at the curve of each modulation that moves it, as many as a song holds
+    /// modulations.
     ///
     /// Every stand-in each section and instance holds is looked at first, one reading
     /// each, and refused there where it names a node the song does not hold or one of

@@ -8,8 +8,10 @@
 use super::*;
 use crate::arrangement::section::{Settings, StandIn};
 use crate::arrangement::sheet::Sheet;
+use crate::material::node::MAX_LITERAL_STEPS;
 use crate::material::nodes::Nodes;
 use crate::material::transform::NodeParam;
+use cadence_music::note::Written;
 
 /// The rack every shape plays.
 const RACK: RackId = id!(RackId(1));
@@ -328,6 +330,69 @@ pub(super) fn wide_kept(stood_in: u64, instances: u64) -> Shape {
         }),
         ..Shape::default()
     }
+}
+
+/// A phrase written with `chord` notes on each of `steps` steps, which the first place
+/// stands another in for and each other place stands in for a phrase of its own, so that
+/// it is walked below a stand-in in every place but the first.
+pub(super) fn notes_stood_in(places: Places, steps: u32, chord: u64) -> Shape {
+    let own = |place: u64| 2 + place;
+    let made = |id: u64| match id {
+        1 => node(
+            id,
+            Body::Notes {
+                length_steps: steps,
+                written: chords(steps, chord),
+            },
+        ),
+        _ => phrase(id, 16),
+    };
+    Shape {
+        nodes: (1..=own(places.count() - 1)).map(made).collect(),
+        places,
+        settings: Box::new(move |place| match place {
+            0 => standing([(1, own(place))]),
+            _ => standing([(own(place), 1)]),
+        }),
+        ..Shape::default()
+    }
+}
+
+/// `variations` variations, each of one of `bases` phrases in turn, writing `chord`
+/// notes on each of `steps` steps. Each place stands in for every base a phrase of a
+/// length of its own, so that every variation reads otherwise in every place.
+pub(super) fn varied_everywhere(
+    places: Places,
+    bases: u64,
+    variations: u64,
+    steps: u32,
+    chord: u64,
+) -> Shape {
+    let own = move |place: u64| 1 + bases + place;
+    let first = own(places.count());
+    let made = move |id: u64| match id {
+        _ if id <= bases => phrase(id, MAX_LITERAL_STEPS),
+        _ if id < first => phrase(id, MAX_LITERAL_STEPS + bases as u32 - id as u32),
+        _ => {
+            let base = node_id(1 + (id - first) % bases);
+            let changes = chords(steps, chord);
+            node(id, Body::Variation { base, changes })
+        }
+    };
+    Shape {
+        nodes: (1..first + variations).map(made).collect(),
+        places,
+        settings: Box::new(move |place| standing((1..=bases).map(|base| (base, own(place))))),
+        ..Shape::default()
+    }
+}
+
+/// `chord` notes on each of `steps` steps.
+fn chords(steps: u32, chord: u64) -> Written {
+    let notes: Vec<Note> = (0..chord)
+        .map(|degree| Note::degree(degree as i16))
+        .collect();
+    (0..steps).map(|step| (step, &notes[..])).collect()
 }
 
 /// A curve that a modulation's curve reads, which a section stands in for with a
