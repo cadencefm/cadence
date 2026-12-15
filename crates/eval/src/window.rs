@@ -16,9 +16,9 @@
 //! A window has one mixer, the first passage's, and the first passage says which racks
 //! are heard: the sound is as it is now, whatever a later passage holds.
 //!
-//! What is launched or auditioned is read as notes. Whoever asks for a launch or an
-//! audition asks [`playable`] first, and a window with one that cannot be read as notes
-//! in each of its passages is refused for the same reason.
+//! What is launched or auditioned is read as notes. A window with one that is not in
+//! the song of each of its passages, or does not yield notes there, is refused as a
+//! reading of it would be.
 
 use crate::driven::Moment;
 use crate::played::{At, Played};
@@ -30,7 +30,6 @@ use cadence_id::{ItemId, LaneId, NodeId, RackId};
 use cadence_model::address::Target;
 use cadence_model::arrangement::lane::Launch;
 use cadence_model::material::kind::Kind;
-use cadence_model::material::nodes::Mistyped;
 use cadence_model::project::Parts;
 use cadence_playback::score::{Builder, Score, Span, Tempo};
 use cadence_playback::sound::Sound;
@@ -39,28 +38,12 @@ use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::mixer::LiveFlags;
 use std::num::{NonZeroU32, NonZeroUsize};
 
-/// Why a node is not launched over a lane or auditioned on a rack: it cannot be read
-/// as notes in the song.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unplayable {
-    /// The song holds no such node.
-    Missing(NodeId),
-    /// The node yields something other than notes.
-    NotNotes(NodeId),
-    /// The node does not hold together.
-    Mistyped(NodeId, Mistyped),
-}
-
 /// Whether a node can be launched over a lane or auditioned on a rack in a song: it is
-/// there, and it yields notes.
-pub fn playable(song: Parts<'_>, node: NodeId) -> Result<(), Unplayable> {
-    if song.nodes.get(node).is_none() {
-        return Err(Unplayable::Missing(node));
-    }
-    match song.nodes.resolve(node) {
-        Ok(resolved) if resolved.kind == Kind::Notes => Ok(()),
-        Ok(_) => Err(Unplayable::NotNotes(node)),
-        Err(why) => Err(Unplayable::Mistyped(node, why)),
+/// there, and it yields notes. Refused as a reading of it would be.
+fn playable(song: Parts<'_>, node: NodeId) -> Result<(), Unread> {
+    match song.nodes.resolve(node)?.kind {
+        Kind::Notes => Ok(()),
+        _ => Err(Unread::Kind(node)),
     }
 }
 
@@ -335,7 +318,7 @@ impl<'a> Window<'a> {
 
     /// Whether everything launched in each passage, and the audition in every passage,
     /// can be read as notes there.
-    fn playable(&self) -> Result<(), Unplayable> {
+    fn playable(&self) -> Result<(), Unread> {
         for (_, passage) in self.passages() {
             for launched in passage.launched {
                 playable(passage.song, launched.launch.node)?;
@@ -354,7 +337,7 @@ impl<'a> Window<'a> {
     /// A lane sounds nothing where it is muted or silenced by another's solo, where the
     /// audition has its rack, and where the window's mixer has no instrument for it. A
     /// window with a launch or an audition that cannot be read as notes is refused.
-    fn notes<E: From<Unread> + From<Unplayable>>(
+    fn notes<E: From<Unread>>(
         &self,
         readers: &mut Readers<'_, 'a>,
         mut each: impl FnMut(Origin, Played) -> Result<(), E>,
@@ -445,7 +428,7 @@ impl<'a> Window<'a> {
 
     /// Every note the window sounds and where each came from, a transport step at a
     /// time.
-    pub fn sounded<E: From<Unread> + From<Unplayable>>(
+    pub fn sounded<E: From<Unread>>(
         &self,
         each: impl FnMut(Origin, Played) -> Result<(), E>,
     ) -> Result<(), E> {
@@ -1028,47 +1011,49 @@ mod tests {
 
     #[test]
     fn a_launch_or_an_audition_of_what_is_not_notes_is_refused_alike() {
+        use cadence_model::material::nodes::Mistyped;
         let rhythm = node(3, crate::fixture::rhythm("x..."));
         let project = round().edited([rhythm]).unwrap();
         let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
         let song = project.parts();
+        let missing = Unread::Mistyped(Mistyped::Missing(n(9)));
         assert_eq!(playable(song, n(2)), Ok(()));
-        assert_eq!(playable(song, n(3)), Err(Unplayable::NotNotes(n(3))));
-        assert_eq!(playable(song, n(9)), Err(Unplayable::Missing(n(9))));
-        let launching = |node| {
+        assert_eq!(playable(song, n(3)), Err(Unread::Kind(n(3))));
+        assert_eq!(playable(song, n(9)), Err(missing));
+        let launching = |node, since| {
             let launch = Launch::of(n(node));
             [Launched {
                 lane: LANE,
                 launch,
-                since: 2,
+                since,
             }]
         };
-        let auditioning = |node| Audition {
+        let auditioning = |node, since| Audition {
             node: n(node),
             rack: RACK,
-            since: 2,
+            since,
             length: NonZeroU32::MIN,
             alone: false,
         };
-        for (node, why) in [
-            (3, Unplayable::NotNotes(n(3))),
-            (9, Unplayable::Missing(n(9))),
-        ] {
-            let launched = launching(node);
-            let now = Passage {
-                launched: &launched,
-                ..playing(&project, &flags)
-            };
-            let launch = window(0, now, &grooves);
-            assert_eq!(launch.compile(), Err(Uncompiled::Unplayable(why)));
-            let audition = Window {
-                audition: Some(auditioning(node)),
-                ..window(0, playing(&project, &flags), &grooves)
-            };
-            assert_eq!(audition.compile(), Err(Uncompiled::Unplayable(why)));
+        // Whether or not it begins to play within the window.
+        for since in [2, 100] {
+            for (node, why) in [(3, Unread::Kind(n(3))), (9, missing)] {
+                let launched = launching(node, since);
+                let now = Passage {
+                    launched: &launched,
+                    ..playing(&project, &flags)
+                };
+                let launch = window(0, now, &grooves);
+                assert_eq!(launch.compile(), Err(Uncompiled::Unread(why)));
+                let audition = Window {
+                    audition: Some(auditioning(node, since)),
+                    ..window(0, playing(&project, &flags), &grooves)
+                };
+                assert_eq!(audition.compile(), Err(Uncompiled::Unread(why)));
+            }
         }
-        // What becomes unplayable in a later passage is refused as well.
-        let launched = launching(3);
+        // What cannot be played in a later passage is refused as well.
+        let launched = launching(3, 2);
         let then = Passage {
             launched: &launched,
             ..playing(&project, &flags)
@@ -1078,7 +1063,7 @@ mod tests {
             later: &later,
             ..window(0, playing(&project, &flags), &grooves)
         };
-        let refused = Err(Uncompiled::Unplayable(Unplayable::NotNotes(n(3))));
+        let refused = Err(Uncompiled::Unread(Unread::Kind(n(3))));
         assert_eq!(live.compile(), refused);
     }
 

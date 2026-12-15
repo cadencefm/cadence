@@ -5,7 +5,7 @@
 //! pinning it, and a macro turning it. That order is stated here once, and everything
 //! that needs a parameter's value while the song plays asks here.
 
-use crate::walk::{Place, Unread, Walk};
+use crate::walk::{Unread, Walk};
 use cadence_model::address::{Address, Target};
 use cadence_model::material::nodes::{Mistyped, MAX_DEPTH};
 use cadence_notation::spec::Spec;
@@ -374,11 +374,6 @@ impl<'a> Walk<'a> {
                 None => walk.turned(target, moment, 0),
             })?;
         Ok(along.map_or(FrameValue::Written, FrameValue::Normalized))
-    }
-
-    /// The place everything sounding at a song step is read in.
-    pub fn song_place(&self, song_step: u64) -> Place<'a> {
-        self.song_seat(song_step).place
     }
 }
 

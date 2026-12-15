@@ -94,7 +94,8 @@ pub struct Sound {
 impl Sound {
     /// A mixer as it stands, with nothing moving, for a score of so many steps. Each
     /// effect of the mixer that follows a node is triggered by the pattern `follow`
-    /// gives for the node, and a pattern `follow` cannot give refuses the sound.
+    /// gives for the node, asked once for each node however many effects follow it,
+    /// and a pattern `follow` cannot give refuses the sound.
     pub fn new<E>(
         mixer: Mixer,
         flags: LiveFlags,
@@ -102,9 +103,19 @@ impl Sound {
         steps: usize,
         mut follow: impl FnMut(NodeId) -> Result<CompiledFilterPattern, E>,
     ) -> Result<Self, E> {
+        let mut made: Vec<(NodeId, CompiledFilterPattern)> = Vec::new();
         let mut triggers = Vec::new();
         for (effect, node) in mixer.followed() {
-            triggers.push((effect, follow(node)?));
+            let known = made.iter().find(|(made, _)| *made == node);
+            let pattern = match known {
+                Some(&(_, pattern)) => pattern,
+                None => {
+                    let pattern = follow(node)?;
+                    made.push((node, pattern));
+                    pattern
+                }
+            };
+            triggers.push((effect, pattern));
         }
         Ok(Self {
             heard: mixer.heard(&flags),
@@ -202,7 +213,7 @@ impl Sound {
 
     /// The pattern an effect that follows a node is triggered by. Nothing for an effect
     /// that follows none.
-    pub fn trigger(&self, effect: EffectId) -> Option<CompiledFilterPattern> {
+    fn trigger(&self, effect: EffectId) -> Option<CompiledFilterPattern> {
         let mut triggers = self.triggers.iter();
         triggers.find_map(|&(id, pattern)| (id == effect).then_some(pattern))
     }
@@ -217,7 +228,7 @@ impl Sound {
     }
 
     /// The pattern a slot of the groove bank plays. An empty slot plays the neutral one.
-    pub fn groove(&self, slot: GrooveSlot) -> CompiledFilterPattern {
+    fn groove(&self, slot: GrooveSlot) -> CompiledFilterPattern {
         CompiledFilterPattern::from_bank(&self.grooves, slot.get())
     }
 
@@ -298,11 +309,6 @@ impl Sound {
         }
         self.mixed.push(Lane { at: target, moving });
         Ok(())
-    }
-
-    /// The patterns effects are triggered by, each with its effect.
-    pub fn triggers(&self) -> &[(EffectId, CompiledFilterPattern)] {
-        &self.triggers
     }
 }
 
@@ -492,7 +498,6 @@ mod tests {
         let sound = sound(16);
         assert_eq!(sound.trigger(FILTER), Some(pulse()));
         assert_eq!(sound.trigger(ECHO), None);
-        assert_eq!(sound.triggers(), [(FILTER, pulse())]);
         // A filter plays what its node makes, and one that follows none its groove,
         // where an empty slot of the bank plays the neutral pattern.
         let slot = GrooveSlot::new(3).unwrap();
@@ -508,5 +513,25 @@ mod tests {
         // A pattern that cannot be made refuses the sound.
         let refused = Sound::new(mixer(), LiveFlags::default(), Arc::from([]), 16, Err);
         assert_eq!(refused, Err(PULSE));
+    }
+
+    #[test]
+    fn the_pattern_of_a_node_two_effects_follow_is_asked_for_once() {
+        let mut mixer = mixer();
+        let also = EffectKind::Filter(FilterEffect {
+            env_node_id: Some(PULSE),
+            ..FilterEffect::default()
+        });
+        let also = EffectDevice::new(id!(EffectId(9)), named("Also"), false, also).unwrap();
+        mixer.add_effect(StripRef::Master, also, None).unwrap();
+        let mut asked = Vec::new();
+        let follow = |node| {
+            asked.push(node);
+            Ok::<_, NodeId>(pulse())
+        };
+        let sound = Sound::new(mixer, LiveFlags::default(), Arc::from([]), 16, follow).unwrap();
+        assert_eq!(asked, [PULSE]);
+        assert_eq!(sound.trigger(id!(EffectId(9))), Some(pulse()));
+        assert_eq!(sound.trigger(FILTER), Some(pulse()));
     }
 }

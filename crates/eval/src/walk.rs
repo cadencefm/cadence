@@ -478,13 +478,8 @@ impl<'a> Walk<'a> {
     }
 
     /// How many steps the song is.
-    pub fn steps(&self) -> u64 {
+    pub(crate) fn steps(&self) -> u64 {
         self.steps
-    }
-
-    /// What every lane of the song plays once its sheets lie over one another.
-    pub fn lay(&self) -> &Lay<'a> {
-        &self.lay
     }
 
     /// The seat a reading takes at a song step. Nothing where `whose` has none: an
@@ -530,7 +525,7 @@ impl<'a> Walk<'a> {
     }
 
     /// The seat everything sounding at a song step is read in.
-    pub fn song_seat(&self, song_step: u64) -> Seat<'a> {
+    pub(crate) fn song_seat(&self, song_step: u64) -> Seat<'a> {
         Seat {
             whose: Whose::Song,
             place: Place {
@@ -742,11 +737,11 @@ impl<'a> Walk<'a> {
         })
     }
 
-    /// The most steps of any one node a reading reads for one of its own steps, in a
-    /// place: of every node the reading reaches, how many of its steps are read,
-    /// counting a step each time it is read, along every way a node reads another
-    /// ([`FASTEST`] lists them). Refused past `FASTEST`. It is the node's own, worked
-    /// out from the node however deep the reading that asks.
+    /// The most steps of any one node that one step of a node can read, in a place: for
+    /// every node the reading reaches, as many of its steps as one step can read at
+    /// most, counted each time a step is read, along every way one node reads another
+    /// ([`FASTEST`] lists them). Refused past `FASTEST`. Worked out once for a node, an
+    /// instance and a kind of reading, from the node itself, whatever reading asks.
     pub(crate) fn pace(
         &mut self,
         id: NodeId,

@@ -5,7 +5,6 @@ use crate::driven::Moment;
 use crate::played::{ItemPlayed, Played};
 use crate::sound::{sound, Readers};
 use crate::walk::{Unread, Walk};
-use crate::window::Unplayable;
 use cadence_model::arrangement::laid::Shown;
 use cadence_model::arrangement::lane::Lane;
 use cadence_music::note::NoteGate;
@@ -26,14 +25,6 @@ pub enum Uncompiled {
     /// A score given a new sound covers another stretch of the transport than the one
     /// the sound was made for.
     Elsewhere,
-    /// What is launched or auditioned cannot be read as notes.
-    Unplayable(Unplayable),
-}
-
-impl From<Unplayable> for Uncompiled {
-    fn from(why: Unplayable) -> Self {
-        Self::Unplayable(why)
-    }
 }
 
 impl From<Unread> for Uncompiled {
