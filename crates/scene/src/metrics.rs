@@ -61,8 +61,6 @@ pub enum Length {
     Over,
     /// The distance between the lines a hatched shape is drawn with.
     Hatch,
-    /// How thick a scroll's thumb is.
-    Thumb,
 }
 
 impl From<Space> for Length {
@@ -157,7 +155,6 @@ const fn figure(length: Length) -> Figure {
         Length::Tick => Scaled(6.0),
         Length::Over => Scaled(4.0),
         Length::Hatch => Scaled(6.0),
-        Length::Thumb => Scaled(3.0),
     }
 }
 

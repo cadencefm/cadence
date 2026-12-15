@@ -100,8 +100,6 @@ pub struct Alphas {
     pub clip_selected: f32,
     /// The lines a silence or the time past the song's end is hatched with.
     pub hatch: f32,
-    /// A scroll's thumb.
-    pub thumb: f32,
 }
 
 /// How much what glows blooms.
@@ -179,7 +177,6 @@ impl Theme {
             clip: 0.18,
             clip_selected: 0.30,
             hatch: 0.35,
-            thumb: 0.45,
         },
         glow: Glows {
             playhead: 0.72,
@@ -240,7 +237,6 @@ impl Theme {
             clip: 0.22,
             clip_selected: 0.36,
             hatch: 0.40,
-            thumb: 0.50,
         },
         glow: Glows {
             playhead: 0.28,
