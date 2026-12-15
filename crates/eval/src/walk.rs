@@ -1242,6 +1242,35 @@ mod tests {
     }
 
     #[test]
+    fn a_chain_of_stand_ins_past_what_a_project_holds_is_refused_as_too_long() {
+        let end = MAX_CHAIN as u64 + 2;
+        let nodes = (1..=end).map(|at| (at, notes(1, &[(0, degree(1))])));
+        let stand_in = |at: u64| {
+            in_instance(
+                1,
+                Setting::StandIn {
+                    node: n(at),
+                    stand_in: Some(n(at + 1)),
+                },
+            )
+        };
+        let edits = [section(1, 4), instance(1, 1, 8)]
+            .into_iter()
+            .chain((1..end).map(stand_in));
+        let draft = unfinished(&song(nodes), edits);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(draft.parts(), &grooves);
+        let seat = walk.seat(Whose::Song, 8).unwrap().unwrap();
+        let long = Unread::Mistyped(Mistyped::LongChain);
+        assert_eq!(walk.notes(n(1), 8, &seat), Err(long));
+        assert_eq!(walk.mode(n(1), &seat.place), Err(long));
+        assert_eq!(walk.rate(n(1), &seat.place), Err(long));
+        assert_eq!(walk.stood_in(n(1), &seat.place.scope), Err(long));
+        // Starting one link in leaves `MAX_CHAIN` links, which is read to its end.
+        assert_eq!(walk.stood_in(n(2), &seat.place.scope), Ok(n(end)));
+    }
+
+    #[test]
     fn a_chain_that_follows_its_own_curve_or_swings_does_not_take_the_songs() {
         let degrees = curve(ValueUnit::Degrees, ValueMode::Hold, 4, &[(0, 2.0)]);
         let off = Body::Apply {

@@ -390,6 +390,7 @@ mod tests {
     use cadence_model::arrangement::section::Setting;
     use cadence_model::macros::{Binding, Edit as Turn, Macro, MacroSlot};
     use cadence_model::material::kind::ValueUnit;
+    use cadence_model::material::nodes::{Mistyped, MAX_DEPTH};
     use cadence_model::material::transform::{NodeParam, Transform};
     use cadence_model::modulation::{Edit as Modulate, Modulation};
     use cadence_model::project::{Edit, Project};
@@ -485,6 +486,23 @@ mod tests {
         );
         let held = [(TRANSPOSE.into(), 0.25), (TRANSPOSE.into(), 0.5)];
         assert_eq!(values(&modulated, &held, MOMENTS), [Some(0.0); 3]);
+    }
+
+    #[test]
+    fn a_setting_is_worked_out_as_deep_as_the_deepest_a_chain_may_be_and_no_deeper() {
+        let grooves = GrooveBank::empty();
+        let value = |project: &Project, depth| {
+            let mut walk = Walk::new(project.parts(), &grooves);
+            walk.value_in(TRANSPOSE, Moment::Step(0), depth)
+        };
+        let too_deep = Err(Unread::Mistyped(Mistyped::TooDeep));
+        let written = base();
+        assert_eq!(value(&written, MAX_DEPTH - 1), Ok(Some(0.0)));
+        assert_eq!(value(&written, MAX_DEPTH), too_deep);
+        // The dial of the macro that turns it is worked out one deeper.
+        let turned = turned(&written);
+        assert_eq!(value(&turned, MAX_DEPTH - 2), Ok(Some(48.0)));
+        assert_eq!(value(&turned, MAX_DEPTH - 1), too_deep);
     }
 
     #[test]
