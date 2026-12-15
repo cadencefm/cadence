@@ -13,7 +13,7 @@
 
 use crate::clock;
 use crate::trail::{Read, Seen};
-use crate::walk::{Seat, Stage, Unread, Walk, Yield};
+use crate::walk::{Place, Reading, Seat, Stage, Unread, Walk, Yield};
 use cadence_id::NodeId;
 use cadence_model::material::kind::Kind;
 use cadence_model::material::node::Body;
@@ -60,16 +60,23 @@ impl<'a> Yield<'a> for Clocked {
         Ok(Self)
     }
 
+    /// A stage reads every input for where its clock is, so a node reached by many
+    /// ways is read for each.
+    fn paced(walk: &mut Walk<'a>, id: NodeId, place: &Place<'a>) -> Result<(), Unread> {
+        walk.pace(id, place, Reading::Clock).map(drop)
+    }
+
     fn stretched(
         walk: &mut Walk<'a>,
-        _stage: NodeId,
         main: NodeId,
         (num, den): (u16, u16),
         when: f64,
         seat: &Seat<'a>,
         depth: usize,
     ) -> Result<Self, Unread> {
-        walk.read(main, clock::stretched(when, num, den), seat, depth)
+        let (num, den) = (u32::from(num), u32::from(den));
+        let seat = seat.stretched(num, den);
+        walk.read(main, clock::stretched(when, num, den), &seat, depth)
     }
 
     fn reversed(
@@ -193,6 +200,24 @@ mod tests {
         // A node reached by two ways is there for each.
         let twice = clocks(&project, 5, 0.0);
         assert_eq!(twice.iter().filter(|(node, _)| *node == 1).count(), 2);
+    }
+
+    #[test]
+    fn a_node_reached_by_more_ways_than_the_fastest_reads_is_refused() {
+        // Each stack plays the one before it twice: the notes under twelve are reached
+        // by 4096 ways, and under thirteen by more.
+        let mut nodes = vec![(1, four())];
+        for node in 2..=14 {
+            nodes.push((node, stage(Transform::Stack, node - 1, &[node - 1])));
+        }
+        let project = song(nodes);
+        let reached = clocks(&project, 13, 0.0);
+        let ways = reached.iter().filter(|(node, _)| *node == 1).count();
+        assert_eq!(ways as u64, crate::walk::FASTEST);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        assert_eq!(walk.clocks(n(14), 0.0, &seat), Err(Unread::TooFast(n(14))));
     }
 
     #[test]

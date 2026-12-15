@@ -74,14 +74,15 @@ impl<'a> Yield<'a> for f32 {
 
     fn stretched(
         walk: &mut Walk<'a>,
-        _stage: NodeId,
         main: NodeId,
         (num, den): (u16, u16),
         when: f64,
         seat: &Seat<'a>,
         depth: usize,
     ) -> Result<Self, Unread> {
-        walk.read(main, clock::stretched(when, num, den), seat, depth)
+        let (num, den) = (u32::from(num), u32::from(den));
+        let seat = seat.stretched(num, den);
+        walk.read(main, clock::stretched(when, num, den), &seat, depth)
     }
 
     fn reversed(

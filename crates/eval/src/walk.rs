@@ -13,6 +13,7 @@ use crate::trail::{Seen, Trail};
 use cadence_id::{InstanceId, ItemId, NodeId, RackId};
 use cadence_model::address::Target;
 use cadence_model::arrangement::laid::{Laid, Lay};
+use cadence_model::material::kind::Side;
 use cadence_model::material::node::Body;
 use cadence_model::material::nodes::{Mistyped, Resolved, MAX_CHAIN, MAX_DEPTH};
 use cadence_model::material::transform::{NodeParam, Transform};
@@ -26,12 +27,35 @@ use std::collections::HashMap;
 /// The most a node may strike in one step, notes or hits. It is far past any chord
 /// or roll heard as one, and it keeps a step of stacks upon stacks from growing
 /// without end.
+///
+/// With [`FASTEST`] it bounds what reading one step of a stream costs, whatever the
+/// project. The step reads at most `FASTEST` steps of each node the stream is made
+/// from, a step counted each time it is read, remembered or not; each of those gives at
+/// most `MOST_STRUCK` notes or hits; and a stage that follows a curve reads it at one
+/// point for each, along one path of at most [`MAX_DEPTH`] nodes. So one step of a
+/// stream made from `n` nodes reads at most `n × FASTEST` steps of them and handles at
+/// most `n × FASTEST × MOST_STRUCK` notes or hits, a little over a million for each
+/// node, with at most `MAX_DEPTH` nodes of curve read for each. A setting is read once
+/// for a node at a song step.
 pub const MOST_STRUCK: usize = 256;
 
-/// The most steps of what a stream is made from that one of its own steps may read:
-/// two stretches to the fastest a stretch goes, one inside the other. Read faster,
-/// one step of the stream would read a song's worth of what it is made from.
-pub const FASTEST: u32 = 256;
+/// The most steps of any one node a stream may read for one step of its own, counting
+/// a step each time it is read, along every way the stream reads it: a stage's main
+/// input, the sides of a stack, a join and an alternation, the gate of a mask and of
+/// notes made from values, the step before that a swing and a ratchet read, the steps
+/// back an arpeggio looks for what is still held (as far as the longest gate lasts,
+/// 65, and no further than its input takes to come round), the two steps a reversal
+/// reads, and the steps a stretch reads ([`clock::most_steps`]). The count runs
+/// from the stream inward, multiplying along each way and adding the ways together.
+/// Stretches directly one inside another are read as the one stretch they come to, so
+/// a slow stretch outside fast ones counts for what they come to together, and is not
+/// refused for the fast ones alone.
+///
+/// It is three stretches of sixteen one inside another, or an arpeggio of anything up
+/// to 63 times as fast. Read faster, one step would read a song's worth of what it is
+/// made from. A stream read for where its clock is reads every input of every stage at
+/// a point, and is held to the same count.
+pub const FASTEST: u64 = 4096;
 
 /// Why a node could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,8 +69,12 @@ pub enum Unread {
     Circular(Target),
     /// A node strikes more than [`MOST_STRUCK`] in one step.
     Crowded(NodeId),
-    /// A stretch reads what it is made from faster than [`FASTEST`].
+    /// One step of a node reads more than [`FASTEST`] steps of something it is made
+    /// from.
     TooFast(NodeId),
+    /// A stage reads its input at earlier steps, and the stretches that lead to it come
+    /// to more than a clock counts, so where those steps lie in the song is not known.
+    Unplaced(NodeId),
     /// A node comes round less often than the steps of a stream count to: once in
     /// more than `i64::MAX` steps.
     TooLong(NodeId),
@@ -103,11 +131,103 @@ pub struct Taken {
 pub struct Seat<'a> {
     pub(crate) whose: Whose<'a>,
     pub(crate) place: Place<'a>,
+    /// Where the steps of the node read here lie on the song's clock: none apart from
+    /// the song, and none where the stretches that lead to it come to more than a clock
+    /// counts.
+    pub(crate) clock: Option<Clock>,
+}
+
+/// Where the steps of a node lie on the song's clock: its time `t` lies at song time
+/// `(num * t + add) / den`, exactly. The node a song step is read for lies a step for a
+/// step; a stage that changes time reads what it is made from on a clock of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Clock {
+    num: i128,
+    add: i128,
+    den: i128,
+}
+
+impl Clock {
+    /// The largest term a clock keeps, so that placing any step on it is counted
+    /// exactly.
+    const MOST: i128 = 1 << 62;
+
+    /// The clock of a node whose step `step` is read at song step `song_step`.
+    fn at(step: i64, song_step: u64) -> Option<Self> {
+        Self::kept(1, i128::from(song_step) - i128::from(step), 1)
+    }
+
+    /// A clock in lowest terms, or nothing past what a clock keeps.
+    fn kept(num: i128, add: i128, den: i128) -> Option<Self> {
+        let shared = clock::gcd(num.unsigned_abs(), add.unsigned_abs());
+        let shared = clock::gcd(shared, den.unsigned_abs()).max(1);
+        // Never more than the least of the three, and none is past an `i128`.
+        let shared = shared as i128;
+        let (num, add, den) = (num / shared, add / shared, den / shared);
+        let within = |term: i128| term.abs() <= Self::MOST;
+        (within(num) && within(add) && within(den) && den > 0).then_some(Self { num, add, den })
+    }
+
+    /// The clock of what is read `by` steps later than this node is at.
+    fn moved(self, by: i64) -> Option<Self> {
+        let add = self.add.checked_sub(self.num.checked_mul(i128::from(by))?)?;
+        Self::kept(self.num, add, self.den)
+    }
+
+    /// The clock of what a stretch of `num / den` reads: its time is this one's, times
+    /// `num / den`.
+    fn stretched(self, num: u32, den: u32) -> Option<Self> {
+        let (num_by, den_by) = (i128::from(num.max(1)), i128::from(den.max(1)));
+        let num = self.num.checked_mul(den_by)?;
+        let add = self.add.checked_mul(num_by)?;
+        let den = self.den.checked_mul(num_by)?;
+        Self::kept(num, add, den)
+    }
+
+    /// The clock of what a reversal reads in a pass that starts its step `k` at this
+    /// clock's step `about - k`.
+    fn reversed(self, about: i64) -> Option<Self> {
+        let add = self.add.checked_add(self.num.checked_mul(i128::from(about))?)?;
+        Self::kept(-self.num, add, self.den)
+    }
+
+    /// The song step the start of step `step` of the node is heard in. Nothing before
+    /// the song.
+    fn song_step(&self, step: i64) -> Option<u64> {
+        // Every term is within `MOST`, so this is counted exactly.
+        let time = self.num * i128::from(step) + self.add;
+        u64::try_from(time.div_euclid(self.den)).ok()
+    }
 }
 
 impl<'a> Seat<'a> {
     pub fn place(&self) -> &Place<'a> {
         &self.place
+    }
+
+    /// The seat a reading of a node at `step` begins in: the node lies a step for a step
+    /// on the song from there, and apart from the song nowhere on it.
+    fn rooted(&self, step: i64) -> Self {
+        let clock = self.place.song_step.and_then(|song_step| Clock::at(step, song_step));
+        Self { clock, ..*self }
+    }
+
+    /// The seat of what is read `by` steps later than the node read here.
+    pub(crate) fn moved(&self, by: i64) -> Self {
+        let clock = self.clock.and_then(|clock| clock.moved(by));
+        Self { clock, ..*self }
+    }
+
+    /// The seat of what a stretch of `num / den` read here reads.
+    pub(crate) fn stretched(&self, num: u32, den: u32) -> Self {
+        let clock = self.clock.and_then(|clock| clock.stretched(num, den));
+        Self { clock, ..*self }
+    }
+
+    /// The seat of what a reversal read here reads, in the pass it turns about `about`.
+    fn reversed(&self, about: Option<i64>) -> Self {
+        let clock = self.clock.zip(about).and_then(|(clock, about)| clock.reversed(about));
+        Self { clock, ..*self }
     }
 }
 
@@ -150,6 +270,7 @@ pub(crate) struct Remembered {
     instance: Option<InstanceId>,
     harmony: i32,
     reader: Reader,
+    clock: Option<Clock>,
 }
 
 /// What a node yields, and what is particular to reading it.
@@ -201,10 +322,15 @@ pub(crate) trait Yield<'a>: Sized {
         depth: usize,
     ) -> Result<Self, Unread>;
 
-    /// The input of the stretch `stage`, stretched by `num / den`.
+    /// Refuses a reading that would read too much for one of its own steps. Only a
+    /// stream is read a step at a time.
+    fn paced(_walk: &mut Walk<'a>, _id: NodeId, _place: &Place<'a>) -> Result<(), Unread> {
+        Ok(())
+    }
+
+    /// `main` stretched by `num / den`.
     fn stretched(
         walk: &mut Walk<'a>,
-        stage: NodeId,
         main: NodeId,
         by: (u16, u16),
         when: Self::When,
@@ -262,7 +388,7 @@ pub struct Walk<'a> {
     resolved: HashMap<(NodeId, Option<InstanceId>), Resolved>,
     taken: HashMap<(NodeId, Option<InstanceId>), Taken>,
     modes: HashMap<(NodeId, Option<InstanceId>), ValueMode>,
-    paces: HashMap<(NodeId, Option<InstanceId>), u32>,
+    paces: HashMap<(NodeId, Option<InstanceId>, Reading), u64>,
     /// The control of a rack each control stage has been found to name, or that it
     /// names none.
     pub(crate) named: HashMap<(RackId, NodeId), Option<Control>>,
@@ -376,6 +502,7 @@ impl<'a> Walk<'a> {
                 let seat = Seat {
                     whose: Whose::Song,
                     place: place(scope, 0),
+                    clock: None,
                 };
                 let time = song_step.saturating_sub(u64::from(origin)) as f64;
                 let degrees: f32 = self.read(curve, time, &seat, 0)?;
@@ -384,7 +511,11 @@ impl<'a> Walk<'a> {
             None => 0,
         };
         let place = place(scope, harmony);
-        Ok(Some(Seat { whose, place }))
+        Ok(Some(Seat {
+            whose,
+            place,
+            clock: None,
+        }))
     }
 
     /// The seat everything sounding at a song step is read in.
@@ -396,6 +527,7 @@ impl<'a> Walk<'a> {
                 song_step: Some(song_step),
                 harmony: 0,
             },
+            clock: None,
         }
     }
 
@@ -449,23 +581,45 @@ impl<'a> Walk<'a> {
                 song_step: None,
                 harmony: 0,
             },
+            clock: None,
         }
     }
 
-    /// The seat a step before. A node read for itself is read in the same place at
-    /// every step.
-    pub(crate) fn before(&mut self, seat: &Seat<'a>) -> Result<Option<Seat<'a>>, Unread> {
-        self.back(seat, 1)
+    /// The seat the stage `stage` reads the step of its input before `step` in.
+    pub(crate) fn before(
+        &mut self,
+        stage: NodeId,
+        seat: &Seat<'a>,
+        step: i64,
+    ) -> Result<Option<Seat<'a>>, Unread> {
+        self.back(stage, seat, step, 1)
     }
 
-    /// The seat of the same reader so many song steps before: the same seat apart from
-    /// the song, and none before the song or before the reader's first step.
-    pub(crate) fn back(&mut self, seat: &Seat<'a>, steps: u64) -> Result<Option<Seat<'a>>, Unread> {
-        match seat.place.song_step.map(|step| step.checked_sub(steps)) {
-            None => Ok(Some(*seat)),
-            Some(None) => Ok(None),
-            Some(Some(step)) => self.seat(seat.whose, step),
+    /// The seat the stage `stage`, read in `seat`, reads step `step - steps` of its
+    /// input in: the seat of the song step that step lies in on the input's clock, for
+    /// the same reader. The same seat for the step itself and apart from the song, and
+    /// none before the song or before the reader's first step. However many ways a step
+    /// is reached, it is read in the one seat.
+    pub(crate) fn back(
+        &mut self,
+        stage: NodeId,
+        seat: &Seat<'a>,
+        step: i64,
+        steps: u64,
+    ) -> Result<Option<Seat<'a>>, Unread> {
+        if steps == 0 || seat.place.song_step.is_none() {
+            return Ok(Some(*seat));
         }
+        let clock = seat.clock.ok_or(Unread::Unplaced(stage))?;
+        let earlier = i64::try_from(steps).ok().and_then(|by| step.checked_sub(by));
+        let Some(song_step) = earlier.and_then(|earlier| clock.song_step(earlier)) else {
+            return Ok(None);
+        };
+        let found = self.seat(seat.whose, song_step)?;
+        Ok(found.map(|found| Seat {
+            clock: seat.clock,
+            ..found
+        }))
     }
 
     /// The node read wherever `id` is named where a scope holds: the end of the chain of
@@ -575,42 +729,179 @@ impl<'a> Walk<'a> {
         })
     }
 
-    /// The most steps of what a node is made from that one of its own steps reads, in
-    /// a place: the stretches along each of its inputs, one after another, each
-    /// reading a whole number of steps of its input for one of its own, and at least
-    /// one. Refused past [`FASTEST`]. It is the node's own, worked out from the node
-    /// however deep the reading that asks.
-    pub(crate) fn pace(&mut self, id: NodeId, place: &Place<'a>) -> Result<u32, Unread> {
-        self.pace_within(id, place, 0)
-    }
-
-    /// [`Walk::pace`], `depth` nodes into the node it is worked out for.
-    fn pace_within(&mut self, id: NodeId, place: &Place<'a>, depth: usize) -> Result<u32, Unread> {
-        let key = (id, place.instance());
+    /// The most steps of any one node a reading reads for one of its own steps, in a
+    /// place: of every node the reading reaches, how many of its steps are read,
+    /// counting a step each time it is read, along every way a node reads another
+    /// ([`FASTEST`] lists them). Refused past `FASTEST`. It is the node's own, worked
+    /// out from the node however deep the reading that asks.
+    pub(crate) fn pace(
+        &mut self,
+        id: NodeId,
+        place: &Place<'a>,
+        reading: Reading,
+    ) -> Result<u64, Unread> {
+        let key = (id, place.instance(), reading);
         if let Some(&pace) = self.paces.get(&key) {
             return Ok(pace);
         }
-        let body = self.body_in(id, place, depth)?;
-        let mut pace = 1;
-        for input in body.carried() {
-            pace = pace.max(self.pace_within(input, place, depth + 1)?);
-        }
-        if let Body::Apply {
-            transform: Transform::TimeScale { num, den },
-            bypassed: false,
-            ..
-        } = body
-        {
-            // No more than `FASTEST` times the fastest stretch: far from the end of the
-            // numbers.
-            let reads = u32::from(*num).div_ceil(u32::from((*den).max(1))).max(1);
-            pace *= reads;
-            if pace > FASTEST {
+        // Every node the reading reaches, each after every node that reads it.
+        let mut inputs: HashMap<NodeId, Vec<Input>> = HashMap::new();
+        let mut finished = Vec::new();
+        self.reached(id, place, 0, reading, &mut inputs, &mut finished)?;
+        let mut read: HashMap<NodeId, u64> = HashMap::from([(id, 1)]);
+        let mut most = 1;
+        for node in finished.iter().rev() {
+            let steps = read.get(node).copied().unwrap_or_default();
+            if steps > FASTEST {
                 return Err(Unread::TooFast(id));
             }
+            most = most.max(steps);
+            for input in inputs.get(node).into_iter().flatten() {
+                let each = read.entry(input.node).or_default();
+                *each = each.saturating_add(steps.saturating_mul(input.steps));
+            }
         }
-        self.paces.insert(key, pace);
-        Ok(pace)
+        self.paces.insert(key, most);
+        Ok(most)
+    }
+
+    /// Notes in `inputs` what one step of `id` reads, and what every node that reaches
+    /// reads in turn, and adds each node to `finished` after every node it reads.
+    fn reached(
+        &mut self,
+        id: NodeId,
+        place: &Place<'a>,
+        depth: usize,
+        reading: Reading,
+        inputs: &mut HashMap<NodeId, Vec<Input>>,
+        finished: &mut Vec<NodeId>,
+    ) -> Result<(), Unread> {
+        if inputs.contains_key(&id) {
+            return Ok(());
+        }
+        let read = match reading {
+            Reading::Stream => self.reads(id, place, depth)?,
+            Reading::Clock => self.reaches(id, place, depth)?,
+        };
+        inputs.insert(id, read.clone());
+        for input in read {
+            self.reached(input.node, place, input.depth, reading, inputs, finished)?;
+        }
+        finished.push(id);
+        Ok(())
+    }
+
+    /// What a reading for the clock of a node `depth` nodes into it reads: every input
+    /// of a stage at a point each, and the main input alone of one switched off.
+    fn reaches(&self, id: NodeId, place: &Place<'a>, depth: usize) -> Result<Vec<Input>, Unread> {
+        let input = |node| Input {
+            node,
+            steps: 1,
+            depth: depth + 1,
+        };
+        Ok(match self.body_in(id, place, depth)? {
+            Body::Apply {
+                bypassed: true,
+                main,
+                ..
+            } => vec![input(*main)],
+            body => body.inputs().map(input).collect(),
+        })
+    }
+
+    /// The streams one step of a node `depth` nodes into a reading reads, and how many
+    /// steps of each at most. The curves a stage follows are read at a time for each
+    /// note, not a step at a time.
+    fn reads(&mut self, id: NodeId, place: &Place<'a>, depth: usize) -> Result<Vec<Input>, Unread> {
+        let deeper = depth + 1;
+        let input = |node, steps| Input {
+            node,
+            steps,
+            depth: deeper,
+        };
+        let body = self.body_in(id, place, depth)?;
+        let Body::Apply {
+            transform,
+            bypassed: false,
+            main,
+            sides,
+        } = body
+        else {
+            // A stage switched off and a variation read a step of what they pass on.
+            return Ok(body.carried().map(|node| input(node, 1)).collect());
+        };
+        let main = match transform {
+            Transform::TimeScale { num, den } => {
+                let through = self.stretch_through(*main, (*num, *den), place, deeper)?;
+                Some(Input {
+                    node: through.read,
+                    steps: clock::most_steps(through.num, through.den),
+                    depth: through.depth,
+                })
+            }
+            Transform::Reverse | Transform::Swing { .. } | Transform::Ratchet { .. } => {
+                Some(input(*main, 2))
+            }
+            Transform::Arp { .. } => Some(input(*main, self.reach(*main, place)?)),
+            Transform::Shift { .. }
+            | Transform::Every { .. }
+            | Transform::Concat
+            | Transform::Follow
+            | Transform::Shape
+            | Transform::Control { .. }
+            | Transform::Transpose { .. }
+            | Transform::Velocity { .. }
+            | Transform::RangeFold { .. }
+            | Transform::Chance { .. }
+            | Transform::Mask
+            | Transform::Stack => Some(input(*main, 1)),
+            // What it reads of its main input is a curve.
+            Transform::NotesFromValues { .. } => None,
+        };
+        let streams = matches!(transform.kind().sides().each, Side::Same | Side::Gate);
+        let sides = sides.iter().filter(|_| streams).map(|&side| input(side, 1));
+        Ok(main.into_iter().chain(sides).collect())
+    }
+
+    /// What a stretch of `by` whose input is `main`, `depth` nodes into a reading,
+    /// reads: looking through every stretch directly inside it and every stage switched
+    /// off on the way, the node it comes to and the one stretch they come to together,
+    /// as far as that is counted in a stretch's terms.
+    pub(crate) fn stretch_through(
+        &self,
+        main: NodeId,
+        (num, den): (u16, u16),
+        place: &Place<'a>,
+        depth: usize,
+    ) -> Result<Through, Unread> {
+        let mut through = Through {
+            read: main,
+            num: u32::from(num.max(1)),
+            den: u32::from(den.max(1)),
+            depth,
+        };
+        loop {
+            match self.body_in(through.read, place, through.depth)? {
+                Body::Apply {
+                    bypassed: true,
+                    main,
+                    ..
+                } => through.read = *main,
+                Body::Apply {
+                    transform: Transform::TimeScale { num, den },
+                    main,
+                    ..
+                } => match through.by(*num, *den) {
+                    Some((num, den)) => {
+                        (through.num, through.den) = (num, den);
+                        through.read = *main;
+                    }
+                    None => return Ok(through),
+                },
+                _ => return Ok(through),
+            }
+            through.depth += 1;
+        }
     }
 
     /// One of a stage's settings in a place: what moves it there, or what is written, or
@@ -653,6 +944,16 @@ impl<'a> Walk<'a> {
         }
         let asked = id;
         let id = self.stood_in(id, &seat.place.scope)?;
+        let rooted;
+        let seat = match depth {
+            // A reading begins here: the node read lies a step for a step on the song.
+            0 => {
+                Y::paced(self, id, &seat.place)?;
+                rooted = seat.rooted(Y::step(when));
+                &rooted
+            }
+            _ => seat,
+        };
         let noted = self.trail.as_mut();
         let noted = noted.map(|trail| trail.begin(asked, id, Y::time(when)));
         let recalled = Y::recalled(self, (id, when), seat);
@@ -696,7 +997,7 @@ impl<'a> Walk<'a> {
                 Transform::Shift { .. } => {
                     let steps = self.setting(id, NodeParam::ShiftSteps, seat, deeper)?;
                     let steps = steps.round() as i64;
-                    self.read(*main, Y::moved(when, -steps), seat, deeper)?
+                    self.read(*main, Y::moved(when, -steps), &seat.moved(-steps), deeper)?
                 }
                 Transform::Every { interval } => {
                     let period = self.period(*main, &seat.place)?;
@@ -719,14 +1020,24 @@ impl<'a> Walk<'a> {
                     let joined = clock::joined(Y::step(when), &lengths);
                     let (index, into) = joined.ok_or(Unread::TooLong(id))?;
                     let input = inputs.copied().nth(index).unwrap_or(*main);
-                    self.read(input, Y::moved_to(when, into), seat, deeper)?
+                    let seat = seat.moved(into.saturating_sub(Y::step(when)));
+                    self.read(input, Y::moved_to(when, into), &seat, deeper)?
                 }
                 Transform::TimeScale { num, den } => {
-                    Y::stretched(self, id, *main, (*num, *den), when, seat, deeper)?
+                    Y::stretched(self, *main, (*num, *den), when, seat, deeper)?
                 }
                 Transform::Reverse => {
                     let period = self.period(*main, &seat.place)?;
-                    Y::reversed(self, *main, period, when, seat, deeper)?
+                    // A pass is mirrored on itself, a step's start on a step's start:
+                    // step `k` of the input starts step `about - k` of the stage.
+                    let pass = clock::pass(Y::step(when), period);
+                    let about = pass
+                        .checked_mul(2)
+                        .and_then(|twice| twice.checked_add(1))
+                        .and_then(|turns| turns.checked_mul(period))
+                        .and_then(|end| end.checked_sub(1));
+                    let seat = seat.reversed(about);
+                    Y::reversed(self, *main, period, when, &seat, deeper)?
                 }
                 Transform::Follow
                 | Transform::Mask
@@ -763,6 +1074,50 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// What is read of a node a step at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Reading {
+    /// What it strikes.
+    Stream,
+    /// Where its clock is, and the clock of everything it is made from.
+    Clock,
+}
+
+/// A stream one step of a node reads.
+#[derive(Clone, Copy, Debug)]
+struct Input {
+    node: NodeId,
+    /// How many of its steps, at most.
+    steps: u64,
+    /// How many nodes into the reading it is.
+    depth: usize,
+}
+
+/// What a stretch reads, looking through the stretches directly inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Through {
+    /// The node read.
+    pub(crate) read: NodeId,
+    /// The one stretch the stretches come to, in lowest terms.
+    pub(crate) num: u32,
+    pub(crate) den: u32,
+    /// How many nodes into the reading the node read is.
+    pub(crate) depth: usize,
+}
+
+impl Through {
+    /// This stretch with a stretch of `num / den` inside it, in lowest terms, while
+    /// that is counted in a stretch's terms.
+    fn by(&self, num: u16, den: u16) -> Option<(u32, u32)> {
+        let num = u128::from(self.num) * u128::from(num.max(1));
+        let den = u128::from(self.den) * u128::from(den.max(1));
+        let shared = clock::gcd(num, den);
+        let num = u32::try_from(num / shared).ok()?;
+        let den = u32::try_from(den / shared).ok()?;
+        Some((num, den))
+    }
+}
+
 /// The key a stream read at a step in a seat is remembered under.
 pub(crate) fn remembered(node: NodeId, step: i64, seat: &Seat<'_>) -> Remembered {
     let place = &seat.place;
@@ -773,6 +1128,7 @@ pub(crate) fn remembered(node: NodeId, step: i64, seat: &Seat<'_>) -> Remembered
         instance: place.instance(),
         harmony: place.harmony,
         reader: seat.whose.reader(),
+        clock: seat.clock,
     }
 }
 
@@ -787,8 +1143,9 @@ mod tests {
     use cadence_id::id;
     use cadence_model::arrangement::section::Setting;
     use cadence_model::material::kind::ValueUnit;
-    use cadence_model::project::Edit;
+    use cadence_model::project::{Edit, Project};
     use cadence_model::song::Edit as Song;
+    use cadence_music::note::NoteGate;
     use cadence_music::curve::ValueMode;
     use cadence_music::pitch::Pitch;
     use cadence_music::scale::Scale;
@@ -891,11 +1248,44 @@ mod tests {
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
         let alone = walk.alone();
-        assert_eq!(walk.before(&alone), Ok(Some(alone)));
-        let first = walk.seat(Whose::Song, 0).unwrap().unwrap();
-        let second = walk.seat(Whose::Song, 1).unwrap().unwrap();
-        assert_eq!(walk.before(&first), Ok(None));
-        assert_eq!(walk.before(&second), Ok(Some(first)));
+        assert_eq!(walk.before(n(1), &alone, 5), Ok(Some(alone)));
+        let first = walk.seat(Whose::Song, 0).unwrap().unwrap().rooted(0);
+        let second = walk.seat(Whose::Song, 1).unwrap().unwrap().rooted(1);
+        assert_eq!(walk.before(n(1), &first, 0), Ok(None));
+        assert_eq!(walk.before(n(1), &second, 1), Ok(Some(first)));
+    }
+
+    #[test]
+    fn a_step_back_is_read_where_it_lies_on_the_song_however_the_node_is_stretched() {
+        let project = song([(1, notes(1, &[(0, degree(1))]))]);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let song_step = |seat: Option<Seat>| seat.and_then(|seat| seat.place.song_step);
+        let nine = walk.seat(Whose::Song, 9).unwrap().unwrap().rooted(9);
+        // Step 9 of a node read at song step 9, played at half speed: its input's step 4
+        // lies at song step 8, and the step before that at song step 6.
+        let slow = nine.stretched(1, 2);
+        assert_eq!(walk.back(n(1), &slow, 4, 1).map(song_step), Ok(Some(6)));
+        assert_eq!(walk.back(n(1), &slow, 4, 5), Ok(None));
+        // Sixteen times as fast, the sixteen steps before lie in the one song step.
+        let fast = nine.stretched(16, 1);
+        let steps: Vec<_> = (1..=16)
+            .map(|back| walk.back(n(1), &fast, 16 * 9 + 15, back).map(song_step))
+            .collect();
+        let expected = [Ok(Some(9)); 15].into_iter().chain([Ok(Some(8))]);
+        assert_eq!(steps, expected.collect::<Vec<_>>());
+        // Played backwards so that step `k` of the input starts song step `11 - k`, the
+        // step before step 2 starts song step 10.
+        let reversed = nine.reversed(Some(11));
+        assert_eq!(walk.back(n(1), &reversed, 2, 1).map(song_step), Ok(Some(10)));
+        // Slowed past what a clock counts, the step itself is read where it is, and a
+        // step before it is refused rather than guessed.
+        let mut unplaced = nine;
+        for _ in 0..5 {
+            unplaced = unplaced.stretched(1, u32::MAX);
+        }
+        assert_eq!(walk.back(n(1), &unplaced, 0, 0), Ok(Some(unplaced)));
+        assert_eq!(walk.back(n(1), &unplaced, 0, 1), Err(Unread::Unplaced(n(1))));
     }
 
     #[test]
@@ -1251,31 +1641,227 @@ mod tests {
         assert!(trail.iter().all(|read| read.node != n(12)));
     }
 
+    /// What reading `node` at song step `step` strikes, and how many steps of each node
+    /// it read: a step for each time one was read, remembered or not.
+    fn work(project: &Project, node: u64, step: u64) -> (Result<usize, Unread>, HashMap<NodeId, u64>) {
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.song_seat(step);
+        let (read, trail) = walk.traced(|walk| walk.notes(n(node), step as i64, &seat));
+        let mut steps = HashMap::new();
+        for read in &trail {
+            *steps.entry(read.node).or_default() += 1;
+        }
+        (read.map(|notes| notes.len()), steps)
+    }
+
+    /// A reading refused before it reads anything.
+    fn refused(node: u64) -> (Result<usize, Unread>, HashMap<NodeId, u64>) {
+        (Err(Unread::TooFast(n(node))), HashMap::new())
+    }
+
+    /// The most steps of any one node a reading read.
+    fn most(steps: &HashMap<NodeId, u64>) -> u64 {
+        steps.values().copied().max().unwrap_or_default()
+    }
+
+    /// One note at the start of the longest a node is: read as fast as the fastest, a
+    /// step of it strikes four.
+    fn sparse() -> Body {
+        notes(1024, &[(0, degree(1))])
+    }
+
+    fn stretch(num: u16, den: u16) -> Transform {
+        Transform::TimeScale { num, den }
+    }
+
     #[test]
-    fn a_stretch_that_reads_faster_than_the_fastest_is_refused() {
-        let fastest = Transform::TimeScale { num: 16, den: 1 };
+    fn a_stretch_reads_no_faster_than_the_fastest_and_a_curve_is_read_at_a_point() {
         let nodes = [
-            (1, notes(1, &[(0, degree(1))])),
-            (2, stage(fastest.clone(), 1, &[])),
-            (3, stage(fastest, 2, &[])),
-            (4, stage(Transform::TimeScale { num: 2, den: 1 }, 3, &[])),
-            (5, stage(Transform::TimeScale { num: 1, den: 16 }, 3, &[])),
-            (6, stage(Transform::TimeScale { num: 16, den: 1 }, 5, &[])),
+            (1, sparse()),
+            (2, stage(stretch(16, 1), 1, &[])),
+            (3, stage(stretch(16, 1), 2, &[])),
+            (4, stage(stretch(16, 1), 3, &[])),
+            (5, stage(stretch(2, 1), 4, &[])),
+            (6, curve(ValueUnit::Normalized, ValueMode::Ramp, 4, &[(0, 0.0)])),
+            (7, stage(stretch(16, 1), 6, &[])),
+            (8, stage(stretch(16, 1), 7, &[])),
+            (9, stage(stretch(16, 1), 8, &[])),
+            (10, stage(stretch(16, 1), 9, &[])),
+        ];
+        let project = song(nodes);
+        let (read, steps) = work(&project, 4, 0);
+        assert_eq!((read, steps[&n(1)]), (Ok(4), FASTEST));
+        assert_eq!(work(&project, 5, 0), refused(5));
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.song_seat(0);
+        assert_eq!(walk.read::<f32>(n(10), 0.5, &seat, 0), Ok(0.0));
+    }
+
+    #[test]
+    fn a_stretch_that_does_not_divide_evenly_counts_a_step_more_where_it_may_begin_partway() {
+        // Eleven steps in three: a step that begins a third of the way into one reads
+        // five. Ten in three read four at most.
+        let mut nodes = vec![
+            (1, sparse()),
+            (2, stage(stretch(11, 3), 1, &[])),
+            (3, stage(stretch(10, 3), 1, &[])),
+            (4, stage(stretch(1, 3), 1, &[])),
+            (5, stage(stretch(11, 1), 4, &[])),
+            (6, stage(stretch(10, 1), 4, &[])),
+        ];
+        // Ten reversals read each of those 1024 times.
+        for (first, under) in [(10, 2), (30, 3), (50, 5), (70, 6)] {
+            for node in first..first + 10 {
+                let main = if node == first { under } else { node - 1 };
+                nodes.push((node, stage(Transform::Reverse, main, &[])));
+            }
+        }
+        let project = song(nodes);
+        assert_eq!(work(&project, 19, 0), refused(19));
+        assert_eq!(work(&project, 59, 0), refused(59));
+        for (node, step) in [(39, 0), (39, 1), (39, 2), (79, 0), (79, 1), (79, 2)] {
+            let (read, steps) = work(&project, node, step);
+            assert!(read.is_ok() && most(&steps) <= FASTEST, "{node} at {step}");
+        }
+    }
+
+    #[test]
+    fn a_slow_stretch_outside_fast_ones_reads_what_they_come_to() {
+        let nodes = [
+            (1, sparse()),
+            (2, stage(stretch(2, 1), 1, &[])),
+            (3, stage(stretch(16, 1), 2, &[])),
+            (4, stage(stretch(16, 1), 3, &[])),
+            (5, stage(stretch(16, 1), 4, &[])),
+            (6, stage(stretch(1, 16), 5, &[])),
+        ];
+        let project = song(nodes);
+        assert_eq!(work(&project, 5, 0), refused(5));
+        // The five come to 512 steps of the notes for one, and the stretches between
+        // are not read.
+        let (read, steps) = work(&project, 6, 0);
+        assert_eq!(read, Ok(1));
+        assert_eq!(steps, HashMap::from([(n(6), 1), (n(1), 512)]));
+    }
+
+    #[test]
+    fn a_step_reads_no_more_of_any_input_than_the_fastest_by_every_way_it_reads() {
+        // Each stage reads the one before it through a stretch of sixteen, by a side:
+        // the gate of a mask, a side of a stack, the other input of a join.
+        let mask = |gate| stage(Transform::Mask, 1, &[gate]);
+        let stack = |side| stage(Transform::Stack, 1, &[side]);
+        let join = |side| stage(Transform::Concat, 1, &[side]);
+        for side in [mask, stack, join] {
+            let mut nodes = vec![(1, sparse()), (2, sparse())];
+            for level in 0..4 {
+                let (fast, by) = (10 + 2 * level, 11 + 2 * level);
+                let below = if level == 0 { 2 } else { by - 2 };
+                nodes.push((fast, stage(stretch(16, 1), below, &[])));
+                nodes.push((by, side(fast)));
+            }
+            let project = song(nodes);
+            // Three deep, a step reads up to 4096 steps of what is under them all.
+            let (read, steps) = work(&project, 15, 0);
+            assert!(read.is_ok());
+            assert!(most(&steps) <= FASTEST);
+            assert_eq!(work(&project, 17, 0), refused(17));
+        }
+    }
+
+    #[test]
+    fn a_chain_of_stages_that_each_read_two_steps_is_refused_past_the_fastest() {
+        // A reversal, a swing and a ratchet read two steps of their input for one:
+        // twelve read up to 4096.
+        let twice = [
+            Transform::Reverse,
+            Transform::Swing { amount: 0.25 },
+            Transform::Ratchet { count: 2 },
+        ];
+        for stage_of in twice {
+            let mut nodes = vec![(1, sparse())];
+            for node in 2..=14 {
+                nodes.push((node, stage(stage_of.clone(), node - 1, &[])));
+            }
+            let project = song(nodes);
+            let (read, steps) = work(&project, 13, 100);
+            assert!(read.is_ok());
+            assert!(most(&steps) <= FASTEST);
+            assert_eq!(work(&project, 14, 100), refused(14));
+        }
+    }
+
+    #[test]
+    fn a_step_read_on_two_clocks_is_remembered_for_each() {
+        use cadence_model::material::transform::ArpMode;
+        let arp = Transform::Arp {
+            mode: ArpMode::Up,
+            rate: 1,
+        };
+        // A note at the last step, held over the first.
+        let nodes = [
+            (1, notes(4, &[(3, crate::fixture::held_for(1, 4.0))])),
+            (2, stage(arp, 1, &[])),
         ];
         let project = song(nodes);
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
-        let seat = walk.alone();
-        // Two stretches of sixteen read 256 steps for one, and a third reads more.
-        let struck = walk.notes(n(3), 0, &seat).map(|notes| notes.len());
-        assert_eq!(struck, Ok(MOST_STRUCK));
-        assert_eq!(walk.notes(n(4), 0, &seat), Err(Unread::TooFast(n(4))));
-        // Slowed back down, a step of it still reads 256 steps of what it is made
-        // from, and one more stretch of sixteen is past the fastest.
-        assert_eq!(walk.notes(n(5), 0, &seat).map(|notes| notes.len()), Ok(16));
-        assert_eq!(walk.notes(n(6), 0, &seat), Err(Unread::TooFast(n(6))));
-        // A curve is read at a point, however fast.
-        assert!(walk.read::<f32>(n(4), 0.0, &seat, 0).is_err());
+        let seat = walk.song_seat(0).rooted(0);
+        // At the song's first step, nothing was struck before it.
+        let forwards: Vec<Sounding> = walk.read(n(2), 0, &seat, 1).unwrap();
+        assert!(forwards.is_empty());
+        // Played backwards, the step before lies later in the song, and its note is
+        // still held.
+        let backwards: Vec<Sounding> = walk.read(n(2), 0, &seat.reversed(Some(6)), 1).unwrap();
+        assert_eq!(backwards.len(), 1);
+    }
+
+    #[test]
+    fn an_arpeggio_reads_as_far_back_as_a_gate_lasts_and_counts_it_in_its_pace() {
+        use crate::fixture::held_for;
+        use cadence_model::material::transform::ArpMode;
+        let arp = || Transform::Arp {
+            mode: ArpMode::Up,
+            rate: 1,
+        };
+        // Two phrases that come round together after 65280 steps, one held long.
+        let held: Vec<_> = (0..255).map(|step| (step, held_for(1, 8.0))).collect();
+        let nodes = [
+            (1, notes(255, &held)),
+            (2, notes(256, &[(0, degree(3))])),
+            (3, stage(Transform::Stack, 1, &[2])),
+            (4, stage(arp(), 3, &[])),
+            (5, stage(stretch(16, 1), 3, &[])),
+            (6, stage(arp(), 5, &[])),
+            (7, stage(stretch(16, 1), 6, &[])),
+            (8, stage(arp(), 7, &[])),
+            (9, stage(stretch(16, 1), 4, &[])),
+            (10, stage(arp(), 9, &[])),
+            (11, stage(stretch(16, 1), 10, &[])),
+            (12, stage(arp(), 11, &[])),
+            (13, stage(stretch(7, 1), 3, &[])),
+            (14, stage(stretch(9, 1), 13, &[])),
+            (15, stage(arp(), 14, &[])),
+            (16, stage(stretch(4, 1), 5, &[])),
+            (17, stage(arp(), 16, &[])),
+        ];
+        let project = song(nodes);
+        let longest = NoteGate::MAX.as_f32() as u64 + 1;
+        let (read, steps) = work(&project, 4, 300);
+        assert!(read.is_ok());
+        assert_eq!(steps[&n(3)], longest);
+        let (read, steps) = work(&project, 6, 300);
+        assert!(read.is_ok());
+        assert_eq!(steps[&n(3)], longest * 16);
+        let (read, steps) = work(&project, 15, 300);
+        assert!(read.is_ok());
+        assert_eq!(steps[&n(3)], longest * 63);
+        // An arpeggio of an arpeggio sixteen times as fast, and one of a stretch of 64,
+        // read past the fastest, and are refused before they read.
+        for past in [8, 10, 12, 17] {
+            assert_eq!(work(&project, past, 300), refused(past));
+        }
     }
 
     #[test]

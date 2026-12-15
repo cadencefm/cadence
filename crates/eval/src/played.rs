@@ -675,6 +675,44 @@ mod tests {
     }
 
     #[test]
+    fn an_arpeggio_played_slower_finds_a_held_note_where_it_was_struck_in_the_song() {
+        use cadence_model::material::transform::ArpMode;
+        // The harmony moves at the third song step; the arpeggio's steps take two each.
+        let harmony = curve(
+            ValueUnit::Degrees,
+            ValueMode::Hold,
+            8,
+            &[(0, 0.0), (3, 2.0)],
+        );
+        let held = (1, notes(4, &[(0, crate::fixture::held_for(1, 4.0))]));
+        let up = Transform::Arp {
+            mode: ArpMode::Up,
+            rate: 1,
+        };
+        let slower = Transform::TimeScale { num: 1, den: 2 };
+        let nodes = [
+            held,
+            (2, harmony),
+            (3, stage(up, 1, &[])),
+            (4, stage(slower, 3, &[])),
+        ];
+        let edits = [
+            item(1, Play::of(n(4)), 0, 8),
+            Edit::Song(cadence_model::song::Edit::Harmony(Some(n(2)))),
+        ];
+        let project = band(nodes).edited(edits).unwrap();
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        // Struck at the first song step and held, it sounds as struck at the start of
+        // every step of the arpeggio, the third of which is heard in the fifth song step.
+        let pitches: Vec<Vec<u8>> = (0..8)
+            .map(|step| heard(&mut walk, step).iter().map(pitch).collect())
+            .collect();
+        let expected: [&[u8]; 8] = [&[60], &[], &[60], &[], &[60], &[], &[60], &[]];
+        assert_eq!(pitches, expected);
+    }
+
+    #[test]
     fn a_chain_that_swings_itself_takes_no_feel() {
         let swung = (2, stage(Transform::Swing { amount: 0.0 }, 1, &[]));
         let project = band([rising(), swung])

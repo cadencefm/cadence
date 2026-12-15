@@ -9,7 +9,7 @@ use crate::clock::{late, Landed, Mirror, Stretch};
 use crate::draw::draw;
 use crate::notes::Sounding;
 use crate::trail::Seen;
-use crate::walk::{remembered, Seat, Stage, Unread, Walk, Yield, MOST_STRUCK};
+use crate::walk::{remembered, Place, Reading, Seat, Stage, Unread, Walk, Yield, MOST_STRUCK};
 use cadence_id::NodeId;
 use cadence_model::material::node::Body;
 use cadence_model::material::transform::{NodeParam, Transform};
@@ -113,20 +113,27 @@ impl<'a, S: Struck<'a>> Yield<'a> for Vec<S> {
         S::written(walk, id, body, step, seat, depth)
     }
 
+    fn paced(walk: &mut Walk<'a>, id: NodeId, place: &Place<'a>) -> Result<(), Unread> {
+        walk.pace(id, place, Reading::Stream).map(drop)
+    }
+
+    /// Stretches one directly inside another are read as the one stretch they come to,
+    /// so a slow one outside fast ones reads no more than the two come to; the
+    /// stretches between are not read.
     fn stretched(
         walk: &mut Walk<'a>,
-        stage: NodeId,
         main: NodeId,
-        (num, den): (u16, u16),
+        by: (u16, u16),
         step: i64,
         seat: &Seat<'a>,
         depth: usize,
     ) -> Result<Self, Unread> {
-        walk.pace(stage, &seat.place)?;
-        let stretch = Stretch::of(step, num, den);
+        let through = walk.stretch_through(main, by, &seat.place, depth)?;
+        let seat = seat.stretched(through.num, through.den);
+        let stretch = Stretch::of(step, through.num, through.den);
         let mut struck = Vec::new();
         for input in stretch.steps() {
-            let read: Vec<S> = walk.read(main, input, seat, depth)?;
+            let read: Vec<S> = walk.read(through.read, input, &seat, through.depth)?;
             struck.extend(read.into_iter().filter_map(|one| {
                 let offset = stretch.place(input, one.offset())?;
                 Some(one.at(offset).squeezed(stretch.rate()))

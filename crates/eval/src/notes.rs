@@ -354,7 +354,7 @@ impl<'a> Struck<'a> for Sounding<'a> {
                 let by = f64::from(walk.setting(id, NodeParam::SwingAmount, seat, depth)?);
                 let before = match odd {
                     true => None,
-                    false => walk.before(seat)?,
+                    false => walk.before(id, seat, step)?,
                 };
                 let before = match before {
                     Some(before) => {
@@ -372,7 +372,7 @@ impl<'a> Struck<'a> for Sounding<'a> {
                     Ok::<u8, Unread>(count as u8)
                 };
                 let mut notes = Vec::new();
-                if let Some(before) = walk.before(seat)? {
+                if let Some(before) = walk.before(id, seat, step)? {
                     let count = count(walk, &before)?;
                     let carried = input(walk, step - 1, &before)?;
                     for note in carried.iter().filter(|_| count > 1) {
@@ -399,15 +399,14 @@ impl<'a> Struck<'a> for Sounding<'a> {
             Transform::Arp { mode, .. } => {
                 // A tone is held while its gate lasts, so every step a gate could reach
                 // back from is read for what is still sounding, each where it was struck.
-                let period = walk.resolved(main, &seat.place)?.period;
-                let longest = NoteGate::MAX.as_f32() as i64 + 1;
-                let reach = i64::try_from(period).map_or(longest, |period| period.min(longest));
+                let reach = walk.reach(main, &seat.place)?;
                 let mut held: Vec<Held<'a>> = Vec::new();
                 for back in 0..reach {
-                    // `back` counts up from nothing.
-                    let Some(there) = walk.back(seat, back.unsigned_abs())? else {
+                    let Some(there) = walk.back(id, seat, step, back)? else {
                         break;
                     };
+                    // Fewer than a stream's steps: the reach is at most a gate's length.
+                    let back = back as i64;
                     for note in input(walk, step - back, &there)? {
                         for &tone in note.tones.iter() {
                             let lasts = note.offset.get() + tone.gate.as_f32();
@@ -485,6 +484,16 @@ impl<'a> Struck<'a> for Sounding<'a> {
 }
 
 impl<'a> Walk<'a> {
+    /// How many steps an arpeggio of `main` reads, its own and those before it, for
+    /// what is still held: as far back as the longest a gate lasts, and no further back
+    /// than `main` takes to come round.
+    pub(crate) fn reach(&mut self, main: NodeId, place: &Place<'a>) -> Result<u64, Unread> {
+        let period = self.resolved(main, place)?.period;
+        // The longest gate is a whole number of steps, and far within a `u64`.
+        let longest = NoteGate::MAX.as_f32() as u64 + 1;
+        Ok(period.clamp(1, longest))
+    }
+
     /// The notes a node sounds in one of its steps, in a seat.
     pub fn notes(
         &mut self,
