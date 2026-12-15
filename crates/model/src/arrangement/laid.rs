@@ -10,6 +10,7 @@
 
 use super::form::Placed;
 use super::item::Item;
+use super::section::Instance;
 use super::{Contents, SheetRef};
 use cadence_id::{InstanceId, ItemId, LaneId};
 
@@ -151,12 +152,14 @@ struct LaneLay<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lay<'a> {
     steps: u64,
+    /// Each lane's, in the order of the lanes' identities.
     lanes: Vec<LaneLay<'a>>,
 }
 
 impl<'a> Lay<'a> {
     fn of(&self, lane: LaneId) -> Option<&LaneLay<'a>> {
-        self.lanes.iter().find(|lay| lay.lane == lane)
+        let at = self.lanes.binary_search_by_key(&lane, |lay| lay.lane);
+        at.ok().and_then(|at| self.lanes.get(at))
     }
 
     /// What shows on a lane, in song order.
@@ -185,7 +188,8 @@ impl Contents {
     /// Every item where it lies, topmost first: a section's item once in each instance
     /// of the section.
     fn layers(&self) -> impl Iterator<Item = Laid<'_>> + '_ {
-        let form = self.form().into_iter().rev();
+        let form = self.in_order().rev();
+        let form = form.filter_map(|instance| self.place(instance));
         let placed = form.flat_map(|placed| {
             let own = (
                 SheetRef::Instance(placed.instance.id),
@@ -211,15 +215,15 @@ impl Contents {
     /// What every lane plays or is silent for once the sheets lie over one another, in
     /// a song of so many steps.
     pub fn lay(&self, steps: u64) -> Lay<'_> {
-        let lanes = self.lanes.iter().map(|lane| LaneLay {
-            lane: lane.id,
+        let lanes = self.lane_places.keys().map(|&lane| LaneLay {
+            lane,
             layers: Vec::new(),
             shown: Vec::new(),
         });
         let mut lanes: Vec<_> = lanes.collect();
         for laid in self.layers() {
-            let lane = laid.item.lane();
-            if let Some(lay) = lanes.iter_mut().find(|lay| lay.lane == lane) {
+            let at = lanes.binary_search_by_key(&laid.item.lane(), |lay| lay.lane);
+            if let Some(lay) = at.ok().and_then(|at| lanes.get_mut(at)) {
                 lay.layers.push(laid);
             }
         }
@@ -252,11 +256,12 @@ impl Contents {
             SheetRef::Song => None,
             SheetRef::Instance(instance) => Some(self.placed(instance)?),
             SheetRef::Section(section) => {
-                let instances = self.instances_of(section);
-                let seen = instances
-                    .iter()
-                    .find(|instance| Some(instance.id) == seen_in);
-                Some(self.placed(seen.or(instances.first())?.id)?)
+                let of_section = |instance: &&Instance| instance.section == section;
+                let seen = seen_in
+                    .and_then(|seen| self.instance(seen))
+                    .filter(of_section);
+                let first = || self.in_order().find(of_section);
+                Some(self.place(seen.or_else(first)?)?)
             }
         };
         Some(Laid {

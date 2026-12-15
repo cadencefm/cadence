@@ -3,7 +3,7 @@
 
 use super::context::ConductorContext;
 use super::section::{Instance, Section, Settings};
-use super::Contents;
+use super::{Arrangement, Contents};
 use crate::address::Address;
 use crate::material::nodes::Mistyped;
 use crate::material::replacements::Replacements;
@@ -119,29 +119,56 @@ impl Contents {
         Some(Placed { instance, section })
     }
 
-    /// Every section where an instance places it, in the order they play.
-    pub fn form(&self) -> Vec<Placed<'_>> {
-        let placed = self.instances.iter();
-        let mut form: Vec<_> = placed.filter_map(|instance| self.place(instance)).collect();
-        form.sort_by_key(|placed| (placed.start(), placed.instance.id));
-        form
+    /// The instances in the order they start, and of those that start together in the
+    /// order of their identities.
+    pub(super) fn in_order(&self) -> impl DoubleEndedIterator<Item = &Instance> + '_ {
+        let starts = self.starts.iter();
+        starts.filter_map(|&at| self.instances.get(at))
     }
 
-    /// What a song step is in. No two instances lie over each other, so it is in one
-    /// at most.
-    pub fn placed_at(&self, song_step: u64) -> Option<Placed<'_>> {
-        let mut placed = self.instances.iter();
-        placed.find_map(|instance| {
-            self.place(instance)
-                .filter(|placed| placed.covers(song_step))
-        })
+    /// Every section where an instance places it, in the order they play.
+    pub fn form(&self) -> Vec<Placed<'_>> {
+        let placed = self.in_order().filter_map(|instance| self.place(instance));
+        placed.collect()
     }
 
     /// One section's instances, in the order they play.
     pub fn instances_of(&self, section: SectionId) -> Vec<&Instance> {
-        let all = self.instances.iter();
-        let mut instances: Vec<_> = all.filter(|instance| instance.section == section).collect();
-        instances.sort_by_key(|instance| (instance.start, instance.id));
-        instances
+        let of = self
+            .in_order()
+            .filter(|instance| instance.section == section);
+        of.collect()
+    }
+
+    /// The instance that starts last at or before a song step, found by a binary search
+    /// of the instances in the order they start. Each instance it looks at is counted
+    /// in `looked`: as many as halving the instances takes to come to one, and that one.
+    pub(super) fn last_started(&self, song_step: u64, looked: &mut usize) -> Option<&Instance> {
+        let starts_by = |at: &usize| {
+            *looked += 1;
+            let instance = self.instances.get(*at);
+            instance.is_some_and(|instance| u64::from(instance.start) <= song_step)
+        };
+        let started = self.starts.partition_point(starts_by);
+        let at = *self.starts.get(started.checked_sub(1)?)?;
+        *looked += 1;
+        self.instances.get(at)
+    }
+}
+
+impl Arrangement {
+    /// What a song step is in. No two instances of a whole arrangement lie over each
+    /// other, so a step is in one at most: the last to start at or before it, where that
+    /// one is still playing. A draft, whose instances may lie over each other, does not
+    /// say.
+    ///
+    /// ```compile_fail
+    /// let draft = cadence_model::arrangement::Arrangement::default().draft();
+    /// draft.placed_at(0);
+    /// ```
+    pub fn placed_at(&self, song_step: u64) -> Option<Placed<'_>> {
+        let instance = self.last_started(song_step, &mut 0)?;
+        self.place(instance)
+            .filter(|placed| placed.covers(song_step))
     }
 }

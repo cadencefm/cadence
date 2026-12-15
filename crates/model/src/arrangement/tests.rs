@@ -851,6 +851,130 @@ fn the_form_is_the_instances_in_the_order_they_play() {
 }
 
 #[test]
+fn a_song_step_is_in_the_instance_that_holds_it_and_in_none_outside_them() {
+    let in_song = |song: &Arrangement, step| song.placed_at(step).map(|placed| placed.instance.id);
+    assert_eq!(in_song(&Arrangement::default(), 0), None);
+    assert_eq!(in_song(&Arrangement::default(), 4096), None);
+
+    // A 32-step verse at step 64, and after it a 16-step chorus at step 128 made first.
+    let song = Arrangement::new(
+        Vec::new(),
+        Sheet::default(),
+        vec![section(VERSE, "Verse", 32), section(CHORUS, "Chorus", 16)],
+        vec![
+            Instance::new(FIRST, CHORUS, 128),
+            Instance::new(SECOND, VERSE, 64),
+        ],
+    )
+    .unwrap();
+    let at = |step| in_song(&song, step);
+    assert_eq!(at(0), None, "before the first");
+    assert_eq!(at(63), None);
+    assert_eq!(at(64), Some(SECOND), "on its first step");
+    assert_eq!(at(95), Some(SECOND), "on its last step");
+    assert_eq!(at(96), None, "one past its last, between the two");
+    assert_eq!(at(127), None);
+    assert_eq!(at(128), Some(FIRST));
+    assert_eq!(at(143), Some(FIRST));
+    assert_eq!(at(144), None, "past the last");
+    assert_eq!(at(u64::MAX), None);
+}
+
+/// A song of so many 16-step instances of one section placed end to end, each made with
+/// an identity that comes before those of the instances it follows.
+fn end_to_end(count: u64) -> Arrangement {
+    let instances = (0..count).map(|at| {
+        let id = InstanceId::new(count - at).unwrap();
+        Instance::new(id, VERSE, 16 * at as u32)
+    });
+    let sections = vec![section(VERSE, "Verse", 16)];
+    Arrangement::new(Vec::new(), Sheet::default(), sections, instances.collect()).unwrap()
+}
+
+#[test]
+fn the_instance_a_step_is_in_is_found_looking_at_one_more_for_each_doubling_of_them() {
+    // The most instances looked at for any step of the song, each found as it should be.
+    let looked = |count: u64| {
+        let song = end_to_end(count);
+        let mut most = 0;
+        for step in 0..16 * count {
+            let mut looked = 0;
+            let found = song.last_started(step, &mut looked);
+            assert_eq!(
+                found.map(|instance| instance.id),
+                InstanceId::new(count - step / 16)
+            );
+            most = most.max(looked);
+        }
+        most
+    };
+    let (n, four_n) = (looked(256), looked(1024));
+    // Halving 256 instances to one takes 8 looks and halving 1024 takes 10; one more
+    // says which side of the one the step is, and one more is the instance found.
+    assert_eq!((n, four_n), (10, 12));
+    assert!(four_n <= n + 2, "one more for each of the two doublings");
+}
+
+#[test]
+fn what_is_found_by_where_it_is_or_when_it_starts_is_kept_through_every_change() {
+    let sub = id!(LaneId(3));
+    let fourth = id!(InstanceId(4));
+    let start = |instance, at| Edit::Instance {
+        instance,
+        edit: InstanceEdit::Start(at),
+    };
+    let edits = [
+        Edit::AddLane(lane(sub, "Sub")),
+        Edit::MoveLane { lane: sub, to: 0 },
+        Edit::RemoveLane(BASS),
+        Edit::AddSection(section(CHORUS, "Chorus", 32)),
+        Edit::AddInstance(Instance::new(THIRD, CHORUS, 256)),
+        Edit::AddInstance(Instance::new(fourth, CHORUS, 160)),
+        start(FIRST, 192),
+        Edit::Instance {
+            instance: SECOND,
+            edit: InstanceEdit::Section(CHORUS),
+        },
+        Edit::RemoveInstance(fourth),
+        start(THIRD, 128),
+        Edit::RemoveSection(VERSE),
+    ];
+    let mut draft = song().draft();
+    for edit in edits {
+        draft.apply(edit).unwrap();
+        // What the draft holds is what the same parts made whole hold, and each lane and
+        // the form are found where those parts put them.
+        let made = Arrangement::new(
+            draft.lanes().to_vec(),
+            draft.song().clone(),
+            draft.sections().to_vec(),
+            draft.instances().to_vec(),
+        );
+        assert_eq!(*made.unwrap(), *draft);
+        for held in draft.lanes() {
+            assert_eq!(draft.lane(held.id), Some(held));
+        }
+        let starts = draft.instances().iter().map(|held| (held.start, held.id));
+        let mut starts: Vec<_> = starts.collect();
+        starts.sort_unstable();
+        let form = draft.form().into_iter();
+        let form = form.map(|placed| (placed.start(), placed.instance.id));
+        assert_eq!(form.collect::<Vec<_>>(), starts);
+    }
+    assert!(draft.lane(BASS).is_none());
+
+    let song = draft.finish().unwrap();
+    for step in 0..320 {
+        let holding = song.instances().iter().find(|held| {
+            let placed = song.placed(held.id).unwrap();
+            placed.covers(step)
+        });
+        let placed = song.placed_at(step).map(|placed| placed.instance);
+        assert_eq!(placed, holding);
+    }
+}
+
+#[test]
 fn an_instance_sets_what_holds_in_it_over_its_section() {
     let d_minor = Key::new(MidiNote::nearest(62), Scale::MINOR);
     let a_minor = Key::new(MidiNote::nearest(57), Scale::MINOR);

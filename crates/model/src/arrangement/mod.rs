@@ -237,14 +237,26 @@ impl From<Clash> for Refused {
 }
 
 /// What an arrangement or a draft of one holds, to read. Sections and instances are
-/// kept in the order of their identities, so each is found by a binary search of them,
-/// and each item is found by its identity through the sheet it is written on.
+/// kept in the order of their identities, so each is found by a binary search of them;
+/// a lane is found by its identity through where it is among the lanes, and an item
+/// through the sheet it is written on; and the instances are also kept in the order they
+/// start, so the one a song step is in is found by a binary search of them.
+///
+/// Each of those orders and places is made from what it orders, with the contents and
+/// again with each change to it, so contents that hold the same parts are equal.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Contents {
     lanes: Vec<Lane>,
     song: Sheet,
     sections: Vec<Section>,
     instances: Vec<Instance>,
+    /// Where each lane is among the lanes, by the lane's identity: made again with each
+    /// lane added, taken away or moved. No two lanes of a draft share an identity.
+    lane_places: BTreeMap<LaneId, usize>,
+    /// Where each instance is among the instances, in the order they start, and of
+    /// those that start together in the order of their identities: made again with each
+    /// instance added, taken away or changed.
+    starts: Vec<usize>,
     /// The sheet each item is written on, by the item's identity: made with the
     /// contents, and changed with each item written or taken away. No identity is
     /// written on two sheets of a draft, so it is what the sheets hold.
@@ -258,7 +270,22 @@ impl Contents {
     }
 
     pub fn lane(&self, id: LaneId) -> Option<&Lane> {
-        self.lanes.iter().find(|lane| lane.id == id)
+        let at = *self.lane_places.get(&id)?;
+        self.lanes.get(at)
+    }
+
+    /// Makes again where each lane is among the lanes.
+    fn place_lanes(&mut self) {
+        let places = self.lanes.iter().enumerate();
+        self.lane_places = places.map(|(at, lane)| (lane.id, at)).collect();
+    }
+
+    /// Makes again the order the instances start in.
+    fn order_starts(&mut self) {
+        let instances = &self.instances;
+        let mut starts: Vec<usize> = (0..instances.len()).collect();
+        starts.sort_by_key(|&at| instances.get(at).map(|held| (held.start, held.id)));
+        self.starts = starts;
     }
 
     /// The song's own sheet.
@@ -525,8 +552,12 @@ impl Arrangement {
             song,
             sections,
             instances,
+            lane_places: BTreeMap::new(),
+            starts: Vec::new(),
             item_sheets: BTreeMap::new(),
         };
+        contents.place_lanes();
+        contents.order_starts();
         if let Some(refused) = contents.broken() {
             return Err(refused);
         }
@@ -553,12 +584,6 @@ impl Deref for Draft {
     }
 }
 
-/// Takes the part with an identity out.
-fn take<T, I: PartialEq>(parts: &mut Vec<T>, wanted: I, id: impl Fn(&T) -> I) -> Option<T> {
-    let at = parts.iter().position(|held| id(held) == wanted)?;
-    Some(parts.remove(at))
-}
-
 impl Draft {
     /// The arrangement this draft has become, when it is whole.
     pub fn finish(self) -> Result<Arrangement, Refused> {
@@ -577,10 +602,11 @@ impl Draft {
                     return Err(Refused::Twice(Part::Lane(lane.id)));
                 }
                 self.0.lanes.push(lane);
+                self.0.place_lanes();
             }
             Edit::RemoveLane(id) => {
-                take(&mut self.0.lanes, id, |lane| lane.id)
-                    .ok_or(Refused::Absent(Part::Lane(id)))?;
+                self.take_lane(id).ok_or(Refused::Absent(Part::Lane(id)))?;
+                self.0.place_lanes();
                 let mut cleared = Vec::new();
                 for sheet in self.sheets_mut() {
                     cleared.extend(sheet.clear_lane(id));
@@ -591,9 +617,10 @@ impl Draft {
                 if to >= self.0.lanes.len() {
                     return Err(Refused::NoPosition(to));
                 }
-                let moved = take(&mut self.0.lanes, lane, |lane| lane.id)
-                    .ok_or(Refused::Absent(Part::Lane(lane)))?;
+                let moved = self.take_lane(lane);
+                let moved = moved.ok_or(Refused::Absent(Part::Lane(lane)))?;
                 self.0.lanes.insert(to, moved);
+                self.0.place_lanes();
             }
             Edit::Lane { lane, edit } => {
                 let held = self
@@ -641,6 +668,7 @@ impl Draft {
                 let instances = std::mem::take(&mut self.0.instances);
                 let (gone, kept) = instances.into_iter().partition(|held| held.section == id);
                 self.0.instances = kept;
+                self.0.order_starts();
                 for instance in gone {
                     self.forget_instance(instance);
                 }
@@ -656,17 +684,20 @@ impl Draft {
                 let at = at.err().ok_or(Refused::Twice(Part::Instance(id)))?;
                 self.write_items(SheetRef::Instance(id), &instance.sheet)?;
                 self.0.instances.insert(at, instance);
+                self.0.order_starts();
             }
             Edit::RemoveInstance(id) => {
                 let at = self.0.instances.binary_search_by_key(&id, |held| held.id);
                 let at = at.map_err(|_| Refused::Absent(Part::Instance(id)))?;
                 let instance = self.0.instances.remove(at);
+                self.0.order_starts();
                 self.forget_instance(instance);
             }
             Edit::Instance { instance, edit } => {
                 let held = self.instance_mut(instance);
                 held.ok_or(Refused::Absent(Part::Instance(instance)))?
                     .apply(edit);
+                self.0.order_starts();
             }
             Edit::Setting { at, setting } => {
                 let settings = self.settings_of_mut(at);
@@ -700,7 +731,14 @@ impl Draft {
     }
 
     fn lane_mut(&mut self, id: LaneId) -> Option<&mut Lane> {
-        self.0.lanes.iter_mut().find(|lane| lane.id == id)
+        let at = *self.0.lane_places.get(&id)?;
+        self.0.lanes.get_mut(at)
+    }
+
+    /// Takes a lane out. Where the lanes are is for the caller to make again.
+    fn take_lane(&mut self, id: LaneId) -> Option<Lane> {
+        let at = *self.0.lane_places.get(&id)?;
+        (at < self.0.lanes.len()).then(|| self.0.lanes.remove(at))
     }
 
     fn section_mut(&mut self, id: SectionId) -> Option<&mut Section> {
