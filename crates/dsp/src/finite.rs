@@ -18,21 +18,22 @@ pub fn sanitize_frame<F: Float>(frame: [F; 2]) -> [F; 2] {
     [sanitize_sample(frame[0]), sanitize_sample(frame[1])]
 }
 
-/// A value held to `0.0..=1.0`; one that is not a number reads as zero.
+/// A value held to `0.0..=1.0`; one that is not a number reads as zero, and one with no
+/// end as the end it is past.
 #[inline]
 pub fn sanitize_unit<F: Float>(x: F) -> F {
     sanitize_clamp(x, F::ZERO, F::ONE, F::ZERO)
 }
 
-/// A value held to `lo..=hi`; one that is not a number reads as `fallback`, held to
-/// the same range.
+/// A value held to `lo..=hi`: one past either end is that end, however far past it, and
+/// one that is not a number reads as `fallback`, held to the same range.
 #[inline]
 pub fn sanitize_clamp<F: Float>(x: F, lo: F, hi: F, fallback: F) -> F {
     let hi = hi.max(lo);
-    if x.is_finite() {
-        x.clamp(lo, hi)
-    } else {
+    if x.is_nan() {
         fallback.clamp(lo, hi)
+    } else {
+        x.clamp(lo, hi)
     }
 }
 
@@ -83,10 +84,14 @@ mod tests {
 
         assert_eq!(sanitize_clamp(440.0, 20.0, 20_000.0, 1_000.0), 440.0);
         assert_eq!(sanitize_clamp(f64::NAN, 20.0, 20_000.0, 1_000.0), 1_000.0);
+        // What has no end is past the end, and only what is not a number falls back.
         assert_eq!(
             sanitize_clamp(f64::INFINITY, 20.0, 20_000.0, 1_000.0),
-            1_000.0
+            20_000.0
         );
+        assert_eq!(sanitize_unit(f32::INFINITY), 1.0);
+        assert_eq!(sanitize_unit(f32::NEG_INFINITY), 0.0);
+        assert_eq!(sanitize_unit(f32::NAN), 0.0);
         assert_eq!(sanitize_clamp(f64::NEG_INFINITY, 20.0, 20_000.0, 5.0), 20.0);
     }
 }

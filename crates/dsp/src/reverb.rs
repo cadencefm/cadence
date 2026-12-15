@@ -421,7 +421,7 @@ impl Reverb {
             return;
         }
         self.has_processed = true;
-        self.bypass.advance_silent(bypassed);
+        self.bypass.advance_silent(bypassed, frames);
         if let Some(last_tick) = control_stride_last_tick(self.ctrl_count, self.ctrl_mask, frames) {
             self.damping_hz
                 .advance_silent(self.damping_coeff, last_tick + 1);

@@ -20,7 +20,7 @@ pub const TAIL_SILENCE_FLOOR_F64: f64 = 1e-7;
 /// A share of something, from `0.0` to `1.0`, that glides to where it is set and is
 /// there once what is left of the way is silence.
 #[derive(Clone, Copy, Debug)]
-pub struct Weight(Smoother);
+pub(crate) struct Weight(Smoother);
 
 impl Weight {
     /// Resting at `at`, and gliding with a time constant of `time_ms`.
@@ -102,7 +102,7 @@ const CROSS_MS: f64 = 10.0;
 /// it is to the thing being left, and otherwise waits for the one under way to end, so
 /// what is heard never jumps.
 #[derive(Clone, Copy, Debug)]
-pub struct Crossover<M> {
+pub(crate) struct Crossover<M> {
     left: M,
     reached: M,
     /// What was asked for while a change was under way. Nothing waits at rest.
@@ -115,7 +115,7 @@ pub struct Crossover<M> {
 
 /// What is in the path for one frame of a [`Crossover`].
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Crossing<M> {
+pub(crate) enum Crossing<M> {
     /// One thing alone.
     One(M),
     /// Two together: `share` of `to`, from `0.0` to `1.0`, and the rest of `from`.
@@ -125,8 +125,7 @@ pub enum Crossing<M> {
 impl<M: Copy + PartialEq> Crossover<M> {
     /// Resting at `at`, at `sample_rate`.
     pub fn new(at: M, sample_rate: f64) -> Self {
-        let frames = (CROSS_MS * 0.001 * sanitize_sample_rate(sample_rate)).round();
-        let frames = (frames as u32).max(1);
+        let frames = (CROSS_MS * 0.001 * sanitize_sample_rate(sample_rate)).round() as u32;
         Self {
             left: at,
             reached: at,
@@ -256,8 +255,7 @@ pub fn hann_fade_out(progress: f32) -> f32 {
     if !progress.is_finite() {
         return 0.0;
     }
-    let t = f64::from(progress.clamp(0.0, 1.0));
-    (0.5 * (1.0 + (std::f64::consts::PI * t).cos())) as f32
+    (1.0 - raised_cosine(f64::from(progress.clamp(0.0, 1.0)))) as f32
 }
 
 /// Per-frame state returned by [`BypassFader::step`] for unified click-free effect bypass.
@@ -333,16 +331,21 @@ impl BypassFader {
         }
     }
 
-    /// Keep the idle/active bypass latch consistent across skipped silent frames.
+    /// Moves on by `frames` in which nothing is heard, as that many calls to
+    /// [`Self::step`] would: the fade goes on, and an effect that is not bypassed is in
+    /// use.
     #[inline]
-    pub fn advance_silent(&mut self, bypassed: bool) {
-        if bypassed {
-            if !self.was_active {
-                self.wet.snap(0.0);
-            }
-        } else {
-            self.was_active = true;
+    pub fn advance_silent(&mut self, bypassed: bool, frames: usize) {
+        if bypassed && !self.was_active {
+            self.wet.snap(0.0);
+            return;
         }
+        if frames == 0 {
+            return;
+        }
+        self.wet.set_target(if bypassed { 0.0 } else { 1.0 });
+        self.wet.advance_silent(frames);
+        self.was_active = true;
     }
 
     /// Advance bypass state by one audio sample.
@@ -476,7 +479,7 @@ mod tests {
 
     #[test]
     fn a_crossover_takes_a_hundredth_of_a_second_at_any_rate() {
-        for rate in [8_000.0, 44_100.0, 48_000.0, 192_000.0] {
+        for rate in [8_000.0, 22_050.0, 44_100.0, 48_000.0, 192_000.0] {
             let mut crossover = Crossover::new(0_usize, rate);
             crossover.set(1);
             let frames = (1_u32..)
@@ -600,6 +603,30 @@ mod tests {
                 assert_eq!(silent.step(), heard.step(), "{frames}");
             }
         }
+        // However long the silence, it ends at rest at what was asked for last.
+        let mut silent = Crossover::new(0_usize, 48_000.0);
+        silent.set(1);
+        silent.step();
+        silent.set(2);
+        silent.advance_silent(usize::MAX);
+        assert!(silent.is_settled());
+        assert_eq!(silent.step(), Crossing::One(2));
+    }
+
+    #[test]
+    fn asking_again_for_what_is_being_reached_forgets_what_waited() {
+        let mut crossover = Crossover::new(0_usize, 48_000.0);
+        crossover.set(1);
+        crossover.step();
+        crossover.set(2);
+        assert_eq!(crossover.target(), 2);
+        crossover.set(1);
+        assert_eq!(crossover.target(), 1);
+        // It comes to rest there, and goes nowhere after.
+        for _ in 0..2_000 {
+            crossover.step();
+        }
+        assert_eq!(crossover.step(), Crossing::One(1));
     }
 
     #[test]
@@ -611,6 +638,12 @@ mod tests {
         crossover.settle();
         assert!(crossover.is_settled());
         assert_eq!(crossover.step(), Crossing::One(2));
+        // Nothing waits after it, so the next change is the only one made.
+        crossover.set(0);
+        for _ in 0..2_000 {
+            crossover.step();
+        }
+        assert_eq!(crossover.step(), Crossing::One(0));
     }
 
     #[test]
@@ -656,6 +689,69 @@ mod tests {
             assert!(settled, "sr={sr}: the bypass did not settle");
             assert!(bf.is_idle());
             assert_eq!(bf.step(true), BypassStep::Idle);
+            // Bypassed and idle, it is settled for a bypass and not for being heard.
+            assert!(bf.is_settled_for(true));
+            assert!(!bf.is_settled_for(false));
+        }
+    }
+
+    #[test]
+    fn a_bypass_fades_all_the_way_out_before_its_effect_leaves_the_path() {
+        let mut bf = BypassFader::new(48_000.0);
+        for _ in 0..4_800 {
+            bf.step(false);
+        }
+        assert!(bf.is_settled_for(false));
+        // Each frame less of the effect is heard, down to silence, and only then is it out.
+        let mut last = 1.0;
+        let mut out = false;
+        for _ in 0..4_800 {
+            match bf.step(true) {
+                BypassStep::Active(share) => {
+                    assert!(share < last, "{share} after {last}");
+                    last = share;
+                }
+                BypassStep::SettledBypass => {
+                    out = true;
+                    break;
+                }
+                BypassStep::Idle => panic!("idle before it was marked so"),
+            }
+        }
+        assert!(out);
+        assert!(last < 1e-5, "it left the path from {last}");
+    }
+
+    #[test]
+    fn an_effect_bypassed_before_it_is_heard_fades_in_when_it_is_first_wanted() {
+        let mut bf = BypassFader::new(48_000.0);
+        assert!(bf.check_idle_bypass(true));
+        assert!(matches!(bf.step(false), BypassStep::Active(share) if share < 0.1));
+        // One that is wanted from the start is there whole.
+        let mut bf = BypassFader::new(48_000.0);
+        assert!(!bf.check_idle_bypass(false));
+        assert_eq!(bf.step(false), BypassStep::Active(1.0));
+    }
+
+    #[test]
+    fn a_bypass_left_in_silence_is_where_as_many_frames_heard_would_leave_it() {
+        for frames in [0, 1, 10, 100, 2_000] {
+            for (before, during) in [(true, false), (false, true), (false, false), (true, true)] {
+                let mut heard = BypassFader::new(48_000.0);
+                for _ in 0..10 {
+                    heard.step(before);
+                }
+                let mut silent = heard;
+                for _ in 0..frames {
+                    heard.step(during);
+                }
+                silent.advance_silent(during, frames);
+                let case = format!("{frames} frames, bypassed {before} then {during}");
+                assert_eq!(silent.is_idle(), heard.is_idle(), "{case}");
+                for _ in 0..3 {
+                    assert_eq!(silent.step(during), heard.step(during), "{case}");
+                }
+            }
         }
     }
 }

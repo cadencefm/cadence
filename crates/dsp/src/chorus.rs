@@ -224,7 +224,7 @@ impl Chorus {
             return;
         }
         self.has_processed = true;
-        self.bypass.advance_silent(bypassed);
+        self.bypass.advance_silent(bypassed, frames);
         self.depth.advance_silent(frames);
         self.width.advance_silent(frames);
         self.high_cut.advance_silent(frames);

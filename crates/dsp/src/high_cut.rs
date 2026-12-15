@@ -222,6 +222,33 @@ mod tests {
     }
 
     #[test]
+    fn settled_it_is_at_once_where_it_was_going() {
+        // Opened from a low cut and settled, it passes what comes in as it came.
+        let mut high_cut = HighCut::new(48_000.0, RANGE, 1_000.0);
+        for n in 0..480 {
+            high_cut.process_stereo([f64::from(n).sin(); 2]);
+        }
+        high_cut.set_target(*RANGE.end());
+        high_cut.settle();
+        high_cut.clear();
+        for n in 0..480 {
+            let x = [f64::from(n).sin(), f64::from(n).cos()];
+            assert_eq!(high_cut.process_stereo(x), x);
+        }
+        // Closed from the top and settled, it is the low pass it was set to be.
+        let mut high_cut = HighCut::new(48_000.0, RANGE, *RANGE.end());
+        high_cut.set_target(1_000.0);
+        high_cut.settle();
+        let mut fresh = HighCut::new(48_000.0, RANGE, 1_000.0);
+        for n in 0..480 {
+            let x = [f64::from(n).sin(), f64::from(n).cos()];
+            let (settled, made) = (high_cut.process_stereo(x), fresh.process_stereo(x));
+            assert!((settled[0] - made[0]).abs() < 1e-9, "{settled:?} {made:?}");
+            assert!((settled[1] - made[1]).abs() < 1e-9, "{settled:?} {made:?}");
+        }
+    }
+
+    #[test]
     fn sleeping_moves_its_glides_as_far_as_hearing_silence_does() {
         for frames in [1, 7, 13, 64, 192, 1_000] {
             let mut awake = HighCut::new(48_000.0, RANGE, 2_000.0);

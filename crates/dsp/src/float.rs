@@ -32,6 +32,7 @@ pub trait Float:
     /// The nearest value of this width.
     fn of(value: f64) -> Self;
     fn is_finite(self) -> bool;
+    fn is_nan(self) -> bool;
     fn abs(self) -> Self;
     fn powf(self, exponent: Self) -> Self;
     fn log10(self) -> Self;
@@ -55,6 +56,10 @@ macro_rules! float {
             #[inline]
             fn is_finite(self) -> bool {
                 <$width>::is_finite(self)
+            }
+            #[inline]
+            fn is_nan(self) -> bool {
+                <$width>::is_nan(self)
             }
             #[inline]
             fn abs(self) -> Self {

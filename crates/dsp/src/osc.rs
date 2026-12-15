@@ -631,12 +631,18 @@ mod tests {
             }
         }
 
-        // Non-finite inputs sanitize cleanly to unity center.
-        let nan_offsets = unison_offsets(5, f32::NAN, f32::INFINITY);
+        // What is not a number is no detune and no width.
+        let nan_offsets = unison_offsets(5, f32::NAN, f32::NAN);
         for off in &nan_offsets[..5] {
             assert_eq!(off.detune_ratio, 1.0);
             assert_eq!(off.pan_pos, 0.0);
             assert_eq!(off.pan, [1.0, 1.0]);
+        }
+        // A width with no end is the widest there is.
+        let widest = unison_offsets(5, 20.0, 1.0);
+        let endless = unison_offsets(5, 20.0, f32::INFINITY);
+        for (off, wide) in endless.iter().zip(&widest) {
+            assert_eq!(off.pan, wide.pan);
         }
 
         // Exact parity with unison_voices == 1 when width == 0.0 in step_vco_bank.

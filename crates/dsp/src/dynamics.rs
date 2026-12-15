@@ -256,7 +256,7 @@ impl Compressor {
             return;
         }
         self.has_processed = true;
-        self.bypass.advance_silent(bypassed);
+        self.bypass.advance_silent(bypassed, frames);
         self.makeup_gain.advance_silent(frames);
         self.mix.advance_silent(frames);
         if bypassed {
@@ -586,7 +586,7 @@ impl Limiter {
             return;
         }
         self.has_processed = true;
-        self.bypass.advance_silent(bypassed);
+        self.bypass.advance_silent(bypassed, frames);
         self.ceiling_db.advance_silent(frames);
         let ceiling_db = self.ceiling_db.current();
         let ceiling_bits = ceiling_db.to_bits();

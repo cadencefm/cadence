@@ -120,9 +120,9 @@ impl SoftClipCoeffs {
     }
 }
 
-/// How hard a drive is driven, from `0.0` to `1.0`, and how lopsided its shape is, from
-/// `-1.0` to `1.0`. Each is held to its range as this is made, and what is not a number
-/// is none.
+/// How hard a drive is driven and how lopsided its shape is, each held to its range
+/// ([`bounds::DRIVE`], [`bounds::ASYMMETRY`]) as this is made: what is past an end is
+/// that end, and what is not a number is none.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Amounts {
     drive: f64,
@@ -138,9 +138,43 @@ impl Amounts {
     #[inline]
     fn new(drive: f64, asymmetry: f64) -> Self {
         Self {
-            drive: sanitize_sample(drive).clamp(0.0, 1.0),
-            asymmetry: sanitize_sample(asymmetry).clamp(-1.0, 1.0),
+            drive: Self::held(drive, bounds::DRIVE),
+            asymmetry: Self::held(asymmetry, bounds::ASYMMETRY),
         }
+    }
+
+    /// `amount` held to `range`.
+    #[inline]
+    fn held(amount: f64, range: std::ops::RangeInclusive<f32>) -> f64 {
+        let (low, high) = range.into_inner();
+        sanitize_clamp(amount, f64::from(low), f64::from(high), 0.0)
+    }
+}
+
+/// A circuit's shape, kept with what it was worked out from.
+#[derive(Clone, Copy, Debug)]
+struct Shaped {
+    of: (Amounts, DriveMode),
+    shape: DriveShaperCoeffs,
+}
+
+impl Shaped {
+    /// The shape of `mode` with no drive, which passes what it is given.
+    const fn at_rest(mode: DriveMode) -> Self {
+        Self {
+            of: (Amounts::NONE, mode),
+            shape: DriveShaperCoeffs::BYPASS,
+        }
+    }
+
+    /// The shape of `mode` at `amounts`, worked out again only when either has moved.
+    #[inline]
+    fn at(&mut self, amounts: Amounts, mode: DriveMode) -> DriveShaperCoeffs {
+        if (amounts, mode) != self.of {
+            self.of = (amounts, mode);
+            self.shape = DriveShaperCoeffs::new(amounts, mode);
+        }
+        self.shape
     }
 }
 
@@ -553,9 +587,8 @@ pub struct DriveStage {
     /// out of it.
     dc_block: Weight,
     tone: HighCut,
-    /// What the shape below was worked out from.
-    shaper_of: (Amounts, DriveMode),
-    shaper: DriveShaperCoeffs,
+    /// The shape of the circuit in the path, and of the one it is crossing over to.
+    shapes: [Shaped; 2],
     /// The output level, in decibels, that the gain below was worked out from.
     gain_of: f64,
     gain: f64,
@@ -573,8 +606,7 @@ impl DriveStage {
             dc_blocker: DcBlocker::new(sample_rate),
             dc_block: Weight::new(Self::weight(block_dc), GLIDE_MS, sample_rate),
             tone: HighCut::new(sample_rate, bounds::TONE_HZ, tone_hz),
-            shaper_of: (Amounts::NONE, mode),
-            shaper: DriveShaperCoeffs::BYPASS,
+            shapes: [Shaped::at_rest(mode); 2],
             gain_of: 0.0,
             gain: 1.0,
         }
@@ -589,10 +621,10 @@ impl DriveStage {
         }
     }
 
-    /// The rate it runs at, in hertz.
+    /// Whether a stage made for `sample_rate` would run at the rate this one does.
     #[inline]
-    pub fn sample_rate(&self) -> f64 {
-        self.sample_rate
+    pub fn runs_at(&self, sample_rate: f64) -> bool {
+        self.sample_rate == sanitize_sample_rate(sample_rate)
     }
 
     /// The tone's cutoff as it is now, in hertz.
@@ -676,8 +708,8 @@ impl DriveStage {
         let shaped = match self.circuit.step() {
             Crossing::Two { from, to, share } if amounts.drive > 0.0 => {
                 // Both circuits run in the one oversampler, and are blended at its rate.
-                let from = DriveShaperCoeffs::new(amounts, from);
-                let to = DriveShaperCoeffs::new(amounts, to);
+                let from = self.shapes[0].at(amounts, from);
+                let to = self.shapes[1].at(amounts, to);
                 let rest = 1.0 - share;
                 self.os.process_stereo_with(input, |x| {
                     [
@@ -688,24 +720,14 @@ impl DriveStage {
             }
             // One circuit, or two with no drive, where each passes what it is given.
             Crossing::One(mode) | Crossing::Two { to: mode, .. } => {
-                self.shaped_by(input, amounts, mode)
+                let shape = self.shapes[0].at(amounts, mode);
+                shape_drive_oversampled_2x_coeffs(&mut self.os, input, shape)
             }
         };
         let level = self.level(shaped);
         let toned = self.tone.process_stereo(level);
         let gain = self.gain(output_db);
         mix_stereo(dry, [toned[0] * gain, toned[1] * gain], mix)
-    }
-
-    /// The sound through one circuit, whose shape is worked out again only when what
-    /// sets it has moved.
-    #[inline]
-    fn shaped_by(&mut self, input: [f64; 2], amounts: Amounts, mode: DriveMode) -> [f64; 2] {
-        if (amounts, mode) != self.shaper_of {
-            self.shaper_of = (amounts, mode);
-            self.shaper = DriveShaperCoeffs::new(amounts, mode);
-        }
-        shape_drive_oversampled_2x_coeffs(&mut self.os, input, self.shaper)
     }
 
     /// The output level as a gain, worked out again only when the level has moved.
@@ -842,7 +864,7 @@ impl Drive {
             return;
         }
         self.has_processed = true;
-        self.bypass.advance_silent(bypassed);
+        self.bypass.advance_silent(bypassed, frames);
         self.drive.advance_silent(frames);
         self.asymmetry.advance_silent(frames);
         self.output_db.advance_silent(frames);
@@ -1352,8 +1374,10 @@ mod tests {
             (3.0, 3.0),
             (-90.0, f64::from(low)),
             (90.0, f64::from(high)),
-            // What is not a number, or has no end, is the level at rest.
-            (f64::NEG_INFINITY, 0.0),
+            // A level with no end is past the end, and what is not a number is the
+            // level at rest.
+            (f64::NEG_INFINITY, f64::from(low)),
+            (f64::INFINITY, f64::from(high)),
             (f64::NAN, 0.0),
         ] {
             let gain = gain_at(db);
@@ -1435,13 +1459,52 @@ mod tests {
             frames
         };
         let (plain, cleared) = (until_quiet(false), until_quiet(true));
-        // The blocker fades out over fourteen time constants of its glide, and then
-        // holds nothing: the stage is quiet no later than that after one without it.
-        let fade = (14.0 * f64::from(GLIDE_MS) / 1_000.0 * 48_000.0) as i32;
-        assert!(cleared > plain, "{cleared} {plain}");
+        // The blocker fades out and then holds nothing: the stage is quiet within a
+        // sixteenth of a second of one without it, and no sooner than a fiftieth.
+        let (fiftieth, sixteenth) = (48_000 / 50, 48_000 / 16);
+        assert!(cleared > plain + fiftieth, "{cleared} against {plain}");
+        assert!(cleared <= plain + sixteenth, "{cleared} against {plain}");
+    }
+
+    #[test]
+    fn a_drives_output_level_glides_to_where_it_is_set() {
+        let level = DrivePatch {
+            mode: DriveMode::Tape,
+            drive: 0.0,
+            asymmetry: 0.0,
+            tone_hz: DRIVE_MAX_TONE_HZ,
+            output_db: 0.0,
+            mix: 1.0,
+            block_dc: false,
+        };
+        // A steady level through the drive from the frame it last gave: the frame it
+        // ends on, and the largest step between two frames on the way.
+        fn run(drive: &mut Drive, from: f32, frames: usize) -> (f32, f32) {
+            let (mut last, mut largest) = (from, 0.0_f32);
+            for _ in 0..frames {
+                let next = drive.process([0.2, 0.2], false)[0];
+                largest = largest.max((next - last).abs());
+                last = next;
+            }
+            (last, largest)
+        }
+        let mut drive = Drive::new(48_000.0);
+        drive.set_parameters(level);
+        let (at, _) = run(&mut drive, 0.0, 4_800);
+        assert!((at - 0.2).abs() < 1e-4, "{at}");
+        drive.set_parameters(DrivePatch {
+            output_db: -12.0,
+            ..level
+        });
+        let (down, step) = run(&mut drive, at, 4_800);
         assert!(
-            cleared <= plain + fade,
-            "{cleared} against {plain} and {fade}"
+            (f64::from(down) - 0.2 * db_to_lin(-12.0)).abs() < 1e-4,
+            "{down}"
+        );
+        // No frame carries more than a fiftieth of the way.
+        assert!(
+            step < (at - down) * 0.02,
+            "a step of {step} of {at} to {down}"
         );
     }
 
@@ -1466,6 +1529,17 @@ mod tests {
             assert_eq!(
                 through(mode, f64::NAN, 0.4),
                 through(mode, 0.0, 0.4),
+                "{mode:?}"
+            );
+            // An amount with no end is past the end.
+            assert_eq!(
+                through(mode, f64::INFINITY, 0.4),
+                through(mode, 1.0, 0.4),
+                "{mode:?}"
+            );
+            assert_eq!(
+                through(mode, 0.6, f64::NEG_INFINITY),
+                through(mode, 0.6, -1.0),
                 "{mode:?}"
             );
             assert_eq!(through(mode, 0.6, 4.0), through(mode, 0.6, 1.0), "{mode:?}");

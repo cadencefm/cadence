@@ -424,7 +424,7 @@ impl Delay {
             return;
         }
         self.has_processed = true;
-        self.bypass.advance_silent(bypassed);
+        self.bypass.advance_silent(bypassed, frames);
         self.feedback.advance_silent(frames);
         self.high_cut.advance_silent(frames);
         self.mix.advance_silent(frames);

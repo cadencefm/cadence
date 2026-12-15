@@ -757,7 +757,7 @@ impl Eq {
             return;
         }
         self.has_processed = true;
-        self.bypass.advance_silent(bypassed);
+        self.bypass.advance_silent(bypassed, frames);
         self.hpf.advance_silent(frames);
         self.low.advance_silent(frames);
         self.mid.advance_silent(frames);

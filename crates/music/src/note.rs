@@ -658,7 +658,8 @@ mod tests {
             assert_eq!(NoteGate::new(not_one), None);
         }
         assert_eq!(NoteGate::clamped(0.0), NoteGate::MIN);
-        assert_eq!(NoteGate::clamped(f32::INFINITY), NoteGate::DEFAULT);
+        assert_eq!(NoteGate::clamped(f32::INFINITY), NoteGate::MAX);
+        assert_eq!(NoteGate::clamped(f32::NAN), NoteGate::DEFAULT);
         assert_eq!(NoteGate::DEFAULT.scaled(1000.0), NoteGate::MAX);
     }
 

@@ -73,13 +73,13 @@ impl VoiceModule for DriveNode {
         if !ctx.carrying_on {
             self.reached = Amounts::of(&set);
         }
-        if !ctx.taking_over || self.stage.sample_rate() != ctx.sample_rate {
+        if !ctx.taking_over || !self.stage.runs_at(ctx.sample_rate) {
             // A voice that starts from nothing holds no sound, and is where it is set.
             self.stage = DriveStage::new(ctx.sample_rate, set.mode, set.tone_hz, set.block_dc);
             return;
         }
         // One that takes over a sounding voice keeps the sound, and its stage reaches
-        // what is now set without a step in what is heard.
+        // the circuit, tone and DC block now set without a step in what is heard.
         self.set_stage();
     }
 
@@ -293,6 +293,68 @@ mod tests {
             "{}",
             level(0.5, -1.0)
         );
+    }
+
+    #[test]
+    fn a_drive_puts_out_its_sound_at_the_level_it_is_set_to() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        // A tone through a drive that does not shape it, put out at `output_db`.
+        let zone = |output_db: f32| {
+            build_zone(
+                vec![
+                    module(
+                        1,
+                        "VCO",
+                        ModuleKind::Vco(VcoModule {
+                            waveform: Waveform::Sine,
+                            pitch_tracking: PitchTracking::Fixed,
+                            fixed_hz: 200.0,
+                            level: 0.6,
+                            ..VcoModule::default()
+                        }),
+                    ),
+                    module(
+                        2,
+                        "Drive",
+                        ModuleKind::Drive(DriveModule {
+                            mode: DriveMode::Tape,
+                            drive: 0.0,
+                            asymmetry: 0.0,
+                            block_dc: false,
+                            tone_hz: cadence_dsp::saturate::DRIVE_MAX_TONE_HZ,
+                            output_db,
+                            mix: 1.0,
+                        }),
+                    ),
+                    module(3, "Out", ModuleKind::Out(OutModule::default())),
+                ],
+                vec![
+                    cable(1, 1, 2, InPort::In, 1.0),
+                    cable(2, 2, 3, InPort::In, 1.0),
+                ],
+            )
+        };
+        // The level of what is heard, in decibels.
+        let level = |output_db| {
+            let mut voice = sounding(&spec(&zone(output_db), sr, 120.0), start(60, None));
+            let mut sum = 0.0;
+            for i in 0..9_600 {
+                let frame = voice.next_frame(of(&bank));
+                if i >= 4_800 {
+                    sum += f64::from(frame[0]) * f64::from(frame[0]);
+                }
+            }
+            lin_to_db(sum / 4_800.0) / 2.0
+        };
+        let unity = level(0.0);
+        for output_db in [-12.0_f32, -3.0, 6.0] {
+            let heard = level(output_db) - unity;
+            assert!(
+                (heard - f64::from(output_db)).abs() < 0.05,
+                "{output_db} dB came out {heard} dB from unity"
+            );
+        }
     }
 
     #[test]

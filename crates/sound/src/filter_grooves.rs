@@ -457,9 +457,9 @@ impl Unit for GrooveBank {
     /// A slot is read as it is written, its number and then what it plays; or from its
     /// number alone; or from the name of a groove, the one called exactly that, and
     /// failing that the first called that in other letter case; or else from part of a
-    /// name, the first groove that has the text in its name. A name may begin with a
-    /// number, so a number before other text is a slot only when that text is what the
-    /// slot plays.
+    /// name, the first groove that has the text in its name, in whatever letter case.
+    /// A name may begin with a number, so a number before other text is a slot only
+    /// when that text is what the slot plays. Letter case is that of any script.
     fn read(&self, text: &str, _span: Span) -> Result<f32, Refusal> {
         let text = text.trim();
         if text.is_empty() {
@@ -468,13 +468,13 @@ impl Unit for GrooveBank {
         let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
         let number = &text[..text.len() - rest.len()];
         let numbered = number.parse().ok().and_then(GrooveSlot::new);
-        let written =
-            numbered.filter(|&slot| self.at(slot).name().eq_ignore_ascii_case(rest.trim()));
+        let sought = text.to_lowercase();
+        let played = rest.trim().to_lowercase();
+        let written = numbered.filter(|&slot| self.at(slot).name().to_lowercase() == played);
         let alone = numbered.filter(|_| rest.is_empty());
         let exactly = |groove: &&FilterGroove| groove.name() == text;
-        let called = |groove: &&FilterGroove| groove.name().eq_ignore_ascii_case(text);
-        let sought = text.to_ascii_lowercase();
-        let like = |groove: &&FilterGroove| groove.name().to_ascii_lowercase().contains(&sought);
+        let called = |groove: &&FilterGroove| groove.name().to_lowercase() == sought;
+        let like = |groove: &&FilterGroove| groove.name().to_lowercase().contains(&sought);
         let named = |found: Option<&FilterGroove>| found.map(|groove| groove.slot);
         written
             .or(alone)
@@ -754,6 +754,27 @@ mod tests {
         assert_eq!(spec.read("pump"), Ok(41.0));
         assert_eq!(spec.read("PUMP"), Ok(42.0));
         assert_eq!(spec.read("pUMP"), Ok(5.0));
+    }
+
+    #[test]
+    fn a_groove_is_read_by_its_name_in_whatever_letter_case_of_any_script() {
+        let bank = GrooveBank::new([
+            groove(3, "Über Pump", 16, &[127]),
+            groove(9, "Волна", 16, &[127]),
+        ])
+        .unwrap();
+        let spec = bank.pattern_spec();
+        for (text, slot) in [
+            ("über pump", 3.0),
+            ("ÜBER PUMP", 3.0),
+            ("03 über pump", 3.0),
+            ("ÜBER", 3.0),
+            ("волна", 9.0),
+            ("ВОЛНА", 9.0),
+            ("олн", 9.0),
+        ] {
+            assert_eq!(spec.read(text), Ok(slot), "{text}");
+        }
     }
 
     #[test]

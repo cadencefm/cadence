@@ -500,7 +500,15 @@ mod tests {
             [25.5, -100.0, 100.0]
         );
         assert_eq!([cents(250.0), cents(-250.0)], [100.0, -100.0]);
-        assert_eq!([cents(f32::NAN), cents(f32::INFINITY)], [0.0, 0.0]);
+        // What is not a number is no tuning, and one with no end is the furthest there is.
+        assert_eq!(
+            [
+                cents(f32::NAN),
+                cents(f32::INFINITY),
+                cents(f32::NEG_INFINITY)
+            ],
+            [0.0, 100.0, -100.0]
+        );
         assert_eq!(FineTune::default().cents(), 0.0);
     }
 
