@@ -19,7 +19,7 @@ mod value;
 use crate::voices::Block;
 use cadence_dsp::finite::sanitize_level_frame;
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
-use cadence_dsp::smooth::one_pole_coeff_ms;
+use cadence_dsp::smooth::{one_pole_coeff_ms, GLIDE_MS};
 use cadence_dsp::tempo::Bpm;
 use cadence_id::LaneId;
 use cadence_playback::score::Score;
@@ -31,10 +31,6 @@ use insert::{Insert, Moment};
 use modulation::Strike;
 use std::num::NonZeroUsize;
 use value::Reading;
-
-/// The time over which a fader, a pan or a send closes most of the way to where it is
-/// sent, so that no change of level is heard as a click.
-const GLIDE_MS: f32 = 10.0;
 
 /// Where a run being mixed stands on the transport: where the transport is at the
 /// run's first frame, which whatever keeps time follows, and where it was when what

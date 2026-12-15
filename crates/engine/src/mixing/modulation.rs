@@ -11,7 +11,7 @@
 //! transport's steps alone set, and on the frame it hears a note; so where a note
 //! falls moves nothing a modulator gives but that modulator's own.
 
-use super::value::{Awaited, Driven, Reading};
+use super::value::{Awaited, Driven, Reading, WAITING};
 use cadence_dsp::env::ModularEnv;
 use cadence_dsp::finite::sanitize_unit;
 use cadence_dsp::noise::{fold_seed, mix_seed, XorShift32};
@@ -40,15 +40,12 @@ struct Moved {
     driven: Driven,
 }
 
-/// How many notes a modulator can be waiting to hear at once.
-const COMING: usize = 4;
-
 /// One modulator, running for what it moves at one place in its strip.
 struct Running {
     id: ModulatorId,
     /// The notes still to be heard, each as many frames after it is struck as its
     /// sound takes to reach what this moves.
-    coming: Awaited<Strike, COMING>,
+    coming: Awaited<Strike, WAITING>,
     /// Its settings as written, and as its lanes have them now.
     rest: ModKind,
     kind: ModKind,
@@ -330,7 +327,7 @@ impl Modulation {
     pub fn pass(&mut self, frames: usize) {
         let frames = u32::try_from(frames).unwrap_or(u32::MAX);
         for running in &mut self.running {
-            let mut due = [None; COMING];
+            let mut due = [None; WAITING];
             let mut count = 0;
             running.coming.pass(frames, |_, strike| {
                 if let Some(place) = due.get_mut(count) {

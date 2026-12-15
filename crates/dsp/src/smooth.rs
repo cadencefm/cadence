@@ -21,6 +21,12 @@ pub const GLIDE_MS: f32 = 4.0;
 /// being 60 dB down in about ten milliseconds, and still long enough not to click.
 pub(crate) const BYPASS_FADE_MS: f32 = 1.5;
 
+/// How quickly a level pressed down at once, as a duck presses a strip, follows the
+/// curve it is pressed along: the time constant, in milliseconds, of the one-pole glide
+/// it moves along. A press is meant to be heard at once, so it is quicker than a
+/// setting's glide, and still long enough that it does not click.
+pub const PRESS_MS: f32 = 1.0;
+
 /// How long one thing takes to give way to another, in milliseconds, where both are
 /// heard for a while along a raised cosine: a filter's mode, a drive's mode, a delay's
 /// time, a reverb's size. Long enough that the change does not click, and short enough

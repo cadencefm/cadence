@@ -1,17 +1,11 @@
 //! Ducking: the notes of a lane pressing a strip's level down, which then recovers.
 
-use super::value::Awaited;
+use super::value::{Awaited, WAITING};
 use cadence_dsp::gain::duck_recovery_gain;
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
-use cadence_dsp::smooth::{one_pole_coeff_ms, smooth_step};
+use cadence_dsp::smooth::{Smoother, PRESS_MS};
 use cadence_id::LaneId;
 use cadence_sound::mixer::Duck;
-
-/// How quickly a duck's level follows its curve, which keeps the press itself from
-/// clicking.
-const FOLLOW_MS: f32 = 1.0;
-/// How long after a duck has recovered it is still followed before it is left at rest.
-const SETTLE_SECONDS: f64 = 0.01;
 
 /// The level of each frame of a block for every strip, as ducks press it.
 pub(super) struct Pressed {
@@ -55,15 +49,17 @@ struct Running {
     recovery: f64,
     /// The notes whose press is still to take hold, each as many frames after the
     /// note as its sound takes to reach the strip's fader.
-    coming: Awaited<(), 4>,
+    coming: Awaited<(), WAITING>,
     /// How many frames ago the last press took hold.
     since: f64,
-    level: f32,
+    /// Its level, following its curve.
+    level: Smoother,
 }
 
 impl Running {
-    fn is_at_rest(&self, settle: f64) -> bool {
-        self.coming.is_empty() && self.level == 1.0 && self.since > self.recovery + settle
+    /// Whether nothing is coming and it has come all the way back up.
+    fn is_at_rest(&self) -> bool {
+        self.coming.is_empty() && self.since >= self.recovery && self.level.current() == 1.0
     }
 }
 
@@ -71,8 +67,6 @@ impl Running {
 pub(super) struct Ducking {
     ducks: Box<[Running]>,
     pressed: Pressed,
-    follow: f32,
-    settle: f64,
 }
 
 impl Ducking {
@@ -93,14 +87,12 @@ impl Ducking {
                 recovery: (f64::from(duck.recovery_ms()) * 0.001 * sample_rate).max(1.0),
                 coming: Awaited::new(late),
                 since: f64::INFINITY,
-                level: 1.0,
+                level: Smoother::new(1.0, PRESS_MS, sample_rate),
             })
         };
         Self {
             ducks: ducks.iter().filter_map(running).collect(),
             pressed: Pressed::new(strips),
-            follow: one_pole_coeff_ms(FOLLOW_MS, sample_rate) as f32,
-            settle: SETTLE_SECONDS * sample_rate,
         }
     }
 
@@ -124,13 +116,13 @@ impl Ducking {
         self.pressed.pressed = 0;
         let frames = frames.min(AUDIO_SUB_BLOCK_FRAMES);
         for duck in &mut self.ducks {
-            if duck.is_at_rest(self.settle) {
+            if duck.is_at_rest() {
                 duck.since += frames as f64;
                 continue;
             }
             // The frames of this block on which a press takes hold: at most as many
             // as can be coming.
-            let mut lands = [u32::MAX; 4];
+            let mut lands = [u32::MAX; WAITING];
             let mut landing = 0;
             duck.coming.pass(frames as u32, |frame, ()| {
                 if let Some(land) = lands.get_mut(landing) {
@@ -146,12 +138,10 @@ impl Ducking {
                     duck.since = 0.0;
                 }
                 let curve = duck_recovery_gain(duck.depth, duck.since, duck.recovery);
-                smooth_step(&mut duck.level, curve, self.follow);
-                if duck.since > duck.recovery + self.settle {
-                    duck.level = 1.0;
-                }
+                duck.level.set_target(f64::from(curve));
+                let pressed = duck.level.next() as f32;
                 duck.since += 1.0;
-                *level *= duck.level;
+                *level *= pressed;
             }
         }
         &self.pressed

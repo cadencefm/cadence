@@ -672,13 +672,18 @@ fn a_lane_on_a_fader_moves_its_level_from_the_first_frame_and_then_without_a_cli
 
     assert_heard(desk.block(&played)[0], [0.4, 0.4]);
 
+    // It glides along a time constant of 4 ms, as any setting does: its first frame
+    // moves less than a hundredth of the way, and 4 ms on, a frame at a time, it has a
+    // third of the way left to go, 0.2 + 0.2 / e.
     desk.position = 1.0;
-    let moving = desk.block(&played);
+    let moving = desk.record_level(192, &played);
     assert!(
-        moving[0][0] < 0.4 && moving[0][0] > 0.39,
+        moving[0][0] < 0.4 && moving[0][0] > 0.398,
         "a jump to {:?}",
         moving[0]
     );
+    let left = moving[191][0];
+    assert!((left - 0.2736).abs() < 1e-3, "{left}");
     assert_heard(desk.hear_after(200.0, &played), [0.2, 0.2]);
 }
 
@@ -872,11 +877,36 @@ fn a_note_on_a_ducks_lane_presses_its_strip_down_and_the_strip_recovers() {
         desk.strike(LEAD, Some(HATS));
         assert_heard(desk.hear_after(5.0, &played), [0.5, 0.5]);
 
+        // It presses along a time constant of 1 ms: a millisecond on, a frame at a
+        // time, its level is about 1 / e, a little more as its curve rises again.
         desk.strike(LEAD, Some(KICKS));
+        let pressing = desk.record_level(48, &played)[47][0];
+        assert!((pressing - 0.1875).abs() < 1e-3, "{target:?}: {pressing}");
         let pressed = desk.hear_after(5.0, &played);
         assert!(pressed[0] < 0.1, "{target:?}: heard {pressed:?}");
         assert_heard(desk.hear_after(150.0, &played), [0.5, 0.5]);
     }
+}
+
+#[test]
+fn a_duck_lets_its_strip_all_the_way_back_up_along_its_press_time() {
+    // A duck all the way down that recovers in 100 ms, following its curve a
+    // millisecond behind: from 95 ms on, where the curve has a twentieth of the way to
+    // rise, a frame moves a steady half by less than 1.5e-5, until it is back where it
+    // was.
+    let lead = playing(LEAD, unity(), MASTER, &[]);
+    let racks = Mixer::new(unity(), vec![lead], vec![duck(KICKS, StripRef::Rack(LEAD))]);
+    let mut desk = Desk::of(racks.expect("a mixer"));
+    let played = [(LEAD, [0.5, 0.5])];
+    desk.hear_after(100.0, &played);
+    desk.strike(LEAD, Some(KICKS));
+    let heard = desk.record_level(9_600, &played);
+    let steps = heard[4_560..]
+        .windows(2)
+        .map(|pair| (pair[1][0] - pair[0][0]).abs());
+    let largest = steps.fold(0.0, f32::max);
+    assert!(largest < 1.5e-5, "a step of {largest}");
+    assert_eq!(heard[9_599], [0.5, 0.5]);
 }
 
 #[test]

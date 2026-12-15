@@ -114,6 +114,10 @@ impl Glide {
     }
 }
 
+/// How many notes a modulator or a duck can be waiting to hear at once: one more pushes
+/// out the first.
+pub(super) const WAITING: usize = 4;
+
 /// What is to happen a fixed number of frames after it is put: a few at once, each in
 /// the order it was put, the first giving way to one more.
 #[derive(Clone, Copy, Debug)]
