@@ -187,9 +187,9 @@ impl SongDto {
             None => None,
         };
         let title = self.title.read(&at.key("title"))?;
-        // The song's specification checks a tempo and a feel as each is set, and this
-        // crate names no tempo of its own: the song starts at its resting tempo and with
-        // no feel, and is set to the ones written.
+        // The song's specification checks a tempo and a feel as each is set by an edit,
+        // and the edit takes a tempo as an `f32`: the song starts at its resting tempo
+        // and with no feel, and is set to the ones written.
         let resting = Song::titled(title.clone()).tempo;
         let mut song = Song {
             title,
