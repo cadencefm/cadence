@@ -413,7 +413,12 @@ dependencies = [
 name = "cadence-rbs"
 version = "0.3.1"
 dependencies = [
+ "cadence-eval",
+ "cadence-id",
  "cadence-model",
+ "cadence-music",
+ "cadence-notation",
+ "cadence-sound",
 ]
 
 [[package]]

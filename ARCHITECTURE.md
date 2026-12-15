@@ -35,7 +35,7 @@ The dependency graph is the architecture. A crate can name only what its manifes
 | `cadence-engine` | What plays a score: voices, mixing, offline render | `playback`, `sound`, `notation`, `id`, `dsp` |
 | `cadence-audio-io` | Audio and MIDI devices | `engine`, `playback`, `dsp` |
 | `cadence-formats` | File formats as bytes | `model`, `sound`, `music`, `notation`, `id` |
-| `cadence-rbs` | ReBirth song import | `model`, `sound` |
+| `cadence-rbs` | ReBirth song import | `model`, `sound`, `music`, `notation`, `id` |
 | `cadence-store` | The filesystem | `formats`, `audio-codec`, `model`, `sound`, `dsp` |
 | `cadence-session` | One open song: document, history, transport, performance, audition, takes | `eval`, `model`, `playback` and what they depend on |
 | `cadence-view` | The frame, the layout vocabulary, input and the hit map, as plain data | `model`, `id` |

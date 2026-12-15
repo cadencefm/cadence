@@ -7,7 +7,14 @@ license.workspace = true
 description = "ReBirth song import for Cadence"
 
 [dependencies]
+cadence-id.workspace = true
 cadence-model.workspace = true
+cadence-music.workspace = true
+cadence-notation.workspace = true
+cadence-sound.workspace = true
+
+[dev-dependencies]
+cadence-eval.workspace = true
 
 [lints]
 workspace = true
