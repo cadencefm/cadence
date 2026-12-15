@@ -12,11 +12,11 @@ mod mixer;
 mod notes;
 mod song;
 
-use crate::layout;
+use crate::json;
 use crate::place::{At, Placed};
 use arrangement::ArrangementDto;
 use cadence_model::project::{Parts, Project};
-use cadence_model::store::{Fault, Why};
+use cadence_model::store::Fault;
 use drivers::{MacroDto, ModulationDto};
 use material::NodeDto;
 use mixer::MixerDto;
@@ -41,20 +41,10 @@ struct File {
     macros: Vec<MacroDto>,
 }
 
-/// What every format's file says first.
-#[derive(Deserialize)]
-struct Versioned {
-    format: u32,
-}
-
 /// The project the bytes of a project file hold.
 pub fn decode(bytes: &[u8]) -> Result<Project, Fault> {
     let root = At::ROOT;
-    let versioned: Versioned = serde_json::from_slice(bytes).map_err(|error| shape(&error))?;
-    if versioned.format != FORMAT {
-        return Err(root.key("format").fault(Why::Version(versioned.format)));
-    }
-    let file: File = serde_json::from_slice(bytes).map_err(|error| shape(&error))?;
+    let file: File = json::read(bytes, FORMAT)?;
 
     let song = file.song.read(&root.key("song"))?;
     let nodes = material::read(&file.nodes, &root.key("nodes"))?;
@@ -87,18 +77,7 @@ pub fn encode(project: &Project) -> Vec<u8> {
         modulations: drivers::write_modulations(project.modulations()),
         macros: drivers::write_macros(project.macros()),
     };
-    let compact = serde_json::to_vec(&file)
-        .expect("a project file is made of text, numbers and lists, which JSON holds");
-    layout::lay_out(&compact)
-}
-
-/// What is wrong with a file that is not JSON, or not JSON in a project file's shape.
-fn shape(error: &serde_json::Error) -> Fault {
-    At::ROOT.fault(Why::Shape {
-        line: error.line(),
-        column: error.column(),
-        detail: error.to_string(),
-    })
+    json::write(&file)
 }
 
 #[cfg(test)]

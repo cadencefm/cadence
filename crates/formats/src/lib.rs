@@ -8,7 +8,7 @@
 //!
 //! A format is the one the editor writes now. No reader for an earlier one is kept.
 //!
-//! The project's file is built. The groove bank's is marked; a preset, a take and the
+//! The project's file and the groove bank's are built. A preset, a take and the
 //! settings each get a module here when the value they hold is settled.
 //!
 //! # How a format is written
@@ -35,6 +35,7 @@
 //! writing it again would give.
 
 pub mod groove_bank;
+mod json;
 mod layout;
 mod params;
 mod place;

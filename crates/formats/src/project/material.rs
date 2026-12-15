@@ -52,7 +52,7 @@ enum BodyDto {
     },
     Apply {
         transform: TransformDto,
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "crate::json::is_false")]
         bypassed: bool,
         main: Id<NodeId>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -131,10 +131,6 @@ enum TransformDto {
     },
     Concat,
     Stack,
-}
-
-fn is_false(flag: &bool) -> bool {
-    !flag
 }
 
 fn is_unturned(rotation: &i16) -> bool {

@@ -21,7 +21,7 @@ Cadence is being rebuilt on a scaffold: every crate of the [target workspace](AR
 
 1. **The sound path, end to end and thin.** In this order:
    - the engine's player and its offline render, which are built and have been compared with the released editor's renders of the nine examples by `baseline/tools/render_now` ([`baseline/README.md`](baseline/README.md));
-   - `formats` and `store`, and the content rewritten once. The project's file is built and `store` keeps projects in it: [`crates/formats/src/lib.rs`](crates/formats/src/lib.rs) says how any format is written, and a new one follows it. A load that fails says where in the file and why (`cadence_model::store::Fault`). Still to build are the groove bank's file, which is marked, and the files `presets/` and `factory-sources/` hold, a take and the user's settings; each gets its module in `formats`, its storage interface beside the value it stores, and its implementation in `store`, when its value is settled;
+   - `formats` and `store`, and the content rewritten once. The project's file is built and `store` keeps projects in it: [`crates/formats/src/lib.rs`](crates/formats/src/lib.rs) says how any format is written, and a new one follows it. A load that fails says where in the file and why (`cadence_model::store::Fault`). The groove bank's file is built too. Still to build are the files `presets/` holds, a take and the user's settings; each gets its module in `formats`, its storage interface beside the value it stores, and its implementation in `store`, when its value is settled;
    - the session compiling when its song changes, and the `playback` link;
    - the program rendering a project to a file.
 

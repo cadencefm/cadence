@@ -43,7 +43,7 @@ struct EffectDto {
     id: Id<EffectId>,
     name: Text<80>,
     kind: Choice<EffectKindTag>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "crate::json::is_false")]
     bypassed: bool,
     params: Params,
     /// The node a filter's envelope follows. No other kind follows one.
@@ -57,7 +57,7 @@ struct ModulatorDto {
     id: Id<ModulatorId>,
     name: Text<80>,
     kind: Choice<ModKindTag>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "crate::json::is_false")]
     bypassed: bool,
     params: Params,
     /// The lane whose notes start it over.
@@ -155,10 +155,6 @@ pub(crate) enum MixerParamDto {
         strip: StripRefDto,
         link: Id<LinkId>,
     },
-}
-
-fn is_false(flag: &bool) -> bool {
-    !flag
 }
 
 impl From<&Mixer> for MixerDto {

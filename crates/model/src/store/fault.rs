@@ -8,8 +8,8 @@ use crate::project::Refused;
 use crate::{arrangement, macros, material::nodes, modulation, song};
 use cadence_notation::spec::Refusal;
 use cadence_sound::instrument::{self, graph};
-use cadence_sound::mixer;
 use cadence_sound::param::{ParamError, Unfit};
+use cadence_sound::{filter_grooves, mixer};
 
 /// Why a file was not read as the value it should hold: where in it, and what is wrong
 /// there. It carries the facts; whoever shows it to a person chooses the words.
@@ -51,6 +51,8 @@ pub enum Why {
     Item(Misplaced),
     /// A groove bank named in a way a song may not name one.
     GrooveBank(Unreferable),
+    /// Steps that do not make a groove, or grooves that do not make a bank.
+    Grooves(filter_grooves::Refused),
     /// A macro bound to something a macro may not turn.
     Binding(Unbindable),
     /// Parts that are each well formed and do not make a project together: what the
@@ -89,6 +91,10 @@ pub enum Kind {
     Slices,
     /// One of the slots a song has for macros.
     MacroSlot,
+    /// One of the slots a groove bank has.
+    GrooveSlot,
+    /// How many steps of a groove fill a bar: 8, 16 or 32.
+    StepsPerBar,
     /// Something written twice where each is written once: a step, a stand-in, a pin,
     /// a binding.
     Twice,
@@ -113,6 +119,7 @@ why_from! {
     instrument::Refused => |refused| Self::Instrument(refused),
     Misplaced => |misplaced| Self::Item(misplaced),
     Unreferable => |unreferable| Self::GrooveBank(unreferable),
+    filter_grooves::Refused => |refused| Self::Grooves(refused),
     Unbindable => |unbindable| Self::Binding(unbindable),
     Refused => |refused| Self::Project(refused),
     song::Refused => |refused| Self::Project(refused.into()),

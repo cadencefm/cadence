@@ -35,9 +35,9 @@ struct ZoneDto {
     velocities: RangeDto<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     choke_group: Option<u8>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "crate::json::is_false")]
     muted: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "crate::json::is_false")]
     solo: bool,
     params: Params,
     modules: Vec<ModuleDto>,
@@ -59,7 +59,7 @@ struct ModuleDto {
     id: Id<ModuleId>,
     name: Text<32>,
     kind: Choice<ModuleKindTag>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "crate::json::is_false")]
     bypassed: bool,
     params: Params,
     /// What a sampler plays, beside its parameters. No other kind has it.
@@ -150,10 +150,6 @@ pub(crate) struct MarkerDto {
     zone: Id<ZoneId>,
     module: Id<ModuleId>,
     marker: Choice<SampleMarker>,
-}
-
-fn is_false(flag: &bool) -> bool {
-    !flag
 }
 
 fn is_open(frame: &usize) -> bool {
