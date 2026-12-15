@@ -79,13 +79,14 @@ fn playhead(pen: &mut Pen<'_>, time: &Time, axis: &TimeAxis, rect: Rect) {
         return;
     };
     let width = pen.length(Stroke::Accent);
+    let half = width / 2.0;
     let x = axis.x(f64::from(step));
-    if x + width < rect.x || x > rect.x + rect.w {
+    if x + half <= rect.x || x - half >= rect.x + rect.w {
         return;
     }
     let quad = Quad {
         glow: pen.theme.glow.playhead,
-        ..upright(rect, x - width / 2.0, width, pen.theme.accent.playhead)
+        ..upright(rect, x - half, width, pen.theme.accent.playhead)
     };
     pen.floating(|pen| pen.draw(quad));
 }

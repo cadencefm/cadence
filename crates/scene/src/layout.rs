@@ -506,7 +506,7 @@ impl<'a> Arranger<'_, 'a> {
             furthest: count(furthest),
         };
         let child = lengths.get(first).map_or(0.0, |length| length + gap);
-        let holds_more = report.first > 0 || report.whole < report.total;
+        let holds_more = report.furthest > 0;
         Scrolling {
             report,
             child,
@@ -1068,6 +1068,59 @@ mod tests {
     }
 
     #[test]
+    fn a_scroll_draws_its_bar_only_when_it_can_move_holds_the_thumb_least_and_tracks_first() {
+        let metrics = crate::testing::metrics(1.0);
+        let scroll_bar = |node: &Node, within: Rect| {
+            arrange(node, within, Layer::Base, &metrics)
+                .placed
+                .into_iter()
+                .find_map(|placed| placed.scrolling)
+                .expect("a scroll")
+        };
+
+        // A single lane taller than the room still cannot scroll (furthest == 0), so no
+        // dead scrollbar is laid out.
+        let one = lanes(1, 0);
+        let tight = scroll_bar(&one, rect(0.0, 0.0, 200.0, 20.0));
+        assert_eq!(
+            (
+                tight.report.whole,
+                tight.report.total,
+                tight.report.furthest
+            ),
+            (0, 1, 0)
+        );
+        assert_eq!(tight.bar, None);
+
+        // With many children, the thumb never shrinks below ThumbLeast and travels from
+        // the track's start at first = 0 through the midpoint to its end at furthest.
+        let within = rect(0.0, 0.0, 200.0, 100.0);
+        let least = metrics.length(Length::ThumbLeast);
+        let at_start = scroll_bar(&lanes(100, 0), within);
+        let furthest = at_start.report.furthest;
+        assert!(furthest > 0);
+        let start_bar = at_start.bar.expect("scrollbar at start");
+        assert_eq!(start_bar.thumb.h, least);
+        assert_eq!(start_bar.thumb.y, start_bar.track.y);
+
+        let mid_first = furthest / 2;
+        let mid_bar = scroll_bar(&lanes(100, mid_first), within)
+            .bar
+            .expect("scrollbar in middle");
+        let expected_mid =
+            start_bar.track.y + start_bar.travel * mid_first as f32 / furthest as f32;
+        assert!((mid_bar.thumb.y - expected_mid).abs() < 1e-4);
+
+        let end_bar = scroll_bar(&lanes(100, furthest), within)
+            .bar
+            .expect("scrollbar at end");
+        assert!(
+            ((end_bar.thumb.y + end_bar.thumb.h) - (end_bar.track.y + end_bar.track.h)).abs()
+                < 1e-4
+        );
+    }
+
+    #[test]
     fn layers_lie_in_one_place_and_a_floating_node_is_painted_over_the_tiles() {
         let stacked = layers(vec![
             named("under", Extent::Row),
@@ -1296,6 +1349,19 @@ mod tests {
             dial_in(&in_place, rect(0.0, 0.0, 10.0, 10.0)),
             Some((rect(-5.0, -5.0, 20.0, 20.0), rect(0.0, 0.0, 10.0, 10.0)))
         );
+
+        // Where a pointed leaf may be shed, any container smaller than the target drops it.
+        let shed_dock = dock(vec![docked(Edge::Top, dial().shed(0))], blank());
+        assert_eq!(dial_in(&shed_dock, low), None);
+        let shed_grid = grid(
+            vec![Size::Fixed(Extent::Meter)],
+            vec![Size::Fixed(Extent::Meter)],
+            Space::None,
+            vec![cell(0, 0, dial().shed(0))],
+        );
+        assert_eq!(dial_in(&shed_grid, square), None);
+        let shed_place = place(Align::Start, Align::Start, dial().shed(0));
+        assert_eq!(dial_in(&shed_place, rect(0.0, 0.0, 10.0, 10.0)), None);
     }
 
     #[test]
