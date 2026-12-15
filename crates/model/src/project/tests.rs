@@ -3,7 +3,9 @@ use super::*;
 mod addresses;
 mod controls;
 mod finish;
+mod grows;
 mod let_go;
+mod shapes;
 use crate::arrangement::item::{Item, Play, What};
 use crate::arrangement::lane::{self, Lane, LaneName, Launch};
 use crate::arrangement::section::{self, Instance, Section, SectionName, Setting};
@@ -428,6 +430,69 @@ fn a_stand_in_is_of_the_kind_it_stands_in_for_and_leaves_a_graph() {
             why: Mistyped::Cycle(OTHER_NOTES)
         })
     );
+}
+
+/// A phrase of half a bar, a variation of the notes at the thirteenth step, and another
+/// phrase of a bar.
+fn varied() -> [Edit; 3] {
+    let changes = [(12, &[][..])].into_iter().collect();
+    let variation = Body::Variation {
+        base: NOTES,
+        changes,
+    };
+    [
+        add(named(SHORT, name!("Short"), notes(8))),
+        add(named(VARIED, name!("Varied"), variation)),
+        add(named(BAR, name!("Bar"), notes(16))),
+    ]
+}
+
+const SHORT: NodeId = id!(NodeId(5));
+const VARIED: NodeId = id!(NodeId(6));
+const BAR: NodeId = id!(NodeId(7));
+
+#[test]
+fn a_variation_is_refused_where_it_is_read_past_the_end_of_what_it_varies() {
+    let refused_with = |settings: &[Edit]| refused(varied().into_iter().chain(settings.to_vec()));
+    let past_end = |at| Refused::StoodIn {
+        at,
+        why: Mistyped::StepOutside {
+            node: VARIED,
+            step: 12,
+        },
+    };
+    let shorter = in_verse(stand_in(NOTES, SHORT));
+    assert_eq!(
+        refused_with(std::slice::from_ref(&shorter)),
+        Some(past_end(IN_VERSE))
+    );
+    // Where another phrase is read in place of the variation, nothing reads past the
+    // end of the shorter phrase.
+    let instead = in_verse(stand_in(VARIED, BAR));
+    assert_eq!(refused_with(&[shorter, instead]), None);
+}
+
+#[test]
+fn an_instance_reads_its_own_stand_in_for_a_node_its_section_stands_another_in_for() {
+    let refused_with = |settings: &[Edit]| refused(varied().into_iter().chain(settings.to_vec()));
+    let past_end = Refused::StoodIn {
+        at: IN_FIRST,
+        why: Mistyped::StepOutside {
+            node: VARIED,
+            step: 12,
+        },
+    };
+    let bar = in_verse(stand_in(NOTES, BAR));
+    let shorter = in_first(stand_in(NOTES, SHORT));
+    assert_eq!(refused_with(&[bar.clone(), shorter]), Some(past_end));
+    // The section reads the shorter phrase where nothing reads past its end, and the
+    // instance reads a longer one in its place.
+    let shorter = in_verse(stand_in(NOTES, SHORT));
+    let instead = in_verse(stand_in(VARIED, BAR));
+    let longer = in_first(stand_in(NOTES, OTHER_NOTES));
+    assert_eq!(refused_with(&[shorter, instead, longer]), None);
+    let alike = in_first(stand_in(NOTES, BAR));
+    assert_eq!(refused_with(&[bar, alike]), None);
 }
 
 #[test]

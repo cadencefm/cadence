@@ -15,8 +15,5 @@ cadence-sound.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
-[dev-dependencies]
-cadence-testkit.workspace = true
-
 [lints]
 workspace = true

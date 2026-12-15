@@ -1,5 +1,5 @@
-//! What tests across the workspace share: synthetic audio, small songs to start from,
-//! and, in [`shapes`], songs of a shape made at a size.
+//! What tests across the workspace share: synthetic audio and small songs to start
+//! from.
 //!
 //! A dev-dependency only. Nothing here is compiled into the editor, and nothing here
 //! reads a file that is not made by the test using it. A crate this one depends on
@@ -19,8 +19,6 @@ use cadence_music::tempo::BarCount;
 use cadence_notation::name;
 use cadence_sound::instrument::{Graph, Instrument, ModuleKind, Zone};
 use cadence_sound::mixer::{self, Rack};
-
-pub mod shapes;
 
 /// The rack [`bar_of`] plays.
 pub const RACK: RackId = id!(RackId(1));

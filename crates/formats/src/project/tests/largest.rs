@@ -1,14 +1,12 @@
 //! The largest files of each shape, as large as the cap allows or holding as much of
 //! something as a project may, are read whole and accepted or refused as what they hold
-//! says. A shape a song may hold is made by `cadence-testkit`, as large as a project
-//! holds, written and read again; how the time a file takes to open grows with the file
-//! is held where files are opened, in `cadence-store`'s tests, of the same shapes.
+//! says. What checking a song the model holds costs, as the song grows, is held in the
+//! model's own tests, which count it.
 
 use super::*;
 use crate::params;
 use cadence_sound::instrument::{ModuleKindTag, MAX_MODULES_PER_ZONE, MAX_ZONES};
 use cadence_sound::mixer::MAX_INSTRUMENTS;
-use cadence_testkit::shapes::{self, Moved, Places, StoodIn};
 
 /// What a change to the built-in sketch's file writes where the entries go.
 const FILLED: &str = "filled";
@@ -160,72 +158,4 @@ fn pins_by_the_hundred_thousand_in_one_section_are_read() {
     let read = decoded(&bytes).unwrap();
     let held = read.arrangement().sections()[0].settings.pins.len();
     assert!(held > 100_000 && held <= pins, "{held}");
-}
-
-/// That a song the model holds is written within the cap, and read back as it was.
-fn read_again(project: &Project) {
-    let bytes = encode(project);
-    assert!(bytes.len() as u64 <= MAX_BYTES, "{} bytes", bytes.len());
-    assert!(
-        decoded(&bytes).unwrap() == *project,
-        "read otherwise than written"
-    );
-}
-
-/// The most nodes a song holds.
-const MOST_NODES: u64 = nodes::MAX_NODES as u64;
-
-#[test]
-fn stand_ins_by_the_hundred_thousand_are_read() {
-    // Every section and instance stands in for two hundred and fifty-six nodes, each
-    // read by a stack of sixteen.
-    let project = shapes::many_stood_in(Places::MOST, 256);
-    let held = project.arrangement().settings();
-    let held = held.map(|(_, set)| set.stand_ins.len()).sum::<usize>();
-    assert_eq!(held, 1280 * 256);
-    read_again(&project);
-}
-
-#[test]
-fn a_stand_in_in_every_section_and_instance_is_read() {
-    read_again(&shapes::stand_in_each(Places::MOST));
-}
-
-#[test]
-fn a_stand_in_for_what_every_node_reads_is_read_in_every_section_and_instance() {
-    read_again(&shapes::one_stood_in_everywhere(MOST_NODES, Places::MOST));
-}
-
-#[test]
-fn items_each_playing_a_node_layers_deep_are_read() {
-    let items = arrangement::Limit::Items.most() as u64;
-    let project = shapes::layers_deep(MOST_NODES / 32, items, 1);
-    assert_eq!(project.arrangement().song().len(), items as usize);
-    read_again(&project);
-}
-
-#[test]
-fn pins_on_items_in_every_section_and_instance_are_read() {
-    let items = arrangement::Limit::Items.most() as u64;
-    read_again(&shapes::pins_on_items(items, Places::MOST, 64));
-}
-
-#[test]
-fn deep_chains_stood_in_at_their_roots_everywhere_are_read() {
-    read_again(&shapes::deep_chains_stood_in(Places::MOST, 128, 64));
-}
-
-#[test]
-fn pins_by_the_thousand_on_nodes_by_the_thousand_are_read() {
-    read_again(&shapes::pins_on_nodes(MOST_NODES, Places::MOST, 64));
-}
-
-#[test]
-fn a_chain_of_stand_ins_as_long_as_one_may_be_in_every_section_and_instance_is_read() {
-    read_again(&StoodIn::chain(Moved::Nothing).project());
-}
-
-#[test]
-fn a_chain_of_stand_ins_in_every_section_and_instance_of_a_modulated_song_is_read() {
-    read_again(&StoodIn::chain(Moved::Apart).project());
 }

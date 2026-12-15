@@ -1,61 +1,38 @@
-//! Songs of a shape, made at a size. A file's reader is given the largest of each that a
-//! project holds, and opening one is timed at a size and at four times it, so each shape
-//! says what grows with its size.
+//! Songs of a shape, made at a size, to count what checking them reads otherwise than
+//! the song as each grows.
 //!
-//! Every shape plays on one lane of [`RACK`], and its places are sections and instances
+//! Every shape plays on one lane of one rack, and its places are sections and instances
 //! as [`Places`] lays them out. Each node is named, so that it is kept though nothing
 //! reads it.
 
-use crate::RACK;
-use cadence_id::{id, InstanceId, ItemId, LaneId, NodeId, SectionId};
-use cadence_model::address::{Address, Target};
-use cadence_model::arrangement::context::VoiceParam;
-use cadence_model::arrangement::item::{Item, Play, What};
-use cadence_model::arrangement::lane::Lane;
-use cadence_model::arrangement::param::ContextParam;
-use cadence_model::arrangement::section::{Instance, Section, SectionName, Settings, StandIn};
-use cadence_model::arrangement::sheet::Sheet;
-use cadence_model::arrangement::{Arrangement, Limit};
-use cadence_model::macros::Macros;
-use cadence_model::material::kind::ValueUnit;
-use cadence_model::material::node::{Body, Node, NodeName};
-use cadence_model::material::nodes::{Nodes, MAX_DEPTH, MAX_NODES};
-use cadence_model::material::transform::{NodeParam, Transform, MAX_COMBINE_INPUTS};
-use cadence_model::modulation::{self, Modulation, Modulations};
-use cadence_model::project::Project;
-use cadence_model::song::Song;
-use cadence_music::curve::{Point, ValueMode};
-use cadence_music::tempo::BarCount;
-use cadence_notation::name;
-use cadence_sound::instrument::Instrument;
-use cadence_sound::mixer::{self, Mixer, Rack};
+use super::*;
+use crate::arrangement::section::{Settings, StandIn};
+use crate::arrangement::sheet::Sheet;
+use crate::material::nodes::Nodes;
+use crate::material::transform::NodeParam;
 
+/// The rack every shape plays.
+const RACK: RackId = id!(RackId(1));
 /// The one lane every shape plays on.
 const LANE: LaneId = id!(LaneId(1));
-
-/// The longest a node may be below what reads it: a chain of nodes each reading the one
-/// before, read by an item, is no deeper than this.
-const DEEP: u64 = MAX_DEPTH as u64 - 1;
-
-/// The most nodes a song holds.
-const MOST_NODES: u64 = MAX_NODES as u64;
+/// One node fewer than a node may have below what reads it, itself included.
+const DEEP: u64 = 31;
+/// The most inputs a join or a stack takes.
+const INPUTS: u64 = 16;
 
 /// Where a song's settings are held: so many sections, and so many instances placed one
 /// after another a bar each, the instance at place `i` among them of section
 /// `i % sections`. Each place is counted among them all: every section, then every
 /// instance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Places {
-    pub sections: u64,
-    pub instances: u64,
+pub(super) struct Places {
+    pub(super) sections: u64,
+    pub(super) instances: u64,
 }
 
 impl Places {
-    /// As many sections and instances as an arrangement holds.
-    pub const MOST: Self = Self::quartered(Limit::Instances.most() as u64);
-
     /// `instances` instances, and a section for every four of them.
-    pub const fn quartered(instances: u64) -> Self {
+    pub(super) const fn quartered(instances: u64) -> Self {
         Self {
             sections: instances / 4,
             instances,
@@ -63,27 +40,26 @@ impl Places {
     }
 
     /// How many places there are, sections and instances alike.
-    pub const fn count(self) -> u64 {
+    pub(super) const fn count(self) -> u64 {
         self.sections + self.instances
     }
 }
 
 /// Each place stands a rhythm of its own in for another of its own: two rhythms for
 /// each place.
-pub fn stand_in_each(places: Places) -> Project {
+pub(super) fn stand_in_each(places: Places) -> Shape {
     Shape {
         nodes: (1..=2 * places.count()).map(|id| rhythm(id, 1)).collect(),
         places,
         settings: Box::new(|place| standing([(1 + 2 * place, 2 + 2 * place)])),
         ..Shape::default()
     }
-    .project()
 }
 
 /// `chains` chains of a phrase transposed again and again, each as deep as a node may be
 /// below what reads it. Each place stands in for the roots of `each` chains of the first
 /// half with the roots of as many of the second, different ones in turn.
-pub fn deep_chains_stood_in(places: Places, chains: u64, each: u64) -> Project {
+pub(super) fn deep_chains_stood_in(places: Places, chains: u64, each: u64) -> Shape {
     let half = chains / 2;
     let link = |index: u64| {
         let (chain, link, id) = (index / DEEP, index % DEEP, 1 + index);
@@ -102,21 +78,19 @@ pub fn deep_chains_stood_in(places: Places, chains: u64, each: u64) -> Project {
         }),
         ..Shape::default()
     }
-    .project()
 }
 
 /// `each` rhythms, read sixteen at a time by as many stacks, and sixteen rhythms more;
 /// each place stands one of the sixteen in for every one of the first, a different
 /// one for each in turn and otherwise in each place, so that no two of any sixteen places
 /// in a row read alike.
-pub fn many_stood_in(places: Places, each: u64) -> Project {
+pub(super) fn many_stood_in(places: Places, each: u64) -> Shape {
     const OTHERS: u64 = 16;
-    let inputs = MAX_COMBINE_INPUTS as u64;
     let made = |id: u64| match id {
         _ if id <= each + OTHERS => rhythm(id, 1 + id as usize % 4),
         _ => {
-            let first = |offset: u64| 1 + (id * inputs + offset) % each;
-            let sides: Vec<_> = (1..inputs).map(first).collect();
+            let first = |offset: u64| 1 + (id * INPUTS + offset) % each;
+            let sides: Vec<_> = (1..INPUTS).map(first).collect();
             applied(id, Transform::Stack, first(0), &sides)
         }
     };
@@ -128,13 +102,12 @@ pub fn many_stood_in(places: Places, each: u64) -> Project {
         }),
         ..Shape::default()
     }
-    .project()
 }
 
 /// `nodes` nodes: seventeen rhythms, each as long as its identity, and the rest each
 /// reversing the first, which each place stands in for with one of the other sixteen in
 /// turn.
-pub fn one_stood_in_everywhere(nodes: u64, places: Places) -> Project {
+pub(super) fn one_stood_in_everywhere(nodes: u64, places: Places) -> Shape {
     const OTHERS: u64 = 16;
     let made = |id: u64| match id {
         1..=OTHERS => rhythm(id, id as usize),
@@ -147,96 +120,141 @@ pub fn one_stood_in_everywhere(nodes: u64, places: Places) -> Project {
         settings: Box::new(|place| standing([(1, 2 + place % OTHERS)])),
         ..Shape::default()
     }
-    .project()
 }
 
-/// `nodes` nodes, all but the first transposing it, and each place holding the
-/// transposition of `each` of them, different ones in turn.
-pub fn pins_on_nodes(nodes: u64, places: Places, each: u64) -> Project {
-    let transposed = nodes - 1;
+/// Every place stands two curves in, each for one of `alternatives` others of the same
+/// length, so that up to the square of `alternatives` places read otherwise than each
+/// other; `readers` curves join sixteen of the two end to end, and a modulation moves
+/// a rhythm by the first of them, so that every place is followed for a modulation too.
+pub(super) fn alike(places: Places, readers: u64, alternatives: u64) -> Shape {
+    let first = 3 + alternatives;
+    let next = first + readers;
+    let made = |id: u64| match id {
+        _ if id < first => curve(id, 16),
+        _ if id < next => {
+            let reader = id - first;
+            let sides: Vec<u64> = (1..INPUTS).map(|k| 1 + (reader + k) % 2).collect();
+            applied(id, Transform::Concat, 1 + reader % 2, &sides)
+        }
+        _ if id == next => rhythm(id, 4),
+        _ => applied(id, Transform::Shift { steps: 0 }, next, &[]),
+    };
+    Shape {
+        nodes: (1..=next + 1).map(made).collect(),
+        places,
+        settings: Box::new(move |place| {
+            let (one, two) = (place % alternatives, place / alternatives % alternatives);
+            standing([(1, 3 + one), (2, 3 + two)])
+        }),
+        modulations: vec![moving(next + 1, first)],
+        ..Shape::default()
+    }
+}
+
+/// One curve that `readers` joins of sixteen read, which each place stands in for with a
+/// curve of a length of its own: every place reads every join otherwise than every
+/// other place does.
+pub(super) fn every_place_otherwise(places: Places, readers: u64) -> Shape {
+    let first = 2 + places.count();
+    let made = |id: u64| match id {
+        1 => curve(id, 16),
+        _ if id < first => curve(id, 15 + id as u32),
+        _ => applied(id, Transform::Concat, 1, &[1; INPUTS as usize - 1]),
+    };
+    Shape {
+        nodes: (1..first + readers).map(made).collect(),
+        places,
+        settings: Box::new(|place| standing([(1, 2 + place)])),
+        ..Shape::default()
+    }
+}
+
+/// One phrase that `readers` transpositions read, which each place stands in for with a
+/// phrase of a length of its own.
+pub(super) fn shared_root(places: Places, readers: u64) -> Shape {
+    let first = 2 + places.count();
     let made = |id: u64| match id {
         1 => phrase(id, 16),
-        _ => applied(id, Transform::Transpose { semitones: 0 }, 1, &[]),
+        _ if id < first => phrase(id, 15 + id as u32),
+        _ => applied(id, Transform::Transpose { semitones: 1 }, 1, &[]),
     };
     Shape {
-        nodes: (1..=nodes).map(made).collect(),
+        nodes: (1..first + readers).map(made).collect(),
         places,
-        settings: Box::new(move |place| {
-            pinning((0..each).map(|held| Address::Node {
-                node: node_id(2 + (place * each + held) % transposed),
-                param: NodeParam::Transpose,
-            }))
-        }),
+        settings: Box::new(|place| standing([(1, 2 + place)])),
         ..Shape::default()
     }
-    .project()
 }
 
-/// `items` items, a step each, playing one phrase, written on the last instance's sheet
-/// so that none is found before all the rest; each place holds the transposition of
-/// `each` of them, different ones in turn.
-pub fn pins_on_items(items: u64, places: Places, each: u64) -> Project {
-    let item = |index: u64| {
-        let played = What::Play(Play::of(node_id(1)));
-        let id = ItemId::new(1 + index).expect("items are numbered from one");
-        Item::new(id, LANE, index as i32, 1, played).expect("an item of a step")
-    };
-    Shape {
-        nodes: vec![phrase(1, 16)],
-        places,
-        settings: Box::new(move |place| {
-            pinning((0..each).map(|held| {
-                let item = ItemId::new(1 + (place * each + held) % items);
-                let item = item.expect("items are numbered from one");
-                let param = VoiceParam::Transpose;
-                Address::Arrangement(ContextParam::Item { item, param })
-            }))
-        }),
-        items: (0..items).map(item).collect(),
-        on_last: true,
-        ..Shape::default()
-    }
-    .project()
-}
-
-/// Layers of a phrase `wide` nodes wide, as deep as a node may be below what reads it,
-/// each node stacking eight of the layer below, and `items` items a step each on the
-/// song's sheet, each playing one of the top layer. One section is placed `instances`
-/// times.
-pub fn layers_deep(wide: u64, items: u64, instances: u64) -> Project {
-    const SIDES: u64 = 8;
-    let made = |index: u64| {
-        let (layer, place, id) = (index / wide, index % wide, 1 + index);
-        let below = |offset: u64| 1 + (layer - 1) * wide + (place + offset) % wide;
-        match layer {
-            0 => phrase(id, 16),
-            _ => {
-                let sides: Vec<_> = (1..=SIDES).map(below).collect();
-                applied(id, Transform::Stack, below(0), &sides)
+/// A song as one is written: `sections` sections, each placed four times, and a phrase,
+/// a bass line and a drum pattern, each read through a chain of four stages by an item
+/// of its own; each section stands a variation of its own in for the phrase and the bass
+/// line, and every second instance one of its own for the drums.
+pub(super) fn written(sections: u64) -> Shape {
+    const STAGES: u64 = 4;
+    let lines = 3;
+    let base = move |line: u64| 1 + line * (STAGES + 1);
+    let variations = 1 + lines * (STAGES + 1);
+    let variation = move |place: u64, line: u64| variations + place * lines + line;
+    let instances = 4 * sections;
+    let made = |id: u64| match id {
+        _ if id < variations => {
+            let line = (id - 1) / (STAGES + 1);
+            match (id - 1) % (STAGES + 1) {
+                0 => phrase(id, 16 << line),
+                _ => applied(id, Transform::Transpose { semitones: 1 }, id - 1, &[]),
             }
         }
+        _ => {
+            let line = (id - variations) % lines;
+            phrase(
+                id,
+                (16 << line) + 16 * ((id - variations) / lines % 3) as u32,
+            )
+        }
     };
-    let top = 1 + (DEEP - 1) * wide;
-    let item = |index: u64| {
-        let played = What::Play(Play::of(node_id(top + index % wide)));
-        let id = ItemId::new(1 + index).expect("items are numbered from one");
-        Item::new(id, LANE, index as i32, 1, played).expect("an item of a step")
-    };
+    let places = sections + instances;
     Shape {
-        nodes: (0..DEEP * wide).map(made).collect(),
+        nodes: (1..variations + places * lines).map(made).collect(),
         places: Places {
-            sections: 1,
+            sections,
             instances,
         },
-        items: (0..items).map(item).collect(),
+        settings: Box::new(move |place| match place < sections {
+            true => standing((0..2).map(|line| (base(line), variation(place, line)))),
+            false if place % 2 == 0 => standing([(base(2), variation(place, 2))]),
+            false => Settings::default(),
+        }),
+        items: (0..lines)
+            .map(|line| item(line, base(line) + STAGES))
+            .collect(),
         ..Shape::default()
     }
-    .project()
+}
+
+/// A rhythm that `readers` stacks read, which every place but the last stands in for
+/// with a reversal of a second rhythm; the last stands a third in for the second.
+pub(super) fn alike_over_what_is_stood_in(places: Places, readers: u64) -> Shape {
+    let made = |id: u64| match id {
+        3 => applied(id, Transform::Reverse, 2, &[]),
+        _ if id <= 4 => rhythm(id, 1),
+        _ => applied(id, Transform::Stack, 1, &[1]),
+    };
+    let last = places.count() - 1;
+    Shape {
+        nodes: (1..=4 + readers).map(made).collect(),
+        places,
+        settings: Box::new(move |place| match place == last {
+            true => standing([(2, 4)]),
+            false => standing([(1, 3)]),
+        }),
+        ..Shape::default()
+    }
 }
 
 /// What a modulation moves in a song of [`StoodIn`]'s shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Moved {
+pub(super) enum Moved {
     /// Nothing: the song has no modulation.
     Nothing,
     /// A shift of a curve, by another curve: nothing a place stands in for is read on the
@@ -258,36 +276,17 @@ pub enum Moved {
 /// stood in for and every node of the chains is a curve, and each reader joins its
 /// inputs end to end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StoodIn {
-    pub places: Places,
-    pub links: u64,
-    pub readers: u64,
-    pub inputs: u64,
-    pub own: bool,
-    pub instances_too: bool,
-    pub moved: Moved,
+pub(super) struct StoodIn {
+    pub(super) places: Places,
+    pub(super) links: u64,
+    pub(super) readers: u64,
+    pub(super) inputs: u64,
+    pub(super) own: bool,
+    pub(super) instances_too: bool,
+    pub(super) moved: Moved,
 }
 
 impl StoodIn {
-    /// As many places as an arrangement holds, each standing in for the one node through
-    /// one chain as long as a chain of stand-ins may be, and as many stacks as there is
-    /// room for each reading it with as many inputs as a stack takes.
-    pub fn chain(moved: Moved) -> Self {
-        let held = Self {
-            places: Places::MOST,
-            links: MAX_DEPTH as u64,
-            readers: 0,
-            inputs: MAX_COMBINE_INPUTS as u64,
-            own: false,
-            instances_too: true,
-            moved,
-        };
-        Self {
-            readers: MOST_NODES - held.others(),
-            ..held
-        }
-    }
-
     /// The places that hold a chain: every section, and every instance too when they
     /// hold their own.
     fn holding(self) -> u64 {
@@ -316,18 +315,7 @@ impl StoodIn {
         }
     }
 
-    /// The nodes of the song besides its readers.
-    fn others(self) -> u64 {
-        let moved = match self.moved {
-            Moved::Nothing => 0,
-            Moved::Apart => 3,
-            Moved::Through => 2,
-        };
-        1 + self.chained() + moved
-    }
-
-    /// The song.
-    pub fn project(self) -> Project {
+    pub(super) fn shape(self) -> Shape {
         let through = self.moved == Moved::Through;
         let read = 1;
         let chained = |at: u64| 2 + at;
@@ -338,23 +326,14 @@ impl StoodIn {
         };
         let mut nodes: Vec<Node> = (read..first_reader).map(made).collect();
         let sides = vec![read; self.inputs as usize - 1];
-        let combine = || match through {
+        let combine = match through {
             true => Transform::Concat,
             false => Transform::Stack,
         };
         let readers = first_reader..first_reader + self.readers;
-        nodes.extend(readers.map(|id| applied(id, combine(), read, &sides)));
+        nodes.extend(readers.map(|id| applied(id, combine.clone(), read, &sides)));
         let next = first_reader + self.readers;
         let shift = Transform::Shift { steps: 0 };
-        let moving = |shifted: u64, by: u64| Modulation {
-            id: id!(ModulationId(1)),
-            name: name!("Move"),
-            target: Target::Param(Address::Node {
-                node: node_id(shifted),
-                param: NodeParam::ShiftSteps,
-            }),
-            node: node_id(by),
-        };
         let modulations = match self.moved {
             Moved::Nothing => Vec::new(),
             Moved::Apart => {
@@ -387,7 +366,6 @@ impl StoodIn {
             modulations,
             ..Shape::default()
         }
-        .project()
     }
 }
 
@@ -395,7 +373,7 @@ impl StoodIn {
 /// among them all. Its one lane plays `items` on the song's own sheet, which is as long as
 /// they are, or on the last instance's when `on_last` is said; and `modulations` move
 /// what they name.
-struct Shape {
+pub(super) struct Shape {
     nodes: Vec<Node>,
     places: Places,
     settings: Box<dyn Fn(u64) -> Settings>,
@@ -421,7 +399,14 @@ impl Default for Shape {
 }
 
 impl Shape {
-    fn project(self) -> Project {
+    /// The song, whole or refused, with the work checking it counted.
+    pub(super) fn counted(self) -> (Result<Project, Refused>, Tally) {
+        let mut tally = Tally::default();
+        (self.parts().checked(&mut tally), tally)
+    }
+
+    /// The parts of the song side by side, not yet checked.
+    fn parts(self) -> Project {
         let Self {
             nodes,
             places,
@@ -437,23 +422,23 @@ impl Shape {
         let section = |index: u64| Section {
             settings: settings(index),
             ..Section::new(
-                SectionId::new(1 + index).expect("sections are numbered from one"),
-                SectionName::new(&format!("S{index}")).expect("a section's name"),
+                SectionId::new(1 + index).unwrap(),
+                SectionName::new(&format!("S{index}")).unwrap(),
                 16,
             )
         };
         let instance = |index: u64| Instance {
             settings: settings(sections + index),
             ..Instance::new(
-                InstanceId::new(1 + index).expect("instances are numbered from one"),
-                SectionId::new(1 + index % sections).expect("sections are numbered from one"),
+                InstanceId::new(1 + index).unwrap(),
+                SectionId::new(1 + index % sections).unwrap(),
                 16 * index as u32,
             )
         };
         let mut placed: Vec<_> = (0..instances).map(instance).collect();
         let ends = items.iter().map(|item| item.end().max(0) as usize);
         let steps = ends.max().unwrap_or(0);
-        let items = Sheet::new(items).expect("items one after another");
+        let items = Sheet::new(items).unwrap();
         let (song_sheet, steps) = match placed.last_mut() {
             Some(last) if on_last => {
                 last.sheet = items;
@@ -462,42 +447,38 @@ impl Shape {
             _ => (items, steps),
         };
         let bars = (instances as usize).max(steps.div_ceil(16)).max(1);
-        let lane = Lane::new(LANE, name!("Lane"), RACK);
+        let lane = Lane::new(LANE, LaneName::new("Lane").unwrap(), RACK);
         let sections = (0..sections).map(section).collect();
         let arrangement = Arrangement::new(vec![lane], song_sheet, sections, placed);
         let mut mixer = Mixer::default();
         let synth = Rack::playing(RACK, name!("Synth"), Instrument::default_synth());
-        mixer
-            .apply(mixer::Edit::AddRack(synth))
-            .expect("one rack in a mixer");
+        mixer.apply(mixer::Edit::AddRack(synth)).unwrap();
         let mut modulated = Modulations::default();
         for modulation in modulations {
-            let added = modulated.apply(modulation::Edit::Add(modulation));
-            added.expect("a modulation of a node there is");
+            modulated.apply(modulation::Edit::Add(modulation)).unwrap();
         }
         let song = Song {
-            bars: BarCount::new(bars).expect("as many bars as a song holds"),
+            bars: BarCount::new(bars).unwrap(),
             ..Song::titled(name!("Shape"))
         };
-        Project::new(
+        Project {
             song,
-            Nodes::new(nodes).expect("nodes that make a graph"),
+            nodes: Nodes::new(nodes).unwrap(),
             mixer,
-            arrangement.expect("an arrangement of these places"),
-            modulated,
-            Macros::default(),
-        )
-        .expect("a song of its shape")
+            arrangement: arrangement.unwrap(),
+            modulations: modulated,
+            macros: Macros::default(),
+        }
     }
 }
 
 fn node_id(id: u64) -> NodeId {
-    NodeId::new(id).expect("nodes are numbered from one")
+    NodeId::new(id).unwrap()
 }
 
 fn node(id: u64, body: Body) -> Node {
-    let name = NodeName::new(&format!("N{id}")).expect("a node's name");
-    Node::new(node_id(id), Some(name), body).expect("a node of its body")
+    let name = NodeName::new(&format!("N{id}")).unwrap();
+    Node::new(node_id(id), Some(name), body).unwrap()
 }
 
 fn rhythm(id: u64, length: usize) -> Node {
@@ -546,25 +527,31 @@ fn applied(id: u64, transform: Transform, main: u64, sides: &[u64]) -> Node {
     )
 }
 
-/// Settings standing the second node of each pair in for the first.
-fn standing(pairs: impl IntoIterator<Item = (u64, u64)>) -> Settings {
-    let pair = |(node, stand_in)| StandIn::new(node_id(node), node_id(stand_in));
-    let pairs = pairs.into_iter().map(pair);
-    Settings {
-        stand_ins: pairs
-            .map(|pair| pair.expect("a node stood in for by another"))
-            .collect(),
-        ..Settings::default()
+/// An item a step long at its own step, playing a node.
+fn item(index: u64, node: u64) -> Item {
+    let played = What::Play(Play::of(node_id(node)));
+    let id = ItemId::new(1 + index).unwrap();
+    Item::new(id, LANE, index as i32, 1, played).unwrap()
+}
+
+/// A modulation shifting one node by the curve of another.
+fn moving(shifted: u64, by: u64) -> Modulation {
+    Modulation {
+        id: id!(ModulationId(1)),
+        name: name!("Move"),
+        target: Target::Param(Address::Node {
+            node: node_id(shifted),
+            param: NodeParam::ShiftSteps,
+        }),
+        node: node_id(by),
     }
 }
 
-/// Settings holding each of these parameters at no transposition.
-fn pinning(addresses: impl IntoIterator<Item = Address>) -> Settings {
+/// Settings standing the second node of each pair in for the first.
+fn standing(pairs: impl IntoIterator<Item = (u64, u64)>) -> Settings {
+    let pair = |(node, stand_in)| StandIn::new(node_id(node), node_id(stand_in)).unwrap();
     Settings {
-        pins: addresses
-            .into_iter()
-            .map(|address| (address, 0.0))
-            .collect(),
+        stand_ins: pairs.into_iter().map(pair).collect(),
         ..Settings::default()
     }
 }

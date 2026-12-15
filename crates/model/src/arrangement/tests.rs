@@ -304,6 +304,20 @@ fn the_songs_own_sheet_holds_only_what_says_something_there() {
 }
 
 #[test]
+fn arrangements_that_place_their_sections_otherwise_are_not_alike() {
+    let placed = |starts: &[u32]| {
+        let instances = starts.iter().enumerate().map(|(index, start)| {
+            Instance::new(InstanceId::new(1 + index as u64).unwrap(), VERSE, *start)
+        });
+        let sections = vec![section(VERSE, "Verse", 16)];
+        Arrangement::new(Vec::new(), Sheet::default(), sections, instances.collect()).unwrap()
+    };
+    assert_eq!(placed(&[0, 16]), placed(&[0, 16]));
+    assert_ne!(placed(&[0, 16]), placed(&[0, 32]));
+    assert_ne!(placed(&[0, 16]), placed(&[0]));
+}
+
+#[test]
 fn instances_lie_on_the_song_without_overlapping() {
     let third = id!(InstanceId(3));
     let placed = |start| refused([Edit::AddInstance(Instance::new(third, VERSE, start))]);

@@ -150,7 +150,6 @@ dependencies = [
  "cadence-music",
  "cadence-notation",
  "cadence-sound",
- "cadence-testkit",
  "serde",
  "serde_json",
 ]
