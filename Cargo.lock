@@ -147,6 +147,7 @@ dependencies = [
  "cadence-dsp",
  "cadence-notation",
  "cadence-sound",
+ "cadence-testkit",
  "symphonia",
  "wavicle",
 ]
@@ -155,7 +156,9 @@ dependencies = [
 name = "cadence-audio-io"
 version = "0.3.1"
 dependencies = [
+ "cadence-dsp",
  "cadence-playback",
+ "cadence-testkit",
  "cpal",
  "rtrb",
 ]

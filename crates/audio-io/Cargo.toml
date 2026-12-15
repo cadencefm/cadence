@@ -7,9 +7,13 @@ license.workspace = true
 description = "Audio and MIDI devices for Cadence"
 
 [dependencies]
+cadence-dsp.workspace = true
 cadence-playback.workspace = true
 cpal.workspace = true
 rtrb.workspace = true
+
+[dev-dependencies]
+cadence-testkit.workspace = true
 
 [lints]
 workspace = true

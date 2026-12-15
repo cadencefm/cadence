@@ -12,6 +12,7 @@ cadence-notation.workspace = true
 cadence-sound.workspace = true
 
 [dev-dependencies]
+cadence-testkit.workspace = true
 wavicle = { workspace = true, features = ["encode"] }
 
 [lints]

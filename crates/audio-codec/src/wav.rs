@@ -2,7 +2,7 @@
 
 use crate::pcm::{self, Audio};
 use crate::{riff, stated};
-use cadence_dsp::finite::sanitize_clamp;
+use cadence_dsp::level::{quantize_pcm, PcmBits};
 use cadence_dsp::sampler_voice::SampleFrames;
 use cadence_sound::sample::{SampleMetadata, Undecoded};
 use std::ops::RangeInclusive;
@@ -76,7 +76,7 @@ pub struct Restated {
 /// however far and with no end, stops there. This is where level is held as sound leaves
 /// for a file.
 pub(crate) fn quantize_pcm_i16(sample: f32) -> i16 {
-    (sanitize_clamp(sample, -1.0, 1.0, 0.0) * f32::from(i16::MAX)).round() as i16
+    quantize_pcm(sample, PcmBits::B16) as i16
 }
 
 /// The bytes of a WAV of some audio, 16 bits to a sample, stating this of it. A loop or
@@ -420,6 +420,31 @@ mod tests {
                 "{gain}: {left:?}"
             );
             assert_eq!(&left[..5], [full, -full, full, -full, 0.0], "{gain}");
+        }
+    }
+
+    #[test]
+    fn wav_encode_matches_the_exhaustive_16_bit_level_table() {
+        let table = cadence_testkit::pcm_i16_levels();
+        let levels: Box<[f32]> = table.iter().map(|&(level, _)| level).collect();
+        let audio = SampleFrames::new(48_000, levels, None).unwrap();
+        let wave = encode(&audio, &SampleMetadata::default()).unwrap();
+        let data = riff::wave(&wave)
+            .unwrap()
+            .find(|chunk| chunk.id == *b"data")
+            .unwrap()
+            .body;
+        let (chunks, remainder) = data.as_chunks::<WRITTEN_SAMPLE_BYTES>();
+        assert!(remainder.is_empty());
+        assert_eq!(chunks.len(), table.len());
+        for (index, (&bytes, &(level, expected))) in chunks.iter().zip(&table).enumerate() {
+            let got = i16::from_le_bytes(bytes);
+            assert_eq!(
+                got,
+                expected,
+                "index {index} level={level:?} (0x{:08x})",
+                level.to_bits()
+            );
         }
     }
 }

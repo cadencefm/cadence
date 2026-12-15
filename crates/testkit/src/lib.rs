@@ -94,3 +94,89 @@ pub fn bar_of(instrument: Instrument) -> Project {
     let song = Project::titled(name!("One bar")).edited(edits);
     song.expect("one bar of one lane is a song")
 }
+
+/// Independent exact rational quantization of `level` to signed 16-bit PCM
+/// (`sanitize_clamp(level, -1, 1, 0) * 32_767`, rounded half away from zero).
+fn exact_pcm_i16(level: f32) -> i16 {
+    if level.is_nan() {
+        return 0;
+    }
+    const FULL: i128 = 32_767;
+    if level >= 1.0 {
+        return FULL as i16;
+    }
+    if level <= -1.0 {
+        return -FULL as i16;
+    }
+    let raw = level.to_bits();
+    let neg = (raw >> 31) != 0;
+    let exp = (raw >> 23) & 0xFF;
+    let frac = raw & 0x7F_FFFF;
+    if exp == 0 && frac == 0 {
+        return 0;
+    }
+    let (mant, shift): (u128, u32) = if exp == 0 {
+        (u128::from(frac), 149)
+    } else {
+        (u128::from((1_u32 << 23) | frac), 150 - exp)
+    };
+    if shift >= 127 {
+        return 0;
+    }
+    let num = mant * (FULL as u128);
+    let half = 1_u128 << (shift - 1);
+    let mag = ((num + half) >> shift) as i16;
+    if neg {
+        -mag
+    } else {
+        mag
+    }
+}
+
+/// Exhaustive 16-bit PCM quantization table shared by WAV encoding and device output
+/// tests: every one of the 65,534 rounding boundaries between `-32_767` and `32_767`
+/// bracketed on both sides (`next_down`, boundary, `next_up`), plus non-finite, out of
+/// range, half-way, zero, and subnormal levels, paired with their exact `i16` values.
+pub fn pcm_i16_levels() -> Vec<(f32, i16)> {
+    const FULL: i32 = 32_767;
+    let specials = [
+        0.0_f32,
+        -0.0,
+        1.0,
+        -1.0,
+        1.0_f32.next_down(),
+        (-1.0_f32).next_up(),
+        1.0_f32.next_up(),
+        (-1.0_f32).next_down(),
+        0.5,
+        -0.5,
+        0.5_f32.next_down(),
+        0.5_f32.next_up(),
+        (-0.5_f32).next_down(),
+        (-0.5_f32).next_up(),
+        1.525_925_5e-5,
+        -1.525_925_5e-5,
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        f32::from_bits(1),
+        -f32::from_bits(1),
+        2.5,
+        -3.0,
+        f32::MAX,
+        -f32::MAX,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ];
+    let mut table = Vec::with_capacity((2 * FULL as usize) * 3 + specials.len());
+    for level in specials {
+        table.push((level, exact_pcm_i16(level)));
+    }
+    for step in -FULL..FULL {
+        let boundary = ((2 * step + 1) as f64 / (2.0 * f64::from(FULL))) as f32;
+        for level in [boundary.next_down(), boundary, boundary.next_up()] {
+            table.push((level, exact_pcm_i16(level)));
+        }
+    }
+    table
+}

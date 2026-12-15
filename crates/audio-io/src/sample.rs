@@ -1,113 +1,92 @@
 //! Sound as a device takes it: the one place a level is brought into range on its way to
-//! a device.
+//! a device, using the one quantization rule in [`cadence_dsp::level::quantize_pcm`].
 
+use cadence_dsp::finite::sanitize_clamp;
+use cadence_dsp::level::{quantize_pcm, PcmBits};
 use cpal::{SizedSample, I24, U24};
 use std::num::NonZeroUsize;
 
-/// A level held to full scale: what is past it, however far and with no end, stops at
-/// it, and what is not a number is silence.
-fn held(level: f32) -> f32 {
-    // Every number passes one of the two comparisons; what passes neither is not one.
-    if level >= -1.0 {
-        level.min(1.0)
-    } else if level < -1.0 {
-        -1.0
-    } else {
-        0.0
-    }
-}
-
-/// The largest a whole number of `bits` holds of either sign, which is full scale, so the
-/// two signs reach as far.
-const fn full_scale(bits: u32) -> i64 {
-    (1 << (bits - 1)) - 1
-}
-
-/// Where a whole number of `bits` with no sign has its silence.
-const fn silence(bits: u32) -> i64 {
-    1 << (bits - 1)
-}
-
-/// A level held to full scale as a whole number whose full scale is `full`.
-fn whole(level: f32, full: i64) -> i64 {
-    (f64::from(level) * full as f64).round() as i64
+/// Where an unsigned whole number of `bits` has its silence: `2^(bits - 1)`.
+const fn midpoint(bits: u32) -> i64 {
+    1_i64 << (bits - 1)
 }
 
 /// A sample as a device takes it.
 pub(crate) trait DeviceSample: SizedSample + Send + 'static {
-    /// A level already held to full scale, as this kind of sample holds it.
+    /// Brings `level` into full scale (non-numbers as silence) and encodes it for the
+    /// device.
     fn of(level: f32) -> Self;
 }
 
 impl DeviceSample for f32 {
     fn of(level: f32) -> Self {
-        level
+        sanitize_clamp(level, -1.0, 1.0, 0.0)
     }
 }
 
 impl DeviceSample for i32 {
     fn of(level: f32) -> Self {
-        whole(level, const { full_scale(32) }) as i32
+        quantize_pcm(level, PcmBits::B32)
     }
 }
 
 impl DeviceSample for I24 {
     fn of(level: f32) -> Self {
-        // A held level is within the 24 bits.
-        I24::new_unchecked(whole(level, const { full_scale(24) }) as i32)
+        // `quantize_pcm` at 24 bits is within `-8_388_607..=8_388_607`.
+        I24::new_unchecked(quantize_pcm(level, PcmBits::B24))
     }
 }
 
 impl DeviceSample for i16 {
     fn of(level: f32) -> Self {
-        whole(level, const { full_scale(16) }) as i16
+        quantize_pcm(level, PcmBits::B16) as i16
     }
 }
 
 impl DeviceSample for i8 {
     fn of(level: f32) -> Self {
-        whole(level, const { full_scale(8) }) as i8
+        quantize_pcm(level, PcmBits::B8) as i8
     }
 }
 
 impl DeviceSample for u32 {
     fn of(level: f32) -> Self {
-        (whole(level, const { full_scale(32) }) + const { silence(32) }) as u32
+        (i64::from(quantize_pcm(level, PcmBits::B32)) + const { midpoint(32) }) as u32
     }
 }
 
 impl DeviceSample for U24 {
     fn of(level: f32) -> Self {
-        // A held level is within the 24 bits.
-        U24::new_unchecked((whole(level, const { full_scale(24) }) + const { silence(24) }) as i32)
+        // `quantize_pcm` at 24 bits plus `2^23` is within `1..=16_777_215`.
+        U24::new_unchecked(quantize_pcm(level, PcmBits::B24) + const { midpoint(24) as i32 })
     }
 }
 
 impl DeviceSample for u16 {
     fn of(level: f32) -> Self {
-        (whole(level, const { full_scale(16) }) + const { silence(16) }) as u16
+        (i32::from(quantize_pcm(level, PcmBits::B16) as i16) + const { midpoint(16) as i32 }) as u16
     }
 }
 
 impl DeviceSample for u8 {
     fn of(level: f32) -> Self {
-        (whole(level, const { full_scale(8) }) + const { silence(8) }) as u8
+        (quantize_pcm(level, PcmBits::B8) + const { midpoint(8) as i32 }) as u8
     }
 }
 
 /// Writes stereo frames into a device's buffer of `channels` channels to a frame, one of
 /// `frames` for each frame the buffer holds whole, each level held to full scale here and
-/// nowhere else. A device of one channel is given the two at half each; one of more is
-/// given them on its first two and silence on the rest. What is left of the buffer past
-/// its last whole frame is silence.
+/// nowhere else. A device of one channel is given the two at half each, folded before
+/// clamping; one of more is given them on its first two and silence on the rest. What is
+/// left of the buffer past its last whole frame is silence.
 pub(crate) fn deliver<S: DeviceSample>(frames: &[[f32; 2]], out: &mut [S], channels: NonZeroUsize) {
     let mut device = out.chunks_exact_mut(channels.get());
     for (frame, &[left, right]) in (&mut device).zip(frames) {
         if let [only] = frame {
-            *only = S::of(held(0.5 * left + 0.5 * right));
+            *only = S::of(0.5 * left + 0.5 * right);
         } else if let [first, second, rest @ ..] = frame {
-            *first = S::of(held(left));
-            *second = S::of(held(right));
+            *first = S::of(left);
+            *second = S::of(right);
             rest.fill(S::EQUILIBRIUM);
         }
     }
@@ -151,10 +130,20 @@ mod tests {
     }
 
     #[test]
-    fn a_device_of_one_channel_hears_the_two_at_half_each_held_once_summed() {
-        let frames = [[0.5, 0.25], [1.0, 1.0], [2.0, 2.0], [-1.0, 1.0]];
+    fn a_device_of_one_channel_hears_the_two_at_half_each_folded_then_held() {
+        // `[2.0, -1.0]` folds to `0.5 * 2.0 + 0.5 * (-1.0) = 0.5`; holding before summing
+        // would give `0.0`.
+        let frames = [
+            [0.5, 0.25],
+            [1.0, 1.0],
+            [2.0, 2.0],
+            [-1.0, 1.0],
+            [2.0, -1.0],
+        ];
         let out: Vec<f32> = delivered(&frames, 1);
-        assert_eq!(out, [0.375, 1.0, 1.0, 0.0]);
+        assert_eq!(out, [0.375, 1.0, 1.0, 0.0, 0.5]);
+        let out: Vec<i16> = delivered(&[[2.0, -1.0]], 1);
+        assert_eq!(out, [16_384]);
     }
 
     #[test]
@@ -177,6 +166,30 @@ mod tests {
         let out: Vec<U24> = delivered(&frames, 2);
         let out: Vec<i32> = out.into_iter().map(U24::inner).collect();
         assert_eq!(out, [16_777_215, 1, 12_582_912, 8_388_608]);
+    }
+
+    #[test]
+    fn stream_delivery_matches_the_exhaustive_16_bit_level_table() {
+        let table = cadence_testkit::pcm_i16_levels();
+        let frames: Vec<[f32; 2]> = table.iter().map(|&(level, _)| [level, level]).collect();
+        let signed: Vec<i16> = delivered(&frames, 2);
+        let unsigned: Vec<u16> = delivered(&frames, 2);
+        for (index, &(level, expected)) in table.iter().enumerate() {
+            assert_eq!(
+                signed[2 * index],
+                expected,
+                "signed index {index} level={level:?} (0x{:08x})",
+                level.to_bits()
+            );
+            assert_eq!(signed[2 * index + 1], expected);
+            let expected_u16 = (i32::from(expected) + 32_768) as u16;
+            assert_eq!(
+                unsigned[2 * index],
+                expected_u16,
+                "unsigned index {index} level={level:?} (0x{:08x})",
+                level.to_bits()
+            );
+        }
     }
 
     #[test]
