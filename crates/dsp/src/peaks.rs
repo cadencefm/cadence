@@ -105,7 +105,8 @@ impl LivePeakRecorder {
 }
 
 /// Compute `(min, max)` mono-summed peak bins and per-bin RMS envelopes over `[start_frame, end_frame)`
-/// for zoomed waveform rendering at any zoom level.
+/// for zoomed waveform rendering at any zoom level. Both are as loud as the sample is,
+/// over full scale too.
 pub fn compute_waveform_peaks_and_rms_window(
     left: &[f32],
     right: Option<&[f32]>,
@@ -138,7 +139,7 @@ pub fn compute_waveform_peaks_and_rms_window(
         }
         peaks.push((lo, hi));
         let mean_sq = sum_sq / (e - s).max(1) as f64;
-        rms.push((mean_sq.sqrt() as f32).clamp(0.0, 1.0));
+        rms.push(mean_sq.sqrt() as f32);
     }
     (peaks, rms)
 }
@@ -195,6 +196,14 @@ mod tests {
         assert!(peaks.len() >= 16);
         assert!(peaks.iter().any(|&(_, hi)| (hi - 0.95).abs() < 1e-4));
         assert!(peaks.iter().any(|&(lo, _)| (lo + 0.88).abs() < 1e-4));
+    }
+
+    #[test]
+    fn a_sample_over_full_scale_is_drawn_as_loud_as_it_is() {
+        let loud = [2.0_f32, -2.0, 2.0, -2.0];
+        let (peaks, rms) = compute_waveform_peaks_and_rms_window(&loud, None, 0, 4, 1);
+        assert_eq!(peaks, vec![(-2.0, 2.0)]);
+        assert_eq!(rms, vec![2.0]);
     }
 
     #[test]
