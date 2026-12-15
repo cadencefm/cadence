@@ -638,6 +638,43 @@ mod tests {
     }
 
     #[test]
+    fn an_arpeggio_plays_a_held_note_in_the_harmony_it_was_struck_in() {
+        use cadence_model::material::transform::ArpMode;
+        let harmony = curve(
+            ValueUnit::Degrees,
+            ValueMode::Hold,
+            4,
+            &[(0, 0.0), (2, 2.0)],
+        );
+        let held = (1, notes(4, &[(0, crate::fixture::held_for(1, 4.0))]));
+        let up = Transform::Arp {
+            mode: ArpMode::Up,
+            rate: 1,
+        };
+        let edits = [
+            item(1, Play::of(n(3)), 0, 4),
+            Edit::Song(cadence_model::song::Edit::Harmony(Some(n(2)))),
+        ];
+        let nodes = [held, (2, harmony), (3, stage(up.clone(), 1, &[]))];
+        let project = band(nodes).edited(edits).unwrap();
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        // Struck on the first step and held over the change of harmony at the third, it
+        // keeps sounding as it was struck.
+        let pitches: Vec<u8> = (0..4)
+            .map(|step| pitch(&heard(&mut walk, step)[0]))
+            .collect();
+        assert_eq!(pitches, [60, 60, 60, 60]);
+        // What the node held before the item's first step is none of the item's.
+        let late = (1, notes(4, &[(3, crate::fixture::held_for(1, 4.0))]));
+        let edits = [item(1, Play::of(n(3)), 4, 8)];
+        let project = band([late, (3, stage(up, 1, &[]))]).edited(edits).unwrap();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let sounding: Vec<usize> = (4..9).map(|step| heard(&mut walk, step).len()).collect();
+        assert_eq!(sounding, [0, 0, 0, 1, 1]);
+    }
+
+    #[test]
     fn a_chain_that_swings_itself_takes_no_feel() {
         let swung = (2, stage(Transform::Swing { amount: 0.0 }, 1, &[]));
         let project = band([rising(), swung])

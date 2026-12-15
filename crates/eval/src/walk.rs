@@ -450,7 +450,13 @@ impl<'a> Walk<'a> {
     /// The seat a step before. A node read for itself is read in the same place at
     /// every step.
     pub(crate) fn before(&mut self, seat: &Seat<'a>) -> Result<Option<Seat<'a>>, Unread> {
-        match seat.place.song_step.map(|step| step.checked_sub(1)) {
+        self.back(seat, 1)
+    }
+
+    /// The seat of the same reader so many song steps before: the same seat apart from
+    /// the song, and none before the song or before the reader's first step.
+    pub(crate) fn back(&mut self, seat: &Seat<'a>, steps: u64) -> Result<Option<Seat<'a>>, Unread> {
+        match seat.place.song_step.map(|step| step.checked_sub(steps)) {
             None => Ok(Some(*seat)),
             Some(None) => Ok(None),
             Some(Some(step)) => self.seat(seat.whose, step),

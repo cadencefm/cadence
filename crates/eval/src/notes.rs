@@ -397,13 +397,17 @@ impl<'a> Struck<'a> for Sounding<'a> {
             }
             Transform::Arp { mode, .. } => {
                 // A tone is held while its gate lasts, so every step a gate could reach
-                // back from is read for what is still sounding.
+                // back from is read for what is still sounding, each where it was struck.
                 let period = walk.resolved(main, &seat.place)?.period;
                 let longest = NoteGate::MAX.as_f32() as i64 + 1;
                 let reach = i64::try_from(period).map_or(longest, |period| period.min(longest));
                 let mut held: Vec<Held<'a>> = Vec::new();
                 for back in 0..reach {
-                    for note in input(walk, step - back, seat)? {
+                    // `back` counts up from nothing.
+                    let Some(there) = walk.back(seat, back.unsigned_abs())? else {
+                        break;
+                    };
+                    for note in input(walk, step - back, &there)? {
                         for &tone in note.tones.iter() {
                             let lasts = note.offset.get() + tone.gate.as_f32();
                             if back == 0 || lasts > back as f32 {
