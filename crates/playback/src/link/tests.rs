@@ -728,3 +728,11 @@ fn concurrent_overflow_never_leaves_held_keys_stuck_when_silenced_after_drain() 
         );
     }
 }
+
+#[test]
+fn every_data_byte_numbers_the_note_of_its_number() {
+    for byte in 0..=U7::MAX.get() {
+        let note = MidiNote::from(U7::new(byte).unwrap());
+        assert_eq!(note.get(), byte);
+    }
+}

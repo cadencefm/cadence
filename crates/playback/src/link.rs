@@ -127,6 +127,13 @@ impl U7 {
     }
 }
 
+impl From<U7> for MidiNote {
+    /// The note a data byte numbers: every byte names one.
+    fn from(byte: U7) -> Self {
+        MidiNote::nearest(i32::from(byte.get()))
+    }
+}
+
 /// One message from a controller, as it arrived.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControllerEvent {
