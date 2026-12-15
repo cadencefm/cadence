@@ -19,7 +19,7 @@ The editor is used while it plays and records. Editing during playback is the no
 
 ## The workspace
 
-The dependency graph is the architecture. A crate can name only what its manifest lists, so a rule about who may reach what is a line in a `Cargo.toml` and a broken rule does not compile. A manifest lists what its crate uses today; this table says what it may ever list.
+The dependency graph is the architecture. A crate can name only what its manifest lists, so a rule about who may reach what is a line in a `Cargo.toml` and a broken rule does not compile. A manifest lists what its crate uses today; this table says which of the workspace's crates its `[dependencies]` may ever list. A crate's tests have to make the values they hand over, so its `[dev-dependencies]` may also list a workspace crate that one of its `[dependencies]` lists among its own, and `cadence-testkit` unless the test kit depends on it. They may list no other workspace crate.
 
 | Crate | Holds | May depend on |
 |---|---|---|
@@ -44,7 +44,7 @@ The dependency graph is the architecture. A crate can name only what its manifes
 | `cadence-gpu` | A display list on a surface or in an image | `scene` |
 | `cadence-wire` | The control protocol | `workspace`, `session`, `view`, `model`, `playback` |
 | `cadence` | The program: command line, composition, the one driver, the window | everything it composes |
-| `cadence-testkit` | Fixtures shared by tests | dev-dependency only |
+| `cadence-testkit` | Fixtures shared by tests | `model` and what it depends on; listed only under `[dev-dependencies]` |
 
 What the table rules out, and is meant to:
 
