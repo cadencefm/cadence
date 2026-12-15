@@ -240,6 +240,56 @@ impl fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 /// Everything about a parameter's value.
+///
+/// A specification that cannot hold is refused where it is made: a range that does
+/// not run from a lower finite value to a higher one, so a choice of one member; a
+/// value spread by ratio that reaches zero; a whole range whose ends are not whole;
+/// and a rest that is not a value the parameter can hold. The constructors are
+/// `const`, so a table written as a constant does not compile with such an entry,
+/// and one made while the program runs panics where it is made.
+///
+/// ```
+/// use cadence_notation::spec::{Spec, Step};
+/// use cadence_notation::unit::Decibels;
+/// const TRIM: Spec<'static> =
+///     Spec::linear(-24.0, 12.0, &Decibels, Step::whole(1.0)).resting_at(0.0);
+/// assert_eq!(TRIM.default(), 0.0);
+/// ```
+///
+/// ```compile_fail
+/// use cadence_notation::spec::{Spec, Step};
+/// use cadence_notation::unit::Decibels;
+/// const TRIM: Spec<'static> =
+///     Spec::linear(12.0, -24.0, &Decibels, Step::whole(1.0)).resting_at(0.0);
+/// assert_eq!(TRIM.default(), 0.0);
+/// ```
+///
+/// ```compile_fail
+/// use cadence_notation::spec::{Spec, Step};
+/// use cadence_notation::unit::Decibels;
+/// const TRIM: Spec<'static> =
+///     Spec::linear(-24.0, 12.0, &Decibels, Step::whole(1.0)).resting_at(18.0);
+/// assert_eq!(TRIM.default(), 0.0);
+/// ```
+///
+/// ```compile_fail
+/// use cadence_notation::spec::Spec;
+/// cadence_notation::define_choice_enum! {
+///     pub enum Alone {
+///         Only => ("only", "Only"),
+///     }
+/// }
+/// const ALONE: Spec<'static> = Spec::choice::<Alone>();
+/// assert_eq!(ALONE.default(), 0.0);
+/// ```
+///
+/// ```compile_fail
+/// use cadence_notation::spec::Spec;
+/// use cadence_notation::unit::Listed;
+/// const FALLING: Listed = Listed::new(&[2.0, 1.0], &["two", "one"]);
+/// const DIVISION: Spec<'static> = Spec::listed(&FALLING);
+/// assert_eq!(DIVISION.default(), 2.0);
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct Spec<'a> {
     span: Span,
@@ -291,9 +341,22 @@ impl<'a> Spec<'a> {
     }
 
     const fn new(span: Span, scale: Scale<'a>, unit: &'a dyn Unit, step: Step<'a>) -> Self {
+        let Span { low, high } = span;
+        assert!(
+            low.is_finite() && high.is_finite() && low < high,
+            "a parameter's range runs from a lower number to a higher one"
+        );
+        match scale {
+            Scale::Logarithmic => assert!(low > 0.0, "a value spread by ratio stays above zero"),
+            Scale::Whole => assert!(
+                is_whole(low) && is_whole(high),
+                "a range of whole numbers has whole ends"
+            ),
+            Scale::Linear | Scale::Listed(_) | Scale::Fader => {}
+        }
         Self {
             span,
-            default: span.low,
+            default: low,
             scale,
             unit,
             step,
@@ -301,7 +364,15 @@ impl<'a> Spec<'a> {
     }
 
     /// The same parameter resting at `default` instead of at the bottom of its range.
+    ///
+    /// # Panics
+    ///
+    /// When the parameter cannot hold `default`. In a constant that stops the build.
     pub const fn resting_at(mut self, default: f32) -> Self {
+        assert!(
+            self.check(default).is_ok(),
+            "a parameter rests at a value it can hold"
+        );
         self.default = default;
         self
     }
@@ -367,26 +438,29 @@ impl<'a> Spec<'a> {
     }
 
     /// Whether `value` is one this parameter can hold.
-    pub fn check(&self, value: f32) -> Result<(), Refusal> {
+    pub const fn check(&self, value: f32) -> Result<(), Refusal> {
         if !value.is_finite() {
             return Err(Refusal::NotFinite);
         }
-        if !self.span.contains(value) {
+        if !(self.span.low <= value && value <= self.span.high) {
             return Err(Refusal::OutOfRange(self.span));
         }
         match self.scale {
-            Scale::Whole if (value - value.round()).abs() >= WHOLE_TOLERANCE => {
-                Err(Refusal::NotWhole)
-            }
-            Scale::Listed(values)
-                if !values
-                    .iter()
-                    .any(|entry| (entry - value).abs() < LISTED_TOLERANCE) =>
-            {
-                Err(Refusal::NotListed)
-            }
+            Scale::Whole if !is_whole(value) => Err(Refusal::NotWhole),
+            Scale::Listed(values) if listed_at(values, value).is_none() => Err(Refusal::NotListed),
             _ => Ok(()),
         }
+    }
+
+    /// The value this parameter holds for one it can hold: the whole number of a
+    /// whole one, the listed entry of a listed one, and zero without a sign.
+    fn settled(&self, value: f32) -> Result<f32, Refusal> {
+        self.check(value)?;
+        Ok(positive_zero(match self.scale {
+            Scale::Whole => value.round(),
+            Scale::Listed(values) => values[entry_index(values, value)],
+            Scale::Linear | Scale::Logarithmic | Scale::Fader => value,
+        }))
     }
 
     /// The value in full.
@@ -410,12 +484,7 @@ impl<'a> Spec<'a> {
         if text.is_empty() {
             return Err(Refusal::Empty);
         }
-        let value = self.unit.read(text, self.span)?;
-        self.check(value)?;
-        Ok(positive_zero(match self.scale {
-            Scale::Whole => value.round(),
-            _ => value,
-        }))
+        self.settled(self.unit.read(text, self.span)?)
     }
 
     /// The value in the form it is kept in: see [`Kept`].
@@ -427,9 +496,7 @@ impl<'a> Spec<'a> {
     /// kept in another form than this parameter keeps is refused: a choice is not
     /// read from a number, nor a number from a name.
     pub fn kept(&self, kept: Kept<'_>) -> Result<f32, Refusal> {
-        let value = self.unit.kept(kept)?;
-        self.check(value)?;
-        Ok(positive_zero(value))
+        self.settled(self.unit.kept(kept)?)
     }
 
     /// The value one nudge away, kept inside the range. A value that is not a
@@ -501,12 +568,26 @@ impl Spec<'static> {
     }
 }
 
+/// Whether a value is a whole number, to within [`WHOLE_TOLERANCE`].
+const fn is_whole(value: f32) -> bool {
+    (value - value.round()).abs() < WHOLE_TOLERANCE
+}
+
+/// The place of `value` in `values`, when it is listed there.
+pub(crate) const fn listed_at(values: &[f32], value: f32) -> Option<usize> {
+    let mut at = 0;
+    while at < values.len() {
+        if (values[at] - value).abs() < LISTED_TOLERANCE {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}
+
 /// The place of `value` in `values`, or the first place when it is not listed.
 pub(crate) fn entry_index(values: &[f32], value: f32) -> usize {
-    values
-        .iter()
-        .position(|entry| (entry - value).abs() < LISTED_TOLERANCE)
-        .unwrap_or(0)
+    listed_at(values, value).unwrap_or(0)
 }
 
 /// Zero without a sign, so a value that reads `-0` is never stored or shown.
@@ -646,6 +727,51 @@ mod tests {
         assert_eq!(FADER.nudge(0.0, Down, Fine), 0.0);
         assert_eq!(FADER.write_short(0.0), "-inf");
         assert_eq!(FADER.read("-inf"), Ok(0.0));
+    }
+
+    #[test]
+    fn a_fader_nudged_up_at_its_top_stays_there() {
+        for near_the_top in [cadence_dsp::level::db_to_lin(6.0), 1.999, 2.0] {
+            for stride in [Fine, Coarse] {
+                assert_eq!(FADER.nudge(near_the_top, Up, stride), 2.0, "{near_the_top}");
+            }
+        }
+        assert_eq!(FADER.denormalize(1.0), 2.0);
+        assert_eq!(FADER.read("200%"), Ok(2.0));
+        assert_eq!(FADER.write(2.0), "+6.0 dB");
+        assert!(FADER.read("+6.03").is_err());
+    }
+
+    #[test]
+    fn a_whole_or_listed_value_is_settled_alike_when_read_and_when_kept() {
+        let count = Spec::whole(0.0, 16.0, &Plain::COUNT, Step::whole(4.0));
+        assert_eq!(count.read("3.00005"), Ok(3.0));
+        assert_eq!(count.kept(Kept::Number(3.00005)), Ok(3.0));
+        assert_eq!(ROOT.kept(Kept::Number(59.99995)), Ok(60.0));
+        assert_eq!(DIVISION.kept(Kept::Number(0.50005)), Ok(0.5));
+        assert_eq!(DIVISION.kept(Kept::Number(1.99995)), Ok(2.0));
+        assert!(TRIM
+            .kept(Kept::Number(-0.0))
+            .is_ok_and(|zero| zero.is_sign_positive()));
+    }
+
+    #[test]
+    fn a_rest_and_the_ends_of_a_range_are_values_the_parameter_holds() {
+        assert_eq!(TRIM.check(TRIM.default()), Ok(()));
+        assert_eq!(ROOT.check(ROOT.default()), Ok(()));
+        assert_eq!(DIVISION.check(DIVISION.default()), Ok(()));
+        let made = |low: f32, high: f32, rest: f32| {
+            std::panic::catch_unwind(move || {
+                Spec::linear(low, high, &Decibels, Step::whole(1.0)).resting_at(rest)
+            })
+            .is_ok()
+        };
+        assert!(made(-24.0, 12.0, 0.0));
+        assert!(!made(12.0, -24.0, 0.0));
+        assert!(!made(0.0, 0.0, 0.0));
+        assert!(!made(f32::NAN, 1.0, 0.0));
+        assert!(!made(-24.0, 12.0, 13.0));
+        assert!(!made(-24.0, 12.0, f32::NAN));
     }
 
     #[test]

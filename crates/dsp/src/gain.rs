@@ -22,17 +22,10 @@ use crate::float::Float;
 use crate::level::{db_to_lin, lin_to_db, LIN_FLOOR};
 use std::f64::consts::FRAC_PI_4;
 
-/// Upper fader stepping headroom in decibels (`+6.0 dB` studio console boost).
-pub const MAX_CHANNEL_GAIN_DB: f32 = 6.0;
-
-/// Maximum linear channel strip gain (`2.0` = `+6.0206 dB`), cleanly covering
-/// `db_to_lin(6.0)` (`1.99526`) as well as exact `2.0` / `200%` / `+6 dB`.
+/// The top of a channel fader: a gain of `2.0`, which is `+6.02 dB` and `200%`. It is
+/// the one ceiling, whether the fader is moved along its dial, nudged in decibels or
+/// typed.
 pub const MAX_CHANNEL_GAIN: f32 = 2.0;
-
-/// Exact decibel equivalent of [`MAX_CHANNEL_GAIN`] (`20 * log10(2.0) ≈ 6.0206 dB` in `f32`).
-/// Used by channel-gain parsers so `+6 dB`, `+6.02 dB`, and `+6.0206 dB` round-trip cleanly
-/// within `0.0..=MAX_CHANNEL_GAIN` while rejecting values above `2.0x`.
-pub const MAX_CHANNEL_GAIN_CEILING_DB: f32 = 6.020_6;
 
 /// Normalized `0.0..=1.0` fader position corresponding to exact unity (`1.0` / `0.0 dB`),
 /// matching a studio console 3/4-throw unity detent.
@@ -75,42 +68,39 @@ pub fn channel_gain_to_norm(gain: f32) -> f32 {
     (norm as f32).clamp(0.0, 1.0)
 }
 
-/// Step a linear channel strip gain by `delta_db` decibels within `-inf` / `-60..=+6.0 dB`.
+/// Step a linear channel strip gain by `delta_db` decibels, from silence through
+/// `-60 dB` up to [`MAX_CHANNEL_GAIN`].
 ///
 /// Single point of truth composed by both Mixer deck `j`/`k` and `Detail::Channel` nudging:
 /// - Preserves `-60 dB` floor stepping (`<= 0.001000001` or `< -60 dB` snaps down to `0.0`).
 /// - Stepping up from `0.0` by `delta_db > 0` enters at `-60.0 + (delta_db - 1.0).max(0.0)` dB.
 /// - Snaps `|db| < 1e-4` to exact `1.0` (`0.0 dB` unity).
-/// - Clamps upper bound to [`MAX_CHANNEL_GAIN_DB`] (`+6.0 dB`) / [`MAX_CHANNEL_GAIN`].
+/// - Stops at [`MAX_CHANNEL_GAIN`], so a step up never lowers the gain.
 #[inline]
 pub fn nudge_channel_gain_db(gain: f32, delta_db: f32) -> f32 {
     let gain = sanitize_sample(gain).clamp(0.0, MAX_CHANNEL_GAIN);
     if !delta_db.is_finite() || delta_db == 0.0 {
         return gain;
     }
-    if delta_db > 0.0 {
-        let db = if gain <= 0.0 {
+    let db = if delta_db > 0.0 {
+        if gain <= 0.0 {
             -60.0 + (delta_db - 1.0).max(0.0)
         } else {
             lin_to_db(gain).max(-60.0) + delta_db
-        };
-        let clamped_db = db.min(MAX_CHANNEL_GAIN_DB);
-        if clamped_db.abs() < 1e-4 {
-            1.0
-        } else {
-            db_to_lin(clamped_db).clamp(0.0, MAX_CHANNEL_GAIN)
         }
     } else if gain <= 0.001_000_001 {
-        0.0
+        return 0.0;
     } else {
         let db = lin_to_db(gain) + delta_db;
         if db < -60.0 {
-            0.0
-        } else if db.abs() < 1e-4 {
-            1.0
-        } else {
-            db_to_lin(db.min(MAX_CHANNEL_GAIN_DB)).clamp(0.0, MAX_CHANNEL_GAIN)
+            return 0.0;
         }
+        db
+    };
+    if db.abs() < 1e-4 {
+        1.0
+    } else {
+        db_to_lin(db).clamp(0.0, MAX_CHANNEL_GAIN)
     }
 }
 
@@ -623,19 +613,20 @@ mod tests {
         assert_eq!(nudge_channel_gain_db(db_to_lin(-1.0), 1.0), 1.0);
         assert_eq!(nudge_channel_gain_db(db_to_lin(3.0), -3.0), 1.0);
 
-        // Headroom boost up to +6.0 dB max.
+        // Headroom up to the fader's one top, where a step up stays.
         let plus_3 = nudge_channel_gain_db(1.0, 3.0);
         assert!((lin_to_db(plus_3) - 3.0).abs() < 1e-4);
         let plus_6 = nudge_channel_gain_db(1.0, 6.0);
         assert!((lin_to_db(plus_6) - 6.0).abs() < 1e-4);
-        let clamped = nudge_channel_gain_db(plus_6, 3.0);
-        assert!((lin_to_db(clamped) - MAX_CHANNEL_GAIN_DB).abs() < 1e-4);
-        assert!(clamped <= MAX_CHANNEL_GAIN);
-
-        // Exact dB ceiling matches `lin_to_db(MAX_CHANNEL_GAIN)` and round-trips within MAX_CHANNEL_GAIN.
-        assert!((MAX_CHANNEL_GAIN_CEILING_DB - lin_to_db(MAX_CHANNEL_GAIN)).abs() < 1e-5);
-        assert!(db_to_lin(MAX_CHANNEL_GAIN_CEILING_DB) <= MAX_CHANNEL_GAIN);
-        assert!((db_to_lin(MAX_CHANNEL_GAIN_CEILING_DB) - MAX_CHANNEL_GAIN).abs() < 1e-6);
+        assert_eq!(nudge_channel_gain_db(plus_6, 3.0), MAX_CHANNEL_GAIN);
+        for near_the_top in [plus_6, 1.999, MAX_CHANNEL_GAIN] {
+            assert_eq!(
+                nudge_channel_gain_db(near_the_top, 1.0),
+                MAX_CHANNEL_GAIN,
+                "{near_the_top}"
+            );
+        }
+        assert!(nudge_channel_gain_db(MAX_CHANNEL_GAIN, -1.0) < MAX_CHANNEL_GAIN);
 
         // Zero / non-finite deltas and NaN gain are safe.
         assert_eq!(nudge_channel_gain_db(1.25, 0.0), 1.25);

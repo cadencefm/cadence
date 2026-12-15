@@ -21,7 +21,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-dsp` and `cadence-engine`: Five different levels count as silence (the tail floor at two widths, the envelope floors, the sampler's, the stolen voice's). Better: One floor, named once.
 - `cadence-dsp::sampler_voice`: A sample starts with no fade, ends with a 1.5 ms fade only when it does not loop, and is read faster than it was recorded with no band-limiting. Better: A fade only where the sample does not start or end at rest, and band-limited reading.
 - `cadence-dsp` and `cadence-engine`: How fast a value glides is a literal where it is used (5, 4, 3 and 1.5 ms; 30 ms for a delay's time; 15 ms for a reverb's size), and a high-pass counts as off below 20.5 Hz in one place and 21 Hz in another. Better: Named in `bounds`.
-- `crates/dsp/src/gain.rs:102`, `crates/notation/src/spec.rs:465-467`, `crates/notation/src/unit.rs:204`: A fader's top is 6.0 dB, a gain of 2.0, and 6.0206 dB, so a fader nudged up at its top goes down. Better: One ceiling.
 
 ## `cadence-id`
 
@@ -35,14 +34,7 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-notation::choice`: Each choice lists its own index as a spelling by hand (`"0"`, `"1"`). Better: Reading an index is the unit's job, once.
 - `cadence-notation::spec::Param`: Each parameter table implements it by calling its own inherent `spec`, so there are two ways to ask a parameter for its specification. Better: The trait's alone, once nothing asks in a `const`.
 - `cadence-notation::unit::Kept`: A parameter counted in whole numbers, a key or a number of voices, is kept as a number like any other, so a file writes `60.0`. Better: A whole number kept as one.
-- `crates/notation/src/spec.rs:429-433` (`Spec::kept`): A whole or listed value is not rounded when kept, though it is when read. Better: One rounding.
 - `cadence-notation::spec`: A position in frames past 2^24 loses precision as an `f32`, and the sample cap admits about 67 million frames. Better: Frame positions kept as whole numbers.
-- `cadence-notation::spec`: The constructors check nothing: a choice of one member normalises to not-a-number, a low above a high panics later, `Listed::new` takes any order, `resting_at` takes a rest outside the range. Better: Constructors that refuse at compile time.
-- `cadence-notation::unit`: Text that is written and does not read back: a note as `C4 (60)`, frames as `12000 (25%)`, bits as `24 bit (Off)`, and the short forms `1.4k`, `+7c`, `8b`, `+2d`, `0.5st`. Better: Every written form reads back, and a test over every unit holds it.
-- `cadence-notation::unit`: A value that rounds to zero is written with a minus sign in several units. Better: Zero has no sign.
-- `cadence-notation::unit`: Two rules for a bare number and a suffix: pan against a bipolar percent, gain ignoring what stands before `%`, a percent deciding by whether there is a `.`. Better: One rule.
-- `cadence-notation::spec` (`scaled`): A factor that overflows gives the default, not the end of the range. Better: The end.
-- `cadence-notation::name`: A name admits U+2028, U+2029, U+202E, U+200B and U+FEFF, and `salvaged` drops a vertical tab, form feed or next-line without leaving a space. Better: Refuse or strip what cannot be seen, and a space where a break was.
 
 ## `cadence-music`
 
@@ -122,6 +114,7 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-sound::instrument`: `RackParam`, `Common`: The family of an instrument's own five parameters is still called `RackParam`, and its wire names say `rack`, though the five belong to the instrument and a rack's strip has its own gain and pan. Better: A name that says whose they are, changed with the wire names in one place.
 - `cadence-sound::instrument`: `Playing`: A zone's root is a bare `u8` held no higher than the top key by its setter. Better: `MidiNote`.
 - `crates/sound/src/mixer/flags.rs:9`: Says the flags are saved with the project, and the project's file has no place for them. Better: True once step 4 gives them one.
+- `cadence-sound`, the parameter tables (`StripParam`, `RackParam`, `ZoneParam`, `EffectParam`, `DuckParam`, the modules'): Each builds its spec in a `match` when asked, so the checks `Spec`'s constructors make run wherever a spec is asked for, on the audio thread too (`crates/engine/src/mixing/channel.rs:279`, `crates/engine/src/mixing/insert.rs:184`, `crates/engine/src/voices/shaping.rs:23`), and a bad entry is found when it is asked for, not when it compiles. Better: Each entry a `const` block or a constant, so a table is checked as it compiles and asking for a spec cannot panic.
 
 ## `cadence-audio-codec`
 
