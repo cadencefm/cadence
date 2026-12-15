@@ -21,8 +21,9 @@
 //! reading of it would be.
 
 use crate::driven::Moment;
+use crate::memory::{Memory, MOST_HELD};
 use crate::played::{At, Played};
-use crate::song::Uncompiled;
+use crate::song::{Player, Uncompiled, Unplayed};
 use crate::sound::{sound, Readers};
 use crate::walk::{Unread, Walk};
 use cadence_dsp::tempo::Bpm;
@@ -289,15 +290,18 @@ impl<'a> Window<'a> {
         self.audition.is_some_and(|audition| audition.alone)
     }
 
-    /// A walk for each passage, all reading the mixer of the first.
-    fn walks(&self) -> (Walk<'a>, Vec<Walk<'a>>) {
+    /// A walk for each passage, all reading the mixer of the first, each remembering
+    /// no more than `most`.
+    fn walks(&self, most: usize) -> (Walk<'a>, Vec<Walk<'a>>) {
         let mixer = self.now.song.mixer;
         let walk = |passage: &Passage<'a>| {
             let song = Parts {
                 mixer,
                 ..passage.song
             };
-            Walk::holding(song, self.grooves, passage.held)
+            let mut walk = Walk::holding(song, self.grooves, passage.held);
+            walk.memory = Memory::holding(most);
+            walk
         };
         let later = self.later.iter().map(|(_, passage)| walk(passage));
         (walk(&self.now), later.collect())
@@ -317,14 +321,18 @@ impl<'a> Window<'a> {
     }
 
     /// Whether everything launched in each passage, and the audition in every passage,
-    /// can be read as notes there.
-    fn playable(&self) -> Result<(), Unread> {
-        for (_, passage) in self.passages() {
+    /// can be read as notes there. One that cannot is refused at the passage's first
+    /// step.
+    fn playable(&self) -> Result<(), Unplayed> {
+        for (step, passage) in self.passages() {
+            let unplayed = |by| move |why| Unplayed { by, step, why };
             for launched in passage.launched {
-                playable(passage.song, launched.launch.node)?;
+                let by = Player::Lane(launched.lane);
+                playable(passage.song, launched.launch.node).map_err(unplayed(by))?;
             }
             if let Some(audition) = self.audition {
-                playable(passage.song, audition.node)?;
+                let by = Player::Audition(audition.rack);
+                playable(passage.song, audition.node).map_err(unplayed(by))?;
             }
         }
         Ok(())
@@ -337,7 +345,7 @@ impl<'a> Window<'a> {
     /// A lane sounds nothing where it is muted or silenced by another's solo, where the
     /// audition has its rack, and where the window's mixer has no instrument for it. A
     /// window with a launch or an audition that cannot be read as notes is refused.
-    fn notes<E: From<Unread>>(
+    fn notes<E: From<Unplayed>>(
         &self,
         readers: &mut Readers<'_, 'a>,
         mut each: impl FnMut(Origin, Played) -> Result<(), E>,
@@ -359,6 +367,11 @@ impl<'a> Window<'a> {
                 false => passage.song.arrangement.lanes(),
             };
             for lane in lanes {
+                let unplayed = |why| Unplayed {
+                    by: Player::Lane(lane.id),
+                    step,
+                    why,
+                };
                 let taken = auditioned.is_some_and(|audition| audition.rack == lane.rack);
                 let silent = !passage.flags.lane_enabled(lane.id);
                 if taken || silent || mixer.instrument(lane.rack).is_none() {
@@ -381,7 +394,8 @@ impl<'a> Window<'a> {
                         let Some(now) = launched.at(passage.song, reached, step) else {
                             continue;
                         };
-                        for played in walk.launched(lane, node, now)? {
+                        let played = walk.launched(lane, node, now).map_err(unplayed)?;
+                        for played in played {
                             each(origin(None, node), played)?;
                         }
                     }
@@ -393,7 +407,8 @@ impl<'a> Window<'a> {
                         let Ok(song_step) = u32::try_from(song_step) else {
                             continue;
                         };
-                        for played in walk.played(lane, song_step)? {
+                        let played = walk.played(lane, song_step).map_err(unplayed)?;
+                        for played in played {
                             let item = Some(played.shown.laid.item().id());
                             each(origin(item, played.node), played.played)?;
                         }
@@ -404,7 +419,13 @@ impl<'a> Window<'a> {
                 let round = u64::from(audition.length.get());
                 let node_step = ((step - audition.since) % round) as i64;
                 let seat = walk.alone();
-                for note in walk.notes(audition.node, node_step, &seat)? {
+                let notes = walk.notes(audition.node, node_step, &seat);
+                let notes = notes.map_err(|why| Unplayed {
+                    by: Player::Audition(audition.rack),
+                    step,
+                    why,
+                })?;
+                for note in notes {
                     let origin = Origin {
                         step,
                         rack: audition.rack,
@@ -428,11 +449,11 @@ impl<'a> Window<'a> {
 
     /// Every note the window sounds and where each came from, a transport step at a
     /// time.
-    pub fn sounded<E: From<Unread>>(
+    pub fn sounded<E: From<Unplayed>>(
         &self,
         each: impl FnMut(Origin, Played) -> Result<(), E>,
     ) -> Result<(), E> {
-        let (mut first, mut later) = self.walks();
+        let (mut first, mut later) = self.walks(MOST_HELD);
         let mut readers = Readers {
             first: &mut first,
             later: &mut later,
@@ -489,7 +510,7 @@ impl<'a> Window<'a> {
         if from != Some(self.from) {
             return Err(Uncompiled::Elsewhere);
         }
-        let (mut first, mut later) = self.walks();
+        let (mut first, mut later) = self.walks(MOST_HELD);
         let mut readers = Readers {
             first: &mut first,
             later: &mut later,
@@ -500,7 +521,12 @@ impl<'a> Window<'a> {
 
     /// The window as a score.
     pub fn compile(&self) -> Result<Score, Uncompiled> {
-        let (mut first, mut later) = self.walks();
+        self.compiled(MOST_HELD)
+    }
+
+    /// The window as a score, read remembering no more than `most` for each passage.
+    fn compiled(&self, most: usize) -> Result<Score, Uncompiled> {
+        let (mut first, mut later) = self.walks(most);
         let mut readers = Readers {
             first: &mut first,
             later: &mut later,
@@ -935,7 +961,7 @@ mod tests {
         };
         let score = live.compile().unwrap();
         assert!(score.sound().mixed().is_empty());
-        let (_, later) = live.walks();
+        let (_, later) = live.walks(MOST_HELD);
         assert_eq!(later[0].held_sound(), []);
     }
 
@@ -1035,7 +1061,9 @@ mod tests {
             length: NonZeroU32::MIN,
             alone: false,
         };
-        // Whether or not it begins to play within the window.
+        let refused = |by, step, why| Err(Uncompiled::Unplayed(Unplayed { by, step, why }));
+        // Whether or not it begins to play within the window, it is refused at the
+        // window's first step.
         for since in [2, 100] {
             for (node, why) in [(3, Unread::Kind(n(3))), (9, missing)] {
                 let launched = launching(node, since);
@@ -1044,12 +1072,14 @@ mod tests {
                     ..playing(&project, &flags)
                 };
                 let launch = window(0, now, &grooves);
-                assert_eq!(launch.compile(), Err(Uncompiled::Unread(why)));
+                let by = Player::Lane(LANE);
+                assert_eq!(launch.compile(), refused(by, 0, why));
                 let audition = Window {
                     audition: Some(auditioning(node, since)),
                     ..window(0, playing(&project, &flags), &grooves)
                 };
-                assert_eq!(audition.compile(), Err(Uncompiled::Unread(why)));
+                let by = Player::Audition(RACK);
+                assert_eq!(audition.compile(), refused(by, 0, why));
             }
         }
         // What cannot be played in a later passage is refused as well.
@@ -1063,8 +1093,8 @@ mod tests {
             later: &later,
             ..window(0, playing(&project, &flags), &grooves)
         };
-        let refused = Err(Uncompiled::Unread(Unread::Kind(n(3))));
-        assert_eq!(live.compile(), refused);
+        let why = Unread::Kind(n(3));
+        assert_eq!(live.compile(), refused(Player::Lane(LANE), 4, why));
     }
 
     #[test]
@@ -1101,9 +1131,13 @@ mod tests {
             }),
             ..window(0, playing(&project, &flags), &grooves)
         };
-        let crowded = Err(Uncompiled::Unread(Unread::Crowded(n(13))));
-        assert_eq!(launch.compile(), crowded);
-        assert_eq!(audition.compile(), crowded);
+        // Each where it begins to play.
+        let crowded = |by| {
+            let why = Unread::Crowded(n(13));
+            Err(Uncompiled::Unplayed(Unplayed { by, step: 2, why }))
+        };
+        assert_eq!(launch.compile(), crowded(Player::Lane(LANE)));
+        assert_eq!(audition.compile(), crowded(Player::Audition(RACK)));
     }
 
     #[test]
@@ -1411,6 +1445,50 @@ mod tests {
             assert_eq!(song.events_in(16).len(), 1, "carried by {early:?} alone");
             for slot in 0..32 {
                 assert_eq!(heard_in(&live, slot), heard_in(&song, slot), "step {slot}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_read_remembering_little_is_the_window_read_remembering_much() {
+        let project = crate::song::tests::recalling();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let launched = [Launched {
+            lane: LANE,
+            launch: Launch::of(n(7)),
+            since: 40,
+        }];
+        let launching = Passage {
+            launched: &launched,
+            ..playing(&project, &flags)
+        };
+        let auditioned = Audition {
+            node: n(7),
+            rack: RACK,
+            since: 100,
+            length: NonZeroU32::new(64).unwrap(),
+            alone: false,
+        };
+        let windows = [
+            Window {
+                steps: 256,
+                ..window(0, playing(&project, &flags), &grooves)
+            },
+            Window {
+                steps: 256,
+                ..window(0, launching, &grooves)
+            },
+            Window {
+                steps: 256,
+                audition: Some(auditioned),
+                ..window(0, playing(&project, &flags), &grooves)
+            },
+        ];
+        for live in windows {
+            let score = live.compile().unwrap();
+            assert!(score.events_in(200).count() > 0);
+            for most in [1, 200] {
+                assert_eq!(live.compiled(most), Ok(score.clone()), "{most}");
             }
         }
     }

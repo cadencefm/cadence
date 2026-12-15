@@ -45,18 +45,6 @@ pub fn stretched(time: f64, num: u32, den: u32) -> f64 {
     time * f64::from(num.max(1)) / f64::from(den.max(1))
 }
 
-/// The most input steps one output step of a stretch reads: `num / den` rounded up,
-/// or one more where the stretch does not divide evenly and a step can begin partway
-/// into one input step and end partway into another. Exactly: an output step begins a
-/// whole number of `gcd(num, den)`-ths of `den` into an input step, at most
-/// `den - gcd` of them, and reads every input step it reaches from there.
-pub fn most_steps(num: u32, den: u32) -> u64 {
-    let (num, den) = (u64::from(num.max(1)), u64::from(den.max(1)));
-    // At most a `u32`, as the two are.
-    let shared = gcd(num.into(), den.into()) as u64;
-    (den - shared + num - 1) / den + 1
-}
-
 /// The greatest whole number both divide by: `one` where `other` is nought.
 pub(crate) fn gcd(mut one: u128, mut other: u128) -> u128 {
     while other != 0 {
@@ -254,29 +242,6 @@ mod tests {
             Stretch::of(3, 2, 3).place(2, Offset::START),
             Some(Offset::START)
         );
-    }
-
-    #[test]
-    fn the_most_steps_a_stretch_reads_is_what_any_of_its_steps_reads_at_most() {
-        let stretches = [
-            (1, 1),
-            (16, 1),
-            (1, 16),
-            (3, 2),
-            (5, 3),
-            (4, 2),
-            (6, 4),
-            (7, 5),
-            (8193, 2),
-        ];
-        for (num, den) in stretches {
-            let read = |step| Stretch::of(step, num, den).steps().count() as u64;
-            let most = (-20..40).map(read).max();
-            assert_eq!(most, Some(most_steps(num, den)), "{num}/{den}");
-        }
-        assert_eq!(most_steps(3, 2), 2);
-        assert_eq!(most_steps(5, 3), 3);
-        assert_eq!(most_steps(8193, 2), 4097);
     }
 
     #[test]

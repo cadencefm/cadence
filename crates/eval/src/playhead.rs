@@ -13,7 +13,7 @@
 
 use crate::clock;
 use crate::trail::{Read, Seen};
-use crate::walk::{Place, Reading, Seat, Stage, Unread, Walk, Yield};
+use crate::walk::{Seat, Stage, Unread, Walk, Yield};
 use cadence_id::NodeId;
 use cadence_model::material::kind::Kind;
 use cadence_model::material::node::Body;
@@ -58,12 +58,6 @@ impl<'a> Yield<'a> for Clocked {
             walk.read::<Self>(*base, when, seat, depth)?;
         }
         Ok(Self)
-    }
-
-    /// A stage reads every input for where its clock is, so a node reached by many
-    /// ways is read for each.
-    fn paced(walk: &mut Walk<'a>, id: NodeId, place: &Place<'a>) -> Result<(), Unread> {
-        walk.pace(id, place, Reading::Clock).map(drop)
     }
 
     fn stretched(
@@ -203,21 +197,23 @@ mod tests {
     }
 
     #[test]
-    fn a_node_reached_by_more_ways_than_the_fastest_reads_is_refused() {
-        // Each stack plays the one before it twice: the notes under twelve are reached
-        // by 4096 ways, and under thirteen by more.
+    fn a_node_reached_by_so_many_ways_that_reading_them_costs_past_the_limit_is_refused() {
+        // Each stack plays the one before it twice: reading the sixteenth reaches the
+        // notes by 32768 ways, and reaches 65535 nodes, each a step of work. The
+        // seventeenth passes the limit at the first node of its second way.
         let mut nodes = vec![(1, four())];
-        for node in 2..=14 {
+        for node in 2..=17 {
             nodes.push((node, stage(Transform::Stack, node - 1, &[node - 1])));
         }
         let project = song(nodes);
-        let reached = clocks(&project, 13, 0.0);
+        let reached = clocks(&project, 16, 0.0);
         let ways = reached.iter().filter(|(node, _)| *node == 1).count();
-        assert_eq!(ways as u64, crate::walk::FASTEST);
+        assert_eq!((ways, reached.len()), (1 << 15, (1 << 16) - 1));
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
         let seat = walk.alone();
-        assert_eq!(walk.clocks(n(14), 0.0, &seat), Err(Unread::TooFast(n(14))));
+        let refused = walk.clocks(n(17), 0.0, &seat);
+        assert_eq!(refused, Err(Unread::TooCostly(n(16))));
     }
 
     #[test]

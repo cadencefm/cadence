@@ -9,6 +9,7 @@ pub mod driven;
 #[cfg(test)]
 mod fixture;
 pub mod freeze;
+mod memory;
 pub mod notes;
 pub mod played;
 pub mod playhead;

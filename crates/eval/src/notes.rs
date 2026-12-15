@@ -3,6 +3,7 @@
 
 use crate::clock::{self, late, Landed};
 use crate::draw::{draw, ARP_SEED};
+use crate::memory::Kept;
 use crate::stream::{swung, Hit, Struck, Timed};
 use crate::trail::Seen;
 use crate::walk::{remembered, Place, Seat, Stage, Unread, Walk};
@@ -198,12 +199,31 @@ impl<'a> Struck<'a> for Sounding<'a> {
         Seen::Notes(read.to_vec())
     }
 
-    fn recalled(walk: &Walk<'a>, id: NodeId, step: i64, seat: &Seat<'a>) -> Option<Vec<Self>> {
-        walk.notes.get(&remembered(id, step, seat)).cloned()
+    fn recalled(
+        walk: &Walk<'a>,
+        id: NodeId,
+        step: i64,
+        seat: &Seat<'a>,
+    ) -> Option<Kept<Vec<Self>>> {
+        let kept = walk.memory.notes(&remembered(id, step, seat))?;
+        Some(Kept {
+            read: kept.read.to_vec(),
+            cost: kept.cost,
+            reach: kept.reach,
+        })
     }
 
-    fn kept(read: &[Self], walk: &mut Walk<'a>, id: NodeId, step: i64, seat: &Seat<'a>) {
-        walk.notes.insert(remembered(id, step, seat), read.to_vec());
+    fn kept(
+        read: &[Self],
+        walk: &mut Walk<'a>,
+        id: NodeId,
+        step: i64,
+        seat: &Seat<'a>,
+        (cost, reach): (u64, usize),
+    ) {
+        let read = read.into();
+        let kept = Kept { read, cost, reach };
+        walk.memory.keep_notes(remembered(id, step, seat), kept);
     }
 
     fn written(
@@ -398,13 +418,14 @@ impl<'a> Struck<'a> for Sounding<'a> {
             Transform::Arp { mode, .. } => {
                 // A tone is held while its gate lasts, so every step a gate could reach
                 // back from is read for what is still sounding, each where it was struck.
-                let reach = walk.reach(main, &seat.place)?;
+                // None is before the song, or before whoever reads it first reads it,
+                // when the step after it is.
                 let mut held: Vec<Held<'a>> = Vec::new();
-                for back in 0..reach {
+                for back in 0..ARP_REACH {
                     let Some(there) = walk.back(id, seat, step, back)? else {
                         break;
                     };
-                    // Fewer than a stream's steps: the reach is at most a gate's length.
+                    // As far back as a gate lasts, far within a stream's steps.
                     let back = back as i64;
                     for note in input(walk, step - back, &there)? {
                         for &tone in note.tones.iter() {
@@ -480,17 +501,11 @@ impl<'a> Struck<'a> for Sounding<'a> {
     }
 }
 
-impl<'a> Walk<'a> {
-    /// How many steps an arpeggio of `main` reads, its own and those before it, for
-    /// what is still held: as far back as the longest a gate lasts, and no further back
-    /// than `main` takes to come round.
-    pub(crate) fn reach(&mut self, main: NodeId, place: &Place<'a>) -> Result<u64, Unread> {
-        let period = self.resolved(main, place)?.period;
-        // The longest gate is a whole number of steps, and far within a `u64`.
-        let longest = NoteGate::MAX.as_f32() as u64 + 1;
-        Ok(period.clamp(1, longest))
-    }
+/// How many steps an arpeggio reads, its own and those before it, for what is still
+/// held: as far back as the longest a gate lasts, a whole number of steps.
+const ARP_REACH: u64 = NoteGate::MAX.as_f32() as u64 + 1;
 
+impl<'a> Walk<'a> {
     /// The notes a node sounds in one of its steps, in a seat.
     pub fn notes(
         &mut self,
@@ -501,13 +516,10 @@ impl<'a> Walk<'a> {
         self.read(node, step, seat, 0)
     }
 
-    /// Forgets the notes read so far, so that no more are held than one stretch of
-    /// reading needs. Nothing read after is changed by it: what is remembered is kept
-    /// under everything that decides it.
+    /// Forgets everything read so far. Nothing read after is changed by it: what is
+    /// remembered is kept under everything that decides it.
     pub fn forget(&mut self) {
-        self.notes.clear();
-        self.hits.clear();
-        self.settings.clear();
+        self.memory.forget();
     }
 }
 

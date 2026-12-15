@@ -7,9 +7,10 @@
 
 use crate::clock::{late, Landed, Mirror, Stretch};
 use crate::draw::draw;
+use crate::memory::Kept;
 use crate::notes::Sounding;
 use crate::trail::Seen;
-use crate::walk::{remembered, Place, Reading, Seat, Stage, Unread, Walk, Yield, MOST_STRUCK};
+use crate::walk::{remembered, Seat, Stage, Unread, Walk, Yield, MOST_STRUCK};
 use cadence_id::NodeId;
 use cadence_model::material::node::Body;
 use cadence_model::material::transform::{NodeParam, Transform};
@@ -30,12 +31,19 @@ pub(crate) trait Struck<'a>: Timed + Clone {
     fn squeezed(self, rate: f32) -> Self;
 
     /// What was read of a node at a step before, when that is kept.
-    fn recalled(_walk: &Walk<'a>, _id: NodeId, _step: i64, _seat: &Seat<'a>) -> Option<Vec<Self>> {
-        None
-    }
+    fn recalled(walk: &Walk<'a>, id: NodeId, step: i64, seat: &Seat<'a>)
+        -> Option<Kept<Vec<Self>>>;
 
-    /// Keeps what was read of a node at a step.
-    fn kept(_read: &[Self], _walk: &mut Walk<'a>, _id: NodeId, _step: i64, _seat: &Seat<'a>) {}
+    /// Keeps what was read of a node at a step, with what it cost and how deep it
+    /// reached.
+    fn kept(
+        read: &[Self],
+        walk: &mut Walk<'a>,
+        id: NodeId,
+        step: i64,
+        seat: &Seat<'a>,
+        cost: (u64, usize),
+    );
 
     /// What a trail of readings shows of what was struck in a step.
     fn seen(read: &[Self]) -> Seen<'a>;
@@ -87,12 +95,22 @@ impl<'a, S: Struck<'a>> Yield<'a> for Vec<S> {
         self.len() > MOST_STRUCK
     }
 
-    fn recalled(walk: &Walk<'a>, (id, step): (NodeId, i64), seat: &Seat<'a>) -> Option<Self> {
+    fn struck(&self) -> u64 {
+        self.len() as u64
+    }
+
+    fn recalled(walk: &Walk<'a>, (id, step): (NodeId, i64), seat: &Seat<'a>) -> Option<Kept<Self>> {
         S::recalled(walk, id, step, seat)
     }
 
-    fn kept(&self, walk: &mut Walk<'a>, (id, step): (NodeId, i64), seat: &Seat<'a>) {
-        S::kept(self, walk, id, step, seat);
+    fn kept(
+        &self,
+        walk: &mut Walk<'a>,
+        (id, step): (NodeId, i64),
+        seat: &Seat<'a>,
+        cost: (u64, usize),
+    ) {
+        S::kept(self, walk, id, step, seat, cost);
     }
 
     /// What a step strikes comes in the order it starts, and what starts together in
@@ -111,10 +129,6 @@ impl<'a, S: Struck<'a>> Yield<'a> for Vec<S> {
         depth: usize,
     ) -> Result<Self, Unread> {
         S::written(walk, id, body, step, seat, depth)
-    }
-
-    fn paced(walk: &mut Walk<'a>, id: NodeId, place: &Place<'a>) -> Result<(), Unread> {
-        walk.pace(id, place, Reading::Stream).map(drop)
     }
 
     /// Stretches one directly inside another are read as the one stretch they come to,
@@ -299,12 +313,31 @@ impl<'a> Struck<'a> for Hit {
         self
     }
 
-    fn recalled(walk: &Walk<'a>, id: NodeId, step: i64, seat: &Seat<'a>) -> Option<Vec<Self>> {
-        walk.hits.get(&remembered(id, step, seat)).cloned()
+    fn recalled(
+        walk: &Walk<'a>,
+        id: NodeId,
+        step: i64,
+        seat: &Seat<'a>,
+    ) -> Option<Kept<Vec<Self>>> {
+        let kept = walk.memory.hits(&remembered(id, step, seat))?;
+        Some(Kept {
+            read: kept.read.to_vec(),
+            cost: kept.cost,
+            reach: kept.reach,
+        })
     }
 
-    fn kept(read: &[Self], walk: &mut Walk<'a>, id: NodeId, step: i64, seat: &Seat<'a>) {
-        walk.hits.insert(remembered(id, step, seat), read.to_vec());
+    fn kept(
+        read: &[Self],
+        walk: &mut Walk<'a>,
+        id: NodeId,
+        step: i64,
+        seat: &Seat<'a>,
+        (cost, reach): (u64, usize),
+    ) {
+        let read = read.into();
+        let kept = Kept { read, cost, reach };
+        walk.memory.keep_hits(remembered(id, step, seat), kept);
     }
 
     fn seen(read: &[Self]) -> Seen<'a> {

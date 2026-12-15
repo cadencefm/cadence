@@ -5,6 +5,7 @@ use crate::driven::Moment;
 use crate::played::{ItemPlayed, Played};
 use crate::sound::{sound, Readers};
 use crate::walk::{Unread, Walk};
+use cadence_id::{LaneId, RackId};
 use cadence_model::arrangement::laid::Shown;
 use cadence_model::arrangement::lane::Lane;
 use cadence_music::note::NoteGate;
@@ -13,10 +14,30 @@ use cadence_playback::sound::{Sound, Undriven};
 use cadence_sound::mixer::LiveFlags;
 use std::ops::Range;
 
+/// Who plays a reading of notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Player {
+    /// A lane: what is written for it, or what is launched over it.
+    Lane(LaneId),
+    /// A node auditioned on a rack.
+    Audition(RackId),
+}
+
+/// What a player sounds at a step, which could not be read. The step is of the song in
+/// a song and of the transport in a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Unplayed {
+    pub by: Player,
+    pub step: u64,
+    pub why: Unread,
+}
+
 /// Why a song did not compile.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Uncompiled {
-    /// A node could not be read.
+    /// What a lane or an audition plays could not be read.
+    Unplayed(Unplayed),
+    /// The tempo, or something that moves the sound, could not be read.
     Unread(Unread),
     /// Something that moves could not be given to the sound.
     Undriven(Undriven),
@@ -30,6 +51,12 @@ pub enum Uncompiled {
 impl From<Unread> for Uncompiled {
     fn from(why: Unread) -> Self {
         Self::Unread(why)
+    }
+}
+
+impl From<Unplayed> for Uncompiled {
+    fn from(why: Unplayed) -> Self {
+        Self::Unplayed(why)
     }
 }
 
@@ -63,7 +90,7 @@ impl<'a> Walk<'a> {
     /// What lanes play over a stretch of the song, whether or not they are heard: each
     /// note an item strikes there and where. In the order of the lanes given, then of
     /// the song, then as played.
-    pub fn over<E: From<Unread>>(
+    pub fn over<E: From<Unplayed>>(
         &mut self,
         lanes: impl IntoIterator<Item = &'a Lane>,
         steps: Range<u32>,
@@ -72,18 +99,16 @@ impl<'a> Walk<'a> {
         let song = u32::try_from(self.steps).unwrap_or(u32::MAX);
         let steps = steps.start..steps.end.min(song);
         for lane in lanes {
-            let mut stretch = None;
             for song_step in steps.clone() {
-                // What was read for one stretch of a lane is forgotten where the next
-                // begins.
-                let shown = self.lay.at(lane.id, song_step.into()).copied();
-                if shown != stretch {
-                    self.forget();
-                    stretch = shown;
-                }
+                let unplayed = |why| Unplayed {
+                    by: Player::Lane(lane.id),
+                    step: song_step.into(),
+                    why,
+                };
                 let mut counted = None;
                 let mut nth = 0;
-                for ItemPlayed { shown, played, .. } in self.played(lane, song_step)? {
+                let played = self.played(lane, song_step).map_err(unplayed)?;
+                for ItemPlayed { shown, played, .. } in played {
                     if counted != Some(shown) {
                         (counted, nth) = (Some(shown), 0);
                     }
@@ -97,14 +122,13 @@ impl<'a> Walk<'a> {
                     nth += 1;
                 }
             }
-            self.forget();
         }
         Ok(())
     }
 
     /// Every note the song sounds, in the order of its lanes. A lane that is muted, or
     /// silenced by another's solo, sounds nothing.
-    pub fn sung<E: From<Unread>>(
+    pub fn sung<E: From<Unplayed>>(
         &mut self,
         flags: &LiveFlags,
         each: impl FnMut(Spot<'a>, Played) -> Result<(), E>,
@@ -117,7 +141,7 @@ impl<'a> Walk<'a> {
     /// The notes of lanes that sound in a stretch of the song, whether or not the lanes
     /// are heard: those struck in it, and those struck before it that are still held
     /// when it begins.
-    pub fn sounding<E: From<Unread>>(
+    pub fn sounding<E: From<Unplayed>>(
         &mut self,
         lanes: impl IntoIterator<Item = &'a Lane>,
         steps: Range<u32>,
@@ -186,12 +210,13 @@ impl<'a> Walk<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fixture::{
         at, band, band_on, curve, degree, held_for, instance, item, item_id, n, notes, rhythm,
         section, section_id, stage, unfinished, LANE, RACK,
     };
+    use crate::memory::{Memory, MOST_HELD};
     use cadence_id::{id, SectionId};
     use cadence_model::address::{Address, Target};
     use cadence_model::arrangement::context::{ConductorParam, VoiceParam};
@@ -207,6 +232,7 @@ mod tests {
     use cadence_music::curve::ValueMode;
     use cadence_music::note::{Note, Tone, Tones, Velocity};
     use cadence_music::pitch::Pitch;
+    use cadence_music::tempo::BarCount;
     use cadence_notation::name;
     use cadence_playback::score::Lock;
     use cadence_sound::control::MAX_NOTE_CONTROLS;
@@ -287,7 +313,7 @@ mod tests {
                 let pitch = played.tones.lead().pitch.get();
                 let item = spot.shown.laid.item().id();
                 spots.push((item, spot.song_step, spot.nth, at, pitch));
-                Ok::<(), Unread>(())
+                Ok::<(), Unplayed>(())
             };
             walk.over(project.arrangement().lanes(), 1..3, each)
                 .unwrap();
@@ -320,7 +346,7 @@ mod tests {
         let mut spots = Vec::new();
         let each = |spot, played| {
             spots.push((spot, played));
-            Ok::<(), Unread>(())
+            Ok::<(), Unplayed>(())
         };
         walk.over(lanes, 2..5, each).unwrap();
         // The second note of a step is told from the first by its place in the step.
@@ -334,7 +360,7 @@ mod tests {
         let mut sung = 0;
         let count = |_, _| {
             sung += 1;
-            Ok::<(), Unread>(())
+            Ok::<(), Unplayed>(())
         };
         walk.sung(&muted, count).unwrap();
         assert_eq!(sung, 0);
@@ -352,7 +378,7 @@ mod tests {
         let mut spots = Vec::new();
         let each = |spot, played| {
             spots.push((spot, played));
-            Ok::<(), Unread>(())
+            Ok::<(), Unplayed>(())
         };
         walk.sounding(lanes, 4..8, each).unwrap();
         assert_eq!(read(&spots), [(0, 0, 60), (5, 0, 64)]);
@@ -375,7 +401,7 @@ mod tests {
             let mut spots = Vec::new();
             let each = |spot, played| {
                 spots.push((spot, played));
-                Ok::<(), Unread>(())
+                Ok::<(), Unplayed>(())
             };
             walk.sounding(lanes, from..from + 2, each).unwrap();
             read(&spots)
@@ -722,5 +748,122 @@ mod tests {
             walk.song(&LiveFlags::default()),
             Err(Uncompiled::Unread(circular))
         );
+    }
+
+    #[test]
+    fn a_lane_whose_notes_cannot_be_read_is_refused_at_its_song_step() {
+        // Each stack plays the one before it twice: the tenth strikes 512 notes.
+        let mut nodes = vec![(1, notes(1, &[(0, degree(1))]))];
+        for node in 2..=10 {
+            nodes.push((node, stage(Transform::Stack, node - 1, &[node - 1])));
+        }
+        let edits = [
+            item(1, Play::of(n(1)), 0, 3),
+            item(2, Play::of(n(10)), 3, 2),
+        ];
+        let project = band(nodes).edited(edits).unwrap();
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let why = Unread::Crowded(n(10));
+        let by = Player::Lane(LANE);
+        let refused = Err(Uncompiled::Unplayed(Unplayed { by, step: 3, why }));
+        assert_eq!(walk.song(&LiveFlags::default()), refused);
+    }
+
+    /// Notes of a long song read through stages that read the same steps many times
+    /// over, and look back and forth through the song.
+    pub(crate) fn recalling() -> Project {
+        use cadence_model::material::transform::ArpMode;
+        let arp = Transform::Arp {
+            mode: ArpMode::Up,
+            rate: 3,
+        };
+        let held: Vec<_> = (0..4)
+            .map(|step| (step, held_for(step as i16 + 1, 2.5)))
+            .collect();
+        let nodes = [
+            (1, notes(4, &held)),
+            (2, stage(Transform::Stack, 1, &[1])),
+            (3, stage(arp, 2, &[])),
+            (4, stage(Transform::TimeScale { num: 11, den: 3 }, 3, &[])),
+            (5, stage(Transform::Swing { amount: 0.25 }, 4, &[])),
+            (6, stage(Transform::Reverse, 5, &[])),
+            (7, stage(Transform::Stack, 6, &[3, 5])),
+        ];
+        let edits = [
+            Edit::Song(cadence_model::song::Edit::Bars(BarCount::new(16).unwrap())),
+            item(1, Play::of(n(7)), 0, 256),
+        ];
+        band(nodes).edited(edits).unwrap()
+    }
+
+    #[test]
+    fn a_song_read_remembering_little_is_the_song_read_remembering_much() {
+        let project = recalling();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let song = walk.song(&flags).unwrap();
+        assert!(song.events_in(255).count() > 0);
+        // What one step of the item holds, read alone.
+        let mut one = Walk::new(project.parts(), &grooves);
+        let lane = &project.arrangement().lanes()[0];
+        assert!(one.played(lane, 100).is_ok_and(|played| !played.is_empty()));
+        let step = one.memory.held();
+        assert!(step > 100, "{step}");
+        for most in [1, step] {
+            let mut walk = Walk::new(project.parts(), &grooves);
+            walk.memory = Memory::holding(most);
+            assert_eq!(walk.song(&flags), Ok(song.clone()), "{most}");
+            assert!(walk.memory.peak() <= most);
+        }
+    }
+
+    /// Reads a thousand song steps of a node stretched three times over by sixteen, each
+    /// with what it gives, and says the most what is remembered held at once.
+    fn remembered_at_most(mut nodes: Vec<(u64, Body)>, each: Result<usize, Unread>) -> usize {
+        for node in 3..=5 {
+            let stretch = Transform::TimeScale { num: 16, den: 1 };
+            nodes.push((node, stage(stretch, node - 1, &[])));
+        }
+        let edits = [
+            Edit::Song(cadence_model::song::Edit::Bars(BarCount::new(63).unwrap())),
+            item(1, Play::of(n(5)), 0, 1000),
+        ];
+        let project = band(nodes).edited(edits).unwrap();
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let lane = &project.arrangement().lanes()[0];
+        for step in 0..1000 {
+            let read = walk.played(lane, step).map(|played| played.len());
+            assert_eq!(read, each, "{step}");
+        }
+        walk.memory.peak()
+    }
+
+    #[test]
+    fn what_is_remembered_of_a_sparse_node_read_fast_never_passes_its_most() {
+        // One note in 1024 steps, read 4096 steps a step.
+        let nodes = vec![
+            (1, notes(1024, &[(0, degree(1))])),
+            (2, stage(Transform::Shift { steps: 0 }, 1, &[])),
+        ];
+        let peak = remembered_at_most(nodes, Ok(4));
+        assert!(peak <= MOST_HELD && peak > MOST_HELD / 2, "{peak}");
+    }
+
+    #[test]
+    fn what_is_remembered_of_a_chord_thinned_to_nothing_and_read_fast_never_passes_its_most() {
+        // A chord of 256 notes a chance lets none of through, read 4096 steps a step:
+        // each step costs past the limit, and is refused.
+        let chord: Vec<_> = (0..256)
+            .map(|nth| (0, at(degree(1 + (nth % 7) as i16), nth as f32 / 256.0)))
+            .collect();
+        let chance = Transform::Chance {
+            probability: 0.0,
+            seed: 1,
+        };
+        let nodes = vec![(1, notes(1, &chord)), (2, stage(chance, 1, &[]))];
+        let peak = remembered_at_most(nodes, Err(Unread::TooCostly(n(1))));
+        assert!(peak <= MOST_HELD && peak > MOST_HELD / 2, "{peak}");
     }
 }

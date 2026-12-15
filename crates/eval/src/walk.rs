@@ -5,15 +5,30 @@
 //! stage that only changes when its input is read sends the reading on at another time.
 //! What differs from one yield to the next is on `Yield`: what a written node gives,
 //! what a stretch and a reversal mean for it, and the stages only it has.
+//!
+//! What a reading costs is counted as it is done, as if nothing were remembered.
+//! Reading a step of a node costs one, and one more for each note or hit it yields,
+//! besides what each reading it makes costs: of a step of an input, of a curve that
+//! moves a setting, or of the harmony. A curve read at a point costs one for each node
+//! on its path. A reading that would cost more than [`MOST_WORK`] is refused, naming
+//! the node it was reading when its count passed. What is remembered keeps what it cost
+//! beside it, and recalling it costs that again; it is not recalled where that would
+//! not fit, nor where reading it again would go deeper than a reading may. So whether a
+//! reading is made, and where it is refused, are the project's and the step's alone,
+//! whatever was read before it, and the work really done is never more than the count.
+//!
+//! What a reading holds while it is made is bounded the same way, since every note it
+//! handles is paid for. The most of it is an arpeggio's list of the tones still held,
+//! gathered from every step it reads back, as far as the longest gate lasts. What is
+//! remembered between readings is held to a stated amount, of 64 MiB at most, and the
+//! song steps it began with are forgotten first.
 
 use crate::clock;
-use crate::notes::Sounding;
-use crate::stream::Hit;
+use crate::memory::{Kept, Memory};
 use crate::trail::{Seen, Trail};
 use cadence_id::{InstanceId, ItemId, NodeId, RackId};
 use cadence_model::address::Target;
 use cadence_model::arrangement::laid::{Laid, Lay};
-use cadence_model::material::kind::Side;
 use cadence_model::material::node::Body;
 use cadence_model::material::nodes::{Mistyped, Resolved, MAX_CHAIN, MAX_DEPTH};
 use cadence_model::material::transform::{NodeParam, Transform};
@@ -27,35 +42,16 @@ use std::collections::HashMap;
 /// The most a node may strike in one step, notes or hits. It is far past any chord
 /// or roll heard as one, and it keeps a step of stacks upon stacks from growing
 /// without end.
-///
-/// With [`FASTEST`] it bounds what reading one step of a stream costs, whatever the
-/// project. The step reads at most `FASTEST` steps of each node the stream is made
-/// from, a step counted each time it is read, remembered or not; each of those gives at
-/// most `MOST_STRUCK` notes or hits; and a stage that follows a curve reads it at one
-/// point for each, along one path of at most [`MAX_DEPTH`] nodes. So one step of a
-/// stream made from `n` nodes reads at most `n × FASTEST` steps of them and handles at
-/// most `n × FASTEST × MOST_STRUCK` notes or hits, a little over a million for each
-/// node, with at most `MAX_DEPTH` nodes of curve read for each. A setting is read once
-/// for a node at a song step.
 pub const MOST_STRUCK: usize = 256;
 
-/// The most steps of any one node a stream may read for one step of its own, counting
-/// a step each time it is read, along every way the stream reads it: a stage's main
-/// input, the sides of a stack, a join and an alternation, the gate of a mask and of
-/// notes made from values, the step before that a swing and a ratchet read, the steps
-/// back an arpeggio looks for what is still held (as far as the longest gate lasts,
-/// 65, and no further than its input takes to come round), the two steps a reversal
-/// reads, and the steps a stretch reads ([`clock::most_steps`]). The count runs
-/// from the stream inward, multiplying along each way and adding the ways together.
-/// Stretches directly one inside another are read as the one stretch they come to, so
-/// a slow stretch outside fast ones counts for what they come to together, and is not
-/// refused for the fast ones alone.
-///
-/// It is three stretches of sixteen one inside another, or an arpeggio of anything up
-/// to 63 times as fast. Read faster, one step would read a song's worth of what it is
-/// made from. A stream read for where its clock is reads every input of every stage at
-/// a point, and is held to the same count.
-pub const FASTEST: u64 = 4096;
+/// The most one reading may cost. A reading is what a lane or an audition plays at a
+/// step, with everything read for it; a step of a node, or a curve at a point, read for
+/// itself; where a stream's clocks are at a time; and the tempo, or where one target
+/// is, at a moment. So compiling a stretch of a song costs no more than its steps ×
+/// its lanes × the limit for its notes, and as much again for the tempo and for each
+/// part of the sound that moves; a filter that follows a node reads up to 64 steps of
+/// it besides.
+pub const MOST_WORK: u64 = 1 << 16;
 
 /// Why a node could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,9 +65,9 @@ pub enum Unread {
     Circular(Target),
     /// A node strikes more than [`MOST_STRUCK`] in one step.
     Crowded(NodeId),
-    /// One step of a node reads more than [`FASTEST`] steps of something it is made
-    /// from.
-    TooFast(NodeId),
+    /// The reading costs more than [`MOST_WORK`]: the node is the one being read when
+    /// its count passed it.
+    TooCostly(NodeId),
     /// A stage reads its input at earlier steps, and the stretches that lead to it come
     /// to more than a clock counts, so where those steps lie in the song is not known.
     Unplaced(NodeId),
@@ -283,6 +279,13 @@ pub(crate) struct Remembered {
     clock: Option<Clock>,
 }
 
+impl Remembered {
+    /// The song step its seat is at: none apart from the song.
+    pub(crate) fn song_step(&self) -> Option<u64> {
+        self.song_step
+    }
+}
+
 /// What a node yields, and what is particular to reading it.
 pub(crate) trait Yield<'a>: Sized {
     /// When it is read: a point of time for a curve, a step for a stream.
@@ -309,13 +312,29 @@ pub(crate) trait Yield<'a>: Sized {
         false
     }
 
+    /// How many notes or hits it holds, each of which a reading pays for.
+    fn struck(&self) -> u64 {
+        0
+    }
+
     /// What was read here before, when that is kept.
-    fn recalled(_walk: &Walk<'a>, _key: (NodeId, Self::When), _seat: &Seat<'a>) -> Option<Self> {
+    fn recalled(
+        _walk: &Walk<'a>,
+        _key: (NodeId, Self::When),
+        _seat: &Seat<'a>,
+    ) -> Option<Kept<Self>> {
         None
     }
 
-    /// Keeps what was read here.
-    fn kept(&self, _walk: &mut Walk<'a>, _key: (NodeId, Self::When), _seat: &Seat<'a>) {}
+    /// Keeps what was read here, with what it cost and how deep it reached.
+    fn kept(
+        &self,
+        _walk: &mut Walk<'a>,
+        _key: (NodeId, Self::When),
+        _seat: &Seat<'a>,
+        _cost: (u64, usize),
+    ) {
+    }
 
     /// The reading in the order it is given in.
     fn ordered(self) -> Self {
@@ -331,12 +350,6 @@ pub(crate) trait Yield<'a>: Sized {
         seat: &Seat<'a>,
         depth: usize,
     ) -> Result<Self, Unread>;
-
-    /// Refuses a reading that would read too much for one of its own steps. Only a
-    /// stream is read a step at a time.
-    fn paced(_walk: &mut Walk<'a>, _id: NodeId, _place: &Place<'a>) -> Result<(), Unread> {
-        Ok(())
-    }
 
     /// `main` stretched by `num / den`.
     fn stretched(
@@ -398,14 +411,18 @@ pub struct Walk<'a> {
     resolved: HashMap<(NodeId, Option<InstanceId>), Resolved>,
     taken: HashMap<(NodeId, Option<InstanceId>), Taken>,
     modes: HashMap<(NodeId, Option<InstanceId>), ValueMode>,
-    paces: HashMap<(NodeId, Option<InstanceId>, Reading), u64>,
     /// The control of a rack each control stage has been found to name, or that it
     /// names none.
     pub(crate) named: HashMap<(RackId, NodeId), Option<Control>>,
-    pub(crate) notes: HashMap<Remembered, Vec<Sounding<'a>>>,
-    pub(crate) hits: HashMap<Remembered, Vec<Hit>>,
-    /// Each setting of a stage read at a song step, or apart from the song.
-    pub(crate) settings: HashMap<(NodeId, NodeParam, Option<u64>), f32>,
+    /// The notes and hits read at a step of a node, and the settings of a stage at a
+    /// song step, as far as they are remembered.
+    pub(crate) memory: Memory<'a>,
+    /// What the reading being made has cost so far: none while none is.
+    spent: Option<u64>,
+    /// The most a reading may cost.
+    pub(crate) most_work: u64,
+    /// The most readings deep the reading being made has gone.
+    deepest: usize,
     /// The targets whose place is being worked out, the outermost first.
     pub(crate) moving: Vec<Target>,
     /// Every reading of a node made, while they are being noted.
@@ -463,11 +480,11 @@ impl<'a> Walk<'a> {
             resolved: HashMap::new(),
             taken: HashMap::new(),
             modes: HashMap::new(),
-            paces: HashMap::new(),
             named: HashMap::new(),
-            notes: HashMap::new(),
-            hits: HashMap::new(),
-            settings: HashMap::new(),
+            memory: Memory::default(),
+            spent: None,
+            most_work: MOST_WORK,
+            deepest: 0,
             moving: Vec::new(),
             trail: None,
         }
@@ -737,144 +754,11 @@ impl<'a> Walk<'a> {
         })
     }
 
-    /// The most steps of any one node that one step of a node can read, in a place: for
-    /// every node the reading reaches, as many of its steps as one step can read at
-    /// most, counted each time a step is read, along every way one node reads another
-    /// ([`FASTEST`] lists them). Refused past `FASTEST`. Worked out once for a node, an
-    /// instance and a kind of reading, from the node itself, whatever reading asks.
-    pub(crate) fn pace(
-        &mut self,
-        id: NodeId,
-        place: &Place<'a>,
-        reading: Reading,
-    ) -> Result<u64, Unread> {
-        let key = (id, place.instance(), reading);
-        if let Some(&pace) = self.paces.get(&key) {
-            return Ok(pace);
-        }
-        // Every node the reading reaches, each after every node that reads it.
-        let mut inputs: HashMap<NodeId, Vec<Input>> = HashMap::new();
-        let mut finished = Vec::new();
-        self.reached(id, place, 0, reading, &mut inputs, &mut finished)?;
-        let mut read: HashMap<NodeId, u64> = HashMap::from([(id, 1)]);
-        let mut most = 1;
-        for node in finished.iter().rev() {
-            let steps = read.get(node).copied().unwrap_or_default();
-            if steps > FASTEST {
-                return Err(Unread::TooFast(id));
-            }
-            most = most.max(steps);
-            for input in inputs.get(node).into_iter().flatten() {
-                let each = read.entry(input.node).or_default();
-                *each = each.saturating_add(steps.saturating_mul(input.steps));
-            }
-        }
-        self.paces.insert(key, most);
-        Ok(most)
-    }
-
-    /// Notes in `inputs` what one step of `id` reads, and what every node that reaches
-    /// reads in turn, and adds each node to `finished` after every node it reads.
-    fn reached(
-        &mut self,
-        id: NodeId,
-        place: &Place<'a>,
-        depth: usize,
-        reading: Reading,
-        inputs: &mut HashMap<NodeId, Vec<Input>>,
-        finished: &mut Vec<NodeId>,
-    ) -> Result<(), Unread> {
-        if inputs.contains_key(&id) {
-            return Ok(());
-        }
-        let read = match reading {
-            Reading::Stream => self.reads(id, place, depth)?,
-            Reading::Clock => self.reaches(id, place, depth)?,
-        };
-        inputs.insert(id, read.clone());
-        for input in read {
-            self.reached(input.node, place, input.depth, reading, inputs, finished)?;
-        }
-        finished.push(id);
-        Ok(())
-    }
-
-    /// What a reading for the clock of a node `depth` nodes into it reads: every input
-    /// of a stage at a point each, and the main input alone of one switched off.
-    fn reaches(&self, id: NodeId, place: &Place<'a>, depth: usize) -> Result<Vec<Input>, Unread> {
-        let input = |node| Input {
-            node,
-            steps: 1,
-            depth: depth + 1,
-        };
-        Ok(match self.body_in(id, place, depth)? {
-            Body::Apply {
-                bypassed: true,
-                main,
-                ..
-            } => vec![input(*main)],
-            body => body.inputs().map(input).collect(),
-        })
-    }
-
-    /// The streams one step of a node `depth` nodes into a reading reads, and how many
-    /// steps of each at most. The curves a stage follows are read at a time for each
-    /// note, not a step at a time.
-    fn reads(&mut self, id: NodeId, place: &Place<'a>, depth: usize) -> Result<Vec<Input>, Unread> {
-        let deeper = depth + 1;
-        let input = |node, steps| Input {
-            node,
-            steps,
-            depth: deeper,
-        };
-        let body = self.body_in(id, place, depth)?;
-        let Body::Apply {
-            transform,
-            bypassed: false,
-            main,
-            sides,
-        } = body
-        else {
-            // A stage switched off and a variation read a step of what they pass on.
-            return Ok(body.carried().map(|node| input(node, 1)).collect());
-        };
-        let main = match transform {
-            Transform::TimeScale { num, den } => {
-                let through = self.stretch_through(*main, (*num, *den), place, deeper)?;
-                Some(Input {
-                    node: through.read,
-                    steps: clock::most_steps(through.num, through.den),
-                    depth: through.depth,
-                })
-            }
-            Transform::Reverse | Transform::Swing { .. } | Transform::Ratchet { .. } => {
-                Some(input(*main, 2))
-            }
-            Transform::Arp { .. } => Some(input(*main, self.reach(*main, place)?)),
-            Transform::Shift { .. }
-            | Transform::Every { .. }
-            | Transform::Concat
-            | Transform::Follow
-            | Transform::Shape
-            | Transform::Control { .. }
-            | Transform::Transpose { .. }
-            | Transform::Velocity { .. }
-            | Transform::RangeFold { .. }
-            | Transform::Chance { .. }
-            | Transform::Mask
-            | Transform::Stack => Some(input(*main, 1)),
-            // What it reads of its main input is a curve.
-            Transform::NotesFromValues { .. } => None,
-        };
-        let streams = matches!(transform.kind().sides().each, Side::Same | Side::Gate);
-        let sides = sides.iter().filter(|_| streams).map(|&side| input(side, 1));
-        Ok(main.into_iter().chain(sides).collect())
-    }
-
     /// What a stretch of `by` whose input is `main`, `depth` nodes into a reading,
     /// reads: looking through every stretch directly inside it and every stage switched
     /// off on the way, the node it comes to and the one stretch they come to together,
-    /// as far as that is counted in a stretch's terms.
+    /// as far as that is counted in a stretch's terms. What it reads is placed by that
+    /// one stretch, exactly, and the stretches between are not read.
     pub(crate) fn stretch_through(
         &self,
         main: NodeId,
@@ -912,6 +796,62 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// Makes a reading under the limit of work, or as part of the one being made.
+    pub(crate) fn budgeted<R>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<R, Unread>,
+    ) -> Result<R, Unread> {
+        if self.spent.is_some() {
+            return read(self);
+        }
+        self.spent = Some(0);
+        let read = read(self);
+        self.spent = None;
+        read
+    }
+
+    /// What the reading being made has cost so far.
+    fn spent(&self) -> u64 {
+        self.spent.unwrap_or_default()
+    }
+
+    /// Counts work done while reading `node`, and refuses the reading when its count
+    /// passes the limit.
+    fn spend(&mut self, cost: u64, node: NodeId) -> Result<(), Unread> {
+        let spent = self.spent().saturating_add(cost);
+        self.spent = Some(spent);
+        match spent > self.most_work {
+            true => Err(Unread::TooCostly(node)),
+            false => Ok(()),
+        }
+    }
+
+    /// Notes that a reading has gone `depth` readings deep.
+    pub(crate) fn reached(&mut self, depth: usize) {
+        self.deepest = self.deepest.max(depth);
+    }
+
+    /// Whether what was remembered, read again `depth` readings deep, would be read: it
+    /// would reach no deeper than a reading may, and its cost would fit.
+    fn recallable<T>(&self, kept: &Kept<T>, depth: usize) -> bool {
+        let fits = self.spent().saturating_add(kept.cost) <= self.most_work;
+        fits && depth.saturating_add(kept.reach) < MAX_DEPTH
+    }
+
+    /// Does some work `depth` readings deep, and says what it cost and how much deeper
+    /// it reached.
+    fn measured<R>(
+        &mut self,
+        depth: usize,
+        work: impl FnOnce(&mut Self) -> Result<R, Unread>,
+    ) -> Result<(R, (u64, usize)), Unread> {
+        let (before, outer) = (self.spent(), std::mem::replace(&mut self.deepest, depth));
+        let done = work(self);
+        let reach = self.deepest.saturating_sub(depth);
+        self.deepest = self.deepest.max(outer);
+        Ok((done?, (self.spent().saturating_sub(before), reach)))
+    }
+
     /// One of a stage's settings in a place: what moves it there, or what is written, or
     /// where it rests, each a value its measure holds. `depth` is how many readings in
     /// it is asked for.
@@ -922,24 +862,38 @@ impl<'a> Walk<'a> {
         seat: &Seat<'a>,
         depth: usize,
     ) -> Result<f32, Unread> {
+        if self.spent.is_none() {
+            return self.budgeted(|walk| walk.setting(id, param, seat, depth));
+        }
         let song_step = seat.place.song_step;
         let recalled = self
             .moving
             .is_empty()
-            .then(|| self.settings.get(&(id, param, song_step)).copied())
+            .then(|| self.memory.setting(id, param, song_step))
             .flatten();
-        if let Some(value) = recalled {
+        if let Some(kept) = recalled.filter(|kept| self.recallable(kept, depth)) {
+            let (value, cost, reach) = (kept.read, kept.cost, kept.reach);
+            self.spend(cost, id)?;
+            self.reached(depth + reach);
             return Ok(value);
         }
         let address = cadence_model::address::Address::Node { node: id, param };
-        let value = self.value_in(address, song_step.into(), depth)?;
+        let (value, cost) = self.measured(depth, |walk| {
+            walk.value_in(address, song_step.into(), depth)
+        })?;
         let value = value.unwrap_or(param.spec().default());
-        self.settings.insert((id, param, song_step), value);
+        let (cost, reach) = cost;
+        let kept = Kept {
+            read: value,
+            cost,
+            reach,
+        };
+        self.memory.keep_setting((id, param), song_step, kept);
         Ok(value)
     }
 
     /// Reads a node. Every reading of every node is made here, which is what lets a
-    /// trail of them be kept.
+    /// trail of them be kept, and what counts the work of each.
     pub(crate) fn read<Y: Yield<'a>>(
         &mut self,
         id: NodeId,
@@ -947,6 +901,9 @@ impl<'a> Walk<'a> {
         seat: &Seat<'a>,
         depth: usize,
     ) -> Result<Y, Unread> {
+        if self.spent.is_none() {
+            return self.budgeted(|walk| walk.read(id, when, seat, depth));
+        }
         if depth >= MAX_DEPTH {
             return Err(Mistyped::TooDeep.into());
         }
@@ -956,7 +913,6 @@ impl<'a> Walk<'a> {
         let seat = match depth {
             // A reading begins here: the node read lies a step for a step on the song.
             0 => {
-                Y::paced(self, id, &seat.place)?;
                 rooted = seat.rooted(Y::step(when));
                 &rooted
             }
@@ -965,19 +921,40 @@ impl<'a> Walk<'a> {
         let noted = self.trail.as_mut();
         let noted = noted.map(|trail| trail.begin(asked, id, Y::time(when)));
         let recalled = Y::recalled(self, (id, when), seat);
+        let recalled = recalled.filter(|kept| self.recallable(kept, depth));
         let again = recalled.is_some();
         let read = match recalled {
-            Some(read) => Ok(read),
-            None => self.made(id, when, seat, depth),
+            Some(kept) => self.spend(kept.cost, id).map(|()| {
+                self.reached(depth + kept.reach);
+                kept.read
+            }),
+            None => self.fresh(id, when, seat, depth),
         };
-        let read = read.and_then(|read| match read.crowded() {
-            true => Err(Unread::Crowded(id)),
-            false => Ok(read),
-        });
         if let (Some(trail), Some(noted)) = (self.trail.as_mut(), noted) {
             trail.end(noted, read.as_ref().map(Y::seen).map_err(|why| *why), again);
         }
         read
+    }
+
+    /// Reads a node afresh, and keeps it with what it cost.
+    fn fresh<Y: Yield<'a>>(
+        &mut self,
+        id: NodeId,
+        when: Y::When,
+        seat: &Seat<'a>,
+        depth: usize,
+    ) -> Result<Y, Unread> {
+        let (read, cost) = self.measured(depth, |walk| {
+            walk.spend(1, id)?;
+            let read = walk.made::<Y>(id, when, seat, depth)?.ordered();
+            if read.crowded() {
+                return Err(Unread::Crowded(id));
+            }
+            walk.spend(read.struck(), id)?;
+            Ok(read)
+        })?;
+        read.kept(self, (id, when), seat, cost);
+        Ok(read)
     }
 
     /// Reads a node that was not read here before.
@@ -1076,29 +1053,8 @@ impl<'a> Walk<'a> {
             | Body::Euclidean { .. }
             | Body::Variation { .. }) => Y::written(self, id, body, when, seat, deeper)?,
         };
-        let read = read.ordered();
-        read.kept(self, (id, when), seat);
         Ok(read)
     }
-}
-
-/// What is read of a node a step at a time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Reading {
-    /// What it strikes.
-    Stream,
-    /// Where its clock is, and the clock of everything it is made from.
-    Clock,
-}
-
-/// A stream one step of a node reads.
-#[derive(Clone, Copy, Debug)]
-struct Input {
-    node: NodeId,
-    /// How many of its steps, at most.
-    steps: u64,
-    /// How many nodes into the reading it is.
-    depth: usize,
 }
 
 /// What a stretch reads, looking through the stretches directly inside it.
@@ -1126,6 +1082,21 @@ impl Through {
     }
 }
 
+#[cfg(test)]
+impl Walk<'_> {
+    /// Makes a reading under the limit, and says what it cost.
+    pub(crate) fn costed<R>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<R, Unread>,
+    ) -> (Result<R, Unread>, u64) {
+        let outer = self.spent.replace(0);
+        let read = read(self);
+        let cost = self.spent();
+        self.spent = outer;
+        (read, cost)
+    }
+}
+
 /// The key a stream read at a step in a seat is remembered under.
 pub(crate) fn remembered(node: NodeId, step: i64, seat: &Seat<'_>) -> Remembered {
     let place = &seat.place;
@@ -1147,6 +1118,7 @@ mod tests {
         curve, degree, degrees, in_instance, in_section, instance, key, n, notes, rhythm, section,
         song, stage, unfinished,
     };
+    use crate::notes::Sounding;
     use crate::stream::Hit;
     use cadence_id::id;
     use cadence_model::arrangement::section::Setting;
@@ -1646,7 +1618,7 @@ mod tests {
         let mut walk = Walk::new(project.parts(), &grooves);
         let seat = walk.alone();
         let struck = walk.notes(n(9), 0, &seat).map(|notes| notes.len());
-        assert_eq!(struck, Ok(MOST_STRUCK));
+        assert_eq!(struck, Ok(256));
         assert_eq!(walk.notes(n(10), 0, &seat), Err(Unread::Crowded(n(10))));
         assert_eq!(walk.hits(n(10), 0, &seat), Err(Unread::Crowded(n(10))));
         assert_eq!(walk.notes(n(11), 0, &seat), Err(Unread::Crowded(n(11))));
@@ -1655,36 +1627,42 @@ mod tests {
         assert!(trail.iter().all(|read| read.node != n(12)));
     }
 
-    /// What reading `node` at song step `step` strikes, and how many steps of each node
-    /// it read: a step for each time one was read, remembered or not.
-    fn work(
+    /// What reading the notes of `node` at song step `step` yields and costs, under a
+    /// limit of `most`, with a walk that has read nothing before.
+    fn cost_under(
         project: &Project,
         node: u64,
         step: u64,
-    ) -> (Result<usize, Unread>, HashMap<NodeId, u64>) {
+        most: u64,
+    ) -> (Result<usize, Unread>, u64) {
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        walk.most_work = most;
+        let seat = walk.song_seat(step);
+        let (read, cost) = walk.costed(|walk| walk.notes(n(node), step as i64, &seat));
+        (read.map(|notes| notes.len()), cost)
+    }
+
+    /// What reading the notes of `node` at song step `step` yields and costs.
+    fn cost(project: &Project, node: u64, step: u64) -> (Result<usize, Unread>, u64) {
+        cost_under(project, node, step, MOST_WORK)
+    }
+
+    /// How many steps of each node reading `node` at song step `step` reads: a step for
+    /// each time one is read, remembered or not.
+    fn steps_read(project: &Project, node: u64, step: u64) -> HashMap<NodeId, u64> {
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
         let seat = walk.song_seat(step);
-        let (read, trail) = walk.traced(|walk| walk.notes(n(node), step as i64, &seat));
+        let (_, trail) = walk.traced(|walk| walk.notes(n(node), step as i64, &seat));
         let mut steps = HashMap::new();
         for read in &trail {
             *steps.entry(read.node).or_default() += 1;
         }
-        (read.map(|notes| notes.len()), steps)
+        steps
     }
 
-    /// A reading refused before it reads anything.
-    fn refused(node: u64) -> (Result<usize, Unread>, HashMap<NodeId, u64>) {
-        (Err(Unread::TooFast(n(node))), HashMap::new())
-    }
-
-    /// The most steps of any one node a reading read.
-    fn most(steps: &HashMap<NodeId, u64>) -> u64 {
-        steps.values().copied().max().unwrap_or_default()
-    }
-
-    /// One note at the start of the longest a node is: read as fast as the fastest, a
-    /// step of it strikes four.
+    /// One note at the start of the longest a node is.
     fn sparse() -> Body {
         notes(1024, &[(0, degree(1))])
     }
@@ -1694,58 +1672,119 @@ mod tests {
     }
 
     #[test]
-    fn a_stretch_reads_no_faster_than_the_fastest_and_a_curve_is_read_at_a_point() {
+    fn a_step_costs_one_and_one_for_each_note_it_yields_besides_what_it_reads() {
         let nodes = [
-            (1, sparse()),
-            (2, stage(stretch(16, 1), 1, &[])),
-            (3, stage(stretch(16, 1), 2, &[])),
-            (4, stage(stretch(16, 1), 3, &[])),
-            (5, stage(stretch(2, 1), 4, &[])),
+            (1, notes(1, &[(0, degree(1))])),
+            (2, stage(Transform::Stack, 1, &[1])),
+            (3, notes(4, &[])),
+            (4, sparse()),
+            (5, stage(stretch(16, 1), 4, &[])),
             (
                 6,
                 curve(ValueUnit::Normalized, ValueMode::Ramp, 4, &[(0, 0.0)]),
             ),
             (7, stage(stretch(16, 1), 6, &[])),
             (8, stage(stretch(16, 1), 7, &[])),
-            (9, stage(stretch(16, 1), 8, &[])),
-            (10, stage(stretch(16, 1), 9, &[])),
         ];
         let project = song(nodes);
-        let (read, steps) = work(&project, 4, 0);
-        assert_eq!((read, steps[&n(1)]), (Ok(4), FASTEST));
-        assert_eq!(work(&project, 5, 0), refused(5));
+        assert_eq!(cost(&project, 1, 0), (Ok(1), 2));
+        // The stack, each of its two readings of the notes, and its two notes. The
+        // second reading is remembered, and costs what reading it again would.
+        assert_eq!(cost(&project, 2, 0), (Ok(2), 1 + 2 + 2 + 2));
+        assert_eq!(cost(&project, 3, 0), (Ok(0), 1));
+        // Sixteen steps of the sparse notes, one of them with its note.
+        assert_eq!(cost(&project, 5, 0), (Ok(1), 1 + 16 + 1 + 1));
+        // A curve read at a point: one for each node on its path.
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
         let seat = walk.song_seat(0);
-        assert_eq!(walk.read::<f32>(n(10), 0.5, &seat, 0), Ok(0.0));
+        let read = walk.costed(|walk| walk.curve(n(8), 0.5, &seat));
+        assert_eq!(read, (Ok(0.0), 3));
     }
 
     #[test]
-    fn a_stretch_that_does_not_divide_evenly_counts_a_step_more_where_it_may_begin_partway() {
-        // Eleven steps in three: a step that begins a third of the way into one reads
-        // five. Ten in three read four at most.
-        let mut nodes = vec![
-            (1, sparse()),
-            (2, stage(stretch(11, 3), 1, &[])),
-            (3, stage(stretch(10, 3), 1, &[])),
-            (4, stage(stretch(1, 3), 1, &[])),
-            (5, stage(stretch(11, 1), 4, &[])),
-            (6, stage(stretch(10, 1), 4, &[])),
+    fn a_reading_past_the_limit_is_refused_naming_the_node_read_where_its_count_passed() {
+        let nodes = [
+            (1, notes(1, &[(0, degree(1))])),
+            (2, stage(Transform::Stack, 1, &[1])),
         ];
-        // Ten reversals read each of those 1024 times.
-        for (first, under) in [(10, 2), (30, 3), (50, 5), (70, 6)] {
-            for node in first..first + 10 {
-                let main = if node == first { under } else { node - 1 };
-                nodes.push((node, stage(Transform::Reverse, main, &[])));
+        let project = song(nodes);
+        let refused = |node| Err(Unread::TooCostly(n(node)));
+        assert_eq!(cost_under(&project, 2, 0, 7), (Ok(2), 7));
+        // The stack's own notes pass six.
+        assert_eq!(cost_under(&project, 2, 0, 6).0, refused(2));
+        // The second reading of the notes, remembered, would pass four: it is read
+        // again, and passes where its note is counted.
+        assert_eq!(cost_under(&project, 2, 0, 4).0, refused(1));
+        assert_eq!(cost_under(&project, 2, 0, 0).0, refused(2));
+    }
+
+    #[test]
+    fn what_a_reading_costs_is_the_same_whatever_was_read_and_remembered_before_it() {
+        use crate::fixture::held_for;
+        use cadence_model::material::transform::ArpMode;
+        let arp = Transform::Arp {
+            mode: ArpMode::Up,
+            rate: 3,
+        };
+        let held: Vec<_> = (0..4)
+            .map(|step| (step, held_for(step as i16 + 1, 2.5)))
+            .collect();
+        let nodes = [
+            (1, notes(4, &held)),
+            (2, stage(Transform::Stack, 1, &[1])),
+            (3, stage(arp, 2, &[])),
+            (4, stage(stretch(11, 3), 3, &[])),
+            (5, stage(Transform::Swing { amount: 0.25 }, 4, &[])),
+            (6, stage(Transform::Reverse, 5, &[])),
+            (7, stage(Transform::Stack, 6, &[3, 5])),
+        ];
+        let project = song(nodes);
+        let grooves = GrooveBank::empty();
+        for step in 0..8 {
+            let (cold, cost) = cost(&project, 7, step);
+            assert!(cold.is_ok() && cost > 100, "{step}: {cost}");
+            let at = |walk: &mut Walk<'_>, step: u64| {
+                let seat = walk.song_seat(step);
+                let (read, cost) = walk.costed(|walk| walk.notes(n(7), step as i64, &seat));
+                (read.map(|notes| notes.len()), cost)
+            };
+            let mut warm = Walk::new(project.parts(), &grooves);
+            for near in [step.saturating_sub(1), step + 1, step] {
+                let _ = at(&mut warm, near);
+            }
+            let mut forgotten = Walk::new(project.parts(), &grooves);
+            let _ = at(&mut forgotten, step);
+            forgotten.forget();
+            let short = cost_under(&project, 7, step, cost - 1).0;
+            assert!(short.is_err());
+            for walk in [&mut warm, &mut forgotten] {
+                walk.most_work = MOST_WORK;
+                assert_eq!(at(walk, step), (cold, cost));
+                walk.most_work = cost - 1;
+                assert_eq!(at(walk, step).0, short);
             }
         }
+    }
+
+    #[test]
+    fn a_stretch_reads_each_step_of_its_input_a_step_of_its_own_reaches_into() {
+        // Eleven steps in three: the first step reads four, and one that begins a
+        // third of the way into a step reads five.
+        let nodes = [
+            (1, sparse()),
+            (2, stage(stretch(11, 3), 1, &[])),
+            (3, stage(stretch(1, 3), 1, &[])),
+        ];
         let project = song(nodes);
-        assert_eq!(work(&project, 19, 0), refused(19));
-        assert_eq!(work(&project, 59, 0), refused(59));
-        for (node, step) in [(39, 0), (39, 1), (39, 2), (79, 0), (79, 1), (79, 2)] {
-            let (read, steps) = work(&project, node, step);
-            assert!(read.is_ok() && most(&steps) <= FASTEST, "{node} at {step}");
-        }
+        assert_eq!(cost(&project, 2, 0), (Ok(1), 1 + 4 + 1 + 1));
+        assert_eq!(cost(&project, 2, 1), (Ok(0), 1 + 5));
+        assert_eq!(cost(&project, 2, 2), (Ok(0), 1 + 4));
+        // A third as fast, each step reads the one step it is within.
+        assert_eq!(
+            steps_read(&project, 3, 4),
+            HashMap::from([(n(3), 1), (n(1), 1)])
+        );
     }
 
     #[test]
@@ -1759,57 +1798,33 @@ mod tests {
             (6, stage(stretch(1, 16), 5, &[])),
         ];
         let project = song(nodes);
-        assert_eq!(work(&project, 5, 0), refused(5));
+        // The four come to 8192 steps of the notes, eight of them with a note.
+        assert_eq!(cost(&project, 5, 0), (Ok(8), 1 + 8192 + 8 + 8));
         // The five come to 512 steps of the notes for one, and the stretches between
         // are not read.
-        let (read, steps) = work(&project, 6, 0);
-        assert_eq!(read, Ok(1));
+        assert_eq!(cost(&project, 6, 0), (Ok(1), 1 + 512 + 1 + 1));
+        let steps = steps_read(&project, 6, 0);
         assert_eq!(steps, HashMap::from([(n(6), 1), (n(1), 512)]));
     }
 
     #[test]
-    fn a_step_reads_no_more_of_any_input_than_the_fastest_by_every_way_it_reads() {
-        // Each stage reads the one before it through a stretch of sixteen, by a side:
-        // the gate of a mask, a side of a stack, the other input of a join.
-        let mask = |gate| stage(Transform::Mask, 1, &[gate]);
-        let stack = |side| stage(Transform::Stack, 1, &[side]);
-        let join = |side| stage(Transform::Concat, 1, &[side]);
-        for side in [mask, stack, join] {
-            let mut nodes = vec![(1, sparse()), (2, sparse())];
-            for level in 0..4 {
-                let (fast, by) = (10 + 2 * level, 11 + 2 * level);
-                let below = if level == 0 { 2 } else { by - 2 };
-                nodes.push((fast, stage(stretch(16, 1), below, &[])));
-                nodes.push((by, side(fast)));
-            }
-            let project = song(nodes);
-            // Three deep, a step reads up to 4096 steps of what is under them all.
-            let (read, steps) = work(&project, 15, 0);
-            assert!(read.is_ok());
-            assert!(most(&steps) <= FASTEST);
-            assert_eq!(work(&project, 17, 0), refused(17));
-        }
-    }
-
-    #[test]
-    fn a_chain_of_stages_that_each_read_two_steps_is_refused_past_the_fastest() {
-        // A reversal, a swing and a ratchet read two steps of their input for one:
-        // twelve read up to 4096.
-        let twice = [
-            Transform::Reverse,
-            Transform::Swing { amount: 0.25 },
-            Transform::Ratchet { count: 2 },
-        ];
+    fn a_chain_of_stages_that_each_read_two_steps_costs_twice_the_one_before() {
+        // A reversal and a ratchet read two steps of their input for one. Over a node
+        // that strikes nothing, a chain of `k` costs `2^(k + 1) - 1`: fifteen are
+        // read, and sixteen are refused where the second step of the fifteenth begins,
+        // past the 65536 the first came to.
+        let twice = [Transform::Reverse, Transform::Ratchet { count: 2 }];
         for stage_of in twice {
-            let mut nodes = vec![(1, sparse())];
-            for node in 2..=14 {
+            let mut nodes = vec![(1, notes(1024, &[]))];
+            for node in 2..=17 {
                 nodes.push((node, stage(stage_of.clone(), node - 1, &[])));
             }
             let project = song(nodes);
-            let (read, steps) = work(&project, 13, 100);
-            assert!(read.is_ok());
-            assert!(most(&steps) <= FASTEST);
-            assert_eq!(work(&project, 14, 100), refused(14));
+            for chain in 0..=15 {
+                let read = cost(&project, chain + 1, 101);
+                assert_eq!(read, (Ok(0), (2 << chain) - 1), "{stage_of:?} {chain}");
+            }
+            assert_eq!(cost(&project, 17, 101).0, Err(Unread::TooCostly(n(16))));
         }
     }
 
@@ -1901,50 +1916,22 @@ mod tests {
     }
 
     #[test]
-    fn an_arpeggio_reads_as_far_back_as_a_gate_lasts_and_counts_it_in_its_pace() {
-        use crate::fixture::held_for;
+    fn an_arpeggio_reads_back_as_far_as_the_longest_gate_lasts_and_pays_for_each_step() {
         use cadence_model::material::transform::ArpMode;
-        let arp = || Transform::Arp {
+        let arp = Transform::Arp {
             mode: ArpMode::Up,
             rate: 1,
         };
-        // Two phrases that come round together after 65280 steps, one held long.
-        let held: Vec<_> = (0..255).map(|step| (step, held_for(1, 8.0))).collect();
-        let nodes = [
-            (1, notes(255, &held)),
-            (2, notes(256, &[(0, degree(3))])),
-            (3, stage(Transform::Stack, 1, &[2])),
-            (4, stage(arp(), 3, &[])),
-            (5, stage(stretch(16, 1), 3, &[])),
-            (6, stage(arp(), 5, &[])),
-            (7, stage(stretch(16, 1), 6, &[])),
-            (8, stage(arp(), 7, &[])),
-            (9, stage(stretch(16, 1), 4, &[])),
-            (10, stage(arp(), 9, &[])),
-            (11, stage(stretch(16, 1), 10, &[])),
-            (12, stage(arp(), 11, &[])),
-            (13, stage(stretch(7, 1), 3, &[])),
-            (14, stage(stretch(9, 1), 13, &[])),
-            (15, stage(arp(), 14, &[])),
-            (16, stage(stretch(4, 1), 5, &[])),
-            (17, stage(arp(), 16, &[])),
-        ];
+        let nodes = [(1, notes(1, &[(0, degree(1))])), (2, stage(arp, 1, &[]))];
         let project = song(nodes);
+        // Sixty-five steps of a node one step long, each with its note.
         let longest = NoteGate::MAX.as_f32() as u64 + 1;
-        let (read, steps) = work(&project, 4, 300);
-        assert!(read.is_ok());
-        assert_eq!(steps[&n(3)], longest);
-        let (read, steps) = work(&project, 6, 300);
-        assert!(read.is_ok());
-        assert_eq!(steps[&n(3)], longest * 16);
-        let (read, steps) = work(&project, 15, 300);
-        assert!(read.is_ok());
-        assert_eq!(steps[&n(3)], longest * 63);
-        // An arpeggio of an arpeggio sixteen times as fast, and one of a stretch of 64,
-        // read past the fastest, and are refused before they read.
-        for past in [8, 10, 12, 17] {
-            assert_eq!(work(&project, past, 300), refused(past));
-        }
+        assert_eq!(longest, 65);
+        assert_eq!(cost(&project, 2, 100), (Ok(1), 1 + longest * 2 + 1));
+        let steps = steps_read(&project, 2, 100);
+        assert_eq!(steps, HashMap::from([(n(2), 1), (n(1), longest)]));
+        // Nothing is before the song.
+        assert_eq!(cost(&project, 2, 10), (Ok(1), 1 + 11 * 2 + 1));
     }
 
     #[test]
@@ -1990,6 +1977,38 @@ mod tests {
     }
 
     #[test]
+    fn what_was_remembered_shallow_is_refused_deep_where_reading_it_there_would_be() {
+        // A join plays a shallow input, then one two shifts deep; the stretch of it
+        // reads both at its second step, the notes four readings below it.
+        let struck = notes(4, &[(0, degree(1))]);
+        let shift = |by| stage(Transform::Shift { steps: 0 }, by, &[]);
+        let nodes = [
+            (1, struck),
+            (2, shift(1)),
+            (3, shift(2)),
+            (4, stage(Transform::Concat, 1, &[3])),
+            (5, stage(Transform::TimeScale { num: 2, den: 1 }, 4, &[])),
+        ];
+        let project = song(nodes);
+        let grooves = GrooveBank::empty();
+        fn read(walk: &mut Walk<'_>, depth: usize) -> Result<usize, Unread> {
+            let seat = walk.song_seat(0);
+            let read = walk.read::<Vec<Sounding<'_>>>(n(5), 2, &seat, depth);
+            read.map(|struck| struck.len())
+        }
+        let mut remembering = Walk::new(project.parts(), &grooves);
+        assert_eq!(read(&mut remembering, 1), Ok(1));
+        let too_deep = Err(Unread::Mistyped(Mistyped::TooDeep));
+        for depth in (1..MAX_DEPTH).rev() {
+            let cold = read(&mut Walk::new(project.parts(), &grooves), depth);
+            let read = read(&mut remembering, depth);
+            let deepest = MAX_DEPTH - 5;
+            let expected = if depth <= deepest { Ok(1) } else { too_deep };
+            assert_eq!((read, cold), (expected, expected), "{depth}");
+        }
+    }
+
+    #[test]
     fn a_nodes_mode_is_worked_out_once_in_a_place() {
         // Each join plays the one before it twice over.
         let ramp = curve(ValueUnit::Normalized, ValueMode::Ramp, 4, &[(0, 0.0)]);
@@ -2005,7 +2024,7 @@ mod tests {
         assert_eq!(walk.modes.len(), 24);
     }
     #[test]
-    fn a_nodes_mode_and_pace_are_its_own_in_each_instance() {
+    fn a_nodes_mode_and_cost_are_its_own_in_each_instance() {
         // In the instance, a ramp stands in for the held curve, and three stretches
         // of sixteen for the notes.
         let held = curve(ValueUnit::Normalized, ValueMode::Hold, 4, &[(0, 0.0)]);
@@ -2038,10 +2057,10 @@ mod tests {
         let in_instance = walk.seat(Whose::Song, 8).unwrap().unwrap().place;
         assert_eq!(walk.mode(n(3), &song_place), Ok(ValueMode::Hold));
         assert_eq!(walk.mode(n(3), &in_instance), Ok(ValueMode::Ramp));
-        let paced = walk.pace(n(8), &song_place, Reading::Stream);
-        assert_eq!(paced, Ok(16));
-        let paced = walk.pace(n(8), &in_instance, Reading::Stream);
-        assert_eq!(paced, Err(Unread::TooFast(n(8))));
+        // Sixteen steps of the sparse notes in the song, and in the instance sixteen
+        // of three stretches of sixteen, which read 65536 steps and pass the limit.
+        assert_eq!(cost(&project, 8, 0), (Ok(1), 1 + 16 + 1 + 1));
+        assert_eq!(cost(&project, 8, 8).0, Err(Unread::TooCostly(n(5))));
     }
 
     #[test]

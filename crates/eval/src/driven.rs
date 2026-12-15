@@ -169,16 +169,19 @@ impl<'a> Walk<'a> {
         depth: usize,
         work: impl FnOnce(&mut Self) -> Result<T, Unread>,
     ) -> Result<T, Unread> {
-        if depth >= MAX_DEPTH {
-            return Err(Mistyped::TooDeep.into());
-        }
-        if self.moving.contains(&target) {
-            return Err(Unread::Circular(target));
-        }
-        self.moving.push(target);
-        let worked = work(self);
-        self.moving.pop();
-        worked
+        self.budgeted(|walk| {
+            walk.reached(depth);
+            if depth >= MAX_DEPTH {
+                return Err(Mistyped::TooDeep.into());
+            }
+            if walk.moving.contains(&target) {
+                return Err(Unread::Circular(target));
+            }
+            walk.moving.push(target);
+            let worked = work(walk);
+            walk.moving.pop();
+            worked
+        })
     }
 
     /// The strip a target is the gain of, where a modulation moves that gain. Such a
@@ -518,11 +521,11 @@ mod tests {
         assert_eq!(project.parts().written(dynamics), None);
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
-        let spec = VoiceParam::Dynamics.spec();
-        let rests = Some(spec.normalize(spec.default()));
+        // Dynamics go from nothing to twice as hard, and rest at as hard as written:
+        // halfway along.
         assert_eq!(
             walk.position(dynamics, Moment::Step(0), Gain::Heard),
-            Ok(rests)
+            Ok(Some(0.5))
         );
     }
 

@@ -249,18 +249,21 @@ impl<'a> Walk<'a> {
         Ok(voiced.collect())
     }
 
-    /// What a lane sounds of a reading, with its voice and its feel.
+    /// What a lane sounds of a reading, with its voice and its feel: one reading, under
+    /// one limit of work.
     fn heard(&mut self, lane: &Lane, reading: &Reading<'a>) -> Result<Vec<Played>, Unread> {
-        let late = self.feel(lane, reading)?;
-        let voiced = self.voiced(lane, reading)?;
-        let played = voiced.into_iter().map(|voiced| Played {
-            start: Start::played(voiced.note.offset, late),
-            tones: voiced.note.sounded(),
-            locks: self.locks(lane.rack, &voiced.note),
-            node_step: voiced.node_step,
-            exception: voiced.exception,
-        });
-        Ok(played.collect())
+        self.budgeted(|walk| {
+            let late = walk.feel(lane, reading)?;
+            let voiced = walk.voiced(lane, reading)?;
+            let played = voiced.into_iter().map(|voiced| Played {
+                start: Start::played(voiced.note.offset, late),
+                tones: voiced.note.sounded(),
+                locks: walk.locks(lane.rack, &voiced.note),
+                node_step: voiced.node_step,
+                exception: voiced.exception,
+            });
+            Ok(played.collect())
+        })
     }
 
     /// What the item at a song step of a lane sounds there, each note with when it
@@ -297,7 +300,7 @@ impl<'a> Walk<'a> {
         let Some(reading) = Reading::of_item(shown, song_step) else {
             return Ok(None);
         };
-        self.spelled(lane, &reading, note)
+        self.budgeted(|walk| walk.spelled(lane, &reading, note))
     }
 
     /// What a node launched on a lane sounds, read at `now`. It is played where the
@@ -799,6 +802,49 @@ mod tests {
         ];
         let edits = [item(1, Play::of(n(played)), 0, 32), song_harmony(2)];
         band(nodes).edited(edits).unwrap()
+    }
+
+    #[test]
+    fn what_a_lane_plays_at_a_step_and_what_it_writes_there_are_each_one_reading() {
+        use cadence_model::modulation::{Edit as Modulate, Modulation};
+        // The harmony, the notes, and a curve that moves the lane's transposition:
+        // each costs no more than two, and together they cost four.
+        let transpose = ContextParam::Lane {
+            lane: LANE,
+            param: VoiceParam::Transpose,
+        };
+        let moving = Modulation {
+            id: id!(ModulationId(1)),
+            name: name!("Lift"),
+            target: Address::from(transpose).into(),
+            node: n(4),
+        };
+        let lift = curve(ValueUnit::Normalized, ValueMode::Hold, 4, &[(0, 0.5)]);
+        let edits = [
+            crate::fixture::node(4, lift),
+            Edit::Modulations(Modulate::Add(moving)),
+        ];
+        let project = under_a_harmony(1).edited(edits).unwrap();
+        let grooves = GrooveBank::empty();
+        let parts = project.parts();
+        let lane = parts.arrangement.lane(LANE).unwrap();
+        let lay = parts.lay();
+        let shown = &lay.lane(LANE)[0];
+        let refused = Err(Unread::TooCostly(n(4)));
+        let played = |most| {
+            let mut walk = Walk::new(parts, &grooves);
+            walk.most_work = most;
+            walk.played(lane, 0).map(|played| played.len())
+        };
+        assert_eq!((played(4), played(3)), (Ok(1), refused));
+        // Written back, the harmony and the curve.
+        let written = |most| {
+            let mut walk = Walk::new(parts, &grooves);
+            walk.most_work = most;
+            walk.written(lane, shown, 0, MidiNote::new(60).unwrap())
+                .map(|_| ())
+        };
+        assert_eq!((written(2), written(1)), (Ok(()), refused.map(|_| ())));
     }
 
     #[test]
