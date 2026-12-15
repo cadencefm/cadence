@@ -57,6 +57,8 @@ pub enum Length {
     GridLeast,
     /// How far a beat's tick reaches up a ruler.
     Tick,
+    /// How much of a meter's far end lights when its level is over the top.
+    Over,
     /// The distance between the lines a hatched shape is drawn with.
     Hatch,
     /// How thick a scroll's thumb is.
@@ -153,6 +155,7 @@ const fn figure(length: Length) -> Figure {
         Length::Chord => Crisp(2.0),
         Length::GridLeast => Scaled(6.0),
         Length::Tick => Scaled(6.0),
+        Length::Over => Scaled(4.0),
         Length::Hatch => Scaled(6.0),
         Length::Thumb => Scaled(3.0),
     }
@@ -169,7 +172,7 @@ const fn part(share: Share) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metrics {
     scale: f32,
-    faces: Faces,
+    faces: &'static Faces,
 }
 
 impl Metrics {

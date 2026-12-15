@@ -53,7 +53,7 @@ impl Shown for Meter {
         };
         pen.clipped(filled, |pen| pen.draw(scale));
         if self.level > 1.0 {
-            let cap = pen.length(Length::Tick).min(rect.w.max(rect.h));
+            let cap = pen.length(Length::Over).min(rect.w.max(rect.h));
             let over = if upright {
                 Rect { h: cap, ..rect }
             } else {

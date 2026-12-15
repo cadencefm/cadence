@@ -9,6 +9,7 @@
 use skrifa::instance::{LocationRef, Size};
 use skrifa::{FontRef, MetadataProvider};
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 /// A family of faces the editor is set in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -124,10 +125,17 @@ pub struct Faces {
 }
 
 impl Faces {
-    pub fn of(family: Family) -> Self {
-        Self {
+    /// The faces of a family, read from its fonts the first time they are asked for.
+    pub fn of(family: Family) -> &'static Self {
+        static INTEL_ONE: OnceLock<Faces> = OnceLock::new();
+        static JETBRAINS: OnceLock<Faces> = OnceLock::new();
+        let read = || Self {
             regular: Font::of(family, Face::Regular),
             bold: Font::of(family, Face::Bold),
+        };
+        match family {
+            Family::IntelOne => INTEL_ONE.get_or_init(read),
+            Family::JetBrains => JETBRAINS.get_or_init(read),
         }
     }
 

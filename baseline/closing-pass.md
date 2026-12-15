@@ -276,3 +276,17 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-audio-io::stream` (macOS CoreAudio): `cpal` 0.18 unconditionally calls `set_physical_format` when opening a stream and exposes no option to leave the hardware physical format untouched for other programs, so a device running an integer physical format may be switched to `F32` if CoreAudio advertises a matching `F32` physical format. Better: Leave the hardware physical format alone once `cpal` exposes an option for it.
 - `cadence-audio-io::stream` (Windows WASAPI output): `cpal` 0.18 reports `ErrorKind::Xrun` only on WASAPI capture and not on render, and its render timestamps cannot reliably separate an underrun from wakeup jitter or opaque driver latency, so `Fault::Underrun` is never reported on Windows output streams. Better: Report render underruns on Windows once `cpal` supports them.
 - `cadence-audio-io::outputs` (Linux ALSA): `cpal` 0.18 ALSA `output_devices()` can include the virtual `"default"` PCM entry, which `outputs()` marks `follows_default: false` even though opening ALSA's `"default"` PCM follows the system default. Better: Filter or distinguish ALSA's virtual `"default"` entry once Linux device enumeration is exercised on a real host.
+
+## `cadence-view`
+
+- `cadence-view::frame::Appearance` (`ui_scale`): A bare `f32` with no range, so a frame can ask for a scale the table of lengths was not designed for, or one that is not a number. Better: A scale type held to the design system's 0.85 to 1.5, made where the setting is read.
+
+## `cadence-scene`
+
+- `cadence-scene::text` (`Family::IntelOne`, the default): The face has no ♭, ♯ or ▾, and `cadence-notation` writes note names, and so keys, with ♭ and ♯: the header's key of a song in E♭ minor reaches the renderer as a glyph the face lacks. Better: A family that has every character the editor writes, or a fallback face that `text` names for what the first lacks, measured as the first is.
+- `cadence-scene::layout::arrange`: Rectangles are placed in points and never on the device's pixels, so at a fractional interface scale a hairline, a tile's rim or a grid line can straddle two pixels and blur. Better: The engine putting each edge on the pixel grid the viewport says a point has, once, where it places a node.
+- `cadence-scene::display::Quad` (`radius`) and `cadence-scene::paint` (a tile's surface): A quad rounds its four corners alike, so a tile's body is rounded where it meets its header too and the header's colour shows in its two upper corners. Better: A radius for each corner of a quad, carried to the renderer, so a header and its body meet square.
+
+## `cadence-workspace`
+
+- `cadence-workspace::Workspace::frame` (overlays): Every overlay is shown as a glass sheet centred on the screen that dims the rest. Better: The overlay saying where it lies and whether it dims, when the first overlay that floats beside what it acts on (a radial, a popover) is built.
