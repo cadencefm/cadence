@@ -8,8 +8,7 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 
 - `crates/dsp/src/reverb.rs`, the damping: At the top of its range it still filters, where a drive's tone and a delay's and a chorus's high cut are out of the path there. Better: The owner's answer on whether a reverb's damping can be none, and then the one `HighCut`.
 - `cadence-dsp`, settings structs: Bare `f32` fields with the unit in the name (`cutoff_hz`, `decay_seconds`, `threshold_db`). Better: Unit types (`Hz`, `Db`, `Ms`), so a decibel cannot be passed where a ratio is expected.
-- `cadence-dsp::slice`: One module for a live peak recorder, transient detection, grid slicing and offline buffer edits. Better: Separate modules; the peak recorder is not slicing.
-- `cadence-dsp::slice::BufferError`: The sentences a musician reads are still produced by the error's `Display`. Better: The error carries facts; the workspace owns the wording.
+- `cadence-dsp::buffer_edit::BufferError`: The sentences a musician reads are still produced by the error's `Display`. Better: The error carries facts; the workspace owns the wording.
 - `cadence-dsp::fade::TAIL_SILENCE_FLOOR_F64`: The one tail floor, `TAIL_SILENCE_FLOOR`, under a second name, which `env` and `filter` read it by. Better: They read `TAIL_SILENCE_FLOOR`, and the second name goes.
 - `cadence-dsp::lofi` (`LOFI_MAX_RATE_HZ`): At an engine rate above 48 kHz the rate reduction cannot be turned off. Better: Its top setting is the engine's rate.
 - `cadence-dsp`, envelopes: A voice envelope's release snaps to nothing at -60 dB while a hold-decay runs to -140 dB; a decay in milliseconds is the time to -60 dB in one and a time constant in the rhythmic envelope; a hold tops out at 500 ms in one and 5,000 ms in another. Better: One meaning of a time and one floor.

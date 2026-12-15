@@ -45,6 +45,7 @@ macro_rules! modes {
 
 pub mod biquad;
 pub mod bounds;
+pub mod buffer_edit;
 pub mod chorus;
 pub mod delay;
 pub mod dynamics;
@@ -62,6 +63,7 @@ pub mod lofi;
 pub mod meter;
 pub mod noise;
 pub mod osc;
+pub mod peaks;
 pub mod pitch;
 pub mod rate;
 pub mod resample;

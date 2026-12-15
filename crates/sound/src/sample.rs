@@ -3,8 +3,9 @@
 
 use crate::instrument::{KeyRange, MidiVelocities};
 use cadence_dsp::finite::sanitize_clamp;
+use cadence_dsp::peaks::compute_waveform_peaks_window;
 use cadence_dsp::sampler_voice::{played_loop, SampleFrames, SampleLoopMode, MIN_LOOP_FRAMES};
-use cadence_dsp::slice::{compute_waveform_peaks_window, MAX_SAMPLE_SLICES};
+use cadence_dsp::slice::MAX_SAMPLE_SLICES;
 use cadence_id::{ModuleId, RackId, ZoneId};
 use cadence_notation::name::Name;
 use cadence_notation::note::MidiNote;
