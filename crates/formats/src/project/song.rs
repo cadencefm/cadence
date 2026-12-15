@@ -110,7 +110,9 @@ impl From<&Song> for SongDto {
             Boundary::Beat => BoundaryDto::Beat,
             Boundary::Bar => BoundaryDto::Bar,
             Boundary::Bars { count } => BoundaryDto::Bars { count },
-            Boundary::Cycle { node } => BoundaryDto::Cycle { node: Id(node) },
+            Boundary::Cycle { node } => BoundaryDto::Cycle {
+                node: Id::from(node),
+            },
         };
         let edits = match song.timing.edits {
             EditTiming::Now => EditTimingDto::Now,
@@ -118,17 +120,17 @@ impl From<&Song> for SongDto {
         };
         let groove_bank = song.groove_bank.as_ref().map(|bank| GrooveBankDto {
             path: bank.path().to_owned(),
-            fingerprint: Written(bank.fingerprint()),
+            fingerprint: Written::from(bank.fingerprint()),
         });
         Self {
             title: Text::from(&song.title),
             key: KeyDto::from(&song.key),
             tempo: song.tempo.as_f32(),
-            meter: Written(song.time_signature),
+            meter: Written::from(song.time_signature),
             bars: song.bars.get(),
-            harmony: song.harmony.map(Id),
+            harmony: song.harmony.map(Id::from),
             feel: song.param(ConductorParam::Feel),
-            end: Choice(song.end),
+            end: Choice::from(song.end),
             timing: TimingDto {
                 launch,
                 edits,
@@ -141,12 +143,14 @@ impl From<&Song> for SongDto {
 
 impl SongDto {
     pub(crate) fn read(&self, at: &At<'_>) -> Result<Song, Fault> {
-        let launch = match self.timing.launch {
+        let launch = match &self.timing.launch {
             BoundaryDto::Now => Boundary::Now,
             BoundaryDto::Beat => Boundary::Beat,
             BoundaryDto::Bar => Boundary::Bar,
-            BoundaryDto::Bars { count } => Boundary::Bars { count },
-            BoundaryDto::Cycle { node } => Boundary::Cycle { node: node.0 },
+            BoundaryDto::Bars { count } => Boundary::Bars { count: *count },
+            BoundaryDto::Cycle { node } => Boundary::Cycle {
+                node: at.under(&["timing", "launch", "cycle", "node"], |at| node.read(at))?,
+            },
         };
         let edits = match self.timing.edits {
             EditTimingDto::Now => EditTiming::Now,
@@ -154,17 +158,23 @@ impl SongDto {
         };
         let groove_bank = match &self.groove_bank {
             Some(bank) => {
-                let named = GrooveBankRef::new(&bank.path, bank.fingerprint.0);
-                Some(named.at(&at.key("groove_bank").key("path"))?)
+                let at = at.key("groove_bank");
+                let fingerprint = bank.fingerprint.read(&at.key("fingerprint"))?;
+                let named = GrooveBankRef::new(&bank.path, fingerprint);
+                Some(named.at(&at.key("path"))?)
             }
             None => None,
         };
-        let mut song = Song::titled(self.title.0.clone());
+        let harmony = match &self.harmony {
+            Some(harmony) => Some(harmony.read(&at.key("harmony"))?),
+            None => None,
+        };
+        let mut song = Song::titled(self.title.read(&at.key("title"))?);
         song.key = self.key.read(&at.key("key"))?;
-        song.time_signature = self.meter.0;
+        song.time_signature = self.meter.read(&at.key("meter"))?;
         song.bars = a(Kind::Bars, BarCount::new(self.bars), &at.key("bars"))?;
-        song.harmony = self.harmony.map(|harmony| harmony.0);
-        song.end = self.end.0;
+        song.harmony = harmony;
+        song.end = self.end.read(&at.key("end"))?;
         song.timing = LiveTiming {
             launch,
             edits,

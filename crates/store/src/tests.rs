@@ -1,5 +1,5 @@
 use super::*;
-use cadence_model::store::Why;
+use cadence_model::store::{Place, Step, Why};
 use cadence_testkit::{bar_of, level, sampled};
 use std::fs;
 use std::io::ErrorKind;
@@ -213,6 +213,11 @@ fn nothing_kept_there_is_missing() {
     assert_eq!(Disk::default().load(&path), Err(StoreError::Missing));
 }
 
+/// Where a file says which format it is written in.
+fn format() -> Place {
+    [Step::Key("format".into())].into_iter().collect()
+}
+
 #[test]
 fn what_is_not_a_project_says_where_and_why() {
     let directory = TempDir::new().unwrap();
@@ -221,7 +226,7 @@ fn what_is_not_a_project_says_where_and_why() {
     let Err(StoreError::Malformed(fault)) = Disk::default().load(&path) else {
         panic!("a file of another format is not a project");
     };
-    assert_eq!((fault.at.as_str(), fault.why), ("format", Why::Version(3)));
+    assert_eq!((fault.at, fault.why), (format(), Why::Version(3)));
 }
 
 #[test]
@@ -392,7 +397,7 @@ fn a_groove_bank_a_song_names_is_read_as_a_groove_banks_file() {
     let Err(StoreError::Malformed(fault)) = disk.groove_bank(None, &named("other.json")) else {
         panic!("a file of another format is not a groove bank");
     };
-    assert_eq!((fault.at.as_str(), fault.why), ("format", Why::Version(1)));
+    assert_eq!((fault.at, fault.why), (format(), Why::Version(1)));
     let gone = disk.groove_bank(None, &named("gone.json"));
     assert_eq!(gone, Err(StoreError::Missing));
 }

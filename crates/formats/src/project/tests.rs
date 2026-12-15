@@ -27,6 +27,7 @@ use cadence_music::note::{
 use cadence_music::pitch::{Degree, Pitch};
 use cadence_music::scale::Scale;
 use cadence_notation::name;
+use cadence_notation::name::NameError;
 use cadence_notation::note::MidiNote;
 use cadence_notation::spec::Refusal;
 use cadence_notation::unit::Kept;
@@ -379,7 +380,13 @@ fn sketch_with(change: impl FnOnce(&mut Value)) -> Vec<u8> {
 /// Where the built-in sketch with one thing changed is at fault, and why.
 fn fault(change: impl FnOnce(&mut Value)) -> (String, Why) {
     let Fault { at, why } = decode(&sketch_with(change)).unwrap_err();
-    (at, why)
+    (crate::place::dotted(&at), why)
+}
+
+/// Where the bytes are at fault, and why.
+fn fault_in(bytes: &[u8]) -> (String, Why) {
+    let Fault { at, why } = decode(bytes).unwrap_err();
+    (crate::place::dotted(&at), why)
 }
 
 #[test]
@@ -441,38 +448,158 @@ fn only_a_file_in_this_format_is_read() {
         fault(|file| file["format"] = json!(3)),
         ("format".into(), Why::Version(3))
     );
-    let (at, why) = fault(|file| file["song"]["colour"] = json!("red"));
-    let Why::Shape { line, detail, .. } = why else {
-        panic!("a setting no song has is a fault of the file's shape, not {why:?}");
-    };
-    assert_eq!((at.as_str(), line), ("", 1));
-    assert!(detail.contains("unknown field `colour`"), "{detail}");
-
-    let no_json = decode(b"{\"format\": 4,").unwrap_err();
-    assert!(matches!(no_json.why, Why::Shape { .. }));
-    let no_format = decode(b"{}").unwrap_err();
-    assert!(matches!(no_format.why, Why::Shape { .. }));
+    assert_eq!(fault_in(b"{}"), ("format".into(), Why::Missing));
 }
 
 #[test]
-fn a_value_wrong_on_its_own_is_a_fault_of_the_files_shape() {
-    let shape = |change: fn(&mut Value)| match fault(change) {
-        (_, Why::Shape { detail, .. }) => detail,
-        (at, why) => panic!("at {at:?}: {why:?}"),
+fn text_that_is_not_json_is_found_by_its_line_and_column() {
+    let (at, why) = fault_in(b"{\"format\": 4,\n  \"song\": [1 2]}");
+    let Why::NotJson {
+        line,
+        column,
+        detail,
+    } = why
+    else {
+        panic!("text that is not JSON is said to be, not {why:?}");
     };
-    let zero = shape(|file| file["nodes"][0]["id"] = json!(0));
-    assert!(zero.contains("an identity is never zero"), "{zero}");
-    let blank = shape(|file| file["nodes"][0]["name"] = json!("  "));
-    assert!(blank.contains("name"), "{blank}");
-    let end = shape(|file| file["song"]["end"] = json!("Loop"));
-    assert!(
-        end.contains("`Loop` is not one of loop, stop, continue"),
-        "{end}"
+    assert_eq!((at.as_str(), line, column), ("", 2, 14));
+    assert!(!detail.contains("line"), "{detail}");
+    let (_, cut) = fault_in(b"{\"format\": 4,");
+    assert!(matches!(cut, Why::NotJson { line: 1, .. }), "{cut:?}");
+    let (_, more) = fault_in(&[encode(&Project::sketch()), b"{}".to_vec()].concat());
+    assert!(matches!(more, Why::NotJson { .. }), "{more:?}");
+}
+
+#[test]
+fn what_the_shape_of_a_file_has_no_place_for_or_needs_is_found_by_its_path() {
+    let colour = fault(|file| file["song"]["colour"] = json!("red"));
+    assert_eq!(colour, ("song.colour".into(), Why::Unknown));
+    let untitled = fault(|file| drop(file["song"].as_object_mut().unwrap().remove("title")));
+    assert_eq!(untitled, ("song.title".into(), Why::Missing));
+    let twice = br#"{"format": 4, "song": {"title": "A", "title": "B"}}"#;
+    assert_eq!(fault_in(twice), ("song.title".into(), Why::Twice));
+
+    let at_the_root = fault_in(br#"{"format": 4, "format": 4}"#);
+    assert_eq!(at_the_root, ("format".into(), Why::Twice));
+    let rack = "mixer.racks[0]";
+    let follows = fault(|file| {
+        let saw = &mut file["mixer"]["racks"][0]["strip"]["chain"];
+        *saw = json!([{"id": 1, "name": "Drive", "kind": "drive", "params": {}, "follows": 1}]);
+    });
+    assert_eq!(
+        follows,
+        (format!("{rack}.strip.chain[0].follows"), Why::Unknown)
     );
-    let meter = shape(|file| file["song"]["meter"] = json!("4 over 4"));
-    assert!(!meter.is_empty());
-    let twice = decode(br#"{"format": 4, "song": {"title": "A", "title": "B"}}"#).unwrap_err();
-    assert!(matches!(twice.why, Why::Shape { .. }));
+}
+
+#[test]
+fn a_value_of_another_kind_than_its_place_holds_is_found_where_it_is() {
+    let not = |change: fn(&mut Value)| fault(change);
+    assert_eq!(
+        not(|file| file["song"]["bars"] = json!("sixteen")),
+        ("song.bars".into(), Why::Not(Kind::Number))
+    );
+    assert_eq!(
+        not(|file| file["song"]["bars"] = json!(-1)),
+        ("song.bars".into(), Why::Not(Kind::Number))
+    );
+    assert_eq!(
+        not(|file| file["song"]["title"] = json!(7)),
+        ("song.title".into(), Why::Not(Kind::Text))
+    );
+    assert_eq!(
+        not(|file| file["song"]["title"] = json!(null)),
+        ("song.title".into(), Why::Not(Kind::Text))
+    );
+    assert_eq!(
+        not(|file| file["nodes"] = json!({})),
+        ("nodes".into(), Why::Not(Kind::List))
+    );
+    assert_eq!(
+        not(|file| file["song"]["timing"] = json!("bar")),
+        ("song.timing".into(), Why::Not(Kind::Structure))
+    );
+    assert_eq!(
+        not(|file| file["mixer"]["racks"][0]["instrument"]["zones"][0]["muted"] = json!(1)),
+        (
+            "mixer.racks[0].instrument.zones[0].muted".into(),
+            Why::Not(Kind::Switch)
+        )
+    );
+    // A number wider than its place is not read as the nearest it holds.
+    assert_eq!(
+        not(|file| file["mixer"]["racks"][0]["sends"] = json!([{"target": 2, "amount": 1e39}])),
+        (
+            "mixer.racks[0].sends[0].amount".into(),
+            Why::Not(Kind::Number)
+        )
+    );
+    assert_eq!(
+        not(|file| file["song"]["timing"]["late_tolerance_steps"] = json!(4_294_967_296_u64)),
+        (
+            "song.timing.late_tolerance_steps".into(),
+            Why::Not(Kind::Number)
+        )
+    );
+}
+
+#[test]
+fn a_choice_is_its_name_or_a_structure_under_its_name() {
+    let launch = "song.timing.launch";
+    let chosen = |value: Value| fault(move |file| file["song"]["timing"]["launch"] = value);
+    assert_eq!(
+        chosen(json!("barr")),
+        (launch.into(), Why::Not(Kind::Choice))
+    );
+    assert_eq!(chosen(json!(3)), (launch.into(), Why::Not(Kind::Choice)));
+    assert_eq!(chosen(json!({})), (launch.into(), Why::Not(Kind::Choice)));
+    assert_eq!(
+        chosen(json!({"bar": null})),
+        (launch.into(), Why::Not(Kind::Choice))
+    );
+    assert_eq!(
+        chosen(json!("cycle")),
+        (launch.into(), Why::Not(Kind::Choice))
+    );
+    assert_eq!(
+        chosen(json!({"bars": {"count": 2}, "beat": null})),
+        (format!("{launch}.beat"), Why::Unknown)
+    );
+    assert_eq!(
+        chosen(json!({"bars": {}})),
+        (format!("{launch}.bars.count"), Why::Missing)
+    );
+    assert_eq!(
+        chosen(json!({"cycle": {"node": 0}})),
+        (format!("{launch}.cycle.node"), Why::Not(Kind::Identity))
+    );
+}
+
+#[test]
+fn a_value_wrong_on_its_own_is_found_where_it_is() {
+    assert_eq!(
+        fault(|file| file["nodes"][0]["id"] = json!(0)),
+        ("nodes[0].id".into(), Why::Not(Kind::Identity))
+    );
+    assert_eq!(
+        fault(|file| file["nodes"][0]["name"] = json!("  ")),
+        ("nodes[0].name".into(), Why::Name(NameError::Empty))
+    );
+    assert_eq!(
+        fault(|file| file["song"]["end"] = json!("Loop")),
+        ("song.end".into(), Why::Not(Kind::Choice))
+    );
+    assert_eq!(
+        fault(|file| file["song"]["meter"] = json!("4 over 4")),
+        ("song.meter".into(), Why::Not(Kind::Meter))
+    );
+    let module = "mixer.racks[0].instrument.zones[0].modules[0]";
+    assert_eq!(
+        fault(|file| {
+            file["mixer"]["racks"][0]["instrument"]["zones"][0]["modules"][0]["id"] = json!(65_537);
+        }),
+        (format!("{module}.id"), Why::Not(Kind::Identity))
+    );
 }
 
 #[test]
@@ -481,7 +608,7 @@ fn a_parameter_at_fault_is_found_by_its_name() {
     let at = |name: &str| format!("mixer.racks[0].strip.params.{name}");
 
     let unknown = fault(|file| file["mixer"]["racks"][0]["strip"]["params"]["width"] = json!(1.0));
-    assert_eq!(unknown, (at("width"), Why::NoSuch("width".into())));
+    assert_eq!(unknown, (at("width"), Why::Param(ParamError::Absent)));
 
     let (found, why) =
         fault(|file| file["mixer"]["racks"][0]["strip"]["params"]["gain"] = json!(99.0));
@@ -524,7 +651,7 @@ fn a_value_wrong_where_it_lies_is_found_where_it_lies() {
             .unwrap();
         steps.push(steps[0].clone());
     });
-    assert_eq!(twice, (format!("{steps}[5]"), Why::Not(Kind::Twice)));
+    assert_eq!(twice, (format!("{steps}[5]"), Why::Twice));
 
     let tone = format!("{steps}[0].notes[0].tones[0]");
     let both = fault(|file| {
@@ -586,7 +713,7 @@ fn a_held_parameter_is_read_against_the_project_it_is_in() {
         {"address": tempo, "value": 100.0},
         {"address": tempo, "value": 120.0}
     ]));
-    assert_eq!(twice, (format!("{pins}[1]"), Why::Not(Kind::Twice)));
+    assert_eq!(twice, (format!("{pins}[1]"), Why::Twice));
 
     let bytes = sketch_with(|file| {
         file["arrangement"]["sections"][0]["settings"] =

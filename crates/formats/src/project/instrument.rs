@@ -115,7 +115,7 @@ struct PinDto {
 
 /// Something of an instrument that can be driven: a parameter, or an edge of a
 /// sampler's window or loop.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ControlDto {
     Param(InstrumentParamDto),
@@ -123,7 +123,7 @@ pub(crate) enum ControlDto {
 }
 
 /// One parameter of an instrument, by where it is.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum InstrumentParamDto {
     Rack {
@@ -144,7 +144,7 @@ pub(crate) enum InstrumentParamDto {
     },
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MarkerDto {
     zone: Id<ZoneId>,
@@ -174,20 +174,29 @@ impl From<&Instrument> for InstrumentDto {
 
 impl InstrumentDto {
     pub(crate) fn read(&self, at: &At<'_>) -> Result<Instrument, Fault> {
+        let kit_name = match &self.kit_name {
+            Some(name) => Some(name.read(&at.key("kit_name"))?),
+            None => None,
+        };
         let zones_at = at.key("zones");
-        let zones = zones_at.each(&self.zones, |zone, at| Ok((zone.id.0, zone.read(at)?)))?;
-        let kit_name = self.kit_name.as_ref().map(|name| name.0.clone());
+        let zones = zones_at.each(&self.zones, |zone, at| {
+            Ok((zone.id.read(&at.key("id"))?, zone.read(at)?))
+        })?;
         let mut instrument = Instrument::new(kit_name, zones).at(&zones_at)?;
         self.params
             .read(&RackParam::ALL, &at.key("params"), |param, value| {
                 instrument.set_param(InstrumentParam::Rack { param }, value)
             })?;
-        let pin = |pin: &PinDto| PanelPin {
-            target: Control::from(pin.control),
-            label: pin.label.as_ref().map(|label| label.0.clone()),
-        };
-        let pins = self.panel.iter().map(pin).collect();
-        instrument.set_pins(pins).at(&at.key("panel"))?;
+        let panel = at.key("panel");
+        let pins = panel.each(&self.panel, |pin, at| {
+            let label = match &pin.label {
+                Some(label) => Some(label.read(&at.key("label"))?),
+                None => None,
+            };
+            let target = pin.control.read(&at.key("control"))?;
+            Ok(PanelPin { target, label })
+        })?;
+        instrument.set_pins(pins).at(&panel)?;
         Ok(instrument)
     }
 }
@@ -197,7 +206,7 @@ impl From<&(ZoneId, Zone)> for ZoneDto {
         let (keys, velocities, playing) = (zone.keys(), zone.velocities(), zone.playing());
         let graph = zone.graph();
         Self {
-            id: Id(*id),
+            id: Id::from(*id),
             name: Text::from(zone.name()),
             keys: RangeDto {
                 low: keys.low(),
@@ -219,16 +228,16 @@ impl From<&(ZoneId, Zone)> for ZoneDto {
 
 impl ZoneDto {
     fn read(&self, at: &At<'_>) -> Result<Zone, Fault> {
-        let modules_at = at.key("modules");
-        let modules = modules_at.each(&self.modules, ModuleDto::read)?;
-        let cables = self.cables.iter().map(Cable::from).collect();
+        let name = self.name.read(&at.key("name"))?;
+        let modules = at.key("modules").each(&self.modules, ModuleDto::read)?;
+        let cables = at.key("cables").each(&self.cables, CableDto::read)?;
         let graph = Graph::new(modules, cables).at(at)?;
 
         let params_at = at.key("params");
         let value = self.params.all(&params_at)?;
         let playing = Playing::with(value).at(&params_at)?;
 
-        let mut zone = Zone::played(self.name.0.clone(), graph, playing);
+        let mut zone = Zone::played(name, graph, playing);
         let keys = KeyRange::new(self.keys.low, self.keys.high);
         zone.set_keys(a(Kind::Range, keys, &at.key("keys"))?);
         let velocities = VelocityRange::new(self.velocities.low, self.velocities.high);
@@ -255,9 +264,9 @@ impl From<&Module> for ModuleDto {
             _ => None,
         };
         Self {
-            id: Id(module.id),
+            id: Id::from(module.id),
             name: Text::from(&module.name),
-            kind: Choice(kind.tag()),
+            kind: Choice::from(kind.tag()),
             bypassed: module.bypassed,
             params: Params::keep(kind.params(), |param| kind.param(param)),
             sample,
@@ -267,7 +276,9 @@ impl From<&Module> for ModuleDto {
 
 impl ModuleDto {
     fn read(&self, at: &At<'_>) -> Result<Module, Fault> {
-        let mut kind = self.kind.0.default_kind();
+        let id = self.id.read(&at.key("id"))?;
+        let name = self.name.read(&at.key("name"))?;
+        let mut kind = self.kind.read(&at.key("kind"))?.default_kind();
         let table = kind.params();
         let set = |param, value| kind.set_param(param, value);
         self.params.read(table, &at.key("params"), set)?;
@@ -275,12 +286,12 @@ impl ModuleDto {
             (ModuleKind::Sampler(sampler), Some(sample)) => {
                 sample.read(sampler, &at.key("sample"))?
             }
-            (_, Some(_)) => return Err(at.fault(Why::NoSuch("sample".into()))),
+            (_, Some(_)) => return Err(at.key("sample").fault(Why::Unknown)),
             (_, None) => {}
         }
         Ok(Module {
-            id: self.id.0,
-            name: self.name.0.clone(),
+            id,
+            name,
             kind,
             bypassed: self.bypassed,
         })
@@ -308,14 +319,20 @@ impl SampleDto {
     /// Has `sampler` play what this says. Slices that are not in order of frame, each
     /// at a frame of its own, and no more than a sample may have, are a fault.
     fn read(&self, sampler: &mut SamplerModule, at: &At<'_>) -> Result<(), Fault> {
-        let slice = |slice: &SliceDto| SampleSlice {
-            frame: slice.frame,
-            label: slice.label.as_ref().map(|label| label.0.clone()),
-        };
-        let written: Vec<SampleSlice> = self.slices.iter().map(slice).collect();
+        let slices_at = at.key("slices");
+        let written = slices_at.each(&self.slices, |slice, at| {
+            let label = match &slice.label {
+                Some(label) => Some(label.read(&at.key("label"))?),
+                None => None,
+            };
+            Ok(SampleSlice {
+                frame: slice.frame,
+                label,
+            })
+        })?;
         let slices: Slices = written.iter().cloned().collect();
         if *slices != *written {
-            return Err(at.key("slices").fault(Kind::Slices));
+            return Err(slices_at.fault(Kind::Slices));
         }
         sampler.path.clone_from(&self.path);
         sampler.params.sample_start = self.start;
@@ -330,24 +347,24 @@ impl SampleDto {
 impl From<&Cable> for CableDto {
     fn from(cable: &Cable) -> Self {
         Self {
-            id: Id(cable.id),
-            from: Id(cable.from_module),
-            to: Id(cable.to_module),
-            port: Choice(cable.to_port),
+            id: Id::from(cable.id),
+            from: Id::from(cable.from_module),
+            to: Id::from(cable.to_module),
+            port: Choice::from(cable.to_port),
             amount: cable.amount,
         }
     }
 }
 
-impl From<&CableDto> for Cable {
-    fn from(cable: &CableDto) -> Self {
-        Self::new(
-            cable.id.0,
-            cable.from.0,
-            cable.to.0,
-            cable.port.0,
-            cable.amount,
-        )
+impl CableDto {
+    fn read(&self, at: &At<'_>) -> Result<Cable, Fault> {
+        Ok(Cable::new(
+            self.id.read(&at.key("id"))?,
+            self.from.read(&at.key("from"))?,
+            self.to.read(&at.key("to"))?,
+            self.port.read(&at.key("port"))?,
+            self.amount,
+        ))
     }
 }
 
@@ -360,12 +377,12 @@ impl From<Control> for ControlDto {
     }
 }
 
-impl From<ControlDto> for Control {
-    fn from(control: ControlDto) -> Self {
-        match control {
-            ControlDto::Param(param) => Self::Param(param.into()),
-            ControlDto::Marker(at) => Self::Marker(at.into()),
-        }
+impl ControlDto {
+    pub(crate) fn read(&self, at: &At<'_>) -> Result<Control, Fault> {
+        Ok(match self {
+            Self::Param(param) => Control::Param(param.read(&at.key("param"))?),
+            Self::Marker(marker) => Control::Marker(marker.read(&at.key("marker"))?),
+        })
     }
 }
 
@@ -373,70 +390,72 @@ impl From<InstrumentParam> for InstrumentParamDto {
     fn from(param: InstrumentParam) -> Self {
         match param {
             InstrumentParam::Rack { param } => Self::Rack {
-                param: Choice(param),
+                param: Choice::from(param),
             },
             InstrumentParam::Zone { zone, param } => Self::Zone {
-                zone: Id(zone),
-                param: Choice(param),
+                zone: Id::from(zone),
+                param: Choice::from(param),
             },
             InstrumentParam::Module {
                 zone,
                 module,
                 param,
             } => Self::Module {
-                zone: Id(zone),
-                module: Id(module),
-                param: Choice(param),
+                zone: Id::from(zone),
+                module: Id::from(module),
+                param: Choice::from(param),
             },
             InstrumentParam::Cable { zone, cable } => Self::Cable {
-                zone: Id(zone),
-                cable: Id(cable),
+                zone: Id::from(zone),
+                cable: Id::from(cable),
             },
         }
     }
 }
 
-impl From<InstrumentParamDto> for InstrumentParam {
-    fn from(param: InstrumentParamDto) -> Self {
-        match param {
-            InstrumentParamDto::Rack { param } => Self::Rack { param: param.0 },
-            InstrumentParamDto::Zone { zone, param } => Self::Zone {
-                zone: zone.0,
-                param: param.0,
+impl InstrumentParamDto {
+    pub(crate) fn read(&self, at: &At<'_>) -> Result<InstrumentParam, Fault> {
+        Ok(match self {
+            Self::Rack { param } => InstrumentParam::Rack {
+                param: at.under(&["rack", "param"], |at| param.read(at))?,
             },
-            InstrumentParamDto::Module {
+            Self::Zone { zone, param } => InstrumentParam::Zone {
+                zone: at.under(&["zone", "zone"], |at| zone.read(at))?,
+                param: at.under(&["zone", "param"], |at| param.read(at))?,
+            },
+            Self::Module {
                 zone,
                 module,
                 param,
-            } => Self::Module {
-                zone: zone.0,
-                module: module.0,
-                param: param.0,
+            } => InstrumentParam::Module {
+                zone: at.under(&["module", "zone"], |at| zone.read(at))?,
+                module: at.under(&["module", "module"], |at| module.read(at))?,
+                param: at.under(&["module", "param"], |at| param.read(at))?,
             },
-            InstrumentParamDto::Cable { zone, cable } => Self::Cable {
-                zone: zone.0,
-                cable: cable.0,
+            Self::Cable { zone, cable } => InstrumentParam::Cable {
+                zone: at.under(&["cable", "zone"], |at| zone.read(at))?,
+                cable: at.under(&["cable", "cable"], |at| cable.read(at))?,
             },
-        }
+        })
     }
 }
 
 impl From<MarkerRef> for MarkerDto {
-    fn from(at: MarkerRef) -> Self {
+    fn from(marker: MarkerRef) -> Self {
         Self {
-            zone: Id(at.zone),
-            module: Id(at.module),
-            marker: Choice(at.marker),
+            zone: Id::from(marker.zone),
+            module: Id::from(marker.module),
+            marker: Choice::from(marker.marker),
         }
     }
 }
 
-impl From<MarkerDto> for MarkerRef {
-    fn from(at: MarkerDto) -> Self {
-        Self {
-            zone: at.zone.0,
-            module: at.module.0,
-            marker: at.marker.0,
-        }
+impl MarkerDto {
+    pub(crate) fn read(&self, at: &At<'_>) -> Result<MarkerRef, Fault> {
+        Ok(MarkerRef {
+            zone: self.zone.read(&at.key("zone"))?,
+            module: self.module.read(&at.key("module"))?,
+            marker: self.marker.read(&at.key("marker"))?,
+        })
     }
 }

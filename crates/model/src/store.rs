@@ -6,7 +6,7 @@
 
 mod fault;
 
-pub use fault::{Fault, Kind, Why};
+pub use fault::{Fault, Kind, Place, Step, Why};
 
 use crate::groove_bank::GrooveBankRef;
 use crate::project::Project;

@@ -2,7 +2,7 @@
 
 use super::notes::{self, StepDto};
 use crate::place::{At, Placed};
-use crate::text::{ids, Choice, Id, Text};
+use crate::text::{ids, read_ids, Choice, Id, Text};
 use cadence_id::NodeId;
 use cadence_model::material::kind::ValueUnit;
 use cadence_model::material::node::{Body, Node};
@@ -151,7 +151,7 @@ pub(crate) fn read(nodes: &[NodeDto], at: &At<'_>) -> Result<Nodes, Fault> {
 impl From<&Node> for NodeDto {
     fn from(node: &Node) -> Self {
         Self {
-            id: Id(node.id()),
+            id: Id::from(node.id()),
             name: node.name().map(Text::from),
             body: BodyDto::from(node.body()),
         }
@@ -160,9 +160,13 @@ impl From<&Node> for NodeDto {
 
 impl NodeDto {
     fn read(&self, at: &At<'_>) -> Result<Node, Fault> {
+        let id = self.id.read(&at.key("id"))?;
+        let name = match &self.name {
+            Some(name) => Some(name.read(&at.key("name"))?),
+            None => None,
+        };
         let body = at.key("body");
-        let name = self.name.as_ref().map(|name| name.0.clone());
-        Node::new(self.id.0, name, self.body.read(&body)?).at(&body)
+        Node::new(id, name, self.body.read(&body)?).at(&body)
     }
 }
 
@@ -187,7 +191,7 @@ impl From<&Body> for BodyDto {
             } => Self::Values {
                 unit: UnitDto::from(*unit),
                 period: *period,
-                mode: Choice(*mode),
+                mode: Choice::from(*mode),
                 points: points
                     .iter()
                     .map(|&Point { step, value }| PointDto { step, value })
@@ -223,11 +227,11 @@ impl From<&Body> for BodyDto {
             } => Self::Apply {
                 transform: TransformDto::from(transform),
                 bypassed: *bypassed,
-                main: Id(*main),
+                main: Id::from(*main),
                 sides: ids(sides.iter().copied()),
             },
             Body::Variation { base, changes } => Self::Variation {
-                base: Id(*base),
+                base: Id::from(*base),
                 changes: notes::write(changes),
             },
         }
@@ -239,7 +243,7 @@ impl BodyDto {
         Ok(match self {
             Self::Notes { length, steps } => Body::Notes {
                 length_steps: *length,
-                written: notes::read(steps, &at.key("notes").key("steps"))?,
+                written: at.under(&["notes", "steps"], |at| notes::read(steps, at))?,
             },
             Self::Rhythm { steps } => Body::Rhythm {
                 steps: steps.clone(),
@@ -252,7 +256,7 @@ impl BodyDto {
             } => Body::Values {
                 unit: ValueUnit::from(*unit),
                 period: *period,
-                mode: mode.0,
+                mode: at.under(&["values", "mode"], |at| mode.read(at))?,
                 points: points
                     .iter()
                     .map(|&PointDto { step, value }| Point { step, value })
@@ -286,14 +290,14 @@ impl BodyDto {
                 main,
                 sides,
             } => Body::Apply {
-                transform: transform.read(&at.key("apply").key("transform"))?,
+                transform: at.under(&["apply", "transform"], |at| transform.read(at))?,
                 bypassed: *bypassed,
-                main: main.0,
-                sides: sides.iter().map(|side| side.0).collect(),
+                main: at.under(&["apply", "main"], |at| main.read(at))?,
+                sides: at.under(&["apply", "sides"], |at| read_ids(sides, at))?,
             },
             Self::Variation { base, changes } => Body::Variation {
-                base: base.0,
-                changes: notes::read(changes, &at.key("variation").key("changes"))?,
+                base: at.under(&["variation", "base"], |at| base.read(at))?,
+                changes: at.under(&["variation", "changes"], |at| notes::read(changes, at))?,
             },
         })
     }
@@ -345,7 +349,7 @@ impl From<&Transform> for TransformDto {
             Transform::Chance { probability, seed } => Self::Chance { probability, seed },
             Transform::Every { interval } => Self::Every { interval },
             Transform::Arp { mode, rate } => Self::Arp {
-                mode: Choice(mode),
+                mode: Choice::from(mode),
                 rate,
             },
             Transform::RangeFold {
@@ -370,7 +374,7 @@ impl TransformDto {
             Self::Velocity { scale } => Transform::Velocity { scale },
             Self::Shape => Transform::Shape,
             Self::Control { ref target } => Transform::Control {
-                target: target.0.clone(),
+                target: at.under(&["control", "target"], |at| target.read(at))?,
             },
             Self::NotesFromValues {
                 degree_offset,
@@ -391,7 +395,10 @@ impl TransformDto {
             Self::Reverse => Transform::Reverse,
             Self::Chance { probability, seed } => Transform::Chance { probability, seed },
             Self::Every { interval } => Transform::Every { interval },
-            Self::Arp { mode, rate } => Transform::Arp { mode: mode.0, rate },
+            Self::Arp { ref mode, rate } => Transform::Arp {
+                mode: at.under(&["arp", "mode"], |at| mode.read(at))?,
+                rate,
+            },
             Self::RangeFold {
                 low_midi,
                 high_midi,
@@ -475,16 +482,16 @@ mod tests {
         let body = BodyDto::Apply {
             transform: folded,
             bypassed: false,
-            main: Id(NodeId::FIRST),
+            main: Id::from(NodeId::FIRST),
             sides: Vec::new(),
         };
         let node = NodeDto {
-            id: Id(NodeId::new(2).unwrap()),
+            id: Id::from(NodeId::new(2).unwrap()),
             name: None,
             body,
         };
         let fault = node.read(&At::ROOT.key("nodes").index(1)).unwrap_err();
-        assert_eq!(fault.at, "nodes[1].body");
+        assert_eq!(crate::place::dotted(&fault.at), "nodes[1].body");
         assert!(
             matches!(fault.why, cadence_model::store::Why::Node(_)),
             "{:?}",

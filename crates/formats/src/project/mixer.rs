@@ -75,7 +75,7 @@ struct LinkDto {
 }
 
 /// What a link moves, on the strip the link is on.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum ModTargetDto {
     Strip {
@@ -105,7 +105,7 @@ struct RackDto {
 }
 
 /// A strip of the mixer: the output strip, or a rack's.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum StripRefDto {
     Master,
@@ -131,7 +131,7 @@ struct DuckDto {
 }
 
 /// One parameter of the mixer, by where it is.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum MixerParamDto {
     Strip {
@@ -190,6 +190,7 @@ impl From<&Strip> for StripDto {
 
 impl StripDto {
     fn read(&self, at: &At<'_>) -> Result<Strip, Fault> {
+        let name = self.name.read(&at.key("name"))?;
         let value = self.params.all(&at.key("params"))?;
         let chain = at.key("chain").each(&self.chain, EffectDto::read)?;
         let modulators = at
@@ -197,7 +198,7 @@ impl StripDto {
             .each(&self.modulators, ModulatorDto::read)?;
         let links = at.key("links").each(&self.links, LinkDto::read)?;
         let (gain, pan) = (value(StripParam::Gain), value(StripParam::Pan));
-        Strip::new(self.name.0.clone(), chain, modulators, links, gain, pan).at(at)
+        Strip::new(name, chain, modulators, links, gain, pan).at(at)
     }
 }
 
@@ -205,30 +206,34 @@ impl From<&EffectDevice> for EffectDto {
     fn from(effect: &EffectDevice) -> Self {
         let kind = effect.kind();
         Self {
-            id: Id(effect.id()),
+            id: Id::from(effect.id()),
             name: Text::from(effect.name()),
-            kind: Choice(kind.tag()),
+            kind: Choice::from(kind.tag()),
             bypassed: effect.bypassed(),
             params: Params::keep(kind.params(), |param| kind.param(param)),
-            follows: effect.follows().map(Id),
+            follows: effect.follows().map(Id::from),
         }
     }
 }
 
 impl EffectDto {
     fn read(&self, at: &At<'_>) -> Result<EffectDevice, Fault> {
-        let mut kind = self.kind.0.default_kind();
+        let id = self.id.read(&at.key("id"))?;
+        let name = self.name.read(&at.key("name"))?;
+        let mut kind = self.kind.read(&at.key("kind"))?.default_kind();
         let table = kind.params();
         let set = |param, value| kind.set_param(param, value);
         self.params.read(table, &at.key("params"), set)?;
-        match (&mut kind, self.follows) {
-            (EffectKind::Filter(filter), follows) => {
-                filter.env_node_id = follows.map(|node| node.0)
-            }
-            (_, Some(_)) => return Err(at.fault(Why::NoSuch("follows".into()))),
+        let follows = match &self.follows {
+            Some(node) => Some(node.read(&at.key("follows"))?),
+            None => None,
+        };
+        match (&mut kind, follows) {
+            (EffectKind::Filter(filter), follows) => filter.env_node_id = follows,
+            (_, Some(_)) => return Err(at.key("follows").fault(Why::Unknown)),
             (_, None) => {}
         }
-        EffectDevice::new(self.id.0, self.name.0.clone(), self.bypassed, kind).at(at)
+        EffectDevice::new(id, name, self.bypassed, kind).at(at)
     }
 }
 
@@ -236,25 +241,29 @@ impl From<&Modulator> for ModulatorDto {
     fn from(modulator: &Modulator) -> Self {
         let kind = modulator.kind();
         Self {
-            id: Id(modulator.id()),
+            id: Id::from(modulator.id()),
             name: Text::from(modulator.name()),
-            kind: Choice(kind.tag()),
+            kind: Choice::from(kind.tag()),
             bypassed: modulator.bypassed(),
             params: Params::keep(kind.params(), |param| kind.param(param)),
-            trigger_lane: modulator.trigger_lane().map(Id),
+            trigger_lane: modulator.trigger_lane().map(Id::from),
         }
     }
 }
 
 impl ModulatorDto {
     fn read(&self, at: &At<'_>) -> Result<Modulator, Fault> {
-        let mut kind = self.kind.0.default_kind();
+        let id = self.id.read(&at.key("id"))?;
+        let name = self.name.read(&at.key("name"))?;
+        let mut kind = self.kind.read(&at.key("kind"))?.default_kind();
         let table = kind.params();
         let set = |param, value| kind.set_param(param, value);
         self.params.read(table, &at.key("params"), set)?;
-        let trigger_lane = self.trigger_lane.map(|lane| lane.0);
-        let name = self.name.0.clone();
-        Modulator::new(self.id.0, name, kind, self.bypassed, trigger_lane).at(at)
+        let trigger_lane = match &self.trigger_lane {
+            Some(lane) => Some(lane.read(&at.key("trigger_lane"))?),
+            None => None,
+        };
+        Modulator::new(id, name, kind, self.bypassed, trigger_lane).at(at)
     }
 }
 
@@ -262,45 +271,59 @@ impl From<&ModLink> for LinkDto {
     fn from(link: &ModLink) -> Self {
         let target = match link.target() {
             ModTarget::Strip { param } => ModTargetDto::Strip {
-                param: Choice(param),
+                param: Choice::from(param),
             },
-            ModTarget::Send { target } => ModTargetDto::Send { target: Id(target) },
+            ModTarget::Send { target } => ModTargetDto::Send {
+                target: Id::from(target),
+            },
             ModTarget::Effect { device, param } => ModTargetDto::Effect {
-                device: Id(device),
-                param: Choice(param),
+                device: Id::from(device),
+                param: Choice::from(param),
             },
         };
         Self {
-            id: Id(link.id()),
-            from: Id(link.from_mod()),
+            id: Id::from(link.id()),
+            from: Id::from(link.from_mod()),
             target,
             amount: link.amount(),
         }
     }
 }
 
+impl ModTargetDto {
+    fn read(&self, at: &At<'_>) -> Result<ModTarget, Fault> {
+        Ok(match self {
+            Self::Strip { param } => ModTarget::Strip {
+                param: at.under(&["strip", "param"], |at| param.read(at))?,
+            },
+            Self::Send { target } => ModTarget::Send {
+                target: at.under(&["send", "target"], |at| target.read(at))?,
+            },
+            Self::Effect { device, param } => ModTarget::Effect {
+                device: at.under(&["effect", "device"], |at| device.read(at))?,
+                param: at.under(&["effect", "param"], |at| param.read(at))?,
+            },
+        })
+    }
+}
+
 impl LinkDto {
     fn read(&self, at: &At<'_>) -> Result<ModLink, Fault> {
-        let target = match self.target {
-            ModTargetDto::Strip { param } => ModTarget::Strip { param: param.0 },
-            ModTargetDto::Send { target } => ModTarget::Send { target: target.0 },
-            ModTargetDto::Effect { device, param } => ModTarget::Effect {
-                device: device.0,
-                param: param.0,
-            },
-        };
-        ModLink::new(self.id.0, self.from.0, target, self.amount).at(&at.key("amount"))
+        let id = self.id.read(&at.key("id"))?;
+        let from = self.from.read(&at.key("from"))?;
+        let target = self.target.read(&at.key("target"))?;
+        ModLink::new(id, from, target, self.amount).at(&at.key("amount"))
     }
 }
 
 impl From<&Rack> for RackDto {
     fn from(rack: &Rack) -> Self {
         let send = |send: &RackSend| SendDto {
-            target: Id(send.target()),
+            target: Id::from(send.target()),
             amount: send.amount(),
         };
         Self {
-            id: Id(rack.id()),
+            id: Id::from(rack.id()),
             strip: StripDto::from(rack.strip()),
             instrument: rack.instrument().map(InstrumentDto::from),
             output: StripRefDto::from(rack.output()),
@@ -311,24 +334,27 @@ impl From<&Rack> for RackDto {
 
 impl RackDto {
     fn read(&self, at: &At<'_>) -> Result<Rack, Fault> {
+        let id = self.id.read(&at.key("id"))?;
         let strip = self.strip.read(&at.key("strip"))?;
         let instrument = match &self.instrument {
             Some(instrument) => Some(instrument.read(&at.key("instrument"))?),
             None => None,
         };
+        let output = self.output.read(&at.key("output"))?;
         let sends = at.key("sends").each(&self.sends, |send, at| {
-            RackSend::new(send.target.0, send.amount).at(&at.key("amount"))
+            let target = send.target.read(&at.key("target"))?;
+            RackSend::new(target, send.amount).at(&at.key("amount"))
         })?;
-        Rack::new(self.id.0, strip, instrument, self.output.into(), sends).at(at)
+        Rack::new(id, strip, instrument, output, sends).at(at)
     }
 }
 
 impl From<&Duck> for DuckDto {
     fn from(duck: &Duck) -> Self {
         Self {
-            id: Id(duck.id()),
+            id: Id::from(duck.id()),
             name: Text::from(duck.name()),
-            source_lane: Id(duck.source_lane()),
+            source_lane: Id::from(duck.source_lane()),
             target: StripRefDto::from(duck.target()),
             params: Params::keep(DuckParam::ALL, |param| Some(duck.param(param))),
         }
@@ -337,11 +363,14 @@ impl From<&Duck> for DuckDto {
 
 impl DuckDto {
     fn read(&self, at: &At<'_>) -> Result<Duck, Fault> {
+        let id = self.id.read(&at.key("id"))?;
+        let name = self.name.read(&at.key("name"))?;
+        let lane = self.source_lane.read(&at.key("source_lane"))?;
+        let target = self.target.read(&at.key("target"))?;
         let params_at = at.key("params");
         let value = self.params.all(&params_at)?;
         let (depth, recovery) = (value(DuckParam::Depth), value(DuckParam::Recovery));
-        let (name, lane) = (self.name.0.clone(), self.source_lane.0);
-        Duck::new(self.id.0, name, lane, self.target.into(), depth, recovery).at(&params_at)
+        Duck::new(id, name, lane, target, depth, recovery).at(&params_at)
     }
 }
 
@@ -349,17 +378,17 @@ impl From<StripRef> for StripRefDto {
     fn from(strip: StripRef) -> Self {
         match strip {
             StripRef::Master => Self::Master,
-            StripRef::Rack(rack) => Self::Rack(Id(rack)),
+            StripRef::Rack(rack) => Self::Rack(Id::from(rack)),
         }
     }
 }
 
-impl From<StripRefDto> for StripRef {
-    fn from(strip: StripRefDto) -> Self {
-        match strip {
-            StripRefDto::Master => Self::Master,
-            StripRefDto::Rack(rack) => Self::Rack(rack.0),
-        }
+impl StripRefDto {
+    pub(crate) fn read(&self, at: &At<'_>) -> Result<StripRef, Fault> {
+        Ok(match self {
+            Self::Master => StripRef::Master,
+            Self::Rack(rack) => StripRef::Rack(rack.read(&at.key("rack"))?),
+        })
     }
 }
 
@@ -368,15 +397,15 @@ impl From<MixerParam> for MixerParamDto {
         match param {
             MixerParam::Strip { strip, param } => Self::Strip {
                 strip: strip.into(),
-                param: Choice(param),
+                param: Choice::from(param),
             },
             MixerParam::Send { rack, target } => Self::Send {
-                rack: Id(rack),
-                target: Id(target),
+                rack: Id::from(rack),
+                target: Id::from(target),
             },
             MixerParam::Effect { device, param } => Self::Effect {
-                device: Id(device),
-                param: Choice(param),
+                device: Id::from(device),
+                param: Choice::from(param),
             },
             MixerParam::Modulator {
                 strip,
@@ -384,45 +413,45 @@ impl From<MixerParam> for MixerParamDto {
                 param,
             } => Self::Modulator {
                 strip: strip.into(),
-                modulator: Id(modulator),
-                param: Choice(param),
+                modulator: Id::from(modulator),
+                param: Choice::from(param),
             },
             MixerParam::ModLink { strip, link } => Self::ModLink {
                 strip: strip.into(),
-                link: Id(link),
+                link: Id::from(link),
             },
         }
     }
 }
 
-impl From<MixerParamDto> for MixerParam {
-    fn from(param: MixerParamDto) -> Self {
-        match param {
-            MixerParamDto::Strip { strip, param } => Self::Strip {
-                strip: strip.into(),
-                param: param.0,
+impl MixerParamDto {
+    pub(crate) fn read(&self, at: &At<'_>) -> Result<MixerParam, Fault> {
+        Ok(match self {
+            Self::Strip { strip, param } => MixerParam::Strip {
+                strip: at.under(&["strip", "strip"], |at| strip.read(at))?,
+                param: at.under(&["strip", "param"], |at| param.read(at))?,
             },
-            MixerParamDto::Send { rack, target } => Self::Send {
-                rack: rack.0,
-                target: target.0,
+            Self::Send { rack, target } => MixerParam::Send {
+                rack: at.under(&["send", "rack"], |at| rack.read(at))?,
+                target: at.under(&["send", "target"], |at| target.read(at))?,
             },
-            MixerParamDto::Effect { device, param } => Self::Effect {
-                device: device.0,
-                param: param.0,
+            Self::Effect { device, param } => MixerParam::Effect {
+                device: at.under(&["effect", "device"], |at| device.read(at))?,
+                param: at.under(&["effect", "param"], |at| param.read(at))?,
             },
-            MixerParamDto::Modulator {
+            Self::Modulator {
                 strip,
                 modulator,
                 param,
-            } => Self::Modulator {
-                strip: strip.into(),
-                modulator: modulator.0,
-                param: param.0,
+            } => MixerParam::Modulator {
+                strip: at.under(&["modulator", "strip"], |at| strip.read(at))?,
+                modulator: at.under(&["modulator", "modulator"], |at| modulator.read(at))?,
+                param: at.under(&["modulator", "param"], |at| param.read(at))?,
             },
-            MixerParamDto::ModLink { strip, link } => Self::ModLink {
-                strip: strip.into(),
-                link: link.0,
+            Self::ModLink { strip, link } => MixerParam::ModLink {
+                strip: at.under(&["mod_link", "strip"], |at| strip.read(at))?,
+                link: at.under(&["mod_link", "link"], |at| link.read(at))?,
             },
-        }
+        })
     }
 }

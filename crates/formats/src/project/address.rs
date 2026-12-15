@@ -15,7 +15,7 @@ use cadence_model::store::{Fault, Kind};
 use serde::{Deserialize, Serialize};
 
 /// One parameter somewhere in a project, by whose it is.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum AddressDto {
     Instrument {
@@ -50,7 +50,7 @@ pub(crate) enum AddressDto {
 
 /// Something a macro or a modulation moves: a parameter, or an edge of a sampler's
 /// window or loop.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum TargetDto {
     Param(AddressDto),
@@ -66,68 +66,70 @@ impl From<Address> for AddressDto {
     fn from(address: Address) -> Self {
         match address {
             Address::Instrument { rack, param } => Self::Instrument {
-                rack: Id(rack),
+                rack: Id::from(rack),
                 param: param.into(),
             },
             Address::Mixer(param) => Self::Mixer(param.into()),
             Address::Node { node, param } => Self::Node {
-                node: Id(node),
-                param: Choice(param),
+                node: Id::from(node),
+                param: Choice::from(param),
             },
             Address::Arrangement(ContextParam::Lane { lane, param }) => Self::Lane {
-                lane: Id(lane),
-                param: Choice(param),
+                lane: Id::from(lane),
+                param: Choice::from(param),
             },
             Address::Arrangement(ContextParam::Item { item, param }) => Self::Item {
-                item: Id(item),
-                param: Choice(param),
+                item: Id::from(item),
+                param: Choice::from(param),
             },
             Address::Arrangement(ContextParam::Conductor { at, param }) => match at {
                 SettingsRef::Section(section) => Self::Section {
-                    section: Id(section),
-                    param: Choice(param),
+                    section: Id::from(section),
+                    param: Choice::from(param),
                 },
                 SettingsRef::Instance(instance) => Self::Instance {
-                    instance: Id(instance),
-                    param: Choice(param),
+                    instance: Id::from(instance),
+                    param: Choice::from(param),
                 },
             },
-            Address::Song(param) => Self::Song(Choice(param)),
+            Address::Song(param) => Self::Song(Choice::from(param)),
             Address::Macro(slot) => Self::Macro(slot.number()),
         }
     }
 }
 
 impl AddressDto {
-    pub(crate) fn read(self, at: &At<'_>) -> Result<Address, Fault> {
+    pub(crate) fn read(&self, at: &At<'_>) -> Result<Address, Fault> {
         Ok(match self {
             Self::Instrument { rack, param } => Address::Instrument {
-                rack: rack.0,
-                param: param.into(),
+                rack: at.under(&["instrument", "rack"], |at| rack.read(at))?,
+                param: at.under(&["instrument", "param"], |at| param.read(at))?,
             },
-            Self::Mixer(param) => Address::Mixer(param.into()),
+            Self::Mixer(param) => Address::Mixer(param.read(&at.key("mixer"))?),
             Self::Node { node, param } => Address::Node {
-                node: node.0,
-                param: param.0,
+                node: at.under(&["node", "node"], |at| node.read(at))?,
+                param: at.under(&["node", "param"], |at| param.read(at))?,
             },
             Self::Lane { lane, param } => Address::Arrangement(ContextParam::Lane {
-                lane: lane.0,
-                param: param.0,
+                lane: at.under(&["lane", "lane"], |at| lane.read(at))?,
+                param: at.under(&["lane", "param"], |at| param.read(at))?,
             }),
             Self::Item { item, param } => Address::Arrangement(ContextParam::Item {
-                item: item.0,
-                param: param.0,
+                item: at.under(&["item", "item"], |at| item.read(at))?,
+                param: at.under(&["item", "param"], |at| param.read(at))?,
             }),
             Self::Section { section, param } => Address::Arrangement(ContextParam::Conductor {
-                at: SettingsRef::Section(section.0),
-                param: param.0,
+                at: SettingsRef::Section(at.under(&["section", "section"], |at| section.read(at))?),
+                param: at.under(&["section", "param"], |at| param.read(at))?,
             }),
             Self::Instance { instance, param } => Address::Arrangement(ContextParam::Conductor {
-                at: SettingsRef::Instance(instance.0),
-                param: param.0,
+                at: SettingsRef::Instance(
+                    at.under(&["instance", "instance"], |at| instance.read(at))?,
+                ),
+                param: at.under(&["instance", "param"], |at| param.read(at))?,
             }),
-            Self::Song(param) => Address::Song(param.0),
-            Self::Macro(number) => Address::Macro(slot(number, &at.key("macro"))?),
+            Self::Song(param) => Address::Song(param.read(&at.key("song"))?),
+            Self::Macro(number) => Address::Macro(slot(*number, &at.key("macro"))?),
         })
     }
 }
@@ -137,7 +139,7 @@ impl From<Target> for TargetDto {
         match target {
             Target::Param(address) => Self::Param(address.into()),
             Target::Marker { rack, at } => Self::Marker {
-                rack: Id(rack),
+                rack: Id::from(rack),
                 at: at.into(),
             },
         }
@@ -145,12 +147,12 @@ impl From<Target> for TargetDto {
 }
 
 impl TargetDto {
-    pub(crate) fn read(self, at: &At<'_>) -> Result<Target, Fault> {
+    pub(crate) fn read(&self, at: &At<'_>) -> Result<Target, Fault> {
         Ok(match self {
             Self::Param(address) => Target::Param(address.read(&at.key("param"))?),
-            Self::Marker { rack, at } => Target::Marker {
-                rack: rack.0,
-                at: at.into(),
+            Self::Marker { rack, at: marker } => Target::Marker {
+                rack: at.under(&["marker", "rack"], |at| rack.read(at))?,
+                at: at.under(&["marker", "at"], |at| marker.read(at))?,
             },
         })
     }

@@ -1,183 +1,272 @@
-//! Values that are right or wrong on their own, read as themselves: an identity, a
-//! name, a choice, and whatever has one way it is written as text.
+//! Values that are right or wrong on their own: an identity, a name, a choice, and
+//! whatever has one way it is written as text. A structure of a file holds each as it
+//! is written, and each is checked as it is read from its place, where a fault in it
+//! is found.
 
+use crate::place::{a, At, Placed};
 use cadence_id::Identity;
+use cadence_model::store::{Fault, Kind};
+use cadence_music::time::TimeSignature;
 use cadence_notation::choice::ChoiceEnum;
 use cadence_notation::name::Name;
-use serde::de::{Deserialize, Deserializer, Error};
+use cadence_sound::filter_grooves::BankFingerprint;
+use serde::de::{Deserialize, Deserializer};
 use serde::ser::{Serialize, Serializer};
-use std::fmt::{self, Display};
+use std::fmt::Display;
+use std::marker::PhantomData;
 use std::str::FromStr;
 
 /// An identity, written as its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Id<I>(pub I);
+pub(crate) struct Id<I> {
+    number: u64,
+    identity: PhantomData<I>,
+}
 
-impl<I: Identity> Serialize for Id<I>
+impl<I: Identity> From<I> for Id<I>
 where
-    I::Number: Serialize,
+    I::Number: Into<u64>,
 {
+    fn from(identity: I) -> Self {
+        Self {
+            number: identity.number().into(),
+            identity: PhantomData,
+        }
+    }
+}
+
+impl<I: Identity> Id<I>
+where
+    I::Number: TryFrom<u64>,
+{
+    /// The identity written here: a number above zero, no wider than its kind's.
+    pub(crate) fn read(&self, at: &At<'_>) -> Result<I, Fault> {
+        let number = I::Number::try_from(self.number).ok();
+        a(Kind::Identity, number.and_then(I::numbered), at)
+    }
+}
+
+impl<I> Serialize for Id<I> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.number().serialize(serializer)
+        self.number.serialize(serializer)
     }
 }
 
-impl<'de, I: Identity> Deserialize<'de> for Id<I>
-where
-    I::Number: Deserialize<'de>,
-{
+impl<'de, I> Deserialize<'de> for Id<I> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let number = I::Number::deserialize(deserializer)?;
-        let identity = I::numbered(number).ok_or_else(|| D::Error::custom(Zero))?;
-        Ok(Self(identity))
-    }
-}
-
-/// An identity written as zero.
-struct Zero;
-
-impl Display for Zero {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("an identity is never zero")
+        let number = u64::deserialize(deserializer)?;
+        Ok(Self {
+            number,
+            identity: PhantomData,
+        })
     }
 }
 
 /// The identities of a list, as a file writes them.
-pub(crate) fn ids<I: Copy>(of: impl IntoIterator<Item = I>) -> Vec<Id<I>> {
-    of.into_iter().map(Id).collect()
+pub(crate) fn ids<I: Identity>(of: impl IntoIterator<Item = I>) -> Vec<Id<I>>
+where
+    I::Number: Into<u64>,
+{
+    of.into_iter().map(Id::from).collect()
+}
+
+/// The identities a list of them writes, each at its place.
+pub(crate) fn read_ids<I: Identity>(ids: &[Id<I>], at: &At<'_>) -> Result<Vec<I>, Fault>
+where
+    I::Number: TryFrom<u64>,
+{
+    at.each(ids, Id::read)
 }
 
 /// A name, written as its text.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Text<const MAX: usize>(pub Name<MAX>);
+pub(crate) struct Text<const MAX: usize>(String);
 
-impl<const MAX: usize> Serialize for Text<MAX> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.0.as_str())
-    }
-}
-
-impl<'de, const MAX: usize> Deserialize<'de> for Text<MAX> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Name::new(&text).map(Self).map_err(D::Error::custom)
+impl<const MAX: usize> Text<MAX> {
+    /// The name written here.
+    pub(crate) fn read(&self, at: &At<'_>) -> Result<Name<MAX>, Fault> {
+        Name::new(&self.0).at(at)
     }
 }
 
 impl<const MAX: usize> From<&Name<MAX>> for Text<MAX> {
     fn from(name: &Name<MAX>) -> Self {
-        Self(name.clone())
+        Self(name.as_str().to_owned())
+    }
+}
+
+impl<const MAX: usize> Serialize for Text<MAX> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de, const MAX: usize> Deserialize<'de> for Text<MAX> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self)
     }
 }
 
 /// One of a closed set of choices, written as the name it is kept under.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Choice<C>(pub C);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Choice<C> {
+    name: String,
+    choice: PhantomData<C>,
+}
 
-impl<C: ChoiceEnum> Serialize for Choice<C> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.0.slug())
+impl<C: ChoiceEnum> From<C> for Choice<C> {
+    fn from(choice: C) -> Self {
+        Self {
+            name: choice.slug().to_owned(),
+            choice: PhantomData,
+        }
     }
 }
 
-impl<'de, C: ChoiceEnum> Deserialize<'de> for Choice<C> {
+impl<C: ChoiceEnum> Choice<C> {
+    /// The choice written here, under its own name and no other spelling.
+    pub(crate) fn read(&self, at: &At<'_>) -> Result<C, Fault> {
+        a(Kind::Choice, C::kept_as(&self.name), at)
+    }
+}
+
+impl<C> Serialize for Choice<C> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.name)
+    }
+}
+
+impl<'de, C> Deserialize<'de> for Choice<C> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let name = String::deserialize(deserializer)?;
-        let slugs: Vec<&str> = C::ALL.iter().map(|choice| choice.slug()).collect();
-        let choice = C::kept_as(&name).ok_or_else(|| D::Error::unknown_variant(&name, &[]));
-        choice
-            .map(Self)
-            .map_err(|_: D::Error| D::Error::custom(NotOneOf(&name, &slugs)))
+        Ok(Self {
+            name,
+            choice: PhantomData,
+        })
     }
 }
 
-/// A name that is none of a set of choices.
-struct NotOneOf<'a>(&'a str, &'a [&'a str]);
+/// A value that has one way it is written as text, and the kind it is.
+pub(crate) trait OneForm: FromStr + Display {
+    const KIND: Kind;
+}
 
-impl Display for NotOneOf<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "`{}` is not one of {}", self.0, self.1.join(", "))
-    }
+impl OneForm for TimeSignature {
+    const KIND: Kind = Kind::Meter;
+}
+
+impl OneForm for BankFingerprint {
+    const KIND: Kind = Kind::Fingerprint;
 }
 
 /// A value that has one way it is written as text, written that way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Written<T>(pub T);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Written<T> {
+    text: String,
+    value: PhantomData<T>,
+}
 
-impl<T: Display> Serialize for Written<T> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&self.0)
+impl<T: OneForm> From<T> for Written<T> {
+    fn from(value: T) -> Self {
+        Self {
+            text: value.to_string(),
+            value: PhantomData,
+        }
     }
 }
 
-impl<'de, T: FromStr + Display> Deserialize<'de> for Written<T>
-where
-    T::Err: Display,
-{
-    /// Reads the one way the value is written. Another spelling that would be
+impl<T: OneForm> Written<T> {
+    /// The value written here in its one way. Another spelling that would be
     /// understood from a person is not one a file holds.
+    pub(crate) fn read(&self, at: &At<'_>) -> Result<T, Fault> {
+        let value = self.text.parse::<T>().ok();
+        let value = value.filter(|value| value.to_string() == self.text);
+        a(T::KIND, value, at)
+    }
+}
+
+impl<T> Serialize for Written<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.text)
+    }
+}
+
+impl<'de, T> Deserialize<'de> for Written<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
-        let value: T = text.parse().map_err(D::Error::custom)?;
-        let written = value.to_string();
-        if written == text {
-            Ok(Self(value))
-        } else {
-            Err(D::Error::custom(format_args!(
-                "`{text}` is written `{written}`"
-            )))
-        }
+        Ok(Self {
+            text,
+            value: PhantomData,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_id::RackId;
-    use cadence_music::time::{EndRule, TimeSignature};
+    use cadence_id::{ModuleId, RackId};
+    use cadence_model::store::Why;
+    use cadence_music::time::EndRule;
+    use cadence_notation::name::NameError;
 
-    fn read<'a, T: Deserialize<'a>>(json: &'a str) -> Result<T, String> {
-        serde_json::from_str(json).map_err(|error| error.to_string())
+    fn read<'a, T: Deserialize<'a>>(json: &'a str) -> T {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn why<T>(read: Result<T, Fault>) -> Option<Why> {
+        read.err().map(|fault| fault.why)
     }
 
     #[test]
-    fn an_identity_is_its_number_and_never_zero() {
-        let rack = Id(RackId::new(7).unwrap());
-        assert_eq!(serde_json::to_string(&rack).unwrap(), "7");
-        assert_eq!(read::<Id<RackId>>("7"), Ok(rack));
-        let zero = read::<Id<RackId>>("0").unwrap_err();
-        assert!(zero.starts_with("an identity is never zero"), "{zero}");
+    fn an_identity_is_its_number_above_zero_and_no_wider_than_its_kinds() {
+        let rack = RackId::new(7).unwrap();
+        assert_eq!(serde_json::to_string(&Id::from(rack)).unwrap(), "7");
+        assert_eq!(read::<Id<RackId>>("7").read(&At::ROOT), Ok(rack));
+        let zero = read::<Id<RackId>>("0").read(&At::ROOT);
+        assert_eq!(why(zero), Some(Why::Not(Kind::Identity)));
+        let wide = read::<Id<ModuleId>>("65537").read(&At::ROOT);
+        assert_eq!(why(wide), Some(Why::Not(Kind::Identity)));
     }
 
     #[test]
     fn a_name_is_its_text_and_is_refused_as_a_name_is() {
-        let name = Text::<8>(Name::new("Kick").unwrap());
-        assert_eq!(serde_json::to_string(&name).unwrap(), "\"Kick\"");
-        assert_eq!(read::<Text<8>>("\"Kick\""), Ok(name));
-        assert!(read::<Text<8>>("\"\"").is_err());
-        assert!(read::<Text<8>>("\"far too long a name\"").is_err());
+        let name = Name::<8>::new("Kick").unwrap();
+        assert_eq!(
+            serde_json::to_string(&Text::from(&name)).unwrap(),
+            "\"Kick\""
+        );
+        assert_eq!(read::<Text<8>>("\"Kick\"").read(&At::ROOT), Ok(name));
+        let blank = read::<Text<8>>("\"  \"").read(&At::ROOT);
+        assert_eq!(why(blank), Some(Why::Name(NameError::Empty)));
+        let long = read::<Text<8>>("\"far too long a name\"").read(&At::ROOT);
+        assert_eq!(why(long), Some(Why::Name(NameError::TooLong { most: 8 })));
     }
 
     #[test]
     fn a_choice_is_the_name_it_is_kept_under_and_no_other_spelling() {
-        let end = Choice(EndRule::Stop);
+        let end = Choice::from(EndRule::Stop);
         assert_eq!(serde_json::to_string(&end).unwrap(), "\"stop\"");
-        assert_eq!(read::<Choice<EndRule>>("\"stop\""), Ok(end));
-        let other = read::<Choice<EndRule>>("\"Stop\"").unwrap_err();
-        assert!(
-            other.starts_with("`Stop` is not one of loop, stop, continue"),
-            "{other}"
+        assert_eq!(
+            read::<Choice<EndRule>>("\"stop\"").read(&At::ROOT),
+            Ok(EndRule::Stop)
         );
+        let other = read::<Choice<EndRule>>("\"Stop\"").read(&At::ROOT);
+        assert_eq!(why(other), Some(Why::Not(Kind::Choice)));
     }
 
     #[test]
     fn what_has_one_text_form_is_written_in_it() {
-        let meter = Written(TimeSignature::new(6, 8).unwrap());
-        assert_eq!(serde_json::to_string(&meter).unwrap(), "\"6/8\"");
-        assert_eq!(read::<Written<TimeSignature>>("\"6/8\""), Ok(meter));
-        assert!(read::<Written<TimeSignature>>("\"6/7\"").is_err());
+        let meter = TimeSignature::new(6, 8).unwrap();
+        let written = Written::from(meter);
+        assert_eq!(serde_json::to_string(&written).unwrap(), "\"6/8\"");
+        assert_eq!(
+            read::<Written<TimeSignature>>("\"6/8\"").read(&At::ROOT),
+            Ok(meter)
+        );
+        let wrong = read::<Written<TimeSignature>>("\"6/7\"").read(&At::ROOT);
+        assert_eq!(why(wrong), Some(Why::Not(Kind::Meter)));
         // A spelling a person might be understood by is not how a file writes it.
-        let spaced = read::<Written<TimeSignature>>("\" 6/8\"");
-        assert_eq!(spaced, Err("` 6/8` is written `6/8`".into()));
+        let spaced = read::<Written<TimeSignature>>("\" 6/8\"").read(&At::ROOT);
+        assert_eq!(why(spaced), Some(Why::Not(Kind::Meter)));
     }
 }

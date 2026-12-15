@@ -6,6 +6,7 @@ use crate::macros::Unbindable;
 use crate::material::node::Malformed;
 use crate::project::Refused;
 use crate::{arrangement, macros, material::nodes, modulation, song};
+use cadence_notation::name::NameError;
 use cadence_notation::spec::Refusal;
 use cadence_sound::instrument::{self, graph};
 use cadence_sound::param::{ParamError, Unfit};
@@ -15,30 +16,61 @@ use cadence_sound::{filter_grooves, mixer};
 /// there. It carries the facts; whoever shows it to a person chooses the words.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fault {
-    /// The place, as a path from the file's root: `mixer.racks[2].strip.chain[0]`.
-    /// Empty for the file as a whole.
-    pub at: String,
+    pub at: Place,
     pub why: Why,
+}
+
+/// Where a value is in a file: the path of keys and of entries of lists that leads to
+/// it from the file's root, outermost first. No step at all is the file as a whole.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Place(Vec<Step>);
+
+/// One step of the path to a [`Place`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Step {
+    /// What is written under a key of a structure.
+    Key(Box<str>),
+    /// An entry of a list, counted from zero.
+    Index(usize),
+}
+
+impl Place {
+    /// The steps from the root, outermost first.
+    pub fn steps(&self) -> &[Step] {
+        &self.0
+    }
+}
+
+impl FromIterator<Step> for Place {
+    fn from_iter<I: IntoIterator<Item = Step>>(steps: I) -> Self {
+        Self(steps.into_iter().collect())
+    }
 }
 
 /// What is wrong at a place in a file.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Why {
-    /// Not text of the shape its format has: something missing, something the format
-    /// has no place for, or a value that is wrong on its own. `line` and `column`
-    /// count from one, and `detail` is what the reader made of it.
-    Shape {
+    /// Text that is not JSON at all. `line` and `column` count from one, and `detail`
+    /// is what the JSON reader made of it.
+    NotJson {
         line: usize,
         column: usize,
         detail: String,
     },
     /// A file in another version of its format than the one that is read.
     Version(u32),
-    /// A name that names nothing where it is written: a parameter its owner's table
-    /// does not have.
-    NoSuch(String),
-    /// A number that is not a value of the kind its place holds.
+    /// Nothing is written where the format holds something.
+    Missing,
+    /// Something is written where the format holds nothing: under a key no structure
+    /// of its kind has, or one only another kind of it has.
+    Unknown,
+    /// Something written a second time where each is written once: a key, a step, a
+    /// stand-in, a pin, a binding.
+    Twice,
+    /// A value that is not of the kind its place holds.
     Not(Kind),
+    /// Text that is not a name of the kind its place holds.
+    Name(NameError),
     /// A parameter its owner does not have, or a value its specification refuses.
     Param(ParamError),
     /// A node that is not well formed on its own.
@@ -60,9 +92,28 @@ pub enum Why {
     Project(Refused),
 }
 
-/// What a file holds that is not a parameter and is not what its place takes.
+/// The kind of value a place in a file holds, where what is written there is not one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// `true` or `false`.
+    Switch,
+    /// A number of the sign, the width and the wholeness its place holds.
+    Number,
+    /// Text.
+    Text,
+    /// A list.
+    List,
+    /// A structure: values under keys.
+    Structure,
+    /// One of a closed set of choices, by the name it is kept under, with what it holds
+    /// when it holds anything.
+    Choice,
+    /// An identity: a whole number above zero, no wider than its kind's.
+    Identity,
+    /// A meter, written as its beats over the note that counts them.
+    Meter,
+    /// What a groove bank held, as its fingerprint is written.
+    Fingerprint,
     /// A key of the keyboard, `0..=127`.
     Key,
     /// A range of keys or of velocities, from its low end up to its high one.
@@ -95,9 +146,6 @@ pub enum Kind {
     GrooveSlot,
     /// How many steps of a groove fill a bar: 8, 16 or 32.
     StepsPerBar,
-    /// Something written twice where each is written once: a step, a stand-in, a pin,
-    /// a binding.
-    Twice,
 }
 
 macro_rules! why_from {
@@ -112,6 +160,7 @@ macro_rules! why_from {
 
 why_from! {
     Kind => |kind| Self::Not(kind),
+    NameError => |refused| Self::Name(refused),
     ParamError => |refused| Self::Param(refused),
     Refusal => |refusal| Self::Param(refusal.into()),
     Malformed => |malformed| Self::Node(malformed),

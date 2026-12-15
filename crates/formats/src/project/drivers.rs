@@ -7,7 +7,7 @@ use crate::text::{Id, Text};
 use cadence_id::{ModulationId, NodeId};
 use cadence_model::macros::{self, Binding, Macro, Macros};
 use cadence_model::modulation::{self, Modulation, Modulations};
-use cadence_model::store::{Fault, Kind};
+use cadence_model::store::{Fault, Why};
 use serde::{Deserialize, Serialize};
 
 /// A curve moving one target as the song plays.
@@ -43,10 +43,10 @@ struct BindingDto {
 
 pub(crate) fn write_modulations(modulations: &Modulations) -> Vec<ModulationDto> {
     let written = |modulation: &Modulation| ModulationDto {
-        id: Id(modulation.id),
+        id: Id::from(modulation.id),
         name: Text::from(&modulation.name),
         target: modulation.target.into(),
-        node: Id(modulation.node),
+        node: Id::from(modulation.node),
     };
     modulations.iter().map(written).collect()
 }
@@ -58,10 +58,10 @@ pub(crate) fn read_modulations(
     let mut modulations = Modulations::default();
     at.each(written, |written, at| {
         let modulation = Modulation {
-            id: written.id.0,
-            name: written.name.0.clone(),
+            id: written.id.read(&at.key("id"))?,
+            name: written.name.read(&at.key("name"))?,
             target: written.target.read(&at.key("target"))?,
-            node: written.node.0,
+            node: written.node.read(&at.key("node"))?,
         };
         modulations.apply(modulation::Edit::Add(modulation)).at(at)
     })?;
@@ -87,7 +87,7 @@ pub(crate) fn read_macros(written: &[MacroDto], at: &At<'_>) -> Result<Macros, F
     let mut macros = Macros::default();
     at.each(written, |written, at| {
         let slot = slot(written.slot, &at.key("slot"))?;
-        let held = Macro::new(written.name.0.clone());
+        let held = Macro::new(written.name.read(&at.key("name"))?);
         let held = held.turned(written.value).at(&at.key("value"))?;
         macros
             .apply(macros::Edit::Add { slot, held })
@@ -96,7 +96,7 @@ pub(crate) fn read_macros(written: &[MacroDto], at: &At<'_>) -> Result<Macros, F
             let target = written.target.read(&at.key("target"))?;
             let bound = macros.get(slot).and_then(|held| held.binding(target));
             if bound.is_some() {
-                return Err(at.fault(Kind::Twice));
+                return Err(at.fault(Why::Twice));
             }
             let binding = Binding::new(target, written.from, written.to).at(at)?;
             macros.apply(macros::Edit::Bind { slot, binding }).at(at)

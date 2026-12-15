@@ -44,13 +44,13 @@ fn largest(
     file.into_bytes()
 }
 
-/// What the bytes hold, read in time.
-fn read_in_time(bytes: &[u8]) -> Result<Project, Fault> {
+/// What the bytes hold, read in time, or where they are at fault and why.
+fn read_in_time(bytes: &[u8]) -> Result<Project, (String, Why)> {
     let started = Instant::now();
     let read = decode(bytes);
     let took = started.elapsed();
     assert!(took < IN_TIME, "read in {took:?}");
-    read
+    read.map_err(|Fault { at, why }| (crate::place::dotted(&at), why))
 }
 
 #[test]
@@ -60,8 +60,9 @@ fn a_million_parameters_are_read_in_time() {
         ("{", "}"),
         |index| format!("\"p{index}\":0"),
     );
-    let fault = read_in_time(&bytes).unwrap_err();
-    assert_eq!(fault.at, "mixer.racks[0].strip.params.p0");
+    let absent = Why::Param(ParamError::Absent);
+    let at = "mixer.racks[0].strip.params.p0";
+    assert_eq!(read_in_time(&bytes).unwrap_err(), (at.into(), absent));
 }
 
 #[test]
@@ -76,9 +77,9 @@ fn steps_by_the_hundred_thousand_are_read_in_time() {
             format!("{{\"step\":{step},\"notes\":[{note}]}}")
         },
     );
-    let fault = read_in_time(&bytes).unwrap_err();
-    assert_eq!(fault.at, "nodes[0].body");
-    assert!(matches!(fault.why, Why::Node(_)), "{:?}", fault.why);
+    let (at, why) = read_in_time(&bytes).unwrap_err();
+    assert_eq!(at, "nodes[0].body");
+    assert!(matches!(why, Why::Node(_)), "{why:?}");
 }
 
 #[test]
@@ -94,12 +95,9 @@ fn items_by_the_hundred_thousand_are_read_in_time() {
             )
         },
     );
-    let fault = read_in_time(&bytes).unwrap_err();
     let full = Refused::Arrangement(arrangement::Refused::Full(arrangement::Limit::Items));
-    assert_eq!(
-        (fault.at.as_str(), fault.why),
-        ("arrangement", Why::Project(full))
-    );
+    let fault = read_in_time(&bytes).unwrap_err();
+    assert_eq!(fault, ("arrangement".into(), Why::Project(full)));
 }
 
 #[test]
@@ -109,9 +107,9 @@ fn stand_ins_by_the_hundred_thousand_are_read_in_time() {
         ("[", "]"),
         |index| format!("{{\"node\":{},\"stand_in\":1}}", 1_000 + index),
     );
-    let fault = read_in_time(&bytes).unwrap_err();
     let first = Refused::NoNode(NodeId::new(1_000).unwrap());
-    assert_eq!((fault.at.as_str(), fault.why), ("", Why::Project(first)));
+    let fault = read_in_time(&bytes).unwrap_err();
+    assert_eq!(fault, (String::new(), Why::Project(first)));
 }
 
 #[test]

@@ -2,23 +2,22 @@
 //! specification keeps it in.
 
 use crate::place::{At, Placed};
-use cadence_model::store::{Fault, Why};
-use cadence_notation::spec::{Param, Spec};
+use cadence_model::store::Fault;
+use cadence_notation::spec::{Param, Refusal, Spec};
 use cadence_notation::unit::Kept;
 use cadence_sound::param::ParamError;
-use serde::de::{Deserialize, Deserializer, Error, MapAccess, Visitor};
+use serde::de::{Deserialize, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, Serializer};
-use serde::{Deserialize as DeriveDeserialize, Serialize as DeriveSerialize};
-use std::collections::HashSet;
 use std::fmt;
 
 /// One parameter's value as a file holds it.
-#[derive(Clone, Debug, PartialEq, DeriveSerialize, DeriveDeserialize)]
-#[serde(untagged)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
     Switch(bool),
     Number(f32),
     Name(String),
+    /// Something that is none of the three, which no parameter is kept as.
+    Other,
 }
 
 impl Value {
@@ -37,8 +36,71 @@ impl Value {
             Self::Number(number) => Kept::Number(*number),
             Self::Name(name) => Kept::Name(name),
             Self::Switch(on) => Kept::Switch(*on),
+            Self::Other => return Err(at.fault(ParamError::Refused(Refusal::Unreadable))),
         };
         spec.kept(kept).at(at)
+    }
+}
+
+impl Serialize for Value {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Switch(on) => serializer.serialize_bool(*on),
+            Self::Number(number) => serializer.serialize_f32(*number),
+            Self::Name(name) => serializer.serialize_str(name),
+            Self::Other => serializer.serialize_unit(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Value {
+    /// Whatever is written: a parameter's specification says whether it is a value.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Written;
+
+        impl<'de> Visitor<'de> for Written {
+            type Value = Value;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a parameter's value")
+            }
+
+            fn visit_bool<E: Error>(self, on: bool) -> Result<Value, E> {
+                Ok(Value::Switch(on))
+            }
+
+            fn visit_i64<E: Error>(self, number: i64) -> Result<Value, E> {
+                Ok(Value::Number(number as f32))
+            }
+
+            fn visit_u64<E: Error>(self, number: u64) -> Result<Value, E> {
+                Ok(Value::Number(number as f32))
+            }
+
+            fn visit_f64<E: Error>(self, number: f64) -> Result<Value, E> {
+                Ok(Value::Number(number as f32))
+            }
+
+            fn visit_str<E: Error>(self, name: &str) -> Result<Value, E> {
+                Ok(Value::Name(name.to_owned()))
+            }
+
+            fn visit_unit<E: Error>(self) -> Result<Value, E> {
+                Ok(Value::Other)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Value, A::Error> {
+                while list.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Value::Other)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Value::Other)
+            }
+        }
+
+        deserializer.deserialize_any(Written)
     }
 }
 
@@ -74,7 +136,7 @@ impl Params {
         for (name, value) in &self.0 {
             let at = at.key(name);
             let named = table.iter().find(|param| param.slug() == name);
-            let &param = named.ok_or_else(|| at.fault(Why::NoSuch(name.clone())))?;
+            let &param = named.ok_or_else(|| at.fault(ParamError::Absent))?;
             let value = value.read(param.spec(), &at)?;
             set(param, value).map_err(Into::into).at(&at)?;
         }
@@ -110,14 +172,12 @@ impl<'de> Deserialize<'de> for Params {
                 f.write_str("parameters by name")
             }
 
+            /// The entries in the order they are written. A name written twice is a
+            /// fault of the structure they are written in.
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Params, A::Error> {
                 let mut entries: Vec<(String, Value)> = Vec::new();
                 while let Some(entry) = map.next_entry::<String, Value>()? {
                     entries.push(entry);
-                }
-                let mut given = HashSet::with_capacity(entries.len());
-                if let Some((name, _)) = entries.iter().find(|(name, _)| !given.insert(name)) {
-                    return Err(A::Error::custom(format_args!("`{name}` is given twice")));
                 }
                 Ok(Params(entries))
             }
@@ -130,10 +190,13 @@ impl<'de> Deserialize<'de> for Params {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::place::dotted;
+    use crate::shape;
+    use cadence_model::store::Why;
     use cadence_sound::instrument::{ModuleKindTag, ModuleParam, ZoneParam};
 
     fn written(json: &str) -> Params {
-        serde_json::from_str(json).unwrap()
+        shape::read(json.as_bytes()).unwrap()
     }
 
     #[test]
@@ -169,27 +232,38 @@ mod tests {
             let set = |param, value| filter.set_param(param, value);
             written(json).read(params, &At::ROOT, set).unwrap_err()
         };
+        let absent = Why::Param(ParamError::Absent);
         let unknown = read("{\"cutof\": 440}");
         assert_eq!(
-            (unknown.at.as_str(), unknown.why),
-            ("cutof", Why::NoSuch("cutof".into()))
+            (dotted(&unknown.at).as_str(), unknown.why),
+            ("cutof", absent.clone())
         );
         let another_kinds = read("{\"waveform\": \"saw\"}");
-        assert_eq!(another_kinds.at, "waveform");
-        assert!(matches!(another_kinds.why, Why::NoSuch(_)));
+        assert_eq!(
+            (dotted(&another_kinds.at).as_str(), another_kinds.why),
+            ("waveform", absent)
+        );
         let out_of_range = read("{\"cutoff\": 5}");
-        assert_eq!(out_of_range.at, "cutoff");
+        assert_eq!(dotted(&out_of_range.at), "cutoff");
         assert!(matches!(
             out_of_range.why,
             Why::Param(ParamError::Refused(_))
         ));
         let a_place_in_a_list = read("{\"filter_mode\": 2}");
-        assert_eq!(a_place_in_a_list.at, "filter_mode");
-        let twice = serde_json::from_str::<Params>("{\"cutoff\": 1, \"cutoff\": 2}");
-        assert!(twice
-            .unwrap_err()
-            .to_string()
-            .starts_with("`cutoff` is given twice"));
+        assert_eq!(dotted(&a_place_in_a_list.at), "filter_mode");
+        let unreadable = Why::Param(ParamError::Refused(Refusal::Unreadable));
+        for other in ["null", "[1]", "{\"hz\": 440}"] {
+            let listed = read(&format!("{{\"cutoff\": {other}}}"));
+            assert_eq!(
+                (dotted(&listed.at).as_str(), listed.why),
+                ("cutoff", unreadable.clone())
+            );
+        }
+        let twice = shape::read::<Params>(b"{\"cutoff\": 1, \"cutoff\": 2}").unwrap_err();
+        assert_eq!(
+            (dotted(&twice.at).as_str(), twice.why),
+            ("cutoff", Why::Twice)
+        );
     }
 
     #[test]

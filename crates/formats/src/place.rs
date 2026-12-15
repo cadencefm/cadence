@@ -1,7 +1,6 @@
 //! Where in a file something is, named while it is read.
 
-use cadence_model::store::{Fault, Kind, Why};
-use std::fmt;
+use cadence_model::store::{Fault, Kind, Place, Step, Why};
 
 /// A place in a file being read. Places are named on the way down and written out
 /// only when something is wrong at one.
@@ -41,12 +40,35 @@ impl<'a> At<'a> {
         }
     }
 
+    /// What `then` makes of the place reached from here by `keys`, one under another.
+    pub(crate) fn under<T>(&self, keys: &[&str], then: impl FnOnce(&At<'_>) -> T) -> T {
+        match keys.split_first() {
+            None => then(self),
+            Some((key, rest)) => self.key(key).under(rest, then),
+        }
+    }
+
     /// Something wrong here.
     pub(crate) fn fault(&self, why: impl Into<Why>) -> Fault {
         Fault {
-            at: self.to_string(),
+            at: self.place(),
             why: why.into(),
         }
+    }
+
+    /// The place this is, from the root.
+    pub(crate) fn place(&self) -> Place {
+        let mut steps = Vec::new();
+        let mut at = Some(self);
+        while let Some(here) = at {
+            match here.part {
+                Part::Root => {}
+                Part::Key(key) => steps.push(Step::Key(key.into())),
+                Part::Index(index) => steps.push(Step::Index(index)),
+            }
+            at = here.under;
+        }
+        steps.into_iter().rev().collect()
     }
 
     /// Every entry of the list here read by `read`, each at its own place.
@@ -59,21 +81,6 @@ impl<'a> At<'a> {
         entries
             .map(|(index, entry)| read(entry, &self.index(index)))
             .collect()
-    }
-}
-
-impl fmt::Display for At<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let under = self.under.filter(|under| !matches!(under.part, Part::Root));
-        if let Some(under) = under {
-            under.fmt(f)?;
-        }
-        match self.part {
-            Part::Root => Ok(()),
-            Part::Key(key) if under.is_some() => write!(f, ".{key}"),
-            Part::Key(key) => f.write_str(key),
-            Part::Index(index) => write!(f, "[{index}]"),
-        }
     }
 }
 
@@ -93,22 +100,45 @@ pub(crate) fn a<T>(kind: Kind, value: Option<T>, at: &At<'_>) -> Result<T, Fault
     value.ok_or_else(|| at.fault(kind))
 }
 
+/// A place written as a path from the root, `mixer.racks[2].chain[0]`, for tests to
+/// say where they expect a fault.
+#[cfg(test)]
+pub(crate) fn dotted(place: &Place) -> String {
+    let mut written = String::new();
+    for step in place.steps() {
+        match step {
+            Step::Key(key) if written.is_empty() => written.push_str(key),
+            Step::Key(key) => written.push_str(&format!(".{key}")),
+            Step::Index(index) => written.push_str(&format!("[{index}]")),
+        }
+    }
+    written
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_place_is_written_as_a_path_from_the_root() {
+    fn a_place_is_the_path_to_it_from_the_root() {
         let root = At::ROOT;
-        assert_eq!(root.to_string(), "");
+        assert_eq!(root.place(), Place::default());
         let mixer = root.key("mixer");
         let racks = mixer.key("racks");
         let rack = racks.index(2);
         let chain = rack.key("chain");
-        assert_eq!(chain.index(0).to_string(), "mixer.racks[2].chain[0]");
+        let steps = [
+            Step::Key("mixer".into()),
+            Step::Key("racks".into()),
+            Step::Index(2),
+            Step::Key("chain".into()),
+            Step::Index(0),
+        ];
+        assert_eq!(chain.index(0).place(), steps.into_iter().collect());
+        assert_eq!(dotted(&chain.index(0).place()), "mixer.racks[2].chain[0]");
         let fault = rack.fault(Kind::Key);
         assert_eq!(
-            (fault.at.as_str(), fault.why),
+            (dotted(&fault.at).as_str(), fault.why),
             ("mixer.racks[2]", Why::Not(Kind::Key))
         );
     }

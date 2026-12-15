@@ -14,12 +14,16 @@
 //! # How a format is written
 //!
 //! A file is JSON, and each kind of file has a module here that says what is in it as
-//! plain structures private to this crate. Three rules hold for all of them.
+//! plain structures private to this crate. Four rules hold for all of them.
 //!
-//! - **A value that is right or wrong on its own is read as itself.** An identity, a
-//!   name and a choice are checked as the file is parsed, so a structure read from a
-//!   file never holds a zero identity or a name too long, and what is wrong is found
-//!   by its line.
+//! - **What is wrong is a fact, found by its place.** A fault says where, as the
+//!   path of keys and entries of lists from the file's root, and why, as a value
+//!   with no words: a key written twice, a key the format has no place for, one it
+//!   needs that is not written, a value of another kind than its place holds. Only
+//!   text that is not JSON at all is found by its line, in the JSON reader's words.
+//! - **A value that is right or wrong on its own is checked as it is read from its
+//!   place.** A structure holds an identity, a name and a choice as they are written,
+//!   and each is read into the model's own value at its path.
 //! - **A value that is right only where it lies is given to its owner.** Whether a
 //!   module has a parameter, whether cables make a graph, whether a lane's rack is
 //!   there: the owner's own constructor says, and its refusal is the fault, found by
@@ -40,4 +44,5 @@ mod layout;
 mod params;
 mod place;
 pub mod project;
+mod shape;
 mod text;

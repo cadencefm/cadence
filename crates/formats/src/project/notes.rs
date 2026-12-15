@@ -2,7 +2,7 @@
 //! notes.
 
 use crate::place::{a, At};
-use cadence_model::store::{Fault, Kind};
+use cadence_model::store::{Fault, Kind, Why};
 use cadence_music::note::{
     Note, NoteGate, Offset, Probability, Retrigger, StepCondition, Tone, Tones, Velocity, Written,
 };
@@ -83,7 +83,7 @@ pub(crate) fn read(steps: &[StepDto], at: &At<'_>) -> Result<Written, Fault> {
     })?;
     let mut written = HashSet::with_capacity(read.len());
     if let Some(twice) = read.iter().position(|(step, _)| !written.insert(*step)) {
-        return Err(at.index(twice).fault(Kind::Twice));
+        return Err(at.index(twice).fault(Why::Twice));
     }
     // Written in the order of their steps, each goes after all the others.
     read.sort_unstable_by_key(|(step, _)| *step);

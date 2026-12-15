@@ -188,10 +188,8 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 
 - `crates/formats/src/project/notes.rs`, a tone: Its pitch is named by one of two keys, `degree` or `key`, and which was meant is checked as it is read. Better: One text form for a pitch in `cadence-music`, written as one value.
 - `crates/formats/src/project/arrangement.rs`, a held parameter: Written in the form its parameter keeps, which is asked of the whole project, so the arrangement is read twice: once without what it holds, to have a project to ask, and once with. Better: The model answering for a parameter's form from the parts that own it, without an arrangement.
-- `cadence_model::store::Why::Shape`: Its `detail` is a sentence made by the JSON reader, or by this crate's own readers of an identity, a name, a choice and a value with one text form, so it is wording made below the workspace. Better: A typed reason for each of this crate's own refusals, and the reader's sentence kept only for what is not JSON at all.
 - `cadence-formats::params`: A parameter of -0.0 is written and reads back as 0.0, so what is read is not what was written. Better: No negative zero in a spec.
 - `crates/formats/src/project/material.rs:85-134`: A transform's settings are written under their fields' names, not the parameter table's. Better: Through the table, as every other parameter is; before the songs are converted.
-- `cadence-formats::fault`: Where a fault is has few places, a thing held twice is spelt several ways, a wrong shape carries the JSON library's English, and `NoSuch` is used for more than it says. Better: Paths to the value, one spelling, and facts only.
 - `cadence-formats`: A structure is also accepted written as a list, and a tempo is kept narrower in the file than in the model. Better: Structures only, and the model's width.
 - `cadence-formats`: What is written is copied out of the model field by field. Better: Destructured, so a new field does not compile until it is written.
 

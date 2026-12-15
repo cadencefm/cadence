@@ -57,7 +57,8 @@ impl GrooveDto {
         )?;
         let per_bar = StepsPerBar::new(self.steps_per_bar);
         let per_bar = a(Kind::StepsPerBar, per_bar, &at.key("steps_per_bar"))?;
-        let (name, category) = (self.name.0.clone(), self.category.0.clone());
+        let name = self.name.read(&at.key("name"))?;
+        let category = self.category.read(&at.key("category"))?;
         let steps = self.steps.clone();
         FilterGroove::new(slot, name, category, per_bar, self.smooth, steps).at(&at.key("steps"))
     }
@@ -95,7 +96,7 @@ mod tests {
 
     fn fault(json: &str) -> (String, Why) {
         let fault = decode(json.as_bytes()).unwrap_err();
-        (fault.at, fault.why)
+        (crate::place::dotted(&fault.at), fault.why)
     }
 
     #[test]
@@ -128,10 +129,7 @@ mod tests {
         let (at, why) = fault(r#"{"version": 1, "format": 1, "grooves": []}"#);
         assert_eq!((at.as_str(), why), ("format", Why::Version(1)));
         let (at, why) = fault(r#"{"format": 2, "groves": []}"#);
-        assert!(
-            at.is_empty() && matches!(why, Why::Shape { line: 1, .. }),
-            "{why:?}"
-        );
+        assert_eq!((at.as_str(), why), ("groves", Why::Unknown));
     }
 
     #[test]

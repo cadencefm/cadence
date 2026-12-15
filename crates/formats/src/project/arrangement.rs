@@ -17,7 +17,7 @@ use cadence_model::arrangement::section::{Instance, Section, Settings};
 use cadence_model::arrangement::sheet::Sheet;
 use cadence_model::arrangement::Arrangement;
 use cadence_model::project::Parts;
-use cadence_model::store::{Fault, Kind, Why};
+use cadence_model::store::{Fault, Why};
 use cadence_music::time::TimeSignature;
 use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::param::ParamError;
@@ -92,7 +92,7 @@ struct PlayDto {
 
 /// Where an item reads the conductor: where each note sounds, in the instance it lies
 /// in, or in one named instance.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ContextDto {
     Follow,
@@ -175,15 +175,15 @@ impl ArrangementDto {
     pub(crate) fn write(arrangement: &Arrangement, parts: &Parts<'_>) -> Self {
         let items = |sheet: &Sheet| sheet.iter().map(ItemDto::from).collect();
         let section = |section: &Section| SectionDto {
-            id: Id(section.id),
+            id: Id::from(section.id),
             name: Text::from(&section.name),
             length: section.length,
             settings: SettingsDto::write(&section.settings, parts),
             sheet: items(&section.sheet),
         };
         let instance = |instance: &Instance| InstanceDto {
-            id: Id(instance.id),
-            section: Id(instance.section),
+            id: Id::from(instance.id),
+            section: Id::from(instance.section),
             start: instance.start,
             settings: SettingsDto::write(&instance.settings, parts),
             sheet: items(&instance.sheet),
@@ -208,8 +208,8 @@ impl ArrangementDto {
         let song = sheet(&self.sheet, &at.key("sheet"))?;
         let sections = at.key("sections").each(&self.sections, |section, at| {
             Ok(Section {
-                id: section.id.0,
-                name: section.name.0.clone(),
+                id: section.id.read(&at.key("id"))?,
+                name: section.name.read(&at.key("name"))?,
                 length: section.length,
                 settings: section.settings.read(&at.key("settings"), parts)?,
                 sheet: sheet(&section.sheet, &at.key("sheet"))?,
@@ -217,8 +217,8 @@ impl ArrangementDto {
         })?;
         let instances = at.key("instances").each(&self.instances, |instance, at| {
             Ok(Instance {
-                id: instance.id.0,
-                section: instance.section.0,
+                id: instance.id.read(&at.key("id"))?,
+                section: instance.section.read(&at.key("section"))?,
                 start: instance.start,
                 settings: instance.settings.read(&at.key("settings"), parts)?,
                 sheet: sheet(&instance.sheet, &at.key("sheet"))?,
@@ -253,14 +253,14 @@ fn read_voice(params: &Params, at: &At<'_>) -> Result<VoiceContext, Fault> {
 impl From<&Lane> for LaneDto {
     fn from(lane: &Lane) -> Self {
         let launch = |launch: &Launch| LaunchDto {
-            node: Id(launch.node),
-            phase: Choice(launch.phase),
+            node: Id::from(launch.node),
+            phase: Choice::from(launch.phase),
             offset: launch.offset,
         };
         Self {
-            id: Id(lane.id),
+            id: Id::from(lane.id),
             name: Text::from(&lane.name),
-            rack: Id(lane.rack),
+            rack: Id::from(lane.rack),
             params: voice(&lane.voice),
             launch: lane.launch.iter().map(launch).collect(),
         }
@@ -269,17 +269,19 @@ impl From<&Lane> for LaneDto {
 
 impl LaneDto {
     fn read(&self, at: &At<'_>) -> Result<Lane, Fault> {
-        let launch = |launch: &LaunchDto| Launch {
-            node: launch.node.0,
-            phase: launch.phase.0,
-            offset: launch.offset,
-        };
+        let launch = at.key("launch").each(&self.launch, |launch, at| {
+            Ok(Launch {
+                node: launch.node.read(&at.key("node"))?,
+                phase: launch.phase.read(&at.key("phase"))?,
+                offset: launch.offset,
+            })
+        })?;
         Ok(Lane {
-            id: self.id.0,
-            name: self.name.0.clone(),
-            rack: self.rack.0,
+            id: self.id.read(&at.key("id"))?,
+            name: self.name.read(&at.key("name"))?,
+            rack: self.rack.read(&at.key("rack"))?,
             voice: read_voice(&self.params, &at.key("params"))?,
-            launch: self.launch.iter().map(launch).collect(),
+            launch,
         })
     }
 }
@@ -288,13 +290,13 @@ impl From<&Item> for ItemDto {
     fn from(item: &Item) -> Self {
         let what = match item.what() {
             What::Play(play) => WhatDto::Play(PlayDto {
-                node: Id(play.node),
-                phase: Choice(play.phase),
+                node: Id::from(play.node),
+                phase: Choice::from(play.phase),
                 offset: play.offset,
                 context: match play.context {
                     ContextMode::Follow => ContextDto::Follow,
                     ContextMode::Own => ContextDto::Own,
-                    ContextMode::Instance(instance) => ContextDto::Instance(Id(instance)),
+                    ContextMode::Instance(instance) => ContextDto::Instance(Id::from(instance)),
                 },
                 params: voice(&play.voice),
                 exceptions: notes::write(&play.exceptions),
@@ -302,8 +304,8 @@ impl From<&Item> for ItemDto {
             What::Silence => WhatDto::Silence,
         };
         Self {
-            id: Id(item.id()),
-            lane: Id(item.lane()),
+            id: Id::from(item.id()),
+            lane: Id::from(item.lane()),
             start: item.start(),
             length: item.length(),
             what,
@@ -313,26 +315,33 @@ impl From<&Item> for ItemDto {
 
 impl ItemDto {
     fn read(&self, at: &At<'_>) -> Result<Item, Fault> {
+        let id = self.id.read(&at.key("id"))?;
+        let lane = self.lane.read(&at.key("lane"))?;
         let what = match &self.what {
-            WhatDto::Play(play) => {
-                let what = at.key("what");
-                let at = what.key("play");
-                What::Play(Play {
-                    node: play.node.0,
-                    phase: play.phase.0,
-                    offset: play.offset,
-                    context: match play.context {
-                        ContextDto::Follow => ContextMode::Follow,
-                        ContextDto::Own => ContextMode::Own,
-                        ContextDto::Instance(instance) => ContextMode::Instance(instance.0),
-                    },
-                    voice: read_voice(&play.params, &at.key("params"))?,
-                    exceptions: notes::read(&play.exceptions, &at.key("exceptions"))?,
-                })
-            }
+            WhatDto::Play(play) => at.under(&["what", "play"], |at| play.read(at))?,
             WhatDto::Silence => What::Silence,
         };
-        Item::new(self.id.0, self.lane.0, self.start, self.length, what).at(at)
+        Item::new(id, lane, self.start, self.length, what).at(at)
+    }
+}
+
+impl PlayDto {
+    fn read(&self, at: &At<'_>) -> Result<What, Fault> {
+        let context = match &self.context {
+            ContextDto::Follow => ContextMode::Follow,
+            ContextDto::Own => ContextMode::Own,
+            ContextDto::Instance(instance) => {
+                ContextMode::Instance(at.under(&["context", "instance"], |at| instance.read(at))?)
+            }
+        };
+        Ok(What::Play(Play {
+            node: self.node.read(&at.key("node"))?,
+            phase: self.phase.read(&at.key("phase"))?,
+            offset: self.offset,
+            context,
+            voice: read_voice(&self.params, &at.key("params"))?,
+            exceptions: notes::read(&self.exceptions, &at.key("exceptions"))?,
+        }))
     }
 }
 
@@ -357,8 +366,8 @@ impl SettingsDto {
     fn write(settings: &Settings, parts: &Parts<'_>) -> Self {
         let conductor = &settings.conductor;
         let stand_in = |(node, stand_in)| StandInDto {
-            node: Id(node),
-            stand_in: Id(stand_in),
+            node: Id::from(node),
+            stand_in: Id::from(stand_in),
         };
         let grooves = no_grooves();
         let pin = |(address, value)| {
@@ -371,8 +380,8 @@ impl SettingsDto {
         };
         Self {
             key: conductor.key.as_ref().map(KeyDto::from),
-            harmony: conductor.harmony.map(Id),
-            meter: conductor.time_signature.map(Written),
+            harmony: conductor.harmony.map(Id::from),
+            meter: conductor.time_signature.map(Written::from),
             params: Params::keep(&ConductorParam::ALL, |param| conductor.get(param)),
             stand_ins: settings.stand_ins.iter().map(stand_in).collect(),
             pins: settings.pins.iter().map(pin).collect(),
@@ -384,18 +393,23 @@ impl SettingsDto {
         if let Some(key) = &self.key {
             conductor.key = Some(key.read(&at.key("key"))?);
         }
-        conductor.harmony = self.harmony.map(|harmony| harmony.0);
-        conductor.time_signature = self.meter.as_ref().map(|meter| meter.0);
+        if let Some(harmony) = &self.harmony {
+            conductor.harmony = Some(harmony.read(&at.key("harmony"))?);
+        }
+        if let Some(meter) = &self.meter {
+            conductor.time_signature = Some(meter.read(&at.key("meter"))?);
+        }
         let set = |param, value| conductor.set(param, Some(value));
         self.params
             .read(&ConductorParam::ALL, &at.key("params"), set)?;
 
         let mut stood_in = HashSet::with_capacity(self.stand_ins.len());
         let stand_ins = at.key("stand_ins").each(&self.stand_ins, |written, at| {
-            if !stood_in.insert(written.node.0) {
-                return Err(at.fault(Kind::Twice));
+            let node = written.node.read(&at.key("node"))?;
+            if !stood_in.insert(node) {
+                return Err(at.fault(Why::Twice));
             }
-            Ok((written.node.0, written.stand_in.0))
+            Ok((node, written.stand_in.read(&at.key("stand_in"))?))
         })?;
 
         let pins = match parts {
@@ -405,7 +419,7 @@ impl SettingsDto {
                 at.key("pins").each(&self.pins, |written, at| {
                     let address = written.address.read(&at.key("address"))?;
                     if !pinned.insert(address) {
-                        return Err(at.fault(Kind::Twice));
+                        return Err(at.fault(Why::Twice));
                     }
                     let spec = parts.spec(address, &grooves);
                     let spec = spec.ok_or_else(|| at.key("address").fault(ParamError::Absent))?;
