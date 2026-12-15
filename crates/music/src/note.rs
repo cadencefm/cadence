@@ -764,7 +764,7 @@ mod tests {
 
         assert_eq!(Lateness::clamped(0.2).get(), 0.2);
         assert_eq!(Lateness::clamped(0.45), Lateness::MOST);
-        assert_eq!(Lateness::clamped(0.9), Lateness::MOST);
+        assert_eq!(Lateness::clamped(0.9).get(), 0.45);
         assert_eq!(Lateness::clamped(-0.2), Lateness::ON_TIME);
         assert_eq!(Lateness::clamped(f32::NAN), Lateness::ON_TIME);
         assert!(Lateness::clamped(-0.0).get().is_sign_positive());

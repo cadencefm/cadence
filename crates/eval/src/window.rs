@@ -1019,6 +1019,20 @@ mod tests {
         assert_eq!(score.events_in(4).next().unwrap().lane(), None);
         assert!(score.sound().flags().muted_racks.contains(&RACK));
 
+        // A note auditioned starts where it is in its step.
+        let late = node(3, notes(1, &[(0, at(degree(5), 0.25))]));
+        let project = project.edited([late]).unwrap();
+        let later = Window {
+            audition: Some(Audition {
+                node: n(3),
+                ..audition(true)
+            }),
+            ..window(0, playing(&project, &flags), &grooves)
+        };
+        let score = later.compile().unwrap();
+        let start = score.events_in(4).next().map(|event| event.start().steps());
+        assert_eq!(start, Some(0.25));
+
         let alone = live(true);
         let heard = [
             None,

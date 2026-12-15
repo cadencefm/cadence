@@ -624,6 +624,13 @@ mod tests {
         let struck = walk.notes(n(1), 0, &seat).unwrap();
         let second = struck[2].offset.get();
         assert_eq!(second, SHORTEST_SPREAD / 2.0);
+        // A note on the same place does not bound the spread: the next one after does.
+        let chord = [(0, twice), (0, degree(3)), (0, at(degree(5), 0.5))];
+        let project = song([(1, notes(1, &chord))]);
+        assert_eq!(
+            heard(&project, 1, 0..1),
+            [(0, 0, C), (0, 0, C + 4), (0, 25, C), (0, 50, C + 7)]
+        );
     }
 
     #[test]

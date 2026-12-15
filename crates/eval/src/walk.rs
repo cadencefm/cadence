@@ -1254,6 +1254,18 @@ mod tests {
             .collect();
         let expected = [Ok(Some(9)); 15].into_iter().chain([Ok(Some(8))]);
         assert_eq!(steps, expected.collect::<Vec<_>>());
+        // Read three steps later, as a shift reads its input, the input's step 12 lies
+        // at song step 9 and the step before it at song step 8. Read four steps
+        // earlier, as a join reads the input it has come to, its step 5 lies at song
+        // step 9 and the step before it at song step 8.
+        let later = nine.moved(3);
+        assert_eq!(walk.back(n(1), &later, 12, 1).map(song_step), Ok(Some(8)));
+        let earlier = nine.moved(-4);
+        assert_eq!(walk.back(n(1), &earlier, 5, 1).map(song_step), Ok(Some(8)));
+        // Twice as fast from the song's first step, the step before the input's first
+        // lies half a step before the song.
+        let first = walk.seat(Whose::Song, 0).unwrap().unwrap().rooted(0);
+        assert_eq!(walk.back(n(1), &first.stretched(2, 1), 0, 1), Ok(None));
         // Played backwards so that step `k` of the input starts song step `11 - k`, the
         // step before step 2 starts song step 10.
         let reversed = nine.reversed(Some(11));
@@ -1261,8 +1273,14 @@ mod tests {
             walk.back(n(1), &reversed, 2, 1).map(song_step),
             Ok(Some(10))
         );
-        // Slowed past what a clock counts, the step itself is read where it is, and a
-        // step before it is refused rather than guessed.
+        // Slowed twice by 2^31, a step of the input is 2^62 song steps long, which a
+        // clock counts: the step before the first is before the song. Slowed past what
+        // a clock counts, the step itself is read where it is, and a step before it is
+        // refused rather than guessed.
+        let slowest = nine.stretched(1, 1 << 31).stretched(1, 1 << 31);
+        assert_eq!(walk.back(n(1), &slowest, 0, 1), Ok(None));
+        let past = slowest.stretched(1, 2);
+        assert_eq!(walk.back(n(1), &past, 0, 1), Err(Unread::Unplaced(n(1))));
         let mut unplaced = nine;
         for _ in 0..5 {
             unplaced = unplaced.stretched(1, u32::MAX);

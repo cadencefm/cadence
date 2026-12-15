@@ -633,7 +633,7 @@ mod tests {
     fn a_step_holds_so_many_events_that_start_after_it_begins_and_any_on_it() {
         let mut score = looping(4);
         let mut play = |slot, steps| score.play(slot, LEAD, None, start(steps), note(60), &[]);
-        for _ in 0..MOST_LATE / 2 {
+        for _ in 0..512 {
             assert_eq!(play(1, 0.5), Ok(()));
             assert_eq!(play(1, 1.25), Ok(()));
         }
@@ -642,7 +642,7 @@ mod tests {
         assert_eq!(play(1, 0.0), Ok(()));
         assert_eq!(play(2, 0.25), Ok(()));
         let score = score.finish().unwrap();
-        assert_eq!(score.events_in(1).len(), MOST_LATE + 1);
+        assert_eq!(score.events_in(1).len(), 1025);
     }
 
     #[test]
@@ -793,9 +793,14 @@ mod tests {
         let level = Tempo::stepped(base, vec![base; 3]);
         assert!(level.is_steady());
         assert_eq!(make(4, level, sound(4)), Ok(()));
-        // A step off the song's tempo by however little is a tempo of its own.
+        // A step off the song's tempo by however little is a tempo of its own, in a
+        // score of any number of steps.
         let nudged = bpm(120.0 + 1e-10);
         assert!(!Tempo::stepped(base, vec![base, nudged, base]).is_steady());
+        let one = Tempo::stepped(base, vec![nudged]);
+        assert!(!one.is_steady() && one.at(0) == nudged);
+        assert!(!Tempo::stepped(base, vec![base, nudged]).is_steady());
+        assert!(Tempo::stepped(base, vec![base]).is_steady());
     }
 
     #[test]
