@@ -4,7 +4,10 @@
 use super::modules::LfoShape;
 use super::voice::{PitchTracking, VoiceMode};
 use crate::instrument::modules::{ModuleKindTag, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
-use crate::steps::{FIFTIETHS, HALVES};
+use crate::steps::{
+    FIFTIETH_OR_TENTH, FIVE_OR_FIFTY, HALF_OR_FIVE, HALF_OR_TWO, ONE, ONE_OR_TEN, ONE_OR_TWELVE,
+    TENTH_OR_HALF_MORE, TWENTIETH_OR_HALF,
+};
 use cadence_dsp::env::{EnvMode, TriggerMode};
 use cadence_dsp::filter::FilterMode;
 use cadence_dsp::lofi::{LOFI_MAX_BITS, LOFI_MAX_RATE_HZ, LOFI_MIN_BITS, LOFI_MIN_RATE_HZ};
@@ -53,15 +56,6 @@ pub static LFO_DIVISION: Listed = Listed::new(
     &unit::NoteValue,
 );
 
-/// One whole number at either stride.
-const ONE: Step<'static> = Step::whole(1.0);
-/// One semitone, or an octave at a coarse step.
-const SEMITONE: Step<'static> = Step::whole(12.0);
-/// One cent, or ten at a coarse step.
-const CENT: Step<'static> = Step::whole(10.0);
-/// A tenth more or less, or half as much again at a coarse step.
-const TENTH_MORE: Step<'static> = Step::ratio(1.10, 1.5);
-
 cadence_notation::define_choice_enum! {
     /// A parameter of a whole rack, applied on top of every zone.
     pub enum RackParam [array] {
@@ -84,12 +78,14 @@ impl RackParam {
     pub const fn spec(self) -> &'static Spec<'static> {
         match self {
             Self::Gain => {
-                const { &Spec::linear(-24.0, 12.0, &unit::Decibels, HALVES).resting_at(0.0) }
+                const { &Spec::linear(-24.0, 12.0, &unit::Decibels, HALF_OR_TWO).resting_at(0.0) }
             }
-            Self::Pan => const { &Spec::linear(-1.0, 1.0, &unit::Pan, FIFTIETHS).resting_at(0.0) },
+            Self::Pan => {
+                const { &Spec::linear(-1.0, 1.0, &unit::Pan, FIFTIETH_OR_TENTH).resting_at(0.0) }
+            }
             Self::Tune => {
                 const {
-                    &Spec::linear(-24.0, 24.0, &unit::Semitones::FRACTIONAL, SEMITONE)
+                    &Spec::linear(-24.0, 24.0, &unit::Semitones::FRACTIONAL, ONE_OR_TWELVE)
                         .resting_at(0.0)
                 }
             }
@@ -144,25 +140,20 @@ impl ZoneParam {
     pub const fn spec(self) -> &'static Spec<'static> {
         match self {
             Self::Gain => {
-                const { &Spec::linear(-36.0, 12.0, &unit::Decibels, HALVES).resting_at(0.0) }
+                const { &Spec::linear(-36.0, 12.0, &unit::Decibels, HALF_OR_TWO).resting_at(0.0) }
             }
-            Self::Pan => const { &Spec::linear(-1.0, 1.0, &unit::Pan, FIFTIETHS).resting_at(0.0) },
+            Self::Pan => {
+                const { &Spec::linear(-1.0, 1.0, &unit::Pan, FIFTIETH_OR_TENTH).resting_at(0.0) }
+            }
             Self::VoiceMode => const { &Spec::choice::<VoiceMode>() },
             Self::Legato => const { &Spec::toggle() },
             Self::PhaseReset => const { &Spec::toggle().resting_at(1.0) },
             Self::Glide => {
-                const {
-                    &Spec::linear(
-                        0.0,
-                        2_000.0,
-                        &unit::Milliseconds,
-                        Step::quanta(1.0, 5.0, 50.0),
-                    )
-                }
+                const { &Spec::linear(0.0, 2_000.0, &unit::Milliseconds, FIVE_OR_FIFTY) }
             }
             Self::PitchTracking => const { &Spec::choice::<PitchTracking>() },
             Self::RootMidi => {
-                const { &Spec::whole(0.0, 127.0, &unit::Note, SEMITONE).resting_at(60.0) }
+                const { &Spec::whole(0.0, 127.0, &unit::Note, ONE_OR_TWELVE).resting_at(60.0) }
             }
         }
     }
@@ -317,12 +308,12 @@ const fn structural(spec: Spec<'static>) -> Row {
 
 /// A frequency spread by ratio.
 const fn frequency(low: f32, high: f32) -> Spec<'static> {
-    Spec::logarithmic(low, high, &unit::Hertz, TENTH_MORE)
+    Spec::logarithmic(low, high, &unit::Hertz, TENTH_OR_HALF_MORE)
 }
 
 /// A time spread by ratio.
 const fn time(low: f32, high: f32) -> Spec<'static> {
-    Spec::logarithmic(low, high, &unit::Milliseconds, TENTH_MORE)
+    Spec::logarithmic(low, high, &unit::Milliseconds, TENTH_OR_HALF_MORE)
 }
 
 /// A count.
@@ -365,11 +356,11 @@ impl ModuleParam {
                         -48.0,
                         48.0,
                         &unit::Semitones::FRACTIONAL,
-                        SEMITONE,
+                        ONE_OR_TWELVE,
                     ))
                 }
             }
-            Self::Fine => const { &live(Spec::linear(-100.0, 100.0, &unit::Cents, CENT)) },
+            Self::Fine => const { &live(Spec::linear(-100.0, 100.0, &unit::Cents, ONE_OR_TEN)) },
             Self::PulseWidth => {
                 const {
                     &live(Spec::linear(
@@ -394,12 +385,23 @@ impl ModuleParam {
             Self::VcoPitchTrack => const { &on_trigger(Spec::choice::<PitchTracking>()) },
             Self::FixedHz => const { &live(frequency(20.0, 20_000.0)) },
             Self::UnisonVoices => const { &on_trigger(count(1.0, 7.0)) },
-            Self::UnisonDetune => const { &live(Spec::linear(0.0, 50.0, &unit::Cents, CENT)) },
+            Self::UnisonDetune => {
+                const { &live(Spec::linear(0.0, 50.0, &unit::Cents, ONE_OR_TEN)) }
+            }
             Self::UnisonWidth => const { &live(Spec::SHARE) },
 
-            Self::RootMidi => const { &on_trigger(Spec::whole(0.0, 127.0, &unit::Note, SEMITONE)) },
+            Self::RootMidi => {
+                const { &on_trigger(Spec::whole(0.0, 127.0, &unit::Note, ONE_OR_TWELVE)) }
+            }
             Self::CoarseTune => {
-                const { &live(Spec::whole(-48.0, 48.0, &unit::Semitones::WHOLE, SEMITONE)) }
+                const {
+                    &live(Spec::whole(
+                        -48.0,
+                        48.0,
+                        &unit::Semitones::WHOLE,
+                        ONE_OR_TWELVE,
+                    ))
+                }
             }
             Self::LoopMode => const { &structural(Spec::choice::<SampleLoopMode>()) },
             Self::LoopXfade => {
@@ -421,38 +423,17 @@ impl ModuleParam {
             Self::EnvMode => const { &on_trigger(Spec::choice::<EnvMode>()) },
             Self::Attack => const { &on_trigger(time(0.1, 10_000.0)) },
             Self::Hold => {
-                const {
-                    &on_trigger(Spec::linear(
-                        0.0,
-                        500.0,
-                        &unit::Milliseconds,
-                        Step::quanta(2.0, 1.0, 10.0),
-                    ))
-                }
+                const { &on_trigger(Spec::linear(0.0, 500.0, &unit::Milliseconds, HALF_OR_FIVE)) }
             }
             Self::Decay | Self::Release => const { &on_trigger(time(1.0, 20_000.0)) },
             Self::Sustain => const { &live(Spec::SHARE) },
             Self::TriggerMode => const { &on_trigger(Spec::choice::<TriggerMode>()) },
             Self::DelayMs => {
-                const {
-                    &on_trigger(Spec::linear(
-                        0.0,
-                        500.0,
-                        &unit::Milliseconds,
-                        Step::quanta(1.0, 5.0, 50.0),
-                    ))
-                }
+                const { &on_trigger(Spec::linear(0.0, 500.0, &unit::Milliseconds, FIVE_OR_FIFTY)) }
             }
             Self::Bursts => const { &on_trigger(count(1.0, 8.0)) },
             Self::BurstSpacingMs => {
-                const {
-                    &on_trigger(Spec::linear(
-                        2.0,
-                        50.0,
-                        &unit::Milliseconds,
-                        Step::quanta(2.0, 1.0, 10.0),
-                    ))
-                }
+                const { &on_trigger(Spec::linear(2.0, 50.0, &unit::Milliseconds, HALF_OR_FIVE)) }
             }
 
             Self::LfoShape => const { &on_trigger(Spec::choice::<LfoShape>()) },
@@ -481,7 +462,7 @@ impl ModuleParam {
                         0.0,
                         4.0,
                         &unit::Octaves::PLAIN,
-                        Step::quanta(20.0, 1.0, 10.0),
+                        TWENTIETH_OR_HALF,
                     ))
                 }
             }
@@ -517,7 +498,7 @@ impl ModuleParam {
                         DRIVE_MIN_OUTPUT_DB,
                         DRIVE_MAX_OUTPUT_DB,
                         &unit::Decibels,
-                        HALVES,
+                        HALF_OR_TWO,
                     ))
                 }
             }
@@ -528,7 +509,7 @@ impl ModuleParam {
                         LOFI_MIN_BITS,
                         LOFI_MAX_BITS,
                         &unit::Bits,
-                        HALVES,
+                        HALF_OR_TWO,
                     ))
                 }
             }
@@ -540,11 +521,11 @@ impl ModuleParam {
                         OUT_MIN_GAIN_DB,
                         OUT_MAX_GAIN_DB,
                         &unit::Decibels,
-                        HALVES,
+                        HALF_OR_TWO,
                     ))
                 }
             }
-            Self::Pan => const { &live(Spec::linear(-1.0, 1.0, &unit::Pan, FIFTIETHS)) },
+            Self::Pan => const { &live(Spec::linear(-1.0, 1.0, &unit::Pan, FIFTIETH_OR_TENTH)) },
             Self::Spread => const { &live(Spec::SHARE) },
 
             Self::ResonatorMode => const { &on_trigger(Spec::choice::<ResonatorMode>()) },

@@ -3,7 +3,7 @@
 
 use super::EffectKindTag;
 use crate::filter_grooves::GrooveSlot;
-use crate::steps::HALVES;
+use crate::steps::{HALF_OR_TWO, ONE_OR_TEN, TENTH_OR_HALF};
 use cadence_dsp::bounds::{HIGH_CUT_HZ, TIME_STEPS};
 use cadence_dsp::delay::DelayMode;
 use cadence_dsp::filter::FilterMode;
@@ -108,9 +108,6 @@ const DELAY_LENGTHS: &[f32] = &[
 /// A delay's time: one of [`DELAY_LENGTHS`], written as a note value.
 static DELAY_TIME: Listed = Listed::new(DELAY_LENGTHS, &unit::NoteValue);
 
-/// A time or an amount in tenths, five at a coarse step.
-const TENTHS: Step<'static> = Step::quanta(10.0, 1.0, 5.0);
-
 /// A frequency spread by ratio.
 const fn frequency(low: f32, high: f32) -> Spec<'static> {
     Spec::logarithmic(low, high, &unit::Hertz, Step::ratio(1.08, 1.35))
@@ -118,7 +115,7 @@ const fn frequency(low: f32, high: f32) -> Spec<'static> {
 
 /// A band gain or level in decibels.
 const fn level(low: f32, high: f32) -> Spec<'static> {
-    Spec::linear(low, high, &unit::Decibels, HALVES)
+    Spec::linear(low, high, &unit::Decibels, HALF_OR_TWO)
 }
 
 /// A time spread by ratio, kept to round numbers as it is nudged.
@@ -210,11 +207,9 @@ impl EffectParam {
             Self::Mix | Self::Size | Self::Width | Self::Depth | Self::Drive => {
                 const { &Spec::SHARE }
             }
-            Self::Decay => const { &Spec::linear(0.2, 12.0, &unit::Seconds, TENTHS) },
+            Self::Decay => const { &Spec::linear(0.2, 12.0, &unit::Seconds, TENTH_OR_HALF) },
             Self::Damping => const { &frequency(500.0, 18_000.0) },
-            Self::Predelay => {
-                const { &Spec::linear(0.0, 120.0, &unit::Milliseconds, Step::whole(10.0)) }
-            }
+            Self::Predelay => const { &Spec::linear(0.0, 120.0, &unit::Milliseconds, ONE_OR_TEN) },
             Self::Hpf => const { &frequency(20.0, 600.0) },
             Self::Low | Self::Mid | Self::High => const { &level(-12.0, 12.0) },
             Self::Rate => const { &frequency(0.05, 6.0) },
@@ -226,7 +221,7 @@ impl EffectParam {
                 const { &Spec::linear(0.0, 0.95, &unit::Percent::PLAIN, Step::HUNDREDTHS) }
             }
             Self::Threshold => const { &level(-48.0, 0.0) },
-            Self::Ratio => const { &Spec::logarithmic(1.0, 20.0, &unit::Ratio, HALVES) },
+            Self::Ratio => const { &Spec::logarithmic(1.0, 20.0, &unit::Ratio, HALF_OR_TWO) },
             Self::Attack => const { &time(0.5, 100.0, Snap::TenthsBelowTen) },
             Self::Release => const { &time(10.0, 1_000.0, Snap::TenthsBelowTen) },
             Self::Makeup => const { &level(-6.0, 24.0) },
@@ -240,7 +235,9 @@ impl EffectParam {
                     )
                 }
             }
-            Self::EnvAmount => const { &Spec::linear(-4.0, 4.0, &unit::Octaves::OR_OFF, TENTHS) },
+            Self::EnvAmount => {
+                const { &Spec::linear(-4.0, 4.0, &unit::Octaves::OR_OFF, TENTH_OR_HALF) }
+            }
             Self::EnvDecay => const { &time(15.0, 1_500.0, Snap::Whole) },
             Self::MidFreq => const { &frequency(160.0, 6_000.0) },
             Self::MidQ => {

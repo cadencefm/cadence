@@ -10,6 +10,7 @@ use super::voice::PitchTracking;
 use crate::instrument::params::{ModuleParam, SampleMarker, UpdatePolicy};
 use crate::param::{ParamError, Unfit};
 use crate::sample::{Loop, SampleData, SampleMetadata, SliceMarker, Slices, Tuning};
+use crate::steps::{ONE_OR_TWELVE, TWENTIETH_OR_HALF, TWO_HUNDREDTHS_OR_TENTH};
 use cadence_dsp::env::TriggerMode;
 use cadence_dsp::env::{EnvMode, ModularEnvParams};
 use cadence_dsp::filter::FilterMode;
@@ -1394,24 +1395,31 @@ impl ModuleKind {
 /// What the amount of a cable may be. Its destination decides: the input it
 /// arrives at, and for a control input the kind of module that input is on.
 pub const fn cable_amount_spec(target: ModuleKindTag, port: InPort) -> &'static Spec<'static> {
-    const PERCENT: Step<'static> = Step::quanta(100.0, 2.0, 10.0);
     const fn level() -> Spec<'static> {
-        Spec::linear(-2.0, 2.0, &unit::Percent::BIPOLAR, PERCENT).resting_at(1.0)
+        Spec::linear(-2.0, 2.0, &unit::Percent::BIPOLAR, TWO_HUNDREDTHS_OR_TENTH).resting_at(1.0)
     }
     const fn depth(rest: f32) -> Spec<'static> {
-        Spec::linear(-1.0, 1.0, &unit::Percent::BIPOLAR, PERCENT).resting_at(rest)
+        Spec::linear(-1.0, 1.0, &unit::Percent::BIPOLAR, TWO_HUNDREDTHS_OR_TENTH).resting_at(rest)
     }
     match port {
         InPort::In => const { &level() },
         InPort::PitchCv => {
             const {
-                &Spec::linear(-48.0, 48.0, &unit::Semitones::FRACTIONAL, Step::whole(12.0))
+                &Spec::linear(-48.0, 48.0, &unit::Semitones::FRACTIONAL, ONE_OR_TWELVE)
                     .resting_at(12.0)
             }
         }
         InPort::FmIn => const { &depth(0.35) },
         InPort::PwCv => {
-            const { &Spec::linear(-0.45, 0.45, &unit::Percent::BIPOLAR, PERCENT).resting_at(0.20) }
+            const {
+                &Spec::linear(
+                    -0.45,
+                    0.45,
+                    &unit::Percent::BIPOLAR,
+                    TWO_HUNDREDTHS_OR_TENTH,
+                )
+                .resting_at(0.20)
+            }
         }
         InPort::TrigIn => {
             const {
@@ -1427,13 +1435,8 @@ pub const fn cable_amount_spec(target: ModuleKindTag, port: InPort) -> &'static 
         InPort::Cv => match target {
             ModuleKindTag::Filter => {
                 const {
-                    &Spec::linear(
-                        -6.0,
-                        6.0,
-                        &unit::Octaves::PLAIN,
-                        Step::quanta(20.0, 1.0, 10.0),
-                    )
-                    .resting_at(2.0)
+                    &Spec::linear(-6.0, 6.0, &unit::Octaves::PLAIN, TWENTIETH_OR_HALF)
+                        .resting_at(2.0)
                 }
             }
             ModuleKindTag::Drive | ModuleKindTag::Out => const { &depth(0.5) },

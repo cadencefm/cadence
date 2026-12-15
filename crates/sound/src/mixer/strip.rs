@@ -5,6 +5,7 @@ use super::{
     MAX_CHAIN_EFFECTS, MAX_MODULATORS, MAX_MOD_LINKS,
 };
 use crate::param::Unfit;
+use crate::steps::HUNDREDTH_OR_TENTH;
 use cadence_id::{EffectId, LinkId, ModulatorId, RackId};
 use cadence_notation::name;
 use cadence_notation::spec::{Param, Refusal, Spec, Step};
@@ -78,10 +79,7 @@ impl StripParam {
                 const { &Spec::fader(&unit::Gain, Step::decibels(1.0, 3.0)).resting_at(1.0) }
             }
             Self::Pan => {
-                const {
-                    &Spec::linear(-1.0, 1.0, &unit::Pan, Step::quanta(100.0, 1.0, 10.0))
-                        .resting_at(0.0)
-                }
+                const { &Spec::linear(-1.0, 1.0, &unit::Pan, HUNDREDTH_OR_TENTH).resting_at(0.0) }
             }
         }
     }

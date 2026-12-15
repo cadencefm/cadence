@@ -2,8 +2,9 @@
 
 use super::{MixerName, StripRef};
 use crate::param::Unfit;
+use crate::steps::{FIVE_OR_FIFTY, HUNDREDTH_OR_TENTH};
 use cadence_id::{DuckId, LaneId};
-use cadence_notation::spec::{Param, Refusal, Spec, Step};
+use cadence_notation::spec::{Param, Refusal, Spec};
 use cadence_notation::unit;
 
 cadence_notation::define_choice_enum! {
@@ -25,24 +26,12 @@ impl DuckParam {
     pub const fn spec(self) -> &'static Spec<'static> {
         match self {
             Self::Depth => {
-                const {
-                    &Spec::linear(
-                        0.0,
-                        1.0,
-                        &unit::Percent::PLAIN,
-                        Step::quanta(100.0, 1.0, 10.0),
-                    )
-                }
+                const { &Spec::linear(0.0, 1.0, &unit::Percent::PLAIN, HUNDREDTH_OR_TENTH) }
             }
             Self::Recovery => {
                 const {
-                    &Spec::linear(
-                        10.0,
-                        2_000.0,
-                        &unit::Milliseconds,
-                        Step::quanta(1.0, 5.0, 50.0),
-                    )
-                    .resting_at(120.0)
+                    &Spec::linear(10.0, 2_000.0, &unit::Milliseconds, FIVE_OR_FIFTY)
+                        .resting_at(120.0)
                 }
             }
         }

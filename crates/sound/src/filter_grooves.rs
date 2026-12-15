@@ -5,6 +5,7 @@
 //! parameter names one. A slot the bank leaves empty plays the neutral pattern, one
 //! pulse a step, and never the groove of a neighbouring slot.
 
+use crate::steps::ONE;
 use cadence_dsp::env::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use cadence_notation::name;
 use cadence_notation::name::Name;
@@ -396,7 +397,7 @@ impl GrooveBank {
             GrooveSlot::FIRST.value(),
             GrooveSlot::LAST.value(),
             &unit::Plain::COUNT,
-            Step::whole(1.0),
+            ONE,
         );
         SLOTS.with_unit(
             self,
