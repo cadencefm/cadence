@@ -707,20 +707,12 @@ impl Draft {
 
     /// Makes one change, or refuses it and stays as it was. Whatever moved or held
     /// something the change takes away lets go of it: a modulation stops, a macro
-    /// unbinds, a pin is lifted. What the draft is left as need not be a project: that
-    /// is for [`Draft::finish`] to say.
+    /// unbinds, a pin is lifted. What the draft is left as need not be a project, and
+    /// nothing that crosses its parts is checked here, a modulation that comes round to
+    /// what it moves among them: that is for [`Draft::finish`] to say.
     pub fn apply(&mut self, edit: Edit) -> Result<(), Refused> {
         let mut held = self.held();
-        let moves = matches!(edit, Edit::Modulations(_) | Edit::Macros(_));
-        let before = moves.then(|| (self.modulations.clone(), self.macros.clone()));
         self.change(edit)?;
-        // What moves a node is not made to read the node it moves.
-        if let Some((modulations, macros)) = before {
-            if let Some((modulation, at)) = feedback::feedback(&self.parts()) {
-                (self.modulations, self.macros) = (modulations, macros);
-                return Err(Refused::Feedback { modulation, at });
-            }
-        }
         self.let_go(&mut held);
         Ok(())
     }

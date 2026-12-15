@@ -1058,14 +1058,12 @@ fn a_modulation_does_not_move_a_node_its_curve_reads() {
         modulation: id!(ModulationId(1)),
         at,
     };
-    // The curve reads the shifted share, whose shift it would move.
+    // The curve reads the shifted share, whose shift it would move. A draft may come
+    // round so as it is changed; finishing it is refused.
     let reading = with_a_reversed_share(SHIFTED);
     let mut draft = reading.draft();
-    assert_eq!(
-        draft.apply(moving_by(SHIFTING, REVERSED)),
-        Err(feedback(None))
-    );
-    assert_eq!(draft.finish().as_ref(), Ok(&reading));
+    assert_eq!(draft.apply(moving_by(SHIFTING, REVERSED)), Ok(()));
+    assert_eq!(draft.finish(), Err(feedback(None)));
 
     // So it does through a macro that turns the shift, whichever is made first.
     let slot = MacroSlot::ALL[0];
@@ -1076,20 +1074,28 @@ fn a_modulation_does_not_move_a_node_its_curve_reads() {
     let binding = macros::Binding::new(SHIFTING.into(), 0.0, 1.0).unwrap();
     let bound = macros::Edit::Bind { slot, binding };
     let by_macro = moving_by(Address::Macro(slot), REVERSED);
-    let mut draft = reading.draft();
-    assert_eq!(draft.apply(turning.clone().into()), Ok(()));
-    assert_eq!(draft.apply(by_macro.clone()), Ok(()));
-    assert_eq!(draft.apply(bound.clone().into()), Err(feedback(None)));
-    let mut draft = reading.draft();
-    assert_eq!(draft.apply(turning.into()), Ok(()));
-    assert_eq!(draft.apply(bound.into()), Ok(()));
-    assert_eq!(draft.apply(by_macro), Err(feedback(None)));
+    let turned = [
+        turning.clone().into(),
+        by_macro.clone(),
+        bound.clone().into(),
+    ];
+    assert_eq!(reading.edited(turned), Err(feedback(None)));
+    let turned = [turning.into(), bound.into(), by_macro];
+    assert_eq!(reading.edited(turned), Err(feedback(None)));
+    // Any edit that makes the curve read what it moves is refused when the draft is
+    // finished, an edit of the nodes among them.
+    let other = with_a_reversed_share(OTHER_SHARE);
+    let moved = other.edited([moving_by(SHIFTING, REVERSED)]).unwrap();
+    let rewired = node::Edit::Redefine(apply(Transform::Reverse, SHIFTED));
+    let rewired = nodes::Edit::Node {
+        node: REVERSED,
+        edit: rewired,
+    };
+    assert_eq!(moved.edited([rewired.into()]), Err(feedback(None)));
 
     // A curve that reads another share moves the shifted one, until a section or an
     // instance stands the shifted share in for the other, which a project made whole
     // refuses.
-    let other = with_a_reversed_share(OTHER_SHARE);
-    let moved = other.edited([moving_by(SHIFTING, REVERSED)]).unwrap();
     let standing = moved.edited([in_verse(stand_in(OTHER_SHARE, SHIFTED))]);
     assert_eq!(standing, Err(feedback(Some(IN_VERSE))));
     let standing = moved.edited([in_first(stand_in(OTHER_SHARE, SHIFTED))]);

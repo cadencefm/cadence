@@ -9,7 +9,6 @@
 use super::Parts;
 use crate::address::{Address, Target};
 use crate::arrangement::section::SettingsRef;
-use crate::macros::MacroSlot;
 use crate::material::nodes::MAX_DEPTH;
 use cadence_id::{ModulationId, NodeId};
 use std::collections::{HashMap, HashSet};
@@ -49,26 +48,30 @@ pub(super) fn feedback(parts: &Parts<'_>) -> Option<(ModulationId, Option<Settin
     None
 }
 
-/// The nodes whose settings each modulation moves, directly or through the macros it
-/// turns and those they turn in turn.
+/// The nodes whose settings each modulation moves, directly or through the macro it
+/// turns, with the modulation and its curve. A macro turns no macro, so a modulation
+/// reaches no further than the targets of the one macro it turns.
 fn moved(parts: &Parts<'_>) -> HashMap<NodeId, Vec<(ModulationId, NodeId)>> {
-    fn reach(parts: &Parts<'_>, target: Target, turned: &mut HashSet<MacroSlot>) -> Vec<NodeId> {
+    let reach = |target: Target| -> Vec<NodeId> {
+        let node = |target: Target| match target {
+            Target::Param(Address::Node { node, .. }) => Some(node),
+            _ => None,
+        };
         match target {
-            Target::Param(Address::Node { node, .. }) => vec![node],
-            Target::Param(Address::Macro(slot)) if turned.insert(slot) => {
+            Target::Param(Address::Macro(slot)) => {
                 let held = parts.macros.get(slot);
                 let bindings = held.map_or(&[][..], |held| held.bindings());
-                let targets = bindings.iter().map(|binding| binding.target());
-                targets
-                    .flat_map(|target| reach(parts, target, turned))
+                bindings
+                    .iter()
+                    .filter_map(|binding| node(binding.target()))
                     .collect()
             }
-            _ => Vec::new(),
+            target => node(target).into_iter().collect(),
         }
-    }
+    };
     let mut moved: HashMap<NodeId, Vec<(ModulationId, NodeId)>> = HashMap::new();
     for modulation in parts.modulations.iter() {
-        for node in reach(parts, modulation.target, &mut HashSet::new()) {
+        for node in reach(modulation.target) {
             let by = (modulation.id, modulation.node);
             moved.entry(node).or_default().push(by);
         }
