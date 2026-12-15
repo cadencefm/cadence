@@ -1,6 +1,5 @@
 //! Which groove bank a song plays with.
 
-use anyhow::{ensure, Result};
 use cadence_sound::filter_grooves::BankFingerprint;
 use std::path::Path;
 
@@ -16,22 +15,30 @@ pub struct GrooveBankRef {
     fingerprint: BankFingerprint,
 }
 
+/// Why a path does not say where a bank is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreferable {
+    /// Empty, or longer than [`MAX_GROOVE_BANK_PATH_LEN`] bytes.
+    Length,
+    /// Holds a character that cannot be printed.
+    Unprintable,
+    /// Counted from the root of a disk, not from a folder the song knows.
+    Absolute,
+}
+
 impl GrooveBankRef {
     /// A reference to the bank at `path`, which is relative and printable.
-    pub fn new(path: &str, fingerprint: BankFingerprint) -> Result<Self> {
+    pub fn new(path: &str, fingerprint: BankFingerprint) -> Result<Self, Unreferable> {
         let path = path.trim();
-        ensure!(
-            !path.is_empty() && path.len() <= MAX_GROOVE_BANK_PATH_LEN,
-            "Groove bank path must be 1..={MAX_GROOVE_BANK_PATH_LEN} bytes"
-        );
-        ensure!(
-            !path.chars().any(char::is_control),
-            "Groove bank path must not contain control characters"
-        );
-        ensure!(
-            !Path::new(path).is_absolute() && !path.starts_with(['/', '\\']),
-            "Groove bank path must be relative, got '{path}'"
-        );
+        if path.is_empty() || path.len() > MAX_GROOVE_BANK_PATH_LEN {
+            return Err(Unreferable::Length);
+        }
+        if path.chars().any(char::is_control) {
+            return Err(Unreferable::Unprintable);
+        }
+        if Path::new(path).is_absolute() || path.starts_with(['/', '\\']) {
+            return Err(Unreferable::Absolute);
+        }
         Ok(Self {
             path: path.to_owned(),
             fingerprint,
@@ -58,13 +65,17 @@ mod tests {
         let kept = GrooveBankRef::new(" presets/filter_grooves.json ", fingerprint).unwrap();
         assert_eq!(kept.path(), "presets/filter_grooves.json");
         assert_eq!(kept.fingerprint(), fingerprint);
-        for refused in ["", "  ", "/etc/grooves.json", "\\grooves.json", "a\nb.json"] {
-            assert!(
-                GrooveBankRef::new(refused, fingerprint).is_err(),
-                "{refused:?}"
-            );
-        }
         let long = "g".repeat(MAX_GROOVE_BANK_PATH_LEN + 1);
-        assert!(GrooveBankRef::new(&long, fingerprint).is_err());
+        let refused = [
+            ("", Unreferable::Length),
+            ("  ", Unreferable::Length),
+            (long.as_str(), Unreferable::Length),
+            ("a\nb.json", Unreferable::Unprintable),
+            ("/etc/grooves.json", Unreferable::Absolute),
+            ("\\grooves.json", Unreferable::Absolute),
+        ];
+        for (path, why) in refused {
+            assert_eq!(GrooveBankRef::new(path, fingerprint), Err(why), "{path:?}");
+        }
     }
 }

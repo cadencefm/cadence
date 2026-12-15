@@ -2,11 +2,11 @@
 name = "cadence-audio-io"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+description = "Audio and MIDI devices for Cadence"
 
 [dependencies]
-anyhow.workspace = true
-cadence-engine.workspace = true
 cadence-playback.workspace = true
 
 [lints]

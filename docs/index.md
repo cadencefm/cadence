@@ -69,12 +69,12 @@ cargo run --release -- --empty
 
 ## Explore the Documentation
 
-- **[Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md)** — Flagship system baseline: 6 orthogonal systems, crate firewalls, subsystem boundaries, and compiler-enforced Rust contracts.
+- **[Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md)** — What Cadence is for, how the workspace is divided into crates, and the rules that division enforces.
 - **[Arrangement Space](spec/arrangement-space.md)** — How the [Material Rack and Sound Rack](spec/arrangement-space.md#material-rack-and-sound-rack) meet on the Score, how sections repeat and where edits take effect.
 - **[Material & Timing Spec](spec/material-and-timing.md)** — Pure domain model, authoritative bounds, mixed-meter `BarMap`, single-clock timeline, and 5-tier parameter precedence.
-- **[DSP & Audio Engine Spec](spec/dsp-and-audio-engine.md)** — Pure `cadence-core::dsp` signal math, Unified Rack-as-Channel engine, 8 studio processors, PDC, and real-time audio invariants.
+- **[DSP & Audio Engine Spec](spec/dsp-and-audio-engine.md)** — Pure signal math, Unified Rack-as-Channel engine, 8 studio processors, PDC, and real-time audio invariants.
 - **[Lenses & Interaction Spec](spec/lenses-and-interaction.md)** — Modeless Studio + Jam, BSP tiled Lenses, pointer/HitMap contract, dwell-free radials, Phrase Bloom, and composable overlays.
 - **[Design System](spec/design-system.md)** — Visual language, quiet-structure hierarchy, `Slug` GPU text, `ui_scale` contract, widget anatomy, and `&Theme` token discipline.
 - **[Protocols & Persistence Spec](spec/protocols.md)** — Edge disk codecs, `--script` / `--stdio` / `--ctl` / `cadence mcp` wire interfaces, takes, presets, bundles, and `.rbs` import.
-- **[Verification & Testing](verification.md)** — Automated verification gates and contract test pyramid.
+- **[Verification](verification.md)** — How a change is checked: the compiler, the gates, sound, and the screen in use.
 - **[User Guide](guide/)** — End-user chapters covering workflows, sound design, mixing, MIDI, takes, and CLI scripting.

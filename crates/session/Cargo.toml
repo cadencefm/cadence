@@ -2,12 +2,15 @@
 name = "cadence-session"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+description = "One open song and everything that happens to it without a screen"
 
 [dependencies]
-anyhow.workspace = true
+cadence-id.workspace = true
 cadence-model.workspace = true
-cadence-eval.workspace = true
+cadence-music.workspace = true
+cadence-notation.workspace = true
 cadence-playback.workspace = true
 cadence-sound.workspace = true
 

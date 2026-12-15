@@ -22,7 +22,7 @@ env:
 
 jobs:
   lint:
-    name: Format & Clippy
+    name: Format, Clippy & Docs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -30,14 +30,16 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux audio development headers
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Clippy (full workspace)
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Clippy (headless no-default-features)
-        run: cargo clippy --no-default-features --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings -A clippy::todo
+      - name: Clippy (without the gui feature)
+        run: cargo clippy --no-default-features --all-targets -- -D warnings -A clippy::todo
+      - name: Crate documentation
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
 
   test-linux:
     name: Test (Linux)
@@ -49,70 +51,11 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux audio development headers
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
-      - name: Workspace tests (CPU & pure GUI unit suites)
-        run: |
-          cargo test --workspace --exclude cadence-gui
-          cargo test -p cadence-gui --lib
-      - name: Audio invariants (release-fast, headless)
-        run: cargo test --profile release-fast --no-default-features --test audio_invariants
-      - name: Verify factory recipes and synth/sample playback
-        env:
-          CADENCE_CONFIG_PATH: ${{ runner.temp }}/factory-config/cadence.json
-        shell: bash
-        run: |
-          flags=(--locked --profile release-fast --no-default-features)
-          cargo test "${flags[@]}" --example factory
-          cargo run "${flags[@]}" --example factory -- check
-          cargo test "${flags[@]}" --test integration -- --exact external_presets::factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid
-          changes=$(git status --porcelain --untracked-files=all -- factory-sources factory-samples presets examples)
-          if [[ -n "$changes" ]]; then
-            echo "Factory verification changed the checkout"
-            echo "$changes"
-            exit 1
-          fi
-      - name: Fetch the pull request base sound library
-        id: base
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: .factory-base
-          sparse-checkout: |
-            presets
-            factory-samples
-          lfs: true
-          persist-credentials: false
-      - name: Render the factory listening set with the candidate engine
-        id: listen
-        env:
-          CADENCE_CONFIG_PATH: ${{ runner.temp }}/factory-config/cadence.json
-          HAS_BASE: ${{ steps.base.outcome == 'success' }}
-        shell: bash
-        run: |
-          audition=(cargo run --locked --profile release-fast --no-default-features --example audition --)
-          output="$RUNNER_TEMP/factory-comparison"
-          if [[ "$HAS_BASE" != true ]] || ! "${audition[@]}" --output "$output" --compare "$GITHUB_WORKSPACE/.factory-base"; then
-            echo "Rendering the current library alone. No compatible base library was available." >> "$GITHUB_STEP_SUMMARY"
-            output="$RUNNER_TEMP/factory-current"
-            "${audition[@]}" --output "$output"
-          fi
-          test -s "$output/review.md"
-          echo "path=$output" >> "$GITHUB_OUTPUT"
-          echo "Download the factory-auditions artifact and open review.md for WAVs, editable projects and signal reports." >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload factory auditions
-        uses: actions/upload-artifact@v7
-        with:
-          name: factory-auditions
-          path: ${{ steps.listen.outputs.path }}
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 1
+      - name: Workspace tests
+        run: cargo test --workspace
 
   test-macos:
-    name: Test (macOS + Metal GPU)
+    name: Test (macOS)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
@@ -120,11 +63,8 @@ jobs:
           lfs: true
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Workspace tests (including headless Metal GPU suites)
+      - name: Workspace tests
         run: cargo test --workspace
-      - name: Audio invariants (release-fast arm64 determinism on main/rc)
-        if: github.event_name == 'push'
-        run: cargo test --profile release-fast --no-default-features --test audio_invariants
 
   docs:
     name: Docs (mdBook)

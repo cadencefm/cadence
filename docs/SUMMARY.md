@@ -25,4 +25,4 @@
 
 # Engineering
 
-- [Verification & Testing](verification.md)
+- [Verification](verification.md)

@@ -2,13 +2,9 @@
 name = "cadence-testkit"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-
-[dependencies]
-tempfile.workspace = true
-cadence-model.workspace = true
-cadence-sound.workspace = true
-cadence-dsp.workspace = true
+description = "Fixtures shared by Cadence's tests"
 
 [lints]
 workspace = true

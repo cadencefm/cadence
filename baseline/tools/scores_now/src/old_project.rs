@@ -563,7 +563,7 @@ impl Reader {
             match fingerprint.parse() {
                 Err(why) => self.leave(what, why),
                 Ok(fingerprint) => match GrooveBankRef::new(path, fingerprint) {
-                    Err(why) => self.leave(what, why),
+                    Err(why) => self.leave(what, format!("{why:?}")),
                     Ok(bank) => drop(self.make(what, song::Edit::GrooveBank(Some(bank)))),
                 },
             }

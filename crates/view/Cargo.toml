@@ -2,9 +2,12 @@
 name = "cadence-view"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+description = "What the Cadence screen shows and what was done to it, as plain data"
 
 [dependencies]
+cadence-id.workspace = true
 cadence-model.workspace = true
 
 [lints]

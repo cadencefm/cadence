@@ -13,4 +13,5 @@ pub mod project;
 pub mod scope;
 pub mod sketch;
 pub mod song;
+pub mod store;
 pub mod timing;

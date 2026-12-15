@@ -1,98 +1,62 @@
-# Subsystem Ownership Closure Plan
+# The rebuild: where it stands and what comes next
 
-**Feature freeze in effect.** Limit work to correctness, compile-time encapsulation, single-source consolidation, and verification. Hold feature additions, interaction redesigns, cosmetic work, and release preparation until the open closures below are retired. A missing or inaccurate command hint is a correctness defect.
+Temporary. This file is deleted when the editor runs again and nothing in it is still true. [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`AGENTS.md`](AGENTS.md) are the lasting instructions; this says what is built and in what order the rest is.
 
-[`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/spec/`](docs/spec/lenses-and-interaction.md) hold durable target contracts. [GitHub Issues](https://github.com/cadencefm/cadence/issues) tracks public product work and defects. This file tracks only active structural closures, their compile-time invariants, remaining verification risks, and retirement criteria. Delete this file and the temporary freeze bullet in [`AGENTS.md`](AGENTS.md) once all closures are signed off.
+## Where it stands
 
----
+Cadence is being rebuilt on a scaffold: every crate of the [target workspace](ARCHITECTURE.md#the-workspace) exists, compiles, and has its public shape and documentation. The editor does not run yet.
 
-## Closed Architectural Spines
+- **Built and tested:** `dsp`, `id`, `notation`, `music`, `sound`, `audio-codec`, `model`, `eval`, and of `engine` the voices and the step clock. They are sound but not finished: [`baseline/closing-pass.md`](baseline/closing-pass.md) lists what is known to be improvable in each.
+- **Shaped, with the parts that are not built marked:** `playback` (the link), `session`, `view`, `workspace`, `scene`, `wire`, `formats`, `store`, `gpu`, `audio-io`, `rbs`, and the program in `src/`. In these, the document with its history and trials, the layout engine, the chain of responders, the command table and the driver's loop are real and tested. The rest is `todo!()`.
+- **What is unbuilt** is whatever this prints, and nothing else keeps that list:
 
-- [x] **Capability-scoped `App` facade & wire isolation** (`crates/app/src/ops.rs`, `crates/app/src/controller/dispatch/app.rs`, `src/host/protocol/wire.rs`): `App` exposes domain-scoped entry points (`view`, `live`, `author`, `hardware`, `session`, `pointer_*`, `key`, `studio`, `browser`, `open_menu`). Omnibus `Action`, `App::apply`, and internal RPC dispatch do not exist; wire JSON decoding lives solely in `src/host/protocol/wire.rs`.
-- [x] **Least-privilege editor & pointer boundaries** (`crates/app/src/controller/editor/`, `crates/gui/src/pointer/`): Editor handlers emit narrow domain outcome enums (`ConfirmOutcome`, `FileHubOutcome`, `PickerOutcome`, `BrowserOutcome`, `SoundOutcome`, `SampleOutcome`, `ScoreOutcome`, `MixerOutcome`, `RadialOutcome`, `KeyOutcome`) instead of a universal reply channel. GUI drag drivers (`crates/gui/src/pointer/motion/*.rs`) are pure and never borrow `&mut App`.
-- [x] **Single authoritative parameter precedence resolver** (`crates/core/src/material/eval.rs`, `crates/core/src/material/compile.rs`, `crates/app/src/view/live_params.rs`): One `Project::resolve_dynamic_param_at` / `Project::resolve_param_with` ladder (`OutGainMode`, `ParamTime`) serves evaluation, compilation, and live UI readouts.
-- [x] **MIDI channel & user-vs-profile routing precedence** (`crates/core/src/midi_map.rs`, `crates/app/src/controller/hardware/midi/mod.rs`, `crates/app/src/controller/hardware/preferences/store.rs`): `MidiSource::overlaps` and `Surface::routes` give user mappings priority over profile defaults and exact-channel mappings priority over omni defaults, preventing learned CC overlaps from double-dispatching.
-- [x] **Explicit non-toggle palette & transport radial actions** (`crates/app/src/commands/available.rs`, `crates/app/src/controller/editor/radial/leaders.rs`): Frozen labels (`Stop Preview`, `Pause Playback`, `Play Song`, `Arm/Disarm Take`, `Enter/Leave Jam`) bind explicit idempotent commands (`StudioCommand::SetPlayback`, `StudioCommand::EnterJam`, `TransportCommand::SetTakeArmed`) so state changes while a menu is open cannot invert intent.
-- [x] **Projected confirmation & File Hub buttons and shortcut hints** (`crates/app/src/confirmation.rs`, `crates/app/src/controller/editor/file_hub/mod.rs`, `crates/app/src/commands/hints.rs`, `crates/gui/src/overlays/authoring.rs`, `crates/gui/src/overlays/file_hub.rs`): `Choices::button_views` and `file_hub::action_views` project ordered buttons, keycap shortcuts from `CONFIRM_BINDINGS` / `CommandView::hints`, and index-matched activation into `OverlayView::Confirm` and `FileHubView`.
-- [x] **Compile-time clip, color, font-token, and engine RT panic locks** (`Cargo.toml`, `crates/engine/src/lib.rs`, `crates/gui/src/display.rs`, `crates/gui/src/theme.rs`): `DisplayList::push_clip`/`pop_clip` are private behind `with_clip`, `Color` fields and `rgb`/`hex` constructors are private to `theme.rs`, all `FontTokens` arithmetic is removed, `[workspace.lints]` is inherited crate-wide, and `cadence-engine` denies non-test `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, and `unreachable`.
-- [x] **Single-source overlay hints, bindings parity & projected Jam HUD** (`crates/app/src/commands/`, `crates/app/src/state/settings.rs`, `crates/app/src/controller/editor/file_hub/`, `crates/app/src/view/`, `crates/gui/src/overlays/`): Every overlay sheet projects `CommandView::hints()` and renders through one shared `sheet::draw_footer_hints` helper with zero hardcoded key strings; `ExportRow` is exhaustively typed (blocking `e` on `RenderNow`); Preset Browser and Audition Picker accept lowercase `a`; property sheet hints and literal `/` follow `DraftField::searchable()`; `Settings` `DirEntry` activation edits directory paths inline (`DirectoryEdit::Replace`); and `JamHudView` projects `JamKeyView`/`JamLaneView` directly from `input::NOTE_KEYS` / `midi_note`.
-- [x] **GUI text-fit, zoom monotonicity, velocity stems & live synthetic double-click snapshot** (`crates/gui/src/decks/pattern.rs`, `crates/gui/src/decks/effect/`, `crates/gui/src/decks/vis.rs`, `crates/gui/src/widgets/radial_halo.rs`, `crates/gui/src/pointer/mod.rs`, `crates/gui/src/lib.rs`, `src/host/gui.rs`, `src/host/protocol/mod.rs`): `PianoRollPitchLayout::new` scales monotonically across zoom without the `vz ≈ 1.0` discontinuity; subdivided velocity stems group equal-offset chords and target the focused voice; Compressor/Limiter GR headers measure actual text width and color the dB readout; radial petals preserve legible action labels alongside badges; and `apply_synthetic_gesture` / `FrameCapture::apply_pointer_gesture` require `&AudioSnapshot` explicitly with one unified `DoubleClick` `same_sheet` guard (deleting the duplicate split in `src/host/gui.rs`).
-- [x] **Canonical core DAG walker, sheet occlusion, trace/clock parity & fixed-capacity RT retirement** (`crates/core/src/material/`, `crates/core/src/arrangement_view.rs`, `crates/core/src/playback/`, `crates/app/src/controls.rs`, `crates/app/src/view/live_params.rs`, `crates/engine/src/mix_engine.rs`, `crates/engine/src/audio/`): One scope-aware `Project::visit_note_dag_in` + `Project::lane_root_nodes` replaces 7 parallel DAG walkers across `core` and `app`; `check_control_warnings` validates mutually-exclusive `Every`/`Concat` branches independently; `sheets.rs` shares `lane_sheet_layers` and matches `(silence_id, silence_instance)` within `[0, song_steps)`; `eval.rs` and `live.rs` delegate to `placement_step_source` without carrying over feel across occluded steps; `inspect_event`, `ClockMap::visit`, and `trace_source_tree` agree on section key/harmony, `Placement.context` pickups, `Swing`/`Ratchet` carry-over, and `(effective_id, at)` multi-clock parents; and `RetiredEffectSink` enforces statically bounded zero-alloc, zero-drop RT effect eviction.
-- [x] **Explicit filter groove bank identity & offline portability ([#92](https://github.com/cadencefm/cadence/issues/92))** (`crates/core/src/filter_patterns.rs`, `crates/core/src/mixer/`, `crates/core/src/assets/bundle.rs`, `crates/core/src/take.rs`, `crates/formats/src/`, `crates/app/src/`, `src/host/`): `Project.groove_bank` (`GrooveBankRef` relative path + FNV-1a fingerprint) anchors active project groove banks across reopen and warns explicitly on content drift or absence; `PortableBundle` embeds `presets/filter_grooves.json` and `TakeHeader.filter_grooves` snapshots the active bank for deterministic offline renders and take replay; and all bank-less silent fallback methods on `EffectParam`, `EffectDevice`, `MixerParamTarget`, and `CompiledMixerTarget` are removed so callers pass `&FilterGrooveCatalog` explicitly.
-- [x] **Atomic TOCTOU replacement authority & case-insensitive alias hardening ([#83](https://github.com/cadencefm/cadence/issues/83), [#88](https://github.com/cadencefm/cadence/issues/88))** (`crates/core/src/store.rs`, `crates/formats/src/bundle.rs`, `crates/engine/src/audio/render.rs`, `crates/app/src/host_io.rs`, `crates/app/src/confirmation.rs`, `crates/app/src/controller/dispatch/playback/`): `WriteMode::ReplaceMatching(FileIdentity)` enforces locked identity/content verification and symlink-leaf refusal at the storage boundary across project saves (`SaveRequest::Current` + confirm-replace), preset/MIDI profile replacements, groove bank exports, RIFF sample metadata writebacks (plus PCM frame/rate verification), and explicit WAV exports; `App::save_bundle` and `write_sample_metadata` route through `resolve_output_path`; `bundle.rs` syncs nested `samples/` and `presets/` directories; and `HostIo::{paths_equivalent, path_within}` protect case-insensitive aliases (`CONFIG.JSON`, `SONG.JSON`, `<bundled>/PRESETS/...`) even for non-existent components.
-- [x] **Host wire float decimal parity & durable state purity ([#90](https://github.com/cadencefm/cadence/issues/90))** (`src/host/protocol/state_json.rs`, `src/host/protocol/listen.rs`, `src/host/script.rs`, `crates/app/src/controller/dispatch/playback/document/persistence.rs`, `crates/app/src/controller/editor/workspace/score.rs`): Single `state_json::to_canonical_value` helper encodes DTOs through UTF-8 JSON bytes so `f32` values preserve `ryu` shortest decimals identically to disk JSON; durable wire/script `ready`, `sample_issues`, `required_sample_issues`, and `selection.event` derive strictly from `DurableDocument` (isolating active browser preview trials); and `script.rs` supports opt-in `{"approx": ..., "eps": ...}` assertions while keeping plain numbers strictly exact.
-- [x] **Two-phase plan-then-commit transactions, multi-edit `from_here` & paired control parity** (`crates/app/src/param_ops.rs`, `crates/app/src/controller/dispatch/`): Authoring planners read `authored_project()` before any preview suspension, and preview suspension/restoration lives strictly at the commit boundary (`App::publish`, non-empty `change_history`, `browse_samples`, and `SavePlan::Write`), preserving active preset/groove previews across `Copy`, `Change::Live` rides, non-bypassable `BypassTarget` mute fallback (deleting duplicate `App::execute_toggle_bypass`), `SaveFilterGroove` outside `GrooveBrowser`, empty undo/redo, and background kept-passage growth (`GrowingKeeps::plan` defers during active trials). `rewrite_edits_from_here` supports multi-edit node batches and only disarms `from_here` when a rewrite executes; `CoalesceKey::remap_material` redirects `ParamPair` and `PointerParamPairDrag`; `Parameters::pair` enforces `param_is_disabled_in_ui` and preserves companion edits against live rides; MIDI CC recording routes direct edits through `param_edits`; `submit_sheet` ends auditions non-fallibly without clobbering status; `WriteAndCue` preserves creation status; and `OwnSectionBlock`, `DuplicatePlacement`, and `DragOutcome::MacroPosition` no longer mutate selection before commit.
-- [x] **Narrow `Hardware` MIDI/recording outcomes & `Playback` asset/rack helpers** (`crates/app/src/controller/hardware/`, `crates/app/src/controller/dispatch/playback/owner.rs`, `crates/app/src/controller/dispatch/app.rs`): `Hardware` owns MIDI routing/pickup/learn/unlearn (`MidiInputOutcome`/`MidiStep`/`MidiLearnOutcome`/`MidiUnlearnOutcome`, computing pickup strictly against `authored_project()`) and audio recording lifecycle (`RecordingOutcome`), with internal helpers made private to `Hardware`; `Playback` owns sample sync/readiness and rack/zone/preset planners; and `App`'s 20 capability entry points share one `run_session` viewport-sync helper.
-- [x] **Pure GUI click submodules & per-deck `Geometry` consolidation** (`crates/gui/src/pointer/click.rs`, `crates/gui/src/pointer/click/*.rs`, `crates/gui/src/chrome.rs`, `crates/gui/src/decks/{mixer.rs,cable_graph.rs,midi.rs}`, `crates/gui/src/overlays/{mod.rs,help.rs}`): All 6 `pointer/click/*.rs` submodules are pure emitters (`ClickStep`) with zero `cadence_app::App` imports or mutable session handles, dispatched solely in `click.rs`; `draw_mixer` computes `MixerGeometry` once via shared `chrome::deck_frame_inner_rect_scaled` and drives every strip paint/hit rect through `StripGeometry`; `cable_graph.rs` and `midi.rs` move min-size guards into scaled design space inside `with_lens_geometry` via `CableGraphGeometry` and `DevicesDeckGeometry`; `midi.rs` unifies 4×2 tile grids (`Grid4x2Geometry`), glass inspector shells (`InspectorShellGeometry`), and wrapped alert/note boxes (`AlertBoxGeometry` backed by `overlays::wrap_text_bounded`).
-- [x] **Mixed-hub decomposition & exhaustive macro wire codec** (`crates/app/src/controller/editor/value_editor.rs`, `crates/app/src/controller/dispatch/score/`, `crates/app/src/controller/editor/picker.rs`, `src/host/protocol/wire/`): `value_editor.rs` edits strictly against `authored_project()` and `Document::authored_samples(assets)`, delegates entity renames to `Document::validate_entity_rename`, and preserves active preview feedback on error/cancel; score/section/lane/global planners live in `dispatch/score/{mod,sections,lanes,globals}.rs` with coalesced helpers unified; domain pickers live on their owning editor/hardware modules leaving `editor/picker.rs` generic; and `src/host/protocol/wire/` macro-generates `ActionDto`, `TryFrom<ActionDto> for HostOp`, and 100% exhaustive `TryFrom<&HostOp> for ActionDto` with zero wildcard fallbacks.
-- [x] **Parse-don't-validate core domain privacy** (`crates/core/src/rack/`, `crates/core/src/mixer/`, `crates/core/src/music.rs`, `crates/core/src/material/types.rs`, `crates/formats/src/dto/`): `RackZone`, `RackPatch`, `VoiceSettings`, `Rack.out`, `OutStrip`, `RackSend`, `RackModLink`, `Duck`, `Key`, `StepCondition`, and `NoteEvent` enforce their bounds, graph topology, and role invariants at construction and checked mutation through private fields, `*Spec::from_spec` constructors, and validated setters (`set_*`, `replace_graph`, `push_chord_tone`), backed by `TryFrom` DTO decoding at the persistence and wire boundaries with redundant downstream validation and defensive re-clamps removed.
+  ```bash
+  cargo clippy --workspace --message-format short 2>&1 | grep 'todo'
+  ```
 
----
+- **For reference, not for porting:** the editor as released is whole and passing at commit `191bc75b`. Read it to learn what a feature did. Judge that on its merits, then build the feature in its place in the scaffold.
+- **What the editor could do** is listed in [`baseline/reference/inventory.md`](baseline/reference/inventory.md): every command, lens, overlay, module, effect, transform and protocol request. A set leaves that file when a type in the workspace carries it.
 
-## Open Subsystem Closures
+## Order of work
 
-### 1. Bindings, Hints & Focus Targeting (`crates/app/src/commands/`, `crates/app/src/controller/editor/input/`, `crates/gui/src/overlays/`)
-- **Owner:** `CommandView` / `ShortcutIndex` / `Bindings` (`commands/`), `Input` (`editor/input/`), `Workspace` (`editor/workspace/`).
-- **Related issue:** [#58](https://github.com/cadencefm/cadence/issues/58)
-- **Remaining invariant work:**
-  - Complete the focus-vs-pointer target matrix across stationary hover, moving hover, same-kind pinned/following tiles, positioned radials after layout changes, and key-up identity across modifier changes (`crates/gui/src/keys.rs` vs `editor/input/route.rs`).
-- **Verification:** Invoke every displayed hint in its claimed context across keyboard, pointer, palette, and radial; verify stale/removed targets cancel without redirecting to a sibling.
+1. **Closing pass on the built crates.** Work through [`baseline/closing-pass.md`](baseline/closing-pass.md) crate by crate, lowest first, before building on each. It includes the mixer's rule for what is heard under mute and solo, which the voices will read from the compiled sound.
+2. **The sound path, end to end and thin.** A project file read by `formats`, loaded by `store`, compiled by `eval` when the session's song changes, sent over the `playback` link, played by the engine's mixer, and rendered offline to a file by the program. First one project and one rack, then every module, effect and transform. Checked by listening against the reference renders ([`baseline/README.md`](baseline/README.md)).
+3. **The screen path, end to end and thin.** The Score lens drawn by `scene` painters, put in an image by `gpu`, with the program's window and the control protocol's text. Checked by driving the editor and looking.
+4. **Widen.** Each lens, overlay and command in the inventory, built through the layout engine and the shared widgets from the start; then devices, MIDI, recording and takes.
+5. **After the sound path is whole:** plain audio as a kind of material, and one family each of processor and modulator.
 
-### 2. Durable Persistence, Save Authority & Asset Publication (`crates/app/src/controller/dispatch/playback/document/`, `crates/formats/`, `crates/core/src/store.rs`, `src/host/recovery.rs`)
-- **Owner:** `Document` (`document/persistence.rs`), `AssetCatalogs` (`playback/assets/`), `store` (`crates/core/src/store.rs`), `RecoverySync` (`src/host/recovery.rs`).
-- **Remaining invariant work:**
-  - Verify recovery, bundle publication, and stem/WAV export on abrupt exit, vanishing source media mid-copy, unsupported/non-syncing filesystems, and disabled optional formats (`--no-default-features`).
-  - Verify real platform native file-chooser cancellation and window-close flows on macOS/Linux/Windows.
-- **Verification:** Disk-level integration tests and live host checks covering competing files, rejected replacements, relocation with explicit-only roots, and byte-identical offline renders.
+## Content waiting on the formats
 
-### 3. Recording, Capture & Physical Hardware Verification (`crates/app/src/controller/hardware/`, `crates/engine/src/audio/capture.rs`, `crates/engine/src/midi/`, `src/host/recording.rs`)
-- **Owner:** `CaptureSession` (`hardware/capture_session/`), `HostRecorder` (`src/host/recording.rs`), engine audio/MIDI capture (`crates/engine/src/audio/capture.rs`, `crates/engine/src/midi/`).
-- **Related issues:** [#84](https://github.com/cadencefm/cadence/issues/84), [#85](https://github.com/cadencefm/cadence/issues/85), [#86](https://github.com/cadencefm/cadence/issues/86)
-- **Remaining invariant work:**
-  - Verify physical audio loopback latency compensation (`CaptureClock` vs measured impulse), hot-unplug/device change during pre-roll, punch-in, and compensation tail, and re-arm after reconnect.
-  - Verify physical MIDI controller (`MiniLab` / `cadence-midi`) end-to-end: relative neutral CC28, learned CC107 shadowing profile defaults on the learned channel while leaving other channels intact, pickup, remembered loops, simultaneous controllers, and held-note release on disconnect.
-  - Verify long error paths in recording recovery notices remain inspectable without footer truncation at narrow widths and `150%` scale.
-- **Verification:** Automated engine/host capture tests plus documented physical loopback and hardware MIDI controller smoke checks.
+`examples/`, `presets/`, `factory-sources/` and `factory-samples/` hold projects, presets and kits in the file format of the released editor. Nothing in the workspace reads them yet. When `formats` is built they are rewritten once into its format, by a throwaway script that is not committed to the crates, or rebuilt by hand. The example generators are rewritten against `cadence-model` at the same time. The tuned kits and the 303 presets should come through sounding as they did; if one does not, it is retuned by ear, and no code is bent to keep it.
 
-### 4. Core Graph Evaluation, Timing & Domain Invariants (`crates/core/src/`)
-- **Owner:** Material graph (`material/`), playback clocks (`playback/`, `live.rs`, `timeline.rs`), DSP (`dsp/`), rack & mixer (`rack/`, `mixer/`).
-- **Remaining invariant work:**
-  - Complete per-processor DSP audit (finite output, reset state, extreme sample rates, deterministic seeds, float headroom) and bounded sample-library growth.
-- **Verification:** `cargo test --workspace` and `cargo test --release --test audio_invariants`.
+The README files beside that content, [`README.md`](README.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), the [guide](docs/guide/README.md) and the [specifications](docs/spec/) describe the released editor's commands and structure. Each is revised when the part it describes is built.
 
-### 5. Engine Real-Time Safety & Offline Equivalence (`crates/engine/src/`)
-- **Owner:** `AudioRuntime` / `MixerEngine` / `VoicePool` / `render` (`crates/engine/src/`).
-- **Remaining invariant work:**
-  - Verify voice lifecycle parity between scheduled events and live audition (stealing, retrigger, sustain, release, sampler loop bounds across rate changes) and live vs offline master/stem/bounce/take render equivalence.
-- **Verification:** `cargo test -p cadence-engine --lib` (debug stack safety), RT allocation/drop tests, and `cargo test --release --test audio_invariants`.
+## Audio as material: what was decided
 
-### 6. GUI Geometry, Scaling, Tokens & Pointer Integrity (`crates/gui/src/`)
-- **Owner:** `DisplayList` / `Theme` (`display.rs`, `theme.rs`), shared widgets (`widgets/`), lenses (`decks/`), pointer (`pointer/`).
-- **Remaining invariant work:**
-  - Verify native trackpad momentum crossing splitters and native window focus loss during active drags/text entry.
-- **Verification:** Metal GPU visual inspection across `85%`, `100%`, and `150%` `ui_scale` in dark and light themes (`docs/spec/design-system.md`).
+A fourth kind of material beside notes, rhythm and values. Not built.
 
-### 7. Host Adapters, Wire Parity & Public Assets (`src/host/`, `tools/`, `examples/`)
-- **Owner:** Host session (`src/host/mod.rs`, `ctl.rs`, `mcp.rs`, `script.rs`, `protocol/`), factory tools (`tools/`).
-- **Remaining invariant work:**
-  - Verify CLI config inheritance (`tests/integration/cli.rs`), report-write failure after successful WAV export, and `--no-default-features` minimal builds.
-  - Audit factory recipes, example builders, and scripted `.keys.jsonl` inputs against current public command contracts.
-- **Verification:** `cargo clippy --no-default-features --all-targets -- -D warnings`, CLI/ctl/MCP integration suites, and isolated example renders.
+- A transform is defined once against what it needs of its input: time, separate occurrences, a pitch, a level, notes, or a curve. A kind offers some of those. Whether a transform applies is read from that one table, so audio is a second thing with a pitch and a level, not a second copy of every transform.
+- Shift, reverse, time-scale, every and concat need only time and apply to audio. Chance needs occurrences, transpose a pitch, dynamics a level: all apply. Stack, mask, swing, ratchet, shape, control, follow, arp and range-fold need notes and do not, for now.
+- An audio node states its length in steps, and whether it is stretched to fit, played faster or slower, or played at its own speed, as a property of the node.
+- Audio joins audio and nothing else.
+- A worked and tested sketch of the typing is at `27c568e5:sketch/crates/model/src/material.rs`.
 
----
+## Questions for the owner
 
-## Deferred Product & Design Work (Post-Freeze)
+None of these blocks the work. Each has a default in force. They are asked when the part they concern is reached.
 
-Track these separately from the freeze closures above; do not expand freeze scope for them:
-
-- **Live projection & stable identity for open menus/fields** ([#66](https://github.com/cadencefm/cadence/issues/66)): Refresh open palette/picker rows in place by typed identity and cancel held gestures or value fields cleanly if their backing target disappears or changes semantics.
-- **Audio as Material** ([#80](https://github.com/cadencefm/cadence/issues/80), [#81](https://github.com/cadencefm/cadence/issues/81)): First-class Audio material alongside Notes, Rhythm, and Values (comping alternate takes, interval reads, tempo-synced time-stretch/transpose, direct lane routing without requiring a sampler voice).
-- **Toast & persistent fault notification system**: Reserve the footer for navigation, selection, and active prompts; project bounded, inspectable, severity-ordered notifications from `Feedback` for discrete outcomes and long-path/device faults without stealing focus.
-
----
-
-## Retirement Criteria
-
-Retire this file and remove the freeze clause in [`AGENTS.md`](AGENTS.md) before merging to `main` once:
-1. All seven open closures above are verified or explicitly deferred into tracked GitHub Issues with maintainer sign-off.
-2. All six verification gates in [`AGENTS.md`](AGENTS.md#4-verification-gates-before-completing-work) pass on the combined tree, including Metal visual inspection across supported scales and themes.
+1. **Solo and mute.** Default: a muted rack passes nothing on; soloing a rack solos what feeds it and what it leads to; two solos add; a muted rack that is soloed is silent; a rack nothing soloed reaches is silent, tail included. A zone inside an instrument answers differently today: muted and soloed, it plays alone. Should the two levels agree, and is a zone's mute part of the song where a rack's is live?
+2. **What waits for a boundary.** Default: tempo, meter, key, macro and modulation changes may wait for a boundary like any other edit, and a lane with a launch pending is silent until it lands. Each used to be heard at once, and what was written used to play up to the launch.
+3. **Launching with no timeline.** Default: a launch is read on the transport's clock, in whatever section the arrangement has there.
+4. **Macros and pins.** Default: one macro turns a target; a section or an instance pins parameters, not sample markers; a duck's depth and recovery cannot be driven.
+5. **Scale degrees.** Default: degrees count from one, and the coarse pitch nudge moves seven degrees whatever the scale.
+6. **Chance.** Default: a note left to chance is drawn by its index in its step, so writing an earlier note re-rolls the later ones.
+7. **Trying a sound out.** Default: something tried out is played at 0.85 of how hard it was struck and a held key at 0.90, and a note played by hand glides in four milliseconds to where a lane has its rack.
+8. **A new song.** Default: D natural minor, sixteen bars, 128 BPM.
+9. **What a take records of a trial,** so a recorded ride of a fader is not flattened to a jump. Open, with the session.
+10. **A cue output.** Open, after the sound path.
+11. **A strip for a zone,** so one drum of a kit can be sent to a reverb alone. Open, with processors and modulators.
+12. **Ratchet on audio, and whether an instrument and played audio mix before a rack's inserts.** Open, with audio as material.
+13. **Awkward in use and not yet changed:** "pin" means three things; there are three recording switches with three ways in; saving inside the groove browser discards the preview being heard; leaving the preset browser takes three presses of `Esc`; "More Lenses" holds two things that are not lenses; opening a song replaces the tile layout.
+14. **Described in the specifications and never built:** Standard MIDI File import and export; timed audio regions, comping and slip edits; retrospective MIDI capture; exposed controls on a material output; Original/Trial comparison as distinct from Compare; a Diagnostics overlay. Default: room is left and nothing is designed around them.
+15. **Names.** The lenses are Score, Bank, Material, Orbit, Sample, Mixer, Output, Take, Graph, MIDI, Macros, Rack and Effect. The code says "lane" where the owner says "track".

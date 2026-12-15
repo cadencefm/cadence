@@ -1,6 +1,6 @@
 # Contributing to Cadence
 
-Thank you for contributing to Cadence. Before designing, editing, or reviewing code, please review these core repository rules, crate boundary invariants, and verification gates.
+Thank you for contributing to Cadence. Before designing, editing, or reviewing code, please read these repository rules, the [architecture](ARCHITECTURE.md) and the [engineering guidelines](AGENTS.md).
 
 ## Core Engineering & Repository Rules
 
@@ -8,32 +8,21 @@ Thank you for contributing to Cadence. Before designing, editing, or reviewing c
 - **100% MIT licensed & self-contained assets:** Shipped presets (`presets/`), factory drum samples (`factory-samples/`), app icons (`assets/icons/`), and example audio are original MIT-licensed assets, and each example folder carries its own license note. Binary audio and video assets (`*.wav`, `*.flac`, `*.mp4`, etc.) use Git LFS; PNG screenshots and icons are stored directly in Git.
 - **Pre-release — zero legacy:** Never add backwards-compatibility shims, schema migration converters, transitional adapters, or dead-code fallbacks. When a model or interface needs to change, replace it cleanly and update all callers, tests, examples, and docs together.
 - **Single Point of Truth (SPOT) & DRY:** Every piece of math, validation, parameter parsing/formatting, preset/metadata loading, and state transition lives in one authoritative module and is composed by all consumers.
-- **Pull-request workflow:** Open PRs targeting `main`. CI (`.github/workflows/ci.yml`) gates merges on formatting, strict Clippy (full workspace + headless `--no-default-features`), Linux & macOS test suites (including Metal GPU tests and release audio invariants), and the `mdBook` docs build.
+- **Pull-request workflow:** Open PRs targeting `main`. CI (`.github/workflows/ci.yml`) gates merges on formatting, strict Clippy with and without the `gui` feature, the Linux and macOS test suites, the documentation build and the `mdBook` site.
 
-## Crate Boundaries & Hard Invariants
+## Where things go
 
-Read the [workspace boundaries](ARCHITECTURE.md#workspace-crate-boundaries) and [engineering rules](AGENTS.md) before changing a subsystem. The architecture owns crate dependencies, session ownership and real-time invariants. Check [open issues](https://github.com/cadencefm/cadence/issues) and [milestones](https://github.com/cadencefm/cadence/milestones) before extending an interface. Link the relevant issues in your PR, include verification results and keep incomplete work open.
+The [architecture](ARCHITECTURE.md#the-workspace) divides the workspace into crates and says what each may depend on. Each crate's documentation says how to add to it: a capability to the session, a lens, overlay, widget or command to the workspace, a kind of leaf to the view. Build it with `cargo doc --workspace --no-deps --open`.
 
-For example, a new parameter needs a single domain descriptor and a single edit path for the keyboard, pointer and MIDI. The app projects the result into `FrameView`. The GUI draws the control with [theme tokens and shared widgets](docs/spec/design-system.md) and dispatches typed actions. Keep file formats and wire encodings at their respective edges.
+For example, a new parameter is one row in the table of the crate that owns it. The keyboard, the pointer, a controller, the control protocol and the file format all read that row, and nothing else formats, parses or bounds the value.
 
-## Verification Gates
+Cadence is being rebuilt on this structure. [`REFACTOR.md`](REFACTOR.md) says what is built and what comes next.
 
-Run the [applicable local gates](AGENTS.md#4-verification-gates-before-completing-work) before opening a PR or completing a milestone. [Verification and testing](docs/verification.md) describes what each suite exercises, including the headless audio configuration used in CI.
+## Verification
 
-### Headless GPU tests and visual inspection
+Run the [gates](AGENTS.md#4-verification-gates) before opening a PR. [Verification](docs/verification.md) describes how sound and the screen are checked beyond them.
 
-Whenever modifying `crates/gui` rendering, shaders, themes, or deck layouts, run the headless `wgpu` test suite and visually inspect regenerated PNGs:
+## Examples, presets and documentation
 
-```sh
-cargo test -p cadence-gui --test gpu
-```
-
-Set `CADENCE_DUMP_GPU_DIR` to dump rendered Metal/Vulkan PNGs for visual inspection without launching an interactive window (for example, `CADENCE_DUMP_GPU_DIR=/tmp/cadence-gpu-check cargo test -p cadence-gui --test gpu`, or filter a single module such as `mixer_and_metering`).
-
-Keep [docs/verification.md](docs/verification.md) aligned with the automated test layers and gates rather than duplicating per-song numeric render logs across docs.
-
-## Examples, Presets & Docs
-
-- **[Factory verification and listening](docs/verification.md#factory-content-and-repeatability).** Run `cargo run --release --example factory -- check` to verify the library and `cargo run --release --example audition -- --output tmp/listening` to render editable comparisons in a new directory. Review deliberate changes by ear and include the regenerated outputs in the same PR.
-- **Reproducible showcases & kits:** Showcase tracks are generated reproducibly through Rust score builders (`examples/*/build.rs`, e.g. `cargo run --release --example build-demo -- --analyze`) or real controller key scripts (`*.keys.jsonl`) verified in integration tests (`tests/integration/cli.rs`). Drumkit sample packs and `v1` Rack kit presets can be baked reproducibly via `cadence --render-kit`.
-- **Writing documentation.** Describe the shipped workflow in the [guide](docs/guide/README.md), the target contracts in the [architecture](ARCHITECTURE.md) and [specifications](docs/spec/lenses-and-interaction.md), and outstanding work in [GitHub Issues](https://github.com/cadencefm/cadence/issues). Build the site with `mdbook build` and check links in the rendered pages as well as the Markdown sources.
+- **Content.** Shipped presets, factory kits and example projects are original MIT-licensed work. A deliberate change to how one sounds is reviewed by ear.
+- **Documentation.** Describe the shipped workflow in the [guide](docs/guide/README.md), behaviour a musician or a client can rely on in the [specifications](docs/spec/lenses-and-interaction.md), and structure in the [architecture](ARCHITECTURE.md) and the crate documentation. Track outstanding work in [GitHub Issues](https://github.com/cadencefm/cadence/issues). Build the site with `mdbook build`.

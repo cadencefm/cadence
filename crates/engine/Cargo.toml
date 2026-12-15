@@ -2,25 +2,16 @@
 name = "cadence-engine"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-description = "Real-time DSP synthesis, sampler voices, mixer runtime, CPAL output, WAV export, and MIDI for Cadence"
-
-[features]
-default = ["audio", "midi"]
-audio = ["dep:cpal"]
-midi = ["dep:midir"]
+description = "What plays a compiled Cadence score: voices, mixing and offline render"
 
 [dependencies]
 cadence-dsp.workspace = true
 cadence-id.workspace = true
 cadence-notation.workspace = true
-cadence-sound.workspace = true
 cadence-playback.workspace = true
-anyhow.workspace = true
-cpal = { workspace = true, optional = true }
-hound.workspace = true
-midir = { workspace = true, optional = true }
-tempfile.workspace = true
+cadence-sound.workspace = true
 
 [dev-dependencies]
 cadence-music.workspace = true

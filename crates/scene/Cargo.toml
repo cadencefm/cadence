@@ -2,10 +2,15 @@
 name = "cadence-scene"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+description = "A Cadence frame laid out: the display list and the hit map"
 
 [dependencies]
 cadence-view.workspace = true
+
+[dev-dependencies]
+cadence-model.workspace = true
 
 [lints]
 workspace = true

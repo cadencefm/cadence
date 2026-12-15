@@ -1,0 +1,304 @@
+//! The workspace itself: its tiles, its overlays, and the chain an event travels.
+
+use crate::command::{self, Command};
+use crate::event::{Event, Response};
+use crate::lens::{self, LensKind, Subject, Tile};
+use crate::overlay::Open;
+use crate::overlays::presets::PresetBrowser;
+use crate::responder::Ui;
+use crate::status::Status;
+use cadence_model::address::Address;
+use cadence_playback::link::ControllerEvent;
+use cadence_session::capability::{
+    Adjust, Audition, Author, Conduct, Files, Meaning, Read, Rewind, Surface,
+};
+use cadence_session::song::document::DocumentId;
+use cadence_session::Session;
+use cadence_view::frame::{Appearance, Chrome, Frame, Measured, TileId};
+use cadence_view::hit::{ChromeHit, Target};
+use cadence_view::input::Phase;
+use cadence_view::layout::{row, tile, Space};
+
+/// Whether the editor carries on after an input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flow {
+    Continue,
+    Quit,
+}
+
+/// A tile holds exactly one lens, and the lens holds its own state.
+struct Pane {
+    id: TileId,
+    kind: LensKind,
+    lens: Box<dyn Tile>,
+}
+
+impl Pane {
+    fn showing(id: u32, kind: LensKind) -> Self {
+        Self {
+            id: TileId::new(id),
+            kind,
+            lens: lens::open(kind),
+        }
+    }
+}
+
+pub struct Workspace {
+    panes: Vec<Pane>,
+    focused: TileId,
+    /// Open overlays, innermost last. The innermost sees every event first.
+    overlays: Vec<Box<dyn Open>>,
+    /// A tile in the middle of a gesture. It sees every event before the tile the
+    /// event is aimed at.
+    holding: Option<TileId>,
+    subject: Subject,
+    status: Status,
+    appearance: Appearance,
+    /// The song the tiles were last shown.
+    document: DocumentId,
+    measured: Measured,
+}
+
+impl Workspace {
+    pub fn new(session: &Session) -> Self {
+        let panes = vec![
+            Pane::showing(1, LensKind::Score),
+            Pane::showing(2, LensKind::Mixer),
+            Pane::showing(3, LensKind::Output),
+        ];
+        Self {
+            focused: panes[0].id,
+            panes,
+            overlays: Vec::new(),
+            holding: None,
+            subject: Subject::default(),
+            status: Status::default(),
+            appearance: Appearance {
+                ui_scale: 1.0,
+                light: false,
+            },
+            document: session.document().id(),
+            measured: Measured::default(),
+        }
+    }
+
+    /// Offers one event to the chain: the innermost overlay, a tile that is holding,
+    /// the tile the event is aimed at, then the workspace itself. A key nobody wanted
+    /// goes round again as the command it is bound to.
+    pub fn offer(&mut self, event: &Event<'_>, session: &mut Session) -> Flow {
+        if self.head(event, session) == Response::Consumed {
+            return Flow::Continue;
+        }
+        if let Some(aimed) = self.aim(event) {
+            if matches!(event, Event::Pointer(pointer, _) if pointer.phase == Phase::Press) {
+                self.focused = aimed;
+            }
+            let held = self.holding == Some(aimed);
+            if !held && self.tile(aimed, event, session) == Response::Consumed {
+                return Flow::Continue;
+            }
+        }
+        match (self.own(event, session), event) {
+            ((Response::Consumed, flow), _) => flow,
+            ((Response::Pass, _), Event::Key(key)) => match command::bound(key) {
+                Some(command) => self.offer(&Event::Command(command), session),
+                None => Flow::Continue,
+            },
+            ((Response::Pass, _), _) => Flow::Continue,
+        }
+    }
+
+    /// Runs after the session's own tick: notices a new song, and lets go of a
+    /// selection whose subject no longer exists.
+    pub fn tick(&mut self, session: &Session) {
+        let document = session.document();
+        if document.id() != self.document {
+            self.document = document.id();
+            self.overlays.clear();
+            self.holding = None;
+        }
+        self.subject.retain(document.project());
+    }
+
+    /// Takes in what the last layout found room for.
+    pub fn fit(&mut self, measured: Measured) {
+        self.measured = measured;
+    }
+
+    /// What every lens and overlay shows, collected in painter's order. Reading only:
+    /// building a frame changes neither the session nor the workspace.
+    pub fn frame(&self, session: &Session) -> Frame {
+        let shown = |pane: &Pane| tile(pane.id, pane.lens.view(session, &self.subject));
+        Frame {
+            appearance: self.appearance,
+            chrome: Chrome {
+                playing: session.telemetry().transport.playing,
+                status: self.status.line().map(Into::into),
+            },
+            root: row(Space::Xs, self.panes.iter().map(shown).collect()),
+            overlays: self.overlays.iter().map(|overlay| overlay.view()).collect(),
+            focused: self.focused,
+        }
+    }
+
+    pub fn subject(&self) -> &Subject {
+        &self.subject
+    }
+
+    pub fn status(&self) -> Option<&str> {
+        self.status.line()
+    }
+
+    /// The kind of lens each tile shows, in the order of the tiles.
+    pub fn tiles(&self) -> impl Iterator<Item = (TileId, LensKind)> + '_ {
+        self.panes.iter().map(|pane| (pane.id, pane.kind))
+    }
+
+    /// Whether a responder is at the head of the chain.
+    pub fn held(&self) -> bool {
+        self.holding.is_some() || !self.overlays.is_empty()
+    }
+
+    fn head(&mut self, event: &Event<'_>, session: &mut Session) -> Response {
+        if let Some(mut overlay) = self.overlays.pop() {
+            let mut open = true;
+            let mut ui = Ui::new(&mut self.subject, &mut self.status, &mut open);
+            let response = overlay.respond(event, session, &mut ui);
+            if open {
+                self.overlays.push(overlay);
+            }
+            if response == Response::Consumed {
+                return response;
+            }
+        }
+        match self.holding {
+            Some(holding) => self.tile(holding, event, session),
+            None => Response::Pass,
+        }
+    }
+
+    /// The tile a pointer event lands on; the focused tile for everything else.
+    fn aim(&self, event: &Event<'_>) -> Option<TileId> {
+        match event {
+            Event::Pointer(pointer, hits) => hits.at(pointer.at)?.target.tile(),
+            Event::Key(_) | Event::Controller(_) | Event::Command(_) | Event::Change(_) => {
+                Some(self.focused)
+            }
+        }
+    }
+
+    fn tile(&mut self, id: TileId, event: &Event<'_>, session: &mut Session) -> Response {
+        let mut holding = self.holding == Some(id);
+        let Some(pane) = self.panes.iter_mut().find(|pane| pane.id == id) else {
+            return Response::Pass;
+        };
+        let mut ui = Ui::new(&mut self.subject, &mut self.status, &mut holding);
+        let response = pane.lens.respond(event, session, &mut ui);
+        if holding {
+            self.holding = Some(id);
+        } else if self.holding == Some(id) {
+            self.holding = None;
+        }
+        response
+    }
+
+    /// The end of the chain: what belongs to no tile and no overlay.
+    fn own(&mut self, event: &Event<'_>, session: &mut Session) -> (Response, Flow) {
+        let mut flow = Flow::Continue;
+        let response = match *event {
+            Event::Pointer(pointer, hits) if pointer.phase == Phase::Press => {
+                match hits.at(pointer.at).map(|entry| entry.target) {
+                    Some(Target::Chrome(ChromeHit::Play)) => {
+                        return self.own(&Event::Command(Command::PlayOrStop), session)
+                    }
+                    _ => Response::Pass,
+                }
+            }
+            Event::Command(command) => {
+                flow = self.run(command, session);
+                Response::Consumed
+            }
+            Event::Change(change) => {
+                if let Err(why) = session.commit(change.clone()) {
+                    self.status.refuse(&why);
+                }
+                Response::Consumed
+            }
+            Event::Controller(event) => self.controller(event, session),
+            Event::Key(_) | Event::Pointer(..) => Response::Pass,
+        };
+        (response, flow)
+    }
+
+    /// A command no lens and no overlay took.
+    fn run(&mut self, command: Command, session: &mut Session) -> Flow {
+        match command {
+            Command::PlayOrStop => {
+                if session.telemetry().transport.playing {
+                    session.stop();
+                } else {
+                    session.play();
+                }
+            }
+            Command::Undo => match session.undo() {
+                Some(_) => self.status.say("Undid one change"),
+                None => self.status.say("Nothing to undo"),
+            },
+            Command::Redo => match session.redo() {
+                Some(_) => self.status.say("Redid one change"),
+                None => self.status.say("Nothing to redo"),
+            },
+            Command::Save => match session.save() {
+                Ok(()) => self.status.say("Saved"),
+                Err(why) => self.status.failed(&why),
+            },
+            Command::BrowsePresets => match self.subject.rack {
+                Some(rack) => match PresetBrowser::open(rack, session) {
+                    Ok(browser) => self.overlays.push(Box::new(browser)),
+                    Err(why) => self.status.refuse(&why),
+                },
+                None => self.status.say("Select a rack first"),
+            },
+            // No lens took it: there was nothing for it to act on.
+            Command::Launch | Command::Mute => self.status.say("Nothing selected"),
+            Command::Quit => return Flow::Quit,
+        }
+        Flow::Continue
+    }
+
+    /// A controller message nobody ahead claimed. The session says what it means; a
+    /// knob that follows focus lands on the focused lens's controls.
+    fn controller(&mut self, event: &ControllerEvent, session: &mut Session) -> Response {
+        let (address, normalized) = match session.meaning(event) {
+            Meaning::Param {
+                address,
+                normalized,
+            } => (address, normalized),
+            Meaning::Focused { slot, normalized } => match self.controls().get(usize::from(slot)) {
+                Some(&address) => (address, normalized),
+                None => return Response::Pass,
+            },
+            Meaning::Note { note, velocity } => match self.subject.rack {
+                Some(rack) => {
+                    session.press(rack, note, velocity);
+                    return Response::Consumed;
+                }
+                None => return Response::Pass,
+            },
+            Meaning::Unmapped => return Response::Pass,
+        };
+        if let Err(why) = session.set(address, normalized) {
+            self.status.refuse(&why);
+        }
+        Response::Consumed
+    }
+
+    /// The controls a knob that follows focus addresses now.
+    fn controls(&self) -> Vec<Address> {
+        let mut panes = self.panes.iter();
+        match panes.find(|pane| pane.id == self.focused) {
+            Some(pane) => pane.lens.controls(&self.subject),
+            None => Vec::new(),
+        }
+    }
+}

@@ -2,12 +2,12 @@
 name = "cadence-rbs"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+description = "ReBirth song import for Cadence"
 
 [dependencies]
-anyhow.workspace = true
 cadence-model.workspace = true
-cadence-sound.workspace = true
 
 [lints]
 workspace = true

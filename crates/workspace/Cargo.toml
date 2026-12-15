@@ -2,15 +2,17 @@
 name = "cadence-workspace"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+description = "The Cadence editor without a screen: tiles, lenses, overlays, commands and wording"
 
 [dependencies]
-anyhow.workspace = true
-cadence-session.workspace = true
-cadence-view.workspace = true
+cadence-id.workspace = true
 cadence-model.workspace = true
-cadence-sound.workspace = true
 cadence-playback.workspace = true
+cadence-session.workspace = true
+cadence-sound.workspace = true
+cadence-view.workspace = true
 
 [lints]
 workspace = true

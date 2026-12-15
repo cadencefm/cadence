@@ -1,93 +1,28 @@
-# Verification & Testing Architecture
+# Verification
 
-Cadence exercises audio determinism, real-time behavior, controller workflows and GPU rendering on Linux and macOS in `.github/workflows/ci.yml`. Contributor rules live in [CONTRIBUTING.md](https://github.com/cadencefm/cadence/blob/main/CONTRIBUTING.md) and [ARCHITECTURE.md](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md).
+How a change to Cadence is checked. Contributor rules live in [CONTRIBUTING.md](https://github.com/cadencefm/cadence/blob/main/CONTRIBUTING.md), [ARCHITECTURE.md](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) and [AGENTS.md](https://github.com/cadencefm/cadence/blob/main/AGENTS.md).
 
-> **Related specifications:** [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md) · [Arrangement Space](spec/arrangement-space.md) · [Material & Timing](spec/material-and-timing.md) · [DSP & Audio Engine](spec/dsp-and-audio-engine.md) · [Lenses & Interaction](spec/lenses-and-interaction.md) · [Design System](spec/design-system.md) · [Protocols & Persistence](spec/protocols.md)
+## What the compiler checks
 
----
+Cargo resolves declared dependencies, so a crate cannot reach what its manifest does not list. Rust checks access to private state, the capabilities named at each call site and the exhaustive handling of closed sets. Architecture is held there. No test, script or CI step reads source code to police it.
 
-## 1. Compiler Guarantees Before Tests
+## Gates
 
-Cargo resolves declared dependencies. Rust checks access to private state, the types at each call site and exhaustive handling of closed enums. See [ARCHITECTURE.md §4](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md). Exercise controller behavior with an in-memory `HostIo` and verify disk, device and protocol effects through the host.
+The gates are listed in [AGENTS.md](https://github.com/cadencefm/cadence/blob/main/AGENTS.md#4-verification-gates) and run in `.github/workflows/ci.yml`: formatting, Clippy with and without the `gui` feature, every test in the workspace, and the documentation build. Tests sit beside the code they test and reach it through the interface a caller uses. They build their own fixtures and read no file they did not make.
 
-## 2. Mandatory Automated Verification Gates
+`cargo test -p cadence-engine --lib` also guards the debug stack: large engine structures are boxed, and a test that overflows is a defect in the code.
 
-The gates apply to a tree that is meant to be whole: a milestone, a pull request or a release. A restructuring branch is expected not to build between milestones, and nothing is added to keep it compiling in the meantime. See [AGENTS.md §4](https://github.com/cadencefm/cadence/blob/main/AGENTS.md#4-verification-gates-before-completing-work).
+## Sound
 
-| # | Gate Command | What It Verifies |
-| :--- | :--- | :--- |
-| 1 | `cargo fmt --all -- --check` | Uniform formatting across all crates, tests, and examples |
-| 2 | `cargo clippy --workspace --all-targets -- -D warnings` | Zero lint warnings across default features (`audio`, `midi`, `gui`, `rbs`) |
-| 3 | `cargo clippy --no-default-features --all-targets -- -D warnings` | Zero lint warnings in minimal headless configuration |
-| 4 | `cargo test -p cadence-engine --lib` | Debug stack safety (heap-boxed engine, voice pool, router, scratch, and active effects), `CheckedAllocator` zero-RT-allocation/drop proofs, and engine/routing contracts |
-| 5 | `cargo test --workspace` | Full workspace unit, integration, protocol, and headless Metal/Vulkan GPU suites |
-| 6 | `cargo test --profile release-fast --no-default-features --test audio_invariants` | Release-mode determinism, offline-vs-real-time parity, pan/limiter/headroom laws, mixed-meter & sub-step timing, asset portability, and showcase signal hygiene |
-| 7 | Visual PNG inspection *(on GUI edits)* | Visual review of headless Metal/Vulkan PNG renders across **`85%`, `100%`, and `150%` `ui_scale`** and both dark (`MidnightNeon` / `CadenceDark`) and light (`StudioLight`) themes per [Design System](spec/design-system.md) |
+Offline renders are byte-identical from run to run on one machine. A change that is meant to leave the sound alone is checked by rendering before and after and comparing. A change that is meant to alter the sound is checked by listening to both in the same passage, and the owner's ear decides.
 
----
+While the editor is rebuilt, the reference is the released editor's output, recorded under [`baseline/`](https://github.com/cadencefm/cadence/blob/main/baseline/README.md): rendered audio for every example and factory kit, what every project compiles to, what every parameter does, and what every committed sample decodes to.
 
-Set `CADENCE_DUMP_GPU_DIR` to a fresh directory for visual verification. The GPU and Slug suites require an available adapter when captures are requested. Without a capture request they can skip rendering on a machine without an adapter. Check the exported images at each scale before reporting visual coverage.
+## Screen and feel
 
-## Factory content and repeatability
+Tests can show that the code does what it was written to do. Whether a workflow is right is found by using it. Drive the editor through its control protocol, with the pointer and the keys, and look at what it draws: at 85%, 100% and 150% scale, in both themes, against the [design system](spec/design-system.md). Judge whether the result is clear and keeps the musician in context, not only whether it matches a recorded image.
 
-Start at the repository root with Git LFS media present. Keep generated checks separate from changes to authored input. Only the explicit rebuild writes to the factory library.
-
-```sh
-cargo run --locked --profile release-fast --no-default-features --example factory -- check
-cargo test --locked --profile release-fast --no-default-features --example factory
-cargo test --locked --profile release-fast --no-default-features --test integration \
-  external_presets::factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid
-```
-
-For a deliberate sound change, edit the [source](guide/03-instruments-and-assets.md#make-your-own-909-kit) and run `cargo run --release --example factory -- rebuild`. Use `--kit tr-909` to limit either operation to one kit. Review every changed file. Include dependent examples, take journals and recordings with their inputs.
-
-| Comparison | What must hold |
-| --- | --- |
-| Two fresh builds of one recipe | Identical bytes on the same build and host. A changed input must affect the intended outputs. |
-| Checked-in kit against the current recipe | Verify ownership, names, presets, pad mapping, metadata and samples. A cross-host comparison permits at most one PCM16 code of rounding per sample with the same RIFF layout and metadata. |
-| One performance repeated | Start from the same project, flags, assets, seeds and clock. Replay the same actions at the same boundaries. Compare authored state, active launches, timed changes, audio frames and reports. Ignore incidental paths and runtime load. |
-| A synthesized kit and its sampled counterpart | Play the same notes. Inspect dynamics and tails by ear. The reference groove checks peak and RMS differences at 44.1 and 48 kHz and synth energy through 96 kHz. A sampled strike repeats the same captured waveform. |
-| Different code or sound design | Explain the changed sound and regenerate the dependent outputs. Preserve timing, musical intent and signal integrity. Previous releases are listening references. |
-
-### Listening review
-
-```sh
-review=$(mktemp -d)
-cargo run --release --example audition -- --output "$review/sounds"
-```
-
-Open `review.md` in the output directory. Each passage has a portable project, a WAV and a signal report. Add `--compare /path/to/other/checkout` for paired renders of both libraries through this build of the engine. The Linux CI artifact **factory-auditions** includes the pull request base when available. For a DSP comparison, render each revision with its own binary and the same input.
-
-Listen to sparse strikes, the dense backbeat, bass articulations, single notes and sustained voicings. Compare tone at matched playback level, then return to the authored levels to judge balance. For the specific 909, Acid 303 and Glass Pluck ensemble, check both kit variants with triads and sevenths across 44.1, 48 and 96 kHz. Keep the attacks together. The reference mix must leave at least 2 dB of peak headroom with the default Master and no limiter. Other instruments and arrangements have their own musical requirements.
-
-The Rust builders for Afterglow, Glass Cathedral and Iron Circuit check their projects by default. Use `--analyze` to inspect the renderer's measurements, `--analyze --wav <new-path>` to keep the audio, `--output <new-path>` to stage a project or `--write` for a deliberate update of the canonical project. The example checks also replay JSONL builders and timed take scripts. Independently authored projects are validated and rendered directly.
-
-## 3. DSP & Audio Engine Contract Pyramid
-
-Core audio verification is deliberately decoupled from demo projects so new processors, operating modes, or routing topologies cannot slip past default patches:
-
-1. **Exhaustive `StereoEffect` Contract Matrix (`crates/core/src/dsp/contract_tests.rs`):**
-   - Exhaustive `match` factory over every processor kind and mode using non-neutral parameter pairs across `48 kHz` and `96 kHz`.
-   - Verifies frame-vs-block parity across active/bypass/un-bypass and odd block sizes, silent-sleep equivalence (`is_quiet` + `advance_silent_frames` under concurrent parameter mutations), reset determinism, non-finite/hot input hygiene, and dynamics GR parity.
-2. **Exhaustive Modular Voice & Rack Contract Matrix (`crates/engine/src/modular_voice/tests.rs`):**
-   - Synthetic racks covering every module kind, filter/drive/loop/voice/resonator mode, and `z-1` 1-sample feedback path.
-   - Verifies block-vs-frame parity, zero RT heap operations, runaway feedback stability, and complete post-gate tail retirement.
-3. **Synthetic Engine Rig & Sleeping-vs-Awake Oracle (`crates/engine/`):**
-   - Self-contained multi-bar synthetic rig exercising all 8 non-neutral studio processors, chained bus routing, parallel sends, sidechain ducking, chained PDC, sleeping channels under continuous automation, fractional sub-step offsets, drum choke groups, mono legato, per-note `Control` locks, and off-RT hot-swaps.
-   - Verifies arbitrary block-size parity (`1..512`), `CheckedAllocator` zero-RT-allocation/drop proofs, deterministic parallel stem exports, transport-step preservation across device reconfigures, and sleeping-vs-awake output/meter parity.
-4. **Showcase Signal Hygiene & Mixed-Meter Timing (`tests/audio_invariants.rs`):**
-   - Validates all canonical showcase compositions (*Meridian*, *Afterglow*, *Shared Ground*, *Midnight Pulse*, *Iron Circuit*, *Glass Cathedral*, *Fivefold Live* song + take, and *Signal Garden*) for schema validity, repo-relative asset portability, finite audible levels, zero digital clipping (`!clipped` and `0` full-scale samples), bounded DC offset, and clean tail decay, plus sample-accurate mixed-meter and fractional sub-step timing.
-
----
-
-## 4. Core, Controller, Protocol & GPU Suites
-
-- **Pure Core & Edge Codecs (`crates/core/`, `crates/formats/`):** Domain validation and parse-don't-validate boundaries, `Node` DAG evaluation & `BarMap` meter mapping, 5-tier parameter resolution, sample-rate-invariant DSP unit suites (`44.1 / 48 / 96 / 192 kHz`), RIFF metadata codecs, crash-safe `.take.jsonl` journals, bounded I/O, and clean-room `.rbs` import (`tests/rbs_import.rs`).
-- **Pure Headless Controller (`crates/app/`):** Hermetic in-memory testing via `MemoryHostIo` (zero disk, `$HOME`, private `./samples/`, audio, MIDI, or GPU reliance) verifying declarative keymap collision freedom, BSP Lens tiling, `Follow`/`Pin`, zero-modal creation, composable overlays, revision-guarded `PreviewSession` rollback, confirm guards, MIDI learn/recording, and take workflows.
-- **Host Protocols, `--ctl`, MCP & CLI (`tests/integration.rs`):** Bounded `--script`/`--stdio`/`--ctl`/`cadence mcp` dispatch (`state`, `meters`, `keys`, `pointer`, `screenshot`, `action`, `listen`), optimistic revision guards, 24-bit recording, `--key-script`, `--check`, `--render`, `--stems`, `--render-kit`, `--import`, and `--recover`.
-- **Headless Metal/Vulkan GPU Suite (`crates/gui/tests/`):** Renders `FrameView`s through pooled `HeadlessGpu` across all 3 themes and `85%`/`100%`/`150%` `ui_scale`, verifying 100% textureless `Slug` vector typography (zero `.notdef` glyphs), co-emitted `HitMap` pointer dispatch, drag gestures, dwell-free radials, unified Rack & Mixer rendering, shared `cable_graph` rendering, and balanced `DisplayList` clipping.
-
-## 5. Musical workflow verification
+## Musical workflow verification
 
 Record the commit, platform, build options, device, fixture and observed result with each check. Distinguish actual live playback from an offline render, hardware from simulated input and opening a command from completing its workflow. A passing controller test cannot establish how readily a musician can reach an action.
 

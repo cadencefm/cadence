@@ -1,5 +1,8 @@
-//! What plays a compiled score: the voices of its racks, their mixing, and the audio
-//! and MIDI devices they reach.
+//! What plays a compiled score: the voices of its racks and their mixing.
+//!
+//! Everything here runs on the audio thread or is built to be handed to it: no
+//! allocation, no lock and no panic once a score is playing. It reads the compiled
+//! score and never the authored project, and it knows nothing of devices or files.
 #![cfg_attr(
     not(test),
     deny(

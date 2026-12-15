@@ -2,7 +2,9 @@
 name = "cadence-gpu"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+description = "A Cadence display list put on a surface or into an image"
 
 [dependencies]
 cadence-scene.workspace = true

@@ -2,16 +2,15 @@
 name = "cadence-wire"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+description = "The Cadence control protocol: what a client may ask and what it is told"
 
 [dependencies]
-serde.workspace = true
-serde_json.workspace = true
-cadence-workspace.workspace = true
+cadence-playback.workspace = true
 cadence-session.workspace = true
 cadence-view.workspace = true
-cadence-model.workspace = true
-cadence-playback.workspace = true
+cadence-workspace.workspace = true
 
 [lints]
 workspace = true

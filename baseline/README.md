@@ -1,19 +1,22 @@
 # Baseline
 
-What the reference editor at `191bc75b` does, recorded so a rebuilt editor can be compared with it. Working material for the restructuring; see `REFACTOR-LEDGER.md`.
+What the released editor at `191bc75b` does, recorded so the rebuilt one can be compared with it. Working material for the rebuild; see [`REFACTOR.md`](../REFACTOR.md). Everything here is deleted when the rebuild is done.
 
-- `replay.py <binary> <checkout> <session> <outdir>` replays a recorded session headless and writes a transcript: status line, revision, dirty flag, what is under the pointer and a hash of each screenshot, after every step. A session holds only user input (keys, pointer, where to look), so the same file drives the reference and the rebuild. Only `expand` knows the control protocol.
-- `sessions/` holds the recorded sessions. `reference/` holds their transcripts from the reference editor.
-- `audio.sh <checkout> <outdir>` renders the audio reference set and writes a hash manifest. `reference/audio-manifest.tsv` is the reference's: 405 files.
-- `tools/golden_params.rs` writes `reference/params.tsv`: what every parameter does at the reference commit. It runs as a test inside a checkout of that commit; its header says how.
-- `tools/params_now` answers each line of that table with the rebuilt crates: `cargo run --manifest-path baseline/tools/params_now/Cargo.toml --target-dir target/baseline -- baseline/reference/params.tsv > now.tsv`. With `--table` it writes `params-review.md`, one row per parameter as now specified.
-- `params_diff.py <golden.tsv> <now.tsv>` compares the two. Every difference has to fall under a rule declared in the script; one that does not is printed and the script fails.
-- `tools/golden_scores.rs` writes `reference/scores/`: what every committed project and take compiles to at the reference commit, one fact per line, gzipped. It runs as a test inside a checkout of that commit; its header says how.
-- `tools/scores_now` compiles the same projects and takes with the rebuilt crates and writes them in that form: `cargo run --manifest-path baseline/tools/scores_now/Cargo.toml --target-dir target/baseline -- <existing outdir>`. It reads project and take files as the reference commit wrote them; that reader is comparison tooling and goes when the formats are rebuilt.
-- `scores_diff.py <reference/scores> <outdir>` compares the two, line for line, under rules declared in the script.
-- `tools/golden_samples.rs` writes `reference/samples.tsv`: what every committed audio file (`reference/audio-files.txt`) and every made-up sample (`reference/sample-cases.tsv`) decodes to, states and is written as at the reference commit. It runs as a test inside a checkout of that commit; its header says how.
-- `tools/samples_now` writes the same facts with the rebuilt codec: `cargo run --manifest-path baseline/tools/samples_now/Cargo.toml --target-dir target/baseline -- baseline/reference/audio-files.txt baseline/reference/sample-cases.tsv now.tsv`.
-- `samples_diff.py <golden.tsv> <now.tsv> <sample-cases.tsv>` compares the two. Every difference has to fall under a rule declared in the script.
-- `inventory.py <checkout> <data dir> <out.md>` lists the closed sets for the ledger's behaviour inventory.
+## What to work from
 
-Hashes compare only on the same machine. Screenshots and renders are byte-identical run to run there.
+- `closing-pass.md`: what is known to be improvable in the ten built crates, by crate.
+- `reference/inventory.md`: the closed sets of the released editor, member by member: commands, lenses, overlays, modules, effects, transforms, edits, protocol requests, flags.
+
+## What to compare against
+
+Each of these was produced by the released editor. The script or tool that produced it runs against a checkout of `191bc75b`, not against this tree.
+
+- `reference/audio-manifest.tsv`: hashes of 405 rendered files, written by `audio.sh <checkout> <outdir>`: every example in full, two stem exports, each factory kit twice, both example takes and the listening-review passages. Renders are byte-identical run to run on one machine. A rebuilt render is compared by ear first; a hash that matches is a bonus.
+- `reference/*.transcript.jsonl`: what the editor showed after each step of the recorded sessions in `sessions/`, written by `replay.py <binary> <checkout> <session> <outdir>`. A session holds only user input, so the same file can drive the rebuilt editor once it has a control protocol; only `expand` in the script knows the protocol.
+- `reference/params.tsv`, written by `tools/golden_params.rs`: what every parameter does. `tools/params_now` answers each line with the built crates, and `params_diff.py` compares the two under rules declared in the script. `params-review.md` is the same table laid out for reading.
+- `reference/scores/`, written by `tools/golden_scores.rs`: what every committed project and take compiles to. `tools/scores_now` compiles the same files with the built crates and `scores_diff.py` compares. `scores_now` carries its own reader for the released file format; that reader is comparison tooling and goes when `formats` is built.
+- `reference/samples.tsv`, written by `tools/golden_samples.rs`: what every committed audio file and every made-up sample decodes to. `tools/samples_now` and `samples_diff.py` compare.
+
+The three `*_now` tools build with `cargo run --manifest-path baseline/tools/<tool>/Cargo.toml --target-dir target/baseline -- ...`; each tool's header gives its arguments.
+
+Hashes compare only on the same machine.
