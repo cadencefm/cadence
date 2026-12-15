@@ -54,16 +54,23 @@ pub fn glide_coeff_ms(ms: f32, sample_rate: f64) -> f64 {
     (1.0 - (-LN_100 / frames).exp()).clamp(0.0, 1.0)
 }
 
+/// The shortest time a decay to `-60 dB` takes, in milliseconds.
+pub const SHORTEST_DECAY_MS: f64 = 0.1;
+
 /// Per-sample exponential decay multiplier reaching `-60 dB` (`1e-3`) in `ms` milliseconds.
 ///
 /// Used as `level *= coeff` (or `level = target + (level - target) * coeff`).
-/// A time under `0.1` ms, or one that is not a number, is `0.1` ms, and the stage is at
-/// least one frame long at `sanitize_sample_rate(sr)`. A time with no end never decays:
-/// the multiplier is one.
+/// A time under [`SHORTEST_DECAY_MS`], or one that is not a number, is that shortest,
+/// and the stage is at least one frame long at `sanitize_sample_rate(sr)`. A time with
+/// no end never decays: the multiplier is one.
 #[inline]
 pub fn decay_coeff_60db_ms(ms: f64, sr: f64) -> f64 {
     let sr = sanitize_sample_rate(sr);
-    let clamped_ms = if ms.is_nan() { 0.1 } else { ms.max(0.1) };
+    let clamped_ms = if ms.is_nan() {
+        SHORTEST_DECAY_MS
+    } else {
+        ms.max(SHORTEST_DECAY_MS)
+    };
     let frames = (clamped_ms * 0.001 * sr).round().max(1.0);
     (-DECAY_LN_60DB / frames).exp()
 }
@@ -417,7 +424,7 @@ mod tests {
         // A time under a tenth of a millisecond, or one that is not a number, is a tenth
         // of a millisecond; a time with no end never decays; a rate that is not a number
         // is 48 kHz.
-        let min_48k = decay_coeff_60db_ms(0.1, 48_000.0);
+        let min_48k = decay_coeff_60db_ms(SHORTEST_DECAY_MS, 48_000.0);
         assert_eq!(decay_coeff_60db_ms(f64::NEG_INFINITY, 48_000.0), min_48k);
         assert_eq!(decay_coeff_60db_ms(f64::INFINITY, 48_000.0), 1.0);
         assert_eq!(decay_coeff_60db_ms(0.0, 48_000.0), min_48k);

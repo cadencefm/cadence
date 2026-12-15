@@ -5,7 +5,9 @@ use crate::bounds;
 use crate::fade::{CHOKE_MS, TAIL_SILENCE_FLOOR_F64};
 use crate::finite::{sanitize_clamp, sanitize_sample};
 use crate::rate::sanitize_sample_rate;
-use crate::smooth::{decay_coeff_60db_ms, one_pole_coeff_ms, one_pole_decay_ms, DECAY_LN_60DB};
+use crate::smooth::{
+    self, decay_coeff_60db_ms, one_pole_coeff_ms, one_pole_decay_ms, DECAY_LN_60DB,
+};
 use crate::tempo::Bpm;
 
 modes! {
@@ -136,8 +138,8 @@ pub struct AdsrState {
 }
 
 impl AdsrState {
-    /// The shortest time a stage takes, in milliseconds.
-    const SHORTEST_MS: f32 = 0.1;
+    /// The shortest time a stage takes, in milliseconds: the shortest a decay takes.
+    const SHORTEST_MS: f32 = smooth::SHORTEST_DECAY_MS as f32;
 
     fn ms_to_frames(sr: f64, ms: f32) -> u64 {
         let held = held_ms(ms, Self::SHORTEST_MS);
@@ -180,11 +182,8 @@ impl AdsrState {
             attack_frames,
             decay_frames,
             release_frames,
-            decay_coeff: decay_coeff_60db_ms(f64::from(held_ms(decay_ms, Self::SHORTEST_MS)), sr),
-            release_coeff: decay_coeff_60db_ms(
-                f64::from(held_ms(release_ms, Self::SHORTEST_MS)),
-                sr,
-            ),
+            decay_coeff: decay_coeff_60db_ms(f64::from(decay_ms), sr),
+            release_coeff: decay_coeff_60db_ms(f64::from(release_ms), sr),
             one_shot,
         }
     }
