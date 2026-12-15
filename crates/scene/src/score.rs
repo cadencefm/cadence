@@ -609,7 +609,8 @@ mod tests {
     fn a_press_inside_an_items_body_names_that_item_though_a_narrow_neighbours_halo_reaches_it() {
         // 99 steps across 800 points: about 8.08 points a step. Item 3 is one step
         // long, narrower than a pointer's target, so its halo reaches 6 points into
-        // item 2, which keeps every point it draws.
+        // item 2, which keeps every point it draws, and 6 points past its end over the
+        // lane, which gives them to it.
         let window = Window::new(0.0, 99.0).expect("a window in the song");
         let view = LaneView {
             lane: LANE,
@@ -632,6 +633,8 @@ mod tests {
         let step = 800.0 / 99.0;
         assert_eq!(named(12.0 * step - 3.0), Some(2));
         assert_eq!(named(12.0 * step + 1.0), Some(3));
-        assert_eq!(named(13.0 * step + 3.0), None);
+        // Beside both bodies, on the lane, the narrow item's halo is nearer.
+        assert_eq!(named(13.0 * step + 3.0), Some(3));
+        assert_eq!(named(20.0 * step), None);
     }
 }

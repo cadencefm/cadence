@@ -5,10 +5,12 @@
 //! shape is and the geometry needed to turn pointer travel into musical distance. It
 //! carries no instruction.
 //!
-//! A point names what is drawn there, the topmost first. Where nothing drawn is, it
-//! names the nearest shape whose halo holds it: a shape smaller than a pointer's
-//! target is pointed at over the target's room around it, so a small thing is easy to
-//! point at without ever taking a point from what is drawn beside it.
+//! A point names what is drawn there, the topmost first. A shape smaller than a
+//! pointer's target is pointed at over the target's room around it, its halo, so a
+//! small thing is easy to point at: where a point lies in the halos of shapes drawn on
+//! the topmost shape there, as an item is drawn on its lane, it names the nearest of
+//! them; where no shape is drawn there, the nearest shape whose halo holds it. A halo
+//! never takes a point from a shape drawn beside it rather than beneath it.
 
 use crate::frame::TileId;
 use crate::input::Point;
@@ -30,6 +32,14 @@ impl Rect {
     /// so two rectangles side by side never both hold a point.
     pub fn contains(self, point: Point) -> bool {
         (self.x..self.x + self.w).contains(&point.x) && (self.y..self.y + self.h).contains(&point.y)
+    }
+
+    /// Whether `inner` lies wholly in it.
+    pub fn holds(self, inner: Rect) -> bool {
+        inner.x >= self.x
+            && inner.y >= self.y
+            && inner.x + inner.w <= self.x + self.w
+            && inner.y + inner.h <= self.y + self.h
     }
 
     /// How far a point lies from it: nothing where it holds the point.
@@ -244,16 +254,30 @@ impl HitMap {
         self.under(point).next()
     }
 
-    /// Everything at a point: the shapes drawn there, the topmost first, then the
-    /// shapes whose halos hold it, the nearest first and of two as near the topmost.
+    /// Everything at a point, what it names first: the halos holding it of shapes
+    /// drawn on the topmost shape there, then the shapes drawn there, the topmost
+    /// first, then the other halos holding it. Halos come the nearest first, and of
+    /// two as near the topmost.
     pub fn under(&self, point: Point) -> impl Iterator<Item = &Entry> {
-        let topmost = || self.entries.iter().rev();
-        let drawn = topmost().filter(move |entry| entry.shape.contains(point));
-        let mut near: Vec<&Entry> = topmost()
-            .filter(|entry| !entry.shape.contains(point) && entry.halo.contains(point))
+        let topmost = || self.entries.iter().enumerate().rev();
+        let drawn: Vec<(usize, &Entry)> = topmost()
+            .filter(|(_, entry)| entry.shape.contains(point))
             .collect();
-        near.sort_by(|a, b| a.shape.distance(point).total_cmp(&b.shape.distance(point)));
-        drawn.chain(near)
+        let mut near: Vec<(usize, &Entry)> = topmost()
+            .filter(|(_, entry)| !entry.shape.contains(point) && entry.halo.contains(point))
+            .collect();
+        near.sort_by(|(_, a), (_, b)| {
+            let (a, b) = (a.shape.distance(point), b.shape.distance(point));
+            a.total_cmp(&b)
+        });
+        let on = |(at, entry): &(usize, &Entry)| {
+            drawn
+                .first()
+                .is_none_or(|&(beneath, body)| *at > beneath && body.shape.holds(entry.shape))
+        };
+        let (on, beside): (Vec<_>, Vec<_>) = near.into_iter().partition(on);
+        let named = on.into_iter().chain(drawn).chain(beside);
+        named.map(|(_, entry)| entry)
     }
 
     /// Every shape, in the order painted.
@@ -363,15 +387,15 @@ mod tests {
     }
 
     #[test]
-    fn a_point_names_what_is_drawn_there_before_any_halo_and_else_the_nearest_halo() {
-        // A narrow shape beside a wide one, painted after it: its halo reaches over
-        // the wide one, which still keeps every point it draws.
+    fn a_point_names_what_is_drawn_there_before_a_halo_beside_it_and_a_halo_on_it_before_it() {
+        // A lane, and on it a wide item and two narrow ones painted after it: a narrow
+        // one's halo reaches over the wide one, which still keeps every point it
+        // draws, and over the lane, which gives its points to what is drawn on it.
         let mut map = HitMap::default();
-        map.push(entry(
-            rect(0.0, 0.0, 50.0, 20.0),
-            rect(0.0, 0.0, 50.0, 20.0),
-            1,
-        ));
+        let lane = rect(0.0, 0.0, 100.0, 20.0);
+        map.push(entry(lane, lane, 9));
+        let wide = rect(0.0, 0.0, 50.0, 20.0);
+        map.push(entry(wide, wide, 1));
         map.push(entry(
             rect(50.0, 0.0, 4.0, 20.0),
             rect(42.0, 0.0, 20.0, 20.0),
@@ -384,9 +408,27 @@ mod tests {
         ));
         assert_eq!(named(&map, point(48.0, 10.0)), Some(1));
         assert_eq!(named(&map, point(51.0, 10.0)), Some(2));
-        // Outside every shape, the nearest halo: 61.5 is 7.5 from 2 and 8.5 from 3.
+        // Over the lane alone, the nearest halo: 61.5 is 7.5 from 2 and 8.5 from 3.
         assert_eq!(named(&map, point(61.5, 10.0)), Some(2));
         assert_eq!(named(&map, point(62.5, 10.0)), Some(3));
-        assert_eq!(named(&map, point(90.0, 10.0)), None);
+        assert_eq!(named(&map, point(90.0, 10.0)), Some(9));
+        let under: Vec<Option<u64>> = map
+            .under(point(61.5, 10.0))
+            .map(|entry| match entry.target {
+                Target::Score(_, ScoreHit::Lane { lane, .. }) => Some(lane.get()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(under, [Some(2), Some(3), Some(9)]);
+
+        // Where nothing is drawn, the nearest halo.
+        let mut bare = HitMap::default();
+        bare.push(entry(
+            rect(50.0, 0.0, 4.0, 20.0),
+            rect(42.0, 0.0, 20.0, 20.0),
+            2,
+        ));
+        assert_eq!(named(&bare, point(45.0, 10.0)), Some(2));
+        assert_eq!(named(&bare, point(41.0, 10.0)), None);
     }
 }
