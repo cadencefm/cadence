@@ -680,12 +680,6 @@ impl FilterStage {
         stage
     }
 
-    /// Whether a stage made for `sample_rate` would run at the rate this one does.
-    #[inline]
-    pub fn runs_at(&self, sample_rate: f64) -> bool {
-        self.sample_rate == sanitize_sample_rate(sample_rate)
-    }
-
     /// The mode it rests in or is on its way to: the last one asked for.
     #[inline]
     pub fn mode(&self) -> FilterMode {
@@ -1978,16 +1972,6 @@ mod tests {
             left < 0.7 * 0.05,
             "{left} left of the tone above the cutoff"
         );
-    }
-
-    #[test]
-    fn a_stage_runs_at_the_rate_it_was_made_for_whatever_it_was_asked_for() {
-        for asked in [f64::NAN, 0.0, -1.0, 48_000.0, 96_000.0] {
-            let stage = FilterStage::new(asked, FilterMode::LowPass, 1_000.0, 0.0);
-            assert!(stage.runs_at(asked), "{asked}");
-        }
-        let stage = FilterStage::new(48_000.0, FilterMode::LowPass, 1_000.0, 0.0);
-        assert!(!stage.runs_at(96_000.0));
     }
 
     #[test]

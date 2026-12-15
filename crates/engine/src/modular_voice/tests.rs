@@ -862,7 +862,7 @@ fn rung_out(voice: &mut ModularVoice, zone: &Zone, bank: &SampleBank) -> f32 {
     let mut blk = [[0.0_f32; 2]; 64];
     let env_done_frames = (sr * 0.012) as usize;
     let max_retire_frames = (sr * 1.5) as usize;
-    let zspec = spec(zone, sr, 120.0);
+    let zspec = spec(zone, 120.0);
     let mut total = 0usize;
     let mut post_env_peak = 0.0_f32;
 
@@ -900,8 +900,8 @@ fn the_order_modules_run_in_does_not_depend_on_the_order_they_were_added() {
         assert_eq!(a.kind, b.kind);
     }
 
-    let mut v_fwd = sounding(&spec(&forward, 48_000.0, 120.0), start(60, Some(2400)));
-    let mut v_rev = sounding(&spec(&reversed, 48_000.0, 120.0), start(60, Some(2400)));
+    let mut v_fwd = sounding(48_000.0, &spec(&forward, 120.0), start(60, Some(2400)));
+    let mut v_rev = sounding(48_000.0, &spec(&reversed, 120.0), start(60, Some(2400)));
     let bank = SampleBank::default();
     let mut energy = 0.0;
     for _ in 0..8000 {
@@ -921,7 +921,7 @@ fn a_note_is_played_from_its_start_to_a_choke_without_the_heap() {
 
     assert_no_heap_operations(|| {
         let onset = start(48, Some(4800));
-        let mut staged = voice.stage(&spec(&zone, 48_000.0, 120.0));
+        let mut staged = voice.stage(&spec(&zone, 120.0));
         staged.dial(m(2), ModuleParam::Cutoff, 0.4, true);
         staged.cable(c(5), 0.75, true);
         staged.start(onset);
@@ -932,7 +932,7 @@ fn a_note_is_played_from_its_start_to_a_choke_without_the_heap() {
         voice.set_bpm(Bpm::clamped(128.0));
         voice.follow_zone(&zone, zone.playing(), Common::default());
         voice
-            .stage(&spec(&zone, 48_000.0, 128.0))
+            .stage(&spec(&zone, 128.0))
             .take_over(start(55, None), true);
         for _ in 0..1024 {
             let f = voice.next_frame(of(&bank));
@@ -989,7 +989,7 @@ fn a_resonant_filter_fed_back_through_a_drive_stays_bounded_until_it_is_released
     let g_fb = fb_zone.graph().compiled();
     assert!(g_fb.has_feedback());
     for sr in [8_000.0, 44_100.0, 48_000.0, 96_000.0] {
-        let mut v = sounding(&spec(&fb_zone, sr, 120.0), start(60, None));
+        let mut v = sounding(sr, &spec(&fb_zone, 120.0), start(60, None));
         for _ in 0..4096 {
             let f = v.next_frame(of(&bank));
             assert!(f[0].is_finite() && f[1].is_finite());
@@ -1021,7 +1021,7 @@ fn a_voice_sounds_until_the_last_envelope_that_decides_its_length_is_done() {
         "both BodyEnv and NoiseEnv gate lifetime"
     );
 
-    let mut voice = sounding(&spec(&zone, sr, 120.0), start(48, Some(100)));
+    let mut voice = sounding(sr, &spec(&zone, 120.0), start(48, Some(100)));
     // Advance 100 ms (4800 frames): BodyEnv (5 ms) is done, NoiseEnv (300 ms) is still active!
     for _ in 0..4800 {
         voice.next_frame(of(&bank));
@@ -1034,10 +1034,10 @@ fn a_voice_sounds_until_the_last_envelope_that_decides_its_length_is_done() {
 
 #[test]
 fn a_legato_take_over_glides_from_the_pitch_the_voice_was_at() {
-    let (sr, bank) = (48_000.0, SampleBank::default());
+    let bank = SampleBank::default();
     let (_, next_zone, mut voice) = gliding_mono_note();
     voice
-        .stage(&spec(&next_zone, sr, 120.0))
+        .stage(&spec(&next_zone, 120.0))
         .take_over(start(50, None), true);
     assert_eq!(voice.current_note_pitch(), 38.0);
     voice.next_frame(of(&bank));
@@ -1050,10 +1050,10 @@ fn a_legato_take_over_glides_from_the_pitch_the_voice_was_at() {
 
 #[test]
 fn a_take_over_of_a_releasing_voice_sounds_again_and_glides_on() {
-    let (sr, bank) = (48_000.0, SampleBank::default());
+    let bank = SampleBank::default();
     let (zone, next_zone, mut voice) = gliding_mono_note();
     voice
-        .stage(&spec(&next_zone, sr, 120.0))
+        .stage(&spec(&next_zone, 120.0))
         .take_over(start(50, None), true);
     for _ in 0..7200 {
         voice.next_frame(of(&bank));
@@ -1066,7 +1066,7 @@ fn a_take_over_of_a_releasing_voice_sounds_again_and_glides_on() {
     }
     assert!(voice.is_releasing());
     voice
-        .stage(&spec(&zone, sr, 120.0))
+        .stage(&spec(&zone, 120.0))
         .take_over(start(38, None), true);
     assert!(!voice.is_releasing());
     assert!(voice.current_note_pitch() > 49.0);
@@ -1114,9 +1114,10 @@ fn extreme_settings_stay_within_full_scale_at_every_rate_until_released() {
 
     for sr in [8_000.0, 44_100.0, 48_000.0, 96_000.0, 192_000.0, 384_000.0] {
         let mut voice = sounding(
+            sr,
             &ZoneTriggerSpec {
                 common: tuned(24.0),
-                ..spec(&zone, sr, 300.0)
+                ..spec(&zone, 300.0)
             },
             start(127, None),
         );
@@ -1147,7 +1148,7 @@ fn a_zone_with_no_envelope_ends_when_its_gate_does() {
         ],
         vec![cable(1, 1, 2, InPort::In, 1.0)],
     );
-    let mut vr = sounding(&spec(&raw_zone, 48_000.0, 120.0), start(60, Some(480)));
+    let mut vr = sounding(48_000.0, &spec(&raw_zone, 120.0), start(60, Some(480)));
     for _ in 0..24_000 {
         let f = vr.next_frame(of(&bank));
         assert!(f[0].is_finite() && f[1].is_finite());
@@ -1176,7 +1177,8 @@ fn what_runs_before_a_closed_vca_does_not_keep_a_voice_alive() {
     for sr in [44_100.0_f64, 48_000.0, 96_000.0] {
         let gate_frames = (sr * 0.03) as u32;
         let mut voice = sounding(
-            &spec(&upstream_zone, sr, 136.0),
+            sr,
+            &spec(&upstream_zone, 136.0),
             start(69, Some(gate_frames)),
         );
         // Gate (30 ms) + release (25 ms to -60 dB => ~55 ms to -120 dB) + Out DcBlocker settle.
@@ -1212,7 +1214,7 @@ fn a_resonator_after_the_vca_rings_on_when_the_envelope_is_done() {
         g_post.post_gate_tail_slots().contains(&plate_slot),
         "downstream Plate resonator must remain in post_gate_tail_slots"
     );
-    let mut ring_voice = sounding(&spec(&post_res_zone, sr, 120.0), start(60, Some(480)));
+    let mut ring_voice = sounding(sr, &spec(&post_res_zone, 120.0), start(60, Some(480)));
     let mut late_peak = 0.0_f32;
     for i in 0..(sr * 0.45) as usize {
         let f = ring_voice.next_frame(of(&bank));
@@ -1240,7 +1242,7 @@ fn a_vca_with_bias_keeps_its_voice_sounding_after_the_envelope() {
         }
     });
 
-    let mut biased_voice = sounding(&spec(&biased_zone, sr, 120.0), start(69, Some(1440)));
+    let mut biased_voice = sounding(sr, &spec(&biased_zone, 120.0), start(69, Some(1440)));
     let mut bleed_peak = 0.0_f32;
     for i in 0..(sr * 0.4) as usize {
         let f = biased_voice.next_frame(of(&bank));
@@ -1279,7 +1281,7 @@ fn a_sampler_that_plays_once_plays_to_its_samples_end_however_short_its_note() {
     // The loudest in the tenth of a second from each frame asked, and whether the
     // voice still sounds fifteen seconds in.
     let heard = |zone: &Zone, from: [usize; 2]| {
-        let mut voice = sounding(&spec(zone, sr, 120.0), start(60, Some(800)));
+        let mut voice = sounding(sr, &spec(zone, 120.0), start(60, Some(800)));
         let frames: Vec<f32> = (0..8_000 * 15)
             .map(|_| voice.next_frame(of(&bank))[0].abs())
             .collect();
@@ -1350,7 +1352,7 @@ fn a_sample_that_ends_inside_an_envelopes_delay_does_not_end_the_voice() {
         ],
     );
     let smp_bank = SampleBank::from([(sample_key(1, 1, 1), short_sample)]);
-    let mut v_pre = sounding(&spec(&z_predelay, sr, 120.0), start(60, Some(9600)));
+    let mut v_pre = sounding(sr, &spec(&z_predelay, 120.0), start(60, Some(9600)));
     let mut post_delay_peak = 0.0_f32;
     for i in 0..(sr * 0.12) as usize {
         let f = v_pre.next_frame(of(&smp_bank));
@@ -1419,7 +1421,7 @@ fn a_resonator_chopped_by_an_lfo_lives_through_the_silences() {
             cable(6, 5, 7, InPort::In, 1.0),
         ],
     );
-    let mut v_chop = sounding(&spec(&z_lfo_chop, sr, 120.0), start(60, Some(480)));
+    let mut v_chop = sounding(sr, &spec(&z_lfo_chop, 120.0), start(60, Some(480)));
     let mut second_pulse_peak = 0.0_f32;
     for i in 0..(sr * 0.25) as usize {
         let f = v_chop.next_frame(of(&empty_bank));
@@ -1442,7 +1444,7 @@ fn a_quiet_resonator_is_not_cut_off_while_it_rings() {
     let z_quiet = quiet_struck_plate();
     let mut low_start = start(60, Some(480));
     low_start.velocity = Struck::new(0.05);
-    let mut v_quiet = sounding(&spec(&z_quiet, sr, 120.0), low_start);
+    let mut v_quiet = sounding(sr, &spec(&z_quiet, 120.0), low_start);
     for _ in 0..(sr * 0.2) as usize {
         let _ = v_quiet.next_frame(of(&empty_bank));
     }
@@ -1472,7 +1474,7 @@ fn a_legato_take_over_onto_a_longer_resonator_rings_as_long_as_it_does() {
         }
     });
 
-    let mut v_leg = sounding(&spec(&z_legato, sr, 120.0), start(60, Some(480)));
+    let mut v_leg = sounding(sr, &spec(&z_legato, 120.0), start(60, Some(480)));
     for _ in 0..128 {
         let _ = v_leg.next_frame(of(&empty_bank));
     }
@@ -1484,7 +1486,7 @@ fn a_legato_take_over_onto_a_longer_resonator_rings_as_long_as_it_does() {
     });
 
     v_leg
-        .stage(&spec(&z_legato_long, sr, 120.0))
+        .stage(&spec(&z_legato_long, 120.0))
         .take_over(start(64, Some(480)), true);
     for _ in 0..(sr * 2.3) as usize {
         let _ = v_leg.next_frame(of(&empty_bank));
@@ -1493,6 +1495,40 @@ fn a_legato_take_over_onto_a_longer_resonator_rings_as_long_as_it_does() {
         v_leg.is_active(),
         "a legato take-over onto a 4000 ms resonator ended the voice while it rang"
     );
+}
+
+#[test]
+fn a_voice_plays_its_pitch_at_the_rate_it_is_made_at_however_slow() {
+    let bank = SampleBank::default();
+    let zone = build_zone(
+        vec![
+            module(
+                1,
+                "Osc",
+                ModuleKind::Vco(VcoModule {
+                    waveform: Waveform::Sine,
+                    pitch_tracking: PitchTracking::Fixed,
+                    fixed_hz: 100.0,
+                    level: 1.0,
+                    ..VcoModule::default()
+                }),
+            ),
+            module(2, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![cable(1, 1, 2, InPort::In, 1.0)],
+    );
+    // A second of a 100 Hz sine crosses upwards a hundred times, at any rate.
+    for sr in [1_000.0, 4_000.0, 48_000.0] {
+        let mut voice = sounding(sr, &spec(&zone, 120.0), start(60, None));
+        let heard: Vec<f32> = (0..sr as usize)
+            .map(|_| voice.next_frame(of(&bank))[0])
+            .collect();
+        let rising = heard
+            .windows(2)
+            .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+            .count();
+        assert!((99..=101).contains(&rising), "{rising} at {sr}");
+    }
 }
 
 #[test]
@@ -1515,7 +1551,7 @@ fn the_control_stride_follows_the_sample_rate() {
             "sr={sr}: unexpected idle control_mask"
         );
 
-        let mut voice = sounding(&spec(&zone, sr, 120.0), start(60, None));
+        let mut voice = sounding(sr, &spec(&zone, 120.0), start(60, None));
         assert_eq!(
             voice.control_mask, exp_ctrl_mask,
             "sr={sr}: unexpected triggered control_mask"
@@ -1533,26 +1569,6 @@ fn the_control_stride_follows_the_sample_rate() {
             assert!(f[0].is_finite() && f[1].is_finite());
         }
     }
-
-    // Taking a note over at another sample rate sets the voice's mask again, without the heap.
-    let mut voice = sounding(&spec(&zone, 48_000.0, 120.0), start(60, None));
-    assert_no_heap_operations(|| {
-        for (sr, exp_ctrl_mask) in [
-            (96_000.0, 31_u32),
-            (192_000.0, 63),
-            (44_100.0, 15),
-            (48_000.0, 15),
-        ] {
-            voice
-                .stage(&spec(&zone, sr, 120.0))
-                .take_over(start(64, None), true);
-            assert_eq!(voice.control_mask, exp_ctrl_mask);
-            for _ in 0..128 {
-                let f = voice.next_frame(of(&bank));
-                assert!(f[0].is_finite() && f[1].is_finite());
-            }
-        }
-    });
 }
 
 #[test]
@@ -1563,7 +1579,7 @@ fn raising_a_resonators_decay_under_a_note_lets_it_ring_on() {
 
     for sr in [44_100.0_f64, 48_000.0, 96_000.0, 192_000.0] {
         let ring = |raised: bool| {
-            let mut voice = sounding(&spec(&short_zone, sr, 120.0), start(60, Some(480)));
+            let mut voice = sounding(sr, &spec(&short_zone, 120.0), start(60, Some(480)));
             let mut late_peak = 0.0_f32;
             assert_no_heap_operations(|| {
                 for frame in 0..sr as usize {
@@ -1605,7 +1621,7 @@ fn raising_a_resonators_decay_after_the_tail_began_lets_it_ring_on() {
         }
     });
 
-    let mut voice_after_tail = sounding(&spec(&short_zone, sr, 120.0), start(60, Some(480)));
+    let mut voice_after_tail = sounding(sr, &spec(&short_zone, 120.0), start(60, Some(480)));
     let mut late_peak = 0.0_f32;
     assert_no_heap_operations(|| {
         for _ in 0..(sr * 0.025) as usize {
@@ -1645,7 +1661,7 @@ fn a_loop_that_runs_away_is_held_by_nothing_and_ends_its_voice() {
         let zone = runaway_zone(gain_db, pan);
         assert!(zone.graph().compiled().has_feedback());
         for sr in [8_000.0_f64, 44_100.0, 48_000.0, 96_000.0] {
-            let mut voice = sounding(&spec(&zone, sr, 120.0), full_vel);
+            let mut voice = sounding(sr, &spec(&zone, 120.0), full_vel);
             let mut peak = 0.0_f32;
             assert_no_heap_operations(|| {
                 for _ in 0..4_096 {
@@ -1669,7 +1685,7 @@ fn every_kind_and_mode_renders_the_same_by_the_frame_as_by_the_block() {
     let mut block_voice = ModularVoice::idle(sr);
 
     for (name, zone, test_legato) in &every_kind_and_mode() {
-        let zspec = spec(zone, sr, 124.0);
+        let zspec = spec(zone, 124.0);
         let (legato, frame, block) = (*test_legato, &mut frame_voice, &mut block_voice);
         let peak = played_both_ways(name, &zspec, legato, frame, block, &bank);
         assert!(
@@ -1688,7 +1704,7 @@ fn every_kind_and_mode_plays_without_the_heap() {
     let mut block_voice = ModularVoice::idle(sr);
 
     for (name, zone, test_legato) in &every_kind_and_mode() {
-        let zspec = spec(zone, sr, 124.0);
+        let zspec = spec(zone, 124.0);
         let (legato, frame, block) = (*test_legato, &mut frame_voice, &mut block_voice);
         assert_no_heap_operations(|| {
             played_both_ways(name, &zspec, legato, frame, block, &bank);
@@ -1817,7 +1833,7 @@ fn a_forced_release_fades_out_a_voice_whose_vca_an_lfo_also_opens() {
             !g.out_env_gated() && g.env_gated_vcas().is_empty(),
             "{label}: expected non-strict VCA graph"
         );
-        let mut voice = sounding(&spec(zone, sr, 120.0), start(60, None));
+        let mut voice = sounding(sr, &spec(zone, 120.0), start(60, None));
         assert!(
             !voice.all_env_gates_closed(),
             "{label}: all_env_gates_closed must be false when !out_env_gated && env_gated_vcas is empty"
@@ -1856,7 +1872,7 @@ fn a_bypassed_filter_passes_what_comes_into_it() {
     // Heavily closed LP Filter (45 Hz) on high note C6 (MIDI 84, ~1046 Hz):
     //    active filter heavily attenuates audio; bypassed filter passes dry VCO cleanly.
     let mut zone = saw_through_a_closed_filter();
-    let mut voice_active = sounding(&spec(&zone, sr, 120.0), start(84, Some(4_800)));
+    let mut voice_active = sounding(sr, &spec(&zone, 120.0), start(84, Some(4_800)));
     let mut active_energy = 0.0_f64;
     for _ in 0..2_400 {
         let f = voice_active.next_frame(of(&bank));
@@ -1865,7 +1881,7 @@ fn a_bypassed_filter_passes_what_comes_into_it() {
     let active_rms = (active_energy / 2_400.0).sqrt();
 
     zone.graph_mut().set_bypass(m(3), true).unwrap(); // Bypass Filter
-    let mut voice_byp = sounding(&spec(&zone, sr, 120.0), start(84, Some(4_800)));
+    let mut voice_byp = sounding(sr, &spec(&zone, 120.0), start(84, Some(4_800)));
     let mut byp_energy = 0.0_f64;
     for _ in 0..2_400 {
         let f = voice_byp.next_frame(of(&bank));
@@ -1883,7 +1899,7 @@ fn bypassing_a_filter_under_a_note_fades_to_its_input_without_the_heap() {
     let bank = SampleBank::default();
     let sr = 48_000.0_f64;
     let zone = saw_through_a_closed_filter();
-    let mut voice_active = sounding(&spec(&zone, sr, 120.0), start(84, Some(4_800)));
+    let mut voice_active = sounding(sr, &spec(&zone, 120.0), start(84, Some(4_800)));
     let mut active_energy = 0.0_f64;
     for _ in 0..2_400 {
         let f = voice_active.next_frame(of(&bank));
@@ -1895,7 +1911,7 @@ fn bypassing_a_filter_under_a_note_fades_to_its_input_without_the_heap() {
     // the heap, every sample finite.
     let mut bypassed = zone.clone();
     bypassed.graph_mut().set_bypass(m(3), true).unwrap();
-    let mut live_voice = sounding(&spec(&zone, sr, 120.0), start(84, Some(9_600)));
+    let mut live_voice = sounding(sr, &spec(&zone, 120.0), start(84, Some(9_600)));
     let mut post_energy = 0.0_f64;
     assert_no_heap_operations(|| {
         for _ in 0..1_200 {
@@ -1927,7 +1943,7 @@ fn a_bypassed_source_is_silent() {
     // Bypassing a source (VCO) produces exact silence.
     let mut silent_zone = zone.clone();
     silent_zone.graph_mut().set_bypass(m(1), true).unwrap();
-    let mut silent_voice = sounding(&spec(&silent_zone, sr, 120.0), start(84, Some(2_400)));
+    let mut silent_voice = sounding(sr, &spec(&silent_zone, 120.0), start(84, Some(2_400)));
     let mut silent_peak = 0.0_f32;
     for _ in 0..1_200 {
         let f = silent_voice.next_frame(of(&bank));
@@ -1948,7 +1964,7 @@ fn a_voice_whose_gating_vca_is_bypassed_still_ends() {
     // Bypassing the gating VCA still retires the voice cleanly via fallback release after note_off.
     let mut byp_vca_zone = zone.clone();
     byp_vca_zone.graph_mut().set_bypass(m(4), true).unwrap();
-    let mut byp_vca_voice = sounding(&spec(&byp_vca_zone, sr, 120.0), start(60, Some(240)));
+    let mut byp_vca_voice = sounding(sr, &spec(&byp_vca_zone, 120.0), start(60, Some(240)));
     let mut frames = 0usize;
     while byp_vca_voice.is_active() && frames < 24_000 {
         let _ = byp_vca_voice.next_frame(of(&bank));

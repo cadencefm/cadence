@@ -15,8 +15,9 @@ pub(in crate::modular_voice) struct NoiseNode {
     lpf: TptOnePoleLpf,
     hp: LogSmoother,
     lp: LogSmoother,
-    cached_hp_key: (u64, u64),
-    cached_lp_key: (u64, u64),
+    /// The cutoffs, as bits, the high-pass and the low-pass are tuned to.
+    hp_tuned: u64,
+    lp_tuned: u64,
 }
 
 impl NoiseNode {
@@ -24,15 +25,14 @@ impl NoiseNode {
     pub(super) fn new(params: NoiseModule, sample_rate: f64) -> Self {
         let hp = LogSmoother::new(f64::from(params.highpass_hz), 20.0);
         let lp = LogSmoother::new(f64::from(params.lowpass_hz), 20.0);
-        let sr_bits = sample_rate.to_bits();
         Self {
             current: params,
             target: params,
             gen: NoiseGen::new(1, sample_rate),
             hpf: TptOnePoleHpf::new(sample_rate, hp.current()),
             lpf: TptOnePoleLpf::new(sample_rate, lp.current()),
-            cached_hp_key: (hp.current().to_bits(), sr_bits),
-            cached_lp_key: (lp.current().to_bits(), sr_bits),
+            hp_tuned: hp.current().to_bits(),
+            lp_tuned: lp.current().to_bits(),
             hp,
             lp,
         }
@@ -63,7 +63,6 @@ impl VoiceModule for NoiseNode {
         }
 
         if ctx.taking_over {
-            self.gen.set_sample_rate(ctx.sample_rate);
             self.hp.set_target(f64::from(noise.highpass_hz));
             self.lp.set_target(f64::from(noise.lowpass_hz));
             if !ctx.carrying_on {
@@ -71,11 +70,10 @@ impl VoiceModule for NoiseNode {
                 self.lp.snap_to_target();
                 let hp_hz = self.hp.current();
                 let lp_hz = self.lp.current();
-                let sr_bits = ctx.sample_rate.to_bits();
                 self.hpf.set_cutoff(ctx.sample_rate, hp_hz);
                 self.lpf.set_cutoff(ctx.sample_rate, lp_hz);
-                self.cached_hp_key = (hp_hz.to_bits(), sr_bits);
-                self.cached_lp_key = (lp_hz.to_bits(), sr_bits);
+                self.hp_tuned = hp_hz.to_bits();
+                self.lp_tuned = lp_hz.to_bits();
             }
             return;
         }
@@ -86,11 +84,10 @@ impl VoiceModule for NoiseNode {
         self.lp = LogSmoother::new(f64::from(noise.lowpass_hz), 20.0);
         let hp_hz = self.hp.current();
         let lp_hz = self.lp.current();
-        let sr_bits = ctx.sample_rate.to_bits();
         self.hpf = TptOnePoleHpf::new(ctx.sample_rate, hp_hz);
         self.lpf = TptOnePoleLpf::new(ctx.sample_rate, lp_hz);
-        self.cached_hp_key = (hp_hz.to_bits(), sr_bits);
-        self.cached_lp_key = (lp_hz.to_bits(), sr_bits);
+        self.hp_tuned = hp_hz.to_bits();
+        self.lp_tuned = lp_hz.to_bits();
     }
 
     #[inline]
@@ -103,17 +100,14 @@ impl VoiceModule for NoiseNode {
 
     #[inline]
     fn control_tick(&mut self, sample_rate: f64) {
-        let sr_bits = sample_rate.to_bits();
         let hp_hz = self.hp.current();
-        let hp_key = (hp_hz.to_bits(), sr_bits);
-        if hp_key != self.cached_hp_key {
-            self.cached_hp_key = hp_key;
+        if hp_hz.to_bits() != self.hp_tuned {
+            self.hp_tuned = hp_hz.to_bits();
             self.hpf.set_cutoff(sample_rate, hp_hz);
         }
         let lp_hz = self.lp.current();
-        let lp_key = (lp_hz.to_bits(), sr_bits);
-        if lp_key != self.cached_lp_key {
-            self.cached_lp_key = lp_key;
+        if lp_hz.to_bits() != self.lp_tuned {
+            self.lp_tuned = lp_hz.to_bits();
             self.lpf.set_cutoff(sample_rate, lp_hz);
         }
     }
@@ -140,10 +134,8 @@ impl VoiceModule for NoiseNode {
 #[cfg(test)]
 mod tests {
     use crate::modular_voice::fixture::{
-        body_and_noise_zone, build_zone, cable, m, module, noise_through_a_drive, of, sounding,
-        spec, start,
+        body_and_noise_zone, build_zone, cable, module, of, sounding, spec, start,
     };
-    use crate::modular_voice::nodes::ModuleNode;
     use cadence_dsp::noise::NoiseColor;
     use cadence_playback::samples::SampleBank;
     use cadence_sound::instrument::{InPort, ModuleKind, NoiseModule, OutModule};
@@ -153,7 +145,7 @@ mod tests {
         let sr = 48_000.0;
         let bank = SampleBank::default();
         let zone = body_and_noise_zone();
-        let mut voice = sounding(&spec(&zone, sr, 120.0), start(48, Some(100)));
+        let mut voice = sounding(sr, &spec(&zone, 120.0), start(48, Some(100)));
         // Advance 50 ms (2400 frames): BodyEnv (5 ms) is done, NoiseEnv (300 ms) is still active!
         let mut late_energy = 0.0;
         let mut hf_diff = 0.0;
@@ -199,7 +191,7 @@ mod tests {
                 ],
                 vec![cable(1, 1, 2, InPort::In, 1.0)],
             );
-            let mut vn = sounding(&spec(&nz, sr, 120.0), start(60, None));
+            let mut vn = sounding(sr, &spec(&nz, 120.0), start(60, None));
             let (mut e, mut d, mut last) = (0.0, 0.0, 0.0);
             for _ in 0..16_000 {
                 let s = f64::from(vn.next_frame(of(&bank))[0]);
@@ -215,36 +207,5 @@ mod tests {
             pink_tilt < white_tilt * 0.45,
             "Pink noise must have much warmer HF/LF ratio than White: pink={pink_tilt:.3} vs white={white_tilt:.3}"
         );
-    }
-
-    #[test]
-    fn a_take_over_at_another_rate_retunes_the_noise_filters() {
-        let empty_bank = SampleBank::default();
-        let z_sr = noise_through_a_drive();
-        let g_sr = z_sr.graph().compiled();
-        let mut v_sr = sounding(&spec(&z_sr, 48_000.0, 120.0), start(60, None));
-        for _ in 0..64 {
-            let _ = v_sr.next_frame(of(&empty_bank));
-        }
-        v_sr.stage(&spec(&z_sr, 96_000.0, 120.0))
-            .take_over(start(62, None), true);
-        // Run enough frames to pass control_tick; NoiseNode cached keys must refresh for 96 kHz.
-        let mut energy = 0.0_f64;
-        for _ in 0..256 {
-            let f = v_sr.next_frame(of(&empty_bank));
-            assert!(f[0].is_finite() && f[1].is_finite());
-            energy += f64::from(f[0] * f[0]);
-        }
-        assert!(energy > 0.0);
-        // Verify NoiseNode filter caches refreshed for 96 kHz.
-        let noise_slot = g_sr.slot_for_module(m(1)).unwrap();
-        if let ModuleNode::Noise(ref n) = v_sr.nodes[noise_slot] {
-            assert_eq!(
-                (n.cached_hp_key.1, n.cached_lp_key.1),
-                (96_000.0_f64.to_bits(), 96_000.0_f64.to_bits())
-            );
-        } else {
-            panic!("expected NoiseNode at slot {noise_slot}");
-        }
     }
 }

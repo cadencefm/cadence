@@ -593,7 +593,6 @@ fn shape_drive_oversampled_2x_coeffs(
 /// oversampler's filter takes it away. Nothing is allocated.
 #[derive(Clone, Copy, Debug)]
 pub struct DriveStage {
-    sample_rate: f64,
     circuit: Crossover<DriveMode>,
     os: Halfband2x,
     dry_align: Halfband2xDryAlign,
@@ -614,7 +613,6 @@ impl DriveStage {
     pub fn new(sample_rate: f64, mode: DriveMode, tone_hz: f32, block_dc: bool) -> Self {
         let sample_rate = sanitize_sample_rate(sample_rate);
         Self {
-            sample_rate,
             circuit: Crossover::new(mode, sample_rate),
             os: Halfband2x::new(),
             dry_align: Halfband2xDryAlign::new(),
@@ -634,12 +632,6 @@ impl DriveStage {
         } else {
             0.0
         }
-    }
-
-    /// Whether a stage made for `sample_rate` would run at the rate this one does.
-    #[inline]
-    pub fn runs_at(&self, sample_rate: f64) -> bool {
-        self.sample_rate == sanitize_sample_rate(sample_rate)
     }
 
     /// The tone's cutoff as it is now, in hertz.
@@ -2137,19 +2129,5 @@ mod tests {
             // No one frame carries more than a two-hundredth of the way between them.
             assert!(largest < apart * 0.005, "{drive}: {largest} of {apart}");
         }
-    }
-
-    #[test]
-    fn a_stage_runs_at_the_rate_it_was_made_for_held_to_what_a_rate_can_be() {
-        let stage = DriveStage::new(48_000.0, DriveMode::Tape, 20_000.0, false);
-        assert!(stage.runs_at(48_000.0));
-        assert!(!stage.runs_at(96_000.0));
-        // Under the least a rate can be, it is the least; over the most, the most.
-        let slow = DriveStage::new(500.0, DriveMode::Tape, 20_000.0, false);
-        assert!(slow.runs_at(500.0) && slow.runs_at(1_000.0) && !slow.runs_at(1_001.0));
-        let fast = DriveStage::new(1e9, DriveMode::Tape, 20_000.0, false);
-        assert!(fast.runs_at(f64::INFINITY) && fast.runs_at(384_000.0) && !fast.runs_at(192_000.0));
-        // A rate that is not a number is 48 kHz.
-        assert!(stage.runs_at(f64::NAN));
     }
 }

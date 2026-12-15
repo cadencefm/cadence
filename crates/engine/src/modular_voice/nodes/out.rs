@@ -177,7 +177,7 @@ mod tests {
             ],
             vec![cable(1, 1, 2, InPort::In, 1.0)],
         );
-        let mut voice = sounding(&spec(&zone, sr, 120.0), start(60, None));
+        let mut voice = sounding(sr, &spec(&zone, 120.0), start(60, None));
         let (mut l_sq, mut r_sq, mut mid_sq, mut side_sq) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
         for i in 0..(warmup + measure) {
             let f = voice.next_frame(of(&stereo_bank));
@@ -225,7 +225,7 @@ mod tests {
         );
         let g = z.graph().compiled();
         let mut v = ModularVoice::idle(sr);
-        let staged = v.stage(&spec(&z, sr, 120.0));
+        let staged = v.stage(&spec(&z, 120.0));
         let out_slot = g.slot_for_module(m(2)).expect("Out module slot");
         if let ModuleNode::Out(node) = &mut staged.voice.nodes[out_slot] {
             node.target.gain_db = gain_db;
@@ -285,7 +285,7 @@ mod tests {
 
         let run_case = |gain_db: f32, pan: f32| -> (f64, f64, f64, Vec<f64>) {
             let zone = make_zone(gain_db, pan);
-            let mut voice = sounding(&spec(&zone, sr, 120.0), full_vel);
+            let mut voice = sounding(sr, &spec(&zone, 120.0), full_vel);
             let mut peak_l = 0.0_f64;
             let mut peak_r = 0.0_f64;
             let mut sq_l = 0.0_f64;
@@ -378,7 +378,7 @@ mod tests {
             velocity: Struck::new(velocity),
             ..start(60, None)
         };
-        let mut voice = sounding(&spec(&zone, sr, 120.0), struck);
+        let mut voice = sounding(sr, &spec(&zone, 120.0), struck);
         (0..9_600).map(|_| voice.next_frame(of(&bank))).collect()
     }
 

@@ -282,7 +282,7 @@ mod tests {
                 cable(3, 2, 4, InPort::In, 1.0),
             ],
         );
-        let mut vc = sounding(&spec(&clap_zone, sr, 120.0), start(60, None));
+        let mut vc = sounding(sr, &spec(&clap_zone, 120.0), start(60, None));
         let mut env_trace = Vec::with_capacity(4800);
         for _ in 0..4800 {
             let _ = vc.next_frame(of(&bank));
@@ -314,13 +314,13 @@ mod tests {
 
     #[test]
     fn a_legato_take_over_carries_an_attack_on_from_the_level_it_reached() {
-        let (sr, bank) = (48_000.0, SampleBank::default());
+        let bank = SampleBank::default();
         let (_, next_zone, mut voice) = gliding_mono_note();
         let (stage_before, lvl_before) = stage_and_level(&voice, 4);
         assert_eq!(stage_before, AdsrStage::Attack);
         assert!((lvl_before - 0.25).abs() < 1e-6);
         voice
-            .stage(&spec(&next_zone, sr, 120.0))
+            .stage(&spec(&next_zone, 120.0))
             .take_over(start(50, None), true);
         let (stage_after, lvl_after) = stage_and_level(&voice, 4);
         assert_eq!(stage_after, AdsrStage::Attack);
@@ -335,10 +335,10 @@ mod tests {
 
     #[test]
     fn a_take_over_of_a_releasing_envelope_attacks_again_from_the_level_it_fell_to() {
-        let (sr, bank) = (48_000.0, SampleBank::default());
+        let bank = SampleBank::default();
         let (zone, next_zone, mut voice) = gliding_mono_note();
         voice
-            .stage(&spec(&next_zone, sr, 120.0))
+            .stage(&spec(&next_zone, 120.0))
             .take_over(start(50, None), true);
         for _ in 0..7200 {
             voice.next_frame(of(&bank));
@@ -352,7 +352,7 @@ mod tests {
         let rel_lvl = stage_and_level(&voice, 4).1;
         assert!(rel_lvl > 0.1);
         voice
-            .stage(&spec(&zone, sr, 120.0))
+            .stage(&spec(&zone, 120.0))
             .take_over(start(38, None), true);
         let (st_retrig, lvl_retrig) = stage_and_level(&voice, 4);
         assert_eq!(st_retrig, AdsrStage::Attack);
@@ -369,14 +369,16 @@ mod tests {
         let zone = acid_zone();
 
         let mut v_norm = sounding(
-            &spec(&zone, sr, 120.0),
+            sr,
+            &spec(&zone, 120.0),
             VoiceStart {
                 velocity: Struck::new(0.70),
                 ..start(45, Some(4800))
             },
         );
         let mut v_acc = sounding(
-            &spec(&zone, sr, 120.0),
+            sr,
+            &spec(&zone, 120.0),
             VoiceStart {
                 velocity: Struck::new(0.98),
                 ..start(45, Some(4800))
@@ -404,7 +406,7 @@ mod tests {
         // Env driven by a 25 Hz Square LFO on TrigIn: force_release & choke latch stopped = true
         //    so LFO rising edges never retrigger Attack, while starting the voice again clears the latch.
         let env_trig_zone = clocked_env_zone();
-        let mut voice = sounding(&spec(&env_trig_zone, sr, 120.0), start(60, None));
+        let mut voice = sounding(sr, &spec(&env_trig_zone, 120.0), start(60, None));
 
         // Advance through 2 full LFO cycles (~80 ms = 1920 frames) confirming normal TrigIn bursts.
         let mut pre_peak = 0.0_f32;
@@ -450,7 +452,7 @@ mod tests {
         let sr = 24_000.0;
         let bank = SampleBank::default();
         let env_trig_zone = clocked_env_zone();
-        let mut voice = sounding(&spec(&env_trig_zone, sr, 120.0), start(60, None));
+        let mut voice = sounding(sr, &spec(&env_trig_zone, 120.0), start(60, None));
         for _ in 0..1_920 {
             voice.next_frame(of(&bank));
         }
@@ -465,7 +467,7 @@ mod tests {
         // Starting the same voice again must clear `stopped` and restore TrigIn bursts,
         // and choke() must likewise latch `stopped` and retire cleanly.
         voice
-            .stage(&spec(&env_trig_zone, sr, 120.0))
+            .stage(&spec(&env_trig_zone, 120.0))
             .start(start(60, None));
         let mut retrigger_peak = 0.0_f32;
         for _ in 0..1_200 {

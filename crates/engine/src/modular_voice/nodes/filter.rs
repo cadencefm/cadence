@@ -105,7 +105,7 @@ impl VoiceModule for FilterNode {
         self.cv_subrate_mask = control_stride_mask(ctx.sample_rate, FILTER_CV_RATE_HZ);
         self.cv_sub_counter = 0;
         self.has_cv = ctx.has_cv;
-        if !ctx.taking_over || !self.stage.runs_at(ctx.sample_rate) {
+        if !ctx.taking_over {
             // A voice that starts from nothing holds no sound, and is where it is set.
             let cutoff_hz = self.cutoff.current();
             self.stage = FilterStage::new(ctx.sample_rate, set.mode, cutoff_hz, set.resonance);
@@ -170,7 +170,6 @@ impl VoiceModule for FilterNode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::heap_probe::assert_no_heap_operations;
     use crate::modular_voice::fixture::{
         acid_zone, build_zone, cable, dft_power, held_voice_following_an_edited_zone, m, module,
         of, sounding, spec, start,
@@ -222,7 +221,7 @@ mod tests {
                 velocity: Struck::new(velocity),
                 ..start(45, Some(4800))
             };
-            let mut voice = sounding(&spec(&zone, sr, 120.0), note);
+            let mut voice = sounding(sr, &spec(&zone, 120.0), note);
             brightness(&heard(&mut voice, &bank, 480))
         };
         let (plain, accented) = (played(0.70), played(0.98));
@@ -331,7 +330,7 @@ mod tests {
         // How each mode is heard at rest: the largest step and the level of a stretch of
         // whole turns of the tone.
         let resting = FilterMode::ALL.map(|mode| {
-            let mut voice = sounding(&spec(&in_mode(mode), sr, 120.0), start(60, None));
+            let mut voice = sounding(sr, &spec(&in_mode(mode), 120.0), start(60, None));
             heard(&mut voice, &bank, 4_800);
             let sound = heard(&mut voice, &bank, 4_800);
             (largest_step(&sound), level(&sound))
@@ -347,10 +346,10 @@ mod tests {
                     if from == to {
                         continue;
                     }
-                    let mut voice = sounding(&spec(&in_mode(*from), sr, 120.0), start(60, None));
+                    let mut voice = sounding(sr, &spec(&in_mode(*from), 120.0), start(60, None));
                     let mut sound = heard(&mut voice, &bank, 4_800);
                     voice
-                        .stage(&spec(&in_mode(*to), sr, 120.0))
+                        .stage(&spec(&in_mode(*to), 120.0))
                         .take_over(start(60, None), legato);
                     sound.extend(heard(&mut voice, &bank, 7_200));
                     // A frame moves no further than the tone does in either mode, and a
@@ -401,7 +400,7 @@ mod tests {
                 ..start(60, None)
             };
             let resting = |mode| {
-                let mut voice = sounding(&spec(&zone(mode), sr, 120.0), note);
+                let mut voice = sounding(sr, &spec(&zone(mode), 120.0), note);
                 heard(&mut voice, &bank, 4_800);
                 let sound = heard(&mut voice, &bank, 4_800);
                 (largest_step(&sound), level(&sound))
@@ -413,11 +412,9 @@ mod tests {
                 (FilterMode::AcidLowPass, FilterMode::LowPass6),
             ] {
                 let ((from_step, _), (to_step, to_level)) = (resting(from), resting(to));
-                let mut voice = sounding(&spec(&zone(from), sr, 120.0), note);
+                let mut voice = sounding(sr, &spec(&zone(from), 120.0), note);
                 let mut sound = heard(&mut voice, &bank, 9_600);
-                voice
-                    .stage(&spec(&zone(to), sr, 120.0))
-                    .take_over(note, true);
+                voice.stage(&spec(&zone(to), 120.0)).take_over(note, true);
                 sound.extend(heard(&mut voice, &bank, 960));
                 let step = largest_step(&sound[9_599..]);
                 let gentle = from_step.max(to_step) + 0.03 * to_level;
@@ -430,41 +427,11 @@ mod tests {
     }
 
     #[test]
-    fn a_voice_taken_over_at_another_rate_filters_as_one_started_at_that_rate_does() {
-        let bank = SampleBank::default();
-        // A 6 kHz tone through a low-pass two octaves below it.
-        let filter = FilterModule {
-            mode: FilterMode::LowPass,
-            cutoff_hz: 1_500.0,
-            resonance: 0.0,
-            ..FilterModule::default()
-        };
-        let zone = tone_through(6_000.0, 0.5, filter, vec![], vec![]);
-        let power = |voice: &mut ModularVoice| {
-            let sound = heard(voice, &bank, 19_200);
-            level(&sound[9_600..])
-        };
-        let mut started = sounding(&spec(&zone, 96_000.0, 120.0), start(60, None));
-        let mut taken = sounding(&spec(&zone, 48_000.0, 120.0), start(60, None));
-        heard(&mut taken, &bank, 64);
-        taken
-            .stage(&spec(&zone, 96_000.0, 120.0))
-            .take_over(start(62, None), true);
-        // A filter left tuned for the other rate would sit an octave off, and pass the
-        // tone some ten decibels louder.
-        let change_db = 20.0 * (power(&mut taken) / power(&mut started)).log10();
-        assert!(
-            change_db.abs() < 0.1,
-            "the tone came out {change_db} dB apart"
-        );
-    }
-
-    #[test]
     fn a_filter_mixes_and_drives_what_it_is_given_as_far_as_it_is_set_to() {
         let sr = 48_000.0;
         let bank = SampleBank::default();
         let played = |zone: &Zone| {
-            let mut voice = sounding(&spec(zone, sr, 120.0), start(60, None));
+            let mut voice = sounding(sr, &spec(zone, 120.0), start(60, None));
             heard(&mut voice, &bank, 9_600).split_off(4_800)
         };
         // A 2 kHz tone through a low-pass three octaves below it, mixed in not at all,
@@ -536,7 +503,8 @@ mod tests {
         let slow = |filter| tone_through(20.0, 0.5, filter, vec![], vec![]);
         let at_height = {
             let mut voice = sounding(
-                &spec(&slow(FilterModule::default()), sr, 120.0),
+                sr,
+                &spec(&slow(FilterModule::default()), 120.0),
                 start(60, None),
             );
             let sound = heard(&mut voice, &bank, 7_200);
@@ -574,14 +542,14 @@ mod tests {
                 FilterModule { drive: 1.0, ..open },
             ),
         ] {
-            let mut voice = sounding(&spec(&slow(from), sr, 120.0), start(60, None));
+            let mut voice = sounding(sr, &spec(&slow(from), 120.0), start(60, None));
             let mut sound = heard(&mut voice, &bank, at_height);
             voice.dial(m(2), param, param.spec().normalize(to));
             sound.extend(heard(&mut voice, &bank, 19_200 - at_height));
             let step = largest_step(&sound[at_height - 1..]);
             assert!(step < 0.01, "{param:?}: a step of {step}");
             // It arrives: it is heard as a voice set there from the start.
-            let mut set = sounding(&spec(&slow(there), sr, 120.0), start(60, None));
+            let mut set = sounding(sr, &spec(&slow(there), 120.0), start(60, None));
             let arrived = heard(&mut set, &bank, 19_200);
             for n in 14_400..19_200 {
                 assert!(
@@ -621,7 +589,7 @@ mod tests {
             ..start(60, None)
         };
         let played = |zone: &Zone| {
-            let mut voice = sounding(&spec(zone, sr, 120.0), note);
+            let mut voice = sounding(sr, &spec(zone, 120.0), note);
             heard(&mut voice, &bank, 9_600).split_off(4_800)
         };
         // Accented, it is heard as the filter set where the accent takes it.
@@ -664,7 +632,7 @@ mod tests {
                     cable(4, 5, 2, InPort::Cv, 6.0),
                 ],
             );
-            let mut voice = sounding(&spec(&zone, sr, 120.0), start(84, None));
+            let mut voice = sounding(sr, &spec(&zone, 120.0), start(84, None));
             level(&heard(&mut voice, &bank, 38_400)[19_200..])
         };
         // From the bottom of its range it reaches the top, as it does from the top.
@@ -867,23 +835,6 @@ mod tests {
     }
 
     #[test]
-    fn a_filter_taken_over_at_another_rate_follows_its_cable_at_that_rate_without_the_heap() {
-        let cv = |n: usize| n.saturating_sub(40) as f64 * 1e-3;
-        let mut node = FilterNode::new(low_pass(), 48_000.0);
-        strike(&mut node, 48_000.0, false);
-        through_the_node(&mut node, 48_000.0, &cv, 16, LEFT, 500);
-        for (sr, every) in [(96_000.0, 8), (192_000.0, 16), (44_100.0, 4)] {
-            let mut heard = vec![0.0; 2_000];
-            assert_no_heap_operations(|| {
-                strike(&mut node, sr, true);
-                play_into(&mut node, sr, &cv, every * 4, LEFT, &mut heard);
-            });
-            let tuned = move |n: usize| n.is_multiple_of(every);
-            assert!(heard == by_hand(sr, &cv, &tuned, LEFT, 2_000), "at {sr}");
-        }
-    }
-
-    #[test]
     fn a_cable_into_the_cutoff_moves_the_filter_from_the_first_frame_of_any_note() {
         let sr = 48_000.0;
         let bank = SampleBank::default();
@@ -919,8 +870,8 @@ mod tests {
         let first = |voice: &mut ModularVoice| heard(voice, &bank, 64);
         let alike = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
         // From rest.
-        let mut cabled = sounding(&spec(&moved, sr, 120.0), start(60, None));
-        let mut uncabled = sounding(&spec(&set, sr, 120.0), start(60, None));
+        let mut cabled = sounding(sr, &spec(&moved, 120.0), start(60, None));
+        let mut uncabled = sounding(sr, &spec(&set, 120.0), start(60, None));
         assert!(
             alike(&first(&mut cabled), &first(&mut uncabled)),
             "from rest"
@@ -929,15 +880,15 @@ mod tests {
         let under = zone(300.0, 0.0);
         for voice in [&mut cabled, &mut uncabled] {
             voice
-                .stage(&spec(&under, sr, 120.0))
+                .stage(&spec(&under, 120.0))
                 .take_over(start(60, None), false);
             heard(voice, &bank, 37);
         }
         cabled
-            .stage(&spec(&moved, sr, 120.0))
+            .stage(&spec(&moved, 120.0))
             .take_over(start(60, None), false);
         uncabled
-            .stage(&spec(&set, sr, 120.0))
+            .stage(&spec(&set, 120.0))
             .take_over(start(60, None), false);
         assert!(
             alike(&first(&mut cabled), &first(&mut uncabled)),

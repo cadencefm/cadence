@@ -125,7 +125,7 @@ mod tests {
                 cable(3, 3, 4, InPort::In, 1.0),
             ],
         );
-        let mut v_rm = sounding(&spec(&rm_zone, sr, 120.0), start(60, None));
+        let mut v_rm = sounding(sr, &spec(&rm_zone, 120.0), start(60, None));
         let mut rm_samples = Vec::with_capacity(9600);
         for i in 0..14_400 {
             let f = v_rm.next_frame(of(&bank));

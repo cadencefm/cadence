@@ -217,7 +217,6 @@ impl Player {
         let now = Now {
             score,
             samples,
-            sample_rate: self.sample_rate,
             bpm: self.bpm,
             frames: self.frames,
         };
@@ -239,7 +238,6 @@ impl Player {
         let now = Now {
             score,
             samples,
-            sample_rate: self.sample_rate,
             bpm: self.bpm,
             frames: self.frames,
         };
@@ -294,7 +292,7 @@ fn strike(voices: &mut Pool, mixing: &mut Mixing, now: &Now<'_>, played: &Played
     voices.play(now, played);
     let held = played.tones.iter().map(|tone| tone.gate.as_f32());
     let steps = f64::from(held.fold(0.0, f32::max));
-    let frames = (steps * now.bpm.step_seconds() * now.sample_rate).round();
+    let frames = (steps * now.bpm.step_seconds() * voices.rate()).round();
     let frames = frames.clamp(1.0, f64::from(u32::MAX)) as u32;
     mixing.struck(played.rack, played.lane, frames);
 }

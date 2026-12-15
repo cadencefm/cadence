@@ -51,7 +51,6 @@ impl VoiceModule for LoFiNode {
         }
 
         if ctx.taking_over {
-            self.proc.set_sample_rate(ctx.sample_rate);
             self.rate.set_target(f64::from(lofi.rate_hz));
             if !ctx.carrying_on {
                 self.rate.snap_to_target();
@@ -138,7 +137,7 @@ mod tests {
                 cable(2, 2, 3, InPort::In, 1.0),
             ],
         );
-        let mut vl = sounding(&spec(&lofi_zone, sr, 120.0), start(60, None));
+        let mut vl = sounding(sr, &spec(&lofi_zone, 120.0), start(60, None));
         let mut dry_zone = lofi_zone.clone();
         adjust(&mut dry_zone, 2, |kind| {
             if let ModuleKind::LoFi(lf) = kind {
@@ -146,7 +145,7 @@ mod tests {
             }
         });
 
-        let mut vdry = sounding(&spec(&dry_zone, sr, 120.0), start(60, None));
+        let mut vdry = sounding(sr, &spec(&dry_zone, 120.0), start(60, None));
         let mut diff_energy = 0.0;
         let mut lofi_buf = Vec::with_capacity(4800);
         let mut dry_buf = Vec::with_capacity(4800);
@@ -219,10 +218,10 @@ mod tests {
         let z_47999 = make_lofi(47_999.0, 1.0);
         let z_48000 = make_lofi(48_000.0, 1.0);
         let z_dry = make_lofi(48_000.0, 0.0);
-        let mut v_98 = sounding(&spec(&z_47998, sr, 120.0), start(60, None));
-        let mut v_99 = sounding(&spec(&z_47999, sr, 120.0), start(60, None));
-        let mut v_48 = sounding(&spec(&z_48000, sr, 120.0), start(60, None));
-        let mut v_dry = sounding(&spec(&z_dry, sr, 120.0), start(60, None));
+        let mut v_98 = sounding(sr, &spec(&z_47998, 120.0), start(60, None));
+        let mut v_99 = sounding(sr, &spec(&z_47999, 120.0), start(60, None));
+        let mut v_48 = sounding(sr, &spec(&z_48000, 120.0), start(60, None));
+        let mut v_dry = sounding(sr, &spec(&z_dry, 120.0), start(60, None));
         let mut edge_diff = 0.0_f64;
         let mut top_diff = 0.0_f64;
         for _ in 0..64 {
@@ -293,7 +292,7 @@ mod tests {
                 cable(4, 4, 5, InPort::In, 1.0),
             ],
         );
-        let mut v_tail = sounding(&spec(&z_tail, 48_000.0, 120.0), start(60, Some(240)));
+        let mut v_tail = sounding(48_000.0, &spec(&z_tail, 120.0), start(60, Some(240)));
         let mut elapsed = 0usize;
         while v_tail.is_active() && elapsed < 24_000 {
             let _ = v_tail.next_frame(of(&bank));

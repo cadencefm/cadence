@@ -73,7 +73,7 @@ impl VoiceModule for DriveNode {
         if !ctx.carrying_on {
             self.reached = Amounts::of(&set);
         }
-        if !ctx.taking_over || !self.stage.runs_at(ctx.sample_rate) {
+        if !ctx.taking_over {
             // A voice that starts from nothing holds no sound, and is where it is set.
             self.stage = DriveStage::new(ctx.sample_rate, set.mode, set.tone_hz, set.block_dc);
             return;
@@ -171,7 +171,7 @@ mod tests {
                     change(drive);
                 }
             });
-            let mut voice = sounding(&spec(&zone, sr, 120.0), start(60, None));
+            let mut voice = sounding(sr, &spec(&zone, 120.0), start(60, None));
             // Two hundred and forty frames are one turn of the tone, so what is kept is
             // twenty whole turns of it.
             let mut kept = Vec::with_capacity(4_800);
@@ -268,7 +268,7 @@ mod tests {
         };
         // The level of what is heard once the envelope holds, in decibels.
         let level = |drive, patched| {
-            let mut voice = sounding(&spec(&zone(drive, patched), sr, 120.0), start(60, None));
+            let mut voice = sounding(sr, &spec(&zone(drive, patched), 120.0), start(60, None));
             let mut sum = 0.0;
             for i in 0..9_600 {
                 let frame = voice.next_frame(of(&bank));
@@ -337,7 +337,7 @@ mod tests {
         };
         // The level of what is heard, in decibels.
         let level = |output_db| {
-            let mut voice = sounding(&spec(&zone(output_db), sr, 120.0), start(60, None));
+            let mut voice = sounding(sr, &spec(&zone(output_db), 120.0), start(60, None));
             let mut sum = 0.0;
             for i in 0..9_600 {
                 let frame = voice.next_frame(of(&bank));
@@ -403,7 +403,7 @@ mod tests {
             vec![cable(1, 1, 3, InPort::In, 1.0)],
         );
         let power = |zone| {
-            let mut voice = sounding(&spec(zone, sr, 120.0), start(60, None));
+            let mut voice = sounding(sr, &spec(zone, 120.0), start(60, None));
             let mut sum = 0.0;
             for i in 0..9_600 {
                 let frame = voice.next_frame(of(&bank));
@@ -471,7 +471,7 @@ mod tests {
         // are furthest apart.
         let until = 5_400;
         let run = |zone: &_, frames| {
-            let mut voice = sounding(&spec(zone, sr, 120.0), start(60, None));
+            let mut voice = sounding(sr, &spec(zone, 120.0), start(60, None));
             let mut last = 0.0;
             for _ in 0..frames {
                 last = voice.next_frame(of(&bank))[0];
@@ -483,7 +483,7 @@ mod tests {
         let taken = |from: &_, to: &_, legato| {
             let (mut voice, mut last) = run(from, until);
             voice
-                .stage(&spec(to, sr, 120.0))
+                .stage(&spec(to, 120.0))
                 .take_over(start(60, None), legato);
             let mut largest = 0.0_f32;
             for _ in 0..2_400 {
@@ -512,66 +512,6 @@ mod tests {
                 "legato {legato}: {last} {all_along}"
             );
         }
-    }
-
-    #[test]
-    fn a_voice_taken_over_at_another_rate_cuts_its_tone_where_one_started_at_that_rate_does() {
-        let bank = SampleBank::default();
-        // A 6 kHz tone through a drive that only cuts it, two octaves above its tone.
-        let zone = build_zone(
-            vec![
-                module(
-                    1,
-                    "VCO",
-                    ModuleKind::Vco(VcoModule {
-                        waveform: Waveform::Sine,
-                        pitch_tracking: PitchTracking::Fixed,
-                        fixed_hz: 6_000.0,
-                        level: 0.5,
-                        ..VcoModule::default()
-                    }),
-                ),
-                module(
-                    2,
-                    "Drive",
-                    ModuleKind::Drive(DriveModule {
-                        drive: 0.0,
-                        tone_hz: 1_500.0,
-                        ..DriveModule::default()
-                    }),
-                ),
-                module(3, "Out", ModuleKind::Out(OutModule::default())),
-            ],
-            vec![
-                cable(1, 1, 2, InPort::In, 1.0),
-                cable(2, 2, 3, InPort::In, 1.0),
-            ],
-        );
-        let power = |voice: &mut crate::modular_voice::ModularVoice| {
-            let mut sum = 0.0;
-            for i in 0..19_200 {
-                let frame = voice.next_frame(of(&bank));
-                if i >= 9_600 {
-                    sum += f64::from(frame[0]) * f64::from(frame[0]);
-                }
-            }
-            sum
-        };
-        let mut started = sounding(&spec(&zone, 96_000.0, 120.0), start(60, None));
-        let mut taken = sounding(&spec(&zone, 48_000.0, 120.0), start(60, None));
-        for _ in 0..64 {
-            let _ = taken.next_frame(of(&bank));
-        }
-        taken
-            .stage(&spec(&zone, 96_000.0, 120.0))
-            .take_over(start(62, None), true);
-        // A low-pass left tuned for the other rate would sit an octave off, and pass
-        // the tone some five decibels louder.
-        let change_db = lin_to_db(power(&mut taken) / power(&mut started)) / 2.0;
-        assert!(
-            change_db.abs() < 0.1,
-            "the tone came out {change_db} dB apart"
-        );
     }
 
     #[test]
@@ -626,8 +566,8 @@ mod tests {
         );
 
         for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
-            let mut v_dry = sounding(&spec(&dry_zone, sr, 120.0), start(119, None));
-            let mut v_par = sounding(&spec(&par_zone, sr, 120.0), start(119, None));
+            let mut v_dry = sounding(sr, &spec(&dry_zone, 120.0), start(119, None));
+            let mut v_par = sounding(sr, &spec(&par_zone, 120.0), start(119, None));
             let warmup = (sr * 0.02) as usize;
             let measure = (sr * 0.02) as usize;
             let mut dry_sq = 0.0_f64;

@@ -96,11 +96,6 @@ impl VoiceModule for ResonatorNode {
         if ctx.taking_over {
             let bidx = usize::from(self.bank_idx);
             state.next_res_bank = state.next_res_bank.max(bidx + 1);
-            if let Some(bank) = state.resonator_banks.get_mut(bidx) {
-                if bank.set_sample_rate(ctx.sample_rate) {
-                    self.applied = None;
-                }
-            }
             self.has_cv = ctx.has_cv;
             self.fixed_hz.set_target(f64::from(res.fixed_hz));
             self.decay.set_target(f64::from(res.decay_ms));
@@ -309,7 +304,7 @@ mod tests {
                 cable(4, 4, 5, InPort::In, 1.0),
             ],
         );
-        let mut vs = sounding(&spec(&string_zone, sr, 120.0), start(69, Some(2000)));
+        let mut vs = sounding(sr, &spec(&string_zone, 120.0), start(69, Some(2000)));
 
         // Measure 440 Hz vs off-harmonic 330 Hz after stick burst has decayed (40..120 ms).
         let mut mag_440 = (0.0_f64, 0.0_f64);
@@ -417,7 +412,7 @@ mod tests {
             gp.cables().iter().any(|c| c.feedback),
             "expected z-1 feedback edge"
         );
-        let mut vp = sounding(&spec(&plate_zone, sr, 120.0), start(44, None));
+        let mut vp = sounding(sr, &spec(&plate_zone, 120.0), start(44, None));
         let mut peak = 0.0_f32;
         assert_no_heap_operations(|| {
             for _ in 0..48_000 {
@@ -483,7 +478,7 @@ mod tests {
             let expected_ceiling = (sr * NYQUIST_SAFE_RATIO).min(f64::from(RESONATOR_MAX_HZ));
 
             // Chromatic MIDI 127 (~12.54 kHz) + sweeping +0..+48 st PitchCv stays pinned at ceiling.
-            let vc = sounding(&spec(&chrom_zone, sr, 120.0), start(127, None));
+            let vc = sounding(sr, &spec(&chrom_zone, 120.0), start(127, None));
             let (f0_hz, times_set) = pinned(vc, res_slot_c);
             assert!(
                 (f0_hz - expected_ceiling).abs() < 1e-6,
@@ -495,7 +490,7 @@ mod tests {
             );
 
             // Fixed 12 kHz + sweeping +0..+48 st PitchCv stays pinned at ceiling.
-            let vf = sounding(&spec(&fixed_zone, sr, 120.0), start(60, None));
+            let vf = sounding(sr, &spec(&fixed_zone, 120.0), start(60, None));
             let (f0_hz, times_set) = pinned(vf, res_slot_f);
             assert!(
                 (f0_hz - expected_ceiling).abs() < 1e-6,

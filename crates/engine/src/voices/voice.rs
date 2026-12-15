@@ -78,7 +78,6 @@ pub(super) struct Strike<'a> {
     pub(super) given: Given,
     pub(super) key: Option<MidiNote>,
     pub(super) start: VoiceStart,
-    pub(super) sample_rate: f64,
     pub(super) bpm: Bpm,
     /// With `Some`, the note takes over from the one the voice is sounding, as a
     /// zone played one note at a time does, and with `Some(true)` its envelopes carry
@@ -145,6 +144,7 @@ pub(super) struct Voice {
 }
 
 impl Voice {
+    /// A silent voice that runs at `sample_rate`, and at nothing else.
     pub(super) fn idle(sample_rate: f64) -> Self {
         Self {
             kernel: ModularVoice::idle(sample_rate),
@@ -248,14 +248,12 @@ impl Voice {
             given,
             key,
             start,
-            sample_rate,
             bpm,
             take_over,
         } = *strike;
         let mut staged = self.kernel.stage(&ZoneTriggerSpec {
             zone,
             samples,
-            sample_rate,
             bpm,
             playing: given.playing(),
             common: given.common(),
@@ -346,7 +344,7 @@ impl Voice {
             Some(_) => self.shaping.aim(&given),
             None => {
                 self.last_output = [0.0; 2];
-                self.shaping.snap(&given, sample_rate);
+                self.shaping.snap(&given);
             }
         }
     }

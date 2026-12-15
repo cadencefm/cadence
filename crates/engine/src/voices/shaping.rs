@@ -99,9 +99,8 @@ impl Shaping {
 
     /// Puts everything at once where a note has it, for a voice that starts from
     /// rest.
-    pub(super) fn snap(&mut self, given: &Given, sample_rate: f64) {
-        let sr = sanitize_sample_rate(sample_rate);
-        self.sample_rate = sr;
+    pub(super) fn snap(&mut self, given: &Given) {
+        let sr = self.sample_rate;
         let (lowest, highest) = cutoff_span();
         let common = given.common();
         let pan = f64::from(common.pan());
@@ -111,11 +110,9 @@ impl Shaping {
         self.pan = Smoother::new(pan, GLIDE_MS, sr);
         self.balance = (pan.to_bits(), Self::balance(pan));
         self.cutoff = LogSmoother::new_clamped(cutoff, lowest, highest);
-        self.cutoff_coeff = one_pole_coeff_ms(GLIDE_MS, sr);
         self.resonance = Smoother::new(f64::from(resonance), GLIDE_MS, sr);
         self.filter = FilterStage::new(sr, MODE, self.cutoff.current(), resonance);
         self.stride = 0;
-        self.stride_mask = control_stride_mask(sr, FILTER_CONTROL_RATE_HZ);
     }
 
     /// Sends everything towards where a note now has it, for a voice that is
@@ -263,7 +260,7 @@ mod tests {
 
     fn snapped(set: &[(RackParam, f32)]) -> Shaping {
         let mut shaping = Shaping::new(RATE);
-        shaping.snap(&given(set), RATE);
+        shaping.snap(&given(set));
         shaping
     }
 
@@ -312,7 +309,7 @@ mod tests {
                 .collect();
             let through = |set: &[(RackParam, f32)]| {
                 let mut shaping = Shaping::new(rate);
-                shaping.snap(&given(set), rate);
+                shaping.snap(&given(set));
                 let mut out = Vec::new();
                 for block in sine.chunks(64) {
                     out.extend(shaped(&mut shaping, block, false).0);
@@ -354,7 +351,7 @@ mod tests {
         common.set_param(RackParam::Gain, -6.0).unwrap();
         common.set_param(RackParam::Pan, 0.5).unwrap();
         let mut shaping = Shaping::new(RATE);
-        shaping.snap(&Given::written(common, &zone), RATE);
+        shaping.snap(&Given::written(common, &zone));
 
         let (out, _) = shaped(&mut shaping, &raw, false);
         let level = f64::from(db_to_lin(-12.0_f32));
@@ -454,9 +451,9 @@ mod tests {
         assert_no_heap_operations(|| {
             for round in 0..40 {
                 match round % 10 {
-                    0 => shaping.snap(&rest, RATE),
+                    0 => shaping.snap(&rest),
                     3 => shaping.aim(&closed),
-                    6 => shaping.snap(&closed, RATE),
+                    6 => shaping.snap(&closed),
                     8 => shaping.aim(&rest),
                     _ => {}
                 }

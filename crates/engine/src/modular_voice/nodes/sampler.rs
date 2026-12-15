@@ -54,7 +54,7 @@ pub(in crate::modular_voice) struct SamplerNode {
     has_trig_in: bool,
     source: Source,
     last_step_ratio: f64,
-    cached_ratio_key: (u64, u32, u64),
+    cached_ratio_key: (u64, u32),
 }
 
 impl SamplerNode {
@@ -72,7 +72,7 @@ impl SamplerNode {
             has_trig_in: false,
             source,
             last_step_ratio: 1.0,
-            cached_ratio_key: (u64::MAX, u32::MAX, u64::MAX),
+            cached_ratio_key: (u64::MAX, u32::MAX),
         }
     }
 
@@ -138,7 +138,6 @@ impl VoiceModule for SamplerNode {
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         self.stopped = false;
         let smp = self.target;
-        self.let_go = HoldDecayEnv::new(ctx.sample_rate, 0.0, FAST_RELEASE_MS as f32);
         self.release = Closing::OPEN;
         if ctx.carrying_on {
             self.current.root_midi = smp.root_midi;
@@ -157,7 +156,7 @@ impl VoiceModule for SamplerNode {
             self.prev_trig = 0.0;
             self.has_trig_in = ctx.has_trig_in;
             self.last_step_ratio = 1.0;
-            self.cached_ratio_key = (u64::MAX, u32::MAX, u64::MAX);
+            self.cached_ratio_key = (u64::MAX, u32::MAX);
         }
     }
 
@@ -211,7 +210,7 @@ impl VoiceModule for SamplerNode {
             + f64::from(smp.fine_cents) * 0.01
             + inputs.pitch_cv)
             .clamp(-96.0, 96.0);
-        let ratio_key = (semis.to_bits(), sample.sample_rate(), sr.to_bits());
+        let ratio_key = (semis.to_bits(), sample.sample_rate());
         if ratio_key != self.cached_ratio_key {
             self.cached_ratio_key = ratio_key;
             self.last_step_ratio =
@@ -314,9 +313,10 @@ mod tests {
             ],
         );
         let mut voice = sounding(
+            sr,
             &ZoneTriggerSpec {
                 samples: in_rack(rack),
-                ..spec(&pitched_zone, sr, 120.0)
+                ..spec(&pitched_zone, 120.0)
             },
             start(60, None),
         );
@@ -385,9 +385,10 @@ mod tests {
             ],
         );
         let mut vt = sounding(
+            sr,
             &ZoneTriggerSpec {
                 samples: in_rack(rack),
-                ..spec(&trig_zone, sr, 120.0)
+                ..spec(&trig_zone, 120.0)
             },
             start(60, None),
         );
@@ -441,7 +442,7 @@ mod tests {
         let sample_key = sample_key(1, 1, 1);
         let bank = SampleBank::from([(sample_key, sample)]);
 
-        let mut voice = sounding(&spec(&zone, engine_sr, 120.0), start(72, Some(2400)));
+        let mut voice = sounding(engine_sr, &spec(&zone, 120.0), start(72, Some(2400)));
         let mut first_buf = Vec::with_capacity(2048);
         for _ in 0..2048 {
             first_buf.push(f64::from(voice.next_frame(of(&bank))[0]));
@@ -457,7 +458,7 @@ mod tests {
 
         // A take-over without legato at the same MIDI note & sample rate must NOT fall back to ratio 1.0.
         voice
-            .stage(&spec(&zone, engine_sr, 120.0))
+            .stage(&spec(&zone, 120.0))
             .take_over(start(72, Some(2400)), false);
         let mut second_buf = Vec::with_capacity(2048);
         for _ in 0..2048 {
@@ -511,7 +512,7 @@ mod tests {
                 cable(2, 1, 3, InPort::In, 1.0),
             ],
         );
-        let mut sv = sounding(&spec(&smp_trig_zone, sr, 120.0), start(60, None));
+        let mut sv = sounding(sr, &spec(&smp_trig_zone, 120.0), start(60, None));
         for _ in 0..600 {
             let _ = sv.next_frame(of(&smp_bank));
         }

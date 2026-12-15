@@ -166,7 +166,6 @@ pub(crate) fn now<'a>(score: &'a Score, samples: &'a SampleBank) -> Now<'a> {
     Now {
         score,
         samples,
-        sample_rate: RATE,
         bpm: BPM,
         frames: 0,
     }

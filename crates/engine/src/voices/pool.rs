@@ -11,7 +11,7 @@ use cadence_dsp::fade::{FAST_RELEASE_MS, TAIL_SILENCE_FLOOR};
 use cadence_dsp::float::Float;
 use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::noise::{mix_seed, SECONDARY_WEYL_SALT_32};
-use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
+use cadence_dsp::rate::{sanitize_sample_rate, AUDIO_SUB_BLOCK_FRAMES};
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{LaneId, RackId, ZoneId};
 use cadence_notation::note::MidiNote;
@@ -53,7 +53,6 @@ fn audition_seconds(zone: &Zone) -> f64 {
 pub struct Now<'a> {
     pub score: &'a Score,
     pub samples: &'a SampleBank,
-    pub sample_rate: f64,
     pub bpm: Bpm,
     /// How many frames have been rendered since the engine started, which is where
     /// whatever runs free of the notes is in its cycle.
@@ -63,10 +62,6 @@ pub struct Now<'a> {
 impl Now<'_> {
     fn sound(&self) -> &Sound {
         self.score.sound()
-    }
-
-    fn clock_seconds(&self) -> f64 {
-        self.frames as f64 / self.sample_rate
     }
 }
 
@@ -325,6 +320,8 @@ struct MonoPitch {
 ///
 /// Made once, with everything on the heap; nothing it does afterwards allocates.
 pub struct Pool {
+    /// The rate every voice runs at, in hertz.
+    rate: f64,
     voices: Box<[Voice]>,
     /// Which voices are sounding, in no order.
     sounding: Box<[u16]>,
@@ -345,20 +342,33 @@ pub struct Pool {
 }
 
 impl Pool {
+    /// Voices that run at `sample_rate`, and at nothing else.
     pub fn new(sample_rate: f64) -> Self {
+        let rate = sanitize_sample_rate(sample_rate);
         Self {
-            voices: (0..VOICES).map(|_| Voice::idle(sample_rate)).collect(),
+            rate,
+            voices: (0..VOICES).map(|_| Voice::idle(rate)).collect(),
             sounding: vec![0; VOICES].into_boxed_slice(),
             sounding_count: 0,
             cursor: 0,
             fades: [None; MAX_RACKS],
             previewed: Fade::default(),
-            fade: HoldDecayEnv::new(sample_rate, 0.0, FAST_RELEASE_MS as f32),
+            fade: HoldDecayEnv::new(rate, 0.0, FAST_RELEASE_MS as f32),
             keys: vec![KeysDown::NONE; MAX_INSTRUMENTS].into_boxed_slice(),
             mono: vec![None; MONO_MEMORY].into_boxed_slice(),
             mono_cursor: 0,
             rewritten: true,
         }
+    }
+
+    /// The rate every voice runs at, in hertz.
+    pub fn rate(&self) -> f64 {
+        self.rate
+    }
+
+    /// Where whatever runs free of the notes is in its cycle, in seconds.
+    fn clock_seconds(&self, now: &Now<'_>) -> f64 {
+        now.frames as f64 / self.rate
     }
 
     /// The voices that are sounding, each by its place in the pool.
@@ -665,11 +675,10 @@ impl Pool {
             given,
         } = *layer;
         let sound = now.sound();
-        let sample_rate = now.sample_rate;
         let gate_frames = match note.hold {
             Hold::Key(_) => None,
             Hold::For(seconds) => {
-                let frames = (seconds.max(0.001) * sample_rate).round();
+                let frames = (seconds.max(0.001) * self.rate).round();
                 Some(frames.clamp(1.0, f64::from(u32::MAX)) as u32)
             }
         };
@@ -681,7 +690,7 @@ impl Pool {
             velocity: note.velocity,
             gate_frames,
             seed: note.seed,
-            clock_seconds: now.clock_seconds(),
+            clock_seconds: self.clock_seconds(now),
             glide_from_pitch: glides.then(|| self.mono_pitch(seat)).flatten(),
         };
         let taken_over = mono.then(|| self.mono_voice(seat, voices.legato)).flatten();
@@ -700,7 +709,6 @@ impl Pool {
             given,
             key: note.hold.key(),
             start,
-            sample_rate,
             bpm: now.bpm,
             take_over,
         };
@@ -953,7 +961,6 @@ impl Pool {
             given: Given::written(common, zone),
             key: None,
             start,
-            sample_rate: now.sample_rate,
             bpm: now.bpm,
             take_over: None,
         };
@@ -977,7 +984,7 @@ impl Pool {
             velocity: Struck::new(velocity),
             gate_frames: None,
             seed,
-            clock_seconds: now.clock_seconds(),
+            clock_seconds: self.clock_seconds(now),
             glide_from_pitch: None,
         };
         self.preview(now, zone, Common::default(), start);
@@ -1004,7 +1011,7 @@ impl Pool {
             let Some((_, zone)) = instrument.zones().get(index) else {
                 continue;
             };
-            let seconds = audition_seconds(zone) * now.sample_rate;
+            let seconds = audition_seconds(zone) * self.rate;
             let gate_frames = seconds.round().clamp(1.0, f64::from(u32::MAX)) as u32;
             let root = MidiNote::nearest(i32::from(zone.playing().root_midi()));
             let start = VoiceStart {
@@ -1012,7 +1019,7 @@ impl Pool {
                 velocity,
                 gate_frames: Some(gate_frames),
                 seed: mix_seed(seed, layer as u32),
-                clock_seconds: now.clock_seconds(),
+                clock_seconds: self.clock_seconds(now),
                 glide_from_pitch: None,
             };
             self.preview(now, zone, instrument.common(), start);

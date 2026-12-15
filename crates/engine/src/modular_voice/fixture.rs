@@ -12,10 +12,10 @@ use cadence_id::{id, CableId, ModuleId, RackId, ZoneId};
 use cadence_notation::note::MidiNote;
 use cadence_playback::samples::SampleBank;
 use cadence_sound::instrument::{
-    cable_amount_spec, Cable, Common, DriveModule, EnvModule, FilterModule, Graph, InPort,
-    Instrument, LfoModule, LfoShape, Module, ModuleKind, ModuleKindTag, ModuleParam, NoiseModule,
-    OutModule, PartName, Playing, RackParam, SamplerModule, SamplerParams, VcaModule, VcoModule,
-    VoiceMode, Zone, ZoneParam,
+    cable_amount_spec, Cable, Common, EnvModule, FilterModule, Graph, InPort, Instrument,
+    LfoModule, LfoShape, Module, ModuleKind, ModuleKindTag, ModuleParam, NoiseModule, OutModule,
+    PartName, Playing, RackParam, SamplerModule, SamplerParams, VcaModule, VcoModule, VoiceMode,
+    Zone, ZoneParam,
 };
 use cadence_sound::sample::{ModuleSampleKey, SampleData, SampleMetadata};
 use std::f64::consts::TAU;
@@ -122,14 +122,13 @@ pub(super) fn sample_key(rack: u64, zone: u16, module: u16) -> ModuleSampleKey {
 
 /// A zone as a note plays it, with nothing moved or held: its samples are those of the
 /// first zone of rack 1.
-pub(super) fn spec(zone: &Zone, sample_rate: f64, bpm: f64) -> ZoneTriggerSpec<'_> {
+pub(super) fn spec(zone: &Zone, bpm: f64) -> ZoneTriggerSpec<'_> {
     ZoneTriggerSpec {
         zone,
         samples: SampleSource::Rack {
             rack: RACK,
             zone: ZONE,
         },
-        sample_rate,
         bpm: Bpm::clamped(bpm),
         playing: zone.playing(),
         common: Common::default(),
@@ -151,9 +150,13 @@ pub(super) fn panned(zone: &Zone, pan: f32) -> Playing {
     playing
 }
 
-/// A voice made for this note and started on it from rest.
-pub(super) fn sounding(spec: &ZoneTriggerSpec<'_>, start: VoiceStart) -> Box<ModularVoice> {
-    let mut voice = ModularVoice::idle(spec.sample_rate);
+/// A voice made at `sample_rate` and started on this note from rest.
+pub(super) fn sounding(
+    sample_rate: f64,
+    spec: &ZoneTriggerSpec<'_>,
+    start: VoiceStart,
+) -> Box<ModularVoice> {
+    let mut voice = ModularVoice::idle(sample_rate);
     voice.stage(spec).start(start);
     voice
 }
@@ -269,38 +272,6 @@ pub(super) fn body_and_noise_zone() -> Zone {
     )
 }
 
-/// Band-limited noise through a drive with a 3 kHz tone filter.
-pub(super) fn noise_through_a_drive() -> Zone {
-    build_zone(
-        vec![
-            module(
-                1,
-                "Noise",
-                ModuleKind::Noise(NoiseModule {
-                    highpass_hz: 1_500.0,
-                    lowpass_hz: 4_000.0,
-                    ..NoiseModule::default()
-                }),
-            ),
-            module(
-                2,
-                "Drive",
-                ModuleKind::Drive(DriveModule {
-                    drive: 0.4,
-                    tone_hz: 3_000.0,
-                    mix: 1.0,
-                    ..DriveModule::default()
-                }),
-            ),
-            module(3, "Out", ModuleKind::Out(OutModule::default())),
-        ],
-        vec![
-            cable(1, 1, 2, InPort::In, 1.0),
-            cable(2, 2, 3, InPort::In, 1.0),
-        ],
-    )
-}
-
 /// A VCO through a lowpass whose cutoff an LFO sweeps.
 pub(super) fn lfo_swept_filter_zone() -> Zone {
     build_zone(
@@ -348,7 +319,7 @@ pub(super) fn held_voice_following_an_edited_zone() -> Box<ModularVoice> {
     let mut zone = default_synth_zone();
 
     let mut voice = ModularVoice::idle(sr);
-    let mut staged = voice.stage(&spec(&zone, sr, 120.0));
+    let mut staged = voice.stage(&spec(&zone, 120.0));
     let cutoff = ModuleParam::Cutoff.spec().normalize(7_000.0);
     staged.dial(m(2), ModuleParam::Cutoff, cutoff, true);
     let two_octaves = cable_amount_spec(ModuleKindTag::Filter, InPort::Cv).normalize(2.0);
@@ -401,7 +372,7 @@ pub(super) fn gliding_mono_note() -> (Zone, Zone, Box<ModularVoice>) {
         }
     });
 
-    let mut voice = sounding(&spec(&zone, sr, 120.0), start(38, None));
+    let mut voice = sounding(sr, &spec(&zone, 120.0), start(38, None));
     // Run 1200 frames = 25 ms = 25% of 100 ms attack.
     for _ in 0..1200 {
         voice.next_frame(of(&bank));

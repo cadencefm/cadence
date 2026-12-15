@@ -72,7 +72,6 @@ pub struct ZoneTriggerSpec<'a> {
     /// The zone as it is written, which carries the order its graph runs in.
     pub zone: &'a Zone,
     pub samples: SampleSource,
-    pub sample_rate: f64,
     pub bpm: Bpm,
     /// How the zone plays this note: as written, with whatever moves or locks it for
     /// the note. A root that is not the zone's own takes the samplers' roots with it.
@@ -253,18 +252,10 @@ impl Staged<'_> {
     }
 }
 
-/// The lowest rate a voice runs at; a slower one is run as this.
-const LOWEST_RATE: f64 = 8_000.0;
-
-/// The rate a voice runs at when it is asked for `sample_rate`.
-fn voice_rate(sample_rate: f64) -> f64 {
-    sanitize_sample_rate(sample_rate).max(LOWEST_RATE)
-}
-
 impl ModularVoice {
-    /// A silent voice, on the heap.
+    /// A silent voice that runs at `sample_rate`, and at nothing else, on the heap.
     pub fn idle(sample_rate: f64) -> Box<Self> {
-        let sr = voice_rate(sample_rate);
+        let sr = sanitize_sample_rate(sample_rate);
         Box::new(Self {
             active: false,
             released: true,
@@ -420,20 +411,16 @@ impl ModularVoice {
         let ZoneTriggerSpec {
             zone,
             samples,
-            sample_rate,
             bpm,
             playing,
             common,
         } = *spec;
         let graph = zone.graph().compiled();
         let root_moved = i16::from(playing.root_midi()) - i16::from(zone.playing().root_midi());
-        let sr = voice_rate(sample_rate);
+        let sr = self.sample_rate;
         let held = self.graph.as_ref().filter(|_| self.active);
         let same_modules = held.is_some_and(|held| held.same_modules(graph));
-        self.sample_rate = sr;
-        self.control_mask = control_stride_mask(sr, VOICE_CONTROL_RATE_HZ);
         self.bpm = bpm;
-        self.smoothing = one_pole_coeff_ms(GLIDE_MS, sr);
         self.voice_settings = playing.voice();
         self.sync_glide_coeff();
         self.zone_root_midi = playing.root_midi();

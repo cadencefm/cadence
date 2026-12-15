@@ -346,9 +346,9 @@ mod tests {
         assert!(g_chaos.has_feedback());
 
         let bank = SampleBank::default();
-        let mut v_pure = sounding(&spec(&pure_zone, 48_000.0, 120.0), start(69, None));
-        let mut v_fm = sounding(&spec(&self_fm_zone, 48_000.0, 120.0), start(69, None));
-        let mut v_chaos = sounding(&spec(&chaotic_fm_zone, 48_000.0, 120.0), start(69, None));
+        let mut v_pure = sounding(48_000.0, &spec(&pure_zone, 120.0), start(69, None));
+        let mut v_fm = sounding(48_000.0, &spec(&self_fm_zone, 120.0), start(69, None));
+        let mut v_chaos = sounding(48_000.0, &spec(&chaotic_fm_zone, 120.0), start(69, None));
 
         let mut pure_buf = Vec::with_capacity(4800);
         let mut fm_buf = Vec::with_capacity(4800);
@@ -411,7 +411,7 @@ mod tests {
                 cable(2, 1, 3, InPort::In, 1.0),
             ],
         );
-        let mut v_fm = sounding(&spec(&fm_zone, sr, 120.0), start(60, None));
+        let mut v_fm = sounding(sr, &spec(&fm_zone, 120.0), start(60, None));
         let mut fm_samples = Vec::with_capacity(9600);
         for i in 0..14_400 {
             let f = v_fm.next_frame(of(&bank));
@@ -445,7 +445,7 @@ mod tests {
             }
         });
 
-        let mut v_wide = sounding(&spec(&uni_zone, sr, 120.0), start(69, None));
+        let mut v_wide = sounding(sr, &spec(&uni_zone, 120.0), start(69, None));
         let mut wide_l = Vec::with_capacity(24_000);
         for i in 0..28_800 {
             let f = v_wide.next_frame(of(&bank));
@@ -477,7 +477,7 @@ mod tests {
             }
         });
 
-        let mut v_wide = sounding(&spec(&uni_zone, sr, 120.0), start(69, None));
+        let mut v_wide = sounding(sr, &spec(&uni_zone, 120.0), start(69, None));
         let mut stereo_diff = 0.0;
         for _ in 0..28_800 {
             let f = v_wide.next_frame(of(&bank));
@@ -494,7 +494,7 @@ mod tests {
             }
         });
 
-        let mut v_mono = sounding(&spec(&uni_zone, sr, 120.0), start(69, None));
+        let mut v_mono = sounding(sr, &spec(&uni_zone, 120.0), start(69, None));
         for _ in 0..4800 {
             let f = v_mono.next_frame(of(&bank));
             assert!(
