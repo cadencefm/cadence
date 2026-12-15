@@ -3,14 +3,12 @@
 use crate::finite::sanitize_unit;
 use crate::level::LIN_FLOOR;
 use crate::rate::sanitize_sample_rate;
-use crate::smooth::Smoother;
+use crate::smooth::{Smoother, BYPASS_FADE_MS, CROSS_MS};
 
 /// Drum-kit choke exponential fade-out duration (`3.5 ms` to `-60 dB`).
 pub const CHOKE_MS: f64 = 3.5;
 /// Fast forced-release duration (`10.0 ms` to `-60 dB`) used for voice stop/steal cleanup.
 pub const FAST_RELEASE_MS: f64 = 10.0;
-/// Click-free insert effect bypass crossfade time constant (`1.5 ms`).
-const BYPASS_FADE_MS: f32 = 1.5;
 
 /// The level below which what is left of a tail is silence (`1e-7`, `-140 dB`): a
 /// time-based effect, a filter or a voice holding no more than this has stopped
@@ -89,12 +87,8 @@ impl Weight {
     }
 }
 
-/// How long one thing takes to give way to another, in milliseconds: long enough that
-/// the change does not click, and short enough to be heard as made at once.
-pub(crate) const CROSS_MS: f64 = 10.0;
-
 /// Which of a set of things is in the path, and how one gives way to another without a
-/// click: for a hundredth of a second both are heard, the one arrived at rising along
+/// click: for [`CROSS_MS`] both are heard, the one arrived at rising along
 /// a raised cosine as the one left falls, gently at both ends.
 ///
 /// A change asked for while one is under way turns back from where it has got to when
@@ -271,8 +265,8 @@ pub enum BypassStep {
     Active(f64),
 }
 
-/// Shared click-free `1.5 ms` bypass crossfader and idle state machine composed by all
-/// 8 native [`crate::effect::StereoEffect`] processors.
+/// Shared click-free bypass crossfader, gliding in [`BYPASS_FADE_MS`], and idle state
+/// machine composed by all 8 native [`crate::effect::StereoEffect`] processors.
 #[derive(Clone, Copy, Debug)]
 pub struct BypassFader {
     wet: Weight,

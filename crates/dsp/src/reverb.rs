@@ -19,7 +19,7 @@ use crate::rate::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, sanitize_sample_rate,
     NYQUIST_SAFE_RATIO,
 };
-use crate::smooth::{one_pole_coeff_ms, LogSmoother, Smoother};
+use crate::smooth::{one_pole_coeff_ms, LogSmoother, Smoother, GLIDE_MS};
 use crate::taper::log_to_norm;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -223,17 +223,17 @@ impl Reverb {
             diffuser_lengths,
             damping_lpf: std::array::from_fn(|_| TptOnePoleLpf::new(sr, init_damp)),
             lengths: Crossover::new(initial_lengths, sr),
-            feedback: std::array::from_fn(|_| Smoother::new(0.0, 5.0, sr)),
+            feedback: std::array::from_fn(|_| Smoother::new(0.0, GLIDE_MS, sr)),
             damping_hz: LogSmoother::new_clamped(
                 init_damp,
                 f64::from(damp_lo),
                 (sr * NYQUIST_SAFE_RATIO).min(f64::from(damp_hi)),
             ),
-            damping_coeff: one_pole_coeff_ms(5.0, sr),
+            damping_coeff: one_pole_coeff_ms(GLIDE_MS, sr),
             cached_damping_bits: init_damp.to_bits(),
-            predelay_frames: Smoother::new(0.0, 5.0, sr),
-            mix: Smoother::new(f64::from(default.mix), 5.0, sr),
-            width: Smoother::new(f64::from(default.width), 5.0, sr),
+            predelay_frames: Smoother::new(0.0, GLIDE_MS, sr),
+            mix: Smoother::new(f64::from(default.mix), GLIDE_MS, sr),
+            width: Smoother::new(f64::from(default.width), GLIDE_MS, sr),
             bypass: BypassFader::new(sr),
             target: default,
             ctrl_count: 0,
@@ -614,7 +614,7 @@ impl crate::effect::StereoEffect for Reverb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fade::CROSS_MS;
+    use crate::smooth::CROSS_MS;
     use std::f64::consts::{PI, TAU};
 
     const RATE: f64 = 48_000.0;
@@ -921,8 +921,9 @@ mod tests {
                 ..ReverbPatch::default()
             });
 
-            // At t = tau * ln(2) (tau = 5 ms), LogSmoother reaches geometric mean sqrt(500 * 12500) = 2500 Hz.
-            let half_frames = (0.005 * 2.0_f64.ln() * sr_f).round() as usize;
+            // At t = tau * ln(2), LogSmoother reaches geometric mean sqrt(500 * 12500) = 2500 Hz.
+            let tau = f64::from(GLIDE_MS) * 0.001;
+            let half_frames = (tau * 2.0_f64.ln() * sr_f).round() as usize;
             let mut prev = verb.damping_hz_current();
             for _ in 0..half_frames {
                 let y = verb.process([0.0, 0.0], false);

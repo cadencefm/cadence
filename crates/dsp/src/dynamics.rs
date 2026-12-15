@@ -12,7 +12,7 @@ use crate::float::Float;
 use crate::gain::mix_stereo;
 use crate::level::{db_to_lin, lin_to_db};
 use crate::rate::sanitize_sample_rate;
-use crate::smooth::{one_pole_decay_ms, Smoother, LN_100};
+use crate::smooth::{one_pole_decay_ms, Smoother, GLIDE_MS, LN_100};
 
 /// Zero-allocation stereo-linked feed-forward bus/master compressor with soft knee,
 /// makeup gain, and parallel mix.
@@ -144,8 +144,8 @@ impl Compressor {
             ratio: f64::from(default.ratio),
             attack_decay: one_pole_decay_ms(default.attack_ms, sr),
             release_decay: one_pole_decay_ms(default.release_ms, sr),
-            makeup_gain: Smoother::new(db_to_lin(f64::from(default.makeup_db)), 4.0, sr),
-            mix: Smoother::new(f64::from(default.mix), 4.0, sr),
+            makeup_gain: Smoother::new(db_to_lin(f64::from(default.makeup_db)), GLIDE_MS, sr),
+            mix: Smoother::new(f64::from(default.mix), GLIDE_MS, sr),
             bypass: BypassFader::new(sr),
             gr_db: 0.0,
             current_gr_db: 0.0,
@@ -416,9 +416,9 @@ impl Limiter {
             deque_head: 0,
             deque_tail: 0,
             sample_index: 0,
-            ceiling_db: Smoother::new(init_ceil, 4.0, sr),
-            drive_db: Smoother::new(init_drive, 4.0, sr),
-            mix: Smoother::new(f64::from(default.mix), 4.0, sr),
+            ceiling_db: Smoother::new(init_ceil, GLIDE_MS, sr),
+            drive_db: Smoother::new(init_drive, GLIDE_MS, sr),
+            mix: Smoother::new(f64::from(default.mix), GLIDE_MS, sr),
             bypass: BypassFader::new(sr),
             cached_ceiling_db_bits: init_ceil.to_bits(),
             cached_ceiling_lin: db_to_lin(init_ceil),

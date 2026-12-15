@@ -15,7 +15,7 @@ use crate::gain::stereo_mid;
 use crate::high_cut::HighCut;
 use crate::interp::hermite4;
 use crate::rate::sanitize_sample_rate;
-use crate::smooth::Smoother;
+use crate::smooth::{Smoother, GLIDE_MS};
 use crate::tempo::Bpm;
 
 modes! {
@@ -310,9 +310,9 @@ impl Delay {
             line: DelayLine::new(cap),
             sample_rate: sr,
             time: Crossover::new(1.0, sr),
-            feedback: Smoother::new(0.0, 5.0, sr),
-            mix: Smoother::new(1.0, 5.0, sr),
-            ping_pong_blend: Smoother::new(1.0, 5.0, sr),
+            feedback: Smoother::new(0.0, GLIDE_MS, sr),
+            mix: Smoother::new(1.0, GLIDE_MS, sr),
+            ping_pong_blend: Smoother::new(1.0, GLIDE_MS, sr),
             bypass: BypassFader::new(sr),
             high_cut: HighCut::new(sr, bounds::HIGH_CUT_HZ, *bounds::HIGH_CUT_HZ.end()),
             last_params: None,
@@ -531,7 +531,7 @@ impl crate::effect::StereoEffect for Delay {
 mod tests {
     use super::*;
     use crate::biquad::TptOnePoleLpf;
-    use crate::fade::CROSS_MS;
+    use crate::smooth::CROSS_MS;
     use std::f64::consts::{PI, TAU};
 
     const RATE: f64 = 48_000.0;

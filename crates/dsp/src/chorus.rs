@@ -14,7 +14,7 @@ use crate::gain::mix_stereo;
 use crate::high_cut::HighCut;
 use crate::osc::phase_wrap;
 use crate::rate::sanitize_sample_rate;
-use crate::smooth::Smoother;
+use crate::smooth::{Smoother, GLIDE_MS};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,10 +126,10 @@ impl Chorus {
             sample_rate: sr,
             line: DelayLine::new(cap),
             lfo: QuadratureLfo::new(sr),
-            rate_hz: Smoother::new(f64::from(default.rate_hz), 5.0, sr),
-            depth: Smoother::new(f64::from(default.depth), 5.0, sr),
-            width: Smoother::new(f64::from(default.width), 5.0, sr),
-            mix: Smoother::new(f64::from(default.mix), 5.0, sr),
+            rate_hz: Smoother::new(f64::from(default.rate_hz), GLIDE_MS, sr),
+            depth: Smoother::new(f64::from(default.depth), GLIDE_MS, sr),
+            width: Smoother::new(f64::from(default.width), GLIDE_MS, sr),
+            mix: Smoother::new(f64::from(default.mix), GLIDE_MS, sr),
             bypass: BypassFader::new(sr),
             high_cut: HighCut::new(sr, bounds::HIGH_CUT_HZ, default.high_cut_hz),
             last_patch: default,

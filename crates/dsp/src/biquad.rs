@@ -15,7 +15,7 @@ use crate::float::Float;
 use crate::gain::mix_stereo;
 use crate::level::{db_to_lin, lin_to_db};
 use crate::rate::{clamp_freq_hz, sanitize_sample_rate};
-use crate::smooth::one_pole_coeff_ms;
+use crate::smooth::{one_pole_coeff_ms, GLIDE_MS};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,8 +45,11 @@ impl Default for EqPatch {
 /// `10^(gain_db / 40)` stays strictly bounded and finite.
 pub const RBJ_MAX_GAIN_DB: f64 = 48.0;
 
-/// High-pass cutoff (Hz) at or below which the 4-band studio [`struct@Eq`] bypasses its HPF stage.
-pub const EQ_HPF_BYPASS_HZ: f32 = 21.0;
+/// Where a high-pass is off, in hertz: one set to this or lower is out of the path. A
+/// high-pass's range starts at 20 Hz, and one set within half a hertz of there is set
+/// to the bottom of it, where it asks for no filter, as a high cut at the top of its
+/// range does.
+pub const HIGH_PASS_OFF_HZ: f64 = 20.5;
 
 /// Fixed low-shelf corner frequency (Hz) for Cadence's 4-band studio [`struct@Eq`].
 pub const EQ_LOW_SHELF_HZ: f64 = 120.0;
@@ -282,12 +285,12 @@ impl Default for StereoBiquad {
 }
 
 impl StereoBiquad {
-    /// Construct a bypassed stereo biquad with 4 ms coefficient interpolation.
+    /// Construct a bypassed stereo biquad whose coefficients glide in [`GLIDE_MS`].
     pub fn new(sample_rate: f64) -> Self {
         Self {
             current: BiquadCoeffs::bypass(),
             target: BiquadCoeffs::bypass(),
-            smooth_coeff: one_pole_coeff_ms(4.0, sample_rate),
+            smooth_coeff: one_pole_coeff_ms(GLIDE_MS, sample_rate),
             z1: [0.0; 2],
             z2: [0.0; 2],
         }
@@ -661,7 +664,7 @@ fn sanitize_eq_patch(patch: &EqPatch) -> EqPatch {
 pub(crate) fn eq_stage_coeffs(patch: &EqPatch, sample_rate: f64) -> [BiquadCoeffs; 4] {
     let sr = sanitize_sample_rate(sample_rate);
     let p = sanitize_eq_patch(patch);
-    let hpf = if p.hpf_hz <= EQ_HPF_BYPASS_HZ {
+    let hpf = if f64::from(p.hpf_hz) <= HIGH_PASS_OFF_HZ {
         BiquadCoeffs::bypass()
     } else {
         BiquadCoeffs::highpass(sr, f64::from(p.hpf_hz), FRAC_1_SQRT_2)
@@ -848,6 +851,26 @@ mod tests {
             }
         }
         lin_to_db((out_sq / in_sq.max(1e-18)).sqrt())
+    }
+
+    #[test]
+    fn a_high_pass_set_to_the_bottom_of_its_range_is_out_of_the_path() {
+        let at = |hpf_hz: f32| {
+            let patch = EqPatch {
+                hpf_hz,
+                ..EqPatch::default()
+            };
+            eq_stage_coeffs(&patch, 48_000.0)[0]
+        };
+        let off = HIGH_PASS_OFF_HZ as f32;
+        for hpf_hz in [*bounds::HPF_HZ.start(), off, f32::NEG_INFINITY] {
+            assert_eq!(at(hpf_hz), BiquadCoeffs::bypass(), "{hpf_hz}");
+        }
+        // Just above it there is a high-pass, which takes off what is below it.
+        let on = at(off + 0.01);
+        assert_ne!(on, BiquadCoeffs::bypass());
+        assert!(on.magnitude(5.0, 48_000.0) < 0.1);
+        assert!((on.magnitude(1_000.0, 48_000.0) - 1.0).abs() < 1e-3);
     }
 
     #[test]

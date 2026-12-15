@@ -1,8 +1,8 @@
 //! White/Pink noise generator voice node with independent TPT 1-pole HPF and LPF band shaping.
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
-use cadence_dsp::biquad::{TptOnePoleHpf, TptOnePoleLpf};
-use cadence_dsp::noise::{mix_seed, NoiseGen, NOISE_HPF_BYPASS_HZ, NOISE_LPF_BYPASS_HZ};
+use cadence_dsp::biquad::{TptOnePoleHpf, TptOnePoleLpf, HIGH_PASS_OFF_HZ};
+use cadence_dsp::noise::{mix_seed, NoiseGen, NOISE_LPF_BYPASS_HZ};
 use cadence_dsp::smooth::{smooth_step, LogSmoother};
 use cadence_sound::instrument::NoiseModule;
 
@@ -122,7 +122,7 @@ impl VoiceModule for NoiseNode {
     fn process(&mut self, _inputs: &NodeInputs, _ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
         let noise = self.current;
         let colored = self.gen.next_sample(noise.color);
-        let hp = if f64::from(noise.highpass_hz) > NOISE_HPF_BYPASS_HZ {
+        let hp = if f64::from(noise.highpass_hz) > HIGH_PASS_OFF_HZ {
             self.hpf.process_mono(colored)
         } else {
             colored

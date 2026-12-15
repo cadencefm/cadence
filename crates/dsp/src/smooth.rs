@@ -1,5 +1,5 @@
-//! Moving a value to where it is going over time: one-pole coefficients and the
-//! smoothers built on them.
+//! Moving a value to where it is going over time: how long each kind of change takes,
+//! one-pole coefficients, and the smoothers built on them.
 
 use crate::finite::{sanitize_at_least, sanitize_clamp, sanitize_sample};
 use crate::float::Float;
@@ -14,6 +14,18 @@ pub const LN_100: f64 = 4.605_170_185_988_092;
 /// time constant, in milliseconds, of the one-pole glide it moves along. Short enough to
 /// be heard as made at once, and long enough that the change does not click.
 pub const GLIDE_MS: f32 = 4.0;
+
+/// How long an effect takes to come into the path or leave it when its bypass is
+/// changed: the time constant, in milliseconds, of the glide of its share of what is
+/// heard. A bypass is a switch, so it is quicker than a setting's glide, what it leaves
+/// being 60 dB down in about ten milliseconds, and still long enough not to click.
+pub const BYPASS_FADE_MS: f32 = 1.5;
+
+/// How long one thing takes to give way to another, in milliseconds, where both are
+/// heard for a while along a raised cosine: a filter's mode, a delay's time, a reverb's
+/// size. Long enough that the change does not click, and short enough to be heard as
+/// made at once.
+pub const CROSS_MS: f64 = 10.0;
 
 /// One-pole exponential step weight `alpha = 1 - exp(-1 / (tau * sr))` for time constant `ms` ms.
 ///
@@ -367,6 +379,78 @@ impl LogSmoother {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_effects_mix_glides_in_the_one_glide_time() {
+        use crate::chorus::{Chorus, ChorusPatch};
+        use crate::delay::{Delay, DelayMode, DelayPatch};
+        use crate::reverb::{Reverb, ReverbPatch};
+        use crate::tempo::Bpm;
+
+        const RATE: f64 = 48_000.0;
+        // Each effect, set to `mix`, and given a frame of a steady level before what it
+        // makes of it can be heard, so all that is heard is the dry part of the mix.
+        type Effect = Box<dyn FnMut(Option<f32>) -> f32>;
+        let chorus: Effect = {
+            let mut chorus = Chorus::new(RATE);
+            Box::new(move |mix| {
+                if let Some(mix) = mix {
+                    let patch = ChorusPatch {
+                        depth: 0.0,
+                        mix,
+                        ..ChorusPatch::default()
+                    };
+                    chorus.set_parameters(patch);
+                }
+                chorus.process([1.0, 1.0], false)[0]
+            })
+        };
+        let delay: Effect = {
+            let mut delay = Delay::new(RATE);
+            Box::new(move |mix| {
+                if let Some(mix) = mix {
+                    let patch = DelayPatch {
+                        mode: DelayMode::Stereo,
+                        steps: 1.0,
+                        mix,
+                        ..DelayPatch::default()
+                    };
+                    delay.set_parameters(patch, Bpm::clamped(120.0));
+                }
+                delay.process([1.0, 1.0], false)[0]
+            })
+        };
+        let reverb: Effect = {
+            let mut reverb = Reverb::new(RATE);
+            Box::new(move |mix| {
+                if let Some(mix) = mix {
+                    let patch = ReverbPatch {
+                        predelay_ms: 120.0,
+                        mix,
+                        ..ReverbPatch::default()
+                    };
+                    reverb.set_parameters(patch);
+                }
+                reverb.process([1.0, 1.0], false)[0]
+            })
+        };
+        let constant = (f64::from(GLIDE_MS) * 0.001 * RATE).round() as usize;
+        for (name, mut effect) in [("chorus", chorus), ("delay", delay), ("reverb", reverb)] {
+            assert_eq!(effect(Some(0.2)), 0.8, "{name}");
+            // The frame it is set on is the first of the glide, and this the last.
+            effect(Some(0.8));
+            for _ in 2..constant {
+                effect(None);
+            }
+            let mix = 1.0 - f64::from(effect(None));
+            // After one time constant, what is left of the way is a share of 1/e.
+            let left = (mix - 0.8) / (0.2 - 0.8);
+            assert!(
+                (left - (-1.0_f64).exp()).abs() < 1e-3,
+                "{name}: {left} of the way left"
+            );
+        }
+    }
 
     #[test]
     fn smoother_converges_with_sample_rate_invariant_time_constant() {
