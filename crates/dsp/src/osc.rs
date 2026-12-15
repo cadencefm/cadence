@@ -63,6 +63,9 @@ impl PhaseClock {
     }
 
     /// Return the number of completed cycles, including sample-and-hold transitions.
+    ///
+    /// A rate has no top here: one under nothing, one that is not a number and one with no
+    /// end are each none, and hold the clock still.
     #[inline]
     pub fn advance(&mut self, frames: usize, hz: f64, sample_rate: f64) -> u32 {
         let rate = sanitize_at_least(hz, 0.0) / sample_rate.max(1.0);
@@ -248,6 +251,12 @@ pub fn fm_depth_from_amount(fm_amount: f32) -> f64 {
 }
 
 /// Parameters for one base-rate stereo frame of a PolyBLEP/PolyBLAMP VCO bank (`1..=MAX_UNISON`).
+///
+/// The frequency is held to `0.0..=sample_rate * NYQUIST_SAFE_RATIO`: one past either end
+/// is that end, so one with no end is the highest, and one that is not a number is none,
+/// which holds the bank still. A unison copy's ratio past either end of `0.0..=f64::MAX`
+/// is that end, and one that is not a number holds that copy still; what the copy plays
+/// is held to the same highest frequency.
 #[derive(Clone, Copy, Debug)]
 pub struct VcoStepParams {
     pub waveform: Waveform,
@@ -269,18 +278,18 @@ pub fn step_vco_bank(
 ) -> [f64; 2] {
     let count = params.unison_count.clamp(1, MAX_UNISON);
     let sr = sanitize_sample_rate(params.sample_rate);
-    let base_hz = sanitize_at_least(params.base_hz, 0.0);
     let level = sanitize_sample(params.level);
     let nyq_cap = sr * NYQUIST_SAFE_RATIO;
+    let base_hz = sanitize_clamp(params.base_hz, 0.0, nyq_cap, 0.0);
     if count == 1 {
-        let dt = base_hz.min(nyq_cap) / sr;
+        let dt = base_hz / sr;
         let val = oscillator_sample(params.waveform, phases[0], dt, params.pw) * level;
         phases[0] = phase_wrap(phases[0] + dt);
         return [val, val];
     }
     let mut acc = [0.0_f64; 2];
     for copy in 0..count {
-        let ratio = sanitize_at_least(unison_ratios[copy], 0.0);
+        let ratio = sanitize_clamp(unison_ratios[copy], 0.0, f64::MAX, 0.0);
         let dt = (base_hz * ratio).min(nyq_cap) / sr;
         let val = oscillator_sample(params.waveform, phases[copy], dt, params.pw) * level;
         phases[copy] = phase_wrap(phases[copy] + dt);
@@ -310,10 +319,10 @@ pub fn step_vco_bank_fm_2x(
 ) -> [f64; 2] {
     let count = params.unison_count.clamp(1, MAX_UNISON);
     let sr = sanitize_sample_rate(params.sample_rate);
-    let base_hz = sanitize_at_least(params.base_hz, 0.0);
     let level = sanitize_sample(params.level);
     let fm_cycles = sanitize_sample(fm_cycles);
     let nyq_cap = sr * NYQUIST_SAFE_RATIO;
+    let base_hz = sanitize_clamp(params.base_hz, 0.0, nyq_cap, 0.0);
     let prev_fm = sanitize_sample(*prev_fm_2x);
     let (fm_even, fm_odd) = os.upsample_mono(fm_cycles);
     let dfm0 = fm_even - prev_fm;
@@ -321,7 +330,7 @@ pub fn step_vco_bank_fm_2x(
     *prev_fm_2x = fm_odd;
 
     let (even_out, odd_out) = if count == 1 {
-        let half_dt = (base_hz.min(nyq_cap) / sr) * 0.5;
+        let half_dt = (base_hz / sr) * 0.5;
         let s0 = oscillator_sample(
             params.waveform,
             phase_wrap(phases[0] + fm_even),
@@ -341,7 +350,7 @@ pub fn step_vco_bank_fm_2x(
         let mut acc0 = [0.0_f64; 2];
         let mut acc1 = [0.0_f64; 2];
         for copy in 0..count {
-            let ratio = sanitize_at_least(unison_ratios[copy], 0.0);
+            let ratio = sanitize_clamp(unison_ratios[copy], 0.0, f64::MAX, 0.0);
             let half_dt = ((base_hz * ratio).min(nyq_cap) / sr) * 0.5;
             let s0 = oscillator_sample(
                 params.waveform,
@@ -372,6 +381,106 @@ pub fn step_vco_bank_fm_2x(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a two-copy bank plays for some frames, and where each copy's phase ends,
+    /// with or without phase modulation.
+    fn bank(base_hz: f64, ratios: [f64; MAX_UNISON], modulated: bool) -> (Vec<u64>, [f64; 2]) {
+        let mut phases = [0.1; MAX_UNISON];
+        let pan = [[1.0, 1.0]; MAX_UNISON];
+        let mut os = Halfband2x::new();
+        let mut prev_fm = 0.0;
+        let params = VcoStepParams {
+            waveform: Waveform::Saw,
+            unison_count: 2,
+            base_hz,
+            sample_rate: 48_000.0,
+            pw: 0.5,
+            level: 1.0,
+        };
+        let heard = (0..64)
+            .flat_map(|_| {
+                let y = if modulated {
+                    step_vco_bank_fm_2x(
+                        params,
+                        &mut os,
+                        &mut phases,
+                        &mut prev_fm,
+                        &ratios,
+                        &pan,
+                        0.0,
+                    )
+                } else {
+                    step_vco_bank(params, &mut phases, &ratios, &pan)
+                };
+                y.map(f64::to_bits)
+            })
+            .collect();
+        (heard, [phases[0], phases[1]])
+    }
+
+    #[test]
+    fn a_frequency_past_the_highest_is_the_highest_and_one_with_no_number_is_still() {
+        let highest = 48_000.0 * 0.45;
+        for modulated in [false, true] {
+            let top = bank(highest, [1.0; MAX_UNISON], modulated);
+            for past in [highest * 2.0, f64::MAX, f64::INFINITY] {
+                assert_eq!(bank(past, [1.0; MAX_UNISON], modulated), top, "{past}");
+            }
+            assert_ne!(bank(highest * 0.5, [1.0; MAX_UNISON], modulated), top);
+            for still in [f64::NAN, f64::NEG_INFINITY, -220.0, 0.0] {
+                let (heard, phases) = bank(still, [1.0; MAX_UNISON], modulated);
+                assert_eq!(phases, [0.1, 0.1], "{still}");
+                assert!(
+                    heard.iter().all(|&y| f64::from_bits(y).is_finite()),
+                    "{still}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_unison_ratio_with_no_end_plays_as_the_largest_and_one_with_no_number_is_still() {
+        for modulated in [false, true] {
+            let ratios = |second: f64| {
+                let mut ratios = [1.0; MAX_UNISON];
+                ratios[1] = second;
+                ratios
+            };
+            assert_eq!(
+                bank(220.0, ratios(f64::INFINITY), modulated),
+                bank(220.0, ratios(f64::MAX), modulated)
+            );
+            // As far as the highest frequency the rate holds, and no further.
+            assert_eq!(
+                bank(220.0, ratios(f64::MAX), modulated),
+                bank(220.0, ratios(48_000.0 * 0.45 / 220.0), modulated)
+            );
+            // With no frequency, no ratio moves a copy, however large.
+            assert_eq!(bank(0.0, ratios(f64::INFINITY), modulated).1, [0.1, 0.1]);
+            for still in [f64::NAN, f64::NEG_INFINITY, -1.5, 0.0] {
+                let (heard, phases) = bank(220.0, ratios(still), modulated);
+                assert_ne!(phases[0], 0.1, "{still}");
+                assert_eq!(phases[1], 0.1, "{still}");
+                assert!(
+                    heard.iter().all(|&y| f64::from_bits(y).is_finite()),
+                    "{still}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_clock_with_no_rate_stands_still() {
+        for hz in [0.0, -3.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut clock = PhaseClock::default();
+            clock.advance(100, 2.0, 48_000.0);
+            let at = clock.phase();
+            assert_eq!(clock.advance(48_000, hz, 48_000.0), 0, "{hz}");
+            assert_eq!(clock.phase(), at, "{hz}");
+        }
+        let mut clock = PhaseClock::default();
+        assert_eq!(clock.advance(48_000, 3.0, 48_000.0), 3);
+    }
 
     #[test]
     fn poly_blep_and_blamp_handle_signed_dt_symmetrically() {

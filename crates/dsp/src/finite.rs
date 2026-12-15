@@ -38,9 +38,15 @@ pub fn sanitize_clamp<F: Float>(x: F, lo: F, hi: F, fallback: F) -> F {
     }
 }
 
-/// A value held to `lo` and above, for a setting with a bottom and no top: one under the
-/// bottom, one that is not a number, and one with no end are each the bottom, there being
-/// no top for one with no end to be at.
+/// A value held to `lo` and above, for a setting with a bottom and no top, where a value
+/// with no end cannot be used: one under the bottom, one that is not a number, and one
+/// with no end are each the bottom, there being no top for one with no end to be at.
+///
+/// It is for a filter's Q, a compressor's knee, a loop's crossfade, a recovery time, the
+/// bottom of a gliding range, a song position and a clock's rate. Where the path a
+/// setting feeds has a top, as an oscillator's frequency has the highest the rate holds,
+/// the setting is held to it with [`sanitize_clamp`] instead, so one with no end is the
+/// top.
 #[inline]
 pub fn sanitize_at_least<F: Float>(x: F, lo: F) -> F {
     if x.is_finite() && x > lo {

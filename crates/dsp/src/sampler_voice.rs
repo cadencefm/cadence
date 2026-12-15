@@ -2,7 +2,7 @@
 //! stereo sample lookup and [`SamplerCursor`] supporting One-Shot (`Off`),
 //! crossfaded `Forward` looping, and crossfaded `PingPong` looping.
 
-use crate::finite::{sanitize_at_least, sanitize_sample};
+use crate::finite::{sanitize_at_least, sanitize_clamp, sanitize_sample};
 use crate::interp::hermite4;
 use crate::rate::sanitize_sample_rate;
 
@@ -237,6 +237,10 @@ impl SamplerCursor {
 
     /// Advance the playback head by one output frame at `step_ratio` source frames
     /// per output frame and return the interpolated stereo `[f64; 2]` sample.
+    ///
+    /// A step ratio past either end of `0.0..=f64::MAX` is that end, so one with no end
+    /// steps as the largest there is, and one that is not a number ends the voice, as a
+    /// head that is not at a number does.
     #[inline]
     pub fn step(
         &mut self,
@@ -245,11 +249,11 @@ impl SamplerCursor {
         step_ratio: f64,
         sample_rate: f64,
     ) -> [f64; 2] {
-        if !self.playing || sample.frames() == 0 || !self.pos.is_finite() {
+        if !self.playing || sample.frames() == 0 || !self.pos.is_finite() || step_ratio.is_nan() {
             self.playing = false;
             return [0.0, 0.0];
         }
-        let step_ratio = sanitize_at_least(step_ratio, 0.0);
+        let step_ratio = sanitize_clamp(step_ratio, 0.0, f64::MAX, 0.0);
         let sr = sanitize_sample_rate(sample_rate);
         let start = region.sample_start.min(sample.frames().saturating_sub(1));
         let end = if region.sample_end == 0 {
@@ -357,6 +361,70 @@ mod tests {
             right.map(Vec::into_boxed_slice),
         )
         .expect("channels of equal length")
+    }
+
+    /// What a voice plays at a step ratio, frame by frame, and whether it still plays.
+    fn stepped(mode: SampleLoopMode, step_ratio: f64) -> (Vec<u64>, bool) {
+        let left: Vec<f32> = (0..256).map(|i| (i as f32 * 0.37).sin()).collect();
+        let sample = make_sample(left, None, 48_000);
+        let region = SamplerRegion {
+            loop_mode: mode,
+            ..SamplerRegion::default()
+        };
+        let mut cursor = SamplerCursor::new(3, true);
+        let heard = (0..64)
+            .map(|_| cursor.step(&sample, region, step_ratio, 48_000.0)[0].to_bits())
+            .collect();
+        (heard, cursor.is_playing())
+    }
+
+    #[test]
+    fn an_endless_step_ratio_plays_as_the_largest_there_is() {
+        for mode in [
+            SampleLoopMode::Off,
+            SampleLoopMode::Forward,
+            SampleLoopMode::PingPong,
+        ] {
+            assert_eq!(
+                stepped(mode, f64::INFINITY),
+                stepped(mode, f64::MAX),
+                "{mode:?}"
+            );
+            // Under the bottom is the bottom.
+            assert_eq!(
+                stepped(mode, f64::NEG_INFINITY),
+                stepped(mode, 0.0),
+                "{mode:?}"
+            );
+            assert_eq!(stepped(mode, -3.0), stepped(mode, 0.0), "{mode:?}");
+        }
+        // A one-shot stepping past all of what it plays in one frame has ended, and what
+        // it gave in that frame is silence.
+        for ratio in [f64::INFINITY, f64::MAX] {
+            let (heard, playing) = stepped(SampleLoopMode::Off, ratio);
+            assert!(!playing, "{ratio}");
+            assert!(f64::from_bits(heard[0]).abs() < 1e-7, "{ratio}");
+            assert!(
+                heard[1..].iter().all(|&bits| f64::from_bits(bits) == 0.0),
+                "{ratio}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_ratio_that_is_not_a_number_ends_the_voice() {
+        for mode in [
+            SampleLoopMode::Off,
+            SampleLoopMode::Forward,
+            SampleLoopMode::PingPong,
+        ] {
+            let (heard, playing) = stepped(mode, f64::NAN);
+            assert!(!playing, "{mode:?}");
+            assert!(
+                heard.iter().all(|&bits| f64::from_bits(bits) == 0.0),
+                "{mode:?}"
+            );
+        }
     }
 
     #[test]
