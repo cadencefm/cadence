@@ -3,6 +3,8 @@
 //! It is defined here because a delay, a filter pattern and an LFO keep time with the
 //! song, and nothing lies below this crate.
 
+use crate::finite::sanitize_clamp;
+
 /// A tempo in beats a minute, from [`Bpm::MIN`] to [`Bpm::MAX`].
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub struct Bpm(f64);
@@ -24,14 +26,15 @@ impl Bpm {
             .then_some(Self(bpm))
     }
 
-    /// The tempo nearest a number: one out of range stops at the end it is past, and
-    /// one that is no number is the default.
+    /// The tempo nearest a number: one out of range stops at the end it is past, however
+    /// far past it, and one that is not a number is the default.
     pub fn clamped(bpm: f64) -> Self {
-        if bpm.is_finite() {
-            Self(bpm.clamp(Self::MIN.0, Self::MAX.0))
-        } else {
-            Self::DEFAULT
-        }
+        Self(sanitize_clamp(
+            bpm,
+            Self::MIN.0,
+            Self::MAX.0,
+            Self::DEFAULT.0,
+        ))
     }
 
     pub const fn as_f64(self) -> f64 {
@@ -62,6 +65,8 @@ mod tests {
         assert_eq!(Bpm::clamped(1000.0), Bpm::MAX);
         assert_eq!(Bpm::clamped(0.0), Bpm::MIN);
         assert_eq!(Bpm::clamped(f64::NAN), Bpm::DEFAULT);
+        assert_eq!(Bpm::clamped(f64::INFINITY), Bpm::MAX);
+        assert_eq!(Bpm::clamped(f64::NEG_INFINITY), Bpm::MIN);
         assert_eq!(
             (Bpm::clamped(124.5).as_f64(), Bpm::clamped(124.5).as_f32()),
             (124.5, 124.5)
