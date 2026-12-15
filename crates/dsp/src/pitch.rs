@@ -11,13 +11,16 @@ pub fn octaves_to_ratio<F: Float>(octaves: F) -> F {
     F::of(2.0).powf(octaves)
 }
 
+/// How many octaves a number of semitones is, there being twelve to the octave.
+#[inline]
+pub fn semitones_to_octaves<F: Float>(semitones: F) -> F {
+    semitones / F::of(12.0)
+}
+
 /// The frequency ratio of a number of semitones; one that is not a number is no change.
 #[inline]
 pub fn semitones_to_ratio<F: Float>(semitones: F) -> F {
-    if !semitones.is_finite() {
-        return F::ONE;
-    }
-    octaves_to_ratio(semitones / F::of(12.0))
+    octaves_to_ratio(semitones_to_octaves(semitones))
 }
 
 /// The frequency of a MIDI note number, which may fall between notes. A above middle C,
@@ -42,6 +45,21 @@ mod tests {
         assert!((semitones_to_ratio(7.0_f32) - 2.0_f32.powf(7.0 / 12.0)).abs() < 1e-6);
         assert!((midi_to_hz(69.0) - 440.0).abs() < 1e-12);
         assert!((midi_to_hz(81.0) - 880.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn twelve_semitones_are_an_octave_at_either_width() {
+        for (semitones, octaves) in [(12.0, 1.0), (-6.0, -0.5), (0.0, 0.0), (36.0, 3.0)] {
+            assert_eq!(semitones_to_octaves(semitones), octaves);
+            assert_eq!(semitones_to_octaves(semitones as f32), octaves as f32);
+        }
+        for semitones in [-30.5_f64, -7.0, 0.25, 7.0, 19.0] {
+            assert_eq!(
+                semitones_to_ratio(semitones),
+                octaves_to_ratio(semitones_to_octaves(semitones))
+            );
+            assert!((semitones_to_octaves(semitones) * 12.0 - semitones).abs() < 1e-12);
+        }
     }
 
     #[test]
