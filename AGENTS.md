@@ -29,7 +29,7 @@ Product questions go to the owner: what the editor should do, what a thing is ca
 Crate boundaries are the table in [`ARCHITECTURE.md`](ARCHITECTURE.md#the-workspace). Adding a dependency outside it is an architectural change, not an edit. Beyond that table:
 
 - **Pure crates take values and return values.** No file, device, thread, clock or environment variable below `cadence-store`, `cadence-audio-io` and the program.
-- **`cadence-engine` is real-time code.** Zero heap allocation, zero locks, zero unbounded channels and zero `unwrap`, `expect` or `panic!` on any path the audio thread runs. It composes `cadence-dsp` and never re-implements signal math. Large engine structures are boxed so `cargo test -p cadence-engine --lib` does not overflow a debug stack.
+- **What the audio thread runs is real-time code.** Zero heap allocation, zero locks, zero unbounded channels and zero `unwrap`, `expect`, `assert!` or `panic!` on any path it runs: in `cadence-engine`, and in whatever the engine calls in the crates below it. A function that refuses its arguments by stopping is a `const fn` called in a constant, where it stops the build instead, and a parameter table lends specifications made when the program was built. `cadence-engine` composes `cadence-dsp` and never re-implements signal math. Large engine structures are boxed so `cargo test -p cadence-engine --lib` does not overflow a debug stack.
 - **Unclipped 32-bit float.** No hidden soft clipping. Level is clamped once, where sound leaves for a device or a file.
 - **One specification per parameter**, in `cadence-notation` and the table of the crate that owns the parameter. Never format, parse, clamp or nudge a parameter anywhere else.
 - **Bounded I/O.** Every read from disk has a cap. Every write replaces a file wholly or not at all.
@@ -48,6 +48,8 @@ A smell that lives only in a report is lost. Each one you report is, in the same
 - **listed** under its crate in [`baseline/closing-pass.md`](baseline/closing-pass.md), when the code is built and working and the fix belongs to another change.
 
 When the rebuild's two files are gone, raise it with the owner for an issue.
+
+A breach of a hard invariant is not a smell, and is never planned or listed. It is fixed in the change that finds it, whoever wrote the code and whatever the change was for. A change that cannot hold the fix stops, and its report says so before anything else.
 
 1. **God structures and parallel match ladders.** A new field on a hub where an owner should hold it, or a new arm in N matches where one table or trait would do.
 2. **Snowflake paths.** A preset, command or flag that creates or changes something outside the one path for it.
@@ -69,5 +71,7 @@ Run these before reporting work as complete, and report exact results:
 5. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
 
 `-A clippy::todo` is there while parts are unbuilt, and the count of `todo` warnings from `cargo clippy --workspace` is the measure of what remains. Report it. The gates gain an audio comparison and a screenshot inspection when the paths they check exist; [`docs/verification.md`](docs/verification.md) says what there is to compare against.
+
+The gates do not review. A change lands on the working branch only when someone who did not write it has read its whole diff against the hard invariants and the smell radar. Whoever hands work to another agent reads what comes back, or has a reviewer who did not write it read it, before merging it. Passing gates and the author's own report are not that reading.
 
 Every completion report says what was built, what is still `todo!()`, and ends with **`### Smells / Follow-ups Spotted`** (or `None spotted`).

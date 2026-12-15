@@ -80,7 +80,7 @@ const fn time(low: f32, high: f32, snap: Snap) -> Spec<'static> {
 }
 
 impl Param for EffectParam {
-    fn spec(self) -> Spec<'static> {
+    fn spec(self) -> &'static Spec<'static> {
         EffectParam::spec(self)
     }
 }
@@ -148,46 +148,64 @@ impl EffectParam {
     /// rests at the bottom of its range here, and a filter pattern is a bare
     /// slot number; [`EffectKindTag::spec`](super::EffectKindTag::spec) knows
     /// where a new effect has it and names the pattern from a groove catalog.
-    pub const fn spec(self) -> Spec<'static> {
+    pub const fn spec(self) -> &'static Spec<'static> {
         match self {
-            Self::Time => Spec::linear(0.5, 32.0, &unit::Steps, Step::quanta(4.0, 1.0, 4.0)),
-            Self::Feedback => Spec::linear(0.0, 0.88, &unit::Percent::PLAIN, Step::HUNDREDTHS),
-            Self::Mix | Self::Size | Self::Width | Self::Depth | Self::Drive => Spec::SHARE,
-            Self::Decay => Spec::linear(0.2, 12.0, &unit::Seconds, TENTHS),
-            Self::Damping => frequency(500.0, 18_000.0),
-            Self::Predelay => Spec::linear(0.0, 120.0, &unit::Milliseconds, Step::whole(10.0)),
-            Self::Hpf => frequency(20.0, 600.0),
-            Self::Low | Self::Mid | Self::High => level(-12.0, 12.0),
-            Self::Rate => frequency(0.05, 6.0),
-            Self::Tone => frequency(DRIVE_MIN_TONE_HZ, DRIVE_MAX_TONE_HZ),
-            Self::Output => level(DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB),
-            Self::FilterMode => Spec::choice::<FilterMode>(),
-            Self::Cutoff => frequency(20.0, 18_000.0),
-            Self::Resonance => Spec::linear(0.0, 0.95, &unit::Percent::PLAIN, Step::HUNDREDTHS),
-            Self::Threshold => level(-48.0, 0.0),
-            Self::Ratio => Spec::logarithmic(1.0, 20.0, &unit::Ratio, HALVES),
-            Self::Attack => time(0.5, 100.0, Snap::TenthsBelowTen),
-            Self::Release => time(10.0, 1_000.0, Snap::TenthsBelowTen),
-            Self::Makeup => level(-6.0, 24.0),
-            Self::EnvPattern => Spec::whole(
-                GrooveSlot::FIRST.value(),
-                GrooveSlot::LAST.value(),
-                &unit::Plain::COUNT,
-                Step::whole(5.0),
-            ),
-            Self::EnvAmount => Spec::linear(-4.0, 4.0, &unit::Octaves::OR_OFF, TENTHS),
-            Self::EnvDecay => time(15.0, 1_500.0, Snap::Whole),
-            Self::MidFreq => frequency(160.0, 6_000.0),
-            Self::MidQ => Spec::logarithmic(0.3, 8.0, &unit::Quality, Step::ratio(1.10, 1.45)),
-            Self::Ceiling => {
-                Spec::linear(-18.0, -0.1, &unit::Decibels, Step::quanta(10.0, 1.0, 10.0))
+            Self::Time => {
+                const { &Spec::linear(0.5, 32.0, &unit::Steps, Step::quanta(4.0, 1.0, 4.0)) }
             }
-            Self::InputDrive => level(0.0, 24.0),
-            Self::DelayMode => Spec::choice::<DelayMode>(),
-            Self::DriveMode => Spec::choice::<DriveMode>(),
-            Self::Asymmetry => Spec::linear(-1.0, 1.0, &unit::Percent::BIPOLAR, Step::HUNDREDTHS),
+            Self::Feedback => {
+                const { &Spec::linear(0.0, 0.88, &unit::Percent::PLAIN, Step::HUNDREDTHS) }
+            }
+            Self::Mix | Self::Size | Self::Width | Self::Depth | Self::Drive => {
+                const { &Spec::SHARE }
+            }
+            Self::Decay => const { &Spec::linear(0.2, 12.0, &unit::Seconds, TENTHS) },
+            Self::Damping => const { &frequency(500.0, 18_000.0) },
+            Self::Predelay => {
+                const { &Spec::linear(0.0, 120.0, &unit::Milliseconds, Step::whole(10.0)) }
+            }
+            Self::Hpf => const { &frequency(20.0, 600.0) },
+            Self::Low | Self::Mid | Self::High => const { &level(-12.0, 12.0) },
+            Self::Rate => const { &frequency(0.05, 6.0) },
+            Self::Tone => const { &frequency(DRIVE_MIN_TONE_HZ, DRIVE_MAX_TONE_HZ) },
+            Self::Output => const { &level(DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB) },
+            Self::FilterMode => const { &Spec::choice::<FilterMode>() },
+            Self::Cutoff => const { &frequency(20.0, 18_000.0) },
+            Self::Resonance => {
+                const { &Spec::linear(0.0, 0.95, &unit::Percent::PLAIN, Step::HUNDREDTHS) }
+            }
+            Self::Threshold => const { &level(-48.0, 0.0) },
+            Self::Ratio => const { &Spec::logarithmic(1.0, 20.0, &unit::Ratio, HALVES) },
+            Self::Attack => const { &time(0.5, 100.0, Snap::TenthsBelowTen) },
+            Self::Release => const { &time(10.0, 1_000.0, Snap::TenthsBelowTen) },
+            Self::Makeup => const { &level(-6.0, 24.0) },
+            Self::EnvPattern => {
+                const {
+                    &Spec::whole(
+                        GrooveSlot::FIRST.value(),
+                        GrooveSlot::LAST.value(),
+                        &unit::Plain::COUNT,
+                        Step::whole(5.0),
+                    )
+                }
+            }
+            Self::EnvAmount => const { &Spec::linear(-4.0, 4.0, &unit::Octaves::OR_OFF, TENTHS) },
+            Self::EnvDecay => const { &time(15.0, 1_500.0, Snap::Whole) },
+            Self::MidFreq => const { &frequency(160.0, 6_000.0) },
+            Self::MidQ => {
+                const { &Spec::logarithmic(0.3, 8.0, &unit::Quality, Step::ratio(1.10, 1.45)) }
+            }
+            Self::Ceiling => {
+                const { &Spec::linear(-18.0, -0.1, &unit::Decibels, Step::quanta(10.0, 1.0, 10.0)) }
+            }
+            Self::InputDrive => const { &level(0.0, 24.0) },
+            Self::DelayMode => const { &Spec::choice::<DelayMode>() },
+            Self::DriveMode => const { &Spec::choice::<DriveMode>() },
+            Self::Asymmetry => {
+                const { &Spec::linear(-1.0, 1.0, &unit::Percent::BIPOLAR, Step::HUNDREDTHS) }
+            }
             // At its top there is no filter: see `cadence_dsp::high_cut`.
-            Self::HighCut => frequency(*HIGH_CUT_HZ.start(), *HIGH_CUT_HZ.end()),
+            Self::HighCut => const { &frequency(*HIGH_CUT_HZ.start(), *HIGH_CUT_HZ.end()) },
         }
     }
 

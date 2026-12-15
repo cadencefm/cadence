@@ -15,28 +15,36 @@ cadence_notation::define_choice_enum! {
 }
 
 impl Param for DuckParam {
-    fn spec(self) -> Spec<'static> {
+    fn spec(self) -> &'static Spec<'static> {
         DuckParam::spec(self)
     }
 }
 
 impl DuckParam {
     /// What this parameter of a duck may be.
-    pub const fn spec(self) -> Spec<'static> {
+    pub const fn spec(self) -> &'static Spec<'static> {
         match self {
-            Self::Depth => Spec::linear(
-                0.0,
-                1.0,
-                &unit::Percent::PLAIN,
-                Step::quanta(100.0, 1.0, 10.0),
-            ),
-            Self::Recovery => Spec::linear(
-                10.0,
-                2_000.0,
-                &unit::Milliseconds,
-                Step::quanta(1.0, 5.0, 50.0),
-            )
-            .resting_at(120.0),
+            Self::Depth => {
+                const {
+                    &Spec::linear(
+                        0.0,
+                        1.0,
+                        &unit::Percent::PLAIN,
+                        Step::quanta(100.0, 1.0, 10.0),
+                    )
+                }
+            }
+            Self::Recovery => {
+                const {
+                    &Spec::linear(
+                        10.0,
+                        2_000.0,
+                        &unit::Milliseconds,
+                        Step::quanta(1.0, 5.0, 50.0),
+                    )
+                    .resting_at(120.0)
+                }
+            }
         }
     }
 }

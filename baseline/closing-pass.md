@@ -108,7 +108,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-sound::instrument`: `RackParam`, `Common`: The family of an instrument's own five parameters is still called `RackParam`, and its wire names say `rack`, though the five belong to the instrument and a rack's strip has its own gain and pan. Better: A name that says whose they are, changed with the wire names in one place.
 - `cadence-sound::instrument`: `Playing`: A zone's root is a bare `u8` held no higher than the top key by its setter. Better: `MidiNote`.
 - `crates/sound/src/mixer/flags.rs:9`: Says the flags are saved with the project, and the project's file has no place for them. Better: True once step 4 gives them one.
-- `cadence-sound`, the parameter tables (`StripParam`, `RackParam`, `ZoneParam`, `EffectParam`, `DuckParam`, the modules'): Each builds its spec in a `match` when asked, so the checks `Spec`'s constructors make run wherever a spec is asked for, on the audio thread too (`crates/engine/src/mixing/channel.rs:279`, `crates/engine/src/mixing/insert.rs:184`, `crates/engine/src/voices/shaping.rs:23`), and a bad entry is found when it is asked for, not when it compiles. Better: Each entry a `const` block or a constant, so a table is checked as it compiles and asking for a spec cannot panic.
 
 ## `cadence-audio-codec`
 

@@ -451,11 +451,11 @@ impl Mixer {
     /// a new one rests.
     fn range(&self, param: MixerParam) -> Option<Spec<'static>> {
         match param {
-            MixerParam::Strip { strip, param } => self.strip(strip).map(|_| param.spec()),
+            MixerParam::Strip { strip, param } => self.strip(strip).map(|_| *param.spec()),
             MixerParam::Send { rack, target } => self.sender(rack, target).map(|_| RackSend::LEVEL),
             MixerParam::Effect { device, param } => {
                 let held = self.effect(device)?.1.param(param);
-                held.map(|_| param.spec())
+                held.map(|_| *param.spec())
             }
             MixerParam::Modulator {
                 strip,

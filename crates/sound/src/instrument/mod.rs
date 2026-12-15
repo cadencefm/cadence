@@ -465,15 +465,15 @@ impl Instrument {
     /// that checking a value needs.
     fn range(&self, target: InstrumentParam) -> Option<Spec<'static>> {
         match target {
-            InstrumentParam::Rack { param } => Some(param.spec()),
-            InstrumentParam::Zone { zone, param } => self.zone(zone).map(|_| param.spec()),
+            InstrumentParam::Rack { param } => Some(*param.spec()),
+            InstrumentParam::Zone { zone, param } => self.zone(zone).map(|_| *param.spec()),
             InstrumentParam::Module {
                 zone,
                 module,
                 param,
             } => {
                 let graph = self.zone(zone)?.graph();
-                graph.module_param(module, param).map(|_| param.spec())
+                graph.module_param(module, param).map(|_| *param.spec())
             }
             InstrumentParam::Cable { zone, cable } => self.zone(zone)?.graph().cable_spec(cable),
         }

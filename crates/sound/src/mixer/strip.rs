@@ -65,18 +65,23 @@ cadence_notation::define_choice_enum! {
 }
 
 impl Param for StripParam {
-    fn spec(self) -> Spec<'static> {
+    fn spec(self) -> &'static Spec<'static> {
         StripParam::spec(self)
     }
 }
 
 impl StripParam {
     /// What this parameter of a strip may be.
-    pub const fn spec(self) -> Spec<'static> {
+    pub const fn spec(self) -> &'static Spec<'static> {
         match self {
-            Self::Gain => Spec::fader(&unit::Gain, Step::decibels(1.0, 3.0)).resting_at(1.0),
+            Self::Gain => {
+                const { &Spec::fader(&unit::Gain, Step::decibels(1.0, 3.0)).resting_at(1.0) }
+            }
             Self::Pan => {
-                Spec::linear(-1.0, 1.0, &unit::Pan, Step::quanta(100.0, 1.0, 10.0)).resting_at(0.0)
+                const {
+                    &Spec::linear(-1.0, 1.0, &unit::Pan, Step::quanta(100.0, 1.0, 10.0))
+                        .resting_at(0.0)
+                }
             }
         }
     }

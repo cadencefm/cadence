@@ -28,12 +28,12 @@ impl Contents {
     /// nothing.
     pub fn spec(&self, param: ContextParam) -> Option<Spec<'static>> {
         match param {
-            ContextParam::Lane { lane, param } => self.lane(lane).map(|_| param.spec()),
+            ContextParam::Lane { lane, param } => self.lane(lane).map(|_| *param.spec()),
             ContextParam::Item { item, param } => {
                 let (_, item) = self.item(item)?;
-                item.play().map(|_| param.spec())
+                item.play().map(|_| *param.spec())
             }
-            ContextParam::Conductor { at, param } => self.settings_of(at).map(|_| param.spec()),
+            ContextParam::Conductor { at, param } => self.settings_of(at).map(|_| *param.spec()),
         }
     }
 

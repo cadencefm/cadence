@@ -55,7 +55,7 @@ impl Params {
     /// Every parameter `table` lists that `held` has a value for.
     pub(crate) fn keep<P: Param>(table: &[P], held: impl Fn(P) -> Option<f32>) -> Self {
         let kept = |&param: &P| {
-            let value = Value::keep(&param.spec(), held(param)?);
+            let value = Value::keep(param.spec(), held(param)?);
             Some((param.slug().to_owned(), value))
         };
         Self(table.iter().filter_map(kept).collect())
@@ -74,7 +74,7 @@ impl Params {
             let at = at.key(name);
             let named = table.iter().find(|param| param.slug() == name);
             let &param = named.ok_or_else(|| at.fault(Why::NoSuch(name.clone())))?;
-            let value = value.read(&param.spec(), &at)?;
+            let value = value.read(param.spec(), &at)?;
             set(param, value).map_err(Into::into).at(&at)?;
         }
         Ok(())

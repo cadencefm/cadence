@@ -183,7 +183,7 @@ impl Insert {
         for moved in &self.moved {
             let spec = moved.param.spec();
             let pushed = pushed(moved.param);
-            if let Some(position) = moved.driven.position(&moment.reading, pushed, &spec) {
+            if let Some(position) = moved.driven.position(&moment.reading, pushed, spec) {
                 kind.set_position(moved.param, position);
             }
         }

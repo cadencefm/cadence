@@ -9,7 +9,7 @@ use cadence_dsp::env::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use cadence_notation::name;
 use cadence_notation::name::Name;
 use cadence_notation::spec::{Refusal, Sequence, Span, Spec, Step};
-use cadence_notation::unit::Unit;
+use cadence_notation::unit::{self, Unit};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -391,9 +391,14 @@ impl GrooveBank {
     /// What a filter's pattern parameter may be when this bank fills the slots: written
     /// with a groove's name, and stepped from one groove the bank holds to the next.
     pub fn pattern_spec(&self) -> Spec<'_> {
-        Spec::whole(
+        /// The slots there are, whichever bank fills them.
+        const SLOTS: Spec<'static> = Spec::whole(
             GrooveSlot::FIRST.value(),
             GrooveSlot::LAST.value(),
+            &unit::Plain::COUNT,
+            Step::whole(1.0),
+        );
+        SLOTS.with_unit(
             self,
             Step::Along {
                 order: self,

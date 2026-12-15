@@ -62,7 +62,9 @@ impl EffectKindTag {
     pub fn spec(self, param: EffectParam, grooves: &GrooveBank) -> Option<Spec<'_>> {
         let dial = self.dial(param)?;
         Some(match param {
-            EffectParam::EnvPattern => grooves.pattern_spec().resting_at(dial.default()),
+            EffectParam::EnvPattern => {
+                grooves.pattern_spec().try_resting_at(dial.default()).ok()?
+            }
             _ => dial,
         })
     }
@@ -71,7 +73,7 @@ impl EffectKindTag {
     /// placing a value along the dial needs.
     fn dial(self, param: EffectParam) -> Option<Spec<'static>> {
         let rest = self.default_kind().param(param)?;
-        Some(param.spec().resting_at(rest))
+        param.spec().try_resting_at(rest).ok()
     }
 }
 

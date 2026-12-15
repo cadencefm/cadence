@@ -11,6 +11,7 @@ use cadence_dsp::gain::{
 };
 use cadence_dsp::taper::{log_to_norm, norm_to_log};
 use std::fmt;
+use std::num::NonZeroUsize;
 
 /// How close to a whole number a value on a [`Scale::Whole`] must be.
 const WHOLE_TOLERANCE: f32 = 1e-4;
@@ -88,8 +89,31 @@ impl Snap {
 /// A parameter: one of the closed set its owner's table names, with the one
 /// specification of the values it takes. Whatever writes, reads, checks or nudges a
 /// value of it asks here and nowhere else.
+///
+/// The specification is lent for as long as the program runs, so a table can only
+/// hand out one made when the program was built: nothing is made, and nothing is
+/// checked, when it is asked for. One made as it is asked for does not compile:
+///
+/// ```compile_fail,E0515
+/// use cadence_notation::spec::{Spec, Step};
+/// use cadence_notation::unit::Decibels;
+/// fn trim() -> &'static Spec<'static> {
+///     &Spec::linear(-24.0, 12.0, &Decibels, Step::HUNDREDTHS)
+/// }
+/// ```
+///
+/// The same specification made when the program is built does:
+///
+/// ```
+/// use cadence_notation::spec::{Spec, Step};
+/// use cadence_notation::unit::Decibels;
+/// fn trim() -> &'static Spec<'static> {
+///     const { &Spec::linear(-24.0, 12.0, &Decibels, Step::HUNDREDTHS) }
+/// }
+/// assert_eq!(trim().default(), -24.0);
+/// ```
 pub trait Param: ChoiceEnum {
-    fn spec(self) -> Spec<'static>;
+    fn spec(self) -> &'static Spec<'static>;
 }
 
 /// An order of values that someone else keeps, such as a catalog.
@@ -364,10 +388,13 @@ impl<'a> Spec<'a> {
     }
 
     /// The same parameter resting at `default` instead of at the bottom of its range.
+    /// It is for a constant, where a value the parameter cannot hold stops the build;
+    /// a resting value known only as the program runs goes to
+    /// [`Self::try_resting_at`].
     ///
     /// # Panics
     ///
-    /// When the parameter cannot hold `default`. In a constant that stops the build.
+    /// When the parameter cannot hold `default`.
     pub const fn resting_at(mut self, default: f32) -> Self {
         assert!(
             self.check(default).is_ok(),
@@ -375,6 +402,44 @@ impl<'a> Spec<'a> {
         );
         self.default = default;
         self
+    }
+
+    /// The same parameter resting at `default`, when `default` is known only as the
+    /// program runs, such as where a new module of some kind has the parameter.
+    pub fn try_resting_at(mut self, default: f32) -> Result<Self, Refusal> {
+        self.check(default)?;
+        self.default = default;
+        Ok(self)
+    }
+
+    /// The same values written, read and stepped by a `unit` and a `step` known only
+    /// as the program runs, such as the names in a catalog.
+    pub fn with_unit<'b>(self, unit: &'b dyn Unit, step: Step<'b>) -> Spec<'b>
+    where
+        'a: 'b,
+    {
+        Spec {
+            span: self.span,
+            default: self.default,
+            scale: self.scale,
+            unit,
+            step,
+        }
+    }
+
+    /// A whole position from zero up to `top`, resting at `rest`, or at the top when
+    /// `rest` is past it. It is for a length known only as the program runs, such as
+    /// a sample's: a length that is not zero is always a range, so nothing here can
+    /// be refused.
+    pub fn positions(top: NonZeroUsize, rest: usize, unit: &'a dyn Unit, step: Step<'a>) -> Self {
+        let high = top.get() as f32;
+        Self {
+            span: Span::new(0.0, high),
+            default: (rest as f32).min(high),
+            scale: Scale::Whole,
+            unit,
+            step,
+        }
     }
 
     pub const fn span(&self) -> Span {
@@ -614,6 +679,61 @@ mod tests {
     const DIVISIONS: Listed = Listed::new(&[0.25, 0.5, 1.0, 2.0], &["1/64", "1/32", "1/16", "1/8"]);
     const DIVISION: Spec<'static> = Spec::listed(&DIVISIONS);
     const FADER: Spec<'static> = Spec::fader(&Gain, Step::decibels(1.0, 3.0)).resting_at(1.0);
+
+    #[test]
+    fn a_resting_value_known_as_the_program_runs_is_taken_or_refused_and_never_stops_it() {
+        assert_eq!(TRIM.try_resting_at(6.0).map(|trim| trim.default()), Ok(6.0));
+        assert_eq!(
+            TRIM.try_resting_at(13.0).map(|trim| trim.default()),
+            Err(Refusal::OutOfRange(TRIM.span()))
+        );
+        assert_eq!(
+            TRIM.try_resting_at(f32::NAN).map(|trim| trim.default()),
+            Err(Refusal::NotFinite)
+        );
+        assert_eq!(
+            ROOT.try_resting_at(60.5).map(|root| root.default()),
+            Err(Refusal::NotWhole)
+        );
+        assert_eq!(
+            DIVISION
+                .try_resting_at(0.75)
+                .map(|division| division.default()),
+            Err(Refusal::NotListed)
+        );
+    }
+
+    #[test]
+    fn another_unit_writes_the_same_values_another_way() {
+        let plain = ROOT.with_unit(&Plain::COUNT, Step::whole(1.0));
+        assert_eq!(plain.span(), ROOT.span());
+        assert_eq!(plain.default(), ROOT.default());
+        assert_eq!(plain.check(60.5), ROOT.check(60.5));
+        assert_eq!(ROOT.write(60.0), "C4 (60)");
+        assert_eq!(plain.write(60.0), "60");
+        assert_eq!(plain.read("61"), Ok(61.0));
+    }
+
+    #[test]
+    fn positions_run_from_zero_to_a_length_and_rest_no_further_than_its_end() {
+        let length = NonZeroUsize::new(4_000).unwrap();
+        let start = Spec::positions(length, 0, &Plain::COUNT, Step::add(8.0, 64.0));
+        assert_eq!(start.span(), Span::new(0.0, 4_000.0));
+        assert_eq!(start.default(), 0.0);
+        assert_eq!(start.check(4_000.0), Ok(()));
+        assert_eq!(start.check(0.5), Err(Refusal::NotWhole));
+        assert_eq!(start.check(4_001.0), Err(Refusal::OutOfRange(start.span())));
+
+        let end = Spec::positions(length, 3_000, &Plain::COUNT, Step::add(8.0, 64.0));
+        assert_eq!(end.default(), 3_000.0);
+        let past = Spec::positions(length, 9_000, &Plain::COUNT, Step::add(8.0, 64.0));
+        assert_eq!(past.default(), 4_000.0);
+
+        // The shortest there is still has two ends.
+        let one = Spec::positions(NonZeroUsize::MIN, 1, &Plain::COUNT, Step::add(8.0, 64.0));
+        assert_eq!(one.span(), Span::new(0.0, 1.0));
+        assert_eq!((one.normalize(0.0), one.normalize(1.0)), (0.0, 1.0));
+    }
 
     #[test]
     fn each_scale_maps_its_ends_onto_the_ends_of_the_dial() {

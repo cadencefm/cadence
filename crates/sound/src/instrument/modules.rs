@@ -24,6 +24,7 @@ use cadence_notation::choice::ChoiceEnum;
 use cadence_notation::note::MidiNote;
 use cadence_notation::spec::{Spec, Step};
 use cadence_notation::unit::{self, Frames};
+use std::num::NonZeroUsize;
 
 use super::PartName;
 
@@ -254,7 +255,7 @@ impl ModuleKindTag {
     /// of this kind has it. Nothing when this kind has no such parameter.
     pub fn spec(self, param: ModuleParam) -> Option<Spec<'static>> {
         let rest = self.default_kind().param(param)?;
-        Some(param.spec().resting_at(rest))
+        param.spec().try_resting_at(rest).ok()
     }
 
     pub fn default_kind(self) -> ModuleKind {
@@ -364,7 +365,7 @@ pub struct Marker {
     frame: usize,
     least: usize,
     most: usize,
-    scale: usize,
+    scale: NonZeroUsize,
     rest: usize,
     unit: Frames,
 }
@@ -384,19 +385,16 @@ impl Marker {
     /// The marker as a dial along the whole sample: where it sits, how it is
     /// written and read, and how far a nudge moves it.
     pub fn spec(&self) -> Spec<'_> {
-        dial(self.scale, &self.unit).resting_at(self.rest as f32)
+        dial(self.scale, self.rest, &self.unit)
     }
 }
 
-/// A position along `scale` frames. A nudge moves it a 250th of the way, or a
-/// 25th at a coarse step, and never fewer than 8 or 64 frames.
-fn dial(scale: usize, unit: &Frames) -> Spec<'_> {
-    Spec::whole(
-        0.0,
-        scale as f32,
-        unit,
-        Step::add((scale / 250).max(8) as f32, (scale / 25).max(64) as f32),
-    )
+/// A position along `scale` frames, resting at `rest`. A nudge moves it a 250th of
+/// the way, or a 25th at a coarse step, and never fewer than 8 or 64 frames.
+fn dial(scale: NonZeroUsize, rest: usize, unit: &Frames) -> Spec<'_> {
+    let frames = scale.get();
+    let step = Step::add((frames / 250).max(8) as f32, (frames / 25).max(64) as f32);
+    Spec::positions(scale, rest, unit, step)
 }
 
 impl SamplerParams {
@@ -415,8 +413,9 @@ impl SamplerParams {
 
     /// A relinked sample can be shorter than the stored region. A marker's
     /// dial must still reach both authored ends.
-    fn scale(self, frames: usize) -> usize {
-        frames.max(self.sample_end).max(self.loop_end)
+    fn scale(self, frames: NonZeroUsize) -> NonZeroUsize {
+        let past = self.sample_end.max(self.loop_end);
+        frames.saturating_add(past.saturating_sub(frames.get()))
     }
 
     fn stored(&mut self, marker: SampleMarker) -> &mut usize {
@@ -431,9 +430,7 @@ impl SamplerParams {
     /// A marker measured against a sample of `frames` frames, or nothing when
     /// no sample is loaded.
     pub fn marker(self, marker: SampleMarker, frames: usize) -> Option<Marker> {
-        if frames == 0 {
-            return None;
-        }
+        let scale = self.scale(NonZeroUsize::new(frames)?);
         let open = |end: usize| if end == 0 { frames } else { end };
         let (start, end) = match marker {
             SampleMarker::Start | SampleMarker::End => (self.sample_start, open(self.sample_end)),
@@ -451,7 +448,7 @@ impl SamplerParams {
             frame,
             least,
             most,
-            scale: self.scale(frames),
+            scale,
             rest,
             unit: Frames {
                 length: frames,
@@ -479,14 +476,14 @@ impl SamplerParams {
     /// never travels through a normalized float. Unassigned modules keep their
     /// original window, including the zero end-of-sample sentinel.
     pub fn apply_frame_controls(&mut self, controls: FrameControls, frames: usize) {
-        if frames == 0 {
+        let Some(length) = NonZeroUsize::new(frames) else {
             return;
-        }
+        };
         let unit = Frames {
             length: frames,
             names_end: false,
         };
-        let along = dial(self.scale(frames), &unit);
+        let along = dial(self.scale(length), 0, &unit);
         let frame = |marker: SampleMarker| match controls.get(marker) {
             FrameValue::Written => None,
             FrameValue::Native(n) => Some(n),
@@ -1398,7 +1395,7 @@ impl ModuleKind {
 
 /// What the amount of a cable may be. Its destination decides: the input it
 /// arrives at, and for a control input the kind of module that input is on.
-pub const fn cable_amount_spec(target: ModuleKindTag, port: InPort) -> Spec<'static> {
+pub const fn cable_amount_spec(target: ModuleKindTag, port: InPort) -> &'static Spec<'static> {
     const PERCENT: Step<'static> = Step::quanta(100.0, 2.0, 10.0);
     const fn level() -> Spec<'static> {
         Spec::linear(-2.0, 2.0, &unit::Percent::BIPOLAR, PERCENT).resting_at(1.0)
@@ -1407,39 +1404,49 @@ pub const fn cable_amount_spec(target: ModuleKindTag, port: InPort) -> Spec<'sta
         Spec::linear(-1.0, 1.0, &unit::Percent::BIPOLAR, PERCENT).resting_at(rest)
     }
     match port {
-        InPort::In => level(),
+        InPort::In => const { &level() },
         InPort::PitchCv => {
-            Spec::linear(-48.0, 48.0, &unit::Semitones::FRACTIONAL, Step::whole(12.0))
-                .resting_at(12.0)
+            const {
+                &Spec::linear(-48.0, 48.0, &unit::Semitones::FRACTIONAL, Step::whole(12.0))
+                    .resting_at(12.0)
+            }
         }
-        InPort::FmIn => depth(0.35),
+        InPort::FmIn => const { &depth(0.35) },
         InPort::PwCv => {
-            Spec::linear(-0.45, 0.45, &unit::Percent::BIPOLAR, PERCENT).resting_at(0.20)
+            const { &Spec::linear(-0.45, 0.45, &unit::Percent::BIPOLAR, PERCENT).resting_at(0.20) }
         }
-        InPort::TrigIn => Spec::linear(
-            -2.0,
-            2.0,
-            &unit::Plain::SIGNED,
-            Step::quanta(20.0, 1.0, 5.0),
-        )
-        .resting_at(1.0),
+        InPort::TrigIn => {
+            const {
+                &Spec::linear(
+                    -2.0,
+                    2.0,
+                    &unit::Plain::SIGNED,
+                    Step::quanta(20.0, 1.0, 5.0),
+                )
+                .resting_at(1.0)
+            }
+        }
         InPort::Cv => match target {
-            ModuleKindTag::Filter => Spec::linear(
-                -6.0,
-                6.0,
-                &unit::Octaves::PLAIN,
-                Step::quanta(20.0, 1.0, 10.0),
-            )
-            .resting_at(2.0),
-            ModuleKindTag::Drive | ModuleKindTag::Out => depth(0.5),
-            ModuleKindTag::Resonator => depth(0.35),
+            ModuleKindTag::Filter => {
+                const {
+                    &Spec::linear(
+                        -6.0,
+                        6.0,
+                        &unit::Octaves::PLAIN,
+                        Step::quanta(20.0, 1.0, 10.0),
+                    )
+                    .resting_at(2.0)
+                }
+            }
+            ModuleKindTag::Drive | ModuleKindTag::Out => const { &depth(0.5) },
+            ModuleKindTag::Resonator => const { &depth(0.35) },
             ModuleKindTag::Vca
             | ModuleKindTag::Vco
             | ModuleKindTag::Sampler
             | ModuleKindTag::Noise
             | ModuleKindTag::Lfo
             | ModuleKindTag::Env
-            | ModuleKindTag::LoFi => level(),
+            | ModuleKindTag::LoFi => const { &level() },
         },
     }
 }

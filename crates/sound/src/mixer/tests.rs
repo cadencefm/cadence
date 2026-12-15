@@ -51,6 +51,27 @@ fn whole(mixer: &Mixer) {
 }
 
 #[test]
+fn a_new_effect_or_modulator_of_every_kind_rests_each_parameter_where_its_specification_does() {
+    let grooves = GrooveBank::empty();
+    for &kind in EffectKindTag::ALL {
+        let new = kind.default_kind();
+        for &param in kind.params() {
+            let rests = kind.spec(param, &grooves).map(|spec| spec.default());
+            assert!(rests.is_some(), "{kind:?} {param:?}");
+            assert_eq!(rests, new.param(param), "{kind:?} {param:?}");
+        }
+    }
+    for &kind in ModKindTag::ALL {
+        let new = kind.default_kind();
+        for &param in new.params() {
+            let rests = new.spec(param).map(|spec| spec.default());
+            assert!(rests.is_some(), "{kind:?} {param:?}");
+            assert_eq!(rests, new.param(param), "{kind:?} {param:?}");
+        }
+    }
+}
+
+#[test]
 fn an_effect_holds_the_parameters_of_its_kind_and_refuses_the_rest() {
     let grooves = GrooveBank::empty();
     let mut verb = device(ECHO, EffectKindTag::Reverb);
@@ -1550,7 +1571,7 @@ fn a_send_a_link_and_a_duck_hold_only_values_their_specifications_accept() {
 
     let duck = |depth, recovery| Duck::new(PUMP, named("Pump"), HATS, LEAD, depth, recovery);
     let unfit = |param: DuckParam, refusal| Err(Unfit { param, refusal });
-    let pressed = outside(DuckParam::Depth.spec());
+    let pressed = outside(*DuckParam::Depth.spec());
     for (bad, refusal) in [
         (-0.01, pressed),
         (1.01, pressed),
@@ -1560,7 +1581,7 @@ fn a_send_a_link_and_a_duck_hold_only_values_their_specifications_accept() {
         assert_eq!(duck(bad, 100.0), unfit(DuckParam::Depth, refusal), "{bad}");
     }
     let recovery = DuckParam::Recovery.spec().span();
-    let slow = outside(DuckParam::Recovery.spec());
+    let slow = outside(*DuckParam::Recovery.spec());
     for (bad, refusal) in [
         (recovery.low - 1.0, slow),
         (recovery.high + 1.0, slow),

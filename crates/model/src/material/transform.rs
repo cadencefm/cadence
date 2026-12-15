@@ -204,44 +204,52 @@ const fn fold_end(rest: f32) -> Spec<'static> {
 }
 
 impl Param for NodeParam {
-    fn spec(self) -> Spec<'static> {
+    fn spec(self) -> &'static Spec<'static> {
         NodeParam::spec(self)
     }
 }
 
 impl NodeParam {
     /// What its value may be.
-    pub const fn spec(self) -> Spec<'static> {
+    pub const fn spec(self) -> &'static Spec<'static> {
         match self {
-            Self::Transpose => measures::TRANSPOSE,
-            Self::Velocity => measures::DYNAMICS,
-            Self::SwingAmount => measures::SWING,
-            Self::RatchetCount => multiple(8.0, 2.0),
+            Self::Transpose => const { &measures::TRANSPOSE },
+            Self::Velocity => const { &measures::DYNAMICS },
+            Self::SwingAmount => const { &measures::SWING },
+            Self::RatchetCount => const { &multiple(8.0, 2.0) },
             Self::ShiftSteps => {
-                Spec::whole(-64.0, 64.0, &unit::Shift, Step::whole(4.0)).resting_at(0.0)
+                const { &Spec::whole(-64.0, 64.0, &unit::Shift, Step::whole(4.0)).resting_at(0.0) }
             }
-            Self::ChanceProb => share(1.0),
-            Self::ArpRate => multiple(4.0, 1.0),
-            Self::RangeLow => fold_end(36.0),
-            Self::RangeHigh => fold_end(84.0),
-            Self::DegreeOffset => Spec::whole(
-                *DEGREES.start() as f32,
-                *DEGREES.end() as f32,
-                &unit::ScaleDegrees,
-                Step::whole(7.0),
-            )
-            .resting_at(0.0),
-            Self::NotesVel => share(Velocity::DEFAULT.as_f32()),
-            Self::NotesGate => Spec::logarithmic(
-                NoteGate::MIN.as_f32(),
-                NoteGate::MAX.as_f32(),
-                &unit::Steps,
-                Step::ratio(1.15, 1.5),
-            )
-            .resting_at(NoteGate::DEFAULT.as_f32()),
-            Self::TimeNum | Self::TimeDen => multiple(16.0, 4.0),
+            Self::ChanceProb => const { &share(1.0) },
+            Self::ArpRate => const { &multiple(4.0, 1.0) },
+            Self::RangeLow => const { &fold_end(36.0) },
+            Self::RangeHigh => const { &fold_end(84.0) },
+            Self::DegreeOffset => {
+                const {
+                    &Spec::whole(
+                        *DEGREES.start() as f32,
+                        *DEGREES.end() as f32,
+                        &unit::ScaleDegrees,
+                        Step::whole(7.0),
+                    )
+                    .resting_at(0.0)
+                }
+            }
+            Self::NotesVel => const { &share(Velocity::DEFAULT.as_f32()) },
+            Self::NotesGate => {
+                const {
+                    &Spec::logarithmic(
+                        NoteGate::MIN.as_f32(),
+                        NoteGate::MAX.as_f32(),
+                        &unit::Steps,
+                        Step::ratio(1.15, 1.5),
+                    )
+                    .resting_at(NoteGate::DEFAULT.as_f32())
+                }
+            }
+            Self::TimeNum | Self::TimeDen => const { &multiple(16.0, 4.0) },
             Self::EveryInterval => {
-                Spec::whole(2.0, 64.0, &unit::Plain::COUNT, Step::whole(4.0)).resting_at(2.0)
+                const { &Spec::whole(2.0, 64.0, &unit::Plain::COUNT, Step::whole(4.0)).resting_at(2.0) }
             }
         }
     }

@@ -92,10 +92,10 @@ impl<'a> Parts<'a> {
             Address::Mixer(param) => self.mixer.spec(param, grooves),
             Address::Node { node, param } => {
                 let held = self.nodes.get(node)?.param(param);
-                held.map(|_| param.spec())
+                held.map(|_| *param.spec())
             }
             Address::Arrangement(param) => self.arrangement.spec(param),
-            Address::Song(param) => Some(param.spec()),
+            Address::Song(param) => Some(*param.spec()),
             Address::Macro(slot) => self.macros.get(slot).map(|_| Macro::VALUE),
         }
     }
@@ -123,10 +123,10 @@ impl<'a> Parts<'a> {
             Address::Mixer(param) => return self.mixer.check(param, value),
             Address::Node { node, param } => {
                 let held = self.nodes.get(node).and_then(|node| node.param(param));
-                held.map(|_| param.spec())
+                held.map(|_| *param.spec())
             }
             Address::Arrangement(param) => self.arrangement.spec(param),
-            Address::Song(param) => Some(param.spec()),
+            Address::Song(param) => Some(*param.spec()),
             Address::Macro(slot) => self.macros.get(slot).map(|_| Macro::VALUE),
         };
         Ok(fixed.ok_or(ParamError::Absent)?.check(value)?)

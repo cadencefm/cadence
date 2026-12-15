@@ -22,18 +22,18 @@ cadence_notation::define_choice_enum! {
 }
 
 impl Param for VoiceParam {
-    fn spec(self) -> Spec<'static> {
+    fn spec(self) -> &'static Spec<'static> {
         VoiceParam::spec(self)
     }
 }
 
 impl VoiceParam {
     /// What its value may be.
-    pub const fn spec(self) -> Spec<'static> {
+    pub const fn spec(self) -> &'static Spec<'static> {
         match self {
-            Self::Transpose => measures::TRANSPOSE,
-            Self::Dynamics => measures::DYNAMICS,
-            Self::Feel => measures::SWING,
+            Self::Transpose => const { &measures::TRANSPOSE },
+            Self::Dynamics => const { &measures::DYNAMICS },
+            Self::Feel => const { &measures::SWING },
         }
     }
 }
@@ -91,23 +91,27 @@ cadence_notation::define_choice_enum! {
 }
 
 impl Param for ConductorParam {
-    fn spec(self) -> Spec<'static> {
+    fn spec(self) -> &'static Spec<'static> {
         ConductorParam::spec(self)
     }
 }
 
 impl ConductorParam {
     /// What its value may be.
-    pub const fn spec(self) -> Spec<'static> {
+    pub const fn spec(self) -> &'static Spec<'static> {
         match self {
-            Self::Tempo => Spec::linear(
-                Bpm::MIN.as_f32(),
-                Bpm::MAX.as_f32(),
-                &unit::Tempo,
-                Step::quanta(1.0, 1.0, 10.0),
-            )
-            .resting_at(measures::SONG_TEMPO),
-            Self::Feel => measures::SWING,
+            Self::Tempo => {
+                const {
+                    &Spec::linear(
+                        Bpm::MIN.as_f32(),
+                        Bpm::MAX.as_f32(),
+                        &unit::Tempo,
+                        Step::quanta(1.0, 1.0, 10.0),
+                    )
+                    .resting_at(measures::SONG_TEMPO)
+                }
+            }
+            Self::Feel => const { &measures::SWING },
         }
     }
 }

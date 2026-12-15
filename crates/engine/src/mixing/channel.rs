@@ -277,9 +277,9 @@ impl Channel {
         } = self;
         let strip = |param| modulation.pushed(ModTarget::Strip { param });
         let spec = StripParam::Gain.spec();
-        (gain.1).send(gain.0.value(reading, strip(StripParam::Gain), &spec));
+        (gain.1).send(gain.0.value(reading, strip(StripParam::Gain), spec));
         let spec = StripParam::Pan.spec();
-        (pan.1.at).send(pan.0.value(reading, strip(StripParam::Pan), &spec));
+        (pan.1.at).send(pan.0.value(reading, strip(StripParam::Pan), spec));
         scale.1.send(scale.0.share(reading));
         for sent in sends.iter_mut() {
             let pushed = modulation.pushed(ModTarget::Send {

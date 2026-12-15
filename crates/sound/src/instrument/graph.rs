@@ -233,7 +233,7 @@ impl Graph {
     pub fn cable_spec(&self, id: CableId) -> Option<Spec<'static>> {
         let cable = self.cable(id)?;
         let target = self.module(cable.to_module)?.kind.tag();
-        Some(cable_amount_spec(target, cable.to_port))
+        Some(*cable_amount_spec(target, cable.to_port))
     }
 
     /// Adds a module after the others.

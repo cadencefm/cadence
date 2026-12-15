@@ -7,6 +7,19 @@
 //! kernels allocate nothing once constructed. The crate depends on nothing:
 //! each kernel's settings and modes are defined beside it, and [`bounds`] holds
 //! the range each setting is held to.
+//!
+//! The audio thread runs this crate, so nothing in it stops the program: a value
+//! that cannot be used is held to one that can, or handed back as an error.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unimplemented,
+        clippy::unreachable
+    )
+)]
 
 /// Declares a closed set of modes and lists its members in order.
 macro_rules! modes {
