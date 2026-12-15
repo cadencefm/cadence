@@ -201,10 +201,7 @@ impl Insert {
         }
         let sound = moment.reading.sound;
         let pattern = match &kind {
-            EffectKind::Filter(filter) => {
-                let follows = filter.env_node_id.and_then(|_| sound.trigger(self.id));
-                follows.unwrap_or_else(|| sound.groove(filter.env_pattern))
-            }
+            EffectKind::Filter(filter) => sound.pattern(self.id, filter),
             _ => CompiledFilterPattern::neutral(),
         };
         let clock = Clock {

@@ -1317,6 +1317,7 @@ mod changes {
     use cadence_model::arrangement::item::Play;
     use cadence_model::material::node;
     use cadence_model::material::nodes;
+    use cadence_model::material::transform::Transform;
     use cadence_model::project::{Edit, Project};
     use cadence_music::time::EndRule;
     use cadence_notation::name;
@@ -1387,6 +1388,27 @@ mod changes {
             audition: None,
             grooves,
         }
+    }
+
+    #[test]
+    fn a_filter_that_follows_what_cannot_be_read_refuses_the_window_and_the_song() {
+        // Each stack plays the one before it twice: the twelfth strikes 512 times.
+        let mut edits = vec![crate::fixture::node(3, rhythm("x..."))];
+        for number in 4..=12 {
+            let stack = crate::fixture::stage(Transform::Stack, number - 1, &[number - 1]);
+            edits.push(crate::fixture::node(number, stack));
+        }
+        let project = filtered().edited(edits).unwrap();
+        let project = redefined(
+            &project,
+            2,
+            crate::fixture::stage(Transform::Stack, 12, &[]),
+        );
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let refused = Err(Uncompiled::Unread(Unread::Crowded(n(12))));
+        assert_eq!(window(&project, &flags, &grooves).compile(), refused);
+        let mut walk = Walk::new(project.parts(), &grooves);
+        assert_eq!(walk.song(&flags), refused);
     }
 
     #[test]

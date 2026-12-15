@@ -508,7 +508,8 @@ mod tests {
             Rack::playing(BASS, named("Bass"), Instrument::default()),
         ];
         let mixer = Mixer::new(Strip::master(), racks, Vec::new()).unwrap();
-        Sound::new(mixer, LiveFlags::default(), Arc::from([]), steps)
+        Sound::new(mixer, LiveFlags::default(), Arc::from([]), steps, Err)
+            .expect("nothing followed")
     }
 
     fn tempo() -> Tempo {
@@ -720,7 +721,8 @@ mod tests {
         let named = |text| MixerName::new(text).unwrap();
         let with = |racks: Vec<Rack>| {
             let mixer = Mixer::new(Strip::master(), racks, Vec::new()).unwrap();
-            Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4)
+            Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4, Err)
+                .expect("nothing followed")
         };
         let fewer = with(vec![Rack::playing(
             LEAD,

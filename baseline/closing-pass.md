@@ -208,7 +208,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-playback::sound::Slot`: An event names its rack by its place among the racks, a `u8`, so a score's events are read against that score's sound and the engine re-places queued events when the racks change. Better: The rack's identity on the event, and the engine keeping its own dense table.
 - `cadence-playback::score::Tempo`: A stepped tempo whose steps all equal the song's becomes a steady one, so that a new tempo takes hold at once: the score infers from the values what the edit meant. Better: A tempo edit that says what it replaces.
 - `cadence-playback::score::Score::sounding`: The score lists the racks that play at least one event, for the store's readiness check. Better: The store asking the events.
-- `cadence-playback::sound::Sound::follow`: A sound may lack the pattern of an effect that follows a node, and the effect then plays its groove slot. Better: A sound that is complete, or an effect that says which it plays.
 
 ## `cadence-eval`
 

@@ -99,7 +99,8 @@ mod tests {
         );
         let racks = vec![lead.unwrap(), rack(KIT, "Kit", kit())];
         let mixer = Mixer::new(Strip::master(), racks, Vec::new()).unwrap();
-        let sound = Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4);
+        let sound = Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4, Err);
+        let sound = sound.expect("nothing followed");
         let tempo = Tempo::steady(BPM);
         let mut score = Builder::new(Span::Song { end }, 4, tempo, sound, []).unwrap();
         write(&mut score, 2, LEAD, 0.0, &[60]);

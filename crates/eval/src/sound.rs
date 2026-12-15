@@ -205,7 +205,8 @@ pub(crate) fn sound<'a>(
         readers.all().any(has)
     };
     let flags = flags.only(lane, |id| source.rack(id).is_some());
-    let mut sound = Sound::new(mixer, flags, grooves.patterns(), steps);
+    let follow = |node| readers.first.pattern(node);
+    let mut sound = Sound::new(mixer, flags, grooves.patterns(), steps, follow)?;
     let read: Vec<(usize, Moment)> = (0..steps).map(reading).collect();
 
     for part in &held {
@@ -268,10 +269,6 @@ pub(crate) fn sound<'a>(
         }
     }
 
-    for (effect, node) in source.followed() {
-        let pattern = readers.first.pattern(node)?;
-        sound.follow(effect, pattern)?;
-    }
     Ok(sound)
 }
 

@@ -103,7 +103,7 @@ pub(crate) fn sound(racks: Vec<Rack>, steps: usize) -> Sound {
 /// Racks as they are heard while muted and soloed as `flags` say.
 pub(crate) fn sound_under(racks: Vec<Rack>, flags: LiveFlags, steps: usize) -> Sound {
     let mixer = Mixer::new(Strip::master(), racks, Vec::new()).expect("racks a mixer takes");
-    Sound::new(mixer, flags, Arc::from([]), steps)
+    Sound::new(mixer, flags, Arc::from([]), steps, Err).expect("nothing followed")
 }
 
 pub(crate) fn tone(note: u8) -> Tone<MidiNote> {

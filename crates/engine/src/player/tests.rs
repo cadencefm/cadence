@@ -147,7 +147,8 @@ fn busy_song() -> Score {
     racks[0] = lead.expect("a rack");
     let mixer = Mixer::new(master_keeping_time(), racks, Vec::new());
     let flags = LiveFlags::default();
-    let mut sound = Sound::new(mixer.expect("a mixer"), flags, every_other_step(), 4);
+    let sound = Sound::new(mixer.expect("a mixer"), flags, every_other_step(), 4, Err);
+    let mut sound = sound.expect("nothing followed");
     let gain = RackParam::Gain;
     let along = |db| gain.spec().normalize(db);
     let moving = Moving::new(
@@ -381,7 +382,8 @@ fn freely_moved_lead_beside_a_muted_kit(within: Option<f32>) -> Score {
     let mixer = Mixer::new(Strip::master(), racks, Vec::new()).expect("a mixer");
     let mut flags = LiveFlags::default();
     flags.set_strip_muted(StripRef::Rack(KIT), true);
-    let mut score = song(Sound::new(mixer, flags, Arc::from([]), 4));
+    let sound = Sound::new(mixer, flags, Arc::from([]), 4, Err);
+    let mut score = song(sound.expect("nothing followed"));
     write(&mut score, 0, LEAD, 0.0, &[60, 64]);
     for slot in 0..4 {
         if let Some(within) = within {
@@ -450,7 +452,8 @@ fn chord_through_a_filter_beside_a_muted_kit(within: f32) -> Score {
     flags.set_strip_muted(StripRef::Rack(KIT), true);
     let racks = racks_with(Instrument::of(zone_gone_after(2_000.0)));
     let mixer = Mixer::new(master_keeping_time(), racks, Vec::new());
-    let sound = Sound::new(mixer.expect("a mixer"), flags, every_other_step(), 4);
+    let sound = Sound::new(mixer.expect("a mixer"), flags, every_other_step(), 4, Err);
+    let sound = sound.expect("nothing followed");
     let mut score = song(sound);
     write(&mut score, 0, LEAD, 0.0, &[48, 55]);
     write(&mut score, 0, KIT, within, &[KICK]);
@@ -517,7 +520,8 @@ fn lead_after_a_kick(lane: Option<LaneId>) -> f32 {
     let mixer = Mixer::new(Strip::master(), racks, vec![duck.expect("a duck")]);
     let mut flags = LiveFlags::default();
     flags.set_strip_muted(StripRef::Rack(KIT), true);
-    let sound = Sound::new(mixer.expect("a mixer"), flags, Arc::from([]), 4);
+    let sound = Sound::new(mixer.expect("a mixer"), flags, Arc::from([]), 4, Err);
+    let sound = sound.expect("nothing followed");
     let span = Span::Song { end: EndRule::Loop };
     let mut score = Builder::new(span, 4, Tempo::steady(BPM), sound, [KICKS]).expect("a score");
     write(&mut score, 0, LEAD, 0.0, &[60]);
@@ -574,7 +578,9 @@ fn lead_through_a_master_moved_by_a_kick(lane: Option<LaneId>) -> Vec<[f32; 2]> 
         LiveFlags::default(),
         Arc::from([]),
         4,
+        Err,
     );
+    let sound = sound.expect("nothing followed");
     let span = Span::Song { end: EndRule::Loop };
     let mut score = Builder::new(span, 4, Tempo::steady(BPM), sound, [KICKS]).expect("a score");
     write(&mut score, 0, LEAD, 0.0, &[60]);

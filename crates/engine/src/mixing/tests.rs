@@ -9,7 +9,7 @@ use cadence_dsp::filter::FilterPatch;
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
 use cadence_dsp::saturate::DrivePatch;
 use cadence_dsp::tempo::Bpm;
-use cadence_id::{id, EffectId, LaneId, LinkId, ModulatorId, RackId};
+use cadence_id::{id, EffectId, LaneId, LinkId, ModulatorId, NodeId, RackId};
 use cadence_music::curve::ValueMode;
 use cadence_playback::moving::Moving;
 use cadence_playback::score::Score;
@@ -183,7 +183,8 @@ impl Desk {
         steps: usize,
         lanes: Vec<(MixerTarget, Moving)>,
     ) -> Self {
-        let mut sound = Sound::new(mixer, flags, Arc::from([]), steps);
+        let sound = Sound::new(mixer, flags, Arc::from([]), steps, Err);
+        let mut sound = sound.expect("nothing followed");
         for (target, moving) in lanes {
             sound
                 .drive_mixer(target, moving)
@@ -1160,8 +1161,12 @@ const NINTH_STEP: u8 = 2;
 
 /// How loud a tone well above a filter's cutoff comes through the lead's strip over
 /// a bar, when the strip has a low-pass filter whose envelope opens it by four
-/// octaves. `set` finishes the filter, and `follow` the sound.
-fn through_a_filter(set: impl Fn(&mut FilterEffect), follow: impl Fn(&mut Sound)) -> f32 {
+/// octaves. `set` finishes the filter, and `follow` gives the pattern of a node it
+/// follows.
+fn through_a_filter(
+    set: impl Fn(&mut FilterEffect),
+    follow: impl Fn(NodeId) -> CompiledFilterPattern,
+) -> f32 {
     let mut filter = FilterEffect {
         patch: FilterPatch {
             cutoff_hz: 150.0,
@@ -1183,9 +1188,9 @@ fn through_a_filter(set: impl Fn(&mut FilterEffect), follow: impl Fn(&mut Sound)
         pattern(|_| false),
         pattern(|step| step == 8),
     ]);
-    let mut sound = Sound::new(mixer(vec![lead]), LiveFlags::default(), grooves, 16);
-    follow(&mut sound);
-    let mut desk = Desk::over(sound);
+    let follow = |node| Ok::<_, NodeId>(follow(node));
+    let sound = Sound::new(mixer(vec![lead]), LiveFlags::default(), grooves, 16, follow);
+    let mut desk = Desk::over(sound.expect("a sound"));
     // A square wave of 1500 Hz.
     let mut tone = [[0.5; 2]; AUDIO_SUB_BLOCK_FRAMES];
     for (frame, sound) in tone.iter_mut().enumerate() {
@@ -1205,7 +1210,12 @@ fn through_a_filter(set: impl Fn(&mut FilterEffect), follow: impl Fn(&mut Sound)
 
 #[test]
 fn a_filters_envelope_plays_the_pattern_in_its_slot_of_the_grooves() {
-    let playing = |slot| through_a_filter(move |filter| filter.env_pattern = slot, |_| {});
+    let playing = |slot| {
+        through_a_filter(
+            move |filter| filter.env_pattern = slot,
+            |_| pattern(|_| false),
+        )
+    };
     let shut = playing(slot(NO_STEP));
 
     assert!(playing(EVERY_STEP) > 2.0 * shut);
@@ -1220,9 +1230,9 @@ fn a_filter_that_follows_a_node_plays_the_pattern_the_node_makes() {
         filter.env_pattern = slot(NO_STEP);
         filter.env_node_id = Some(node);
     };
-    let made = |sound: &mut Sound| sound.follow(FIRST, pattern(|_| true)).expect("a follower");
+    let made = |followed| pattern(move |_| followed == node);
 
-    let shut = through_a_filter(follows, |_| {});
+    let shut = through_a_filter(follows, |_| pattern(|_| false));
     let opening = through_a_filter(follows, made);
 
     assert!(opening > 2.0 * shut, "{opening} against {shut}");
