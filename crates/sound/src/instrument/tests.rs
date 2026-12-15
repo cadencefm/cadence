@@ -447,6 +447,34 @@ fn an_instrument_is_a_kit_when_its_zones_are_pads() {
 }
 
 #[test]
+fn an_instrument_contains_what_each_kind_of_control_names_where_it_is() {
+    // One zone: a sampler, a filter, an amplifier, its envelope and the output.
+    let rack = Instrument::default_sampler();
+    let (sampler, filter, absent) = (m!(1), m!(2), m!(99));
+    let has = |control: Control| rack.contains(control);
+    // The rack's own.
+    assert!(has(Control::rack(RackParam::Gain)));
+    // A zone's, in the zone it has and not in one it lacks.
+    assert!(has(Control::zone(z!(1), ZoneParam::Gain)));
+    assert!(!has(Control::zone(z!(2), ZoneParam::Gain)));
+    // A module's, where its kind has it.
+    assert!(has(Control::module(z!(1), sampler, ModuleParam::RootMidi)));
+    assert!(has(Control::module(z!(1), filter, ModuleParam::Cutoff)));
+    assert!(!has(Control::module(z!(1), sampler, ModuleParam::Cutoff)));
+    assert!(!has(Control::module(z!(1), absent, ModuleParam::Cutoff)));
+    assert!(!has(Control::module(z!(2), filter, ModuleParam::Cutoff)));
+    // A cable's.
+    assert!(has(Control::cable(z!(1), c!(1))));
+    assert!(!has(Control::cable(z!(1), c!(99))));
+    assert!(!has(Control::cable(z!(2), c!(1))));
+    // A marker, of a sampler only.
+    assert!(has(Control::marker(z!(1), sampler, SampleMarker::Start)));
+    assert!(!has(Control::marker(z!(1), filter, SampleMarker::Start)));
+    assert!(!has(Control::marker(z!(1), absent, SampleMarker::Start)));
+    assert!(!has(Control::marker(z!(2), sampler, SampleMarker::Start)));
+}
+
+#[test]
 fn a_panel_pins_what_the_instrument_has_and_each_control_once() {
     let mut rack = Instrument::default_synth();
     let pinned = rack.panel_pins().len();

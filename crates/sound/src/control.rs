@@ -7,6 +7,8 @@ use crate::instrument::{
 use cadence_id::{CableId, ModuleId, ZoneId};
 use cadence_notation::name::{called, Called};
 use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::mem;
 
 /// The most per-note controls one note may carry. Control stages in the material graph are
 /// checked against it, a compiled score event holds at most this many locks, and the engine
@@ -16,7 +18,7 @@ pub const MAX_NOTE_CONTROLS: usize = 16;
 /// A parameter on a rack: one of the rack's own, a zone's, a module's, or the
 /// amount of a cable. Each has a value and a specification, which the rack
 /// answers for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Eq)]
 pub enum InstrumentParam {
     Rack {
         param: RackParam,
@@ -37,6 +39,37 @@ pub enum InstrumentParam {
 }
 
 impl InstrumentParam {
+    /// Whether it is `other`: the same parameter of the same zone, module or cable. It
+    /// is what `==` asks, in a form a constant can call.
+    pub(crate) const fn is(self, other: Self) -> bool {
+        match self {
+            Self::Rack { param } => {
+                matches!(other, Self::Rack { param: other } if other as usize == param as usize)
+            }
+            Self::Zone { zone, param } => matches!(
+                other,
+                Self::Zone { zone: other_zone, param: other_param }
+                    if other_zone.get() == zone.get() && other_param as usize == param as usize
+            ),
+            Self::Module {
+                zone,
+                module,
+                param,
+            } => matches!(
+                other,
+                Self::Module { zone: other_zone, module: other_module, param: other_param }
+                    if other_zone.get() == zone.get()
+                        && other_module.get() == module.get()
+                        && other_param as usize == param as usize
+            ),
+            Self::Cable { zone, cable } => matches!(
+                other,
+                Self::Cable { zone: other_zone, cable: other_cable }
+                    if other_zone.get() == zone.get() && other_cable.get() == cable.get()
+            ),
+        }
+    }
+
     pub fn short_label(self) -> &'static str {
         match self {
             Self::Rack { param } => param.label(),
@@ -57,23 +90,132 @@ impl InstrumentParam {
     }
 }
 
+impl PartialEq for InstrumentParam {
+    fn eq(&self, other: &Self) -> bool {
+        self.is(*other)
+    }
+}
+
+impl Hash for InstrumentParam {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        mem::discriminant(self).hash(state);
+        match *self {
+            Self::Rack { param } => param.hash(state),
+            Self::Zone { zone, param } => (zone, param).hash(state),
+            Self::Module {
+                zone,
+                module,
+                param,
+            } => (zone, module, param).hash(state),
+            Self::Cable { zone, cable } => (zone, cable).hash(state),
+        }
+    }
+}
+
 /// One marker of one sampler on a rack.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Eq)]
 pub struct MarkerRef {
     pub zone: ZoneId,
     pub module: ModuleId,
     pub marker: SampleMarker,
 }
 
+impl MarkerRef {
+    /// Whether it is `other`: the same marker of the same sampler. It is what `==`
+    /// asks, in a form a constant can call.
+    pub(crate) const fn is(self, other: Self) -> bool {
+        let Self {
+            zone,
+            module,
+            marker,
+        } = self;
+        other.zone.get() == zone.get()
+            && other.module.get() == module.get()
+            && other.marker as usize == marker as usize
+    }
+}
+
+impl PartialEq for MarkerRef {
+    fn eq(&self, other: &Self) -> bool {
+        self.is(*other)
+    }
+}
+
+impl Hash for MarkerRef {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let Self {
+            zone,
+            module,
+            marker,
+        } = *self;
+        (zone, module, marker).hash(state);
+    }
+}
+
 /// Something on a rack that a panel pin, a macro, a modulation or a note's
 /// control can drive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Eq)]
 pub enum Control {
     Param(InstrumentParam),
     Marker(MarkerRef),
 }
 
 impl Control {
+    /// One of the rack's own parameters.
+    pub(crate) const fn rack(param: RackParam) -> Self {
+        Self::Param(InstrumentParam::Rack { param })
+    }
+
+    /// A parameter of a zone.
+    pub(crate) const fn zone(zone: ZoneId, param: ZoneParam) -> Self {
+        Self::Param(InstrumentParam::Zone { zone, param })
+    }
+
+    /// A parameter of a module in a zone.
+    pub(crate) const fn module(zone: ZoneId, module: ModuleId, param: ModuleParam) -> Self {
+        Self::Param(InstrumentParam::Module {
+            zone,
+            module,
+            param,
+        })
+    }
+
+    /// The amount of a cable in a zone.
+    pub(crate) const fn cable(zone: ZoneId, cable: CableId) -> Self {
+        Self::Param(InstrumentParam::Cable { zone, cable })
+    }
+
+    /// A marker of a sampler in a zone.
+    pub(crate) const fn marker(zone: ZoneId, module: ModuleId, marker: SampleMarker) -> Self {
+        Self::Marker(MarkerRef {
+            zone,
+            module,
+            marker,
+        })
+    }
+
+    /// Whether it is `other`. It is what `==` asks, in a form a constant can call.
+    pub(crate) const fn is(self, other: Self) -> bool {
+        match self {
+            Self::Param(param) => matches!(other, Self::Param(other) if other.is(param)),
+            Self::Marker(at) => matches!(other, Self::Marker(other) if other.is(at)),
+        }
+    }
+
+    /// The zone it points into, and in that zone the module and the cable it names,
+    /// each when it names one. One of the rack's own parameters points into no zone.
+    pub(crate) const fn places(self) -> (Option<ZoneId>, Option<ModuleId>, Option<CableId>) {
+        match self {
+            Self::Param(InstrumentParam::Rack { .. }) => (None, None, None),
+            Self::Param(InstrumentParam::Zone { zone, .. }) => (Some(zone), None, None),
+            Self::Param(InstrumentParam::Module { zone, module, .. }) => {
+                (Some(zone), Some(module), None)
+            }
+            Self::Param(InstrumentParam::Cable { zone, cable }) => (Some(zone), None, Some(cable)),
+            Self::Marker(at) => (Some(at.zone), Some(at.module), None),
+        }
+    }
+
     pub fn short_label(self) -> &'static str {
         match self {
             Self::Param(param) => param.short_label(),
@@ -86,6 +228,22 @@ impl Control {
         match self {
             Self::Param(param) => param.policy(),
             Self::Marker(at) => at.marker.policy(),
+        }
+    }
+}
+
+impl PartialEq for Control {
+    fn eq(&self, other: &Self) -> bool {
+        self.is(*other)
+    }
+}
+
+impl Hash for Control {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        mem::discriminant(self).hash(state);
+        match self {
+            Self::Param(param) => param.hash(state),
+            Self::Marker(at) => at.hash(state),
         }
     }
 }
@@ -584,6 +742,38 @@ mod tests {
     const SAMPLER: ModuleId = id!(ModuleId(6));
     const INTO_FILTER: CableId = id!(CableId(1));
     const INTO_OUT: CableId = id!(CableId(2));
+
+    #[test]
+    fn a_control_is_another_only_where_both_name_one_thing() {
+        // Each differs from the one before it in one field, or in what it is.
+        let controls = [
+            Control::rack(RackParam::Gain),
+            Control::rack(RackParam::Pan),
+            Control::zone(FIRST, ZoneParam::Gain),
+            Control::zone(SECOND, ZoneParam::Gain),
+            Control::zone(FIRST, ZoneParam::Pan),
+            Control::module(FIRST, OSC, ModuleParam::Level),
+            Control::module(SECOND, OSC, ModuleParam::Level),
+            Control::module(FIRST, FILTER_A, ModuleParam::Level),
+            Control::module(FIRST, OSC, ModuleParam::Tune),
+            Control::cable(FIRST, INTO_FILTER),
+            Control::cable(SECOND, INTO_FILTER),
+            Control::cable(FIRST, INTO_OUT),
+            Control::marker(FIRST, SAMPLER, SampleMarker::Start),
+            Control::marker(SECOND, SAMPLER, SampleMarker::Start),
+            Control::marker(FIRST, OSC, SampleMarker::Start),
+            Control::marker(FIRST, SAMPLER, SampleMarker::End),
+        ];
+        for (at, control) in controls.iter().enumerate() {
+            for (other_at, other) in controls.iter().enumerate() {
+                assert_eq!(control == other, at == other_at, "{control:?} {other:?}");
+            }
+        }
+        // A set of them, each given twice, holds each once.
+        let twice = controls.iter().chain(controls.iter()).copied();
+        let set: std::collections::HashSet<Control> = twice.collect();
+        assert_eq!(set.len(), controls.len());
+    }
 
     /// An oscillator through "Filter A" to the output, beside a second filter under
     /// `own_filter`, and with `more` after them.

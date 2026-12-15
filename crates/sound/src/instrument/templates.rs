@@ -3,12 +3,13 @@
 //!
 //! Each is written in a `static`, through builders that give each zone, module and
 //! cable its identity as it is added, so a built-in names its parts by what it was given.
-//! What a graph or an instrument would refuse of it stops the build, and making one when
+//! What a graph or an instrument would refuse of it stops the build, by the rules the
+//! graph and the instrument hold themselves to, called in a constant; making one when
 //! the program runs cannot fail.
 
 use super::cable::{Cable, InPort};
 use super::graph::{
-    wired, Graph, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE, MAX_RESONATORS_PER_ZONE,
+    self, runs_beside, the_output, wired, Graph, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
 };
 use super::modules::{
     EnvModule, FilterModule, LfoModule, LfoShape, Module, ModuleKind, ModuleKindTag, NoiseModule,
@@ -17,7 +18,11 @@ use super::modules::{
 use super::params::{ModuleParam, ZoneParam};
 use super::range::{ChokeGroup, KeyRange};
 use super::voice::{PitchTracking, VoiceMode, VoiceSettings};
-use super::{Instrument, KitName, PanelPin, PartName, Zone, MAX_PANEL_PINS, MAX_ZONES};
+use super::{
+    pinned_beside, zones_held, Found, Instrument, KitName, Limit, PanelPin, PartName, Zone,
+    MAX_PANEL_PINS,
+};
+use crate::control::Control;
 use cadence_dsp::env::{EnvMode, TriggerMode};
 use cadence_dsp::filter::FilterMode;
 use cadence_dsp::noise::NoiseColor;
@@ -57,8 +62,9 @@ struct Patch {
     added: usize,
     cables: [Option<Cable>; MAX_CABLES_PER_ZONE],
     cabled: usize,
-    /// Where the output is among the parts, once there is one.
+    /// Where the first output is among the parts, once there is one.
     out: Option<usize>,
+    outputs: usize,
     resonators: usize,
 }
 
@@ -69,31 +75,32 @@ impl Patch {
         cables: [None; MAX_CABLES_PER_ZONE],
         cabled: 0,
         out: None,
+        outputs: 0,
         resonators: 0,
     };
 
     /// Adds a module called `name` with these settings, and gives the identity it is
     /// given.
     const fn add(&mut self, name: &'static PartName, kind: &'static ModuleKind) -> ModuleId {
-        assert!(
-            self.added < MAX_MODULES_PER_ZONE,
-            "a built-in graph holds no more modules than a graph does"
-        );
+        if graph::Limit::Modules.holds(self.added + 1).is_err() {
+            panic!("a built-in graph holds no more modules than a graph does");
+        }
         assert!(
             kind.is_held(),
             "a built-in module's settings go in a zone as they are"
         );
         match kind.tag() {
             ModuleKindTag::Out => {
-                assert!(self.out.is_none(), "a built-in graph has one output");
-                self.out = Some(self.added);
+                if self.out.is_none() {
+                    self.out = Some(self.added);
+                }
+                self.outputs += 1;
             }
             ModuleKindTag::Resonator => {
                 self.resonators += 1;
-                assert!(
-                    self.resonators <= MAX_RESONATORS_PER_ZONE,
-                    "a built-in graph holds no more resonators than a graph does"
-                );
+                if graph::Limit::Resonators.holds(self.resonators).is_err() {
+                    panic!("a built-in graph holds no more resonators than a graph does");
+                }
             }
             _ => {}
         }
@@ -105,32 +112,34 @@ impl Patch {
         id
     }
 
-    /// The kind of the module that was given `id` here.
-    const fn kind_of(&self, id: ModuleId) -> ModuleKindTag {
+    /// The kind of the module that was given `id` here, when one was.
+    const fn kind_of(&self, id: ModuleId) -> Option<ModuleKindTag> {
         let mut at = 0;
         while at < self.added {
             if let Some(part) = self.parts[at] {
                 if part.id.get() == id.get() {
-                    return part.kind.tag();
+                    return Some(part.kind.tag());
                 }
             }
             at += 1;
         }
-        panic!("a built-in cable runs between modules its graph has")
+        None
     }
 
     /// Cables `from` to the input `port` of `to`, carrying `amount`, and gives the
     /// identity the cable is given.
     const fn cable(&mut self, from: ModuleId, to: ModuleId, port: InPort, amount: f32) -> CableId {
-        assert!(
-            self.cabled < MAX_CABLES_PER_ZONE,
-            "a built-in graph holds no more cables than a graph does"
-        );
+        if graph::Limit::Cables.holds(self.cabled + 1).is_err() {
+            panic!("a built-in graph holds no more cables than a graph does");
+        }
         let Some(id) = CableId::new(self.cabled as u16 + 1) else {
             panic!("a cable is numbered from one")
         };
+        let (Some(from_kind), Some(to_kind)) = (self.kind_of(from), self.kind_of(to)) else {
+            panic!("a built-in cable runs between modules its graph has")
+        };
         let cable = Cable::new(id, from, to, port, amount);
-        let Ok(held) = wired(cable, self.kind_of(from), self.kind_of(to)) else {
+        let Ok(held) = wired(cable, from_kind, to_kind) else {
             panic!("a built-in cable runs from an output into an input that takes its amount")
         };
         assert!(
@@ -140,29 +149,15 @@ impl Patch {
         let mut at = 0;
         while at < self.cabled {
             if let Some(earlier) = self.cables[at] {
-                assert!(
-                    !earlier.runs_with(&cable),
-                    "no two built-in cables run between the same two ports"
-                );
+                if runs_beside(&held, &earlier).is_err() {
+                    panic!("no two built-in cables run between the same two ports");
+                }
             }
             at += 1;
         }
-        self.cables[self.cabled] = Some(cable);
+        self.cables[self.cabled] = Some(held);
         self.cabled += 1;
         id
-    }
-
-    /// Whether it has a module given `id` whose kind has `param`.
-    const fn has_param(&self, id: ModuleId, param: ModuleParam) -> bool {
-        let params = self.kind_of(id).params();
-        let mut at = 0;
-        while at < params.len() {
-            if params[at] as usize == param as usize {
-                return true;
-            }
-            at += 1;
-        }
-        false
     }
 
     /// Whether it has a cable given `id`.
@@ -189,7 +184,7 @@ impl WrittenZone {
     /// A zone called `name` sounding `patch`, answering to every key, rooted at middle
     /// C and playing as a new zone does.
     const fn of(name: &'static PartName, patch: Patch) -> Self {
-        let Some(out) = patch.out else {
+        let Ok(out) = the_output(patch.out, patch.outputs) else {
             panic!("a built-in graph has one output")
         };
         Self {
@@ -250,82 +245,24 @@ impl WrittenZone {
     }
 }
 
-/// What a built-in puts on its panel.
-#[derive(Clone, Copy)]
-enum Pin {
-    Module {
-        zone: ZoneId,
-        module: ModuleId,
-        param: ModuleParam,
-    },
-    Cable {
-        zone: ZoneId,
-        cable: CableId,
-    },
-    Zone {
-        zone: ZoneId,
-        param: ZoneParam,
-    },
-}
-
-impl Pin {
-    /// Whether it pins what `other` pins.
-    const fn is(self, other: Self) -> bool {
-        match (self, other) {
-            (
-                Self::Module {
-                    zone,
-                    module,
-                    param,
-                },
-                Self::Module {
-                    zone: other_zone,
-                    module: other_module,
-                    param: other_param,
-                },
-            ) => {
-                zone.get() == other_zone.get()
-                    && module.get() == other_module.get()
-                    && param as usize == other_param as usize
-            }
-            (
-                Self::Cable { zone, cable },
-                Self::Cable {
-                    zone: other_zone,
-                    cable: other_cable,
-                },
-            ) => zone.get() == other_zone.get() && cable.get() == other_cable.get(),
-            (
-                Self::Zone { zone, param },
-                Self::Zone {
-                    zone: other_zone,
-                    param: other_param,
-                },
-            ) => zone.get() == other_zone.get() && param as usize == other_param as usize,
-            _ => false,
-        }
-    }
-}
-
 /// A built-in instrument of `Z` zones as it is written, in a constant. Each zone added
 /// is given the next identity from the first, and a pin names a zone, a module or a
 /// cable by what it was given. Whatever an instrument would refuse stops the build: a
-/// zone more or fewer than it writes, a pin on what it does not have, or one pinned
-/// twice.
+/// zone more or fewer than it writes, more pins than a panel holds, a pin on what it
+/// does not have, or one pinned twice.
 struct Template<const Z: usize> {
     kit_name: Option<&'static KitName>,
     zones: [Option<(ZoneId, WrittenZone)>; Z],
     added: usize,
-    pins: [Option<(Pin, &'static PartName)>; MAX_PANEL_PINS],
+    pins: [Option<(Control, &'static PartName)>; MAX_PANEL_PINS],
     pinned: usize,
 }
 
 impl<const Z: usize> Template<Z> {
     const fn new(kit_name: Option<&'static KitName>) -> Self {
-        assert!(
-            Z >= 1 && Z <= MAX_ZONES,
-            "a built-in instrument has a zone and no more than an instrument holds"
-        );
+        if zones_held(Z).is_err() {
+            panic!("a built-in instrument has a zone and no more than an instrument holds");
+        }
         Self {
             kit_name,
             zones: [None; Z],
@@ -346,47 +283,62 @@ impl<const Z: usize> Template<Z> {
         id
     }
 
-    /// The patch of the zone that was given `id` here.
-    const fn patch(&self, id: ZoneId) -> &Patch {
+    /// The patch of the zone that was given `id` here, when one was.
+    const fn patch(&self, id: ZoneId) -> Option<&Patch> {
         let mut at = 0;
         while at < self.added {
             if let Some((given, zone)) = &self.zones[at] {
                 if given.get() == id.get() {
-                    return &zone.patch;
+                    return Some(&zone.patch);
                 }
             }
             at += 1;
         }
-        panic!("a built-in pin is on a zone its instrument has")
+        None
     }
 
-    /// Puts `pin` on the panel, called `label`.
-    const fn pin(&mut self, pin: Pin, label: &'static PartName) {
-        assert!(
-            self.pinned < MAX_PANEL_PINS,
-            "a built-in panel holds no more pins than a panel does"
-        );
-        let there = match pin {
-            Pin::Module {
-                zone,
-                module,
-                param,
-            } => self.patch(zone).has_param(module, param),
-            Pin::Cable { zone, cable } => self.patch(zone).has_cable(cable),
-            Pin::Zone { zone, .. } => {
-                self.patch(zone);
-                true
-            }
+    /// What is written here where `control` points.
+    const fn found(&self, control: Control) -> Found {
+        let (zone, module, cable) = control.places();
+        let patch = match zone {
+            Some(zone) => self.patch(zone),
+            None => None,
         };
-        assert!(there, "a built-in pin is on what its instrument has");
+        let Some(patch) = patch else {
+            return Found::NOTHING;
+        };
+        Found {
+            zone: true,
+            module: match module {
+                Some(module) => patch.kind_of(module),
+                None => None,
+            },
+            cable: match cable {
+                Some(cable) => patch.has_cable(cable),
+                None => false,
+            },
+        }
+    }
+
+    /// Puts a pin on `control` on the panel, called `label`.
+    const fn pin(&mut self, control: Control, label: &'static PartName) {
+        if Limit::Pins.holds(self.pinned + 1).is_err() {
+            panic!("a built-in panel holds no more pins than a panel does");
+        }
+        assert!(
+            self.found(control).names(control),
+            "a built-in pin is on what its instrument has"
+        );
         let mut at = 0;
         while at < self.pinned {
             if let Some((earlier, _)) = self.pins[at] {
-                assert!(!earlier.is(pin), "a built-in pins nothing twice");
+                if pinned_beside(control, earlier).is_err() {
+                    panic!("a built-in pins nothing twice");
+                }
             }
             at += 1;
         }
-        self.pins[self.pinned] = Some((pin, label));
+        self.pins[self.pinned] = Some((control, label));
         self.pinned += 1;
     }
 
@@ -406,17 +358,9 @@ impl<const Z: usize> Template<Z> {
         let mut instrument = Instrument::at_rest(self.kit_name.cloned(), zones);
         let pins = self.pins.iter().flatten();
         instrument.panel_pins = pins
-            .map(|&(pin, label)| {
-                let label = Some(label.clone());
-                match pin {
-                    Pin::Module {
-                        zone,
-                        module,
-                        param,
-                    } => PanelPin::module(zone, module, param, label),
-                    Pin::Cable { zone, cable } => PanelPin::cable(zone, cable, label),
-                    Pin::Zone { zone, param } => PanelPin::zone(zone, param, label),
-                }
+            .map(|&(target, label)| PanelPin {
+                target,
+                label: Some(label.clone()),
             })
             .collect();
         instrument
@@ -442,24 +386,6 @@ const HATS: ChokeGroup = match ChokeGroup::new(1) {
     Some(group) => group,
     None => panic!("there is a first choke group"),
 };
-
-impl Pin {
-    const fn module(zone: ZoneId, module: ModuleId, param: ModuleParam) -> Self {
-        Self::Module {
-            zone,
-            module,
-            param,
-        }
-    }
-
-    const fn cable(zone: ZoneId, cable: CableId) -> Self {
-        Self::Cable { zone, cable }
-    }
-
-    const fn zone(zone: ZoneId, param: ZoneParam) -> Self {
-        Self::Zone { zone, param }
-    }
-}
 
 /// An envelope a drum of the synth kit is struck with: it runs through once, from no
 /// sustain, and lets go in 20 ms.
@@ -627,37 +553,37 @@ impl Instrument {
             let mut synth = Template::new(None);
             let zone = synth.zone(WrittenZone::of(named!("Synth"), patch));
             synth.pin(
-                Pin::module(zone, filter, ModuleParam::Cutoff),
+                Control::module(zone, filter, ModuleParam::Cutoff),
                 named!("Cutoff"),
             );
             synth.pin(
-                Pin::module(zone, filter, ModuleParam::Resonance),
+                Control::module(zone, filter, ModuleParam::Resonance),
                 named!("Res"),
             );
-            synth.pin(Pin::cable(zone, env_mod), named!("Env Mod"));
+            synth.pin(Control::cable(zone, env_mod), named!("Env Mod"));
             synth.pin(
-                Pin::module(zone, filter, ModuleParam::Drive),
+                Control::module(zone, filter, ModuleParam::Drive),
                 named!("Drive"),
             );
             synth.pin(
-                Pin::module(zone, amp_env, ModuleParam::Attack),
+                Control::module(zone, amp_env, ModuleParam::Attack),
                 named!("Attack"),
             );
             synth.pin(
-                Pin::module(zone, amp_env, ModuleParam::Decay),
+                Control::module(zone, amp_env, ModuleParam::Decay),
                 named!("Decay"),
             );
             synth.pin(
-                Pin::module(zone, amp_env, ModuleParam::Sustain),
+                Control::module(zone, amp_env, ModuleParam::Sustain),
                 named!("Sustain"),
             );
             synth.pin(
-                Pin::module(zone, amp_env, ModuleParam::Release),
+                Control::module(zone, amp_env, ModuleParam::Release),
                 named!("Release"),
             );
-            synth.pin(Pin::module(zone, out, ModuleParam::Pan), named!("Pan"));
+            synth.pin(Control::module(zone, out, ModuleParam::Pan), named!("Pan"));
             synth.pin(
-                Pin::module(zone, vco, ModuleParam::Waveform),
+                Control::module(zone, vco, ModuleParam::Waveform),
                 named!("Wave"),
             );
             synth.written()
@@ -730,7 +656,7 @@ impl Instrument {
             let mut at = 0;
             while at < pins.len() {
                 let (module, param, label) = pins[at];
-                instrument.pin(Pin::module(zone, module, param), label);
+                instrument.pin(Control::module(zone, module, param), label);
                 at += 1;
             }
             instrument.written()
@@ -844,35 +770,35 @@ impl Instrument {
             let ch = kit.zone(ch);
             let oh = kit.zone(oh);
             kit.pin(
-                Pin::module(bd, kick_core, ModuleParam::FixedHz),
+                Control::module(bd, kick_core, ModuleParam::FixedHz),
                 named!("BD Tune"),
             );
             kit.pin(
-                Pin::module(bd, body_env, ModuleParam::Decay),
+                Control::module(bd, body_env, ModuleParam::Decay),
                 named!("BD Decay"),
             );
             kit.pin(
-                Pin::module(sd, shell, ModuleParam::FixedHz),
+                Control::module(sd, shell, ModuleParam::FixedHz),
                 named!("SD Tune"),
             );
             kit.pin(
-                Pin::module(sd, snare_env, ModuleParam::Decay),
+                Control::module(sd, snare_env, ModuleParam::Decay),
                 named!("SD Decay"),
             );
             kit.pin(
-                Pin::module(ch, ch_tone, ModuleParam::Cutoff),
+                Control::module(ch, ch_tone, ModuleParam::Cutoff),
                 named!("CH Tone"),
             );
             kit.pin(
-                Pin::module(ch, ch_decay, ModuleParam::Decay),
+                Control::module(ch, ch_decay, ModuleParam::Decay),
                 named!("CH Decay"),
             );
             kit.pin(
-                Pin::module(oh, oh_tone, ModuleParam::Cutoff),
+                Control::module(oh, oh_tone, ModuleParam::Cutoff),
                 named!("OH Tone"),
             );
             kit.pin(
-                Pin::module(oh, oh_decay, ModuleParam::Decay),
+                Control::module(oh, oh_decay, ModuleParam::Decay),
                 named!("OH Decay"),
             );
             kit.written()
@@ -968,28 +894,31 @@ impl Instrument {
             let zone = WrittenZone::of(named!("Acid 303"), patch).playing(gliding(55.0));
             let zone = acid.zone(zone);
             acid.pin(
-                Pin::module(zone, vco, ModuleParam::Waveform),
+                Control::module(zone, vco, ModuleParam::Waveform),
                 named!("Wave"),
             );
-            acid.pin(Pin::module(zone, vco, ModuleParam::Tune), named!("Tune"));
             acid.pin(
-                Pin::module(zone, filter, ModuleParam::Cutoff),
+                Control::module(zone, vco, ModuleParam::Tune),
+                named!("Tune"),
+            );
+            acid.pin(
+                Control::module(zone, filter, ModuleParam::Cutoff),
                 named!("Cutoff"),
             );
             acid.pin(
-                Pin::module(zone, filter, ModuleParam::Resonance),
+                Control::module(zone, filter, ModuleParam::Resonance),
                 named!("Res"),
             );
-            acid.pin(Pin::cable(zone, env_mod), named!("Env Mod"));
+            acid.pin(Control::cable(zone, env_mod), named!("Env Mod"));
             acid.pin(
-                Pin::module(zone, filter_env, ModuleParam::Decay),
+                Control::module(zone, filter_env, ModuleParam::Decay),
                 named!("Decay"),
             );
             acid.pin(
-                Pin::module(zone, filter, ModuleParam::VelAmount),
+                Control::module(zone, filter, ModuleParam::VelAmount),
                 named!("Accent"),
             );
-            acid.pin(Pin::zone(zone, ZoneParam::Glide), named!("Glide"));
+            acid.pin(Control::zone(zone, ZoneParam::Glide), named!("Glide"));
             acid.written()
         };
         ACID.instrument()
@@ -1104,27 +1033,27 @@ impl Instrument {
             let mut lead = Template::new(None);
             let zone = lead.zone(WrittenZone::of(named!("Lead"), patch).playing(gliding(45.0)));
             lead.pin(
-                Pin::module(zone, vco_a, ModuleParam::Waveform),
+                Control::module(zone, vco_a, ModuleParam::Waveform),
                 named!("Wave"),
             );
             lead.pin(
-                Pin::module(zone, filter, ModuleParam::Cutoff),
+                Control::module(zone, filter, ModuleParam::Cutoff),
                 named!("Cutoff"),
             );
             lead.pin(
-                Pin::module(zone, filter, ModuleParam::Resonance),
+                Control::module(zone, filter, ModuleParam::Resonance),
                 named!("Res"),
             );
-            lead.pin(Pin::cable(zone, env_mod), named!("Env Mod"));
+            lead.pin(Control::cable(zone, env_mod), named!("Env Mod"));
             lead.pin(
-                Pin::module(zone, amp_env, ModuleParam::Decay),
+                Control::module(zone, amp_env, ModuleParam::Decay),
                 named!("Decay"),
             );
             lead.pin(
-                Pin::module(zone, amp_env, ModuleParam::Release),
+                Control::module(zone, amp_env, ModuleParam::Release),
                 named!("Release"),
             );
-            lead.pin(Pin::module(zone, out, ModuleParam::Pan), named!("Pan"));
+            lead.pin(Control::module(zone, out, ModuleParam::Pan), named!("Pan"));
             lead.written()
         };
         LEAD.instrument()
@@ -1195,19 +1124,19 @@ impl Instrument {
             let mut bass = Template::new(None);
             let zone = bass.zone(WrittenZone::of(named!("Bass"), patch).playing(gliding(35.0)));
             bass.pin(
-                Pin::module(zone, filter, ModuleParam::Cutoff),
+                Control::module(zone, filter, ModuleParam::Cutoff),
                 named!("Cutoff"),
             );
             bass.pin(
-                Pin::module(zone, filter, ModuleParam::Drive),
+                Control::module(zone, filter, ModuleParam::Drive),
                 named!("Drive"),
             );
             bass.pin(
-                Pin::module(zone, amp_env, ModuleParam::Decay),
+                Control::module(zone, amp_env, ModuleParam::Decay),
                 named!("Decay"),
             );
             bass.pin(
-                Pin::module(zone, amp_env, ModuleParam::Release),
+                Control::module(zone, amp_env, ModuleParam::Release),
                 named!("Release"),
             );
             bass.written()
@@ -1320,21 +1249,21 @@ impl Instrument {
                 .rooted(33)
                 .playing(FIXED_PITCH);
             let zone = kick.zone(zone);
-            kick.pin(Pin::cable(zone, sweep), named!("Sweep"));
+            kick.pin(Control::cable(zone, sweep), named!("Sweep"));
             kick.pin(
-                Pin::module(zone, pitch_env, ModuleParam::Decay),
+                Control::module(zone, pitch_env, ModuleParam::Decay),
                 named!("Pitch Dec"),
             );
             kick.pin(
-                Pin::module(zone, amp_env, ModuleParam::Decay),
+                Control::module(zone, amp_env, ModuleParam::Decay),
                 named!("Body Dec"),
             );
             kick.pin(
-                Pin::module(zone, click, ModuleParam::Level),
+                Control::module(zone, click, ModuleParam::Level),
                 named!("Click"),
             );
             kick.pin(
-                Pin::module(zone, filter, ModuleParam::Drive),
+                Control::module(zone, filter, ModuleParam::Drive),
                 named!("Drive"),
             );
             kick.written()

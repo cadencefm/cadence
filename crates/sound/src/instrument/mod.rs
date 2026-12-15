@@ -89,29 +89,18 @@ impl PanelPin {
         param: ModuleParam,
         label: Option<PartName>,
     ) -> Self {
-        Self {
-            target: InstrumentParam::Module {
-                zone,
-                module,
-                param,
-            }
-            .into(),
-            label,
-        }
+        let target = Control::module(zone, module, param);
+        Self { target, label }
     }
 
     pub fn cable(zone: ZoneId, cable: cadence_id::CableId, label: Option<PartName>) -> Self {
-        Self {
-            target: InstrumentParam::Cable { zone, cable }.into(),
-            label,
-        }
+        let target = Control::cable(zone, cable);
+        Self { target, label }
     }
 
     pub fn zone(zone: ZoneId, param: ZoneParam, label: Option<PartName>) -> Self {
-        Self {
-            target: InstrumentParam::Zone { zone, param }.into(),
-            label,
-        }
+        let target = Control::zone(zone, param);
+        Self { target, label }
     }
 
     pub fn marker(
@@ -120,22 +109,13 @@ impl PanelPin {
         marker: SampleMarker,
         label: Option<PartName>,
     ) -> Self {
-        Self {
-            target: MarkerRef {
-                zone,
-                module,
-                marker,
-            }
-            .into(),
-            label,
-        }
+        let target = Control::marker(zone, module, marker);
+        Self { target, label }
     }
 
     pub fn rack(param: RackParam, label: Option<PartName>) -> Self {
-        Self {
-            target: InstrumentParam::Rack { param }.into(),
-            label,
-        }
+        let target = Control::rack(param);
+        Self { target, label }
     }
 
     pub fn display_label(&self) -> &str {
@@ -153,6 +133,79 @@ pub enum Limit {
     Zones,
     /// [`MAX_PANEL_PINS`].
     Pins,
+}
+
+impl Limit {
+    /// The most an instrument holds of what this limits.
+    const fn most(self) -> usize {
+        match self {
+            Self::Zones => MAX_ZONES,
+            Self::Pins => MAX_PANEL_PINS,
+        }
+    }
+
+    /// Whether an instrument holds `count` of what this limits, or why it does not.
+    const fn holds(self, count: usize) -> Result<(), Refused> {
+        if count > self.most() {
+            Err(Refused::Full(self))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Whether an instrument may have `count` zones, or why not: it has one, and no more
+/// than it holds.
+const fn zones_held(count: usize) -> Result<(), Refused> {
+    if count == 0 {
+        Err(Refused::NoZones)
+    } else {
+        Limit::Zones.holds(count)
+    }
+}
+
+/// What an instrument has where a control points: whether the zone it points into is
+/// there, and in that zone the kind of the module it names and whether the cable it
+/// names is there.
+#[derive(Clone, Copy)]
+struct Found {
+    zone: bool,
+    module: Option<ModuleKindTag>,
+    cable: bool,
+}
+
+impl Found {
+    /// Nothing, where a control points into no zone the instrument has.
+    const NOTHING: Self = Self {
+        zone: false,
+        module: None,
+        cable: false,
+    };
+
+    /// Whether `control` names something there: one of the rack's own parameters, a
+    /// parameter of the zone, a parameter the module's kind has, the cable, or a marker
+    /// of the module when it is a sampler.
+    const fn names(self, control: Control) -> bool {
+        match control {
+            Control::Param(InstrumentParam::Rack { .. }) => true,
+            Control::Param(InstrumentParam::Zone { .. }) => self.zone,
+            Control::Param(InstrumentParam::Module { param, .. }) => match self.module {
+                Some(kind) => kind.dial(param).is_some(),
+                None => false,
+            },
+            Control::Param(InstrumentParam::Cable { .. }) => self.cable,
+            Control::Marker(_) => matches!(self.module, Some(ModuleKindTag::Sampler)),
+        }
+    }
+}
+
+/// `pin` on a panel beside `earlier`, or why it may not be: the two are on one control.
+const fn pinned_beside(pin: Control, earlier: Control) -> Result<(), Refused> {
+    if pin.is(earlier) {
+        Err(Refused::PinTwice(pin))
+    } else {
+        Ok(())
+    }
 }
 
 /// Why zones are not an instrument, or why an instrument did not take a change.
@@ -203,12 +256,7 @@ impl Instrument {
     /// An instrument of these zones, called `kit_name` if it is a kit, with its own
     /// parameters at rest and nothing on its panel.
     pub fn new(kit_name: Option<KitName>, zones: Vec<(ZoneId, Zone)>) -> Result<Self, Refused> {
-        if zones.is_empty() {
-            return Err(Refused::NoZones);
-        }
-        if zones.len() > MAX_ZONES {
-            return Err(Refused::Full(Limit::Zones));
-        }
+        zones_held(zones.len())?;
         for (at, (id, _)) in zones.iter().enumerate() {
             if zones[..at].iter().any(|(earlier, _)| earlier == id) {
                 return Err(Refused::ZoneTwice(*id));
@@ -336,9 +384,7 @@ impl Instrument {
         if self.zone(id).is_some() {
             return Err(Refused::ZoneTwice(id));
         }
-        if self.zones.len() >= MAX_ZONES {
-            return Err(Refused::Full(Limit::Zones));
-        }
+        zones_held(self.zones.len() + 1)?;
         if at > self.zones.len() {
             return Err(Refused::NoPosition(at));
         }
@@ -350,9 +396,7 @@ impl Instrument {
     /// stays.
     pub fn remove_zone(&mut self, id: ZoneId) -> Result<Zone, Refused> {
         let at = self.zone_index(id).ok_or(Refused::NoZone(id))?;
-        if self.zones.len() == 1 {
-            return Err(Refused::NoZones);
-        }
+        zones_held(self.zones.len() - 1)?;
         let (_, zone) = self.zones.remove(at);
         self.unpin_what_is_gone();
         Ok(zone)
@@ -390,9 +434,7 @@ impl Instrument {
             .iter()
             .position(|other| other.target == pin.target);
         let others = self.panel_pins.len() - usize::from(already.is_some());
-        if others >= MAX_PANEL_PINS {
-            return Err(Refused::Full(Limit::Pins));
-        }
+        Limit::Pins.holds(others + 1)?;
         let at = at.unwrap_or(others);
         if at > others {
             return Err(Refused::NoPosition(at));
@@ -413,18 +455,13 @@ impl Instrument {
 
     /// Puts these pins on the panel in place of the ones there, and gives those.
     pub fn set_pins(&mut self, pins: Vec<PanelPin>) -> Result<Vec<PanelPin>, Refused> {
-        if pins.len() > MAX_PANEL_PINS {
-            return Err(Refused::Full(Limit::Pins));
-        }
+        Limit::Pins.holds(pins.len())?;
         for (at, pin) in pins.iter().enumerate() {
             if !self.contains(pin.target) {
                 return Err(Refused::PinsNothing(pin.target));
             }
-            if pins[..at]
-                .iter()
-                .any(|earlier| earlier.target == pin.target)
-            {
-                return Err(Refused::PinTwice(pin.target));
+            for earlier in &pins[..at] {
+                pinned_beside(pin.target, earlier.target)?;
             }
         }
         Ok(std::mem::replace(&mut self.panel_pins, pins))
@@ -577,11 +614,21 @@ impl Instrument {
 
     /// Whether `control` names something here.
     pub fn contains(&self, control: Control) -> bool {
-        match control {
-            Control::Param(target) => self.range(target).is_some(),
-            Control::Marker(at) => self
-                .zone(at.zone)
-                .is_some_and(|zone| zone.graph().sampler(at.module).is_some()),
+        self.found(control).names(control)
+    }
+
+    /// What is here where `control` points.
+    fn found(&self, control: Control) -> Found {
+        let (zone, module, cable) = control.places();
+        let Some(graph) = zone.and_then(|zone| self.zone(zone)).map(Zone::graph) else {
+            return Found::NOTHING;
+        };
+        Found {
+            zone: true,
+            module: module
+                .and_then(|id| graph.module(id))
+                .map(|module| module.kind.tag()),
+            cable: cable.is_some_and(|id| graph.cable(id).is_some()),
         }
     }
 

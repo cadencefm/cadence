@@ -29,6 +29,26 @@ pub enum Limit {
     Cables,
 }
 
+impl Limit {
+    /// The most a graph holds of what this limits.
+    const fn most(self) -> usize {
+        match self {
+            Self::Modules => MAX_MODULES_PER_ZONE,
+            Self::Resonators => MAX_RESONATORS_PER_ZONE,
+            Self::Cables => MAX_CABLES_PER_ZONE,
+        }
+    }
+
+    /// Whether a graph holds `count` of what this limits, or why it does not.
+    pub(super) const fn holds(self, count: usize) -> Result<(), Refused> {
+        if count > self.most() {
+            Err(Refused::Full(self))
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// Why modules and cables are not a graph, or why a graph did not take a change.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Refused {
@@ -137,12 +157,8 @@ impl Graph {
 
     /// The graph of these modules and cables.
     pub fn new(modules: Vec<Module>, cables: Vec<Cable>) -> Result<Self, Refused> {
-        if modules.len() > MAX_MODULES_PER_ZONE {
-            return Err(Refused::Full(Limit::Modules));
-        }
-        if cables.len() > MAX_CABLES_PER_ZONE {
-            return Err(Refused::Full(Limit::Cables));
-        }
+        Limit::Modules.holds(modules.len())?;
+        Limit::Cables.holds(cables.len())?;
         let mut held: Vec<Module> = Vec::with_capacity(modules.len());
         for module in modules {
             let module = sound(module)?;
@@ -152,16 +168,11 @@ impl Graph {
             held.push(module);
         }
         let modules = held;
-        let outputs = count(&modules, ModuleKindTag::Out);
-        let out = modules
+        let first = modules
             .iter()
             .position(|module| module.kind.tag() == ModuleKindTag::Out);
-        let (Some(out), 1) = (out, outputs) else {
-            return Err(Refused::Outputs(outputs));
-        };
-        if count(&modules, ModuleKindTag::Resonator) > MAX_RESONATORS_PER_ZONE {
-            return Err(Refused::Full(Limit::Resonators));
-        }
+        let out = the_output(first, count(&modules, ModuleKindTag::Out))?;
+        Limit::Resonators.holds(count(&modules, ModuleKindTag::Resonator))?;
         let mut graph = Self::of(modules, Vec::new(), out);
         for cable in cables {
             let held = graph.fits(cable)?;
@@ -249,18 +260,11 @@ impl Graph {
         if self.module(module.id).is_some() {
             return Err(Refused::ModuleTwice(module.id));
         }
-        if self.modules.len() >= MAX_MODULES_PER_ZONE {
-            return Err(Refused::Full(Limit::Modules));
-        }
-        match module.kind.tag() {
-            ModuleKindTag::Out => return Err(Refused::Outputs(2)),
-            ModuleKindTag::Resonator
-                if count(&self.modules, ModuleKindTag::Resonator) >= MAX_RESONATORS_PER_ZONE =>
-            {
-                return Err(Refused::Full(Limit::Resonators));
-            }
-            _ => {}
-        }
+        Limit::Modules.holds(self.modules.len() + 1)?;
+        let kind = module.kind.tag();
+        one_output(1 + usize::from(kind == ModuleKindTag::Out))?;
+        let resonators = count(&self.modules, ModuleKindTag::Resonator);
+        Limit::Resonators.holds(resonators + usize::from(kind == ModuleKindTag::Resonator))?;
         self.modules.push(module);
         self.put_in_order();
         Ok(())
@@ -270,9 +274,7 @@ impl Graph {
     /// the module. The output stays.
     pub fn remove_module(&mut self, id: ModuleId) -> Result<Module, Refused> {
         let at = self.position(id)?;
-        if at == self.out {
-            return Err(Refused::Outputs(0));
-        }
+        one_output(usize::from(at != self.out))?;
         let removed = self.modules.remove(at);
         if at < self.out {
             self.out -= 1;
@@ -324,9 +326,7 @@ impl Graph {
 
     /// Adds a cable after the others.
     pub fn add_cable(&mut self, cable: Cable) -> Result<(), Refused> {
-        if self.cables.len() >= MAX_CABLES_PER_ZONE {
-            return Err(Refused::Full(Limit::Cables));
-        }
+        Limit::Cables.holds(self.cables.len() + 1)?;
         let held = self.fits(cable)?;
         self.cables.push(held);
         self.put_in_order();
@@ -372,13 +372,10 @@ impl Graph {
             .module(cable.to_module)
             .ok_or(Refused::NoModule(cable.to_module))?;
         let held = wired(cable, from.kind.tag(), to.kind.tag())?;
-        match self.cables.iter().find(|other| other.runs_with(&held)) {
-            Some(other) => Err(Refused::SameRun {
-                cable: id,
-                with: other.id,
-            }),
-            None => Ok(held),
+        for other in &self.cables {
+            runs_beside(&held, other)?;
         }
+        Ok(held)
     }
 
     fn position(&self, id: ModuleId) -> Result<usize, Refused> {
@@ -481,6 +478,39 @@ pub(super) const fn wired(
             cable: cable.id,
             refusal,
         }),
+    }
+}
+
+/// Whether a graph of so many outputs has the one output a graph has, or why not.
+pub(super) const fn one_output(outputs: usize) -> Result<(), Refused> {
+    if outputs == 1 {
+        Ok(())
+    } else {
+        Err(Refused::Outputs(outputs))
+    }
+}
+
+/// Where among a graph's modules its one output is, given where the first output among
+/// them is and how many of them are outputs, or why the graph would not have the one
+/// output a graph has: [`one_output`], or none found.
+pub(super) const fn the_output(first: Option<usize>, outputs: usize) -> Result<usize, Refused> {
+    match (one_output(outputs), first) {
+        (Ok(()), Some(at)) => Ok(at),
+        (Ok(()), None) => Err(Refused::Outputs(0)),
+        (Err(refused), _) => Err(refused),
+    }
+}
+
+/// `cable` beside `other` in a graph, or why it may not be: the two run between the
+/// same two ports.
+pub(super) const fn runs_beside(cable: &Cable, other: &Cable) -> Result<(), Refused> {
+    if other.runs_with(cable) {
+        Err(Refused::SameRun {
+            cable: cable.id,
+            with: other.id,
+        })
+    } else {
+        Ok(())
     }
 }
 
