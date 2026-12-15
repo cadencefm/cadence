@@ -255,7 +255,7 @@ mod tests {
         // A solo on a lane that is gone silences nothing.
         assert_eq!(events(&compiled(&project, &elsewhere)), 16);
         let score = compiled(&project, &LiveFlags::default());
-        let event = &score.events_in(0)[0];
+        let event = score.events_in(0).next().unwrap();
         let rack = score.sound().rack(event.rack()).map(|rack| rack.id());
         assert_eq!((rack, event.lane()), (Some(RACK), Some(LANE)));
     }
@@ -348,7 +348,7 @@ mod tests {
     /// The pitch of the one note of each step of a stretch of the song.
     fn pitches(score: &Score, steps: Range<usize>) -> Vec<u8> {
         let pitch = |slot| {
-            let [event] = score.events_in(slot) else {
+            let [event] = score.events_in(slot).collect::<Vec<_>>()[..] else {
                 panic!("one note in step {slot}");
             };
             event.tones().lead().pitch.get()
@@ -426,7 +426,7 @@ mod tests {
         // How hard each tone of the first step is played, in thousandths.
         let struck = |held: &[(Target, f32)]| {
             let score = compiled_holding(&project, held);
-            let [event] = score.events_in(0) else {
+            let [event] = score.events_in(0).collect::<Vec<_>>()[..] else {
                 panic!("one note in the first step");
             };
             let thousandths = |tone: &Tone<_>| (tone.velocity.as_f32() * 1000.0).round() as u32;
@@ -470,7 +470,7 @@ mod tests {
     /// tempo of each bar in tenths of a beat a minute.
     fn second_step(held: &[(Target, f32)]) -> ((u8, u32, u32), [u32; 2]) {
         let score = compiled_holding(&two_bars(), held);
-        let [event] = score.events_in(1) else {
+        let [event] = score.events_in(1).collect::<Vec<_>>()[..] else {
             panic!("one note in the second step");
         };
         let lead = event.tones().lead();
@@ -612,10 +612,10 @@ mod tests {
         let score = compiled(&project, &LiveFlags::default());
         assert_eq!(events(&score), 4);
         for slot in 0..4 {
-            let [event] = score.events_in(slot) else {
+            let [event] = score.events_in(slot).collect::<Vec<_>>()[..] else {
                 panic!("one note in step {slot}");
             };
-            assert_eq!(score.locks(event), nearest, "step {slot}");
+            assert_eq!(event.locks(), nearest, "step {slot}");
         }
     }
 }

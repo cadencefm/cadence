@@ -591,12 +591,12 @@ mod tests {
     fn sounded(window: &Window<'_>) -> [Option<u8>; 8] {
         let score = window.compile().expect("the window compiles");
         std::array::from_fn(|slot| {
-            let events = score.events_in(slot);
+            let mut events = score.events_in(slot);
             assert!(
                 events.len() <= 1,
                 "one lane and one audition never both sound"
             );
-            events.first().map(|event| event.tones().lead().pitch.get())
+            events.next().map(|event| event.tones().lead().pitch.get())
         })
     }
 
@@ -670,8 +670,8 @@ mod tests {
         let project = arranged();
         let song = Walk::new(project.parts(), &grooves).song(&flags).unwrap();
         assert!(!song.tempo().is_steady());
-        assert!(song.events_in(1)[0].offset().get() > 0.0);
-        assert!(song.events_in(22).is_empty());
+        assert!(song.events_in(1).next().unwrap().offset().get() > 0.0);
+        assert_eq!(song.events_in(22).len(), 0);
     }
 
     fn a_window_sounds_the_song(sketch: &Project) {
@@ -684,9 +684,9 @@ mod tests {
         let live = live.compile().unwrap();
         // The same notes with the same locks, in whatever order each wrote them.
         let events = |score: &Score, slot| {
-            let events = score.events_in(slot).iter().map(|event| {
+            let events = score.events_in(slot).map(|event| {
                 let (rack, lane) = (event.rack(), event.lane());
-                let locks = score.locks(event).to_vec();
+                let locks = event.locks().to_vec();
                 (rack, lane, event.offset(), *event.tones(), locks)
             });
             events.collect::<Vec<_>>()
@@ -885,7 +885,7 @@ mod tests {
         let with = live(false);
         assert_eq!(sounded(&with), [60, 62, 64, 65, 67, 67, 67, 67].map(Some));
         let score = with.compile().unwrap();
-        assert_eq!(score.events_in(4)[0].lane(), None);
+        assert_eq!(score.events_in(4).next().unwrap().lane(), None);
         assert!(score.sound().flags().muted_racks.contains(&RACK));
 
         let alone = live(true);
@@ -1000,13 +1000,13 @@ mod tests {
         };
         let score = live.compile().unwrap();
         let lanes = |slot| {
-            let events = score.events_in(slot).iter();
+            let events = score.events_in(slot);
             events.map(|event| event.lane()).collect::<Vec<_>>()
         };
         assert_eq!(lanes(1), [Some(LANE)]);
         assert_eq!(lanes(2), [Some(LANE), Some(second)]);
-        let launched = &score.events_in(2)[1];
-        let [lock] = score.locks(launched) else {
+        let launched = score.events_in(2).nth(1).unwrap();
+        let [lock] = launched.locks() else {
             panic!("the stage holds one control");
         };
         let lead = project.parts().mixer.instrument(RACK).unwrap();
@@ -1042,7 +1042,7 @@ mod tests {
         };
         let live = live.compile().unwrap();
         let sounded = |score: &Score, slot| {
-            let events = score.events_in(slot).iter();
+            let events = score.events_in(slot);
             let sounded = events.map(|event| (event.offset(), *event.tones()));
             sounded.collect::<Vec<_>>()
         };
@@ -1093,7 +1093,8 @@ mod tests {
             let live = live.compile().unwrap();
             assert_eq!(song.events_in(16).len(), 1, "carried by {early:?} alone");
             for slot in 0..32 {
-                assert_eq!(live.events_in(slot), song.events_in(slot), "step {slot}");
+                let (live, song) = (live.events_in(slot), song.events_in(slot));
+                assert!(live.eq(song), "step {slot}");
             }
         }
     }

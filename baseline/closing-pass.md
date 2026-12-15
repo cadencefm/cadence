@@ -206,13 +206,9 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 ## `cadence-playback`
 
 - `cadence-playback::sound::Slot`: An event names its rack by its place among the racks, a `u8`, so a score's events are read against that score's sound and the engine re-places queued events when the racks change. Better: The rack's identity on the event, and the engine keeping its own dense table.
-- `cadence-playback::score::Span::Live`: A live window holds a transport step in the slot `step % steps`, whatever step the window starts at. Better: Nothing, if the ring is the intent; a window counted from its own start otherwise.
 - `cadence-playback::score::Tempo`: A stepped tempo whose steps all equal the song's, within 1e-9, becomes a steady one, so a new tempo takes hold at once. Better: A tempo edit that says what it replaces.
 - `cadence-playback::score::Score::sounding`: The score lists the racks that play at least one event, for the store's readiness check. Better: The store asking the events.
 - `cadence-playback::sound::Sound::follow`: A sound may lack the pattern of an effect that follows a node, and the effect then plays its groove slot. Better: A sound that is complete, or an effect that says which it plays.
-- `cadence-playback::score::Builder::play`: The place of an event's lane in the order is found by searching the lane list for every event. Better: Looked up once for each lane.
-- `crates/playback/src/score.rs:276-281` (`lanes_at`): In the last step of a song that stops, what a lane moves ramps back towards its first value; a song that carries on holds. Better: Hold for both.
-- `crates/playback/src/score.rs:285` (`Score::locks`): Takes any event, so one from another score reads the wrong locks. Better: Locks handed out with the event.
 
 ## `cadence-eval`
 

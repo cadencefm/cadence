@@ -216,7 +216,7 @@ impl Scheduler {
             let seed = mix_seed(0, step as u32)
                 ^ fold_seed(rack.id().get())
                 ^ turn.wrapping_mul(SECONDARY_WEYL_SALT_32);
-            let locks = score.locks(event);
+            let locks = event.locks();
             let within = event.offset().get();
             if within <= WITH_THE_STEP {
                 play(Played {

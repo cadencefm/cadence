@@ -13,7 +13,7 @@ use cadence_music::tempo::MAX_SONG_STEPS;
 use cadence_music::time::EndRule;
 use cadence_notation::note::MidiNote;
 use cadence_sound::control::{Control, Undrivable, MAX_NOTE_CONTROLS};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 /// The tones of an event as they sound: each pitch the note its key gave it.
@@ -45,9 +45,9 @@ impl Lock {
     }
 }
 
-/// Something sounding on a rack at a step.
+/// Something sounding on a rack at a step, as a score keeps it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Event {
+struct Entry {
     rack: Slot,
     lane: Option<LaneId>,
     offset: Offset,
@@ -56,24 +56,55 @@ pub struct Event {
     locks: (u32, u16),
 }
 
-impl Event {
+/// Something sounding on a rack at a step, with the controls of the rack it locks.
+/// A score hands its events out; none is made anywhere else.
+#[derive(Clone, Copy, Debug)]
+pub struct Event<'s> {
+    entry: &'s Entry,
+    locks: &'s [Lock],
+}
+
+impl<'s> Event<'s> {
     /// The rack that plays it, as a slot of the score's sound.
     pub const fn rack(&self) -> Slot {
-        self.rack
+        self.entry.rack
     }
 
     /// The lane it was written on, when it comes from one.
     pub const fn lane(&self) -> Option<LaneId> {
-        self.lane
+        self.entry.lane
     }
 
     /// Where in its step it starts.
     pub const fn offset(&self) -> Offset {
-        self.offset
+        self.entry.offset
     }
 
-    pub const fn tones(&self) -> &Sounded {
-        &self.tones
+    pub const fn tones(&self) -> &'s Sounded {
+        &self.entry.tones
+    }
+
+    /// What it holds its rack's controls at, for itself alone.
+    pub const fn locks(&self) -> &'s [Lock] {
+        self.locks
+    }
+}
+
+impl PartialEq for Event<'_> {
+    /// Two events are one when they sound the same, wherever their scores keep them.
+    fn eq(&self, other: &Self) -> bool {
+        let Entry {
+            rack,
+            lane,
+            offset,
+            tones,
+            locks: _,
+        } = *self.entry;
+        rack == other.rack()
+            && lane == other.lane()
+            && offset == other.offset()
+            && tones == *other.tones()
+            && self.locks == other.locks
     }
 }
 
@@ -207,7 +238,7 @@ pub struct Score {
     steps: Vec<(u32, u32)>,
     /// Step by step. Within a step in the order they start, then by rack, then in the
     /// order of their lanes.
-    events: Vec<Event>,
+    events: Vec<Entry>,
     locks: Vec<Lock>,
     /// The racks that play at least one event, in the order of their identities.
     sounding: Vec<RackId>,
@@ -244,17 +275,19 @@ impl Score {
     }
 
     /// The events of a slot, in the order they sound.
-    pub fn events_in(&self, slot: usize) -> &[Event] {
-        let Some(&(start, end)) = self.steps.get(slot) else {
-            return &[];
-        };
-        &self.events[start as usize..end as usize]
+    pub fn events_in(&self, slot: usize) -> impl ExactSizeIterator<Item = Event<'_>> + Clone {
+        let (start, end) = self.steps.get(slot).copied().unwrap_or((0, 0));
+        let entries = self.events.get(start as usize..end as usize).unwrap_or(&[]);
+        entries.iter().map(|entry| Event {
+            entry,
+            locks: self.locks_of(entry),
+        })
     }
 
     /// The events of a transport step, in the order they sound.
-    pub fn events_at(&self, transport: u64) -> &[Event] {
-        self.slot(transport)
-            .map_or(&[], |slot| self.events_in(slot))
+    pub fn events_at(&self, transport: u64) -> impl ExactSizeIterator<Item = Event<'_>> + Clone {
+        // No slot holds `usize::MAX`: a score has no more than a song's steps.
+        self.events_in(self.slot(transport).unwrap_or(usize::MAX))
     }
 
     /// Where the transport comes to rest when playing reaches a step it stops at: a
@@ -270,20 +303,21 @@ impl Score {
     }
 
     /// Where the lanes of this score's sound are read for a place on the transport,
-    /// in steps, which may fall within a step. A song that plays on past its end
-    /// holds what its last step has.
+    /// in steps, which may fall within a step. A song that ends, by stopping or by
+    /// playing on past its end, holds what its last step has from that step on: only
+    /// one that loops goes on towards its first step again.
     pub fn lanes_at(&self, transport: f64) -> f64 {
         match self.span {
             Span::Song {
-                end: EndRule::Continue,
+                end: EndRule::Stop | EndRule::Continue,
             } => transport.min(self.steps.len().saturating_sub(1) as f64),
-            Span::Song { .. } | Span::Live { .. } => transport,
+            Span::Song { end: EndRule::Loop } | Span::Live { .. } => transport,
         }
     }
 
-    /// The locks of one of this score's events.
-    pub fn locks(&self, event: &Event) -> &[Lock] {
-        let (start, count) = event.locks;
+    /// The locks an entry of this score holds.
+    fn locks_of(&self, entry: &Entry) -> &[Lock] {
+        let (start, count) = entry.locks;
         let start = start as usize;
         self.locks
             .get(start..start + usize::from(count))
@@ -307,12 +341,12 @@ impl Score {
         if ids(&sound) != ids(&self.sound) {
             return Err(Refused::OtherRacks);
         }
-        for event in &self.events {
-            let rack = sound.rack(event.rack).ok_or(Refused::OtherRacks)?;
+        for entry in &self.events {
+            let rack = sound.rack(entry.rack).ok_or(Refused::OtherRacks)?;
             if rack.instrument().is_none() {
                 return Err(Refused::Silent(rack.id()));
             }
-            for lock in self.locks(event) {
+            for lock in self.locks_of(entry) {
                 rack.drivable(lock.control).map_err(Refused::Lock)?;
             }
         }
@@ -330,10 +364,10 @@ pub struct Builder {
     span: Span,
     tempo: Tempo,
     sound: Sound,
-    /// The lanes of the song, in its order.
-    lanes: Vec<LaneId>,
+    /// Where each lane of the song lies in its order.
+    lanes: HashMap<LaneId, usize>,
     /// The events of each step, each with where its lane lies among the lanes.
-    steps: Vec<Vec<(usize, Event)>>,
+    steps: Vec<Vec<(usize, Entry)>>,
     locks: Vec<Lock>,
     sounding: BTreeSet<RackId>,
 }
@@ -350,11 +384,15 @@ impl Builder {
         lanes: impl IntoIterator<Item = LaneId>,
     ) -> Result<Self, Refused> {
         fitted(steps, &tempo, &sound)?;
+        let mut order = HashMap::new();
+        for (at, lane) in lanes.into_iter().enumerate() {
+            order.entry(lane).or_insert(at);
+        }
         Ok(Self {
             span,
             tempo,
             sound,
-            lanes: lanes.into_iter().collect(),
+            lanes: order,
             steps: vec![Vec::new(); steps],
             locks: Vec::new(),
             sounding: BTreeSet::new(),
@@ -403,9 +441,8 @@ impl Builder {
             }
         }
         let start = u32::try_from(self.locks.len()).map_err(|_| Refused::TooMuch)?;
-        let order = |held: &LaneId| Some(*held) == lane;
-        let order = self.lanes.iter().position(order).unwrap_or(usize::MAX);
-        let event = Event {
+        let order = lane.and_then(|lane| self.lanes.get(&lane).copied());
+        let event = Entry {
             rack: at,
             lane,
             offset,
@@ -414,7 +451,7 @@ impl Builder {
             locks: (start, locks.len() as u16),
         };
         self.locks.extend_from_slice(locks);
-        self.steps[slot].push((order, event));
+        self.steps[slot].push((order.unwrap_or(usize::MAX), event));
         self.sounding.insert(rack);
         Ok(())
     }
@@ -515,7 +552,7 @@ mod tests {
         play(LEAD, Some(FIRST), Offset::START, 64);
         let score = score.finish().unwrap();
         let heard = |slot| {
-            let events = score.events_in(slot).iter();
+            let events = score.events_in(slot);
             events
                 .map(|event| event.tones().lead().pitch.get())
                 .collect::<Vec<_>>()
@@ -523,7 +560,7 @@ mod tests {
         assert_eq!(heard(1), [64, 62, 60, 36, 67]);
         assert_eq!(heard(0), []);
         assert_eq!(heard(9), []);
-        let first = score.events_in(1)[0];
+        let first = score.events_in(1).next().unwrap();
         assert_eq!((first.lane(), first.offset()), (Some(FIRST), Offset::START));
         assert_eq!(score.sound().rack(first.rack()).map(Rack::id), Some(LEAD));
         assert_eq!(score.sounding(), [LEAD, BASS]);
@@ -561,11 +598,8 @@ mod tests {
         assert_eq!(play(&[]), Ok(()));
         assert_eq!(play(&[gain(1.5)]), Ok(()));
         let score = score.finish().unwrap();
-        let [bare, locked] = score.events_in(0) else {
-            panic!("two events were played");
-        };
-        assert_eq!(score.locks(bare), []);
-        assert_eq!(score.locks(locked), [gain(1.0)]);
+        let locks: Vec<&[Lock]> = score.events_in(0).map(|event| event.locks()).collect();
+        assert_eq!(locks, [&[][..], &[gain(1.0)][..]]);
         assert_eq!(gain(f32::NAN).position(), 0.0);
     }
 
@@ -619,15 +653,19 @@ mod tests {
             (None, Some(8), Some(8))
         );
 
-        // Lanes are read where the transport is. Only a song that plays on past its
-        // end holds what its last step has.
-        let on = over(Span::Song {
-            end: EndRule::Continue,
-        });
-        assert_eq!(
-            (on.lanes_at(2.5), on.lanes_at(3.5), on.lanes_at(9.0)),
-            (2.5, 3.0, 3.0)
-        );
+        // Lanes are read where the transport is. A song that ends, by stopping or by
+        // playing on, holds what its last step has through that step and past it.
+        for end in [EndRule::Stop, EndRule::Continue] {
+            let ending = over(Span::Song { end });
+            assert_eq!(
+                (
+                    ending.lanes_at(2.5),
+                    ending.lanes_at(3.5),
+                    ending.lanes_at(9.0)
+                ),
+                (2.5, 3.0, 3.0)
+            );
+        }
         for score in [&looping, &live] {
             assert_eq!((score.lanes_at(2.5), score.lanes_at(9.25)), (2.5, 9.25));
         }
@@ -671,8 +709,9 @@ mod tests {
 
         let again = score.played_with(faster.clone(), sound(4)).unwrap();
         assert_eq!(again.tempo(), &faster);
-        assert_eq!(again.events_in(0), score.events_in(0));
-        assert_eq!(again.locks(&again.events_in(0)[0]), [gain(0.5)]);
+        assert!(again.events_in(0).eq(score.events_in(0)));
+        let locks = again.events_in(0).map(|event| event.locks());
+        assert_eq!(locks.collect::<Vec<_>>(), [[gain(0.5)]]);
 
         let mismatch = Refused::Sound { score: 4, sound: 8 };
         assert_eq!(score.played_with(faster.clone(), sound(8)), Err(mismatch));
