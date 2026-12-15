@@ -36,7 +36,7 @@ mod denormals;
 mod sample;
 mod stream;
 
-use cadence_playback::link::{Drained, Far};
+use cadence_playback::link::{ControllerSink, Drained, Far};
 use cpal::traits::{DeviceTrait, HostTrait};
 use cpal::ErrorKind;
 use std::num::{NonZeroU16, NonZeroU32};
@@ -327,6 +327,48 @@ impl Stream {
 pub fn play(device: &OutputDevice, buffer: BufferSize, link: Far) -> Result<Stream, Unopened> {
     let _ = (device, buffer, link);
     todo!("the engine's live player on the far ends of the link, made at the rate `stream::open` settles on")
+}
+
+/// An audio input device the system offers.
+pub struct InputDevice {
+    _private: (),
+}
+
+/// Audio captured from an input device for as long as this is kept.
+pub struct InputStream {
+    _private: (),
+}
+
+/// Every audio input device the system offers.
+pub fn inputs() -> Result<Vec<InputDevice>, Unopened> {
+    todo!("audio input device enumeration")
+}
+
+/// Opens an audio input stream on `device`, asking for `buffer` frames per callback.
+pub fn record(device: &InputDevice, buffer: BufferSize) -> Result<InputStream, Unopened> {
+    let _ = (device, buffer);
+    todo!("audio input capture streams")
+}
+
+/// A MIDI input port the system offers.
+pub struct MidiPort {
+    _private: (),
+}
+
+/// Controller messages read from a MIDI port for as long as this is kept.
+pub struct MidiStream {
+    _private: (),
+}
+
+/// Every MIDI input port the system offers.
+pub fn midi_inputs() -> Result<Vec<MidiPort>, Unopened> {
+    todo!("MIDI input port enumeration")
+}
+
+/// Reads controller messages from `port` into `sink` until the returned stream is dropped.
+pub fn open_midi(port: &MidiPort, sink: ControllerSink) -> Result<MidiStream, Unopened> {
+    let _ = (port, sink);
+    todo!("MIDI input ports feeding controller messages into `ControllerSink`")
 }
 
 #[cfg(test)]
