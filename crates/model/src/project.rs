@@ -706,8 +706,10 @@ impl Draft {
             let outside: HashSet<NodeId> = self.parts().reads().collect();
             let dropped: HashSet<NodeId> = self.nodes.drop_unread(&outside).into_iter().collect();
             self.arrangement.forget_nodes(&dropped);
-            let let_go = self.let_go(&mut held);
-            if dropped.is_empty() && !let_go {
+            // What lets go here moved or held a node just dropped, so a pass that drops
+            // nothing lets nothing go, and nothing more can be dropped after it.
+            self.let_go(&mut held);
+            if dropped.is_empty() {
                 break;
             }
         }
@@ -784,10 +786,10 @@ impl Draft {
             .collect()
     }
 
-    /// Has nothing move or hold those of `held` that are no longer there to move, leaves
-    /// in `held` those that are, and says whether anything was let go. Something put on
-    /// what was never there is left, to keep the draft from finishing.
-    fn let_go(&mut self, held: &mut Vec<Target>) -> bool {
+    /// Has nothing move or hold those of `held` that are no longer there to move, and
+    /// leaves in `held` those that are. Something put on what was never there is left, to
+    /// keep the draft from finishing.
+    fn let_go(&mut self, held: &mut Vec<Target>) {
         let parts = self.parts();
         let (still, gone): (Vec<_>, Vec<_>) = held
             .drain(..)
@@ -797,7 +799,6 @@ impl Draft {
         self.modulations.forget(&gone);
         self.macros.forget(&gone);
         self.arrangement.forget_pinned(&gone);
-        !gone.is_empty()
     }
 }
 
