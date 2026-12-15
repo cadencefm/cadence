@@ -42,6 +42,7 @@ wavicle = { version = "0.1", default-features = false, features = ["decode"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
+clap = { version = "4", features = ["derive"] }
 cadence-id = { path = "crates/id" }
 cadence-dsp = { path = "crates/dsp" }
 cadence-notation = { path = "crates/notation" }
@@ -50,6 +51,9 @@ cadence-sound = { path = "crates/sound" }
 cadence-model = { path = "crates/model" }
 cadence-playback = { path = "crates/playback" }
 cadence-formats = { path = "crates/formats" }
+cadence-audio-codec = { path = "crates/audio-codec" }
+cadence-eval = { path = "crates/eval" }
+cadence-engine = { path = "crates/engine" }
 cadence-store = { path = "crates/store" }
 cadence-session = { path = "crates/session" }
 cadence-view = { path = "crates/view" }
@@ -57,6 +61,7 @@ cadence-workspace = { path = "crates/workspace" }
 cadence-scene = { path = "crates/scene" }
 cadence-gpu = { path = "crates/gpu" }
 cadence-wire = { path = "crates/wire" }
+cadence-testkit = { path = "crates/testkit" }
 
 [package]
 name = "cadence"
@@ -73,6 +78,10 @@ default = ["gui"]
 gui = ["dep:cadence-gpu"]
 
 [dependencies]
+cadence-audio-codec.workspace = true
+cadence-dsp.workspace = true
+cadence-engine.workspace = true
+cadence-eval.workspace = true
 cadence-gpu = { workspace = true, optional = true }
 cadence-model.workspace = true
 cadence-notation.workspace = true
@@ -84,6 +93,11 @@ cadence-store.workspace = true
 cadence-view.workspace = true
 cadence-wire.workspace = true
 cadence-workspace.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+cadence-testkit.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -1055,6 +1055,65 @@ fn an_effect_driven_by_a_node_follows_the_node_put_in_its_place() {
 }
 
 /// What is heard of the song with these racks muted and these soloed.
+#[test]
+fn a_mixer_lists_each_sampler_that_names_a_file_with_the_file() {
+    use crate::instrument::{
+        Cable, Graph, InPort, Module, ModuleKind, OutModule, SamplerModule, Zone,
+    };
+    use crate::sample::ModuleSampleKey;
+    use cadence_id::{CableId, ModuleId, ZoneId};
+    use cadence_notation::name;
+
+    let sampler = |path: Option<&str>| {
+        ModuleKind::Sampler(SamplerModule {
+            path: path.map(str::to_owned),
+            ..SamplerModule::default()
+        })
+    };
+    let module = |number: u16| ModuleId::new(number).unwrap();
+    let zone = |first: Option<&str>, second: Option<&str>| {
+        let modules = vec![
+            Module::new(module(1), name!("One"), sampler(first)),
+            Module::new(module(2), name!("Two"), sampler(second)),
+            Module::new(
+                module(3),
+                name!("Out"),
+                ModuleKind::Out(OutModule::default()),
+            ),
+        ];
+        let cable = |id: u16, from| {
+            let id = CableId::new(id).unwrap();
+            Cable::new(id, module(from), module(3), InPort::In, 0.5)
+        };
+        let graph = Graph::new(modules, vec![cable(1, 1), cable(2, 2)]).unwrap();
+        Zone::new(name!("Zone"), graph)
+    };
+    let mut kit = Instrument::of(zone(Some("kick.wav"), None));
+    let second = zone(Some("snare.wav"), Some("kick.wav"));
+    kit.add_zone(ZoneId::new(2).unwrap(), second).unwrap();
+    let racks = vec![
+        Rack::playing(rack(1), named("Kit"), kit),
+        empty(rack(2), "Bus"),
+        playing(rack(3), "Lead"),
+    ];
+    let mixer = Mixer::new(Strip::named(named("Master")), racks, Vec::new()).unwrap();
+
+    let sampler_key = |zone: u16, module: u16| ModuleSampleKey {
+        rack: rack(1),
+        zone: ZoneId::new(zone).unwrap(),
+        module: ModuleId::new(module).unwrap(),
+    };
+    let sampled: Vec<_> = mixer.sampled().collect();
+    assert_eq!(
+        sampled,
+        [
+            (sampler_key(1, 1), "kick.wav"),
+            (sampler_key(2, 1), "snare.wav"),
+            (sampler_key(2, 2), "kick.wav"),
+        ]
+    );
+}
+
 fn heard(muted: &[RackId], soloed: &[RackId]) -> Heard {
     let mut flags = LiveFlags::default();
     for &rack in muted {

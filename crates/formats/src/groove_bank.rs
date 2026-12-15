@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 /// The format a groove bank's file is written in. A file in another is not read.
 pub const FORMAT: u32 = 2;
 
+/// The most bytes a groove bank's file holds.
+pub const MAX_BYTES: u64 = 512 * 1024;
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {

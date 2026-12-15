@@ -13,7 +13,7 @@ use cadence_id::{LaneId, RackId};
 use cadence_model::address::{Address, Target};
 use cadence_model::arrangement::lane::Launch;
 use cadence_model::project::{Edit, Project};
-use cadence_model::store::ProjectStore;
+use cadence_model::store::{SongStore, Unread};
 use cadence_music::note::Velocity;
 use cadence_notation::note::MidiNote;
 use cadence_playback::link::{
@@ -31,11 +31,13 @@ pub struct Session {
     /// The version on disk, or the one the song was created with.
     saved: VersionId,
     grooves: GrooveBank,
+    /// What the song names that was not read when it was opened.
+    unread: Vec<Unread>,
     telemetry: Telemetry,
     commands: CommandQueue,
     feed: TelemetryFeed,
     controllers: ControllerFeed,
-    store: Box<dyn ProjectStore>,
+    store: Box<dyn SongStore>,
 }
 
 impl Session {
@@ -44,7 +46,7 @@ impl Session {
         project: Project,
         grooves: GrooveBank,
         link: Near,
-        store: Box<dyn ProjectStore>,
+        store: Box<dyn SongStore>,
     ) -> Self {
         let song = Song::new(DocumentId::FIRST, project, link.scores);
         Self {
@@ -53,6 +55,7 @@ impl Session {
             newest: DocumentId::FIRST,
             path: None,
             grooves,
+            unread: Vec::new(),
             telemetry: Telemetry::default(),
             commands: link.commands,
             feed: link.telemetry,
@@ -118,6 +121,10 @@ impl Read for Session {
 
     fn flags(&self) -> &LiveFlags {
         todo!("the live performance laid over the song: flags")
+    }
+
+    fn unread(&self) -> &[Unread] {
+        &self.unread
     }
 }
 
@@ -258,9 +265,12 @@ impl Audition for Session {
 
 impl Files for Session {
     fn open(&mut self, path: &Path) -> Result<(), FileError> {
-        let project = self.store.load(path).map_err(FileError::Store)?;
+        let kept = self.store.open(path).map_err(FileError::Store)?;
         self.newest = self.newest.next();
-        self.song.replace(self.newest, project);
+        self.grooves = kept.grooves;
+        self.unread = kept.unread;
+        let samples = kept.samples.into_iter().collect();
+        self.song.replace(self.newest, kept.project, samples);
         self.path = Some(path.to_owned());
         self.saved = self.song.document().version();
         Ok(())

@@ -8,6 +8,7 @@ pub mod document;
 
 use cadence_model::project::Project;
 use cadence_playback::link::ScoreSink;
+use cadence_playback::samples::SampleBank;
 use document::{Change, Committed, Document, DocumentId, Rejected, Revision, Trial};
 
 pub struct Song {
@@ -27,10 +28,11 @@ impl Song {
         &self.document
     }
 
-    /// Puts another project in this one's place as a new document: nothing of the
-    /// last song's history or trials carries over.
-    pub(crate) fn replace(&mut self, id: DocumentId, project: Project) {
+    /// Puts another project in this one's place as a new document, played with
+    /// `samples`: nothing of the last song's history or trials carries over.
+    pub(crate) fn replace(&mut self, id: DocumentId, project: Project, samples: SampleBank) {
         self.document = Document::new(id, project);
+        self.scores.load(samples);
         self.sound();
     }
 

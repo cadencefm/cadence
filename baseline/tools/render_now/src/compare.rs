@@ -26,7 +26,7 @@ impl Mono {
 
     pub fn read(path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|why| why.to_string())?;
-        let sample = decode(bytes, Some("wav")).map_err(|why| why.to_string())?;
+        let sample = decode(bytes, Some("wav")).map_err(|why| format!("{why:?}"))?;
         let audio = sample.audio();
         let left = audio.left();
         Ok(Self::of(

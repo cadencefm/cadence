@@ -11,7 +11,7 @@ use crate::song::document::{Change, Committed, Document, Rejected, Revision, Tri
 use cadence_id::{LaneId, RackId};
 use cadence_model::address::Address;
 use cadence_model::arrangement::lane::Launch;
-use cadence_model::store::StoreError;
+use cadence_model::store::{StoreError, Unread};
 use cadence_notation::note::MidiNote;
 use cadence_playback::link::{ControllerEvent, Telemetry, U7};
 use cadence_sound::mixer::{LiveFlags, StripRef};
@@ -32,6 +32,10 @@ pub trait Read {
 
     /// Which lanes and racks are muted and soloed by hand.
     fn flags(&self) -> &LiveFlags;
+
+    /// What the song names that was not read when it was opened, which it is played
+    /// without.
+    fn unread(&self) -> &[Unread];
 }
 
 /// Change the authored song.

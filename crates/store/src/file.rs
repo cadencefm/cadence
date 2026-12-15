@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// How many names are tried for the file a replacement is first written to.
 const PARTIAL_NAMES: u32 = 16;
 
-fn failed(error: &io::Error) -> StoreError {
+fn failed<W>(error: &io::Error) -> StoreError<W> {
     match error.kind() {
         io::ErrorKind::NotFound => StoreError::Missing,
         kind => StoreError::Io(kind),
@@ -16,7 +16,7 @@ fn failed(error: &io::Error) -> StoreError {
 }
 
 /// Everything kept at `path`, which is no more than `cap` bytes.
-pub(crate) fn read(path: &Path, cap: u64) -> Result<Vec<u8>, StoreError> {
+pub(crate) fn read<W>(path: &Path, cap: u64) -> Result<Vec<u8>, StoreError<W>> {
     let file = File::open(path).map_err(|error| failed(&error))?;
     let stated = file.metadata().map_err(|error| failed(&error))?.len();
     if stated > cap {
@@ -38,7 +38,7 @@ pub(crate) fn read(path: &Path, cap: u64) -> Result<Vec<u8>, StoreError> {
 /// They are written to a file of their own beside it, which takes its name only once
 /// all of them are on the disk. A link at `path` is followed, so what it points to is
 /// what is replaced.
-pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+pub(crate) fn replace<W>(path: &Path, bytes: &[u8]) -> Result<(), StoreError<W>> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let (mut file, partial) = partial_beside(&target)?;
     let written = write(&mut file, bytes, &target).and_then(|()| fs::rename(&partial, &target));
@@ -65,7 +65,7 @@ fn write(file: &mut File, bytes: &[u8], target: &Path) -> io::Result<()> {
 }
 
 /// A new, empty file beside `target`, and its path.
-fn partial_beside(target: &Path) -> Result<(File, PathBuf), StoreError> {
+fn partial_beside<W>(target: &Path) -> Result<(File, PathBuf), StoreError<W>> {
     let name = target
         .file_name()
         .ok_or(StoreError::Io(io::ErrorKind::InvalidInput))?;

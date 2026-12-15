@@ -86,7 +86,7 @@ fn sample(path: &Path) -> Result<SampleData, String> {
     }
     let bytes = std::fs::read(path).map_err(|why| why.to_string())?;
     let extension = path.extension().and_then(|extension| extension.to_str());
-    decode(bytes, extension).map_err(|why| why.to_string())
+    decode(bytes, extension).map_err(|why| format!("{why:?}"))
 }
 
 /// What a render came to, for the line that says so.

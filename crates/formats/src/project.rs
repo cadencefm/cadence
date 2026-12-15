@@ -26,6 +26,9 @@ use song::SongDto;
 /// The format a project file is written in. A file in another is not read.
 pub const FORMAT: u32 = 4;
 
+/// The most bytes a project's file holds.
+pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {

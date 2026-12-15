@@ -144,6 +144,10 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-model::song::Edit::Tempo`: The edit takes an `f32` and the tempo is an `f64` (`cadence_music::tempo::Bpm`). Better: One width.
 - `cadence-model::material::transform::Transform`: It cannot be made at rest from its kind, as a module, an effect and a modulator can, and `set_param` refuses one end of a fold window against the other, so its settings are right only when set together. A file writes a transform in its own shape for that reason, where everything else with parameters is written through its table. Better: Goes with the one trait for what has parameters.
 
+## `cadence-store`
+
+- `cadence-store::Disk::named`, `cadence-model::groove_bank::GrooveBankRef`, `cadence-sound::instrument::SamplerModule::path`: A song names its groove bank by a path that must be relative and a sampler names its file by any text at all, so `Disk` reads a sample named from the root as itself and has no such case for a bank. Better: One type for a file a song names, with one rule for where it is looked for; settle it with the content being rewritten, when what the examples name is seen whole.
+
 ## `cadence-formats`
 
 - `crates/formats/src/project/notes.rs`, a tone: Its pitch is named by one of two keys, `degree` or `key`, and which was meant is checked as it is read. Better: One text form for a pitch in `cadence-music`, written as one value.

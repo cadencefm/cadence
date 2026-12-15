@@ -7,6 +7,7 @@ use super::{
 use crate::filter_grooves::GrooveBank;
 use crate::instrument::Instrument;
 use crate::param::ParamError;
+use crate::sample::ModuleSampleKey;
 use cadence_id::{DuckId, EffectId, LaneId, LinkId, ModulatorId, NodeId, RackId};
 use cadence_notation::spec::Spec;
 
@@ -72,6 +73,23 @@ impl Mixer {
     /// The racks, in their order.
     pub fn racks(&self) -> &[Rack] {
         &self.racks
+    }
+
+    /// Each sampler that names a file, with the file it names: the samples the song is
+    /// played with, wherever they are kept.
+    pub fn sampled(&self) -> impl Iterator<Item = (ModuleSampleKey, &str)> + '_ {
+        self.racks.iter().flat_map(|rack| {
+            let samplers = rack.instrument().into_iter();
+            let samplers = samplers.flat_map(Instrument::samplers);
+            samplers.filter_map(move |(zone, _, module, sampler)| {
+                let sampler_key = ModuleSampleKey {
+                    rack: rack.id(),
+                    zone,
+                    module,
+                };
+                Some((sampler_key, sampler.path.as_deref()?))
+            })
+        })
     }
 
     pub fn ducks(&self) -> &[Duck] {

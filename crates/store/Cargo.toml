@@ -7,10 +7,14 @@ license.workspace = true
 description = "The filesystem under Cadence: bounded reads, whole writes, locks and paths"
 
 [dependencies]
+cadence-audio-codec.workspace = true
+cadence-dsp.workspace = true
 cadence-formats.workspace = true
 cadence-model.workspace = true
+cadence-sound.workspace = true
 
 [dev-dependencies]
+cadence-testkit.workspace = true
 tempfile.workspace = true
 
 [lints]

@@ -6,8 +6,7 @@ use crate::stated;
 use crate::wav::RATES;
 use cadence_dsp::finite::sanitize_sample;
 use cadence_dsp::sampler_voice::SampleFrames;
-use cadence_sound::sample::{SampleData, SampleMetadata};
-use std::fmt;
+use cadence_sound::sample::{Cause, SampleData, SampleMetadata, Undecoded};
 use std::io::Cursor;
 use symphonia::core::{
     codecs::{audio::AudioDecoderOptions, CodecParameters},
@@ -20,88 +19,6 @@ use symphonia::core::{
 /// The most samples a file may decode to, over all its channels.
 const MOST_SAMPLES: usize = MOST_DECODED_BYTES / size_of::<f32>();
 const MOST_DECODED_BYTES: usize = 128 * 1024 * 1024;
-
-/// Why a file was not decoded.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Undecoded {
-    /// It is empty.
-    Empty,
-    /// It is not a kind of audio file that is read.
-    Unrecognised(Cause),
-    /// It holds no audio to decode.
-    NoAudio,
-    /// Its audio is in a form that is not decoded.
-    Unsupported(Cause),
-    /// Its audio could not be read through.
-    Corrupt(Cause),
-    /// It ends before the first block of its audio does.
-    Truncated,
-    /// Its audio changes sample rate or channels part-way.
-    Uneven,
-    /// It decodes to more audio than a sample may hold.
-    TooLong,
-    /// It is at a sample rate outside [`RATES`].
-    Rate(u32),
-    /// It decodes to no frames.
-    NoFrames,
-}
-
-/// What the decoder underneath said of the bytes it could not read.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Cause(Box<str>);
-
-impl Cause {
-    fn of(said: impl fmt::Display) -> Self {
-        Self(said.to_string().into_boxed_str())
-    }
-}
-
-impl fmt::Display for Cause {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Cause {}
-
-impl fmt::Display for Undecoded {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Empty => write!(out, "the file is empty"),
-            Self::Unrecognised(_) => write!(out, "the file is not audio of a kind that is read"),
-            Self::NoAudio => write!(out, "the file holds no audio to decode"),
-            Self::Unsupported(_) => {
-                write!(out, "the file's audio is in a form that is not decoded")
-            }
-            Self::Corrupt(_) => write!(out, "the file's audio could not be read through"),
-            Self::Truncated => write!(out, "the file ends before the first block of its audio"),
-            Self::Uneven => write!(out, "the file changes sample rate or channels part-way"),
-            Self::TooLong => {
-                let most = MOST_DECODED_BYTES / (1024 * 1024);
-                write!(out, "the file decodes to more than {most} MiB of audio")
-            }
-            Self::Rate(rate) => {
-                let (low, high) = (RATES.start(), RATES.end());
-                write!(
-                    out,
-                    "a sample rate of {rate} Hz is outside {low} to {high} Hz"
-                )
-            }
-            Self::NoFrames => write!(out, "the file decodes to no audio"),
-        }
-    }
-}
-
-impl std::error::Error for Undecoded {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Unrecognised(cause) | Self::Unsupported(cause) | Self::Corrupt(cause) => {
-                Some(cause)
-            }
-            _ => None,
-        }
-    }
-}
 
 /// The sample that the bytes of a file decode to, with what the file states of it.
 /// `extension` is the file's, for a kind of file that is not known by how it begins.
@@ -180,7 +97,7 @@ fn stream(bytes: Vec<u8>, extension: Option<&str>, most: usize) -> Result<Sample
             FormatOptions::default(),
             MetadataOptions::default(),
         )
-        .map_err(|refused| Undecoded::Unrecognised(Cause::of(refused)))?;
+        .map_err(|refused| Undecoded::Unrecognised(Cause::new(&refused.to_string())))?;
     let track = format
         .default_track(TrackType::Audio)
         .ok_or(Undecoded::NoAudio)?;
@@ -190,7 +107,7 @@ fn stream(bytes: Vec<u8>, extension: Option<&str>, most: usize) -> Result<Sample
     };
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(&parameters, &AudioDecoderOptions::default())
-        .map_err(|refused| Undecoded::Unsupported(Cause::of(refused)))?;
+        .map_err(|refused| Undecoded::Unsupported(Cause::new(&refused.to_string())))?;
 
     let mut rate = parameters.sample_rate.unwrap_or(44_100);
     let mut left = Vec::new();
@@ -203,7 +120,7 @@ fn stream(bytes: Vec<u8>, extension: Option<&str>, most: usize) -> Result<Sample
             Ok(Some(packet)) => packet,
             Ok(None) | Err(StreamError::ResetRequired) => break,
             Err(failed) if ended(&failed) => break,
-            Err(failed) => return Err(Undecoded::Corrupt(Cause::of(failed))),
+            Err(failed) => return Err(Undecoded::Corrupt(Cause::new(&failed.to_string()))),
         };
         if packet.track_id != track_id {
             continue;
@@ -213,7 +130,7 @@ fn stream(bytes: Vec<u8>, extension: Option<&str>, most: usize) -> Result<Sample
             // A packet that does not decode is passed over.
             Err(StreamError::DecodeError(_)) => continue,
             Err(failed) if ended(&failed) => break,
-            Err(failed) => return Err(Undecoded::Corrupt(Cause::of(failed))),
+            Err(failed) => return Err(Undecoded::Corrupt(Cause::new(&failed.to_string()))),
         };
         let spec = decoded.spec().clone();
         rate = spec.rate();
@@ -299,7 +216,7 @@ fn wavpack(bytes: &[u8]) -> Result<(SampleFrames, SampleMetadata), Undecoded> {
     }
 
     let decoded = wavicle::decode_stream(&bytes[..end])
-        .map_err(|refused| Undecoded::Corrupt(Cause::of(refused)))?;
+        .map_err(|refused| Undecoded::Corrupt(Cause::new(&refused.to_string())))?;
     let channels = decoded.channels as usize;
     if channels == 0 {
         return Err(Undecoded::NoAudio);

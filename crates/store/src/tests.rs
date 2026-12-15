@@ -1,5 +1,6 @@
 use super::*;
 use cadence_model::store::Why;
+use cadence_testkit::{bar_of, level, sampled};
 use std::fs;
 use std::io::ErrorKind;
 use tempfile::TempDir;
@@ -18,8 +19,8 @@ fn a_project_saved_is_the_project_loaded() {
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("song.json");
     let project = Project::sketch();
-    assert_eq!(Disk.save(&path, &project), Ok(()));
-    assert_eq!(Disk.load(&path), Ok(project));
+    assert_eq!(Disk::default().save(&path, &project), Ok(()));
+    assert_eq!(Disk::default().load(&path), Ok(project));
     // Nothing is left beside it of how it was written.
     assert_eq!(names(&directory), ["song.json"]);
 }
@@ -30,7 +31,7 @@ fn saving_puts_the_whole_project_in_the_place_of_what_was_there() {
     let path = directory.path().join("song.json");
     fs::write(&path, vec![b'x'; 200_000]).unwrap();
     let project = Project::sketch();
-    assert_eq!(Disk.save(&path, &project), Ok(()));
+    assert_eq!(Disk::default().save(&path, &project), Ok(()));
     assert_eq!(fs::read(&path).unwrap(), project::encode(&project));
 }
 
@@ -43,7 +44,7 @@ fn whoever_is_reading_what_was_there_never_reads_part_of_what_replaces_it() {
     let was = vec![b'x'; 200_000];
     fs::write(&path, &was).unwrap();
     let mut reader = fs::File::open(&path).unwrap();
-    assert_eq!(Disk.save(&path, &Project::sketch()), Ok(()));
+    assert_eq!(Disk::default().save(&path, &Project::sketch()), Ok(()));
     let mut read = Vec::new();
     reader.read_to_end(&mut read).unwrap();
     assert!(read == was, "what was there was written into");
@@ -57,7 +58,7 @@ fn a_save_that_fails_leaves_what_was_there_and_nothing_beside_it() {
     fs::create_dir(&path).unwrap();
     fs::write(path.join("kept"), b"kept").unwrap();
     assert!(matches!(
-        Disk.save(&path, &Project::sketch()),
+        Disk::default().save(&path, &Project::sketch()),
         Err(StoreError::Io(_))
     ));
     assert_eq!(names(&directory), ["song.json"]);
@@ -66,7 +67,7 @@ fn a_save_that_fails_leaves_what_was_there_and_nothing_beside_it() {
     // And there is nowhere to write beside a name in a directory that is not there.
     let nowhere = directory.path().join("gone").join("song.json");
     assert_eq!(
-        Disk.save(&nowhere, &Project::sketch()),
+        Disk::default().save(&nowhere, &Project::sketch()),
         Err(StoreError::Io(ErrorKind::NotFound))
     );
 }
@@ -83,12 +84,12 @@ fn saving_through_a_link_replaces_what_it_points_to_and_keeps_who_may_read_it() 
     symlink(&kept, &link).unwrap();
 
     let project = Project::sketch();
-    assert_eq!(Disk.save(&link, &project), Ok(()));
+    assert_eq!(Disk::default().save(&link, &project), Ok(()));
     assert!(fs::symlink_metadata(&link)
         .unwrap()
         .file_type()
         .is_symlink());
-    assert_eq!(Disk.load(&kept), Ok(project));
+    assert_eq!(Disk::default().load(&kept), Ok(project));
     assert_eq!(
         fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
         0o600
@@ -99,7 +100,7 @@ fn saving_through_a_link_replaces_what_it_points_to_and_keeps_who_may_read_it() 
 fn nothing_kept_there_is_missing() {
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("song.json");
-    assert_eq!(Disk.load(&path), Err(StoreError::Missing));
+    assert_eq!(Disk::default().load(&path), Err(StoreError::Missing));
 }
 
 #[test]
@@ -107,7 +108,7 @@ fn what_is_not_a_project_says_where_and_why() {
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("song.json");
     fs::write(&path, br#"{"format": 3}"#).unwrap();
-    let Err(StoreError::Malformed(fault)) = Disk.load(&path) else {
+    let Err(StoreError::Malformed(fault)) = Disk::default().load(&path) else {
         panic!("a file of another format is not a project");
     };
     assert_eq!((fault.at.as_str(), fault.why), ("format", Why::Version(3)));
@@ -120,8 +121,168 @@ fn a_file_longer_than_a_project_is_not_read() {
     // A length with nothing written under it: the file says it is too long, which is
     // all that is asked of it.
     let long = fs::File::create(&path).unwrap();
-    long.set_len(PROJECT_BYTES + 1).unwrap();
-    assert_eq!(Disk.load(&path), Err(StoreError::TooLarge));
-    long.set_len(PROJECT_BYTES).unwrap();
-    assert!(matches!(Disk.load(&path), Err(StoreError::Malformed(_))));
+    long.set_len(project::MAX_BYTES + 1).unwrap();
+    assert_eq!(Disk::default().load(&path), Err(StoreError::TooLarge));
+    long.set_len(project::MAX_BYTES).unwrap();
+    assert!(matches!(
+        Disk::default().load(&path),
+        Err(StoreError::Malformed(_))
+    ));
+}
+
+/// A folder for the editor's own files and a folder with a song in it.
+struct Kept {
+    _root: TempDir,
+    data: std::path::PathBuf,
+    song: std::path::PathBuf,
+}
+
+fn kept() -> Kept {
+    let root = TempDir::new().unwrap();
+    let (data, songs) = (root.path().join("data"), root.path().join("songs"));
+    fs::create_dir_all(data.join("kits")).unwrap();
+    fs::create_dir_all(songs.join("kits")).unwrap();
+    Kept {
+        song: songs.join("song.json"),
+        data,
+        _root: root,
+    }
+}
+
+fn wav(path: &Path, frames: usize) {
+    assert_eq!(Disk::default().save_wav(path, &level(frames)), Ok(()));
+}
+
+#[test]
+fn a_sample_a_song_names_is_the_one_beside_the_song_and_otherwise_the_editors_own() {
+    let kept = kept();
+    let disk = Disk::new(Some(kept.data.clone()));
+    let beside = kept.song.parent().unwrap();
+    wav(&kept.data.join("kits/kick.wav"), 10);
+    wav(&kept.data.join("kits/snare.wav"), 20);
+    wav(&beside.join("kits/kick.wav"), 30);
+    let frames = |song: Option<&Path>, named: &str| {
+        let sample = disk.sample(song, named);
+        sample.map(|sample| sample.frames())
+    };
+
+    assert_eq!(frames(Some(&kept.song), "kits/kick.wav"), Ok(30));
+    assert_eq!(frames(Some(&kept.song), "kits/snare.wav"), Ok(20));
+    assert_eq!(frames(Some(&kept.song), "../data/kits/kick.wav"), Ok(10));
+    // A song that has not been kept anywhere has only the editor's own.
+    assert_eq!(frames(None, "kits/kick.wav"), Ok(10));
+    assert_eq!(
+        frames(Some(&kept.song), "kits/tom.wav"),
+        Err(StoreError::Missing)
+    );
+    // And a store with no folder of its own has only what is beside the song.
+    let alone = Disk::default().sample(Some(&kept.song), "kits/snare.wav");
+    assert_eq!(
+        alone.map(|sample| sample.frames()),
+        Err(StoreError::Missing)
+    );
+    // A name that says where its file is from the root is that file, whoever asks.
+    let rooted = kept.data.join("kits/snare.wav");
+    let rooted = Disk::default().sample(None, rooted.to_str().unwrap());
+    assert_eq!(rooted.map(|sample| sample.frames()), Ok(20));
+}
+
+#[test]
+fn a_file_that_is_not_audio_or_is_longer_than_a_sample_is_not_a_sample() {
+    let kept = kept();
+    let disk = Disk::new(Some(kept.data.clone()));
+    fs::write(kept.data.join("kits/notes.wav"), b"these are not samples").unwrap();
+    let read = disk.sample(None, "kits/notes.wav");
+    assert!(
+        matches!(read, Err(StoreError::Malformed(Undecoded::Unrecognised(_)))),
+        "{read:?}"
+    );
+    let long = fs::File::create(kept.data.join("kits/long.wav")).unwrap();
+    long.set_len(MAX_SAMPLE_FILE_BYTES + 1).unwrap();
+    let read = disk.sample(None, "kits/long.wav");
+    assert_eq!(
+        read.map(|sample| sample.frames()),
+        Err(StoreError::TooLarge)
+    );
+}
+
+#[test]
+fn audio_saved_as_a_wav_is_the_audio_read_from_it() {
+    let kept = kept();
+    let path = kept.data.join("kits/tone.wav");
+    wav(&path, 480);
+    let disk = Disk::new(Some(kept.data.clone()));
+    let sample = disk.sample(None, "kits/tone.wav").unwrap();
+    assert_eq!(
+        (sample.frames(), sample.audio().sample_rate()),
+        (480, 48_000)
+    );
+    assert!(sample.audio().left().iter().all(|&frame| frame == 0.25));
+    // Saving again puts the new audio in the place of the old.
+    wav(&path, 12);
+    assert_eq!(disk.sample(None, "kits/tone.wav").unwrap().frames(), 12);
+}
+
+fn bank() -> GrooveBank {
+    use cadence_sound::filter_grooves::{FilterGroove, GrooveSlot};
+    let mut bank = GrooveBank::empty();
+    bank.put(FilterGroove::neutral(GrooveSlot::new(5).unwrap()));
+    bank
+}
+
+#[test]
+fn a_song_on_the_disk_opens_with_the_bank_and_the_samples_it_names() {
+    use cadence_model::store::Unread;
+
+    let kept = kept();
+    let disk = Disk::new(Some(kept.data.clone()));
+    fs::write(kept.data.join("grooves.json"), groove_bank::encode(&bank())).unwrap();
+    wav(&kept.song.parent().unwrap().join("kits/kick.wav"), 30);
+
+    let named = GrooveBankRef::new("grooves.json", bank().fingerprint()).unwrap();
+    let names_bank = cadence_model::song::Edit::GrooveBank(Some(named));
+    let project = bar_of(sampled(&["kits/kick.wav", "kits/tom.wav"]));
+    let project = project.edited([names_bank.into()]).unwrap();
+    assert_eq!(disk.save(&kept.song, &project), Ok(()));
+
+    let opened = disk.open(&kept.song).unwrap();
+    assert_eq!(opened.project, project);
+    assert_eq!(opened.grooves, bank());
+    let frames: Vec<_> = opened
+        .samples
+        .iter()
+        .map(|(_, sample)| sample.frames())
+        .collect();
+    assert_eq!(frames, [30]);
+    assert!(
+        matches!(
+            opened.unread.as_slice(),
+            [Unread::Sample {
+                why: StoreError::Missing,
+                ..
+            }]
+        ),
+        "{:?}",
+        opened.unread
+    );
+}
+
+#[test]
+fn a_groove_bank_a_song_names_is_read_as_a_groove_banks_file() {
+    let kept = kept();
+    let disk = Disk::new(Some(kept.data.clone()));
+    let named = |path: &str| GrooveBankRef::new(path, bank().fingerprint()).unwrap();
+    fs::write(kept.data.join("grooves.json"), groove_bank::encode(&bank())).unwrap();
+    fs::write(kept.data.join("other.json"), br#"{"format": 1}"#).unwrap();
+
+    assert_eq!(
+        disk.groove_bank(Some(&kept.song), &named("grooves.json")),
+        Ok(bank())
+    );
+    let Err(StoreError::Malformed(fault)) = disk.groove_bank(None, &named("other.json")) else {
+        panic!("a file of another format is not a groove bank");
+    };
+    assert_eq!((fault.at.as_str(), fault.why), ("format", Why::Version(1)));
+    let gone = disk.groove_bank(None, &named("gone.json"));
+    assert_eq!(gone, Err(StoreError::Missing));
 }

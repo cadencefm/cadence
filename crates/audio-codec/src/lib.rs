@@ -8,5 +8,5 @@ mod riff;
 mod stated;
 mod wav;
 
-pub use decode::{decode, Cause, Undecoded};
+pub use decode::decode;
 pub use wav::{encode, restate, Unwritten, MAX_SAMPLE_FILE_BYTES, RATES};

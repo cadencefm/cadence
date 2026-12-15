@@ -4,6 +4,8 @@
 //! `main` only composes. Everything it composes is here, so a test drives the editor
 //! the binary runs.
 
+pub mod cli;
 pub mod driver;
+pub mod render;
 #[cfg(feature = "gui")]
 pub mod shell;

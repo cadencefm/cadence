@@ -202,6 +202,45 @@ impl SampleMetadata {
     }
 }
 
+/// Why the bytes of a file were not decoded as a sample.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Undecoded {
+    /// It is empty.
+    Empty,
+    /// It is not a kind of audio file that is read.
+    Unrecognised(Cause),
+    /// It holds no audio to decode.
+    NoAudio,
+    /// Its audio is in a form that is not decoded.
+    Unsupported(Cause),
+    /// Its audio could not be read through.
+    Corrupt(Cause),
+    /// It ends before the first block of its audio does.
+    Truncated,
+    /// Its audio changes sample rate or channels part-way.
+    Uneven,
+    /// It decodes to more audio than a sample may hold.
+    TooLong,
+    /// It is at this sample rate, which is outside what a sample may be at.
+    Rate(u32),
+    /// It decodes to no frames.
+    NoFrames,
+}
+
+/// What the decoder underneath said of the bytes it could not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cause(Box<str>);
+
+impl Cause {
+    pub fn new(said: &str) -> Self {
+        Self(said.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// A decoded sample: its audio, an outline of it to draw, and what its file says about
 /// playing it, kept to the audio there is. It has at least one frame.
 #[derive(Debug)]
