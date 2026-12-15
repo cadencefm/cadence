@@ -8,7 +8,7 @@
 //! number is made silence.
 
 use crate::riff::{self, be_u16, le_u16, le_u32, Chunks};
-use crate::wav::{MAX_SAMPLE_FILE_BYTES, RATES, WRITTEN_SAMPLE_BYTES};
+use crate::wav::{MOST_SAMPLES, RATES};
 use crate::{aiff, stated};
 use cadence_dsp::finite::sanitize_sample;
 use cadence_dsp::sampler_voice::SampleFrames;
@@ -26,11 +26,6 @@ use symphonia::core::{
     meta::MetadataOptions,
 };
 use symphonia::default::formats::{AiffReader, FlacReader, MpaReader, OggReader, WavReader};
-
-/// The most samples a file may decode to, counting the channels a sample keeps: as many
-/// as the longest file a sample may have holds as `encode` writes them, so that what is
-/// written is read.
-const MOST_SAMPLES: usize = MAX_SAMPLE_FILE_BYTES as usize / WRITTEN_SAMPLE_BYTES;
 
 /// How many channels a file may say it has. A sample keeps the first two.
 const CHANNELS: RangeInclusive<u16> = 1..=32;

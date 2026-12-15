@@ -1,9 +1,14 @@
 //! A sample's slices as a WAV gives them: a cue point at each (`cue `), and what is noted
 //! of a cue point in a `LIST` of the kind `adtl`, of which a label (`labl`) is the
 //! slice's.
+//!
+//! A file may give more cue points than a sample holds slices. Of those read, a sample
+//! holds the earliest inside its audio, as many as it may have; every other cue point is
+//! the file's, with its label.
 
 use crate::riff::{self, le_u32, Chunk, Chunks};
-use cadence_sound::sample::{SampleMetadata, SliceLabel};
+use cadence_dsp::slice::MAX_SAMPLE_SLICES;
+use cadence_sound::sample::{SampleMetadata, SliceLabel, MAX_SLICE_LABEL_CHARS};
 use std::collections::{HashMap, HashSet};
 
 /// The most cue points, or markers, read from one chunk.
@@ -11,6 +16,15 @@ pub(crate) const MOST_CUES: usize = 4_096;
 
 /// The bytes of one cue point.
 const CUE: usize = 24;
+
+/// The most bytes a slice's label takes as a `labl` note: the cue point it is for, its
+/// text, and the NUL that ends it.
+const MOST_LABEL: usize = riff::chunk_bytes(4 + MAX_SLICE_LABEL_CHARS * char::MAX_LEN_UTF8 + 1);
+
+/// The most bytes a sample's slices take in a WAV that has nothing of its own in its
+/// `cue ` and `adtl` chunks: a cue point for each, and a `LIST` of their labels.
+pub(super) const MOST_BYTES: usize = riff::chunk_bytes(4 + MAX_SAMPLE_SLICES * CUE)
+    + riff::chunk_bytes(4 + MAX_SAMPLE_SLICES * MOST_LABEL);
 
 /// One cue point: its identity, the frame it is at, and its bytes.
 #[derive(Clone, Copy)]
@@ -24,20 +38,17 @@ pub(super) struct Cue<'a> {
 pub(super) fn read(body: &[u8]) -> impl Iterator<Item = Cue<'_>> {
     let declared = le_u32(body, 0).unwrap_or(0) as usize;
     let (points, _) = body.get(4..).unwrap_or_default().as_chunks::<CUE>();
-    points
-        .iter()
-        .take(declared.min(MOST_CUES))
-        .filter_map(|bytes| {
-            let (id, position, offset) = (le_u32(bytes, 0)?, le_u32(bytes, 4)?, le_u32(bytes, 20)?);
-            // Where it is in the data, or else where it is in the play order.
-            let frame = if offset > 0 || position == 0 {
-                offset
-            } else {
-                position
-            };
-            let frame = frame as usize;
-            Some(Cue { id, frame, bytes })
-        })
+    points.iter().take(declared).filter_map(|bytes| {
+        let (id, position, offset) = (le_u32(bytes, 0)?, le_u32(bytes, 4)?, le_u32(bytes, 20)?);
+        // Where it is in the data, or else where it is in the play order.
+        let frame = if offset > 0 || position == 0 {
+            offset
+        } else {
+            position
+        };
+        let frame = frame as usize;
+        Some(Cue { id, frame, bytes })
+    })
 }
 
 /// Whether a `LIST` chunk's body is an `adtl` list.
@@ -56,33 +67,52 @@ pub(super) fn labels(list: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
     })
 }
 
-/// A sample's slices as cue points in place of those a file gives. A slice at a frame
-/// where the file has a cue point is that cue point, with its identity and all its bytes;
-/// any other is a new one, under an identity none of those kept has.
-pub(super) struct Restated<'s> {
+/// A sample's slices as cue points, in place of those its slices were read from.
+///
+/// A slice at a frame where the file has a cue point is that cue point, with its identity
+/// and all its bytes; any other is a new one, under an identity none of the file's kept
+/// has. Any other cue point at a frame a slice is at, or was read at, goes. Every other
+/// cue point is the file's, and follows the slices' as it was.
+pub(super) struct Restated<'a, 's> {
     /// Each slice's cue point, in order, with the slice's label.
-    cues: Vec<(u32, [u8; CUE], Option<&'s SliceLabel>)>,
-    /// The identities of the file's cue points that are kept.
+    slices: Vec<(u32, [u8; CUE], Option<&'s SliceLabel>)>,
+    /// The file's own cue points, in the order it gives them.
+    own: Vec<Cue<'a>>,
+    /// The identities of the file's own cue points.
+    owned: HashSet<u32>,
+    /// The identities of the file's cue points that are kept: its own and the slices'.
     kept: HashSet<u32>,
 }
 
-impl<'s> Restated<'s> {
-    pub fn new<'a>(given: impl Iterator<Item = Cue<'a>>, stated: &'s SampleMetadata) -> Self {
-        let mut at: HashMap<usize, Cue<'a>> = HashMap::new();
-        for cue in given {
-            at.entry(cue.frame).or_insert(cue);
-        }
-        let mut kept = HashSet::new();
-        let found: Vec<_> = stated
+impl<'a, 's> Restated<'a, 's> {
+    /// `given` are the file's cue points, `was` what the file was read as stating of its
+    /// sample, and `stated` what it is to state.
+    pub fn new(
+        given: impl Iterator<Item = Cue<'a>>,
+        was: &SampleMetadata,
+        stated: &'s SampleMetadata,
+    ) -> Self {
+        let read: HashSet<usize> = was.slices.iter().map(|slice| slice.frame).collect();
+        let mut at: HashMap<usize, Option<Cue<'a>>> = stated
             .slices
             .iter()
-            .map(|slice| {
-                let cue = at.get(&slice.frame).copied();
-                (cue.filter(|cue| kept.insert(cue.id)), slice)
-            })
+            .map(|slice| (slice.frame, None))
             .collect();
+        let mut own = Vec::new();
+        for cue in given {
+            match at.get_mut(&cue.frame) {
+                Some(found @ None) => *found = Some(cue),
+                Some(Some(_)) => {}
+                None if read.contains(&cue.frame) => {}
+                None => own.push(cue),
+            }
+        }
+        let owned: HashSet<u32> = own.iter().map(|cue| cue.id).collect();
+        let mut kept = owned.clone();
+        kept.extend(at.values().flatten().map(|cue| cue.id));
+
         let mut fresh = (1_u32..).filter(|id| !kept.contains(id));
-        let mut point = |cue: Option<Cue<'_>>, frame: usize| match cue {
+        let mut point = |frame: usize| match at.get(&frame).copied().flatten() {
             Some(cue) => (cue.id, *cue.bytes),
             None => {
                 let id = fresh.next().unwrap_or(u32::MAX);
@@ -95,24 +125,35 @@ impl<'s> Restated<'s> {
                 (id, bytes)
             }
         };
-        let cues = found
-            .into_iter()
-            .map(|(cue, slice)| {
-                let (id, bytes) = point(cue, slice.frame);
+        let slices = stated
+            .slices
+            .iter()
+            .map(|slice| {
+                let (id, bytes) = point(slice.frame);
                 (id, bytes, slice.label.as_ref())
             })
             .collect();
-        Self { cues, kept }
+        Self {
+            slices,
+            own,
+            owned,
+            kept,
+        }
     }
 
-    /// The body of the `cue ` chunk, when there is a slice.
+    /// The body of the `cue ` chunk, when there is a cue point.
     pub fn chunk(&self) -> Option<Vec<u8>> {
-        if self.cues.is_empty() {
+        let count = self.slices.len() + self.own.len();
+        if count == 0 {
             return None;
         }
-        let mut body = (self.cues.len() as u32).to_le_bytes().to_vec();
-        for (_, bytes, _) in &self.cues {
+        let mut body = Vec::with_capacity(4 + count * CUE);
+        body.extend_from_slice(&(count as u32).to_le_bytes());
+        for (_, bytes, _) in &self.slices {
             body.extend_from_slice(bytes);
+        }
+        for cue in &self.own {
+            body.extend_from_slice(cue.bytes);
         }
         Some(body)
     }
@@ -120,7 +161,7 @@ impl<'s> Restated<'s> {
     /// The labels of the slices that have one, as `labl` notes.
     pub fn labels(&self) -> Vec<u8> {
         let mut notes = Vec::new();
-        for (id, _, label) in &self.cues {
+        for (id, _, label) in &self.slices {
             if let Some(label) = label {
                 let text = [&id.to_le_bytes()[..], label.as_str().as_bytes(), &[0]].concat();
                 riff::write(&mut notes, b"labl", &text);
@@ -140,14 +181,14 @@ impl<'s> Restated<'s> {
         (body.len() > 4).then_some(body)
     }
 
-    /// Whether a note in an `adtl` list stays: a label is the slice's, and a note, a text
-    /// or a file about a cue point stays while the cue point does.
+    /// Whether a note in an `adtl` list stays: a label of one of the file's own cue
+    /// points does, where a slice's is the slice's, and a note, a text or a file about a
+    /// cue point stays while the cue point does.
     fn keeps(&self, note: &Chunk<'_>) -> bool {
+        let about = |cues: &HashSet<u32>| le_u32(note.body, 0).is_some_and(|id| cues.contains(&id));
         match &note.id {
-            b"labl" => false,
-            b"note" | b"ltxt" | b"file" => {
-                le_u32(note.body, 0).is_some_and(|id| self.kept.contains(&id))
-            }
+            b"labl" => about(&self.owned),
+            b"note" | b"ltxt" | b"file" => about(&self.kept),
             _ => true,
         }
     }

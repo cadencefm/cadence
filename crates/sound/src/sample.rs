@@ -20,8 +20,11 @@ pub struct ModuleSampleKey {
     pub module: ModuleId,
 }
 
+/// The most characters a slice's label has.
+pub const MAX_SLICE_LABEL_CHARS: usize = 48;
+
 /// What a slice of a sample is called.
-pub type SliceLabel = Name<48>;
+pub type SliceLabel = Name<MAX_SLICE_LABEL_CHARS>;
 
 /// One slice of a sample: the frame it starts at, and the label its file gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]

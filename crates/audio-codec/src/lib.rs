@@ -9,8 +9,11 @@
 //!
 //! A sample is read at the level its file holds it, and written as 16-bit PCM, where
 //! what is past full scale stops at it. A file may be [`MAX_SAMPLE_FILE_BYTES`] long at
-//! most, and may decode to as much audio as a file that long holds as it is written, so
-//! whatever is written is read back.
+//! most. A sample holds as much audio as a file that long holds as [`encode`] writes it,
+//! beside the most a sample may state, and no more is read or written: so a sample read
+//! is written with whatever is stated of it, and whatever is written is read back.
+//! [`restate`] keeps a file's audio in the form it has, and refuses a file it would make
+//! longer than a sample's may be, which it never makes of a WAV that `encode` wrote.
 
 mod aiff;
 mod decode;

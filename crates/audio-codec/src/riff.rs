@@ -73,7 +73,13 @@ impl<'a> Iterator for Chunks<'a> {
 }
 
 /// How many bytes come before the chunks of a RIFF WAVE or an IFF AIFF file.
-const HEADER: usize = 12;
+pub(crate) const HEADER: usize = 12;
+
+/// How many bytes a chunk with a body of `length` takes: its name, its length, its body,
+/// and the padding an odd length needs.
+pub(crate) const fn chunk_bytes(length: usize) -> usize {
+    8 + length + length % 2
+}
 
 /// The chunks of a RIFF WAVE file. None when the bytes are not one.
 pub(crate) fn wave(bytes: &[u8]) -> Option<Chunks<'_>> {
@@ -135,6 +141,10 @@ mod tests {
         write(&mut bytes, b"even", b"abcd");
         write(&mut bytes, b"none", b"");
         assert_eq!(bytes.len(), 12 + 12 + 8);
+        assert_eq!(
+            bytes.len(),
+            chunk_bytes(3) + chunk_bytes(4) + chunk_bytes(0)
+        );
         let read: Vec<_> = Chunks::after(&bytes, 0)
             .map(|chunk| (chunk.id, chunk.body.to_vec(), chunk.at))
             .collect();

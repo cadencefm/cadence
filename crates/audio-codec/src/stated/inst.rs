@@ -3,12 +3,20 @@
 //! velocities it plays on, which are the metadata's; `inst` gives a gain besides, which
 //! is the file's.
 
+use crate::riff;
 use cadence_notation::note::MidiNote;
 use cadence_sound::instrument::{KeyRange, MidiVelocities};
 use cadence_sound::sample::SampleMetadata;
 
 /// The key `inst` gives for a sample that states none.
 pub(super) const NO_KEY: u8 = 0xFF;
+
+/// The bytes of what `inst` says: a key, how far off it, a gain, the lowest and highest
+/// key, and the softest and hardest velocity.
+const SAID: usize = 7;
+
+/// The most bytes an `inst` chunk takes in a WAV that has nothing of its own in one.
+pub(super) const MOST_BYTES: usize = riff::chunk_bytes(SAID);
 
 /// What an instrument chunk says. Any of it may be missing.
 #[derive(Clone, Copy, Debug, Default)]
@@ -91,7 +99,7 @@ impl Instrument {
 /// bytes past the seven of the one the file gives. None when it would say nothing.
 pub(super) fn restated(file: Option<&[u8]>, stated: &SampleMetadata) -> Option<Vec<u8>> {
     let gain = file.and_then(|body| body.get(2)).copied().unwrap_or(0);
-    let past = file.and_then(|body| body.get(7..)).unwrap_or_default();
+    let past = file.and_then(|body| body.get(SAID..)).unwrap_or_default();
     let root = stated.root.map(MidiNote::get);
     let fine = stated.fine.cents();
     let states = root.is_some() || fine != 0.0 || stated.keys.is_some();
@@ -101,7 +109,7 @@ pub(super) fn restated(file: Option<&[u8]>, stated: &SampleMetadata) -> Option<V
     let (key, cents) = nearest_key(root, fine);
     let keys = stated.keys.unwrap_or(KeyRange::ALL);
     let velocities = stated.velocities.map_or((0, 127), |v| (v.low(), v.high()));
-    let mut body = vec![
+    let said: [u8; SAID] = [
         key.unwrap_or(NO_KEY),
         cents as u8,
         gain,
@@ -110,8 +118,7 @@ pub(super) fn restated(file: Option<&[u8]>, stated: &SampleMetadata) -> Option<V
         velocities.0,
         velocities.1,
     ];
-    body.extend_from_slice(past);
-    Some(body)
+    Some([&said[..], past].concat())
 }
 
 /// A key and how far off it, as `inst` gives them: the key it is nearest, and whole

@@ -4,7 +4,7 @@
 //! loops for the sampler that wrote them are the file's.
 
 use super::SEMITONE;
-use crate::riff::le_u32;
+use crate::riff::{self, le_u32};
 use cadence_dsp::sampler_voice::SampleLoopMode;
 use cadence_notation::note::MidiNote;
 use cadence_sound::sample::{Loop, SampleMetadata};
@@ -14,6 +14,10 @@ const HEADER: usize = 36;
 
 /// The bytes of one loop.
 const LOOP: usize = 24;
+
+/// The most bytes a `smpl` chunk takes in a WAV that has nothing of its own in one: its
+/// header and the sample's loop.
+pub(super) const MOST_BYTES: usize = riff::chunk_bytes(HEADER + LOOP);
 
 /// A `smpl` chunk taken apart.
 pub(super) struct Smpl<'a> {
@@ -67,9 +71,10 @@ impl<'a> Smpl<'a> {
     /// The body of a `smpl` chunk that states this of a sample at a sample rate, keeping
     /// what is the file's of the one it gives. None when it would say nothing.
     ///
-    /// A loop stated changes the file's first loop when that is one a sampler here
-    /// plays, and otherwise comes before it. With none stated, the loops that would be
-    /// read as the sample's go.
+    /// A loop stated takes the place of the sample's loop, or comes before the file's
+    /// loops when the first of them is not one a sampler here plays. With none stated, the
+    /// sample's loop goes and the file's others stay, so the next of them that a sampler
+    /// here plays is then read as the sample's.
     pub fn restated(
         file: Option<&'a [u8]>,
         sample_rate: u32,
@@ -86,26 +91,25 @@ impl<'a> Smpl<'a> {
         header[12..16].copy_from_slice(&key.to_le_bytes());
         header[16..20].copy_from_slice(&above.to_le_bytes());
 
-        let mut given = loops.iter().peekable();
-        let mut out = Vec::with_capacity((loops.len() + 1) * LOOP);
-        match stated.looped {
-            Some(looped) => {
-                let there = given.next_if(|&there| playable(there));
-                let mut first = there.copied().unwrap_or([0; LOOP]);
-                let kind: u32 = match looped.mode() {
-                    SampleLoopMode::PingPong => 1,
-                    _ => 0,
-                };
-                // The chunk gives the last frame of the loop.
-                let last = looped.end() - 1;
-                first[4..8].copy_from_slice(&kind.to_le_bytes());
-                first[8..12].copy_from_slice(&(looped.start() as u32).to_le_bytes());
-                first[12..16].copy_from_slice(&(last as u32).to_le_bytes());
-                out.extend_from_slice(&first);
-            }
-            None => while given.next_if(|&there| played(there).is_some()).is_some() {},
+        let (sample_loop, others) = match loops.split_first() {
+            Some((first, others)) if played(first).is_some() => (Some(first), others),
+            _ => (None, loops),
+        };
+        let mut out = Vec::with_capacity((others.len() + 1) * LOOP);
+        if let Some(looped) = stated.looped {
+            let mut first = sample_loop.copied().unwrap_or([0; LOOP]);
+            let kind: u32 = match looped.mode() {
+                SampleLoopMode::PingPong => 1,
+                _ => 0,
+            };
+            // The chunk gives the last frame of the loop.
+            let last = looped.end() - 1;
+            first[4..8].copy_from_slice(&kind.to_le_bytes());
+            first[8..12].copy_from_slice(&(looped.start() as u32).to_le_bytes());
+            first[12..16].copy_from_slice(&(last as u32).to_le_bytes());
+            out.extend_from_slice(&first);
         }
-        given.for_each(|there| out.extend_from_slice(there));
+        out.extend_from_slice(others.as_flattened());
         header[28..32].copy_from_slice(&((out.len() / LOOP) as u32).to_le_bytes());
 
         // The maker's fields, the timecode, and how much the sampler keeps.
@@ -117,11 +121,6 @@ impl<'a> Smpl<'a> {
             || others.concat().iter().any(|byte| *byte != 0);
         says.then(|| [&header[..], &out, rest].concat())
     }
-}
-
-/// Whether a loop goes a way a sampler here plays: forward, or forward and back.
-fn playable(bytes: &[u8; LOOP]) -> bool {
-    matches!(le_u32(bytes, 4), Some(0 | 1))
 }
 
 /// A loop as a sampler here plays it, when it goes a way one does and holds more than a

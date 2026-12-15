@@ -5,9 +5,10 @@
 //!
 //! A file is restated by changing, in each of those chunks, what the metadata owns, and
 //! keeping the rest of it where it was: in `smpl` the maker's and the timecode's fields,
-//! every loop after the sample's, and what the sampler keeps; in `inst` the gain; in
-//! `adtl` what is noted of each cue point that is still there. Every cue point is a
-//! slice, so the cue points are wholly the metadata's.
+//! every loop but the sample's, and what the sampler keeps; in `inst` the gain; in `cue `
+//! every cue point at a frame no slice was read at, such as one past the most a sample
+//! holds or past the end of its audio; in `adtl` the labels of those, and what is noted
+//! of each cue point that is still there.
 
 pub(crate) mod cues;
 pub(crate) mod inst;
@@ -22,6 +23,10 @@ use std::collections::HashMap;
 
 /// A semitone as `smpl` counts it: how far above its key a sample is, is a part of this.
 const SEMITONE: f64 = 4_294_967_296.0;
+
+/// The most bytes the chunks that state a sample take in a WAV that has nothing of its
+/// own in them, as `encode` writes one.
+pub(crate) const MOST_BYTES: usize = inst::MOST_BYTES + smpl::MOST_BYTES + cues::MOST_BYTES;
 
 /// What a file's chunks state about its sample, gathered as they are read.
 #[derive(Default)]
@@ -108,7 +113,7 @@ pub(crate) fn read<'a>(chunks: impl Iterator<Item = Chunk<'a>>) -> SampleMetadat
                 }
             }
             b"cue " => {
-                for cue in cues::read(body) {
+                for cue in cues::read(body).take(cues::MOST_CUES) {
                     gathered.cue(cue.id, cue.frame);
                 }
             }
@@ -124,18 +129,26 @@ pub(crate) fn read<'a>(chunks: impl Iterator<Item = Chunk<'a>>) -> SampleMetadat
 }
 
 /// The chunks of a WAV with what they state of its sample, at `rate`, replaced by this.
+/// `was` is what they were read as stating of the sample their audio decodes to.
 ///
-/// Every chunk is written in its place. Of `smpl`, `inst` and `cue `, the first is
-/// restated and any other is dropped; each `adtl` list keeps what it notes of the cue
-/// points still there, and the first gains the labels. One left saying nothing is not
-/// written, and one that is needed and was not there follows the rest. A WAV of no
-/// chunks so restated is the chunks that state this and nothing else.
-pub(crate) fn restate(file: &[Chunk<'_>], rate: u32, stated: &SampleMetadata) -> Vec<u8> {
+/// Every chunk is written in its place. Of `smpl` and `inst`, the first is restated and
+/// any other is dropped; the cue points of every `cue ` chunk are restated in the first.
+/// Each `adtl` list keeps what it notes of the cue points still there, and the first
+/// gains the labels. One left saying nothing is not written, and one that is needed and
+/// was not there follows the rest. A WAV of no chunks so restated is the chunks that
+/// state this and nothing else.
+pub(crate) fn restate(
+    file: &[Chunk<'_>],
+    rate: u32,
+    was: &SampleMetadata,
+    stated: &SampleMetadata,
+) -> Vec<u8> {
     let first = |id: &[u8; 4]| file.iter().find(|chunk| &chunk.id == id);
     let smpl = Smpl::restated(first(b"smpl").map(|chunk| chunk.body), rate, stated);
     let inst = inst::restated(first(b"inst").map(|chunk| chunk.body), stated);
     let given = file.iter().filter(|chunk| &chunk.id == b"cue ");
-    let cues = cues::Restated::new(given.flat_map(|chunk| cues::read(chunk.body)), stated);
+    let given = given.flat_map(|chunk| cues::read(chunk.body));
+    let cues = cues::Restated::new(given, was, stated);
 
     let mut out = Vec::with_capacity(file.iter().map(|chunk| 9 + chunk.body.len()).sum());
     let (mut smpl, mut inst, mut cue) = (Some(smpl), Some(inst), Some(cues.chunk()));
