@@ -1,8 +1,14 @@
-//! The range each effect setting is held to.
+//! The ranges the settings of this crate's effects are held to.
 //!
-//! A kernel clamps what it is given to these, and the parameter tables that
-//! describe a setting to a musician read the same constants, so the two cannot
-//! disagree about where a control stops.
+//! Each effect's kernel clamps what it is given to its ranges here, and the effect's
+//! parameter table reads the same constants, so the two cannot disagree about where a
+//! control stops. A voice's module table reads some of them too, for a setting it shares
+//! with an effect, and [`NOISE_HIGHPASS_HZ`] for a noise source's high-pass, which no
+//! kernel here holds.
+//!
+//! The other ranges a voice's modules are held to, which no effect shares, are not here:
+//! they are beside the kernels that hold them, in [`crate::osc`], [`crate::lofi`],
+//! [`crate::resonator`] and [`crate::filter`].
 
 use crate::filter::LOWEST_CUTOFF_HZ;
 use crate::saturate::{
@@ -20,7 +26,12 @@ pub const PREDELAY_MS: RangeInclusive<f32> = 0.0..=120.0;
 /// A delay's and a chorus's high cut. Its top asks for no filter.
 pub const HIGH_CUT_HZ: RangeInclusive<f32> = 500.0..=20_000.0;
 pub const WIDTH: RangeInclusive<f32> = 0.0..=1.0;
+/// An equaliser's high-pass.
 pub const HPF_HZ: RangeInclusive<f32> = 20.0..=600.0;
+/// A noise source's high-pass, as its module's table describes it. No kernel holds a
+/// high-pass to it: a voice's noise takes its high-pass out of the path at
+/// [`crate::biquad::HIGH_PASS_OFF_HZ`], half a hertz above the bottom of [`HPF_HZ`].
+pub const NOISE_HIGHPASS_HZ: RangeInclusive<f32> = 20.0..=18_000.0;
 pub const LOW_DB: RangeInclusive<f32> = -12.0..=12.0;
 pub const MID_DB: RangeInclusive<f32> = -12.0..=12.0;
 pub const HIGH_DB: RangeInclusive<f32> = -12.0..=12.0;

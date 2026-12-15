@@ -10,7 +10,9 @@ use crate::steps::{
     FIFTIETH_OR_TENTH, FIVE_OR_FIFTY, HALF_OR_FIVE, HALF_OR_TWO, ONE, ONE_OR_TEN, ONE_OR_TWELVE,
     TENTH_OR_HALF_MORE, TWENTIETH_OR_HALF,
 };
-use cadence_dsp::bounds::{ASYMMETRY, DRIVE, HPF_HZ, MIX, OUTPUT_DB, RESONANCE, TONE_HZ};
+use cadence_dsp::bounds::{
+    ASYMMETRY, DRIVE, MIX, NOISE_HIGHPASS_HZ, OUTPUT_DB, RESONANCE, TONE_HZ,
+};
 use cadence_dsp::env::{EnvMode, TriggerMode};
 use cadence_dsp::filter::{FilterMode, ACID_FILTER_VEL_MAX, LOWEST_CUTOFF_HZ};
 use cadence_dsp::lofi::{LOFI_MAX_BITS, LOFI_MAX_RATE_HZ, LOFI_MIN_BITS, LOFI_MIN_RATE_HZ};
@@ -416,7 +418,7 @@ impl ModuleParam {
             Self::OneShot => const { &structural(Spec::toggle()) },
 
             Self::NoiseColor => const { &on_trigger(Spec::choice::<NoiseColor>()) },
-            Self::HighpassHz => const { &live(frequency(*HPF_HZ.start()..=18_000.0)) },
+            Self::HighpassHz => const { &live(frequency(NOISE_HIGHPASS_HZ)) },
             Self::LowpassHz => const { &live(frequency(20.0..=20_000.0)) },
 
             Self::EnvMode => const { &on_trigger(Spec::choice::<EnvMode>()) },
