@@ -48,10 +48,10 @@
 //!
 //! On an Apple M5 Pro, a frame of 5,000 quads, 20,000 glyphs and 200 strokes of 256
 //! points, at 1440 by 900 points and two pixels to the point, with something
-//! glowing on the base and the float, takes 5 to 7 ms more to capture than a frame
-//! of nothing (6 to 8 ms against about 1 ms, reading the image back included, over
-//! runs); planning it takes 0.3 ms of that on the processor, and the lines most of
-//! the rest on the device. `cargo run --release -p cadence-gpu --example frame_cost` measures it.
+//! glowing on the base and the float, takes about 7 to 8 ms more to capture than a
+//! frame of nothing (about 8 ms against under 1 ms, reading the image back included,
+//! sending about 2.75 MB). `cargo run --release -p cadence-gpu --example frame_cost`
+//! measures it.
 //!
 //! # When the device fails
 //!
