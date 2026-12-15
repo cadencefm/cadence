@@ -4,6 +4,11 @@
 //! A lens reads them to learn what the pointer is over. An entry carries what the
 //! shape is and the geometry needed to turn pointer travel into musical distance. It
 //! carries no instruction.
+//!
+//! A point names what is drawn there, the topmost first. Where nothing drawn is, it
+//! names the nearest shape whose halo holds it: a shape smaller than a pointer's
+//! target is pointed at over the target's room around it, so a small thing is easy to
+//! point at without ever taking a point from what is drawn beside it.
 
 use crate::frame::TileId;
 use crate::input::Point;
@@ -21,8 +26,17 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// Whether a point lies in it: its near edges are in it and its far edges are not,
+    /// so two rectangles side by side never both hold a point.
     pub fn contains(self, point: Point) -> bool {
         (self.x..self.x + self.w).contains(&point.x) && (self.y..self.y + self.h).contains(&point.y)
+    }
+
+    /// How far a point lies from it: nothing where it holds the point.
+    pub fn distance(self, point: Point) -> f32 {
+        let dx = (self.x - point.x).max(point.x - (self.x + self.w)).max(0.0);
+        let dy = (self.y - point.y).max(point.y - (self.y + self.h)).max(0.0);
+        dx.hypot(dy)
     }
 
     /// What both rectangles cover. Where they do not meet it has no width or no
@@ -51,13 +65,19 @@ pub enum Target {
     Control(Option<TileId>, ControlHit),
     /// A scroll, in whichever lens or overlay laid it out.
     Scroll(Option<TileId>, ScrollHit),
+    /// A surface over what lies beneath, a sheet or a card: pointing at it reaches
+    /// nothing beneath.
+    Surface(Option<TileId>),
 }
 
 impl Target {
     /// The tile it was drawn in, where it was drawn in one.
     pub fn tile(&self) -> Option<TileId> {
         match *self {
-            Self::Score(tile, _) | Self::Control(tile, _) | Self::Scroll(tile, _) => tile,
+            Self::Score(tile, _)
+            | Self::Control(tile, _)
+            | Self::Scroll(tile, _)
+            | Self::Surface(tile) => tile,
             Self::Chrome(ChromeHit::TileHeader(tile)) => Some(tile),
             Self::Chrome(ChromeHit::Play) => None,
         }
@@ -113,6 +133,27 @@ impl TimeAxis {
     /// timeline with no width lies over its first step alone.
     pub fn step(&self, x: f32) -> f64 {
         self.window.first() + self.steps(x - self.left)
+    }
+
+    /// The whole step a point across the screen lies in: the last step that starts
+    /// where [`TimeAxis::x`] draws it at or before the point, so a point where a step
+    /// is drawn to start lies in that step. A point before the song lies in its first
+    /// step.
+    pub fn step_at(&self, x: f32) -> u32 {
+        let near = self.step(x).floor().clamp(0.0, f64::from(u32::MAX));
+        // The nearest whole step below a step that fits a `u32` fits one.
+        let mut step = near as u32;
+        for _ in 0..2 {
+            if step > 0 && self.x(f64::from(step)) > x {
+                step -= 1;
+            }
+        }
+        for _ in 0..2 {
+            if step < u32::MAX && self.x(f64::from(step) + 1.0) <= x {
+                step += 1;
+            }
+        }
+        step
     }
 
     /// How many steps a distance across the screen covers: none on a timeline with no
@@ -178,7 +219,11 @@ pub struct ControlHit {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Entry {
+    /// What is drawn there.
     pub shape: Rect,
+    /// Around the shape, where it is pointed at when nothing drawn is: the shape grown
+    /// about its centre to a pointer's target, never past what bounds it.
+    pub halo: Rect,
     pub target: Target,
 }
 
@@ -193,19 +238,155 @@ impl HitMap {
         self.entries.push(entry);
     }
 
-    /// The topmost shape at a point.
+    /// What a point names: the topmost shape drawn there, or where none is, the
+    /// nearest shape whose halo holds it.
     pub fn at(&self, point: Point) -> Option<&Entry> {
         self.under(point).next()
     }
 
-    /// Every shape at a point, the topmost first.
+    /// Everything at a point: the shapes drawn there, the topmost first, then the
+    /// shapes whose halos hold it, the nearest first and of two as near the topmost.
     pub fn under(&self, point: Point) -> impl Iterator<Item = &Entry> {
-        let topmost = self.entries.iter().rev();
-        topmost.filter(move |entry| entry.shape.contains(point))
+        let topmost = || self.entries.iter().rev();
+        let drawn = topmost().filter(move |entry| entry.shape.contains(point));
+        let mut near: Vec<&Entry> = topmost()
+            .filter(|entry| !entry.shape.contains(point) && entry.halo.contains(point))
+            .collect();
+        near.sort_by(|a, b| a.shape.distance(point).total_cmp(&b.shape.distance(point)));
+        drawn.chain(near)
     }
 
     /// Every shape, in the order painted.
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::num::NonZeroU64;
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    fn point(x: f32, y: f32) -> Point {
+        Point { x, y }
+    }
+
+    #[test]
+    fn a_rectangle_holds_its_near_edges_and_not_its_far_ones() {
+        let left = rect(0.0, 0.0, 10.0, 10.0);
+        let right = rect(10.0, 0.0, 10.0, 10.0);
+        assert!(left.contains(point(0.0, 0.0)));
+        assert!(!left.contains(point(10.0, 5.0)));
+        assert!(!left.contains(point(5.0, 10.0)));
+        assert!(right.contains(point(10.0, 5.0)));
+        assert_eq!(left.distance(point(13.0, 14.0)), 5.0);
+        assert_eq!(left.distance(point(5.0, 5.0)), 0.0);
+    }
+
+    fn axis(left: f32, width: f32, first: f64, steps: f64) -> TimeAxis {
+        TimeAxis {
+            left,
+            width,
+            window: Window::new(first, steps).expect("a window in the song"),
+            zoom_travel: 120.0,
+        }
+    }
+
+    #[test]
+    fn a_timeline_maps_steps_to_points_and_back() {
+        // Steps 16 to 80 across 800 points from 100: 12.5 points a step.
+        let axis = axis(100.0, 800.0, 16.0, 64.0);
+        assert_eq!(axis.points_per_step(), 12.5);
+        assert_eq!(axis.x(24.0), 200.0);
+        assert_eq!(axis.step(200.0), 24.0);
+        assert_eq!(axis.steps(25.0), 2.0);
+        assert_eq!(axis.step_at(206.25), 24);
+        assert_eq!(axis.step_at(212.49), 24);
+        assert_eq!(axis.step_at(212.5), 25);
+        assert_eq!(axis.step_at(0.0), 8);
+        assert_eq!(axis.step_at(-1000.0), 0);
+        let wide = axis.showing(Window::from_start(NonZeroU64::MIN));
+        assert_eq!((wide.x(0.5), wide.step_at(899.9)), (500.0, 0));
+        let flat = TimeAxis { width: 0.0, ..axis };
+        assert_eq!((flat.steps(10.0), flat.step(500.0)), (0.0, 16.0));
+    }
+
+    #[test]
+    fn the_step_at_the_point_a_step_is_drawn_from_is_that_step() {
+        // An axis the size of a long song at a fine zoom, where adding up in floating
+        // point puts a step's start a hair before it.
+        let fine = axis(52.39, 800.0, 131_072.0, 800.0 / 0.0831);
+        assert_eq!(fine.step_at(fine.x(131_893.0)), 131_893);
+
+        // And a spread of axes and steps, drawn from a fixed sequence.
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |most: f64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 1_000_000) as f64 / 1_000_000.0 * most
+        };
+        for _ in 0..20_000 {
+            let left = next(2000.0) as f32;
+            let width = 1.0 + next(3000.0) as f32;
+            let first = next(f64::from(1u32 << 20)).floor();
+            let points_per_step = 0.05 + next(100.0);
+            let axis = axis(left, width, first, f64::from(width) / points_per_step);
+            let step = first + next(axis.window.steps()).floor();
+            assert_eq!(
+                f64::from(axis.step_at(axis.x(step))),
+                step,
+                "{axis:?} at {step}"
+            );
+        }
+    }
+
+    fn entry(shape: Rect, halo: Rect, number: u64) -> Entry {
+        let lane = LaneId::new(number).expect("lanes are numbered from one");
+        let axis = axis(0.0, 100.0, 0.0, 10.0);
+        Entry {
+            shape,
+            halo,
+            target: Target::Score(None, ScoreHit::Lane { lane, axis }),
+        }
+    }
+
+    fn named(map: &HitMap, at: Point) -> Option<u64> {
+        map.at(at).map(|entry| match entry.target {
+            Target::Score(_, ScoreHit::Lane { lane, .. }) => lane.get(),
+            _ => 0,
+        })
+    }
+
+    #[test]
+    fn a_point_names_what_is_drawn_there_before_any_halo_and_else_the_nearest_halo() {
+        // A narrow shape beside a wide one, painted after it: its halo reaches over
+        // the wide one, which still keeps every point it draws.
+        let mut map = HitMap::default();
+        map.push(entry(
+            rect(0.0, 0.0, 50.0, 20.0),
+            rect(0.0, 0.0, 50.0, 20.0),
+            1,
+        ));
+        map.push(entry(
+            rect(50.0, 0.0, 4.0, 20.0),
+            rect(42.0, 0.0, 20.0, 20.0),
+            2,
+        ));
+        map.push(entry(
+            rect(70.0, 0.0, 2.0, 20.0),
+            rect(61.0, 0.0, 20.0, 20.0),
+            3,
+        ));
+        assert_eq!(named(&map, point(48.0, 10.0)), Some(1));
+        assert_eq!(named(&map, point(51.0, 10.0)), Some(2));
+        // Outside every shape, the nearest halo: 61.5 is 7.5 from 2 and 8.5 from 3.
+        assert_eq!(named(&map, point(61.5, 10.0)), Some(2));
+        assert_eq!(named(&map, point(62.5, 10.0)), Some(3));
+        assert_eq!(named(&map, point(90.0, 10.0)), None);
     }
 }

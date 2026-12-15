@@ -172,7 +172,7 @@ fn inset(rect: Rect, across: f32, down: f32) -> Rect {
 }
 
 /// `rect` grown about its centre to at least `least` either way.
-fn at_least(rect: Rect, least: f32) -> Rect {
+pub(crate) fn at_least(rect: Rect, least: f32) -> Rect {
     let grown = |start: f32, length: f32| {
         let more = (least - length).max(0.0);
         (start - more / 2.0, length + more)

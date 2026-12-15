@@ -2,14 +2,15 @@
 //! clipped as what holds it is, and what a pointer there would touch.
 //!
 //! A container paints its surface: a tile's frame and header, a raised bar, a glass
-//! sheet, a selection. A tile's header is pointed at as the tile's own, under whatever
+//! sheet, a selection. A surface over the tiles, on a layer of its own, is pointed at
+//! as a surface, so a pointer on it reaches nothing beneath. A tile's header is pointed at as the tile's own, under whatever
 //! its header holds. A leaf is painted by its own painter ([`crate::leaf`]), and
 //! nothing it paints shows outside its room. Each
 //! painter reads only the theme and the table of lengths, and says what it shows can
 //! be pointed at where it shows it, so that what is seen is what is pointed at.
 
 use crate::display::{Border, Color, Corners, DisplayList, Layer, Quad, Shape};
-use crate::layout::{Bar, Placed, TileParts};
+use crate::layout::{at_least, Bar, Placed, TileParts};
 use crate::leaf::shown;
 use crate::metrics::{Length, Metrics, Radius, Stroke};
 use crate::theme::Theme;
@@ -127,21 +128,22 @@ impl Pen<'_> {
         });
     }
 
-    /// Says what a pointer at `shape` touches. A shape smaller than a pointer's target
-    /// is pointed at over a target's room around its centre; nothing outside what
-    /// shows is.
+    /// Says what a pointer at `shape` touches: the shape where it is drawn, and around
+    /// a shape smaller than a pointer's target, the target's room about its centre
+    /// where nothing drawn is. Nothing outside what shows, or outside the rooms around
+    /// it, is pointed at.
     pub fn hit(&mut self, shape: Rect, target: impl FnOnce(Option<TileId>) -> Target) {
-        let least = self.length(Length::Target);
-        let grown = |at: f32, length: f32| {
-            let more = (least - length).max(0.0);
-            (at - more / 2.0, length + more)
-        };
-        let (x, w) = grown(shape.x, shape.w);
-        let (y, h) = grown(shape.y, shape.h);
-        let shape = Rect { x, y, w, h }.meet(self.clip).meet(self.bound);
-        if shape.w > 0.0 && shape.h > 0.0 {
+        let within = self.clip.meet(self.bound);
+        let halo = at_least(shape, self.length(Length::Target)).meet(within);
+        if halo.w > 0.0 && halo.h > 0.0 {
+            let shape = shape.meet(within);
             let target = target(self.tile);
-            self.hits.on(self.layer).push(Entry { shape, target });
+            let entry = Entry {
+                shape,
+                halo,
+                target,
+            };
+            self.hits.on(self.layer).push(entry);
         }
     }
 }
@@ -307,6 +309,10 @@ fn surface(item: &Placed<'_>, pen: &mut Pen<'_>) {
             let part = ScrollPart::Room { child };
             Target::Scroll(tile, ScrollHit { key, along, part })
         });
+    }
+    let toned = !matches!(item.node.tone, Tone::Plain);
+    if toned && item.layer != Layer::Base {
+        pen.hit(rect, Target::Surface);
     }
     match (&item.node.content, item.node.tone) {
         (Content::Tile(tile), _) => {
@@ -477,19 +483,39 @@ mod tests {
             root: place(Align::Centre, Align::Centre, label("Presets").glass()),
         });
         let scene = compose(&dimmed, SCREEN);
-        assert!(scene.hits.entries().is_empty());
+        let targets: Vec<Target> = scene.hits.entries().iter().map(|e| e.target).collect();
+        assert_eq!(targets, [Target::Surface(None)]);
         let scrim = Quad::solid(SCREEN.rect(), Theme::DARK.surface.scrim);
         assert_eq!(quads(&scene, Layer::Overlay)[0].0, scrim);
+        assert_eq!(scene.hits.at(Point { x: 200.0, y: 300.0 }), None);
+    }
 
+    #[test]
+    fn a_sheet_that_does_not_dim_stops_the_pointer_where_it_is_drawn_and_nowhere_else() {
+        let sheet = label("Presets").glass().padded(Space::Md);
         let mut clear = frame(tiles(), 1.0);
         clear.overlays.push(Overlay {
             dims: false,
-            root: place(Align::Centre, Align::Centre, label("Presets").glass()),
+            root: place(Align::Centre, Align::Centre, sheet),
         });
         let scene = compose(&clear, SCREEN);
-        let under = scene.hits.at(Point { x: 200.0, y: 300.0 });
+        let glass = Theme::DARK.surface.glass;
+        let drawn = quads(&scene, Layer::Overlay).into_iter();
+        let sheet = drawn
+            .map(|(quad, _)| quad)
+            .find(|quad| quad.fill == Fill::Solid(glass));
+        let sheet = sheet.expect("a glass sheet").rect;
+        // In its padding, over the dial of the tile beneath it.
+        let padding = Point {
+            x: sheet.x + 1.0,
+            y: sheet.y + sheet.h / 2.0,
+        };
+        assert!(padding.x < 400.0);
+        let on = scene.hits.at(padding).map(|entry| entry.target);
+        assert_eq!(on, Some(Target::Surface(None)));
+        let beside = scene.hits.at(Point { x: 200.0, y: 300.0 });
         assert!(matches!(
-            under.map(|entry| entry.target),
+            beside.map(|entry| entry.target),
             Some(Target::Control(Some(_), _))
         ));
     }

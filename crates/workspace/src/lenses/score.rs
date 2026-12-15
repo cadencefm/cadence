@@ -150,10 +150,7 @@ impl ScoreLens {
                 ui.hold();
             }
             ScoreHit::Lane { .. } | ScoreHit::Timeline(_) => ui.subject.item = None,
-            ScoreHit::Ruler(axis) => {
-                let step = axis.step(pointer.at.x).max(0.0).floor();
-                session.seek(step.min(f64::from(u32::MAX)) as u32);
-            }
+            ScoreHit::Ruler(axis) => session.seek(axis.step_at(pointer.at.x)),
         }
         Response::Consumed
     }

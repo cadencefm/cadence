@@ -610,4 +610,34 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_press_inside_an_items_body_names_that_item_though_a_narrow_neighbours_halo_reaches_it() {
+        // 99 steps across 800 points: about 8.08 points a step. Item 3 is one step
+        // long, narrower than a pointer's target, so its halo reaches 6 points into
+        // item 2, which keeps every point it draws.
+        let window = Window::new(0.0, 99.0).expect("a window in the song");
+        let view = LaneView {
+            lane: LANE,
+            hue: Hue(1),
+            window,
+            items: vec![item(2, 4, 12, false), item(3, 12, 13, false)],
+        };
+        let root = column(
+            cadence_view::layout::Space::None,
+            vec![lane(view).fixed(Extent::Lane)],
+        );
+        let scene = compose(&frame(root, 1.0), SCREEN);
+        let named = |x: f32| match scene.hits.at(Point { x, y: 18.0 }) {
+            Some(Entry {
+                target: Target::Score(_, ScoreHit::Item { item, .. }),
+                ..
+            }) => Some(item.get()),
+            _ => None,
+        };
+        let step = 800.0 / 99.0;
+        assert_eq!(named(12.0 * step - 3.0), Some(2));
+        assert_eq!(named(12.0 * step + 1.0), Some(3));
+        assert_eq!(named(13.0 * step + 3.0), None);
+    }
 }
