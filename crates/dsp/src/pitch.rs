@@ -23,6 +23,11 @@ pub fn semitones_to_ratio<F: Float>(semitones: F) -> F {
     octaves_to_ratio(semitones_to_octaves(semitones))
 }
 
+/// The most semitones a pitch is moved by, either way, for [`semitones_to_ratio`] to
+/// give a ratio an `f64` holds for any frequency that can be heard: past it the ratio,
+/// and the frequency it moves, has no end or is nothing.
+pub const MOST_SEMITONES: f64 = 12_000.0;
+
 /// The frequency of a MIDI note number, which may fall between notes. A above middle C,
 /// note 69, is 440 Hz.
 #[inline]

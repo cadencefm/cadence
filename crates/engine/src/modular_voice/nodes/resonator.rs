@@ -2,17 +2,18 @@
 //! pitch and settings move.
 
 use super::{
-    resolve_tracked_pitch_hz, NodeInputs, ProcessCtx, TrackedPitch, TriggerCtx, TriggerState,
+    resolve_tracked_pitch_hz, Lent, NodeInputs, ProcessCtx, TrackedPitch, TriggerCtx, TriggerState,
     VoiceModule,
 };
-use cadence_dsp::finite::sanitize_clamp;
 use cadence_dsp::rate::NYQUIST_SAFE_RATIO;
 use cadence_dsp::resonator::{
     ModalResonator, ResonatorMode, RESONATOR_MAX_DECAY_MS, RESONATOR_MAX_HZ,
     RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ,
 };
 use cadence_dsp::smooth::{smooth_step, LogSmoother};
-use cadence_sound::instrument::{ResonatorModule, MAX_RESONATORS_PER_ZONE};
+use cadence_sound::instrument::{
+    ModuleKindTag, ModuleParam, ResonatorModule, MAX_RESONATORS_PER_ZONE,
+};
 
 /// What a bank was last set to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,6 +49,8 @@ pub(in crate::modular_voice) struct ResonatorNode {
     has_cv: bool,
     /// What its bank is set to, or nothing while the bank is to be set whatever it holds.
     applied: Option<Applied>,
+    /// The range and rest of its brightness, which a cable moves within.
+    brightness: Lent,
 }
 
 impl ResonatorNode {
@@ -65,6 +68,7 @@ impl ResonatorNode {
             ),
             has_cv: false,
             applied: None,
+            brightness: Lent::of(ModuleKindTag::Resonator, ModuleParam::Brightness),
         }
     }
 }
@@ -162,9 +166,10 @@ impl VoiceModule for ResonatorNode {
                     440.0,
                 );
                 let eff_bright = if self.has_cv {
-                    sanitize_clamp(res.brightness + inputs.cv_mono() as f32, 0.0, 1.0, 0.65)
+                    let moved = f64::from(res.brightness) + inputs.cv_mono();
+                    self.brightness.hold(moved) as f32
                 } else {
-                    sanitize_clamp(res.brightness, 0.0, 1.0, 0.65)
+                    res.brightness
                 };
                 let wanted = Applied {
                     mode: res.mode,
@@ -206,6 +211,15 @@ impl VoiceModule for ResonatorNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_brightness_moved_by_a_cable_is_held_to_the_range_sound_lends_and_rests_where_it_does() {
+        let brightness = Lent::of(ModuleKindTag::Resonator, ModuleParam::Brightness);
+        assert_eq!(brightness.hold(1.4), 1.0);
+        assert_eq!(brightness.hold(-0.3), 0.0);
+        assert_eq!(brightness.hold(0.3), 0.3);
+        assert!((brightness.hold(f64::NAN) - 0.65).abs() < 1e-6);
+    }
     use crate::heap_probe::assert_no_heap_operations;
     use crate::modular_voice::fixture::{build_zone, cable, m, module, of, sounding, spec, start};
     use crate::modular_voice::nodes::ModuleNode;

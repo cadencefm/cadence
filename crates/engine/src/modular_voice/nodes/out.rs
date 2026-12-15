@@ -8,11 +8,10 @@
 //! at an end, and the same power wherever it sits.
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
-use cadence_dsp::finite::sanitize_clamp;
 use cadence_dsp::gain::{pan_mono_equal_power, stereo_ms_decode, stereo_ms_encode};
 use cadence_dsp::level::db_to_lin;
 use cadence_dsp::smooth::smooth_step;
-use cadence_sound::instrument::{OutModule, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
+use cadence_sound::instrument::OutModule;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct OutNode {
@@ -28,8 +27,8 @@ pub(in crate::modular_voice) struct OutNode {
 impl OutNode {
     #[inline]
     pub(super) fn new(params: OutModule) -> Self {
-        let pan = sanitize_clamp(f64::from(params.pan), -1.0, 1.0, 0.0);
-        let gain_db = sanitize_clamp(params.gain_db, OUT_MIN_GAIN_DB, OUT_MAX_GAIN_DB, 0.0);
+        let pan = f64::from(params.pan);
+        let gain_db = params.gain_db;
         Self {
             current: params,
             target: params,
@@ -76,24 +75,20 @@ impl VoiceModule for OutNode {
         if ctx.use_fallback_gate {
             sig = [sig[0] * ctx.fallback_env, sig[1] * ctx.fallback_env];
         }
-        let spread = sanitize_clamp(f64::from(out_p.spread), 0.0, 1.0, 0.0);
+        let spread = f64::from(out_p.spread);
         if spread > 0.0 {
             let [mid, side] = stereo_ms_encode(sig);
             sig = stereo_ms_decode(mid, side * (1.0 + spread));
         }
-        let gain_db = sanitize_clamp(out_p.gain_db, OUT_MIN_GAIN_DB, OUT_MAX_GAIN_DB, 0.0);
+        let gain_db = out_p.gain_db;
         let gain_db_bits = gain_db.to_bits();
         if gain_db_bits != self.cached_gain_db_bits {
             self.cached_gain_db_bits = gain_db_bits;
             self.cached_gain_lin = db_to_lin(f64::from(gain_db));
         }
         let gain = self.cached_gain_lin * ctx.velocity;
-        let eff_pan = sanitize_clamp(
-            f64::from(out_p.pan) + f64::from(ctx.zone_pan),
-            -1.0,
-            1.0,
-            0.0,
-        );
+        // The pan law holds the sum of its pan and the zone's to its range.
+        let eff_pan = f64::from(out_p.pan) + f64::from(ctx.zone_pan);
         let pan_bits = eff_pan.to_bits();
         if pan_bits != self.cached_pan_bits {
             self.cached_pan_bits = pan_bits;
@@ -107,19 +102,17 @@ impl VoiceModule for OutNode {
 #[cfg(test)]
 mod tests {
     use crate::modular_voice::fixture::{
-        build_zone, cable, dft_power, m, module, of, sample, sample_key, sampler, sounding, spec,
+        build_zone, cable, dft_power, module, of, sample, sample_key, sampler, sounding, spec,
         start,
     };
-    use crate::modular_voice::nodes::ModuleNode;
-    use crate::modular_voice::{ModularVoice, Struck, VoiceStart};
+    use crate::modular_voice::{Struck, VoiceStart};
     use cadence_dsp::gain::{pan_mono_equal_power, stereo_ms_encode};
     use cadence_dsp::level::db_to_lin;
     use cadence_dsp::osc::Waveform;
     use cadence_dsp::sampler_voice::SampleLoopMode;
     use cadence_playback::samples::SampleBank;
     use cadence_sound::instrument::{
-        InPort, ModuleKind, OutModule, PitchTracking, SamplerParams, VcoModule, OUT_MAX_GAIN_DB,
-        OUT_MIN_GAIN_DB,
+        InPort, ModuleKind, OutModule, PitchTracking, SamplerParams, VcoModule,
     };
     use std::f64::consts::TAU;
 
@@ -193,49 +186,6 @@ mod tests {
             (mid_sq / n).sqrt(),
             (side_sq / n).sqrt(),
         )
-    }
-
-    /// The peak of a half-level sine through an output whose gain is set to `gain_db` past
-    /// what a dial would allow, between staging the note and starting it.
-    fn peak_at_gain(gain_db: f32) -> f32 {
-        let sr = 48_000.0;
-        let bank = SampleBank::default();
-        let z = build_zone(
-            vec![
-                module(
-                    1,
-                    "VCO",
-                    ModuleKind::Vco(VcoModule {
-                        waveform: Waveform::Sine,
-                        pitch_tracking: PitchTracking::Fixed,
-                        fixed_hz: 220.0,
-                        level: 0.5,
-                        ..VcoModule::default()
-                    }),
-                ),
-                module(2, "Out", ModuleKind::Out(OutModule::default())),
-            ],
-            vec![cable(1, 1, 2, InPort::In, 1.0)],
-        );
-        let g = z.graph().compiled();
-        let mut v = ModularVoice::idle(sr);
-        let staged = v.stage(&spec(&z, 120.0));
-        let out_slot = g.slot_for_module(m(2)).expect("Out module slot");
-        if let Some(ModuleNode::Out(node)) = &mut staged.voice.nodes[out_slot] {
-            node.target.gain_db = gain_db;
-        } else {
-            panic!("expected OutNode at slot {out_slot}");
-        }
-        staged.start(start(60, None));
-        let mut peak = 0.0_f32;
-        for i in 0..4800 {
-            let f = v.next_frame(of(&bank));
-            assert!(f[0].is_finite() && f[1].is_finite());
-            if i >= 2400 {
-                peak = peak.max(f[0].abs());
-            }
-        }
-        peak
     }
 
     #[test]
@@ -476,33 +426,6 @@ mod tests {
         assert!(
             (side_1 / side_0 - 2.0).abs() < 1e-3,
             "Out.spread=1.0 must double Side: side_0={side_0}, side_1={side_1}"
-        );
-    }
-
-    #[test]
-    fn gain_past_either_bound_plays_as_the_bound() {
-        let peak_max = peak_at_gain(OUT_MAX_GAIN_DB);
-        let peak_over = peak_at_gain(OUT_MAX_GAIN_DB + 40.0);
-        let peak_min = peak_at_gain(OUT_MIN_GAIN_DB);
-        let peak_under = peak_at_gain(OUT_MIN_GAIN_DB - 40.0);
-
-        assert!(
-            (peak_over - peak_max).abs() < 1e-5,
-            "gain_db above OUT_MAX_GAIN_DB must clamp to max ({peak_over} vs {peak_max})"
-        );
-        assert!(
-            (peak_under - peak_min).abs() < 1e-5,
-            "gain_db below OUT_MIN_GAIN_DB must clamp to min ({peak_under} vs {peak_min})"
-        );
-    }
-
-    #[test]
-    fn a_gain_that_is_not_a_number_plays_as_unity() {
-        let peak_zero = peak_at_gain(0.0);
-        let peak_nan = peak_at_gain(f32::NAN);
-        assert!(
-            (peak_nan - peak_zero).abs() < 1e-5,
-            "NaN gain_db must sanitize to 0.0 dB ({peak_nan} vs {peak_zero})"
         );
     }
 }

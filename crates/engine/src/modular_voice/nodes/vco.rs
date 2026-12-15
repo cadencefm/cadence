@@ -1,10 +1,9 @@
 //! Bandlimited PolyBLEP/PolyBLAMP VCO voice node with unison and 2x oversampled through-zero FM.
 
 use super::{
-    resolve_tracked_pitch_hz, tracked_pitch_arg, tracked_pitch_arg_to_hz, NodeInputs, ProcessCtx,
-    TrackedPitch, TriggerCtx, TriggerState, VoiceModule,
+    resolve_tracked_pitch_hz, tracked_pitch_arg, tracked_pitch_arg_to_hz, Lent, NodeInputs,
+    ProcessCtx, TrackedPitch, TriggerCtx, TriggerState, VoiceModule,
 };
-use cadence_dsp::finite::sanitize_clamp;
 use cadence_dsp::noise::{mix_seed, XorShift32};
 use cadence_dsp::osc::{
     phase_wrap, step_vco_bank, step_vco_bank_fm_2x, unison_gain_comp, unison_offsets,
@@ -13,7 +12,7 @@ use cadence_dsp::osc::{
 use cadence_dsp::rate::NYQUIST_SAFE_RATIO;
 use cadence_dsp::saturate::Halfband2x;
 use cadence_dsp::smooth::{smooth_step, LogSmoother};
-use cadence_sound::instrument::{PitchTracking, VcoModule};
+use cadence_sound::instrument::{ModuleKindTag, ModuleParam, PitchTracking, VcoModule};
 
 const VCO_MIN_HZ: f64 = 0.01;
 const VCO_FALLBACK_HZ: f64 = 440.0;
@@ -36,6 +35,8 @@ pub(in crate::modular_voice) struct VcoNode {
     cached_unison_key: (u8, u32, u32),
     cached_pitch_key: (PitchTracking, u64, u64, u64),
     cached_base_hz: f64,
+    /// The range and rest of its pulse width, which a cable moves within.
+    pulse_width: Lent,
 }
 
 impl VcoNode {
@@ -54,6 +55,7 @@ impl VcoNode {
             cached_unison_key: (0, u32::MAX, u32::MAX),
             cached_pitch_key: (PitchTracking::Chromatic, u64::MAX, u64::MAX, u64::MAX),
             cached_base_hz: 440.0,
+            pulse_width: Lent::of(ModuleKindTag::Vco, ModuleParam::PulseWidth),
         };
         node.update_unison();
         node
@@ -101,7 +103,7 @@ impl VcoNode {
 
     #[inline]
     fn update_unison(&mut self) {
-        let count_u8 = self.current.unison_voices.clamp(1, MAX_UNISON as u8);
+        let count_u8 = self.current.unison_voices.min(MAX_UNISON as u8);
         let key = (
             count_u8,
             self.current.unison_detune_cents.to_bits(),
@@ -227,8 +229,11 @@ impl VoiceModule for VcoNode {
             );
         }
         let base_hz = self.cached_base_hz;
-        let pw = sanitize_clamp(f64::from(vco.pulse_width) + inputs.pw_cv, 0.02, 0.98, 0.5);
-        let unison_count = usize::from(vco.unison_voices.clamp(1, MAX_UNISON as u8));
+        let pw = self
+            .pulse_width
+            .hold(f64::from(vco.pulse_width) + inputs.pw_cv);
+        // The zone holds at least one copy; the oscillator holds no more than it has.
+        let unison_count = usize::from(vco.unison_voices).min(MAX_UNISON);
         let level = f64::from(vco.level) * unison_gain_comp(unison_count);
 
         let step_params = VcoStepParams {
@@ -266,11 +271,72 @@ mod tests {
         adjust, apart, build_zone, cable, default_synth_zone, dft_power,
         held_voice_following_an_edited_zone, module, of, sounding, spec, start, struck_as_held,
     };
+    use crate::modular_voice::nodes::Lent;
     use cadence_dsp::osc::Waveform;
     use cadence_playback::samples::SampleBank;
     use cadence_sound::instrument::{
-        InPort, ModuleKind, OutModule, PitchTracking, VcoModule, Zone,
+        EnvModule, InPort, ModuleKind, ModuleKindTag, ModuleParam, OutModule, PitchTracking,
+        VcoModule, Zone,
     };
+
+    #[test]
+    fn a_pulse_width_moved_by_a_cable_is_held_to_the_range_sound_lends_and_rests_where_it_does() {
+        let width = Lent::of(ModuleKindTag::Vco, ModuleParam::PulseWidth);
+        assert!((width.hold(1.4) - 0.95).abs() < 1e-6);
+        assert!((width.hold(-0.4) - 0.05).abs() < 1e-6);
+        assert!((width.hold(0.3) - 0.3).abs() < 1e-6);
+        assert!((width.hold(f64::NAN) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_pulse_width_a_cable_moves_past_an_end_of_its_range_is_heard_at_that_end() {
+        // A 220 Hz pulse whose width an envelope open at once moves by `by`, against
+        // one set where the width is held: 0.95 at the top and 0.05 at the bottom.
+        let bank = SampleBank::default();
+        let pulse = |width: f32, by: f32| {
+            let zone = build_zone(
+                vec![
+                    module(
+                        1,
+                        "VCO",
+                        ModuleKind::Vco(VcoModule {
+                            waveform: Waveform::Pulse,
+                            pitch_tracking: PitchTracking::Fixed,
+                            fixed_hz: 220.0,
+                            pulse_width: width,
+                            ..VcoModule::default()
+                        }),
+                    ),
+                    module(
+                        2,
+                        "Env",
+                        ModuleKind::Env(EnvModule {
+                            attack_ms: 0.1,
+                            sustain: 1.0,
+                            ..EnvModule::default()
+                        }),
+                    ),
+                    module(3, "Out", ModuleKind::Out(OutModule::default())),
+                ],
+                vec![
+                    cable(1, 1, 3, InPort::In, 1.0),
+                    cable(2, 2, 1, InPort::PwCv, by),
+                ],
+            );
+            let mut voice = sounding(48_000.0, &spec(&zone, 120.0), start(60, None));
+            let heard: Vec<f32> = (0..4_800).map(|_| voice.next_frame(of(&bank))[0]).collect();
+            heard
+        };
+        for (width, by, held) in [(0.9, 0.4, 0.95), (0.1, -0.4, 0.05)] {
+            let (moved, set) = (pulse(width, by), pulse(held, 0.0));
+            let apart = moved[480..]
+                .iter()
+                .zip(&set[480..])
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            assert!(apart < 1e-4, "{width} moved by {by}: {apart}");
+        }
+    }
 
     /// The default synth with one sine, its filter wide open and its envelope at full level.
     fn sine_through_an_open_filter() -> Zone {

@@ -4,7 +4,8 @@ use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule, TRIG_
 use crate::modular_voice::closing::Closing;
 use cadence_dsp::env::HoldDecayEnv;
 use cadence_dsp::fade::FAST_RELEASE_MS;
-use cadence_dsp::pitch::semitones_to_ratio;
+use cadence_dsp::finite::sanitize_clamp;
+use cadence_dsp::pitch::{semitones_to_ratio, MOST_SEMITONES};
 use cadence_dsp::sampler_voice::SamplerCursor;
 use cadence_dsp::smooth::smooth_step;
 use cadence_sound::instrument::{FrameControls, SamplerParams};
@@ -207,12 +208,12 @@ impl VoiceModule for SamplerNode {
         };
 
         let sr = ctx.sample_rate;
-        let semis = ((ctx.note_pitch - f64::from(smp.root_midi))
+        let semis = (ctx.note_pitch - f64::from(smp.root_midi))
             + ctx.rack_tune
             + self.coarse_smooth
             + f64::from(smp.fine_cents) * 0.01
-            + inputs.pitch_cv)
-            .clamp(-96.0, 96.0);
+            + inputs.pitch_cv;
+        let semis = sanitize_clamp(semis, -MOST_SEMITONES, MOST_SEMITONES, 0.0);
         let ratio_key = (semis.to_bits(), sample.sample_rate());
         if ratio_key != self.cached_ratio_key {
             self.cached_ratio_key = ratio_key;

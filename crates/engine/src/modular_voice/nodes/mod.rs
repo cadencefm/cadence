@@ -30,10 +30,11 @@ pub(super) use sampler::Source;
 use cadence_dsp::env::HoldDecayEnv;
 use cadence_dsp::finite::sanitize_clamp;
 use cadence_dsp::gain::stereo_mid;
-use cadence_dsp::pitch::{midi_to_hz, semitones_to_ratio};
+use cadence_dsp::pitch::{midi_to_hz, semitones_to_ratio, MOST_SEMITONES};
 use cadence_dsp::resonator::ModalResonator;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::ModuleId;
+use cadence_notation::spec::Span;
 use cadence_playback::samples::SampleBank;
 use cadence_sound::instrument::{
     ModuleKind, ModuleKindTag, ModuleParam, ModuleSettings, PitchTracking,
@@ -56,21 +57,49 @@ pub(super) struct TrackedPitch {
 }
 
 /// Compute the cache-keyable `(pitch_arg, fixed_hz_for_mode)` coordinate for a pitch-tracked node:
-/// - `Fixed`: `(semitone_offset ∈ [-96, 96], sanitized fixed_hz)`
-/// - `Chromatic`: `(midi_note ∈ [-64, 180], 0.0)`
+/// - `Fixed`: `(semitone_offset, fixed_hz)`
+/// - `Chromatic`: `(midi_note, 0.0)`
+///
+/// The offset is held within [`MOST_SEMITONES`], as no offset when it is not a number;
+/// the fixed frequency and the note are what the zone and the voice hold.
 #[inline]
 pub(super) fn tracked_pitch_arg(p: TrackedPitch) -> (f64, f64) {
     let offset =
         p.rack_tune + f64::from(p.tune_semitones) + f64::from(p.fine_cents) * 0.01 + p.pitch_cv;
+    let offset = sanitize_clamp(offset, -MOST_SEMITONES, MOST_SEMITONES, 0.0);
     match p.mode {
-        PitchTracking::Fixed => (
-            sanitize_clamp(offset, -96.0, 96.0, 0.0),
-            sanitize_clamp(p.fixed_hz, 0.0, 1e9, 440.0),
-        ),
-        PitchTracking::Chromatic => (
-            sanitize_clamp(p.note_pitch + offset, -64.0, 180.0, 69.0),
-            0.0,
-        ),
+        PitchTracking::Fixed => (offset, p.fixed_hz),
+        PitchTracking::Chromatic => (p.note_pitch + offset, 0.0),
+    }
+}
+
+/// What one setting of a kind of module may be and where it rests, as sound's table
+/// lends it, taken where a node is made.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Lent {
+    low: f32,
+    high: f32,
+    rest: f32,
+}
+
+impl Lent {
+    /// The range and the rest of `param` on a module of `kind`.
+    pub(super) fn of(kind: ModuleKindTag, param: ModuleParam) -> Self {
+        let spec = kind.spec(param).unwrap_or(*param.spec());
+        let Span { low, high } = spec.span();
+        Self {
+            low,
+            high,
+            rest: spec.default(),
+        }
+    }
+
+    /// A setting moved by a modulation, held to the setting's range: past either end
+    /// it is that end, and when it is not a number it is the rest.
+    #[inline]
+    pub(super) fn hold(self, moved: f64) -> f64 {
+        let [low, high, rest] = [self.low, self.high, self.rest].map(f64::from);
+        sanitize_clamp(moved, low, high, rest)
     }
 }
 

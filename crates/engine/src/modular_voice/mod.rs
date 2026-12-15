@@ -535,7 +535,8 @@ impl ModularVoice {
             let glides = self.voice_settings.glide_ms() > 0.0
                 && self.voice_settings.pitch_tracking != PitchTracking::Fixed;
             let from = start.glide_from_pitch.filter(|p| p.is_finite() && glides);
-            self.note_pitch = from.map_or(target_pitch, |from| from.clamp(0.0, 127.0));
+            let notes = [MidiNote::LOWEST, MidiNote::HIGHEST].map(|note| f64::from(note.get()));
+            self.note_pitch = from.map_or(target_pitch, |from| from.clamp(notes[0], notes[1]));
         }
 
         // What the zone makes its sound from decides how its voice ends.
