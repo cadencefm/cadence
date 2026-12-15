@@ -33,7 +33,9 @@ mod arch {
         // Reading and writing it touches no memory or stack, preserves condition flags,
         // and only toggles the calling thread's `FZ` mode bit (restored on drop on the
         // same thread because `NoDenormals` is `!Send`). Omitting `nomem` keeps LLVM
-        // from reordering floating-point operations across the register update.
+        // from reordering memory-touching calls and buffer reads/writes (such as
+        // `source.render` and `deliver`) across the control-register update; pure
+        // register-only floating-point arithmetic has no data dependency on `FPCR`.
         unsafe {
             core::arch::asm!(
                 "mrs {}, fpcr",
@@ -68,7 +70,9 @@ mod arch {
         // pointers valid for the duration of the instructions. Only the calling thread's
         // `FTZ`/`DAZ` bits are modified and the exact prior register value is restored on
         // drop on the same thread (`NoDenormals` is `!Send`). Omitting `nomem` keeps LLVM
-        // from reordering floating-point operations across the register update.
+        // from reordering memory-touching calls and buffer reads/writes (such as
+        // `source.render` and `deliver`) across the control-register update; pure
+        // register-only floating-point arithmetic has no data dependency on `MXCSR`.
         unsafe {
             core::arch::asm!(
                 "stmxcsr [{}]",

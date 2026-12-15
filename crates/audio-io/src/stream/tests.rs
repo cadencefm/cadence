@@ -26,7 +26,7 @@ fn settled(
     asked_rate: u32,
 ) -> Option<(u32, u16, SampleFormat)> {
     let (settled, _, _) = settle(offers.iter().copied(), asked_rate, BufferSize::Default)?;
-    Some((settled.rate, settled.channels.get(), settled.format))
+    Some((settled.rate.get(), settled.channels.get(), settled.format))
 }
 
 #[test]
@@ -173,7 +173,7 @@ fn choose_uses_the_devices_own_default_rate() {
     for own_rate in [44_100, 48_000, 96_000] {
         let own = SupportedStreamConfig::new(2, own_rate, SupportedBufferSize::Unknown, Cpal::F32);
         let (settled, _, _) = choose(&own, offers, BufferSize::Default).unwrap();
-        assert_eq!(settled.rate, own_rate);
+        assert_eq!(settled.rate.get(), own_rate);
     }
 }
 

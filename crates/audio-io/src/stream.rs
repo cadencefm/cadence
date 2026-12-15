@@ -100,9 +100,9 @@ fn settle(
     buffer: BufferSize,
 ) -> Option<(Settled, cpal::BufferSize, Build)> {
     let offered = offers.into_iter().filter_map(|offer| {
-        let min_rate = offer.min_sample_rate();
-        let max_rate = offer.max_sample_rate();
-        if min_rate == 0 || min_rate > max_rate {
+        let min_rate = NonZeroU32::new(offer.min_sample_rate())?;
+        let max_rate = NonZeroU32::new(offer.max_sample_rate())?;
+        if min_rate > max_rate {
             return None;
         }
         let buffer_range = offered_buffer(*offer.buffer_size())?;
@@ -112,8 +112,9 @@ fn settle(
             .enumerate()
             .find(|(_, (of, _, _))| *of == cpal_format)?;
         let channels = NonZeroU16::new(offer.channels())?;
-        let rate = asked_rate.clamp(min_rate, max_rate);
-        let rate_rank = (rate < asked_rate, rate.abs_diff(asked_rate));
+        let rate_hz = asked_rate.clamp(min_rate.get(), max_rate.get());
+        let rate = NonZeroU32::new(rate_hz)?;
+        let rate_rank = (rate_hz < asked_rate, rate_hz.abs_diff(asked_rate));
         let (cpal_buffer, buffer_frames) = resolve_buffer(buffer, buffer_range);
         let preference = (
             rate_rank,
@@ -224,7 +225,7 @@ fn build<S: DeviceSample>(
     let mut block = Box::new([[0.0; 2]; BLOCK_FRAMES]);
     let config = StreamConfig {
         channels: settled.channels.get(),
-        sample_rate: settled.rate,
+        sample_rate: settled.rate.get(),
         buffer_size,
     };
     let render = move |data: &mut Data, _: &OutputCallbackInfo| {
@@ -255,7 +256,7 @@ pub(crate) fn open<S: Source>(
     let offers = device.device.supported_output_configs().map_err(unopened)?;
     let (mut settled, requested_buffer, build) =
         choose(&own, offers, buffer).ok_or(Unopened::Unsupported)?;
-    let source = Box::new(make(settled.rate));
+    let source = Box::new(make(settled.rate.get()));
     let (reporter, faults) = fault_ring();
     let stream =
         build(&device.device, &settled, requested_buffer, source, reporter).map_err(unopened)?;

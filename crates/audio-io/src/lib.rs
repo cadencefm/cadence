@@ -236,7 +236,7 @@ const fn frames_duration(frames: NonZeroU32, rate: NonZeroU32) -> Duration {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settled {
     /// Frames a second: the rate whatever plays is made at.
-    pub rate: u32,
+    pub rate: NonZeroU32,
     /// How many channels the device has to a frame. The stream plays on the first two, or
     /// on one with the two at half each.
     pub channels: NonZeroU16,
@@ -254,13 +254,10 @@ impl Settled {
     /// the buffer size is known. Total hardware output latency also includes driver
     /// buffering, safety offset and converter delay outside the callback period.
     pub const fn latency(&self) -> Option<Duration> {
-        let Some(rate) = NonZeroU32::new(self.rate) else {
-            return None;
-        };
         let Some(frames) = self.buffer_frames else {
             return None;
         };
-        Some(frames_duration(frames, rate))
+        Some(frames_duration(frames, self.rate))
     }
 }
 
@@ -408,7 +405,7 @@ mod tests {
     fn settled_latency_computes_exact_buffer_duration() {
         let n = |v| NonZeroU32::new(v).unwrap();
         let mut settled = Settled {
-            rate: 48_000,
+            rate: n(48_000),
             channels: NonZeroU16::new(2).unwrap(),
             format: SampleFormat::F32,
             buffer_range: BufferRange::new(n(16), n(4096)),

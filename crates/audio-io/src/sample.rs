@@ -64,7 +64,7 @@ impl DeviceSample for U24 {
 
 impl DeviceSample for u16 {
     fn of(level: f32) -> Self {
-        (i32::from(quantize_pcm(level, PcmBits::B16) as i16) + const { midpoint(16) as i32 }) as u16
+        (quantize_pcm(level, PcmBits::B16) + const { midpoint(16) as i32 }) as u16
     }
 }
 
