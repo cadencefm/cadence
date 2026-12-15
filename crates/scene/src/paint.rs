@@ -2,7 +2,8 @@
 //! clipped as what holds it is, and what a pointer there would touch.
 //!
 //! A container paints its surface: a tile's frame and header, a raised bar, a glass
-//! sheet, a selection. A leaf is painted by its own painter ([`crate::leaf`]), and
+//! sheet, a selection. A tile's header is pointed at as the tile's own, under whatever
+//! its header holds. A leaf is painted by its own painter ([`crate::leaf`]), and
 //! nothing it paints shows outside its room. Each
 //! painter reads only the theme and the table of lengths, and says what it shows can
 //! be pointed at where it shows it, so that what is seen is what is pointed at.
@@ -13,7 +14,7 @@ use crate::leaf::shown;
 use crate::metrics::{Length, Metrics, Radius, Stroke};
 use crate::theme::Theme;
 use cadence_view::frame::TileId;
-use cadence_view::hit::{Entry, HitMap, Rect, Target};
+use cadence_view::hit::{ChromeHit, Entry, HitMap, Rect, Target};
 use cadence_view::layout::{Content, Tone};
 
 /// What a pointer touches, kept by layer so that whatever is painted higher is found
@@ -203,10 +204,12 @@ fn surface(item: &Placed<'_>, pen: &mut Pen<'_>) {
     let surface = pen.theme.surface;
     let rect = item.rect;
     match (&item.node.content, item.node.tone) {
-        (Content::Tile(_), _) => {
+        (Content::Tile(tile), _) => {
             let rect = item.inner;
             let radius = pen.length(Radius::Panel);
             let parts = TileParts::of(rect, pen.metrics);
+            let id = tile.id;
+            pen.hit(parts.header, |_| Target::Chrome(ChromeHit::TileHeader(id)));
             let body = Rect {
                 y: parts.body.y,
                 h: rect.y + rect.h - parts.body.y,
@@ -247,7 +250,7 @@ mod tests {
     use cadence_model::address::Address;
     use cadence_model::arrangement::context::ConductorParam;
     use cadence_view::frame::{Overlay, TileId};
-    use cadence_view::hit::{Rect, Target};
+    use cadence_view::hit::{ChromeHit, Rect, Target};
     use cadence_view::input::Point;
     use cadence_view::layout::{blank, control, label, layers, place, row, tile, Align, Space};
     use cadence_view::leaf::ControlView;
@@ -323,6 +326,25 @@ mod tests {
             body.map(|(quad, _)| quad.top),
             Some(Theme::DARK.surface.canvas)
         );
+    }
+
+    #[test]
+    fn a_tiles_header_is_pointed_at_as_that_tile_inside_its_rim() {
+        let scene = compose(&frame(tiles(), 1.0), SCREEN);
+        let header = scene.hits.at(Point { x: 600.0, y: 10.0 });
+        let rim = 1.5;
+        let shape = Rect {
+            x: 400.0 + rim,
+            y: rim,
+            w: 400.0 - 2.0 * rim,
+            h: 26.0,
+        };
+        assert_eq!(
+            header.map(|entry| (entry.shape, entry.target)),
+            Some((shape, Target::Chrome(ChromeHit::TileHeader(TileId::new(1)))))
+        );
+        let body = scene.hits.at(Point { x: 600.0, y: 300.0 });
+        assert_eq!(body.map(|entry| entry.target), None);
     }
 
     #[test]
