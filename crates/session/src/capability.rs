@@ -22,6 +22,9 @@ use std::path::Path;
 pub trait Read {
     fn document(&self) -> &Document;
 
+    /// Where the song is kept, once it has been saved or opened: where a save goes.
+    fn path(&self) -> Option<&Path>;
+
     /// A parameter's value as it sounds now, from nothing to one along its dial, by
     /// the one precedence: a hand riding it, over what drives it, over what is written.
     fn value(&self, address: Address) -> f32;

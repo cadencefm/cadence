@@ -38,6 +38,13 @@ impl DocumentId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct VersionId(u64);
 
+impl VersionId {
+    /// Its number, as a control message writes it.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// How far a change to shared material reaches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {

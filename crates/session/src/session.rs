@@ -91,11 +91,6 @@ impl Session {
         self.controllers.drain()
     }
 
-    /// Where the song is kept, once it has been saved or opened.
-    pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
-    }
-
     /// Whether something above the written value decides what a control does.
     fn driven(&self, address: Address) -> bool {
         let parts = self.song.document().project().parts();
@@ -124,6 +119,10 @@ impl Session {
 impl Read for Session {
     fn document(&self) -> &Document {
         self.song.document()
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     fn value(&self, address: Address) -> f32 {

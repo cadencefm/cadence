@@ -490,6 +490,9 @@ fn moving_follows_transport_playing_awaited_change_and_settling_telemetry() {
         fn document(&self) -> &Document {
             unreachable!()
         }
+        fn path(&self) -> Option<&std::path::Path> {
+            None
+        }
         fn value(&self, _address: Address) -> f32 {
             unreachable!()
         }

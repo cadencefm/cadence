@@ -971,6 +971,10 @@ mod tests {
                 .map_or_else(|| self.inner.document(), |(preview, _)| preview.document())
         }
 
+        fn path(&self) -> Option<&std::path::Path> {
+            self.inner.path()
+        }
+
         fn value(&self, address: Address) -> f32 {
             self.inner.value(address)
         }
