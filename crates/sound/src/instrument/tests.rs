@@ -1173,3 +1173,47 @@ fn an_edit_is_made_or_refused_as_the_operation_it_names_is() {
     };
     assert_eq!(apply(&mut synth, set), Err(absent));
 }
+
+#[test]
+fn every_parameter_of_a_zone_and_of_a_rack_rests_where_a_new_one_has_it() {
+    for param in ZoneParam::ALL {
+        let new = Playing::default().param(param);
+        assert_eq!(param.spec().default(), new, "{param:?}");
+    }
+    for param in RackParam::ALL {
+        let new = Common::default().param(param);
+        assert_eq!(param.spec().default(), new, "{param:?}");
+    }
+}
+
+#[test]
+fn a_zone_made_of_its_parts_moves_nothing_to_fit() {
+    let rooted = |root: f32| {
+        Playing::with(|param| match param {
+            ZoneParam::RootMidi => root,
+            _ => Playing::default().param(param),
+        })
+    };
+    let sampler_root = |zone: &Zone| {
+        zone.graph()
+            .sampler(Graph::SAMPLER)
+            .unwrap()
+            .params
+            .root_midi
+    };
+
+    let made = Zone::played(name!("Pad"), Graph::sample_player(), rooted(36.0).unwrap());
+    assert_eq!((made.playing().root_midi(), sampler_root(&made)), (36, 60));
+
+    // Setting the Root parameter is another thing: it takes the samplers with it.
+    let mut moved = Zone::sample_player(name!("Pad"));
+    moved.set_param(ZoneParam::RootMidi, 36.0).unwrap();
+    assert_eq!(
+        (moved.playing().root_midi(), sampler_root(&moved)),
+        (36, 36)
+    );
+
+    let refused = rooted(128.0).unwrap_err();
+    assert_eq!(refused.param, ZoneParam::RootMidi);
+    assert!(matches!(refused.refusal, Refusal::OutOfRange(_)));
+}

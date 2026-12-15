@@ -133,6 +133,11 @@ DECLARED = [
         and r[5].startswith("ERR OutOfRange"),
     ),
     (
+        "a zone's phase reset rests where a new zone has it, on",
+        lambda r, f: r[:4] == ("zone", "phase_reset", "fact", "default")
+        and (r[4], r[5]) == ("0.0", "1.0"),
+    ),
+    (
         "one reader for percentages: the nearest value, not one rounded twice",
         lambda r, f: r[2] == "parse"
         and number(r[4]) is not None

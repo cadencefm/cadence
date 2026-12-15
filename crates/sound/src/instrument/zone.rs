@@ -43,6 +43,16 @@ impl Zone {
         }
     }
 
+    /// A zone sounding `graph` and played as `playing` says, answering to every key
+    /// and velocity and choking with nothing. Nothing in `graph` is moved to fit: its
+    /// samplers keep the roots they have beside the zone's own.
+    pub fn played(name: PartName, graph: Graph, playing: Playing) -> Self {
+        Self {
+            playing,
+            ..Self::new(name, graph)
+        }
+    }
+
     /// A zone that plays a sample and nothing else: a sampler, with no sample yet,
     /// cabled to the output.
     pub fn sample_player(name: PartName) -> Self {

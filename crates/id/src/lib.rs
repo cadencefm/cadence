@@ -16,6 +16,19 @@
 use std::fmt;
 use std::num::{NonZeroU16, NonZeroU64};
 
+/// What every kind of identity is: something made from a number that is not zero and
+/// written as that number, in a file or a control message.
+pub trait Identity: Copy + Eq + fmt::Debug {
+    /// The numbers this kind is written as.
+    type Number: Copy;
+
+    /// The identity with this number. Zero names nothing.
+    fn numbered(number: Self::Number) -> Option<Self>;
+
+    /// Its number.
+    fn number(self) -> Self::Number;
+}
+
 macro_rules! identity {
     ($(#[$doc:meta])* $name:ident: $number:ty as $raw:ty) => {
         $(#[$doc])*
@@ -53,6 +66,18 @@ macro_rules! identity {
                     Some(highest) => highest.next(),
                     None => Some(Self::FIRST),
                 }
+            }
+        }
+
+        impl Identity for $name {
+            type Number = $raw;
+
+            fn numbered(number: $raw) -> Option<Self> {
+                Self::new(number)
+            }
+
+            fn number(self) -> $raw {
+                self.get()
             }
         }
 
@@ -152,6 +177,16 @@ mod tests {
         assert_eq!(format!("{rack:?}"), "RackId(7)");
         assert_eq!(id!(ModuleId(3)), ModuleId::new(3).unwrap());
         assert_eq!(std::mem::size_of::<Option<RackId>>(), 8);
+    }
+
+    #[test]
+    fn any_kind_of_identity_is_made_from_its_number_and_gives_it_back() {
+        fn round<I: Identity>(number: I::Number) -> Option<I::Number> {
+            I::numbered(number).map(I::number)
+        }
+        assert_eq!(round::<NodeId>(9), Some(9));
+        assert_eq!(round::<CableId>(3), Some(3));
+        assert_eq!(round::<LaneId>(0), None);
     }
 
     #[test]

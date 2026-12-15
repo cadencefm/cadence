@@ -147,7 +147,7 @@ impl Modulator {
     }
 
     #[inline]
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &MixerName {
         &self.name
     }
 

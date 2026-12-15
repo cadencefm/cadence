@@ -7,7 +7,7 @@ use super::{
 use crate::param::Unfit;
 use cadence_id::{EffectId, LinkId, ModulatorId, RackId};
 use cadence_notation::name;
-use cadence_notation::spec::{Refusal, Spec, Step};
+use cadence_notation::spec::{Param, Refusal, Spec, Step};
 use cadence_notation::unit;
 use std::fmt;
 
@@ -61,6 +61,12 @@ cadence_notation::define_choice_enum! {
     pub enum StripParam {
         Gain => ("gain", "Gain", ["level", "trim"]),
         Pan => ("pan", "Pan"),
+    }
+}
+
+impl Param for StripParam {
+    fn spec(self) -> Spec<'static> {
+        StripParam::spec(self)
     }
 }
 
@@ -212,7 +218,7 @@ impl Strip {
     }
 
     #[inline]
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &MixerName {
         &self.name
     }
 

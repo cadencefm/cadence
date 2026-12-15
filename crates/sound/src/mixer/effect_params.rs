@@ -10,7 +10,7 @@ use cadence_dsp::saturate::{
     DriveMode, DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
 };
 use cadence_notation::choice::normalize_choice_token;
-use cadence_notation::spec::{Snap, Spec, Step};
+use cadence_notation::spec::{Param, Snap, Spec, Step};
 use cadence_notation::unit;
 
 cadence_notation::define_choice_enum! {
@@ -75,6 +75,12 @@ const fn time(low: f32, high: f32, snap: Snap) -> Spec<'static> {
         &unit::Milliseconds,
         Step::snapped_ratio(1.12, 1.4, snap),
     )
+}
+
+impl Param for EffectParam {
+    fn spec(self) -> Spec<'static> {
+        EffectParam::spec(self)
+    }
 }
 
 impl EffectParam {

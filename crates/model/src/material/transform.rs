@@ -9,7 +9,7 @@ use super::kind::{Kind, Need, Side, Sides, ValueUnit, DEGREES};
 use crate::measures;
 use cadence_music::note::{NoteGate, Velocity};
 use cadence_notation::name::Name;
-use cadence_notation::spec::{Refusal, Span, Spec, Step};
+use cadence_notation::spec::{Param, Refusal, Span, Spec, Step};
 use cadence_notation::unit;
 use cadence_sound::param::ParamError;
 
@@ -201,6 +201,12 @@ const fn multiple(high: f32, coarse: f32) -> Spec<'static> {
 /// One end of a fold window, an octave at a coarse step.
 const fn fold_end(rest: f32) -> Spec<'static> {
     Spec::whole(0.0, 127.0, &unit::Note, Step::whole(12.0)).resting_at(rest)
+}
+
+impl Param for NodeParam {
+    fn spec(self) -> Spec<'static> {
+        NodeParam::spec(self)
+    }
 }
 
 impl NodeParam {

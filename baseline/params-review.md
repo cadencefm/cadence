@@ -17,7 +17,7 @@ Not yet here: the score families and macros, which are rebuilt with the model.
 | zone | `legato` | Off to On | Off | whole | 1 / 1, on a grid of 1 | on or off |
 | zone | `glide` | 0.0 ms to 2.00 s | 0.0 ms | linear | 5 / 50, on a grid of 1 | ms or s (e.g. 25ms, 0.4s) |
 | zone | `pitch_tracking` | Chromatic to Fixed | Chromatic | whole | 1 / 1, on a grid of 1 | a name or its index |
-| zone | `phase_reset` | Off to On | Off | whole | 1 / 1, on a grid of 1 | on or off |
+| zone | `phase_reset` | Off to On | On | whole | 1 / 1, on a grid of 1 | on or off |
 | zone | `root_midi` | C-1 (0) to G9 (127) | C4 (60) | whole | 1 / 12, on a grid of 1 | MIDI number or note name (e.g. 60, C3, F#4) |
 | module | `vco.waveform` | Sine to Pulse | Saw | whole | 1 / 1, on a grid of 1 | a name or its index |
 | module | `vco.tune` | -48.0 st to +48.0 st | +0.0 st | linear | 1 / 12, on a grid of 1 | semitones (e.g. -12, +7st) |

@@ -29,6 +29,32 @@ pub trait Unit: fmt::Debug {
 
     /// What may be typed, by example.
     fn hint(&self) -> &'static str;
+
+    /// The value in the form it is kept in. A number unless the unit's values are
+    /// names or a switch.
+    fn keep(&self, value: f32) -> Kept<'static> {
+        Kept::Number(value)
+    }
+
+    /// The value something kept stands for, when it is in the form this unit keeps.
+    fn kept(&self, kept: Kept<'_>) -> Result<f32, Refusal> {
+        match kept {
+            Kept::Number(value) => Ok(value),
+            Kept::Name(_) | Kept::Switch(_) => Err(Refusal::Unreadable),
+        }
+    }
+}
+
+/// A parameter's value as it is kept in a file or sent to another program: in a
+/// form that means the same from one release to the next. A choice is kept by its
+/// name and not by its place in a list, and nothing is kept as text made for a
+/// person to read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kept<'a> {
+    Number(f32),
+    /// One of a closed set of choices, by its name.
+    Name(&'a str),
+    Switch(bool),
 }
 
 /// A typed number and whatever is written after it, lowercased:
@@ -939,6 +965,17 @@ impl Unit for Toggle {
     fn hint(&self) -> &'static str {
         "on or off"
     }
+
+    fn keep(&self, value: f32) -> Kept<'static> {
+        Kept::Switch(value >= 0.5)
+    }
+
+    fn kept(&self, kept: Kept<'_>) -> Result<f32, Refusal> {
+        match kept {
+            Kept::Switch(on) => Ok(f32::from(u8::from(on))),
+            Kept::Number(_) | Kept::Name(_) => Err(Refusal::Unreadable),
+        }
+    }
 }
 
 /// One of a closed set of named choices, held as its index.
@@ -969,6 +1006,18 @@ impl<T: ChoiceEnum> Unit for Choice<T> {
 
     fn hint(&self) -> &'static str {
         "a name or its index"
+    }
+
+    fn keep(&self, value: f32) -> Kept<'static> {
+        Kept::Name(T::from_index(value.round().max(0.0) as usize).slug())
+    }
+
+    fn kept(&self, kept: Kept<'_>) -> Result<f32, Refusal> {
+        let Kept::Name(name) = kept else {
+            return Err(Refusal::Unreadable);
+        };
+        let choice = T::kept_as(name).ok_or(Refusal::NotListed)?;
+        Ok(choice.to_index() as f32)
     }
 }
 

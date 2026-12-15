@@ -159,6 +159,12 @@ impl<const MAX: usize> Deref for Name<MAX> {
     }
 }
 
+impl<const MAX: usize> PartialEq<str> for Name<MAX> {
+    fn eq(&self, text: &str) -> bool {
+        self.as_str() == text
+    }
+}
+
 impl<const MAX: usize> AsRef<str> for Name<MAX> {
     fn as_ref(&self) -> &str {
         &self.0

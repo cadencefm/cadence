@@ -3,7 +3,7 @@
 use super::{MixerName, StripRef};
 use crate::param::Unfit;
 use cadence_id::{DuckId, LaneId};
-use cadence_notation::spec::{Refusal, Spec, Step};
+use cadence_notation::spec::{Param, Refusal, Spec, Step};
 use cadence_notation::unit;
 
 cadence_notation::define_choice_enum! {
@@ -11,6 +11,12 @@ cadence_notation::define_choice_enum! {
     pub enum DuckParam {
         Depth => ("depth", "Depth"),
         Recovery => ("recovery", "Recovery", ["recovery_ms", "release"]),
+    }
+}
+
+impl Param for DuckParam {
+    fn spec(self) -> Spec<'static> {
+        DuckParam::spec(self)
     }
 }
 
@@ -78,7 +84,7 @@ impl Duck {
     }
 
     #[inline]
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &MixerName {
         &self.name
     }
 

@@ -117,7 +117,7 @@ fn an_effect_stays_the_kind_it_was_made_and_takes_only_settings_that_fit() {
     echo.rename(named("Echo"));
     echo.set_bypassed(true);
     assert_eq!(
-        (echo.id(), echo.name(), echo.bypassed()),
+        (echo.id(), echo.name().as_str(), echo.bypassed()),
         (ECHO, "Echo", true)
     );
 
@@ -309,7 +309,7 @@ fn a_rack_is_whole_in_itself_or_is_not_made() {
 
     let playing = playing(lead, "Lead");
     assert_eq!(
-        (playing.id(), playing.name(), playing.output()),
+        (playing.id(), playing.name().as_str(), playing.output()),
         (lead, "Lead", StripRef::Master)
     );
     assert!(playing.instrument().is_some() && empty(other, "Bus").instrument().is_none());
@@ -956,7 +956,7 @@ fn what_is_on_a_strip_is_put_there_and_taken_away_through_the_mixer() {
     echo.set_bypassed(true);
     echo.set_param(EffectParam::Feedback, 0.5).unwrap();
     let echo = mixer.effect(ECHO).unwrap().1;
-    assert_eq!((echo.name(), echo.bypassed()), ("Echo", true));
+    assert_eq!((echo.name().as_str(), echo.bypassed()), ("Echo", true));
     assert_eq!(echo.param(EffectParam::Feedback), Some(0.5));
     assert_eq!(mixer.remove_effect(ECHO).unwrap().name(), "Echo");
     assert_eq!(mixer.remove_effect(ECHO), Err(Refused::NoEffect(ECHO)));
@@ -970,7 +970,7 @@ fn what_is_on_a_strip_is_put_there_and_taken_away_through_the_mixer() {
     sway.set_trigger_lane(Some(HATS));
     let sway = mixer.strip(LEAD).unwrap().modulator(WOBBLE).unwrap();
     assert_eq!(
-        (sway.name(), sway.bypassed(), sway.trigger_lane()),
+        (sway.name().as_str(), sway.bypassed(), sway.trigger_lane()),
         ("Sway", true, Some(HATS))
     );
     let lead = mixer.strip(LEAD).unwrap();
@@ -984,7 +984,10 @@ fn what_is_on_a_strip_is_put_there_and_taken_away_through_the_mixer() {
     mixer.rename(master, named("Main")).unwrap();
     mixer.rename(LEAD, named("Solo")).unwrap();
     assert_eq!(
-        (mixer.master().name(), mixer.rack(LEAD_RACK).unwrap().name()),
+        (
+            mixer.master().name().as_str(),
+            mixer.rack(LEAD_RACK).unwrap().name().as_str()
+        ),
         ("Main", "Solo")
     );
     whole(&mixer);
@@ -1604,7 +1607,7 @@ fn an_edit_is_made_or_refused_as_the_operation_it_names_is() {
     let settings = on_space(EffectEdit::Settings(reverb));
     assert_eq!(apply(&mut mixer, settings), Ok(()));
     let held = mixer.effect(SPACE).unwrap().1;
-    assert_eq!((held.name(), held.bypassed()), ("Hall", true));
+    assert_eq!((held.name().as_str(), held.bypassed()), ("Hall", true));
     let absent = Edit::Effect {
         effect: NO_EFFECT,
         edit: EffectEdit::Bypass(true),
@@ -1630,7 +1633,7 @@ fn an_edit_is_made_or_refused_as_the_operation_it_names_is() {
     assert_eq!(apply(&mut mixer, hats), Ok(()));
     let held = mixer.strip(LEAD).unwrap().modulator(WOBBLE).unwrap();
     assert_eq!(
-        (held.name(), held.bypassed(), held.trigger_lane()),
+        (held.name().as_str(), held.bypassed(), held.trigger_lane()),
         ("Sway", true, Some(HATS))
     );
     let elsewhere = on_wobble(master, ModulatorEdit::Bypass(false));
@@ -1690,4 +1693,12 @@ fn an_edit_is_made_or_refused_as_the_operation_it_names_is() {
         apply(&mut mixer, Edit::RemoveDuck(PUMP)),
         Err(Refused::NoDuck(PUMP))
     );
+}
+
+#[test]
+fn every_parameter_of_a_strip_rests_where_a_new_strip_has_it() {
+    for &param in StripParam::ALL {
+        let new = Strip::named(named("New")).param(param);
+        assert_eq!(param.spec().default(), new, "{param:?}");
+    }
 }

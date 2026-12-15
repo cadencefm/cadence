@@ -170,7 +170,7 @@ impl Example {
             for other in self.read.project.mixer().racks() {
                 flags.set_rack_solo(other.id(), other.id() == rack.id());
             }
-            (rack.strip().name().to_owned(), flags)
+            (rack.strip().name().to_string(), flags)
         });
         alone.collect()
     }

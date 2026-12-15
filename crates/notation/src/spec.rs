@@ -5,7 +5,7 @@
 //! implemented here, so no parameter carries its own arithmetic or its own text.
 
 use crate::choice::ChoiceEnum;
-use crate::unit::{Choice, Listed, Toggle, Unit};
+use crate::unit::{Choice, Kept, Listed, Toggle, Unit};
 use cadence_dsp::gain::{
     channel_gain_to_norm, norm_to_channel_gain, nudge_channel_gain_db, MAX_CHANNEL_GAIN,
 };
@@ -83,6 +83,13 @@ impl Snap {
             Self::TenthsBelowTen => value.round(),
         }
     }
+}
+
+/// A parameter: one of the closed set its owner's table names, with the one
+/// specification of the values it takes. Whatever writes, reads, checks or nudges a
+/// value of it asks here and nowhere else.
+pub trait Param: ChoiceEnum {
+    fn spec(self) -> Spec<'static>;
 }
 
 /// An order of values that someone else keeps, such as a catalog.
@@ -411,6 +418,20 @@ impl<'a> Spec<'a> {
         }))
     }
 
+    /// The value in the form it is kept in: see [`Kept`].
+    pub fn keep(&self, value: f32) -> Kept<'static> {
+        self.unit.keep(value)
+    }
+
+    /// The value something kept stands for, checked against this parameter. What is
+    /// kept in another form than this parameter keeps is refused: a choice is not
+    /// read from a number, nor a number from a name.
+    pub fn kept(&self, kept: Kept<'_>) -> Result<f32, Refusal> {
+        let value = self.unit.kept(kept)?;
+        self.check(value)?;
+        Ok(positive_zero(value))
+    }
+
     /// The value one nudge away, kept inside the range. A value that is not a
     /// finite number is nudged from the default.
     pub fn nudge(&self, value: f32, direction: Direction, stride: Stride) -> f32 {
@@ -640,5 +661,31 @@ mod tests {
         assert_eq!(toggle.read("on"), Ok(1.0));
         assert_eq!(toggle.denormalize(0.6), 1.0);
         assert_eq!(toggle.nudge(1.0, Down, Fine), 0.0);
+    }
+
+    #[test]
+    fn a_value_is_kept_as_a_number_a_name_or_a_switch_and_read_back_from_that_alone() {
+        assert_eq!(CUTOFF.keep(440.0), Kept::Number(440.0));
+        assert_eq!(CUTOFF.kept(Kept::Number(440.0)), Ok(440.0));
+        let past = Refusal::OutOfRange(Span::new(30.0, 20_000.0));
+        assert_eq!(CUTOFF.kept(Kept::Number(5.0)), Err(past));
+        assert_eq!(CUTOFF.kept(Kept::Name("low")), Err(Refusal::Unreadable));
+        assert_eq!(ROOT.kept(Kept::Number(60.5)), Err(Refusal::NotWhole));
+
+        // A choice is kept by the name that stays, not by its label, a spelling
+        // someone may type, or its place in the list.
+        let mode = Spec::choice::<cadence_dsp::filter::FilterMode>();
+        let Kept::Name(name) = mode.keep(3.0) else {
+            panic!("a choice is kept by name");
+        };
+        assert_eq!(mode.kept(Kept::Name(name)), Ok(3.0));
+        assert_ne!(name, mode.write(3.0));
+        assert_eq!(mode.kept(Kept::Name("acid")), Err(Refusal::NotListed));
+        assert_eq!(mode.kept(Kept::Number(3.0)), Err(Refusal::Unreadable));
+
+        let toggle = Spec::toggle();
+        assert_eq!(toggle.keep(1.0), Kept::Switch(true));
+        assert_eq!(toggle.kept(Kept::Switch(false)), Ok(0.0));
+        assert_eq!(toggle.kept(Kept::Number(1.0)), Err(Refusal::Unreadable));
     }
 }

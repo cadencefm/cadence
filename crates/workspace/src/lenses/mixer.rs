@@ -80,7 +80,7 @@ impl MixerLens {
     fn strip(&self, rack: &Rack, session: &dyn Read) -> Node {
         let level = self.levels.view(gain(rack.id()), session);
         let parts = vec![
-            label(rack.name()).shed(1),
+            label(rack.name().as_str()).shed(1),
             level.fill(1),
             meter(0.0).shed(0),
         ];

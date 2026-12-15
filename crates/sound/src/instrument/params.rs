@@ -16,7 +16,7 @@ use cadence_dsp::saturate::{
     DriveMode, DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
 };
 use cadence_notation::choice::normalize_choice_token;
-use cadence_notation::spec::{Spec, Step};
+use cadence_notation::spec::{Param, Spec, Step};
 use cadence_notation::unit::{self, Listed};
 
 /// When a changed value reaches a voice that is already sounding.
@@ -75,6 +75,12 @@ cadence_notation::define_choice_enum! {
     }
 }
 
+impl Param for RackParam {
+    fn spec(self) -> Spec<'static> {
+        RackParam::spec(self)
+    }
+}
+
 impl RackParam {
     /// What the parameter's value may be.
     pub const fn spec(self) -> Spec<'static> {
@@ -118,6 +124,12 @@ cadence_notation::define_choice_enum! {
     }
 }
 
+impl Param for ZoneParam {
+    fn spec(self) -> Spec<'static> {
+        ZoneParam::spec(self)
+    }
+}
+
 impl ZoneParam {
     /// What the parameter's value may be.
     pub const fn spec(self) -> Spec<'static> {
@@ -125,7 +137,8 @@ impl ZoneParam {
             Self::Gain => Spec::linear(-36.0, 12.0, &unit::Decibels, HALVES).resting_at(0.0),
             Self::Pan => Spec::linear(-1.0, 1.0, &unit::Pan, FIFTIETHS).resting_at(0.0),
             Self::VoiceMode => Spec::choice::<VoiceMode>(),
-            Self::Legato | Self::PhaseReset => Spec::toggle(),
+            Self::Legato => Spec::toggle(),
+            Self::PhaseReset => Spec::toggle().resting_at(1.0),
             Self::Glide => Spec::linear(
                 0.0,
                 2_000.0,
@@ -316,6 +329,12 @@ macro_rules! match_module_param_aliases {
             _ => None,
         }
     };
+}
+
+impl Param for ModuleParam {
+    fn spec(self) -> Spec<'static> {
+        ModuleParam::spec(self)
+    }
 }
 
 impl ModuleParam {

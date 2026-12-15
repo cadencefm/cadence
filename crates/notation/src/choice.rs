@@ -30,6 +30,15 @@ pub trait ChoiceEnum: Copy + Eq + Sized + 'static {
 
     fn parse(s: &str) -> Option<Self>;
 
+    /// The choice kept under exactly this name: its own, not its label and not
+    /// another spelling someone may type for it.
+    fn kept_as(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|choice| choice.slug() == name)
+    }
+
     #[inline]
     fn cycle(self, delta: i32) -> Self {
         let len = Self::ALL.len() as isize;

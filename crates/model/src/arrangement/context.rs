@@ -9,7 +9,7 @@ use cadence_dsp::tempo::Bpm;
 use cadence_id::NodeId;
 use cadence_music::key::Key;
 use cadence_music::time::TimeSignature;
-use cadence_notation::spec::{Refusal, Spec, Step};
+use cadence_notation::spec::{Param, Refusal, Spec, Step};
 use cadence_notation::unit;
 
 cadence_notation::define_choice_enum! {
@@ -18,6 +18,12 @@ cadence_notation::define_choice_enum! {
         Transpose => ("transpose", "Transpose", ["semitones", "semi", "st"]),
         Dynamics => ("dynamics", "Dynamics", ["dyn", "velocity", "vel", "scale", "velocity_scale"]),
         Feel => ("feel", "Feel", ["swing"]),
+    }
+}
+
+impl Param for VoiceParam {
+    fn spec(self) -> Spec<'static> {
+        VoiceParam::spec(self)
     }
 }
 
@@ -81,6 +87,12 @@ cadence_notation::define_choice_enum! {
     pub enum ConductorParam [array] {
         Tempo => ("tempo", "Tempo", ["bpm"]),
         Feel => ("feel", "Feel", ["swing"]),
+    }
+}
+
+impl Param for ConductorParam {
+    fn spec(self) -> Spec<'static> {
+        ConductorParam::spec(self)
     }
 }
 

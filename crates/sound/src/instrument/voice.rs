@@ -2,6 +2,7 @@
 
 use super::range::TOP_KEY;
 use super::ZoneParam;
+use crate::param::Unfit;
 use cadence_notation::spec::Refusal;
 
 cadence_notation::define_choice_enum! {
@@ -122,6 +123,19 @@ impl Default for Playing {
 }
 
 impl Playing {
+    /// How a zone is played with each of its parameters where `at` puts it, when every
+    /// one is a value its parameter accepts.
+    pub fn with(at: impl Fn(ZoneParam) -> f32) -> Result<Self, Unfit<ZoneParam>> {
+        let mut playing = Self::default();
+        for param in ZoneParam::ALL {
+            let value = at(param);
+            let held = param.spec().check(value);
+            held.map_err(|refusal| Unfit { param, refusal })?;
+            playing.store(param, value);
+        }
+        Ok(playing)
+    }
+
     #[inline]
     pub const fn gain_db(self) -> f32 {
         self.gain_db
