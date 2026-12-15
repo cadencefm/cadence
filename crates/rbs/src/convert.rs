@@ -19,9 +19,9 @@ use crate::patterns::{
 };
 use crate::sections::apply_musical_sections;
 use crate::song::{
-    Channel, CompEvent, CompTarget, DelayEvent, DistEvent, Knob, MixerEvent, PatternSlot,
-    PcfEvent, PcfTarget, RbsSong, Selector808, SelectorChoice, Tb303Event, Tb303Knob, Tr808Event,
-    Tr808Knob, Tr909Event, Tr909Knob, PATTERN_COUNT, STEPS_PER_BAR,
+    Channel, CompEvent, CompTarget, DelayEvent, DistEvent, Knob, MixerEvent, PatternSlot, PcfEvent,
+    PcfTarget, RbsSong, Selector808, SelectorChoice, Tb303Event, Tb303Knob, Tr808Event, Tr808Knob,
+    Tr909Event, Tr909Knob, PATTERN_COUNT, STEPS_PER_BAR,
 };
 use crate::Fault;
 use cadence_id::{EffectId, InstanceId, ItemId, LaneId, ModulationId, NodeId, RackId, SectionId};
@@ -146,7 +146,8 @@ fn build_device_pattern(
         }
         Channel::Drum808 => {
             let pat = song.tr808.pattern(state.slot);
-            let (length_steps, written) = tr808_pattern_to_written(pat, state.sel_mask, state.accent);
+            let (length_steps, written) =
+                tr808_pattern_to_written(pat, state.sel_mask, state.accent);
             DevicePatternBuild {
                 length_steps,
                 written,
@@ -283,10 +284,15 @@ pub(crate) fn into_project(song: &RbsSong) -> Result<Project, Fault> {
         _ => None,
     });
     let accent_series_808 =
-        song.series_of(&song.tracks.tr808, init_808_accent, total_steps, |e| match *e {
-            Tr808Event::Accent(v) => Some(v),
-            _ => None,
-        });
+        song.series_of(
+            &song.tracks.tr808,
+            init_808_accent,
+            total_steps,
+            |e| match *e {
+                Tr808Event::Accent(v) => Some(v),
+                _ => None,
+            },
+        );
     let accent_quant_808 = DiscreteVariantQuantizer::from_series(&accent_series_808, true);
     let accent_moves_808 = series_varies(&accent_series_808);
 
@@ -297,10 +303,15 @@ pub(crate) fn into_project(song: &RbsSong) -> Result<Project, Fault> {
         })
     });
     let accent_series_909 =
-        song.series_of(&song.tracks.tr909, init_909_accent, total_steps, |e| match *e {
-            Tr909Event::Accent(v) => Some(v),
-            _ => None,
-        });
+        song.series_of(
+            &song.tracks.tr909,
+            init_909_accent,
+            total_steps,
+            |e| match *e {
+                Tr909Event::Accent(v) => Some(v),
+                _ => None,
+            },
+        );
     let accent_quant_909 = DiscreteVariantQuantizer::from_series(&accent_series_909, true);
     let accent_moves_909 = series_varies(&accent_series_909);
 
@@ -311,10 +322,15 @@ pub(crate) fn into_project(song: &RbsSong) -> Result<Project, Fault> {
         })
     });
     let flam_series_909 =
-        song.series_of(&song.tracks.tr909, init_909_flam, total_steps, |e| match *e {
-            Tr909Event::Flam(v) => Some(v),
-            _ => None,
-        });
+        song.series_of(
+            &song.tracks.tr909,
+            init_909_flam,
+            total_steps,
+            |e| match *e {
+                Tr909Event::Flam(v) => Some(v),
+                _ => None,
+            },
+        );
     let flam_quant_909 = DiscreteVariantQuantizer::from_series(&flam_series_909, false);
     let flam_moves_909 = series_varies(&flam_series_909);
 
@@ -639,7 +655,8 @@ pub(crate) fn into_project(song: &RbsSong) -> Result<Project, Fault> {
         draft.apply(Edit::Arrangement(arrangement::Edit::AddLane(lane)))?;
         lane_ids.push(lid);
 
-        let (init_en, init_pat, en_series, pat_series) = device_enable_and_pattern(song, ch, total_steps);
+        let (init_en, init_pat, en_series, pat_series) =
+            device_enable_and_pattern(song, ch, total_steps);
 
         let mut boundaries: Vec<u32> = Vec::with_capacity(16);
         boundaries.push(0);
@@ -879,7 +896,9 @@ pub(crate) fn into_project(song: &RbsSong) -> Result<Project, Fault> {
                                 Tb303NextStep::Note
                             };
                             let actual_next = if seg.end_step < total_steps {
-                                resolved.get(seg_idx + 1).and_then(|ns| ns.state.map(|st| (ns, st)))
+                                resolved
+                                    .get(seg_idx + 1)
+                                    .and_then(|ns| ns.state.map(|st| (ns, st)))
                                     .map_or(Tb303NextStep::Stop, |(next_seg, ns)| {
                                         let npat = dev.pattern(ns.slot);
                                         let nlen = npat.length.len();
@@ -1108,18 +1127,16 @@ fn device_enable_and_pattern(
 ) {
     match ch {
         Channel::SynthA => {
-            let init_en = song.initial_of(&song.tracks.tb303[0], song.tb303[0].enabled, |e| {
-                match *e {
+            let init_en =
+                song.initial_of(&song.tracks.tb303[0], song.tb303[0].enabled, |e| match *e {
                     Tb303Event::Enable(v) => Some(v),
                     _ => None,
-                }
-            });
-            let init_pat = song.initial_of(&song.tracks.tb303[0], song.tb303[0].pattern, |e| {
-                match *e {
+                });
+            let init_pat =
+                song.initial_of(&song.tracks.tb303[0], song.tb303[0].pattern, |e| match *e {
                     Tb303Event::Pattern(v) => Some(v),
                     _ => None,
-                }
-            });
+                });
             let en_series =
                 song.series_of(&song.tracks.tb303[0], init_en, total_steps, |e| match *e {
                     Tb303Event::Enable(v) => Some(v),
@@ -1133,18 +1150,16 @@ fn device_enable_and_pattern(
             (init_en, init_pat, en_series, pat_series)
         }
         Channel::SynthB => {
-            let init_en = song.initial_of(&song.tracks.tb303[1], song.tb303[1].enabled, |e| {
-                match *e {
+            let init_en =
+                song.initial_of(&song.tracks.tb303[1], song.tb303[1].enabled, |e| match *e {
                     Tb303Event::Enable(v) => Some(v),
                     _ => None,
-                }
-            });
-            let init_pat = song.initial_of(&song.tracks.tb303[1], song.tb303[1].pattern, |e| {
-                match *e {
+                });
+            let init_pat =
+                song.initial_of(&song.tracks.tb303[1], song.tb303[1].pattern, |e| match *e {
                     Tb303Event::Pattern(v) => Some(v),
                     _ => None,
-                }
-            });
+                });
             let en_series =
                 song.series_of(&song.tracks.tb303[1], init_en, total_steps, |e| match *e {
                     Tb303Event::Enable(v) => Some(v),
@@ -1331,10 +1346,15 @@ fn build_fx_timelines(song: &RbsSong, total_steps: u32) -> FxTimelines {
         _ => None,
     });
     let del_pan_series =
-        song.series_of(&song.tracks.delay, init_delay_pan, total_steps, |e| match *e {
-            DelayEvent::Pan(v) => Some(v),
-            _ => None,
-        });
+        song.series_of(
+            &song.tracks.delay,
+            init_delay_pan,
+            total_steps,
+            |e| match *e {
+                DelayEvent::Pan(v) => Some(v),
+                _ => None,
+            },
+        );
 
     let init_dist_en = song.initial_of(&song.tracks.dist, song.dist.enabled, |e| match *e {
         DistEvent::Enable(v) => Some(v),
@@ -1352,15 +1372,24 @@ fn build_fx_timelines(song: &RbsSong, total_steps: u32) -> FxTimelines {
         DistEvent::Enable(v) => Some(v),
         _ => None,
     });
-    let dist_amt = song.series_of(&song.tracks.dist, init_dist_amt, total_steps, |e| match *e {
-        DistEvent::Amount(v) => Some(v),
-        _ => None,
-    });
-    let dist_shape =
-        song.series_of(&song.tracks.dist, init_dist_shape, total_steps, |e| match *e {
+    let dist_amt = song.series_of(
+        &song.tracks.dist,
+        init_dist_amt,
+        total_steps,
+        |e| match *e {
+            DistEvent::Amount(v) => Some(v),
+            _ => None,
+        },
+    );
+    let dist_shape = song.series_of(
+        &song.tracks.dist,
+        init_dist_shape,
+        total_steps,
+        |e| match *e {
             DistEvent::Shape(v) => Some(v),
             _ => None,
-        });
+        },
+    );
 
     let init_pcf_en = song.initial_of(&song.tracks.pcf, song.pcf.enabled, |e| match *e {
         PcfEvent::Enable(v) => Some(v),
@@ -1395,29 +1424,47 @@ fn build_fx_timelines(song: &RbsSong, total_steps: u32) -> FxTimelines {
         PcfEvent::Enable(v) => Some(v),
         _ => None,
     });
-    let pcf_cutoff = song.series_of(&song.tracks.pcf, init_pcf_cutoff, total_steps, |e| match *e {
-        PcfEvent::Cutoff(v) => Some(v),
-        _ => None,
-    });
+    let pcf_cutoff = song.series_of(
+        &song.tracks.pcf,
+        init_pcf_cutoff,
+        total_steps,
+        |e| match *e {
+            PcfEvent::Cutoff(v) => Some(v),
+            _ => None,
+        },
+    );
     let pcf_res = song.series_of(&song.tracks.pcf, init_pcf_res, total_steps, |e| match *e {
         PcfEvent::Resonance(v) => Some(v),
         _ => None,
     });
-    let pcf_env_amt =
-        song.series_of(&song.tracks.pcf, init_pcf_env_amt, total_steps, |e| match *e {
+    let pcf_env_amt = song.series_of(
+        &song.tracks.pcf,
+        init_pcf_env_amt,
+        total_steps,
+        |e| match *e {
             PcfEvent::EnvAmount(v) => Some(v),
             _ => None,
-        });
-    let pcf_env_pat =
-        song.series_of(&song.tracks.pcf, init_pcf_env_pat, total_steps, |e| match *e {
+        },
+    );
+    let pcf_env_pat = song.series_of(
+        &song.tracks.pcf,
+        init_pcf_env_pat,
+        total_steps,
+        |e| match *e {
             PcfEvent::EnvPattern(v) => Some(v),
             _ => None,
-        });
+        },
+    );
     let pcf_env_decay =
-        song.series_of(&song.tracks.pcf, init_pcf_env_decay, total_steps, |e| match *e {
-            PcfEvent::EnvDecay(v) => Some(v),
-            _ => None,
-        });
+        song.series_of(
+            &song.tracks.pcf,
+            init_pcf_env_decay,
+            total_steps,
+            |e| match *e {
+                PcfEvent::EnvDecay(v) => Some(v),
+                _ => None,
+            },
+        );
     let pcf_mode = song.series_of(&song.tracks.pcf, init_pcf_mode, total_steps, |e| match *e {
         PcfEvent::Mode(v) => Some(v),
         _ => None,
@@ -1439,15 +1486,24 @@ fn build_fx_timelines(song: &RbsSong, total_steps: u32) -> FxTimelines {
         CompEvent::Enable(v) => Some(v),
         _ => None,
     });
-    let comp_amt = song.series_of(&song.tracks.comp, init_comp_amt, total_steps, |e| match *e {
-        CompEvent::Amount(v) => Some(v),
-        _ => None,
-    });
-    let comp_thresh =
-        song.series_of(&song.tracks.comp, init_comp_thresh, total_steps, |e| match *e {
+    let comp_amt = song.series_of(
+        &song.tracks.comp,
+        init_comp_amt,
+        total_steps,
+        |e| match *e {
+            CompEvent::Amount(v) => Some(v),
+            _ => None,
+        },
+    );
+    let comp_thresh = song.series_of(
+        &song.tracks.comp,
+        init_comp_thresh,
+        total_steps,
+        |e| match *e {
             CompEvent::Threshold(v) => Some(v),
             _ => None,
-        });
+        },
+    );
 
     let init_master_lvl =
         song.initial_of(&song.tracks.mixer, song.mixer.master_level, |e| match *e {
@@ -1455,40 +1511,56 @@ fn build_fx_timelines(song: &RbsSong, total_steps: u32) -> FxTimelines {
             _ => None,
         });
     let master_lvl_series =
-        song.series_of(&song.tracks.mixer, init_master_lvl, total_steps, |e| match *e {
-            MixerEvent::MasterLevel(v) => Some(v),
-            _ => None,
-        });
+        song.series_of(
+            &song.tracks.mixer,
+            init_master_lvl,
+            total_steps,
+            |e| match *e {
+                MixerEvent::MasterLevel(v) => Some(v),
+                _ => None,
+            },
+        );
 
     let init_comp_target =
         song.initial_of(&song.tracks.mixer, song.mixer.comp_target, |e| match *e {
             MixerEvent::CompTarget(v) => Some(v),
             _ => None,
         });
-    let comp_tgt =
-        song.series_of(&song.tracks.mixer, init_comp_target, total_steps, |e| match *e {
+    let comp_tgt = song.series_of(
+        &song.tracks.mixer,
+        init_comp_target,
+        total_steps,
+        |e| match *e {
             MixerEvent::CompTarget(v) => Some(v),
             _ => None,
-        });
+        },
+    );
 
     let init_pcf_target =
         song.initial_of(&song.tracks.mixer, song.mixer.pcf_target, |e| match *e {
             MixerEvent::PcfTarget(v) => Some(v),
             _ => None,
         });
-    let pcf_tgt = song.series_of(&song.tracks.mixer, init_pcf_target, total_steps, |e| match *e {
-        MixerEvent::PcfTarget(v) => Some(v),
-        _ => None,
-    });
+    let pcf_tgt = song.series_of(
+        &song.tracks.mixer,
+        init_pcf_target,
+        total_steps,
+        |e| match *e {
+            MixerEvent::PcfTarget(v) => Some(v),
+            _ => None,
+        },
+    );
 
     let ch_init_en: [bool; 4] = std::array::from_fn(|i| {
         let ch = Channel::from_index(i).unwrap_or(Channel::SynthA);
-        song.initial_of(&song.tracks.mixer, song.mixer.channel(ch).enabled, |e| {
-            match *e {
+        song.initial_of(
+            &song.tracks.mixer,
+            song.mixer.channel(ch).enabled,
+            |e| match *e {
                 MixerEvent::ChannelEnable(c, v) if c == ch => Some(v),
                 _ => None,
-            }
-        })
+            },
+        )
     });
     let ch_en_series: [BTreeMap<u32, bool>; 4] = std::array::from_fn(|i| {
         let ch = Channel::from_index(i).unwrap_or(Channel::SynthA);
@@ -1501,10 +1573,14 @@ fn build_fx_timelines(song: &RbsSong, total_steps: u32) -> FxTimelines {
 
     let ch_init_lvl: [Knob; 4] = std::array::from_fn(|i| {
         let ch = Channel::from_index(i).unwrap_or(Channel::SynthA);
-        song.initial_of(&song.tracks.mixer, song.mixer.channel(ch).level, |e| match *e {
-            MixerEvent::ChannelLevel(c, v) if c == ch => Some(v),
-            _ => None,
-        })
+        song.initial_of(
+            &song.tracks.mixer,
+            song.mixer.channel(ch).level,
+            |e| match *e {
+                MixerEvent::ChannelLevel(c, v) if c == ch => Some(v),
+                _ => None,
+            },
+        )
     });
     let ch_lvl_series: [BTreeMap<u32, Knob>; 4] = std::array::from_fn(|i| {
         let ch = Channel::from_index(i).unwrap_or(Channel::SynthA);
@@ -1517,22 +1593,27 @@ fn build_fx_timelines(song: &RbsSong, total_steps: u32) -> FxTimelines {
 
     let ch_init_pan: [Knob; 4] = std::array::from_fn(|i| {
         let ch = Channel::from_index(i).unwrap_or(Channel::SynthA);
-        song.initial_of(&song.tracks.mixer, song.mixer.channel(ch).pan, |e| match *e {
-            MixerEvent::ChannelPan(c, v) if c == ch => Some(v),
-            _ => None,
-        })
+        song.initial_of(
+            &song.tracks.mixer,
+            song.mixer.channel(ch).pan,
+            |e| match *e {
+                MixerEvent::ChannelPan(c, v) if c == ch => Some(v),
+                _ => None,
+            },
+        )
     });
 
     let ch_send_series: [BTreeMap<u32, Knob>; 4] = std::array::from_fn(|i| {
         let ch = Channel::from_index(i).unwrap_or(Channel::SynthA);
-        let init = song.initial_of(
-            &song.tracks.mixer,
-            song.mixer.channel(ch).delay_send,
-            |e| match *e {
-                MixerEvent::ChannelSend(c, v) if c == ch => Some(v),
-                _ => None,
-            },
-        );
+        let init =
+            song.initial_of(
+                &song.tracks.mixer,
+                song.mixer.channel(ch).delay_send,
+                |e| match *e {
+                    MixerEvent::ChannelSend(c, v) if c == ch => Some(v),
+                    _ => None,
+                },
+            );
         song.series_of(&song.tracks.mixer, init, total_steps, |e| match *e {
             MixerEvent::ChannelSend(c, v) if c == ch => Some(v),
             _ => None,
@@ -1541,12 +1622,14 @@ fn build_fx_timelines(song: &RbsSong, total_steps: u32) -> FxTimelines {
 
     let ch_init_dist: [bool; 4] = std::array::from_fn(|i| {
         let ch = Channel::from_index(i).unwrap_or(Channel::SynthA);
-        song.initial_of(&song.tracks.mixer, song.mixer.channel(ch).dist_on, |e| {
-            match *e {
+        song.initial_of(
+            &song.tracks.mixer,
+            song.mixer.channel(ch).dist_on,
+            |e| match *e {
                 MixerEvent::ChannelDist(c, v) if c == ch => Some(v),
                 _ => None,
-            }
-        })
+            },
+        )
     });
     let ch_dist_series: [BTreeMap<u32, bool>; 4] = std::array::from_fn(|i| {
         let ch = Channel::from_index(i).unwrap_or(Channel::SynthA);

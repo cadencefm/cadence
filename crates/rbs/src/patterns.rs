@@ -115,10 +115,7 @@ pub(crate) fn tb303_pattern_non_empty(pat: &Tb303Pattern) -> bool {
 fn tr808_voice_midi_order(sel_mask: u8) -> [(usize, u8); 11] {
     let sel_key = |sel: Selector808| {
         let [first, ..] = TR808_SELECTORS;
-        let spec = TR808_SELECTORS
-            .get(sel.index())
-            .copied()
-            .unwrap_or(first);
+        let spec = TR808_SELECTORS.get(sel.index()).copied().unwrap_or(first);
         if sel_mask & (1 << sel.index()) != 0 {
             spec.alt_key
         } else {
@@ -204,7 +201,11 @@ pub(crate) fn tr808_pattern_to_written(
 
     if let Some(steps) = pat.steps.get(..len) {
         for (step_idx, step) in steps.iter().enumerate() {
-            let vel = if step.accent { vels.accent } else { vels.normal };
+            let vel = if step.accent {
+                vels.accent
+            } else {
+                vels.normal
+            };
             for (voice_idx, key) in order {
                 if step.voices.get(voice_idx).is_some_and(|v| v.is_hit()) {
                     notes.push((

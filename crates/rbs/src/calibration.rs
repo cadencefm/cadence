@@ -415,7 +415,10 @@ const DRUM_KIT_RACK_GAIN_DB: f32 = -8.0;
 const RBS_PCF_PATTERN_MAX: u8 = 31;
 
 pub(crate) fn mixer_pan(knob: Knob) -> f32 {
-    clamp_spec(StripParam::Pan.spec(), (f32::from(knob.get()) - 64.0) / 63.0)
+    clamp_spec(
+        StripParam::Pan.spec(),
+        (f32::from(knob.get()) - 64.0) / 63.0,
+    )
 }
 
 pub(crate) fn mixer_level(knob: Knob) -> f32 {
@@ -1776,8 +1779,13 @@ pub(crate) fn ensure_zone_filter_in_draft(
     {
         return Some(existing);
     }
-    let flt_id =
-        splice_before_out_in_draft(draft, rack, zone, name!("Tone Filter"), ModuleKindTag::Filter)?;
+    let flt_id = splice_before_out_in_draft(
+        draft,
+        rack,
+        zone,
+        name!("Tone Filter"),
+        ModuleKindTag::Filter,
+    )?;
     let lp = choice_value(ModuleParam::FilterMode.spec(), "low_pass");
     let _ = draft.apply(Edit::set(
         Address::Instrument {
@@ -2048,7 +2056,12 @@ fn apply_zone_presence_static(inst: &mut Instrument, zone_id: ZoneId, knob: Knob
     }
 }
 
-fn apply_zone_decay_static(inst: &mut Instrument, zone_id: ZoneId, knob: Knob, curve: fn(Knob) -> f32) {
+fn apply_zone_decay_static(
+    inst: &mut Instrument,
+    zone_id: ZoneId,
+    knob: Knob,
+    curve: fn(Knob) -> f32,
+) {
     if knob.unit() >= SAMPLE_DECAY_SUSTAIN_THRESHOLD {
         return;
     }

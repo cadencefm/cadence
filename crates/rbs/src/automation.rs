@@ -256,8 +256,7 @@ impl FxTimelines {
             .find(|&s| {
                 s < self.total_steps
                     && series_val(&self.pcf_en, s, self.init_pcf_en)
-                    && series_val(&self.pcf_tgt, s, self.init_pcf_target)
-                        == PcfTarget::Channel(ch)
+                    && series_val(&self.pcf_tgt, s, self.init_pcf_target) == PcfTarget::Channel(ch)
             })
     }
 
@@ -324,7 +323,11 @@ impl ModSink<'_> {
         ) else {
             return false;
         };
-        if self.draft.apply(Edit::Nodes(nodes::Edit::Add(node))).is_err() {
+        if self
+            .draft
+            .apply(Edit::Nodes(nodes::Edit::Add(node)))
+            .is_err()
+        {
             return false;
         }
         let modulation = Modulation {
@@ -439,8 +442,7 @@ pub(crate) fn apply_song_automations(
         let Some(&rack_id) = routing.rack_ids.get(c) else {
             continue;
         };
-        let (Some(en_series), Some(lvl_series)) =
-            (fx.ch_en_series.get(c), fx.ch_lvl_series.get(c))
+        let (Some(en_series), Some(lvl_series)) = (fx.ch_en_series.get(c), fx.ch_lvl_series.get(c))
         else {
             continue;
         };
@@ -505,20 +507,22 @@ pub(crate) fn apply_song_automations(
             mode,
             pts,
         ) {
-            let _ = sink.draft.apply(Edit::Mixer(mixer::Edit::Set {
-                param,
-                value: 1.0,
-            }));
+            let _ = sink
+                .draft
+                .apply(Edit::Mixer(mixer::Edit::Set { param, value: 1.0 }));
         }
     }
 
     // 2. Delay automation: Enable (Echo Return Gain), Time (Steps + Grid), Feedback, Pan.
-    let del_en_raw = song.series_of(&song.tracks.delay, fx.init_delay_en, total_steps, |e| {
-        match *e {
+    let del_en_raw = song.series_of(
+        &song.tracks.delay,
+        fx.init_delay_en,
+        total_steps,
+        |e| match *e {
             DelayEvent::Enable(v) => Some(v),
             _ => None,
-        }
-    });
+        },
+    );
     let del_en_map: BTreeMap<u32, f32> = del_en_raw
         .into_iter()
         .map(|(s, v)| (s, if v { ECHO_RETURN_GAIN } else { 0.0 }))
@@ -540,18 +544,25 @@ pub(crate) fn apply_song_automations(
     }
 
     let del_steps_raw =
-        song.series_of(&song.tracks.delay, fx.init_delay_steps, total_steps, |e| {
-            match *e {
+        song.series_of(
+            &song.tracks.delay,
+            fx.init_delay_steps,
+            total_steps,
+            |e| match *e {
                 DelayEvent::Steps(v) => Some(v),
                 _ => None,
-            }
-        });
-    let del_grid_raw = song.series_of(&song.tracks.delay, fx.init_delay_grid, total_steps, |e| {
-        match *e {
-            DelayEvent::Grid(v) => Some(v),
-            _ => None,
-        }
-    });
+            },
+        );
+    let del_grid_raw =
+        song.series_of(
+            &song.tracks.delay,
+            fx.init_delay_grid,
+            total_steps,
+            |e| match *e {
+                DelayEvent::Grid(v) => Some(v),
+                _ => None,
+            },
+        );
     let del_time_steps = union_step_keys(&del_steps_raw, &del_grid_raw, true);
     let mut del_time_map: BTreeMap<u32, f32> = BTreeMap::new();
     for s in del_time_steps {
@@ -572,12 +583,15 @@ pub(crate) fn apply_song_automations(
         compress_points(&del_time_map, ValueMode::Hold, total_steps, None),
     );
 
-    let fb_raw = song.series_of(&song.tracks.delay, fx.init_delay_fb, total_steps, |e| {
-        match *e {
+    let fb_raw = song.series_of(
+        &song.tracks.delay,
+        fx.init_delay_fb,
+        total_steps,
+        |e| match *e {
             DelayEvent::Feedback(v) => Some(v),
             _ => None,
-        }
-    });
+        },
+    );
     let fb_map: BTreeMap<u32, f32> = fb_raw
         .into_iter()
         .map(|(s, v)| (s, EffectParam::Feedback.spec().normalize(delay_feedback(v))))
@@ -641,12 +655,11 @@ pub(crate) fn apply_song_automations(
             };
             let mapped: BTreeMap<u32, f32> = match spec.control {
                 Tb303Control::Knob(knob) => {
-                    let raw = song.series_of(events, init_panel.knob(knob), total_steps, |e| {
-                        match *e {
+                    let raw =
+                        song.series_of(events, init_panel.knob(knob), total_steps, |e| match *e {
                             Tb303Event::Knob(k, v) if k == knob => Some(v),
                             _ => None,
-                        }
-                    });
+                        });
                     raw.into_iter()
                         .map(|(s, v)| {
                             let native = Tb303ControlSpec::native_knob(knob, v, song.vintage);
@@ -877,13 +890,22 @@ pub(crate) fn apply_song_automations(
             TR808_SD_PAIR,
             total_steps,
             &|k| {
-                let init = fx.init_808_knobs.get(k.index()).copied().unwrap_or(Knob::CENTER);
+                let init = fx
+                    .init_808_knobs
+                    .get(k.index())
+                    .copied()
+                    .unwrap_or(Knob::CENTER);
                 song.series_of(&song.tracks.tr808, init, total_steps, |e| match *e {
                     Tr808Event::Knob(ek, v) if ek == k => Some(v),
                     _ => None,
                 })
             },
-            &|k| fx.init_808_knobs.get(k.index()).copied().unwrap_or(Knob::CENTER),
+            &|k| {
+                fx.init_808_knobs
+                    .get(k.index())
+                    .copied()
+                    .unwrap_or(Knob::CENTER)
+            },
             &mut sink,
         );
     }
@@ -896,13 +918,22 @@ pub(crate) fn apply_song_automations(
                 TR909_SD_PAIR,
                 total_steps,
                 &|k| {
-                    let init = fx.init_909_knobs.get(k.index()).copied().unwrap_or(Knob::CENTER);
+                    let init = fx
+                        .init_909_knobs
+                        .get(k.index())
+                        .copied()
+                        .unwrap_or(Knob::CENTER);
                     song.series_of(&song.tracks.tr909, init, total_steps, |e| match *e {
                         Tr909Event::Knob(ek, v) if ek == k => Some(v),
                         _ => None,
                     })
                 },
-                &|k| fx.init_909_knobs.get(k.index()).copied().unwrap_or(Knob::CENTER),
+                &|k| {
+                    fx.init_909_knobs
+                        .get(k.index())
+                        .copied()
+                        .unwrap_or(Knob::CENTER)
+                },
                 &mut sink,
             );
         }
@@ -961,13 +992,11 @@ pub(crate) fn apply_song_automations(
                     &window,
                     &|v| spec.param.spec().normalize(pcf_cutoff_hz(v)),
                 ),
-                PcfControl::Resonance => active_effect_points(
-                    &fx.pcf_res,
-                    fx.init_pcf_res,
-                    spec.mode,
-                    &window,
-                    &|v| spec.param.spec().normalize(pcf_resonance(v)),
-                ),
+                PcfControl::Resonance => {
+                    active_effect_points(&fx.pcf_res, fx.init_pcf_res, spec.mode, &window, &|v| {
+                        spec.param.spec().normalize(pcf_resonance(v))
+                    })
+                }
                 PcfControl::EnvAmount => active_effect_points(
                     &fx.pcf_env_amt,
                     fx.init_pcf_env_amt,
@@ -989,13 +1018,11 @@ pub(crate) fn apply_song_automations(
                     &window,
                     &|v| spec.param.spec().normalize(pcf_decay_ms(v)),
                 ),
-                PcfControl::Mode => active_effect_points(
-                    &fx.pcf_mode,
-                    fx.init_pcf_mode,
-                    spec.mode,
-                    &window,
-                    &|m| spec.param.spec().normalize(pcf_filter_mode_value(m)),
-                ),
+                PcfControl::Mode => {
+                    active_effect_points(&fx.pcf_mode, fx.init_pcf_mode, spec.mode, &window, &|m| {
+                        spec.param.spec().normalize(pcf_filter_mode_value(m))
+                    })
+                }
             };
             sink.push(
                 &format!("{} {}", ch.prefix(), spec.label),

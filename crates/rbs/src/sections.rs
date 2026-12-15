@@ -210,11 +210,7 @@ pub(crate) fn apply_musical_sections(
             if !bar_rack_audible(draft, rack_id, b) {
                 continue;
             }
-            let state = bar_states
-                .get(d)
-                .and_then(|v| v.get(b))
-                .copied()
-                .flatten();
+            let state = bar_states.get(d).and_then(|v| v.get(b)).copied().flatten();
             if let Some((slot, var)) = state {
                 let non_empty = pat_non_empty
                     .get(d)
@@ -267,9 +263,7 @@ pub(crate) fn apply_musical_sections(
         let cur_mask = active_mask.get(b).copied().unwrap_or(0);
         let mask_changed = cur_mask != prev_mask;
         let switches = match (pat_sig.get(b), pat_sig.get(b - 1)) {
-            (Some(cur), Some(prev)) => (0..4)
-                .filter(|&d| cur.get(d) != prev.get(d))
-                .count(),
+            (Some(cur), Some(prev)) => (0..4).filter(|&d| cur.get(d) != prev.get(d)).count(),
             _ => 0,
         };
 
@@ -399,10 +393,12 @@ pub(crate) fn apply_musical_sections(
         let split = [16usize, 8, 4, 1]
             .into_iter()
             .find_map(|grid| {
-                (lo..=hi).filter(|&b| b.is_multiple_of(grid)).min_by_key(|&b| {
-                    let unchanged = pat_sig.get(b) == pat_sig.get(b - 1);
-                    (b.abs_diff(mid), usize::from(unchanged))
-                })
+                (lo..=hi)
+                    .filter(|&b| b.is_multiple_of(grid))
+                    .min_by_key(|&b| {
+                        let unchanged = pat_sig.get(b) == pat_sig.get(b - 1);
+                        (b.abs_diff(mid), usize::from(unchanged))
+                    })
             })
             .unwrap_or(mid);
         bounds.insert(
@@ -670,9 +666,8 @@ pub(crate) fn apply_musical_sections(
                 LaneSheetMode::DominantBed(bed_node) => {
                     if let Some(old_items) = lane_song_items.get(lane_idx) {
                         for it in old_items {
-                            let _ = draft.apply(Edit::Arrangement(arrangement::Edit::RemoveItem(
-                                it.id(),
-                            )));
+                            let _ = draft
+                                .apply(Edit::Arrangement(arrangement::Edit::RemoveItem(it.id())));
                         }
                     }
                     if let Some(id) = next_item() {
@@ -689,9 +684,8 @@ pub(crate) fn apply_musical_sections(
                 LaneSheetMode::SectionOwned => {
                     if let Some(old_items) = lane_song_items.get(lane_idx) {
                         for it in old_items {
-                            let _ = draft.apply(Edit::Arrangement(arrangement::Edit::RemoveItem(
-                                it.id(),
-                            )));
+                            let _ = draft
+                                .apply(Edit::Arrangement(arrangement::Edit::RemoveItem(it.id())));
                         }
                     }
                 }
@@ -730,9 +724,7 @@ pub(crate) fn apply_musical_sections(
                 {
                     "Break"
                 }
-                Some(st)
-                    if st.has_drums && prev.is_some_and(|p| !p.has_drums) && st.has_synths =>
-                {
+                Some(st) if st.has_drums && prev.is_some_and(|p| !p.has_drums) && st.has_synths => {
                     "Drop"
                 }
                 Some(st) if st.has_drums && !st.has_synths => "Drums",
@@ -747,9 +739,10 @@ pub(crate) fn apply_musical_sections(
                     .get(idx)
                     .is_some_and(|s| explicit_subloop == Some((s.start, s.end)))
             });
-            let follows_no_drums = def.occurrences.iter().any(|&idx| {
-                idx > 0 && stats.get(idx - 1).is_some_and(|s| !s.has_drums)
-            });
+            let follows_no_drums = def
+                .occurrences
+                .iter()
+                .any(|&idx| idx > 0 && stats.get(idx - 1).is_some_and(|s| !s.has_drums));
             match st {
                 None => "Main",
                 _ if matches_subloop => "Loop",

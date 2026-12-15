@@ -23,6 +23,9 @@ mod patterns;
 mod sections;
 mod song;
 
+#[cfg(test)]
+mod tests;
+
 use cadence_model::project::{Project, Refused};
 
 /// Maximum ReBirth song payload size accepted by [`import`] (16 MiB).

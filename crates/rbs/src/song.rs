@@ -769,7 +769,10 @@ pub(crate) struct Tr808Device {
 impl Tr808Device {
     #[inline]
     pub(crate) fn knob(&self, knob: Tr808Knob) -> Knob {
-        self.knobs.get(knob.index()).copied().unwrap_or(Knob::CENTER)
+        self.knobs
+            .get(knob.index())
+            .copied()
+            .unwrap_or(Knob::CENTER)
     }
 
     #[inline]
@@ -897,7 +900,10 @@ pub(crate) struct Tr909Device {
 impl Tr909Device {
     #[inline]
     pub(crate) fn knob(&self, knob: Tr909Knob) -> Knob {
-        self.knobs.get(knob.index()).copied().unwrap_or(Knob::CENTER)
+        self.knobs
+            .get(knob.index())
+            .copied()
+            .unwrap_or(Knob::CENTER)
     }
 
     #[inline]
@@ -986,10 +992,7 @@ pub(crate) struct MixerInit {
 impl MixerInit {
     #[inline]
     pub(crate) fn channel(&self, ch: Channel) -> MixerChannelInit {
-        self.channels
-            .get(ch.index())
-            .copied()
-            .unwrap_or_default()
+        self.channels.get(ch.index()).copied().unwrap_or_default()
     }
 }
 
