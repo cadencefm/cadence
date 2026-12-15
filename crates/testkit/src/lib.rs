@@ -6,7 +6,7 @@
 //! keeps its own fixtures, since it cannot depend on this one.
 
 use cadence_dsp::sampler_voice::SampleFrames;
-use cadence_id::{id, RackId, ZoneId};
+use cadence_id::{id, ItemId, LaneId, NodeId, RackId, ZoneId};
 use cadence_model::arrangement::item::{Item, Play, What};
 use cadence_model::arrangement::lane::Lane;
 use cadence_model::arrangement::{self, SheetRef};
@@ -179,4 +179,65 @@ pub fn pcm_i16_levels() -> Vec<(f32, i16)> {
         }
     }
     table
+}
+
+/// A song of four bars of four beats at 120 BPM in three lanes, each on its own rack:
+/// `Drums` plays a one-bar beat in every bar, `Bass` a two-bar line twice, and `Keys`
+/// one bar of chords in the second bar and a silence in the third.
+///
+/// Its items are numbered in that order: the beats 1 to 4, the lines 5 and 6, the
+/// chords 7 and the silence 8.
+pub fn arranged() -> Project {
+    let held = |gate: f32| Tone {
+        gate: NoteGate::clamped(gate),
+        ..Tone::default()
+    };
+    let notes = |length: u32, every: usize, gate: f32| {
+        let written = (0..length).step_by(every).map(|step| (step, Note::new(held(gate))));
+        Body::Notes {
+            length_steps: length,
+            written: written.collect(),
+        }
+    };
+    let node = |id: NodeId, name, body| {
+        Node::new(id, Some(name), body).expect("notes inside their length")
+    };
+    let (beat, line, chords) = (id!(NodeId(1)), id!(NodeId(2)), id!(NodeId(3)));
+    let lanes = [
+        (id!(LaneId(1)), name!("Drums"), id!(RackId(1)), name!("Kit")),
+        (id!(LaneId(2)), name!("Bass"), id!(RackId(2)), name!("Sub")),
+        (id!(LaneId(3)), name!("Keys"), id!(RackId(3)), name!("Rhodes")),
+    ];
+    let [drums, bass, keys] = [0, 1, 2].map(|at| lanes[at].0);
+    let item = |number: u64, lane: LaneId, start: i32, length: u32, what: What| {
+        let id = ItemId::new(number).expect("items are numbered from one");
+        let item = Item::new(id, lane, start, length, what);
+        let item = item.expect("an item inside the song");
+        arrangement::Edit::AddItem {
+            at: SheetRef::Song,
+            item,
+        }
+        .into()
+    };
+    let mut edits: Vec<Edit> = vec![
+        song::Edit::Bars(BarCount::new(4).expect("four bars")).into(),
+        song::Edit::Tempo(120.0).into(),
+        nodes::Edit::Add(node(beat, name!("Beat"), notes(16, 4, 1.0))).into(),
+        nodes::Edit::Add(node(line, name!("Line"), notes(32, 8, 6.0))).into(),
+        nodes::Edit::Add(node(chords, name!("Chords"), notes(16, 16, 15.0))).into(),
+    ];
+    for (lane, lane_name, rack, rack_name) in lanes {
+        let instrument = sampled(&[&format!("{rack_name}.wav")]);
+        edits.push(mixer::Edit::AddRack(Rack::playing(rack, rack_name, instrument)).into());
+        edits.push(arrangement::Edit::AddLane(Lane::new(lane, lane_name, rack)).into());
+    }
+    for (number, bar) in (1..=4).zip(0..) {
+        edits.push(item(number, drums, bar * 16, 16, What::Play(Play::of(beat))));
+    }
+    edits.push(item(5, bass, 0, 32, What::Play(Play::of(line))));
+    edits.push(item(6, bass, 32, 32, What::Play(Play::of(line))));
+    edits.push(item(7, keys, 16, 16, What::Play(Play::of(chords))));
+    edits.push(item(8, keys, 32, 16, What::Silence));
+    let song = Project::titled(name!("Four bars")).edited(edits);
+    song.expect("four bars of three lanes is a song")
 }
