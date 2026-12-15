@@ -107,7 +107,7 @@ mod tests {
         };
         assert_eq!(
             (track.rect, track.fill),
-            (room, Fill::Solid(Theme::DARK.meter.track))
+            (room, Fill::Solid(Theme::CADENCE_DARK.meter.track))
         );
         let level = Rect {
             y: 450.0,
@@ -118,8 +118,8 @@ mod tests {
         assert_eq!(
             scale.fill,
             Fill::Down {
-                top: Theme::DARK.meter.top,
-                bottom: Theme::DARK.meter.floor
+                top: Theme::CADENCE_DARK.meter.top,
+                bottom: Theme::CADENCE_DARK.meter.floor
             }
         );
     }
@@ -128,7 +128,10 @@ mod tests {
     fn a_level_past_the_top_shows_at_the_far_end_and_one_not_a_number_shows_nothing() {
         let over = painted(1.5);
         let cap = over.last().map(|(quad, _)| (quad.rect.y, quad.fill));
-        assert_eq!(cap, Some((0.0, Fill::Solid(Theme::DARK.meter.over))));
+        assert_eq!(
+            cap,
+            Some((0.0, Fill::Solid(Theme::CADENCE_DARK.meter.over)))
+        );
         let none = painted(f32::NAN);
         assert_eq!(none[1].1.h, 0.0);
         assert_eq!(none.len(), 2);

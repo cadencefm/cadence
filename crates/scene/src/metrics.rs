@@ -7,6 +7,7 @@
 //! [`cadence_view::layout`]; the names only a painter uses are the rest of [`Length`].
 
 use crate::text::{Faces, Family, Font};
+pub use cadence_view::frame::UiScale;
 use cadence_view::layout::{Extent, Share, Space, TextSize};
 
 /// A corner's radius.
@@ -190,11 +191,10 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    /// The table at `scale`, 1 being the size it was drawn at, with text set in
-    /// `family`.
-    pub fn new(scale: f32, family: Family) -> Self {
+    /// The table at `scale`, with text set in `family`.
+    pub fn new(scale: UiScale, family: Family) -> Self {
         Self {
-            scale,
+            scale: scale.get(),
             faces: Faces::of(family),
         }
     }
@@ -223,7 +223,7 @@ mod tests {
     use super::*;
 
     fn at(scale: f32) -> Metrics {
-        Metrics::new(scale, Family::default())
+        crate::testing::metrics(scale)
     }
 
     #[test]

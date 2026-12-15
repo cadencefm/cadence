@@ -780,10 +780,10 @@ fn light_on_dark_and_dark_on_light_stems_match_in_perceived_width() {
                 ),
                 (
                     "theme primary",
-                    Theme::DARK.ink.primary,
-                    Theme::DARK.surface.canvas,
-                    Theme::LIGHT.ink.primary,
-                    Theme::LIGHT.surface.canvas,
+                    Theme::CADENCE_DARK.ink.primary,
+                    Theme::CADENCE_DARK.surface.canvas,
+                    Theme::STUDIO_LIGHT.ink.primary,
+                    Theme::STUDIO_LIGHT.surface.canvas,
                     0.06f32,
                 ),
             ] {

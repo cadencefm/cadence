@@ -76,8 +76,8 @@ mod tests {
     #[test]
     fn a_button_is_a_pill_that_presses_what_it_names_and_is_lit_while_on() {
         for (on, fill) in [
-            (false, Theme::DARK.surface.control),
-            (true, Theme::DARK.accent.focus),
+            (false, Theme::CADENCE_DARK.surface.control),
+            (true, Theme::CADENCE_DARK.accent.focus),
         ] {
             let root = place(Align::Centre, Align::Centre, button(play(on)));
             let scene = compose(&frame(root, 1.0), SCREEN);

@@ -117,9 +117,9 @@ mod tests {
     use cadence_view::layout::text;
 
     fn painted(label: Label, room: Rect) -> Text {
-        let metrics = Metrics::new(1.0, Family::default());
+        let metrics = crate::testing::metrics(1.0);
         let studio = Studio {
-            theme: &Theme::DARK,
+            theme: &Theme::CADENCE_DARK,
             metrics: &metrics,
             focused: TileId::new(0),
         };
@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn a_line_is_set_on_its_baseline_centred_down_its_room() {
-        let metrics = Metrics::new(1.0, Family::default());
+        let metrics = crate::testing::metrics(1.0);
         let font = metrics.font(false);
         let size = metrics.length(TextSize::Body);
         let room = Rect {
@@ -160,12 +160,15 @@ mod tests {
                 y: top + font.baseline(size)
             }
         );
-        assert_eq!((text.size, text.color), (size, Theme::DARK.ink.primary));
+        assert_eq!(
+            (text.size, text.color),
+            (size, Theme::CADENCE_DARK.ink.primary)
+        );
     }
 
     #[test]
     fn a_line_ends_at_the_end_of_its_room_when_aligned_there() {
-        let metrics = Metrics::new(1.0, Family::default());
+        let metrics = crate::testing::metrics(1.0);
         let size = metrics.length(TextSize::Caption);
         let width = metrics.font(true).width("120", size);
         let room = Rect {
@@ -184,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_line_too_long_for_its_room_is_cut_short_with_an_ellipsis() {
-        let metrics = Metrics::new(1.0, Family::default());
+        let metrics = crate::testing::metrics(1.0);
         let size = metrics.length(TextSize::Body);
         let cell = metrics.font(false).width("0", size);
         let room = Rect {

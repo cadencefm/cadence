@@ -1,5 +1,5 @@
 //! Draws the Score lens of the testkit's song of four bars as SVG: at each interface
-//! scale given, dark and light, into a directory.
+//! scale given, in each theme, into a directory.
 //!
 //! ```text
 //! cargo run --manifest-path baseline/tools/scene_svg/Cargo.toml --target-dir target/baseline -- <directory> [<width> <height>] [<scale>...]
@@ -11,13 +11,13 @@
 //! the file carries.
 
 use cadence_playback::link;
-use cadence_scene::display::{Color, Layer, Quad, Shape, Stroke, Text};
+use cadence_scene::display::{Color, Fill, Layer, Quad, Shape, Stroke, Text};
 use cadence_scene::text::{font, Face, Family};
 use cadence_scene::{compose, Scene, Viewport};
 use cadence_session::Session;
 use cadence_sound::filter_grooves::GrooveBank;
 use cadence_testkit::{arranged, Nowhere};
-use cadence_view::frame::Appearance;
+use cadence_view::frame::{Appearance, ThemeName, UiScale};
 use cadence_view::hit::Rect;
 use cadence_workspace::lens::LensKind;
 use cadence_workspace::Workspace;
@@ -46,18 +46,21 @@ fn main() {
         ),
     };
     let scales = if scales.is_empty() {
-        vec![1.0, 1.5]
+        vec![0.85, 1.0, 1.5]
     } else {
         scales
     };
     std::fs::create_dir_all(&directory).expect("a directory to write into");
-    for ui_scale in scales {
-        for light in [false, true] {
-            let scene = drawn(viewport, Appearance { ui_scale, light });
-            let name = format!(
-                "score-{ui_scale:.2}-{}.svg",
-                if light { "light" } else { "dark" }
-            );
+    let themes = [
+        (ThemeName::CadenceDark, "dark"),
+        (ThemeName::MidnightNeon, "midnight"),
+        (ThemeName::StudioLight, "light"),
+    ];
+    for figure in scales {
+        let ui_scale = UiScale::new(figure).expect("a scale from 0.85 to 1.5");
+        for (theme, called) in themes {
+            let scene = drawn(viewport, Appearance { ui_scale, theme });
+            let name = format!("score-{figure:.2}-{called}.svg");
             let path = directory.join(name);
             std::fs::write(&path, svg(&scene)).expect("the file written");
             println!("{}", path.display());
@@ -140,30 +143,71 @@ impl Defs {
         id
     }
 
-    /// A fill from a quad's top colour to its bottom one.
+    /// A quad's fill: solid, a gradient down or across, or a hatch pattern.
     fn fill(&mut self, quad: &Quad) -> String {
-        if let Some(spacing) = quad.hatch {
+        if let Some(hatch) = quad.hatch {
             let id = self.fresh();
-            let (color, alpha) = paint(quad.top);
+            let base = match quad.fill {
+                Fill::Solid(color) => color,
+                Fill::Down { top, .. } => top,
+                Fill::Across { left, .. } => left,
+            };
+            let (color, alpha) = paint(base);
             let _ = write!(
                 self.text,
-                r#"<pattern id="p{id}" patternUnits="userSpaceOnUse" width="{spacing}" height="{spacing}" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="{spacing}" stroke="{color}" stroke-opacity="{alpha}" stroke-width="1"/></pattern>"#
+                r#"<pattern id="p{id}" patternUnits="userSpaceOnUse" width="{}" height="{}" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="{}" stroke="{color}" stroke-opacity="{alpha}" stroke-width="{}"/></pattern>"#,
+                hatch.spacing, hatch.spacing, hatch.spacing, hatch.width
             );
             return format!(r#"fill="url(#p{id})""#);
         }
-        if quad.top == quad.bottom {
-            let (color, alpha) = paint(quad.top);
-            return format!(r#"fill="{color}" fill-opacity="{alpha}""#);
+        match quad.fill {
+            Fill::Solid(color) => {
+                let (color, alpha) = paint(color);
+                format!(r#"fill="{color}" fill-opacity="{alpha}""#)
+            }
+            Fill::Down { top, bottom } => {
+                let id = self.fresh();
+                let (top, top_alpha) = paint(top);
+                let (bottom, bottom_alpha) = paint(bottom);
+                let _ = write!(
+                    self.text,
+                    r#"<linearGradient id="g{id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{top}" stop-opacity="{top_alpha}"/><stop offset="1" stop-color="{bottom}" stop-opacity="{bottom_alpha}"/></linearGradient>"#
+                );
+                format!(r#"fill="url(#g{id})""#)
+            }
+            Fill::Across { left, right } => {
+                let id = self.fresh();
+                let (left, left_alpha) = paint(left);
+                let (right, right_alpha) = paint(right);
+                let _ = write!(
+                    self.text,
+                    r#"<linearGradient id="g{id}" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="{left}" stop-opacity="{left_alpha}"/><stop offset="1" stop-color="{right}" stop-opacity="{right_alpha}"/></linearGradient>"#
+                );
+                format!(r#"fill="url(#g{id})""#)
+            }
         }
-        let id = self.fresh();
-        let (top, top_alpha) = paint(quad.top);
-        let (bottom, bottom_alpha) = paint(quad.bottom);
-        let _ = write!(
-            self.text,
-            r#"<linearGradient id="g{id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{top}" stop-opacity="{top_alpha}"/><stop offset="1" stop-color="{bottom}" stop-opacity="{bottom_alpha}"/></linearGradient>"#
-        );
-        format!(r#"fill="url(#g{id})""#)
     }
+}
+
+fn rounded_path(x: f32, y: f32, w: f32, h: f32, r: [f32; 4]) -> String {
+    let [tl, tr, br, bl] = r;
+    format!(
+        "M{},{} H{} A{tr},{tr} 0 0 1 {},{} V{} A{br},{br} 0 0 1 {},{} H{} A{bl},{bl} 0 0 1 {},{} V{} A{tl},{tl} 0 0 1 {},{} Z",
+        x + tl,
+        y,
+        x + w - tr,
+        x + w,
+        y + tr,
+        y + h - br,
+        x + w - br,
+        y + h,
+        x + bl,
+        x,
+        y + h - bl,
+        y + tl,
+        x + tl,
+        y
+    )
 }
 
 fn quad(quad: &Quad, defs: &mut Defs, out: &mut String) {
@@ -171,30 +215,54 @@ fn quad(quad: &Quad, defs: &mut Defs, out: &mut String) {
     if w <= 0.0 || h <= 0.0 {
         return;
     }
-    let radius = quad.radius.min(w / 2.0).min(h / 2.0).max(0.0);
+    let cap = w.min(h) / 2.0;
+    let corners = [
+        quad.corners.top_left,
+        quad.corners.top_right,
+        quad.corners.bottom_right,
+        quad.corners.bottom_left,
+    ]
+    .map(|r| r.clamp(0.0, cap));
+    let uniform = corners.iter().all(|&r| r == corners[0]);
     let glow = if quad.glow > 0.0 {
         r#" filter="url(#glow)""#
     } else {
         ""
     };
     let fill = defs.fill(quad);
-    let _ = write!(
-        out,
-        r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{radius}" {fill}{glow}/>"#
-    );
+    if uniform {
+        let radius = corners[0];
+        let _ = write!(
+            out,
+            r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{radius}" {fill}{glow}/>"#
+        );
+    } else {
+        let path = rounded_path(x, y, w, h, corners);
+        let _ = write!(out, r#"<path d="{path}" {fill}{glow}/>"#);
+    }
     if let Some(border) = quad.border {
         let half = border.width / 2.0;
         let (color, alpha) = paint(border.color);
-        let _ = write!(
-            out,
-            r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{}" fill="none" stroke="{color}" stroke-opacity="{alpha}" stroke-width="{}"/>"#,
-            x + half,
-            y + half,
-            (w - border.width).max(0.0),
-            (h - border.width).max(0.0),
-            (radius - half).max(0.0),
-            border.width
-        );
+        let bw = (w - border.width).max(0.0);
+        let bh = (h - border.width).max(0.0);
+        if uniform {
+            let _ = write!(
+                out,
+                r#"<rect x="{}" y="{}" width="{bw}" height="{bh}" rx="{}" fill="none" stroke="{color}" stroke-opacity="{alpha}" stroke-width="{}"/>"#,
+                x + half,
+                y + half,
+                (corners[0] - half).max(0.0),
+                border.width
+            );
+        } else {
+            let inner = corners.map(|r| (r - half).max(0.0));
+            let path = rounded_path(x + half, y + half, bw, bh, inner);
+            let _ = write!(
+                out,
+                r#"<path d="{path}" fill="none" stroke="{color}" stroke-opacity="{alpha}" stroke-width="{}"/>"#,
+                border.width
+            );
+        }
     }
 }
 

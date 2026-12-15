@@ -75,10 +75,7 @@ impl Workspace {
             holding: None,
             subject: Subject::default(),
             status: Status::default(),
-            appearance: Appearance {
-                ui_scale: 1.0,
-                light: false,
-            },
+            appearance: Appearance::default(),
             document: session.document().id(),
             scrolled: Vec::new(),
         }

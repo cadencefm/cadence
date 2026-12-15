@@ -68,7 +68,7 @@ pub struct Scene {
 pub fn compose(frame: &Frame, viewport: Viewport) -> Scene {
     let family = Family::default();
     let metrics = Metrics::new(frame.appearance.ui_scale, family);
-    let theme = Theme::of(frame.appearance.light);
+    let theme = Theme::named(frame.appearance.theme);
     let studio = Studio {
         theme,
         metrics: &metrics,
@@ -106,7 +106,7 @@ pub fn compose(frame: &Frame, viewport: Viewport) -> Scene {
 pub(crate) mod testing {
     use super::*;
     use crate::display::{Drawn, Shape, Text};
-    use cadence_view::frame::{Appearance, TileId};
+    use cadence_view::frame::{Appearance, ThemeName, TileId, UiScale};
     use cadence_view::layout::Node;
 
     pub const SCREEN: Viewport = Viewport {
@@ -114,12 +114,17 @@ pub(crate) mod testing {
         height: 600.0,
     };
 
+    /// A scale the design system allows.
+    pub fn scale(figure: f32) -> UiScale {
+        UiScale::new(figure).expect("a scale from 0.85 to 1.5")
+    }
+
     /// A frame showing `root` alone, dark, at a scale.
     pub fn frame(root: Node, ui_scale: f32) -> Frame {
         Frame {
             appearance: Appearance {
-                ui_scale,
-                light: false,
+                ui_scale: scale(ui_scale),
+                theme: ThemeName::CadenceDark,
             },
             root,
             overlays: Vec::new(),
@@ -128,7 +133,7 @@ pub(crate) mod testing {
     }
 
     pub fn metrics(ui_scale: f32) -> Metrics {
-        Metrics::new(ui_scale, Family::default())
+        Metrics::new(scale(ui_scale), Family::default())
     }
 
     /// Every quad on a layer, with its clip.

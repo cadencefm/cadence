@@ -717,7 +717,6 @@ fn covered(tracks: &[(f32, f32)], first: u16, count: u16) -> Option<(f32, f32)> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::text::Family;
     use cadence_model::address::Address;
     use cadence_model::arrangement::context::ConductorParam;
     use cadence_view::layout::{
@@ -749,7 +748,7 @@ mod tests {
     }
 
     fn laid(node: &Node, within: Rect, scale: f32) -> (Vec<(String, Placed<'_>)>, Vec<Scrolled>) {
-        let metrics = Metrics::new(scale, Family::default());
+        let metrics = crate::testing::metrics(scale);
         let laid = arrange(node, within, Layer::Base, &metrics);
         let scrolled = laid.scrolled().collect();
         let named = laid
@@ -836,7 +835,7 @@ mod tests {
 
     #[test]
     fn a_line_of_text_hugs_what_its_font_measures() {
-        let metrics = Metrics::new(1.0, Family::default());
+        let metrics = crate::testing::metrics(1.0);
         let size = metrics.length(cadence_view::layout::TextSize::Body);
         let font = metrics.font(false);
         let across = row(Space::None, vec![label("Bass"), blank()]);
@@ -1045,7 +1044,7 @@ mod tests {
 
     #[test]
     fn nothing_is_painted_lower_than_what_holds_it() {
-        let metrics = Metrics::new(1.0, Family::default());
+        let metrics = crate::testing::metrics(1.0);
         let sheet = column(Space::None, vec![named("a", Extent::Row).floating()]);
         let within = rect(0.0, 0.0, 100.0, 50.0);
         let laid = arrange(&sheet, within, Layer::Overlay, &metrics);
@@ -1064,7 +1063,7 @@ mod tests {
             [("dial".to_owned(), rect(32.0, 64.0, 36.0, 36.0))]
         );
 
-        let metrics = Metrics::new(1.0, Family::default());
+        let metrics = crate::testing::metrics(1.0);
         let size = metrics.length(cadence_view::layout::TextSize::Body);
         let (width, line) = (
             metrics.font(false).width("Tempo", size),
@@ -1263,7 +1262,7 @@ mod tests {
         );
         let tiled = tile(id, blank(), body);
         let within = rect(0.0, 0.0, 400.0, 300.0);
-        let parts = TileParts::of(within, &Metrics::new(1.0, Family::default()));
+        let parts = TileParts::of(within, &crate::testing::metrics(1.0));
         let (named, _) = laid(&tiled, within, 1.0);
         let found = |name: &str| {
             let placed = named.iter().find(|(named, _)| named == name);

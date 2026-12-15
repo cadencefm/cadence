@@ -258,7 +258,7 @@ fn scroll_bar(pen: &mut Pen<'_>, key: ScrollKey, along: Axis, bar: &Bar) {
     });
     pen.draw(Quad {
         corners: Corners::all(pill(bar.thumb)),
-        ..Quad::solid(bar.thumb, theme.ink.muted.faded(theme.alpha.thumb))
+        ..Quad::solid(bar.thumb, theme.thumb())
     });
     let hit = |part: ScrollPart| move |tile| Target::Scroll(tile, ScrollHit { key, along, part });
     let (start, length) = along_of(bar.track, along);
@@ -396,7 +396,7 @@ mod tests {
             w: 400.0,
             h: 600.0,
         };
-        let theme = Theme::DARK;
+        let theme = Theme::CADENCE_DARK;
         assert_eq!(
             frames,
             [
@@ -431,11 +431,11 @@ mod tests {
         });
         assert_eq!(
             header.map(|(quad, _)| quad.fill),
-            Some(Fill::Solid(Theme::DARK.surface.header))
+            Some(Fill::Solid(Theme::CADENCE_DARK.surface.header))
         );
         assert_eq!(
             body.map(|(quad, _)| quad.fill),
-            Some(Fill::Solid(Theme::DARK.surface.canvas))
+            Some(Fill::Solid(Theme::CADENCE_DARK.surface.canvas))
         );
     }
 
@@ -485,7 +485,7 @@ mod tests {
         let scene = compose(&dimmed, SCREEN);
         let targets: Vec<Target> = scene.hits.entries().iter().map(|e| e.target).collect();
         assert_eq!(targets, [Target::Surface(None)]);
-        let scrim = Quad::solid(SCREEN.rect(), Theme::DARK.surface.scrim);
+        let scrim = Quad::solid(SCREEN.rect(), Theme::CADENCE_DARK.surface.scrim);
         assert_eq!(quads(&scene, Layer::Overlay)[0].0, scrim);
         assert_eq!(scene.hits.at(Point { x: 200.0, y: 300.0 }), None);
     }
@@ -499,7 +499,7 @@ mod tests {
             root: place(Align::Centre, Align::Centre, sheet),
         });
         let scene = compose(&clear, SCREEN);
-        let glass = Theme::DARK.surface.glass;
+        let glass = Theme::CADENCE_DARK.surface.glass;
         let drawn = quads(&scene, Layer::Overlay).into_iter();
         let sheet = drawn
             .map(|(quad, _)| quad)

@@ -1,12 +1,16 @@
 //! The colours the screen is drawn in.
 //!
 //! Every colour is a named token of a [`Theme`], and this module is the only place a
-//! colour is written. Surfaces follow the design system's five levels of elevation:
-//! the recessed well beneath and between the tiles, a tile's body, what is raised on
-//! it, a control, and what floats over everything. Structure stays neutral; colour is
-//! kept for musical meaning, what has focus, and health.
+//! colour is written or blended: a painter names a token, or asks the theme for what
+//! it derives, such as an item's fill. Surfaces follow the design system's five levels
+//! of elevation, each lighter than the one beneath it in every theme: the recessed
+//! well beneath and between the tiles, a tile's body, what is raised on it, a control,
+//! and what floats over everything. Structure stays neutral; colour is kept for
+//! musical meaning, what has focus, and health. Every ink reads at 4.5 to 1 or more
+//! on every surface and fill text is set on.
 
 use crate::display::Color;
+use cadence_view::frame::ThemeName;
 
 /// A colour from the six hexadecimal digits a palette writes.
 const fn hex(rgb: u32) -> Color {
@@ -45,6 +49,9 @@ pub struct Surfaces {
 pub struct Borders {
     pub hairline: Color,
     pub subtle: Color,
+    /// What nothing sounds in is hatched with: a silence, the time past the song's
+    /// end. Quiet enough that muted text reads over it.
+    pub hatch: Color,
     /// The rim of what has focus or is selected.
     pub focus: Color,
     /// A timeline's line at each bar.
@@ -90,18 +97,16 @@ pub struct Meters {
     pub track: Color,
 }
 
-/// How much of what is beneath a tinted shape covers, where the two polarities need
+/// How much of what is beneath a tinted shape covers, where the polarities need
 /// different amounts to read alike.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Alphas {
+struct Alphas {
     /// An item's body, tinted with its lane's colour.
-    pub clip: f32,
+    clip: f32,
     /// A selected item's body.
-    pub clip_selected: f32,
-    /// The lines a silence or the time past the song's end is hatched with.
-    pub hatch: f32,
+    clip_selected: f32,
     /// A scroll's thumb, in muted ink.
-    pub thumb: f32,
+    thumb: f32,
 }
 
 /// How much what glows blooms.
@@ -121,26 +126,27 @@ pub struct Theme {
     pub meter: Meters,
     /// The colours lanes are told apart by, taken in turn.
     pub lanes: [Color; 8],
-    pub alpha: Alphas,
+    alpha: Alphas,
     pub glow: Glows,
 }
 
 impl Theme {
     /// Slate and phosphor, for a dark room.
-    pub const DARK: Self = Self {
+    pub const CADENCE_DARK: Self = Self {
         surface: Surfaces {
             recessed: hex(0x090D16),
             canvas: hex(0x0C111B),
             header: hex(0x101723),
             card: hex(0x121925),
             control: hex(0x182131),
-            glass: hex(0x131C2B),
+            glass: hex(0x1C2638),
             scrim: tint(0x05080F, 0.40),
             selection: hex(0x1B2B3F),
         },
         border: Borders {
             hairline: hex(0x263244),
             subtle: hex(0x1A2434),
+            hatch: tint(0x324259, 0.45),
             focus: hex(0x68DBCD),
             bar: hex(0x324259),
             beat: hex(0x1D283A),
@@ -149,7 +155,7 @@ impl Theme {
         ink: Inks {
             primary: hex(0xE2EAF2),
             secondary: hex(0xA6B6C9),
-            muted: hex(0x6D7E94),
+            muted: hex(0x8392A4),
             inverted: hex(0x0B101A),
         },
         accent: Accents {
@@ -178,7 +184,6 @@ impl Theme {
         alpha: Alphas {
             clip: 0.18,
             clip_selected: 0.30,
-            hatch: 0.35,
             thumb: 0.55,
         },
         glow: Glows {
@@ -187,22 +192,84 @@ impl Theme {
         },
     };
 
+    /// Ink-blue surfaces and neon signal, for a darker room.
+    pub const MIDNIGHT_NEON: Self = Self {
+        surface: Surfaces {
+            recessed: hex(0x05060C),
+            canvas: hex(0x070810),
+            header: hex(0x0B0D1A),
+            card: hex(0x0E1020),
+            control: hex(0x12152C),
+            glass: hex(0x161A34),
+            scrim: tint(0x020308, 0.78),
+            selection: hex(0x1E1B3A),
+        },
+        border: Borders {
+            hairline: hex(0x2B2748),
+            subtle: hex(0x1B1A33),
+            hatch: tint(0x3B3363, 0.40),
+            focus: hex(0x3DF5E6),
+            bar: hex(0x3B3363),
+            beat: hex(0x222040),
+            step: hex(0x141428),
+        },
+        ink: Inks {
+            primary: hex(0xF0F4FF),
+            secondary: hex(0xB4B8DC),
+            muted: hex(0x7E84A9),
+            inverted: hex(0x070810),
+        },
+        accent: Accents {
+            focus: hex(0x3DF5E6),
+            playhead: hex(0x5CFFA0),
+            edit: hex(0xFFAE2B),
+            alert: hex(0xFF5577),
+            modulation: hex(0xFF5CE1),
+        },
+        meter: Meters {
+            floor: hex(0x5CFFA0),
+            top: hex(0xFFD154),
+            over: hex(0xFF5577),
+            track: hex(0x080914),
+        },
+        lanes: [
+            hex(0x3DF5E6),
+            hex(0xFF5CE1),
+            hex(0xFFD154),
+            hex(0x47A8FF),
+            hex(0x5CFFA0),
+            hex(0xFF5577),
+            hex(0xA47CFF),
+            hex(0xFF934F),
+        ],
+        alpha: Alphas {
+            clip: 0.18,
+            clip_selected: 0.30,
+            thumb: 0.55,
+        },
+        glow: Glows {
+            playhead: 0.85,
+            focus: 0.25,
+        },
+    };
+
     /// Daylight studio: slate type on pale surfaces.
-    pub const LIGHT: Self = Self {
+    pub const STUDIO_LIGHT: Self = Self {
         surface: Surfaces {
             recessed: hex(0xE1E5EC),
             canvas: hex(0xECEEF2),
-            header: hex(0xE5E9F0),
+            header: hex(0xF3F5F8),
             card: hex(0xF7F8FA),
             control: hex(0xFDFDFE),
-            glass: hex(0xFAFBFD),
+            glass: hex(0xFFFFFF),
             scrim: tint(0x161D29, 0.18),
             selection: hex(0xD2E6E9),
         },
         border: Borders {
             hairline: hex(0xBFC8D6),
             subtle: hex(0xD2D8E2),
-            focus: hex(0x0E8B7E),
+            hatch: tint(0xAAB5C7, 0.18),
+            focus: hex(0x0D8276),
             bar: hex(0xAAB5C7),
             beat: hex(0xC6CFD9),
             step: hex(0xD9DFE8),
@@ -210,11 +277,11 @@ impl Theme {
         ink: Inks {
             primary: hex(0x182230),
             secondary: hex(0x415064),
-            muted: hex(0x6C7B90),
+            muted: hex(0x5A6678),
             inverted: hex(0xFAFBFD),
         },
         accent: Accents {
-            focus: hex(0x0E8B7E),
+            focus: hex(0x0D8276),
             playhead: hex(0x1F8A4C),
             edit: hex(0xC96200),
             alert: hex(0xC9363D),
@@ -239,7 +306,6 @@ impl Theme {
         alpha: Alphas {
             clip: 0.22,
             clip_selected: 0.36,
-            hatch: 0.40,
             thumb: 0.50,
         },
         glow: Glows {
@@ -248,12 +314,12 @@ impl Theme {
         },
     };
 
-    /// The light theme or the dark one.
-    pub const fn of(light: bool) -> &'static Self {
-        if light {
-            &Self::LIGHT
-        } else {
-            &Self::DARK
+    /// The theme a frame names.
+    pub const fn named(name: ThemeName) -> &'static Self {
+        match name {
+            ThemeName::CadenceDark => &Self::CADENCE_DARK,
+            ThemeName::MidnightNeon => &Self::MIDNIGHT_NEON,
+            ThemeName::StudioLight => &Self::STUDIO_LIGHT,
         }
     }
 
@@ -262,55 +328,168 @@ impl Theme {
     pub const fn lane(&self, number: u64) -> Color {
         self.lanes[(number % self.lanes.len() as u64) as usize]
     }
+
+    /// An item's body on a lane counted `number` in turn: the lane's colour over what
+    /// lies beneath, stronger where the item is selected.
+    pub const fn clip(&self, number: u64, selected: bool) -> Color {
+        let share = if selected {
+            self.alpha.clip_selected
+        } else {
+            self.alpha.clip
+        };
+        faded(self.lane(number), share)
+    }
+
+    /// A scroll's thumb.
+    pub const fn thumb(&self) -> Color {
+        faded(self.ink.muted, self.alpha.thumb)
+    }
+}
+
+/// `color` covering `share` of what is beneath it.
+const fn faded(color: Color, share: f32) -> Color {
+    Color {
+        a: color.a * share,
+        ..color
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// How bright a colour looks, from nothing to one.
-    fn luma(color: Color) -> f32 {
-        0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
+    const THEMES: [Theme; 3] = [
+        Theme::CADENCE_DARK,
+        Theme::MIDNIGHT_NEON,
+        Theme::STUDIO_LIGHT,
+    ];
+
+    /// How much light a colour gives, as WCAG measures it.
+    fn luminance(color: Color) -> f32 {
+        let linear = |channel: f32| {
+            if channel <= 0.040_45 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    }
+
+    /// `top` laid over an opaque `under`.
+    fn over(top: Color, under: Color) -> Color {
+        let mix = |a: f32, b: f32| a * top.a + b * (1.0 - top.a);
+        Color {
+            r: mix(top.r, under.r),
+            g: mix(top.g, under.g),
+            b: mix(top.b, under.b),
+            a: 1.0,
+        }
+    }
+
+    /// The WCAG contrast ratio between two opaque colours.
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
     #[test]
-    fn a_tile_stands_above_the_well_and_below_its_header_in_both_polarities() {
-        for theme in [Theme::DARK, Theme::LIGHT] {
+    fn each_level_of_elevation_is_lighter_than_the_one_beneath_it_in_every_theme() {
+        for theme in THEMES {
             let surface = theme.surface;
-            let ramp = [
+            for raised in [surface.header, surface.card] {
+                let ramp = [
+                    surface.recessed,
+                    surface.canvas,
+                    raised,
+                    surface.control,
+                    surface.glass,
+                ];
+                let steps: Vec<f32> = ramp.iter().map(|&color| luminance(color)).collect();
+                let lighter = steps.windows(2).all(|pair| pair[0] < pair[1]);
+                assert!(lighter, "{steps:?}");
+            }
+        }
+    }
+
+    fn reads(text: Color, under: Color) {
+        let ratio = contrast(text, under);
+        assert!(ratio >= 4.5, "{text:?} on {under:?}: {ratio}");
+    }
+
+    #[test]
+    fn text_reads_at_four_and_a_half_to_one_or_more_on_everything_it_is_set_on() {
+        for theme in THEMES {
+            let (surface, ink) = (theme.surface, theme.ink);
+            // Any ink, on any surface, and on a hatched silence.
+            let surfaces = [
                 surface.recessed,
                 surface.canvas,
+                surface.header,
                 surface.card,
+                surface.control,
                 surface.glass,
+                surface.selection,
+                over(theme.border.hatch, surface.canvas),
             ];
-            let steps: Vec<f32> = ramp.iter().map(|&color| luma(color)).collect();
-            let lighter = steps.windows(2).all(|pair| pair[0] < pair[1]);
-            assert!(lighter, "{steps:?}");
+            for under in surfaces {
+                for text in [ink.primary, ink.secondary, ink.muted] {
+                    reads(text, under);
+                }
+            }
+            // An item's name, in primary ink, on its body at rest and selected.
+            for number in 0..theme.lanes.len() as u64 {
+                for selected in [false, true] {
+                    reads(
+                        ink.primary,
+                        over(theme.clip(number, selected), surface.canvas),
+                    );
+                }
+            }
+            // What is on, in inverted ink.
+            reads(ink.inverted, theme.accent.focus);
         }
     }
 
     #[test]
-    fn text_reads_against_a_tile_in_both_polarities() {
-        for theme in [Theme::DARK, Theme::LIGHT] {
-            let canvas = luma(theme.surface.canvas);
-            let contrast = |ink: Color| (luma(ink) - canvas).abs();
-            assert!(contrast(theme.ink.primary) > contrast(theme.ink.secondary));
-            assert!(contrast(theme.ink.secondary) > contrast(theme.ink.muted));
-            assert!(contrast(theme.ink.muted) > 0.2);
+    fn inks_fall_from_primary_to_muted_in_every_theme() {
+        for theme in THEMES {
+            let canvas = theme.surface.canvas;
+            let ink = theme.ink;
+            let ratios = [ink.primary, ink.secondary, ink.muted].map(|ink| contrast(ink, canvas));
+            assert!(ratios[0] > ratios[1] && ratios[1] > ratios[2], "{ratios:?}");
         }
     }
 
     #[test]
     fn lanes_take_the_palette_in_turn_and_go_round_it() {
-        let theme = Theme::DARK;
+        let theme = Theme::CADENCE_DARK;
         assert_eq!(theme.lane(1), theme.lanes[1]);
         assert_eq!(theme.lane(9), theme.lanes[1]);
         assert_eq!(theme.lane(u64::MAX), theme.lanes[7]);
     }
 
     #[test]
-    fn each_polarity_is_chosen_by_the_appearance() {
-        assert_eq!(Theme::of(false), &Theme::DARK);
-        assert_eq!(Theme::of(true), &Theme::LIGHT);
+    fn a_selected_item_is_tinted_more_strongly_than_one_at_rest_in_its_lanes_colour() {
+        for theme in THEMES {
+            let (rest, selected) = (theme.clip(3, false), theme.clip(3, true));
+            let hue = theme.lane(3);
+            assert_eq!((rest.r, rest.g, rest.b), (hue.r, hue.g, hue.b));
+            assert!(0.0 < rest.a && rest.a < selected.a && selected.a < 1.0);
+        }
+    }
+
+    #[test]
+    fn fading_keeps_what_a_colour_already_lets_through() {
+        let glass = tint(0x808080, 0.5);
+        assert_eq!(faded(glass, 0.5).a, 0.25);
+        assert_eq!(faded(glass, 1.0), glass);
+    }
+
+    #[test]
+    fn each_theme_is_chosen_by_its_name() {
+        assert_eq!(Theme::named(ThemeName::CadenceDark), &Theme::CADENCE_DARK);
+        assert_eq!(Theme::named(ThemeName::MidnightNeon), &Theme::MIDNIGHT_NEON);
+        assert_eq!(Theme::named(ThemeName::StudioLight), &Theme::STUDIO_LIGHT);
     }
 }

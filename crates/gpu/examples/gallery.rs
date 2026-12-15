@@ -8,7 +8,7 @@ use cadence_scene::display::{
     Bloom, Border, Color, Corners, DisplayList, Fill, Hatch, Layer, Point, Quad, Rect, Stroke,
     Text, Under,
 };
-use cadence_scene::metrics::{Length, Metrics};
+use cadence_scene::metrics::{Length, Metrics, UiScale};
 use cadence_scene::text::{Face, Family};
 use cadence_scene::{Image, Viewport};
 use std::error::Error;
@@ -60,7 +60,7 @@ fn label(display: &mut DisplayList, words: &str, x: f32, y: f32) {
 /// The bloom the scene's table gives at an interface scale of one.
 fn bloom(family: Family) -> Bloom {
     Bloom {
-        reach: Metrics::new(1.0, family).length(Length::Bloom),
+        reach: Metrics::new(UiScale::ONE, family).length(Length::Bloom),
     }
 }
 

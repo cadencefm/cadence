@@ -9,7 +9,7 @@ use cadence_scene::{compose, Scene, Viewport};
 use cadence_session::Session;
 use cadence_sound::filter_grooves::GrooveBank;
 use cadence_testkit::{arranged, Nowhere};
-use cadence_view::frame::Appearance;
+use cadence_view::frame::{Appearance, ThemeName, UiScale};
 use cadence_view::hit::{Rect, ScoreHit, Target, TimeAxis};
 use cadence_view::input::Point;
 use cadence_view::layout::{Extent, Space};
@@ -21,6 +21,10 @@ const SCREEN: Viewport = Viewport {
     height: 900.0,
 };
 
+fn scale(figure: f32) -> UiScale {
+    UiScale::new(figure).expect("a scale from 0.85 to 1.5")
+}
+
 /// The testkit's song of four bars in three lanes, in a workspace of one Score tile.
 fn drawn(ui_scale: f32) -> Scene {
     let (near, _far) = link::open();
@@ -28,8 +32,8 @@ fn drawn(ui_scale: f32) -> Scene {
     let mut workspace = Workspace::new(&session);
     workspace.lay_out(&[LensKind::Score]);
     workspace.appear(Appearance {
-        ui_scale,
-        light: false,
+        ui_scale: scale(ui_scale),
+        theme: ThemeName::CadenceDark,
     });
     compose(&workspace.frame(&session), SCREEN)
 }
@@ -69,7 +73,7 @@ fn inside(inner: Rect, outer: Rect) -> bool {
 fn an_item_is_drawn_where_its_steps_lie_inside_its_lane_and_a_click_on_it_touches_it() {
     for ui_scale in [1.0, 1.5] {
         let scene = drawn(ui_scale);
-        let metrics = Metrics::new(ui_scale, Family::default());
+        let metrics = Metrics::new(scale(ui_scale), Family::default());
         let (lane, axis) = bass(&scene);
         let inset = metrics.length(Space::Xs);
         let line = Rect {
@@ -85,10 +89,7 @@ fn an_item_is_drawn_where_its_steps_lie_inside_its_lane_and_a_click_on_it_touche
             .into_iter()
             .find(|(quad, _)| quad.rect == line);
         let (body, clip) = body.expect("the second line is drawn where its steps lie");
-        assert_eq!(
-            body.fill,
-            Fill::Solid(Theme::DARK.lane(1).faded(Theme::DARK.alpha.clip))
-        );
+        assert_eq!(body.fill, Fill::Solid(Theme::CADENCE_DARK.clip(1, false)));
         assert!(
             inside(clip, lane) && inside(lane, clip),
             "{clip:?} {lane:?}"
@@ -109,12 +110,12 @@ fn an_item_is_drawn_where_its_steps_lie_inside_its_lane_and_a_click_on_it_touche
 #[test]
 fn a_lanes_stripe_spans_its_items_height_and_its_name_starts_past_it_by_the_tables_gap() {
     let scene = drawn(1.0);
-    let metrics = Metrics::new(1.0, Family::default());
+    let metrics = Metrics::new(scale(1.0), Family::default());
     let (lane, _) = bass(&scene);
     let inset = metrics.length(Space::Xs);
     let stripe = quads(&scene).into_iter().find(|(quad, _)| {
         let rect = quad.rect;
-        quad.fill == Fill::Solid(Theme::DARK.lane(1))
+        quad.fill == Fill::Solid(Theme::CADENCE_DARK.lane(1))
             && rect.y == lane.y + inset
             && rect.h == lane.h - 2.0 * inset
     });
@@ -138,7 +139,7 @@ fn a_lanes_stripe_spans_its_items_height_and_its_name_starts_past_it_by_the_tabl
 fn the_header_and_footer_keep_the_tables_heights_and_the_tiles_lie_between() {
     for ui_scale in [1.0, 1.5] {
         let scene = drawn(ui_scale);
-        let metrics = Metrics::new(ui_scale, Family::default());
+        let metrics = Metrics::new(scale(ui_scale), Family::default());
         let header = 2.0 * metrics.length(Extent::HeaderRow);
         let footer = metrics.length(Extent::FooterRow);
         let gap = metrics.length(Space::Tile);
@@ -156,7 +157,7 @@ fn the_header_and_footer_keep_the_tables_heights_and_the_tiles_lie_between() {
         assert_eq!(frame.rect, tile, "at {ui_scale}");
         assert_eq!(
             frame.border.map(|border| border.color),
-            Some(Theme::DARK.border.focus)
+            Some(Theme::CADENCE_DARK.border.focus)
         );
     }
 }
@@ -172,7 +173,7 @@ fn the_play_button_in_the_header_can_be_pressed() {
             Target::Chrome(cadence_view::hit::ChromeHit::Play) => Some(entry.shape),
             _ => None,
         });
-    let metrics = Metrics::new(1.0, Family::default());
+    let metrics = Metrics::new(scale(1.0), Family::default());
     let play = play.expect("a play button");
     assert!(play.y >= metrics.length(Extent::HeaderRow));
     assert!(play.y + play.h <= 2.0 * metrics.length(Extent::HeaderRow));

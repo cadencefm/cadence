@@ -212,7 +212,7 @@ fn ground(pen: &mut Pen<'_>, time: &Time, rect: Rect) {
     if let Some(past) = past_end(time, &axis, rect) {
         let hatch = Quad {
             hatch: Some(hatch(pen)),
-            ..Quad::solid(past, theme.border.subtle.faded(theme.alpha.hatch))
+            ..Quad::solid(past, theme.border.hatch)
         };
         pen.draw(Quad::solid(past, theme.surface.recessed));
         pen.draw(hatch);
@@ -282,18 +282,13 @@ fn clip(pen: &mut Pen<'_>, item: &ItemView, lane: &LaneView, axis: &TimeAxis, re
             corners: Corners::all(radius),
             border: Some(border),
             hatch: Some(hatch(pen)),
-            ..Quad::solid(body, theme.ink.muted.faded(theme.alpha.hatch))
+            ..Quad::solid(body, theme.border.hatch)
         });
     } else {
-        let share = if item.selected {
-            theme.alpha.clip_selected
-        } else {
-            theme.alpha.clip
-        };
         pen.draw(Quad {
             corners: Corners::all(radius),
             border: Some(border),
-            ..Quad::solid(body, hue.faded(share))
+            ..Quad::solid(body, theme.clip(lane.hue.0, item.selected))
         });
         let accent = pen.length(Stroke::Accent);
         let bar = Rect {
@@ -425,7 +420,6 @@ mod tests {
     #[test]
     fn an_item_is_drawn_from_its_first_step_to_its_last_inset_in_its_lane_and_clipped_to_it() {
         let scene = compose(&frame(score(), 1.0), SCREEN);
-        let hue = Theme::DARK.lane(1);
         let lane = Rect {
             x: 0.0,
             y: 22.0,
@@ -453,7 +447,7 @@ mod tests {
         );
         let tinted = quads(&scene, Layer::Base).into_iter().find(|(quad, _)| {
             quad.rect == body(0.0, 200.0)
-                && quad.fill == Fill::Solid(hue.faded(Theme::DARK.alpha.clip))
+                && quad.fill == Fill::Solid(Theme::CADENCE_DARK.clip(1, false))
         });
         assert!(tinted.is_some());
     }
@@ -472,7 +466,7 @@ mod tests {
             .and_then(|(quad, _)| quad.border)
             .map(|border| border.color);
         assert_eq!(silence, Some(true));
-        assert_eq!(selected, Some(Theme::DARK.border.focus));
+        assert_eq!(selected, Some(Theme::CADENCE_DARK.border.focus));
     }
 
     #[test]

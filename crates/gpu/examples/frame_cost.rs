@@ -7,7 +7,7 @@ use cadence_gpu::{Renderer, Scale};
 use cadence_scene::display::{
     Bloom, Border, Color, Corners, DisplayList, Fill, Hatch, Layer, Point, Quad, Rect, Stroke, Text,
 };
-use cadence_scene::metrics::{Length, Metrics};
+use cadence_scene::metrics::{Length, Metrics, UiScale};
 use cadence_scene::text::{Face, Family};
 use cadence_scene::Viewport;
 use std::error::Error;
@@ -27,7 +27,7 @@ const FRAMES: u32 = 30;
 /// The bloom the scene's table gives at an interface scale of one.
 fn bloom() -> Bloom {
     Bloom {
-        reach: Metrics::new(1.0, Family::IntelOne).length(Length::Bloom),
+        reach: Metrics::new(UiScale::ONE, Family::IntelOne).length(Length::Bloom),
     }
 }
 
