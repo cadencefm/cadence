@@ -176,7 +176,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `crates/model/src/address.rs:125-128`, `crates/model/src/material/transform.rs:381-418`: A fold's window is checked when set and not when pinned or driven, and `crates/eval/src/notes.rs:435` has a second rule. Better: One check on every way in.
 - `crates/model/src/project.rs:622-634`: A node with no name that nothing reads is dropped before the graph is checked, so adding one that is invalid succeeds and changes nothing. Better: Check, then drop, or refuse it.
 - `crates/model/src/project.rs:672-675`: Removing a node forgets a stand-in keyed by it at once, where every other reference is refused when the draft finishes, so removing and adding a node in one change loses the stand-in. Better: One rule for every reference.
-- `crates/model/src/material/node.rs:150-152`, `:523-534`: A Euclidean rhythm's rotation is unchecked when made and clamped on resize. Better: Checked when made.
 - `cadence-model::store` (`SongStore::open`): The groove bank's fingerprint is never compared with what the song names. Better: Compared, and a difference said.
 - `crates/model/src/project.rs:690-694`: Removing a lane widens a modulator that listened to it into one that hears any note, without saying so. Better: Let go as a driver is, and said.
 - `cadence-model`: Lifting a pin that is not there succeeds where unbinding or unlaunching what is not there is refused. Better: One answer.

@@ -37,7 +37,8 @@ pub enum Body {
         min: f32,
         max: f32,
     },
-    /// `pulses` hits spread as evenly as they go over `steps` steps, turned by `rotation`.
+    /// `pulses` hits spread as evenly as they go over `steps` steps, turned by `rotation`
+    /// steps, less than a whole turn either way.
     Euclidean {
         pulses: u16,
         steps: u16,
@@ -75,6 +76,8 @@ pub enum Malformed {
     SeedRange,
     /// More pulses than steps.
     Pulses,
+    /// A rhythm turned a whole turn or more.
+    Rotation,
     /// A transform with a setting that is not allowed.
     Setting(Unfit),
     /// A transform given a number of side inputs it does not take.
@@ -144,9 +147,16 @@ impl Body {
                 }
                 (min > max).then_some(Malformed::SeedRange)
             }),
-            Self::Euclidean { pulses, steps, .. } => {
-                length(u32::from(*steps)).or_else(|| (pulses > steps).then_some(Malformed::Pulses))
-            }
+            Self::Euclidean {
+                pulses,
+                steps,
+                rotation,
+            } => length(u32::from(*steps)).or_else(|| {
+                if pulses > steps {
+                    return Some(Malformed::Pulses);
+                }
+                (rotation.unsigned_abs() >= *steps).then_some(Malformed::Rotation)
+            }),
             Self::Apply {
                 transform,
                 bypassed,
@@ -521,14 +531,14 @@ impl Node {
             Body::Euclidean {
                 pulses, rotation, ..
             } => {
-                // No longer than `MAX_LITERAL_STEPS`, so its length is a `u16` and one
-                // less is an `i16`.
+                // No longer than `MAX_LITERAL_STEPS`, so its length is a `u16` and an
+                // `i32`. It turns as far round the new length as it did round the old.
                 let steps = length as u16;
-                let furthest = (steps - 1) as i16;
+                let turned = i32::from(*rotation) % i32::from(steps);
                 Body::Euclidean {
                     pulses: (*pulses).min(steps),
                     steps,
-                    rotation: (*rotation).clamp(-furthest, furthest),
+                    rotation: turned as i16,
                 }
             }
             Body::Apply { .. } | Body::Variation { .. } => return Err(Refused::NotThat),
@@ -648,6 +658,17 @@ mod tests {
         assert_eq!(euclid(3, 8).malformed(), None);
         assert_eq!(euclid(9, 8).malformed(), Some(Malformed::Pulses));
         assert_eq!(euclid(0, 0).malformed(), Some(Malformed::Length { most }));
+        // A rhythm turns less than a whole turn either way.
+        let turned = |rotation| Body::Euclidean {
+            pulses: 3,
+            steps: 8,
+            rotation,
+        };
+        assert_eq!(turned(7).malformed(), None);
+        assert_eq!(turned(-7).malformed(), None);
+        assert_eq!(turned(8).malformed(), Some(Malformed::Rotation));
+        assert_eq!(turned(-8).malformed(), Some(Malformed::Rotation));
+        assert_eq!(turned(i16::MIN).malformed(), Some(Malformed::Rotation));
     }
 
     #[test]
@@ -889,8 +910,8 @@ mod tests {
             Err(Refused::Malformed(longest))
         );
 
-        // A generated rhythm keeps the pulses that fit, and turns no further than it
-        // is long.
+        // A generated rhythm keeps the pulses that fit, and turns as far round its new
+        // length as round its old.
         let euclid = |pulses, steps, rotation| Body::Euclidean {
             pulses,
             steps,
@@ -899,6 +920,11 @@ mod tests {
         let mut turned = made(euclid(5, 8, -7));
         assert_eq!(turned.resize(4), Ok(()));
         assert_eq!(turned.body(), &euclid(4, 4, -3));
+        let mut turned = made(euclid(3, 8, 6));
+        assert_eq!(turned.resize(4), Ok(()));
+        assert_eq!(turned.body(), &euclid(3, 4, 2));
+        assert_eq!(turned.resize(4), Ok(()));
+        assert_eq!(turned.body(), &euclid(3, 4, 2));
         assert_eq!(turned.resize(1), Ok(()));
         assert_eq!(turned.body(), &euclid(1, 1, 0));
         assert_eq!(turned.resize(16), Ok(()));
