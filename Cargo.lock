@@ -150,6 +150,7 @@ dependencies = [
  "cadence-music",
  "cadence-notation",
  "cadence-sound",
+ "cadence-testkit",
  "serde",
  "serde_json",
 ]
@@ -245,10 +246,7 @@ dependencies = [
  "cadence-audio-codec",
  "cadence-dsp",
  "cadence-formats",
- "cadence-id",
  "cadence-model",
- "cadence-music",
- "cadence-notation",
  "cadence-sound",
  "cadence-testkit",
  "libc",

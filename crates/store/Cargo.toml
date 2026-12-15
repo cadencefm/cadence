@@ -17,9 +17,6 @@ cadence-sound.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-cadence-id.workspace = true
-cadence-music.workspace = true
-cadence-notation.workspace = true
 cadence-testkit.workspace = true
 tempfile.workspace = true
 
