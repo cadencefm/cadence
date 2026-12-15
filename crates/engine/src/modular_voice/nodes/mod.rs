@@ -27,6 +27,7 @@ pub(super) use vco::VcoNode;
 
 pub(super) use sampler::Source;
 
+use cadence_dsp::env::HoldDecayEnv;
 use cadence_dsp::finite::sanitize_clamp;
 use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::pitch::{midi_to_hz, semitones_to_ratio};
@@ -191,10 +192,10 @@ pub(super) trait VoiceModule {
     fn on_note_off(&mut self, _has_lifetime_envs: bool) {}
 
     #[inline]
-    fn on_force_release(&mut self, _sample_rate: f64, _rel_coeff: f64) {}
+    fn on_force_release(&mut self, _sample_rate: f64, _fall: HoldDecayEnv) {}
 
     #[inline]
-    fn on_choke(&mut self, _sample_rate: f64, _choke_coeff: f64) {}
+    fn on_choke(&mut self, _sample_rate: f64, _fall: HoldDecayEnv) {}
 
     #[inline]
     fn is_tail_quiet(&self, _resonator_banks: &[ModalResonator]) -> bool {
@@ -360,13 +361,13 @@ impl ModuleNode {
     }
 
     #[inline]
-    pub(super) fn on_force_release(&mut self, sample_rate: f64, rel_coeff: f64) {
-        dispatch_module_node!(self, |n| n.on_force_release(sample_rate, rel_coeff))
+    pub(super) fn on_force_release(&mut self, sample_rate: f64, fall: HoldDecayEnv) {
+        dispatch_module_node!(self, |n| n.on_force_release(sample_rate, fall))
     }
 
     #[inline]
-    pub(super) fn on_choke(&mut self, sample_rate: f64, choke_coeff: f64) {
-        dispatch_module_node!(self, |n| n.on_choke(sample_rate, choke_coeff))
+    pub(super) fn on_choke(&mut self, sample_rate: f64, fall: HoldDecayEnv) {
+        dispatch_module_node!(self, |n| n.on_choke(sample_rate, fall))
     }
 
     #[inline]

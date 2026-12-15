@@ -4,6 +4,7 @@
 //! Once a voice is made nothing here allocates, locks or panics. All the signal math
 //! is `cadence_dsp`'s.
 
+mod closing;
 #[cfg(test)]
 pub(crate) mod fixture;
 mod nodes;
@@ -11,15 +12,14 @@ mod struck;
 
 pub use struck::Struck;
 
-use cadence_dsp::fade::{CHOKE_MS, FAST_RELEASE_MS, TAIL_SILENCE_FLOOR};
+use cadence_dsp::env::HoldDecayEnv;
+use cadence_dsp::fade::{CHOKE_MS, FAST_RELEASE_MS};
 use cadence_dsp::finite::{flush_denormal, sanitize_sample};
 use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::osc::fm_depth_from_amount;
 use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
 use cadence_dsp::resonator::ModalResonator;
-use cadence_dsp::smooth::{
-    decay_coeff_60db_ms, glide_coeff_ms, one_pole_coeff_ms, smooth_step, GLIDE_MS,
-};
+use cadence_dsp::smooth::{glide_coeff_ms, one_pole_coeff_ms, smooth_step, GLIDE_MS};
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{CableId, ModuleId, RackId, ZoneId};
 use cadence_notation::note::MidiNote;
@@ -31,6 +31,7 @@ use cadence_sound::instrument::{
     VoiceSettings, Zone, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE, MAX_RESONATORS_PER_ZONE,
 };
 use cadence_sound::sample::{ModuleSampleKey, SampleData};
+use closing::Closing;
 use nodes::{ModuleNode, NodeInputs, ProcessCtx, Source, TriggerCtx, TriggerState};
 
 const VOICE_CONTROL_RATE_HZ: f64 = 3_000.0;
@@ -167,10 +168,8 @@ pub struct ModularVoice {
     control_counter: u32,
     control_mask: u32,
 
-    // The gate a zone with no envelope that decides its length is closed by.
-    fallback_env: f64,
-    fallback_releasing: bool,
-    fallback_release_coeff: f64,
+    /// The gate a zone with no envelope that decides its length is closed by.
+    gate: Closing,
     sampler_only: bool,
     sampler_only_one_shot: bool,
     any_sampler_has_trig_in: bool,
@@ -289,9 +288,7 @@ impl ModularVoice {
             smoothing: one_pole_coeff_ms(GLIDE_MS, sr),
             control_counter: 0,
             control_mask: control_stride_mask(sr, VOICE_CONTROL_RATE_HZ),
-            fallback_env: 0.0,
-            fallback_releasing: false,
-            fallback_release_coeff: decay_coeff_60db_ms(FAST_RELEASE_MS, sr),
+            gate: Closing::OPEN,
             sampler_only: false,
             sampler_only_one_shot: false,
             any_sampler_has_trig_in: false,
@@ -369,7 +366,7 @@ impl ModularVoice {
                     _ => true,
                 });
         }
-        self.fallback_releasing
+        self.gate.is_closing()
     }
 
     #[inline]
@@ -396,7 +393,7 @@ impl ModularVoice {
             }
             return (max_s * self.velocity) as f32;
         }
-        (self.fallback_env * self.velocity) as f32
+        (self.gate.level() * self.velocity) as f32
     }
 
     /// The pitch the voice is at, as a fractional key, glide included.
@@ -588,9 +585,7 @@ impl ModularVoice {
         self.age = 0;
         self.gate_frames = start.gate_frames;
         self.control_counter = 0;
-        self.fallback_env = 1.0;
-        self.fallback_releasing = false;
-        self.fallback_release_coeff = decay_coeff_60db_ms(FAST_RELEASE_MS, sr);
+        self.gate = Closing::OPEN;
 
         let clock = if start.clock_seconds.is_finite() {
             start.clock_seconds.max(0.0)
@@ -743,8 +738,8 @@ impl ModularVoice {
             return;
         }
         self.released = true;
-        if !has_lifetime_envs {
-            self.fallback_releasing = true;
+        if !has_lifetime_envs && !self.gate.is_closing() {
+            self.gate.close(self.fall(FAST_RELEASE_MS));
         }
         for node in self.running_mut() {
             node.on_note_off(has_lifetime_envs);
@@ -758,12 +753,11 @@ impl ModularVoice {
             return;
         }
         self.released = true;
-        self.fallback_releasing = true;
+        let fall = self.fall(FAST_RELEASE_MS);
+        self.gate.close(fall);
         let sr = self.sample_rate;
-        let rel_coeff = decay_coeff_60db_ms(FAST_RELEASE_MS, sr);
-        self.fallback_release_coeff = rel_coeff;
         for node in self.running_mut() {
-            node.on_force_release(sr, rel_coeff);
+            node.on_force_release(sr, fall);
         }
     }
 
@@ -773,14 +767,19 @@ impl ModularVoice {
         if !self.active {
             return;
         }
-        let sr = self.sample_rate;
-        let choke_coeff = decay_coeff_60db_ms(CHOKE_MS, sr);
         self.released = true;
-        self.fallback_releasing = true;
-        self.fallback_release_coeff = choke_coeff;
+        let fall = self.fall(CHOKE_MS);
+        self.gate.close(fall);
+        let sr = self.sample_rate;
         for node in self.running_mut() {
-            node.on_choke(sr, choke_coeff);
+            node.on_choke(sr, fall);
         }
+    }
+
+    /// A fall of 60 dB in `ms` at the voice's rate, from all the way open.
+    #[inline]
+    fn fall(&self, ms: f64) -> HoldDecayEnv {
+        HoldDecayEnv::new(self.sample_rate, 0.0, ms as f32)
     }
 
     #[inline]
@@ -860,12 +859,8 @@ impl ModularVoice {
             self.note_pitch = self.target_note_pitch;
         }
 
-        if self.fallback_releasing {
-            self.fallback_env *= self.fallback_release_coeff;
-            if self.fallback_env < TAIL_SILENCE_FLOOR {
-                self.fallback_env = 0.0;
-            }
-        }
+        // The gate closes from the frame after it is let go.
+        self.gate.next();
 
         let control_tick = self.control_counter == 0;
         if control_tick {
@@ -882,7 +877,7 @@ impl ModularVoice {
             return [0.0; 2];
         }
         let use_fallback_gate = (graph.lifetime_envs().is_empty() && !self.sampler_only)
-            || (self.fallback_releasing && !self.all_env_gates_closed());
+            || (self.gate.is_closing() && !self.all_env_gates_closed());
         let mut pctx = ProcessCtx {
             sample_rate: self.sample_rate,
             bpm: self.bpm,
@@ -892,7 +887,7 @@ impl ModularVoice {
             zone_pan: self.zone_pan,
             control_tick,
             use_fallback_gate,
-            fallback_env: self.fallback_env,
+            fallback_env: self.gate.level(),
             bank: samples.bank,
             preview: samples.preview,
             resonator_banks: &mut self.resonator_banks,
@@ -1054,9 +1049,8 @@ impl ModularVoice {
             }
         });
 
-        let forced_fallback_closed = self.fallback_releasing
-            && !self.all_env_gates_closed()
-            && self.fallback_env < TAIL_SILENCE_FLOOR;
+        let forced_fallback_closed =
+            self.gate.is_closing() && !self.all_env_gates_closed() && self.gate.is_shut();
 
         let sources_done = if forced_fallback_closed {
             true
@@ -1065,12 +1059,12 @@ impl ModularVoice {
             envs_done || (auto_finish_on_samplers && samplers_done)
         } else if self.sampler_only {
             if self.any_sampler_has_trig_in {
-                samplers_done && self.released && self.fallback_env < TAIL_SILENCE_FLOOR
+                samplers_done && self.released && self.gate.is_shut()
             } else {
                 samplers_done
             }
         } else {
-            self.fallback_releasing && self.fallback_env < TAIL_SILENCE_FLOOR
+            self.gate.is_closing() && self.gate.is_shut()
         };
 
         if sources_done && self.tails_quiet(envs_done) {
@@ -1088,9 +1082,7 @@ impl ModularVoice {
             node.is_none_or(|node| node.is_tail_quiet(&self.resonator_banks))
         };
         if (graph.lifetime_envs().is_empty() && !self.sampler_only)
-            || (self.fallback_releasing
-                && !self.all_env_gates_closed()
-                && self.fallback_env < TAIL_SILENCE_FLOOR)
+            || (self.gate.is_closing() && !self.all_env_gates_closed() && self.gate.is_shut())
         {
             return quiet(graph.out_slot().min(graph.ops().len().saturating_sub(1)));
         }

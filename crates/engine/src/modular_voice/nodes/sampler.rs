@@ -1,10 +1,12 @@
 //! Modular stereo sample-player voice node backed by [`SamplerParams`] and [`SamplerCursor`].
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule, TRIG_THRESHOLD};
-use cadence_dsp::fade::{FAST_RELEASE_MS, TAIL_SILENCE_FLOOR};
+use crate::modular_voice::closing::Closing;
+use cadence_dsp::env::HoldDecayEnv;
+use cadence_dsp::fade::FAST_RELEASE_MS;
 use cadence_dsp::pitch::semitones_to_ratio;
 use cadence_dsp::sampler_voice::SamplerCursor;
-use cadence_dsp::smooth::{decay_coeff_60db_ms, smooth_step};
+use cadence_dsp::smooth::smooth_step;
 use cadence_sound::instrument::{FrameControls, SamplerParams};
 use cadence_sound::sample::{ModuleSampleKey, SampleData};
 
@@ -41,10 +43,12 @@ pub(in crate::modular_voice) struct SamplerNode {
     current: SamplerParams,
     target: SamplerParams,
     cursor: SamplerCursor,
-    releasing: bool,
+    /// Its own release, which a zone with no envelope that decides its length ends
+    /// it with once the note is let go, and which ends it when it is cut off.
+    release: Closing,
+    /// The fall its release takes once the note is let go.
+    let_go: HoldDecayEnv,
     stopped: bool,
-    release_gain: f64,
-    release_coeff: f64,
     coarse_smooth: f64,
     prev_trig: f64,
     has_trig_in: bool,
@@ -60,10 +64,9 @@ impl SamplerNode {
             current: params,
             target: params,
             cursor: SamplerCursor::new(params.sample_start, false),
-            releasing: false,
+            release: Closing::OPEN,
+            let_go: HoldDecayEnv::new(sample_rate, 0.0, FAST_RELEASE_MS as f32),
             stopped: false,
-            release_gain: 1.0,
-            release_coeff: decay_coeff_60db_ms(FAST_RELEASE_MS, sample_rate),
             coarse_smooth: f64::from(params.coarse_semitones),
             prev_trig: 0.0,
             has_trig_in: false,
@@ -109,14 +112,14 @@ impl SamplerNode {
 
     #[inline]
     pub(in crate::modular_voice) fn is_releasing(&self) -> bool {
-        !self.cursor.is_playing() || self.releasing
+        !self.cursor.is_playing() || self.release.is_closing()
     }
 
     /// How loud its release has left it: nothing once it has stopped.
     #[inline]
     pub(in crate::modular_voice) fn level(&self) -> f64 {
         if self.cursor.is_playing() {
-            self.release_gain
+            self.release.level()
         } else {
             0.0
         }
@@ -135,7 +138,8 @@ impl VoiceModule for SamplerNode {
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         self.stopped = false;
         let smp = self.target;
-        self.release_coeff = decay_coeff_60db_ms(FAST_RELEASE_MS, ctx.sample_rate);
+        self.let_go = HoldDecayEnv::new(ctx.sample_rate, 0.0, FAST_RELEASE_MS as f32);
+        self.release = Closing::OPEN;
         if ctx.carrying_on {
             self.current.root_midi = smp.root_midi;
             self.current.sample_start = smp.sample_start;
@@ -146,13 +150,9 @@ impl VoiceModule for SamplerNode {
             self.current.loop_xfade_ms = smp.loop_xfade_ms;
             self.current.one_shot = smp.one_shot;
             self.has_trig_in = ctx.has_trig_in;
-            self.releasing = false;
-            self.release_gain = 1.0;
         } else {
             self.current = smp;
             self.cursor = SamplerCursor::new(smp.sample_start, !ctx.has_trig_in);
-            self.releasing = false;
-            self.release_gain = 1.0;
             self.coarse_smooth = f64::from(smp.coarse_semitones);
             self.prev_trig = 0.0;
             self.has_trig_in = ctx.has_trig_in;
@@ -180,8 +180,7 @@ impl VoiceModule for SamplerNode {
         if self.has_trig_in && !self.stopped {
             if self.prev_trig < TRIG_THRESHOLD && inputs.trig_in >= TRIG_THRESHOLD {
                 self.cursor.retrigger(smp.sample_start);
-                self.releasing = false;
-                self.release_gain = 1.0;
+                self.release = Closing::OPEN;
             }
             self.prev_trig = inputs.trig_in;
         }
@@ -220,37 +219,30 @@ impl VoiceModule for SamplerNode {
         }
         let step_ratio = self.last_step_ratio;
         let raw = self.cursor.step(sample, smp.region(), step_ratio, sr);
-        let mut gain = f64::from(smp.level);
-        if self.releasing {
-            gain *= self.release_gain;
-            self.release_gain *= self.release_coeff;
-            if self.release_gain < TAIL_SILENCE_FLOOR {
-                self.release_gain = 0.0;
-                self.cursor.stop();
-            }
+        let gain = f64::from(smp.level) * self.release.next();
+        if self.release.is_shut() {
+            self.cursor.stop();
         }
         [raw[0] * gain, raw[1] * gain]
     }
 
     #[inline]
     fn on_note_off(&mut self, has_lifetime_envs: bool) {
-        if !has_lifetime_envs && !self.current.plays_once() {
-            self.releasing = true;
+        if !has_lifetime_envs && !self.current.plays_once() && !self.release.is_closing() {
+            self.release.close(self.let_go);
         }
     }
 
     #[inline]
-    fn on_force_release(&mut self, _sample_rate: f64, rel_coeff: f64) {
+    fn on_force_release(&mut self, _sample_rate: f64, fall: HoldDecayEnv) {
         self.stopped = true;
-        self.releasing = true;
-        self.release_coeff = rel_coeff;
+        self.release.close(fall);
     }
 
     #[inline]
-    fn on_choke(&mut self, _sample_rate: f64, choke_coeff: f64) {
+    fn on_choke(&mut self, _sample_rate: f64, fall: HoldDecayEnv) {
         self.stopped = true;
-        self.releasing = true;
-        self.release_coeff = choke_coeff;
+        self.release.close(fall);
     }
 }
 

@@ -1,7 +1,7 @@
 //! ADSR / Hold-Decay modular envelope voice node with pre-delay, multi-burst, and external TrigIn.
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule, TRIG_THRESHOLD};
-use cadence_dsp::env::{ModularEnv, TriggerMode};
+use cadence_dsp::env::{HoldDecayEnv, ModularEnv, TriggerMode};
 use cadence_dsp::filter::{acid_filter_decay_ms, FilterMode};
 use cadence_dsp::smooth::smooth_step;
 use cadence_sound::instrument::EnvModule;
@@ -144,7 +144,7 @@ impl VoiceModule for EnvNode {
     }
 
     #[inline]
-    fn on_force_release(&mut self, sample_rate: f64, _rel_coeff: f64) {
+    fn on_force_release(&mut self, sample_rate: f64, _fall: HoldDecayEnv) {
         self.stopped = true;
         if self.current.trigger_mode == TriggerMode::OneShot {
             self.env.choke(sample_rate);
@@ -154,7 +154,7 @@ impl VoiceModule for EnvNode {
     }
 
     #[inline]
-    fn on_choke(&mut self, sample_rate: f64, _choke_coeff: f64) {
+    fn on_choke(&mut self, sample_rate: f64, _fall: HoldDecayEnv) {
         self.stopped = true;
         self.env.choke(sample_rate);
     }
