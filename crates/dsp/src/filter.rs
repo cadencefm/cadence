@@ -2953,6 +2953,25 @@ mod tests {
         for n in 0..2_000 {
             assert_eq!(cleared.process([0.0; 2]), [0.0; 2], "frame {n}");
         }
+
+        // Settling mid-end-stop crossfade snaps out of the path at once so the very next
+        // frame passes dry untouched.
+        let mut opening = FilterStage::new(SR, FilterMode::LowPass, 10_000.0, 0.0, ends());
+        opening.tune(
+            Asked {
+                cutoff_hz: 20_000.0,
+                resonance: 0.0,
+                moved: false,
+            },
+            |_| Tuning {
+                octaves: 0.0,
+                resonance: 0.0,
+            },
+        );
+        assert!(!opening.is_out_of_path());
+        opening.settle();
+        assert!(opening.is_out_of_path());
+        assert_eq!(opening.process([0.75, -0.5]), [0.75, -0.5]);
     }
 
     #[test]
@@ -2971,6 +2990,39 @@ mod tests {
             assert!(
                 (a.1 - b.1).abs() < 1e-9,
                 "frame {n}: {} against {}",
+                a.1,
+                b.1
+            );
+        }
+
+        // An end-stop crossfade also advances through silence identically to processing
+        // zero frames.
+        let mut played_end = FilterStage::new(SR, FilterMode::LowPass, 10_000.0, 0.0, ends());
+        let mut slept_end = played_end;
+        let top = Asked {
+            cutoff_hz: 20_000.0,
+            resonance: 0.0,
+            moved: false,
+        };
+        for stage in [&mut played_end, &mut slept_end] {
+            stage.tune(top, |_| Tuning {
+                octaves: 0.0,
+                resonance: 0.0,
+            });
+        }
+        for _ in 0..100 {
+            played_end.process([0.0; 2]);
+        }
+        slept_end.advance_silent(100);
+        let woken_hi = |stage: &mut FilterStage| tone(stage, 15_000.0, 400);
+        for (n, (a, b)) in woken_hi(&mut played_end)
+            .iter()
+            .zip(woken_hi(&mut slept_end))
+            .enumerate()
+        {
+            assert!(
+                (a.1 - b.1).abs() < 1e-12,
+                "end-stop frame {n}: {} against {}",
                 a.1,
                 b.1
             );

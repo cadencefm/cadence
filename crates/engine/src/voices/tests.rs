@@ -253,7 +253,18 @@ fn a_runaway_voice_through_a_resonant_instrument_filter_clears_immediately_in_po
         "voice should retire on the fault block, not ring on (retired at block {retired_blk})"
     );
     let fault_at = fault_frame_global.unwrap();
-    assert!((40..135).contains(&fault_at), "fault_at={fault_at}");
+    let block_start = retired_blk * AUDIO_SUB_BLOCK_FRAMES;
+    assert!((65..135).contains(&fault_at), "fault_at={fault_at}");
+    assert!(
+        fault_at > block_start,
+        "fault_at={fault_at} must keep finite pre-fault frames after block start {block_start}"
+    );
+    assert!(
+        rack_heard[block_start..fault_at]
+            .iter()
+            .any(|f| f[0] != 0.0 || f[1] != 0.0),
+        "pre-fault finite frames of block {retired_blk} must be shaped into rack output"
+    );
     for (i, (&r, &m)) in rack_heard[fault_at..]
         .iter()
         .zip(&master_heard[fault_at..])

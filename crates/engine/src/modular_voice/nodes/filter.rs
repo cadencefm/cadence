@@ -1094,4 +1094,69 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_modulated_filter_set_to_the_top_starts_settled_in_the_path_on_frame_zero() {
+        // A filter at 20 kHz with no resonance still starts settled in the path on frame
+        // zero whenever key tracking or a CV cable moves it, so frame zero carries no
+        // initial dry bleed from the end-stop crossfade.
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+
+        // Key-tracked on a low note (3 octaves below middle C -> 2.5 kHz effective cutoff).
+        let kt_zone = |cutoff_hz| {
+            let flt = FilterModule {
+                mode: FilterMode::LowPass,
+                cutoff_hz,
+                resonance: 0.0,
+                key_tracking: 1.0,
+                ..FilterModule::default()
+            };
+            tone_through(15_000.0, 0.5, flt, vec![], vec![])
+        };
+        let mut at_top = sounding(sr, &spec(&kt_zone(20_000.0), 120.0), start(24, None));
+        let mut below_top = sounding(sr, &spec(&kt_zone(19_999.0), 120.0), start(24, None));
+        let top_out = heard(&mut at_top, &bank, 64);
+        let below_out = heard(&mut below_top, &bank, 64);
+        let kt_diff = top_out
+            .iter()
+            .zip(&below_out)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            kt_diff < 1e-3,
+            "key-tracked filter at 20 kHz bled dry on frames 0..64: max_diff={kt_diff}"
+        );
+
+        // Negatively CV-modulated on middle C (-3 octaves via held envelope).
+        let cv_zone = |cutoff_hz| {
+            let flt = FilterModule {
+                mode: FilterMode::LowPass,
+                cutoff_hz,
+                resonance: 0.0,
+                key_tracking: 0.0,
+                ..FilterModule::default()
+            };
+            tone_through(
+                15_000.0,
+                0.5,
+                flt,
+                vec![held(4)],
+                vec![cable(3, 4, 2, InPort::Cv, -3.0)],
+            )
+        };
+        let mut at_top = sounding(sr, &spec(&cv_zone(20_000.0), 120.0), start(60, None));
+        let mut below_top = sounding(sr, &spec(&cv_zone(19_999.0), 120.0), start(60, None));
+        let top_out = heard(&mut at_top, &bank, 64);
+        let below_out = heard(&mut below_top, &bank, 64);
+        let cv_diff = top_out
+            .iter()
+            .zip(&below_out)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            cv_diff < 1e-3,
+            "CV-modulated filter at 20 kHz bled dry on frames 0..64: max_diff={cv_diff}"
+        );
+    }
 }

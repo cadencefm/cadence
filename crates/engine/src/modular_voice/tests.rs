@@ -2235,6 +2235,55 @@ fn a_runaway_feedback_loop_into_a_sanitising_module_still_ends_its_voice() {
         // Once ended, the voice stays silent.
         assert_eq!(voice.next_frame(of(&bank)), [0.0; 2], "{name}");
     }
+
+    // A CV wire that overflows into a filter (which clamps octave modulation internally)
+    // faults on the exact frame the CV wire overflows, strictly earlier than the slower
+    // driving VCA loop overflows its own output.
+    let cv_driver = |with_cv: bool| {
+        let mut modules = vec![
+            sine(),
+            module(
+                2,
+                "Loop",
+                ModuleKind::Vca(VcaModule {
+                    gain: 1.5,
+                    bias: 0.0,
+                }),
+            ),
+            module(3, "Out", ModuleKind::Out(OutModule::default())),
+        ];
+        let mut cables = vec![
+            cable(1, 1, 2, InPort::In, 1.0),
+            cable(2, 2, 2, InPort::In, 1.0),
+            cable(3, 1, 3, InPort::In, 1.0),
+        ];
+        if with_cv {
+            modules.push(module(4, "Filter", ModuleKind::Filter(lp)));
+            cables.push(cable(4, 2, 4, InPort::Cv, 6.0));
+        }
+        build_zone(modules, cables)
+    };
+    let fault_at = |zone: &Zone| {
+        let mut voice = sounding(48_000.0, &spec(zone, 120.0), full_vel);
+        let mut blk = [[0.0_f32; 2]; 64];
+        let mut total = 0usize;
+        for _ in 0..80 {
+            let rendered = voice.render_block(of(&bank), &mut blk);
+            total += rendered.frames;
+            if rendered.faulted {
+                assert_eq!(blk[rendered.frames - 1], [0.0; 2]);
+                assert!(!voice.is_active());
+                return total - 1;
+            }
+        }
+        panic!("CV runaway loop did not fault within 5,120 frames");
+    };
+    let base_fault = fault_at(&cv_driver(false));
+    let cv_fault = fault_at(&cv_driver(true));
+    assert!(
+        cv_fault < base_fault,
+        "overflowing Filter InPort::Cv wire must fault earlier than driver output ({cv_fault} vs {base_fault})"
+    );
 }
 
 #[test]
