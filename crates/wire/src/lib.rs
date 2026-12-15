@@ -2,7 +2,8 @@
 //!
 //! A script, another program or an agent drives the editor the user is watching
 //! through it: over standard input and output (`--stdio`), over a socket in the
-//! session's folder (`--ctl`, and `cadence ctl` for a shell). A request that does something is input:
+//! session's folder (`--ctl`, and `cadence ctl` for a shell), or as the tools of a
+//! Model Context Protocol server ([`mcp`]). A request that does something is input:
 //! it enters the chain a key from the window enters, so whatever holds the head of
 //! the chain answers a client exactly as it answers the user. What a client is told
 //! is one projection of the session and the workspace ([`reply::state`]), the same
@@ -75,6 +76,7 @@ mod base64;
 pub mod fault;
 mod json;
 pub mod keys;
+pub mod mcp;
 pub mod reply;
 pub mod request;
 
