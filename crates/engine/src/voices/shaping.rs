@@ -3,7 +3,7 @@
 
 use super::given::Given;
 use cadence_dsp::filter::{FilterMode, FilterStage, Tuning};
-use cadence_dsp::finite::{flush_denormal, sanitize_sample};
+use cadence_dsp::finite::{flush_denormal, sanitize_level};
 use cadence_dsp::gain::{pan_stereo_balance, stereo_mid};
 use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
 use cadence_dsp::smooth::{one_pole_coeff_ms, LogSmoother, Smoother, GLIDE_MS};
@@ -159,8 +159,8 @@ impl Shaping {
         };
         let shaped = |stereo: [f64; 2], [left, right]: [f64; 2]| {
             [
-                flush_denormal(sanitize_sample((stereo[0] * left) as f32)),
-                flush_denormal(sanitize_sample((stereo[1] * right) as f32)),
+                flush_denormal(sanitize_level((stereo[0] * left) as f32)),
+                flush_denormal(sanitize_level((stereo[1] * right) as f32)),
             ]
         };
         let settled = self.level.is_settled()

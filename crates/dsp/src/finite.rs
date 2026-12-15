@@ -42,6 +42,19 @@ pub fn sanitize_clamp<F: Float>(x: F, lo: F, hi: F, fallback: F) -> F {
     }
 }
 
+/// A level, which may be any finite value: one with no end is the largest finite value
+/// on its side, and one that is not a number is silence.
+#[inline]
+pub fn sanitize_level<F: Float>(x: F) -> F {
+    sanitize_clamp(x, -F::MAX, F::MAX, F::ZERO)
+}
+
+/// A stereo frame of levels, each held as [`sanitize_level`] holds one.
+#[inline]
+pub fn sanitize_level_frame<F: Float>(frame: [F; 2]) -> [F; 2] {
+    [sanitize_level(frame[0]), sanitize_level(frame[1])]
+}
+
 /// A value held to `lo` and above, for a setting with a bottom and no top, where a value
 /// with no end cannot be used: one under the bottom, one that is not a number, and one
 /// with no end are each the bottom, there being no top for one with no end to be at.
@@ -77,6 +90,21 @@ pub fn flush_denormal<F: Float>(x: F) -> F {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_level_with_no_end_is_the_largest_there_is_and_one_that_is_not_a_number_is_silence() {
+        assert_eq!(sanitize_level(f32::INFINITY), f32::MAX);
+        assert_eq!(sanitize_level(f32::NEG_INFINITY), -f32::MAX);
+        assert_eq!(sanitize_level(f64::INFINITY), f64::MAX);
+        assert_eq!(sanitize_level(f32::NAN), 0.0);
+        for level in [f32::MAX, -f32::MAX, 1e30, -0.25, 0.0, f32::MIN_POSITIVE] {
+            assert_eq!(sanitize_level(level), level);
+        }
+        assert_eq!(
+            sanitize_level_frame([f32::INFINITY, f32::NAN]),
+            [f32::MAX, 0.0]
+        );
+    }
 
     #[test]
     fn what_is_not_a_number_reads_as_zero() {

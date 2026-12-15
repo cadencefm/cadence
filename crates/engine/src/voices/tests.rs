@@ -8,8 +8,8 @@ use super::fixture::{
 use super::{Played, Pool, Watch, VOICES};
 use crate::heap_probe::assert_no_heap_operations;
 use crate::modular_voice::fixture::{
-    adjust, build_zone, cable, default_synth_zone, dft_power, m, module, sample, sampler,
-    synthetic_sample,
+    adjust, build_zone, cable, default_synth_zone, dft_power, m, module, runaway_zone, sample,
+    sampler, synthetic_sample,
 };
 use crate::modular_voice::Watched;
 use cadence_dsp::osc::Waveform;
@@ -140,6 +140,20 @@ fn a_note_plays_every_zone_of_the_fullest_instrument_that_answers_it_without_the
     });
     assert_eq!(pool.sounding(), MAX_ZONES);
     assert!(loudest > 0.0);
+}
+
+#[test]
+fn a_voice_that_runs_away_is_heard_at_the_most_a_level_holds() {
+    // The zone lifts what its voice gives by 6 dB, past the most there is.
+    let mut zone = runaway_zone(0.0, 0.0);
+    zone.set_param(ZoneParam::Gain, 6.0).unwrap();
+    let score = song_with(zones([zone]));
+    let bank = SampleBank::default();
+    let mut pool = pool();
+    pool.play(&now(&score, &bank), &played(&score, LEAD, &tones(&[60])));
+    let heard = record(&mut pool, &score, &bank, 4_096, LEAD);
+    let last = heard.last().copied().unwrap_or_default();
+    assert_eq!(last.abs(), f64::from(f32::MAX));
 }
 
 #[test]

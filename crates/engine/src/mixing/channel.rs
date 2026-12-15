@@ -6,7 +6,7 @@ use super::insert::{Insert, Moment};
 use super::modulation::{Modulation, Strike};
 use super::value::{Driven, Glide};
 use crate::voices::Block;
-use cadence_dsp::finite::sanitize_frame;
+use cadence_dsp::finite::sanitize_level_frame;
 use cadence_dsp::gain::{apply_fader_gain, pan_stereo_balance};
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
 use cadence_id::RackId;
@@ -364,7 +364,7 @@ impl Channel {
         let into = self.gathered.open(frames);
         for (frame, into) in into.iter_mut().enumerate() {
             let [left, right] =
-                sanitize_frame(waited(voices.held.as_ref(), played, frame, voices.wait));
+                sanitize_level_frame(waited(voices.held.as_ref(), played, frame, voices.wait));
             into[0] += left;
             into[1] += right;
         }
@@ -413,7 +413,10 @@ impl Channel {
         }
         let sound = &mut sound[..frames];
         if std::mem::take(&mut self.gathered.fed) {
-            sound.copy_from_slice(&self.gathered.sound[..frames]);
+            // What reached the strip is held as a level, however much it adds up to.
+            for (sound, gathered) in sound.iter_mut().zip(&self.gathered.sound) {
+                *sound = sanitize_level_frame(*gathered);
+            }
         } else {
             sound.fill([0.0; 2]);
         }
@@ -424,7 +427,9 @@ impl Channel {
             let gain = self.gain.1.step(pass.glide);
             let scale = self.scale.1.step(pass.glide);
             let pressed = pressed.map_or(1.0, |levels| levels[frame]);
-            *sound = sanitize_frame(apply_fader_gain(*sound, gain, scale, pressed));
+            // What the chain gives is held as a level before the fader.
+            let level = sanitize_level_frame(*sound);
+            *sound = sanitize_level_frame(apply_fader_gain(level, gain, scale, pressed));
         }
         true
     }

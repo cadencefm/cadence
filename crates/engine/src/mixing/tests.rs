@@ -438,11 +438,40 @@ fn level_is_not_clamped_anywhere_on_the_way() {
 }
 
 #[test]
-fn sound_that_is_not_a_number_is_heard_as_silence() {
+fn sound_that_is_not_a_number_is_silence_and_a_level_with_no_end_is_the_most_there_is() {
     let lead = playing(LEAD, unity(), MASTER, &[]);
     let mut desk = Desk::of(mixer(vec![lead]));
+    assert_heard(
+        desk.hear(&[(LEAD, [f32::NAN, f32::INFINITY])]),
+        [0.0, f32::MAX],
+    );
 
-    assert_heard(desk.hear(&[(LEAD, [f32::NAN, f32::INFINITY])]), [0.0, 0.0]);
+    // The most a level holds, through a fader that doubles it, is still the most.
+    let most = [f32::MAX, -f32::MAX];
+    let lead = playing(LEAD, strip(2.0, 0.0, Vec::new()), MASTER, &[]);
+    let mut desk = Desk::of(mixer(vec![lead]));
+    assert_heard(desk.hear(&[(LEAD, most)]), most);
+
+    // Two racks at the most, added together where they meet, are the most there, and
+    // the effects of that strip are handed the most.
+    let into_room = |rack| playing(rack, unity(), StripRef::Rack(ROOM), &[]);
+    let level = vec![level_compressor(FIRST)];
+    let room = bus(ROOM, strip(1.0, 0.0, level), MASTER, &[]);
+    let mut desk = Desk::of(mixer(vec![into_room(LEAD), into_room(PAD), room]));
+    assert_heard(desk.hear(&[(LEAD, most), (PAD, most)]), most);
+
+    // What an effect lifts past the most is the most at the fader.
+    let lifted = CompressorPatch {
+        threshold_db: 0.0,
+        ratio: 1.0,
+        makeup_db: 6.0,
+        mix: 1.0,
+        ..CompressorPatch::default()
+    };
+    let lifted = effect(EffectKind::Compressor(lifted));
+    let lead = playing(LEAD, strip(1.0, 0.0, vec![lifted]), MASTER, &[]);
+    let mut desk = Desk::of(mixer(vec![lead]));
+    assert_heard(desk.hear(&[(LEAD, most)]), most);
 }
 
 #[test]

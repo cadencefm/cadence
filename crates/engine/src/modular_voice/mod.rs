@@ -14,7 +14,7 @@ pub use struck::Struck;
 
 use cadence_dsp::env::HoldDecayEnv;
 use cadence_dsp::fade::{Weight, CHOKE_MS, FAST_RELEASE_MS};
-use cadence_dsp::finite::{flush_denormal, sanitize_sample};
+use cadence_dsp::finite::{flush_denormal, sanitize_level_frame, sanitize_sample};
 use cadence_dsp::gain::{mix_stereo, stereo_mid};
 use cadence_dsp::osc::fm_depth_from_amount;
 use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
@@ -906,7 +906,8 @@ impl ModularVoice {
                 [0.0, 0.0]
             };
             let out = mix_stereo(wet, dry, self.bypass[s].current());
-            let flushed = [flush_denormal(out[0]), flush_denormal(out[1])];
+            let [left, right] = sanitize_level_frame(out);
+            let flushed = [flush_denormal(left), flush_denormal(right)];
             self.slots[s] = flushed;
             if WATCHED {
                 if let Some(peak_slot) = mod_peaks.get_mut(s) {
@@ -927,11 +928,13 @@ impl ModularVoice {
         self.age = self.age.saturating_add(1);
         self.update_voice_lifetime();
 
-        if !out[0].is_finite() || !out[1].is_finite() {
+        // What is not a number stops the voice; a level past the most a frame holds is
+        // that most.
+        if out[0].is_nan() || out[1].is_nan() {
             self.active = false;
             return [0.0; 2];
         }
-        out
+        sanitize_level_frame(out)
     }
 
     /// Renders frames into `out` until it is full or the voice is over, and says how

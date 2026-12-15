@@ -14,8 +14,8 @@ use cadence_playback::samples::SampleBank;
 use cadence_sound::instrument::{
     cable_amount_spec, Cable, Common, EnvModule, FilterModule, Graph, InPort, Instrument,
     LfoModule, LfoShape, Module, ModuleKind, ModuleKindTag, ModuleParam, NoiseModule, OutModule,
-    PartName, Playing, RackParam, SamplerModule, SamplerParams, VcaModule, VcoModule, VoiceMode,
-    Zone, ZoneParam,
+    PartName, PitchTracking, Playing, RackParam, SamplerModule, SamplerParams, VcaModule,
+    VcoModule, VoiceMode, Zone, ZoneParam,
 };
 use cadence_sound::sample::{ModuleSampleKey, SampleData, SampleMetadata};
 use std::f64::consts::TAU;
@@ -53,6 +53,48 @@ pub(crate) fn sampler(path: Option<&str>, params: SamplerParams) -> ModuleKind {
 pub(crate) fn build_zone(modules: Vec<Module>, cables: Vec<Cable>) -> Zone {
     let graph = Graph::new(modules, cables).expect("the modules and cables of a test fit");
     Zone::new(PartName::new("Test").expect("a short name"), graph)
+}
+
+/// A sine into a VCA of gain two that feeds itself twice over, a frame late, so what
+/// goes round the loop is four times as loud each frame.
+pub(crate) fn runaway_zone(out_gain_db: f32, out_pan: f32) -> Zone {
+    build_zone(
+        vec![
+            module(
+                1,
+                "Sine",
+                ModuleKind::Vco(VcoModule {
+                    waveform: Waveform::Sine,
+                    pitch_tracking: PitchTracking::Fixed,
+                    fixed_hz: 220.0,
+                    level: 1.0,
+                    ..VcoModule::default()
+                }),
+            ),
+            module(
+                2,
+                "LoopVCA",
+                ModuleKind::Vca(VcaModule {
+                    gain: 2.0,
+                    bias: 0.0,
+                }),
+            ),
+            module(
+                3,
+                "Out",
+                ModuleKind::Out(OutModule {
+                    gain_db: out_gain_db,
+                    pan: out_pan,
+                    spread: 0.0,
+                }),
+            ),
+        ],
+        vec![
+            cable(1, 1, 2, InPort::In, 1.0),
+            cable(2, 2, 2, InPort::In, 2.0),
+            cable(3, 2, 3, InPort::In, 1.0),
+        ],
+    )
 }
 
 /// The zone of the default synth: a VCO (1) through a filter (2) and a VCA (3) to the

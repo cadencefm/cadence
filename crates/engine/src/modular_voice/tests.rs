@@ -5,7 +5,8 @@
 use super::fixture::{
     acid_zone, adjust, body_and_noise_zone, build_zone, c, cable, default_synth_zone,
     gliding_mono_note, held_voice_following_an_edited_zone, in_rack, lfo_swept_filter_zone, m,
-    module, of, panned, sample_key, sampler, sounding, spec, start, synthetic_sample, tuned,
+    module, of, panned, runaway_zone, sample_key, sampler, sounding, spec, start, synthetic_sample,
+    tuned,
 };
 use super::*;
 use crate::heap_probe::assert_no_heap_operations;
@@ -169,47 +170,6 @@ fn quiet_struck_plate() -> Zone {
             cable(2, 3, 2, InPort::Cv, 1.0),
             cable(3, 2, 4, InPort::In, 1.0),
             cable(4, 4, 5, InPort::In, 1.0),
-        ],
-    )
-}
-
-/// A sine into a VCA of gain two that feeds itself twice over.
-fn runaway_zone(out_gain_db: f32, out_pan: f32) -> Zone {
-    build_zone(
-        vec![
-            module(
-                1,
-                "Sine",
-                ModuleKind::Vco(VcoModule {
-                    waveform: Waveform::Sine,
-                    pitch_tracking: PitchTracking::Fixed,
-                    fixed_hz: 220.0,
-                    level: 1.0,
-                    ..VcoModule::default()
-                }),
-            ),
-            module(
-                2,
-                "LoopVCA",
-                ModuleKind::Vca(VcaModule {
-                    gain: 2.0,
-                    bias: 0.0,
-                }),
-            ),
-            module(
-                3,
-                "Out",
-                ModuleKind::Out(OutModule {
-                    gain_db: out_gain_db,
-                    pan: out_pan,
-                    spread: 0.0,
-                }),
-            ),
-        ],
-        vec![
-            cable(1, 1, 2, InPort::In, 1.0),
-            cable(2, 2, 2, InPort::In, 2.0), // z-1 +200% self-feedback (4x loop gain)
-            cable(3, 2, 3, InPort::In, 1.0),
         ],
     )
 }
@@ -2051,10 +2011,10 @@ fn raising_a_resonators_decay_after_the_tail_began_lets_it_ring_on() {
 }
 
 #[test]
-fn a_loop_that_runs_away_is_held_by_nothing_and_ends_its_voice() {
+fn a_loop_that_runs_away_is_held_by_nothing_and_gives_the_most_a_level_holds() {
     // Nothing bounds a cable that feeds back but what is patched into the loop. A loop
-    // that gains with nothing in it grows past any level, and its voice ends on the
-    // first frame that is no longer a number, which is not given out.
+    // that gains with nothing in it grows past any level, and its voice gives the most
+    // a frame holds from there on, as long as its note sounds.
     let bank = SampleBank::default();
     let full_vel = VoiceStart {
         velocity: Struck::new(1.0),
@@ -2065,16 +2025,25 @@ fn a_loop_that_runs_away_is_held_by_nothing_and_ends_its_voice() {
         assert!(zone.graph().compiled().has_feedback());
         for sr in [8_000.0_f64, 44_100.0, 48_000.0, 96_000.0] {
             let mut voice = sounding(sr, &spec(&zone, 120.0), full_vel);
-            let mut peak = 0.0_f32;
+            // What goes round the loop is four times as loud each frame, so in four
+            // thousand it has gone past the most any level the voice works in holds.
+            let mut most_from = None;
             assert_no_heap_operations(|| {
-                for _ in 0..4_096 {
+                for frame in 0..4_096 {
                     let f = voice.next_frame(of(&bank));
-                    assert!(f[0].is_finite() && f[1].is_finite(), "sr={sr}: {f:?}");
-                    peak = peak.max(f[0].abs()).max(f[1].abs());
+                    let loudest = f[0].abs().max(f[1].abs());
+                    match most_from {
+                        None if loudest == f32::MAX => most_from = Some(frame),
+                        None => {}
+                        Some(from) => assert_eq!(loudest, f32::MAX, "sr={sr}: {frame}, {from}"),
+                    }
                 }
             });
-            assert!(peak > 1.0e6, "sr={sr}: the loop was held at {peak}");
-            assert!(!voice.is_active(), "sr={sr}: the voice outlived its loop");
+            assert!(most_from.is_some(), "sr={sr}");
+            assert!(
+                voice.is_active(),
+                "sr={sr}: the voice stopped under its note"
+            );
         }
     }
 }
