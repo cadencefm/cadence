@@ -150,7 +150,7 @@ pub fn read(text: &str, at: &str) -> Result<Vec<Chord>, Fault> {
         return Err(Fault::TooLong { at, limit });
     }
     let mut chords = Vec::new();
-    for (index, press) in text.split_whitespace().enumerate() {
+    for (index, press) in text.split_ascii_whitespace().enumerate() {
         if index == MAX_KEYS {
             let (at, limit) = (at.to_owned(), MAX_KEYS);
             return Err(Fault::TooMany { at, limit });
@@ -360,6 +360,7 @@ mod tests {
         assert_eq!(fault("U+0020"), Fault::UnknownKey { at: at(0) });
         assert_eq!(fault("U+D800"), Fault::UnknownKey { at: at(0) });
         assert_eq!(fault("\u{1}"), Fault::UnknownKey { at: at(0) });
+        assert_eq!(fault("a \u{a0} b"), Fault::UnknownKey { at: at(1) });
         assert_eq!(fault("Cmd+cmd+z"), Fault::RepeatedModifier { at: at(0) });
         assert_eq!(fault("x Shift+a"), Fault::ShiftedCharacter { at: at(1) });
         assert_eq!(fault("Shift+Space"), Fault::ShiftedCharacter { at: at(0) });

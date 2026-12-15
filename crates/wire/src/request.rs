@@ -195,6 +195,11 @@ pub const fn phase_name(phase: Phase) -> &'static str {
     }
 }
 
+/// The phase a protocol name names, if any.
+pub fn phase_named(name: &str) -> Option<Phase> {
+    PHASES.into_iter().find(|&phase| phase_name(phase) == name)
+}
+
 fn controller(fields: &[(String, Json)]) -> Result<ControllerEvent, Fault> {
     let names = ["message", "note", "velocity", "number", "value"];
     let [message, note, velocity, number, value] = members(fields, names)?;
@@ -284,8 +289,7 @@ fn read_id(given: &Json) -> Result<Option<Id>, Fault> {
 
 fn read_phase(value: &Json) -> Result<Phase, Fault> {
     let name = value.text("phase")?;
-    let found = PHASES.into_iter().find(|&phase| phase_name(phase) == name);
-    found.ok_or_else(|| unknown("phase"))
+    phase_named(name).ok_or_else(|| unknown("phase"))
 }
 
 fn number(found: Option<&Json>, at: &str) -> Result<f32, Fault> {

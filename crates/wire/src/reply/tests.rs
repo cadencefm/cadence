@@ -174,16 +174,21 @@ fn a_screenshot_carries_its_png_in_base64_and_the_largest_fits_a_reply_line() {
     );
     let largest = encode(None, &screenshot(vec![0; crate::MAX_SCREENSHOT_BYTES]));
     assert!(largest.len() <= MAX_REPLY_LINE, "{}", largest.len());
+    let oversized = encode(None, &screenshot(vec![0; crate::MAX_SCREENSHOT_BYTES + 1]));
+    assert!(oversized.len() <= MAX_REPLY_LINE);
+    assert_eq!(decode(oversized.as_bytes()), Err(Unheard::Malformed));
 }
 
 #[test]
 fn a_line_that_is_not_a_reply_is_not_heard_as_one() {
-    let lines: [&[u8]; 9] = [
+    let lines: [&[u8]; 11] = [
         b"",
         b"[]",
         br#"{"state":{}}"#,
         br#"{"fault":{"kind":"dance"}}"#,
         br#"{"fault":{"kind":"undrawn","extra":1}}"#,
+        br#"{"id":1,"id":2,"fault":{"kind":"undrawn"}}"#,
+        br#"{"fault":{"kind":"undrawn","kind":"undrawn"}}"#,
         br#"{"id":1.5,"fault":{"kind":"undrawn"}}"#,
         br#"{"fault":{"kind":"undrawn"},"stale":{}}"#,
         br#"{"screenshot":{"width":1,"height":1,"points":{"width":1e39,"height":1.0},"png":"UE5HIQ=="}}"#,
@@ -212,6 +217,10 @@ fn the_greeting_names_the_protocol_and_its_version() {
     assert_eq!(greeted(br#"{"jsonrpc":"2.0"}"#), Err(Unheard::Malformed));
     assert_eq!(
         greeted(br#"{"protocol":"cadence","version":1,"extra":true}"#),
+        Err(Unheard::Malformed)
+    );
+    assert_eq!(
+        greeted(br#"{"protocol":"cadence","version":1,"version":1}"#),
         Err(Unheard::Malformed)
     );
 }

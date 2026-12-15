@@ -2,12 +2,14 @@
 //! editor, [`decode`] for a client. And the greeting that opens every connection.
 
 use crate::fault::Fault;
+use crate::json::{self, Json};
 use crate::{base64, line, Id, MAX_REPLY_LINE, MAX_REQUEST_LINE, MAX_SCREENSHOT_BYTES};
 use cadence_session::capability::Read;
 use cadence_workspace::lens::LensKind;
 use cadence_workspace::Workspace;
 use serde::ser::{SerializeMap, Serializer};
 use serde::{de, Deserialize, Deserializer, Serialize};
+use std::collections::HashSet;
 
 /// What the protocol is called in its greeting.
 pub const PROTOCOL: &str = "cadence";
@@ -117,7 +119,7 @@ pub struct Screenshot {
     /// Its size in pixels.
     pub width: u32,
     pub height: u32,
-    /// The room it shows, in points; a pixel is `width / points.width` of a point.
+    /// The room it shows, in points; a point is `width / points.width` pixels.
     pub points: Size,
     /// The image as a PNG, written in Base64.
     #[serde(serialize_with = "base64::serialize", deserialize_with = "png_bytes")]
@@ -214,6 +216,10 @@ pub fn decode(line: &[u8]) -> Result<Answer, Unheard> {
     if line.len() > MAX_REPLY_LINE {
         return Err(Unheard::Malformed);
     }
+    let parsed = json::parse(line).map_err(|_| Unheard::Malformed)?;
+    if has_duplicate_key(&parsed) {
+        return Err(Unheard::Malformed);
+    }
     let value = serde_json::from_slice(line).map_err(|_| Unheard::Malformed)?;
     let serde_json::Value::Object(mut members) = value else {
         return Err(Unheard::Malformed);
@@ -256,12 +262,33 @@ pub fn greeted(line: &[u8]) -> Result<(), Unheard> {
     if line.len() > MAX_REQUEST_LINE {
         return Err(Unheard::Malformed);
     }
+    let parsed = json::parse(line).map_err(|_| Unheard::Malformed)?;
+    if has_duplicate_key(&parsed) {
+        return Err(Unheard::Malformed);
+    }
     let greeting: Greeting = serde_json::from_slice(line).map_err(|_| Unheard::Malformed)?;
     if greeting.protocol == PROTOCOL && greeting.version == VERSION {
         Ok(())
     } else {
         let Greeting { protocol, version } = greeting;
         Err(Unheard::Version { protocol, version })
+    }
+}
+
+/// Whether any object in `value` writes the same field name twice.
+fn has_duplicate_key(value: &Json) -> bool {
+    match value {
+        Json::Object(members) => {
+            let mut seen = HashSet::with_capacity(members.len());
+            for (name, child) in members {
+                if !seen.insert(name.as_str()) || has_duplicate_key(child) {
+                    return true;
+                }
+            }
+            false
+        }
+        Json::List(items) => items.iter().any(has_duplicate_key),
+        Json::Null | Json::Bool(_) | Json::Integer(_) | Json::Float(_) | Json::Text(_) => false,
     }
 }
 

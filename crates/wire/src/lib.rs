@@ -22,8 +22,9 @@
 //!
 //! A request names what it asks in `request` and may carry an `id` of the client's
 //! own, an integer or a string, which the reply to it carries back as JSON-RPC's do.
-//! Every line is answered, in the order the client sent them. A field the request
-//! does not have is refused, and so is a field written twice.
+//! Every non-blank line is answered, in the order the client sent them; blank lines
+//! are ignored. A field the request does not have is refused, and so is a field
+//! written twice.
 //!
 //! ```text
 //! {"id":1,"request":"state"}

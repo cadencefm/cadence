@@ -227,11 +227,8 @@ fn refused(fault: Fault) -> String {
 }
 
 fn phase(text: &str) -> Result<Phase, String> {
-    let phases = [Phase::Press, Phase::Move, Phase::Release, Phase::Cancel];
-    let found = phases
-        .into_iter()
-        .find(|&phase| cadence_wire::request::phase_name(phase) == text);
-    found.ok_or_else(|| "one of press, move, release and cancel".to_owned())
+    cadence_wire::request::phase_named(text)
+        .ok_or_else(|| "one of press, move, release and cancel".to_owned())
 }
 
 fn finite(text: &str) -> Result<f32, String> {
