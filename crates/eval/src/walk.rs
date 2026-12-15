@@ -2002,7 +2002,10 @@ mod tests {
             mode: ArpMode::Up,
             rate: 1,
         };
-        let nodes = [(1, notes(1, &[(0, degree(1))])), (2, stage(arp, 1, &[]))];
+        let nodes = [
+            (1, notes(1, &[(0, degree(1))])),
+            (2, stage(arp.clone(), 1, &[])),
+        ];
         let project = song(nodes);
         // Its own step, sixty-five steps of a node one step long, each with its note,
         // its one tick looking through the one tone held in its step, and the note it
@@ -2023,6 +2026,12 @@ mod tests {
         let faster = crate::fixture::node(3, stage(faster, 1, &[]));
         let project = project.edited([faster]).unwrap();
         assert_eq!(cost(&project, 3, 10), (Ok(3), 1 + 11 * 2 + 4 + 3));
+        // A tone let go where the step begins, struck two thirds into the step before
+        // and held a third, is not looked through at its tick: only the one struck two
+        // thirds into this step is, which is not held there.
+        let thirds = crate::fixture::at(crate::fixture::held_for(1, 1.0 / 3.0), 2.0 / 3.0);
+        let nodes = [(1, notes(1, &[(0, thirds)])), (2, stage(arp, 1, &[]))];
+        assert_eq!(cost(&song(nodes), 2, 100), (Ok(0), 1 + longest * 2 + 1));
     }
 
     #[test]

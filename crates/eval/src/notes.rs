@@ -17,6 +17,13 @@ use cadence_notation::note::MidiNote;
 
 /// The least of a step a retriggered note's strikes are spread over.
 const SHORTEST_SPREAD: f32 = 1e-4;
+/// How near two times within a few steps of each other are when they are one time, in
+/// steps. Where a note starts and how long it is held are each written as an `f32`, so
+/// a time worked out from them can be off from the one meant by the rounding of a gate
+/// up to the longest, as much as four millionths of a step. Two times nearer than this
+/// are one time: it is more than that, and less than a frame at the highest rate and
+/// slowest tempo the editor plays, 192 kHz at 20 beats a minute, seven millionths.
+const ONE_TIME: f64 = 5e-6;
 /// The softest a shaped note is played: a curve at nothing still sounds.
 const SOFTEST_SHAPED: f32 = 0.01;
 /// The least of its gate a shaped note keeps, and how many times its gate a curve at
@@ -150,10 +157,17 @@ fn ratcheted<'s, 'a: 's>(
     })
 }
 
-/// A tone an arpeggio may play in a step: when it is held, counted in the step's ticks
-/// from the step's start, what it sounds, and the note it is a tone of.
+/// Whether something at `time` has come by `moment`, both in steps: it is at or
+/// before it, or after it by less than [`ONE_TIME`].
+fn by(time: f64, moment: f64) -> bool {
+    time - moment < ONE_TIME
+}
+
+/// A tone an arpeggio may play in a step: when it is held, in steps from the step's
+/// start, what it sounds, and the note it is a tone of.
 struct Held<'n, 'a> {
-    /// The tick it is struck at, and the tick its gate ends at.
+    /// Where it is struck and where its gate ends, in steps from the start of the step
+    /// the arpeggio plays, each summed from what is written.
     from: f64,
     until: f64,
     sounds: MidiNote,
@@ -162,11 +176,13 @@ struct Held<'n, 'a> {
 }
 
 /// What an arpeggio plays at a step: at each of its ticks, one of the tones held at that
-/// tick, as its mode goes through them from the lowest. A tone is held from where it is
-/// struck until its gate ends, each timed from its own place in its own step, and a
-/// pitch held by two notes at once is held once, as the one struck last. Its place in
-/// its pattern is counted from the step it is read at, not from where a chord begins,
-/// so a new chord can begin partway through the pattern.
+/// tick, as its mode goes through them from the lowest. A tone is held at a tick once
+/// it is struck and until its gate ends, each timed from its own place in its own step,
+/// and a tick lies where the note it plays starts: a tone written to start on a tick is
+/// held there, and one written to end on a tick is not. A pitch held by two notes at
+/// once is held once, as the one struck last. Its place in its pattern is counted from
+/// the step it is read at, not from where a chord begins, so a new chord can begin
+/// partway through the pattern.
 fn arpeggio<'a>(
     walk: &mut Walk<'a>,
     stage: NodeId,
@@ -189,7 +205,9 @@ fn arpeggio<'a>(
         let back = back as i64;
         struck.push((back, input(walk, step - back, &there)?));
     }
-    // Where each tone is struck and lets go, in steps from the start of this one.
+    // Where each tone is struck and lets go, in steps from the start of this one. Each
+    // is struck before this step ends, and those that end by the time it begins are
+    // held at none of its ticks.
     let sounding = struck.iter().flat_map(|(back, notes)| {
         notes.iter().flat_map(move |note| {
             let at = f64::from(note.offset.get()) - *back as f64;
@@ -197,9 +215,7 @@ fn arpeggio<'a>(
             tones.map(move |&tone| (at, at + f64::from(tone.gate.as_f32()), tone, note))
         })
     });
-    let in_step: Vec<_> = sounding
-        .filter(|&(from, until, ..)| from < 1.0 && until > 0.0)
-        .collect();
+    let in_step: Vec<_> = sounding.filter(|&(_, until, ..)| !by(until, 0.0)).collect();
     if in_step.is_empty() {
         return Ok(Vec::new());
     }
@@ -207,12 +223,11 @@ fn arpeggio<'a>(
     let rate = walk.setting(stage, NodeParam::ArpRate, seat, depth)? as u8;
     // Each tick looks through every tone the step holds at some time.
     walk.spend(in_step.len() as u64 * u64::from(rate), stage)?;
-    let ticks = f64::from(rate);
     let mut held: Vec<Held<'_, 'a>> = in_step
         .into_iter()
         .map(|(from, until, tone, note)| Held {
-            from: from * ticks,
-            until: until * ticks,
+            from,
+            until,
             sounds: note.key.note(tone.pitch),
             tone,
             note,
@@ -229,9 +244,13 @@ fn arpeggio<'a>(
     let mut now: Vec<&Held<'_, 'a>> = Vec::with_capacity(held.len());
     let mut notes = Vec::new();
     for tick in 0..rate {
-        let at = f64::from(tick);
+        let start = Offset::clamped(f32::from(tick) * tick_length);
+        let at = f64::from(start.get());
         now.clear();
-        for one in held.iter().filter(|one| one.from <= at && at < one.until) {
+        for one in held
+            .iter()
+            .filter(|one| by(one.from, at) && !by(one.until, at))
+        {
             if now.last().is_none_or(|last| last.sounds != one.sounds) {
                 now.push(one);
             }
@@ -245,7 +264,7 @@ fn arpeggio<'a>(
             .wrapping_add(i64::from(tick));
         let played = now[arp_turn(mode, stage, turn, now.len())];
         notes.push(Sounding {
-            offset: Offset::clamped(f32::from(tick) * tick_length),
+            offset: start,
             tones: Tones::one(Tone {
                 gate,
                 ..played.tone
@@ -580,6 +599,7 @@ mod tests {
     use super::*;
     use crate::draw;
     use crate::fixture::{at, curve, degree, fixed, held_for, n, node, notes, rhythm, song, stage};
+    use cadence_dsp::tempo::Bpm;
     use cadence_model::material::kind::ValueUnit;
     use cadence_model::material::node::Body;
     use cadence_model::project::Project;
@@ -1096,6 +1116,131 @@ mod tests {
         // The second degree alone at the first two ticks, then the third and fourth of
         // the four held.
         assert_eq!(played, [(0, 0, D), (0, 25, D), (0, 50, E), (0, 75, G)]);
+    }
+
+    #[test]
+    fn an_arpeggio_holds_a_tone_from_the_tick_it_is_written_to_start_on() {
+        // At three ticks a step, the second degree struck a third of the way in, where
+        // the second tick plays, under a held first degree.
+        let third = 1.0 / 3.0;
+        let written = [(0, held_for(1, 1.0)), (0, at(held_for(2, 1.0), third))];
+        let played = where_and_which(arpeggiated(&written, ArpMode::Up, 3, 0..1));
+        // The first degree alone, then the second and first of the two held.
+        assert_eq!(played, [(0, 0, C), (0, 33, D), (0, 67, C)]);
+    }
+
+    /// The ticks of steps 0 and 1 an arpeggio at `rate` ticks a step plays something
+    /// at, each as its step and its number in the step.
+    fn ticks(played: &[(u32, u32, u8, u32)], rate: u8) -> Vec<(u32, u32)> {
+        let rate = u32::from(rate);
+        let tick = |hundredths: u32| (hundredths * rate + 50) / 100;
+        played
+            .iter()
+            .map(|&(step, start, ..)| (step, tick(start)))
+            .collect()
+    }
+
+    #[test]
+    fn an_arpeggio_holds_a_tone_from_the_tick_it_begins_on_to_the_one_it_ends_on() {
+        // A tone struck `a / n` of the way into step 0 and held `b / n` of a step, each
+        // written as near as an `f32` holds it, by thirds, fifths and sixths: at each
+        // rate it is held at a tick of steps 0 and 1 the fractions put at or after its
+        // start and before its end.
+        for n in [3_u16, 5, 6] {
+            for a in 0..n {
+                for b in 1..=2 * n {
+                    let gate = f32::from(b) / f32::from(n);
+                    let written = [(0, at(held_for(1, gate), f32::from(a) / f32::from(n)))];
+                    for rate in 1..=4_u8 {
+                        let played = arpeggiated(&written, ArpMode::Up, rate, 0..2);
+                        let [a, b, n, r] = [a, b, n, rate.into()].map(u32::from);
+                        let held = |&(step, tick): &(u32, u32)| {
+                            let tick = step * r + tick;
+                            a * r <= tick * n && tick * n < (a + b) * r
+                        };
+                        let every = (0..2).flat_map(|step| (0..r).map(move |tick| (step, tick)));
+                        let expected: Vec<(u32, u32)> = every.filter(held).collect();
+                        let written = format!("{a}/{n} held {b}/{n} at {rate} a step");
+                        assert_eq!(ticks(&played, rate), expected, "{written}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_arpeggio_holds_a_tone_written_to_start_on_a_tick_from_that_tick() {
+        // Struck at any fraction of a step to a thirty-second that a tick falls on, and
+        // held half a tick: it is played at that tick alone.
+        for n in 1..=32_u16 {
+            for a in 0..n {
+                for rate in 1..=4_u8 {
+                    let r = u16::from(rate);
+                    if (a * r) % n != 0 {
+                        continue;
+                    }
+                    let half_a_tick = 0.5 / f32::from(rate);
+                    let struck = at(held_for(1, half_a_tick), f32::from(a) / f32::from(n));
+                    let played = arpeggiated(&[(0, struck)], ArpMode::Up, rate, 0..1);
+                    let tick = u32::from(a * r / n);
+                    assert_eq!(
+                        ticks(&played, rate),
+                        [(0, tick)],
+                        "{a}/{n} at {rate} a step"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_arpeggio_takes_a_time_nearer_a_tick_than_one_time_as_the_tick() {
+        // At two ticks a step, the second halfway: a tone struck two millionths after
+        // it is held from it, and one struck twenty after it is not.
+        let played = |struck: Note| ticks(&arpeggiated(&[(0, struck)], ArpMode::Up, 2, 0..1), 2);
+        assert_eq!(played(at(held_for(1, 0.25), 0.5 + 2e-6)), [(0, 1)]);
+        assert_eq!(played(at(held_for(1, 0.25), 0.5 + 2e-5)), []);
+        // A tone let go two millionths after it has ended there, and one let go twenty
+        // after it is held there.
+        assert_eq!(played(held_for(1, 0.5 + 2e-6)), [(0, 0)]);
+        assert_eq!(played(held_for(1, 0.5 + 2e-5)), [(0, 0), (0, 1)]);
+    }
+
+    #[test]
+    fn an_arpeggio_over_a_ratchet_lets_each_strike_go_where_the_next_begins() {
+        // A ratchet of three strikes over a note held one step, at one to four ticks a
+        // step: one strike is held at every tick of the step, and none at the next.
+        for rate in 1..=4 {
+            let nodes = [
+                (1, notes(8, &[(0, held_for(1, 1.0))])),
+                (2, stage(Transform::Ratchet { count: 3 }, 1, &[])),
+                (
+                    3,
+                    stage(
+                        Transform::Arp {
+                            mode: ArpMode::Up,
+                            rate,
+                        },
+                        2,
+                        &[],
+                    ),
+                ),
+            ];
+            let played = heard(&song(nodes), 3, 0..2);
+            let at = |tick| (0, (100 * tick + u32::from(rate) / 2) / u32::from(rate), C);
+            let expected: Vec<_> = (0..u32::from(rate)).map(at).collect();
+            assert_eq!(played, expected, "at {rate} a step");
+        }
+    }
+
+    #[test]
+    fn two_times_are_one_nearer_than_floats_can_keep_them_and_never_a_frame_apart() {
+        // What a gate up to the longest is rounded by, at most.
+        let rounded = f64::from(NoteGate::MAX.as_f32()) * f64::from(f32::EPSILON) / 2.0;
+        // A frame of a step at the slowest tempo, at the highest rate the editor plays.
+        let highest_rate = 192_000.0;
+        let frame = 1.0 / (Bpm::MIN.step_seconds() * highest_rate);
+        assert!(rounded < ONE_TIME && ONE_TIME < frame, "{rounded} {frame}");
     }
 
     #[test]
