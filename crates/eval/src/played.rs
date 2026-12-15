@@ -19,7 +19,6 @@ use cadence_model::arrangement::param::ContextParam;
 use cadence_model::controls::hold;
 use cadence_model::material::node::Body;
 use cadence_model::material::transform::Transform;
-use cadence_model::measures;
 use cadence_music::note::{Note, Offset};
 use cadence_music::pitch::Pitch;
 use cadence_music::time::EndRule;
@@ -180,7 +179,7 @@ impl<'a> Walk<'a> {
             Some(feel) => feel,
             None => self.conducted_feel(&scope, moment)?,
         };
-        Ok(f64::from(measures::SWING.span().clamp(feel)))
+        Ok(f64::from(feel))
     }
 
     /// What the lane and then the item set of a voice at a reading, each that sets it.
@@ -566,6 +565,56 @@ mod tests {
         assert_eq!(offsets(&on_the_item, 1), [30]);
         // A step that is not played late sounds where it was written.
         assert_eq!(offsets(&on_the_item, 2), [0]);
+    }
+
+    #[test]
+    fn a_feel_held_past_the_end_of_its_dial_plays_as_late_as_a_feel_goes() {
+        let project = band([rising()])
+            .edited([item(1, Play::of(n(1)), 0, 4)])
+            .unwrap();
+        let feel = ContextParam::Lane {
+            lane: LANE,
+            param: VoiceParam::Feel,
+        };
+        let held = [(Address::from(feel).into(), 1.5)];
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::holding(project.parts(), &grooves, &held);
+        let late = heard(&mut walk, 1);
+        let most = cadence_model::measures::SWING.span().high;
+        assert_eq!(late.len(), 1);
+        assert_eq!(late[0].offset.get(), most);
+    }
+
+    #[test]
+    fn a_drawn_harmony_moves_by_the_whole_degrees_it_reads() {
+        let drawn = node::Body::SeededValues {
+            unit: ValueUnit::Degrees,
+            period: 16,
+            seed: 7,
+            min: 0.0,
+            max: 4.0,
+        };
+        let project = band([rising(), (2, drawn)]);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        let points: Vec<(u32, f32)> = (0..16)
+            .map(|step| (step, walk.curve(n(2), f64::from(step), &seat).unwrap()))
+            .collect();
+        let written = curve(ValueUnit::Degrees, ValueMode::Hold, 16, &points);
+        let played = |harmony| {
+            let project = project
+                .edited([
+                    crate::fixture::node(3, written.clone()),
+                    item(1, Play::of(n(1)), 0, 16),
+                    song_harmony(harmony),
+                ])
+                .unwrap();
+            (0..16)
+                .map(|step| sounds(&project, step))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(played(2), played(3));
     }
 
     #[test]

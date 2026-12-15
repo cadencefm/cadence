@@ -6,7 +6,6 @@ use crate::draw::{draw, ARP_SEED};
 use crate::stream::{swung, Hit, Struck, Timed};
 use crate::trail::Seen;
 use crate::walk::{remembered, Place, Seat, Stage, Unread, Walk};
-use cadence_dsp::finite::sanitize_unit;
 use cadence_id::NodeId;
 use cadence_model::material::node::Body;
 use cadence_model::material::transform::{ArpMode, NodeParam, Transform};
@@ -262,8 +261,9 @@ impl<'a> Struck<'a> for Sounding<'a> {
                 let curve = stage.side(0)?;
                 let mut notes = input(walk, step, seat)?;
                 for note in &mut notes {
-                    let read: f32 = walk.read(curve, note.time(step), seat, depth)?;
-                    let degrees = read.round() as i32;
+                    // A curve of degrees reads whole.
+                    let degrees: f32 = walk.read(curve, note.time(step), seat, depth)?;
+                    let degrees = degrees as i32;
                     note.tones = note
                         .tones
                         .map(|tone| tone.pitched(tone.pitch.shifted(degrees)));
@@ -278,7 +278,8 @@ impl<'a> Struck<'a> for Sounding<'a> {
                 input(walk, step, seat)
             }
             Transform::Transpose { .. } => {
-                let semitones = walk.setting(id, NodeParam::Transpose, seat, depth)?.round() as i32;
+                // Whole, as its measure holds it.
+                let semitones = walk.setting(id, NodeParam::Transpose, seat, depth)? as i32;
                 let notes = input(walk, step, seat)?;
                 let moved = notes.into_iter().map(|note| note.transposed(semitones));
                 Ok(moved.collect())
@@ -296,7 +297,6 @@ impl<'a> Struck<'a> for Sounding<'a> {
                 for note in &mut notes {
                     let time = note.time(step);
                     let level: f32 = walk.read(level, time, seat, depth)?;
-                    let level = level.clamp(0.0, 1.0);
                     let length = match length {
                         Some(length) => Some(walk.read::<f32>(length, time, seat, depth)?),
                         None => None,
@@ -318,15 +318,14 @@ impl<'a> Struck<'a> for Sounding<'a> {
                 let mut notes = input(walk, step, seat)?;
                 for note in &mut notes {
                     let along: f32 = walk.read(curve, note.time(step), seat, depth)?;
-                    note.locks.push((id, sanitize_unit(along)));
+                    note.locks.push((id, along));
                 }
                 Ok(notes)
             }
             Transform::NotesFromValues { .. } => {
                 let hits: Vec<Hit> = walk.read(stage.side(0)?, step, seat, depth)?;
-                let up = walk
-                    .setting(id, NodeParam::DegreeOffset, seat, depth)?
-                    .round() as i32;
+                // Whole, as its measure holds it.
+                let up = walk.setting(id, NodeParam::DegreeOffset, seat, depth)? as i32;
                 let velocity =
                     Velocity::clamped(walk.setting(id, NodeParam::NotesVel, seat, depth)?);
                 let gate =
@@ -336,9 +335,9 @@ impl<'a> Struck<'a> for Sounding<'a> {
                 for hit in hits {
                     let time = step as f64 + f64::from(hit.offset.get());
                     let read: f32 = walk.read(main, time, seat, depth)?;
-                    // A curve of degrees counts from nothing at the root, and the root
-                    // is the first degree.
-                    let degree = Degree::nearest(read.round() as i32 + up + 1);
+                    // A curve of degrees reads whole, counting from nothing at the root,
+                    // and the root is the first degree.
+                    let degree = Degree::nearest(read as i32 + up + 1);
                     let tone = Tone {
                         pitch: Pitch::Degree(degree).shifted(place.harmony),
                         velocity,
@@ -426,10 +425,8 @@ impl<'a> Struck<'a> for Sounding<'a> {
                 }
                 held.sort_by_key(|held| held.sounds);
                 held.dedup_by_key(|held| held.sounds);
-                let rate = walk
-                    .setting(id, NodeParam::ArpRate, seat, depth)?
-                    .round()
-                    .max(1.0) as u8;
+                // A whole count from one, as its measure holds it.
+                let rate = walk.setting(id, NodeParam::ArpRate, seat, depth)? as u8;
                 let tick_length = 1.0 / f32::from(rate);
                 let (share, shortest, longest) = ARP_GATE;
                 let gate = NoteGate::clamped((share * tick_length).clamp(shortest, longest));
@@ -517,7 +514,8 @@ impl<'a> Walk<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{at, degree, fixed, held_for, n, notes, rhythm, song, stage};
+    use crate::draw;
+    use crate::fixture::{at, curve, degree, fixed, held_for, n, node, notes, rhythm, song, stage};
     use cadence_model::material::kind::ValueUnit;
     use cadence_model::material::node::Body;
     use cadence_model::project::Project;
@@ -747,6 +745,53 @@ mod tests {
             );
         }
         assert_eq!(heard(&project, 4, 0..2), heard(&project, 2, 0..2));
+    }
+
+    #[test]
+    fn notes_follow_a_drawn_curve_of_degrees_as_the_written_one_of_the_degrees_it_reads() {
+        let drawn = Body::SeededValues {
+            unit: ValueUnit::Degrees,
+            period: 16,
+            seed: 7,
+            min: 0.0,
+            max: 4.0,
+        };
+        let project = song([(1, notes(1, &[(0, degree(1))])), (2, drawn)]);
+        // The whole degrees it reads, of which some were drawn nearer the next one up.
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        let reads: Vec<f32> = (0..16)
+            .map(|step| walk.curve(n(2), f64::from(step), &seat).unwrap())
+            .collect();
+        let drawn: Vec<f32> = (0..16).map(|step| 4.0 * draw::held(7, step)).collect();
+        assert!(reads.iter().all(|degrees| degrees.fract() == 0.0));
+        assert!(drawn
+            .iter()
+            .zip(&reads)
+            .any(|(drawn, read)| drawn.floor() != *read));
+        let points: Vec<(u32, f32)> = (0..).zip(reads).collect();
+        let written = curve(ValueUnit::Degrees, ValueMode::Hold, 16, &points);
+        let made = Transform::NotesFromValues {
+            degree_offset: 0,
+            velocity: Velocity::DEFAULT,
+            gate: NoteGate::DEFAULT,
+        };
+        let edits = [
+            node(3, written),
+            node(4, stage(Transform::Follow, 1, &[2])),
+            node(5, stage(Transform::Follow, 1, &[3])),
+            node(6, stage(made.clone(), 2, &[1])),
+            node(7, stage(made, 3, &[1])),
+        ];
+        let project = project.edited(edits).unwrap();
+        let lead = |node| {
+            heard(&project, node, 0..16)
+                .into_iter()
+                .map(|(_, _, lead)| lead)
+        };
+        assert!(lead(4).eq(lead(5)));
+        assert!(lead(6).eq(lead(7)));
     }
 
     #[test]

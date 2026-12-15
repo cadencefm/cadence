@@ -9,6 +9,7 @@ use crate::walk::{Place, Unread, Walk};
 use cadence_model::address::{Address, Target};
 use cadence_model::material::nodes::{Mistyped, MAX_DEPTH};
 use cadence_notation::spec::Spec;
+use cadence_playback::moving::Ramp;
 use cadence_sound::instrument::FrameValue;
 use cadence_sound::mixer::{MixerParam, StripParam, StripRef};
 
@@ -78,11 +79,11 @@ fn strip_gain(target: Target) -> Option<StripRef> {
 }
 
 impl<'a> Walk<'a> {
-    /// Where a hand holds a target.
+    /// Where along its dial a hand holds a target, as the hand has it: its dial holds
+    /// it there where it is read as a value, and a score where it is played.
     fn hand(&self, target: Target) -> Option<f32> {
-        let held = self.held.iter().rev();
-        let mut said = held.filter(|(held, along)| *held == target && along.is_finite());
-        said.next().map(|(_, along)| along.clamp(0.0, 1.0))
+        let mut said = self.held.iter().rev().filter(|(held, _)| *held == target);
+        said.next().map(|&(_, along)| along)
     }
 
     /// Where a modulation has a target at a moment.
@@ -150,10 +151,7 @@ impl<'a> Walk<'a> {
             if let Some(strip) = walk.scaled(target) {
                 return walk.strip_gain(strip, target, moment, gain, depth);
             }
-            if let Some(along) = walk.hand(target) {
-                return Ok(Some(Moved::Position(along)));
-            }
-            if let Some(along) = walk.modulated(target, moment, depth)? {
+            if let Some(along) = walk.steered(target, moment, depth)? {
                 return Ok(Some(Moved::Position(along)));
             }
             if let Some(value) = walk.pinned(target, moment) {
@@ -191,15 +189,17 @@ impl<'a> Walk<'a> {
         strip_gain(target).filter(|_| moved)
     }
 
-    /// How much of what a fader lets through a hand or a modulation leaves.
-    fn scale(
+    /// Where along its dial a hand, or else a modulation, has a target at a moment. Of
+    /// a strip's gain a modulation moves, it is how much of what the fader lets through
+    /// is heard.
+    fn steered(
         &mut self,
         target: Target,
         moment: Moment,
         depth: usize,
     ) -> Result<Option<f32>, Unread> {
         match self.hand(target) {
-            Some(scale) => Ok(Some(scale)),
+            Some(along) => Ok(Some(along)),
             None => self.modulated(target, moment, depth),
         }
     }
@@ -217,7 +217,7 @@ impl<'a> Walk<'a> {
         if self.scaled(target).is_none() {
             return Ok(1.0);
         }
-        let scale = self.working_out(target, 0, |walk| walk.scale(target, moment, 0))?;
+        let scale = self.working_out(target, 0, |walk| walk.steered(target, moment, 0))?;
         Ok(scale.unwrap_or(1.0))
     }
 
@@ -269,7 +269,8 @@ impl<'a> Walk<'a> {
         if gain == Gain::Fader {
             return Ok(fader);
         }
-        let scale = self.scale(target, moment, depth)?;
+        // A share of what the fader lets through, as a score holds a position.
+        let scale = self.steered(target, moment, depth)?.map(Ramp::kept);
         if scale.is_none() && fader.is_none() {
             return Ok(None);
         }
@@ -366,11 +367,13 @@ impl<'a> Walk<'a> {
     /// sample the project only names, so what holds it is left along its dial for
     /// whoever has the sample.
     pub fn marker(&mut self, target: Target, moment: Moment) -> Result<FrameValue, Unread> {
-        Ok(match self.moved(target, moment, Gain::Heard, 0)? {
-            Some(Moved::Position(along)) => FrameValue::Normalized(along),
-            Some(Moved::Value(frame)) => FrameValue::Native(frame.max(0.0).round() as usize),
-            None => FrameValue::Written,
-        })
+        // Nothing pins a marker: a section and an instance pin parameters.
+        let along =
+            self.working_out(target, 0, |walk| match walk.steered(target, moment, 0)? {
+                Some(along) => Ok(Some(along)),
+                None => walk.turned(target, moment, 0),
+            })?;
+        Ok(along.map_or(FrameValue::Written, FrameValue::Normalized))
     }
 
     /// The place everything sounding at a song step is read in.
@@ -497,6 +500,111 @@ mod tests {
             values(&project, &[], between),
             [Some(96.0), Some(24.0), Some(0.0)]
         );
+    }
+
+    #[test]
+    fn a_hand_between_or_past_the_ends_of_a_dial_reads_as_the_dial_holds_it() {
+        let written = base();
+        let at = |along: f32| values(&written, &[(TRANSPOSE.into(), along)], MOMENTS);
+        // Half a semitone and more up is a semitone; past either end is the end.
+        assert_eq!(at(0.503), [Some(1.0); 3]);
+        assert_eq!(at(1.5), [Some(96.0); 3]);
+        assert_eq!(at(-0.5), [Some(-96.0); 3]);
+    }
+
+    #[test]
+    fn a_part_nothing_writes_is_along_its_dial_where_it_rests() {
+        let dynamics: Address = ContextParam::Lane {
+            lane: crate::fixture::LANE,
+            param: VoiceParam::Dynamics,
+        }
+        .into();
+        let project = band([(1, notes(1, &[(0, degree(1))]))]);
+        assert_eq!(project.parts().written(dynamics), None);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let spec = VoiceParam::Dynamics.spec();
+        let rests = Some(spec.normalize(spec.default()));
+        assert_eq!(
+            walk.position(dynamics, Moment::Step(0), Gain::Heard),
+            Ok(rests)
+        );
+    }
+
+    #[test]
+    fn a_setting_a_hand_moves_between_whole_values_is_played_whole() {
+        use cadence_model::material::transform::ArpMode;
+        let setting = |node, param| {
+            Target::Param(Address::Node {
+                node: n(node),
+                param,
+            })
+        };
+        let arp = Transform::Arp {
+            mode: ArpMode::Up,
+            rate: 1,
+        };
+        let values = Transform::NotesFromValues {
+            degree_offset: 0,
+            velocity: Velocity::DEFAULT,
+            gate: cadence_music::note::NoteGate::DEFAULT,
+        };
+        let nodes = [
+            (1, notes(4, &[(0, degree(1))])),
+            (2, stage(Transform::Transpose { semitones: 0 }, 1, &[])),
+            (3, stage(Transform::Shift { steps: 0 }, 1, &[])),
+            (4, stage(arp, 1, &[])),
+            (
+                5,
+                curve(ValueUnit::Degrees, ValueMode::Hold, 4, &[(0, 0.0)]),
+            ),
+            (6, stage(values, 5, &[1])),
+        ];
+        let project = song(nodes);
+        // Each a little past the middle of a whole value and the next.
+        let held = [
+            (setting(2, NodeParam::Transpose), 0.503),
+            (setting(3, NodeParam::ShiftSteps), 0.505),
+            (setting(4, NodeParam::ArpRate), 0.55),
+            (setting(6, NodeParam::DegreeOffset), 0.505),
+        ];
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::holding(project.parts(), &grooves, &held);
+        let seat = walk.alone();
+        let mut pitches = |node, step| {
+            let notes = walk.notes(n(node), step, &seat).unwrap();
+            let pitches = notes.iter().map(|note| note.sounded().lead().pitch.get());
+            pitches.collect::<Vec<_>>()
+        };
+        // A semitone up, a step later, three a step, and a degree up.
+        assert_eq!(pitches(2, 0), [61]);
+        assert_eq!((pitches(3, 0), pitches(3, 1)), (vec![], vec![60]));
+        assert_eq!(pitches(4, 0), [60, 60, 60]);
+        assert_eq!(pitches(6, 0), [62]);
+    }
+
+    #[test]
+    fn a_hand_past_the_end_of_a_strip_gain_a_modulation_moves_lets_all_the_fader_through() {
+        let gain = Address::Mixer(MixerParam::Strip {
+            strip: StripRef::Rack(RACK),
+            param: StripParam::Gain,
+        });
+        let half = curve(ValueUnit::Normalized, ValueMode::Hold, 4, &[(0, 0.5)]);
+        let modulation = Modulation {
+            id: id!(ModulationId(1)),
+            name: name!("Duck"),
+            target: gain.into(),
+            node: n(1),
+        };
+        let edits = [
+            Edit::set(gain, 0.5),
+            Edit::Modulations(Modulate::Add(modulation)),
+        ];
+        let project = band([(1, half)]).edited(edits).unwrap();
+        let grooves = GrooveBank::empty();
+        let held = [(gain.into(), 1.5)];
+        let mut walk = Walk::holding(project.parts(), &grooves, &held);
+        assert_eq!(walk.value(gain, Moment::Step(0)), Ok(Some(0.5)));
     }
 
     #[test]

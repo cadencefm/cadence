@@ -41,6 +41,7 @@ impl<'a> Yield<'a> for f32 {
         _depth: usize,
     ) -> Result<Self, Unread> {
         match body {
+            // A curve of degrees is written whole and held between its points.
             Body::Values {
                 period,
                 mode,
@@ -59,6 +60,7 @@ impl<'a> Yield<'a> for f32 {
             } => {
                 let step = when.floor().rem_euclid(f64::from((*period).max(1))) as u64;
                 let value = *min + (*max - *min) * draw::held(*seed, step);
+                // A curve of degrees reads whole, the nearest to what is drawn.
                 Ok(match unit {
                     ValueUnit::Degrees => value.round(),
                     ValueUnit::Normalized => value,

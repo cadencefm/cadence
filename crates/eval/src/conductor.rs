@@ -58,7 +58,7 @@ impl<'a> Walk<'a> {
             }
         }
         let song = self.value(Address::Song(ConductorParam::Feel), moment)?;
-        Ok(song.unwrap_or(0.0))
+        Ok(song.unwrap_or(ConductorParam::Feel.spec().default()))
     }
 }
 

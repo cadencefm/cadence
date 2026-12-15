@@ -170,7 +170,9 @@ impl Clock {
 
     /// The clock of what is read `by` steps later than this node is at.
     fn moved(self, by: i64) -> Option<Self> {
-        let add = self.add.checked_sub(self.num.checked_mul(i128::from(by))?)?;
+        let add = self
+            .add
+            .checked_sub(self.num.checked_mul(i128::from(by))?)?;
         Self::kept(self.num, add, self.den)
     }
 
@@ -187,7 +189,9 @@ impl Clock {
     /// The clock of what a reversal reads in a pass that starts its step `k` at this
     /// clock's step `about - k`.
     fn reversed(self, about: i64) -> Option<Self> {
-        let add = self.add.checked_add(self.num.checked_mul(i128::from(about))?)?;
+        let add = self
+            .add
+            .checked_add(self.num.checked_mul(i128::from(about))?)?;
         Self::kept(-self.num, add, self.den)
     }
 
@@ -208,7 +212,10 @@ impl<'a> Seat<'a> {
     /// The seat a reading of a node at `step` begins in: the node lies a step for a step
     /// on the song from there, and apart from the song nowhere on it.
     fn rooted(&self, step: i64) -> Self {
-        let clock = self.place.song_step.and_then(|song_step| Clock::at(step, song_step));
+        let clock = self
+            .place
+            .song_step
+            .and_then(|song_step| Clock::at(step, song_step));
         Self { clock, ..*self }
     }
 
@@ -226,7 +233,10 @@ impl<'a> Seat<'a> {
 
     /// The seat of what a reversal read here reads, in the pass it turns about `about`.
     fn reversed(&self, about: Option<i64>) -> Self {
-        let clock = self.clock.zip(about).and_then(|(clock, about)| clock.reversed(about));
+        let clock = self
+            .clock
+            .zip(about)
+            .and_then(|(clock, about)| clock.reversed(about));
         Self { clock, ..*self }
     }
 }
@@ -505,8 +515,9 @@ impl<'a> Walk<'a> {
                     clock: None,
                 };
                 let time = song_step.saturating_sub(u64::from(origin)) as f64;
+                // A curve of degrees reads whole.
                 let degrees: f32 = self.read(curve, time, &seat, 0)?;
-                degrees.round() as i32
+                degrees as i32
             }
             None => 0,
         };
@@ -611,7 +622,9 @@ impl<'a> Walk<'a> {
             return Ok(Some(*seat));
         }
         let clock = seat.clock.ok_or(Unread::Unplaced(stage))?;
-        let earlier = i64::try_from(steps).ok().and_then(|by| step.checked_sub(by));
+        let earlier = i64::try_from(steps)
+            .ok()
+            .and_then(|by| step.checked_sub(by));
         let Some(song_step) = earlier.and_then(|earlier| clock.song_step(earlier)) else {
             return Ok(None);
         };
@@ -995,8 +1008,8 @@ impl<'a> Walk<'a> {
                 ..
             } => match transform {
                 Transform::Shift { .. } => {
-                    let steps = self.setting(id, NodeParam::ShiftSteps, seat, deeper)?;
-                    let steps = steps.round() as i64;
+                    // Whole, as its measure holds it.
+                    let steps = self.setting(id, NodeParam::ShiftSteps, seat, deeper)? as i64;
                     self.read(*main, Y::moved(when, -steps), &seat.moved(-steps), deeper)?
                 }
                 Transform::Every { interval } => {
@@ -1145,8 +1158,8 @@ mod tests {
     use cadence_model::material::kind::ValueUnit;
     use cadence_model::project::{Edit, Project};
     use cadence_model::song::Edit as Song;
-    use cadence_music::note::NoteGate;
     use cadence_music::curve::ValueMode;
+    use cadence_music::note::NoteGate;
     use cadence_music::pitch::Pitch;
     use cadence_music::scale::Scale;
     use cadence_notation::name;
@@ -1277,7 +1290,10 @@ mod tests {
         // Played backwards so that step `k` of the input starts song step `11 - k`, the
         // step before step 2 starts song step 10.
         let reversed = nine.reversed(Some(11));
-        assert_eq!(walk.back(n(1), &reversed, 2, 1).map(song_step), Ok(Some(10)));
+        assert_eq!(
+            walk.back(n(1), &reversed, 2, 1).map(song_step),
+            Ok(Some(10))
+        );
         // Slowed past what a clock counts, the step itself is read where it is, and a
         // step before it is refused rather than guessed.
         let mut unplaced = nine;
@@ -1285,7 +1301,10 @@ mod tests {
             unplaced = unplaced.stretched(1, u32::MAX);
         }
         assert_eq!(walk.back(n(1), &unplaced, 0, 0), Ok(Some(unplaced)));
-        assert_eq!(walk.back(n(1), &unplaced, 0, 1), Err(Unread::Unplaced(n(1))));
+        assert_eq!(
+            walk.back(n(1), &unplaced, 0, 1),
+            Err(Unread::Unplaced(n(1)))
+        );
     }
 
     #[test]
@@ -1643,7 +1662,11 @@ mod tests {
 
     /// What reading `node` at song step `step` strikes, and how many steps of each node
     /// it read: a step for each time one was read, remembered or not.
-    fn work(project: &Project, node: u64, step: u64) -> (Result<usize, Unread>, HashMap<NodeId, u64>) {
+    fn work(
+        project: &Project,
+        node: u64,
+        step: u64,
+    ) -> (Result<usize, Unread>, HashMap<NodeId, u64>) {
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
         let seat = walk.song_seat(step);
@@ -1683,7 +1706,10 @@ mod tests {
             (3, stage(stretch(16, 1), 2, &[])),
             (4, stage(stretch(16, 1), 3, &[])),
             (5, stage(stretch(2, 1), 4, &[])),
-            (6, curve(ValueUnit::Normalized, ValueMode::Ramp, 4, &[(0, 0.0)])),
+            (
+                6,
+                curve(ValueUnit::Normalized, ValueMode::Ramp, 4, &[(0, 0.0)]),
+            ),
             (7, stage(stretch(16, 1), 6, &[])),
             (8, stage(stretch(16, 1), 7, &[])),
             (9, stage(stretch(16, 1), 8, &[])),
