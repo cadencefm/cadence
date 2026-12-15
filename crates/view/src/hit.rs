@@ -22,6 +22,22 @@ impl Rect {
     pub fn contains(self, point: Point) -> bool {
         (self.x..self.x + self.w).contains(&point.x) && (self.y..self.y + self.h).contains(&point.y)
     }
+
+    /// What both rectangles cover. Where they do not meet it has no width or no
+    /// height, and so contains nothing.
+    #[must_use]
+    pub fn meet(self, other: Self) -> Self {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        let right = (self.x + self.w).min(other.x + other.w);
+        let bottom = (self.y + self.h).min(other.y + other.h);
+        Self {
+            x,
+            y,
+            w: (right - x).max(0.0),
+            h: (bottom - y).max(0.0),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

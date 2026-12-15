@@ -5,11 +5,15 @@
 //! nothing else, so it needs no graphics device and cannot name a session or a
 //! workspace. What a press or a drag means is for the lens that drew the shape to say.
 
+pub mod display;
 pub mod layout;
+pub mod text;
 
 use cadence_view::frame::{Frame, Measured};
 use cadence_view::hit::{ControlHit, Entry, HitMap, Rect, Target};
 use cadence_view::layout::Content;
+pub use display::DisplayList;
+use display::{Color, Quad};
 use layout::{arrange, Metrics, Placed};
 
 /// The room there is to draw in, in points.
@@ -19,19 +23,15 @@ pub struct Viewport {
     pub height: f32,
 }
 
-/// Everything to paint, in painter's order.
-#[derive(Default)]
-pub struct DisplayList {
-    shapes: usize,
-}
-
-impl DisplayList {
-    pub fn len(&self) -> usize {
-        self.shapes
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.shapes == 0
+impl Viewport {
+    /// The whole of it as a rectangle, from its top left corner.
+    pub const fn rect(self) -> Rect {
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w: self.width,
+            h: self.height,
+        }
     }
 }
 
@@ -54,19 +54,14 @@ pub fn compose(frame: &Frame, viewport: Viewport) -> Scene {
     let metrics = Metrics {
         scale: frame.appearance.ui_scale,
     };
-    let screen = Rect {
-        x: 0.0,
-        y: 0.0,
-        w: viewport.width,
-        h: viewport.height,
-    };
+    let screen = viewport.rect();
     let mut placed = Vec::new();
     arrange(&frame.root, screen, None, &metrics, &mut placed);
     for overlay in &frame.overlays {
         arrange(overlay, screen, None, &metrics, &mut placed);
     }
     let mut scene = Scene {
-        display: DisplayList::default(),
+        display: DisplayList::new(viewport),
         hits: HitMap::default(),
         measured: Measured::default(),
     };
@@ -81,7 +76,11 @@ pub fn compose(frame: &Frame, viewport: Viewport) -> Scene {
 fn paint(item: &Placed<'_>, scene: &mut Scene) {
     match (&item.node.content, item.tile) {
         (Content::Control(view), Some(tile)) => {
-            scene.display.shapes += 1;
+            // The control's own painter is not built: a control is the room it was
+            // given, so that what is pointed at is what is seen.
+            scene
+                .display
+                .draw(Quad::solid(item.rect, Color::rgb(128, 128, 128)));
             let hit = ControlHit {
                 address: view.address,
                 normalized: view.normalized,
