@@ -225,6 +225,11 @@ pub trait Control {
     /// Returns when a request has arrived or the time is up, whichever is first; with
     /// no time given, when a request has arrived.
     fn wait(&mut self, at_most: Option<Duration>);
+
+    /// Has `wake` called each time a request arrives, on whatever thread it arrives:
+    /// how a loop that waits on something else, as a window's waits on the desktop,
+    /// learns that there is a request to take.
+    fn on_request(&mut self, wake: Box<dyn Fn() + Send + Sync>);
 }
 
 /// What the loop waits for after a turn.
