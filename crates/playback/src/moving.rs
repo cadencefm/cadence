@@ -6,7 +6,7 @@ use cadence_sound::control::ramp_normalized;
 use cadence_sound::instrument::FrameValue;
 
 /// A kind of value a parameter takes while a score plays.
-pub trait Ramp: Copy {
+pub trait Ramp: Copy + Default {
     /// The value as a score may hold it: one that is not a number reads as the least.
     fn kept(self) -> Self;
 
@@ -73,18 +73,26 @@ impl<T: Ramp> Moving<T> {
     /// The value at a position in steps from the first, which may fall within a step.
     /// A position that is not a number reads as the first step.
     pub fn at(&self, position: f64) -> T {
+        let Some(&first) = self.values.first() else {
+            return T::default();
+        };
         let steps = self.values.len();
-        if !position.is_finite() {
-            return self.values[0];
+        if !position.is_finite() || steps == 1 {
+            return first;
         }
         let within = position.rem_euclid(steps as f64);
         let step = (within.floor() as usize) % steps;
-        let held = self.values[step];
-        if self.mode == ValueMode::Hold || steps == 1 {
+        let held = self.values.get(step).copied().unwrap_or(first);
+        if self.mode == ValueMode::Hold {
             return held;
         }
         let frac = ((within - within.floor()) as f32).clamp(0.0, 1.0);
-        held.ramp(self.values[(step + 1) % steps], frac)
+        let next = self
+            .values
+            .get((step + 1) % steps)
+            .copied()
+            .unwrap_or(first);
+        held.ramp(next, frac)
     }
 }
 

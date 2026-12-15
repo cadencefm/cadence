@@ -180,17 +180,20 @@ impl Sound {
         let first = self
             .markers
             .partition_point(|lane| (lane.at.rack, lane.at.control.zone) < (rack, zone));
-        let of_zone = self.markers[first..]
+        let after = self.markers.get(first..).unwrap_or(&[]);
+        let count = after
             .iter()
-            .take_while(move |lane| (lane.at.rack, lane.at.control.zone) == (rack, zone));
-        let last = first + of_zone.count();
-        self.markers[first..last]
+            .take_while(move |lane| (lane.at.rack, lane.at.control.zone) == (rack, zone))
+            .count();
+        let zone_lanes = after.get(..count).unwrap_or(&[]);
+        zone_lanes
             .chunk_by(move |a, b| sampler(a) == sampler(b))
-            .map(move |lanes| {
+            .filter_map(move |lanes| {
+                let module = lanes.first()?.at.control.module;
                 let read = |lane: &Lane<OnRack<MarkerRef>, FrameValue>| {
                     (lane.at.control.marker, lane.moving.at(position))
                 };
-                (lanes[0].at.control.module, lanes.iter().map(read).collect())
+                Some((module, lanes.iter().map(read).collect()))
             })
     }
 
@@ -251,7 +254,9 @@ impl Sound {
         moving: Moving,
     ) -> Result<(), Undriven> {
         let slot = self.slot_of(rack).ok_or(Undriven::NoRack(rack))?;
-        self.mixer.racks()[slot.index()].drivable(param.into())?;
+        self.rack(slot)
+            .ok_or(Undriven::NoRack(rack))?
+            .drivable(param.into())?;
         self.fits(&moving)?;
         let at = OnRack {
             rack: slot,
@@ -272,7 +277,9 @@ impl Sound {
         moving: Moving<FrameValue>,
     ) -> Result<(), Undriven> {
         let slot = self.slot_of(rack).ok_or(Undriven::NoRack(rack))?;
-        self.mixer.racks()[slot.index()].drivable(marker.into())?;
+        self.rack(slot)
+            .ok_or(Undriven::NoRack(rack))?
+            .drivable(marker.into())?;
         self.fits(&moving)?;
         let key = |at: &OnRack<MarkerRef>| (at.rack, at.control.zone, at.control.module);
         let at = OnRack {

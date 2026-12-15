@@ -454,8 +454,9 @@ impl Builder {
         }
         for (index, lock) in locks.iter().enumerate() {
             held.drivable(lock.control).map_err(Untaken::Lock)?;
-            if locks[..index]
+            if locks
                 .iter()
+                .take(index)
                 .any(|other| other.control == lock.control)
             {
                 return Err(Untaken::LockedTwice);
@@ -471,8 +472,8 @@ impl Builder {
             // No more than `MAX_NOTE_CONTROLS`.
             locks: (first, locks.len() as u16),
         };
+        let written = self.steps.get_mut(slot).ok_or(Untaken::PastEnd)?;
         self.locks.extend_from_slice(locks);
-        let written = &mut self.steps[slot];
         written.events.push((order.unwrap_or(usize::MAX), event));
         written.late += usize::from(late);
         self.sounding.insert(rack);

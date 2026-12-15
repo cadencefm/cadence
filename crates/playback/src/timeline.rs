@@ -153,7 +153,12 @@ impl Timeline {
 
     /// The segment playing at `transport`.
     pub fn segment_at(&self, transport: u64) -> Segment {
-        self.segments[self.landed(transport) - 1]
+        let index = self.landed(transport).saturating_sub(1);
+        self.segments
+            .get(index)
+            .or_else(|| self.segments.first())
+            .copied()
+            .unwrap_or(Segment::new(0, 0, None, EndRule::Stop))
     }
 
     /// The song step heard at `transport`.
@@ -175,7 +180,10 @@ impl Timeline {
     /// `transport` runs out before another takes over.
     pub fn stop_at(&self, transport: u64, song_length: u64) -> Option<u64> {
         let landed = self.landed(transport);
-        let stop = self.segments[landed - 1].stop_at(song_length)?;
+        let stop = self
+            .segments
+            .get(landed.saturating_sub(1))?
+            .stop_at(song_length)?;
         let next = self.segments.get(landed);
         next.is_none_or(|next| next.from > stop).then_some(stop)
     }
@@ -194,7 +202,8 @@ impl Timeline {
 
     /// Forgets the segments that stopped playing before `transport`.
     pub fn prune_before(&mut self, transport: u64) {
-        self.segments.drain(..self.landed(transport) - 1);
+        self.segments
+            .drain(..self.landed(transport).saturating_sub(1));
     }
 }
 

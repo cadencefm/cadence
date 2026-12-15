@@ -20,7 +20,6 @@
 //! - Controller messages cross from the MIDI thread in order on a bounded ring. One that
 //!   finds it full is not sent and is counted as lost; draining returns both the messages
 //!   and what was lost since the last drain as a `#[must_use]` value.
-#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 use crate::samples::SampleBank;
 use crate::score::Score;

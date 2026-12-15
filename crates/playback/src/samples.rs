@@ -49,7 +49,8 @@ impl SampleBank {
     /// time the same module asks.
     pub fn find(&self, key: ModuleSampleKey) -> Option<(usize, &Arc<SampleData>)> {
         let place = self.0.binary_search_by_key(&key, |(held, _)| *held).ok()?;
-        Some((place, &self.0[place].1))
+        let (_, sample) = self.0.get(place)?;
+        Some((place, sample))
     }
 
     /// A module's sample at the place [`Self::find`] gave for it, in this bank or
