@@ -762,7 +762,7 @@ impl Unit for Steps {
     }
 
     fn hint(&self) -> &'static str {
-        "16th-note steps or a note value (e.g. 3, 1.5, 3/16, 1/8t)"
+        "16th-note steps or a note value (e.g. 3, 1.5, 1/8., 1/8t)"
     }
 }
 
