@@ -696,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn a_zone_a_module_and_a_pin_are_called_by_name_in_whatever_letter_case_of_any_script() {
+    fn a_zone_a_module_and_a_pin_are_called_by_name_in_capitals_or_small_letters() {
         let named = |text: &str| PartName::new(text).unwrap();
         let mut rack = Instrument::new(
             None,
@@ -724,6 +724,8 @@ mod tests {
         )];
         assert_eq!(rack.set_pins(pins), Ok(Vec::new()));
         assert_eq!(rack.note_control("ЯРКОСТЬ"), own);
+        // A pin is called by its whole label, not by its start.
+        assert_eq!(rack.note_control("ЯРК"), Err(ControlResolveError::NotFound));
     }
 
     #[test]

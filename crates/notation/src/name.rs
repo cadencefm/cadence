@@ -1,5 +1,6 @@
 //! The form a name a person gives must have.
 
+use crate::choice::normalize_choice_token;
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::{Deref, RangeInclusive};
@@ -323,12 +324,14 @@ pub enum Called {
     Wholly,
 }
 
-/// How much of `name` the text gives: in whatever letter case of any script, with the
-/// space around the text trimmed, and with a space, a hyphen, an underscore or a slash
-/// standing for any other of them, so `filter_a` calls `Filter A`. Blank text calls no
-/// name.
+/// How much of `name` the text gives, the two compared as a choice is
+/// ([`normalize_choice_token`]): whatever the letter case the standard library lowers,
+/// with the space around the text trimmed, and with each space, hyphen, underscore or
+/// slash standing for any other of them, one for one, so `filter_a` calls `Filter A` and
+/// `filter__a` does not. Blank text, and text of nothing but those marks, calls no name,
+/// so a name of nothing but those marks is called by no text.
 pub fn called(name: &str, text: &str) -> Called {
-    let (name, text) = (folded(name), folded(text));
+    let (name, text) = (normalize_choice_token(name), normalize_choice_token(text));
     if text.is_empty() {
         Called::Not
     } else if name == text {
@@ -340,16 +343,6 @@ pub fn called(name: &str, text: &str) -> Called {
     } else {
         Called::Not
     }
-}
-
-/// Text as [`called`] compares it: trimmed, in small letters, and with one mark between
-/// words wherever a space, a hyphen, an underscore or a slash is.
-fn folded(text: &str) -> String {
-    let small = text.trim().to_lowercase();
-    small
-        .chars()
-        .map(|c| if matches!(c, ' ' | '-' | '/') { '_' } else { c })
-        .collect()
 }
 
 /// A [`Name`] written out in the source, checked when the program is built:
@@ -421,7 +414,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn text_calls_a_name_in_whatever_letter_case_of_any_script() {
+    fn text_calls_a_name_whatever_the_letter_case_the_standard_library_lowers() {
         assert_eq!(called("Filter A", "Filter A"), Called::Wholly);
         assert_eq!(called("Filter A", "  fILTER a "), Called::Wholly);
         assert_eq!(called("Filter A", "filter_a"), Called::Wholly);
@@ -437,9 +430,36 @@ mod tests {
         assert_eq!(called("Filter A", "filter b"), Called::Not);
         assert_eq!(called("Filter A", "Filter AB"), Called::Not);
         assert_eq!(called("Filter A", "  "), Called::Not);
+        // A final sigma is a sigma, so a name ending in one is the start of a longer one.
+        assert_eq!(called("ΟΔΟΣΤ", "ΟΔΟΣ"), Called::AtStart);
+        assert_eq!(called("οδος", "ΟΔΟΣ"), Called::Wholly);
+        // Text of nothing but marks between words is blank.
+        assert_eq!(called("Filter-A", "-"), Called::Not);
+        assert_eq!(called("Filter A", " _ / "), Called::Not);
+        // Each mark stands for one other, so two do not call a name with one.
+        assert_eq!(called("Filter A", "filter__a"), Called::Not);
+        // A name of nothing but marks is called by no text, not even its own.
+        assert_eq!(called("-", "-"), Called::Not);
+        assert_eq!(called("_/_", "_/_"), Called::Not);
         assert!(Called::Not < Called::Within);
         assert!(Called::Within < Called::AtStart);
         assert!(Called::AtStart < Called::Wholly);
+    }
+
+    #[test]
+    fn what_is_not_folded_stays_apart() {
+        // A sharp s is not a double s.
+        assert_eq!(called("Straße", "STRASSE"), Called::Not);
+        // A letter composed is not the same letter decomposed: é against e and an acute.
+        assert_eq!(called("Caf\u{e9}", "Cafe\u{301}"), Called::Not);
+        // A full-width letter is not its narrow form.
+        assert_eq!(called("Pad", "\u{ff30}ad"), Called::Not);
+        // A ligature is not its letters.
+        assert_eq!(called("Fine", "\u{fb01}ne"), Called::Not);
+        // The Turkish dotted capital I lowers to an i and a combining dot, not to an i.
+        assert_eq!(called("Kick", "K\u{130}CK"), Called::Not);
+        // The dotless i is a letter of its own.
+        assert_eq!(called("Kick", "K\u{131}ck"), Called::Not);
     }
 
     #[test]

@@ -1,11 +1,31 @@
 //! Closed sets of named choices: their slugs, labels and the spellings accepted for them.
 
-/// Normalize a user-entered choice or parameter token for case- and separator-insensitive matching.
+/// Text as a choice, a parameter or a name is compared with another: trimmed, in small
+/// letters, and with each space, hyphen and slash in it an underscore, one for one, so
+/// `Low Tom` and `low-tom` are both `low_tom` while `low  tom` is `low__tom`. Text that
+/// is nothing but spaces, hyphens, slashes and underscores is blank.
+///
+/// Letters are lowered as the standard library lowers them (`str::to_lowercase`), with
+/// no language's rules, and a final sigma reads as any other sigma, so `ΟΔΟΣ` is `οδοσ`.
+/// Nothing else is folded: `ß` is not `ss`, a letter composed is not the same letter
+/// decomposed, a full-width letter is not its narrow form, a ligature is not its
+/// letters, and the Turkish dotted and dotless i are lowered as in any other language.
 pub fn normalize_choice_token(input: &str) -> String {
-    input
+    let folded: String = input
         .trim()
-        .to_ascii_lowercase()
-        .replace([' ', '-', '/'], "_")
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            ' ' | '-' | '/' => '_',
+            'ς' => 'σ',
+            c => c,
+        })
+        .collect();
+    if folded.chars().all(|c| c == '_') {
+        String::new()
+    } else {
+        folded
+    }
 }
 
 /// Shared contract for closed discrete choice enums (filter modes, drive circuits,
@@ -246,4 +266,65 @@ macro_rules! describe_choice {
             }
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    crate::define_choice_enum! {
+        enum Pad {
+            Kick => ("kick", "Kick"),
+            LowTom => ("low_tom", "Low Tom", ["lt"]),
+            Clap => ("clap", "Clap"),
+        }
+    }
+
+    #[test]
+    fn a_choice_has_its_slug_its_label_and_its_number_and_cycles_round() {
+        assert_eq!(
+            (Pad::LowTom.slug(), Pad::LowTom.label()),
+            ("low_tom", "Low Tom")
+        );
+        assert_eq!(Pad::Clap.to_index(), 2);
+        assert_eq!(Pad::from_index(1), Pad::LowTom);
+        // A number past the last is the last.
+        assert_eq!(Pad::from_index(7), Pad::Clap);
+        // Cycling wraps round either way.
+        assert_eq!(Pad::Clap.cycle(1), Pad::Kick);
+        assert_eq!(Pad::Kick.cycle(-1), Pad::Clap);
+        assert_eq!(Pad::Kick.cycle(5), Pad::Clap);
+        // A choice is kept under its slug alone.
+        assert_eq!(Pad::kept_as("low_tom"), Some(Pad::LowTom));
+        assert_eq!(Pad::kept_as("Low Tom"), None);
+    }
+
+    #[test]
+    fn a_choice_is_read_from_its_slug_its_label_or_another_spelling_in_capitals_or_small_letters() {
+        assert_eq!(Pad::parse("kick"), Some(Pad::Kick));
+        assert_eq!(Pad::parse("  KICK "), Some(Pad::Kick));
+        assert_eq!(Pad::parse("Low Tom"), Some(Pad::LowTom));
+        assert_eq!(Pad::parse("low-tom"), Some(Pad::LowTom));
+        assert_eq!(Pad::parse("LOW/TOM"), Some(Pad::LowTom));
+        assert_eq!(Pad::parse("LT"), Some(Pad::LowTom));
+        // A capital outside the plain Latin letters is lowered too, so the Kelvin sign
+        // reads as the k it lowers to.
+        assert_eq!(Pad::parse("\u{212a}ick"), Some(Pad::Kick));
+        // Text of nothing but marks between words reads as no choice.
+        assert_eq!(Pad::parse("-"), None);
+        assert_eq!(Pad::parse(""), None);
+        assert_eq!(Pad::parse("snare"), None);
+    }
+
+    #[test]
+    fn text_is_folded_to_small_letters_with_each_mark_between_words_an_underscore() {
+        assert_eq!(normalize_choice_token(" Low Tom "), "low_tom");
+        assert_eq!(normalize_choice_token("Low-Tom/2"), "low_tom_2");
+        // Each mark is an underscore of its own: a run of them is not one.
+        assert_eq!(normalize_choice_token("low  tom"), "low__tom");
+        assert_eq!(normalize_choice_token("low - tom"), "low___tom");
+        assert_eq!(normalize_choice_token("ÖLBERG"), "ölberg");
+        assert_eq!(normalize_choice_token("ΟΔΟΣ"), "οδοσ");
+        assert_eq!(normalize_choice_token("- / _"), "");
+    }
 }
