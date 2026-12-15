@@ -280,6 +280,7 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 ## `cadence-view`
 
 - `cadence-view::frame::Appearance` (`ui_scale`): A bare `f32` with no range, so a frame can ask for a scale the table of lengths was not designed for, or one that is not a number. Better: A scale type held to the design system's 0.85 to 1.5, made where the setting is read.
+- `cadence-view::leaf::Button` (`press`): A button can only press something of the studio's chrome (`ChromeHit`), so a lens or an overlay with a button of its own, a rack's mute or a sheet's `Load`, has nothing to say it presses. Better: What a button presses said by the lens or overlay that shows it, as a control's address is, when the first such button is built.
 
 ## `cadence-scene`
 
