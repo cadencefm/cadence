@@ -82,9 +82,6 @@ impl StripParam {
     }
 }
 
-/// Where the master's fader sits in a new song, leaving headroom above the racks.
-const MASTER_HEADROOM: f32 = 0.72;
-
 /// Effects in order, then a fader and a pan, with the modulators that move them.
 ///
 /// Every rack ends in one, and the master is one and nothing more: it has nowhere to
@@ -177,12 +174,10 @@ impl Strip {
         }
     }
 
-    /// The strip in front of the output as a new song has it.
+    /// The strip in front of the output as a new song has it: nothing on it, at unity
+    /// and centred, where every strip rests.
     pub fn master() -> Self {
-        Self {
-            gain: MASTER_HEADROOM,
-            ..Self::named(name!("Master"))
-        }
+        Self::named(name!("Master"))
     }
 
     /// A strip of these parts, when they are one: what putting each on in turn would

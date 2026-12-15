@@ -3,7 +3,7 @@
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule, TRIG_THRESHOLD};
 use cadence_dsp::fade::{FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64};
 use cadence_dsp::pitch::semitones_to_ratio;
-use cadence_dsp::sampler_voice::{SampleLoopMode, SamplerCursor};
+use cadence_dsp::sampler_voice::SamplerCursor;
 use cadence_dsp::smooth::{decay_coeff_60db_ms, smooth_step};
 use cadence_sound::instrument::{FrameControls, SamplerParams};
 use cadence_sound::sample::{ModuleSampleKey, SampleData};
@@ -99,7 +99,7 @@ impl SamplerNode {
     /// key does.
     #[inline]
     pub(in crate::modular_voice) fn plays_once(&self) -> bool {
-        self.target.one_shot && self.target.loop_mode == SampleLoopMode::Off
+        self.target.plays_once()
     }
 
     #[inline]
@@ -234,9 +234,7 @@ impl VoiceModule for SamplerNode {
 
     #[inline]
     fn on_note_off(&mut self, has_lifetime_envs: bool) {
-        if !has_lifetime_envs
-            && !(self.current.one_shot && self.current.loop_mode == SampleLoopMode::Off)
-        {
+        if !has_lifetime_envs && !self.current.plays_once() {
             self.releasing = true;
         }
     }

@@ -408,22 +408,22 @@ impl GrooveBank {
         self.grooves.binary_search_by_key(&slot, FilterGroove::slot)
     }
 
-    /// The slot `by` grooves on from `from`, stopping at the first and last groove. An
-    /// empty bank steps through the slots themselves.
+    /// The slot `by` grooves on from `from`, stopping at the first and last groove. It
+    /// never moves the other way: from an empty slot with no groove in the direction
+    /// asked, it stays. An empty bank steps through the slots themselves.
     fn stepped(&self, from: GrooveSlot, by: i32) -> GrooveSlot {
         let Some(last) = self.grooves.len().checked_sub(1) else {
             return from.moved(by);
         };
-        if by == 0 {
-            return from;
-        }
         let distance = by.unsigned_abs() as usize;
-        let to = match self.position(from) {
-            Ok(held) if by > 0 => held.saturating_add(distance),
-            Ok(held) => held.saturating_sub(distance),
+        let to = match (self.position(from), by.signum()) {
+            (_, 0) => return from,
+            (Ok(held), 1) => held.saturating_add(distance),
+            (Ok(held), _) => held.saturating_sub(distance),
             // From an empty slot, the first step lands on the neighbouring groove.
-            Err(gap) if by > 0 => gap.saturating_add(distance - 1),
-            Err(gap) => gap.saturating_sub(distance),
+            (Err(gap), 1) if gap <= last => gap + (distance - 1),
+            (Err(gap), -1) if gap > 0 => gap.saturating_sub(distance),
+            (Err(_), _) => return from,
         };
         self.grooves[to.min(last)].slot
     }
@@ -604,6 +604,25 @@ mod tests {
         // And no further than the first and last.
         assert_eq!(step(2, -5), 0.0);
         assert_eq!(step(120, 1), 120.0);
+        // Never the other way: past the last groove or before the first, an empty
+        // slot has no groove the way asked, and stays.
+        assert_eq!(step(125, 1), 125.0);
+        assert_eq!(step(125, -1), 120.0);
+        let gapped = GrooveBank::new([
+            groove(10, "Low", 16, &[127]),
+            groove(20, "High", 16, &[127]),
+        ]);
+        let gapped = gapped.unwrap();
+        let spec = gapped.pattern_spec();
+        let nudged = |from: f32, direction| spec.nudge(from, direction, Stride::Fine);
+        assert_eq!(nudged(25.0, Direction::Up), 25.0);
+        assert_eq!(nudged(5.0, Direction::Down), 5.0);
+        assert_eq!(nudged(5.0, Direction::Up), 10.0);
+        assert_eq!(nudged(15.0, Direction::Up), 20.0);
+        assert_eq!(nudged(15.0, Direction::Down), 10.0);
+        assert_eq!(nudged(25.0, Direction::Down), 20.0);
+        assert_eq!(gapped.step(25.0, 3), 25.0);
+        assert_eq!(gapped.step(25.0, -3), 10.0);
 
         let spec = bank.pattern_spec();
         assert_eq!(spec.nudge(10.0, Direction::Up, Stride::Fine), 11.0);

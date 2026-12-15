@@ -16,7 +16,8 @@ use cadence_notation::note::MidiNote;
 /// The key the first pad of a kit made here is on, with the rest on the keys above.
 const FIRST_PAD: u8 = 36;
 
-/// The root given to the first sample that states none, among samples that do.
+/// Where a sample that states no pitch is rooted when it is played by pitch: middle C,
+/// or the nearest key above it, and then below it, that no other sample is rooted at.
 const FIRST_UNPITCHED: u8 = 60;
 
 /// A sample to put in a zone: what it is called, where its file is, and the sample
@@ -96,8 +97,8 @@ impl Zone {
     /// where the zone is when the sample has none.
     ///
     /// When it is the zone's first sampler, and no other holds a sample, the zone
-    /// follows it: its root moves to the sample's, and it takes the keys and
-    /// velocities the file states.
+    /// follows it: its root moves to the sample's, as far as its other samplers'
+    /// roots can follow, and it takes the keys and velocities the file states.
     pub fn load_sample(
         &mut self,
         module: ModuleId,
@@ -155,14 +156,17 @@ struct Placed<'a> {
 }
 
 impl Instrument {
-    /// A multisample: one zone for each sample, laid out across the keys.
+    /// A multisample or a kit: one zone for each sample.
     ///
-    /// If any has a [pitch](Sample::pitch), the zones are put in order of pitch, the others
-    /// given roots from middle C up, and each takes the keys out to halfway toward
-    /// its neighbours unless its file states its keys. If none has, each plays on one
-    /// key from C2 up, as the pads of a kit do. Of more samples than an instrument
-    /// has zones, pitched ones are taken evenly across the range and unpitched ones
-    /// from the front.
+    /// One sample alone, or samples of which any has a [pitch](Sample::pitch), are
+    /// played by pitch, as a sampler plays a sample put on it. The zones are put in
+    /// order of pitch, each sample of no pitch rooted at middle C or the nearest key
+    /// above it, and then below it, that no other sample is rooted at; and each takes
+    /// the keys out to halfway toward its neighbours unless its file states its keys,
+    /// so that one sample alone answers every key. Two or more samples none of
+    /// which has a pitch make a kit, each on one key from C2 up. Of more samples than an
+    /// instrument has zones, those played by pitch are taken evenly across the range,
+    /// and the pads of a kit from the front.
     pub fn from_samples(samples: &[Sample<'_>]) -> Result<Self, Refused> {
         if samples.is_empty() {
             return Err(Refused::NoSamples);
@@ -174,19 +178,24 @@ impl Instrument {
                 let pitch = sample.pitch();
                 Placed {
                     sample,
-                    root: pitch.unwrap_or(0),
+                    root: pitch.map_or(0, |pitch| pitch.min(TOP_KEY)),
                     pitched: pitch.is_some(),
                     keyed: sample.keys().is_some(),
                     given,
                 }
             })
             .collect();
-        let any_pitched = placed.iter().any(|sample| sample.pitched);
-        if any_pitched {
-            let mut next = FIRST_UNPITCHED;
+        let by_pitch = placed.len() == 1 || placed.iter().any(|sample| sample.pitched);
+        if by_pitch {
+            let mut rooted = [false; TOP_KEY as usize + 1];
+            for sample in placed.iter().filter(|sample| sample.pitched) {
+                rooted[usize::from(sample.root)] = true;
+            }
+            let near_middle_c = (FIRST_UNPITCHED..=TOP_KEY).chain((0..FIRST_UNPITCHED).rev());
+            let mut free = near_middle_c.filter(|&key| !rooted[usize::from(key)]);
             for sample in placed.iter_mut().filter(|sample| !sample.pitched) {
-                sample.root = next;
-                next = next.saturating_add(1).min(TOP_KEY);
+                // With every key rooted at already, it shares middle C.
+                sample.root = free.next().unwrap_or(FIRST_UNPITCHED);
             }
             placed.sort_by(|a, b| {
                 a.root
@@ -201,7 +210,7 @@ impl Instrument {
             }
         }
         if placed.len() > MAX_ZONES {
-            if any_pitched {
+            if by_pitch {
                 let last = placed.len() - 1;
                 let mut at = 0;
                 placed.retain(|_| {
@@ -215,7 +224,7 @@ impl Instrument {
         }
         let mut roots: Vec<u8> = placed
             .iter()
-            .filter(|sample| any_pitched && !sample.keyed)
+            .filter(|sample| by_pitch && !sample.keyed)
             .map(|sample| sample.root)
             .collect();
         roots.sort_unstable();
@@ -264,7 +273,7 @@ impl Instrument {
         };
         let mut names: Vec<PartName> = Vec::new();
         let mut zones = Vec::new();
-        for (at, (id, slice)) in zone_ids().zip(source.kit_markers(frames)).enumerate() {
+        for (at, (id, slice)) in zone_ids().zip(source.visible_markers(frames)).enumerate() {
             let SliceMarker {
                 start_frame,
                 end_frame,
@@ -417,8 +426,9 @@ mod tests {
         assert_eq!(zone.keys(), KeyRange::new(40, 52).unwrap());
         assert_eq!(
             zone.velocities(),
-            VelocityRange::new(0.0, 64.0 / 127.0).unwrap()
+            VelocityRange::new(0.0, 64.5 / 127.0).unwrap()
         );
+        assert!(zone.matches(48, 64.0 / 127.0) && !zone.matches(48, 65.0 / 127.0));
         let loaded = zone.graph().sampler(Graph::SAMPLER).unwrap();
         assert_eq!(loaded.path.as_deref(), Some("s.wav"));
         assert_eq!(
@@ -644,6 +654,78 @@ mod tests {
     }
 
     #[test]
+    fn one_sample_of_no_pitch_is_played_by_pitch_on_every_key() {
+        let silent = silent();
+        let rack = Instrument::from_samples(&[sample("Hit", "hit.wav", &silent)]).unwrap();
+        assert_eq!(rack.zones().len(), 1);
+        let (_, zone) = rack.first();
+        assert_eq!(
+            (zone.playing().root_midi(), zone.keys()),
+            (60, KeyRange::ALL)
+        );
+        assert_eq!(sampler_root(zone, Graph::SAMPLER), 60);
+        let chromatic = zone.playing().voice().pitch_tracking;
+        assert_eq!(chromatic, PitchTracking::Chromatic);
+        assert!(!rack.is_kit());
+
+        // Two make a kit, a pad each.
+        let two = [
+            sample("Hit", "hit.wav", &silent),
+            sample("Tok", "tok.wav", &silent),
+        ];
+        let kit = Instrument::from_samples(&two).unwrap();
+        let pads: Vec<_> = kit.zones().iter().map(|(_, zone)| zone.keys()).collect();
+        let key = |key| KeyRange::only(key).unwrap();
+        assert_eq!(pads, [key(FIRST_PAD), key(FIRST_PAD + 1)]);
+        assert!(kit.is_kit());
+    }
+
+    #[test]
+    fn a_sample_of_no_pitch_among_pitched_ones_is_rooted_where_no_other_is() {
+        let silent = silent();
+        let samples = [
+            sample("Piano C4", "piano_c4.wav", &silent),
+            sample("Noise", "noise.wav", &silent),
+            sample("Piano C#4", "piano_cs4.wav", &silent),
+            sample("Air", "air.wav", &silent),
+            sample("Piano C5", "piano_c5.wav", &silent),
+        ];
+        let rack = Instrument::from_samples(&samples).unwrap();
+        let laid_out: Vec<_> = rack
+            .zones()
+            .iter()
+            .map(|(_, zone)| {
+                let keys = zone.keys();
+                (
+                    zone.name().as_str(),
+                    zone.playing().root_midi(),
+                    keys.low(),
+                    keys.high(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            laid_out,
+            [
+                ("Piano C4", 60, 0, 60),
+                ("Piano C#4", 61, 61, 61),
+                ("Noise", 62, 62, 62),
+                ("Air", 63, 63, 67),
+                ("Piano C5", 72, 68, 127),
+            ]
+        );
+        // So no key sounds two of them.
+        for key in 0..=TOP_KEY {
+            let sounding = rack
+                .zones()
+                .iter()
+                .filter(|(_, zone)| zone.matches(key, 0.8));
+            assert_eq!(sounding.count(), 1, "key {key}");
+        }
+        assert!(!rack.is_kit());
+    }
+
+    #[test]
     fn of_more_samples_than_zones_the_pitched_are_taken_evenly() {
         let silent = silent();
         let tones: Vec<SampleData> = (0..100).map(stated).collect();
@@ -662,8 +744,10 @@ mod tests {
             Instrument::new(None, rack.zones().to_vec()),
             Ok(rack.clone())
         );
-        assert_eq!((roots[0], roots[1], roots[MAX_ZONES - 1]), (0, 3, 99));
-        assert!(roots.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!((roots[0], roots[MAX_ZONES - 1]), (0, 99));
+        let even = 99 / (MAX_ZONES as u8 - 1);
+        let gaps = roots.windows(2).map(|pair| pair[1] - pair[0]);
+        assert!(gaps.into_iter().all(|gap| gap == even || gap == even + 1));
 
         let unpitched: Vec<Sample<'_>> =
             (0..100).map(|_| sample("Hit", "h.wav", &silent)).collect();
@@ -763,6 +847,30 @@ mod tests {
         assert_eq!(
             Instrument::from_slices("Amen", &unsliced, 4_000, None),
             Err(Refused::NoSlices)
+        );
+    }
+
+    #[test]
+    fn a_kit_cut_from_a_sample_has_a_pad_for_every_slice_the_sample_holds() {
+        let marked = MAX_ZONES + 8;
+        let slices: crate::sample::Slices = (0..marked)
+            .map(|at| SampleSlice {
+                frame: at * 100,
+                label: None,
+            })
+            .collect();
+        assert_eq!(slices.len(), MAX_ZONES);
+        let source = SamplerModule {
+            path: Some("loop.wav".into()),
+            slices,
+            ..SamplerModule::default()
+        };
+        let kit = Instrument::from_slices("Loop", &source, marked * 100, None).unwrap();
+        assert_eq!(kit.zones().len(), MAX_ZONES);
+        let last = FIRST_PAD + (MAX_ZONES - 1) as u8;
+        assert_eq!(
+            kit.zones()[MAX_ZONES - 1].1.keys(),
+            KeyRange::only(last).unwrap()
         );
     }
 }

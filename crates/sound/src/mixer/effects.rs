@@ -60,12 +60,18 @@ impl EffectKindTag {
     /// kind has it, and a filter's pattern named from `grooves`. Nothing when
     /// this kind has no such parameter.
     pub fn spec(self, param: EffectParam, grooves: &GrooveBank) -> Option<Spec<'_>> {
+        let dial = self.dial(param)?;
+        Some(match param {
+            EffectParam::EnvPattern => grooves.pattern_spec().resting_at(dial.default()),
+            _ => dial,
+        })
+    }
+
+    /// [`Self::spec`] with a filter's pattern a bare slot number, which is all that
+    /// placing a value along the dial needs.
+    fn dial(self, param: EffectParam) -> Option<Spec<'static>> {
         let rest = self.default_kind().param(param)?;
-        let spec = match param {
-            EffectParam::EnvPattern => grooves.pattern_spec(),
-            _ => param.spec(),
-        };
-        Some(spec.resting_at(rest))
+        Some(param.spec().resting_at(rest))
     }
 }
 
@@ -264,11 +270,14 @@ impl EffectKind {
         Ok(())
     }
 
-    /// Moves a parameter to a place along its dial, from `0.0` to `1.0`. A
-    /// parameter this kind does not have is left alone. Nothing is allocated.
+    /// Moves a parameter to a place along its dial, from `0.0` to `1.0`; a place that
+    /// is not a number puts it where a new effect of this kind has it. A parameter
+    /// this kind does not have is left alone. Nothing is allocated.
     pub fn set_position(&mut self, param: EffectParam, position: f32) {
-        let value = param.spec().denormalize(position);
-        crate::dispatch_effect_kind!(self, p => p.store(param, value));
+        if let Some(dial) = self.tag().dial(param) {
+            let value = dial.denormalize(position);
+            crate::dispatch_effect_kind!(self, p => p.store(param, value));
+        }
     }
 
     /// Whether every parameter holds a value its specification accepts.

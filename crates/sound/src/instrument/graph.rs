@@ -424,6 +424,15 @@ impl Graph {
         sampler.params.move_marker(marker, frame, frames)
     }
 
+    /// The lowest and the highest root of its samplers, when it has any.
+    pub(super) fn sampler_roots(&self) -> Option<(u8, u8)> {
+        let mut roots = self.samplers().map(|(_, sampler)| sampler.params.root_midi);
+        let first = roots.next()?;
+        Some(roots.fold((first, first), |(low, high), root| {
+            (low.min(root), high.max(root))
+        }))
+    }
+
     /// Moves the root of every sampler by `keys`, no further than the lowest key or
     /// the top one.
     pub(super) fn move_sampler_roots(&mut self, keys: i16) {

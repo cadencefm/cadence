@@ -23,6 +23,23 @@ use cadence_notation::spec::Spec;
 /// Every change keeps all of this or is refused, and a refused change changes
 /// nothing. Each rule is stated once, where the operation it guards asks it, and
 /// making a mixer of parts asks them all.
+///
+/// An effect or a modulator it holds is changed through the mixer, and never lent out
+/// to be replaced by another:
+///
+/// ```compile_fail
+/// use cadence_id::EffectId;
+/// use cadence_sound::mixer::Mixer;
+/// let mut mixer = Mixer::default();
+/// let _ = mixer.effect_mut(EffectId::FIRST);
+/// ```
+///
+/// ```compile_fail
+/// use cadence_id::ModulatorId;
+/// use cadence_sound::mixer::{Mixer, StripRef};
+/// let mut mixer = Mixer::default();
+/// let _ = mixer.modulator_mut(StripRef::Master, ModulatorId::FIRST);
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mixer {
     racks: Vec<Rack>,
@@ -245,15 +262,21 @@ impl Mixer {
     }
 
     /// An effect, to rename, bypass or set. It stays the effect and the kind it is,
-    /// which is all the mixer asks of it.
-    pub fn effect_mut(&mut self, device: EffectId) -> Option<&mut EffectDevice> {
+    /// which is all the mixer asks of it. It is lent within the mixer alone, since a
+    /// holder of the reference could put another effect in its place.
+    pub(super) fn effect_mut(&mut self, device: EffectId) -> Option<&mut EffectDevice> {
         let racks = self.racks.iter_mut().map(Rack::strip_mut);
         let mut strips = racks.chain(std::iter::once(&mut self.master));
         strips.find_map(|strip| strip.effect_mut(device))
     }
 
-    /// A modulator on a strip, to rename, bypass, set or have a lane start over.
-    pub fn modulator_mut(&mut self, strip: StripRef, id: ModulatorId) -> Option<&mut Modulator> {
+    /// A modulator on a strip, to rename, bypass, set or have a lane start over. It is
+    /// lent within the mixer alone, as an effect is.
+    pub(super) fn modulator_mut(
+        &mut self,
+        strip: StripRef,
+        id: ModulatorId,
+    ) -> Option<&mut Modulator> {
         self.strip_mut(strip)?.modulator_mut(id)
     }
 

@@ -92,7 +92,8 @@ impl ModKind {
     /// Moves a parameter to a place along its dial, from `0.0` to `1.0`. A
     /// parameter this kind does not have is left alone. Nothing is allocated.
     pub fn set_position(&mut self, param: ModuleParam, position: f32) {
-        self.settings_mut().set_position(param, position);
+        let kind = self.module();
+        self.settings_mut().set_position(kind, param, position);
     }
 
     /// Whether every parameter holds a value its specification accepts.

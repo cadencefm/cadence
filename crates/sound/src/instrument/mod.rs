@@ -58,8 +58,9 @@ use cadence_id::{ModuleId, ZoneId};
 use cadence_notation::name::Name;
 use cadence_notation::spec::Spec;
 
-/// The most zones an instrument has.
-pub const MAX_ZONES: usize = 32;
+/// The most zones an instrument has: as many as a sample has slices, so that a kit cut
+/// from a sample has a pad for every slice.
+pub const MAX_ZONES: usize = cadence_dsp::slice::MAX_SAMPLE_SLICES;
 /// The most pins on its panel.
 pub const MAX_PANEL_PINS: usize = 16;
 
@@ -461,7 +462,7 @@ impl Instrument {
     }
 
     /// [`Instrument::spec`] without regard to where the parameter rests, which is all
-    /// that checking or placing a value needs.
+    /// that checking a value needs.
     fn range(&self, target: InstrumentParam) -> Option<Spec<'static>> {
         match target {
             InstrumentParam::Rack { param } => Some(param.spec()),
@@ -495,8 +496,13 @@ impl Instrument {
         }
     }
 
-    /// Whether the parameter at an address would take `value`.
+    /// Whether the parameter at an address would take `value`. A zone's root is one
+    /// its samplers can follow it to.
     pub fn check(&self, target: InstrumentParam, value: f32) -> Result<(), ParamError> {
+        if let InstrumentParam::Zone { zone, param } = target {
+            let zone = self.zone(zone).ok_or(ParamError::Absent)?;
+            return Ok(zone.check(param, value)?);
+        }
         let range = self.range(target).ok_or(ParamError::Absent)?;
         Ok(range.check(value)?)
     }
@@ -509,10 +515,11 @@ impl Instrument {
     }
 
     /// Moves the parameter at an address to a place along its dial, from `0.0` to
-    /// `1.0`. An address that names nothing is left alone. Nothing is allocated.
+    /// `1.0`; a place that is not a number puts it where it [rests](Self::spec). An
+    /// address that names nothing is left alone. Nothing is allocated.
     pub fn set_position(&mut self, target: InstrumentParam, position: f32) {
-        if let Some(range) = self.range(target) {
-            self.store(target, range.denormalize(position));
+        if let Some(dial) = self.spec(target) {
+            self.store(target, dial.denormalize(position));
         }
     }
 

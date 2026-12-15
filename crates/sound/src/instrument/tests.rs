@@ -11,7 +11,7 @@ use cadence_dsp::sampler_voice::SampleLoopMode;
 use cadence_id::ZoneId;
 use cadence_notation::choice::ChoiceEnum;
 use cadence_notation::name;
-use cadence_notation::spec::{Direction, Refusal, Stride};
+use cadence_notation::spec::{Direction, Refusal, Span, Stride};
 
 /// A module of a kind, as a new one is.
 fn module(id: cadence_id::ModuleId, name: PartName, kind: ModuleKindTag) -> Module {
@@ -930,6 +930,87 @@ fn a_zones_root_moves_each_sampler_as_far_as_itself_and_a_samplers_root_moves_al
     };
     assert_eq!(layered.set_param(of_zone, 64.0), Ok(()));
     assert_eq!(roots(&layered), (64, Some(64.0), Some(80.0)));
+}
+
+#[test]
+fn a_place_that_is_not_a_number_puts_any_parameter_of_an_instrument_where_it_rests() {
+    let mut synth = Instrument::default_synth();
+    let (zone, held) = synth.first();
+    let rack = RackParam::ALL
+        .iter()
+        .map(|&param| InstrumentParam::Rack { param });
+    let own = ZoneParam::ALL.iter();
+    let own = own.map(|&param| InstrumentParam::Zone { zone, param });
+    let modules = held.graph().modules().iter().flat_map(|module| {
+        let params = module.kind.params().iter();
+        params.map(|&param| InstrumentParam::Module {
+            zone,
+            module: module.id,
+            param,
+        })
+    });
+    let cables = held.graph().cables().iter();
+    let cables = cables.map(|cable| InstrumentParam::Cable {
+        zone,
+        cable: cable.id,
+    });
+    let addresses: Vec<_> = rack.chain(own).chain(modules).chain(cables).collect();
+    for at in addresses {
+        let dial = synth.spec(at).unwrap();
+        let far = if dial.normalize(dial.default()) < 0.5 {
+            1.0
+        } else {
+            0.0
+        };
+        synth.set_position(at, far);
+        synth.set_position(at, f32::NAN);
+        assert_eq!(synth.param(at), Some(dial.default()), "{at:?}");
+    }
+}
+
+#[test]
+fn a_zones_root_goes_only_where_its_samplers_roots_can_follow() {
+    let mut zone = Zone::sample_player(name!("Pad"));
+    let mut sampler = SamplerModule::default();
+    sampler.params.root_midi = 100;
+    let high = ModuleKind::Sampler(sampler);
+    assert!(zone.graph_mut().set_settings(Graph::SAMPLER, high).is_ok());
+    let roots = |zone: &Zone| {
+        let sampler = zone.graph().sampler(Graph::SAMPLER).unwrap();
+        (zone.playing().root_midi(), sampler.params.root_midi)
+    };
+    let reach = Span::new(0.0, 87.0);
+    assert_eq!((roots(&zone), zone.root_reach()), ((60, 100), reach));
+
+    // A root past where the sampler can follow is refused.
+    let past = Err(Refusal::OutOfRange(reach));
+    assert_eq!(zone.check(ZoneParam::RootMidi, 100.0), past);
+    assert_eq!(zone.set_param(ZoneParam::RootMidi, 100.0), past);
+    assert_eq!(roots(&zone), (60, 100));
+    // Moved there along its dial or by key, it stops where the sampler stops, and
+    // comes back to where it was.
+    zone.set_position(ZoneParam::RootMidi, 1.0);
+    assert_eq!(roots(&zone), (87, 127));
+    zone.set_position(ZoneParam::RootMidi, 60.0 / 127.0);
+    assert_eq!(roots(&zone), (60, 100));
+    zone.move_root(0);
+    assert_eq!(roots(&zone), (0, 40));
+    zone.move_root(60);
+    assert_eq!(roots(&zone), (60, 100));
+
+    // The same through an instrument, as a macro sweeping the root would.
+    let mut instrument = Instrument::of(zone);
+    let at = InstrumentParam::Zone {
+        zone: z!(1),
+        param: ZoneParam::RootMidi,
+    };
+    let refused = Err(ParamError::Refused(Refusal::OutOfRange(reach)));
+    assert_eq!(instrument.check(at, 100.0), refused);
+    assert_eq!(instrument.set_param(at, 100.0), refused);
+    instrument.set_position(at, 1.0);
+    assert_eq!(instrument.param(at), Some(87.0));
+    instrument.set_position(at, 60.0 / 127.0);
+    assert_eq!(roots(instrument.first().1), (60, 100));
 }
 
 #[test]

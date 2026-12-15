@@ -3,10 +3,10 @@
 
 use super::graph::{self, Graph};
 use super::modules::{ModuleKind, SamplerModule};
-use super::range::{ChokeGroup, KeyRange, VelocityRange};
+use super::range::{ChokeGroup, KeyRange, VelocityRange, TOP_KEY};
 use super::voice::{Playing, VoiceSettings};
 use super::{PartName, ZoneParam};
-use cadence_notation::spec::Refusal;
+use cadence_notation::spec::{Refusal, Span};
 
 /// One zone of an instrument.
 ///
@@ -15,6 +15,9 @@ use cadence_notation::spec::Refusal;
 /// and cables that sounds. It is whole: its gain, pan and root are values their
 /// parameters accept, and each of its parts keeps itself whole. Which zone it is, its
 /// instrument knows; a zone does not hold its own identity.
+///
+/// Its root moves its samplers' roots with it, so it goes only where every one of them
+/// can follow: wherever it is moved to and back, each sampler is where it was.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Zone {
     name: PartName,
@@ -168,11 +171,25 @@ impl Zone {
         self.playing.set_voice(voice);
     }
 
-    /// Moves the zone's root to `key`, no further than the top key, and the root of
-    /// every sampler in it by as much, so that each sample still sounds at the pitch
-    /// it did against the zone. This is what setting the Root parameter does.
+    /// Moves the zone's root towards `key` and the root of every sampler in it by as
+    /// much, so that each sample still sounds at the pitch it did against the zone. It
+    /// stops where a sampler's root would pass the lowest or the top key. This is what
+    /// moving the Root parameter's dial does.
     pub fn move_root(&mut self, key: u8) {
         self.store(ZoneParam::RootMidi, f32::from(key));
+    }
+
+    /// The keys its root may be moved to: as far as every sampler's root can follow.
+    pub fn root_reach(&self) -> Span {
+        let root = self.playing.root_midi();
+        let (low, high) = match self.graph.sampler_roots() {
+            Some((lowest, highest)) => (
+                root.saturating_sub(lowest),
+                root.saturating_add(TOP_KEY - highest).min(TOP_KEY),
+            ),
+            None => (0, TOP_KEY),
+        };
+        Span::new(f32::from(low), f32::from(high))
     }
 
     /// The value of one of the zone's parameters.
@@ -180,24 +197,39 @@ impl Zone {
         self.playing.param(param)
     }
 
-    /// Sets one of the zone's parameters to a value its specification accepts.
-    pub fn set_param(&mut self, param: ZoneParam, value: f32) -> Result<(), Refusal> {
+    /// Whether one of the zone's parameters would take `value`: its specification
+    /// accepts it, and a root is one its samplers' roots can follow it to.
+    pub fn check(&self, param: ZoneParam, value: f32) -> Result<(), Refusal> {
         param.spec().check(value)?;
+        let reach = self.root_reach();
+        if param == ZoneParam::RootMidi && !reach.contains(value) {
+            return Err(Refusal::OutOfRange(reach));
+        }
+        Ok(())
+    }
+
+    /// Sets one of the zone's parameters to a value it [takes](Self::check).
+    pub fn set_param(&mut self, param: ZoneParam, value: f32) -> Result<(), Refusal> {
+        self.check(param, value)?;
         self.store(param, value);
         Ok(())
     }
 
     /// Moves one of the zone's parameters to a place along its dial, from `0.0` to
-    /// `1.0`. Nothing is allocated.
+    /// `1.0`. A root stops where its samplers' roots stop. Nothing is allocated.
     pub fn set_position(&mut self, param: ZoneParam, position: f32) {
         self.store(param, param.spec().denormalize(position));
     }
 
     /// Stores a value that the parameter's specification has accepted. A root that
-    /// moves takes the samplers' roots with it.
+    /// moves takes the samplers' roots with it, and goes no further than they can.
     pub(super) fn store(&mut self, param: ZoneParam, value: f32) {
+        if param != ZoneParam::RootMidi {
+            self.playing.store(param, value);
+            return;
+        }
         let root = self.playing.root_midi();
-        self.playing.store(param, value);
+        self.playing.store(param, self.root_reach().clamp(value));
         let by = i16::from(self.playing.root_midi()) - i16::from(root);
         if by != 0 {
             self.graph.move_sampler_roots(by);

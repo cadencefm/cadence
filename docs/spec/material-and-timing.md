@@ -78,7 +78,7 @@ Every audio/CV signal strip in a project is a **`Rack`** terminating in a **mand
 | `MIN_VELOCITY` / `MAX_VELOCITY` | `0.0` / `1.0` | Validated note velocity bounds (interactive edit floor `0.05`) |
 | `MAX_RETRIGGER` | `8` | Maximum sub-slot retriggers per `NoteEvent` (`1..=8`) |
 | `MIN_DEGREE` / `MAX_DEGREE` | `-127` / `128` | Scale degree bounds covering full MIDI `0..=127` in any scale |
-| `MAX_ZONES` / `MAX_CHOKE_GROUPS` | `32` / `8` | Zones and choke groups per Voice Rack |
+| `MAX_ZONES` / `MAX_CHOKE_GROUPS` | `64` / `8` | Zones and choke groups per Voice Rack; a sample holds as many slices as a rack has zones |
 | `MAX_MODULES_PER_SCOPE` / `MAX_RESONATORS_PER_ZONE` / `MAX_CABLES_PER_SCOPE` | `24` / `4` / `64` | Modules, modal resonators, and cables per zone or rack chain |
 | `MAX_PANEL_PINS` | `16` | Curated Quick Panel pins per Rack |
 | `MAX_SENDS_PER_RACK` / `MAX_DUCKS` | `4` / `16` | Parallel sends per Rack `Out` and sidechain ducks project-wide |

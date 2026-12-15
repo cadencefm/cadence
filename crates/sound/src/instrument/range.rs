@@ -86,9 +86,9 @@ impl KeyRange {
     }
 }
 
-/// A run of velocities as MIDI numbers them, `0` to `127`, softest to hardest: never out
-/// of order, and reaching above `0`. It is how a sample file states the velocities it
-/// answers to.
+/// A run of velocities as MIDI numbers them, `0` to `127`, softest to hardest, both ends
+/// included: never out of order, and reaching above `0`. It is how a sample file states
+/// the velocities it answers to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MidiVelocities {
     low: u8,
@@ -116,19 +116,23 @@ impl MidiVelocities {
 }
 
 impl From<MidiVelocities> for VelocityRange {
-    /// The softest a file states reaches down to silence, and the hardest up to full.
+    /// Every velocity a note struck at one of the stated MIDI velocities has. A MIDI
+    /// velocity is that many 127ths of full, and the nearest one to any velocity is the
+    /// one it stands for, so the range reaches halfway to the MIDI velocity on either
+    /// side: layers a file states side by side meet, and every velocity is in one. The
+    /// softest a file states reaches down to silence, and the hardest up to full.
     fn from(stated: MidiVelocities) -> Self {
-        let part = |velocity: u8| f32::from(velocity) / 127.0;
+        let halfway = |from: u8, by: f32| (f32::from(from) + by) / 127.0;
         Self {
             low: if stated.low <= 1 {
                 0.0
             } else {
-                part(stated.low)
+                halfway(stated.low, -0.5)
             },
             high: if stated.high >= 127 {
                 1.0
             } else {
-                part(stated.high)
+                halfway(stated.high, 0.5)
             },
         }
     }
@@ -322,12 +326,36 @@ mod tests {
         assert_eq!(range(1, 127), Some(VelocityRange::ALL));
         assert_eq!(range(0, 127), Some(VelocityRange::ALL));
         let middle = range(64, 100).unwrap();
-        assert_eq!((middle.low(), middle.high()), (64.0 / 127.0, 100.0 / 127.0));
+        assert_eq!((middle.low(), middle.high()), (63.5 / 127.0, 100.5 / 127.0));
         for (low, high) in [(100, 64), (0, 0), (1, 128)] {
             assert_eq!(MidiVelocities::new(low, high), None, "{low} {high}");
         }
         let stated = MidiVelocities::new(5, 120).unwrap();
         assert_eq!((stated.low(), stated.high()), (5, 120));
+    }
+
+    #[test]
+    fn a_layer_a_file_states_answers_every_velocity_it_names_and_no_other() {
+        // Layers side by side, one of them a single velocity, as a file states them.
+        let layers = [(1, 40), (41, 41), (42, 126), (127, 127)];
+        let ranges = layers.map(|(low, high)| {
+            let stated = MidiVelocities::new(low, high).unwrap();
+            ((low, high), VelocityRange::from(stated))
+        });
+        for midi in 0..=127u8 {
+            let velocity = f32::from(midi) / 127.0;
+            let answering = ranges.iter().filter(|(_, range)| range.contains(velocity));
+            let answering: Vec<_> = answering.map(|&(stated, _)| stated).collect();
+            // Silence answers the softest layer, which reaches down to it.
+            let named = |&&((low, high), _): &&_| (low..=high).contains(&midi.max(1));
+            let named: Vec<_> = ranges
+                .iter()
+                .filter(named)
+                .map(|&(stated, _)| stated)
+                .collect();
+            assert_eq!(answering, named, "MIDI velocity {midi}");
+            assert_eq!(answering.len(), 1, "MIDI velocity {midi}");
+        }
     }
 
     #[test]

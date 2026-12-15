@@ -868,9 +868,21 @@ fn a_change_that_would_leave_the_mixer_broken_is_not_made() {
         mixer.set_instrument(NOWHERE, None),
         Err(Refused::NoRack(NOWHERE))
     );
-    assert!(mixer.instrument_mut(ROOM).is_none() && mixer.effect_mut(NO_EFFECT).is_none());
-    assert!(mixer.modulator_mut(LEAD, NO_MODULATOR).is_none());
-    assert!(mixer.modulator_mut(nowhere, WOBBLE).is_none());
+    assert!(mixer.instrument_mut(ROOM).is_none());
+    // An effect or a modulator that is not there is not changed.
+    let bypassed = Edit::Effect {
+        effect: NO_EFFECT,
+        edit: EffectEdit::Bypass(true),
+    };
+    assert_eq!(mixer.apply(bypassed), Err(no_effect));
+    let still = |strip, modulator| Edit::Modulator {
+        strip,
+        modulator,
+        edit: ModulatorEdit::Bypass(true),
+    };
+    let unmoved = mixer.apply(still(LEAD, NO_MODULATOR));
+    assert_eq!(unmoved, Err(no_modulator));
+    assert_eq!(mixer.apply(still(nowhere, WOBBLE)), absent);
     assert_eq!(mixer, before);
 
     // A chain that is full takes no effect, new or moved, and loses none for trying.
@@ -950,11 +962,17 @@ fn what_is_on_a_strip_is_put_there_and_taken_away_through_the_mixer() {
     assert!(mixer.strip(LEAD).unwrap().link(FIRST_LINK).is_some());
     whole(&mixer);
 
-    // An effect is renamed, bypassed and set where the mixer lends it.
-    let echo = mixer.effect_mut(ECHO).unwrap();
-    echo.rename(named("Echo"));
-    echo.set_bypassed(true);
-    echo.set_param(EffectParam::Feedback, 0.5).unwrap();
+    // An effect is renamed, bypassed and set through the mixer.
+    let on_echo = |edit| Edit::Effect { effect: ECHO, edit };
+    mixer
+        .apply(on_echo(EffectEdit::Rename(named("Echo"))))
+        .unwrap();
+    mixer.apply(on_echo(EffectEdit::Bypass(true))).unwrap();
+    let feedback = MixerParam::Effect {
+        device: ECHO,
+        param: EffectParam::Feedback,
+    };
+    mixer.set_param(feedback, 0.5).unwrap();
     let echo = mixer.effect(ECHO).unwrap().1;
     assert_eq!((echo.name().as_str(), echo.bypassed()), ("Echo", true));
     assert_eq!(echo.param(EffectParam::Feedback), Some(0.5));
@@ -964,10 +982,18 @@ fn what_is_on_a_strip_is_put_there_and_taken_away_through_the_mixer() {
     whole(&mixer);
 
     // So is a modulator. Taking it away ends the links that ran from it.
-    let sway = mixer.modulator_mut(LEAD, WOBBLE).unwrap();
-    sway.rename(named("Sway"));
-    sway.set_bypassed(true);
-    sway.set_trigger_lane(Some(HATS));
+    let on_wobble = |edit| Edit::Modulator {
+        strip: LEAD,
+        modulator: WOBBLE,
+        edit,
+    };
+    mixer
+        .apply(on_wobble(ModulatorEdit::Rename(named("Sway"))))
+        .unwrap();
+    mixer.apply(on_wobble(ModulatorEdit::Bypass(true))).unwrap();
+    mixer
+        .apply(on_wobble(ModulatorEdit::Trigger(Some(HATS))))
+        .unwrap();
     let sway = mixer.strip(LEAD).unwrap().modulator(WOBBLE).unwrap();
     assert_eq!(
         (sway.name().as_str(), sway.bypassed(), sway.trigger_lane()),
@@ -1003,8 +1029,12 @@ fn a_lane_that_is_gone_drives_nothing() {
     mixer.put_duck(duck(PRESS, toms)).unwrap();
     assert_eq!(mixer.ducks().len(), 2);
     assert_eq!(mixer.next_duck_id(), DuckId::new(3));
-    let wobble = mixer.modulator_mut(LEAD, WOBBLE).unwrap();
-    wobble.set_trigger_lane(Some(HATS));
+    let started = Edit::Modulator {
+        strip: LEAD,
+        modulator: WOBBLE,
+        edit: ModulatorEdit::Trigger(Some(HATS)),
+    };
+    mixer.apply(started).unwrap();
     // Every lane the mixer names is told of, once for each naming.
     assert_eq!(mixer.lanes().collect::<Vec<_>>(), [HATS, toms, HATS]);
 
@@ -1761,9 +1791,57 @@ fn an_edit_is_made_or_refused_as_the_operation_it_names_is() {
 }
 
 #[test]
+fn a_place_that_is_not_a_number_puts_any_parameter_of_a_mixer_where_it_rests() {
+    let grooves = GrooveBank::empty();
+    let mut mixer = patched_mixer();
+    let filter = device(SPACE, EffectKindTag::Filter);
+    mixer.add_effect(StripRef::Master, filter, None).unwrap();
+    let envelope = Modulator::of(WOBBLE, named("Swell"), ModKindTag::Env);
+    mixer.add_modulator(StripRef::Master, envelope).unwrap();
+    mixer.set_param(send(LEAD_RACK, ROOM), 0.5).unwrap();
+    let mut addresses = Vec::new();
+    for (strip, held) in mixer.strips() {
+        let own = StripParam::ALL.iter();
+        addresses.extend(own.map(|&param| MixerParam::Strip { strip, param }));
+        for effect in held.chain() {
+            let device = effect.id();
+            let params = effect.kind().params().iter();
+            addresses.extend(params.map(|&param| MixerParam::Effect { device, param }));
+        }
+        for modulator in held.modulators() {
+            let params = modulator.kind().params().iter();
+            addresses.extend(params.map(|&param| MixerParam::Modulator {
+                strip,
+                modulator: modulator.id(),
+                param,
+            }));
+        }
+        let links = held.links().iter();
+        addresses.extend(links.map(|link| MixerParam::ModLink {
+            strip,
+            link: link.id(),
+        }));
+    }
+    addresses.push(send(LEAD_RACK, ROOM));
+    for at in addresses {
+        let dial = mixer.spec(at, &grooves).unwrap();
+        let far = if dial.normalize(dial.default()) < 0.5 {
+            1.0
+        } else {
+            0.0
+        };
+        mixer.set_position(at, far);
+        mixer.set_position(at, f32::NAN);
+        assert_eq!(mixer.param(at), Some(dial.default()), "{at:?}");
+    }
+}
+
+#[test]
 fn every_parameter_of_a_strip_rests_where_a_new_strip_has_it() {
     for &param in StripParam::ALL {
         let new = Strip::named(named("New")).param(param);
         assert_eq!(param.spec().default(), new, "{param:?}");
+        let master = Mixer::default().master().param(param);
+        assert_eq!(param.spec().default(), master, "master {param:?}");
     }
 }

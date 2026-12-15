@@ -323,6 +323,8 @@ pub struct SamplerParams {
     pub loop_start: usize,
     pub loop_end: usize,
     pub loop_xfade_ms: f32,
+    /// Whether, when it does not loop, it plays through once whatever the key does. A
+    /// sampler that loops is held by its key either way; see [`Self::plays_once`].
     pub one_shot: bool,
     pub level: f32,
 }
@@ -527,17 +529,22 @@ impl SamplerParams {
         );
     }
 
-    /// Chooses how the sampler loops. A looping voice needs a sustained gate
-    /// and a loop it can play: turning looping on releases one-shot, and a
-    /// loop that ends at or before its start is opened to the end of the
-    /// sample.
+    /// Whether a note plays the sampler through once whatever the key does: it is
+    /// one-shot and does not loop. A sampler that loops plays until its key is let go.
+    #[inline]
+    pub const fn plays_once(self) -> bool {
+        self.one_shot && matches!(self.loop_mode, SampleLoopMode::Off)
+    }
+
+    /// Chooses how the sampler loops. Looping needs a loop it can play, so a loop
+    /// that ends at or before its start is opened to the end of the sample.
+    /// Whether it is one-shot stays as it was, and counts again when looping is
+    /// turned off.
     pub fn set_loop_mode(&mut self, mode: SampleLoopMode) {
         self.loop_mode = mode;
-        if mode != SampleLoopMode::Off {
-            self.one_shot = false;
-            if self.loop_end != 0 && self.loop_end <= self.loop_start {
-                self.loop_end = 0;
-            }
+        let empty = self.loop_end != 0 && self.loop_end <= self.loop_start;
+        if mode != SampleLoopMode::Off && empty {
+            self.loop_end = 0;
         }
     }
 }
@@ -600,15 +607,11 @@ impl SamplerModule {
         self.crop_bounds(frames) != (0, frames)
     }
 
+    /// The slices that start where it plays. A kit cut from the sample has a pad for
+    /// each, and a sample has no more slices than a kit has pads.
     pub fn visible_markers(&self, frames: usize) -> impl Iterator<Item = SliceMarker<'_>> + Clone {
         let (start, end) = self.crop_bounds(frames);
         self.slices.markers(start..end)
-    }
-
-    /// The slices a kit is made of: the visible ones, as many as a kit has zones. The
-    /// picker of a kit and the pads it makes go by this one list.
-    pub fn kit_markers(&self, frames: usize) -> impl Iterator<Item = SliceMarker<'_>> + Clone {
-        self.visible_markers(frames).take(super::MAX_ZONES)
     }
 
     /// Takes the sample at `path`, recorded at the key `root`: all of it, with the
@@ -1124,10 +1127,14 @@ impl dyn Settings + '_ {
         Ok(())
     }
 
-    /// Moves a parameter to a place along its dial, from `0.0` to `1.0`.
+    /// Moves a parameter to a place along its dial, from `0.0` to `1.0`, as the
+    /// settings of `kind` have it, so a place that is not a number puts it where a new
+    /// module of that kind has it. A parameter the kind does not have is left alone.
     /// Nothing is allocated.
-    pub(crate) fn set_position(&mut self, param: ModuleParam, position: f32) {
-        self.store(param, param.spec().denormalize(position));
+    pub(crate) fn set_position(&mut self, kind: ModuleKindTag, param: ModuleParam, position: f32) {
+        if let Some(dial) = kind.spec(param) {
+            self.store(param, dial.denormalize(position));
+        }
     }
 
     /// Whether each of `params` that these settings have holds a value its
@@ -1305,7 +1312,7 @@ macro_rules! impl_module_settings {
                 }
 
                 fn set_position(&mut self, param: ModuleParam, position: f32) {
-                    (self as &mut dyn Settings).set_position(param, position);
+                    (self as &mut dyn Settings).set_position(Self::KIND, param, position);
                 }
 
                 fn follow(&mut self, written: &Self, held: impl Fn(ModuleParam) -> bool) {
@@ -1384,7 +1391,8 @@ impl ModuleKind {
     /// Moves a parameter to a place along its dial, from `0.0` to `1.0`. A
     /// parameter this kind does not have is left alone. Nothing is allocated.
     pub fn set_position(&mut self, param: ModuleParam, position: f32) {
-        self.settings_mut().set_position(param, position);
+        let kind = self.tag();
+        self.settings_mut().set_position(kind, param, position);
     }
 }
 
@@ -1562,34 +1570,41 @@ mod tests {
     }
 
     #[test]
-    fn turning_looping_on_releases_one_shot_and_opens_an_empty_loop() {
+    fn a_sampler_that_loops_is_held_by_its_key_and_keeps_one_shot_as_it_was_set() {
         let mut empty = SamplerParams {
             loop_start: 400,
             loop_end: 100,
             ..Default::default()
         };
-        assert!(empty.one_shot);
+        assert!(empty.one_shot && empty.plays_once());
         empty.set_loop_mode(SampleLoopMode::Forward);
-        assert!(!empty.one_shot);
+        assert!(empty.one_shot && !empty.plays_once());
+        // Looping opens a loop that ends where it starts.
         assert_eq!(empty.loop_end, 0);
         let end = empty.marker(SampleMarker::LoopEnd, 2_400).unwrap();
         assert_eq!(end.frame(), 2_400);
         assert_eq!(end.spec().write(end.frame() as f32), "End");
+        empty.set_loop_mode(SampleLoopMode::Off);
+        assert!(empty.plays_once());
 
         let mut playable = SamplerParams {
             loop_start: 100,
             loop_end: 400,
+            one_shot: false,
             ..Default::default()
         };
         playable.set_loop_mode(SampleLoopMode::PingPong);
         assert_eq!((playable.loop_start, playable.loop_end), (100, 400));
         playable.set_loop_mode(SampleLoopMode::Off);
-        assert!(!playable.one_shot);
+        assert!(!playable.one_shot && !playable.plays_once());
 
+        // Each parameter sets itself and no other.
         let mut kind = ModuleKind::Sampler(SamplerModule::default());
         assert_eq!(kind.param(ModuleParam::OneShot), Some(1.0));
         kind.set_param(ModuleParam::LoopMode, 1.0).unwrap();
-        assert_eq!(kind.param(ModuleParam::OneShot), Some(0.0));
+        assert_eq!(kind.param(ModuleParam::OneShot), Some(1.0));
+        kind.set_param(ModuleParam::OneShot, 0.0).unwrap();
+        assert_eq!(kind.param(ModuleParam::LoopMode), Some(1.0));
     }
 
     #[test]
@@ -1607,13 +1622,12 @@ mod tests {
                 .collect(),
         };
         assert!(smp.visible_markers(256).next().is_none());
-        assert!(smp.kit_markers(256).next().is_none());
         assert_eq!(
             crate::instrument::Instrument::from_slices("Kit", &smp, 256, None),
             Err(crate::instrument::samples::Refused::NoSlices)
         );
         smp.params.sample_end = 0;
-        let marker = smp.kit_markers(256).next().unwrap();
+        let marker = smp.visible_markers(256).next().unwrap();
         assert_eq!(
             (marker.index, marker.start_frame, marker.end_frame),
             (1, 128, 256)
@@ -1864,6 +1878,32 @@ mod tests {
             S::KIND
         }
         for_each_settings!(agrees);
+    }
+
+    #[test]
+    fn a_place_that_is_not_a_number_puts_a_parameter_where_a_new_module_has_it() {
+        fn rests<S: ModuleSettings + Settings + Default>() -> ModuleKindTag {
+            for &param in S::KIND.params() {
+                let dial = S::KIND.spec(param).unwrap();
+                let rest = Some(dial.default());
+                let far = if dial.normalize(dial.default()) < 0.5 {
+                    1.0
+                } else {
+                    0.0
+                };
+                let mut alone = S::default();
+                alone.set_position(param, far);
+                assert_ne!(alone.param(param), rest, "{:?} {param:?}", S::KIND);
+                alone.set_position(param, f32::NAN);
+                assert_eq!(alone.param(param), rest, "{:?} {param:?}", S::KIND);
+                let mut module = S::KIND.default_kind();
+                module.set_position(param, far);
+                module.set_position(param, f32::INFINITY);
+                assert_eq!(module.param(param), rest, "{:?} {param:?}", S::KIND);
+            }
+            S::KIND
+        }
+        for_each_settings!(rests);
     }
 
     #[test]
