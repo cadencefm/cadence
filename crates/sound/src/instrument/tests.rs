@@ -609,6 +609,30 @@ fn an_instruments_own_parameters_and_its_cables_take_what_their_specifications_a
 }
 
 #[test]
+fn an_instruments_filter_and_a_voice_filter_take_a_resonance_as_far_as_a_filter_holds_one() {
+    let mut rack = Instrument::default_synth();
+    let resonance = InstrumentParam::Rack {
+        param: RackParam::Resonance,
+    };
+    assert_eq!(rack.set_param(resonance, 0.95), Ok(()));
+    assert!(matches!(
+        rack.set_param(resonance, 0.951),
+        Err(ParamError::Refused(Refusal::OutOfRange(_)))
+    ));
+    let mut filter = ModuleKind::Filter(FilterModule::default());
+    assert_eq!(filter.set_param(ModuleParam::Resonance, 0.95), Ok(()));
+    assert!(matches!(
+        filter.set_param(ModuleParam::Resonance, 0.951),
+        Err(ParamError::Refused(Refusal::OutOfRange(_)))
+    ));
+    // A dial's top is the most a filter holds, wherever the filter is.
+    rack.set_position(resonance, 1.0);
+    filter.set_position(ModuleParam::Resonance, 1.0);
+    assert_eq!(rack.param(resonance), Some(0.95));
+    assert_eq!(filter.param(ModuleParam::Resonance), Some(0.95));
+}
+
+#[test]
 fn a_nudged_module_parameter_is_still_one_its_module_accepts() {
     for &tag in ModuleKindTag::ALL {
         for &param in tag.params() {

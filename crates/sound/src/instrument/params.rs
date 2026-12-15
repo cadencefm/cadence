@@ -97,9 +97,7 @@ impl RackParam {
                         .resting_at(20_000.0)
                 }
             }
-            Self::Resonance => {
-                const { &Spec::linear(0.0, 0.92, &unit::Percent::PLAIN, Step::HUNDREDTHS) }
-            }
+            Self::Resonance => const { &share(RESONANCE) },
         }
     }
 
