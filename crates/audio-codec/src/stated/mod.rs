@@ -1,25 +1,25 @@
 //! What a RIFF WAVE file states about its sample, read from its chunks and written as
 //! chunks: the key it was recorded at and how far off it (`smpl`, `inst`), the keys and
 //! velocities it plays on (`inst`), its loop (`smpl`), and its slices (`cue `, with their
-//! labels in `LIST`/`adtl`).
+//! labels in `LIST`/`adtl`). The first `smpl` and the first `inst` that say anything are
+//! the sample's; any other is the file's.
 //!
-//! A file is restated by changing, in each of those chunks, what the metadata owns, and
-//! keeping the rest of it where it was: in `smpl` the maker's and the timecode's fields,
-//! every loop but the sample's, and what the sampler keeps; in `inst` the gain; in `cue `
-//! every cue point at a frame no slice was read at, such as one past the most a sample
-//! holds or past the end of its audio; in `adtl` the labels of those, and what is noted
-//! of each cue point that is still there.
+//! A file is restated by changing, in those chunks, what the metadata owns and what is
+//! changed of it, and keeping the rest as it was: in `smpl` the maker's and the
+//! timecode's fields, every loop but the sample's, and what the sampler keeps; in `inst`
+//! the gain; in `cue ` every cue point that is not a slice's, and what follows the points
+//! a chunk declares; in `adtl` what is noted of each cue point that is still there.
 
 pub(crate) mod cues;
 pub(crate) mod inst;
 mod smpl;
 
-use crate::riff::{self, Chunk};
+use crate::riff::{self, Chunk, Chunks};
 use cadence_notation::note::MidiNote;
 use cadence_sound::sample::{FineTune, Loop, SampleMetadata, SampleSlice, SliceLabel};
 use inst::Instrument;
 use smpl::Smpl;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A semitone as `smpl` counts it: how far above its key a sample is, is a part of this.
 const SEMITONE: f64 = 4_294_967_296.0;
@@ -41,9 +41,9 @@ pub(crate) struct Gathered {
 }
 
 impl Gathered {
-    /// What an instrument chunk says, over what an earlier one did.
+    /// What the sample's instrument chunk says.
     pub(crate) fn instrument(&mut self, said: Instrument) {
-        self.instrument = self.instrument.then(said);
+        self.instrument = said;
     }
 
     pub(crate) fn looped(&mut self, looped: Loop) {
@@ -91,79 +91,277 @@ impl Gathered {
 }
 
 /// What a WAV's chunks state about its sample.
-pub(crate) fn read<'a>(chunks: impl Iterator<Item = Chunk<'a>>) -> SampleMetadata {
+///
+/// The first `smpl` long enough to say anything gives the key and the loop, and the
+/// first `inst` long enough to give a key gives what an instrument chunk says. The first
+/// [`cues::MOST_CUES`] cue points the file declares are read, and a label only of one
+/// of those.
+pub(crate) fn read<'a>(chunks: impl Iterator<Item = Chunk<'a>> + Clone) -> SampleMetadata {
     let mut gathered = Gathered::default();
-    for chunk in chunks {
-        let body = chunk.body;
+    let (mut smpl, mut instrument) = (None, None);
+    for chunk in chunks.clone() {
         match &chunk.id {
-            b"smpl" => {
-                let Some(smpl) = Smpl::parse(body) else {
-                    continue;
-                };
-                if let Some(unity) = smpl.unity() {
-                    gathered.unity = Some(unity);
-                }
-                if let Some(looped) = smpl.looped() {
-                    gathered.looped(looped);
-                }
-            }
-            b"inst" => {
-                if let Some(said) = Instrument::riff(body) {
-                    gathered.instrument(said);
-                }
-            }
+            b"smpl" if smpl.is_none() => smpl = Smpl::parse(chunk.body),
+            b"inst" if instrument.is_none() => instrument = Instrument::riff(chunk.body),
             b"cue " => {
-                for cue in cues::read(body).take(cues::MOST_CUES) {
+                let room = cues::MOST_CUES.saturating_sub(gathered.cues.len());
+                for cue in cues::declared(chunk.body).take(room) {
                     gathered.cue(cue.id, cue.frame);
-                }
-            }
-            b"LIST" if cues::is_adtl(body) => {
-                for (id, text) in cues::labels(body) {
-                    gathered.label(id, text);
                 }
             }
             _ => {}
         }
     }
+    if let Some(smpl) = smpl {
+        gathered.unity = smpl.unity();
+        gathered.looped = smpl.looped();
+    }
+    if let Some(said) = instrument {
+        gathered.instrument(said);
+    }
+    let read: HashSet<u32> = gathered.cues.iter().map(|(id, _)| *id).collect();
+    for chunk in chunks {
+        if &chunk.id == b"LIST" && cues::is_adtl(chunk.body) {
+            for (id, text) in cues::labels(chunk.body) {
+                if read.contains(&id) {
+                    gathered.label(id, text);
+                }
+            }
+        }
+    }
     gathered.finish()
 }
 
-/// The chunks of a WAV with what they state of its sample, at `rate`, replaced by this.
-/// `was` is what they were read as stating of the sample their audio decodes to.
+/// The body of one of the chunks that are the sample's, restated, and whether it says
+/// anything: one that says nothing need not be written.
+pub(super) struct Body {
+    bytes: Vec<u8>,
+    says: bool,
+}
+
+impl Body {
+    /// What is written in place of the sample's chunk: nothing when it says nothing,
+    /// unless `another` of its kind would then be read as the sample's.
+    fn in_place(&self, another: bool) -> Option<Vec<u8>> {
+        (self.says || another).then(|| self.bytes.clone())
+    }
+}
+
+/// Which of what a sample states is changed from what its file states.
+#[derive(Clone, Copy)]
+pub(super) struct Changed {
+    /// Its key, how far off it, and the keys and velocities it plays on.
+    pub tuning: bool,
+    pub looped: bool,
+    pub slices: bool,
+}
+
+impl Changed {
+    fn between(was: &SampleMetadata, stated: &SampleMetadata) -> Self {
+        let tuning =
+            |stated: &SampleMetadata| (stated.root, stated.fine, stated.keys, stated.velocities);
+        Self {
+            tuning: tuning(was) != tuning(stated),
+            looped: was.looped != stated.looped,
+            slices: was.slices != stated.slices,
+        }
+    }
+}
+
+/// Identities, each once, in order.
+#[derive(Default)]
+pub(super) struct Ids(Vec<u32>);
+
+impl Ids {
+    fn new(mut ids: Vec<u32>) -> Self {
+        ids.sort_unstable();
+        ids.dedup();
+        Self(ids)
+    }
+
+    pub fn has(&self, id: u32) -> bool {
+        self.0.binary_search(&id).is_ok()
+    }
+
+    /// Every identity a WAV's chunks give anything: each cue point they hold, declared
+    /// or not, each loop of each `smpl`, and each cue point an `adtl` note is about.
+    fn given(file: Chunks<'_>) -> Self {
+        let mut ids = Vec::new();
+        for chunk in file {
+            match &chunk.id {
+                b"cue " => ids.extend(cues::identities(chunk.body)),
+                b"smpl" => ids.extend(smpl::identities(chunk.body)),
+                b"LIST" if cues::is_adtl(chunk.body) => ids.extend(cues::noted(chunk.body)),
+                _ => {}
+            }
+        }
+        Self::new(ids)
+    }
+}
+
+/// Identities for what is new, counted up from 1 past every one a file gives anything.
+pub(super) struct Fresh<'t> {
+    given: &'t Ids,
+    next: u32,
+}
+
+impl Fresh<'_> {
+    pub fn next(&mut self) -> u32 {
+        // A file gives fewer identities than there are, and far fewer are asked for than
+        // that leaves, so one is always found.
+        let found = (self.next..=u32::MAX).find(|id| !self.given.has(*id));
+        let id = found.unwrap_or(u32::MAX);
+        self.next = id.saturating_add(1);
+        id
+    }
+}
+
+/// What of a file, beside what its sample states, is kept where it could be read as the
+/// sample's: the loops of the sample's `smpl` after the sample's loop, and the cue points
+/// that are not the sample's slices', with what is noted of them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Keep {
+    loops: bool,
+    cues: bool,
+}
+
+/// Where the chunks that are the sample's are among a file's, and whether another
+/// would be read as the sample's were that one not there.
+#[derive(Default)]
+struct Owned {
+    smpl: Option<usize>,
+    inst: Option<usize>,
+    another_smpl: bool,
+    another_inst: bool,
+}
+
+impl Owned {
+    fn of(file: Chunks<'_>) -> Self {
+        let mut owned = Self::default();
+        for (index, chunk) in file.enumerate() {
+            let (first, another) = match &chunk.id {
+                b"smpl" if Smpl::parse(chunk.body).is_some() => {
+                    (&mut owned.smpl, &mut owned.another_smpl)
+                }
+                b"inst" if Instrument::riff(chunk.body).is_some() => {
+                    (&mut owned.inst, &mut owned.another_inst)
+                }
+                _ => continue,
+            };
+            match first {
+                Some(_) => *another = true,
+                None => *first = Some(index),
+            }
+        }
+        owned
+    }
+}
+
+/// The chunks that state this of a sample of `frames` at `rate`, and nothing else.
+pub(crate) fn written(frames: usize, rate: u32, stated: &SampleMetadata) -> Vec<u8> {
+    let nothing = SampleMetadata::default();
+    restate(Chunks::after(&[], 0), frames, rate, &nothing, stated)
+}
+
+/// What a file that states this of a sample of `frames` at `rate` is read as stating:
+/// a tuning as the key it is nearest, and as finely as the chunks give it, keys and
+/// velocities that cover every one as none, and the rest as it is.
+pub(crate) fn held(frames: usize, rate: u32, stated: &SampleMetadata) -> SampleMetadata {
+    let written = written(frames, rate, stated);
+    read(Chunks::after(&written, 0)).within(frames)
+}
+
+/// The chunks of a WAV, which state `was` of its sample of `frames` at `rate`, restated
+/// to state this. `stated` is inside the sample.
 ///
-/// Every chunk is written in its place. Of `smpl` and `inst`, the first is restated and
-/// any other is dropped; the cue points of every `cue ` chunk are restated in the first.
-/// Each `adtl` list keeps what it notes of the cue points still there, and the first
-/// gains the labels. One left saying nothing is not written, and one that is needed and
-/// was not there follows the rest. A WAV of no chunks so restated is the chunks that
-/// state this and nothing else.
+/// What is changed of the sample is written in the chunks that are the sample's, and
+/// every other chunk is written as it was, in its place. Where its tuning is changed,
+/// the sample's `smpl` and `inst` are restated, and are what [`held`] says of it; its
+/// loop and its slices are read back as they are stated. A chunk the sample's chunks are
+/// restated into, and that is not there, follows the rest; one left saying nothing is
+/// not written, unless another of its kind would then be read as the sample's.
+///
+/// The file's other loops in the sample's `smpl`, and the file's own cue points with
+/// what is noted of them, are kept, unless one of them would then be read as the
+/// sample's: of loops, where no loop is stated and the next is one a sampler here plays;
+/// of cue points, where one is at a frame that would then be read as a slice, or would
+/// give its label to a slice that has none. Then every one of that kind goes.
 pub(crate) fn restate(
-    file: &[Chunk<'_>],
+    file: Chunks<'_>,
+    frames: usize,
     rate: u32,
     was: &SampleMetadata,
     stated: &SampleMetadata,
 ) -> Vec<u8> {
-    let first = |id: &[u8; 4]| file.iter().find(|chunk| &chunk.id == id);
-    let smpl = Smpl::restated(first(b"smpl").map(|chunk| chunk.body), rate, stated);
-    let inst = inst::restated(first(b"inst").map(|chunk| chunk.body), stated);
-    let given = file.iter().filter(|chunk| &chunk.id == b"cue ");
-    let given = given.flat_map(|chunk| cues::read(chunk.body));
-    let cues = cues::Restated::new(given, was, stated);
+    let changed = Changed::between(was, stated);
+    let given = Ids::given(file.clone());
+    let mut keep = Keep {
+        loops: true,
+        cues: true,
+    };
+    loop {
+        let written = compose(file.clone(), rate, was, stated, changed, keep, &given);
+        let read = read(Chunks::after(&written, 0)).within(frames);
+        let held = Keep {
+            loops: keep.loops && read.looped == stated.looped,
+            cues: keep.cues && read.slices == stated.slices,
+        };
+        if held == keep {
+            return written;
+        }
+        keep = held;
+    }
+}
 
-    let mut out = Vec::with_capacity(file.iter().map(|chunk| 9 + chunk.body.len()).sum());
-    let (mut smpl, mut inst, mut cue) = (Some(smpl), Some(inst), Some(cues.chunk()));
-    let mut labels = Some(cues.labels());
-    for chunk in file {
-        let restated = match &chunk.id {
-            b"smpl" => smpl.take().flatten(),
-            b"inst" => inst.take().flatten(),
-            b"cue " => cue.take().flatten(),
-            b"LIST" if cues::is_adtl(chunk.body) => {
-                let labels = labels.take().unwrap_or_default();
-                cues.list(chunk.body, &labels)
+/// The chunks of a WAV restated as [`restate`] says, keeping what `keep` says of what
+/// could be read as the sample's.
+fn compose(
+    file: Chunks<'_>,
+    rate: u32,
+    was: &SampleMetadata,
+    stated: &SampleMetadata,
+    changed: Changed,
+    keep: Keep,
+    given: &Ids,
+) -> Vec<u8> {
+    let owned = Owned::of(file.clone());
+    let body = |index: Option<usize>| {
+        let chunk = index.and_then(|index| file.clone().nth(index));
+        chunk.map(|chunk| chunk.body)
+    };
+    let mut fresh = Fresh { given, next: 1 };
+    let cues = changed
+        .slices
+        .then(|| cues::Restated::new(file.clone(), was, stated, keep.cues, &mut fresh));
+    let smpl = (changed.tuning || changed.looped).then(|| {
+        let file = body(owned.smpl);
+        Smpl::restated(file, rate, stated, changed, keep.loops, &mut fresh)
+    });
+    let inst = changed
+        .tuning
+        .then(|| inst::restated(body(owned.inst), stated));
+
+    let mut out = Vec::new();
+    let (mut place, mut first_cue, mut first_list) = (0, true, true);
+    let mut chunks = file.clone();
+    for (index, chunk) in chunks.by_ref().enumerate() {
+        let restated = match (&chunk.id, &cues) {
+            (b"smpl", _) if Some(index) == owned.smpl && smpl.is_some() => smpl
+                .as_ref()
+                .and_then(|body| body.in_place(owned.another_smpl)),
+            (b"inst", _) if Some(index) == owned.inst && inst.is_some() => inst
+                .as_ref()
+                .and_then(|body| body.in_place(owned.another_inst)),
+            (b"cue ", Some(cues)) => {
+                let first = std::mem::replace(&mut first_cue, false);
+                cues.chunk(chunk.body, &mut place, first)
+            }
+            (b"LIST", Some(cues)) if cues::is_adtl(chunk.body) => {
+                let first = std::mem::replace(&mut first_list, false);
+                cues.list(chunk.body, first)
             }
             _ => {
-                riff::write(&mut out, &chunk.id, chunk.body);
+                riff::copy(&mut out, &chunk);
                 continue;
             }
         };
@@ -171,18 +369,30 @@ pub(crate) fn restate(
             riff::write(&mut out, &chunk.id, &body);
         }
     }
-    let labels = labels.and_then(|labels| cues.list(b"adtl", &labels));
+    let new = |owner: Option<usize>, body: &Option<Body>| {
+        let body = body.as_ref().filter(|body| owner.is_none() && body.says);
+        body.map(|body| body.bytes.clone())
+    };
+    let cue = cues
+        .as_ref()
+        .filter(|_| first_cue)
+        .and_then(|cues| cues.new_chunk());
+    let list = cues
+        .as_ref()
+        .filter(|_| first_list)
+        .and_then(|cues| cues.new_list());
     let needed = [
-        (b"inst", inst.flatten()),
-        (b"smpl", smpl.flatten()),
-        (b"cue ", cue.flatten()),
-        (b"LIST", labels),
+        (b"inst", new(owned.inst, &inst)),
+        (b"smpl", new(owned.smpl, &smpl)),
+        (b"cue ", cue),
+        (b"LIST", list),
     ];
     for (id, body) in needed {
         if let Some(body) = body {
             riff::write(&mut out, id, &body);
         }
     }
+    out.extend_from_slice(chunks.rest());
     out
 }
 

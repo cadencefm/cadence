@@ -2,6 +2,23 @@
 
 use crate::riff;
 use cadence_dsp::sampler_voice::SampleFrames;
+use cadence_sound::sample::{SampleSlice, SliceLabel};
+
+/// A slice at a frame, labelled with what this text makes a label of.
+pub(crate) fn slice(frame: usize, label: &str) -> SampleSlice {
+    let label = SliceLabel::salvaged(label);
+    SampleSlice { frame, label }
+}
+
+/// Numbers as little-endian bytes, one after another.
+pub(crate) fn words(numbers: &[u32]) -> Vec<u8> {
+    numbers.iter().flat_map(|n| n.to_le_bytes()).collect()
+}
+
+/// A note in an `adtl` list about the cue point with this identity.
+pub(crate) fn noted(list: &mut Vec<u8>, id: &[u8; 4], cue: u32, text: &[u8]) {
+    riff::write(list, id, &[&cue.to_le_bytes()[..], text].concat());
+}
 
 /// A channel of made-up audio that repeats every 200 frames.
 fn channel(frames: usize, shift: usize) -> Box<[f32]> {

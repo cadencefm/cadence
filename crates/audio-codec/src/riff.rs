@@ -32,6 +32,9 @@ pub(crate) struct Chunk<'a> {
     pub id: [u8; 4],
     pub body: &'a [u8],
     pub at: usize,
+    /// The chunk as it is in the bytes, from its name to its padding, when all of that
+    /// is there.
+    pub whole: Option<&'a [u8]>,
 }
 
 /// The chunks in some bytes, in order. A chunk whose length runs past the end has what
@@ -52,23 +55,36 @@ impl<'a> Chunks<'a> {
             length: le_u32,
         }
     }
+
+    /// The bytes after the chunks walked so far. Once the walk is over, these are the
+    /// bytes at the end that are too few to be a chunk.
+    pub fn rest(&self) -> &'a [u8] {
+        self.bytes.get(self.at..).unwrap_or_default()
+    }
 }
 
 impl<'a> Iterator for Chunks<'a> {
     type Item = Chunk<'a>;
 
     fn next(&mut self) -> Option<Chunk<'a>> {
+        let begins = self.at;
         let id: [u8; 4] = self
             .bytes
-            .get(self.at..self.at.checked_add(4)?)?
+            .get(begins..begins.checked_add(4)?)?
             .try_into()
             .ok()?;
-        let length = (self.length)(self.bytes, self.at + 4)? as usize;
-        let at = self.at + 8;
+        let length = (self.length)(self.bytes, begins + 4)? as usize;
+        let at = begins + 8;
         let end = at.saturating_add(length).min(self.bytes.len());
         self.at = at.saturating_add(length).saturating_add(length & 1);
         let body = &self.bytes[at..end];
-        Some(Chunk { id, body, at })
+        let whole = self.bytes.get(begins..self.at);
+        Some(Chunk {
+            id,
+            body,
+            at,
+            whole,
+        })
     }
 }
 
@@ -111,6 +127,16 @@ pub(crate) fn write(out: &mut Vec<u8>, id: &[u8; 4], body: &[u8]) {
     out.extend_from_slice(body);
     if body.len() % 2 == 1 {
         out.push(0);
+    }
+}
+
+/// Writes a chunk as it was found, byte for byte. One cut off before its end is written
+/// with the body it has and the length of that, so that what follows is not read as
+/// part of it.
+pub(crate) fn copy(out: &mut Vec<u8>, chunk: &Chunk<'_>) {
+    match chunk.whole {
+        Some(whole) => out.extend_from_slice(whole),
+        None => write(out, &chunk.id, chunk.body),
     }
 }
 
@@ -172,6 +198,35 @@ mod tests {
             endless.map(|chunk| chunk.body.len()).collect::<Vec<_>>(),
             [4]
         );
+    }
+
+    #[test]
+    fn a_chunk_is_copied_as_it_was_found_and_one_cut_off_is_closed() {
+        // An odd chunk whose padding is not nothing, a whole one, then too few bytes to
+        // be a chunk.
+        let mut bytes = b"odd \x03\x00\x00\x00abc!".to_vec();
+        write(&mut bytes, b"even", b"abcd");
+        bytes.extend_from_slice(b"tail");
+        let mut chunks = Chunks::after(&bytes, 0);
+        let mut copied = Vec::new();
+        for chunk in chunks.by_ref() {
+            copy(&mut copied, &chunk);
+        }
+        assert_eq!(chunks.rest(), b"tail");
+        copied.extend_from_slice(chunks.rest());
+        assert_eq!(copied, bytes);
+
+        // One that runs past the end, or whose padding is not there, is written with
+        // what it has.
+        for cut in [&b"long\x09\x00\x00\x00abcd"[..], b"odd \x03\x00\x00\x00abc"] {
+            let chunk = Chunks::after(cut, 0).next().unwrap();
+            assert!(chunk.whole.is_none());
+            let mut closed = Vec::new();
+            copy(&mut closed, &chunk);
+            let read: Vec<_> = Chunks::after(&closed, 0).map(|c| c.body.to_vec()).collect();
+            assert_eq!(read, [chunk.body.to_vec()]);
+            assert_eq!(closed.len(), chunk_bytes(chunk.body.len()));
+        }
     }
 
     #[test]

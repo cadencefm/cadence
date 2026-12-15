@@ -302,7 +302,8 @@ fn wavpack(bytes: &[u8]) -> Result<(SampleFrames, SampleMetadata), Undecoded> {
 mod tests {
     use super::*;
     use crate::encode;
-    use crate::fixture::{aiff, float_wave, pcm_wave, stereo, tone};
+    use crate::fixture::{aiff, float_wave, format, pcm_wave, stereo, tone, wave_of, words};
+    use crate::stated::cues::MOST_CUES;
     use cadence_dsp::sampler_voice::SampleLoopMode;
     use cadence_notation::note::MidiNote;
     use cadence_sound::instrument::{KeyRange, MidiVelocities};
@@ -460,6 +461,52 @@ mod tests {
         // An AIFF of nothing but its audio states nothing.
         let plain = decode(aiff(1, &sound, &[]), None).unwrap();
         assert_eq!(plain.stated(), &SampleMetadata::default());
+    }
+
+    #[test]
+    fn no_more_cue_points_are_read_from_a_file_than_the_most() {
+        // The most from one chunk, all late in the audio, and one at its start from
+        // another.
+        let cue = |id: u32, frame: u32| {
+            [words(&[id, frame]), b"data".to_vec(), words(&[0, 0, frame])].concat()
+        };
+        let late = (0..MOST_CUES as u32).flat_map(|n| cue(n + 1, 4_000 + n));
+        let late = [words(&[MOST_CUES as u32]), late.collect()].concat();
+        let early = [words(&[1]), cue(99_999, 0)].concat();
+        let data = vec![0; 2 * 9_000];
+        let format = format(1, 1, 48_000, 16);
+        let file = wave_of(&[
+            (b"fmt ", &format),
+            (b"data", &data),
+            (b"cue ", &late),
+            (b"cue ", &early),
+        ]);
+        let read = decode(file, None).unwrap();
+        assert_eq!(read.stated().slices.first().map(|s| s.frame), Some(4_000));
+
+        // So of the markers of an AIFF.
+        let mark = |id: u16, position: u32| {
+            [&id.to_be_bytes()[..], &position.to_be_bytes(), &[0, 0]].concat()
+        };
+        let most = MOST_CUES as u16;
+        let late = (0..most).flat_map(|n| mark(n + 1, 4 + u32::from(n)));
+        let late = [most.to_be_bytes().to_vec(), late.collect()].concat();
+        let early = [&1_u16.to_be_bytes()[..], &mark(most + 1, 0)].concat();
+        let file = aiff(1, &[0; 9_000], &[(b"MARK", &late), (b"MARK", &early)]);
+        let read = aiff::read(riff::aiff(&file).unwrap());
+        assert_eq!(read.slices.first().map(|s| s.frame), Some(4));
+    }
+
+    #[test]
+    fn the_first_instrument_chunk_of_an_aiff_is_the_samples() {
+        let inst = |key: u8| [key, 0, 0, 127, 0, 127, 0, 0];
+        let file = aiff(1, &[0; 8], &[(b"INST", &inst(40)), (b"INST", &inst(70))]);
+        let read = aiff::read(riff::aiff(&file).unwrap());
+        assert_eq!(read.root, MidiNote::new(40));
+        // One too short to give a key is passed over.
+        let file = aiff(1, &[0; 8], &[(b"INST", &[30]), (b"INST", &inst(70))]);
+        let read = aiff::read(riff::aiff(&file).unwrap());
+        assert_eq!(read.root, MidiNote::new(70));
     }
 
     #[test]

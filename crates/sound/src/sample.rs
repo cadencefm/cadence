@@ -121,8 +121,8 @@ pub struct SliceMarker<'a> {
     pub label: Option<&'a str>,
 }
 
-/// A stretch of a sample that repeats while a note is held: it holds at least one frame
-/// and goes round one way or the other.
+/// A stretch of a sample that repeats while a note is held: it holds at least
+/// [`Loop::MIN_FRAMES`] frames and goes round one way or the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Loop {
     mode: SampleLoopMode,
@@ -131,10 +131,16 @@ pub struct Loop {
 }
 
 impl Loop {
-    /// The loop from `start` up to `end`, unless it would hold no frame or `mode` is
-    /// not to loop.
+    /// The fewest frames a loop holds: a stretch of one frame goes nowhere.
+    pub const MIN_FRAMES: usize = 2;
+
+    /// The loop from `start` up to `end`. Refused when it would hold fewer than
+    /// [`Self::MIN_FRAMES`] frames, or when `mode` is not to loop.
     pub fn new(mode: SampleLoopMode, start: usize, end: usize) -> Option<Self> {
-        (mode != SampleLoopMode::Off && start < end).then_some(Self { mode, start, end })
+        let long = end
+            .checked_sub(start)
+            .is_some_and(|frames| frames >= Self::MIN_FRAMES);
+        (mode != SampleLoopMode::Off && long).then_some(Self { mode, start, end })
     }
 
     /// Forwards, or forwards and back. Never off.
@@ -152,12 +158,12 @@ impl Loop {
     }
 
     /// This loop kept to a sample of so many frames: one that runs past the end stops
-    /// there, and one that starts past it is the last frame. None of a sample with no
-    /// frames.
+    /// there, and one that starts too near the end to hold a loop's fewest frames starts
+    /// that many before it. None of a sample shorter than a loop may be.
     pub fn within(self, frames: usize) -> Option<Self> {
         let end = self.end.min(frames);
-        let start = self.start.min(end.checked_sub(1)?);
-        Some(Self { start, end, ..self })
+        let start = self.start.min(end.checked_sub(Self::MIN_FRAMES)?);
+        Self::new(self.mode, start, end)
     }
 }
 
@@ -478,21 +484,31 @@ mod tests {
     }
 
     #[test]
-    fn a_loop_holds_a_frame_and_stays_inside_its_sample() {
+    fn a_loop_holds_two_frames_and_stays_inside_its_sample() {
         let forward = SampleLoopMode::Forward;
         assert_eq!(Loop::new(SampleLoopMode::Off, 0, 10), None);
         assert_eq!(Loop::new(forward, 10, 10), None);
+        assert_eq!(Loop::new(forward, 10, 11), None);
         assert_eq!(Loop::new(forward, 20, 10), None);
-        let looped = Loop::new(SampleLoopMode::PingPong, 100, 900).unwrap();
         let ends = |looped: Option<Loop>| looped.map(|looped| (looped.start(), looped.end()));
+        assert_eq!(ends(Loop::new(forward, 10, 12)), Some((10, 12)));
+        let looped = Loop::new(SampleLoopMode::PingPong, 100, 900).unwrap();
         assert_eq!(ends(looped.within(1_000)), Some((100, 900)));
         assert_eq!(ends(looped.within(500)), Some((100, 500)));
-        assert_eq!(ends(looped.within(50)), Some((49, 50)));
+        assert_eq!(ends(looped.within(50)), Some((48, 50)));
+        assert_eq!(ends(looped.within(2)), Some((0, 2)));
+        assert_eq!(ends(looped.within(1)), None);
         assert_eq!(ends(looped.within(0)), None);
         assert_eq!(
             looped.within(50).map(Loop::mode),
             Some(SampleLoopMode::PingPong)
         );
+        // What a loop is kept to is a loop.
+        for frames in 0..1_000 {
+            let kept = looped.within(frames);
+            assert_eq!(kept, kept.and_then(|kept| kept.within(frames)), "{frames}");
+            assert!(kept.is_none_or(|kept| kept.end() - kept.start() >= Loop::MIN_FRAMES));
+        }
     }
 
     #[test]

@@ -1,8 +1,10 @@
 //! What an instrument chunk says of a sample: `inst` in a WAV, `INST` in an AIFF. Each
 //! gives the key a sample was recorded at, how far off it in cents, and the keys and
 //! velocities it plays on, which are the metadata's; `inst` gives a gain besides, which
-//! is the file's.
+//! is the file's. The first long enough to give a key is the sample's, and any other is
+//! the file's.
 
+use super::Body;
 use crate::riff;
 use cadence_notation::note::MidiNote;
 use cadence_sound::instrument::{KeyRange, MidiVelocities};
@@ -68,16 +70,6 @@ impl Instrument {
         Some(Self::new(key, fine as i8, ranges))
     }
 
-    /// This, with what a later chunk says in place of what this says of the same.
-    pub(super) fn then(self, later: Self) -> Self {
-        Self {
-            root: later.root.or(self.root),
-            fine: later.fine.or(self.fine),
-            keys: later.keys.or(self.keys),
-            velocities: later.velocities.or(self.velocities),
-        }
-    }
-
     pub(super) fn root(self) -> Option<u8> {
         self.root
     }
@@ -96,16 +88,14 @@ impl Instrument {
 }
 
 /// The body of an `inst` chunk that states this of a sample, keeping the gain and any
-/// bytes past the seven of the one the file gives. None when it would say nothing.
-pub(super) fn restated(file: Option<&[u8]>, stated: &SampleMetadata) -> Option<Vec<u8>> {
+/// bytes past the seven of the sample's `inst` in the file, when there is one.
+pub(super) fn restated(file: Option<&[u8]>, stated: &SampleMetadata) -> Body {
     let gain = file.and_then(|body| body.get(2)).copied().unwrap_or(0);
     let past = file.and_then(|body| body.get(SAID..)).unwrap_or_default();
     let root = stated.root.map(MidiNote::get);
     let fine = stated.fine.cents();
     let states = root.is_some() || fine != 0.0 || stated.keys.is_some();
-    if !states && stated.velocities.is_none() && gain == 0 && past.is_empty() {
-        return None;
-    }
+    let says = states || stated.velocities.is_some() || gain != 0 || !past.is_empty();
     let (key, cents) = nearest_key(root, fine);
     let keys = stated.keys.unwrap_or(KeyRange::ALL);
     let velocities = stated.velocities.map_or((0, 127), |v| (v.low(), v.high()));
@@ -118,7 +108,10 @@ pub(super) fn restated(file: Option<&[u8]>, stated: &SampleMetadata) -> Option<V
         velocities.0,
         velocities.1,
     ];
-    Some([&said[..], past].concat())
+    Body {
+        bytes: [&said[..], past].concat(),
+        says,
+    }
 }
 
 /// A key and how far off it, as `inst` gives them: the key it is nearest, and whole

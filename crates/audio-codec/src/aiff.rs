@@ -24,14 +24,21 @@ struct Looping {
     ends: u16,
 }
 
-/// What an AIFF's chunks state about its sample. Of two `INST` chunks the last is read.
+/// What an AIFF's chunks state about its sample. The first `INST` long enough to give a
+/// key is the sample's, as in a WAV, and the first [`MOST_CUES`] markers the file gives
+/// are read.
 pub(crate) fn read<'a>(chunks: impl Iterator<Item = Chunk<'a>>) -> SampleMetadata {
     let mut instrument = None;
     let mut markers = Vec::new();
     for chunk in chunks {
         match &chunk.id {
-            b"INST" => instrument = Some(chunk.body),
-            b"MARK" => markers.extend(marks(chunk.body)),
+            b"INST" if instrument.is_none() && chunk.body.len() >= 2 => {
+                instrument = Some(chunk.body);
+            }
+            b"MARK" => {
+                let room = MOST_CUES.saturating_sub(markers.len());
+                markers.extend(marks(chunk.body).take(room));
+            }
             _ => {}
         }
     }
@@ -83,7 +90,7 @@ pub(crate) fn read<'a>(chunks: impl Iterator<Item = Chunk<'a>>) -> SampleMetadat
 fn marks(body: &[u8]) -> impl Iterator<Item = Marker<'_>> {
     let declared = usize::from(be_u16(body, 0).unwrap_or(0));
     let mut at = 2;
-    (0..declared.min(MOST_CUES)).map_while(move |_| {
+    (0..declared).map_while(move |_| {
         let id = be_u16(body, at)?;
         let position = be_u32(body, at + 2)?;
         let length = usize::from(*body.get(at + 6)?);
