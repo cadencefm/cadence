@@ -135,8 +135,11 @@ enum Look {
 impl Look {
     /// How `ch` shows. Unicode marks the joiners and the variation selectors ignorable
     /// too, and they are seen in what they act on. The Mongolian vowel separator joins
-    /// a letter to the vowel after it, and the Egyptian hieroglyph format controls join
-    /// two hieroglyphs, so each is a joiner.
+    /// a letter to the vowel after it, so it is a joiner. Each Egyptian hieroglyph format
+    /// control is a joiner too, seen between two characters that are seen: the joiners,
+    /// the insertions and the overlay stand there. The brackets of a segment or of an
+    /// enclosure stand beside another control or at an end of a group as well, and
+    /// there they are not seen by this rule.
     fn of(ch: char) -> Self {
         let within = |ranges: &[RangeInclusive<char>]| ranges.iter().any(|run| run.contains(&ch));
         match ch {
@@ -498,6 +501,84 @@ mod tests {
     /// The flag of England: the waving black flag, the tags that spell `gbeng`, and the
     /// tag that ends them.
     const ENGLAND: &str = "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+
+    /// The virama of every script that has one, as Unicode 17.0 lists them.
+    const SCRIPT_VIRAMAS: [(&str, char); 27] = [
+        ("Devanagari", '\u{094D}'),
+        ("Bengali", '\u{09CD}'),
+        ("Gurmukhi", '\u{0A4D}'),
+        ("Gujarati", '\u{0ACD}'),
+        ("Oriya", '\u{0B4D}'),
+        ("Tamil", '\u{0BCD}'),
+        ("Telugu", '\u{0C4D}'),
+        ("Kannada", '\u{0CCD}'),
+        ("Malayalam", '\u{0D4D}'),
+        ("Sinhala", '\u{0DCA}'),
+        ("Balinese", '\u{1B44}'),
+        ("Syloti Nagri", '\u{A806}'),
+        ("Saurashtra", '\u{A8C4}'),
+        ("Javanese", '\u{A9C0}'),
+        ("Brahmi", '\u{11046}'),
+        ("Kaithi", '\u{110B9}'),
+        ("Sharada", '\u{111C0}'),
+        ("Khojki", '\u{11235}'),
+        ("Grantha", '\u{1134D}'),
+        ("Newa", '\u{11442}'),
+        ("Tirhuta", '\u{114C2}'),
+        ("Siddham", '\u{115BF}'),
+        ("Modi", '\u{1163F}'),
+        ("Takri", '\u{116B6}'),
+        ("Dogra", '\u{11839}'),
+        ("Nandinagari", '\u{119E0}'),
+        ("Bhaiksuki", '\u{11C3F}'),
+    ];
+
+    #[test]
+    fn a_joiner_after_the_virama_of_any_script_is_seen_and_after_another_mark_is_not() {
+        let salvaged = |text: &str| Name::<16>::salvaged(text).map(String::from);
+        // What the joiner is seen in is the virama's, whatever stands before it.
+        for (script, virama) in SCRIPT_VIRAMAS {
+            let text = format!("क{virama}\u{200D}");
+            assert_eq!(
+                Name::<16>::new(&text).map(String::from),
+                Ok(text.clone()),
+                "{script}"
+            );
+            assert_eq!(salvaged(&text), Some(text), "{script}");
+        }
+        // After an accent, a sign for a nasal or a vowel, or a length mark, a joiner needs
+        // something seen after it, and is left out with nothing after it.
+        for mark in ['\u{0301}', '\u{0902}', '\u{093F}', '\u{0D57}'] {
+            let text = format!("क{mark}\u{200D}");
+            assert_eq!(Name::<16>::new(&text), Err(NameError::Unseen), "{mark:?}");
+            assert_eq!(salvaged(&text), Some(format!("क{mark}")), "{mark:?}");
+            let joined = format!("क{mark}\u{200D}ष");
+            assert_eq!(Name::<16>::new(&joined).map(String::from), Ok(joined));
+        }
+        // A second joiner after the one a virama shows has nothing seen before it.
+        let twice = "क\u{094D}\u{200D}\u{200C}ष";
+        assert_eq!(Name::<16>::new(twice), Err(NameError::Unseen));
+        assert_eq!(salvaged(twice).as_deref(), Some("क\u{094D}\u{200D}ष"));
+        assert_eq!(
+            salvaged("a\u{200D}\u{200C}b").as_deref(),
+            Some("a\u{200C}b")
+        );
+    }
+
+    #[test]
+    fn every_egyptian_hieroglyph_format_control_is_seen_between_two_hieroglyphs() {
+        for control in '\u{13430}'..='\u{1343F}' {
+            let joined = format!("𓀀{control}𓀁");
+            assert_eq!(Name::<16>::new(&joined).map(String::from), Ok(joined));
+            for alone in [
+                format!("{control}"),
+                format!("{control}𓀁"),
+                format!("𓀀{control}"),
+            ] {
+                assert_eq!(Name::<16>::new(&alone), Err(NameError::Unseen), "{alone:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_zero_width_joiner_after_a_virama_is_seen_with_nothing_after_it() {
