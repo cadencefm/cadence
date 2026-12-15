@@ -740,7 +740,7 @@ fn a_shape_with_a_figure_that_is_not_a_number_is_not_drawn() {
 }
 
 #[test]
-fn a_stroke_covers_its_width_rounds_its_ends_and_paints_each_pixel_once() {
+fn a_stroke_covers_its_width_rounds_its_ends_and_joins_without_double_painting() {
     let Some(mut renderer) = renderer(1.0) else {
         return;
     };
@@ -1114,7 +1114,7 @@ fn distance_to(points: &[Point], x: f32, y: f32) -> f32 {
 }
 
 #[test]
-fn a_line_paints_every_pixel_well_within_its_width_and_none_twice() {
+fn a_line_paints_its_width_without_double_painting_joins_folds_or_closed_seams() {
     let eight: Vec<Point> = (0..=64)
         .map(|step| {
             let turn = step as f32 / 64.0 * std::f32::consts::TAU;
@@ -1153,8 +1153,8 @@ fn a_line_paints_every_pixel_well_within_its_width_and_none_twice() {
                     let distance = distance_to(points, centre.0, centre.1);
                     let seen = light(pixel(&image, x, y)[0]);
                     // Where the eight crosses itself, its two strokes meet at forty
-                    // degrees, further apart along it than its neighbours are
-                    // weighed, and overlap out to half their width over the sine of
+                    // degrees, further apart along it than its neighbour window
+                    // reaches, and overlap out to half their width over the sine of
                     // half that angle: there a pixel may be painted twice.
                     let overlap = width / 2.0 / 20f32.to_radians().sin() + 0.5;
                     let crossing = (centre.0 - 30.0).hypot(centre.1 - 30.0) < overlap;
@@ -1168,5 +1168,56 @@ fn a_line_paints_every_pixel_well_within_its_width_and_none_twice() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn closed_translucent_rings_of_any_length_paint_each_pixel_once_including_the_seam() {
+    let Some(mut renderer) = renderer(1.0) else {
+        return;
+    };
+    for segments in [8usize, 18, 64, 512] {
+        let mut points: Vec<Point> = (0..segments)
+            .map(|step| {
+                let turn = step as f32 / segments as f32 * std::f32::consts::TAU;
+                Point {
+                    x: 40.0 + 24.0 * turn.cos(),
+                    y: 40.0 + 24.0 * turn.sin(),
+                }
+            })
+            .collect();
+        // Close the ring by repeating its exact first point as its last.
+        points.push(points[0]);
+
+        let mut display = list(80.0, 80.0);
+        let width = 6.0;
+        display.draw(Stroke {
+            points: points.clone(),
+            width,
+            color: WHITE.faded(0.5),
+            under: None,
+            glow: 0.0,
+        });
+        let image = capture(&mut renderer, &display);
+        let mut covered = 0u32;
+        for y in 0..image.height {
+            for x in 0..image.width {
+                let centre = (x as f32 + 0.5, y as f32 + 0.5);
+                let distance = distance_to(&points, centre.0, centre.1);
+                let seen = light(pixel(&image, x, y)[0]);
+                assert!(
+                    seen <= 0.5 + 0.01,
+                    "{segments}-segment ring double-painted at ({x}, {y}): {seen}"
+                );
+                if distance < width / 2.0 - 0.5 {
+                    assert!(
+                        seen >= 0.49,
+                        "{segments}-segment ring missed interior pixel ({x}, {y}): {seen}"
+                    );
+                    covered += 1;
+                }
+            }
+        }
+        assert!(covered > 600, "{segments}-segment ring covered {covered}");
     }
 }

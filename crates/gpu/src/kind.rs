@@ -27,8 +27,10 @@ pub(crate) struct Spec {
     /// How an instance lies in its buffer.
     pub(crate) stride: u64,
     pub(crate) attributes: &'static [wgpu::VertexAttribute],
-    /// How many read-only storage buffers its fragments read, bound in order.
+    /// How many read-only storage buffers this kind reads, bound in order.
     pub(crate) storage: u32,
+    /// Which shader stages read those storage buffers.
+    pub(crate) storage_stages: wgpu::ShaderStages,
 }
 
 impl Kind {
@@ -48,6 +50,7 @@ impl Kind {
                 stride: size_of::<QuadInstance>() as u64,
                 attributes: &QUAD_ATTRIBUTES,
                 storage: 0,
+                storage_stages: wgpu::ShaderStages::NONE,
             },
             Self::Stroke => Spec {
                 label: "cadence.stroke",
@@ -58,7 +61,8 @@ impl Kind {
                 ],
                 stride: size_of::<StrokeInstance>() as u64,
                 attributes: &STROKE_ATTRIBUTES,
-                storage: 1,
+                storage: 2,
+                storage_stages: wgpu::ShaderStages::VERTEX_FRAGMENT,
             },
             Self::Glyph => Spec {
                 label: "cadence.glyph",
@@ -71,6 +75,7 @@ impl Kind {
                 stride: size_of::<GlyphInstance>() as u64,
                 attributes: &GLYPH_ATTRIBUTES,
                 storage: 2,
+                storage_stages: wgpu::ShaderStages::FRAGMENT,
             },
         }
     }
@@ -123,29 +128,35 @@ pub(crate) enum Part {
     Under,
 }
 
-/// One segment of a stroke's line, or of the room beneath it, in the frame's pixels.
+/// What every segment of one stroke part shares, stored once per stroke part and
+/// read by index from a storage buffer.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct StrokeInfo {
+    pub(crate) light: Light,
+    /// Half the line's width, the floor, the glow, and unused.
+    pub(crate) form: [f32; 4],
+    /// Where the line's first point lies in `points`, how many segments it has,
+    /// which [`Part`] this is, and unused.
+    pub(crate) span: [u32; 4],
+}
+
+/// One segment of a stroke's line, or of the room beneath it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct StrokeInstance {
-    /// The segment's first point and its last.
-    pub(crate) ends: [f32; 4],
-    /// Where the segment's first point is among the frame's points, where its line's
-    /// first and last points are, and which [`Part`] it is.
+    /// Where the segment's first point lies in `points`, its stroke part's index in
+    /// `strokes`, how many neighbouring segments to weigh behind it, and how many
+    /// ahead of it (wrapping around the ends where the stroke is closed).
     pub(crate) place: [u32; 4],
-    pub(crate) light: Light,
-    /// Half the line's width, the floor, the glow, and nothing.
-    pub(crate) form: [f32; 4],
 }
 
 impl Instance for StrokeInstance {
     const KIND: Kind = Kind::Stroke;
 }
 
-const STROKE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-    0 => Float32x4,
-    1 => Uint32x4,
-    2 => Float32x4,
-    3 => Float32x4,
+const STROKE_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![
+    0 => Uint32x4,
 ];
 
 /// One glyph, placed in the frame's pixels.

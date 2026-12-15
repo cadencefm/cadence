@@ -59,6 +59,7 @@ pub(crate) struct Shapes {
     groups: [Option<wgpu::BindGroup>; Kind::COUNT],
     instances: [Grown; Kind::COUNT],
     points: Grown,
+    strokes: Grown,
     curves: Grown,
     bands: Grown,
     /// How many bytes of curves and of bands the device already holds.
@@ -107,7 +108,7 @@ impl Shapes {
                 let entries: Vec<_> = (0..spec.storage)
                     .map(|binding| wgpu::BindGroupLayoutEntry {
                         binding,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        visibility: spec.storage_stages,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Storage { read_only: true },
                             has_dynamic_offset: false,
@@ -132,6 +133,7 @@ impl Shapes {
             instances: Kind::ALL
                 .map(|kind| Grown::new(device, kind.spec().label, wgpu::BufferUsages::VERTEX)),
             points: Grown::new(device, "cadence.points", wgpu::BufferUsages::STORAGE),
+            strokes: Grown::new(device, "cadence.strokes", wgpu::BufferUsages::STORAGE),
             curves: Grown::new(device, "cadence.curves", wgpu::BufferUsages::STORAGE),
             bands: Grown::new(device, "cadence.bands", wgpu::BufferUsages::STORAGE),
             sent: [0; 2],
@@ -167,8 +169,13 @@ impl Shapes {
         }
         let points = plan.points();
         cost.sent += points.len() as u64;
-        if self.points.write(device, queue, points) {
-            cost.made += 1;
+        let points_made = self.points.write(device, queue, points);
+        cost.made += u32::from(points_made);
+        let strokes = plan.strokes();
+        cost.sent += strokes.len() as u64;
+        let strokes_made = self.strokes.write(device, queue, strokes);
+        cost.made += u32::from(strokes_made);
+        if points_made || strokes_made {
             self.bind(device, Kind::Stroke);
         }
         let mut made = false;
@@ -243,7 +250,7 @@ impl Shapes {
         };
         let buffers: &[&Grown] = match kind {
             Kind::Quad => &[],
-            Kind::Stroke => &[&self.points],
+            Kind::Stroke => &[&self.points, &self.strokes],
             Kind::Glyph => &[&self.curves, &self.bands],
         };
         let entries: Vec<_> = (0..)

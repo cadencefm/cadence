@@ -2,46 +2,45 @@
 //
 // The line covers every point nearer to it than half its width, so its ends and
 // its corners are round. Each segment is drawn as a box around it, and a texel is
-// painted by the one segment nearest it among its neighbours along the line, so
-// where segments meet, or fold back over each other, nothing is painted twice. The
-// room under the line is drawn a column for each segment, each column taking the
-// texels whose centres lie over its span.
+// painted by the one segment nearest it among the neighbour window worked out on
+// the processor (wrapping around the seam of a closed ring), so joins, tight folds
+// and closed seams are not painted twice. A stroke that crosses itself further
+// along its length than its neighbour window can still paint the crossing twice.
+// The room under the line is drawn a column for each segment, each column taking
+// the texels whose centres lie over its span.
 
-// How many segments either way along a line are weighed for the one nearest a
-// texel. A line that comes back within its width of itself after more than this
-// many segments paints the texels it meets again.
-const NEIGHBOURS: u32 = 16u;
+struct StrokeInfo {
+    light: vec4<f32>,
+    // Half the line's width, the floor, and how much it glows.
+    form: vec4<f32>,
+    // First point index in `points`, segment count, and part (`LINE` or `UNDER`).
+    span: vec4<u32>,
+}
 
 @group(1) @binding(0) var<storage, read> points: array<vec2<f32>>;
+@group(1) @binding(1) var<storage, read> strokes: array<StrokeInfo>;
 
 struct Part {
-    // The segment's first point and its last, in the frame's pixels.
-    @location(0) ends: vec4<f32>,
-    // Where the segment's first point is among the points, where its line's first
-    // and last points are, and which part this is: `LINE` or `UNDER`.
-    @location(1) place: vec4<u32>,
-    @location(2) light: vec4<f32>,
-    // Half the line's width and the floor, in pixels, and how much it glows.
-    @location(3) form: vec4<f32>,
+    // Segment's first point index, stroke index, neighbours behind, neighbours ahead.
+    @location(0) place: vec4<u32>,
 }
 
 struct Fragment {
     @builtin(position) position: vec4<f32>,
-    @location(0) @interpolate(flat) ends: vec4<f32>,
-    @location(1) @interpolate(flat) place: vec4<u32>,
-    @location(2) @interpolate(flat) light: vec4<f32>,
-    @location(3) @interpolate(flat) form: vec4<f32>,
+    @location(0) @interpolate(flat) place: vec4<u32>,
 }
 
 @vertex
 fn place(@builtin(vertex_index) index: u32, part: Part) -> Fragment {
     let unit = corner(index);
-    let a = part.ends.xy;
-    let b = part.ends.zw;
+    let segment = part.place.x;
+    let stroke = strokes[part.place.y];
+    let a = points[segment];
+    let b = points[segment + 1u];
     var at: vec2<f32>;
-    if part.place.w == LINE {
+    if stroke.span.z == LINE {
         // A box along the segment, out to where its coverage runs out.
-        let reach = part.form.x + view.texel;
+        let reach = stroke.form.x + view.texel;
         let along = b - a;
         let span = length(along);
         let tangent = select(vec2<f32>(1.0, 0.0), along / span, span > 0.0);
@@ -49,17 +48,14 @@ fn place(@builtin(vertex_index) index: u32, part: Part) -> Fragment {
         at = a - tangent * reach + tangent * (unit.x * (span + 2.0 * reach))
             + normal * ((unit.y * 2.0 - 1.0) * reach);
     } else {
-        let floor_y = part.form.y;
+        let floor_y = stroke.form.y;
         let low = vec2<f32>(min(a.x, b.x), min(min(a.y, b.y), floor_y)) - view.texel;
         let high = vec2<f32>(max(a.x, b.x), max(max(a.y, b.y), floor_y)) + view.texel;
         at = mix(low, high, unit);
     }
     var out: Fragment;
     out.position = placed(at);
-    out.ends = part.ends;
     out.place = part.place;
-    out.light = part.light;
-    out.form = part.form;
     return out;
 }
 
@@ -73,17 +69,30 @@ fn segment_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
 }
 
 // The share of a texel the line covers, where this segment is the nearest of its
-// neighbours to it, and nothing elsewhere.
-fn line(in: Fragment) -> f32 {
+// neighbour window to it, and nothing elsewhere.
+fn line(in: Fragment, stroke: StrokeInfo) -> f32 {
     let at = centre(in.position);
     let segment = in.place.x;
-    let first = in.place.y;
-    let last = in.place.z;
-    let low = max(first, segment - min(segment, NEIGHBOURS));
-    let high = min(last - 1u, segment + NEIGHBOURS);
+    let first = stroke.span.x;
+    let count = stroke.span.y;
+    let local = segment - first;
+    let before = in.place.z;
+    let after = in.place.w;
     var nearest = segment;
     var distance = segment_distance(at, points[segment], points[segment + 1u]);
-    for (var other = low; other <= high; other = other + 1u) {
+    for (var step = 1u; step <= before; step = step + 1u) {
+        let other_local = select(local + count - step, local - step, local >= step);
+        let other = first + other_local;
+        let d = segment_distance(at, points[other], points[other + 1u]);
+        if d < distance || (d == distance && other < nearest) {
+            distance = d;
+            nearest = other;
+        }
+    }
+    for (var step = 1u; step <= after; step = step + 1u) {
+        let next = local + step;
+        let other_local = select(next - count, next, next < count);
+        let other = first + other_local;
         let d = segment_distance(at, points[other], points[other + 1u]);
         if d < distance || (d == distance && other < nearest) {
             distance = d;
@@ -93,7 +102,7 @@ fn line(in: Fragment) -> f32 {
     if nearest != segment {
         return 0.0;
     }
-    let half = in.form.x;
+    let half = stroke.form.x;
     return spanned(distance, -half, half);
 }
 
@@ -103,13 +112,15 @@ fn line(in: Fragment) -> f32 {
 // is over. The line's edge is filtered across the segment and the floor's down, and
 // the two shares are joined as two edges facing each other, exact where the room
 // is thinner than a texel.
-fn under(in: Fragment) -> f32 {
+fn under(in: Fragment, stroke: StrokeInfo) -> f32 {
     let at = centre(in.position);
-    let a = in.ends.xy;
-    let b = in.ends.zw;
     let segment = in.place.x;
-    let a_ends = segment == in.place.y;
-    let b_ends = segment + 1u == in.place.z;
+    let a = points[segment];
+    let b = points[segment + 1u];
+    let first = stroke.span.x;
+    let count = stroke.span.y;
+    let a_ends = segment == first;
+    let b_ends = segment + 1u == first + count;
     let rightward = a.x <= b.x;
     let low = min(a.x, b.x);
     let high = max(a.x, b.x);
@@ -130,7 +141,7 @@ fn under(in: Fragment) -> f32 {
     if across <= 0.0 {
         return 0.0;
     }
-    let floor_y = in.form.y;
+    let floor_y = stroke.form.y;
     let t = clamp((at.x - a.x) / (b.x - a.x), 0.0, 1.0);
     let line_y = mix(a.y, b.y, t);
     // Toward the floor from the line, down the screen or up it.
@@ -144,19 +155,20 @@ fn under(in: Fragment) -> f32 {
     return across * max(past_line + short_of_floor - 1.0, 0.0);
 }
 
-fn shade(in: Fragment) -> vec4<f32> {
-    if in.place.w == LINE {
-        return in.light * line(in);
+fn shade(in: Fragment, stroke: StrokeInfo) -> vec4<f32> {
+    if stroke.span.z == LINE {
+        return stroke.light * line(in, stroke);
     }
-    return in.light * under(in);
+    return stroke.light * under(in, stroke);
 }
 
 @fragment
 fn paint(in: Fragment) -> @location(0) vec4<f32> {
-    return shade(in);
+    return shade(in, strokes[in.place.y]);
 }
 
 @fragment
 fn glow(in: Fragment) -> @location(0) vec4<f32> {
-    return glowing(shade(in), in.form.z);
+    let stroke = strokes[in.place.y];
+    return glowing(shade(in, stroke), stroke.form.z);
 }
