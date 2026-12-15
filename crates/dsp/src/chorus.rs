@@ -28,15 +28,20 @@ pub struct ChorusPatch {
     pub mix: f32,
 }
 
+impl ChorusPatch {
+    /// The settings a new one starts with.
+    pub const DEFAULT: Self = Self {
+        rate_hz: 0.55,
+        depth: 0.45,
+        width: 0.85,
+        high_cut_hz: *bounds::HIGH_CUT_HZ.end(),
+        mix: 0.40,
+    };
+}
+
 impl Default for ChorusPatch {
     fn default() -> Self {
-        Self {
-            rate_hz: 0.55,
-            depth: 0.45,
-            width: 0.85,
-            high_cut_hz: *bounds::HIGH_CUT_HZ.end(),
-            mix: 0.40,
-        }
+        Self::DEFAULT
     }
 }
 

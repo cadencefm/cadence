@@ -49,17 +49,22 @@ pub struct FilterPatch {
     pub env_decay_ms: f32,
 }
 
+impl FilterPatch {
+    /// The settings a new one starts with.
+    pub const DEFAULT: Self = Self {
+        mode: FilterMode::LowPass,
+        cutoff_hz: 1600.0,
+        resonance: 0.35,
+        drive: 0.0,
+        mix: 1.0,
+        env_amount: 0.0,
+        env_decay_ms: RhythmicEnv::DEFAULT_DECAY_MS,
+    };
+}
+
 impl Default for FilterPatch {
     fn default() -> Self {
-        Self {
-            mode: FilterMode::LowPass,
-            cutoff_hz: 1600.0,
-            resonance: 0.35,
-            drive: 0.0,
-            mix: 1.0,
-            env_amount: 0.0,
-            env_decay_ms: RhythmicEnv::DEFAULT_DECAY_MS,
-        }
+        Self::DEFAULT
     }
 }
 

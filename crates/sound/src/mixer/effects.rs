@@ -29,51 +29,17 @@ cadence_notation::define_choice_enum! {
 }
 
 impl EffectKindTag {
-    /// Ordered native parameter list for this effect kind.
-    pub fn params(self) -> &'static [EffectParam] {
-        match self {
-            Self::Delay => &EffectParam::DELAY,
-            Self::Reverb => &EffectParam::REVERB,
-            Self::Eq => &EffectParam::EQ,
-            Self::Chorus => &EffectParam::CHORUS,
-            Self::Drive => &EffectParam::DRIVE,
-            Self::Filter => &EffectParam::FILTER,
-            Self::Compressor => &EffectParam::COMPRESSOR,
-            Self::Limiter => &EffectParam::LIMITER,
-        }
-    }
-
-    pub fn default_kind(self) -> EffectKind {
-        match self {
-            Self::Delay => EffectKind::Delay(DelayPatch::default()),
-            Self::Reverb => EffectKind::Reverb(ReverbPatch::default()),
-            Self::Eq => EffectKind::Eq(EqPatch::default()),
-            Self::Chorus => EffectKind::Chorus(ChorusPatch::default()),
-            Self::Drive => EffectKind::Drive(DrivePatch::default()),
-            Self::Filter => EffectKind::Filter(FilterEffect::default()),
-            Self::Compressor => EffectKind::Compressor(CompressorPatch::default()),
-            Self::Limiter => EffectKind::Limiter(LimiterPatch::default()),
-        }
-    }
-
     /// What one of this kind's parameters may be: where a new effect of this
     /// kind has it, and a filter's pattern named from `grooves`. Nothing when
     /// this kind has no such parameter.
     pub fn spec(self, param: EffectParam, grooves: &GrooveBank) -> Option<Spec<'_>> {
-        let dial = self.dial(param)?;
+        let dial = *self.dial(param)?;
         Some(match param {
             EffectParam::EnvPattern => {
                 grooves.pattern_spec().try_resting_at(dial.default()).ok()?
             }
             _ => dial,
         })
-    }
-
-    /// [`Self::spec`] with a filter's pattern a bare slot number, which is all that
-    /// placing a value along the dial needs.
-    fn dial(self, param: EffectParam) -> Option<Spec<'static>> {
-        let rest = self.default_kind().param(param)?;
-        param.spec().try_resting_at(rest).ok()
     }
 }
 
@@ -121,7 +87,7 @@ trait EffectPatch {
 
 /// A filter effect as authored: the kernel's settings, and where its rhythmic
 /// envelope comes from.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FilterEffect {
     pub patch: FilterPatch,
     /// The slot of the groove bank the envelope follows, unless a node drives it.
@@ -131,30 +97,92 @@ pub struct FilterEffect {
     pub env_node_id: Option<NodeId>,
 }
 
-/// Lists which field of an effect's settings each of its parameters names.
-macro_rules! impl_effect_patch {
-    ($patch:ident, {
-        $( $kind:ident $param:ident => $($field:ident).+ $( : $ty:ty )? ),+ $(,)?
-    }) => {
-        impl EffectPatch for $patch {
-            fn param(&self, param: EffectParam) -> Option<f32> {
-                match param {
-                    $( EffectParam::$param => Some(impl_effect_patch!(@read $kind, self.$($field).+)), )+
-                    _ => None,
+impl FilterEffect {
+    /// The settings a new one starts with: the kernel's own, following the first slot.
+    const DEFAULT: Self = Self {
+        patch: FilterPatch::DEFAULT,
+        env_pattern: GrooveSlot::FIRST,
+        env_node_id: None,
+    };
+}
+
+impl Default for FilterEffect {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The one statement of which parameters each kind of effect has: its parameters in the
+/// order its faceplate shows them, and the field of its settings that holds each, read
+/// and stored as its sort says. From it come each kind's list of parameters, its
+/// settings as a new effect has them, the reading and the storing of each parameter,
+/// and each one's dial resting where a new effect of the kind has it, made when the
+/// program is built, so a new effect whose setting its parameter does not hold does not
+/// build.
+macro_rules! effect_tables {
+    ($(
+        $kind:ident($patch:ident) {
+            $( $sort:ident $param:ident => $($field:ident).+ $( : $ty:ty )? ),+ $(,)?
+        }
+    ),+ $(,)?) => {
+        impl EffectKindTag {
+            /// This kind's parameters, in the order its faceplate shows them.
+            pub fn params(self) -> &'static [EffectParam] {
+                match self {
+                    $( Self::$kind => &[$( EffectParam::$param ),+], )+
                 }
             }
 
-            fn store(&mut self, param: EffectParam, value: f32) {
-                match param {
-                    $( EffectParam::$param => impl_effect_patch!(@write $kind, self.$($field).+, value $(, $ty)?), )+
-                    _ => {}
+            /// The settings a new effect of this kind starts with.
+            pub fn default_kind(self) -> EffectKind {
+                match self {
+                    $( Self::$kind => EffectKind::$kind($patch::DEFAULT), )+
+                }
+            }
+
+            /// [`Self::spec`] with a filter's pattern a bare slot number, which is all
+            /// that placing a value along the dial needs. It is lent from the kind's
+            /// table, made when the program was built: nothing is made or allocated to
+            /// answer it.
+            const fn dial(self, param: EffectParam) -> Option<&'static Spec<'static>> {
+                match self {
+                    $(
+                        Self::$kind => match param {
+                            $(
+                                EffectParam::$param => Some(const {
+                                    let rest =
+                                        effect_tables!(@read $sort, $patch::DEFAULT.$($field).+);
+                                    &EffectParam::$param.spec().resting_at(rest)
+                                }),
+                            )+
+                            _ => None,
+                        },
+                    )+
                 }
             }
         }
+
+        $(
+            impl EffectPatch for $patch {
+                fn param(&self, param: EffectParam) -> Option<f32> {
+                    match param {
+                        $( EffectParam::$param => Some(effect_tables!(@read $sort, self.$($field).+)), )+
+                        _ => None,
+                    }
+                }
+
+                fn store(&mut self, param: EffectParam, value: f32) {
+                    match param {
+                        $( EffectParam::$param => effect_tables!(@write $sort, self.$($field).+, value $(, $ty)?), )+
+                        _ => {}
+                    }
+                }
+            }
+        )+
     };
     (@read f32, $field:expr) => { $field };
     (@read bool, $field:expr) => { if $field { 1.0 } else { 0.0 } };
-    (@read choice, $field:expr) => { $field.to_index() as f32 };
+    (@read choice, $field:expr) => { $field as usize as f32 };
     (@read groove, $field:expr) => { $field.value() };
 
     (@write f32, $field:expr, $val:expr) => { $field = $val };
@@ -167,76 +195,71 @@ macro_rules! impl_effect_patch {
     };
 }
 
-impl_effect_patch!(DelayPatch, {
-    choice DelayMode => mode: DelayMode,
-    f32    Time      => steps,
-    f32    Feedback  => feedback,
-    f32    HighCut   => high_cut_hz,
-    f32    Mix       => mix,
-});
-
-impl_effect_patch!(EqPatch, {
-    f32 Hpf     => hpf_hz,
-    f32 Low     => low_db,
-    f32 Mid     => mid_db,
-    f32 MidFreq => mid_hz,
-    f32 MidQ    => mid_q,
-    f32 High    => high_db,
-});
-
-impl_effect_patch!(ChorusPatch, {
-    f32 Rate    => rate_hz,
-    f32 Depth   => depth,
-    f32 Width   => width,
-    f32 HighCut => high_cut_hz,
-    f32 Mix     => mix,
-});
-
-impl_effect_patch!(DrivePatch, {
-    choice DriveMode => mode: DriveMode,
-    f32    Drive     => drive,
-    f32    Asymmetry => asymmetry,
-    bool   BlockDc   => block_dc,
-    f32    Tone      => tone_hz,
-    f32    Output    => output_db,
-    f32    Mix       => mix,
-});
-
-impl_effect_patch!(ReverbPatch, {
-    f32 Size     => size,
-    f32 Decay    => decay_seconds,
-    f32 Damping  => damping_hz,
-    f32 Predelay => predelay_ms,
-    f32 Mix      => mix,
-    f32 Width    => width,
-});
-
-impl_effect_patch!(FilterEffect, {
-    choice    FilterMode => patch.mode: FilterMode,
-    f32       Cutoff     => patch.cutoff_hz,
-    f32       Resonance  => patch.resonance,
-    f32       Drive      => patch.drive,
-    groove EnvPattern => env_pattern,
-    f32       EnvAmount  => patch.env_amount,
-    f32       EnvDecay   => patch.env_decay_ms,
-    f32       Mix        => patch.mix,
-});
-
-impl_effect_patch!(CompressorPatch, {
-    f32 Threshold => threshold_db,
-    f32 Ratio     => ratio,
-    f32 Attack    => attack_ms,
-    f32 Release   => release_ms,
-    f32 Makeup    => makeup_db,
-    f32 Mix       => mix,
-});
-
-impl_effect_patch!(LimiterPatch, {
-    f32 Ceiling    => ceiling_db,
-    f32 InputDrive => input_drive_db,
-    f32 Release    => release_ms,
-    f32 Mix        => mix,
-});
+effect_tables! {
+    Delay(DelayPatch) {
+        choice DelayMode => mode: DelayMode,
+        f32    Time      => steps,
+        f32    Feedback  => feedback,
+        f32    HighCut   => high_cut_hz,
+        f32    Mix       => mix,
+    },
+    Reverb(ReverbPatch) {
+        f32 Size     => size,
+        f32 Decay    => decay_seconds,
+        f32 Damping  => damping_hz,
+        f32 Predelay => predelay_ms,
+        f32 Mix      => mix,
+        f32 Width    => width,
+    },
+    Eq(EqPatch) {
+        f32 Hpf     => hpf_hz,
+        f32 Low     => low_db,
+        f32 Mid     => mid_db,
+        f32 MidFreq => mid_hz,
+        f32 MidQ    => mid_q,
+        f32 High    => high_db,
+    },
+    Chorus(ChorusPatch) {
+        f32 Rate    => rate_hz,
+        f32 Depth   => depth,
+        f32 Width   => width,
+        f32 HighCut => high_cut_hz,
+        f32 Mix     => mix,
+    },
+    Drive(DrivePatch) {
+        choice DriveMode => mode: DriveMode,
+        f32    Drive     => drive,
+        f32    Asymmetry => asymmetry,
+        bool   BlockDc   => block_dc,
+        f32    Tone      => tone_hz,
+        f32    Output    => output_db,
+        f32    Mix       => mix,
+    },
+    Filter(FilterEffect) {
+        choice FilterMode => patch.mode: FilterMode,
+        f32    Cutoff     => patch.cutoff_hz,
+        f32    Resonance  => patch.resonance,
+        f32    Drive      => patch.drive,
+        f32    Mix        => patch.mix,
+        groove EnvPattern => env_pattern,
+        f32    EnvAmount  => patch.env_amount,
+        f32    EnvDecay   => patch.env_decay_ms,
+    },
+    Compressor(CompressorPatch) {
+        f32 Threshold => threshold_db,
+        f32 Ratio     => ratio,
+        f32 Attack    => attack_ms,
+        f32 Release   => release_ms,
+        f32 Makeup    => makeup_db,
+        f32 Mix       => mix,
+    },
+    Limiter(LimiterPatch) {
+        f32 Ceiling    => ceiling_db,
+        f32 InputDrive => input_drive_db,
+        f32 Release    => release_ms,
+        f32 Mix        => mix,
+    },
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EffectKind {

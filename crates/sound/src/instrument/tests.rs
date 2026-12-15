@@ -641,7 +641,6 @@ fn a_nudged_module_parameter_is_still_one_its_module_accepts() {
             let mut kind = tag.default_kind();
             let spec = tag.spec(param).unwrap();
             let held = kind.param(param).unwrap();
-            assert_eq!(spec.default(), held);
             assert!((0.0..=1.0).contains(&spec.normalize(held)));
             assert!(!spec.write(held).is_empty());
             for direction in [Direction::Up, Direction::Down] {

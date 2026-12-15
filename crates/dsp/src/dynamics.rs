@@ -26,16 +26,21 @@ pub struct CompressorPatch {
     pub mix: f32,
 }
 
+impl CompressorPatch {
+    /// The settings a new one starts with.
+    pub const DEFAULT: Self = Self {
+        threshold_db: -14.0,
+        ratio: 4.0,
+        attack_ms: 8.0,
+        release_ms: 120.0,
+        makeup_db: 2.0,
+        mix: 1.0,
+    };
+}
+
 impl Default for CompressorPatch {
     fn default() -> Self {
-        Self {
-            threshold_db: -14.0,
-            ratio: 4.0,
-            attack_ms: 8.0,
-            release_ms: 120.0,
-            makeup_db: 2.0,
-            mix: 1.0,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -49,14 +54,19 @@ pub struct LimiterPatch {
     pub mix: f32,
 }
 
+impl LimiterPatch {
+    /// The settings a new one starts with.
+    pub const DEFAULT: Self = Self {
+        ceiling_db: -0.3,
+        input_drive_db: 0.0,
+        release_ms: 80.0,
+        mix: 1.0,
+    };
+}
+
 impl Default for LimiterPatch {
     fn default() -> Self {
-        Self {
-            ceiling_db: -0.3,
-            input_drive_db: 0.0,
-            release_ms: 80.0,
-            mix: 1.0,
-        }
+        Self::DEFAULT
     }
 }
 

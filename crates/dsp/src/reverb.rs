@@ -34,16 +34,21 @@ pub struct ReverbPatch {
     pub width: f32,
 }
 
+impl ReverbPatch {
+    /// The settings a new one starts with.
+    pub const DEFAULT: Self = Self {
+        size: 0.55,
+        decay_seconds: 2.4,
+        damping_hz: 6000.0,
+        predelay_ms: 12.0,
+        mix: 0.25,
+        width: 0.8,
+    };
+}
+
 impl Default for ReverbPatch {
     fn default() -> Self {
-        Self {
-            size: 0.55,
-            decay_seconds: 2.4,
-            damping_hz: 6000.0,
-            predelay_ms: 12.0,
-            mix: 0.25,
-            width: 0.8,
-        }
+        Self::DEFAULT
     }
 }
 

@@ -51,27 +51,6 @@ fn whole(mixer: &Mixer) {
 }
 
 #[test]
-fn a_new_effect_or_modulator_of_every_kind_rests_each_parameter_where_its_specification_does() {
-    let grooves = GrooveBank::empty();
-    for &kind in EffectKindTag::ALL {
-        let new = kind.default_kind();
-        for &param in kind.params() {
-            let rests = kind.spec(param, &grooves).map(|spec| spec.default());
-            assert!(rests.is_some(), "{kind:?} {param:?}");
-            assert_eq!(rests, new.param(param), "{kind:?} {param:?}");
-        }
-    }
-    for &kind in ModKindTag::ALL {
-        let new = kind.default_kind();
-        for &param in new.params() {
-            let rests = new.spec(param).map(|spec| spec.default());
-            assert!(rests.is_some(), "{kind:?} {param:?}");
-            assert_eq!(rests, new.param(param), "{kind:?} {param:?}");
-        }
-    }
-}
-
-#[test]
 fn an_effect_holds_the_parameters_of_its_kind_and_refuses_the_rest() {
     let grooves = GrooveBank::empty();
     let mut verb = device(ECHO, EffectKindTag::Reverb);

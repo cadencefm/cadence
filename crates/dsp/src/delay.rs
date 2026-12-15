@@ -49,15 +49,20 @@ pub struct DelayPatch {
     pub mix: f32,
 }
 
+impl DelayPatch {
+    /// The settings a new one starts with.
+    pub const DEFAULT: Self = Self {
+        mode: DelayMode::PingPong,
+        steps: 3.0,
+        feedback: 0.30,
+        high_cut_hz: *bounds::HIGH_CUT_HZ.end(),
+        mix: 1.0,
+    };
+}
+
 impl Default for DelayPatch {
     fn default() -> Self {
-        Self {
-            mode: DelayMode::PingPong,
-            steps: 3.0,
-            feedback: 0.30,
-            high_cut_hz: *bounds::HIGH_CUT_HZ.end(),
-            mix: 1.0,
-        }
+        Self::DEFAULT
     }
 }
 

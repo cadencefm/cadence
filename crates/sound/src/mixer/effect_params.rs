@@ -139,65 +139,6 @@ impl Param for EffectParam {
 }
 
 impl EffectParam {
-    pub const DELAY: [Self; 5] = [
-        Self::DelayMode,
-        Self::Time,
-        Self::Feedback,
-        Self::HighCut,
-        Self::Mix,
-    ];
-    pub const REVERB: [Self; 6] = [
-        Self::Size,
-        Self::Decay,
-        Self::Damping,
-        Self::Predelay,
-        Self::Mix,
-        Self::Width,
-    ];
-    pub const EQ: [Self; 6] = [
-        Self::Hpf,
-        Self::Low,
-        Self::Mid,
-        Self::MidFreq,
-        Self::MidQ,
-        Self::High,
-    ];
-    pub const CHORUS: [Self; 5] = [
-        Self::Rate,
-        Self::Depth,
-        Self::Width,
-        Self::HighCut,
-        Self::Mix,
-    ];
-    pub const DRIVE: [Self; 7] = [
-        Self::DriveMode,
-        Self::Drive,
-        Self::Asymmetry,
-        Self::BlockDc,
-        Self::Tone,
-        Self::Output,
-        Self::Mix,
-    ];
-    pub const FILTER: [Self; 8] = [
-        Self::FilterMode,
-        Self::Cutoff,
-        Self::Resonance,
-        Self::Drive,
-        Self::Mix,
-        Self::EnvPattern,
-        Self::EnvAmount,
-        Self::EnvDecay,
-    ];
-    pub const COMPRESSOR: [Self; 6] = [
-        Self::Threshold,
-        Self::Ratio,
-        Self::Attack,
-        Self::Release,
-        Self::Makeup,
-        Self::Mix,
-    ];
-    pub const LIMITER: [Self; 4] = [Self::Ceiling, Self::InputDrive, Self::Release, Self::Mix];
-
     /// What the parameter's value may be, whichever kind of effect has it. It
     /// rests at the bottom of its range here, and a filter pattern is a bare
     /// slot number; [`EffectKindTag::spec`](super::EffectKindTag::spec) knows

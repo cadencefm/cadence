@@ -28,16 +28,21 @@ pub struct EqPatch {
     pub high_db: f32,
 }
 
+impl EqPatch {
+    /// The settings a new one starts with.
+    pub const DEFAULT: Self = Self {
+        hpf_hz: 20.0,
+        low_db: 0.0,
+        mid_db: 0.0,
+        mid_hz: 1000.0,
+        mid_q: 0.8,
+        high_db: 0.0,
+    };
+}
+
 impl Default for EqPatch {
     fn default() -> Self {
-        Self {
-            hpf_hz: 20.0,
-            low_db: 0.0,
-            mid_db: 0.0,
-            mid_hz: 1000.0,
-            mid_q: 0.8,
-            high_db: 0.0,
-        }
+        Self::DEFAULT
     }
 }
 

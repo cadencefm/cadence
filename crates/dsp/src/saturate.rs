@@ -43,17 +43,22 @@ pub struct DrivePatch {
     pub block_dc: bool,
 }
 
+impl DrivePatch {
+    /// The settings a new one starts with.
+    pub const DEFAULT: Self = Self {
+        mode: DriveMode::Tape,
+        drive: 0.35,
+        asymmetry: 0.0,
+        tone_hz: 7500.0,
+        output_db: 0.0,
+        mix: 1.0,
+        block_dc: false,
+    };
+}
+
 impl Default for DrivePatch {
     fn default() -> Self {
-        Self {
-            mode: DriveMode::Tape,
-            drive: 0.35,
-            asymmetry: 0.0,
-            tone_hz: 7500.0,
-            output_db: 0.0,
-            mix: 1.0,
-            block_dc: false,
-        }
+        Self::DEFAULT
     }
 }
 

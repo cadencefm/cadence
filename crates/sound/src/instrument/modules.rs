@@ -162,102 +162,45 @@ impl ModuleKindTag {
         ports.first().copied()
     }
 
-    /// Ordered faceplate parameters owned by this module kind.
+    /// This kind's parameters, in the order its faceplate shows them.
     pub const fn params(self) -> &'static [ModuleParam] {
         match self {
-            Self::Vco => &[
-                ModuleParam::Waveform,
-                ModuleParam::Tune,
-                ModuleParam::Fine,
-                ModuleParam::PulseWidth,
-                ModuleParam::Phase,
-                ModuleParam::Level,
-                ModuleParam::VcoPitchTrack,
-                ModuleParam::FixedHz,
-                ModuleParam::UnisonVoices,
-                ModuleParam::UnisonDetune,
-                ModuleParam::UnisonWidth,
-            ],
-            Self::Sampler => &[
-                ModuleParam::RootMidi,
-                ModuleParam::CoarseTune,
-                ModuleParam::Fine,
-                ModuleParam::LoopMode,
-                ModuleParam::LoopXfade,
-                ModuleParam::OneShot,
-                ModuleParam::Level,
-            ],
-            Self::Noise => &[
-                ModuleParam::NoiseColor,
-                ModuleParam::HighpassHz,
-                ModuleParam::LowpassHz,
-                ModuleParam::Level,
-            ],
-            Self::Env => &[
-                ModuleParam::EnvMode,
-                ModuleParam::Attack,
-                ModuleParam::Hold,
-                ModuleParam::Decay,
-                ModuleParam::Sustain,
-                ModuleParam::Release,
-                ModuleParam::TriggerMode,
-                ModuleParam::DelayMs,
-                ModuleParam::Bursts,
-                ModuleParam::BurstSpacingMs,
-            ],
-            Self::Lfo => &[
-                ModuleParam::LfoShape,
-                ModuleParam::LfoRate,
-                ModuleParam::LfoSync,
-                ModuleParam::LfoDivision,
-                ModuleParam::LfoRetrigger,
-                ModuleParam::LfoBipolar,
-            ],
-            Self::Filter => &[
-                ModuleParam::FilterMode,
-                ModuleParam::Cutoff,
-                ModuleParam::Resonance,
-                ModuleParam::Drive,
-                ModuleParam::KeyTrack,
-                ModuleParam::VelAmount,
-                ModuleParam::Mix,
-            ],
-            Self::Vca => &[ModuleParam::VcaGain, ModuleParam::VcaBias],
-            Self::Drive => &[
-                ModuleParam::DriveMode,
-                ModuleParam::Drive,
-                ModuleParam::Asymmetry,
-                ModuleParam::BlockDc,
-                ModuleParam::ToneHz,
-                ModuleParam::OutputDb,
-                ModuleParam::Mix,
-            ],
-            Self::LoFi => &[
-                ModuleParam::Bits,
-                ModuleParam::SampleRateHz,
-                ModuleParam::Mix,
-            ],
-            Self::Resonator => &[
-                ModuleParam::ResonatorMode,
-                ModuleParam::VcoPitchTrack,
-                ModuleParam::Tune,
-                ModuleParam::Fine,
-                ModuleParam::FixedHz,
-                ModuleParam::Structure,
-                ModuleParam::ResonatorDecay,
-                ModuleParam::Brightness,
-                ModuleParam::Position,
-                ModuleParam::Mix,
-            ],
-            Self::Out => &[ModuleParam::GainDb, ModuleParam::Pan, ModuleParam::Spread],
+            Self::Vco => VcoModule::PARAMS,
+            Self::Sampler => SamplerParams::PARAMS,
+            Self::Noise => NoiseModule::PARAMS,
+            Self::Env => EnvModule::PARAMS,
+            Self::Lfo => LfoModule::PARAMS,
+            Self::Filter => FilterModule::PARAMS,
+            Self::Vca => VcaModule::PARAMS,
+            Self::Drive => DriveModule::PARAMS,
+            Self::LoFi => LoFiModule::PARAMS,
+            Self::Resonator => ResonatorModule::PARAMS,
+            Self::Out => OutModule::PARAMS,
         }
     }
 
     /// What one of this kind's parameters may be, resting where a new module
     /// of this kind has it. Nothing when this kind has no such parameter.
     pub fn spec(self, param: ModuleParam) -> Option<Spec<'static>> {
-        let rest = self.default_kind().param(param)?;
-        param.spec().try_resting_at(rest).ok()
+        self.dial(param).copied()
+    }
+
+    /// [`Self::spec`], lent from the kind's table, which was made when the program was
+    /// built: nothing is made or allocated to answer it.
+    pub(crate) const fn dial(self, param: ModuleParam) -> Option<&'static Spec<'static>> {
+        match self {
+            Self::Vco => VcoModule::dial(param),
+            Self::Sampler => SamplerParams::dial(param),
+            Self::Noise => NoiseModule::dial(param),
+            Self::Env => EnvModule::dial(param),
+            Self::Lfo => LfoModule::dial(param),
+            Self::Filter => FilterModule::dial(param),
+            Self::Vca => VcaModule::dial(param),
+            Self::Drive => DriveModule::dial(param),
+            Self::LoFi => LoFiModule::dial(param),
+            Self::Resonator => ResonatorModule::dial(param),
+            Self::Out => OutModule::dial(param),
+        }
     }
 
     pub fn default_kind(self) -> ModuleKind {
@@ -294,21 +237,26 @@ pub struct VcoModule {
     pub unison_width: f32,
 }
 
+impl VcoModule {
+    /// The settings a new one starts with.
+    const DEFAULT: Self = Self {
+        waveform: Waveform::Saw,
+        tune_semitones: 0.0,
+        fine_cents: 0.0,
+        pulse_width: 0.5,
+        phase_deg: 0.0,
+        level: 0.75,
+        pitch_tracking: PitchTracking::Chromatic,
+        fixed_hz: 440.0,
+        unison_voices: 1,
+        unison_detune_cents: 12.0,
+        unison_width: 0.7,
+    };
+}
+
 impl Default for VcoModule {
     fn default() -> Self {
-        Self {
-            waveform: Waveform::Saw,
-            tune_semitones: 0.0,
-            fine_cents: 0.0,
-            pulse_width: 0.5,
-            phase_deg: 0.0,
-            level: 0.75,
-            pitch_tracking: PitchTracking::Chromatic,
-            fixed_hz: 440.0,
-            unison_voices: 1,
-            unison_detune_cents: 12.0,
-            unison_width: 0.7,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -343,21 +291,26 @@ impl SamplerParams {
     }
 }
 
+impl SamplerParams {
+    /// The settings a new one starts with.
+    const DEFAULT: Self = Self {
+        root_midi: 60,
+        coarse_semitones: 0,
+        fine_cents: 0.0,
+        sample_start: 0,
+        sample_end: 0,
+        loop_mode: SampleLoopMode::Off,
+        loop_start: 0,
+        loop_end: 0,
+        loop_xfade_ms: 4.0,
+        one_shot: true,
+        level: 1.0,
+    };
+}
+
 impl Default for SamplerParams {
     fn default() -> Self {
-        Self {
-            root_midi: 60,
-            coarse_semitones: 0,
-            fine_cents: 0.0,
-            sample_start: 0,
-            sample_end: 0,
-            loop_mode: SampleLoopMode::Off,
-            loop_start: 0,
-            loop_end: 0,
-            loop_xfade_ms: 4.0,
-            one_shot: true,
-            level: 1.0,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -558,36 +511,6 @@ impl SamplerParams {
     }
 }
 
-impl Settings for SamplerParams {
-    fn param(&self, param: ModuleParam) -> Option<f32> {
-        match param {
-            ModuleParam::RootMidi => Some(f32::from(self.root_midi)),
-            ModuleParam::CoarseTune => Some(f32::from(self.coarse_semitones)),
-            ModuleParam::Fine => Some(self.fine_cents),
-            ModuleParam::LoopMode => Some(self.loop_mode.to_index() as f32),
-            ModuleParam::LoopXfade => Some(self.loop_xfade_ms),
-            ModuleParam::OneShot => Some(if self.one_shot { 1.0 } else { 0.0 }),
-            ModuleParam::Level => Some(self.level),
-            _ => None,
-        }
-    }
-
-    fn store(&mut self, param: ModuleParam, value: f32) {
-        match param {
-            ModuleParam::RootMidi => self.root_midi = value.round() as u8,
-            ModuleParam::CoarseTune => self.coarse_semitones = value.round() as i16,
-            ModuleParam::Fine => self.fine_cents = value,
-            ModuleParam::LoopMode => {
-                self.set_loop_mode(SampleLoopMode::from_index(value.round().max(0.0) as usize))
-            }
-            ModuleParam::LoopXfade => self.loop_xfade_ms = value,
-            ModuleParam::OneShot => self.one_shot = value >= 0.5,
-            ModuleParam::Level => self.level = value,
-            _ => {}
-        }
-    }
-}
-
 /// A sample player: the file it plays, how it plays it, and the slices marked in it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SamplerModule {
@@ -680,14 +603,19 @@ pub struct NoiseModule {
     pub level: f32,
 }
 
+impl NoiseModule {
+    /// The settings a new one starts with.
+    const DEFAULT: Self = Self {
+        color: NoiseColor::White,
+        highpass_hz: 20.0,
+        lowpass_hz: 20_000.0,
+        level: 0.5,
+    };
+}
+
 impl Default for NoiseModule {
     fn default() -> Self {
-        Self {
-            color: NoiseColor::White,
-            highpass_hz: 20.0,
-            lowpass_hz: 20_000.0,
-            level: 0.5,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -706,20 +634,25 @@ pub struct EnvModule {
     pub burst_spacing_ms: f32,
 }
 
+impl EnvModule {
+    /// The settings a new one starts with.
+    const DEFAULT: Self = Self {
+        mode: EnvMode::Adsr,
+        attack_ms: 4.0,
+        hold_ms: 0.0,
+        decay_ms: 250.0,
+        sustain: 0.7,
+        release_ms: 180.0,
+        trigger_mode: TriggerMode::Gate,
+        delay_ms: 0.0,
+        bursts: 1,
+        burst_spacing_ms: 10.0,
+    };
+}
+
 impl Default for EnvModule {
     fn default() -> Self {
-        Self {
-            mode: EnvMode::Adsr,
-            attack_ms: 4.0,
-            hold_ms: 0.0,
-            decay_ms: 250.0,
-            sustain: 0.7,
-            release_ms: 180.0,
-            trigger_mode: TriggerMode::Gate,
-            delay_ms: 0.0,
-            bursts: 1,
-            burst_spacing_ms: 10.0,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -753,16 +686,21 @@ pub struct LfoModule {
     pub bipolar: bool,
 }
 
+impl LfoModule {
+    /// The settings a new one starts with.
+    const DEFAULT: Self = Self {
+        shape: LfoShape::Sine,
+        rate_hz: 1.0,
+        sync: false,
+        division_steps: 16.0,
+        retrigger: true,
+        bipolar: true,
+    };
+}
+
 impl Default for LfoModule {
     fn default() -> Self {
-        Self {
-            shape: LfoShape::Sine,
-            rate_hz: 1.0,
-            sync: false,
-            division_steps: 16.0,
-            retrigger: true,
-            bipolar: true,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -842,17 +780,22 @@ pub struct FilterModule {
     pub mix: f32,
 }
 
+impl FilterModule {
+    /// The settings a new one starts with.
+    const DEFAULT: Self = Self {
+        mode: FilterMode::LowPass,
+        cutoff_hz: 7_000.0,
+        resonance: 0.12,
+        drive: 0.0,
+        key_tracking: 0.0,
+        vel_amount: 0.0,
+        mix: 1.0,
+    };
+}
+
 impl Default for FilterModule {
     fn default() -> Self {
-        Self {
-            mode: FilterMode::LowPass,
-            cutoff_hz: 7_000.0,
-            resonance: 0.12,
-            drive: 0.0,
-            key_tracking: 0.0,
-            vel_amount: 0.0,
-            mix: 1.0,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -868,12 +811,17 @@ pub struct VcaModule {
     pub bias: f32,
 }
 
+impl VcaModule {
+    /// The settings a new one starts with.
+    const DEFAULT: Self = Self {
+        gain: 1.0,
+        bias: 0.0,
+    };
+}
+
 impl Default for VcaModule {
     fn default() -> Self {
-        Self {
-            gain: 1.0,
-            bias: 0.0,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -892,17 +840,22 @@ pub struct DriveModule {
     pub mix: f32,
 }
 
+impl DriveModule {
+    /// The settings a new one starts with.
+    const DEFAULT: Self = Self {
+        mode: DriveMode::Tape,
+        drive: 0.35,
+        asymmetry: 0.0,
+        block_dc: false,
+        tone_hz: 12_000.0,
+        output_db: 0.0,
+        mix: 1.0,
+    };
+}
+
 impl Default for DriveModule {
     fn default() -> Self {
-        Self {
-            mode: DriveMode::Tape,
-            drive: 0.35,
-            asymmetry: 0.0,
-            block_dc: false,
-            tone_hz: 12_000.0,
-            output_db: 0.0,
-            mix: 1.0,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -914,13 +867,18 @@ pub struct LoFiModule {
     pub mix: f32,
 }
 
+impl LoFiModule {
+    /// The settings a new one starts with.
+    const DEFAULT: Self = Self {
+        bits: 12.0,
+        rate_hz: 16_000.0,
+        mix: 1.0,
+    };
+}
+
 impl Default for LoFiModule {
     fn default() -> Self {
-        Self {
-            bits: 12.0,
-            rate_hz: 16_000.0,
-            mix: 1.0,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -941,20 +899,25 @@ pub struct ResonatorModule {
     pub mix: f32,
 }
 
+impl ResonatorModule {
+    /// The settings a new one starts with.
+    const DEFAULT: Self = Self {
+        mode: ResonatorMode::String,
+        pitch_tracking: PitchTracking::Chromatic,
+        tune_semitones: 0.0,
+        fine_cents: 0.0,
+        fixed_hz: 440.0,
+        structure: 0.5,
+        decay_ms: 900.0,
+        brightness: 0.65,
+        position: 0.35,
+        mix: 1.0,
+    };
+}
+
 impl Default for ResonatorModule {
     fn default() -> Self {
-        Self {
-            mode: ResonatorMode::String,
-            pitch_tracking: PitchTracking::Chromatic,
-            tune_semitones: 0.0,
-            fine_cents: 0.0,
-            fixed_hz: 440.0,
-            structure: 0.5,
-            decay_ms: 900.0,
-            brightness: 0.65,
-            position: 0.35,
-            mix: 1.0,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -973,13 +936,18 @@ pub struct OutModule {
     pub spread: f32,
 }
 
+impl OutModule {
+    /// The settings a new one starts with.
+    const DEFAULT: Self = Self {
+        gain_db: 0.0,
+        pan: 0.0,
+        spread: 0.0,
+    };
+}
+
 impl Default for OutModule {
     fn default() -> Self {
-        Self {
-            gain_db: 0.0,
-            pan: 0.0,
-            spread: 0.0,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -1126,9 +1094,9 @@ impl dyn Settings + '_ {
     /// Moves a parameter to a place along its dial, from `0.0` to `1.0`, as the
     /// settings of `kind` have it, so a place that is not a number puts it where a new
     /// module of that kind has it. A parameter the kind does not have is left alone.
-    /// Nothing is allocated.
+    /// Nothing is made or allocated: the dial is lent from the kind's table.
     pub(crate) fn set_position(&mut self, kind: ModuleKindTag, param: ModuleParam, position: f32) {
-        if let Some(dial) = kind.spec(param) {
+        if let Some(dial) = kind.dial(param) {
             self.store(param, dial.denormalize(position));
         }
     }
@@ -1147,30 +1115,58 @@ impl dyn Settings + '_ {
     }
 }
 
-/// Lists which field of a module's settings each of its parameters names.
-macro_rules! impl_settings {
+/// The one statement of which parameters a kind of module has: for each kind, its
+/// parameters in the order its faceplate shows them, and the field of its settings that
+/// holds each, read and stored as its sort says. From it come the kind's list of
+/// parameters, the reading and the storing of each, and each one's dial resting where a
+/// new module of the kind has it, made when the program is built, so a new module
+/// whose setting its parameter does not hold does not build.
+macro_rules! settings_table {
     (
         $(
             $module:ty {
-                $( $param:ident => $field:ident : $kind:tt $( ($enum_ty:ty) )? ),+ $(,)?
+                $( $param:ident => $field:ident : $sort:tt $( ($enum_ty:ty) )? ),+ $(,)?
             }
         ),+ $(,)?
     ) => {
         $(
-            impl Settings for $module {
-                fn param(&self, param: ModuleParam) -> Option<f32> {
+            impl $module {
+                /// Its parameters, in the order its faceplate shows them.
+                const PARAMS: &'static [ModuleParam] = &[$( ModuleParam::$param ),+];
+
+                /// The value of a parameter, or nothing when this kind has no such
+                /// parameter.
+                const fn read(&self, param: ModuleParam) -> Option<f32> {
                     match param {
-                        $( ModuleParam::$param => {
-                            Some(impl_settings!(@read (self.$field), $kind $( ($enum_ty) )?))
-                        } )+
+                        $( ModuleParam::$param => Some(settings_table!(@read self.$field, $sort)), )+
                         _ => None,
                     }
+                }
+
+                /// What a parameter may be, resting where a new module of this kind
+                /// has it, or nothing when this kind has no such parameter.
+                const fn dial(param: ModuleParam) -> Option<&'static Spec<'static>> {
+                    match param {
+                        $(
+                            ModuleParam::$param => Some(const {
+                                let rest = settings_table!(@read Self::DEFAULT.$field, $sort);
+                                &ModuleParam::$param.spec().resting_at(rest)
+                            }),
+                        )+
+                        _ => None,
+                    }
+                }
+            }
+
+            impl Settings for $module {
+                fn param(&self, param: ModuleParam) -> Option<f32> {
+                    self.read(param)
                 }
 
                 fn store(&mut self, param: ModuleParam, value: f32) {
                     match param {
                         $( ModuleParam::$param => {
-                            self.$field = impl_settings!(@write value, $kind $( ($enum_ty) )?);
+                            self.$field = settings_table!(@write value, $sort $( ($enum_ty) )?);
                         } )+
                         _ => {}
                     }
@@ -1179,16 +1175,18 @@ macro_rules! impl_settings {
         )+
     };
     (@read $val:expr, f32) => { $val };
-    (@read $val:expr, u8) => { f32::from($val) };
+    (@read $val:expr, u8) => { $val as f32 };
+    (@read $val:expr, i16) => { $val as f32 };
     (@read $val:expr, bool) => { if $val { 1.0 } else { 0.0 } };
-    (@read $val:expr, choice($enum_ty:ty)) => { $val.to_index() as f32 };
+    (@read $val:expr, choice) => { $val as usize as f32 };
     (@write $val:expr, f32) => { $val };
     (@write $val:expr, u8) => { $val.round() as u8 };
+    (@write $val:expr, i16) => { $val.round() as i16 };
     (@write $val:expr, bool) => { $val >= 0.5 };
     (@write $val:expr, choice($enum_ty:ty)) => { <$enum_ty>::from_index($val.round().max(0.0) as usize) };
 }
 
-impl_settings! {
+settings_table! {
     VcoModule {
         Waveform      => waveform : choice(Waveform),
         Tune          => tune_semitones : f32,
@@ -1201,6 +1199,15 @@ impl_settings! {
         UnisonVoices  => unison_voices : u8,
         UnisonDetune  => unison_detune_cents : f32,
         UnisonWidth   => unison_width : f32,
+    },
+    SamplerParams {
+        RootMidi   => root_midi : u8,
+        CoarseTune => coarse_semitones : i16,
+        Fine       => fine_cents : f32,
+        LoopMode   => loop_mode : choice(SampleLoopMode),
+        LoopXfade  => loop_xfade_ms : f32,
+        OneShot    => one_shot : bool,
+        Level      => level : f32,
     },
     NoiseModule {
         NoiseColor => color : choice(NoiseColor),
@@ -2218,6 +2225,7 @@ mod tests {
         assert_eq!(kind, before);
         kind.set_position(ModuleParam::Level, 0.25);
         assert_eq!(kind.param(ModuleParam::Level), Some(0.25));
+        assert!(ModuleKindTag::Sampler.spec(ModuleParam::Cutoff).is_none());
     }
 
     #[test]
@@ -2242,19 +2250,6 @@ mod tests {
             }
         }
         assert!(tried > 0);
-    }
-
-    #[test]
-    fn every_kind_of_module_starts_with_values_its_parameters_accept() {
-        for &tag in ModuleKindTag::ALL {
-            let kind = tag.default_kind();
-            assert_eq!(kind.clone().check(), Ok(kind.clone()), "{}", tag.label());
-            for &param in tag.params() {
-                let spec = tag.spec(param).unwrap();
-                assert_eq!(Some(spec.default()), kind.param(param));
-            }
-        }
-        assert!(ModuleKindTag::Vco.spec(ModuleParam::Cutoff).is_none());
     }
 
     /// A module of the kind `S` is the settings of, holding them.
