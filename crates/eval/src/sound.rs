@@ -183,7 +183,7 @@ pub(crate) fn sound<'a>(
             .each()
             .map(|walk| walk.moved(target, Moment::Still, Gain::Fader, 0));
         let rests: Vec<Option<Moved>> = rests.collect::<Result<_, _>>()?;
-        let moved = readers.all().any(|walk| walk.moves(target, gain, 0));
+        let moved = readers.all().any(|walk| walk.moves(target, gain));
         part.moves = moved || rests.windows(2).any(|pair| pair[0] != pair[1]);
         if let (false, Some(Some(Moved::Position(along)))) = (part.moves, rests.first()) {
             match part.part {

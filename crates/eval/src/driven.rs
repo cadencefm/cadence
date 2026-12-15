@@ -223,29 +223,32 @@ impl<'a> Walk<'a> {
 
     /// Whether a target can be somewhere at one step of the song and elsewhere at
     /// another: a hand holds it, a modulation moves it, a section or an instance pins
-    /// it, or the macro that turns it is itself moved. For the fader of a strip whose
+    /// it, or the macro that turns it is itself moved so. For the fader of a strip whose
     /// gain a modulation moves, the hand and the modulation do not count: they scale
     /// what the fader lets through.
-    pub(crate) fn moves(&self, target: Target, gain: Gain, depth: usize) -> bool {
-        if depth >= MAX_DEPTH {
-            return false;
-        }
+    pub(crate) fn moves(&self, target: Target, gain: Gain) -> bool {
+        let turning = self.parts.macros.turning(target);
+        self.held_away(target, gain)
+            || turning.is_some_and(|slot| {
+                // No macro turns another's dial: a binding never targets a macro.
+                let dial = Target::Param(Address::Macro(slot));
+                self.held_away(dial, Gain::Heard)
+            })
+    }
+
+    /// Whether a hand, a modulation, a section or an instance holds a target away from
+    /// what is written for it, as [`Walk::moves`] counts them.
+    fn held_away(&self, target: Target, gain: Gain) -> bool {
         let modulated = self.parts.modulations.moving(target).is_some();
         let scaled = gain == Gain::Fader && self.scaled(target).is_some();
         if !scaled && (modulated || self.hand(target).is_some()) {
             return true;
         }
         let mut settings = self.parts.arrangement.settings();
-        let pinned = match target {
+        match target {
             Target::Param(address) => settings.any(|(_, set)| set.pins.get(address).is_some()),
             Target::Marker { .. } => false,
-        };
-        let turning = self.parts.macros.turning(target);
-        pinned
-            || turning.is_some_and(|slot| {
-                let dial = Target::Param(Address::Macro(slot));
-                self.moves(dial, Gain::Heard, depth + 1)
-            })
+        }
     }
 
     /// The gain of a strip a modulation moves: the fader where a pin, a macro or what is
