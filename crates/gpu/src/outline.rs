@@ -111,10 +111,22 @@ const fn slot(family: Family, face: Face) -> usize {
     family + face
 }
 
+/// A face's union glyph extents and widest advance, in ems, for culling before
+/// outlines are read.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FaceExtents {
+    /// Union `[min_x, min_y, max_x, max_y]` across every glyph in the face.
+    pub(crate) bounds: [f32; 4],
+    /// Maximum advance width of any glyph in the face.
+    pub(crate) max_advance: f32,
+}
+
 /// The outlines of every glyph drawn so far, in every face.
 pub(crate) struct Outlines {
     /// Each face's font, in the order of [`FACES`].
     fonts: Vec<FontRef<'static>>,
+    /// Each face's union glyph extents, when its font states them.
+    extents: [Option<FaceExtents>; FACES.len()],
     tabled: [[Option<Glyph>; TABLED_COUNT]; FACES.len()],
     mapped: HashMap<(usize, char), Glyph>,
     curves: Vec<Curve>,
@@ -127,13 +139,53 @@ impl Outlines {
         let read = |(family, face): (Family, Face)| {
             FontRef::new(font(family, face)).map_err(|_| Unavailable::Font(family, face))
         };
+        let fonts: Vec<FontRef<'static>> = FACES.into_iter().map(read).collect::<Result<_, _>>()?;
+        let mut extents = [None; FACES.len()];
+        for (slot, font) in fonts.iter().enumerate() {
+            let metrics = font.metrics(Size::unscaled(), LocationRef::default());
+            let em = f32::from(metrics.units_per_em.max(1));
+            if let (Some(b), Some(max_w)) = (metrics.bounds, metrics.max_width) {
+                extents[slot] = Some(FaceExtents {
+                    bounds: [b.x_min / em, b.y_min / em, b.x_max / em, b.y_max / em],
+                    max_advance: max_w / em,
+                });
+            }
+        }
         Ok(Self {
-            fonts: FACES.into_iter().map(read).collect::<Result<_, _>>()?,
+            fonts,
+            extents,
             tabled: [[None; TABLED_COUNT]; FACES.len()],
             mapped: HashMap::new(),
             curves: Vec::new(),
             bands: Vec::new(),
         })
+    }
+
+    /// A face's union glyph extents and widest advance in ems, when its font states
+    /// them.
+    pub(crate) fn extents(&self, family: Family, face: Face) -> Option<FaceExtents> {
+        self.extents[slot(family, face)]
+    }
+
+    /// A character's advance width in ems, without reading or caching its outline.
+    pub(crate) fn advance(&self, family: Family, face: Face, ch: char) -> f32 {
+        let slot = slot(family, face);
+        let code = u32::from(ch);
+        if TABLED.contains(&code) {
+            if let Some(glyph) = self.tabled[slot][(code - TABLED.start) as usize] {
+                return glyph.advance;
+            }
+        } else if let Some(glyph) = self.mapped.get(&(slot, ch)) {
+            return glyph.advance;
+        }
+        let font = &self.fonts[slot];
+        let id = font.charmap().map(ch).unwrap_or(GlyphId::NOTDEF);
+        let location = LocationRef::default();
+        let em = f32::from(font.metrics(Size::unscaled(), location).units_per_em.max(1));
+        font.glyph_metrics(Size::unscaled(), location)
+            .advance_width(id)
+            .unwrap_or_default()
+            / em
     }
 
     /// A character's glyph in a face, its outline read the first time it is asked for.

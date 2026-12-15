@@ -199,6 +199,70 @@ fn a_clip_paints_nothing_outside_it_and_all_whose_centres_it_holds() {
 }
 
 #[test]
+fn shapes_outside_their_scissor_are_culled_before_sending() {
+    let Some(mut renderer) = renderer(1.0) else {
+        return;
+    };
+    let mut display = list(80.0, 40.0);
+    // Warm up the outline cache with 'A' so outlines uploaded does not skew `sent`.
+    display.draw(text("A", 12.0, 5.0, 20.0, WHITE));
+    capture(&mut renderer, &display);
+
+    let huge = "A".repeat(100_000);
+    let mut culled = list(80.0, 40.0);
+    culled.clipped(rect(10.0, 10.0, 20.0, 20.0), |display| {
+        // Quad wholly outside the clip (and glowing: must not trigger bloom either).
+        display.draw(Quad {
+            glow: 1.0,
+            ..Quad::solid(rect(40.0, 10.0, 20.0, 20.0), RED)
+        });
+        // Stroke wholly outside the clip.
+        display.draw(Stroke {
+            points: vec![Point { x: 40.0, y: 10.0 }, Point { x: 70.0, y: 35.0 }],
+            width: 3.0,
+            color: BLUE,
+            under: Some(Under {
+                floor: 38.0,
+                color: BLUE.faded(0.3),
+            }),
+            glow: 1.0,
+        });
+        // Long text clipped below and to the right of the clip.
+        display.draw(text(&huge, 12.0, 10.0, 38.0 + 30.0, WHITE));
+        display.draw(text(&huge, 12.0, 45.0, 22.0, WHITE));
+        // Long text turned outside the clip.
+        display.draw(Text {
+            at: Point { x: 60.0, y: 20.0 },
+            text: "turned off clip".into(),
+            face: Face::Regular,
+            size: 12.0,
+            color: WHITE,
+            turn: std::f32::consts::FRAC_PI_2,
+            glow: 0.0,
+        });
+    });
+    let image = capture(&mut renderer, &culled);
+    let cost = renderer.cost();
+    assert_eq!(cost.sent, 0, "culled shapes send nothing: {cost:?}");
+    assert_eq!(cost.passes, 2, "culled glow triggers no bloom: {cost:?}");
+    assert_eq!(cost.draws, 1, "only the output pass draws: {cost:?}");
+    assert!(image.rgba.chunks_exact(4).all(|px| px == BLACK));
+
+    // A partially clipped line sends only the glyphs near the clip, not the rest.
+    let mut partial = list(80.0, 40.0);
+    partial.clipped(rect(0.0, 0.0, 30.0, 40.0), |display| {
+        display.draw(text(&"A".repeat(200), 12.0, 2.0, 22.0, WHITE));
+    });
+    let _ = capture(&mut renderer, &partial);
+    let partial_cost = renderer.cost();
+    let glyph_bytes = std::mem::size_of::<crate::kind::GlyphInstance>() as u64;
+    assert!(
+        partial_cost.sent > 0 && partial_cost.sent < 10 * glyph_bytes,
+        "only glyphs reaching the clip are sent: {partial_cost:?}"
+    );
+}
+
+#[test]
 fn a_later_shape_covers_an_earlier_one_of_any_kind() {
     let Some(mut renderer) = renderer(1.0) else {
         return;

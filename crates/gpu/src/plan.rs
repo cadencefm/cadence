@@ -5,6 +5,7 @@
 //! figure that is not a number is left out. What a plan holds is kept from frame to
 //! frame and refilled, so a frame no larger than one before allocates nothing.
 
+use crate::bloom::Bloom;
 use crate::color::Light;
 use crate::kind::{GlyphInstance, Instance, Kind, Part, QuadInstance, StrokeInstance};
 use crate::outline::Outlines;
@@ -86,6 +87,16 @@ impl Scissor {
             height: bottom - top,
         })
     }
+
+    /// Whether a bounding box `[min_x, min_y, max_x, max_y]` in pixels, dilated by
+    /// `pad` pixels on every side, overlaps this scissor.
+    fn touches(self, bounds: [f32; 4], pad: f32) -> bool {
+        let [min_x, min_y, max_x, max_y] = bounds;
+        max_x + pad > self.x as f32
+            && min_x - pad < (self.x + self.width) as f32
+            && max_y + pad > self.y as f32
+            && min_y - pad < (self.y + self.height) as f32
+    }
 }
 
 /// Instances of one kind, drawn at once under one scissor.
@@ -132,6 +143,14 @@ impl Plan {
         for (at, layer) in Layer::ALL.into_iter().enumerate() {
             let first = self.batches.len();
             let mut glows = false;
+            // One texel for vertex dilation plus up to one texel for scissor
+            // rounding in a blooming layer's glow target.
+            let reach_texel = if blooms(layer) {
+                Bloom::texel(self.reach)
+            } else {
+                1.0
+            };
+            let pad = 2.0 * reach_texel;
             for drawn in list.layer(layer) {
                 let clip = [drawn.clip.x, drawn.clip.y, drawn.clip.w, drawn.clip.h];
                 let Some(scissor) = Scissor::of(clip, pixels_per_point, frame) else {
@@ -139,11 +158,16 @@ impl Plan {
                 };
                 let before = self.counts();
                 let (kind, glow) = match &drawn.shape {
-                    Shape::Quad(quad) => (Kind::Quad, self.quad(quad, pixels_per_point)),
-                    Shape::Stroke(stroke) => (Kind::Stroke, self.stroke(stroke, pixels_per_point)),
+                    Shape::Quad(quad) => {
+                        (Kind::Quad, self.quad(quad, pixels_per_point, scissor, pad))
+                    }
+                    Shape::Stroke(stroke) => (
+                        Kind::Stroke,
+                        self.stroke(stroke, pixels_per_point, scissor, pad),
+                    ),
                     Shape::Text(text) => (
                         Kind::Glyph,
-                        self.text(text, family, pixels_per_point, outlines),
+                        self.text(text, family, pixels_per_point, scissor, pad, outlines),
                     ),
                 };
                 let instances = before[kind.index()]..self.count(kind);
@@ -213,7 +237,7 @@ impl Plan {
     }
 
     /// Plans a quad and gives its glow.
-    fn quad(&mut self, quad: &Quad, pixels_per_point: f32) -> f32 {
+    fn quad(&mut self, quad: &Quad, pixels_per_point: f32, scissor: Scissor, pad: f32) -> f32 {
         let px = |points: f32| points * pixels_per_point;
         let rect = [
             px(quad.rect.x),
@@ -251,6 +275,10 @@ impl Plan {
         if !figures.all(|figure| figure.is_finite()) || rect[2] <= 0.0 || rect[3] <= 0.0 {
             return 0.0;
         }
+        let bounds = [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]];
+        if !scissor.touches(bounds, pad) {
+            return 0.0;
+        }
         let most = rect[2].min(rect[3]) / 2.0;
         // Lines as wide as their spacing, or wider, leave no gap: the fill shows whole.
         let hatch = if spacing > line.max(0.0) {
@@ -272,7 +300,13 @@ impl Plan {
     }
 
     /// Plans a stroke, the room beneath its line first, and gives its glow.
-    fn stroke(&mut self, stroke: &Stroke, pixels_per_point: f32) -> f32 {
+    fn stroke(
+        &mut self,
+        stroke: &Stroke,
+        pixels_per_point: f32,
+        scissor: Scissor,
+        pad: f32,
+    ) -> f32 {
         let px = |points: f32| points * pixels_per_point;
         let half = px(stroke.width) / 2.0;
         let under = match stroke.under {
@@ -294,6 +328,12 @@ impl Plan {
             return 0.0;
         }
         let start = self.points.len();
+        let mut bounds = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
         for point in &stroke.points {
             let point = [px(point.x), px(point.y)];
             if !point.iter().all(|figure| figure.is_finite()) {
@@ -301,6 +341,10 @@ impl Plan {
                 return 0.0;
             }
             if self.points[start..].last() != Some(&point) {
+                bounds[0] = bounds[0].min(point[0]);
+                bounds[1] = bounds[1].min(point[1]);
+                bounds[2] = bounds[2].max(point[0]);
+                bounds[3] = bounds[3].max(point[1]);
                 self.points.push(point);
             }
         }
@@ -315,18 +359,44 @@ impl Plan {
         let Some(last) = last.checked_sub(1).filter(|&last| last > first) else {
             return 0.0;
         };
+        if half > 0.0 {
+            bounds[0] -= half;
+            bounds[1] -= half;
+            bounds[2] += half;
+            bounds[3] += half;
+        }
+        if let Some((_, floor)) = under {
+            bounds[1] = bounds[1].min(floor);
+            bounds[3] = bounds[3].max(floor);
+        }
+        if !scissor.touches(bounds, pad) {
+            self.points.truncate(start);
+            return 0.0;
+        }
         let glow = stroke.glow.max(0.0);
         let points = &self.points;
         let ends = |segment: u32| {
             let [a, b] = [points[segment as usize], points[segment as usize + 1]];
             [a[0], a[1], b[0], b[1]]
         };
+        let mut emitted = false;
         if let Some((light, floor)) = under {
             for segment in first..last {
+                let seg = ends(segment);
+                let seg_bounds = [
+                    seg[0].min(seg[2]),
+                    seg[1].min(seg[3]).min(floor),
+                    seg[0].max(seg[2]),
+                    seg[1].max(seg[3]).max(floor),
+                ];
+                if !scissor.touches(seg_bounds, pad) {
+                    continue;
+                }
+                emitted = true;
                 push(
                     &mut self.instances,
                     StrokeInstance {
-                        ends: ends(segment),
+                        ends: seg,
                         place: [segment, first, last, Part::Under as u32],
                         light,
                         form: [half.max(0.0), floor, glow, 0.0],
@@ -336,16 +406,31 @@ impl Plan {
         }
         if half > 0.0 {
             for segment in first..last {
+                let seg = ends(segment);
+                let seg_bounds = [
+                    seg[0].min(seg[2]) - half,
+                    seg[1].min(seg[3]) - half,
+                    seg[0].max(seg[2]) + half,
+                    seg[1].max(seg[3]) + half,
+                ];
+                if !scissor.touches(seg_bounds, pad) {
+                    continue;
+                }
+                emitted = true;
                 push(
                     &mut self.instances,
                     StrokeInstance {
-                        ends: ends(segment),
+                        ends: seg,
                         place: [segment, first, last, Part::Line as u32],
                         light,
                         form: [half, floor, glow, 0.0],
                     },
                 );
             }
+        }
+        if !emitted {
+            self.points.truncate(start);
+            return 0.0;
         }
         glow
     }
@@ -356,6 +441,8 @@ impl Plan {
         text: &Text,
         family: Family,
         pixels_per_point: f32,
+        scissor: Scissor,
+        pad: f32,
         outlines: &mut Outlines,
     ) -> f32 {
         let size = text.size * pixels_per_point;
@@ -364,7 +451,7 @@ impl Plan {
         let Some(light) = Light::of(text.color) else {
             return 0.0;
         };
-        if !figures.iter().all(|figure| figure.is_finite()) || size <= 0.0 {
+        if !figures.iter().all(|figure| figure.is_finite()) || size <= 0.0 || text.text.is_empty() {
             return 0.0;
         }
         if text.turn == 0.0 {
@@ -375,25 +462,73 @@ impl Plan {
         let (sin, cos) = text.turn.sin_cos();
         let across = [cos * size, sin * size];
         let up = [sin * size, -cos * size];
+        let extents = outlines.extents(family, text.face);
+        if let Some(ext) = extents {
+            // Whole-string conservative bounds: every glyph stays inside `ext.bounds`
+            // and advances by at most `ext.max_advance`. Using byte length as an
+            // upper bound on character count avoids scanning a huge clipped string.
+            let max_chars = text.text.len().saturating_sub(1) as f32;
+            let span = [
+                ext.bounds[0],
+                ext.bounds[1],
+                ext.bounds[2] + ext.max_advance * max_chars,
+                ext.bounds[3],
+            ];
+            if !scissor.touches(em_bounds(origin, across, up, span), pad) {
+                return 0.0;
+            }
+        }
         let glow = text.glow.max(0.0);
+        let right_edge = (scissor.x + scissor.width) as f32;
         let mut pen = 0.0;
         for ch in text.text.chars() {
+            let gx = origin[0] + across[0] * pen;
+            let gy = origin[1] + across[1] * pen;
+            if let Some(ext) = extents {
+                if text.turn == 0.0 && gx + ext.bounds[0] * size - pad >= right_edge {
+                    // OpenType advance widths are non-negative, so once the pen passes
+                    // the right edge of the scissor no later glyph can reach it.
+                    break;
+                }
+                if !scissor.touches(em_bounds([gx, gy], across, up, ext.bounds), pad) {
+                    pen += outlines.advance(family, text.face, ch);
+                    continue;
+                }
+            }
             let glyph = outlines.glyph(family, text.face, ch);
             if let Some(outline) = glyph.outline {
-                self.push(GlyphInstance {
-                    origin: [origin[0] + across[0] * pen, origin[1] + across[1] * pen],
-                    across,
-                    up,
-                    rect: outline.rect,
-                    light,
-                    bands: outline.bands,
-                    glow,
-                });
+                if scissor.touches(em_bounds([gx, gy], across, up, outline.rect), pad) {
+                    self.push(GlyphInstance {
+                        origin: [gx, gy],
+                        across,
+                        up,
+                        rect: outline.rect,
+                        light,
+                        bands: outline.bands,
+                        glow,
+                    });
+                }
             }
             pen += glyph.advance;
         }
         glow
     }
+}
+
+/// The pixel bounding box `[min_x, min_y, max_x, max_y]` of an em-space rectangle
+/// `[left, bottom, right, top]` placed at `origin` with basis vectors `across` and `up`.
+fn em_bounds(origin: [f32; 2], across: [f32; 2], up: [f32; 2], rect: [f32; 4]) -> [f32; 4] {
+    let [l, b, r, t] = rect;
+    let (ax0, ax1) = (across[0] * l, across[0] * r);
+    let (ux0, ux1) = (up[0] * b, up[0] * t);
+    let (ay0, ay1) = (across[1] * l, across[1] * r);
+    let (uy0, uy1) = (up[1] * b, up[1] * t);
+    [
+        origin[0] + ax0.min(ax1) + ux0.min(ux1),
+        origin[1] + ay0.min(ay1) + uy0.min(uy1),
+        origin[0] + ax0.max(ax1) + ux0.max(ux1),
+        origin[1] + ay0.max(ay1) + uy0.max(uy1),
+    ]
 }
 
 fn push<I: Instance>(instances: &mut [Vec<u8>; Kind::COUNT], instance: I) {
