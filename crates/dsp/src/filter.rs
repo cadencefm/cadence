@@ -568,10 +568,10 @@ impl Topology {
 ///
 /// The mixer's [`RhythmicFilter`] and a voice's filter module each run one. Each tunes
 /// it to the cutoff it has arrived at and the octaves whatever moves the cutoff moves
-/// it by, and hands it the drive and the mix for each frame. A change of mode crosses
-/// over through a [`Crossover`]. A filter that comes into the path, by a change of mode
-/// or one that was waiting, starts holding nothing; every filter in the path is tuned
-/// to where the stage is.
+/// it by, and hands it the drive and the mix for each frame. A change of mode is
+/// crossed over to, as a drive crosses over to another circuit. A filter that comes
+/// into the path, by a change of mode or one that was waiting, starts holding nothing;
+/// every filter in the path is tuned to where the stage is.
 ///
 /// Nothing is in the path that a setting does not ask for: the soft clip only as far
 /// as the drive asks, and the acid ladder's own saturation, which is part of the sound
@@ -624,10 +624,10 @@ impl FilterStage {
         stage
     }
 
-    /// The rate it runs at, in hertz.
+    /// Whether a stage made for `sample_rate` would run at the rate this one does.
     #[inline]
-    pub fn sample_rate(&self) -> f64 {
-        self.sample_rate
+    pub fn runs_at(&self, sample_rate: f64) -> bool {
+        self.sample_rate == sanitize_sample_rate(sample_rate)
     }
 
     /// The mode it rests in or is on its way to: the last one asked for.

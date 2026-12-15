@@ -101,7 +101,7 @@ impl VoiceModule for FilterNode {
         self.cv_subrate_mask = control_stride_mask(ctx.sample_rate, FILTER_CV_RATE_HZ);
         self.cv_sub_counter = 0;
         self.has_cv = ctx.has_cv;
-        if !ctx.taking_over || self.stage.sample_rate() != ctx.sample_rate {
+        if !ctx.taking_over || !self.stage.runs_at(ctx.sample_rate) {
             // A voice that starts from nothing holds no sound, and is where it is set.
             let cutoff_hz = self.cutoff.current();
             self.stage = FilterStage::new(ctx.sample_rate, set.mode, cutoff_hz, set.resonance);

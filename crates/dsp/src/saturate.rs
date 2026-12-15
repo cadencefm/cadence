@@ -14,7 +14,7 @@ use crate::gain::mix_stereo;
 use crate::high_cut::HighCut;
 use crate::level::db_to_lin;
 use crate::rate::sanitize_sample_rate;
-use crate::smooth::Smoother;
+use crate::smooth::{Smoother, GLIDE_MS};
 
 modes! {
     /// The waveshaper circuit a drive stage models.
@@ -557,10 +557,6 @@ fn shape_drive_oversampled_2x_coeffs(
     }
     os.process_stereo_with(input, |x| [coeffs.shape(x[0]), coeffs.shape(x[1])])
 }
-/// How long an amount takes to reach where it is set, and the DC blocker to fade in or
-/// out, in milliseconds.
-const GLIDE_MS: f32 = 4.0;
-
 /// The path a drive puts one stereo sound through: shaped at twice the rate by its
 /// circuit, the offset the shape leaves taken out where that is asked for, its top cut
 /// by its tone, set to its output level, and mixed with the sound that came in, held
