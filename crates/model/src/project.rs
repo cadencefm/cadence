@@ -25,7 +25,8 @@ use cadence_music::bars::{BarMap, Stretch};
 use cadence_sound::instrument;
 use cadence_sound::mixer::{self, Mixer};
 use cadence_sound::param::ParamError;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
 
 /// What plays a node that must yield notes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,16 +257,32 @@ impl From<macros::Refused> for Refused {
     }
 }
 
-/// The parts of a project, or of a draft of one, side by side to read.
-#[derive(Clone, Copy, Debug)]
-pub struct Parts<'a> {
+/// The parts of a project side by side to read, or with `A` an
+/// [`arrangement::Draft`], the parts of a draft of one. What only a whole arrangement
+/// answers for, where its bars fall and what plays at a step, is asked only of the
+/// parts of a project; a draft may hold instances over each other.
+///
+/// ```compile_fail
+/// let draft = cadence_model::project::Project::sketch().draft();
+/// draft.parts().bar_map();
+/// ```
+#[derive(Debug)]
+pub struct Parts<'a, A = Arrangement> {
     pub song: &'a Song,
     pub nodes: &'a nodes::Graph,
     pub mixer: &'a Mixer,
-    pub arrangement: &'a arrangement::Contents,
+    pub arrangement: &'a A,
     pub modulations: &'a Modulations,
     pub macros: &'a Macros,
 }
+
+impl<A> Clone for Parts<'_, A> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<A> Copy for Parts<'_, A> {}
 
 /// A song: its settings, nodes, mixer, arrangement, modulations and macros, whole
 /// together.
@@ -549,6 +566,17 @@ impl Project {
     }
 }
 
+/// The work a check of a project or a finish of a draft did, counted as it is done.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tally {
+    /// Readings of nodes counted before any is taken away.
+    pub(crate) counted: usize,
+    /// Readings that went with what read them.
+    pub(crate) lowered: usize,
+    /// Nodes with no name that nothing read, taken away.
+    pub(crate) dropped: usize,
+}
+
 /// The sections and instances that stand some nodes in for others, each checked as it
 /// comes, with what each reads in place of them.
 struct Scopes<'r> {
@@ -621,7 +649,7 @@ impl<'a> Parts<'a> {
         });
         let stretches: Vec<_> = stretches.collect();
         BarMap::new(self.song.time_signature, &stretches)
-            .expect("no two instances lie over each other, so no two stretches do")
+            .expect("no two instances of a whole arrangement lie over each other")
     }
 
     /// How many steps long the song is.
@@ -632,6 +660,13 @@ impl<'a> Parts<'a> {
     /// What every lane plays or is silent for once the sheets lie over one another.
     pub fn lay(&self) -> Lay<'a> {
         self.arrangement.lay(self.steps())
+    }
+}
+
+impl<'a, A: Deref<Target = arrangement::Contents>> Parts<'a, A> {
+    /// What is arranged, whole or being changed.
+    fn arranged(&self) -> &'a arrangement::Contents {
+        self.arrangement
     }
 
     /// Everything that moves or holds something, with what it moves or holds: each
@@ -644,7 +679,7 @@ impl<'a> Parts<'a> {
             let targets = held.bindings().iter().map(|binding| binding.target());
             targets.map(move |target| (Driver::Macro(slot), target))
         });
-        let pinned = self.arrangement.settings().flat_map(|(at, set)| {
+        let pinned = self.arranged().settings().flat_map(|(at, set)| {
             let held = set.pins.iter().map(|(address, _)| Target::Param(address));
             held.map(move |target| (Driver::Pins(at), target))
         });
@@ -657,7 +692,7 @@ impl<'a> Parts<'a> {
     fn outside(&self) -> impl Iterator<Item = (Reader, NodeId)> + 'a {
         let song = self.song.readers();
         let song = song.map(|(reader, node)| (Reader::Song(reader), node));
-        let arranged = self.arrangement.readers();
+        let arranged = self.arranged().readers();
         let arranged = arranged.map(|(reader, node)| (Reader::Arrangement(reader), node));
         let modulations = self.modulations.iter();
         let moving = modulations.map(|held| (Reader::Modulation(held.id), held.node));
@@ -696,23 +731,19 @@ pub struct Draft {
 impl Draft {
     /// The project this draft has become, when it is whole. Its nodes are checked as
     /// they stand. Then a node with no name that nothing reads is not kept, nothing goes
-    /// on moving its settings, and what read another node only to move them reads it no
-    /// longer: all of it until nothing more goes, so that a project is what finishing it
-    /// again gives, and holds no node [`Project::new`] refuses as unread.
-    pub fn finish(mut self) -> Result<Project, Refused> {
+    /// on moving its settings or standing in for it, and what read another node only to
+    /// move it or stand in for it reads it no longer: all of it until nothing more goes,
+    /// so that a project is what finishing it again gives, and holds no node
+    /// [`Project::new`] refuses as unread.
+    pub fn finish(self) -> Result<Project, Refused> {
+        self.finish_counting(&mut Tally::default())
+    }
+
+    /// Finishes the draft as [`Draft::finish`] does, counting the work in `tally`.
+    pub(crate) fn finish_counting(mut self, tally: &mut Tally) -> Result<Project, Refused> {
         self.nodes.check()?;
-        let mut held = self.held();
-        loop {
-            let outside: HashSet<NodeId> = self.parts().reads().collect();
-            let dropped: HashSet<NodeId> = self.nodes.drop_unread(&outside).into_iter().collect();
-            self.arrangement.forget_nodes(&dropped);
-            // What lets go here moved or held a node just dropped, so a pass that drops
-            // nothing lets nothing go, and nothing more can be dropped after it.
-            self.let_go(&mut held);
-            if dropped.is_empty() {
-                break;
-            }
-        }
+        let held = self.held();
+        self.drop_unread(&held, tally);
         Project::new(
             self.song,
             self.nodes.finish()?,
@@ -724,7 +755,7 @@ impl Draft {
     }
 
     /// The parts as they now stand, side by side.
-    pub fn parts(&self) -> Parts<'_> {
+    pub fn parts(&self) -> Parts<'_, arrangement::Draft> {
         Parts {
             song: &self.song,
             nodes: &self.nodes,
@@ -784,6 +815,84 @@ impl Draft {
         driven
             .filter(|target| parts.drivable(*target).is_ok())
             .collect()
+    }
+
+    /// Takes away every node with no name that nothing reads, in one pass. Each node's
+    /// readings are counted once: by the nodes that read it, and by everything outside
+    /// the graph. A node taken away lowers the count of each node it read; lets go of
+    /// whatever of `held` moves or holds a setting of its own, which lowers the count of
+    /// the curve of each modulation let go; and is stood in for nowhere, which lowers
+    /// the count of what stood in for it. A node with no name whose count comes to
+    /// nought goes in turn. Past the counting, what it costs is what goes and what that
+    /// touches, each node that goes counted in `tally`.
+    fn drop_unread(&mut self, held: &[Target], tally: &mut Tally) {
+        let graph: &nodes::Graph = &self.nodes;
+        let mut readings = vec![0_usize; graph.len()];
+        let read = self.parts().readers().map(|(_, node)| node);
+        for at in read.filter_map(|node| graph.place(node)) {
+            readings[at] += 1;
+            tally.counted += 1;
+        }
+        // What lets go of a node with it, found by the node's place in the list.
+        let mut targets: HashMap<usize, Vec<Target>> = HashMap::new();
+        for &target in held {
+            if let Target::Param(Address::Node { node, .. }) = target {
+                if let Some(at) = graph.place(node) {
+                    targets.entry(at).or_default().push(target);
+                }
+            }
+        }
+        let mut curves: HashMap<Target, Vec<NodeId>> = HashMap::new();
+        for modulation in self.modulations.iter() {
+            let target = curves.entry(modulation.target).or_default();
+            target.push(modulation.node);
+        }
+        let mut standing: HashMap<usize, Vec<NodeId>> = HashMap::new();
+        let settings = self.arrangement.settings();
+        for (node, stand_in) in settings.flat_map(|(_, set)| set.stand_ins.iter()) {
+            if let Some(at) = graph.place(node) {
+                standing.entry(at).or_default().push(stand_in);
+            }
+        }
+
+        let unnamed: Vec<bool> = graph.iter().map(|node| node.name().is_none()).collect();
+        let loose = |at: &usize| unnamed[*at] && readings[*at] == 0;
+        let mut pending: Vec<usize> = (0..graph.len()).filter(loose).collect();
+        let mut dropped = vec![false; graph.len()];
+        let mut gone = HashSet::new();
+        let mut lowered = Vec::new();
+        while let Some(at) = pending.pop() {
+            dropped[at] = true;
+            tally.dropped += 1;
+            lowered.extend(
+                graph
+                    .at(at)
+                    .into_iter()
+                    .flat_map(|node| node.body().inputs()),
+            );
+            for target in targets.remove(&at).into_iter().flatten() {
+                gone.insert(target);
+                lowered.extend(curves.remove(&target).into_iter().flatten());
+            }
+            lowered.extend(standing.remove(&at).into_iter().flatten());
+            // Each was counted for the reading it loses, so none is lowered past nought.
+            for read in lowered.drain(..).filter_map(|node| graph.place(node)) {
+                readings[read] -= 1;
+                tally.lowered += 1;
+                if unnamed[read] && readings[read] == 0 {
+                    pending.push(read);
+                }
+            }
+        }
+        if dropped.contains(&true) {
+            let dropped: HashSet<NodeId> = self.nodes.take_marked(&dropped).into_iter().collect();
+            self.arrangement.forget_nodes(&dropped);
+        }
+        if !gone.is_empty() {
+            self.modulations.forget(&gone);
+            self.macros.forget(&gone);
+            self.arrangement.forget_pinned(&gone);
+        }
     }
 
     /// Has nothing move or hold those of `held` that are no longer there to move, and

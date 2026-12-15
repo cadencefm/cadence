@@ -1155,3 +1155,80 @@ fn sections_and_instances_are_held_in_the_order_of_their_identities_however_give
     assert_eq!(song.section(chorus).map(|held| held.id), Some(chorus));
     assert_eq!(song.instance(FIRST).map(|held| held.start), Some(16));
 }
+
+/// Items, each with the sheet it is written on.
+type OnSheets = Vec<(ItemId, SheetRef)>;
+
+/// Each item the sheets hold, with the sheet it is written on, as a search of every
+/// sheet finds them, and as the arrangement finds each by its identity.
+fn found(held: &Contents) -> (OnSheets, OnSheets) {
+    let mut searched: Vec<_> = held.items().map(|(at, item)| (item.id(), at)).collect();
+    searched.sort_unstable_by_key(|(id, _)| *id);
+    let by_identity = searched.iter().filter_map(|&(id, _)| {
+        let (at, item) = held.item(id)?;
+        Some((item.id(), at))
+    });
+    (searched.clone(), by_identity.collect())
+}
+
+#[test]
+fn an_item_is_found_on_the_sheet_it_is_written_on_through_every_change() {
+    let chorus = id!(SectionId(2));
+    let third = id!(InstanceId(3));
+    let mut with_items = section(chorus, "Chorus", 32);
+    with_items.sheet = Sheet::new(vec![plays(10, BASS, 0), silence(11, LEAD, 4)]).unwrap();
+    let mut placed = Instance::new(third, chorus, 128);
+    placed.sheet = Sheet::new(vec![silence(12, BASS, 8)]).unwrap();
+    let edits = [
+        Edit::AddSection(with_items),
+        Edit::AddInstance(placed),
+        add(SheetRef::Instance(FIRST), plays(13, BASS, 32)),
+        Edit::Item {
+            item: item_id(13),
+            edit: item::Edit::Place {
+                lane: BASS,
+                start: 40,
+                length: 16,
+            },
+        },
+        Edit::RemoveItem(item_id(1)),
+        Edit::RemoveLane(LEAD),
+        Edit::RemoveInstance(SECOND),
+        Edit::RemoveSection(chorus),
+        add(SheetRef::Song, plays(11, BASS, 512)),
+    ];
+    let mut draft = song().draft();
+    for edit in edits {
+        assert_eq!(draft.apply(edit.clone()), Ok(()), "{edit:?}");
+        let (searched, by_identity) = found(&draft);
+        assert_eq!(by_identity, searched, "after {edit:?}");
+    }
+    let song = draft.finish().unwrap();
+    let (searched, by_identity) = found(&song);
+    assert_eq!(by_identity, searched);
+    assert_eq!(
+        searched,
+        [
+            (item_id(11), SheetRef::Song),
+            (item_id(13), SheetRef::Instance(FIRST)),
+        ]
+    );
+    for gone in [1, 2, 3, 10, 12] {
+        assert_eq!(song.item(item_id(gone)), None);
+    }
+
+    // A section or an instance whose sheet holds an item written elsewhere is refused
+    // as it comes, as an item written twice is.
+    let mut again = section(chorus, "Chorus", 32);
+    again.sheet = Sheet::new(vec![silence(13, BASS, 0)]).unwrap();
+    assert_eq!(
+        song.draft().apply(Edit::AddSection(again)),
+        Err(Refused::Twice(Part::Item(item_id(13))))
+    );
+    let mut again = Instance::new(third, VERSE, 128);
+    again.sheet = Sheet::new(vec![silence(11, BASS, 0)]).unwrap();
+    assert_eq!(
+        song.draft().apply(Edit::AddInstance(again)),
+        Err(Refused::Twice(Part::Item(item_id(11))))
+    );
+}

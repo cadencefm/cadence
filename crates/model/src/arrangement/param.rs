@@ -62,7 +62,7 @@ impl Draft {
                 lane.voice.set(param, value)?;
             }
             ContextParam::Item { item, param } => {
-                let item = self.sheets_mut().find_map(|sheet| sheet.get_mut(item));
+                let item = self.item_mut(item);
                 let voice = item.and_then(|item| item.voice_mut());
                 voice.ok_or(ParamError::Absent)?.set(param, value)?;
             }

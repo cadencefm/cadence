@@ -127,9 +127,13 @@ impl Sheet {
         Some(self.items.remove(at))
     }
 
-    /// Takes away everything written on a lane.
-    pub(super) fn clear_lane(&mut self, lane: LaneId) {
-        self.items.retain(|item| item.lane() != lane);
+    /// Takes away everything written on a lane, and gives the identities of what went.
+    pub(super) fn clear_lane(&mut self, lane: LaneId) -> Vec<ItemId> {
+        let items = std::mem::take(&mut self.items);
+        let (gone, kept): (Vec<_>, Vec<_>) =
+            items.into_iter().partition(|item| item.lane() == lane);
+        self.items = kept;
+        gone.iter().map(Item::id).collect()
     }
 
     pub(super) fn forget_instance(&mut self, instance: InstanceId) {

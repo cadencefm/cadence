@@ -2,6 +2,7 @@ use super::*;
 
 mod addresses;
 mod controls;
+mod finish;
 mod let_go;
 use crate::arrangement::item::{Item, Play, What};
 use crate::arrangement::lane::{self, Lane, LaneName, Launch};

@@ -356,6 +356,16 @@ impl Graph {
         self.position(id).ok().map(|at| &self.nodes[at])
     }
 
+    /// Where the node with an identity is in the list, when it is there.
+    pub(crate) fn place(&self, id: NodeId) -> Option<usize> {
+        self.position(id).ok()
+    }
+
+    /// The node at a place in the list, when there is one there.
+    pub(crate) fn at(&self, place: usize) -> Option<&Node> {
+        self.nodes.get(place)
+    }
+
     pub fn contains(&self, id: NodeId) -> bool {
         self.position(id).is_ok()
     }
@@ -624,43 +634,13 @@ impl Draft {
         Ok(self.0.nodes.remove(at))
     }
 
-    /// Takes away every node with no name that nothing reads: no node here, and
-    /// nothing `outside` the graph. What that leaves unread goes too. Gives the
-    /// identities of those taken, in order. Each node is looked at once for each node
-    /// that reads it.
-    pub(crate) fn drop_unread(&mut self, outside: &HashSet<NodeId>) -> Vec<NodeId> {
-        let graph = &self.0;
-        let mut readers = vec![0_usize; graph.nodes.len()];
-        let inputs = |at: usize| {
-            let inputs = graph.nodes[at].body().inputs();
-            inputs.filter_map(|input| graph.position(input).ok())
-        };
-        for at in 0..graph.nodes.len() {
-            inputs(at).for_each(|read| readers[read] += 1);
-        }
-        let loose = |at: usize, readers: &[usize]| {
-            let node = &graph.nodes[at];
-            readers[at] == 0 && node.name().is_none() && !outside.contains(&node.id())
-        };
-        let mut pending: Vec<usize> = (0..graph.nodes.len())
-            .filter(|&at| loose(at, &readers))
-            .collect();
-        let mut dropped = vec![false; graph.nodes.len()];
-        while let Some(at) = pending.pop() {
-            if std::mem::replace(&mut dropped[at], true) {
-                continue;
-            }
-            for read in inputs(at) {
-                readers[read] -= 1;
-                if loose(read, &readers) {
-                    pending.push(read);
-                }
-            }
-        }
-        let held = std::mem::take(&mut self.0.nodes).into_iter().zip(dropped);
-        let (gone, kept): (Vec<_>, Vec<_>) = held.partition(|(_, gone)| *gone);
+    /// Takes away the nodes at the places in the list that `gone` marks, and gives their
+    /// identities in order.
+    pub(crate) fn take_marked(&mut self, gone: &[bool]) -> Vec<NodeId> {
+        let held = std::mem::take(&mut self.0.nodes).into_iter().zip(gone);
+        let (taken, kept): (Vec<_>, Vec<_>) = held.partition(|(_, gone)| **gone);
         self.0.nodes = kept.into_iter().map(|(node, _)| node).collect();
-        gone.into_iter().map(|(node, _)| node.id()).collect()
+        taken.into_iter().map(|(node, _)| node.id()).collect()
     }
 }
 

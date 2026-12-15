@@ -24,7 +24,7 @@ use lane::{Lane, NotLaunched, MAX_LANE_LAUNCHES};
 use param::ContextParam;
 use section::{Instance, Section, Setting, Settings, SettingsRef};
 use sheet::{Clash, Sheet};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Deref;
 
 /// A sheet of the arrangement.
@@ -226,34 +226,18 @@ impl From<Clash> for Refused {
 }
 
 /// What an arrangement or a draft of one holds, to read. Sections and instances are
-/// kept in the order of their identities, so each is found by a binary search of them.
-#[derive(Clone, Debug, Default)]
+/// kept in the order of their identities, so each is found by a binary search of them,
+/// and each item is found by its identity through the sheet it is written on.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Contents {
     lanes: Vec<Lane>,
     song: Sheet,
     sections: Vec<Section>,
     instances: Vec<Instance>,
-    /// The sheet each item is written on, in the order of the items' identities. A
-    /// whole arrangement has it, made when it was made whole, and is never changed; a
-    /// draft has none, and looks for an item on every sheet.
-    item_sheets: Option<Vec<(ItemId, SheetRef)>>,
-}
-
-impl PartialEq for Contents {
-    /// Two hold the same lanes, sheets, sections and instances. The sheet each item is
-    /// written on is worked out from those, so whether one has kept it says nothing of
-    /// what it holds: an arrangement and a draft of it are equal.
-    fn eq(&self, other: &Self) -> bool {
-        let Self {
-            lanes,
-            song,
-            sections,
-            instances,
-            item_sheets: _,
-        } = self;
-        (lanes, song, sections, instances)
-            == (&other.lanes, &other.song, &other.sections, &other.instances)
-    }
+    /// The sheet each item is written on, by the item's identity: made with the
+    /// contents, and changed with each item written or taken away. No identity is
+    /// written on two sheets of a draft, so it is what the sheets hold.
+    item_sheets: BTreeMap<ItemId, SheetRef>,
 }
 
 impl Contents {
@@ -324,21 +308,8 @@ impl Contents {
 
     /// An item and the sheet it is written on.
     pub fn item(&self, id: ItemId) -> Option<(SheetRef, &Item)> {
-        let Some(item_sheets) = &self.item_sheets else {
-            let mut sheets = self.sheets();
-            return sheets.find_map(|(at, sheet)| sheet.get(id).map(|item| (at, item)));
-        };
-        let at = item_sheets.binary_search_by_key(&id, |(item, _)| *item);
-        let at = item_sheets[at.ok()?].1;
+        let at = *self.item_sheets.get(&id)?;
         Some((at, self.sheet(at)?.get(id)?))
-    }
-
-    /// The sheet each item is written on, in the order of the items' identities.
-    fn item_sheets(&self) -> Vec<(ItemId, SheetRef)> {
-        let items = self.items().map(|(at, item)| (item.id(), at));
-        let mut item_sheets: Vec<_> = items.collect();
-        item_sheets.sort_unstable_by_key(|(item, _)| *item);
-        item_sheets
     }
 
     /// Everything in the arrangement that reads a node, with the node, once for each
@@ -515,10 +486,7 @@ pub struct Arrangement(Contents);
 impl Default for Arrangement {
     /// An arrangement with nothing in it.
     fn default() -> Self {
-        Self(Contents {
-            item_sheets: Some(Vec::new()),
-            ..Contents::default()
-        })
+        Self(Contents::default())
     }
 }
 
@@ -541,32 +509,24 @@ impl Arrangement {
     ) -> Result<Self, Refused> {
         sections.sort_by_key(|section| section.id);
         instances.sort_by_key(|instance| instance.id);
-        let draft = Draft(Contents {
+        let mut contents = Contents {
             lanes,
             song,
             sections,
             instances,
-            item_sheets: None,
-        });
-        draft.finish()
+            item_sheets: BTreeMap::new(),
+        };
+        if let Some(refused) = contents.broken() {
+            return Err(refused);
+        }
+        let items = contents.items().map(|(at, item)| (item.id(), at));
+        contents.item_sheets = items.collect();
+        Ok(Self(contents))
     }
 
     /// A copy to change.
     pub fn draft(&self) -> Draft {
-        let Contents {
-            lanes,
-            song,
-            sections,
-            instances,
-            item_sheets: _,
-        } = &self.0;
-        Draft(Contents {
-            lanes: lanes.clone(),
-            song: song.clone(),
-            sections: sections.clone(),
-            instances: instances.clone(),
-            item_sheets: None,
-        })
+        Draft(self.0.clone())
     }
 }
 
@@ -590,12 +550,11 @@ fn take<T, I: PartialEq>(parts: &mut Vec<T>, wanted: I, id: impl Fn(&T) -> I) ->
 
 impl Draft {
     /// The arrangement this draft has become, when it is whole.
-    pub fn finish(mut self) -> Result<Arrangement, Refused> {
-        if let Some(refused) = self.0.broken() {
-            return Err(refused);
+    pub fn finish(self) -> Result<Arrangement, Refused> {
+        match self.0.broken() {
+            Some(refused) => Err(refused),
+            None => Ok(Arrangement(self.0)),
         }
-        self.0.item_sheets = Some(self.0.item_sheets());
-        Ok(Arrangement(self.0))
     }
 
     /// Makes one change, or refuses it and stays as it was. What it leaves need not be
@@ -611,7 +570,11 @@ impl Draft {
             Edit::RemoveLane(id) => {
                 take(&mut self.0.lanes, id, |lane| lane.id)
                     .ok_or(Refused::Absent(Part::Lane(id)))?;
-                self.sheets_mut().for_each(|sheet| sheet.clear_lane(id));
+                let mut cleared = Vec::new();
+                for sheet in self.sheets_mut() {
+                    cleared.extend(sheet.clear_lane(id));
+                }
+                self.forget_items(cleared);
             }
             Edit::MoveLane { lane, to } => {
                 if to >= self.0.lanes.len() {
@@ -629,21 +592,24 @@ impl Draft {
                     .map_err(|NotLaunched(node)| Refused::NotLaunched { lane, node })?;
             }
             Edit::AddItem { at, item } => {
-                if self.item(item.id()).is_some() {
-                    return Err(Refused::Twice(Part::Item(item.id())));
+                let id = item.id();
+                if self.0.item_sheets.contains_key(&id) {
+                    return Err(Refused::Twice(Part::Item(id)));
                 }
                 self.sheet_mut(at)?.add(item)?;
+                self.0.item_sheets.insert(id, at);
             }
             Edit::RemoveItem(id) => {
-                let removed = self.sheets_mut().find_map(|sheet| sheet.remove(id));
-                removed.ok_or(Refused::Absent(Part::Item(id)))?;
+                let at = self.0.item_sheets.get(&id).copied();
+                let at = at.ok_or(Refused::Absent(Part::Item(id)))?;
+                self.sheet_mut(at)?.remove(id);
+                self.0.item_sheets.remove(&id);
             }
             Edit::Item { item, edit } => {
-                let found = self.sheets_mut().find_map(|sheet| {
-                    let held = sheet.get(item).cloned()?;
-                    Some((sheet, held))
-                });
-                let (sheet, mut changed) = found.ok_or(Refused::Absent(Part::Item(item)))?;
+                let absent = || Refused::Absent(Part::Item(item));
+                let at = *self.0.item_sheets.get(&item).ok_or_else(absent)?;
+                let sheet = self.sheet_mut(at)?;
+                let mut changed = sheet.get(item).cloned().ok_or_else(absent)?;
                 changed
                     .apply(edit)
                     .map_err(|why| Refused::Item { item, why })?;
@@ -653,16 +619,17 @@ impl Draft {
                 let id = section.id;
                 let at = self.0.sections.binary_search_by_key(&id, |held| held.id);
                 let at = at.err().ok_or(Refused::Twice(Part::Section(id)))?;
+                self.write_items(SheetRef::Section(id), &section.sheet)?;
                 self.0.sections.insert(at, section);
             }
             Edit::RemoveSection(id) => {
                 let at = self.0.sections.binary_search_by_key(&id, |held| held.id);
                 let at = at.map_err(|_| Refused::Absent(Part::Section(id)))?;
-                self.0.sections.remove(at);
-                let of_it = |instance: &Instance| instance.section == id;
-                let placed = self.0.instances.iter().filter(|instance| of_it(instance));
-                let gone: Vec<_> = placed.map(|instance| instance.id).collect();
-                self.0.instances.retain(|instance| !of_it(instance));
+                let section = self.0.sections.remove(at);
+                self.forget_items(section.sheet.iter().map(Item::id));
+                let instances = std::mem::take(&mut self.0.instances);
+                let (gone, kept) = instances.into_iter().partition(|held| held.section == id);
+                self.0.instances = kept;
                 for instance in gone {
                     self.forget_instance(instance);
                 }
@@ -676,13 +643,14 @@ impl Draft {
                 let id = instance.id;
                 let at = self.0.instances.binary_search_by_key(&id, |held| held.id);
                 let at = at.err().ok_or(Refused::Twice(Part::Instance(id)))?;
+                self.write_items(SheetRef::Instance(id), &instance.sheet)?;
                 self.0.instances.insert(at, instance);
             }
             Edit::RemoveInstance(id) => {
                 let at = self.0.instances.binary_search_by_key(&id, |held| held.id);
                 let at = at.map_err(|_| Refused::Absent(Part::Instance(id)))?;
-                self.0.instances.remove(at);
-                self.forget_instance(id);
+                let instance = self.0.instances.remove(at);
+                self.forget_instance(instance);
             }
             Edit::Instance { instance, edit } => {
                 let held = self.instance_mut(instance);
@@ -740,6 +708,12 @@ impl Draft {
         at.ok().map(|at| &mut self.0.instances[at])
     }
 
+    /// An item to change where it lies, found through the sheet it is written on.
+    fn item_mut(&mut self, id: ItemId) -> Option<&mut Item> {
+        let at = *self.0.item_sheets.get(&id)?;
+        self.sheet_mut(at).ok()?.get_mut(id)
+    }
+
     fn sheet_mut(&mut self, at: SheetRef) -> Result<&mut Sheet, Refused> {
         match at {
             SheetRef::Song => Ok(&mut self.0.song),
@@ -754,11 +728,31 @@ impl Draft {
         }
     }
 
-    /// Has every item that read the conductor in an instance read it where its notes
-    /// sound.
-    fn forget_instance(&mut self, instance: InstanceId) {
+    /// Has the items of a sheet that comes in be found on it, unless one of them is
+    /// written elsewhere already.
+    fn write_items(&mut self, at: SheetRef, sheet: &Sheet) -> Result<(), Refused> {
+        let mut ids = sheet.iter().map(Item::id);
+        if let Some(id) = ids.find(|id| self.0.item_sheets.contains_key(id)) {
+            return Err(Refused::Twice(Part::Item(id)));
+        }
+        let ids = sheet.iter().map(Item::id);
+        self.0.item_sheets.extend(ids.map(|id| (id, at)));
+        Ok(())
+    }
+
+    /// Has items that are gone be found nowhere.
+    fn forget_items(&mut self, gone: impl IntoIterator<Item = ItemId>) {
+        for id in gone {
+            self.0.item_sheets.remove(&id);
+        }
+    }
+
+    /// Takes the items of an instance that is gone with it, and has every item that read
+    /// the conductor in it read it where its notes sound.
+    fn forget_instance(&mut self, instance: Instance) {
+        self.forget_items(instance.sheet.iter().map(Item::id));
         self.sheets_mut()
-            .for_each(|sheet| sheet.forget_instance(instance));
+            .for_each(|sheet| sheet.forget_instance(instance.id));
     }
 
     /// What each section and each instance sets.

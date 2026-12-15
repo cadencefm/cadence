@@ -7,6 +7,7 @@
 
 use crate::arrangement::context::ConductorParam;
 use crate::arrangement::param::ContextParam;
+use crate::arrangement::Contents;
 use crate::macros::{Macro, MacroSlot};
 use crate::material::transform::NodeParam;
 use crate::project::{Driver, Parts};
@@ -16,6 +17,7 @@ use cadence_sound::control::{self, Control, InstrumentParam, MarkerRef};
 use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::mixer::MixerParam;
 use cadence_sound::param::ParamError;
+use std::ops::Deref;
 
 /// One parameter somewhere in a project: something with a value and a specification
 /// that the project answers for.
@@ -83,7 +85,7 @@ impl From<control::Undrivable> for Undrivable {
     }
 }
 
-impl<'a> Parts<'a> {
+impl<'a, A: Deref<Target = Contents>> Parts<'a, A> {
     /// What the parameter at `address` may be, when there is one. `grooves` names the
     /// patterns a filter's groove is chosen from.
     pub fn spec<'g>(&self, address: Address, grooves: &'g GrooveBank) -> Option<Spec<'g>> {
