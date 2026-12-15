@@ -987,6 +987,10 @@ mod tests {
             self.inner.telemetry()
         }
 
+        fn awaiting(&self) -> bool {
+            self.inner.awaiting()
+        }
+
         fn playhead(&self) -> Option<u32> {
             self.playhead
         }

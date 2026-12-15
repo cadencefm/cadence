@@ -35,6 +35,11 @@ pub trait Read {
 
     fn telemetry(&self) -> &Telemetry;
 
+    /// Whether the transport was asked to start or stop and whatever plays the song has
+    /// not yet said that it has: what is on the screen is about to change with nobody
+    /// touching it.
+    fn awaiting(&self) -> bool;
+
     /// The song step playing, while the song plays.
     fn playhead(&self) -> Option<u32>;
 

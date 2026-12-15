@@ -19,7 +19,7 @@ use cadence_notation::note::MidiNote;
 use cadence_notation::spec::Spec;
 use cadence_playback::link::{
     Command, CommandQueue, ControllerEvent, ControllerFeed, Drained, Near, Telemetry,
-    TelemetryFeed, U7,
+    TelemetryFeed, Transport, U7,
 };
 use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::mixer::{LiveFlags, StripRef};
@@ -36,6 +36,7 @@ pub struct Session {
     /// What the song names that was not read when it was opened.
     unread: Vec<Unread>,
     telemetry: Telemetry,
+    awaited: Awaited,
     commands: CommandQueue,
     feed: TelemetryFeed,
     controllers: ControllerFeed,
@@ -59,6 +60,7 @@ impl Session {
             grooves,
             unread: Vec::new(),
             telemetry: Telemetry::default(),
+            awaited: Awaited::default(),
             commands: link.commands,
             feed: link.telemetry,
             controllers: link.controllers,
@@ -74,6 +76,7 @@ impl Session {
         if let Some(telemetry) = self.feed.latest() {
             self.telemetry = telemetry;
         }
+        self.awaited.hear(self.telemetry.transport);
     }
 
     /// Controller messages received since the last call, together with how many were lost
@@ -134,6 +137,10 @@ impl Read for Session {
 
     fn telemetry(&self) -> &Telemetry {
         &self.telemetry
+    }
+
+    fn awaiting(&self) -> bool {
+        self.awaited.pending()
     }
 
     fn playhead(&self) -> Option<u32> {
@@ -238,10 +245,12 @@ impl Rewind for Session {
 
 impl Conduct for Session {
     fn play(&mut self) {
+        self.awaited.ask(true);
         self.send(Command::Play);
     }
 
     fn stop(&mut self) {
+        self.awaited.ask(false);
         self.send(Command::Stop);
     }
 
@@ -306,6 +315,31 @@ impl Files for Session {
         self.store.save(path, authored).map_err(FileError::Store)?;
         self.saved = self.song.document().version();
         Ok(())
+    }
+}
+
+/// Whether the transport was asked to run or to stop and has not yet been heard to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Awaited {
+    /// Whether it was last asked to run, until it is heard to do as asked.
+    playing: Option<bool>,
+}
+
+impl Awaited {
+    /// The transport was asked to run, or to stop.
+    fn ask(&mut self, playing: bool) {
+        self.playing = Some(playing);
+    }
+
+    /// Whatever plays the song says where its transport is.
+    fn hear(&mut self, transport: Transport) {
+        if self.playing == Some(transport.playing) {
+            self.playing = None;
+        }
+    }
+
+    fn pending(self) -> bool {
+        self.playing.is_some()
     }
 }
 
@@ -398,5 +432,43 @@ mod tests {
         session.tick();
         assert_eq!(weak.strong_count(), 0);
         drop((held, far));
+    }
+
+    fn transport(playing: bool) -> Transport {
+        Transport { playing, step: 0 }
+    }
+
+    #[test]
+    fn a_transport_asked_to_run_is_awaited_until_it_is_heard_running_and_no_longer() {
+        let mut awaited = Awaited::default();
+        assert!(!awaited.pending());
+        awaited.ask(true);
+        awaited.hear(transport(false));
+        assert!(
+            awaited.pending(),
+            "the far side has not taken the request up yet"
+        );
+        awaited.hear(transport(true));
+        assert!(!awaited.pending());
+        awaited.hear(transport(false));
+        assert!(!awaited.pending(), "stopping by itself was not asked for");
+    }
+
+    #[test]
+    fn of_two_requests_the_last_is_awaited_and_one_already_so_is_not() {
+        let mut awaited = Awaited::default();
+        awaited.ask(true);
+        awaited.ask(false);
+        awaited.hear(transport(true));
+        assert!(awaited.pending(), "running is not what was last asked for");
+        awaited.hear(transport(false));
+        assert!(!awaited.pending());
+
+        awaited.ask(false);
+        awaited.hear(transport(false));
+        assert!(
+            !awaited.pending(),
+            "a stopped transport asked to stop is as asked"
+        );
     }
 }
