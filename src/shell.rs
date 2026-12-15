@@ -1,17 +1,30 @@
 //! The window and the graphics device: the only part of the program that is absent
 //! from a build without `gui`.
 
-use crate::driver::{Control, Draw, Editor, Failure};
-use cadence_gpu::Renderer;
+use crate::driver::{Control, Draw, Editor, Unpainted};
+use cadence_gpu::{Fault, Renderer};
 use cadence_scene::{DisplayList, Image};
 
 impl Draw for Renderer {
-    fn present(&mut self, display: &DisplayList) -> Result<(), Failure> {
-        Ok(Renderer::present(self, display)?)
+    fn present(&mut self, display: &DisplayList) -> Result<(), Unpainted> {
+        Renderer::present(self, display).map_err(unpainted)
     }
 
-    fn capture(&mut self, display: &DisplayList) -> Result<Image, Failure> {
-        Ok(Renderer::capture(self, display)?)
+    fn capture(&mut self, display: &DisplayList) -> Result<Image, Unpainted> {
+        Renderer::capture(self, display).map_err(unpainted)
+    }
+}
+
+/// A renderer's fault as the fact the driver passes on. What the device said of it
+/// goes to standard error, which is as far as its words travel.
+fn unpainted(fault: Fault) -> Unpainted {
+    eprintln!("cadence: {fault}");
+    match fault {
+        Fault::Unavailable(_) => Unpainted::Unavailable,
+        Fault::OutOfMemory => Unpainted::OutOfMemory,
+        Fault::Refused(_) => Unpainted::Refused,
+        Fault::Timeout => Unpainted::TimedOut,
+        Fault::TooLarge(_) => Unpainted::TooLarge,
     }
 }
 

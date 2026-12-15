@@ -51,8 +51,8 @@ pub enum Reply {
     Stale(State),
     /// Nothing is attached that can draw.
     Undrawn,
-    /// What draws could not, for the reason given.
-    Unpainted(String),
+    /// What draws could not.
+    Unpainted(Unpainted),
 }
 
 impl Editor {
@@ -158,7 +158,7 @@ impl Editor {
             Request::Screenshot => {
                 let reply = match draw.map(|draw| draw.capture(&self.scene().display)) {
                     Some(Ok(image)) => Reply::Image(image),
-                    Some(Err(why)) => Reply::Unpainted(why.to_string()),
+                    Some(Err(why)) => Reply::Unpainted(why),
                     None => Reply::Undrawn,
                 };
                 return (reply, Flow::Continue);
@@ -195,16 +195,30 @@ pub enum WindowEvent {
     Closed,
 }
 
-/// Why whatever draws could not, in its own words.
-pub type Failure = Box<dyn std::error::Error + Send + Sync>;
+/// Why a frame was not painted. What the device said of it in its own words stays
+/// with whatever draws: this is the fact a client or the screen is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Unpainted {
+    /// There is no device to draw with, or the device or its surface was lost and none
+    /// could be had in its place.
+    Unavailable,
+    /// The device ran out of memory.
+    OutOfMemory,
+    /// The device refused the frame's work.
+    Refused,
+    /// The device did not finish drawing in time.
+    TimedOut,
+    /// The frame is larger than the device draws.
+    TooLarge,
+}
 
 /// Whatever draws: onto a window's surface, or into images with no window at all.
 pub trait Draw {
     /// Puts a display list on the screen, where there is one.
-    fn present(&mut self, display: &DisplayList) -> Result<(), Failure>;
+    fn present(&mut self, display: &DisplayList) -> Result<(), Unpainted>;
 
     /// A display list as pixels.
-    fn capture(&mut self, display: &DisplayList) -> Result<Image, Failure>;
+    fn capture(&mut self, display: &DisplayList) -> Result<Image, Unpainted>;
 }
 
 /// One control client among those connected, as the connection names it.
@@ -284,7 +298,7 @@ pub fn turn(
     }
     if let Some(draw) = draw {
         if let Err(why) = draw.present(&editor.scene().display) {
-            todo!("tell the user where they read it that the screen could not be drawn: {why}")
+            todo!("tell the user where they read it that the screen could not be drawn: {why:?}")
         }
     }
     if editor.moving() {
