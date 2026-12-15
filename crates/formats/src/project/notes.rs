@@ -9,6 +9,7 @@ use cadence_music::note::{
 use cadence_music::pitch::{Degree, Pitch};
 use cadence_notation::note::MidiNote;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// One written step. With no notes it is a rest, written over what would sound there.
 #[derive(Debug, Serialize, Deserialize)]
@@ -76,15 +77,16 @@ pub(crate) fn write(written: &Written) -> Vec<StepDto> {
 
 /// The notes the steps of a file write. A step written twice is a fault.
 pub(crate) fn read(steps: &[StepDto], at: &At<'_>) -> Result<Written, Fault> {
-    let read = at.each(steps, |written, at| {
+    let mut read = at.each(steps, |written, at| {
         let notes = at.key("notes");
         Ok((written.step, notes.each(&written.notes, NoteDto::read)?))
     })?;
-    for (index, (step, _)) in read.iter().enumerate() {
-        if read[..index].iter().any(|(earlier, _)| earlier == step) {
-            return Err(at.index(index).fault(Kind::Twice));
-        }
+    let mut written = HashSet::with_capacity(read.len());
+    if let Some(twice) = read.iter().position(|(step, _)| !written.insert(*step)) {
+        return Err(at.index(twice).fault(Kind::Twice));
     }
+    // Written in the order of their steps, each goes after all the others.
+    read.sort_unstable_by_key(|(step, _)| *step);
     let steps = read.iter().map(|(step, notes)| (*step, notes.as_slice()));
     Ok(steps.collect())
 }

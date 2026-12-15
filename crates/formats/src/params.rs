@@ -9,6 +9,7 @@ use cadence_sound::param::ParamError;
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, Visitor};
 use serde::ser::{Serialize, Serializer};
 use serde::{Deserialize as DeriveDeserialize, Serialize as DeriveSerialize};
+use std::collections::HashSet;
 use std::fmt;
 
 /// One parameter's value as a file holds it.
@@ -111,11 +112,12 @@ impl<'de> Deserialize<'de> for Params {
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Params, A::Error> {
                 let mut entries: Vec<(String, Value)> = Vec::new();
-                while let Some((name, value)) = map.next_entry::<String, Value>()? {
-                    if entries.iter().any(|(given, _)| *given == name) {
-                        return Err(A::Error::custom(format_args!("`{name}` is given twice")));
-                    }
-                    entries.push((name, value));
+                while let Some(entry) = map.next_entry::<String, Value>()? {
+                    entries.push(entry);
+                }
+                let mut given = HashSet::with_capacity(entries.len());
+                if let Some((name, _)) = entries.iter().find(|(name, _)| !given.insert(name)) {
+                    return Err(A::Error::custom(format_args!("`{name}` is given twice")));
                 }
                 Ok(Params(entries))
             }

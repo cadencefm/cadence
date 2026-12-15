@@ -597,3 +597,5 @@ fn a_held_parameter_is_read_against_the_project_it_is_in() {
     let held = seed.settings.pins.get(Address::Song(ConductorParam::Tempo));
     assert_eq!(held, Some(100.0));
 }
+
+mod largest;

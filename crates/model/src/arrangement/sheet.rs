@@ -3,6 +3,7 @@
 
 use super::item::Item;
 use cadence_id::{InstanceId, ItemId, LaneId};
+use std::collections::{HashMap, HashSet};
 
 /// Why items do not make a sheet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,12 +21,30 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    pub fn new(items: Vec<Item>) -> Result<Self, Clash> {
-        let mut sheet = Self::default();
-        for item in items {
-            sheet.add(item)?;
+    /// A sheet of these items, when no two share an identity and none lies over another
+    /// on its lane: of two that do, the one that starts later is said to lie over the
+    /// other.
+    pub fn new(mut items: Vec<Item>) -> Result<Self, Clash> {
+        let mut ids = HashSet::with_capacity(items.len());
+        if let Some(twice) = items.iter().find(|item| !ids.insert(item.id())) {
+            return Err(Clash::Twice(twice.id()));
         }
-        Ok(sheet)
+        items.sort_unstable_by_key(|item| (item.start(), item.id()));
+        // In the order they start, an item that lies over any before it on its lane lies
+        // over the one just before it there, which ends the latest.
+        let mut last: HashMap<LaneId, &Item> = HashMap::new();
+        for item in &items {
+            match last.insert(item.lane(), item) {
+                Some(before) if before.overlaps(item) => {
+                    return Err(Clash::Overlap {
+                        item: item.id(),
+                        with: before.id(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        Ok(Self { items })
     }
 
     pub fn len(&self) -> usize {
@@ -145,6 +164,35 @@ mod tests {
         assert_eq!(
             Sheet::new(vec![item(1, LANE, 0, 4), item(1, OTHER, 0, 4)]),
             Err(Clash::Twice(ItemId::new(1).unwrap()))
+        );
+    }
+
+    #[test]
+    fn a_sheet_made_at_once_holds_what_adding_each_in_turn_holds() {
+        let given = [
+            item(5, LANE, 32, 8),
+            item(2, OTHER, 0, 64),
+            item(3, LANE, 0, 16),
+            item(4, LANE, 16, 16),
+            item(1, LANE, -4, 4),
+        ];
+        let mut added = Sheet::default();
+        for item in given.clone() {
+            added.add(item).unwrap();
+        }
+        assert_eq!(Sheet::new(given.to_vec()), Ok(added));
+
+        // Each item lies over one given long before it, and none over the next.
+        let long = item(1, LANE, 0, 64);
+        let mut over = vec![long, item(9, OTHER, 0, 4)];
+        over.extend((2..8).map(|id| item(id, OTHER, 4 * id as i32, 4)));
+        over.push(item(8, LANE, 60, 4));
+        assert_eq!(
+            Sheet::new(over),
+            Err(Clash::Overlap {
+                item: ItemId::new(8).unwrap(),
+                with: ItemId::new(1).unwrap(),
+            })
         );
     }
 

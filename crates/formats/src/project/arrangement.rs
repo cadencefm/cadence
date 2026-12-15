@@ -13,7 +13,7 @@ use cadence_model::arrangement::context::{
 };
 use cadence_model::arrangement::item::{ContextMode, Item, Phase, Play, What};
 use cadence_model::arrangement::lane::{Lane, Launch};
-use cadence_model::arrangement::section::{Instance, Pins, Section, Settings, StandIns};
+use cadence_model::arrangement::section::{Instance, Section, Settings};
 use cadence_model::arrangement::sheet::Sheet;
 use cadence_model::arrangement::Arrangement;
 use cadence_model::project::Parts;
@@ -22,6 +22,7 @@ use cadence_music::time::TimeSignature;
 use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::param::ParamError;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -389,33 +390,34 @@ impl SettingsDto {
         self.params
             .read(&ConductorParam::ALL, &at.key("params"), set)?;
 
-        let mut stand_ins = StandIns::default();
-        at.key("stand_ins").each(&self.stand_ins, |written, at| {
-            if stand_ins.get(written.node.0).is_some() {
+        let mut stood_in = HashSet::with_capacity(self.stand_ins.len());
+        let stand_ins = at.key("stand_ins").each(&self.stand_ins, |written, at| {
+            if !stood_in.insert(written.node.0) {
                 return Err(at.fault(Kind::Twice));
             }
-            stand_ins.set(written.node.0, Some(written.stand_in.0));
-            Ok(())
+            Ok((written.node.0, written.stand_in.0))
         })?;
 
-        let mut pins = Pins::default();
-        if let Some(parts) = parts {
-            let grooves = no_grooves();
-            at.key("pins").each(&self.pins, |written, at| {
-                let address = written.address.read(&at.key("address"))?;
-                if pins.get(address).is_some() {
-                    return Err(at.fault(Kind::Twice));
-                }
-                let spec = parts.spec(address, &grooves);
-                let spec = spec.ok_or_else(|| at.key("address").fault(ParamError::Absent))?;
-                pins.set(address, Some(written.value.read(&spec, &at.key("value"))?));
-                Ok(())
-            })?;
-        }
+        let pins = match parts {
+            Some(parts) => {
+                let grooves = no_grooves();
+                let mut pinned = HashSet::with_capacity(self.pins.len());
+                at.key("pins").each(&self.pins, |written, at| {
+                    let address = written.address.read(&at.key("address"))?;
+                    if !pinned.insert(address) {
+                        return Err(at.fault(Kind::Twice));
+                    }
+                    let spec = parts.spec(address, &grooves);
+                    let spec = spec.ok_or_else(|| at.key("address").fault(ParamError::Absent))?;
+                    Ok((address, written.value.read(&spec, &at.key("value"))?))
+                })?
+            }
+            None => Vec::new(),
+        };
         Ok(Settings {
             conductor,
-            stand_ins,
-            pins,
+            stand_ins: stand_ins.into_iter().collect(),
+            pins: pins.into_iter().collect(),
         })
     }
 }

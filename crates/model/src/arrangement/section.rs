@@ -9,6 +9,8 @@ use cadence_id::{InstanceId, NodeId, SectionId};
 use cadence_music::key::Key;
 use cadence_music::time::TimeSignature;
 use cadence_notation::name::Name;
+use std::collections::HashMap;
+use std::hash::Hash;
 
 pub type SectionName = Name<120>;
 
@@ -57,13 +59,15 @@ impl StandIns {
 }
 
 impl FromIterator<(NodeId, NodeId)> for StandIns {
-    /// The last pair given for a node is the one kept.
+    /// The last pair given for a node is the one kept, as setting each in turn keeps it.
     fn from_iter<T: IntoIterator<Item = (NodeId, NodeId)>>(pairs: T) -> Self {
-        let mut stand_ins = Self::default();
-        for (node, stand_in) in pairs {
-            stand_ins.set(node, Some(stand_in));
+        let pairs = last_given(pairs);
+        let pairs = pairs
+            .into_iter()
+            .filter(|(node, stand_in)| node != stand_in);
+        Self {
+            pairs: pairs.collect(),
         }
-        stand_ins
     }
 }
 
@@ -100,14 +104,26 @@ impl Pins {
 }
 
 impl FromIterator<(Address, f32)> for Pins {
-    /// The last value given for a parameter is the one it is held at.
+    /// The last value given for a parameter is the one it is held at, as setting each in
+    /// turn holds it.
     fn from_iter<T: IntoIterator<Item = (Address, f32)>>(pins: T) -> Self {
-        let mut held = Self::default();
-        for (address, value) in pins {
-            held.set(address, Some(value));
+        Self {
+            held: last_given(pins),
         }
-        held
     }
+}
+
+/// Of the pairs given for one key, the last, each where it was given: what setting
+/// each in turn leaves, in one pass however many there are.
+fn last_given<K: Copy + Eq + Hash, V>(given: impl IntoIterator<Item = (K, V)>) -> Vec<(K, V)> {
+    let given: Vec<(K, V)> = given.into_iter().collect();
+    let mut last = HashMap::with_capacity(given.len());
+    for (at, (key, _)) in given.iter().enumerate() {
+        last.insert(*key, at);
+    }
+    let given = given.into_iter().enumerate();
+    let kept = given.filter(|(at, (key, _))| last.get(key) == Some(at));
+    kept.map(|(_, pair)| pair).collect()
 }
 
 /// One change to what a section, or one instance of it, sets for as long as it plays.
@@ -286,5 +302,32 @@ mod tests {
         assert_eq!(stand_ins.get(b), None);
         let collected: StandIns = [(a, b), (b, c), (a, c)].into_iter().collect();
         assert_eq!((collected.get(a), collected.get(b)), (Some(c), Some(c)));
+    }
+
+    #[test]
+    fn what_is_collected_is_what_setting_each_in_turn_leaves() {
+        let (a, b, c) = (id!(NodeId(1)), id!(NodeId(2)), id!(NodeId(3)));
+        let given = [(a, b), (b, c), (c, a), (a, c), (b, b), (c, b)];
+        let mut set = StandIns::default();
+        for (node, stand_in) in given {
+            set.set(node, Some(stand_in));
+        }
+        let collected: StandIns = given.into_iter().collect();
+        assert_eq!(collected, set);
+        assert_eq!(collected.iter().collect::<Vec<_>>(), [(a, c), (c, b)]);
+
+        let tempo = Address::Song(crate::arrangement::context::ConductorParam::Tempo);
+        let feel = Address::Song(crate::arrangement::context::ConductorParam::Feel);
+        let given = [(tempo, 90.0), (feel, 0.1), (tempo, 100.0)];
+        let mut held = Pins::default();
+        for (address, value) in given {
+            held.set(address, Some(value));
+        }
+        let collected: Pins = given.into_iter().collect();
+        assert_eq!(collected, held);
+        assert_eq!(
+            collected.iter().collect::<Vec<_>>(),
+            [(feel, 0.1), (tempo, 100.0)]
+        );
     }
 }
