@@ -514,8 +514,14 @@ impl<'a> Walk<'a> {
 
     /// Whether a curve moves between its points in a place, or holds each until the
     /// next. A stage that changes time keeps what its input does, and one that plays
-    /// several inputs moves if any of them does.
-    pub(crate) fn mode(
+    /// several inputs moves if any of them does. It is the node's own, worked out from
+    /// the node however deep the reading that asks.
+    pub(crate) fn mode(&mut self, id: NodeId, place: &Place<'a>) -> Result<ValueMode, Unread> {
+        self.mode_within(id, place, 0)
+    }
+
+    /// [`Walk::mode`], `depth` nodes into the node it is worked out for.
+    fn mode_within(
         &mut self,
         id: NodeId,
         place: &Place<'a>,
@@ -530,7 +536,7 @@ impl<'a> Walk<'a> {
             body @ Body::Apply { .. } => {
                 let mut mode = ValueMode::Hold;
                 for input in body.carried() {
-                    if self.mode(input, place, depth + 1)? == ValueMode::Ramp {
+                    if self.mode_within(input, place, depth + 1)? == ValueMode::Ramp {
                         mode = ValueMode::Ramp;
                     }
                 }
@@ -572,13 +578,14 @@ impl<'a> Walk<'a> {
     /// The most steps of what a node is made from that one of its own steps reads, in
     /// a place: the stretches along each of its inputs, one after another, each
     /// reading a whole number of steps of its input for one of its own, and at least
-    /// one. Refused past [`FASTEST`].
-    pub(crate) fn pace(
-        &mut self,
-        id: NodeId,
-        place: &Place<'a>,
-        depth: usize,
-    ) -> Result<u32, Unread> {
+    /// one. Refused past [`FASTEST`]. It is the node's own, worked out from the node
+    /// however deep the reading that asks.
+    pub(crate) fn pace(&mut self, id: NodeId, place: &Place<'a>) -> Result<u32, Unread> {
+        self.pace_within(id, place, 0)
+    }
+
+    /// [`Walk::pace`], `depth` nodes into the node it is worked out for.
+    fn pace_within(&mut self, id: NodeId, place: &Place<'a>, depth: usize) -> Result<u32, Unread> {
         let key = (id, place.instance());
         if let Some(&pace) = self.paces.get(&key) {
             return Ok(pace);
@@ -586,7 +593,7 @@ impl<'a> Walk<'a> {
         let body = self.body_in(id, place, depth)?;
         let mut pace = 1;
         for input in body.carried() {
-            pace = pace.max(self.pace(input, place, depth + 1)?);
+            pace = pace.max(self.pace_within(input, place, depth + 1)?);
         }
         if let Body::Apply {
             transform: Transform::TimeScale { num, den },
@@ -1272,6 +1279,48 @@ mod tests {
     }
 
     #[test]
+    fn a_reading_near_the_deepest_is_refused_only_where_it_reads_what_is_too_deep() {
+        // A join plays a shallow input, then one two shifts deep. A reversal of it and
+        // a stretch of it are read three readings short of the deepest: where they
+        // play the shallow input they are read, and where the deep one, refused. How
+        // the join moves and how fast it is read are its own, however deep the
+        // reading that asks.
+        let flat = curve(ValueUnit::Normalized, ValueMode::Hold, 4, &[(0, 0.5)]);
+        let struck = notes(4, &[(0, degree(1))]);
+        let deep = |first, input: u64| {
+            let shift = |by| stage(Transform::Shift { steps: 0 }, by, &[]);
+            [(first, shift(input)), (first + 1, shift(first))]
+        };
+        let join = |main, deep| stage(Transform::Concat, main, &[deep]);
+        let mut nodes = vec![(1, flat), (2, struck)];
+        nodes.extend(deep(3, 1));
+        nodes.extend(deep(5, 2));
+        nodes.push((7, join(1, 4)));
+        nodes.push((8, stage(Transform::Reverse, 7, &[])));
+        nodes.push((9, join(2, 6)));
+        nodes.push((10, stage(Transform::TimeScale { num: 2, den: 1 }, 9, &[])));
+        let project = song(nodes);
+        let grooves = GrooveBank::empty();
+        let near = MAX_DEPTH - 3;
+        let curve_at = |time| {
+            let mut walk = Walk::new(project.parts(), &grooves);
+            let seat = walk.song_seat(0);
+            walk.read::<f32>(n(8), time, &seat, near)
+        };
+        let notes_at = |step| {
+            let mut walk = Walk::new(project.parts(), &grooves);
+            let seat = walk.song_seat(0);
+            let read = walk.read::<Vec<Sounding<'_>>>(n(10), step, &seat, near);
+            read.map(|struck| struck.len())
+        };
+        let too_deep = Err(Unread::Mistyped(Mistyped::TooDeep));
+        assert_eq!(curve_at(7.0), Ok(0.5));
+        assert_eq!(curve_at(0.0), too_deep);
+        assert_eq!(notes_at(0), Ok(1));
+        assert_eq!(notes_at(2), too_deep.map(|_: f32| 0));
+    }
+
+    #[test]
     fn a_nodes_mode_is_worked_out_once_in_a_place() {
         // Each join plays the one before it twice over.
         let ramp = curve(ValueUnit::Normalized, ValueMode::Ramp, 4, &[(0, 0.0)]);
@@ -1283,7 +1332,7 @@ mod tests {
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
         let place = walk.alone().place;
-        assert_eq!(walk.mode(n(24), &place, 0), Ok(ValueMode::Ramp));
+        assert_eq!(walk.mode(n(24), &place), Ok(ValueMode::Ramp));
         assert_eq!(walk.modes.len(), 24);
     }
     #[test]

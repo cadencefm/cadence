@@ -92,7 +92,7 @@ impl<'a> Yield<'a> for f32 {
         seat: &Seat<'a>,
         depth: usize,
     ) -> Result<Self, Unread> {
-        let moving = walk.mode(main, &seat.place, depth)? == ValueMode::Ramp;
+        let moving = walk.mode(main, &seat.place)? == ValueMode::Ramp;
         walk.read(main, clock::reversed(when, period, moving), seat, depth)
     }
 

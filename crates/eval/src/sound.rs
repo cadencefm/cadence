@@ -304,7 +304,7 @@ impl<'a> Walk<'a> {
         });
         let place = self.alone().place;
         match moving {
-            Some(held) => self.mode(held.node, &place, 0),
+            Some(held) => self.mode(held.node, &place),
             None => Ok(ValueMode::Hold),
         }
     }
@@ -343,12 +343,12 @@ impl<'a> Walk<'a> {
                 let length = length as usize;
                 for (slot, step) in steps[..length].iter_mut().enumerate() {
                     let time = (slot as u64 * den) as f64 / num as f64;
-                    let share = self.curve(node, time, &seat)?.clamp(0.0, 1.0);
+                    let share = self.curve(node, time, &seat)?;
                     if share > FAINTEST {
                         *step = level(share);
                     }
                 }
-                let smooth = self.mode(node, &seat.place, 0)? == ValueMode::Ramp;
+                let smooth = self.mode(node, &seat.place)? == ValueMode::Ramp;
                 Ok(pattern(resolution, length, smooth, steps))
             }
             Kind::Notes | Kind::Rhythm => {

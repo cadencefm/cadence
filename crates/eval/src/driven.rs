@@ -6,7 +6,6 @@
 //! that needs a parameter's value while the song plays asks here.
 
 use crate::walk::{Place, Unread, Walk};
-use cadence_dsp::gain::MAX_CHANNEL_GAIN;
 use cadence_model::address::{Address, Target};
 use cadence_model::material::nodes::{Mistyped, MAX_DEPTH};
 use cadence_notation::spec::Spec;
@@ -100,8 +99,9 @@ impl<'a> Walk<'a> {
             return Ok(None);
         };
         let seat = self.song_seat(step);
+        // A modulation reads a curve of positions, which holds nothing else.
         let along: f32 = self.read(modulation.node, time, &seat, depth + 1)?;
-        Ok(along.is_finite().then(|| along.clamp(0.0, 1.0)))
+        Ok(Some(along))
     }
 
     /// The value the section or instance a moment falls in pins a parameter at.
@@ -261,10 +261,7 @@ impl<'a> Walk<'a> {
         gain: Gain,
         depth: usize,
     ) -> Result<Option<Moved>, Unread> {
-        let within = |gain: f32| gain.clamp(0.0, MAX_CHANNEL_GAIN);
-        let pinned = self
-            .pinned(target, moment)
-            .map(|gain| Moved::Value(within(gain)));
+        let pinned = self.pinned(target, moment).map(Moved::Value);
         let fader = match pinned {
             Some(pinned) => Some(pinned),
             None => self.turned(target, moment, depth)?.map(Moved::Position),
@@ -281,11 +278,11 @@ impl<'a> Walk<'a> {
             Some(Moved::Value(gain)) => gain,
             Some(Moved::Position(along)) => spec.denormalize(along),
             None => match self.parts.mixer.strip(strip) {
-                Some(strip) => within(strip.gain()),
+                Some(strip) => strip.gain(),
                 None => return Ok(None),
             },
         };
-        Ok(Some(Moved::Value(within(fader * scale.unwrap_or(1.0)))))
+        Ok(Some(Moved::Value(fader * scale.unwrap_or(1.0))))
     }
 
     /// The value of a parameter at a moment, in its own measure: where something holds
@@ -362,7 +359,7 @@ impl<'a> Walk<'a> {
             Some(Moved::Value(value)) => spec.normalize(value),
             None => spec.normalize(self.parts.written(address).unwrap_or(spec.default())),
         };
-        Ok(along.clamp(0.0, 1.0))
+        Ok(along)
     }
 
     /// Where a marker of a sampler is at a moment. A marker is measured against a
@@ -370,7 +367,7 @@ impl<'a> Walk<'a> {
     /// whoever has the sample.
     pub fn marker(&mut self, target: Target, moment: Moment) -> Result<FrameValue, Unread> {
         Ok(match self.moved(target, moment, Gain::Heard, 0)? {
-            Some(Moved::Position(along)) => FrameValue::Normalized(along.clamp(0.0, 1.0)),
+            Some(Moved::Position(along)) => FrameValue::Normalized(along),
             Some(Moved::Value(frame)) => FrameValue::Native(frame.max(0.0).round() as usize),
             None => FrameValue::Written,
         })

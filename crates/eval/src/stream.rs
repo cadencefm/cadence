@@ -122,7 +122,7 @@ impl<'a, S: Struck<'a>> Yield<'a> for Vec<S> {
         seat: &Seat<'a>,
         depth: usize,
     ) -> Result<Self, Unread> {
-        walk.pace(stage, &seat.place, depth)?;
+        walk.pace(stage, &seat.place)?;
         let stretch = Stretch::of(step, num, den);
         let mut struck = Vec::new();
         for input in stretch.steps() {

@@ -86,7 +86,7 @@ impl<'a> Walk<'a> {
                 Body::Values {
                     unit,
                     period: steps,
-                    mode: self.mode(node, &seat.place, 0)?,
+                    mode: self.mode(node, &seat.place)?,
                     points,
                 }
             }
