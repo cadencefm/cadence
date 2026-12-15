@@ -146,7 +146,7 @@ impl Theme {
         border: Borders {
             hairline: hex(0x263244),
             subtle: hex(0x1A2434),
-            hatch: tint(0x324259, 0.45),
+            hatch: tint(0x324259, 0.30),
             focus: hex(0x68DBCD),
             bar: hex(0x324259),
             beat: hex(0x1D283A),
@@ -182,8 +182,8 @@ impl Theme {
             hex(0xE6A3D7),
         ],
         alpha: Alphas {
-            clip: 0.18,
-            clip_selected: 0.30,
+            clip: 0.12,
+            clip_selected: 0.22,
             thumb: 0.55,
         },
         glow: Glows {
@@ -207,7 +207,7 @@ impl Theme {
         border: Borders {
             hairline: hex(0x2B2748),
             subtle: hex(0x1B1A33),
-            hatch: tint(0x3B3363, 0.40),
+            hatch: tint(0x3B3363, 0.25),
             focus: hex(0x3DF5E6),
             bar: hex(0x3B3363),
             beat: hex(0x222040),
@@ -243,8 +243,8 @@ impl Theme {
             hex(0xFF934F),
         ],
         alpha: Alphas {
-            clip: 0.18,
-            clip_selected: 0.30,
+            clip: 0.12,
+            clip_selected: 0.20,
             thumb: 0.55,
         },
         glow: Glows {
@@ -364,21 +364,35 @@ mod tests {
         Theme::STUDIO_LIGHT,
     ];
 
+    /// One sRGB channel as linear light (IEC 61966-2-1).
+    fn linear(channel: f32) -> f32 {
+        let channel = channel.clamp(0.0, 1.0);
+        if channel <= 0.040_45 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    /// Linear light encoded back as an sRGB channel.
+    fn encoded(light: f32) -> f32 {
+        let light = light.clamp(0.0, 1.0);
+        if light <= 0.003_130_8 {
+            light * 12.92
+        } else {
+            1.055 * light.powf(1.0 / 2.4) - 0.055
+        }
+    }
+
     /// How much light a colour gives, as WCAG measures it.
     fn luminance(color: Color) -> f32 {
-        let linear = |channel: f32| {
-            if channel <= 0.040_45 {
-                channel / 12.92
-            } else {
-                ((channel + 0.055) / 1.055).powf(2.4)
-            }
-        };
         0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
     }
 
-    /// `top` laid over an opaque `under`.
+    /// `top` laid over an opaque `under` in linear light, as the renderer blends it.
     fn over(top: Color, under: Color) -> Color {
-        let mix = |a: f32, b: f32| a * top.a + b * (1.0 - top.a);
+        let share = top.a.clamp(0.0, 1.0);
+        let mix = |a: f32, b: f32| encoded(linear(a) * share + linear(b) * (1.0 - share));
         Color {
             r: mix(top.r, under.r),
             g: mix(top.g, under.g),
@@ -484,6 +498,12 @@ mod tests {
         let glass = tint(0x808080, 0.5);
         assert_eq!(faded(glass, 0.5).a, 0.25);
         assert_eq!(faded(glass, 1.0), glass);
+    }
+
+    #[test]
+    fn blending_over_an_opaque_surface_mixes_in_linear_light() {
+        let half = over(faded(hex(0xFFFFFF), 0.5), hex(0x000000));
+        assert!((luminance(half) - 0.5).abs() < 1e-5, "{half:?}");
     }
 
     #[test]
