@@ -2011,40 +2011,56 @@ fn raising_a_resonators_decay_after_the_tail_began_lets_it_ring_on() {
 }
 
 #[test]
-fn a_loop_that_runs_away_is_held_by_nothing_and_gives_the_most_a_level_holds() {
+fn a_loop_that_runs_away_gives_the_most_a_level_holds_until_it_gives_what_is_not_a_number() {
     // Nothing bounds a cable that feeds back but what is patched into the loop. A loop
-    // that gains with nothing in it grows past any level, and its voice gives the most
-    // a frame holds from there on, as long as its note sounds.
+    // that gains with nothing in it grows past any level, and its voice gives the most a
+    // frame holds from there on, until what it gives is not a number: the voice then
+    // stops, and gives nothing more.
     let bank = SampleBank::default();
     let full_vel = VoiceStart {
         velocity: Struck::new(1.0),
         ..start(60, None)
     };
-    for (gain_db, pan) in [(0.0, 0.0), (12.0, -1.0)] {
-        let zone = runaway_zone(gain_db, pan);
-        assert!(zone.graph().compiled().has_feedback());
-        for sr in [8_000.0_f64, 44_100.0, 48_000.0, 96_000.0] {
-            let mut voice = sounding(sr, &spec(&zone, 120.0), full_vel);
-            // What goes round the loop is four times as loud each frame, so in four
-            // thousand it has gone past the most any level the voice works in holds.
-            let mut most_from = None;
-            assert_no_heap_operations(|| {
-                for frame in 0..4_096 {
-                    let f = voice.next_frame(of(&bank));
-                    let loudest = f[0].abs().max(f[1].abs());
-                    match most_from {
-                        None if loudest == f32::MAX => most_from = Some(frame),
-                        None => {}
-                        Some(from) => assert_eq!(loudest, f32::MAX, "sr={sr}: {frame}, {from}"),
+    // The frame each run first gives the most a level holds, and the frame it stops on.
+    let run = |zone: &Zone, sr: f64| {
+        let mut voice = sounding(sr, &spec(zone, 120.0), full_vel);
+        let (mut most_from, mut stopped) = (None, None);
+        assert_no_heap_operations(|| {
+            for frame in 0..4_096 {
+                let f = voice.next_frame(of(&bank));
+                let loudest = f[0].abs().max(f[1].abs());
+                match (most_from, stopped) {
+                    (None, _) if loudest == f32::MAX => most_from = Some(frame),
+                    (None, _) => assert!(voice.is_active(), "sr={sr}: {frame}"),
+                    (Some(_), None) if !voice.is_active() => {
+                        assert_eq!(f, [0.0; 2], "sr={sr}: {frame}");
+                        stopped = Some(frame);
+                    }
+                    (Some(from), None) => assert_eq!(loudest, f32::MAX, "sr={sr}: {frame}, {from}"),
+                    (Some(_), Some(_)) => {
+                        assert_eq!(f, [0.0; 2], "sr={sr}: {frame}");
+                        assert!(!voice.is_active(), "sr={sr}: {frame}");
                     }
                 }
-            });
-            assert!(most_from.is_some(), "sr={sr}");
-            assert!(
-                voice.is_active(),
-                "sr={sr}: the voice stopped under its note"
-            );
-        }
+            }
+        });
+        (most_from, stopped)
+    };
+    for sr in [8_000.0_f64, 44_100.0, 48_000.0, 96_000.0] {
+        // What goes round the loop is four times as loud each frame, so in four thousand
+        // it has gone past the most any level holds, and past the most a number holds.
+        let middle = runaway_zone(0.0, 0.0);
+        assert!(middle.graph().compiled().has_feedback());
+        // Panned to the middle, a level with no end goes out on both sides, for as long
+        // as the note sounds.
+        let (most_from, stopped) = run(&middle, sr);
+        assert!(most_from.is_some(), "sr={sr}");
+        assert_eq!(stopped, None, "sr={sr}");
+        // Panned all the way to one side, the other side is a level with no end taken
+        // none of, which is not a number, and the voice stops there.
+        let (most_from, stopped) = run(&runaway_zone(12.0, -1.0), sr);
+        assert!(most_from.is_some(), "sr={sr}");
+        assert!(stopped > most_from, "sr={sr}: {most_from:?} {stopped:?}");
     }
 }
 

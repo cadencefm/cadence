@@ -69,11 +69,15 @@ impl Given {
         match param {
             InstrumentParam::Rack { param } => {
                 self.common.set_position(param, position);
-                self.held.common[param.to_index()] |= hold;
+                if let Some(held) = self.held.common.get_mut(param.to_index()) {
+                    *held |= hold;
+                }
             }
             InstrumentParam::Zone { zone: of, param } if of == zone => {
                 self.playing.set_position(param, position);
-                self.held.playing[param.to_index()] |= hold;
+                if let Some(held) = self.held.playing.get_mut(param.to_index()) {
+                    *held |= hold;
+                }
             }
             InstrumentParam::Zone { .. }
             | InstrumentParam::Module { .. }
@@ -86,11 +90,13 @@ impl Given {
     /// longer there is not followed.
     pub(super) fn follow(&mut self, common: Common, playing: Option<Playing>) {
         let held = self.held;
-        self.common
-            .follow(common, |param| held.common[param.to_index()]);
+        self.common.follow(common, |param| {
+            held.common.get(param.to_index()) == Some(&true)
+        });
         if let Some(playing) = playing {
-            self.playing
-                .follow(playing, |param| held.playing[param.to_index()]);
+            self.playing.follow(playing, |param| {
+                held.playing.get(param.to_index()) == Some(&true)
+            });
         }
     }
 

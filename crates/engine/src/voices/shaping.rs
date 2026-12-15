@@ -148,10 +148,12 @@ impl Shaping {
         let frames = raw.len().min(out.len());
         let mut last = None;
         let mut give = |i: usize, output: [f32; 2]| {
-            out[i][0] += output[0];
-            out[i][1] += output[1];
-            if let Some(scope) = scope.as_deref_mut() {
-                scope[i] += stereo_mid(output);
+            if let Some(into) = out.get_mut(i) {
+                into[0] += output[0];
+                into[1] += output[1];
+            }
+            if let Some(shown) = scope.as_deref_mut().and_then(|scope| scope.get_mut(i)) {
+                *shown += stereo_mid(output);
             }
             last = Some(output);
         };

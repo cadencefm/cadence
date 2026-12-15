@@ -36,9 +36,12 @@ impl KeysDown {
 
     /// Lets a key up.
     pub(super) fn lift(&mut self, key: MidiNote) {
-        let down = &self.keys[..self.len];
-        if let Some(index) = down.iter().position(|&(held, _)| held == key) {
-            self.keys.copy_within(index + 1..self.len, index);
+        let mut down = self.keys.iter().take(self.len);
+        if let Some(index) = down.position(|&(held, _)| held == key) {
+            // Each key down after it moves one place towards the first.
+            if let Some(after) = self.keys.get_mut(index..self.len) {
+                after.rotate_left(after.len().min(1));
+            }
             self.len -= 1;
         }
     }
@@ -57,7 +60,7 @@ impl KeysDown {
         &self,
         wanted: impl Fn(MidiNote, Struck) -> bool,
     ) -> Option<(MidiNote, Struck)> {
-        let down = self.keys[..self.len].iter().rev();
+        let down = self.keys.iter().take(self.len).rev();
         down.copied().find(|&(key, struck)| wanted(key, struck))
     }
 }

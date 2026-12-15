@@ -15,7 +15,7 @@ pub use struck::Struck;
 use cadence_dsp::env::HoldDecayEnv;
 use cadence_dsp::fade::{Weight, CHOKE_MS, FAST_RELEASE_MS};
 use cadence_dsp::finite::{
-    flush_denormal, sanitize_clamp, sanitize_level_frame, sanitize_sample, sanitize_unit,
+    flush_tiny, sanitize_clamp, sanitize_level_frame, sanitize_sample, sanitize_unit,
 };
 use cadence_dsp::gain::{mix_stereo, stereo_mid};
 use cadence_dsp::osc::fm_depth_from_amount;
@@ -915,8 +915,10 @@ impl ModularVoice {
                 };
                 mix_stereo(wet, dry, passed_by)
             };
-            let [left, right] = sanitize_level_frame(out);
-            let flushed = [flush_denormal(left), flush_denormal(right)];
+            // What a module gives is held nowhere in the voice but where the voice gives
+            // it out: a loop that runs away gives the most a level holds until what it
+            // gives is not a number, and then the voice stops.
+            let flushed = out.map(flush_tiny);
             self.slots[s] = flushed;
             if WATCHED {
                 if let Some(peak_slot) = mod_peaks.get_mut(s) {

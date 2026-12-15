@@ -87,9 +87,89 @@ pub fn flush_denormal<F: Float>(x: F) -> F {
     }
 }
 
+/// The value, or zero if it is smaller in size than [`Float::DENORMAL_FLOOR`], as
+/// [`flush_denormal`] takes it; a value with no end, or not a number, passes as it is,
+/// for whatever takes it next to judge.
+///
+/// For a level a recursive path keeps from one frame to the next where what has no end
+/// is held, and what is not a number is acted on, further along.
+#[inline]
+pub fn flush_tiny<F: Float>(x: F) -> F {
+    if x.abs() < F::DENORMAL_FLOOR {
+        F::ZERO
+    } else {
+        x
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Finite values of every kind, by their bits: every exponent, subnormals and both
+    /// zeros among them.
+    fn finite_f32() -> impl Iterator<Item = f32> {
+        (0..=u32::MAX)
+            .step_by(65_537)
+            .chain([
+                0x8000_0000,
+                1,
+                0x8000_0001,
+                0x007f_ffff,
+                0x7f7f_ffff,
+                0xff7f_ffff,
+            ])
+            .map(f32::from_bits)
+            .filter(|x| x.is_finite())
+    }
+
+    fn finite_f64() -> impl Iterator<Item = f64> {
+        let mut bits = 0x9e37_79b9_7f4a_7c15_u64;
+        (0..200_000)
+            .map(move |_| {
+                bits = bits.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                bits
+            })
+            .chain([
+                1 << 63,
+                1,
+                (1 << 63) | 1,
+                0x000f_ffff_ffff_ffff,
+                0x7fef_ffff_ffff_ffff,
+            ])
+            .map(f64::from_bits)
+            .filter(|x| x.is_finite())
+    }
+
+    #[test]
+    fn a_level_held_is_every_finite_value_as_it_was_to_the_bit() {
+        let mut subnormal = 0;
+        for x in finite_f32() {
+            subnormal += usize::from(x.is_subnormal());
+            assert_eq!(sanitize_level(x).to_bits(), x.to_bits(), "{x:e}");
+            let frame = sanitize_level_frame([x, -x]).map(f32::to_bits);
+            assert_eq!(frame, [x.to_bits(), (-x).to_bits()], "{x:e}");
+        }
+        for x in finite_f64() {
+            subnormal += usize::from(x.is_subnormal());
+            assert_eq!(sanitize_level(x).to_bits(), x.to_bits(), "{x:e}");
+        }
+        assert!(subnormal > 100, "{subnormal} subnormals");
+        assert_eq!(sanitize_level(-0.0_f32).to_bits(), (-0.0_f32).to_bits());
+    }
+
+    #[test]
+    fn a_tiny_value_is_flushed_and_one_with_no_end_or_not_a_number_passes() {
+        assert_eq!(flush_tiny(1e-25_f32), 0.0);
+        assert_eq!(flush_tiny(-1e-40_f32), 0.0);
+        assert_eq!(flush_tiny(1e-30_f64), 0.0);
+        assert_eq!(flush_tiny(1e-20_f32), 1e-20);
+        assert_eq!(flush_tiny(-0.5_f64), -0.5);
+        assert_eq!(flush_tiny(f32::MAX), f32::MAX);
+        assert_eq!(flush_tiny(f64::INFINITY), f64::INFINITY);
+        assert_eq!(flush_tiny(f32::NEG_INFINITY), f32::NEG_INFINITY);
+        assert!(flush_tiny(f64::NAN).is_nan());
+    }
 
     #[test]
     fn a_level_with_no_end_is_the_largest_there_is_and_one_that_is_not_a_number_is_silence() {
