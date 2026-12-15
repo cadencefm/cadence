@@ -13,9 +13,15 @@ cadence-formats.workspace = true
 cadence-model.workspace = true
 cadence-sound.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 cadence-testkit.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
 
 [lints]
 workspace = true

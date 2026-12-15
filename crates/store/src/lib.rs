@@ -1,9 +1,10 @@
 //! The filesystem: the one place below the program itself where a file is opened.
 //!
-//! A read stops at the cap of what it reads. A write replaces a file wholly or not at
-//! all, and never writes what the read of its kind of file would refuse. Whatever is
-//! kept is read and written through `cadence-formats` and `cadence-audio-codec`; this
-//! crate knows where things are and those know what they are.
+//! A read stops at the cap of what it reads, and reads only a file. A write replaces a
+//! file wholly or not at all, and never writes more than the read of its kind of file
+//! takes; that length is all it asks of what it writes. Whatever is kept is read and
+//! written through `cadence-formats` and `cadence-audio-codec`; this crate knows where
+//! things are and those know what they are.
 //!
 //! Each storage interface is defined beside the value it stores and implemented here,
 //! so a session is handed a store without learning that it is a disk.

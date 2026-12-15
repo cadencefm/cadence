@@ -7,79 +7,194 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// How many links are followed from a name before it is taken to lead round in a
-/// circle.
+/// How many links a write follows one by one from the name it is given. A name that
+/// leads through more is resolved by the system instead, which follows only as many as
+/// it allows (32 on macOS, 40 on Linux) and only to something that is there, so a
+/// chain longer than this to nothing yet, or longer than the system follows, is
+/// refused as the system answers.
 const MOST_LINKS: usize = 32;
 
-/// How many names a write tries for its new file, each taken only where nothing has it.
+/// How many names a write tries for its new file. When something has every one of
+/// them, the write is refused as the last was, with `AlreadyExists`, and nothing is
+/// written.
 const NAMES: usize = 64;
+
+/// The most a read takes from a file at a time.
+const CHUNK: usize = 64 * 1024;
+
+/// The bits of a Unix mode that give a file's group anything: reading, writing and
+/// running it, and running it as the group.
+#[cfg(unix)]
+const GROUP: u32 = 0o2070;
 
 /// The count the store's own new files are numbered by in this process.
 static NUMBERED: AtomicU64 = AtomicU64::new(0);
 
+/// Why a name could not be asked about or opened. What the system refuses to open as
+/// it would a file is not one: a folder opened to be written, and on Unix a pipe with
+/// nothing at its other end opened to be written, a device with nothing behind it, or
+/// a socket (`ENXIO` on Linux, `EOPNOTSUPP` on macOS).
 fn failed<W>(error: &io::Error) -> StoreError<W> {
+    #[cfg(unix)]
+    if matches!(error.raw_os_error(), Some(libc::ENXIO | libc::EOPNOTSUPP)) {
+        return StoreError::NotAFile;
+    }
     match error.kind() {
         io::ErrorKind::NotFound => StoreError::Missing,
+        io::ErrorKind::IsADirectory => StoreError::NotAFile,
         kind => StoreError::Io(kind),
     }
 }
 
 /// Everything kept at `path`, which is a file of no more than `cap` bytes.
 ///
-/// Only a file is opened. A folder, a pipe or a device is refused as it is found,
-/// since opening one may wait without end on whatever is at its other side.
+/// Only a file is read. What is kept there is asked about by its name first, and a
+/// folder, a pipe, a socket or a device is refused as [`StoreError::NotAFile`] without
+/// being opened. What is then opened is asked again, and refused the same way when
+/// something that is not a file was put there in between. On Unix the opening never
+/// waits, as it would on a pipe with nothing at its other end. On Windows, asking what
+/// is kept at a name opens it.
 pub(crate) fn read<W>(path: &Path, cap: u64) -> Result<Vec<u8>, StoreError<W>> {
+    look(path)?;
+    let mut reading = OpenOptions::new();
+    reading.read(true);
+    let (file, found) = open_file(path, &mut reading)?;
+    bounded(file, found.len(), cap)
+}
+
+/// Whether what is kept at `path`, through every link, is a file, asked of its name
+/// without opening it.
+fn look<W>(path: &Path) -> Result<(), StoreError<W>> {
     let found = fs::metadata(path).map_err(|error| failed(&error))?;
-    if !found.is_file() {
-        return Err(StoreError::Io(io::ErrorKind::InvalidInput));
+    if found.is_file() {
+        Ok(())
+    } else {
+        Err(StoreError::NotAFile)
     }
-    let file = File::open(path).map_err(|error| failed(&error))?;
-    let stated = file.metadata().map_err(|error| failed(&error))?.len();
+}
+
+/// The file at `path`, opened as `options` say, and what the opened file says it is.
+/// What was opened and is not a file is refused.
+///
+/// On Unix nothing is waited on as it is opened, and no terminal becomes the program's
+/// own; the opened file keeps the first, which Linux and macOS do not heed in reading
+/// or writing a file.
+fn open_file<W>(path: &Path, options: &mut OpenOptions) -> Result<(File, Metadata), StoreError<W>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let file = options.open(path).map_err(|error| failed(&error))?;
+    let found = file.metadata().map_err(|error| failed(&error))?;
+    if !found.is_file() {
+        return Err(StoreError::NotAFile);
+    }
+    Ok((file, found))
+}
+
+/// Everything `source` gives, when that is no more than `cap` bytes; `stated` is how
+/// many it says it holds.
+///
+/// What states more than `cap` is refused before anything is taken from it. What gives
+/// more than it stated is read whole while it stays within `cap`, and refused once it
+/// passes it, so a read is never cut short. No more than `cap` and one byte is taken
+/// or held: the buffer is as long as `stated` to begin with, and grows by doubling no
+/// further than that.
+fn bounded<W>(source: impl Read, stated: u64, cap: u64) -> Result<Vec<u8>, StoreError<W>> {
     if stated > cap {
         return Err(StoreError::TooLarge);
     }
-    // A file can grow after it says how long it is, so the read is capped too.
-    let mut bytes = Vec::with_capacity(usize::try_from(stated).unwrap_or(0));
-    let within = file.take(cap.saturating_add(1));
-    let read = { within }.read_to_end(&mut bytes);
-    read.map_err(|error| StoreError::Io(error.kind()))?;
-    if bytes.len() as u64 > cap {
+    let room = cap.saturating_add(1);
+    let most = usize::try_from(room).unwrap_or(usize::MAX);
+    let unheld = |_| StoreError::Io(io::ErrorKind::OutOfMemory);
+    let mut bytes = Vec::new();
+    let first = usize::try_from(stated).map_or(most, |stated| stated.min(most));
+    bytes.try_reserve_exact(first).map_err(unheld)?;
+    let mut source = source.take(room);
+    let mut chunk = [0; CHUNK];
+    loop {
+        let given = match source.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(given) => given,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(StoreError::Io(error.kind())),
+        };
+        let given = chunk.get(..given);
+        let given = given.ok_or(StoreError::Io(io::ErrorKind::InvalidData))?;
+        let wanted = bytes.len().saturating_add(given.len());
+        if wanted > bytes.capacity() {
+            let grown = bytes.capacity().saturating_mul(2).min(most).max(wanted);
+            bytes
+                .try_reserve_exact(grown - bytes.len())
+                .map_err(unheld)?;
+        }
+        bytes.extend_from_slice(given);
+    }
+    if u64::try_from(bytes.len()).map_or(true, |read| read > cap) {
         return Err(StoreError::TooLarge);
     }
     Ok(bytes)
 }
 
 /// Puts `bytes` at `path` in the place of anything kept there, wholly or not at all,
-/// when a read capped at `cap` would read them back.
+/// when they are no more than a read capped at `cap` takes.
 ///
 /// They are written to a new file of the store's own in the target's folder, which
 /// takes the target's name only once all of them are on the disk.
 ///
-/// - What a read capped at `cap` would refuse is refused as too large, before anything
-///   is written.
+/// - More bytes than `cap` are refused as too large, before anything is written. Only
+///   their length is asked; what they hold is the caller's.
 /// - A link at `path` is followed wherever it leads, whether or not anything is kept
-///   there yet: what it names is written, and the link stays a link.
+///   there yet: what it names is written, in the folder that holds it, and the link
+///   stays a link.
+/// - What is kept at the target and is not a file is refused as
+///   [`StoreError::NotAFile`] and left as it is, without being opened.
 /// - A file this user may not write is refused as read-only, as the system answers
 ///   when asked to open it for writing.
-/// - The new file is never readable by more than the file it becomes: in the place of a
-///   file it is private until it has that file's permissions, and as a new file it has
-///   the permissions a new file has.
+/// - A file is never readable by more after a save than before it. The new file is
+///   private until it has what may be done with the file it takes the place of. On
+///   Unix it takes that file's group and then its mode, and where the group cannot be
+///   given, as when this user is not in it, the new file keeps the group it was made
+///   with and that group is given nothing. As a new file, it has the permissions a new
+///   file has.
 /// - The new file has a name of the store's own, taken only where nothing has it, so
 ///   nothing else beside the target is opened, changed or removed. A write that fails
-///   removes its own new file and nothing else. Two writes of one target each leave it
-///   whole, and the one that finishes later is what is kept.
+///   removes its own new file and nothing else, and leaves the target as it was. Two
+///   writes of one target each leave it whole, and the one that finishes later is what
+///   is kept.
 ///
 /// What this gives up:
 ///
-/// - A write stopped part way, as when the process is killed, leaves its own hidden
-///   file behind.
-/// - What takes the target's place is a new file: the target's other hard links keep
-///   what was there, and its owner and extended attributes are not carried over.
-/// - Where files have no Unix permissions, the new file has what its folder gives a new
-///   file until it takes the target's.
-/// - Where a folder cannot be opened, as on Windows, the folder is not synced, and the
-///   new name is on the disk when the system puts it there.
+/// - A write stopped part way, as when the process is killed, leaves its own new file
+///   behind.
+/// - What takes the target's place is a new file, owned by whoever saves it. The
+///   target's other hard links keep what was there. Only its permissions are carried:
+///   on Unix its mode, the setuid, setgid and sticky bits with it, and its group as
+///   above; on Windows its attributes (read-only, hidden, system, archive) as one word.
+///   Nothing else is: not its owner; on macOS not its access control list, its file
+///   flags (hidden, locked and the rest), its extended attributes or its creation
+///   date; on Linux not its extended attributes, so neither its access control list
+///   nor its security label; on Windows not its security descriptor. The new file has
+///   what its folder gives a new file of each of those.
+/// - Where files have no Unix permissions, the new file has what its folder gives a
+///   new file until it takes the target's attributes.
+/// - Once the new file has the target's name, the folder is synced so that the name is
+///   on the disk. A folder that cannot be opened, as on Windows, is not synced, and a
+///   sync that fails is not reported: the save stands and is whole, and may not outlast
+///   a loss of power.
 pub(crate) fn replace<W>(path: &Path, bytes: &[u8], cap: u64) -> Result<(), StoreError<W>> {
+    replace_by(path, bytes, cap, write)
+}
+
+/// [`replace`], with `write` the step that fills the new file and gives it what may be
+/// done with the file it takes the place of.
+fn replace_by<W>(
+    path: &Path,
+    bytes: &[u8],
+    cap: u64,
+    write: impl FnOnce(&mut File, &[u8], Option<&Metadata>) -> io::Result<()>,
+) -> Result<(), StoreError<W>> {
     let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     if length > cap {
         return Err(StoreError::TooLarge);
@@ -97,32 +212,33 @@ pub(crate) fn replace<W>(path: &Path, bytes: &[u8], cap: u64) -> Result<(), Stor
         let _ = fs::remove_file(&own);
         return Err(stopped(error));
     }
-    // The name is on the disk once its folder is. A folder that cannot be opened for
-    // that leaves the file replaced all the same.
     if let Ok(folder) = File::open(folder) {
         let _ = folder.sync_all();
     }
     Ok(())
 }
 
-/// What is kept at a target, when anything is. A file this user may not write is
-/// refused, as the system answers when asked to open it for writing; anything that is
-/// not a file is not asked, since opening it may wait on it as a pipe does, and the
-/// rename says whether it can be replaced.
+/// What is kept at a target, when anything is: a file this user may write.
 fn kept_at<W>(target: &Path) -> Result<Option<Metadata>, StoreError<W>> {
-    let kept = match fs::metadata(target) {
-        Ok(kept) => kept,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(StoreError::Io(error.kind())),
-    };
-    if kept.is_file() {
-        match OpenOptions::new().write(true).open(target) {
-            Ok(_) => {}
-            Err(error) if refuses_writing(error.kind()) => return Err(StoreError::ReadOnly),
-            Err(error) => return Err(StoreError::Io(error.kind())),
-        }
+    match look(target) {
+        Ok(()) => probed(target),
+        Err(StoreError::Missing) => Ok(None),
+        Err(refused) => Err(refused),
     }
-    Ok(Some(kept))
+}
+
+/// What the file at a target is, as the system answers when asked to open it for
+/// writing. A file this user may not write is refused as read-only, what is not a file
+/// is refused as one, and a target gone by the time it is opened is not there.
+fn probed<W>(target: &Path) -> Result<Option<Metadata>, StoreError<W>> {
+    let mut writing = OpenOptions::new();
+    writing.write(true);
+    match open_file(target, &mut writing) {
+        Ok((_, kept)) => Ok(Some(kept)),
+        Err(StoreError::Missing) => Ok(None),
+        Err(StoreError::Io(kind)) if refuses_writing(kind) => Err(StoreError::ReadOnly),
+        Err(refused) => Err(refused),
+    }
 }
 
 /// Whether the system says a file may not be written.
@@ -134,7 +250,7 @@ fn refuses_writing(kind: io::ErrorKind) -> bool {
 }
 
 /// The file a name leads to through every link, whether or not anything is kept there
-/// yet.
+/// yet. A link's own name is followed from the folder the link is in.
 fn led_to(path: &Path) -> io::Result<PathBuf> {
     let mut at = path.to_path_buf();
     for _ in 0..MOST_LINKS {
@@ -148,12 +264,13 @@ fn led_to(path: &Path) -> io::Result<PathBuf> {
             Err(error) => return Err(error),
         }
     }
-    // Links that lead round in a circle: the system says so in its own way.
     fs::canonicalize(path)
 }
 
-/// The folder a name is in: the current one for a name with no folder.
-pub(crate) fn folder_of(path: &Path) -> &Path {
+/// The folder a name is in: the current one for a name with no folder. A root is in no
+/// folder and is given the current one too; nothing the store writes is a root, since
+/// a root is a folder.
+fn folder_of(path: &Path) -> &Path {
     match path.parent() {
         Some(folder) if !folder.as_os_str().is_empty() => folder,
         _ => Path::new("."),
@@ -165,16 +282,17 @@ fn numbers() -> impl Iterator<Item = u64> {
     std::iter::repeat_with(|| NUMBERED.fetch_add(1, Ordering::Relaxed))
 }
 
-/// The name of the store's own new file numbered `number`: hidden, short, and the same
-/// whatever the file is to become.
-pub(crate) fn own_name(number: u64) -> String {
+/// The name of the store's own new file numbered `number`: the same whatever the file
+/// is to become, naming the process that made it, and beginning with a dot, so that a
+/// Unix file browser does not show it.
+fn own_name(number: u64) -> String {
     format!(".cadence-{:x}-{number:x}.tmp", process::id())
 }
 
-/// A new file of the store's own in `folder`, under the first name of `numbers` that
-/// nothing has, and private when `private`. A name that something has is passed over,
-/// and what has it is not opened.
-pub(crate) fn create_own(
+/// A new file of the store's own in `folder`, under the first of [`NAMES`] names from
+/// `numbers` that nothing has, and private when `private`. A name that something has
+/// is passed over, and what has it is not opened.
+fn create_own(
     folder: &Path,
     private: bool,
     numbers: impl IntoIterator<Item = u64>,
@@ -199,13 +317,41 @@ pub(crate) fn create_own(
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
-/// Writes all of `bytes`, gives the file what may be done with the file it is to take
-/// the place of, and only then puts both on the disk, so that what takes the target's
-/// name is whole in what it holds and in who may read it.
+/// Fills the new file with `bytes`, gives it what may be done with the file it is to
+/// take the place of, as far as [`replace`] carries it, and only then puts both on the
+/// disk, so that what takes the target's name holds all of `bytes` and has the
+/// permissions it is given.
 fn write(file: &mut File, bytes: &[u8], kept: Option<&Metadata>) -> io::Result<()> {
-    file.write_all(bytes)?;
+    fill(file, bytes)?;
     if let Some(kept) = kept {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            give(file, kept.mode(), kept.gid())?;
+        }
+        #[cfg(not(unix))]
         file.set_permissions(kept.permissions())?;
     }
     file.sync_all()
 }
+
+/// Writes all of `bytes`, however few the disk takes at a time. A disk that stops
+/// taking them fails the write.
+fn fill(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+    out.write_all(bytes)
+}
+
+/// Gives a file `group`, and then `mode`. Where the group cannot be given, the file
+/// keeps the group it has and that group is given nothing.
+#[cfg(unix)]
+fn give(file: &File, mode: u32, group: u32) -> io::Result<()> {
+    use std::os::unix::fs::{fchown, PermissionsExt};
+    let mode = match fchown(file, None, Some(group)) {
+        Ok(()) => mode,
+        Err(_) => mode & !GROUP,
+    };
+    file.set_permissions(fs::Permissions::from_mode(mode & 0o7777))
+}
+
+#[cfg(test)]
+mod tests;

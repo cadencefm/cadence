@@ -248,6 +248,7 @@ dependencies = [
  "cadence-model",
  "cadence-sound",
  "cadence-testkit",
+ "libc",
  "tempfile",
 ]
 

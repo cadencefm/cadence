@@ -23,6 +23,9 @@ use std::sync::Arc;
 pub enum StoreError<W = Fault> {
     /// Nothing is kept there.
     Missing,
+    /// What is kept there is not a file but a folder, a pipe, a socket or a device, so it
+    /// was neither read nor written.
+    NotAFile,
     /// The place could not be read or written.
     Io(io::ErrorKind),
     /// What is kept there is marked to be read and not written, so it was left as it

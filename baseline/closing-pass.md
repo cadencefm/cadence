@@ -201,7 +201,17 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 
 - `cadence-store::Disk::named`, `cadence-model::groove_bank::GrooveBankRef`, `cadence-sound::instrument::SamplerModule::path`: A song names its groove bank by a path that must be relative and a sampler names its file by any text at all, so `Disk` reads a sample named from the root as itself and has no such case for a bank. Better: One type for a file a song names, with one rule for where it is looked for; settle it with the content being rewritten, when what the examples name is seen whole.
 
-- `crates/store/src/file.rs` (`replace`): Where files have no Unix permissions, as on Windows, the new file is not made private before it takes its target's permissions, and its folder is not synced after the rename, because a folder cannot be opened there. Better: Each platform's own way to make a new file private and a rename durable.
+- `crates/store/src/file.rs` (`replace`, `write`): A save carries a file's mode and group only, and on Windows its attribute word; its access control list, file flags, extended attributes, creation date and owner are whatever a new file in its folder has. Better: The platform's own carry of a file's metadata onto the one that replaces it (`fcopyfile` with its security and attribute flags on macOS, the extended attributes on Linux, `ReplaceFileW` on Windows).
+
+- `crates/store/src/file.rs` (`replace_by`): A sync of the folder that fails is not reported, so a save whose new name may not outlast a loss of power is told it succeeded. Better: A failed sync told apart from a folder that cannot be synced at all, and reported.
+
+- `crates/store/src/file.rs` (`led_to`): Links are followed by hand up to `MOST_LINKS`, and past that by `fs::canonicalize`, which has a limit of its own (32 on macOS, 40 on Linux) and needs everything the chain leads to to be there: two resolutions with two limits. Better: One resolution, the system's for the folder and the store's for the last name only, or every step taken from a folder held open.
+
+- `crates/store/src/file.rs` (`probed`): A save asks whether a file may be written by opening it for writing, which fetches a file kept in a cloud folder that is not on the disk, and on Linux breaks another program's lease on it and is refused while it does. Better: Asking without opening (`faccessat` with `AT_EACCESS` on Unix, the file's and the folder's attributes on Windows), or letting the write and the rename answer.
+
+- `crates/store/src/file.rs` (`replace`), for the owner: A file this user may write, in a folder this user may not write, is refused as `Io(PermissionDenied)`, since the new file cannot be made beside it; writing the file in place would succeed, but not wholly or not at all. Better: The owner's decision between refusing it and writing it in place.
+
+- `crates/store/src/file.rs` on Windows: The new file takes the target's whole attribute word (hidden, system and archive with read-only), is not private before it does, and its folder is not synced, because a folder cannot be opened there; the rename fails while another program holds the target open; and none of the store has been run there. Better: Each platform's own way to make a new file private and a replace durable (`ReplaceFileW`), with the store's tests run on Windows.
 
 ## `cadence-formats`
 
