@@ -14,6 +14,7 @@
         clippy::unreachable
     )
 )]
+pub mod mixing;
 pub mod modular_voice;
 pub mod scheduler;
 pub mod voices;

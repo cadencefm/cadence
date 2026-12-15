@@ -36,7 +36,7 @@ impl Block {
     }
 
     /// Empties the block.
-    pub(super) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.sounding = 0;
         self.scoped = 0;
         self.previewing = false;
@@ -47,7 +47,7 @@ impl Block {
     /// has. A voice that is `cued` is heard on the preview instead and still shown on
     /// the rack's scope. A rack past the last the block holds is heard on the
     /// preview and shown nowhere.
-    pub(super) fn rack(
+    pub(crate) fn rack(
         &mut self,
         slot: Slot,
         cued: bool,
@@ -86,7 +86,7 @@ impl Block {
     }
 
     /// Where a voice that is not in the song adds its sound.
-    pub(super) fn preview(&mut self, frames: usize) -> &mut [[f32; 2]] {
+    pub(crate) fn preview(&mut self, frames: usize) -> &mut [[f32; 2]] {
         let frames = frames.min(AUDIO_SUB_BLOCK_FRAMES);
         self.frames = self.frames.max(frames);
         if !self.previewing {

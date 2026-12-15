@@ -84,6 +84,13 @@ pub const fn mix_seed(seed: u32, salt: u32) -> u32 {
     seed.wrapping_add(salt.wrapping_mul(GOLDEN_RATIO_32))
 }
 
+/// A seed from a 64-bit number, such as an identity, with both halves of the number
+/// in it. A number that fits 32 bits is its own seed.
+#[inline]
+pub const fn fold_seed(number: u64) -> u32 {
+    (number ^ (number >> 32)) as u32
+}
+
 /// Fast, deterministic, zero-allocation 32-bit xorshift PRNG for audio noise
 /// and modulation (sample-and-hold LFOs, free-running phase randomization).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,6 +330,14 @@ mod tests {
                 assert_ne!(seeds[i], seeds[j]);
             }
         }
+    }
+
+    #[test]
+    fn a_folded_seed_is_a_small_number_itself_and_tells_numbers_apart_by_either_half() {
+        assert_eq!(fold_seed(7), 7);
+        assert_eq!(fold_seed(u64::from(u32::MAX)), u32::MAX);
+        assert_ne!(fold_seed(7), fold_seed(7 | 1 << 32));
+        assert_ne!(fold_seed(1 << 32), fold_seed(2 << 32));
     }
 
     #[test]

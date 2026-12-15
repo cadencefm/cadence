@@ -1,0 +1,221 @@
+//! One effect of a strip's chain: the kernel that makes its sound, and its settings
+//! as lanes and modulation move them.
+
+use super::value::{Driven, Reading};
+use cadence_dsp::biquad::Eq;
+use cadence_dsp::chorus::Chorus;
+use cadence_dsp::delay::Delay;
+use cadence_dsp::dynamics::{Compressor, Limiter};
+use cadence_dsp::effect::StereoEffect;
+use cadence_dsp::env::CompiledFilterPattern;
+use cadence_dsp::filter::RhythmicFilter;
+use cadence_dsp::reverb::Reverb;
+use cadence_dsp::saturate::Drive;
+use cadence_dsp::tempo::Bpm;
+use cadence_id::EffectId;
+use cadence_playback::sound::Sound;
+use cadence_sound::mixer::{EffectDevice, EffectKind, EffectParam, MixerParam};
+
+/// The running state of one effect, of the kind its settings are.
+enum Kernel {
+    Delay(Box<Delay>),
+    Reverb(Box<Reverb>),
+    Eq(Box<Eq>),
+    Chorus(Box<Chorus>),
+    Drive(Box<Drive>),
+    Filter(Box<RhythmicFilter>),
+    Compressor(Box<Compressor>),
+    Limiter(Box<Limiter>),
+}
+
+/// The same call on whichever kernel this is.
+macro_rules! each_kernel {
+    ($kernel:expr, $fx:ident => $body:expr) => {
+        match $kernel {
+            Kernel::Delay($fx) => $body,
+            Kernel::Reverb($fx) => $body,
+            Kernel::Eq($fx) => $body,
+            Kernel::Chorus($fx) => $body,
+            Kernel::Drive($fx) => $body,
+            Kernel::Filter($fx) => $body,
+            Kernel::Compressor($fx) => $body,
+            Kernel::Limiter($fx) => $body,
+        }
+    };
+}
+
+impl Kernel {
+    /// A silent kernel for settings of this kind.
+    fn new(kind: &EffectKind, sample_rate: f64) -> Self {
+        match kind {
+            EffectKind::Delay(_) => Self::Delay(Box::new(Delay::new(sample_rate))),
+            EffectKind::Reverb(_) => Self::Reverb(Box::new(Reverb::new(sample_rate))),
+            EffectKind::Eq(_) => Self::Eq(Box::new(Eq::new(sample_rate))),
+            EffectKind::Chorus(_) => Self::Chorus(Box::new(Chorus::new(sample_rate))),
+            EffectKind::Drive(_) => Self::Drive(Box::new(Drive::new(sample_rate))),
+            EffectKind::Filter(_) => Self::Filter(Box::new(RhythmicFilter::new(sample_rate))),
+            EffectKind::Compressor(_) => Self::Compressor(Box::new(Compressor::new(sample_rate))),
+            EffectKind::Limiter(_) => Self::Limiter(Box::new(Limiter::new(sample_rate))),
+        }
+    }
+
+    /// Gives the kernel its settings. Settings of another kind than the kernel was
+    /// made for are not taken, which the one who holds both sees to.
+    fn set(&mut self, kind: &EffectKind, clock: &Clock) {
+        match (self, kind) {
+            (Self::Delay(fx), EffectKind::Delay(patch)) => fx.set_parameters(*patch, clock.bpm),
+            (Self::Reverb(fx), EffectKind::Reverb(patch)) => fx.set_parameters(*patch),
+            (Self::Eq(fx), EffectKind::Eq(patch)) => fx.set_parameters(*patch),
+            (Self::Chorus(fx), EffectKind::Chorus(patch)) => fx.set_parameters(*patch),
+            (Self::Drive(fx), EffectKind::Drive(patch)) => fx.set_parameters(*patch),
+            (Self::Filter(fx), EffectKind::Filter(filter)) => {
+                fx.set_parameters_with_clock(filter.patch, clock.pattern, clock.position, clock.bpm)
+            }
+            (Self::Compressor(fx), EffectKind::Compressor(patch)) => fx.set_parameters(*patch),
+            (Self::Limiter(fx), EffectKind::Limiter(patch)) => fx.set_parameters(*patch),
+            _ => {}
+        }
+    }
+
+    fn process(&mut self, sound: &mut [[f32; 2]], bypassed: bool) {
+        each_kernel!(self, fx => fx.process_block(sound, bypassed));
+    }
+
+    fn pass_silence(&mut self, frames: usize, bypassed: bool) {
+        each_kernel!(self, fx => fx.advance_silent_frames(frames, bypassed));
+    }
+
+    fn is_quiet(&self, bypassed: bool) -> bool {
+        each_kernel!(self, fx => fx.is_quiet(bypassed))
+    }
+
+    fn latency(&self) -> usize {
+        each_kernel!(self, fx => StereoEffect::latency_frames(fx.as_ref()))
+    }
+}
+
+/// What an effect that follows time is set against.
+struct Clock {
+    bpm: Bpm,
+    /// Where the transport is, in steps.
+    position: f64,
+    /// The pattern a filter's envelope plays.
+    pattern: CompiledFilterPattern,
+}
+
+/// The moment a block is mixed at.
+#[derive(Clone, Copy)]
+pub(super) struct Moment<'a> {
+    pub reading: Reading<'a>,
+    /// Where the transport is, in steps.
+    pub position: f64,
+    pub bpm: Bpm,
+}
+
+/// One parameter of an effect that a lane or a link can move.
+struct Moved {
+    param: EffectParam,
+    driven: Driven,
+}
+
+/// One effect in a chain.
+pub(super) struct Insert {
+    id: EffectId,
+    /// Its settings as written.
+    rest: EffectKind,
+    bypassed: bool,
+    kernel: Kernel,
+    /// Its parameters that a lane moves or a link reaches.
+    moved: Box<[Moved]>,
+    /// The tempo its kernel was last set at, once it has been set.
+    set_at: Option<Bpm>,
+}
+
+impl Insert {
+    /// The effect `device` of `sound`, silent, at `sample_rate`. `linked` says which
+    /// of its parameters a modulation link of its strip reaches.
+    pub fn new(
+        sound: &Sound,
+        device: &EffectDevice,
+        sample_rate: f64,
+        linked: impl Fn(EffectParam) -> bool,
+    ) -> Self {
+        let rest = *device.kind();
+        let id = device.id();
+        let driven = |param: EffectParam| {
+            let value = rest.param(param)?;
+            let driven = Driven::new(sound, MixerParam::Effect { device: id, param }, value);
+            (driven.is_driven() || linked(param)).then_some(Moved { param, driven })
+        };
+        Self {
+            id,
+            rest,
+            bypassed: device.bypassed(),
+            kernel: Kernel::new(&rest, sample_rate),
+            moved: rest.params().iter().copied().filter_map(driven).collect(),
+            set_at: None,
+        }
+    }
+
+    pub const fn id(&self) -> EffectId {
+        self.id
+    }
+
+    /// How many frames late its sound comes out.
+    pub fn latency(&self) -> usize {
+        self.kernel.latency()
+    }
+
+    /// Whether it keeps time with the transport, and so is set again for every block.
+    fn keeps_time(&self) -> bool {
+        matches!(self.rest, EffectKind::Filter(_))
+    }
+
+    /// Gives the kernel its settings for this moment, when they can have changed
+    /// since it last had them. `pushed` says how far modulation pushes a parameter
+    /// along its dial.
+    pub fn settle(&mut self, moment: &Moment<'_>, pushed: impl Fn(EffectParam) -> f32) {
+        let moves = !self.moved.is_empty() || self.keeps_time();
+        if !moves && self.set_at == Some(moment.bpm) {
+            return;
+        }
+        let mut kind = self.rest;
+        for moved in &self.moved {
+            let spec = moved.param.spec();
+            let pushed = pushed(moved.param);
+            if let Some(position) = moved.driven.position(&moment.reading, pushed, &spec) {
+                kind.set_position(moved.param, position);
+            }
+        }
+        let sound = moment.reading.sound;
+        let pattern = match &kind {
+            EffectKind::Filter(filter) => {
+                let follows = filter.env_node_id.and_then(|_| sound.trigger(self.id));
+                follows.unwrap_or_else(|| sound.groove(filter.env_pattern))
+            }
+            _ => CompiledFilterPattern::neutral(),
+        };
+        let clock = Clock {
+            bpm: moment.bpm,
+            position: moment.position,
+            pattern,
+        };
+        self.kernel.set(&kind, &clock);
+        self.set_at = Some(moment.bpm);
+    }
+
+    /// Runs `sound` through it.
+    pub fn process(&mut self, sound: &mut [[f32; 2]]) {
+        self.kernel.process(sound, self.bypassed);
+    }
+
+    /// Lets `frames` frames pass with nothing going through it.
+    pub fn pass_silence(&mut self, frames: usize) {
+        self.kernel.pass_silence(frames, self.bypassed);
+    }
+
+    /// Whether silence in gives silence out.
+    pub fn is_quiet(&self) -> bool {
+        self.kernel.is_quiet(self.bypassed)
+    }
+}
