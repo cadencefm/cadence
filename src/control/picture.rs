@@ -79,4 +79,29 @@ mod tests {
         };
         assert_eq!(screenshot(&short, POINTS), Err(Fault::Unencoded));
     }
+
+    #[test]
+    fn a_picture_larger_than_the_reply_cap_is_refused() {
+        let (width, height) = (3000u32, 3000u32);
+        let mut rgba = vec![0u8; (width * height * 4) as usize];
+        let mut state: u32 = 0x1234_5678;
+        for chunk in rgba.as_chunks_mut::<4>().0 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            *chunk = state.to_le_bytes();
+        }
+        let huge = Image {
+            width,
+            height,
+            rgba,
+        };
+        assert!(matches!(
+            screenshot(&huge, POINTS),
+            Err(Fault::ScreenshotTooLarge {
+                bytes,
+                limit: MAX_SCREENSHOT_BYTES,
+            }) if bytes > MAX_SCREENSHOT_BYTES
+        ));
+    }
 }

@@ -65,10 +65,15 @@ pub fn requests(asked: &CtlRequest) -> Vec<Request> {
                 [to_x, to_y] => (*to_x, *to_y),
                 _ => (*x, *y),
             };
+            let (x0, y0) = (f64::from(*x), f64::from(*y));
+            let (x1, y1) = (f64::from(to_x), f64::from(to_y));
             let mut gesture = vec![pointer(Phase::Press, *x, *y, held)];
             for step in 1..=*steps {
-                let along = f32::from(step) / f32::from(*steps);
-                let at = (x + (to_x - x) * along, y + (to_y - y) * along);
+                let along = f64::from(step) / f64::from(*steps);
+                let at = (
+                    (x0 + (x1 - x0) * along) as f32,
+                    (y0 + (y1 - y0) * along) as f32,
+                );
                 gesture.push(pointer(Phase::Move, at.0, at.1, held));
             }
             gesture.push(pointer(Phase::Release, to_x, to_y, held));
@@ -198,6 +203,21 @@ mod tests {
             (Phase::Release, 40.0, -20.0),
         ];
         assert_eq!(sent, expected);
+    }
+
+    #[test]
+    fn a_drag_between_extreme_finite_points_stays_finite() {
+        let sent: Vec<_> = asked(&["drag", "-3e38", "0", "--to", "3e38", "0", "--steps", "4"])
+            .iter()
+            .filter_map(at)
+            .collect();
+        assert_eq!(sent.len(), 6);
+        for &(phase, x, y) in &sent {
+            assert!(x.is_finite() && y.is_finite(), "{phase:?}: ({x}, {y})");
+        }
+        assert_eq!(sent[0], (Phase::Press, -3e38, 0.0));
+        assert_eq!(sent[2], (Phase::Move, 0.0, 0.0));
+        assert_eq!(sent[5], (Phase::Release, 3e38, 0.0));
     }
 
     #[test]

@@ -70,8 +70,9 @@ impl Listening {
 }
 
 impl Drop for Listening {
-    /// Stops taking clients and removes the socket. The acceptor is woken by a
-    /// connection of the editor's own.
+    /// Stops taking clients, removes the socket, and clears the signal guard while
+    /// the folder lock is still held. The acceptor is woken by a connection of the
+    /// editor's own.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(acceptor) = self.acceptor.take() {
@@ -80,6 +81,7 @@ impl Drop for Listening {
             }
         }
         let _ = fs::remove_file(&self.held.socket);
+        super::signal::forget(&self.held.socket);
     }
 }
 

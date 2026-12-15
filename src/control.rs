@@ -29,6 +29,7 @@ use peer::{Hub, Inbox, Peer};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
@@ -54,7 +55,7 @@ pub struct Limits {
     /// The most lines one client may have sent that are not yet answered and written.
     /// A client that sends more is not read from until it has fewer: what holds a
     /// client that floods. Enough for a script to send a burst ahead of its replies.
-    pub in_flight: usize,
+    pub in_flight: NonZeroUsize,
     /// How long a reply may take to be taken by a client before the client is
     /// dropped: what keeps a client that does not read its replies from holding
     /// what was answered. It is also how long a closing editor waits for its
@@ -62,11 +63,16 @@ pub struct Limits {
     pub write_timeout: Duration,
 }
 
+const DEFAULT_IN_FLIGHT: NonZeroUsize = match NonZeroUsize::new(16) {
+    Some(limit) => limit,
+    None => panic!("in_flight is positive"),
+};
+
 impl Limits {
     /// Eight clients, sixteen lines in flight each, ten seconds to take a reply.
     pub const DEFAULT: Self = Self {
         clients: 8,
-        in_flight: 16,
+        in_flight: DEFAULT_IN_FLIGHT,
         write_timeout: Duration::from_secs(10),
     };
 }
@@ -79,7 +85,7 @@ pub enum Unopened {
         folder: PathBuf,
         error: io::ErrorKind,
     },
-    /// The folder is not a folder of the user's own that only the user may write in.
+    /// The folder is not a folder of the user's own that only the user may access.
     Unsafe { folder: PathBuf },
     /// The socket's path is longer than a socket's address holds.
     TooLong { socket: PathBuf, limit: usize },
@@ -106,7 +112,7 @@ impl fmt::Display for Unopened {
             }
             Self::Unsafe { folder } => write!(
                 f,
-                "the session folder {} is not yours alone: it must be owned by you and writable by nobody else",
+                "the session folder {} is not yours alone: it must be owned by you and accessible by nobody else",
                 folder.display()
             ),
             Self::TooLong { socket, limit } => write!(
@@ -194,7 +200,7 @@ impl Connection {
     ) -> Result<Self, Unopened> {
         // No client can have more requests waiting than it has lines in flight, so
         // sending a request on never waits for room.
-        let room = (limits.clients + 1) * limits.in_flight;
+        let room = (limits.clients + 1) * limits.in_flight.get();
         let (sender, requests) = mpsc::sync_channel(room);
         let wake = Arc::new(Mutex::new(None));
         let inbox = Inbox {
@@ -320,11 +326,7 @@ impl Drop for Connection {
     /// replies it was given, for as long as [`Limits::write_timeout`], and hangs up.
     fn drop(&mut self) {
         #[cfg(unix)]
-        if let Some(listening) = self.socket.take() {
-            let socket = listening.socket().to_owned();
-            drop(listening);
-            signal::forget(&socket);
-        }
+        drop(self.socket.take());
         let clients: Vec<Peer> = self.peers.clients().drain().map(|(_, peer)| peer).collect();
         for peer in &clients {
             peer.outbox.stop();

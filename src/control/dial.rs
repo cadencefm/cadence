@@ -25,6 +25,8 @@ pub struct Dialed {
 /// Why an editor could not be asked.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Undialed {
+    /// The socket's path is longer than a socket's address holds.
+    TooLong { socket: PathBuf, limit: usize },
     /// No editor is listening for the session.
     NoEditor { socket: PathBuf },
     /// The connection failed.
@@ -40,6 +42,11 @@ pub enum Undialed {
 impl fmt::Display for Undialed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::TooLong { socket, limit } => write!(
+                f,
+                "the socket {} is longer than the {limit} bytes a socket's address holds: name a shorter --session-dir",
+                socket.display()
+            ),
             Self::NoEditor { socket } => write!(
                 f,
                 "no editor is listening on {}: start one with --ctl, or name its --session-dir",
@@ -64,6 +71,10 @@ impl Dialed {
     /// Connects to the editor of the session in `folder` and reads its greeting.
     pub fn dial(folder: &Path) -> Result<Self, Undialed> {
         let socket = socket::address(folder);
+        if socket.as_os_str().len() > super::folder::MAX_SOCKET_PATH {
+            let limit = super::folder::MAX_SOCKET_PATH;
+            return Err(Undialed::TooLong { socket, limit });
+        }
         let output = UnixStream::connect(&socket).map_err(|error| match error.kind() {
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
                 Undialed::NoEditor { socket }
@@ -90,9 +101,27 @@ impl Dialed {
         self.next += 1;
         let mut line = request::encode(Some(&id), asked);
         line.push('\n');
-        let failed = |error: io::Error| Undialed::Io(error.kind());
-        self.output.write_all(line.as_bytes()).map_err(failed)?;
-        self.output.flush().map_err(failed)?;
+        let sent = self
+            .output
+            .write_all(line.as_bytes())
+            .and_then(|()| self.output.flush());
+        if let Err(error) = sent {
+            if matches!(
+                error.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+            ) {
+                if let Ok(heard) = self.line() {
+                    if let Ok(Answer {
+                        reply: reply @ Reply::Fault(_),
+                        ..
+                    }) = reply::decode(&heard)
+                    {
+                        return Ok(reply);
+                    }
+                }
+            }
+            return Err(Undialed::Io(error.kind()));
+        }
         let heard = self.line()?;
         let Answer {
             id: answered,

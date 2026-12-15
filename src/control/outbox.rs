@@ -6,6 +6,7 @@ use crate::driver::Reply;
 use cadence_wire::fault::Fault;
 use cadence_wire::Id;
 use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -15,7 +16,7 @@ pub struct Outbox {
     /// Signalled whenever the queue changes.
     changed: Condvar,
     /// The most lines a client may have unanswered or answered and unwritten.
-    in_flight: usize,
+    in_flight: NonZeroUsize,
 }
 
 struct Queue {
@@ -43,7 +44,7 @@ struct Slot {
 const PICTURES_IN_FLIGHT: usize = 1;
 
 impl Outbox {
-    pub fn new(in_flight: usize) -> Self {
+    pub fn new(in_flight: NonZeroUsize) -> Self {
         Self {
             queue: Mutex::new(Queue {
                 slots: VecDeque::new(),
@@ -93,7 +94,7 @@ impl Outbox {
             if queue.dropped || queue.stopped {
                 return false;
             }
-            let full = queue.slots.len() >= self.in_flight;
+            let full = queue.slots.len() >= self.in_flight.get();
             let drawing = slot.picture && queue.pictures >= PICTURES_IN_FLIGHT;
             if !full && !drawing {
                 break;
@@ -219,9 +220,13 @@ mod tests {
         })
     }
 
+    fn limit(count: usize) -> NonZeroUsize {
+        NonZeroUsize::new(count).expect("positive in_flight")
+    }
+
     #[test]
     fn replies_are_taken_in_the_order_the_lines_came_whoever_answered_first() {
-        let outbox = Outbox::new(4);
+        let outbox = Outbox::new(limit(4));
         assert!(outbox.expect(Some(Id::Number(1)), false));
         assert!(outbox.refuse(Some(Id::Number(2)), Fault::NotAnObject));
         assert!(outbox.expect(Some(Id::Number(3)), false));
@@ -239,7 +244,7 @@ mod tests {
 
     #[test]
     fn a_client_waits_for_room_once_its_lines_in_flight_reach_the_bound() {
-        let outbox = Arc::new(Outbox::new(2));
+        let outbox = Arc::new(Outbox::new(limit(2)));
         assert!(outbox.expect(None, true));
         assert!(outbox.expect(None, false));
         let sender = Arc::clone(&outbox);
@@ -253,7 +258,7 @@ mod tests {
 
     #[test]
     fn a_second_screenshot_waits_for_the_first_to_be_written() {
-        let outbox = Arc::new(Outbox::new(16));
+        let outbox = Arc::new(Outbox::new(limit(16)));
         assert!(outbox.expect(None, true));
         let sender = Arc::clone(&outbox);
         let second = thread::spawn(move || sender.expect(None, true));
@@ -266,7 +271,7 @@ mod tests {
 
     #[test]
     fn once_the_loop_stops_what_was_answered_is_written_and_the_rest_is_not() {
-        let outbox = Outbox::new(4);
+        let outbox = Outbox::new(limit(4));
         assert!(outbox.expect(None, false));
         assert!(outbox.expect(None, false));
         outbox.answer(fault(Fault::Undrawn));

@@ -12,10 +12,15 @@ use cadence_wire::fault::Fault;
 use cadence_wire::reply::{self, Answer};
 use cadence_wire::{request, Id, Reply, Request};
 use cadence_workspace::Flow;
-use std::io::{self, Cursor, Write};
+use std::io::{self, Cursor, Read, Write};
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+
+fn in_flight(count: usize) -> NonZeroUsize {
+    NonZeroUsize::new(count).expect("positive in_flight")
+}
 
 const SCREEN: Viewport = Viewport {
     width: 1440.0,
@@ -152,12 +157,89 @@ fn stdio_serves_requests_wakes_on_request_flushes_replies_and_closes_on_eof() {
     assert_eq!(after.status.as_deref(), Some("Nothing to undo"));
 }
 
+/// Yields one request line immediately, then signals `arrived` on the next `read`
+/// call (after the reader thread has already delivered the first request to the inbox)
+/// and blocks until `release` is set.
+struct PreArrivedRead {
+    first: Option<Vec<u8>>,
+    state: Arc<(Mutex<(bool, bool)>, Condvar)>,
+}
+
+impl Read for PreArrivedRead {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(bytes) = self.first.take() {
+            let take = bytes.len().min(buf.len());
+            buf[..take].copy_from_slice(&bytes[..take]);
+            return Ok(take);
+        }
+        let (lock, condvar) = &*self.state;
+        let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.0 = true;
+        condvar.notify_all();
+        while !guard.1 {
+            guard = condvar
+                .wait(guard)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        Ok(0)
+    }
+}
+
+#[test]
+fn on_request_wakes_immediately_when_a_request_arrived_before_registration() {
+    let state = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let line = format!(
+        "{}\n",
+        request::encode(Some(&Id::Number(1)), &Request::State)
+    );
+    let stdio = Stdio {
+        input: Box::new(PreArrivedRead {
+            first: Some(line.into_bytes()),
+            state: Arc::clone(&state),
+        }),
+        output: Box::new(SharedBuffer::default()),
+    };
+    let mut connection = Connection::open(Limits::DEFAULT, None, Some(stdio)).expect("open stdio");
+
+    // Wait until the reader thread has sent the first request into the inbox and
+    // returned to read the next line.
+    let (lock, condvar) = &*state;
+    let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    while !guard.0 {
+        guard = condvar
+            .wait(guard)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+    drop(guard);
+
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let woken = Arc::clone(&wakes);
+    connection.on_request(Box::new(move || {
+        woken.fetch_add(1, Ordering::SeqCst);
+    }));
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        1,
+        "pre-arrived request must wake immediately on registration"
+    );
+
+    // Release the reader and verify the pre-arrived request is still delivered intact.
+    {
+        let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.1 = true;
+        condvar.notify_all();
+    }
+    let pending = connection.requests();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].1, Request::State);
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
     use cadence::cli::{Asked, Cli};
     use cadence::control::ctl::{self, Outcome};
-    use cadence::control::dial::Dialed;
+    use cadence::control::dial::{Dialed, Undialed};
     use cadence::control::mcp;
     use cadence_store::Disk;
     use cadence_view::hit::{ScoreHit, Target};
@@ -174,6 +256,12 @@ mod unix {
     use std::path::Path;
     use std::thread;
     use std::time::Instant;
+
+    fn session_dir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+        dir
+    }
 
     fn start_socket(
         folder: &Path,
@@ -229,7 +317,7 @@ mod unix {
 
     #[test]
     fn a_client_presses_a_key_bound_to_a_command_and_reads_the_state_that_shows_it() {
-        let folder = tempfile::tempdir().expect("tempdir");
+        let folder = session_dir();
         let (socket, handle) = start_socket(folder.path(), Limits::DEFAULT, None);
 
         // Socket must be owner-only (0600).
@@ -322,10 +410,10 @@ mod unix {
 
     #[test]
     fn a_client_that_never_reads_is_dropped_without_stalling_another_client() {
-        let folder = tempfile::tempdir().expect("tempdir");
+        let folder = session_dir();
         let limits = Limits {
             clients: 2,
-            in_flight: 4,
+            in_flight: in_flight(4),
             write_timeout: Duration::from_millis(150),
         };
         let (socket, handle) = start_socket(folder.path(), limits, None);
@@ -375,7 +463,7 @@ mod unix {
 
     #[test]
     fn two_clients_interleaved_each_get_their_own_replies_in_order() {
-        let folder = tempfile::tempdir().expect("tempdir");
+        let folder = session_dir();
         let (socket, handle) = start_socket(folder.path(), Limits::DEFAULT, None);
 
         let worker = |socket: std::path::PathBuf, prefix: &'static str| {
@@ -450,10 +538,10 @@ mod unix {
 
     #[test]
     fn a_client_past_the_cap_is_greeted_refused_as_full_and_hung_up_on() {
-        let folder = tempfile::tempdir().expect("tempdir");
+        let folder = session_dir();
         let limits = Limits {
             clients: 2,
-            in_flight: 4,
+            in_flight: in_flight(4),
             write_timeout: Duration::from_secs(2),
         };
         let (socket, handle) = start_socket(folder.path(), limits, None);
@@ -499,7 +587,7 @@ mod unix {
     #[test]
     fn screenshots_carry_png_pixels_or_typed_faults_and_ctl_keeps_them_whole() {
         // 1. Undrawn when nothing draws, and ctl leaves existing output file intact.
-        let folder = tempfile::tempdir().expect("tempdir");
+        let folder = session_dir();
         let (_, handle) = start_socket(folder.path(), Limits::DEFAULT, None);
         let disk = Disk::default();
         let shot_path = folder.path().join("shot.png");
@@ -521,7 +609,7 @@ mod unix {
         quit_and_join(folder.path(), handle);
 
         // 2. Typed Unpainted variants and real RGBA image through MockDraw + ctl.
-        let folder2 = tempfile::tempdir().expect("tempdir");
+        let folder2 = session_dir();
         let pixels = vec![
             255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 128,
         ];
@@ -582,7 +670,7 @@ mod unix {
 
     #[test]
     fn mcp_drives_the_editor_over_the_session_socket_in_current_and_earlier_revisions() {
-        let folder = tempfile::tempdir().expect("tempdir");
+        let folder = session_dir();
         let image = Image {
             width: 2,
             height: 1,
@@ -626,7 +714,7 @@ mod unix {
         assert!(lines[3].contains("iVBORw0KGgo")); // Base64 PNG header
 
         // 2. Earlier revision (2025-11-25): initialize -> notifications/initialized -> ping -> tools/call.
-        let legacy_script = concat!(
+        let earlier_script = concat!(
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
             "\n",
             r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
@@ -639,11 +727,11 @@ mod unix {
         let mut session2 = mcp::Session::new(folder.path().to_owned());
         let mut out2 = Vec::new();
         mcp::serve(
-            &mut Cursor::new(legacy_script.as_bytes()),
+            &mut Cursor::new(earlier_script.as_bytes()),
             &mut out2,
             &mut session2,
         )
-        .expect("serve legacy mcp");
+        .expect("serve earlier mcp");
         let text2 = String::from_utf8(out2).expect("utf8");
         let lines2: Vec<&str> = text2.lines().collect();
         assert_eq!(lines2.len(), 3, "notification produces no reply");
@@ -657,7 +745,7 @@ mod unix {
 
     #[test]
     fn socket_is_removed_when_unwinding_from_a_panic() {
-        let folder = tempfile::tempdir().expect("tempdir");
+        let folder = session_dir();
         let socket = std::panic::catch_unwind(|| {
             let connection =
                 Connection::open(Limits::DEFAULT, Some(folder.path()), None).expect("open");
@@ -668,5 +756,132 @@ mod unix {
         assert!(socket.is_err());
         let expected = folder.path().join("control.sock");
         assert!(!expected.exists(), "socket must be removed on unwind");
+    }
+
+    #[test]
+    fn dial_and_ctl_report_full_fault_and_too_long_socket_path() {
+        let folder = session_dir();
+        let limits = Limits {
+            clients: 1,
+            in_flight: in_flight(4),
+            write_timeout: Duration::from_secs(2),
+        };
+        let (_, handle) = start_socket(folder.path(), limits, None);
+
+        let held = Dialed::dial(folder.path()).expect("first client fills the cap");
+
+        // Dialed::ask must surface Fault::Full even after the server shuts down on hang-up.
+        let mut second = Dialed::dial(folder.path()).expect("dial gets greeting");
+        assert_eq!(
+            second.ask(&Request::State),
+            Ok(Reply::Fault(Fault::Full { clients: 1 }))
+        );
+
+        // ctl::ask_to must print the JSON fault and return Outcome::Refused (exit code 1).
+        let disk = Disk::default();
+        let ctl_state = parse_ctl(&["state"]);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = ctl::ask_to(&disk, folder.path(), &ctl_state, &mut out, &mut err);
+        assert_eq!(outcome, Outcome::Refused);
+        assert_eq!(outcome.code(), 1);
+        assert!(
+            err.is_empty(),
+            "unexpected stderr: {}",
+            String::from_utf8_lossy(&err)
+        );
+        assert_eq!(
+            reply::decode(out.trim_ascii()),
+            Ok(Answer {
+                id: None,
+                reply: Reply::Fault(Fault::Full { clients: 1 }),
+            })
+        );
+
+        // Overlong socket path is refused before connect with Undialed::TooLong.
+        let deep = folder.path().join("x".repeat(120));
+        assert!(matches!(Dialed::dial(&deep), Err(Undialed::TooLong { .. })));
+
+        drop(held);
+        quit_and_join(folder.path(), handle);
+    }
+
+    #[test]
+    fn a_reader_unwind_on_an_unimplemented_request_frees_the_client_slot() {
+        let folder = session_dir();
+        let limits = Limits {
+            clients: 1,
+            in_flight: in_flight(4),
+            write_timeout: Duration::from_secs(2),
+        };
+        let (socket, handle) = start_socket(folder.path(), limits, None);
+
+        // Trigger the todo!() in Request::Change on the reader thread, then close.
+        let mut stream = UnixStream::connect(&socket).expect("connect");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        let greeting = raw_line(&mut reader).expect("greeting");
+        assert_eq!(reply::greeted(&greeting), Ok(()));
+        stream
+            .write_all(b"{\"request\":\"change\",\"expecting\":1,\"change\":{}}\n")
+            .expect("write change");
+        stream.flush().expect("flush");
+        drop(reader);
+        drop(stream);
+
+        // The single client slot must recover cleanly so the next client succeeds.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut recovered = false;
+        while Instant::now() < deadline {
+            if let Ok(mut client) = Dialed::dial(folder.path()) {
+                if matches!(client.ask(&Request::State), Ok(Reply::State(_))) {
+                    recovered = true;
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(recovered, "client slot leaked after reader unwind");
+
+        quit_and_join(folder.path(), handle);
+    }
+
+    #[test]
+    fn stdio_does_not_count_toward_the_socket_client_cap() {
+        let folder = session_dir();
+        let release = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let stdio = Stdio {
+            input: Box::new(PreArrivedRead {
+                first: None,
+                state: Arc::clone(&release),
+            }),
+            output: Box::new(SharedBuffer::default()),
+        };
+        let limits = Limits {
+            clients: 1,
+            in_flight: in_flight(4),
+            write_timeout: Duration::from_secs(2),
+        };
+        let connection =
+            Connection::open(limits, Some(folder.path()), Some(stdio)).expect("open both");
+        let handle = thread::spawn(move || serve_control(editor(), None, connection));
+
+        // Even with --stdio active and clients == 1, one socket client is admitted.
+        let mut first = Dialed::dial(folder.path()).expect("dial first socket client");
+        assert!(matches!(first.ask(&Request::State), Ok(Reply::State(_))));
+
+        // A second concurrent socket client exceeds clients == 1 and gets Fault::Full.
+        let mut second = Dialed::dial(folder.path()).expect("dial second socket client");
+        assert_eq!(
+            second.ask(&Request::State),
+            Ok(Reply::Fault(Fault::Full { clients: 1 }))
+        );
+
+        {
+            let (lock, condvar) = &*release;
+            let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.1 = true;
+            condvar.notify_all();
+        }
+        drop(first);
+        quit_and_join(folder.path(), handle);
     }
 }

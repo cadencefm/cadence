@@ -11,6 +11,7 @@ use cadence_wire::fault::Fault;
 use cadence_wire::request::{self, Asked, Refused};
 use cadence_wire::{reply, Id, Request, MAX_REQUEST_LINE};
 use std::io::{self, BufReader, Read, Write};
+use std::num::NonZeroUsize;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -61,7 +62,7 @@ pub struct Peer {
 pub struct Hub {
     pub inbox: Inbox,
     pub peers: Arc<Peers>,
-    pub in_flight: usize,
+    pub in_flight: NonZeroUsize,
 }
 
 /// Serves a client reading from `input` and writing to `output`, the greeting first.
@@ -99,8 +100,42 @@ pub fn serve(
     })
 }
 
+/// Marks the reader side done even when unwinding (for example, on an unimplemented
+/// request variant), so the writer thread exits and frees the client's slot.
+struct ReaderGuard<'a>(&'a Outbox);
+
+impl Drop for ReaderGuard<'_> {
+    fn drop(&mut self) {
+        self.0.read();
+    }
+}
+
+/// Tears down a client's connection, marks its outbox written, and removes its slot
+/// even if writing unwinds.
+struct WriterGuard<'a> {
+    client: Client,
+    outbox: &'a Outbox,
+    hang_up: Option<HangUp>,
+    peers: &'a Peers,
+    failed: bool,
+}
+
+impl Drop for WriterGuard<'_> {
+    fn drop(&mut self) {
+        if self.failed {
+            self.outbox.drop_client();
+        }
+        if let Some(hang_up) = self.hang_up.take() {
+            hang_up();
+        }
+        self.outbox.written();
+        self.peers.remove(self.client);
+    }
+}
+
 /// Reads a client's lines until it ends them or is dropped.
 fn read(client: Client, input: impl Read, outbox: &Outbox, inbox: &Inbox) {
+    let _done = ReaderGuard(outbox);
     let mut input = BufReader::with_capacity(8 * 1024, input);
     loop {
         let kept = match lines::read(&mut input, MAX_REQUEST_LINE) {
@@ -122,7 +157,6 @@ fn read(client: Client, input: impl Read, outbox: &Outbox, inbox: &Inbox) {
             break;
         }
     }
-    outbox.read();
 }
 
 /// Writes the greeting, then each reply in order, until there is nothing more to
@@ -135,6 +169,13 @@ fn write(
     hang_up: Option<HangUp>,
     peers: &Peers,
 ) {
+    let mut guard = WriterGuard {
+        client,
+        outbox,
+        hang_up,
+        peers,
+        failed: true,
+    };
     let mut fine = say(&mut output, reply::greeting());
     while fine {
         let Some((id, reply)) = outbox.next() else {
@@ -142,14 +183,7 @@ fn write(
         };
         fine = say(&mut output, told(id.as_ref(), reply));
     }
-    if !fine {
-        outbox.drop_client();
-    }
-    if let Some(hang_up) = hang_up {
-        hang_up();
-    }
-    outbox.written();
-    peers.remove(client);
+    guard.failed = !fine;
 }
 
 fn say(output: &mut impl Write, mut line: String) -> bool {

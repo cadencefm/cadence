@@ -1,8 +1,8 @@
 //! The session's folder: where an editor's control socket is, kept from other users.
 //!
-//! The folder is made readable by its owner alone, and an editor refuses one that it
-//! does not own or that others may write in, since whoever can write there could put
-//! a socket of their own in the editor's place. One editor at a time holds the
+//! The folder is made accessible by its owner alone (`0700`), and an editor refuses
+//! one that it does not own or that others may read or write in, since whoever can
+//! access it could inspect or replace the socket. One editor at a time holds the
 //! folder, by a lock on a file in it; the socket of an editor that is gone is
 //! replaced, and a live one is never touched.
 
@@ -22,7 +22,7 @@ const LOCK: &str = "control.lock";
 
 /// The longest path a socket may have, in bytes: what the smallest address a Unix
 /// socket has room for holds, on macOS, less the zero that ends it.
-const MAX_SOCKET_PATH: usize = 103;
+pub(crate) const MAX_SOCKET_PATH: usize = 103;
 
 /// The folder a session is in when none is named: the user's runtime folder, where
 /// the system names one, else a folder of the user's own among temporary files.
@@ -71,7 +71,7 @@ pub fn hold(folder: &Path) -> Result<Held, Unopened> {
     let folder = fs::canonicalize(folder).map_err(at)?;
     let found = fs::symlink_metadata(&folder).map_err(at)?;
     let user = rustix::process::geteuid().as_raw();
-    if !found.is_dir() || found.uid() != user || found.mode() & 0o022 != 0 {
+    if !found.is_dir() || found.uid() != user || found.mode() & 0o077 != 0 {
         return Err(Unopened::Unsafe { folder });
     }
     let socket = socket(&folder);
@@ -169,13 +169,23 @@ mod tests {
         fs::create_dir(&open).ok();
         fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).ok();
         assert!(matches!(hold(&open), Err(Unopened::Unsafe { .. })));
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).ok();
+        assert!(matches!(hold(&open), Err(Unopened::Unsafe { .. })));
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o750)).ok();
+        assert!(matches!(hold(&open), Err(Unopened::Unsafe { .. })));
+    }
+
+    fn private_tempdir() -> tempfile::TempDir {
+        let Ok(temporary) = tempfile::tempdir() else {
+            panic!("a temporary folder");
+        };
+        fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).ok();
+        temporary
     }
 
     #[test]
     fn a_folder_is_held_by_one_editor_at_a_time() {
-        let Ok(temporary) = tempfile::tempdir() else {
-            panic!("a temporary folder");
-        };
+        let temporary = private_tempdir();
         let first = hold(temporary.path());
         assert!(first.is_ok());
         assert!(matches!(hold(temporary.path()), Err(Unopened::Busy { .. })));
@@ -185,9 +195,7 @@ mod tests {
 
     #[test]
     fn what_is_not_a_socket_in_the_sockets_place_is_left_alone() {
-        let Ok(temporary) = tempfile::tempdir() else {
-            panic!("a temporary folder");
-        };
+        let temporary = private_tempdir();
         let socket = socket(temporary.path());
         fs::write(&socket, b"mine").ok();
         assert!(matches!(
@@ -199,9 +207,7 @@ mod tests {
 
     #[test]
     fn a_socket_path_longer_than_an_address_holds_is_refused() {
-        let Ok(temporary) = tempfile::tempdir() else {
-            panic!("a temporary folder");
-        };
+        let temporary = private_tempdir();
         let deep = temporary.path().join("x".repeat(MAX_SOCKET_PATH));
         assert!(matches!(hold(&deep), Err(Unopened::TooLong { .. })));
     }
@@ -210,9 +216,7 @@ mod tests {
     fn a_stale_socket_is_cleared_and_a_live_one_is_refused_untouched() {
         use std::os::unix::net::UnixListener;
 
-        let Ok(temporary) = tempfile::tempdir() else {
-            panic!("a temporary folder");
-        };
+        let temporary = private_tempdir();
         let path = socket(temporary.path());
         let live = UnixListener::bind(&path).expect("bind live socket");
         assert!(matches!(hold(temporary.path()), Err(Unopened::Busy { .. })));
