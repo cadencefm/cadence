@@ -632,10 +632,11 @@ impl Unit for Angle {
     }
 }
 
-/// Octaves: `+2.00 oct`, and inside a dial `+2.0`. One that is off at zero is written
-/// `Off` where it is written as nought, `0.00`, and read from `off` or `none`. Inside a
-/// dial it says `Off` only then: an amount nought to a tenth that is not off is shown to
-/// the hundredth, `+0.04`.
+/// Octaves: `+2.00 oct`, and inside a dial to the tenth, `+2.0`. One that is off at zero
+/// is written `Off` where it is written as nought, `0.00`, and read from `off` or
+/// `none`. Inside a dial it is written `Off` only then, to the hundredth while it rounds
+/// to less than a tenth of an octave at a hundredth (`+0.05`, `-0.09`), and to the tenth
+/// from there (`+0.1`).
 #[derive(Debug)]
 pub struct Octaves {
     /// Whether zero is written `Off` and read from `off`.
@@ -665,12 +666,8 @@ impl Unit for Octaves {
         if self.is_off(value) {
             return "Off".into();
         }
-        let text = number(value, 1, true);
-        if self.off_at_zero && text == "0.0" {
-            number(value, 2, true)
-        } else {
-            text
-        }
+        let hundredths = self.off_at_zero && rounded(value, 2) < 0.1;
+        number(value, if hundredths { 2 } else { 1 }, true)
     }
 
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
@@ -785,8 +782,9 @@ fn steps_or_note_value(text: &str) -> Result<f32, Refusal> {
 
 /// The steps a note value lasts, from what is either side of its stroke: `3/16` is
 /// three, and a mark after it makes it a triplet or a dotted note. Each side is a
-/// whole number in digits alone. A note that is no part of a whole is unreadable, and
-/// one too long for a number to hold is no finite number, as a typed number is.
+/// whole number in digits alone. A note that is no part of a whole, with nought over
+/// the stroke or under it, is unreadable, and one too long for a number to hold is no
+/// finite number, as a typed number is.
 fn note_value(numerator: &str, denominator: &str) -> Result<f32, Refusal> {
     let marked = denominator
         .char_indices()
@@ -794,7 +792,7 @@ fn note_value(numerator: &str, denominator: &str) -> Result<f32, Refusal> {
         .and_then(|(at, ch)| Some((&denominator[..at], Mark::read(ch)?)));
     let (denominator, mark) = marked.unwrap_or((denominator, Mark::Plain));
     let (numerator, denominator) = (digits(numerator)?, digits(denominator)?);
-    if denominator == 0.0 {
+    if numerator == 0.0 || denominator == 0.0 {
         return Err(Refusal::Unreadable);
     }
     let steps = length(numerator, denominator, mark);
@@ -814,9 +812,11 @@ fn digits(side: &str) -> Result<f64, Refusal> {
     side.parse().map_err(|_| Refusal::Unreadable)
 }
 
-/// The steps `numerator/denominator` of a whole note lasts with `mark` after it. Whole
-/// numbers are multiplied and then divided once, so a length written in any of its
-/// forms reads as the same number.
+/// The steps `numerator/denominator` of a whole note lasts with `mark` after it, worked
+/// out in double precision and given as the number nearest what that comes to: a length
+/// whose parts are too long for a number to hold exactly is read as near as a number
+/// holds it, and a length written in any of its forms (`1/12`, `1/8t`) reads as the
+/// same number.
 fn length(numerator: f64, denominator: f64, mark: Mark) -> f32 {
     let (times, per) = mark.ratio();
     (numerator * STEPS_PER_WHOLE * times as f64 / (denominator * per as f64)) as f32
@@ -1381,7 +1381,7 @@ impl Unit for Listed {
     }
 
     fn hint(&self) -> &'static str {
-        "one of its listed values"
+        self.unit.hint()
     }
 
     fn keep(&self, value: f32) -> Kept<'static> {
@@ -1654,7 +1654,8 @@ mod tests {
         assert_eq!(Seconds.write_short(2.5, UNIT), "2.50s");
         assert_eq!(Seconds.write(2.25, UNIT), "2.25 s");
         assert_eq!(Seconds.write(0.05, UNIT), "0.05 s");
-        // A tenth of a millisecond short of a second, written as a second.
+        // A value that rounds to a second at a tenth of a millisecond is written as a
+        // second, and one that rounds below it in milliseconds.
         assert_eq!(Milliseconds.write(999.9, UNIT), "999.9 ms");
         assert_eq!(Milliseconds.write(999.949_95, UNIT), "1.000 s");
     }
@@ -1666,7 +1667,7 @@ mod tests {
         const SHORT: Form = |unit, value, span| unit.write_short(value, span);
         // Each unit with bands, and the values its bands part at in full and inside a
         // dial.
-        let bands: [(&dyn Unit, &[f32], &[f32]); 4] = [
+        let bands: [(&dyn Unit, &[f32], &[f32]); 6] = [
             (
                 &Hertz,
                 &[999.5, 99.95, 9.995, 0.9995, 0.099_95],
@@ -1679,6 +1680,12 @@ mod tests {
             ),
             (&Seconds, &[], &[99.95, 9.995]),
             (&Steps, &[9.995, 0.0995], &[9.95, 0.995]),
+            (
+                &Octaves::OR_OFF,
+                &[0.005, -0.005],
+                &[0.005, -0.005, 0.095, -0.095, 0.05, -0.05],
+            ),
+            (&Octaves::PLAIN, &[0.005, -0.005], &[0.05, -0.05]),
         ];
         let span = Span::new(0.0, 100_000.0);
         for (unit, full, short) in bands {
@@ -1801,13 +1808,18 @@ mod tests {
         assert_eq!(Octaves::OR_OFF.write(-0.006, span), "-0.01 oct");
         assert_eq!(Octaves::PLAIN.write(0.004, span), "0.00 oct");
         // A dial says Off only for an amount that is off, and shows any other amount
-        // finely enough not to read as nought.
+        // to the hundredth while it rounds to less than a tenth.
         for (value, dial) in [
             (0.004, "Off"),
             (0.04, "+0.04"),
             (-0.04, "-0.04"),
             (0.006, "+0.01"),
-            (0.05, "+0.1"),
+            (0.049_999_8, "+0.05"),
+            (0.05, "+0.05"),
+            (-0.05, "-0.05"),
+            (0.094_9, "+0.09"),
+            (0.095, "+0.1"),
+            (0.1, "+0.1"),
             (-0.1, "-0.1"),
         ] {
             assert_eq!(Octaves::OR_OFF.write_short(value, span), dial, "{value}");
@@ -1863,7 +1875,6 @@ mod tests {
         assert_eq!(Note.write_short(60.0, span), "C4");
     }
 
-    /// A delay's time: from a thirty-second note to two wholes, on a grid of sixty-fourths.
     #[test]
     fn a_list_ends_at_its_first_and_last_entry_however_far_it_is_stepped() {
         use crate::spec::Sequence;
@@ -1923,6 +1934,18 @@ mod tests {
     }
 
     #[test]
+    fn a_length_a_hair_from_a_note_is_written_as_the_length_it_is() {
+        for note in [0.75, 1.5, 2.0, 3.0, 4.0 / 3.0, 16.0_f32] {
+            let written = NoteValue.write(note, WIDE);
+            for beside in [note.next_down(), note.next_up()] {
+                let text = NoteValue.write(beside, WIDE);
+                assert_ne!(text, written, "{beside}");
+                assert_eq!(NoteValue.read(&text, WIDE), Ok(beside), "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn a_length_no_part_of_a_whole_reads_as_is_written_as_its_steps() {
         for (steps, text) in [
             (0.0, "0"),
@@ -1968,12 +1991,20 @@ mod tests {
             ("-1/16", -1.0),
             ("-1/8t", -4.0 / 3.0),
             ("-3", -3.0),
+            ("0", 0.0),
+            // A length whose parts are too long for a number to hold exactly is read as
+            // the number nearest it: 56635401 dotted thirtieths are 45308320.8 steps.
+            ("56635401/30.", 45_308_320.0),
         ] {
             assert_eq!(NoteValue.read(text, WIDE), Ok(steps), "{text}");
         }
         for (text, refusal) in [
             ("1/0", Refusal::Unreadable),
             ("0/0", Refusal::Unreadable),
+            ("0/8", Refusal::Unreadable),
+            ("0 / 1", Refusal::Unreadable),
+            ("0/8t", Refusal::Unreadable),
+            ("-0/8", Refusal::Unreadable),
             ("1/0t", Refusal::Unreadable),
             ("/16", Refusal::Unreadable),
             ("3/", Refusal::Unreadable),
