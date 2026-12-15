@@ -291,3 +291,10 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 ## `cadence-workspace`
 
 - `cadence-workspace::Workspace::frame` (overlays): Every overlay is shown as a glass sheet centred on the screen that dims the rest. Better: The overlay saying where it lies and whether it dims, when the first overlay that floats beside what it acts on (a radial, a popover) is built.
+
+## `cadence-gpu`
+
+- `cadence-gpu`, a hatch's lines (`HATCH_WIDTH` in `shaders/quad.wgsl`): A hatched quad's lines are a point wide by the renderer's own figure, a length the theme does not name. Better: The width carried on the quad's hatch from the theme's stroke tokens, beside its spacing.
+- `cadence-gpu`, a line's nearest segment (`NEIGHBOURS` in `shaders/stroke.wgsl`): A texel is painted by the segment nearest it among sixteen either way, so a line that comes back within its width of itself further along than that paints the texels it meets twice, which shows where it is translucent, and every texel a segment covers reads up to 33 segments, which is most of what a busy frame costs the device. Better: Each segment's window worked out on the processor from the segments whose reach meets its own, so a line paints each texel once however it turns and reads only the segments that can reach it.
+- `cadence-gpu`, text's coverage (`coverage` in `shaders/glyph.wgsl`): Two rays each filtering along one axis estimate a texel's share, so at the sizes text is read at a diagonal comes out up to a twentieth heavier and a pixel at a sharp corner up to a quarter off its share. Better: The exact share of the texel inside the outline, integrated from the band's curves, where small text needs it.
+- `cadence-gpu::outline::Outlines::glyph`: A character the face lacks is drawn as the face's missing glyph (a box), with no other face asked for it, so `♪` is a box in both families. Better: A fallback face for characters the family lacks, named once.
