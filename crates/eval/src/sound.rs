@@ -8,7 +8,7 @@
 
 use crate::driven::{Gain, Moment, Moved};
 use crate::stream::Hit;
-use crate::walk::Walk;
+use crate::walk::{Rate, Walk};
 use cadence_dsp::env::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use cadence_id::{NodeId, RackId};
 use cadence_model::address::{Address, Target};
@@ -324,8 +324,8 @@ impl<'a> Walk<'a> {
             Kind::Values(ValueUnit::Degrees) => None,
             Kind::Values(ValueUnit::Normalized) => {
                 let (num, den) = match self.rate(node, &seat.place, 0) {
-                    (num, den) if num == den * 2 => (2, 1),
-                    (num, den) if den == num * 2 => (1, 2),
+                    Some(Rate::DOUBLE) => (2, 1),
+                    Some(Rate::HALF) => (1, 2),
                     _ => (1, 1),
                 };
                 let resolution = (16 * num / den) as u8;
@@ -723,6 +723,24 @@ mod tests {
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
         assert_eq!(walk.pattern(n(5)), None);
+    }
+
+    #[test]
+    fn stretches_one_after_another_are_followed_as_what_they_come_to() {
+        // Sixteen stretches that each change nothing, sixteen steps over sixteen, and
+        // then one that doubles.
+        let gate = [(0, 1.0), (2, 0.0)];
+        let mut nodes = vec![(1, curve(ValueUnit::Normalized, ValueMode::Hold, 4, &gate))];
+        let same = Transform::TimeScale { num: 16, den: 16 };
+        nodes.extend((2..18).map(|id| (id, stage(same.clone(), id - 1, &[]))));
+        nodes.push((18, stage(Transform::TimeScale { num: 2, den: 1 }, 17, &[])));
+        // And as many that each pass sixteen steps in one, which no filter follows.
+        let fast = Transform::TimeScale { num: 16, den: 1 };
+        nodes.extend((19..31).map(|id| (id, stage(fast.clone(), id - 1, &[]))));
+        let project = band(nodes);
+        assert_eq!(followed(&project, 17).0, 16);
+        assert_eq!(followed(&project, 18).0, 32);
+        assert_eq!(followed(&project, 30).0, 16);
     }
 
     #[test]

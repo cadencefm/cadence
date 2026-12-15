@@ -164,7 +164,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-model::store` (`SongStore::open`): The groove bank's fingerprint is never compared with what the song names. Better: Compared, and a difference said.
 - `cadence-model::project`: Pins and stand-ins have no limit, and every edit walks all of them. Better: A limit, as everything else has.
 - `crates/model/src/project.rs:690-694`: Removing a lane widens a modulator that listened to it into one that hears any note, without saying so. Better: Let go as a driver is, and said.
-- `crates/model/src/timing.rs:72`: `Project::lands` panics on overflow. Better: Saturating.
 - `cadence-model`: Lifting a pin that is not there succeeds where unbinding or unlaunching what is not there is refused. Better: One answer.
 
 ## `cadence-store`
@@ -226,7 +225,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-eval::song`, `Walk::sounding`: Reads back from a stretch by the longest gate a note may have (64 steps) on every lane, to find what is still held. Better: Knowing the longest gate the song actually holds.
 - `cadence-eval::window::Run::windows`: Each later passage is compared with the window's first, mixer against mixer, unless both are readings of one song as it stands. Better: The session saying which of its changes touched the mixer.
 - `cadence-eval::window`, order within a step: The lanes of a step are read in their order, launched or not. The old compile read the launched lanes first. Better: Nothing.
-- `crates/eval/src/walk.rs:430` (`Walk::rate`): Stretch factors along a chain are multiplied without reducing, so sixteen nested doublings panic on overflow. Better: Reduce at each step.
 - `crates/eval/src/clock.rs:18`, `:32`, `:36`, `:136`, `crates/eval/src/notes.rs:233`, `:394`: A period is cast with `as`, so a polymeter past `i64::MAX`, or `u32::MAX` under a variation, plays the wrong notes. Better: The clock counts in the width the model allows, or the model caps a period at what the clock counts.
 - `crates/eval/src/walk.rs:391-409` (`Walk::mode`): Recurses into every input with no memo, so a chain of joins costs two to the depth on every reading. Better: Remembered per node, as `resolved` is.
 - `cadence-eval`: The notes in one step have no bound: 81 nodes of nested stacks make a million. Better: A limit the model states.

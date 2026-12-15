@@ -69,7 +69,7 @@ impl Project {
             Boundary::Cycle { node } => {
                 let period = self.nodes().resolve(node)?.period;
                 let previous = next.saturating_sub(1) / period * period;
-                (previous, next.div_ceil(period) * period)
+                (previous, next.div_ceil(period).saturating_mul(period))
             }
         };
         let tolerated = u64::from(self.song().timing.late_tolerance_steps);
@@ -144,6 +144,20 @@ mod tests {
         assert_eq!(project.lands(cycle, 10), Ok(10));
         assert_eq!(project.lands(cycle, 11), Ok(10));
         assert_eq!(project.lands(cycle, 12), Ok(15));
+
+        // A node seven steps long last comes round one step before the last a number
+        // holds. A change waiting there lands on it, and one waiting past it lands at
+        // the end, there being no next time.
+        let seven = id!(NodeId(2));
+        let steps = vec![true; 7];
+        let long = Node::new(seven, Some(name!("Seven")), Body::Rhythm { steps }).unwrap();
+        let project = project.edited([nodes::Edit::Add(long).into()]).unwrap();
+        let strict = tolerating(&project, 0);
+        let cycle = Boundary::Cycle { node: seven };
+        assert_eq!((u64::MAX - 1) % 7, 0);
+        assert_eq!(strict.lands(cycle, u64::MAX - 1), Ok(u64::MAX - 1));
+        assert_eq!(strict.lands(cycle, u64::MAX), Ok(u64::MAX));
+        assert_eq!(strict.lands(cycle, u64::MAX - 3), Ok(u64::MAX - 1));
 
         let gone = id!(NodeId(9));
         let missing = Boundary::Cycle { node: gone };

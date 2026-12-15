@@ -240,6 +240,38 @@ pub struct Walk<'a> {
     pub(crate) trail: Option<Trail<'a>>,
 }
 
+/// How many steps of what a node is made from pass in one of its own: so many over so
+/// many, in lowest terms, neither of them nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Rate {
+    num: u128,
+    den: u128,
+}
+
+impl Rate {
+    /// A step for a step.
+    pub(crate) const UNITY: Self = Self { num: 1, den: 1 };
+    /// Two steps in one.
+    pub(crate) const DOUBLE: Self = Self { num: 2, den: 1 };
+    /// A step in two.
+    pub(crate) const HALF: Self = Self { num: 1, den: 2 };
+
+    /// This rate stretched again, `by` steps over `over`. Nothing when either is
+    /// nothing, or when the two together are more than the numbers here hold.
+    fn then(self, by: u16, over: u16) -> Option<Self> {
+        let num = self.num.checked_mul(u128::from(by))?;
+        let den = self.den.checked_mul(u128::from(over))?;
+        let (mut shared, mut rest) = (num, den);
+        while rest != 0 {
+            (shared, rest) = (rest, shared % rest);
+        }
+        (num != 0 && den != 0).then(|| Self {
+            num: num / shared,
+            den: den / shared,
+        })
+    }
+}
+
 impl<'a> Walk<'a> {
     /// A reading of `parts` with nothing held by hand.
     pub fn new(parts: Parts<'a>, grooves: &'a GrooveBank) -> Self {
@@ -410,8 +442,8 @@ impl<'a> Walk<'a> {
 
     /// How many steps of what a node is made from pass in one of its own, in a place:
     /// the stretches along its main input, one after another. A stage switched off
-    /// stretches nothing.
-    pub(crate) fn rate(&self, id: NodeId, place: &Place<'a>, depth: usize) -> (u64, u64) {
+    /// stretches nothing. Nothing when they come to more than a [`Rate`] holds.
+    pub(crate) fn rate(&self, id: NodeId, place: &Place<'a>, depth: usize) -> Option<Rate> {
         let read = self.stood_in(id, &place.scope).ok();
         let read = read.filter(|_| depth < MAX_DEPTH);
         let body = read.and_then(|read| Some(self.parts.nodes.get(read)?.body()));
@@ -422,14 +454,12 @@ impl<'a> Walk<'a> {
             ..
         }) = body
         else {
-            return (1, 1);
+            return Some(Rate::UNITY);
         };
-        let (num, den) = self.rate(*main, place, depth + 1);
+        let rate = self.rate(*main, place, depth + 1)?;
         match transform {
-            Transform::TimeScale { num: by, den: over } if !bypassed => {
-                (num * u64::from(*by), den * u64::from(*over))
-            }
-            _ => (num, den),
+            Transform::TimeScale { num: by, den: over } if !bypassed => rate.then(*by, *over),
+            _ => Some(rate),
         }
     }
 
