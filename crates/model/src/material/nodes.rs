@@ -1057,6 +1057,30 @@ mod tests {
     }
 
     #[test]
+    fn a_variation_comes_round_once_what_it_writes_has_had_all_its_turns() {
+        // A variation of a phrase of sixteen steps comes round with the phrase, unless
+        // what it writes sounds only on some turns: a note on the first of every three
+        // takes three times round, and another on every four, twelve.
+        let on = |turn, every| Note {
+            condition: StepCondition::new(turn, every).unwrap(),
+            ..Note::degree(0)
+        };
+        let varied = |changes: &[(u32, Note)]| {
+            let changes = changes.iter().copied().collect();
+            let variation = Body::Variation {
+                base: NOTES,
+                changes,
+            };
+            let nodes = with(&sources(), made(NEXT, variation)).unwrap();
+            nodes.resolve(NEXT)
+        };
+        assert_eq!(varied(&[(2, Note::degree(1))]), resolved(Kind::Notes, 16));
+        assert_eq!(varied(&[(2, on(1, 3))]), resolved(Kind::Notes, 48));
+        let both = [(2, on(1, 3)), (5, on(2, 4))];
+        assert_eq!(varied(&both), resolved(Kind::Notes, 192));
+    }
+
+    #[test]
     fn a_node_passes_on_its_main_input_and_sides_of_the_same_kind() {
         let carried = |body: Body| body.carried().collect::<Vec<_>>();
         assert_eq!(carried(notes(16)), []);
