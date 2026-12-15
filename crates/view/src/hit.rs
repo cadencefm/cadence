@@ -34,14 +34,6 @@ impl Rect {
         (self.x..self.x + self.w).contains(&point.x) && (self.y..self.y + self.h).contains(&point.y)
     }
 
-    /// Whether `inner` lies wholly in it.
-    pub fn holds(self, inner: Rect) -> bool {
-        inner.x >= self.x
-            && inner.y >= self.y
-            && inner.x + inner.w <= self.x + self.w
-            && inner.y + inner.h <= self.y + self.h
-    }
-
     /// How far a point lies from it: nothing where it holds the point.
     pub fn distance(self, point: Point) -> f32 {
         let dx = (self.x - point.x).max(point.x - (self.x + self.w)).max(0.0);
@@ -286,9 +278,10 @@ impl HitMap {
             a.total_cmp(&b)
         });
         let on = |(at, entry): &(usize, &Entry)| {
-            drawn
-                .first()
-                .is_none_or(|&(beneath, body)| *at > beneath && body.shape.holds(entry.shape))
+            drawn.first().is_none_or(|&(beneath, body)| {
+                let over = body.shape.meet(entry.shape);
+                *at > beneath && over.w > 0.0 && over.h > 0.0
+            })
         };
         let (on, beside): (Vec<_>, Vec<_>) = near.into_iter().partition(on);
         let named = on.into_iter().chain(drawn).chain(beside);
@@ -388,6 +381,14 @@ mod tests {
                 step,
                 "{axis:?} at {step}"
             );
+            if step > 0.0 {
+                let before = axis.x(step).next_down();
+                let got = axis.step_at(before);
+                assert!(
+                    axis.x(f64::from(got)) <= before,
+                    "{axis:?} before {step}: got {got}"
+                );
+            }
         }
     }
 
@@ -452,5 +453,43 @@ mod tests {
         ));
         assert_eq!(named(&bare, point(45.0, 10.0)), Some(2));
         assert_eq!(named(&bare, point(41.0, 10.0)), None);
+
+        // An overlaid narrow bar spanning several stacked lanes keeps its halo over
+        // every lane it overlaps, while an adjacent bar keeps points drawn on it.
+        let mut bar = HitMap::default();
+        bar.push(entry(
+            rect(0.0, 0.0, 100.0, 36.0),
+            rect(0.0, 0.0, 100.0, 36.0),
+            10,
+        ));
+        bar.push(entry(
+            rect(0.0, 36.0, 100.0, 36.0),
+            rect(0.0, 36.0, 100.0, 36.0),
+            11,
+        ));
+        bar.push(entry(
+            rect(94.0, 60.0, 4.0, 30.0),
+            rect(86.0, 60.0, 14.0, 30.0),
+            21,
+        ));
+        bar.push(entry(
+            rect(94.0, 10.0, 4.0, 50.0),
+            rect(86.0, 10.0, 14.0, 50.0),
+            20,
+        ));
+        assert_eq!(named(&bar, point(92.0, 20.0)), Some(20));
+        assert_eq!(named(&bar, point(92.0, 50.0)), Some(20));
+        assert_eq!(named(&bar, point(95.0, 65.0)), Some(21));
+
+        // A narrow shape painted beneath a larger overlapping surface never steals a
+        // point from the surface above it through its halo.
+        let mut covered = HitMap::default();
+        covered.push(entry(
+            rect(50.0, 0.0, 4.0, 20.0),
+            rect(42.0, 0.0, 20.0, 20.0),
+            2,
+        ));
+        covered.push(entry(lane, lane, 9));
+        assert_eq!(named(&covered, point(48.0, 10.0)), Some(9));
     }
 }
