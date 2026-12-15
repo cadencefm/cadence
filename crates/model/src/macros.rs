@@ -94,13 +94,14 @@ impl Binding {
 
     /// Where along its dial the target is with the macro turned to `turned`: `from`
     /// with the macro all the way down and `to` all the way up, each exactly as it was
-    /// given, a zero of either sign included, and between them in proportion. Between the ends it is `from` moved on by the share turned of
-    /// the way to `to`, so it moves only towards `to` as the macro is turned up, since
-    /// each step of the sum rounds the same way at every turn, and not at all where the
-    /// two ends are one. Short of all the way up the share is below one, so the way
-    /// moved falls at least half a unit in the last place short of the way to `to` as
-    /// that is rounded, which is itself at most half a unit long: it never passes `to`,
-    /// and is on the dial however the macro is turned.
+    /// given, a zero of either sign included, and between them in proportion. Between
+    /// the ends it is `from` moved on by the share turned of the way to `to`, so it
+    /// moves only towards `to` as the macro is turned up, since each step of the sum
+    /// rounds the same way at every turn, and not at all where the two ends are one.
+    /// Short of all the way up the share is below one, so the way moved falls at least
+    /// half a unit in the last place short of the way to `to` as that is rounded, which
+    /// is itself at most half a unit long: it never passes `to`, and is on the dial
+    /// however the macro is turned.
     pub fn at(&self, turned: f32) -> f32 {
         let turned = sanitize_unit(turned);
         if turned <= 0.0 {
