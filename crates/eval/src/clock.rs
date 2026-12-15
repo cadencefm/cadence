@@ -10,13 +10,13 @@ use cadence_music::note::Offset;
 use std::ops::RangeInclusive;
 
 /// How many times a node of `period` steps has come round by `step`.
-pub fn pass(step: i64, period: i64) -> i64 {
+pub(crate) fn pass(step: i64, period: i64) -> i64 {
     step.div_euclid(period.max(1))
 }
 
 /// Whether an alternation plays its other input at `step`: the last of every
 /// `interval` passes of its main input.
-pub fn alternates(step: i64, period: i64, interval: u16) -> bool {
+pub(crate) fn alternates(step: i64, period: i64, interval: u16) -> bool {
     let interval = i64::from(interval.max(1));
     pass(step, period).rem_euclid(interval) == interval - 1
 }
@@ -24,7 +24,7 @@ pub fn alternates(step: i64, period: i64, interval: u16) -> bool {
 /// Which of the inputs joined end to end is playing at `step`, and how far into the
 /// input `step` falls. `lengths` are the inputs' periods in order. Nothing when the
 /// join is longer than a step counts.
-pub fn joined(step: i64, lengths: &[i64]) -> Option<(usize, i64)> {
+pub(crate) fn joined(step: i64, lengths: &[i64]) -> Option<(usize, i64)> {
     let total = lengths
         .iter()
         .try_fold(0_i64, |total, &length| total.checked_add(length.max(0)))?;
@@ -41,7 +41,7 @@ pub fn joined(step: i64, lengths: &[i64]) -> Option<(usize, i64)> {
 }
 
 /// The time a stretched input is read at when its output is at `time`.
-pub fn stretched(time: f64, num: u32, den: u32) -> f64 {
+pub(crate) fn stretched(time: f64, num: u32, den: u32) -> f64 {
     time * f64::from(num.max(1)) / f64::from(den.max(1))
 }
 
@@ -58,7 +58,7 @@ pub(crate) fn gcd(mut one: u128, mut other: u128) -> u128 {
 /// what falls on the end belongs to the next step. It is counted exactly, in `den`ths
 /// of an input step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Stretch {
+pub(crate) struct Stretch {
     num: u32,
     den: u32,
     /// Where the output step begins, in `den`ths of an input step.
@@ -66,19 +66,19 @@ pub struct Stretch {
 }
 
 impl Stretch {
-    pub fn of(step: i64, num: u32, den: u32) -> Self {
+    pub(crate) fn of(step: i64, num: u32, den: u32) -> Self {
         let (num, den) = (num.max(1), den.max(1));
         let from = i128::from(step) * i128::from(num);
         Self { num, den, from }
     }
 
     /// How many steps of the input pass in one of the output.
-    pub fn rate(&self) -> f32 {
+    pub(crate) fn rate(&self) -> f32 {
         (f64::from(self.num) / f64::from(self.den)) as f32
     }
 
     /// The input steps it reaches into.
-    pub fn steps(&self) -> RangeInclusive<i64> {
+    pub(crate) fn steps(&self) -> RangeInclusive<i64> {
         let den = i128::from(self.den);
         let first = self.from.div_euclid(den);
         let last = (self.from + i128::from(self.num) - 1).div_euclid(den);
@@ -87,7 +87,7 @@ impl Stretch {
 
     /// Where in the output step something at `offset` of an input step falls, when it
     /// falls in it.
-    pub fn place(&self, step: i64, offset: Offset) -> Option<Offset> {
+    pub(crate) fn place(&self, step: i64, offset: Offset) -> Option<Offset> {
         let (num, den) = (i128::from(self.num), i128::from(self.den));
         // Where the output step begins in the input step. An offset is less than a
         // step, so outside these bounds nothing of the step falls in it, and within
@@ -108,7 +108,7 @@ fn steps(wide: i128) -> i64 {
 /// The time a reversed input is read at when its output is at `time`. A curve that
 /// moves between its points is mirrored about its steps; one that holds has its steps
 /// put in the other order, each still read from its start.
-pub fn reversed(time: f64, period: i64, moving: bool) -> f64 {
+pub(crate) fn reversed(time: f64, period: i64, moving: bool) -> f64 {
     let period = period.max(1) as f64;
     let pass = (time / period).floor();
     let within = time.rem_euclid(period);
@@ -123,7 +123,7 @@ pub fn reversed(time: f64, period: i64, moving: bool) -> f64 {
 
 /// Where something lands when it is played late.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Landed {
+pub(crate) enum Landed {
     /// Still in its own step.
     Here(Offset),
     /// Past the end of its step, in the next.
@@ -131,7 +131,7 @@ pub enum Landed {
 }
 
 /// Where something at `offset` of a step lands played `by` of a step late.
-pub fn late(offset: Offset, by: f64) -> Landed {
+pub(crate) fn late(offset: Offset, by: f64) -> Landed {
     let at = f64::from(offset.get()) + by;
     if at < 1.0 {
         Landed::Here(Offset::clamped(at as f32))
@@ -145,16 +145,16 @@ pub fn late(offset: Offset, by: f64) -> Landed {
 /// step, what falls later in a step lands in the step before that, and what falls later
 /// in the last step of a pass lands at the end of the same pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Mirror {
+pub(crate) struct Mirror {
     /// The step whose start lands on the start of the output step.
-    pub start: i64,
+    pub(crate) start: i64,
     /// The step whose later part lands in the output step, last first. It is the step
     /// before `start`, round the same pass.
-    pub rest: i64,
+    pub(crate) rest: i64,
 }
 
 impl Mirror {
-    pub fn of(step: i64, period: i64) -> Self {
+    pub(crate) fn of(step: i64, period: i64) -> Self {
         let period = period.max(1);
         let pass = step.div_euclid(period) * period;
         let within = step.rem_euclid(period);
@@ -166,12 +166,12 @@ impl Mirror {
 
     /// Whether something at `offset` of an input step starts it: whatever falls later,
     /// however little, is mirrored into the step before.
-    pub fn starts(offset: Offset) -> bool {
+    pub(crate) fn starts(offset: Offset) -> bool {
         offset == Offset::START
     }
 
     /// Where something past the start of an input step lands in the output step.
-    pub fn turned(offset: Offset) -> Offset {
+    pub(crate) fn turned(offset: Offset) -> Offset {
         Offset::clamped(1.0 - offset.get())
     }
 }

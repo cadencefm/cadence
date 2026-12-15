@@ -10,7 +10,7 @@ const SECOND_MIX: u64 = 0x94d0_49bb_1331_11eb;
 const PLACE_MIX: u64 = 0x517c_c1b7_2722_0a95;
 
 /// The seed of the draw that picks an arpeggio's next note in random order.
-pub const ARP_SEED: u32 = 0x4152_5021;
+pub(crate) const ARP_SEED: u32 = 0x4152_5021;
 
 fn mixed(mut bits: u64) -> u64 {
     bits = (bits ^ (bits >> 30)).wrapping_mul(FIRST_MIX);
@@ -20,7 +20,7 @@ fn mixed(mut bits: u64) -> u64 {
 
 /// A draw from nothing up to, and never reaching, one: the same for the same seed, node,
 /// step and place among whatever the step holds.
-pub fn draw(seed: u32, node: NodeId, step: i64, place: u32) -> f32 {
+pub(crate) fn draw(seed: u32, node: NodeId, step: i64, place: u32) -> f32 {
     let bits = u64::from(seed).wrapping_mul(GOLDEN)
         ^ node.get().wrapping_mul(FIRST_MIX)
         ^ (step as u64).wrapping_mul(SECOND_MIX)
@@ -30,7 +30,7 @@ pub fn draw(seed: u32, node: NodeId, step: i64, place: u32) -> f32 {
 
 /// How far between its two ends a seeded curve holds at one of its steps: from nothing
 /// to one, both reached.
-pub fn held(seed: u64, step: u64) -> f32 {
+pub(crate) fn held(seed: u64, step: u64) -> f32 {
     let bits = mixed(seed.wrapping_add(step.wrapping_mul(GOLDEN)));
     (bits >> 40) as f32 / 16_777_215.0
 }

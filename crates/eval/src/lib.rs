@@ -1,10 +1,10 @@
 //! Reading a project: what every node yields at any time, and what every parameter is
 //! at any moment of the song.
 
-pub mod clock;
-pub mod conductor;
+mod clock;
+mod conductor;
 mod curve;
-pub mod draw;
+mod draw;
 pub mod driven;
 #[cfg(test)]
 mod fixture;
@@ -14,7 +14,7 @@ pub mod notes;
 pub mod played;
 pub mod playhead;
 pub mod song;
-pub mod sound;
+mod sound;
 pub mod stream;
 pub mod trail;
 pub mod walk;

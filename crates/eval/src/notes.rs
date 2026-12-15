@@ -79,7 +79,7 @@ impl<'a> Sounding<'a> {
     }
 
     /// The note each tone sounds.
-    pub fn sounded(&self) -> Tones<MidiNote> {
+    pub(crate) fn sounded(&self) -> Tones<MidiNote> {
         self.tones
             .map(|tone| tone.pitched(self.key.note(tone.pitch)))
     }
@@ -559,7 +559,7 @@ const ARP_REACH: u64 = NoteGate::MAX.as_f32() as u64 + 1;
 
 impl<'a> Walk<'a> {
     /// The notes a node sounds in one of its steps, in a seat.
-    pub fn notes(
+    pub(crate) fn notes(
         &mut self,
         node: NodeId,
         step: i64,
@@ -570,7 +570,7 @@ impl<'a> Walk<'a> {
 
     /// Forgets everything read so far. Nothing read after is changed by it: what is
     /// remembered is kept under everything that decides it.
-    pub fn forget(&mut self) {
+    pub(crate) fn forget(&mut self) {
         self.memory.forget();
     }
 }

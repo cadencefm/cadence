@@ -32,7 +32,7 @@ fn set_at(at: SettingsRef, param: ConductorParam) -> Address {
 impl<'a> Walk<'a> {
     /// The tempo at a song step. It goes by where the step is in the song, whatever
     /// plays there.
-    pub fn tempo(&mut self, song_step: u64) -> Result<Bpm, Unread> {
+    pub(crate) fn tempo(&mut self, song_step: u64) -> Result<Bpm, Unread> {
         let moment = Moment::Step(song_step);
         let held = |bpm: f32| Bpm::clamped(f64::from(bpm));
         for (at, set) in levels(&self.scope_at(song_step)) {

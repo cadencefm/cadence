@@ -394,7 +394,12 @@ impl<'a> Struck<'a> for Hit {
 impl<'a> Walk<'a> {
     /// What a node strikes in one of its steps, in a seat: the hits of a rhythm, or when
     /// each note of a node of notes is struck.
-    pub fn hits(&mut self, node: NodeId, step: i64, seat: &Seat<'a>) -> Result<Vec<Hit>, Unread> {
+    pub(crate) fn hits(
+        &mut self,
+        node: NodeId,
+        step: i64,
+        seat: &Seat<'a>,
+    ) -> Result<Vec<Hit>, Unread> {
         self.read(node, step, seat, 0)
     }
 }

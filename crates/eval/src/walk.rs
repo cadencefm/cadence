@@ -112,12 +112,12 @@ pub enum Whose<'a> {
 
 /// Where a node is read: whose settings hold, and at which step of the song.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Place<'a> {
-    pub scope: Scope<'a>,
+pub(crate) struct Place<'a> {
+    pub(crate) scope: Scope<'a>,
     /// Nothing when the node is read for itself, apart from the song.
-    pub song_step: Option<u64>,
+    pub(crate) song_step: Option<u64>,
     /// How many degrees the harmony moves degree notes here.
-    pub harmony: i32,
+    pub(crate) harmony: i32,
 }
 
 impl Place<'_> {
@@ -128,11 +128,11 @@ impl Place<'_> {
 
 /// What the notes of a chain take from the song around them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Taken {
+pub(crate) struct Taken {
     /// The harmony: not taken by a chain with a stage that follows a curve of its own.
-    pub harmony: bool,
+    pub(crate) harmony: bool,
     /// The feel: not taken by a chain with a stage that swings it already.
-    pub feel: bool,
+    pub(crate) feel: bool,
 }
 
 /// A place, and how to find the one a step before it.
@@ -214,10 +214,6 @@ impl Clock {
 }
 
 impl<'a> Seat<'a> {
-    pub fn place(&self) -> &Place<'a> {
-        &self.place
-    }
-
     /// The seat a reading of a node at `step` begins in: the node lies a step for a step
     /// on the song from there, and apart from the song nowhere on it.
     fn rooted(&self, step: i64) -> Self {
@@ -398,15 +394,15 @@ pub(crate) trait Yield<'a>: Sized {
 /// A transform where the graph has it: the node, its settings and its inputs.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Stage<'a> {
-    pub id: NodeId,
-    pub transform: &'a Transform,
-    pub main: NodeId,
-    pub sides: &'a [NodeId],
+    pub(crate) id: NodeId,
+    pub(crate) transform: &'a Transform,
+    pub(crate) main: NodeId,
+    pub(crate) sides: &'a [NodeId],
 }
 
 impl Stage<'_> {
     /// One of its side inputs, which a graph that holds together has.
-    pub fn side(&self, index: usize) -> Result<NodeId, Unread> {
+    pub(crate) fn side(&self, index: usize) -> Result<NodeId, Unread> {
         let side = self.sides.get(index).copied();
         side.ok_or(Unread::Kind(self.id))
     }
@@ -508,10 +504,6 @@ impl<'a> Walk<'a> {
         }
     }
 
-    pub fn parts(&self) -> Parts<'a> {
-        self.parts
-    }
-
     /// How many steps the song is.
     pub(crate) fn steps(&self) -> u64 {
         self.steps
@@ -589,7 +581,7 @@ impl<'a> Walk<'a> {
     /// What the notes a node sounds where a scope holds take from the song around them.
     /// Every stage the notes pass is asked, whichever input they come by, and a stage
     /// switched off does not count.
-    pub fn takes(&mut self, node: NodeId, scope: &Scope<'a>) -> Taken {
+    pub(crate) fn takes(&mut self, node: NodeId, scope: &Scope<'a>) -> Taken {
         let key = (node, scope.within().map(|placed| placed.instance.id));
         if let Some(&taken) = self.taken.get(&key) {
             return taken;

@@ -82,15 +82,15 @@ impl Part {
 /// The walks a score is read by: one, or one for each passage of a window. All of them
 /// read one mixer, and share one memory: the first's, lent to the walk that reads.
 pub(crate) struct Readers<'w, 'a> {
-    pub first: &'w mut Walk<'a>,
-    pub later: &'w mut [Walk<'a>],
+    pub(crate) first: &'w mut Walk<'a>,
+    pub(crate) later: &'w mut [Walk<'a>],
     /// The passage whose walk holds the memory.
     lent: usize,
 }
 
 impl<'w, 'a> Readers<'w, 'a> {
     /// One walk that reads every step, with its own memory.
-    pub fn one(walk: &'w mut Walk<'a>) -> Self {
+    pub(crate) fn one(walk: &'w mut Walk<'a>) -> Self {
         Self {
             first: walk,
             later: &mut [],
@@ -101,7 +101,7 @@ impl<'w, 'a> Readers<'w, 'a> {
     /// The walks of a window's passages, the first passage's first, sharing one memory
     /// that remembers no more than `most` for all of them. It is lent to the walk that
     /// reads, and while a walk is not lent the memory it remembers nothing.
-    pub fn sharing(first: &'w mut Walk<'a>, later: &'w mut [Walk<'a>], most: usize) -> Self {
+    pub(crate) fn sharing(first: &'w mut Walk<'a>, later: &'w mut [Walk<'a>], most: usize) -> Self {
         first.memory = Memory::holding(most);
         for walk in later.iter_mut() {
             walk.memory = Memory::holding(0);
@@ -131,7 +131,7 @@ impl<'w, 'a> Readers<'w, 'a> {
 
     /// The walk that reads a passage, the first being passage 0, lent the memory. A
     /// passage there is no walk for is read by the first.
-    pub fn of(&mut self, passage: usize) -> &mut Walk<'a> {
+    pub(crate) fn of(&mut self, passage: usize) -> &mut Walk<'a> {
         let passage = match passage.checked_sub(1) {
             Some(later) if later < self.later.len() => passage,
             _ => 0,
@@ -353,7 +353,7 @@ impl<'a> Walk<'a> {
     /// Notes and rhythms trigger where they are struck, as hard as they are struck, and
     /// a hit well into its step makes the pattern one of thirty-two steps to the bar.
     /// A curve of degrees triggers nothing, and is refused.
-    pub fn pattern(&mut self, node: NodeId) -> Result<CompiledFilterPattern, Unread> {
+    pub(crate) fn pattern(&mut self, node: NodeId) -> Result<CompiledFilterPattern, Unread> {
         let seat = self.alone();
         let resolved = self.resolved(node, &seat.place)?;
         let most = MAX_FILTER_ENV_STEPS;

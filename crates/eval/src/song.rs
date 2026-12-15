@@ -101,7 +101,7 @@ impl<'a> Walk<'a> {
     /// What lanes play over a stretch of the song, whether or not they are heard: each
     /// note an item strikes there and where. In the order of the lanes given, then of
     /// the song, then as played.
-    pub fn over<E: From<Unplayed>>(
+    pub(crate) fn over<E: From<Unplayed>>(
         &mut self,
         lanes: impl IntoIterator<Item = &'a Lane>,
         steps: Range<u32>,
@@ -139,7 +139,7 @@ impl<'a> Walk<'a> {
 
     /// Every note the song sounds, in the order of its lanes. A lane that is muted, or
     /// silenced by another's solo, sounds nothing.
-    pub fn sung<E: From<Unplayed>>(
+    pub(crate) fn sung<E: From<Unplayed>>(
         &mut self,
         flags: &LiveFlags,
         each: impl FnMut(Spot<'a>, Played) -> Result<(), E>,

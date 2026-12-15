@@ -53,7 +53,7 @@ impl Moment {
 /// Where something holds a parameter: along its dial from nothing to one, or at a value
 /// of its own measure.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Moved {
+pub(crate) enum Moved {
     Position(f32),
     Value(f32),
 }
@@ -369,7 +369,7 @@ impl<'a> Walk<'a> {
     /// Where a marker of a sampler is at a moment. A marker is measured against a
     /// sample the project only names, so what holds it is left along its dial for
     /// whoever has the sample.
-    pub fn marker(&mut self, target: Target, moment: Moment) -> Result<FrameValue, Unread> {
+    pub(crate) fn marker(&mut self, target: Target, moment: Moment) -> Result<FrameValue, Unread> {
         // Nothing pins a marker: a section and an instance pin parameters.
         let along =
             self.working_out(target, 0, |walk| match walk.steered(target, moment, 0)? {

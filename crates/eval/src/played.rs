@@ -43,19 +43,19 @@ pub struct Played {
 
 /// A note an item sounds on its lane at a song step.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ItemPlayed<'a> {
+pub(crate) struct ItemPlayed<'a> {
     /// The stretch of the lane the item shows over.
-    pub shown: Shown<'a>,
+    pub(crate) shown: Shown<'a>,
     /// The node the item plays.
-    pub node: NodeId,
-    pub played: Played,
+    pub(crate) node: NodeId,
+    pub(crate) played: Played,
 }
 
 /// Where a node and the song are when a lane reads the node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct At {
-    pub node_step: i64,
-    pub song_step: u64,
+pub(crate) struct At {
+    pub(crate) node_step: i64,
+    pub(crate) song_step: u64,
 }
 
 /// One reading of what a lane plays.
@@ -273,7 +273,11 @@ impl<'a> Walk<'a> {
 
     /// What the item at a song step of a lane sounds there, each note with when it
     /// starts past the start of the step.
-    pub fn played(&mut self, lane: &Lane, song_step: u32) -> Result<Vec<ItemPlayed<'a>>, Unread> {
+    pub(crate) fn played(
+        &mut self,
+        lane: &Lane,
+        song_step: u32,
+    ) -> Result<Vec<ItemPlayed<'a>>, Unread> {
         let Some(shown) = self.lay.at(lane.id, song_step.into()).copied() else {
             return Ok(Vec::new());
         };
@@ -291,7 +295,7 @@ impl<'a> Walk<'a> {
     }
 
     /// The degree to write at a song step of an item's node for the item to sound
-    /// `note` there on its lane: what [`Walk::played`] reads, run backwards through the
+    /// `note` there on its lane: what the lane plays there, read backwards through the
     /// lane's and the item's transposition and the harmony the item follows. None for a
     /// silence, and where no degree written there sounds the note. Whether a note is
     /// written as a degree at all, or as the fixed note it is, is the writer's to say.
@@ -310,7 +314,12 @@ impl<'a> Walk<'a> {
 
     /// What a node launched on a lane sounds, read at `now`. It is played where the
     /// song is, in whatever holds there, with the lane's voice and feel and no item's.
-    pub fn launched(&mut self, lane: &Lane, node: NodeId, now: At) -> Result<Vec<Played>, Unread> {
+    pub(crate) fn launched(
+        &mut self,
+        lane: &Lane,
+        node: NodeId,
+        now: At,
+    ) -> Result<Vec<Played>, Unread> {
         let reading = Reading {
             whose: Whose::Launch { node },
             node,

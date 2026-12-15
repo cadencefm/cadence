@@ -62,7 +62,7 @@ impl Segment {
 
     /// The song step at `transport` whatever the song's length: through the region, and
     /// on past where the song now ends. None before the segment starts.
-    pub fn song_step_unbounded(&self, transport: u64) -> Option<u64> {
+    pub(crate) fn song_step_unbounded(&self, transport: u64) -> Option<u64> {
         let reached = self.reached(transport)?;
         Some(match self.region {
             Some(region) if reached >= region.start() => {
@@ -113,7 +113,7 @@ impl Segment {
 
     /// The transport step at which the pass of the region, or of a looping song, that
     /// is playing at `transport` ends.
-    pub fn pass_end(&self, transport: u64, song_length: u64) -> Option<u64> {
+    pub(crate) fn pass_end(&self, transport: u64, song_length: u64) -> Option<u64> {
         let reached = self.reached(transport)?;
         let left = match self.region {
             Some(region) if reached < region.start() => region.end() - reached,
