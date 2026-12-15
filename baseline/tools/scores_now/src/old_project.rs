@@ -1048,10 +1048,13 @@ impl Reader {
             let Some(name) = self.name(&what, name) else {
                 continue;
             };
-            if let Err(why) = kind.check() {
-                self.leave(what, format!("its settings are refused, {why:?}"));
-                continue;
-            }
+            let kind = match kind.check() {
+                Ok(held) => held,
+                Err(why) => {
+                    self.leave(what, format!("its settings are refused, {why:?}"));
+                    continue;
+                }
+            };
             if matches!(kind, ModuleKind::Sampler(_)) {
                 samplers.push((id, kind.clone()));
             }
@@ -1576,7 +1579,7 @@ impl Reader {
                 continue;
             };
             match param.spec().check(value) {
-                Ok(()) => taken.push((param, value)),
+                Ok(held) => taken.push((param, held)),
                 Err(why) => {
                     let what = format!("{what}, {} {value}", param.slug());
                     self.leave(what, format!("refused, {why}"));
