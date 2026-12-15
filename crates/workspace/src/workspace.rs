@@ -191,6 +191,11 @@ impl Workspace {
         self.status.unpainted(why);
     }
 
+    /// The tile keys and commands go to.
+    pub fn focused(&self) -> TileId {
+        self.focused
+    }
+
     /// The kind of lens each tile shows, in the order of the tiles.
     pub fn tiles(&self) -> impl Iterator<Item = (TileId, LensKind)> + '_ {
         self.panes.iter().map(|pane| (pane.id, pane.kind))
