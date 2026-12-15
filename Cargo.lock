@@ -160,7 +160,6 @@ dependencies = [
  "cadence-playback",
  "cadence-testkit",
  "cpal",
- "rtrb",
 ]
 
 [[package]]

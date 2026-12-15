@@ -6,12 +6,20 @@
 //!
 //! An output stream is opened by asking the device what it offers and settling on what to
 //! play in, its own rate before anything; whatever plays is then made at the rate settled
-//! on, off the audio thread, and moved into the callback. The callback renders a block at
-//! a time through a block made when the stream opens, however many frames the device asks
-//! for, and holds every level to full scale as it writes it: this is the one place sound
-//! is brought into range on its way to a device. Nothing the callback does allocates,
+//! on, off the audio thread, and moved into the callback. The callback runs with
+//! flush-to-zero and denormals-are-zero active for its duration, renders a block at a
+//! time through a block made when the stream opens, however many frames the device asks
+//! for, and holds every level to full scale as it writes it through the one quantization
+//! rule in [`cadence_dsp::level::quantize_pcm`]. Nothing the callback does allocates,
 //! frees, locks, waits or stops. What befalls a stream while it plays reaches whoever
 //! holds it on a bounded ring, without waiting.
+//!
+//! On macOS CoreAudio, `cpal` 0.18 unconditionally attempts to set the hardware physical
+//! stream format (`set_physical_format`) to match the stream configuration and exposes no
+//! option to skip it; settling on the device's own sample rate avoids changing the device
+//! clock rate for other programs, though a device currently running an integer physical
+//! format may still be switched to `F32` when CoreAudio advertises a matching `F32`
+//! physical format.
 #![cfg_attr(
     not(test),
     deny(
@@ -24,15 +32,15 @@
     )
 )]
 
+mod denormals;
 mod sample;
 mod stream;
 
-use cadence_playback::link::Far;
+use cadence_playback::link::{Drained, Far};
 use cpal::traits::{DeviceTrait, HostTrait};
-use cpal::{ErrorKind, SampleFormat};
-use std::num::NonZeroU16;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use cpal::ErrorKind;
+use std::num::{NonZeroU16, NonZeroU32};
+use std::time::Duration;
 
 /// Why a device could not be opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,10 +75,16 @@ fn unopened(error: cpal::Error) -> Unopened {
 }
 
 /// An output device the system offers.
+///
+/// An output obtained from [`default_output`] follows the system's default output when it
+/// changes. One obtained by listing [`outputs`] is pinned to that named device and does
+/// not follow the system default, even when [`Self::is_default`] was true at the moment
+/// it was listed.
 pub struct OutputDevice {
     device: cpal::Device,
     name: String,
     default: bool,
+    follows_default: bool,
 }
 
 impl OutputDevice {
@@ -79,31 +93,47 @@ impl OutputDevice {
         &self.name
     }
 
-    /// Whether the system plays through it unless told otherwise.
+    /// Whether the system played through this device when it was queried.
     pub const fn is_default(&self) -> bool {
         self.default
     }
+
+    /// Whether a stream opened on this device follows changes to the system default
+    /// output (`true` for [`default_output`], `false` for a specific device from
+    /// [`outputs`]).
+    pub const fn follows_default(&self) -> bool {
+        self.follows_default
+    }
 }
 
-/// Every output device the system offers, the default among them. One that goes away
-/// while they are listed is left out.
+/// Every specific output device the system offers, each pinned to that device by name.
+/// One that goes away while they are listed is left out.
+///
+/// To open a stream that follows changes to the system default output, use
+/// [`default_output`] instead.
 pub fn outputs() -> Result<Vec<OutputDevice>, Unopened> {
     let host = cpal::default_host();
     let default = host.default_output_device();
+    let default_id = default.as_ref().and_then(|device| device.id().ok());
     let devices = host.output_devices().map_err(unopened)?;
     let listed = devices.filter_map(|device| {
         let name = device.description().ok()?.name().to_owned();
-        let default = default.as_ref() == Some(&device);
+        let default = match (&default_id, device.id().ok()) {
+            (Some(default_id), Some(id)) => *default_id == id,
+            _ => default.as_ref() == Some(&device),
+        };
         Some(OutputDevice {
             device,
             name,
             default,
+            follows_default: false,
         })
     });
     Ok(listed.collect())
 }
 
-/// The output device the system plays through unless told otherwise.
+/// The system's default output device, following changes to the system default when
+/// opened.
 pub fn default_output() -> Result<OutputDevice, Unopened> {
     let host = cpal::default_host();
     let device = host.default_output_device().ok_or(Unopened::Missing)?;
@@ -112,7 +142,94 @@ pub fn default_output() -> Result<OutputDevice, Unopened> {
         device,
         name,
         default: true,
+        follows_default: true,
     })
+}
+
+/// How a stream writes each sample to its device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SampleFormat {
+    /// 32-bit IEEE float.
+    F32,
+    /// Signed 32-bit integer PCM.
+    I32,
+    /// Unsigned 32-bit integer PCM.
+    U32,
+    /// Signed 24-bit integer PCM.
+    I24,
+    /// Unsigned 24-bit integer PCM.
+    U24,
+    /// Signed 16-bit integer PCM.
+    I16,
+    /// Unsigned 16-bit integer PCM.
+    U16,
+    /// Signed 8-bit integer PCM.
+    I8,
+    /// Unsigned 8-bit integer PCM.
+    U8,
+}
+
+/// The buffer size asked of an output device when opening a stream.
+///
+/// What default size the editor asks for belongs to the program and its settings, not
+/// this crate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BufferSize {
+    /// Use the device's own default buffer size.
+    #[default]
+    Default,
+    /// Aim for this many frames per callback, held to the range the device offers when it
+    /// reports one.
+    Frames(NonZeroU32),
+}
+
+/// The inclusive range of buffer sizes a device reports offering, in frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BufferRange {
+    min: NonZeroU32,
+    max: NonZeroU32,
+}
+
+impl BufferRange {
+    /// Constructs a valid buffer range where `min <= max`.
+    pub const fn new(min: NonZeroU32, max: NonZeroU32) -> Option<Self> {
+        if min.get() <= max.get() {
+            Some(Self { min, max })
+        } else {
+            None
+        }
+    }
+
+    /// Fewest frames per callback the device offers.
+    pub const fn min(self) -> NonZeroU32 {
+        self.min
+    }
+
+    /// Most frames per callback the device offers.
+    pub const fn max(self) -> NonZeroU32 {
+        self.max
+    }
+
+    /// Holds `frames` within `self.min()..=self.max()`.
+    pub const fn clamp(self, frames: NonZeroU32) -> NonZeroU32 {
+        if frames.get() < self.min.get() {
+            self.min
+        } else if frames.get() > self.max.get() {
+            self.max
+        } else {
+            frames
+        }
+    }
+}
+
+/// Duration of `frames` at `rate` frames per second, rounded to the nearest nanosecond.
+const fn frames_duration(frames: NonZeroU32, rate: NonZeroU32) -> Duration {
+    let rate = rate.get() as u128;
+    let nanos = (frames.get() as u128 * 1_000_000_000 + rate / 2) / rate;
+    Duration::new(
+        (nanos / 1_000_000_000) as u64,
+        (nanos % 1_000_000_000) as u32,
+    )
 }
 
 /// What a stream settled on of what its device offers.
@@ -125,18 +242,53 @@ pub struct Settled {
     pub channels: NonZeroU16,
     /// How the device takes a sample.
     pub format: SampleFormat,
+    /// The range of buffer sizes the device reports offering, in frames, when known.
+    pub buffer_range: Option<BufferRange>,
+    /// The buffer size in use, in frames, when reported by the device or settled from the
+    /// request.
+    pub buffer_frames: Option<NonZeroU32>,
+}
+
+impl Settled {
+    /// The latency one buffer of [`Self::buffer_frames`] gives at [`Self::rate`], when
+    /// the buffer size is known. Total hardware output latency also includes driver
+    /// buffering, safety offset and converter delay outside the callback period.
+    pub const fn latency(&self) -> Option<Duration> {
+        let Some(rate) = NonZeroU32::new(self.rate) else {
+            return None;
+        };
+        let Some(frames) = self.buffer_frames else {
+            return None;
+        };
+        Some(frames_duration(frames, rate))
+    }
 }
 
 /// Something that befell a stream while it played.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     /// The device asked for frames that were not ready in time, and played a gap.
+    ///
+    /// Host reporting via `cpal` 0.18:
+    /// - **macOS (CoreAudio):** reported via `kAudioDeviceProcessorOverload`.
+    /// - **Linux (ALSA):** reported on buffer xrun (`EPIPE` / `POLLERR`); also reported
+    ///   when built with PipeWire or JACK.
+    /// - **Windows (WASAPI):** **not reported** on output streams (`cpal` emits `Xrun`
+    ///   only on WASAPI capture, and WASAPI render timestamps cannot reliably separate an
+    ///   underrun from OS scheduler wakeup jitter or opaque driver latency).
     Underrun,
-    /// The device went away, and the stream plays nothing more.
+    /// Real-time scheduling was refused for the audio thread; sound continues without
+    /// real-time priority and may glitch under load.
+    RealtimeDenied,
+    /// The device went away; this stream is over and another must be opened.
     DeviceLost,
-    /// The system moved the stream to another device, which plays it now.
-    Rerouted,
-    /// What the stream was opened with no longer holds, and it is to be opened again.
+    /// The system's default output changed; this stream is over and another must be
+    /// opened. The new device may run at a different rate or buffer size leaving
+    /// [`Settled`] stale, and `cpal` does not resume a stream it paused while no default
+    /// device was present.
+    DeviceChanged,
+    /// What the stream was opened with no longer holds; this stream is over and another
+    /// must be opened.
     Invalidated,
     /// The audio system failed and did not say why.
     Failed,
@@ -148,8 +300,7 @@ pub struct Stream {
     /// What plays; kept for as long as it is to play.
     _playing: cpal::Stream,
     settled: Settled,
-    faults: rtrb::Consumer<Fault>,
-    missed: Arc<AtomicU64>,
+    faults: stream::FaultFeed,
 }
 
 impl Stream {
@@ -158,22 +309,23 @@ impl Stream {
         self.settled
     }
 
-    /// The faults reported since the last call, oldest first.
-    pub fn faults(&mut self) -> Vec<Fault> {
-        let waiting = self.faults.slots();
-        (0..waiting).map_while(|_| self.faults.pop().ok()).collect()
+    /// The faults reported since the last call, oldest first, together with how many
+    /// faults were lost since the last call because the ring was full.
+    pub fn faults(&mut self) -> Drained<Fault> {
+        self.faults.faults()
     }
 
-    /// How many faults were not reported since it opened, because they found the ring
-    /// full.
-    pub fn missed(&self) -> u64 {
-        self.missed.load(Ordering::Relaxed)
+    /// How many faults were not reported since the stream opened, because they found the
+    /// ring full.
+    pub fn lost(&self) -> u64 {
+        self.faults.lost()
     }
 }
 
-/// Plays what arrives over a link on an output device, until the stream is dropped.
-pub fn play(device: &OutputDevice, link: Far) -> Result<Stream, Unopened> {
-    let _ = (device, link);
+/// Plays what arrives over a link on an output device, asking for `buffer` frames per
+/// callback (held to what the device offers), until the stream is dropped.
+pub fn play(device: &OutputDevice, buffer: BufferSize, link: Far) -> Result<Stream, Unopened> {
+    let _ = (device, buffer, link);
     todo!("the engine's live player on the far ends of the link, made at the rate `stream::open` settles on")
 }
 
@@ -196,5 +348,34 @@ mod tests {
         for (kind, why) in refusals {
             assert_eq!(unopened(cpal::Error::new(kind)), why, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn buffer_range_refuses_inverted_bounds_and_clamps_requests() {
+        let n = |v| NonZeroU32::new(v).unwrap();
+        assert_eq!(BufferRange::new(n(512), n(256)), None);
+        let range = BufferRange::new(n(64), n(512)).unwrap();
+        assert_eq!(range.min(), n(64));
+        assert_eq!(range.max(), n(512));
+        assert_eq!(range.clamp(n(32)), n(64));
+        assert_eq!(range.clamp(n(256)), n(256));
+        assert_eq!(range.clamp(n(1024)), n(512));
+    }
+
+    #[test]
+    fn settled_latency_computes_exact_buffer_duration() {
+        let n = |v| NonZeroU32::new(v).unwrap();
+        let mut settled = Settled {
+            rate: 48_000,
+            channels: NonZeroU16::new(2).unwrap(),
+            format: SampleFormat::F32,
+            buffer_range: BufferRange::new(n(16), n(4096)),
+            buffer_frames: Some(n(480)),
+        };
+        assert_eq!(settled.latency(), Some(Duration::from_millis(10)));
+        settled.buffer_frames = Some(n(512));
+        assert_eq!(settled.latency(), Some(Duration::from_nanos(10_666_667)));
+        settled.buffer_frames = None;
+        assert_eq!(settled.latency(), None);
     }
 }

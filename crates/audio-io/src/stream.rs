@@ -1,16 +1,18 @@
 //! An output stream: what it settles on of what a device offers, the callback that fills
 //! the device's buffer, and where its faults go.
 
+use crate::denormals::NoDenormals;
 use crate::sample::{deliver, DeviceSample};
-use crate::{unopened, Fault, OutputDevice, Settled, Stream, Unopened};
+use crate::{
+    unopened, BufferRange, BufferSize, Fault, OutputDevice, SampleFormat, Settled, Stream, Unopened,
+};
+use cadence_playback::link::{lossy_ring, Drained, RingFeed, RingSink};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{
-    BufferSize, Data, ErrorKind, OutputCallbackInfo, SampleFormat, StreamConfig,
+    Data, ErrorKind, OutputCallbackInfo, StreamConfig, SupportedBufferSize, SupportedStreamConfig,
     SupportedStreamConfigRange, I24, U24,
 };
-use std::num::{NonZeroU16, NonZeroUsize};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 
 #[cfg(test)]
 mod tests;
@@ -34,55 +36,113 @@ pub(crate) trait Source: Send + 'static {
 }
 
 /// How a stream that writes one kind of sample is built.
-type Build =
-    fn(&cpal::Device, &Settled, Box<dyn Source>, Reporter) -> Result<cpal::Stream, cpal::Error>;
+type Build = fn(
+    &cpal::Device,
+    &Settled,
+    cpal::BufferSize,
+    Box<dyn Source>,
+    Reporter,
+) -> Result<cpal::Stream, cpal::Error>;
 
-/// The formats a stream writes, in the order one is preferred, each with how a stream of
-/// it is built: a float of 32 bits, which is what is rendered, then whole numbers, the
-/// widest first, and of two as wide the one with a sign.
-const FORMATS: [(SampleFormat, Build); 9] = [
-    (SampleFormat::F32, build::<f32>),
-    (SampleFormat::I32, build::<i32>),
-    (SampleFormat::U32, build::<u32>),
-    (SampleFormat::I24, build::<I24>),
-    (SampleFormat::U24, build::<U24>),
-    (SampleFormat::I16, build::<i16>),
-    (SampleFormat::U16, build::<u16>),
-    (SampleFormat::I8, build::<i8>),
-    (SampleFormat::U8, build::<u8>),
+/// The formats a stream writes, in the order one is preferred, each with this crate's
+/// format variant and how a stream of it is built: a float of 32 bits, which is what is
+/// rendered, then whole numbers, the widest first, and of two as wide the one with a sign.
+const FORMATS: [(cpal::SampleFormat, SampleFormat, Build); 9] = [
+    (cpal::SampleFormat::F32, SampleFormat::F32, build::<f32>),
+    (cpal::SampleFormat::I32, SampleFormat::I32, build::<i32>),
+    (cpal::SampleFormat::U32, SampleFormat::U32, build::<u32>),
+    (cpal::SampleFormat::I24, SampleFormat::I24, build::<I24>),
+    (cpal::SampleFormat::U24, SampleFormat::U24, build::<U24>),
+    (cpal::SampleFormat::I16, SampleFormat::I16, build::<i16>),
+    (cpal::SampleFormat::U16, SampleFormat::U16, build::<u16>),
+    (cpal::SampleFormat::I8, SampleFormat::I8, build::<i8>),
+    (cpal::SampleFormat::U8, SampleFormat::U8, build::<u8>),
 ];
 
-/// What a stream settles on of what a device offers, and how it is built, when the device
-/// offers anything a stream writes.
+/// Parses the buffer range offered by a `cpal` config range, refusing malformed bounds
+/// where `min == 0` or `min > max`.
+fn offered_buffer(size: SupportedBufferSize) -> Option<Option<BufferRange>> {
+    match size {
+        SupportedBufferSize::Unknown => Some(None),
+        SupportedBufferSize::Range { min, max } => {
+            let min = NonZeroU32::new(min)?;
+            let max = NonZeroU32::new(max)?;
+            BufferRange::new(min, max).map(Some)
+        }
+    }
+}
+
+/// Resolves the caller's requested [`BufferSize`] against the device's offered range.
+fn resolve_buffer(
+    asked: BufferSize,
+    offered: Option<BufferRange>,
+) -> (cpal::BufferSize, Option<NonZeroU32>) {
+    match asked {
+        BufferSize::Default => (cpal::BufferSize::Default, None),
+        BufferSize::Frames(frames) => {
+            let clamped = offered.map_or(frames, |range| range.clamp(frames));
+            (cpal::BufferSize::Fixed(clamped.get()), Some(clamped))
+        }
+    }
+}
+
+/// What a stream settles on of what a device offers, the `cpal` buffer request, and how
+/// it is built, when the device offers anything a stream writes.
 ///
-/// First the device's own rate, `own_rate`, since a stream at another has the system
-/// convert it or changes the device's rate under every other program; where nothing is
-/// offered at it, the rate offered nearest it. Then two channels or more over one, since
-/// one loses the two sides. Then the format preferred, and then the fewest channels.
+/// First the asked rate, `asked_rate`; where it is not offered, the lowest offered rate
+/// above it, and only if there is none the highest below it. Then two channels or more
+/// over one, since one loses the two sides. Then the format preferred, then the fewest
+/// channels, then a known buffer range over unknown. Any offer whose minimum sample rate
+/// or buffer size exceeds its maximum, or is zero, is refused.
 fn settle(
     offers: impl IntoIterator<Item = SupportedStreamConfigRange>,
-    own_rate: u32,
-) -> Option<(Settled, Build)> {
+    asked_rate: u32,
+    buffer: BufferSize,
+) -> Option<(Settled, cpal::BufferSize, Build)> {
     let offered = offers.into_iter().filter_map(|offer| {
-        let format = offer.sample_format();
-        let (rank, &(_, build)) = FORMATS
+        let min_rate = offer.min_sample_rate();
+        let max_rate = offer.max_sample_rate();
+        if min_rate == 0 || min_rate > max_rate {
+            return None;
+        }
+        let buffer_range = offered_buffer(*offer.buffer_size())?;
+        let cpal_format = offer.sample_format();
+        let (rank, &(_, format, build)) = FORMATS
             .iter()
             .enumerate()
-            .find(|(_, (of, _))| *of == format)?;
+            .find(|(_, (of, _, _))| *of == cpal_format)?;
         let channels = NonZeroU16::new(offer.channels())?;
-        let rate = own_rate
-            .max(offer.min_sample_rate())
-            .min(offer.max_sample_rate());
-        let preference = (rate.abs_diff(own_rate), channels.get() == 1, rank, channels);
+        let rate = asked_rate.clamp(min_rate, max_rate);
+        let rate_rank = (rate < asked_rate, rate.abs_diff(asked_rate));
+        let (cpal_buffer, buffer_frames) = resolve_buffer(buffer, buffer_range);
+        let preference = (
+            rate_rank,
+            channels.get() == 1,
+            rank,
+            channels,
+            buffer_range.is_none(),
+        );
         let settled = Settled {
             rate,
             channels,
             format,
+            buffer_range,
+            buffer_frames,
         };
-        Some((preference, settled, build))
+        Some((preference, settled, cpal_buffer, build))
     });
-    let (_, settled, build) = offered.min_by_key(|(preference, ..)| *preference)?;
-    Some((settled, build))
+    let (_, settled, cpal_buffer, build) = offered.min_by_key(|(preference, ..)| *preference)?;
+    Some((settled, cpal_buffer, build))
+}
+
+/// Chooses the stream configuration from the device's default configuration, its
+/// supported offer ranges, and the requested buffer size.
+fn choose(
+    own: &SupportedStreamConfig,
+    offers: impl IntoIterator<Item = SupportedStreamConfigRange>,
+    buffer: BufferSize,
+) -> Option<(Settled, cpal::BufferSize, Build)> {
+    settle(offers, own.sample_rate(), buffer)
 }
 
 impl Fault {
@@ -90,8 +150,9 @@ impl Fault {
     fn of(kind: ErrorKind) -> Self {
         match kind {
             ErrorKind::Xrun => Self::Underrun,
+            ErrorKind::RealtimeDenied => Self::RealtimeDenied,
             ErrorKind::DeviceNotAvailable => Self::DeviceLost,
-            ErrorKind::DeviceChanged => Self::Rerouted,
+            ErrorKind::DeviceChanged => Self::DeviceChanged,
             ErrorKind::StreamInvalidated => Self::Invalidated,
             _ => Self::Failed,
         }
@@ -99,31 +160,38 @@ impl Fault {
 }
 
 /// Where a stream's faults go, from whatever thread the system reports them on.
-struct Reporter {
-    faults: rtrb::Producer<Fault>,
-    missed: Arc<AtomicU64>,
-}
+struct Reporter(RingSink<Fault>);
 
 impl Reporter {
     /// Sends `fault` to whoever holds the stream. When the ring is full it is not sent,
-    /// and is counted as missed.
+    /// and is counted as lost.
     fn report(&mut self, fault: Fault) {
-        if self.faults.push(fault).is_err() {
-            self.missed.fetch_add(1, Ordering::Relaxed);
-        }
+        self.0.send(fault);
     }
 }
 
-/// A ring for a stream's faults: the end they are reported to, the end the stream's
-/// holder reads, and the count of those that found it full.
-fn faults() -> (Reporter, rtrb::Consumer<Fault>, Arc<AtomicU64>) {
-    let (faults, read) = rtrb::RingBuffer::new(FAULTS);
-    let missed = Arc::new(AtomicU64::new(0));
-    let reporter = Reporter {
-        faults,
-        missed: Arc::clone(&missed),
-    };
-    (reporter, read, missed)
+/// Where whoever holds a stream reads its faults and counts any lost when the ring was
+/// full.
+pub(crate) struct FaultFeed(RingFeed<Fault>);
+
+impl FaultFeed {
+    /// Drains every fault waiting, oldest first, together with how many were lost since
+    /// the last call.
+    pub(crate) fn faults(&mut self) -> Drained<Fault> {
+        self.0.drain()
+    }
+
+    /// How many faults were lost since the ring opened because it was full.
+    pub(crate) fn lost(&self) -> u64 {
+        self.0.lost()
+    }
+}
+
+/// Opens a ring for a stream's faults: the reporting end for the backend callback and the
+/// reading end held by [`Stream`].
+fn fault_ring() -> (Reporter, FaultFeed) {
+    let (sink, feed) = lossy_ring(FAULTS);
+    (Reporter(sink), FaultFeed(feed))
 }
 
 /// Fills a device's buffer of `channels` channels to a frame from `source`, rendered a
@@ -148,6 +216,7 @@ fn fill<S: DeviceSample>(
 fn build<S: DeviceSample>(
     device: &cpal::Device,
     settled: &Settled,
+    buffer_size: cpal::BufferSize,
     mut source: Box<dyn Source>,
     mut reporter: Reporter,
 ) -> Result<cpal::Stream, cpal::Error> {
@@ -156,9 +225,10 @@ fn build<S: DeviceSample>(
     let config = StreamConfig {
         channels: settled.channels.get(),
         sample_rate: settled.rate,
-        buffer_size: BufferSize::Default,
+        buffer_size,
     };
     let render = move |data: &mut Data, _: &OutputCallbackInfo| {
+        let _denormals = NoDenormals::enter();
         // A buffer of another kind of sample is left as the system gave it: silent.
         if let Some(out) = data.as_slice_mut::<S>() {
             fill(source.as_mut(), &mut block, out, channels);
@@ -168,29 +238,36 @@ fn build<S: DeviceSample>(
     device.build_output_stream_raw(config, S::FORMAT, render, report, None)
 }
 
-/// Opens a stream on `device` that plays what `make` makes. The device is asked what it
-/// offers and a configuration is settled on first; `make` is then handed the rate settled
-/// on, and what it makes is moved into the callback. Both happen here, off the audio
-/// thread.
+/// Opens a stream on `device` asking for `buffer` frames per callback that plays what
+/// `make` makes. The device is asked what it offers and a configuration is settled on
+/// first; `make` is then handed the rate settled on, and what it makes is moved into the
+/// callback. Both happen here, off the audio thread.
 #[expect(
     dead_code,
     reason = "`play` opens its stream here once the engine has a live player"
 )]
 pub(crate) fn open<S: Source>(
     device: &OutputDevice,
+    buffer: BufferSize,
     make: impl FnOnce(u32) -> S,
 ) -> Result<Stream, Unopened> {
     let own = device.device.default_output_config().map_err(unopened)?;
     let offers = device.device.supported_output_configs().map_err(unopened)?;
-    let (settled, build) = settle(offers, own.sample_rate()).ok_or(Unopened::Unsupported)?;
+    let (mut settled, requested_buffer, build) =
+        choose(&own, offers, buffer).ok_or(Unopened::Unsupported)?;
     let source = Box::new(make(settled.rate));
-    let (reporter, faults, missed) = faults();
-    let stream = build(&device.device, &settled, source, reporter).map_err(unopened)?;
+    let (reporter, faults) = fault_ring();
+    let stream =
+        build(&device.device, &settled, requested_buffer, source, reporter).map_err(unopened)?;
+    if let Ok(frames) = stream.buffer_size() {
+        if let Some(frames) = NonZeroU32::new(frames) {
+            settled.buffer_frames = Some(frames);
+        }
+    }
     stream.play().map_err(unopened)?;
     Ok(Stream {
         _playing: stream,
         settled,
         faults,
-        missed,
     })
 }
