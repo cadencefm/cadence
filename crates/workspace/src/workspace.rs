@@ -1,6 +1,6 @@
 //! The workspace itself: its tiles, its overlays, and the chain an event travels.
 
-use crate::command::{self, Command};
+use crate::command::Command;
 use crate::event::{Event, Response};
 use crate::lens::{self, LensKind, Subject, Tile};
 use crate::overlay::Open;
@@ -100,7 +100,7 @@ impl Workspace {
         }
         match (self.own(event, session), event) {
             ((Response::Consumed, flow), _) => flow,
-            ((Response::Pass, _), Event::Key(key)) => match command::bound(key) {
+            ((Response::Pass, _), Event::Key(key)) => match Command::on(key) {
                 Some(command) => self.offer(&Event::Command(command), session),
                 None => Flow::Continue,
             },

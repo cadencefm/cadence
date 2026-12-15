@@ -1110,9 +1110,19 @@ fn with_nothing_muted_or_soloed_everything_is_heard() {
 }
 
 #[test]
-fn a_muted_rack_passes_nothing_on_and_neither_do_the_racks_that_output_into_it() {
-    let rest = vec![(BASS, OUT), (BASS, into(VERB)), (VERB, OUT)];
-    assert_eq!(sounding(&heard(&[DRUMS], &[])), (vec![BASS], rest));
+fn a_muted_rack_passes_nothing_on_and_what_feeds_it_still_sounds_elsewhere() {
+    let all_but_the_bus = vec![
+        (KICK, into(DRUMS)),
+        (SNARE, into(DRUMS)),
+        (SNARE, into(VERB)),
+        (BASS, OUT),
+        (BASS, into(VERB)),
+        (VERB, OUT),
+    ];
+    assert_eq!(
+        sounding(&heard(&[DRUMS], &[])),
+        (vec![KICK, SNARE, BASS], all_but_the_bus)
+    );
     let without_the_snare = vec![
         (KICK, into(DRUMS)),
         (BASS, OUT),

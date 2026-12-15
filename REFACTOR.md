@@ -21,7 +21,7 @@ Cadence is being rebuilt on a scaffold: every crate of the [target workspace](AR
 
 1. **Closing pass on the built crates.** Work through [`baseline/closing-pass.md`](baseline/closing-pass.md) crate by crate, lowest first, before building on each.
 2. **The sound path, end to end and thin.** A project file read by `formats`, loaded by `store`, compiled by `eval` when the session's song changes, sent over the `playback` link, played by the engine's mixer, and rendered offline to a file by the program. First one project and one rack, then every module, effect and transform. The compiled sound carries what the mixer says is heard under mute and solo, and the voices and the mixing read it from there. Checked by listening against the reference renders ([`baseline/README.md`](baseline/README.md)).
-3. **The screen path, end to end and thin.** The Score lens drawn by `scene` painters, put in an image by `gpu`, with the program's window and the control protocol's text. Checked by driving the editor and looking.
+3. **The screen path, end to end and thin.** The Score lens drawn by `scene` painters, put in an image by `gpu`, with the program's window and the control protocol's text. The layout vocabulary gains what lenses need beyond rows, columns and tiles: dock, grid, scroll, layers for overlays, bounds on a filling node and a minimum size for anything pointed at. Scroll reports what it has room for, which takes the place of the frame's per-lens measurements. Checked by driving the editor and looking.
 4. **Widen.** Each lens, overlay and command in the inventory, built through the layout engine and the shared widgets from the start; then devices, MIDI, recording and takes.
 5. **After the sound path is whole:** plain audio as a kind of material, and one family each of processor and modulator.
 
@@ -43,9 +43,9 @@ A fourth kind of material beside notes, rhythm and values. Not built.
 
 ## Questions for the owner
 
-None of these blocks the work. Each has a default in force. They are asked when the part they concern is reached.
+None of these blocks the work. Each has a default in force. They are asked when the part they concern is reached. Where no other reason decides, the default follows what most DAWs do.
 
-1. **Solo and mute.** Default: a muted rack passes nothing on; soloing a rack solos what feeds it and what it leads to; two solos add; a muted rack that is soloed is silent; a rack nothing soloed reaches is silent, tail included. A zone inside an instrument answers differently today: muted and soloed, it plays alone. Should the two levels agree, and is a zone's mute part of the song where a rack's is live?
+1. **Solo and mute.** Settled: muting a bus does not mute what outputs into it, so those racks still sound in what they send to, as in most DAWs. Default for the rest: soloing a rack solos what outputs into it; two solos add; a muted rack that is soloed is silent; a rack nothing soloed reaches is silent, tail included. A zone inside an instrument answers differently today: muted and soloed, it plays alone. Should the two levels agree, and is a zone's mute part of the song where a rack's is live?
 2. **What waits for a boundary.** Default: tempo, meter, key, macro and modulation changes may wait for a boundary like any other edit, and a lane with a launch pending is silent until it lands. Each used to be heard at once, and what was written used to play up to the launch.
 3. **Launching with no timeline.** Default: a launch is read on the transport's clock, in whatever section the arrangement has there.
 4. **Macros and pins.** Default: one macro turns a target; a section or an instance pins parameters, not sample markers; a duck's depth and recovery cannot be driven.
@@ -59,4 +59,3 @@ None of these blocks the work. Each has a default in force. They are asked when 
 12. **Ratchet on audio, and whether an instrument and played audio mix before a rack's inserts.** Open, with audio as material.
 13. **Awkward in use and not yet changed:** "pin" means three things; there are three recording switches with three ways in; saving inside the groove browser discards the preview being heard; leaving the preset browser takes three presses of `Esc`; "More Lenses" holds two things that are not lenses; opening a song replaces the tile layout.
 14. **Described in the specifications and never built:** Standard MIDI File import and export; timed audio regions, comping and slip edits; retrospective MIDI capture; exposed controls on a material output; Original/Trial comparison as distinct from Compare; a Diagnostics overlay. Default: room is left and nothing is designed around them.
-15. **Names.** The lenses are Score, Bank, Material, Orbit, Sample, Mixer, Output, Take, Graph, MIDI, Macros, Rack and Effect. The code says "lane" where the owner says "track".

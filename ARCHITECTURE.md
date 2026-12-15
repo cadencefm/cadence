@@ -73,6 +73,8 @@ What the table rules out, and is meant to:
 
 ## Decisions on record
 
+- **Convention first.** Where Cadence does something every DAW does, it does it the way most of them do, unless there is a reason not to that can be said in a sentence.
+- **Names.** The lenses are Score, Bank, Material, Orbit, Sample, Mixer, Output, Take, Graph, MIDI, Macros, Rack and Effect. A lane is a lane; a rack is the channel.
 - **One kind of rack.** Notes and, in time, audio are played into the same racks. A rack is an instrument or nothing, and the strip its sound leaves by. A bus is a rack with no instrument that others output into. The master is the output strip, not a rack. The Mixer shows a send column for each rack that takes sends.
 - **The signal chain is unclipped 32-bit float.** Level is brought into range once, where sound leaves for a device or a file.
 - **The control protocol and the file formats may change** with the design. Scripts and examples in the repository change with them.

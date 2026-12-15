@@ -5,19 +5,56 @@
 //! named for what the user asks, not for the lens that answers, and it travels the
 //! chain like any other event: the responder that understands it consumes it.
 
-use cadence_view::input::KeyPress;
+use cadence_view::input::{KeyPress, Modifiers};
 
-/// What a command is called.
+/// What a command is called, and the key that asks for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Spec {
     /// Its name in the control protocol and in saved bindings.
     pub name: &'static str,
     /// The one label shown wherever the command appears.
     pub label: &'static str,
+    /// The key it is on until the user binds another.
+    pub key: Option<Key>,
+}
+
+/// A key with the modifiers held as it is pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub key: char,
+    pub modifiers: Modifiers,
+}
+
+const PLAIN: Modifiers = Modifiers {
+    shift: false,
+    alt: false,
+    command: false,
+};
+
+const fn key(key: char) -> Option<Key> {
+    let modifiers = PLAIN;
+    Some(Key { key, modifiers })
+}
+
+const fn command(key: char) -> Option<Key> {
+    let modifiers = Modifiers {
+        command: true,
+        ..PLAIN
+    };
+    Some(Key { key, modifiers })
+}
+
+const fn command_shift(key: char) -> Option<Key> {
+    let modifiers = Modifiers {
+        command: true,
+        shift: true,
+        ..PLAIN
+    };
+    Some(Key { key, modifiers })
 }
 
 macro_rules! catalog {
-    ($($(#[$doc:meta])* $command:ident => ($name:literal, $label:literal),)+) => {
+    ($($(#[$doc:meta])* $command:ident => ($name:literal, $label:literal, $key:expr),)+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Command {
             $($(#[$doc])* $command,)+
@@ -29,7 +66,7 @@ macro_rules! catalog {
 
             pub const fn spec(self) -> Spec {
                 match self {
-                    $(Self::$command => Spec { name: $name, label: $label },)+
+                    $(Self::$command => Spec { name: $name, label: $label, key: $key },)+
                 }
             }
         }
@@ -37,15 +74,15 @@ macro_rules! catalog {
 }
 
 catalog! {
-    PlayOrStop => ("play_or_stop", "Play / Stop"),
+    PlayOrStop => ("play_or_stop", "Play / Stop", key(' ')),
     /// Has the selected item's lane play it now, in the place of what is written.
-    Launch => ("launch", "Launch"),
-    Mute => ("mute", "Mute"),
-    BrowsePresets => ("browse_presets", "Browse Presets"),
-    Undo => ("undo", "Undo"),
-    Redo => ("redo", "Redo"),
-    Save => ("save", "Save"),
-    Quit => ("quit", "Quit"),
+    Launch => ("launch", "Launch", key('a')),
+    Mute => ("mute", "Mute", key('w')),
+    BrowsePresets => ("browse_presets", "Browse Presets", key('p')),
+    Undo => ("undo", "Undo", command('z')),
+    Redo => ("redo", "Redo", command_shift('z')),
+    Save => ("save", "Save", command('s')),
+    Quit => ("quit", "Quit", command('q')),
 }
 
 impl Command {
@@ -54,20 +91,15 @@ impl Command {
         let mut all = Self::ALL.iter().copied();
         all.find(|command| command.spec().name == name)
     }
-}
 
-/// The command a key is bound to.
-pub fn bound(key: &KeyPress) -> Option<Command> {
-    match (key.key, key.modifiers.command, key.modifiers.shift) {
-        (' ', false, _) => Some(Command::PlayOrStop),
-        ('a', false, _) => Some(Command::Launch),
-        ('w', false, _) => Some(Command::Mute),
-        ('p', false, _) => Some(Command::BrowsePresets),
-        ('z', true, false) => Some(Command::Undo),
-        ('z', true, true) => Some(Command::Redo),
-        ('s', true, _) => Some(Command::Save),
-        ('q', true, _) => Some(Command::Quit),
-        _ => None,
+    /// The command a key press asks for.
+    pub fn on(press: &KeyPress) -> Option<Self> {
+        let pressed = Key {
+            key: press.key,
+            modifiers: press.modifiers,
+        };
+        let mut all = Self::ALL.iter().copied();
+        all.find(|command| command.spec().key == Some(pressed))
     }
 }
 
@@ -86,5 +118,31 @@ mod tests {
         for &command in Command::ALL {
             assert_eq!(Command::named(command.spec().name), Some(command));
         }
+    }
+
+    #[test]
+    fn no_two_commands_are_on_one_key_and_each_key_finds_its_command() {
+        let keyed = || {
+            Command::ALL
+                .iter()
+                .filter_map(|command| Some((*command, command.spec().key?)))
+        };
+        let keys: HashSet<Key> = keyed().map(|(_, key)| key).collect();
+        assert_eq!(keys.len(), keyed().count());
+        for (command, Key { key, modifiers }) in keyed() {
+            let repeat = false;
+            let press = KeyPress {
+                key,
+                modifiers,
+                repeat,
+            };
+            assert_eq!(Command::on(&press), Some(command));
+        }
+        let unbound = KeyPress {
+            key: 'z',
+            modifiers: PLAIN,
+            repeat: false,
+        };
+        assert_eq!(Command::on(&unbound), None);
     }
 }

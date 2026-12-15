@@ -6,17 +6,18 @@ use std::collections::BTreeSet;
 
 /// What is heard of a mixer under a set of flags.
 ///
-/// A muted rack passes nothing on, and neither does a rack whose output leads into
-/// it: muting a bus mutes its members, sends and all. Soloing a rack solos the racks
-/// that output into it. While anything is soloed, an instrument sounds only on a rack
-/// that leads to a soloed one, and sound passes from a rack into what it feeds only on
-/// the way to a soloed rack or on the way out of one, so two solos add. Mute is asked
-/// first: a muted rack that is soloed is silent, and so is everything else.
+/// A muted rack passes nothing on. What feeds it is not muted with it: a rack that
+/// outputs into a muted bus still sounds in whatever it sends to. Soloing a rack solos
+/// the racks that output into it. While anything is soloed, an instrument sounds only
+/// on a rack that leads to a soloed one, and sound passes from a rack into what it
+/// feeds only on the way to a soloed rack or on the way out of one, so two solos add.
+/// Mute is asked first: a muted rack that is soloed is silent, and so is everything
+/// else.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Heard {
     master: bool,
     /// Racks that pass nothing on.
-    silenced: BTreeSet<RackId>,
+    muted: BTreeSet<RackId>,
     solo: Option<Solo>,
 }
 
@@ -47,13 +48,13 @@ impl Heard {
     /// Whether the instrument of a rack sounds.
     pub fn plays(&self, rack: RackId) -> bool {
         let toward = |solo: &Solo| solo.toward.contains(&rack);
-        !self.silenced.contains(&rack) && self.solo.as_ref().is_none_or(toward)
+        !self.muted.contains(&rack) && self.solo.as_ref().is_none_or(toward)
     }
 
     /// Whether sound passes from a rack into something it feeds, by its output or by
     /// a send.
     pub fn carries(&self, from: RackId, to: StripRef) -> bool {
-        if self.silenced.contains(&from) {
+        if self.muted.contains(&from) {
             return false;
         }
         let Some(solo) = &self.solo else {
@@ -70,20 +71,20 @@ impl Mixer {
     pub fn heard(&self, flags: &LiveFlags) -> Heard {
         let flagged = |flag: &dyn Fn(RackId) -> bool| -> BTreeSet<RackId> {
             let racks = self.racks().iter().map(Rack::id);
-            self.with_members(racks.filter(|&id| flag(id)).collect())
+            racks.filter(|&id| flag(id)).collect()
         };
-        let silenced = flagged(&|id| flags.strip_muted(StripRef::Rack(id)));
-        let soloed = flagged(&|id| flags.rack_solo(id));
+        let muted = flagged(&|id| flags.strip_muted(StripRef::Rack(id)));
+        let soloed = self.with_members(flagged(&|id| flags.rack_solo(id)));
         let solo = (!soloed.is_empty()).then(|| {
-            let sounding: BTreeSet<RackId> = soloed.difference(&silenced).copied().collect();
+            let sounding: BTreeSet<RackId> = soloed.difference(&muted).copied().collect();
             Solo {
-                toward: self.spread(&sounding, &silenced, Way::Back),
-                beyond: self.spread(&sounding, &silenced, Way::Onward),
+                toward: self.spread(&sounding, &muted, Way::Back),
+                beyond: self.spread(&sounding, &muted, Way::Onward),
             }
         });
         Heard {
             master: !flags.strip_muted(StripRef::Master),
-            silenced,
+            muted,
             solo,
         }
     }
@@ -108,7 +109,7 @@ impl Mixer {
     fn spread(
         &self,
         from: &BTreeSet<RackId>,
-        silenced: &BTreeSet<RackId>,
+        muted: &BTreeSet<RackId>,
         way: Way,
     ) -> BTreeSet<RackId> {
         let mut reached = from.clone();
@@ -122,7 +123,7 @@ impl Mixer {
                 }
             };
             for rack in next {
-                if !silenced.contains(&rack) && reached.insert(rack) {
+                if !muted.contains(&rack) && reached.insert(rack) {
                     ahead.push(rack);
                 }
             }

@@ -40,6 +40,15 @@ Crate boundaries are the table in [`ARCHITECTURE.md`](ARCHITECTURE.md#the-worksp
 
 While reading or changing code, look for these. Fix what is in scope. Report what is not, with `file:line`.
 
+A smell that lives only in a report is lost. Each one you report is, in the same change, one of these, and the report says which:
+
+- **fixed**;
+- **marked where it is**, as a `todo!()`, when the thing is not built;
+- **planned**, when it belongs to a step of [`REFACTOR.md`](REFACTOR.md): name the step, and add a sentence to it if the step does not already cover it;
+- **listed** under its crate in [`baseline/closing-pass.md`](baseline/closing-pass.md), when the code is built and working and the fix belongs to another change.
+
+When the rebuild's two files are gone, raise it with the owner for an issue.
+
 1. **God structures and parallel match ladders.** A new field on a hub where an owner should hold it, or a new arm in N matches where one table or trait would do.
 2. **Snowflake paths.** A preset, command or flag that creates or changes something outside the one path for it.
 3. **Duplicated logic and magic numbers.** A second parser, formatter, formula, validation or bound; a literal length, colour or coefficient outside its table.
