@@ -9,25 +9,17 @@
 //!
 //! Each kind of thing crosses as its meaning asks:
 //!
-//! - Scores, and the samples they play, are newest wins: one the far side has not taken
-//!   up yet is replaced by the next. The far side takes one up by exchanging what it
-//!   holds for it, so nothing is dropped there. What it lets go of crosses back when it
-//!   takes up the next, and is dropped on the near side's thread when the near side sends
-//!   another of its kind after that.
-//! - Commands cross in order on a bounded queue. One that finds the queue full is given
-//!   back rather than lost, since a lost key-up is a stuck note.
+//! - A score and the samples it names cross together as one newest-wins value on
+//!   [`Newest`]: a pair the far side has not taken up yet is replaced and dropped on the
+//!   near side. The far side takes up the newest pair without dropping, pushing what it
+//!   lets go of onto a bounded return ring; while that ring is full it takes up nothing
+//!   new. The near side drains and drops returned values on each tick.
+//! - Commands cross in order on a bounded queue. One that finds the far side gone or the
+//!   queue full is given back with why ([`Unsent`]), since a lost key-up is a stuck note.
 //! - The far side's account of itself is newest wins the other way.
-//! - Controller messages cross from the MIDI thread in order on a bounded queue. One that
-//!   finds it full is not sent, and is counted.
-//!
-//! # A score is never played before its samples
-//!
-//! The near side loads the samples a score plays before it publishes the score. The far
-//! side takes the two up at one point, the score first and then the samples, so with any
-//! score it takes up the samples loaded before it, or newer ones. Taken the other way
-//! round, a score published between the two would be played with the samples before its
-//! own. Samples loaded for the next score may be taken up while the score before it still
-//! plays, from the load until that next score arrives.
+//! - Controller messages cross from the MIDI thread in order on a bounded ring. One that
+//!   finds it full is not sent and is counted as lost; draining returns both the messages
+//!   and what was lost since the last drain as a `#[must_use]` value.
 #![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 use crate::samples::SampleBank;
@@ -35,7 +27,6 @@ use crate::score::Score;
 use cadence_id::RackId;
 use cadence_music::note::Velocity;
 use cadence_notation::note::MidiNote;
-use std::mem;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -48,11 +39,17 @@ mod tests;
 /// has stopped taking them.
 const COMMANDS: usize = 1024;
 
-/// How many controller messages can wait for the near side, which takes them every turn
-/// of its loop. A MIDI cable carries at most about fifteen hundred messages a second, so
-/// this holds more than two seconds of the busiest cable, room for a loop held up by a
-/// load.
+/// How many controller messages can wait for the near side, which drains them every turn
+/// of its loop. USB MIDI is not capped at 5-pin DIN's ~1,500 messages a second — dense
+/// continuous controllers or polyphonic aftertouch can arrive in rapid bursts — so this
+/// holds a large burst across a frame or brief stall, and anything past it is counted as
+/// lost so the caller knows to let go of held keys.
 const CONTROLLER_MESSAGES: usize = 4096;
+
+/// How many values the far side of a [`Newest`] channel can return before the near side
+/// drains them. While full, the far side holds off taking up newer values rather than
+/// dropping anything on the audio thread.
+const RETURNED: usize = 16;
 
 /// Where the transport is and whether it runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,9 +89,15 @@ pub enum Command {
     Silence,
 }
 
-/// A command the queue had no room for, given back to whoever sent it.
+/// Why a command was not queued, giving it back to whoever sent it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Full(pub Command);
+pub enum Unsent {
+    /// The queue had no room while the far side was still open: it has stopped taking
+    /// commands fast enough.
+    Full(Command),
+    /// The far side has been dropped, so no further command can reach it.
+    Gone(Command),
+}
 
 /// One data byte of a MIDI message: 0 to 127.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -135,91 +138,242 @@ pub enum ControllerEvent {
     Control { number: U7, value: U7 },
 }
 
-/// The sending end of a channel on which the newest value wins: what is published
-/// replaces a value the other end has not taken up.
-struct Publisher<T: Send>(triple_buffer::Input<T>);
-
-/// The receiving end of a channel on which the newest value wins.
-struct Taker<T: Send>(triple_buffer::Output<T>);
-
-/// A channel on which the newest value wins, holding nothing yet.
+/// How many items did not fit into a bounded ring since the last drain.
 ///
-/// It is a triple buffer: three places for a value, one the publisher writes in, one the
-/// taker holds, and one between them. Publishing and taking up each exchange a place
-/// with the one between, so neither end waits for the other, and every value stays in a
-/// place until the publisher writes over it or clears it.
-fn newest<T: Default + Send>() -> (Publisher<T>, Taker<T>) {
-    let (input, output) = triple_buffer::TripleBuffer::default().split();
-    (Publisher(input), Taker(output))
+/// For controller messages, any non-zero count means a [`ControllerEvent::NoteOff`] may
+/// have been lost: the caller must let go of every key it holds from that controller.
+#[must_use = "handle items lost when the ring was full"]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lost(u64);
+
+impl Lost {
+    /// No items lost.
+    pub const ZERO: Self = Self(0);
+
+    /// How many items were lost.
+    pub const fn count(self) -> u64 {
+        self.0
+    }
+
+    /// Whether at least one item was lost.
+    pub const fn any(self) -> bool {
+        self.0 > 0
+    }
 }
 
-impl<T: Default + Send> Publisher<T> {
-    /// Publishes `value`, and drops on this thread what the place it is given back
-    /// held: a value the other end let go of, or one it never took up.
-    fn publish(&mut self, value: T) {
-        self.0.write(value);
-        drop(mem::take(self.0.input_buffer_mut()));
+/// Items drained from a bounded ring together with how many were lost since the last
+/// drain.
+///
+/// Both `Drained` and [`Lost`] are `#[must_use]` and the fields stay private so a caller
+/// must take the lost count alongside the items via [`Self::into_parts`].
+#[must_use = "take the drained items and handle any lost count"]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Drained<T> {
+    items: Vec<T>,
+    lost: Lost,
+}
+
+impl<T> Drained<T> {
+    /// Separates the drained items (oldest first) from the count of items lost since the
+    /// last drain.
+    pub fn into_parts(self) -> (Vec<T>, Lost) {
+        (self.items, self.lost)
     }
+}
+
+/// Sending end of a bounded ring that drops and counts items past capacity rather than
+/// waiting.
+pub struct RingSink<T> {
+    ring: rtrb::Producer<T>,
+    lost: Arc<AtomicU64>,
+}
+
+impl<T> RingSink<T> {
+    /// Sends `item` after those already queued; when the ring is full it is not sent and
+    /// is counted as lost.
+    pub fn send(&mut self, item: T) {
+        if self.ring.push(item).is_err() {
+            self.lost.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Receiving end of a bounded ring whose overflow is counted as lost.
+pub struct RingFeed<T> {
+    ring: rtrb::Consumer<T>,
+    lost: Arc<AtomicU64>,
+    seen_lost: u64,
+}
+
+impl<T> RingFeed<T> {
+    /// Drains every item waiting, oldest first, together with how many items were lost
+    /// since the last drain.
+    pub fn drain(&mut self) -> Drained<T> {
+        let waiting = self.ring.slots();
+        let items = (0..waiting).map_while(|_| self.ring.pop().ok()).collect();
+        let total = self.lost.load(Ordering::Relaxed);
+        let lost = Lost(total.saturating_sub(self.seen_lost));
+        self.seen_lost = total;
+        Drained { items, lost }
+    }
+
+    /// How many items were not sent since this ring was opened because it was full.
+    pub fn lost(&self) -> u64 {
+        self.lost.load(Ordering::Relaxed)
+    }
+}
+
+/// Opens a bounded ring of `capacity` slots whose overflow is counted as lost.
+pub fn lossy_ring<T>(capacity: usize) -> (RingSink<T>, RingFeed<T>) {
+    let (ring, read) = rtrb::RingBuffer::new(capacity);
+    let lost = Arc::new(AtomicU64::new(0));
+    let sink = RingSink {
+        ring,
+        lost: Arc::clone(&lost),
+    };
+    let feed = RingFeed {
+        ring: read,
+        lost,
+        seen_lost: 0,
+    };
+    (sink, feed)
+}
+
+/// A newest-wins channel whose far end never allocates, waits or drops a value.
+///
+/// The near end publishes values and drops any untaken value it replaces, and drops
+/// values the far end has let go of when [`Publisher::reclaim`] runs. The far end
+/// exchanges what it holds for the newest value and pushes what it lets go of onto a
+/// bounded return ring; while that ring is full it takes up nothing new.
+pub struct Newest<T: Send> {
+    /// The near end: publishes values and drops what the far end lets go of.
+    pub near: Publisher<T>,
+    /// The far end: takes up the newest value without dropping.
+    pub far: Taker<T>,
+}
+
+impl<T: Send> Newest<T> {
+    /// Opens a newest-wins channel holding nothing yet.
+    pub fn open() -> Self {
+        let (input, output) = triple_buffer::TripleBuffer::<Option<T>>::default().split();
+        let (return_to, returned) = rtrb::RingBuffer::new(RETURNED);
+        Self {
+            near: Publisher { input, returned },
+            far: Taker { output, return_to },
+        }
+    }
+}
+
+/// The near end of a [`Newest`] channel: publishes values and frees what the far end lets
+/// go of on this thread.
+pub struct Publisher<T: Send> {
+    input: triple_buffer::Input<Option<T>>,
+    returned: rtrb::Consumer<T>,
+}
+
+impl<T: Send> Publisher<T> {
+    /// Publishes `value` in place of any value the far side has not taken up yet,
+    /// dropping that replaced value on this thread. If the far side has already been
+    /// dropped, `value` is dropped immediately and any waiting value is freed.
+    pub fn publish(&mut self, value: T) {
+        if self.returned.is_abandoned() {
+            self.reclaim();
+            return;
+        }
+        *self.input.input_buffer_mut() = Some(value);
+        self.input.publish();
+        drop(self.input.input_buffer_mut().take());
+    }
+
+    /// Drops on this thread every value the far side has returned since the last call.
+    /// If the far side has been dropped, any unpublished value still waiting in the
+    /// transfer slot is also freed.
+    pub fn reclaim(&mut self) {
+        // Read abandonment before draining so any push made before the far side dropped
+        // is visible here (the far side drops `output` before `return_to`).
+        let abandoned = self.returned.is_abandoned();
+        while let Ok(old) = self.returned.pop() {
+            drop(old);
+        }
+        if abandoned {
+            *self.input.input_buffer_mut() = None;
+            self.input.publish();
+            drop(self.input.input_buffer_mut().take());
+        }
+    }
+}
+
+/// The far end of a [`Newest`] channel: takes up the newest value without allocating,
+/// waiting or dropping.
+pub struct Taker<T: Send> {
+    // Field order matters: `output` drops before `return_to` marks the return ring
+    // abandoned, so when `Publisher::reclaim` observes abandonment the far end can no
+    // longer touch the triple buffer.
+    output: triple_buffer::Output<Option<T>>,
+    return_to: rtrb::Producer<T>,
 }
 
 impl<T: Send> Taker<T> {
-    /// Exchanges `held` for the newest value published, when one has arrived since the
-    /// last call, and says whether one had. What was held goes back towards the
-    /// publisher. Nothing is made or dropped here.
-    fn take_up(&mut self, held: &mut T) -> bool {
-        let newer = self.0.update();
-        if newer {
-            mem::swap(held, self.0.output_buffer_mut());
+    /// Exchanges `held` for the newest value published when a newer one has arrived and
+    /// the return ring has room, returning whether a newer value was taken up.
+    ///
+    /// What was held is pushed onto the return ring to be dropped on the near side, so
+    /// nothing is made or dropped here. While the return ring is full, nothing new is
+    /// taken up and `false` is returned.
+    pub fn take_up(&mut self, held: &mut Option<T>) -> bool {
+        if self.return_to.is_full() || !self.output.update() {
+            return false;
         }
-        newer
+        let Some(incoming) = self.output.output_buffer_mut().take() else {
+            return false;
+        };
+        if let Some(previous) = held.replace(incoming) {
+            if let Err(rtrb::PushError::Full(back)) = self.return_to.push(previous) {
+                // Single producer after `!is_full()` cannot fill; keep `back` out of a
+                // far-side drop regardless.
+                *self.output.output_buffer_mut() = Some(back);
+            }
+        }
+        true
     }
 }
 
-/// Where scores go to be played, with the samples they play.
-pub struct ScoreSink {
-    scores: Publisher<Option<Score>>,
-    samples: Publisher<SampleBank>,
+/// A compiled score together with the decoded samples its samplers name, carried as one
+/// value so a score is never played against a bank that is not its own.
+#[derive(Debug)]
+pub struct Played {
+    /// The compiled score to play.
+    pub score: Score,
+    /// The decoded samples the score's samplers name.
+    pub samples: SampleBank,
 }
+
+/// Where scores go to be played, each together with the samples it names.
+pub struct ScoreSink(Publisher<Played>);
 
 impl ScoreSink {
-    /// Has the far side play `score` from the step it has reached. A score it has not
-    /// taken up yet is replaced. The samples it plays are loaded with [`Self::load`]
-    /// first.
-    pub fn publish(&mut self, score: Score) {
-        self.scores.publish(Some(score));
+    /// Has the far side play `score` with `samples` from the step it has reached. A pair
+    /// the far side has not taken up yet is replaced and dropped here.
+    pub fn publish(&mut self, score: Score, samples: SampleBank) {
+        self.0.publish(Played { score, samples });
     }
 
-    /// Gives the far side the samples the scores it is sent play, before the first score
-    /// that plays them is published. Samples it has not taken up yet are replaced.
-    pub fn load(&mut self, samples: SampleBank) {
-        self.samples.publish(samples);
+    /// Drops on this thread every score and sample bank the far side has let go of.
+    pub fn reclaim(&mut self) {
+        self.0.reclaim();
     }
 }
 
-/// Where scores arrive to be played, with the samples they play.
-pub struct ScoreSource {
-    scores: Taker<Option<Score>>,
-    samples: Taker<SampleBank>,
-}
-
-/// What [`ScoreSource::take_up`] took up.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TakenUp {
-    /// A newer score.
-    pub score: bool,
-    /// Newer samples.
-    pub samples: bool,
-}
+/// Where scores arrive to be played, each together with the samples it names.
+pub struct ScoreSource(Taker<Played>);
 
 impl ScoreSource {
-    /// Exchanges the score and the samples held for the newest published, where newer
-    /// ones have arrived: the score first and then the samples, so a score is never
-    /// played before its samples. What was held goes back to be dropped on the near
-    /// side, so nothing is dropped here. No score is held until the first arrives.
-    pub fn take_up(&mut self, score: &mut Option<Score>, samples: &mut SampleBank) -> TakenUp {
-        let score = self.scores.take_up(score);
-        let samples = self.samples.take_up(samples);
-        TakenUp { score, samples }
+    /// Exchanges `held` for the newest published score and its samples when a newer pair
+    /// has arrived and the return ring has room, returning whether a newer pair was taken
+    /// up. What was held crosses back to be dropped on the near side, so nothing is
+    /// dropped here. No score is held until the first arrives.
+    pub fn take_up(&mut self, held: &mut Option<Played>) -> bool {
+        self.0.take_up(held)
     }
 }
 
@@ -227,12 +381,28 @@ impl ScoreSource {
 pub struct CommandQueue(rtrb::Producer<Command>);
 
 impl CommandQueue {
-    /// Sends `command` after those already sent. When the queue is full, the far side
-    /// having that many waiting already, the command is given back.
-    pub fn send(&mut self, command: Command) -> Result<(), Full> {
+    /// Whether the far side has been dropped and can take no further commands.
+    pub fn far_side_gone(&self) -> bool {
+        self.0.is_abandoned()
+    }
+
+    /// Sends `command` after those already sent.
+    ///
+    /// Gives the command back when the far side has gone ([`Unsent::Gone`]) or when the
+    /// queue is full while the far side is still open ([`Unsent::Full`]).
+    pub fn send(&mut self, command: Command) -> Result<(), Unsent> {
+        if self.0.is_abandoned() {
+            return Err(Unsent::Gone(command));
+        }
         self.0
             .push(command)
-            .map_err(|rtrb::PushError::Full(command)| Full(command))
+            .map_err(|rtrb::PushError::Full(command)| {
+                if self.0.is_abandoned() {
+                    Unsent::Gone(command)
+                } else {
+                    Unsent::Full(command)
+                }
+            })
     }
 }
 
@@ -247,62 +417,55 @@ impl CommandSource {
 }
 
 /// Where the far side's account of itself goes.
-pub struct TelemetrySink(Publisher<Telemetry>);
+pub struct TelemetrySink(triple_buffer::Input<Telemetry>);
 
 impl TelemetrySink {
     /// Gives the near side the far side's account of itself, in place of one it has not
     /// read.
     pub fn publish(&mut self, telemetry: Telemetry) {
-        self.0.publish(telemetry);
+        self.0.write(telemetry);
     }
 }
 
 /// Where the far side's account of itself arrives.
-pub struct TelemetryFeed(Taker<Telemetry>);
+pub struct TelemetryFeed(triple_buffer::Output<Telemetry>);
 
 impl TelemetryFeed {
     /// The newest account since the last call, if there is one.
     pub fn latest(&mut self) -> Option<Telemetry> {
-        let mut latest = Telemetry::default();
-        self.0.take_up(&mut latest).then_some(latest)
+        self.0.update().then(|| *self.0.output_buffer())
     }
 }
 
 /// Where controller messages go, from whatever thread receives them.
-pub struct ControllerSink {
-    messages: rtrb::Producer<ControllerEvent>,
-    lost: Arc<AtomicU64>,
-}
+pub struct ControllerSink(RingSink<ControllerEvent>);
 
 impl ControllerSink {
     /// Sends `event` after those already sent. When the queue is full, the near side
     /// having that many to read already, it is not sent, and is counted as lost.
     pub fn send(&mut self, event: ControllerEvent) {
-        if self.messages.push(event).is_err() {
-            self.lost.fetch_add(1, Ordering::Relaxed);
-        }
+        self.0.send(event);
     }
 }
 
 /// Where controller messages arrive.
-pub struct ControllerFeed {
-    messages: rtrb::Consumer<ControllerEvent>,
-    lost: Arc<AtomicU64>,
-}
+pub struct ControllerFeed(RingFeed<ControllerEvent>);
 
 impl ControllerFeed {
-    /// Every message since the last call, oldest first.
-    pub fn drain(&mut self) -> Vec<ControllerEvent> {
-        let waiting = self.messages.slots();
-        (0..waiting)
-            .map_while(|_| self.messages.pop().ok())
-            .collect()
+    /// Every message since the last call, oldest first, together with how many messages
+    /// were lost since the last drain.
+    ///
+    /// When the returned [`Lost`] count is non-zero, a [`ControllerEvent::NoteOff`] may
+    /// have been dropped while the ring was full: the caller must let go of every key it
+    /// holds from that controller.
+    pub fn drain(&mut self) -> Drained<ControllerEvent> {
+        self.0.drain()
     }
 
     /// How many messages were not sent since the link was opened, because the queue was
     /// full.
     pub fn lost(&self) -> u64 {
-        self.lost.load(Ordering::Relaxed)
+        self.0.lost()
     }
 }
 
@@ -335,32 +498,24 @@ pub struct Far {
 /// A link with nothing on it yet: the near ends for a session and the far ends for an
 /// engine, an offline render or a test.
 pub fn open() -> (Near, Far) {
-    let (scores, scores_far) = newest();
-    let (samples, samples_far) = newest();
+    let Newest {
+        near: scores,
+        far: scores_far,
+    } = Newest::open();
     let (commands, commands_far) = rtrb::RingBuffer::new(COMMANDS);
-    let (telemetry_far, telemetry) = newest();
-    let (controllers_far, controllers) = rtrb::RingBuffer::new(CONTROLLER_MESSAGES);
-    let lost = Arc::new(AtomicU64::new(0));
+    let (telemetry_far, telemetry) = triple_buffer::TripleBuffer::default().split();
+    let (controllers_far, controllers) = lossy_ring(CONTROLLER_MESSAGES);
     let near = Near {
-        scores: ScoreSink { scores, samples },
+        scores: ScoreSink(scores),
         commands: CommandQueue(commands),
         telemetry: TelemetryFeed(telemetry),
-        controllers: ControllerFeed {
-            messages: controllers,
-            lost: Arc::clone(&lost),
-        },
+        controllers: ControllerFeed(controllers),
     };
     let far = Far {
-        scores: ScoreSource {
-            scores: scores_far,
-            samples: samples_far,
-        },
+        scores: ScoreSource(scores_far),
         commands: CommandSource(commands_far),
         telemetry: TelemetrySink(telemetry_far),
-        controllers: ControllerSink {
-            messages: controllers_far,
-            lost,
-        },
+        controllers: ControllerSink(controllers_far),
     };
     (near, far)
 }

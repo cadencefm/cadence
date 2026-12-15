@@ -17,7 +17,8 @@ use cadence_model::store::{SongStore, Unread};
 use cadence_music::note::Velocity;
 use cadence_notation::note::MidiNote;
 use cadence_playback::link::{
-    Command, CommandQueue, ControllerEvent, ControllerFeed, Near, Telemetry, TelemetryFeed, U7,
+    Command, CommandQueue, ControllerEvent, ControllerFeed, Drained, Near, Telemetry,
+    TelemetryFeed, U7,
 };
 use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::mixer::{LiveFlags, StripRef};
@@ -64,17 +65,20 @@ impl Session {
         }
     }
 
-    /// Takes in everything that moves without input. Whatever drives the session calls
-    /// this once each time round its loop, in every mode.
+    /// Takes in everything that moves without input, and frees scores and sample banks
+    /// the far side has let go of. Whatever drives the session calls this once each time
+    /// round its loop, in every mode.
     pub fn tick(&mut self) {
+        self.song.reclaim();
         if let Some(telemetry) = self.feed.latest() {
             self.telemetry = telemetry;
         }
     }
 
-    /// Controller messages received since the last call. They are input: whoever
-    /// drives the session offers each one where it offers a key.
-    pub fn controllers(&mut self) -> Vec<ControllerEvent> {
+    /// Controller messages received since the last call, together with how many were lost
+    /// while the ring was full. They are input: whoever drives the session offers each
+    /// message where it offers a key, and lets go of held keys if any were lost.
+    pub fn controllers(&mut self) -> Drained<ControllerEvent> {
         self.controllers.drain()
     }
 
@@ -103,7 +107,7 @@ impl Session {
     /// Asks whatever plays the song to do something, after what it was asked before.
     fn send(&mut self, command: Command) {
         if self.commands.send(command).is_err() {
-            todo!("keep a command the link gives back and send it, in its order, when the far side has room")
+            todo!("say the engine stopped, drop what is played by hand, and restate the song to a new link; never replay a backlog of keys")
         }
     }
 }
@@ -289,5 +293,97 @@ impl Files for Session {
         self.store.save(path, authored).map_err(FileError::Store)?;
         self.saved = self.song.document().version();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_dsp::sampler_voice::SampleFrames;
+    use cadence_dsp::tempo::Bpm;
+    use cadence_id::{ModuleId, ZoneId};
+    use cadence_model::groove_bank::GrooveBankRef;
+    use cadence_model::store::StoreError;
+    use cadence_notation::name;
+    use cadence_playback::link;
+    use cadence_playback::samples::SampleBank;
+    use cadence_playback::score::{Builder, Score, Span, Tempo};
+    use cadence_playback::sound::Sound;
+    use cadence_sound::mixer::{Mixer, Strip};
+    use cadence_sound::sample::{ModuleSampleKey, SampleData, SampleMetadata, Undecoded};
+    use std::sync::Arc;
+
+    struct NoStore;
+
+    impl SongStore for NoStore {
+        fn load(&self, _: &Path) -> Result<Project, StoreError> {
+            Err(StoreError::Missing)
+        }
+
+        fn save(&self, _: &Path, _: &Project) -> Result<(), StoreError> {
+            Err(StoreError::Missing)
+        }
+
+        fn groove_bank(
+            &self,
+            _: Option<&Path>,
+            _: &GrooveBankRef,
+        ) -> Result<GrooveBank, StoreError> {
+            Err(StoreError::Missing)
+        }
+
+        fn sample(
+            &self,
+            _: Option<&Path>,
+            _: &str,
+        ) -> Result<Arc<SampleData>, StoreError<Undecoded>> {
+            Err(StoreError::Missing)
+        }
+    }
+
+    fn empty_score(from: u64) -> Score {
+        let mixer = Mixer::new(Strip::master(), Vec::new(), Vec::new()).unwrap();
+        let sound = Sound::new(mixer, LiveFlags::default(), Arc::from([]), 1, Err)
+            .expect("nothing followed");
+        let tempo = Tempo::steady(Bpm::new(120.0).unwrap());
+        let span = Span::Live {
+            from,
+            stop_at: None,
+        };
+        Builder::new(span, 1, tempo, sound, [])
+            .unwrap()
+            .finish()
+            .unwrap()
+    }
+
+    #[test]
+    fn one_session_tick_frees_a_replaced_sample_bank() {
+        let (mut near, mut far) = link::open();
+        let audio = SampleFrames::new(48_000, vec![0.25; 64].into_boxed_slice(), None).unwrap();
+        let sample = Arc::new(SampleData::new(audio, SampleMetadata::default()).unwrap());
+        let weak = Arc::downgrade(&sample);
+        let key = ModuleSampleKey {
+            rack: RackId::new(1).unwrap(),
+            zone: ZoneId::new(1).unwrap(),
+            module: ModuleId::new(1).unwrap(),
+        };
+        let first_bank: SampleBank = [(key, sample)].into();
+
+        let mut held = None;
+        near.scores.publish(empty_score(1), first_bank);
+        assert!(far.scores.take_up(&mut held));
+        near.scores.publish(empty_score(2), SampleBank::default());
+        assert!(far.scores.take_up(&mut held));
+        assert_eq!(weak.strong_count(), 1);
+
+        let mut session = Session::new(
+            Project::titled(name!("Test")),
+            GrooveBank::empty(),
+            near,
+            Box::new(NoStore),
+        );
+        session.tick();
+        assert_eq!(weak.strong_count(), 0);
+        drop((held, far));
     }
 }

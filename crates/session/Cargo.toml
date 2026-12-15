@@ -14,5 +14,8 @@ cadence-notation.workspace = true
 cadence-playback.workspace = true
 cadence-sound.workspace = true
 
+[dev-dependencies]
+cadence-dsp.workspace = true
+
 [lints]
 workspace = true

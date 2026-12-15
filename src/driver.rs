@@ -8,7 +8,7 @@
 
 use cadence_playback::link::ControllerEvent;
 use cadence_scene::{compose, DisplayList, Image, Scene, Viewport};
-use cadence_session::capability::Read;
+use cadence_session::capability::{Audition, Read};
 use cadence_session::song::document::Change;
 use cadence_session::Session;
 use cadence_view::input::{KeyPress, PointerEvent};
@@ -60,7 +60,11 @@ impl Editor {
     pub fn tick(&mut self) -> Flow {
         self.session.tick();
         let mut flow = Flow::Continue;
-        for event in self.session.controllers() {
+        let (events, lost) = self.session.controllers().into_parts();
+        if lost.any() {
+            self.session.silence();
+        }
+        for event in events {
             if self.offer(Input::Controller(event)) == Flow::Quit {
                 flow = Flow::Quit;
             }

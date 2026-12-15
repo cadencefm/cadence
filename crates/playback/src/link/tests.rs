@@ -7,8 +7,10 @@ use cadence_id::{ModuleId, ZoneId};
 use cadence_sound::mixer::{LiveFlags, Mixer, Strip};
 use cadence_sound::sample::{ModuleSampleKey, SampleData, SampleMetadata};
 use std::hint::spin_loop;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::Mutex;
 use std::thread::{self, ThreadId};
+use std::time::{Duration, Instant};
 
 /// A score of one step that says `tag` by the transport step its window starts at.
 fn score(tag: u64) -> Score {
@@ -80,6 +82,11 @@ fn count(event: ControllerEvent) -> usize {
 #[test]
 fn every_far_end_can_go_to_the_thread_that_uses_it() {
     fn sendable<T: Send>() {}
+    sendable::<Newest<Played>>();
+    sendable::<Publisher<Played>>();
+    sendable::<Taker<Played>>();
+    sendable::<RingSink<ControllerEvent>>();
+    sendable::<RingFeed<ControllerEvent>>();
     sendable::<ScoreSource>();
     sendable::<CommandSource>();
     sendable::<TelemetrySink>();
@@ -111,82 +118,79 @@ fn commands_arrive_in_the_order_they_were_sent() {
 }
 
 #[test]
-fn a_full_queue_gives_the_command_back() {
+fn a_command_queue_distinguishes_full_from_a_gone_far_side() {
     let (mut near, mut far) = open();
-    for step in 0..1024 {
+    assert!(!near.commands.far_side_gone());
+    for step in 0..COMMANDS as u64 {
         near.commands.send(Command::Seek(step)).unwrap();
     }
-    // The 1025th has no room, and comes back whole.
+    // The 1025th finds no room while the far side is still alive.
     assert_eq!(
         near.commands.send(Command::Seek(1024)),
-        Err(Full(Command::Seek(1024)))
+        Err(Unsent::Full(Command::Seek(1024)))
     );
+    assert!(!near.commands.far_side_gone());
+
     assert_eq!(far.commands.receive(), Some(Command::Seek(0)));
     // One taken makes room for one.
     near.commands.send(Command::Seek(1024)).unwrap();
     assert_eq!(
         near.commands.send(Command::Seek(1025)),
-        Err(Full(Command::Seek(1025)))
+        Err(Unsent::Full(Command::Seek(1025)))
     );
     let received: Vec<_> = std::iter::from_fn(|| far.commands.receive()).collect();
     let steps: Vec<_> = (1..=1024).map(Command::Seek).collect();
     assert_eq!(received, steps);
+
+    // Dropping the far side reports Gone even when the queue has room.
+    drop(far.commands);
+    assert!(near.commands.far_side_gone());
+    assert_eq!(
+        near.commands.send(Command::Play),
+        Err(Unsent::Gone(Command::Play))
+    );
+
+    // Dropping the far side while the queue is full also reports Gone, not Full.
+    let (mut near, far) = open();
+    for step in 0..COMMANDS as u64 {
+        near.commands.send(Command::Seek(step)).unwrap();
+    }
+    drop(far.commands);
+    assert!(near.commands.far_side_gone());
+    assert_eq!(
+        near.commands.send(Command::Stop),
+        Err(Unsent::Gone(Command::Stop))
+    );
 }
 
 #[test]
-fn the_newest_score_and_samples_are_taken_up_and_one_not_taken_up_is_replaced() {
+fn a_score_and_its_sample_bank_arrive_together_and_unseen_pairs_are_replaced() {
     let (mut near, mut far) = open();
     let sample = a_sample();
-    let (mut score, mut held) = (None, SampleBank::default());
+    let mut held = None;
     // Nothing is held before anything is published.
-    assert_eq!(
-        far.scores.take_up(&mut score, &mut held),
-        TakenUp::default()
-    );
-    assert!(score.is_none() && held.is_empty());
+    assert!(!far.scores.take_up(&mut held));
+    assert!(held.is_none());
 
-    near.scores.load(samples(1, &sample));
-    near.scores.load(samples(2, &sample));
-    near.scores.publish(self::score(1));
-    near.scores.publish(self::score(2));
-    let taken = far.scores.take_up(&mut score, &mut held);
-    assert_eq!(
-        taken,
-        TakenUp {
-            score: true,
-            samples: true
-        }
-    );
-    assert_eq!(score.as_ref().map(score_tag), Some(2));
-    assert_eq!(samples_tag(&held), 2);
+    near.scores.publish(score(1), samples(1, &sample));
+    near.scores.publish(score(2), samples(2, &sample));
+    assert!(far.scores.take_up(&mut held));
+    let played = held.as_ref().unwrap();
+    assert_eq!(score_tag(&played.score), 2);
+    assert_eq!(samples_tag(&played.samples), 2);
 
     // Nothing newer: nothing changes.
-    let taken = far.scores.take_up(&mut score, &mut held);
-    assert_eq!(taken, TakenUp::default());
-    assert_eq!(score.as_ref().map(score_tag), Some(2));
+    assert!(!far.scores.take_up(&mut held));
+    let played = held.as_ref().unwrap();
+    assert_eq!(score_tag(&played.score), 2);
+    assert_eq!(samples_tag(&played.samples), 2);
 
-    // Samples loaded for a score not yet published are taken up with the one playing.
-    near.scores.load(samples(3, &sample));
-    let taken = far.scores.take_up(&mut score, &mut held);
-    assert_eq!(
-        taken,
-        TakenUp {
-            score: false,
-            samples: true
-        }
-    );
-    assert_eq!(score.as_ref().map(score_tag), Some(2));
-    assert_eq!(samples_tag(&held), 3);
-    near.scores.publish(self::score(3));
-    let taken = far.scores.take_up(&mut score, &mut held);
-    assert_eq!(
-        taken,
-        TakenUp {
-            score: true,
-            samples: false
-        }
-    );
-    assert_eq!(score.as_ref().map(score_tag), Some(3));
+    // A replacement always carries both its score and its bank as one value.
+    near.scores.publish(score(3), samples(3, &sample));
+    assert!(far.scores.take_up(&mut held));
+    let played = held.as_ref().unwrap();
+    assert_eq!(score_tag(&played.score), 3);
+    assert_eq!(samples_tag(&played.samples), 3);
 }
 
 #[test]
@@ -209,106 +213,241 @@ fn the_latest_account_is_given_once() {
 }
 
 #[test]
-fn controller_messages_past_a_full_queue_are_counted_and_not_sent() {
+fn controller_messages_past_a_full_queue_are_counted_per_drain_and_in_total() {
     let (mut near, mut far) = open();
-    for sent in 0..4096 + 3 {
+    for sent in 0..CONTROLLER_MESSAGES + 3 {
         far.controllers.send(control(sent));
     }
-    let drained = near.controllers.drain();
+    let (drained, lost) = near.controllers.drain().into_parts();
     // The first 4096 arrive, oldest first; the three after them are lost.
     let counts: Vec<_> = drained.into_iter().map(count).collect();
-    assert_eq!(counts, (0..4096).collect::<Vec<_>>());
+    assert_eq!(counts, (0..CONTROLLER_MESSAGES).collect::<Vec<_>>());
+    assert_eq!(lost.count(), 3);
+    assert!(lost.any());
     assert_eq!(near.controllers.lost(), 3);
-    assert_eq!(near.controllers.drain(), []);
+
+    // A subsequent drain with no new overflow reports zero lost since the last drain.
+    let (drained, lost) = near.controllers.drain().into_parts();
+    assert!(drained.is_empty());
+    assert_eq!(lost, Lost::ZERO);
+    assert!(!lost.any());
+
     far.controllers.send(control(9));
-    assert_eq!(near.controllers.drain(), [control(9)]);
+    let (drained, lost) = near.controllers.drain().into_parts();
+    assert_eq!(drained, [control(9)]);
+    assert_eq!(lost, Lost::ZERO);
     assert_eq!(near.controllers.lost(), 3);
+
+    // Another overflow reports only the newly lost messages in the drain, while total grows.
+    for sent in 0..CONTROLLER_MESSAGES + 2 {
+        far.controllers.send(control(sent));
+    }
+    let (drained, lost) = near.controllers.drain().into_parts();
+    assert_eq!(drained.len(), CONTROLLER_MESSAGES);
+    assert_eq!(lost.count(), 2);
+    assert_eq!(near.controllers.lost(), 5);
 }
 
-/// Who dropped which value, in the order they were dropped.
-type Drops = Arc<Mutex<Vec<(u64, ThreadId)>>>;
-
-/// A value that records the thread it is dropped on.
-struct Marked {
-    tag: u64,
-    drops: Drops,
+/// Tracks live values, drop order, and rejects drops off the owning thread when required.
+struct Tracker {
+    live: AtomicUsize,
+    near_thread: Option<ThreadId>,
+    drops: Mutex<Vec<(u64, ThreadId)>>,
 }
 
-impl Drop for Marked {
-    fn drop(&mut self) {
-        let thread = thread::current().id();
-        self.drops.lock().unwrap().push((self.tag, thread));
+impl Tracker {
+    fn strict(near_thread: ThreadId) -> Arc<Self> {
+        Arc::new(Self {
+            live: AtomicUsize::new(0),
+            near_thread: Some(near_thread),
+            drops: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn any_thread() -> Arc<Self> {
+        Arc::new(Self {
+            live: AtomicUsize::new(0),
+            near_thread: None,
+            drops: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn make(self: &Arc<Self>, tag: u64) -> Tracked {
+        self.live.fetch_add(1, Ordering::Relaxed);
+        Tracked {
+            tag,
+            tracker: Arc::clone(self),
+        }
+    }
+
+    fn live(&self) -> usize {
+        self.live.load(Ordering::Relaxed)
+    }
+
+    fn dropped(&self) -> Vec<(u64, ThreadId)> {
+        self.drops.lock().unwrap().clone()
     }
 }
 
-fn dropped(drops: &Drops) -> Vec<(u64, ThreadId)> {
-    drops.lock().unwrap().clone()
+struct Tracked {
+    tag: u64,
+    tracker: Arc<Tracker>,
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        let thread = thread::current().id();
+        if let Some(expected) = self.tracker.near_thread {
+            assert_eq!(
+                thread, expected,
+                "value {} was dropped off the near thread",
+                self.tag
+            );
+        }
+        self.tracker.live.fetch_sub(1, Ordering::Relaxed);
+        self.tracker.drops.lock().unwrap().push((self.tag, thread));
+    }
 }
 
 #[test]
-fn what_the_far_side_lets_go_of_is_dropped_on_the_near_sides_thread() {
-    let drops = Drops::default();
+fn one_reclaim_frees_a_replaced_value_and_the_far_side_never_drops() {
     let near_thread = thread::current().id();
-    let marked = |tag| {
-        Some(Marked {
-            tag,
-            drops: Arc::clone(&drops),
-        })
-    };
-    let (mut publisher, taker) = newest::<Option<Marked>>();
-    // The far side takes up on a thread of its own each time.
-    let take_up = |(mut taker, mut held): (Taker<_>, Option<Marked>)| {
+    let tracker = Tracker::strict(near_thread);
+    let Newest {
+        mut near,
+        far: taker,
+    } = Newest::<Tracked>::open();
+
+    // Every far-side call runs on another thread; dropping a `Tracked` there would panic.
+    let take_up = |(mut taker, mut held): (Taker<Tracked>, Option<Tracked>), expect: bool| {
         thread::spawn(move || {
-            assert!(taker.take_up(&mut held));
+            assert_eq!(taker.take_up(&mut held), expect);
             (taker, held)
         })
         .join()
         .unwrap()
     };
+
     let far = (taker, None);
-    let near = |tags: &[u64]| {
-        tags.iter()
-            .map(|&tag| (tag, near_thread))
-            .collect::<Vec<_>>()
-    };
+    near.publish(tracker.make(1));
+    assert_eq!(tracker.live(), 1);
+    let far = take_up(far, true);
+    assert_eq!(far.1.as_ref().unwrap().tag, 1);
+    assert_eq!(tracker.live(), 1);
 
-    publisher.publish(marked(1));
-    let far = take_up(far);
-    publisher.publish(marked(2));
-    // Taking up 2, the far side lets go of 1.
-    let far = take_up(far);
-    publisher.publish(marked(3));
-    // Taking up 3, it hands 1 back.
-    let far = take_up(far);
-    assert_eq!(dropped(&drops), near(&[]));
-    // The next publish drops it.
-    publisher.publish(marked(4));
-    assert_eq!(dropped(&drops), near(&[1]));
-    let far = take_up(far);
-    publisher.publish(marked(5));
-    assert_eq!(dropped(&drops), near(&[1, 2]));
-    // One never taken up is dropped by the publish that replaces it.
-    publisher.publish(marked(6));
-    assert_eq!(dropped(&drops), near(&[1, 2, 5]));
-    let (taker, held) = take_up(far);
-    assert_eq!(held.as_ref().map(|held| held.tag), Some(6));
-    assert_eq!(dropped(&drops), near(&[1, 2, 5]));
+    // Replacing a value and taking up puts the old value in the return ring: zero far drops.
+    near.publish(tracker.make(2));
+    assert_eq!(tracker.live(), 2);
+    let far = take_up(far, true);
+    assert_eq!(far.1.as_ref().unwrap().tag, 2);
+    assert_eq!(tracker.live(), 2);
 
-    drop((taker, held, publisher));
-    let mut all = dropped(&drops);
-    all.sort_by_key(|&(tag, _)| tag);
-    assert_eq!(all, near(&[1, 2, 3, 4, 5, 6]));
+    // One tick (`reclaim`) frees the replaced value immediately with no further publish.
+    near.reclaim();
+    assert_eq!(tracker.live(), 1);
+    assert_eq!(tracker.dropped(), [(1, near_thread)]);
+
+    // A value replaced before the far side takes it up is dropped immediately on publish.
+    near.publish(tracker.make(3));
+    near.publish(tracker.make(4));
+    assert_eq!(tracker.live(), 2);
+    assert_eq!(tracker.dropped(), [(1, near_thread), (3, near_thread)]);
+    let far = take_up(far, true);
+    assert_eq!(far.1.as_ref().unwrap().tag, 4);
+    near.reclaim();
+    assert_eq!(tracker.live(), 1);
+
+    // Filling the bounded return ring causes the far side to hold off without dropping.
+    let mut far = far;
+    for step in 0..RETURNED as u64 {
+        let tag = 10 + step;
+        near.publish(tracker.make(tag));
+        far = take_up(far, true);
+        assert_eq!(far.1.as_ref().unwrap().tag, tag);
+    }
+    let last_taken = 10 + RETURNED as u64 - 1;
+    assert_eq!(tracker.live(), 1 + RETURNED);
+
+    // One more publish cannot be taken up while the return ring is full.
+    near.publish(tracker.make(100));
+    far = take_up(far, false);
+    assert_eq!(far.1.as_ref().unwrap().tag, last_taken);
+    assert_eq!(tracker.live(), 2 + RETURNED);
+
+    // One reclaim drains the whole return ring, unblocking the next take_up.
+    near.reclaim();
+    assert_eq!(tracker.live(), 2);
+    far = take_up(far, true);
+    assert_eq!(far.1.as_ref().unwrap().tag, 100);
+    near.reclaim();
+    assert_eq!(tracker.live(), 1);
+
+    // When the far end is dropped while an untaken value sits in the transfer slot,
+    // dropping the far end drops nothing on the far thread and one reclaim frees it on near.
+    near.publish(tracker.make(101));
+    assert_eq!(tracker.live(), 2);
+    let (taker, held) = far;
+    thread::spawn(move || drop(taker)).join().unwrap();
+    near.reclaim();
+    assert_eq!(tracker.live(), 1);
+
+    // Publishing after the far end is gone drops the new value immediately.
+    near.publish(tracker.make(102));
+    assert_eq!(tracker.live(), 1);
+
+    drop(held);
+    drop(near);
+    assert_eq!(tracker.live(), 0);
+}
+
+#[test]
+fn dropping_both_ends_of_newest_in_either_order_frees_every_value() {
+    // Populate held, return ring, and transfer slot, then drop far before near.
+    let tracker = Tracker::any_thread();
+    {
+        let Newest { mut near, mut far } = Newest::<Tracked>::open();
+        let mut held = None;
+        near.publish(tracker.make(1));
+        assert!(far.take_up(&mut held));
+        near.publish(tracker.make(2));
+        assert!(far.take_up(&mut held)); // 1 in return ring, 2 held
+        near.publish(tracker.make(3)); // 3 in transfer slot
+        assert_eq!(tracker.live(), 3);
+        drop(held);
+        drop(far);
+        drop(near);
+    }
+    assert_eq!(tracker.live(), 0);
+
+    // Same state, dropping near before far.
+    let tracker = Tracker::any_thread();
+    {
+        let Newest { mut near, mut far } = Newest::<Tracked>::open();
+        let mut held = None;
+        near.publish(tracker.make(1));
+        assert!(far.take_up(&mut held));
+        near.publish(tracker.make(2));
+        assert!(far.take_up(&mut held)); // 1 in return ring, 2 held
+        near.publish(tracker.make(3)); // 3 in transfer slot
+        assert_eq!(tracker.live(), 3);
+        drop(near);
+        drop(held);
+        drop(far);
+    }
+    assert_eq!(tracker.live(), 0);
 }
 
 #[test]
 fn two_threads_pass_every_command_once_in_order() {
     const SENT: u64 = 100_000;
+    let deadline = Instant::now() + Duration::from_secs(10);
     let (mut near, mut far) = open();
     thread::scope(|scope| {
         scope.spawn(move || {
             for step in 0..SENT {
                 let mut command = Command::Seek(step);
-                while let Err(Full(back)) = near.commands.send(command) {
+                while let Err(Unsent::Full(back)) = near.commands.send(command) {
+                    assert!(Instant::now() < deadline, "command producer timed out");
                     command = back;
                     spin_loop();
                 }
@@ -316,6 +455,7 @@ fn two_threads_pass_every_command_once_in_order() {
         });
         let mut next = 0;
         while next < SENT {
+            assert!(Instant::now() < deadline, "command consumer timed out");
             match far.commands.receive() {
                 Some(command) => {
                     assert_eq!(command, Command::Seek(next));
@@ -331,8 +471,10 @@ fn two_threads_pass_every_command_once_in_order() {
 #[test]
 fn two_threads_pass_controller_messages_in_order_and_count_every_one_lost() {
     const SENT: usize = 128 * 128;
+    let deadline = Instant::now() + Duration::from_secs(10);
     let (mut near, mut far) = open();
     let mut received = Vec::new();
+    let mut lost_by_drains = 0_u64;
     thread::scope(|scope| {
         let midi = scope.spawn(move || {
             for sent in 0..SENT {
@@ -340,75 +482,145 @@ fn two_threads_pass_controller_messages_in_order_and_count_every_one_lost() {
             }
         });
         while !midi.is_finished() {
-            received.extend(near.controllers.drain().into_iter().map(count));
+            assert!(Instant::now() < deadline, "controller drain timed out");
+            let (items, lost) = near.controllers.drain().into_parts();
+            received.extend(items.into_iter().map(count));
+            lost_by_drains += lost.count();
         }
     });
-    received.extend(near.controllers.drain().into_iter().map(count));
-    let lost = usize::try_from(near.controllers.lost()).unwrap();
+    let (items, lost) = near.controllers.drain().into_parts();
+    received.extend(items.into_iter().map(count));
+    lost_by_drains += lost.count();
+    let total_lost = near.controllers.lost();
+    assert_eq!(lost_by_drains, total_lost);
     // In order and none twice, and what did not arrive was counted.
     assert!(received.windows(2).all(|pair| pair[0] < pair[1]));
-    assert_eq!(received.len() + lost, SENT);
+    assert_eq!(received.len() + usize::try_from(total_lost).unwrap(), SENT);
 }
 
 #[test]
-fn two_threads_take_up_ever_newer_scores_and_drop_each_once_on_the_near_side() {
+fn two_threads_take_up_ever_newer_values_and_drop_each_once_on_the_near_side() {
     const PUBLISHED: u64 = 20_000;
-    let drops = Drops::default();
+    let deadline = Instant::now() + Duration::from_secs(10);
     let near_thread = thread::current().id();
-    let (mut publisher, mut taker) = newest::<Option<Marked>>();
-    let far = thread::scope(|scope| {
-        let far = scope.spawn(move || {
-            let mut held: Option<Marked> = None;
+    let tracker = Tracker::strict(near_thread);
+    let Newest {
+        mut near,
+        far: mut taker,
+    } = Newest::<Tracked>::open();
+    let published_all = AtomicBool::new(false);
+    let far_finished = AtomicBool::new(false);
+
+    let (taker, held, seen) = thread::scope(|scope| {
+        let far = scope.spawn(|| {
+            let mut held: Option<Tracked> = None;
             let mut seen = Vec::new();
+            let mut after_done = 0_u32;
             while seen.last() != Some(&PUBLISHED) {
                 if taker.take_up(&mut held) {
                     seen.extend(held.as_ref().map(|held| held.tag));
+                    after_done = 0;
+                } else if published_all.load(Ordering::Acquire) {
+                    after_done += 1;
+                    if after_done >= 10_000 || Instant::now() >= deadline {
+                        break;
+                    }
+                    thread::yield_now();
                 } else {
+                    if Instant::now() >= deadline {
+                        break;
+                    }
                     spin_loop();
                 }
             }
+            far_finished.store(true, Ordering::Release);
             (taker, held, seen)
         });
         for tag in 1..=PUBLISHED {
-            let drops = Arc::clone(&drops);
-            publisher.publish(Some(Marked { tag, drops }));
+            near.publish(tracker.make(tag));
+            near.reclaim();
         }
+        published_all.store(true, Ordering::Release);
+        while !far_finished.load(Ordering::Acquire) && Instant::now() < deadline {
+            near.reclaim();
+            spin_loop();
+        }
+        near.reclaim();
         far.join().unwrap()
     });
-    let (taker, held, seen) = far;
+
     // Never one twice, never an older one after a newer, and the last one published.
     assert!(seen.windows(2).all(|pair| pair[0] < pair[1]));
     assert_eq!(seen.last(), Some(&PUBLISHED));
-    assert!(dropped(&drops)
+    assert!(tracker
+        .dropped()
         .iter()
         .all(|&(_, thread)| thread == near_thread));
-    drop((taker, held, publisher));
-    let mut all: Vec<_> = dropped(&drops).into_iter().map(|(tag, _)| tag).collect();
+    drop((taker, held, near));
+    assert_eq!(tracker.live(), 0);
+    let mut all: Vec<_> = tracker.dropped().into_iter().map(|(tag, _)| tag).collect();
     all.sort_unstable();
     assert_eq!(all, (1..=PUBLISHED).collect::<Vec<_>>());
 }
 
 #[test]
-fn a_score_is_never_played_before_its_samples() {
-    const ROUNDS: u64 = 20_000;
+fn two_threads_always_see_each_score_with_its_own_sample_bank() {
+    const ROUNDS: u64 = 10_000;
+    let deadline = Instant::now() + Duration::from_secs(10);
     let sample = a_sample();
     let made: Vec<_> = (1..=ROUNDS)
-        .map(|round| (samples(round, &sample), score(round)))
+        .map(|round| (score(round), samples(round, &sample)))
         .collect();
     let (mut near, mut far) = open();
-    thread::scope(|scope| {
-        scope.spawn(move || {
-            for (samples, score) in made {
-                near.scores.load(samples);
-                near.scores.publish(score);
+    let published_all = AtomicBool::new(false);
+    let far_finished = AtomicBool::new(false);
+
+    let last = thread::scope(|scope| {
+        let producer = scope.spawn(|| {
+            for (score, samples) in made {
+                near.scores.publish(score, samples);
+                near.scores.reclaim();
             }
+            published_all.store(true, Ordering::Release);
+            while !far_finished.load(Ordering::Acquire) && Instant::now() < deadline {
+                near.scores.reclaim();
+                spin_loop();
+            }
+            near.scores.reclaim();
         });
-        let (mut score, mut samples) = (None, SampleBank::default());
-        while score.as_ref().map(score_tag) != Some(ROUNDS) {
-            far.scores.take_up(&mut score, &mut samples);
-            if let Some(score) = &score {
-                assert!(samples_tag(&samples) >= score_tag(score));
+
+        let mut held: Option<Played> = None;
+        let mut last = 0_u64;
+        let mut after_done = 0_u32;
+        while last != ROUNDS {
+            if far.scores.take_up(&mut held) {
+                let played = held.as_ref().unwrap();
+                let s_tag = score_tag(&played.score);
+                let b_tag = samples_tag(&played.samples);
+                assert_eq!(
+                    s_tag, b_tag,
+                    "score {s_tag} was paired with sample bank {b_tag}"
+                );
+                assert!(s_tag > last, "score went backwards from {last} to {s_tag}");
+                last = s_tag;
+                after_done = 0;
+            } else if published_all.load(Ordering::Acquire) {
+                after_done += 1;
+                if after_done >= 10_000 || Instant::now() >= deadline {
+                    break;
+                }
+                thread::yield_now();
+            } else {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                spin_loop();
             }
         }
+        far_finished.store(true, Ordering::Release);
+        producer.join().unwrap();
+        last
     });
+
+    assert_eq!(last, ROUNDS);
 }

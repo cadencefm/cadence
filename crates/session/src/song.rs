@@ -13,6 +13,7 @@ use document::{Change, Committed, Document, DocumentId, Rejected, Revision, Tria
 
 pub struct Song {
     document: Document,
+    samples: SampleBank,
     scores: ScoreSink,
 }
 
@@ -20,6 +21,7 @@ impl Song {
     pub(crate) fn new(id: DocumentId, project: Project, scores: ScoreSink) -> Self {
         Self {
             document: Document::new(id, project),
+            samples: SampleBank::default(),
             scores,
         }
     }
@@ -28,11 +30,16 @@ impl Song {
         &self.document
     }
 
+    /// Drops on this thread any scores and sample banks the far side has let go of.
+    pub(crate) fn reclaim(&mut self) {
+        self.scores.reclaim();
+    }
+
     /// Puts another project in this one's place as a new document, played with
     /// `samples`: nothing of the last song's history or trials carries over.
     pub(crate) fn replace(&mut self, id: DocumentId, project: Project, samples: SampleBank) {
         self.document = Document::new(id, project);
-        self.scores.load(samples);
+        self.samples = samples;
         self.sound();
     }
 
@@ -76,9 +83,9 @@ impl Song {
     }
 
     /// Has the project as it now sounds played: compiled with what is launched, held
-    /// and muted over it, and sent across the link.
+    /// and muted over it, and sent across the link together with its sample bank.
     fn sound(&mut self) {
-        let _ = &mut self.scores;
-        todo!("compile the sounding project with the live performance and publish the score")
+        let _ = (&mut self.scores, &self.samples);
+        todo!("compile the sounding project with the live performance and publish the score with its sample bank")
     }
 }

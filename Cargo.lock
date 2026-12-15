@@ -271,6 +271,7 @@ dependencies = [
 name = "cadence-session"
 version = "0.3.1"
 dependencies = [
+ "cadence-dsp",
  "cadence-id",
  "cadence-model",
  "cadence-music",
