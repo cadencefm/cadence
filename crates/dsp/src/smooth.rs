@@ -1,7 +1,7 @@
 //! Moving a value to where it is going over time: one-pole coefficients and the
 //! smoothers built on them.
 
-use crate::finite::sanitize_sample;
+use crate::finite::{sanitize_clamp, sanitize_sample};
 use crate::float::Float;
 use crate::rate::sanitize_sample_rate;
 
@@ -57,12 +57,13 @@ pub fn glide_coeff_ms(ms: f32, sample_rate: f64) -> f64 {
 /// Per-sample exponential decay multiplier reaching `-60 dB` (`1e-3`) in `ms` milliseconds.
 ///
 /// Used as `level *= coeff` (or `level = target + (level - target) * coeff`).
-/// Clamps `ms` to `>= 0.1` ms (defaulting non-finite values to `0.1` ms) and rounds the
-/// stage length to at least `1.0` sample frame at `sanitize_sample_rate(sr)`.
+/// A time under `0.1` ms, or one that is not a number, is `0.1` ms, and the stage is at
+/// least one frame long at `sanitize_sample_rate(sr)`. A time with no end never decays:
+/// the multiplier is one.
 #[inline]
 pub fn decay_coeff_60db_ms(ms: f64, sr: f64) -> f64 {
     let sr = sanitize_sample_rate(sr);
-    let clamped_ms = if ms.is_finite() { ms.max(0.1) } else { 0.1 };
+    let clamped_ms = if ms.is_nan() { 0.1 } else { ms.max(0.1) };
     let frames = (clamped_ms * 0.001 * sr).round().max(1.0);
     (-DECAY_LN_60DB / frames).exp()
 }
@@ -244,10 +245,13 @@ impl LogSmoother {
         s
     }
 
+    /// A value held to its range: one past an end is that end, and one that is not a
+    /// number, or has no end where the range has none, is the lowest.
     #[inline]
     fn clamp_val(&self, value: f64) -> f64 {
-        if value.is_finite() {
-            value.clamp(self.min_val, self.max_val)
+        let held = sanitize_clamp(value, self.min_val, self.max_val, self.min_val);
+        if held.is_finite() {
+            held
         } else {
             self.min_val
         }
@@ -410,8 +414,12 @@ mod tests {
                 );
             }
         }
-        // Non-finite / non-positive ms clamp to 0.1 ms cleanly; NaN sr falls back to 48 kHz.
+        // A time under a tenth of a millisecond, or one that is not a number, is a tenth
+        // of a millisecond; a time with no end never decays; a rate that is not a number
+        // is 48 kHz.
         let min_48k = decay_coeff_60db_ms(0.1, 48_000.0);
+        assert_eq!(decay_coeff_60db_ms(f64::NEG_INFINITY, 48_000.0), min_48k);
+        assert_eq!(decay_coeff_60db_ms(f64::INFINITY, 48_000.0), 1.0);
         assert_eq!(decay_coeff_60db_ms(0.0, 48_000.0), min_48k);
         assert_eq!(decay_coeff_60db_ms(-5.0, 48_000.0), min_48k);
         assert_eq!(decay_coeff_60db_ms(f64::NAN, 48_000.0), min_48k);
@@ -512,5 +520,23 @@ mod tests {
                 "smooth_step stalled toward 18000 at sr={sr}"
             );
         }
+    }
+
+    #[test]
+    fn a_log_smoother_set_past_an_end_goes_to_that_end() {
+        let at = |smoother: &mut LogSmoother, value: f64| {
+            smoother.snap(value);
+            smoother.current()
+        };
+        let mut capped = LogSmoother::new_clamped(1_000.0, 20.0, 20_000.0);
+        assert_eq!(at(&mut capped, f64::INFINITY), 20_000.0);
+        assert_eq!(at(&mut capped, 1e30), 20_000.0);
+        assert_eq!(at(&mut capped, f64::NEG_INFINITY), 20.0);
+        assert_eq!(at(&mut capped, -3.0), 20.0);
+        assert_eq!(at(&mut capped, f64::NAN), 20.0);
+        // With no top, there is no end to go to, and what has none is the lowest.
+        let mut open = LogSmoother::new(1_000.0, 20.0);
+        assert_eq!(at(&mut open, 1e30), 1e30);
+        assert_eq!(at(&mut open, f64::INFINITY), 20.0);
     }
 }

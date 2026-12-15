@@ -994,3 +994,81 @@ fn all_effects_and_modes_satisfy_reset_determinism_hygiene_and_gr_contracts() {
         }
     }
 }
+
+/// Takes `awake` and `asleep` through what was heard before a bypass is changed: a burst,
+/// silence until neither holds a tail, and, where they are then to be brought back in,
+/// silence bypassed until both are out of the path. Gives the frame they are left on.
+fn drained(
+    case: &EffectCase,
+    sr: f64,
+    awake: &mut ContractEffect,
+    asleep: &mut ContractEffect,
+    out_first: bool,
+) -> usize {
+    let burst = stereo_stimulus(128, sr, 0.9);
+    let mut frame = 0;
+    for fx in [&mut *awake, &mut *asleep] {
+        fx.apply(case.preset_a, 0.0);
+        fx.process_block(&mut burst.clone(), false);
+    }
+    frame += burst.len();
+    let most = frame + (sr * case.max_drain_sec) as usize;
+    let mut silence =
+        |bypassed: bool, frame: &mut usize, until: &dyn Fn(&ContractEffect) -> bool| {
+            while *frame < most {
+                for fx in [&mut *awake, &mut *asleep] {
+                    fx.apply(case.preset_a, step_clock(*frame, sr, 128.0));
+                    fx.process_block(&mut [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES], bypassed);
+                }
+                *frame += AUDIO_SUB_BLOCK_FRAMES;
+                if until(&*awake) {
+                    return;
+                }
+            }
+            panic!("{} sr={sr}: never went quiet", case.name);
+        };
+    silence(false, &mut frame, &|fx| fx.is_quiet(false));
+    if out_first {
+        silence(true, &mut frame, &|fx| fx.is_quiet(true));
+    }
+    frame
+}
+
+#[test]
+fn all_effects_and_modes_fade_a_bypass_through_silence_as_far_as_through_sound() {
+    let cases = all_effect_cases();
+    for &sr in &CONTRACT_SAMPLE_RATES {
+        let wake = stereo_stimulus(384, sr, 0.75);
+        for case in &cases {
+            // Going out of the path, and coming back into it.
+            for bypassed in [true, false] {
+                // A part of a fade, the whole of one, and one frame.
+                for part in [1, (sr * 0.001) as usize, (sr * 0.05) as usize] {
+                    let (mut awake, mut asleep) = (case.build(sr), case.build(sr));
+                    let mut frame = drained(case, sr, &mut awake, &mut asleep, !bypassed);
+                    for fx in [&mut awake, &mut asleep] {
+                        fx.apply(case.preset_a, step_clock(frame, sr, 128.0));
+                    }
+                    awake.process_block(&mut vec![[0.0_f32; 2]; part], bypassed);
+                    asleep.advance_silent_frames(part, bypassed);
+                    frame += part;
+
+                    let (mut heard, mut slept) = (wake.clone(), wake.clone());
+                    for (fx, out) in [(&mut awake, &mut heard), (&mut asleep, &mut slept)] {
+                        fx.apply(case.preset_a, step_clock(frame, sr, 128.0));
+                        fx.process_block(out, bypassed);
+                    }
+                    for (i, (a, s)) in heard.iter().zip(&slept).enumerate() {
+                        let err = (a[0] - s[0]).abs().max((a[1] - s[1]).abs());
+                        assert!(
+                            err < 1e-5,
+                            "{} sr={sr} bypassed={bypassed} after {part} frames, frame {i}: \
+                             heard {a:?}, slept {s:?}",
+                            case.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

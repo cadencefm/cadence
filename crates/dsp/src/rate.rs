@@ -11,18 +11,16 @@ pub const AUDIO_SUB_BLOCK_FRAMES: usize = 64;
 /// Maximum safe discrete-time filter/oscillator frequency ratio relative to sample rate (`0.45 * sr`).
 pub const NYQUIST_SAFE_RATIO: f64 = 0.45;
 
-/// Clamp a sample rate to a sane finite range (`1_000..=384_000 Hz`, defaulting to `48_000 Hz`).
+/// A sample rate held to `1_000..=384_000` hertz: one past either end is that end, and
+/// one that is not a number reads as `48_000`.
 #[inline]
 pub fn sanitize_sample_rate(sample_rate: f64) -> f64 {
-    if sample_rate.is_finite() {
-        sample_rate.clamp(1_000.0, 384_000.0)
-    } else {
-        48_000.0
-    }
+    sanitize_clamp(sample_rate, 1_000.0, 384_000.0, 48_000.0)
 }
 
-/// Sanitize and clamp a frequency in Hz into `[min_hz, sample_rate * NYQUIST_SAFE_RATIO]`,
-/// replacing non-finite inputs with `fallback_hz` clamped to the same safe range.
+/// A frequency in hertz held to `min_hz..=sample_rate * NYQUIST_SAFE_RATIO`: one past
+/// either end is that end, and one that is not a number reads as `fallback_hz`, held to
+/// the same range.
 #[inline]
 pub fn clamp_freq_hz(freq_hz: f64, min_hz: f64, sample_rate: f64, fallback_hz: f64) -> f64 {
     let sr = sanitize_sample_rate(sample_rate);
@@ -91,5 +89,20 @@ mod tests {
         assert_eq!(control_stride_mask(192_000.0, 3_000.0), 63);
         assert_eq!(control_stride_mask(48_000.0, 12_000.0), 3);
         assert_eq!(control_stride_mask(192_000.0, 12_000.0), 15);
+    }
+
+    #[test]
+    fn a_sample_rate_past_either_end_is_that_end_and_one_that_is_no_number_is_48_khz() {
+        for (given, held) in [
+            (44_100.0, 44_100.0),
+            (0.0, 1_000.0),
+            (-5.0, 1_000.0),
+            (f64::NEG_INFINITY, 1_000.0),
+            (1e30, 384_000.0),
+            (f64::INFINITY, 384_000.0),
+            (f64::NAN, 48_000.0),
+        ] {
+            assert_eq!(sanitize_sample_rate(given), held, "{given}");
+        }
     }
 }

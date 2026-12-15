@@ -8,7 +8,7 @@
 use crate::bounds;
 use crate::delay::DelayLine;
 use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64};
-use crate::finite::{sanitize_clamp, sanitize_frame, sanitize_sample};
+use crate::finite::{sanitize_clamp, sanitize_frame, sanitize_sample, sanitize_unit};
 use crate::gain::mix_stereo;
 use crate::high_cut::HighCut;
 use crate::osc::phase_wrap;
@@ -48,7 +48,7 @@ const MAX_CHORUS_SECONDS: f64 = 0.064;
 #[inline]
 pub fn eval_quadrature(phase_cycles: f64, width: f64) -> [f64; 2] {
     let a = sanitize_sample(phase_cycles) * TAU;
-    let spread = sanitize_sample(width).clamp(0.0, 1.0) * FRAC_PI_2;
+    let spread = sanitize_unit(width) * FRAC_PI_2;
     [a.sin(), (a + spread).sin()]
 }
 
@@ -82,7 +82,7 @@ impl QuadratureLfo {
     pub fn next(&mut self, rate_hz: f64, width: f64) -> ([f64; 2], [f64; 2]) {
         let v1 = eval_quadrature(self.phase, width);
         let v2 = [-v1[0], -v1[1]];
-        let inc = sanitize_sample(rate_hz).clamp(0.0, 40.0) / self.sample_rate;
+        let inc = sanitize_clamp(rate_hz, 0.0, 40.0, 0.0) / self.sample_rate;
         self.phase = phase_wrap(self.phase + inc);
         (v1, v2)
     }
@@ -90,7 +90,7 @@ impl QuadratureLfo {
     /// Advance LFO phase by `frames` samples in O(1) while the chorus is sleeping on silence.
     #[inline]
     pub fn advance_frames(&mut self, frames: usize, rate_hz: f64) {
-        let inc = sanitize_sample(rate_hz).clamp(0.0, 40.0) / self.sample_rate;
+        let inc = sanitize_clamp(rate_hz, 0.0, 40.0, 0.0) / self.sample_rate;
         self.phase = phase_wrap(self.phase + inc * frames as f64);
     }
 }
@@ -531,5 +531,37 @@ mod tests {
         let left = heard(2_000.0) / heard(*bounds::HIGH_CUT_HZ.end());
         let law = TptOnePoleLpf::magnitude(2_000.0, 10_000.0, sr).powi(2);
         assert!((left / law - 1.0).abs() < 0.02, "{left} against {law}");
+    }
+
+    #[test]
+    fn a_width_or_a_rate_past_its_range_is_the_end_of_it() {
+        for phase in [0.0, 0.1, 0.37, 0.9] {
+            assert_eq!(
+                eval_quadrature(phase, f64::INFINITY),
+                eval_quadrature(phase, 1.0)
+            );
+            assert_eq!(
+                eval_quadrature(phase, f64::NEG_INFINITY),
+                eval_quadrature(phase, 0.0)
+            );
+            assert_eq!(
+                eval_quadrature(phase, f64::NAN),
+                eval_quadrature(phase, 0.0)
+            );
+        }
+        // What two sweeps give a hundred frames on, each run at its own rate.
+        let after = |rate: f64| {
+            let mut heard = QuadratureLfo::new(48_000.0);
+            let mut slept = QuadratureLfo::new(48_000.0);
+            for _ in 0..100 {
+                heard.next(rate, 1.0);
+            }
+            slept.advance_frames(100, rate);
+            (heard.next(0.0, 1.0), slept.next(0.0, 1.0))
+        };
+        assert_eq!(after(f64::INFINITY), after(40.0));
+        assert_eq!(after(f64::NEG_INFINITY), after(0.0));
+        assert_eq!(after(f64::NAN), after(0.0));
+        assert_ne!(after(40.0).0, after(0.0).0);
     }
 }

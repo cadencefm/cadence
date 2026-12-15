@@ -1,5 +1,6 @@
 //! Fades, the bypass every insert effect shares, and when a tail has gone quiet.
 
+use crate::finite::sanitize_unit;
 use crate::level::LIN_FLOOR;
 use crate::rate::sanitize_sample_rate;
 use crate::smooth::Smoother;
@@ -31,11 +32,7 @@ impl Weight {
     /// A share is from none to all, and what is not a number is none.
     #[inline]
     fn share(of: f64) -> f64 {
-        if of.is_nan() {
-            0.0
-        } else {
-            of.clamp(0.0, 1.0)
-        }
+        sanitize_unit(of)
     }
 
     /// Where it is.
@@ -336,11 +333,11 @@ impl BypassFader {
     /// use.
     #[inline]
     pub fn advance_silent(&mut self, bypassed: bool, frames: usize) {
-        if bypassed && !self.was_active {
-            self.wet.snap(0.0);
+        if frames == 0 {
             return;
         }
-        if frames == 0 {
+        if bypassed && !self.was_active {
+            self.wet.snap(0.0);
             return;
         }
         self.wet.set_target(if bypassed { 0.0 } else { 1.0 });
@@ -608,7 +605,8 @@ mod tests {
         silent.set(1);
         silent.step();
         silent.set(2);
-        silent.advance_silent(usize::MAX);
+        // One more than the widest count a crossover keeps.
+        silent.advance_silent(usize::try_from(u64::from(u32::MAX) + 1).unwrap_or(usize::MAX));
         assert!(silent.is_settled());
         assert_eq!(silent.step(), Crossing::One(2));
     }
@@ -735,21 +733,29 @@ mod tests {
 
     #[test]
     fn a_bypass_left_in_silence_is_where_as_many_frames_heard_would_leave_it() {
+        // Whether it has been stepped before or is as it was made.
+        let befores = [Some(true), Some(false), None];
         for frames in [0, 1, 10, 100, 2_000] {
-            for (before, during) in [(true, false), (false, true), (false, false), (true, true)] {
+            for (before, during) in befores.into_iter().flat_map(|b| [(b, true), (b, false)]) {
                 let mut heard = BypassFader::new(48_000.0);
                 for _ in 0..10 {
-                    heard.step(before);
+                    if let Some(before) = before {
+                        heard.step(before);
+                    }
                 }
                 let mut silent = heard;
                 for _ in 0..frames {
                     heard.step(during);
                 }
                 silent.advance_silent(during, frames);
-                let case = format!("{frames} frames, bypassed {before} then {during}");
+                let case = format!("{frames} frames, bypassed {before:?} then {during}");
                 assert_eq!(silent.is_idle(), heard.is_idle(), "{case}");
-                for _ in 0..3 {
-                    assert_eq!(silent.step(during), heard.step(during), "{case}");
+                // Whichever way they go next, they go from the same place.
+                for next in [during, !during] {
+                    let (mut silent, mut heard) = (silent, heard);
+                    for _ in 0..3 {
+                        assert_eq!(silent.step(next), heard.step(next), "{case} then {next}");
+                    }
                 }
             }
         }

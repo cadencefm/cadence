@@ -78,7 +78,7 @@ pub fn channel_gain_to_norm(gain: f32) -> f32 {
 /// - Stops at [`MAX_CHANNEL_GAIN`], so a step up never lowers the gain.
 #[inline]
 pub fn nudge_channel_gain_db(gain: f32, delta_db: f32) -> f32 {
-    let gain = sanitize_sample(gain).clamp(0.0, MAX_CHANNEL_GAIN);
+    let gain = sanitize_clamp(gain, 0.0, MAX_CHANNEL_GAIN, 0.0);
     if !delta_db.is_finite() || delta_db == 0.0 {
         return gain;
     }
@@ -109,7 +109,7 @@ pub fn nudge_channel_gain_db(gain: f32, delta_db: f32) -> f32 {
 /// `pan = -1.0` -> `[1.0, 0.0]`, `pan = 0.0` -> `[0.7071, 0.7071]`, `pan = +1.0` -> `[0.0, 1.0]`.
 #[inline]
 pub fn pan_mono_equal_power_f64(pan: f64) -> [f64; 2] {
-    let p = sanitize_sample(pan).clamp(-1.0, 1.0);
+    let p = sanitize_clamp(pan, -1.0, 1.0, 0.0);
     if p <= -1.0 {
         return [1.0, 0.0];
     }
@@ -139,7 +139,7 @@ pub fn pan_stereo_balance(pan: f32) -> [f32; 2] {
 /// Unity-normalized equal-power stereo balance panner in `f64`.
 #[inline]
 pub fn pan_stereo_balance_f64(pan: f64) -> [f64; 2] {
-    let p = sanitize_sample(pan).clamp(-1.0, 1.0);
+    let p = sanitize_clamp(pan, -1.0, 1.0, 0.0);
     if p <= -1.0 {
         return [1.0, 0.0];
     }
@@ -528,8 +528,8 @@ mod tests {
         assert_eq!(pan_stereo_balance(-2.5), [1.0, 0.0]);
         assert_eq!(pan_stereo_balance(2.5), [0.0, 1.0]);
         assert_eq!(pan_stereo_balance(f32::NAN), [1.0, 1.0]);
-        assert_eq!(pan_stereo_balance(f32::INFINITY), [1.0, 1.0]);
-        assert_eq!(pan_stereo_balance(f32::NEG_INFINITY), [1.0, 1.0]);
+        assert_eq!(pan_stereo_balance(f32::INFINITY), [0.0, 1.0]);
+        assert_eq!(pan_stereo_balance(f32::NEG_INFINITY), [1.0, 0.0]);
 
         // Exact L/R ratio parity with pan_mono_equal_power_f64 across (-1.0, 1.0).
         for i in -99..=99 {
@@ -756,5 +756,18 @@ mod tests {
             apply_stereo_spread(f64::NAN, f64::NAN, f64::NAN),
             [0.0, 0.0]
         );
+    }
+
+    #[test]
+    fn a_pan_or_a_gain_past_its_range_is_the_end_of_it() {
+        for pan in [pan_mono_equal_power_f64, pan_stereo_balance_f64] {
+            assert_eq!(pan(f64::INFINITY), pan(1.0));
+            assert_eq!(pan(f64::NEG_INFINITY), pan(-1.0));
+            assert_eq!(pan(f64::NAN), pan(0.0));
+            assert_ne!(pan(1.0), pan(0.0));
+        }
+        assert_eq!(nudge_channel_gain_db(f32::INFINITY, 0.0), MAX_CHANNEL_GAIN);
+        assert_eq!(nudge_channel_gain_db(f32::NEG_INFINITY, 0.0), 0.0);
+        assert_eq!(nudge_channel_gain_db(f32::NAN, 0.0), 0.0);
     }
 }

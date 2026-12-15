@@ -2,7 +2,7 @@
 //! through-zero FM), ideal UI waveform evaluation, constant-power unison helpers,
 //! and 2× polyphase-halfband oversampled through-zero linear FM.
 
-use crate::finite::sanitize_sample;
+use crate::finite::{sanitize_clamp, sanitize_sample};
 use crate::gain::pan_mono_equal_power_f64;
 use crate::pitch::semitones_to_ratio;
 use crate::rate::{sanitize_sample_rate, NYQUIST_SAFE_RATIO};
@@ -79,7 +79,7 @@ impl PhaseClock {
 /// traversals of the discontinuity receive exact width and polarity suppression.
 #[inline]
 pub fn poly_blep(t: f64, dt: f64) -> f64 {
-    let adt = sanitize_sample(dt).abs().min(0.49);
+    let adt = sanitize_clamp(dt.abs(), 0.0, 0.49, 0.0);
     if adt < 1e-12 {
         return 0.0;
     }
@@ -98,7 +98,7 @@ pub fn poly_blep(t: f64, dt: f64) -> f64 {
 /// for signed phase increment `dt` (triangle slope discontinuities, including reverse crossings).
 #[inline]
 pub fn poly_blamp(t: f64, dt: f64) -> f64 {
-    let adt = sanitize_sample(dt).abs().min(0.49);
+    let adt = sanitize_clamp(dt.abs(), 0.0, 0.49, 0.0);
     if adt < 1e-12 {
         return 0.0;
     }
@@ -130,7 +130,7 @@ pub fn ideal_waveform_f64(waveform: Waveform, phase: f64, pulse_width: f64) -> f
         }
         Waveform::Saw => 2.0 * phase - 1.0,
         Waveform::Pulse => {
-            let width = sanitize_sample(pulse_width).clamp(0.02, 0.98);
+            let width = sanitize_clamp(pulse_width, 0.02, 0.98, 0.0);
             let bipolar = if phase < width { 1.0 } else { -1.0 };
             bipolar - (2.0 * width - 1.0)
         }
@@ -152,7 +152,7 @@ pub fn oscillator_sample(waveform: Waveform, phase: f64, dt: f64, pulse_width: f
         Waveform::Sine => (TAU * phase).sin(),
         Waveform::Saw => 2.0 * phase - 1.0 - poly_blep(phase, dt),
         Waveform::Pulse => {
-            let pw = sanitize_sample(pulse_width).clamp(0.02, 0.98);
+            let pw = sanitize_clamp(pulse_width, 0.02, 0.98, 0.0);
             (if phase < pw { 1.0 } else { -1.0 }) - (2.0 * pw - 1.0) + poly_blep(phase, dt)
                 - poly_blep(phase_wrap(phase - pw), dt)
         }
@@ -730,6 +730,45 @@ mod tests {
                 assert!(prev_fm.is_finite());
                 assert!(fm_phases.iter().all(|p| p.is_finite()));
             }
+        }
+    }
+
+    #[test]
+    fn a_pulse_width_past_its_range_is_the_end_of_it() {
+        for phase in [0.01, 0.3, 0.6, 0.99] {
+            for (given, held) in [
+                (f64::INFINITY, 0.98),
+                (f64::NEG_INFINITY, 0.02),
+                (f64::NAN, 0.02),
+            ] {
+                assert_eq!(
+                    ideal_waveform_f64(Waveform::Pulse, phase, given),
+                    ideal_waveform_f64(Waveform::Pulse, phase, held),
+                    "{phase} {given}"
+                );
+                assert_eq!(
+                    oscillator_sample(Waveform::Pulse, phase, 0.01, given),
+                    oscillator_sample(Waveform::Pulse, phase, 0.01, held),
+                    "{phase} {given}"
+                );
+            }
+        }
+        assert_ne!(
+            ideal_waveform_f64(Waveform::Pulse, 0.5, 0.98),
+            ideal_waveform_f64(Waveform::Pulse, 0.5, 0.02)
+        );
+    }
+
+    #[test]
+    fn a_step_past_what_a_cycle_can_take_is_the_most_it_can() {
+        for residual in [poly_blep, poly_blamp] {
+            for phase in [0.0, 0.1, 0.3, 0.7, 0.95] {
+                for endless in [f64::INFINITY, f64::NEG_INFINITY, 7.0, -7.0] {
+                    assert_eq!(residual(phase, endless), residual(phase, 0.49));
+                }
+                assert_eq!(residual(phase, f64::NAN), 0.0);
+            }
+            assert_ne!(residual(0.1, 0.49), 0.0);
         }
     }
 }

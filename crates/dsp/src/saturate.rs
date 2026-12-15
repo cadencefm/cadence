@@ -9,7 +9,9 @@
 use crate::biquad::DcBlocker;
 use crate::bounds;
 use crate::fade::{BypassFader, BypassStep, Crossing, Crossover, Weight};
-use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame, sanitize_sample};
+use crate::finite::{
+    flush_denormal, sanitize_clamp, sanitize_frame, sanitize_sample, sanitize_unit,
+};
 use crate::gain::mix_stereo;
 use crate::high_cut::HighCut;
 use crate::level::db_to_lin;
@@ -85,7 +87,7 @@ impl SoftClipCoeffs {
 
     #[inline]
     pub fn new(drive: f64) -> Self {
-        let d = sanitize_sample(drive).clamp(0.0, 1.0);
+        let d = sanitize_unit(drive);
         if d <= 0.0 {
             return Self::BYPASS;
         }
@@ -1896,6 +1898,13 @@ mod tests {
             }
         }
         assert_eq!(SoftClipCoeffs::new(f64::NAN).shape(0.5), 0.5);
+        // A drive with no end is all of it, and one with no end below is none.
+        assert_eq!(
+            SoftClipCoeffs::new(f64::INFINITY).shape(0.5),
+            SoftClipCoeffs::new(1.0).shape(0.5)
+        );
+        assert_eq!(SoftClipCoeffs::new(f64::NEG_INFINITY).shape(0.5), 0.5);
+        assert_ne!(SoftClipCoeffs::new(1.0).shape(0.5), 0.5);
         assert_eq!(
             DriveShaperCoeffs::new(Amounts::new(f64::NAN, 0.5), DriveMode::Tape).shape(0.5),
             0.5
@@ -2045,5 +2054,45 @@ mod tests {
             let y = drv.process([0.5, -0.5], false);
             assert!(y[0].is_finite() && y[1].is_finite());
         }
+    }
+
+    #[test]
+    fn a_change_of_circuit_is_crossed_over_to_however_little_it_is_driven() {
+        for drive in [0.05, 0.2, 0.5] {
+            let mut stage = DriveStage::new(48_000.0, DriveMode::Tape, 20_000.0, false);
+            let mut last = 0.0;
+            for _ in 0..2_000 {
+                last = stage.process([0.5; 2], drive, 0.0, 0.0, 1.0)[0];
+            }
+            let tape = last;
+            stage.set(DriveMode::Fold, 20_000.0, false);
+            let mut largest = 0.0_f64;
+            for _ in 0..2_000 {
+                let next = stage.process([0.5; 2], drive, 0.0, 0.0, 1.0)[0];
+                largest = largest.max((next - last).abs());
+                last = next;
+            }
+            let apart = (last - tape).abs();
+            assert!(
+                apart > 1e-3,
+                "the circuits differ at {drive}: {tape} {last}"
+            );
+            // No one frame carries more than a two-hundredth of the way between them.
+            assert!(largest < apart * 0.005, "{drive}: {largest} of {apart}");
+        }
+    }
+
+    #[test]
+    fn a_stage_runs_at_the_rate_it_was_made_for_held_to_what_a_rate_can_be() {
+        let stage = DriveStage::new(48_000.0, DriveMode::Tape, 20_000.0, false);
+        assert!(stage.runs_at(48_000.0));
+        assert!(!stage.runs_at(96_000.0));
+        // Under the least a rate can be, it is the least; over the most, the most.
+        let slow = DriveStage::new(500.0, DriveMode::Tape, 20_000.0, false);
+        assert!(slow.runs_at(500.0) && slow.runs_at(1_000.0) && !slow.runs_at(1_001.0));
+        let fast = DriveStage::new(1e9, DriveMode::Tape, 20_000.0, false);
+        assert!(fast.runs_at(f64::INFINITY) && fast.runs_at(384_000.0) && !fast.runs_at(192_000.0));
+        // A rate that is not a number is 48 kHz.
+        assert!(stage.runs_at(f64::NAN));
     }
 }

@@ -233,7 +233,7 @@ impl BiquadCoeffs {
             return 1.0;
         }
         let sr = sanitize_sample_rate(sample_rate);
-        let w = TAU * sanitize_sample(freq_hz).clamp(0.0, sr * 0.5) / sr;
+        let w = TAU * sanitize_clamp(freq_hz, 0.0, sr * 0.5, 0.0) / sr;
         let cw = w.cos();
         let sw = w.sin();
         let c2w = (2.0 * w).cos();
@@ -1042,5 +1042,20 @@ mod tests {
         assert!(!hpf.quiet());
         hpf.reset();
         assert!(hpf.quiet());
+    }
+
+    #[test]
+    fn a_response_asked_for_past_what_the_rate_carries_is_the_one_at_its_top() {
+        let bell = BiquadCoeffs::peaking(48_000.0, 3_000.0, 1.0, 9.0);
+        let top = bell.magnitude(24_000.0, 48_000.0);
+        assert_eq!(bell.magnitude(f64::INFINITY, 48_000.0), top);
+        assert_eq!(bell.magnitude(1e12, 48_000.0), top);
+        let bottom = bell.magnitude(0.0, 48_000.0);
+        assert_eq!(bell.magnitude(f64::NEG_INFINITY, 48_000.0), bottom);
+        assert_eq!(bell.magnitude(f64::NAN, 48_000.0), bottom);
+        // A high shelf is not what it is at the bottom when asked for at the top.
+        let shelf = BiquadCoeffs::high_shelf(48_000.0, 3_000.0, 9.0);
+        assert!(shelf.magnitude(f64::INFINITY, 48_000.0) > 2.0);
+        assert!((shelf.magnitude(f64::NEG_INFINITY, 48_000.0) - 1.0).abs() < 1e-6);
     }
 }

@@ -233,11 +233,16 @@ mod tests {
             let x = [f64::from(n).sin(), f64::from(n).cos()];
             assert_eq!(high_cut.process_stereo(x), x);
         }
-        // Closed from the top and settled, it is the low pass it was set to be.
+        // Closed from the top and settled, it is the low pass it was set to be, whichever
+        // frame it is settled on.
         let mut high_cut = HighCut::new(48_000.0, RANGE, *RANGE.end());
+        let mut fresh = HighCut::new(48_000.0, RANGE, 1_000.0);
+        for _ in 0..3 {
+            high_cut.process_stereo([0.0; 2]);
+            fresh.process_stereo([0.0; 2]);
+        }
         high_cut.set_target(1_000.0);
         high_cut.settle();
-        let mut fresh = HighCut::new(48_000.0, RANGE, 1_000.0);
         for n in 0..480 {
             let x = [f64::from(n).sin(), f64::from(n).cos()];
             let (settled, made) = (high_cut.process_stereo(x), fresh.process_stereo(x));

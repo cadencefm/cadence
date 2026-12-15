@@ -2,7 +2,7 @@
 
 use crate::float::Float;
 
-/// The value, or zero if it is not a number.
+/// The value, or zero if it is not a number or has no end.
 #[inline]
 pub fn sanitize_sample<F: Float>(x: F) -> F {
     if x.is_finite() {
@@ -12,7 +12,7 @@ pub fn sanitize_sample<F: Float>(x: F) -> F {
     }
 }
 
-/// A stereo frame with whatever is not a number replaced by zero.
+/// A stereo frame with whatever is not a number, or has no end, replaced by zero.
 #[inline]
 pub fn sanitize_frame<F: Float>(frame: [F; 2]) -> [F; 2] {
     [sanitize_sample(frame[0]), sanitize_sample(frame[1])]
@@ -26,7 +26,8 @@ pub fn sanitize_unit<F: Float>(x: F) -> F {
 }
 
 /// A value held to `lo..=hi`: one past either end is that end, however far past it, and
-/// one that is not a number reads as `fallback`, held to the same range.
+/// one that is not a number reads as `fallback`, held to the same range. A range given
+/// with its ends the wrong way round is its lower end alone.
 #[inline]
 pub fn sanitize_clamp<F: Float>(x: F, lo: F, hi: F, fallback: F) -> F {
     let hi = hi.max(lo);
@@ -37,7 +38,8 @@ pub fn sanitize_clamp<F: Float>(x: F, lo: F, hi: F, fallback: F) -> F {
     }
 }
 
-/// The value, or zero if it is not a number or is too small to stay a normal one.
+/// The value, or zero if it is not a number, has no end, or is too small to stay a
+/// normal one.
 ///
 /// Recursive state that decays towards zero is passed through this so it stops there.
 #[inline]
@@ -93,5 +95,26 @@ mod tests {
         assert_eq!(sanitize_unit(f32::NEG_INFINITY), 0.0);
         assert_eq!(sanitize_unit(f32::NAN), 0.0);
         assert_eq!(sanitize_clamp(f64::NEG_INFINITY, 20.0, 20_000.0, 5.0), 20.0);
+    }
+
+    #[test]
+    fn a_fallback_is_held_to_the_range_and_a_range_given_backwards_is_its_lower_end() {
+        assert_eq!(sanitize_clamp(f64::NAN, 0.0, 1.0, 5.0), 1.0);
+        assert_eq!(sanitize_clamp(f64::NAN, 0.0, 1.0, -5.0), 0.0);
+        for value in [-1.0, 5.0, 20.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(sanitize_clamp(value, 10.0, 0.0, 3.0), 10.0, "{value}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_number_or_has_no_end_is_no_sample() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(sanitize_sample(value), 0.0);
+            assert_eq!(sanitize_frame([value, 0.5]), [0.0, 0.5]);
+            assert_eq!(flush_denormal(value), 0.0);
+        }
+        assert_eq!(sanitize_sample(-0.25), -0.25);
+        assert_eq!(flush_denormal(1e-310_f64), 0.0);
+        assert_eq!(flush_denormal(0.25_f64), 0.25);
     }
 }
