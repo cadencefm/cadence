@@ -17,6 +17,8 @@ Each of these was produced by the released editor. The script or tool that produ
 - `reference/scores/`, written by `tools/golden_scores.rs`: what every committed project and take compiles to. `tools/scores_now` compiles the same files with the built crates and `scores_diff.py` compares. `scores_now` carries its own reader for the released file format; that reader is comparison tooling and goes when `formats` is built.
 - `reference/samples.tsv`, written by `tools/golden_samples.rs`: what every committed audio file and every made-up sample decodes to. `tools/samples_now` and `samples_diff.py` compare.
 
-The three `*_now` tools build with `cargo run --manifest-path baseline/tools/<tool>/Cargo.toml --target-dir target/baseline -- ...`; each tool's header gives its arguments.
+- The renders themselves are not kept here. `tools/render_now` renders the nine example projects with the built crates, reading them with the reader `scores_now` has, and with `--against <directory>` compares each with the released editor's render of the same project: how far apart in time the two are, how much is left when one is taken from the other, and how the loudness of one follows the other's over windows of fifty milliseconds. The released editor's renders are made as `audio.sh` makes them, from a checkout of `191bc75b`.
+
+The `*_now` tools build with `cargo run --manifest-path baseline/tools/<tool>/Cargo.toml --target-dir target/baseline -- ...`; each tool's header gives its arguments.
 
 Hashes compare only on the same machine.

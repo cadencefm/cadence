@@ -12,8 +12,8 @@
 //! what its file holds that the project made of it does not.
 
 mod live;
-mod old_project;
-mod old_take;
+
+use scores_now::{old_project, old_take};
 
 use cadence_dsp::env::CompiledFilterPattern;
 use cadence_eval::played::Played;

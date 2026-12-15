@@ -1,5 +1,6 @@
 # Compiles songs with the rebuilt crates and writes them as the golden score tables
-# are written. Its own workspace, so the editor's workspace does not build it.
+# are written. Its library is the reader of the released file format, which the
+# render tool uses too. Its own workspace, so the editor's workspace does not build it.
 [package]
 name = "scores-now"
 version = "0.0.0"

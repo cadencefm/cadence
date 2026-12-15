@@ -3,7 +3,6 @@
 //! over sixty-four bars from step 0 and from step 1,024. And the windows of a take
 //! played again, with two bars after its end.
 
-use crate::old_take::Take;
 use cadence_eval::played::Played;
 use cadence_eval::song::Uncompiled;
 use cadence_eval::window::{Origin, Passage, Run, Window};
@@ -11,6 +10,7 @@ use cadence_model::project::Project;
 use cadence_playback::timeline::Segment;
 use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::mixer::LiveFlags;
+use scores_now::old_take::Take;
 use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 

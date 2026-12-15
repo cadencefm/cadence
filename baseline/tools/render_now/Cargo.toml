@@ -1,0 +1,22 @@
+# Renders the committed projects with the rebuilt crates, to be heard beside what the
+# released editor renders of them. Its own workspace, so the editor's workspace does
+# not build it.
+[package]
+name = "render-now"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+cadence-audio-codec = { path = "../../../crates/audio-codec" }
+cadence-dsp = { path = "../../../crates/dsp" }
+cadence-engine = { path = "../../../crates/engine" }
+cadence-eval = { path = "../../../crates/eval" }
+cadence-playback = { path = "../../../crates/playback" }
+cadence-sound = { path = "../../../crates/sound" }
+scores-now = { path = "../scores_now" }
+
+[profile.release]
+debug-assertions = false
