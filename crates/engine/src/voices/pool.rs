@@ -1181,13 +1181,13 @@ mod tests {
         adjust, build_zone, cable, default_synth_zone, module, sample, sampler,
     };
     use crate::voices::fixture::{
-        key, listen, ms, now, rack, record, slot, song, sound, zone_gone_after, HELD, KIT, LEAD,
-        RATE,
+        key, listen, ms, now, rack, record, record_both, slot, song, sound, zone_gone_after, HELD,
+        KIT, LEAD, RATE,
     };
     use cadence_dsp::sampler_voice::SampleLoopMode;
     use cadence_playback::score::Score;
     use cadence_sound::instrument::{
-        InPort, KeyRange, ModuleKind, OutModule, SamplerParams, VelocityRange,
+        InPort, KeyRange, ModuleKind, OutModule, SamplerParams, VelocityRange, ZoneParam,
     };
     use cadence_sound::mixer::Rack;
     use cadence_sound::sample::ModuleSampleKey;
@@ -1400,64 +1400,86 @@ mod tests {
             zone.set_velocities(VelocityRange::new(low, high).unwrap());
             zone
         };
+        // The soft layer is heard on the left alone, the hard one on the right.
         let (soft, hard) = (ZoneId::FIRST, cadence_id::id!(ZoneId(2)));
         let layers = |keys: KeyRange| {
             let mut soft_zone = layer(0.0, 0.5);
             soft_zone.set_keys(keys);
-            let zones = vec![(soft, soft_zone), (hard, layer(0.5, 1.0))];
+            soft_zone.set_param(ZoneParam::Pan, -1.0).unwrap();
+            let mut hard_zone = layer(0.5, 1.0);
+            hard_zone.set_param(ZoneParam::Pan, 1.0).unwrap();
+            let zones = vec![(soft, soft_zone), (hard, hard_zone)];
             let lead = rack(LEAD, "Lead", Instrument::new(None, zones).unwrap());
             song(sound(vec![lead], 4)).finish().unwrap()
         };
         let score = layers(KeyRange::ALL);
         let bank = SampleBank::default();
         let at = now(&score, &bank);
-        let held = |pool: &Pool| {
-            let held = pool.voices.iter().filter(|voice| !voice.is_releasing());
-            let mut keys: Vec<(ZoneId, u8)> = held
-                .filter_map(|voice| Some((voice.seat()?.zone, voice.key()?.get())))
-                .collect();
-            keys.sort_unstable();
-            keys
+        // How many cycles each side plays in 100 ms, once whatever was let go has
+        // gone: 26 for key 60 and 29 for key 62; none when a side is silent.
+        let held = |pool: &mut Pool, score: &Score| {
+            listen(pool, score, ms(40.0));
+            let heard = record_both(pool, score, &bank, ms(100.0), LEAD);
+            [0, 1].map(|side| {
+                let loudest = heard
+                    .iter()
+                    .map(|frame| frame[side].abs())
+                    .fold(0.0, f64::max);
+                let rising = heard
+                    .windows(2)
+                    .filter(|w| w[0][side] < 0.0 && w[1][side] >= 0.0);
+                (loudest > 1e-3).then(|| rising.count())
+            })
+        };
+        let key_of = |cycles: Option<usize>| match cycles {
+            Some(25..=27) => Some(60),
+            Some(28..=30) => Some(62),
+            Some(other) => panic!("{other} cycles"),
+            None => None,
+        };
+        let keys = |pool: &mut Pool, score: &Score| held(pool, score).map(key_of);
+        let loudest = |pool: &mut Pool| {
+            let heard = record_both(pool, &score, &bank, ms(10.0), LEAD);
+            heard.iter().map(|frame| frame[0].abs()).fold(0.0, f64::max)
         };
         let mut pool = Pool::new(RATE);
 
         // A key is given to the layer the velocity it was struck at falls in.
         pool.key_down(&at, LEAD, key(60), 0.4, 1);
-        assert_eq!(held(&pool), [(soft, 60)]);
-        listen(&mut pool, &score, 64);
-        let level = |pool: &Pool| pool.voices.iter().map(Voice::level).fold(0.0, f32::max);
-        let before = level(&pool);
-        assert!(before > 0.0);
+        assert_eq!(keys(&mut pool, &score), [Some(60), None]);
 
-        // Struck again in the same layer, its envelopes carry on.
+        // Struck again in the same layer, its envelopes carry on from where they are,
+        // on the one voice.
+        let before = loudest(&mut pool);
         pool.key_down(&at, LEAD, key(60), 0.4, 2);
-        assert_eq!(level(&pool), before);
-        assert_eq!((held(&pool), pool.sounding()), (vec![(soft, 60)], 1));
+        let after = loudest(&mut pool);
+        assert!((after / before - 1.0).abs() < 0.02, "{before} then {after}");
+        assert_eq!(pool.sounding(), 1);
 
         // Struck harder, it moves to the hard layer.
         pool.key_down(&at, LEAD, key(60), 0.9, 3);
-        assert_eq!(held(&pool), [(hard, 60)]);
+        assert_eq!(keys(&mut pool, &score), [None, Some(60)]);
         let mut serial = 3;
         pool.key_up(&at, LEAD, key(60), &mut serial);
-        assert!(held(&pool).is_empty());
+        assert_eq!(keys(&mut pool, &score), [None, None]);
 
         pool.key_down(&at, LEAD, key(62), 0.45, 4);
         pool.key_down(&at, LEAD, key(60), 0.4, 5);
-        assert_eq!(held(&pool), [(soft, 60)]);
+        assert_eq!(keys(&mut pool, &score), [Some(60), None]);
         // The key moves to the hard layer, and the soft one falls back to the key it
         // still holds.
         pool.key_down(&at, LEAD, key(60), 0.9, 6);
-        assert_eq!(held(&pool), [(soft, 62), (hard, 60)]);
+        assert_eq!(keys(&mut pool, &score), [Some(62), Some(60)]);
         let mut serial = 7;
         pool.key_up(&at, LEAD, key(60), &mut serial);
-        assert_eq!(held(&pool), [(soft, 62)]);
+        assert_eq!(keys(&mut pool, &score), [Some(62), None]);
 
         // The soft layer is written to stop below the key it holds: struck again, the
         // key is let go and nothing answers.
         let narrowed = layers(KeyRange::new(0, 61).unwrap());
         pool.rewritten(narrowed.sound());
         pool.key_down(&now(&narrowed, &bank), LEAD, key(62), 0.4, 8);
-        assert!(held(&pool).is_empty());
+        assert_eq!(keys(&mut pool, &narrowed), [None, None]);
     }
 
     #[test]

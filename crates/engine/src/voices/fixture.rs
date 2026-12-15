@@ -226,11 +226,23 @@ pub(crate) fn record(
     frames: usize,
     rack: RackId,
 ) -> Vec<f64> {
+    let both = record_both(pool, score, bank, frames, rack);
+    both.iter().map(|[left, _]| *left).collect()
+}
+
+/// What a rack's voices play on each side over so many frames.
+pub(crate) fn record_both(
+    pool: &mut Pool,
+    score: &Score,
+    bank: &SampleBank,
+    frames: usize,
+    rack: RackId,
+) -> Vec<[f64; 2]> {
     let mut recorded = Vec::with_capacity(frames);
     let slot = slot(score, rack);
     render(pool, score, bank, frames, |block| {
         let sound = block.sound(slot).unwrap_or(&[]);
-        recorded.extend(sound.iter().map(|frame| f64::from(frame[0])));
+        recorded.extend(sound.iter().map(|frame| frame.map(f64::from)));
     });
     recorded
 }

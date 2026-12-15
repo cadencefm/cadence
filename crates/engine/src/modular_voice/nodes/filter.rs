@@ -169,10 +169,9 @@ impl VoiceModule for FilterNode {
 mod tests {
     use super::*;
     use crate::modular_voice::fixture::{
-        acid_zone, build_zone, cable, dft_power, held_voice_following_an_edited_zone, m, module,
-        of, sounding, spec, start,
+        acid_zone, adjust, build_zone, cable, default_synth_zone, dft_power,
+        held_voice_following_an_edited_zone, m, module, of, set_amount, sounding, spec, start,
     };
-    use crate::modular_voice::nodes::ModuleNode;
     use crate::modular_voice::{ModularVoice, Struck, VoiceStart};
     use cadence_dsp::osc::Waveform;
     use cadence_dsp::smooth::one_pole_coeff_ms;
@@ -182,13 +181,6 @@ mod tests {
         Cable, EnvModule, InPort, LfoModule, LfoShape, Module, ModuleKind, ModuleParam, OutModule,
         PitchTracking, VcoModule, Zone,
     };
-
-    fn filter(voice: &ModularVoice, slot: usize) -> &FilterNode {
-        match &voice.nodes[slot] {
-            Some(ModuleNode::Filter(node)) => node,
-            _ => panic!("expected FilterNode at slot {slot}"),
-        }
-    }
 
     /// The next `frames` of a voice's left channel.
     fn heard(voice: &mut ModularVoice, bank: &SampleBank, frames: usize) -> Vec<f64> {
@@ -231,19 +223,36 @@ mod tests {
 
     #[test]
     fn a_cutoff_a_note_holds_stays_while_a_free_resonance_follows_the_zone() {
-        let voice = held_voice_following_an_edited_zone();
-        let slot = voice.graph().and_then(|graph| graph.slot_for_module(m(2)));
-        let f = filter(&voice, slot.unwrap()).target;
-        assert!(
-            (f.cutoff_hz - 7_000.0).abs() < 2.0,
-            "locked cutoff drifted: {}",
-            f.cutoff_hz
-        );
-        assert!(
-            (f.resonance - 0.75).abs() < 1e-4,
-            "unlocked resonance missed: {}",
-            f.resonance
-        );
+        // The note holds the cutoff at 7 kHz and the envelope's cable at two octaves,
+        // and the zone moved the cutoff to 200 Hz and the resonance to 0.75 under it.
+        // A tenth of a second on, it sounds as a note struck on the zone as the note
+        // holds it does, and not as one with the zone's cutoff or its old resonance.
+        let bank = SampleBank::default();
+        let held = heard(&mut held_voice_following_an_edited_zone(), &bank, 960);
+        let struck_on = |cutoff_hz: f32, resonance: Option<f32>| {
+            let mut zone = default_synth_zone();
+            adjust(&mut zone, 2, |kind| {
+                if let ModuleKind::Filter(flt) = kind {
+                    flt.cutoff_hz = cutoff_hz;
+                    flt.resonance = resonance.unwrap_or(flt.resonance);
+                }
+            });
+            set_amount(&mut zone, 5, 2.0);
+            let mut voice = sounding(48_000.0, &spec(&zone, 120.0), start(60, None));
+            heard(&mut voice, &bank, 4_800);
+            heard(&mut voice, &bank, 960)
+        };
+        let apart = |other: Vec<f64>| {
+            let loudest = held.iter().map(|level| level.abs()).fold(0.0, f64::max);
+            let most = held.iter().zip(&other).map(|(a, b)| (a - b).abs());
+            most.fold(0.0, f64::max) / loudest
+        };
+        let as_held = apart(struck_on(7_000.0, Some(0.75)));
+        assert!(as_held < 1e-3, "{as_held}");
+        let followed = apart(struck_on(200.0, Some(0.75)));
+        assert!(followed > 0.1, "{followed}");
+        let stayed = apart(struck_on(7_000.0, None));
+        assert!(stayed > 0.01, "{stayed}");
     }
 
     /// A zone of a steady tone through a filter: a sine of `level` at `hz` (1), the
