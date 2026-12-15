@@ -1111,3 +1111,48 @@ fn a_modulation_does_not_move_a_node_its_curve_reads() {
     );
     assert_eq!(whole, Err(feedback(Some(IN_VERSE))));
 }
+
+#[test]
+fn lifting_what_is_not_held_is_refused_as_unbinding_what_is_not_bound_is() {
+    let tempo = Address::Song(ConductorParam::Tempo);
+    let lift = in_verse(Setting::Pin {
+        address: tempo,
+        value: None,
+    });
+    let not_pinned = arrangement::Refused::NotPinned {
+        at: IN_VERSE,
+        address: tempo,
+    };
+    assert_eq!(
+        refused([lift.clone()]),
+        Some(Refused::Arrangement(not_pinned))
+    );
+    let held = in_verse(Setting::Pin {
+        address: tempo,
+        value: Some(100.0),
+    });
+    assert_eq!(refused([held, lift]), None);
+
+    let read_as_itself = in_first(Setting::StandIn {
+        node: NOTES,
+        stand_in: None,
+    });
+    let not_stood_in = arrangement::Refused::NotStoodIn {
+        at: IN_FIRST,
+        node: NOTES,
+    };
+    let refusal = Some(Refused::Arrangement(not_stood_in));
+    assert_eq!(refused([read_as_itself.clone()]), refusal);
+    // A node standing in for itself is the node read as itself.
+    assert_eq!(refused([in_first(stand_in(NOTES, NOTES))]), refusal);
+    assert_eq!(
+        refused([in_first(stand_in(NOTES, OTHER_NOTES)), read_as_itself]),
+        None
+    );
+    let slot = MacroSlot::ALL[0];
+    let unbind = macros::Edit::Unbind {
+        slot,
+        target: tempo.into(),
+    };
+    assert!(matches!(refused([unbind.into()]), Some(Refused::Macros(_))));
+}
