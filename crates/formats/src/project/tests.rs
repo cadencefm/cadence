@@ -1,7 +1,7 @@
 use super::*;
 use cadence_id::{
-    id, EffectId, InstanceId, ItemId, LaneId, LinkId, ModulatorId, ModuleId, NodeId, RackId,
-    SectionId, ZoneId,
+    id, EffectId, Identity, InstanceId, ItemId, LaneId, LinkId, ModulatorId, ModuleId, NodeId,
+    RackId, SectionId, ZoneId,
 };
 use cadence_model::address::{Address, Target};
 use cadence_model::arrangement::context::{ConductorParam, VoiceContext, VoiceParam};
@@ -18,7 +18,7 @@ use cadence_model::material::transform::{NodeParam, Transform};
 use cadence_model::modulation::{self, Modulation};
 use cadence_model::project::{Edit, Refused};
 use cadence_model::song;
-use cadence_model::store::{Kind, Why};
+use cadence_model::store::{Kind, Place, Why};
 use cadence_model::timing::{Boundary, EditTiming, LiveTiming};
 use cadence_music::key::Key;
 use cadence_music::note::{
@@ -387,6 +387,21 @@ fn fault(change: impl FnOnce(&mut Value)) -> (String, Why) {
 fn fault_in(bytes: &[u8]) -> (String, Why) {
     let Fault { at, why } = decode(bytes).unwrap_err();
     (crate::place::dotted(&at), why)
+}
+
+/// Where the song that uses everything, with one thing in its file changed, is at
+/// fault, and why.
+fn fault_in_everything(change: impl FnOnce(&mut Value)) -> (String, Why) {
+    let mut file: Value = serde_json::from_slice(&encode(&everything())).unwrap();
+    change(&mut file);
+    fault_in(&serde_json::to_vec(&file).unwrap())
+}
+
+/// Where the rack the song that uses everything adds is in its file's list of racks.
+fn pads_at(file: &Value) -> usize {
+    let racks = file["mixer"]["racks"].as_array().unwrap();
+    let pads = json!(PADS.number());
+    racks.iter().position(|rack| rack["id"] == pads).unwrap()
 }
 
 #[test]
@@ -770,6 +785,84 @@ fn a_held_parameter_is_read_against_the_project_it_is_in() {
     let seed = read.arrangement().section(SEED).unwrap();
     let held = seed.settings.pins.get(Address::Song(ConductorParam::Tempo));
     assert_eq!(held, Some(100.0));
+}
+
+#[test]
+fn whatever_is_wrong_with_a_value_of_a_project_is_found_at_it() {
+    // Where a value right on its own is wrong beside the others its owner holds, the
+    // owner refuses the whole that holds them.
+    let whole = |held: &Place, why: &Why| {
+        matches!(
+            (crate::sweep::named(held), why),
+            (Some("arrangement"), Why::Project(Refused::Arrangement(_)))
+                | (
+                    Some("sheet"),
+                    Why::Item(_) | Why::Project(Refused::Arrangement(_))
+                )
+                | (Some("body"), Why::Node(_))
+                | (Some("steps"), Why::Twice)
+                | (Some("condition"), Why::Not(Kind::Condition))
+                | (Some("scale"), Why::Not(Kind::Scale))
+                | (Some("zones"), Why::Graph(_))
+                | (Some("keys" | "velocities"), Why::Not(Kind::Range))
+                | (Some("slices"), Why::Not(Kind::Slices))
+                | (Some("bindings"), Why::Binding(_))
+        )
+    };
+    crate::sweep::sweep(&encode(&everything()), decode, whole);
+}
+
+#[test]
+fn what_is_held_once_is_refused_where_it_is_written_again() {
+    let stand_ins = "arrangement.sections[0].settings.stand_ins";
+    let stood_in = fault_in_everything(|file| {
+        let settings = &mut file["arrangement"]["sections"][0]["settings"];
+        let stand_ins = settings["stand_ins"].as_array_mut().unwrap();
+        let again = json!({"node": MOTIF.number(), "stand_in": OFFBEATS.number()});
+        stand_ins.push(again);
+    });
+    assert_eq!(stood_in, (format!("{stand_ins}[1]"), Why::Twice));
+
+    let bound = fault_in_everything(|file| {
+        let bindings = file["macros"][0]["bindings"].as_array_mut().unwrap();
+        let again = json!({"target": bindings[2]["target"].clone(), "from": 0.0, "to": 1.0});
+        bindings.push(again);
+    });
+    assert_eq!(bound, ("macros[0].bindings[3]".into(), Why::Twice));
+}
+
+#[test]
+fn slices_are_written_in_order_of_frame_each_at_a_frame_of_its_own() {
+    let file: Value = serde_json::from_slice(&encode(&everything())).unwrap();
+    let pads = pads_at(&file);
+    let at = format!("mixer.racks[{pads}].instrument.zones[0].modules[0].sample.slices");
+    let sliced = |change: fn(&mut Vec<Value>)| {
+        fault_in_everything(|file| {
+            let sampler = &mut file["mixer"]["racks"][pads]["instrument"]["zones"][0]["modules"][0];
+            change(sampler["sample"]["slices"].as_array_mut().unwrap());
+        })
+    };
+    let slices = (at, Why::Not(Kind::Slices));
+    assert_eq!(sliced(|slices| slices.reverse()), slices);
+    assert_eq!(sliced(|slices| slices.push(slices[1].clone())), slices);
+}
+
+#[test]
+fn what_a_file_writes_one_way_is_refused_written_another() {
+    // A node read as itself is written as no stand-in.
+    let stand_in = "arrangement.sections[0].settings.stand_ins[0]";
+    let itself = fault_in_everything(|file| {
+        let settings = &mut file["arrangement"]["sections"][0]["settings"];
+        settings["stand_ins"][0]["stand_in"] = json!(MOTIF.number());
+    });
+    assert_eq!(itself, (stand_in.into(), Why::Unknown));
+
+    // A name is written as itself, with no space around it.
+    let padded = fault(|file| file["nodes"][0]["name"] = json!("Motif "));
+    assert_eq!(
+        padded,
+        ("nodes[0].name".into(), Why::Name(NameError::Unseen))
+    );
 }
 
 mod largest;

@@ -8,7 +8,7 @@ use cadence_id::Identity;
 use cadence_model::store::{Fault, Kind};
 use cadence_music::time::TimeSignature;
 use cadence_notation::choice::ChoiceEnum;
-use cadence_notation::name::Name;
+use cadence_notation::name::{Name, NameError};
 use cadence_sound::filter_grooves::BankFingerprint;
 use serde::de::{Deserialize, Deserializer};
 use serde::ser::{Serialize, Serializer};
@@ -83,9 +83,15 @@ where
 pub(crate) struct Text<const MAX: usize>(String);
 
 impl<const MAX: usize> Text<MAX> {
-    /// The name written here.
+    /// The name written here, as itself. A name holds nothing a person does not see,
+    /// and space around it is not seen: text with space around it is a name only once
+    /// it is trimmed, and a file writes a name as it is.
     pub(crate) fn read(&self, at: &At<'_>) -> Result<Name<MAX>, Fault> {
-        Name::new(&self.0).at(at)
+        let name = Name::new(&self.0).at(at)?;
+        if name.as_str() != self.0 {
+            return Err(at.fault(NameError::Unseen));
+        }
+        Ok(name)
     }
 }
 
@@ -207,7 +213,6 @@ mod tests {
     use cadence_id::{ModuleId, RackId};
     use cadence_model::store::Why;
     use cadence_music::time::EndRule;
-    use cadence_notation::name::NameError;
 
     fn read<'a, T: Deserialize<'a>>(json: &'a str) -> T {
         serde_json::from_str(json).unwrap()
@@ -240,6 +245,10 @@ mod tests {
         assert_eq!(why(blank), Some(Why::Name(NameError::Empty)));
         let long = read::<Text<8>>("\"far too long a name\"").read(&At::ROOT);
         assert_eq!(why(long), Some(Why::Name(NameError::TooLong { most: 8 })));
+        for padded in ["\" Kick\"", "\"Kick \"", "\"Kick\\n\"", "\"\\tKick\""] {
+            let read = read::<Text<8>>(padded).read(&At::ROOT);
+            assert_eq!(why(read), Some(Why::Name(NameError::Unseen)), "{padded}");
+        }
     }
 
     #[test]

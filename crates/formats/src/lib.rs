@@ -50,4 +50,6 @@ mod params;
 mod place;
 pub mod project;
 mod shape;
+#[cfg(test)]
+mod sweep;
 mod text;

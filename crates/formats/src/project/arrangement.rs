@@ -143,7 +143,7 @@ struct SettingsDto {
     pins: Vec<PinDto>,
 }
 
-/// A node read in place of another.
+/// A node read in place of another. A node read as itself is written as no stand-in.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StandInDto {
@@ -452,7 +452,11 @@ impl SettingsDto {
             if !stood_in.insert(node) {
                 return Err(at.fault(Why::Twice));
             }
-            Ok((node, written.stand_in.read(&at.key("stand_in"))?))
+            let stand_in = written.stand_in.read(&at.key("stand_in"))?;
+            if stand_in == node {
+                return Err(at.fault(Why::Unknown));
+            }
+            Ok((node, stand_in))
         })?;
 
         let pins = match parts {

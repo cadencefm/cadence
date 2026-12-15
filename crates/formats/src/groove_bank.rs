@@ -83,7 +83,7 @@ pub fn encode(bank: &GrooveBank) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_model::store::Why;
+    use cadence_model::store::{Place, Why};
     use cadence_notation::name;
     use cadence_sound::filter_grooves::Refused;
 
@@ -122,6 +122,21 @@ mod tests {
         assert!(text.contains("\"steps\": [48, 0, 124, 0, 0, 0, 118, 0]"));
         assert_eq!(text.matches("\"smooth\": true").count(), 1);
         assert_eq!(text.matches("\"smooth\"").count(), 1);
+    }
+
+    #[test]
+    fn whatever_is_wrong_with_a_value_of_a_bank_is_found_at_it() {
+        let grooves = [
+            groove(7, 32, true, &[127, 0, 64]),
+            groove(0, 16, false, &[48, 0]),
+        ];
+        let bank = GrooveBank::new(grooves).unwrap();
+        // A slot another groove has is refused by the bank, as a whole.
+        let whole = |held: &Place, why: &Why| {
+            let named = crate::sweep::named(held);
+            matches!((named, why), (Some("grooves"), Why::Grooves(_)))
+        };
+        crate::sweep::sweep(&encode(&bank), decode, whole);
     }
 
     #[test]
