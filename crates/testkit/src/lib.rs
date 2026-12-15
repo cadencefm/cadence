@@ -9,16 +9,23 @@ use cadence_dsp::sampler_voice::SampleFrames;
 use cadence_id::{id, ItemId, LaneId, NodeId, RackId, ZoneId};
 use cadence_model::arrangement::item::{Item, Play, What};
 use cadence_model::arrangement::lane::Lane;
+use cadence_model::arrangement::section::{Instance, Section};
 use cadence_model::arrangement::{self, SheetRef};
+use cadence_model::groove_bank::GrooveBankRef;
 use cadence_model::material::node::{Body, Node};
 use cadence_model::material::nodes;
 use cadence_model::project::{Edit, Project};
 use cadence_model::song;
+use cadence_model::store::{SongStore, StoreError};
 use cadence_music::note::{Note, NoteGate, Tone};
 use cadence_music::tempo::BarCount;
 use cadence_notation::name;
+use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::instrument::{Graph, Instrument, ModuleKind, Zone};
 use cadence_sound::mixer::{self, Rack};
+use cadence_sound::sample::{SampleData, Undecoded};
+use std::path::Path;
+use std::sync::Arc;
 
 /// The rack [`bar_of`] plays.
 pub const RACK: RackId = id!(RackId(1));
@@ -183,7 +190,8 @@ pub fn pcm_i16_levels() -> Vec<(f32, i16)> {
 
 /// A song of four bars of four beats at 120 BPM in three lanes, each on its own rack:
 /// `Drums` plays a one-bar beat in every bar, `Bass` a two-bar line twice, and `Keys`
-/// one bar of chords in the second bar and a silence in the third.
+/// chords from the second bar to the end of the third, where an instance of a one-bar
+/// section, `Break`, silences them.
 ///
 /// Its items are numbered in that order: the beats 1 to 4, the lines 5 and 6, the
 /// chords 7 and the silence 8.
@@ -193,7 +201,9 @@ pub fn arranged() -> Project {
         ..Tone::default()
     };
     let notes = |length: u32, every: usize, gate: f32| {
-        let written = (0..length).step_by(every).map(|step| (step, Note::new(held(gate))));
+        let written = (0..length)
+            .step_by(every)
+            .map(|step| (step, Note::new(held(gate))));
         Body::Notes {
             length_steps: length,
             written: written.collect(),
@@ -206,7 +216,12 @@ pub fn arranged() -> Project {
     let lanes = [
         (id!(LaneId(1)), name!("Drums"), id!(RackId(1)), name!("Kit")),
         (id!(LaneId(2)), name!("Bass"), id!(RackId(2)), name!("Sub")),
-        (id!(LaneId(3)), name!("Keys"), id!(RackId(3)), name!("Rhodes")),
+        (
+            id!(LaneId(3)),
+            name!("Keys"),
+            id!(RackId(3)),
+            name!("Rhodes"),
+        ),
     ];
     let [drums, bass, keys] = [0, 1, 2].map(|at| lanes[at].0);
     let item = |number: u64, lane: LaneId, start: i32, length: u32, what: What| {
@@ -232,12 +247,61 @@ pub fn arranged() -> Project {
         edits.push(arrangement::Edit::AddLane(Lane::new(lane, lane_name, rack)).into());
     }
     for (number, bar) in (1..=4).zip(0..) {
-        edits.push(item(number, drums, bar * 16, 16, What::Play(Play::of(beat))));
+        edits.push(item(
+            number,
+            drums,
+            bar * 16,
+            16,
+            What::Play(Play::of(beat)),
+        ));
     }
     edits.push(item(5, bass, 0, 32, What::Play(Play::of(line))));
     edits.push(item(6, bass, 32, 32, What::Play(Play::of(line))));
-    edits.push(item(7, keys, 16, 16, What::Play(Play::of(chords))));
-    edits.push(item(8, keys, 32, 16, What::Silence));
+    edits.push(item(7, keys, 16, 32, What::Play(Play::of(chords))));
+    let (section, instance) = (id!(SectionId(1)), id!(InstanceId(1)));
+    let break_ = Section::new(section, name!("Break"), 16);
+    edits.push(arrangement::Edit::AddSection(break_).into());
+    let placed = Instance::new(instance, section, 32);
+    edits.push(arrangement::Edit::AddInstance(placed).into());
+    let silence = Item::new(id!(ItemId(8)), keys, 0, 16, What::Silence);
+    let silence = silence.expect("a silence inside its instance");
+    edits.push(
+        arrangement::Edit::AddItem {
+            at: SheetRef::Instance(instance),
+            item: silence,
+        }
+        .into(),
+    );
     let song = Project::titled(name!("Four bars")).edited(edits);
     song.expect("four bars of three lanes is a song")
+}
+
+/// Somewhere nothing is kept: every song, groove bank and sample asked for is
+/// missing, and nothing can be kept there.
+pub struct Nowhere;
+
+impl SongStore for Nowhere {
+    fn load(&self, _path: &Path) -> Result<Project, StoreError> {
+        Err(StoreError::Missing)
+    }
+
+    fn save(&self, _path: &Path, _project: &Project) -> Result<(), StoreError> {
+        Err(StoreError::ReadOnly)
+    }
+
+    fn groove_bank(
+        &self,
+        _song: Option<&Path>,
+        _named: &GrooveBankRef,
+    ) -> Result<GrooveBank, StoreError> {
+        Err(StoreError::Missing)
+    }
+
+    fn sample(
+        &self,
+        _song: Option<&Path>,
+        _named: &str,
+    ) -> Result<Arc<SampleData>, StoreError<Undecoded>> {
+        Err(StoreError::Missing)
+    }
 }
