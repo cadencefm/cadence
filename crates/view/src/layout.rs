@@ -3,8 +3,15 @@
 //! A widget's view function returns a tree of [`Node`]s. Whatever lays the frame out
 //! gives every node a rectangle. Nothing here accepts a length, so a lens cannot write
 //! one: sizes are names from the design system, and room is shared by rule.
+//!
+//! Containers arrange: a row or a column shares its room along one axis, a dock puts
+//! nodes along the edges of a centre, a grid lays cells in tracks, a scroll shows what
+//! has room from a child onward, layers lie in one place one over another, a place
+//! puts a node smaller than its room somewhere in it, and a tile is one of the
+//! workspace's tiles under its header. Everything else is a [`Leaf`]: something shown.
 
-use crate::frame::{ControlView, ScoreCanvas, TileId};
+use crate::frame::{ScoreCanvas, TileId};
+use crate::leaf::{ControlView, Label, Meter};
 
 /// A distance from the design system's spacing scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,14 +70,27 @@ pub enum Share {
     Rail,
 }
 
-/// How much room a node takes along its container's axis.
+/// How much room a node takes along the axis of the row, column, scroll or dock edge
+/// that arranges it. Across that axis it is given all the room there is. In a grid it
+/// is given its cell, and in layers the whole room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Size {
     Fixed(Extent),
     /// As much as its content needs.
     Hug,
+    /// A named part of the room its container has.
+    Share(Share),
     /// A share of what the others leave, by weight.
     Fill(u8),
+}
+
+/// The least and the most room a node is given along its container's axis, whatever
+/// its size asks for. A node is given at least its least while there is room for it,
+/// and what one that fills cannot take goes to the others that fill.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bounds {
+    pub least: Option<Extent>,
+    pub most: Option<Extent>,
 }
 
 /// How a node stands out from its surroundings.
@@ -78,73 +98,277 @@ pub enum Size {
 pub enum Tone {
     Plain,
     Selected,
+    /// On the raised surface of a bar or a header.
+    Raised,
+}
+
+/// Which of the screen's layers a node is painted on. A node is never painted lower
+/// than what holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Lift {
+    /// With the tiles.
+    Base,
+    /// Over every tile: a badge, a callout, a dragged thing.
+    Float,
+}
+
+/// One of the two directions a container arranges along.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    Across,
+    Down,
+}
+
+/// Where something smaller than its room lies in it along one axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Start,
+    Centre,
+    End,
 }
 
 pub struct Node {
     pub size: Size,
+    pub bounds: Bounds,
+    /// The room it leaves inside its edges around what it holds.
+    pub pad: Space,
     /// When room runs out, nodes leave in ascending order. One with no order stays.
     pub shed: Option<u8>,
     pub tone: Tone,
+    pub lift: Lift,
     pub content: Content,
 }
 
 pub enum Content {
     Row(Stack),
     Column(Stack),
-    /// One tile of the workspace. Splits are rows and columns of these.
-    Tile(TileId, Box<Node>),
-    Label(String),
+    Dock(Dock),
+    Grid(Grid),
+    Scroll(Scroll),
+    /// Children lying in one place, each painted over those before it.
+    Layers(Vec<Node>),
+    Place(Place),
+    Tile(Tile),
+    Leaf(Leaf),
+}
+
+/// Something shown. Each kind has one painter, whichever lens shows it.
+pub enum Leaf {
+    /// Room and nothing in it.
+    Blank,
+    Label(Label),
     Control(ControlView),
-    Meter {
-        level: f32,
-    },
+    Meter(Meter),
     /// Drawing that maps musical coordinates itself.
     Score(ScoreCanvas),
 }
 
+/// Children one after another along an axis.
 pub struct Stack {
     pub gap: Space,
-    pub pad: Space,
     pub children: Vec<Node>,
+}
+
+/// An edge of a dock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// A node along one edge of what a dock has left.
+pub struct Docked {
+    pub edge: Edge,
+    pub node: Node,
+}
+
+/// Nodes along the edges of a centre. Each docked node in turn takes the room its size
+/// asks for at its edge of what the ones before it left, and spans that across; the
+/// centre takes the rest.
+pub struct Dock {
+    pub edges: Vec<Docked>,
+    pub centre: Box<Node>,
+}
+
+/// One node of a grid, lying over one or more tracks each way.
+pub struct Cell {
+    pub column: u16,
+    pub row: u16,
+    pub columns: u16,
+    pub rows: u16,
+    pub node: Node,
+}
+
+/// Columns and rows of cells. Each track is sized as a child of a row or a column is,
+/// a track that hugs being as large as the largest cell that lies in it alone. Cells
+/// may lie over one another, and are painted in order.
+pub struct Grid {
+    pub columns: Vec<Size>,
+    pub rows: Vec<Size>,
+    pub gap: Space,
+    pub cells: Vec<Cell>,
+}
+
+/// Tells one scroll of a lens from another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ScrollKey(pub u16);
+
+/// Children along an axis, shown from one of them onward as far as there is room. Each
+/// child takes the room its size asks for: there is nothing spare to fill. A scroll
+/// never leaves room empty at its end that children before `first` could have filled,
+/// and says what it found room for ([`crate::frame::Scrolled`]).
+pub struct Scroll {
+    pub key: ScrollKey,
+    pub along: Axis,
+    /// The child shown first.
+    pub first: u32,
+    pub stack: Stack,
+}
+
+/// A node in a room that may be larger than it, as large each way as what it holds,
+/// and lying where it is aligned.
+pub struct Place {
+    pub across: Align,
+    pub down: Align,
+    pub child: Box<Node>,
+}
+
+/// One tile of the workspace: its header, and its body under it.
+pub struct Tile {
+    pub id: TileId,
+    pub header: Box<Node>,
+    pub body: Box<Node>,
 }
 
 fn node(size: Size, content: Content) -> Node {
     Node {
         size,
+        bounds: Bounds::default(),
+        pad: Space::None,
         shed: None,
         tone: Tone::Plain,
+        lift: Lift::Base,
         content,
     }
 }
 
+fn stack(gap: Space, children: Vec<Node>) -> Stack {
+    Stack { gap, children }
+}
+
 pub fn row(gap: Space, children: Vec<Node>) -> Node {
-    let pad = Space::None;
-    node(Size::Fill(1), Content::Row(Stack { gap, pad, children }))
+    node(Size::Fill(1), Content::Row(stack(gap, children)))
 }
 
 pub fn column(gap: Space, children: Vec<Node>) -> Node {
-    let pad = Space::None;
-    node(Size::Fill(1), Content::Column(Stack { gap, pad, children }))
+    node(Size::Fill(1), Content::Column(stack(gap, children)))
 }
 
-pub fn tile(id: TileId, child: Node) -> Node {
-    node(Size::Fill(1), Content::Tile(id, Box::new(child)))
+pub fn dock(edges: Vec<Docked>, centre: Node) -> Node {
+    let centre = Box::new(centre);
+    node(Size::Fill(1), Content::Dock(Dock { edges, centre }))
 }
 
+/// A node docked at an edge.
+pub fn docked(edge: Edge, node: Node) -> Docked {
+    Docked { edge, node }
+}
+
+pub fn grid(columns: Vec<Size>, rows: Vec<Size>, gap: Space, cells: Vec<Cell>) -> Node {
+    let grid = Grid {
+        columns,
+        rows,
+        gap,
+        cells,
+    };
+    node(Size::Fill(1), Content::Grid(grid))
+}
+
+/// A cell lying in one column and one row.
+pub fn cell(column: u16, row: u16, node: Node) -> Cell {
+    Cell {
+        column,
+        row,
+        columns: 1,
+        rows: 1,
+        node,
+    }
+}
+
+impl Cell {
+    /// Has the cell lie over so many columns and rows from its own.
+    pub fn spanning(mut self, columns: u16, rows: u16) -> Self {
+        self.columns = columns;
+        self.rows = rows;
+        self
+    }
+}
+
+pub fn scroll(key: ScrollKey, along: Axis, first: u32, gap: Space, children: Vec<Node>) -> Node {
+    let scroll = Scroll {
+        key,
+        along,
+        first,
+        stack: stack(gap, children),
+    };
+    node(Size::Fill(1), Content::Scroll(scroll))
+}
+
+pub fn layers(children: Vec<Node>) -> Node {
+    node(Size::Fill(1), Content::Layers(children))
+}
+
+pub fn place(across: Align, down: Align, child: Node) -> Node {
+    let child = Box::new(child);
+    node(
+        Size::Fill(1),
+        Content::Place(Place {
+            across,
+            down,
+            child,
+        }),
+    )
+}
+
+pub fn tile(id: TileId, header: Node, body: Node) -> Node {
+    let (header, body) = (Box::new(header), Box::new(body));
+    node(Size::Fill(1), Content::Tile(Tile { id, header, body }))
+}
+
+/// Room with nothing in it.
+pub fn blank() -> Node {
+    node(Size::Fill(1), Content::Leaf(Leaf::Blank))
+}
+
+/// A line of body text.
 pub fn label(text: impl Into<String>) -> Node {
-    node(Size::Hug, Content::Label(text.into()))
+    self::text(Label::new(text))
+}
+
+/// A line of text set as `label` says.
+pub fn text(label: Label) -> Node {
+    node(Size::Hug, Content::Leaf(Leaf::Label(label)))
 }
 
 pub fn control(view: ControlView) -> Node {
-    node(Size::Fixed(Extent::Dial), Content::Control(view))
+    node(
+        Size::Fixed(Extent::Dial),
+        Content::Leaf(Leaf::Control(view)),
+    )
 }
 
 pub fn meter(level: f32) -> Node {
-    node(Size::Fixed(Extent::Meter), Content::Meter { level })
+    let meter = Meter { level };
+    node(
+        Size::Fixed(Extent::Meter),
+        Content::Leaf(Leaf::Meter(meter)),
+    )
 }
 
 pub fn score(canvas: ScoreCanvas) -> Node {
-    node(Size::Fill(1), Content::Score(canvas))
+    node(Size::Fill(1), Content::Leaf(Leaf::Score(canvas)))
 }
 
 impl Node {
@@ -163,6 +387,30 @@ impl Node {
         self
     }
 
+    pub fn share(mut self, share: Share) -> Self {
+        self.size = Size::Share(share);
+        self
+    }
+
+    /// Holds the room the node is given between `least` and `most`.
+    pub fn within(mut self, least: Extent, most: Extent) -> Self {
+        self.bounds = Bounds {
+            least: Some(least),
+            most: Some(most),
+        };
+        self
+    }
+
+    pub fn at_least(mut self, least: Extent) -> Self {
+        self.bounds.least = Some(least);
+        self
+    }
+
+    pub fn at_most(mut self, most: Extent) -> Self {
+        self.bounds.most = Some(most);
+        self
+    }
+
     pub fn shed(mut self, order: u8) -> Self {
         self.shed = Some(order);
         self
@@ -177,11 +425,20 @@ impl Node {
         self
     }
 
-    /// Sets the room a row or a column leaves around its children.
+    pub fn raised(mut self) -> Self {
+        self.tone = Tone::Raised;
+        self
+    }
+
+    /// Paints the node over every tile.
+    pub fn floating(mut self) -> Self {
+        self.lift = Lift::Float;
+        self
+    }
+
+    /// Sets the room the node leaves inside its edges around what it holds.
     pub fn padded(mut self, pad: Space) -> Self {
-        if let Content::Row(stack) | Content::Column(stack) = &mut self.content {
-            stack.pad = pad;
-        }
+        self.pad = pad;
         self
     }
 }

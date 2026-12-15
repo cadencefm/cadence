@@ -7,15 +7,16 @@
 
 pub mod display;
 pub mod layout;
+mod leaf;
 pub mod metrics;
 pub mod text;
 pub mod theme;
 
-use cadence_view::frame::{Frame, Measured};
+use cadence_view::frame::{Frame, Scrolled};
 use cadence_view::hit::{ControlHit, Entry, HitMap, Rect, Target};
-use cadence_view::layout::Content;
+use cadence_view::layout::{Content, Leaf};
 pub use display::DisplayList;
-use display::{Color, Quad};
+use display::{Color, Layer, Quad};
 use layout::{arrange, Placed};
 use metrics::Metrics;
 use text::Family;
@@ -50,24 +51,26 @@ pub struct Image {
 pub struct Scene {
     pub display: DisplayList,
     pub hits: HitMap,
-    pub measured: Measured,
+    /// What each scroll found room for.
+    pub scrolled: Vec<Scrolled>,
 }
 
 /// Lays a frame out in a viewport.
 pub fn compose(frame: &Frame, viewport: Viewport) -> Scene {
     let metrics = Metrics::new(frame.appearance.ui_scale, Family::default());
     let screen = viewport.rect();
-    let mut placed = Vec::new();
-    arrange(&frame.root, screen, None, &metrics, &mut placed);
+    let mut laid = arrange(&frame.root, screen, Layer::Base, &metrics);
     for overlay in &frame.overlays {
-        arrange(overlay, screen, None, &metrics, &mut placed);
+        let over = arrange(&overlay.root, screen, Layer::Overlay, &metrics);
+        laid.placed.extend(over.placed);
+        laid.scrolled.extend(over.scrolled);
     }
     let mut scene = Scene {
         display: DisplayList::new(viewport),
         hits: HitMap::default(),
-        measured: Measured::default(),
+        scrolled: laid.scrolled,
     };
-    for item in &placed {
+    for item in &laid.placed {
         paint(item, &mut scene);
     }
     scene
@@ -76,8 +79,11 @@ pub fn compose(frame: &Frame, viewport: Viewport) -> Scene {
 /// Draws one node in the rectangle it was given, and says what a pointer there would
 /// be touching.
 fn paint(item: &Placed<'_>, scene: &mut Scene) {
-    match (&item.node.content, item.tile) {
-        (Content::Control(view), Some(tile)) => {
+    let Content::Leaf(leaf) = &item.node.content else {
+        return;
+    };
+    match (leaf, item.tile) {
+        (Leaf::Control(view), tile) => {
             // The control's own painter is not built: a control is the room it was
             // given, so that what is pointed at is what is seen.
             scene
@@ -93,10 +99,9 @@ fn paint(item: &Placed<'_>, scene: &mut Scene) {
                 target: Target::Control(tile, hit),
             });
         }
-        (Content::Control(_), None) => todo!("a control drawn outside any tile"),
-        (Content::Row(_) | Content::Column(_) | Content::Tile(..), _) => {}
-        (Content::Label(_), _) => todo!("the label painter and text"),
-        (Content::Meter { .. }, _) => todo!("the meter painter"),
-        (Content::Score(_), _) => todo!("the score painter and its hits"),
+        (Leaf::Blank, _) => {}
+        (Leaf::Label(_), _) => todo!("the label painter and text"),
+        (Leaf::Meter(_), _) => todo!("the meter painter"),
+        (Leaf::Score(_), _) => todo!("the score painter and its hits"),
     }
 }

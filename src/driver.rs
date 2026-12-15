@@ -101,7 +101,7 @@ impl Editor {
             &self.session,
             self.viewport,
         );
-        self.workspace.fit(scene.measured);
+        self.workspace.fit(&scene.scrolled);
         scene
     }
 

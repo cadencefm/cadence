@@ -8,10 +8,10 @@ use crate::event::{Event, Response};
 use crate::responder::{Responder, Ui};
 use cadence_model::address::Address;
 use cadence_session::capability::{Adjust, Hand, Read};
-use cadence_view::frame::ControlView;
 use cadence_view::hit::Target;
 use cadence_view::input::{Phase, ESCAPE};
 use cadence_view::layout::{control, Node};
+use cadence_view::leaf::ControlView;
 
 #[derive(Default)]
 pub struct Control {

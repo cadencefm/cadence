@@ -14,10 +14,10 @@ use cadence_session::capability::{
 };
 use cadence_session::song::document::DocumentId;
 use cadence_session::Session;
-use cadence_view::frame::{Appearance, Chrome, Frame, Measured, TileId};
+use cadence_view::frame::{Appearance, Chrome, Frame, Overlay, Scrolled, TileId};
 use cadence_view::hit::{ChromeHit, Target};
 use cadence_view::input::Phase;
-use cadence_view::layout::{row, tile, Space};
+use cadence_view::layout::{label, place, row, tile, Align, Space};
 
 /// Whether the editor carries on after an input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +56,8 @@ pub struct Workspace {
     appearance: Appearance,
     /// The song the tiles were last shown.
     document: DocumentId,
-    measured: Measured,
+    /// What each scroll found room for when the frame was last laid out.
+    scrolled: Vec<Scrolled>,
 }
 
 impl Workspace {
@@ -78,7 +79,7 @@ impl Workspace {
                 light: false,
             },
             document: session.document().id(),
-            measured: Measured::default(),
+            scrolled: Vec::new(),
         }
     }
 
@@ -121,14 +122,21 @@ impl Workspace {
     }
 
     /// Takes in what the last layout found room for.
-    pub fn fit(&mut self, measured: Measured) {
-        self.measured = measured;
+    pub fn fit(&mut self, scrolled: &[Scrolled]) {
+        self.scrolled = scrolled.to_vec();
     }
 
     /// What every lens and overlay shows, collected in painter's order. Reading only:
     /// building a frame changes neither the session nor the workspace.
     pub fn frame(&self, session: &Session) -> Frame {
-        let shown = |pane: &Pane| tile(pane.id, pane.lens.view(session, &self.subject));
+        let shown = |pane: &Pane| {
+            let header = label(pane.kind.label());
+            tile(pane.id, header, pane.lens.view(session, &self.subject))
+        };
+        let overlay = |open: &dyn Open| Overlay {
+            dims: true,
+            root: place(Align::Centre, Align::Centre, open.view()),
+        };
         Frame {
             appearance: self.appearance,
             chrome: Chrome {
@@ -136,7 +144,7 @@ impl Workspace {
                 status: self.status.line().map(Into::into),
             },
             root: row(Space::Xs, self.panes.iter().map(shown).collect()),
-            overlays: self.overlays.iter().map(|overlay| overlay.view()).collect(),
+            overlays: self.overlays.iter().map(|open| overlay(&**open)).collect(),
             focused: self.focused,
         }
     }

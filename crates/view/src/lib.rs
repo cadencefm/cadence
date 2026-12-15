@@ -7,11 +7,12 @@
 //!
 //! # Adding a kind of leaf
 //!
-//! Add what it shows to [`layout::Content`] with a builder beside the others, and what
-//! pointing at it means to [`hit::Target`] if it can be pointed at. The compiler then
-//! asks the scene for its size and its painter.
+//! Add what it shows to [`leaf`], its variant to [`layout::Leaf`] with a builder beside
+//! the others, and what pointing at it means to [`hit::Target`] if it can be pointed
+//! at. The compiler then asks the scene for its size and its painter.
 
 pub mod frame;
 pub mod hit;
 pub mod input;
 pub mod layout;
+pub mod leaf;

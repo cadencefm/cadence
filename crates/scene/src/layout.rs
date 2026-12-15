@@ -1,171 +1,535 @@
 //! The layout engine.
 //!
-//! One function turns a tree of nodes into rectangles, reading lengths from the one
-//! table ([`crate::metrics`]). No other code decides where anything goes.
+//! One function, [`arrange`], turns a tree of nodes into rectangles, reading lengths
+//! from the one table ([`crate::metrics`]). Tiles, a strip's rows, a lane gutter and an
+//! overlay's sheet are all laid out by it, and no other code decides where anything
+//! goes.
+//!
+//! Room is shared along an axis by one rule ([`share_out`]): what is fixed, hugs or
+//! takes a named share is given that, held within the node's bounds; what is left goes
+//! to the nodes that fill, by weight, each held within its own bounds. When even the
+//! least of that does not fit, nodes leave in their shedding order. Across the axis a
+//! node is given all the room there is.
 
-use crate::metrics::Metrics;
-use cadence_view::frame::TileId;
+use crate::display::Layer;
+use crate::leaf::shown;
+use crate::metrics::{Length, Metrics};
+use cadence_view::frame::{Scrolled, TileId};
 use cadence_view::hit::Rect;
-use cadence_view::layout::{Content, Extent, Node, Size, Stack, TextSize};
+use cadence_view::layout::{
+    Align, Axis, Content, Dock, Edge, Extent, Grid, Lift, Node, Place, Scroll, Size, Stack,
+};
 
-#[derive(Clone, Copy, PartialEq)]
-enum Axis {
-    Across,
-    Down,
-}
+/// Lengths closer than this are one length: what adding lengths up in floating point
+/// can get wrong.
+const SAME: f32 = 1e-3;
 
-/// A node and the rectangle it was given.
+/// A node and where it was put.
 pub struct Placed<'a> {
+    /// The room it was given.
     pub rect: Rect,
+    /// That room less its padding: where what it holds lies.
+    pub inner: Rect,
+    /// Nothing of it shows outside this.
+    pub clip: Rect,
+    /// The tile it lies in, where it lies in one.
     pub tile: Option<TileId>,
+    pub layer: Layer,
     pub node: &'a Node,
 }
 
-/// Give `node` the rectangle `within` and place everything inside it.
-/// Nodes come back in painter's order: a container before its children.
-pub fn arrange<'a>(
-    node: &'a Node,
-    within: Rect,
+/// A tree laid out: every node in painter's order, a container before what it holds,
+/// and what each scroll found room for.
+pub struct Laid<'a> {
+    pub placed: Vec<Placed<'a>>,
+    pub scrolled: Vec<Scrolled>,
+}
+
+/// Gives `node` the rectangle `within`, on `layer`, and places everything inside it.
+pub fn arrange<'a>(node: &'a Node, within: Rect, layer: Layer, metrics: &Metrics) -> Laid<'a> {
+    let mut arranger = Arranger {
+        metrics,
+        laid: Laid {
+            placed: Vec::new(),
+            scrolled: Vec::new(),
+        },
+    };
+    let around = Around {
+        tile: None,
+        clip: within,
+        layer,
+    };
+    arranger.place(node, within, around);
+    arranger.laid
+}
+
+/// What a node inherits from what holds it.
+#[derive(Clone, Copy)]
+struct Around {
     tile: Option<TileId>,
-    metrics: &Metrics,
-    placed: &mut Vec<Placed<'a>>,
-) {
-    placed.push(Placed {
-        rect: within,
-        tile,
-        node,
-    });
-    match &node.content {
-        Content::Row(stack) => along(Axis::Across, stack, within, tile, metrics, placed),
-        Content::Column(stack) => along(Axis::Down, stack, within, tile, metrics, placed),
-        Content::Tile(id, child) => arrange(child, within, Some(*id), metrics, placed),
-        Content::Label(_) | Content::Control(_) | Content::Meter { .. } | Content::Score(_) => {}
+    clip: Rect,
+    layer: Layer,
+}
+
+/// The layer a node is painted on: its own lift, never lower than what holds it.
+fn lifted(layer: Layer, lift: Lift) -> Layer {
+    match (layer, lift) {
+        (Layer::Base, Lift::Float) => Layer::Float,
+        (layer, Lift::Base | Lift::Float) => layer,
     }
 }
 
-fn along<'a>(
-    axis: Axis,
-    stack: &'a Stack,
-    within: Rect,
-    tile: Option<TileId>,
-    metrics: &Metrics,
-    placed: &mut Vec<Placed<'a>>,
-) {
-    let pad = metrics.length(stack.pad);
-    let gap = metrics.length(stack.gap);
-    let inner = Rect {
-        x: within.x + pad,
-        y: within.y + pad,
-        w: within.w - 2.0 * pad,
-        h: within.h - 2.0 * pad,
-    };
-    let (start, room) = match axis {
-        Axis::Across => (inner.x, inner.w),
-        Axis::Down => (inner.y, inner.h),
-    };
+/// `rect` with `inset` taken off every side, never less than nothing.
+fn inset(rect: Rect, inset: f32) -> Rect {
+    let w = (rect.w - 2.0 * inset).max(0.0);
+    let h = (rect.h - 2.0 * inset).max(0.0);
+    Rect {
+        x: rect.x + inset,
+        y: rect.y + inset,
+        w,
+        h,
+    }
+}
 
-    // When what cannot flex does not fit, nodes leave in shedding order.
-    let mut kept: Vec<&Node> = stack.children.iter().collect();
-    while needed(&kept, axis, gap, metrics) > room {
-        let first = kept
+/// A rectangle's start and length along an axis.
+fn span(rect: Rect, axis: Axis) -> (f32, f32) {
+    match axis {
+        Axis::Across => (rect.x, rect.w),
+        Axis::Down => (rect.y, rect.h),
+    }
+}
+
+/// `rect` with its start and length along `axis` replaced.
+fn with_span(rect: Rect, axis: Axis, start: f32, length: f32) -> Rect {
+    match axis {
+        Axis::Across => Rect {
+            x: start,
+            w: length,
+            ..rect
+        },
+        Axis::Down => Rect {
+            y: start,
+            h: length,
+            ..rect
+        },
+    }
+}
+
+/// What a node asks of its container along one axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ask {
+    /// What it takes before anything spare is shared: for a node that fills, its least.
+    length: f32,
+    /// Its weight, where it fills.
+    weight: Option<u8>,
+    least: f32,
+    most: f32,
+}
+
+/// Shares `room` along an axis among nodes that ask for it, `gap` apart: each is given
+/// what it asks, and what is left goes to those that fill, by weight, each held within
+/// its bounds and what one cannot take going to the rest.
+fn share_out(asks: &[Ask], room: f32, gap: f32) -> Vec<f32> {
+    let mut lengths: Vec<f32> = asks.iter().map(|ask| ask.length).collect();
+    let gaps = gap * asks.len().saturating_sub(1) as f32;
+    let taken: f32 = asks
+        .iter()
+        .filter(|ask| ask.weight.is_none())
+        .map(|ask| ask.length)
+        .sum();
+    let mut free = room - gaps - taken;
+    let mut open: Vec<usize> = (0..asks.len())
+        .filter(|&at| asks[at].weight.is_some())
+        .collect();
+    loop {
+        let weights: u32 = open
             .iter()
-            .enumerate()
-            .filter_map(|(at, node)| node.shed.map(|order| (order, at)))
-            .min();
-        match first {
-            Some((_, at)) => {
-                kept.remove(at);
+            .map(|&at| u32::from(asks[at].weight.unwrap_or(0)))
+            .sum();
+        if weights == 0 {
+            for &at in &open {
+                lengths[at] = asks[at].least;
             }
-            None => break,
+            return lengths;
+        }
+        let spare = free.max(0.0);
+        let each = |at: usize| spare * f32::from(asks[at].weight.unwrap_or(0)) / weights as f32;
+        let held: Vec<(usize, f32)> = open
+            .iter()
+            .map(|&at| (at, each(at)))
+            .filter(|&(at, length)| length < asks[at].least || length > asks[at].most)
+            .map(|(at, length)| (at, length.clamp(asks[at].least, asks[at].most)))
+            .collect();
+        if held.is_empty() {
+            for &at in &open {
+                lengths[at] = each(at);
+            }
+            return lengths;
+        }
+        for &(at, length) in &held {
+            lengths[at] = length;
+            free -= length;
+        }
+        open.retain(|at| held.iter().all(|&(frozen, _)| frozen != *at));
+    }
+}
+
+struct Arranger<'m, 'a> {
+    metrics: &'m Metrics,
+    laid: Laid<'a>,
+}
+
+impl<'a> Arranger<'_, 'a> {
+    fn place(&mut self, node: &'a Node, rect: Rect, around: Around) {
+        let layer = lifted(around.layer, node.lift);
+        let inner = inset(rect, self.metrics.length(node.pad));
+        self.laid.placed.push(Placed {
+            rect,
+            inner,
+            clip: around.clip,
+            tile: around.tile,
+            layer,
+            node,
+        });
+        let around = Around { layer, ..around };
+        match &node.content {
+            Content::Row(stack) => self.along(Axis::Across, stack, inner, around),
+            Content::Column(stack) => self.along(Axis::Down, stack, inner, around),
+            Content::Dock(dock) => self.dock(dock, inner, around),
+            Content::Grid(grid) => self.grid(grid, inner, around),
+            Content::Scroll(scroll) => self.scroll(scroll, inner, around),
+            Content::Layers(children) => {
+                for child in children {
+                    self.place(child, inner, around);
+                }
+            }
+            Content::Place(place) => self.align(place, inner, around),
+            Content::Tile(tile) => {
+                let header = self.metrics.length(Extent::TileHeader).min(inner.h);
+                let around = Around {
+                    tile: Some(tile.id),
+                    clip: around.clip.meet(inner),
+                    ..around
+                };
+                let top = with_span(inner, Axis::Down, inner.y, header);
+                let body = with_span(inner, Axis::Down, inner.y + header, inner.h - header);
+                self.place(&tile.header, top, around);
+                self.place(&tile.body, body, around);
+            }
+            Content::Leaf(_) => {}
         }
     }
 
-    let spare = (room - needed(&kept, axis, gap, metrics)).max(0.0);
-    let weights: u32 = kept
-        .iter()
-        .map(|node| match node.size {
-            Size::Fill(weight) => u32::from(weight),
-            Size::Fixed(_) | Size::Hug => 0,
-        })
-        .sum();
-    let mut cursor = start;
-    for node in kept {
-        let length = match node.size {
-            Size::Fill(weight) if weights > 0 => spare * f32::from(weight) / weights as f32,
-            _ => wanted(node, axis, metrics),
-        };
-        let rect = match axis {
-            Axis::Across => Rect {
-                x: cursor,
-                w: length,
-                ..inner
-            },
-            Axis::Down => Rect {
-                y: cursor,
-                h: length,
-                ..inner
-            },
-        };
-        arrange(node, rect, tile, metrics, placed);
-        cursor += length + gap;
-    }
-}
+    fn along(&mut self, axis: Axis, stack: &'a Stack, inner: Rect, around: Around) {
+        let (start, room) = span(inner, axis);
+        let gap = self.metrics.length(stack.gap);
 
-fn needed(kept: &[&Node], axis: Axis, gap: f32, metrics: &Metrics) -> f32 {
-    let gaps = gap * kept.len().saturating_sub(1) as f32;
-    let nodes: f32 = kept.iter().map(|node| wanted(node, axis, metrics)).sum();
-    nodes + gaps
-}
-
-/// What a node asks of its container along the container's axis. A node
-/// that fills asks for nothing and takes what is spare.
-fn wanted(node: &Node, axis: Axis, metrics: &Metrics) -> f32 {
-    match node.size {
-        Size::Fixed(extent) => metrics.length(extent),
-        Size::Fill(_) => 0.0,
-        Size::Hug => content(node, axis, metrics),
-    }
-}
-
-/// How large a node's content is along `axis`, whatever it asks for.
-fn content(node: &Node, axis: Axis, metrics: &Metrics) -> f32 {
-    match &node.content {
-        Content::Row(stack) => stacked(Axis::Across, axis, stack, metrics),
-        Content::Column(stack) => stacked(Axis::Down, axis, stack, metrics),
-        Content::Tile(_, child) => content(child, axis, metrics),
-        Content::Label(text) => match axis {
-            Axis::Across => {
-                let size = metrics.length(TextSize::Body);
-                metrics.font(false).width(text, size)
+        // When what cannot flex does not fit, nodes leave in shedding order.
+        let mut kept: Vec<&Node> = stack.children.iter().collect();
+        loop {
+            let asks: Vec<Ask> = kept.iter().map(|node| self.ask(node, axis, room)).collect();
+            let gaps = gap * kept.len().saturating_sub(1) as f32;
+            let needed: f32 = asks.iter().map(|ask| ask.length).sum::<f32>() + gaps;
+            let first = kept
+                .iter()
+                .enumerate()
+                .filter_map(|(at, node)| node.shed.map(|order| (order, at)))
+                .min();
+            match first {
+                Some((_, at)) if needed > room => {
+                    kept.remove(at);
+                }
+                _ => {
+                    let lengths = share_out(&asks, room, gap);
+                    let mut cursor = start;
+                    for (node, length) in kept.into_iter().zip(lengths) {
+                        self.place(node, with_span(inner, axis, cursor, length), around);
+                        cursor += length + gap;
+                    }
+                    return;
+                }
             }
-            Axis::Down => metrics.length(Extent::Row),
-        },
-        Content::Control(_) => metrics.length(Extent::Dial),
-        Content::Meter { .. } => metrics.length(Extent::Meter),
-        Content::Score(_) => 0.0,
+        }
+    }
+
+    fn dock(&mut self, dock: &'a Dock, inner: Rect, around: Around) {
+        let mut left = inner;
+        for docked in &dock.edges {
+            let axis = edge_axis(docked.edge);
+            let (start, room) = span(left, axis);
+            let length = self.wanted(&docked.node, axis, room).min(room);
+            let (at, rest) = match docked.edge {
+                Edge::Top | Edge::Left => (start, start + length),
+                Edge::Bottom | Edge::Right => (start + room - length, start),
+            };
+            self.place(&docked.node, with_span(left, axis, at, length), around);
+            left = with_span(left, axis, rest, room - length);
+        }
+        self.place(&dock.centre, left, around);
+    }
+
+    fn grid(&mut self, grid: &'a Grid, inner: Rect, around: Around) {
+        let columns = self.tracks(grid, Axis::Across, span(inner, Axis::Across));
+        let rows = self.tracks(grid, Axis::Down, span(inner, Axis::Down));
+        for cell in &grid.cells {
+            let across = covered(&columns, cell.column, cell.columns);
+            let down = covered(&rows, cell.row, cell.rows);
+            if let (Some((x, w)), Some((y, h))) = (across, down) {
+                self.place(&cell.node, Rect { x, y, w, h }, around);
+            }
+        }
+    }
+
+    /// Where each track of a grid starts along `axis`, from `start` in `room`, and how
+    /// long it is.
+    fn tracks(&self, grid: &Grid, axis: Axis, (start, room): (f32, f32)) -> Vec<(f32, f32)> {
+        let gap = self.metrics.length(grid.gap);
+        let sizes = match axis {
+            Axis::Across => &grid.columns,
+            Axis::Down => &grid.rows,
+        };
+        let asks: Vec<Ask> = sizes
+            .iter()
+            .enumerate()
+            .map(|(at, &size)| {
+                let alone = grid.cells.iter().filter(|cell| {
+                    let (track, tracks) = match axis {
+                        Axis::Across => (cell.column, cell.columns),
+                        Axis::Down => (cell.row, cell.rows),
+                    };
+                    usize::from(track) == at && tracks == 1
+                });
+                let content = alone
+                    .map(|cell| self.content(&cell.node, axis))
+                    .fold(0.0, f32::max);
+                self.sized(size, content, room)
+            })
+            .collect();
+        let mut cursor = start;
+        let lengths = share_out(&asks, room, gap);
+        lengths
+            .into_iter()
+            .map(|length| {
+                let track = (cursor, length);
+                cursor += length + gap;
+                track
+            })
+            .collect()
+    }
+
+    fn scroll(&mut self, scroll: &'a Scroll, inner: Rect, around: Around) {
+        let axis = scroll.along;
+        let (start, room) = span(inner, axis);
+        let gap = self.metrics.length(scroll.stack.gap);
+        let children = &scroll.stack.children;
+        let lengths: Vec<f32> = children
+            .iter()
+            .map(|node| self.ask(node, axis, room).length)
+            .collect();
+
+        // The first child from which the rest fill the room: no earlier start leaves
+        // room empty at the end.
+        let mut filled = 0.0;
+        let mut last_page = children.len();
+        for (at, &length) in lengths.iter().enumerate().rev() {
+            let next = if at + 1 == lengths.len() {
+                length
+            } else {
+                filled + gap + length
+            };
+            if next > room + SAME && at + 1 < lengths.len() {
+                break;
+            }
+            filled = next;
+            last_page = at;
+        }
+        let total = children.len();
+        let first = usize::try_from(scroll.first)
+            .unwrap_or(usize::MAX)
+            .min(last_page)
+            .min(total.saturating_sub(1));
+
+        let around = Around {
+            clip: around.clip.meet(inner),
+            ..around
+        };
+        let end = start + room;
+        let mut cursor = start;
+        let mut whole = 0;
+        let mut cut = false;
+        for (node, &length) in children.iter().zip(&lengths).skip(first) {
+            if cursor >= end {
+                break;
+            }
+            self.place(node, with_span(inner, axis, cursor, length), around);
+            cut |= cursor + length > end + SAME;
+            whole += u32::from(!cut);
+            cursor += length + gap;
+        }
+        self.laid.scrolled.push(Scrolled {
+            tile: around.tile,
+            key: scroll.key,
+            first: u32::try_from(first).unwrap_or(u32::MAX),
+            whole,
+            total: u32::try_from(total).unwrap_or(u32::MAX),
+        });
+    }
+
+    fn align(&mut self, place: &'a Place, inner: Rect, around: Around) {
+        let child = &place.child;
+        let lie = |axis: Axis, align: Align, arranger: &Self| {
+            let (start, room) = span(inner, axis);
+            let length = arranger.content(child, axis).min(room);
+            let at = match align {
+                Align::Start => start,
+                Align::Centre => start + (room - length) / 2.0,
+                Align::End => start + room - length,
+            };
+            (at, length)
+        };
+        let (x, w) = lie(Axis::Across, place.across, self);
+        let (y, h) = lie(Axis::Down, place.down, self);
+        self.place(child, Rect { x, y, w, h }, around);
+    }
+
+    /// What a node asks along `axis` of a container with `room` there.
+    fn ask(&self, node: &Node, axis: Axis, room: f32) -> Ask {
+        let mut least = node
+            .bounds
+            .least
+            .map_or(0.0, |least| self.metrics.length(least));
+        if let Content::Leaf(leaf) = &node.content {
+            if shown(leaf).pointed() {
+                least = least.max(self.metrics.length(Length::Target));
+            }
+        }
+        let most = node
+            .bounds
+            .most
+            .map_or(f32::INFINITY, |most| self.metrics.length(most))
+            .max(least);
+        let content = match node.size {
+            Size::Hug => self.content(node, axis),
+            Size::Fixed(_) | Size::Share(_) | Size::Fill(_) => 0.0,
+        };
+        let asked = self.sized(node.size, content, room);
+        Ask {
+            length: asked.length.clamp(least, most),
+            weight: asked.weight,
+            least,
+            most,
+        }
+    }
+
+    /// What a size asks for, given what the content needs and the room there is.
+    fn sized(&self, size: Size, content: f32, room: f32) -> Ask {
+        let length = match size {
+            Size::Fixed(extent) => self.metrics.length(extent),
+            Size::Hug => content,
+            Size::Share(share) => self.metrics.share(share) * room,
+            Size::Fill(_) => 0.0,
+        };
+        let weight = match size {
+            Size::Fill(weight) => Some(weight),
+            Size::Fixed(_) | Size::Hug | Size::Share(_) => None,
+        };
+        Ask {
+            length,
+            weight,
+            least: 0.0,
+            most: f32::INFINITY,
+        }
+    }
+
+    /// What a node takes along its container's axis, `axis`, where nothing is spare
+    /// for it to fill: what it asks, or for a node that fills, what it holds.
+    fn wanted(&self, node: &Node, axis: Axis, room: f32) -> f32 {
+        let ask = self.ask(node, axis, room);
+        match ask.weight {
+            Some(_) => self.content(node, axis).clamp(ask.least, ask.most),
+            None => ask.length,
+        }
+    }
+
+    /// How large what a node holds is along `axis`, its padding included, whatever its
+    /// size asks for.
+    fn content(&self, node: &Node, axis: Axis) -> f32 {
+        let pad = 2.0 * self.metrics.length(node.pad);
+        let inside = match &node.content {
+            Content::Row(stack) => self.stacked(stack, Axis::Across, axis),
+            Content::Column(stack) => self.stacked(stack, Axis::Down, axis),
+            Content::Scroll(scroll) => self.stacked(&scroll.stack, scroll.along, axis),
+            Content::Dock(dock) => {
+                // Edges along `axis` add up; those beside them and the centre lie side
+                // by side.
+                let mut along = 0.0;
+                let mut beside = self.content(&dock.centre, axis);
+                for docked in &dock.edges {
+                    if edge_axis(docked.edge) == axis {
+                        along += self.wanted(&docked.node, axis, 0.0);
+                    } else {
+                        beside = beside.max(self.content(&docked.node, axis));
+                    }
+                }
+                along + beside
+            }
+            Content::Grid(grid) => {
+                let tracks = self.tracks(grid, axis, (0.0, 0.0));
+                let lengths: f32 = tracks.iter().map(|&(_, length)| length).sum();
+                let gaps = tracks.len().saturating_sub(1) as f32;
+                lengths + self.metrics.length(grid.gap) * gaps
+            }
+            Content::Layers(children) => self.largest(children, axis),
+            Content::Place(place) => self.content(&place.child, axis),
+            Content::Tile(tile) => match axis {
+                Axis::Down => {
+                    let header = self.metrics.length(Extent::TileHeader);
+                    header + self.content(&tile.body, axis)
+                }
+                Axis::Across => {
+                    let header = self.content(&tile.header, axis);
+                    header.max(self.content(&tile.body, axis))
+                }
+            },
+            Content::Leaf(leaf) => shown(leaf).content(axis, self.metrics),
+        };
+        inside + pad
+    }
+
+    /// How large a stack along `along` is along `axis`.
+    fn stacked(&self, stack: &Stack, along: Axis, axis: Axis) -> f32 {
+        if along == axis {
+            let children = stack.children.iter();
+            let lengths: f32 = children.map(|node| self.wanted(node, axis, 0.0)).sum();
+            let gaps = stack.children.len().saturating_sub(1) as f32;
+            lengths + self.metrics.length(stack.gap) * gaps
+        } else {
+            self.largest(&stack.children, axis)
+        }
+    }
+
+    /// The largest of what `nodes` hold along `axis`.
+    fn largest(&self, nodes: &[Node], axis: Axis) -> f32 {
+        let lengths = nodes.iter().map(|node| self.content(node, axis));
+        lengths.fold(0.0, f32::max)
     }
 }
 
-/// A stack's content: the sum of its children along its own axis, and the
-/// largest of them across it.
-fn stacked(own: Axis, asked: Axis, stack: &Stack, metrics: &Metrics) -> f32 {
-    let pad = 2.0 * metrics.length(stack.pad);
-    if own == asked {
-        let gaps = metrics.length(stack.gap) * stack.children.len().saturating_sub(1) as f32;
-        let children: f32 = stack
-            .children
-            .iter()
-            .map(|child| wanted(child, asked, metrics))
-            .sum();
-        children + gaps + pad
-    } else {
-        let largest = stack
-            .children
-            .iter()
-            .map(|child| content(child, asked, metrics))
-            .fold(0.0, f32::max);
-        largest + pad
+/// The axis an edge of a dock lies across.
+fn edge_axis(edge: Edge) -> Axis {
+    match edge {
+        Edge::Top | Edge::Bottom => Axis::Down,
+        Edge::Left | Edge::Right => Axis::Across,
     }
+}
+
+/// Where the tracks from `first`, `count` of them, start, and how far they reach.
+fn covered(tracks: &[(f32, f32)], first: u16, count: u16) -> Option<(f32, f32)> {
+    let first = usize::from(first);
+    let last = (first + usize::from(count.max(1))).min(tracks.len());
+    let (start, _) = *tracks.get(first)?;
+    let (end_start, end_length) = tracks[last - 1];
+    Some((start, end_start + end_length - start))
 }
 
 #[cfg(test)]
@@ -174,68 +538,386 @@ mod tests {
     use crate::text::Family;
     use cadence_model::address::Address;
     use cadence_model::arrangement::context::ConductorParam;
-    use cadence_view::frame::ControlView;
-    use cadence_view::layout::{column, control, label, meter, Space};
+    use cadence_view::layout::{
+        blank, cell, column, control, dock, docked, grid, label, layers, meter, place, row, scroll,
+        tile, ScrollKey, Share, Space,
+    };
+    use cadence_view::leaf::ControlView;
 
-    fn strip() -> Node {
-        let gain = ControlView {
+    const LANES: ScrollKey = ScrollKey(0);
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    /// A leaf known by its name, as large as the table's `extent` along its
+    /// container's axis.
+    fn named(name: &str, extent: Extent) -> Node {
+        label(name).fixed(extent)
+    }
+
+    fn dial() -> Node {
+        control(ControlView {
             address: Address::Song(ConductorParam::Tempo),
             normalized: 0.5,
             held: false,
-        };
-        column(
-            Space::Xs,
-            vec![
-                label("Bass").shed(1),
-                control(gain).fill(1),
-                meter(0.0).shed(0),
-            ],
-        )
+        })
     }
 
-    fn heights(node: &Node, height: f32, scale: f32) -> Vec<(&'static str, f32)> {
-        let within = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 64.0,
-            h: height,
-        };
-        let mut placed = Vec::new();
+    fn laid(node: &Node, within: Rect, scale: f32) -> (Vec<(String, Placed<'_>)>, Vec<Scrolled>) {
         let metrics = Metrics::new(scale, Family::default());
-        arrange(node, within, None, &metrics, &mut placed);
-        placed
-            .iter()
-            .filter_map(|item| match item.node.content {
-                Content::Label(_) => Some(("label", item.rect.h)),
-                Content::Control(_) => Some(("control", item.rect.h)),
-                Content::Meter { .. } => Some(("meter", item.rect.h)),
+        let laid = arrange(node, within, Layer::Base, &metrics);
+        let named = laid
+            .placed
+            .into_iter()
+            .filter_map(|placed| match &placed.node.content {
+                Content::Leaf(cadence_view::layout::Leaf::Label(label)) => {
+                    Some((label.text.clone(), placed))
+                }
+                Content::Leaf(cadence_view::layout::Leaf::Control(_)) => {
+                    Some(("dial".to_owned(), placed))
+                }
+                Content::Leaf(cadence_view::layout::Leaf::Meter(_)) => {
+                    Some(("meter".to_owned(), placed))
+                }
                 _ => None,
-            })
+            });
+        (named.collect(), laid.scrolled)
+    }
+
+    /// Where each named leaf was put.
+    fn rects(node: &Node, within: Rect, scale: f32) -> Vec<(String, Rect)> {
+        let (named, _) = laid(node, within, scale);
+        named
+            .into_iter()
+            .map(|(name, placed)| (name, placed.rect))
+            .collect()
+    }
+
+    fn heights(node: &Node, height: f32, scale: f32) -> Vec<(String, f32)> {
+        let within = rect(0.0, 0.0, 64.0, height);
+        let rects = rects(node, within, scale).into_iter();
+        rects.map(|(name, rect)| (name, rect.h)).collect()
+    }
+
+    fn strip() -> Node {
+        let parts = vec![
+            named("name", Extent::Row).shed(1),
+            dial().fill(1),
+            meter(0.0).shed(0),
+        ];
+        column(Space::Xs, parts)
+    }
+
+    fn are(figures: &[(&str, f32)]) -> Vec<(String, f32)> {
+        let figures = figures.iter();
+        figures
+            .map(|&(name, figure)| (name.to_owned(), figure))
             .collect()
     }
 
     #[test]
     fn a_filling_node_takes_what_fixed_and_hugging_nodes_leave() {
-        assert_eq!(
-            heights(&strip(), 100.0, 1.0),
-            [("label", 20.0), ("control", 68.0), ("meter", 8.0)]
-        );
+        let expected = are(&[("name", 20.0), ("dial", 68.0), ("meter", 8.0)]);
+        assert_eq!(heights(&strip(), 100.0, 1.0), expected);
     }
 
     #[test]
     fn nodes_leave_in_shedding_order_when_room_runs_out() {
         assert_eq!(
-            heights(&strip(), 30.0, 1.0),
-            [("label", 20.0), ("control", 8.0)]
+            heights(&strip(), 50.0, 1.0),
+            are(&[("name", 20.0), ("dial", 28.0)])
         );
-        assert_eq!(heights(&strip(), 10.0, 1.0), [("control", 10.0)]);
+        assert_eq!(heights(&strip(), 30.0, 1.0), are(&[("dial", 30.0)]));
+    }
+
+    #[test]
+    fn what_can_be_pointed_at_is_never_laid_out_smaller_than_a_pointers_target() {
+        assert_eq!(heights(&strip(), 10.0, 1.0), are(&[("dial", 20.0)]));
+        assert_eq!(heights(&strip(), 10.0, 1.5), are(&[("dial", 30.0)]));
     }
 
     #[test]
     fn every_length_follows_the_ui_scale() {
+        let expected = are(&[("name", 30.0), ("dial", 102.0), ("meter", 12.0)]);
+        assert_eq!(heights(&strip(), 150.0, 1.5), expected);
+    }
+
+    #[test]
+    fn a_line_of_text_hugs_what_its_font_measures() {
+        let metrics = Metrics::new(1.0, Family::default());
+        let size = metrics.length(cadence_view::layout::TextSize::Body);
+        let font = metrics.font(false);
+        let across = row(Space::None, vec![label("Bass"), blank()]);
+        let down = column(Space::None, vec![label("Bass"), blank()]);
+        let within = rect(0.0, 0.0, 300.0, 100.0);
+        assert_eq!(rects(&across, within, 1.0)[0].1.w, font.width("Bass", size));
+        assert_eq!(rects(&down, within, 1.0)[0].1.h, font.line(size));
+    }
+
+    #[test]
+    fn a_filling_node_is_held_within_its_bounds_and_the_others_share_what_it_cannot_take() {
+        let within = rect(0.0, 0.0, 1000.0, 40.0);
+        let capped = row(
+            Space::None,
+            vec![
+                named("a", Extent::Row).fill(1).at_most(Extent::RailMost),
+                named("b", Extent::Row).fill(1),
+            ],
+        );
+        let widths: Vec<f32> = rects(&capped, within, 1.0)
+            .iter()
+            .map(|(_, r)| r.w)
+            .collect();
+        assert_eq!(widths, [192.0, 808.0]);
+
+        let within = rect(0.0, 0.0, 200.0, 40.0);
+        let floored = row(
+            Space::None,
+            vec![
+                named("a", Extent::Row).fill(1).at_least(Extent::RailLeast),
+                named("b", Extent::Row).fill(3),
+            ],
+        );
+        let widths: Vec<f32> = rects(&floored, within, 1.0)
+            .iter()
+            .map(|(_, r)| r.w)
+            .collect();
+        assert_eq!(widths, [124.0, 76.0]);
+    }
+
+    #[test]
+    fn a_share_is_its_part_of_the_room_held_within_its_bounds() {
+        let gutter = || {
+            let rail = named("rail", Extent::Row).share(Share::Rail);
+            let rail = rail.within(Extent::RailLeast, Extent::RailMost);
+            row(
+                Space::None,
+                vec![rail, named("canvas", Extent::Row).fill(1)],
+            )
+        };
+        for (room, rail, canvas) in [
+            (1000.0, 180.0, 820.0),
+            (2000.0, 192.0, 1808.0),
+            (500.0, 124.0, 376.0),
+        ] {
+            let within = rect(0.0, 0.0, room, 40.0);
+            let widths: Vec<f32> = rects(&gutter(), within, 1.0)
+                .iter()
+                .map(|(_, r)| r.w)
+                .collect();
+            assert_eq!(widths, [rail, canvas], "in {room}");
+        }
+    }
+
+    #[test]
+    fn padding_leaves_room_inside_a_node_on_every_side() {
+        let padded = column(Space::None, vec![named("a", Extent::Row)]).padded(Space::Md);
+        let within = rect(10.0, 20.0, 100.0, 100.0);
         assert_eq!(
-            heights(&strip(), 150.0, 1.5),
-            [("label", 30.0), ("control", 102.0), ("meter", 12.0)]
+            rects(&padded, within, 1.0),
+            [("a".to_owned(), rect(18.0, 28.0, 84.0, 20.0))]
+        );
+    }
+
+    #[test]
+    fn a_dock_gives_each_edge_its_room_in_turn_and_the_centre_the_rest() {
+        let screen = dock(
+            vec![
+                docked(Edge::Top, named("upper", Extent::HeaderRow)),
+                docked(Edge::Top, named("lower", Extent::HeaderRow)),
+                docked(Edge::Bottom, named("footer", Extent::FooterRow)),
+                docked(Edge::Left, named("gutter", Extent::Strip)),
+            ],
+            named("centre", Extent::Row),
+        );
+        let within = rect(0.0, 0.0, 800.0, 600.0);
+        assert_eq!(
+            rects(&screen, within, 1.0),
+            [
+                ("upper".to_owned(), rect(0.0, 0.0, 800.0, 27.0)),
+                ("lower".to_owned(), rect(0.0, 27.0, 800.0, 27.0)),
+                ("footer".to_owned(), rect(0.0, 576.0, 800.0, 24.0)),
+                ("gutter".to_owned(), rect(0.0, 54.0, 64.0, 522.0)),
+                ("centre".to_owned(), rect(64.0, 54.0, 736.0, 522.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_grid_sizes_its_tracks_as_a_stack_does_and_a_cell_covers_the_tracks_it_spans() {
+        let columns = vec![Size::Fixed(Extent::Strip), Size::Fill(1), Size::Hug];
+        let rows = vec![Size::Fixed(Extent::Row), Size::Fill(1)];
+        let cells = vec![
+            cell(0, 0, named("a", Extent::Row)),
+            cell(1, 0, named("b", Extent::Row)),
+            cell(2, 0, dial()),
+            cell(0, 1, named("wide", Extent::Row)).spanning(3, 1),
+        ];
+        let laid_out = grid(columns, rows, Space::Sm, cells);
+        let within = rect(0.0, 0.0, 300.0, 100.0);
+        assert_eq!(
+            rects(&laid_out, within, 1.0),
+            [
+                ("a".to_owned(), rect(0.0, 0.0, 64.0, 20.0)),
+                ("b".to_owned(), rect(68.0, 0.0, 192.0, 20.0)),
+                ("dial".to_owned(), rect(264.0, 0.0, 36.0, 20.0)),
+                ("wide".to_owned(), rect(0.0, 24.0, 300.0, 76.0)),
+            ]
+        );
+    }
+
+    fn lanes(count: usize, first: u32) -> Node {
+        let lane = |at: usize| named(&format!("lane {at}"), Extent::Lane);
+        scroll(
+            LANES,
+            Axis::Down,
+            first,
+            Space::None,
+            (0..count).map(lane).collect(),
+        )
+    }
+
+    #[test]
+    fn a_scroll_shows_its_children_from_the_first_as_far_as_there_is_room_and_says_so() {
+        let within = rect(0.0, 0.0, 100.0, 100.0);
+        let ten = lanes(10, 2);
+        let (named, scrolled) = laid(&ten, within, 1.0);
+        let shown: Vec<(String, f32, Rect)> = named
+            .into_iter()
+            .map(|(name, placed)| (name, placed.rect.y, placed.clip))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("lane 2".to_owned(), 0.0, within),
+                ("lane 3".to_owned(), 36.0, within),
+                ("lane 4".to_owned(), 72.0, within),
+            ]
+        );
+        let report = Scrolled {
+            tile: None,
+            key: LANES,
+            first: 2,
+            whole: 2,
+            total: 10,
+        };
+        assert_eq!(scrolled, [report]);
+    }
+
+    #[test]
+    fn a_scroll_never_leaves_room_empty_that_earlier_children_could_fill() {
+        let within = rect(0.0, 0.0, 100.0, 100.0);
+        for asked in [8, 9, 50] {
+            let ten = lanes(10, asked);
+            let (named, scrolled) = laid(&ten, within, 1.0);
+            let names: Vec<String> = named.into_iter().map(|(name, _)| name).collect();
+            assert_eq!(names, ["lane 8", "lane 9"], "asked for {asked}");
+            assert_eq!((scrolled[0].first, scrolled[0].whole), (8, 2));
+        }
+        let two = lanes(2, 1);
+        let (named, scrolled) = laid(&two, within, 1.0);
+        assert_eq!(named.len(), 2);
+        assert_eq!(scrolled[0].first, 0);
+    }
+
+    #[test]
+    fn layers_lie_in_one_place_and_a_floating_node_is_painted_over_the_tiles() {
+        let stacked = layers(vec![
+            named("under", Extent::Row),
+            column(Space::None, vec![named("over", Extent::Row)]).floating(),
+            named("after", Extent::Row),
+        ]);
+        let within = rect(0.0, 0.0, 100.0, 50.0);
+        let (named, _) = laid(&stacked, within, 1.0);
+        let found: Vec<(String, Layer)> = named
+            .iter()
+            .map(|(name, placed)| (name.clone(), placed.layer))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("under".to_owned(), Layer::Base),
+                ("over".to_owned(), Layer::Float),
+                ("after".to_owned(), Layer::Base),
+            ]
+        );
+        assert_eq!(named[0].1.rect, within);
+        assert_eq!(named[2].1.rect, within);
+    }
+
+    #[test]
+    fn nothing_is_painted_lower_than_what_holds_it() {
+        let metrics = Metrics::new(1.0, Family::default());
+        let sheet = column(Space::None, vec![named("a", Extent::Row).floating()]);
+        let within = rect(0.0, 0.0, 100.0, 50.0);
+        let laid = arrange(&sheet, within, Layer::Overlay, &metrics);
+        assert!(laid
+            .placed
+            .iter()
+            .all(|placed| placed.layer == Layer::Overlay));
+    }
+
+    #[test]
+    fn a_placed_node_is_as_large_as_what_it_holds_and_lies_where_it_is_aligned() {
+        let within = rect(0.0, 0.0, 100.0, 100.0);
+        let corner = place(Align::Centre, Align::End, dial());
+        assert_eq!(
+            rects(&corner, within, 1.0),
+            [("dial".to_owned(), rect(32.0, 64.0, 36.0, 36.0))]
+        );
+
+        let metrics = Metrics::new(1.0, Family::default());
+        let size = metrics.length(cadence_view::layout::TextSize::Body);
+        let (width, line) = (
+            metrics.font(false).width("Tempo", size),
+            metrics.font(false).line(size),
+        );
+        let sheet = column(Space::None, vec![label("Tempo"), label("Key")]).padded(Space::Md);
+        let within = rect(0.0, 0.0, 400.0, 300.0);
+        let (named, _) = laid(&sheet, within, 1.0);
+        assert_eq!(named[0].1.rect.w, 384.0);
+        let centred = place(Align::Centre, Align::Centre, sheet);
+        let (named, _) = laid(&centred, within, 1.0);
+        let tempo = named[0].1.rect;
+        let (w, h) = (width + 16.0, 2.0 * line + 16.0);
+        assert_eq!(
+            tempo,
+            rect(
+                (400.0 - w) / 2.0 + 8.0,
+                (300.0 - h) / 2.0 + 8.0,
+                width,
+                line
+            )
+        );
+    }
+
+    #[test]
+    fn a_tile_puts_its_header_above_its_body_and_holds_both_inside_it() {
+        let id = TileId::new(3);
+        let shown = tile(id, named("header", Extent::Row), named("body", Extent::Row));
+        let within = rect(6.0, 60.0, 400.0, 300.0);
+        let (named, _) = laid(&shown, within, 1.0);
+        let found: Vec<(String, Rect, Option<TileId>, Rect)> = named
+            .into_iter()
+            .map(|(name, placed)| (name, placed.rect, placed.tile, placed.clip))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "header".to_owned(),
+                    rect(6.0, 60.0, 400.0, 26.0),
+                    Some(id),
+                    within
+                ),
+                (
+                    "body".to_owned(),
+                    rect(6.0, 86.0, 400.0, 274.0),
+                    Some(id),
+                    within
+                ),
+            ]
         );
     }
 }

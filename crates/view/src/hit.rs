@@ -43,16 +43,17 @@ impl Rect {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
     Chrome(ChromeHit),
-    Score(TileId, ScoreHit),
-    /// A control, in whichever lens drew it.
-    Control(TileId, ControlHit),
+    /// Part of the Score, in the tile it was drawn in.
+    Score(Option<TileId>, ScoreHit),
+    /// A control, in whichever lens or overlay drew it.
+    Control(Option<TileId>, ControlHit),
 }
 
 impl Target {
     /// The tile it was drawn in, where it was drawn in one.
     pub fn tile(&self) -> Option<TileId> {
         match *self {
-            Self::Score(tile, _) | Self::Control(tile, _) => Some(tile),
+            Self::Score(tile, _) | Self::Control(tile, _) => tile,
             Self::Chrome(ChromeHit::TileHeader(tile)) => Some(tile),
             Self::Chrome(ChromeHit::Play) => None,
         }
