@@ -1,11 +1,16 @@
 //! Bars: where each bar of a song starts and what meter it is in.
 //!
 //! A song in one meter needs no table. One with stretches in other meters is cut into
-//! bars exactly, a new bar starting wherever the meter changes.
+//! runs of bars, one run for each stretch of one meter, a new bar starting wherever the
+//! meter changes. The table holds a run, not a bar, so it is as long as the list of
+//! stretches however many bars they hold, and every position is found by arithmetic
+//! that stops at the ends of what a number holds.
 
 use crate::time::TimeSignature;
+use std::fmt;
 
-/// A stretch of a song in a meter of its own.
+/// A stretch of a song in a meter of its own. One that ends where it starts, or
+/// before, holds no steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stretch {
     /// Its first song step.
@@ -14,6 +19,25 @@ pub struct Stretch {
     pub until: u64,
     pub meter: TimeSignature,
 }
+
+/// Stretches that share a step, so no one meter holds there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Overlapping {
+    /// The first step two stretches share.
+    pub at: u64,
+}
+
+impl fmt::Display for Overlapping {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "two stretches in meters of their own share step {}",
+            self.at
+        )
+    }
+}
+
+impl std::error::Error for Overlapping {}
 
 /// One bar on the song timeline with its exact step span and active meter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,20 +54,60 @@ pub struct BarSpan {
 }
 
 impl BarSpan {
-    /// Exclusive ending song step (`start_step + length_steps`).
+    /// Exclusive ending song step (`start_step + length_steps`), or the last step a
+    /// number holds.
     #[inline]
     pub fn end_step(self) -> u64 {
-        self.start_step + u64::from(self.length_steps)
+        self.start_step.saturating_add(u64::from(self.length_steps))
+    }
+}
+
+/// Bars in one meter from one step to another, the last cut short where the next run
+/// starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Run {
+    /// Its first bar.
+    bar: usize,
+    /// Its first step.
+    start: u64,
+    /// The step after its last.
+    end: u64,
+    meter: TimeSignature,
+}
+
+impl Run {
+    fn steps_per_bar(self) -> u64 {
+        self.meter.steps_per_bar() as u64
+    }
+
+    /// How many bars it holds.
+    fn bars(self) -> usize {
+        let bars = (self.end - self.start).div_ceil(self.steps_per_bar());
+        usize::try_from(bars).unwrap_or(usize::MAX)
+    }
+
+    /// Its bar so many bars in.
+    fn bar(self, within: u64) -> BarSpan {
+        let start_step = self.start + within * self.steps_per_bar();
+        BarSpan {
+            bar: self.bar + within as usize,
+            start_step,
+            length_steps: (self.end - start_step).min(self.steps_per_bar()) as u32,
+            meter: self.meter,
+        }
     }
 }
 
 /// Where every bar of a song starts, and its meter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BarMap {
-    /// The meter of every bar from `tail_start` on.
+    /// The meter of every bar from the tail on.
     default: TimeSignature,
-    /// The bars before `tail_start`, written out. None when every bar is in `default`.
-    bars: Vec<BarSpan>,
+    /// The runs before the tail, in order. None when every bar is in `default`.
+    runs: Vec<Run>,
+    /// The first bar of the tail.
+    tail_bar: usize,
+    /// The first step of the tail.
     tail_start: u64,
 }
 
@@ -52,72 +116,77 @@ impl BarMap {
     pub const fn uniform(meter: TimeSignature) -> Self {
         Self {
             default: meter,
-            bars: Vec::new(),
+            runs: Vec::new(),
+            tail_bar: 0,
             tail_start: 0,
         }
     }
 
-    /// The bars of a song in `default` meter but for some stretches, which do not overlap.
-    pub fn new(default: TimeSignature, stretches: &[Stretch]) -> Self {
-        if stretches.iter().all(|stretch| stretch.meter == default) {
-            return Self::uniform(default);
-        }
-        let meter_at = |step: u64| {
-            let inside = stretches
-                .iter()
-                .find(|stretch| (stretch.from..stretch.until).contains(&step));
-            inside.map_or(default, |stretch| stretch.meter)
-        };
-        let mut boundaries: Vec<u64> = std::iter::once(0)
-            .chain(
-                stretches
-                    .iter()
-                    .flat_map(|stretch| [stretch.from, stretch.until]),
-            )
+    /// The bars of a song in `default` meter but for some stretches, in any order. Refused
+    /// when two stretches share a step.
+    pub fn new(default: TimeSignature, stretches: &[Stretch]) -> Result<Self, Overlapping> {
+        let mut stretches: Vec<_> = stretches
+            .iter()
+            .copied()
+            .filter(|stretch| stretch.from < stretch.until)
             .collect();
-        boundaries.sort_unstable();
-        boundaries.dedup();
-        let last_boundary = boundaries.last().copied().unwrap_or(0);
+        stretches.sort_unstable_by_key(|stretch| stretch.from);
+        if let Some(pair) = stretches
+            .windows(2)
+            .find(|pair| pair[1].from < pair[0].until)
+        {
+            return Err(Overlapping { at: pair[1].from });
+        }
 
-        let mut bars = Vec::new();
-        let mut step = 0u64;
-        while step < last_boundary {
-            let meter = meter_at(step);
-            let full_end = step.saturating_add(meter.steps_per_bar() as u64);
-            let first_after = boundaries.partition_point(|&boundary| boundary <= step);
-            let end = boundaries[first_after..]
-                .iter()
-                .take_while(|&&boundary| boundary < full_end)
-                .find(|&&boundary| meter_at(boundary) != meter)
-                .copied()
-                .unwrap_or(full_end);
-            let length_steps = end.saturating_sub(step).max(1) as u32;
-            bars.push(BarSpan {
-                bar: bars.len(),
-                start_step: step,
-                length_steps,
+        // The song from its start in stretches of one meter, `default` between them.
+        let mut laid: Vec<(u64, u64, TimeSignature)> = Vec::new();
+        let mut lay = |start: u64, end: u64, meter: TimeSignature| match laid.last_mut() {
+            _ if start == end => {}
+            Some(last) if last.2 == meter => last.1 = end,
+            _ => laid.push((start, end, meter)),
+        };
+        let mut at = 0;
+        for stretch in &stretches {
+            lay(at, stretch.from, default);
+            lay(stretch.from, stretch.until, stretch.meter);
+            at = stretch.until;
+        }
+        if laid.last().is_some_and(|last| last.2 == default) {
+            laid.pop();
+        }
+
+        let mut runs = Vec::with_capacity(laid.len());
+        let mut bar = 0usize;
+        for (start, end, meter) in laid {
+            let run = Run {
+                bar,
+                start,
+                end,
                 meter,
-            });
-            step += u64::from(length_steps);
+            };
+            bar = bar.saturating_add(run.bars());
+            runs.push(run);
         }
-        Self {
+        Ok(Self {
             default,
-            bars,
-            tail_start: step,
-        }
+            tail_start: runs.last().map_or(0, |run| run.end),
+            tail_bar: bar,
+            runs,
+        })
     }
 
     /// Whether every bar is in the same meter.
     pub fn is_uniform(&self) -> bool {
-        self.bars.is_empty()
+        self.runs.is_empty()
     }
 
     /// The bar so many bars after the tail starts.
-    fn tail_bar(&self, past: u64) -> BarSpan {
+    fn tail(&self, past: u64) -> BarSpan {
         let steps = self.default.steps_per_bar() as u64;
+        let past_bars = usize::try_from(past).unwrap_or(usize::MAX);
         BarSpan {
-            bar: self.bars.len() + past as usize,
-            start_step: self.tail_start + past * steps,
+            bar: self.tail_bar.saturating_add(past_bars),
+            start_step: self.tail_start.saturating_add(past.saturating_mul(steps)),
             length_steps: steps as u32,
             meter: self.default,
         }
@@ -125,18 +194,21 @@ impl BarMap {
 
     /// A bar, counting from 0.
     pub fn bar_span(&self, bar: usize) -> BarSpan {
-        let written = self.bars.get(bar).copied();
-        written.unwrap_or_else(|| self.tail_bar((bar - self.bars.len()) as u64))
+        if bar >= self.tail_bar {
+            return self.tail((bar - self.tail_bar) as u64);
+        }
+        let run = self.runs[self.runs.partition_point(|run| run.bar <= bar) - 1];
+        run.bar((bar - run.bar) as u64)
     }
 
     /// The bar a song step is in.
     pub fn bar_at_step(&self, step: u64) -> BarSpan {
         if step < self.tail_start {
-            let after = self.bars.partition_point(|bar| bar.start_step <= step);
-            return self.bars[after.saturating_sub(1)];
+            let run = self.runs[self.runs.partition_point(|run| run.start <= step) - 1];
+            return run.bar((step - run.start) / run.steps_per_bar());
         }
         let steps = self.default.steps_per_bar() as u64;
-        self.tail_bar((step - self.tail_start) / steps)
+        self.tail((step - self.tail_start) / steps)
     }
 
     /// Inclusive start step of 0-based `bar` (equivalently, the exclusive end step of the first
@@ -157,7 +229,7 @@ impl BarMap {
         if end_step == 0 {
             return 0;
         }
-        self.bar_at_step(end_step - 1).bar + 1
+        self.bar_at_step(end_step - 1).bar.saturating_add(1)
     }
 
     /// One-based `(bar, beat, step_in_beat)` position of `step`.
@@ -165,7 +237,11 @@ impl BarMap {
         let span = self.bar_at_step(step);
         let rel = (step - span.start_step) as usize;
         let sp_beat = span.meter.steps_per_beat();
-        (span.bar + 1, rel / sp_beat + 1, rel % sp_beat + 1)
+        (
+            span.bar.saturating_add(1),
+            rel / sp_beat + 1,
+            rel % sp_beat + 1,
+        )
     }
 
     /// Canonical `BBB.B.S` transport readout (e.g. `001.1.1`, `009.7.2`).
@@ -217,7 +293,9 @@ impl BarMap {
         let upcoming = if rel.is_multiple_of(sp_beat) {
             next
         } else {
-            let next_beat = span.start_step + rel.div_ceil(sp_beat) * sp_beat;
+            let next_beat = span
+                .start_step
+                .saturating_add(rel.div_ceil(sp_beat) * sp_beat);
             next_beat.min(span.end_step())
         };
         let previous = if next == 0 {
@@ -251,7 +329,7 @@ impl BarMap {
         } else {
             let prev_group_bar = (span.bar / c) * c;
             let previous = self.bar_start(prev_group_bar);
-            let upcoming = self.bar_start(prev_group_bar + c);
+            let upcoming = self.bar_start(prev_group_bar.saturating_add(c));
             (previous, upcoming)
         }
     }
@@ -265,7 +343,11 @@ impl BarMap {
         let mut span = self.bar_at_step(start_step);
         while span.start_step < end_step {
             out.push(span);
-            span = self.bar_span(span.bar + 1);
+            let next = self.bar_span(span.bar.saturating_add(1));
+            if next.start_step <= span.start_step {
+                break;
+            }
+            span = next;
         }
         out
     }
@@ -285,7 +367,7 @@ mod tests {
 
     #[test]
     fn a_song_in_one_meter_needs_no_table() {
-        let map = BarMap::new(TimeSignature::COMMON, &[in_meter(64, 128, 4, 4)]);
+        let map = BarMap::new(TimeSignature::COMMON, &[in_meter(64, 128, 4, 4)]).unwrap();
         assert!(map.is_uniform());
         assert_eq!(map, BarMap::uniform(TimeSignature::COMMON));
         assert_eq!(map.bar_start(16), 256);
@@ -295,7 +377,7 @@ mod tests {
     fn bars_follow_the_meter_of_each_stretch() {
         // Four bars of 4/4, four of 7/8 (steps 64..120), four of 6/8 (120..168), then 4/4.
         let stretches = [in_meter(64, 120, 7, 8), in_meter(120, 168, 6, 8)];
-        let map = BarMap::new(TimeSignature::COMMON, &stretches);
+        let map = BarMap::new(TimeSignature::COMMON, &stretches).unwrap();
         assert!(!map.is_uniform());
         assert_eq!(map.bar_start(0), 0);
         assert_eq!(map.bar_start(4), 64);
@@ -324,12 +406,63 @@ mod tests {
 
     #[test]
     fn a_meter_that_changes_inside_a_bar_cuts_the_bar_short() {
-        let map = BarMap::new(TimeSignature::COMMON, &[in_meter(8, 22, 7, 8)]);
+        let map = BarMap::new(TimeSignature::COMMON, &[in_meter(8, 22, 7, 8)]).unwrap();
         let spans: Vec<_> = (0..3).map(|bar| map.bar_span(bar)).collect();
         let laid: Vec<_> = spans
             .iter()
             .map(|span| (span.start_step, span.length_steps))
             .collect();
         assert_eq!(laid, [(0, 8), (8, 14), (22, 16)]);
+    }
+
+    #[test]
+    fn stretches_are_taken_in_any_order_and_refused_where_they_share_a_step() {
+        let stretches = [in_meter(120, 168, 6, 8), in_meter(64, 120, 7, 8)];
+        let reversed = [stretches[1], stretches[0]];
+        assert_eq!(
+            BarMap::new(TimeSignature::COMMON, &stretches),
+            BarMap::new(TimeSignature::COMMON, &reversed)
+        );
+        let sharing = [in_meter(0, 28, 7, 8), in_meter(14, 40, 3, 4)];
+        assert_eq!(
+            BarMap::new(TimeSignature::COMMON, &sharing),
+            Err(Overlapping { at: 14 })
+        );
+        // A stretch of no steps changes nothing, and one in the song's meter neither.
+        for nothing in [
+            in_meter(8, 8, 7, 8),
+            in_meter(9, 3, 7, 8),
+            in_meter(0, 64, 4, 4),
+        ] {
+            let map = BarMap::new(TimeSignature::COMMON, &[nothing]).unwrap();
+            assert_eq!(map, BarMap::uniform(TimeSignature::COMMON));
+        }
+    }
+
+    #[test]
+    fn a_stretch_of_any_length_is_laid_without_counting_its_bars() {
+        let long = 1 << 40;
+        let map = BarMap::new(TimeSignature::COMMON, &[in_meter(0, long, 7, 8)]).unwrap();
+        let in_seven = long.div_ceil(14) as usize;
+        assert_eq!(map.bars_covering(long), in_seven);
+        assert_eq!(map.bar_span(in_seven - 1).length_steps, (long % 14) as u32);
+        assert_eq!(map.bar_start(in_seven), long);
+        assert_eq!(map.bar_at_step(long + 16).bar, in_seven + 1);
+        assert_eq!(map.bar_at_step(14 * 1_000 + 3).start_step, 14 * 1_000);
+    }
+
+    #[test]
+    fn a_bar_past_what_a_number_holds_stops_at_the_end() {
+        let seven = BarMap::new(TimeSignature::COMMON, &[in_meter(0, 70, 7, 8)]).unwrap();
+        for map in [BarMap::uniform(TimeSignature::COMMON), seven] {
+            assert_eq!(map.bar_span(usize::MAX).end_step(), u64::MAX);
+            assert_eq!(map.next_bar_start(u64::MAX), u64::MAX);
+            assert_eq!(
+                map.bars_covering(u64::MAX),
+                map.bar_at_step(u64::MAX - 1).bar + 1
+            );
+            assert_eq!(map.snap_bar_up(u64::MAX), u64::MAX);
+            assert!(map.spans_in_step_range(u64::MAX - 40, u64::MAX).len() <= 4);
+        }
     }
 }

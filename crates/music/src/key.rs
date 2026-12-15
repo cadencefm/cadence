@@ -19,8 +19,8 @@ impl Key {
     /// The number of the MIDI note a degree sounds, which may be off either end.
     fn number(&self, degree: Degree) -> i32 {
         i32::from(self.root.get())
-            + self.scale.semitones_at(degree.place())
-            + i32::from(degree.accidental())
+            .saturating_add(self.scale.semitones_at(degree.place()))
+            .saturating_add(i32::from(degree.accidental()))
     }
 
     /// The note a pitch sounds.
@@ -48,7 +48,10 @@ impl Key {
         }
         let (octaves, place, accidental) = best;
         let most = i32::from(Degree::MOST_ACCIDENTAL);
-        let degree = Degree::nearest((octave + octaves) * self.scale.degrees() as i32 + place + 1);
+        let place = (octave + octaves)
+            .saturating_mul(self.scale.degrees() as i32)
+            .saturating_add(place + 1);
+        let degree = Degree::nearest(place);
         Degree::new(degree.number(), accidental.clamp(-most, most) as i8).unwrap_or(degree)
     }
 
@@ -59,7 +62,8 @@ impl Key {
 
     /// The degree that sounds a note once it is transposed by so many semitones.
     pub fn spell_under(&self, note: MidiNote, transposed: i32) -> Degree {
-        self.spelled(i32::from(note.get()) - i32::from(self.root.get()) - transposed)
+        let above = i32::from(note.get()) - i32::from(self.root.get());
+        self.spelled(above.saturating_sub(transposed))
     }
 
     /// The pitch so many semitones up, spelled as the nearest degree. A fixed note
@@ -86,18 +90,18 @@ impl Key {
         let len = self.scale.degrees() as i32;
         let mut tones = self.scale.semitones();
         let place = match tones.clone().position(|tone| tone == within) {
-            Some(exact) => octave * len + exact as i32 + degrees,
+            Some(exact) => (octave * len + exact as i32).saturating_add(degrees),
             None => {
                 let over = tones.position(|tone| tone > within);
                 let over = over.map_or((octave + 1) * len, |over| octave * len + over as i32);
                 if degrees > 0 {
-                    over - 1 + degrees
+                    (over - 1).saturating_add(degrees)
                 } else {
-                    over + degrees
+                    over.saturating_add(degrees)
                 }
             }
         };
-        MidiNote::nearest(root + self.scale.semitones_at(place))
+        MidiNote::nearest(root.saturating_add(self.scale.semitones_at(place)))
     }
 
     /// How notes between two letters are written in this key: with flats where its key
@@ -249,6 +253,28 @@ mod tests {
         assert_eq!((stepped(127, 3), stepped(0, -3)), (127, 0));
         // Only the root's pitch class places the scale.
         assert_eq!(key(72, Scale::MAJOR).stepped(note(60), 1).get(), 62);
+    }
+
+    #[test]
+    fn stepping_and_spelling_stop_at_the_ends_of_what_a_number_holds() {
+        let c_major = key(60, Scale::MAJOR);
+        let alone = key(60, Scale::new(&[0]).unwrap());
+        for key in [c_major, alone] {
+            assert_eq!(key.stepped(note(127), i32::MAX), note(127));
+            assert_eq!(key.stepped(note(0), i32::MIN), note(0));
+            assert_eq!(key.stepped(note(61), i32::MIN), note(0));
+            assert_eq!(key.stepped(note(60), 400_000_000), note(127));
+            let top = key.spell_under(note(127), i32::MIN);
+            assert_eq!(top.number(), Degree::HIGHEST);
+            let bottom = key.spell_under(note(0), i32::MAX);
+            assert_eq!(bottom.number(), Degree::LOWEST);
+            assert_eq!(
+                key.note(key.transposed(Pitch::degree(1), i32::MAX)),
+                note(127)
+            );
+        }
+        assert_eq!(Scale::MAJOR.semitones_at(i32::MAX), i32::MAX);
+        assert_eq!(Scale::new(&[0]).unwrap().semitones_at(i32::MIN), i32::MIN);
     }
 
     #[test]

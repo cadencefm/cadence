@@ -165,14 +165,18 @@ impl Triad {
         (self.root.up(up), by)
     }
 
-    /// The triad in close position with its root in an octave.
-    pub const fn notes(self, octave: i8) -> [MidiNote; 3] {
+    /// The triad in close position with its root in an octave, when all three of its
+    /// notes are MIDI notes there.
+    pub const fn notes(self, octave: i8) -> Option<[MidiNote; 3]> {
         let root = (octave as i32 + 1) * 12 + self.root.get() as i32;
-        [
+        if root < 0 || root + 7 > MidiNote::HIGHEST.get() as i32 {
+            return None;
+        }
+        Some([
             MidiNote::nearest(root),
             MidiNote::nearest(root + self.quality.third()),
             MidiNote::nearest(root + 7),
-        ]
+        ])
     }
 
     /// The triad these notes sound, in any octaves and any order, if they sound one.
@@ -634,9 +638,10 @@ mod tests {
                 for op in NeoRiemannianOp::ALL {
                     let next = triad.transform(op);
                     assert_eq!(next.transform(op), triad);
-                    let moved = transform_triad(&triad.notes(4), op).unwrap();
+                    let close = triad.notes(4).unwrap();
+                    let moved = transform_triad(&close, op).unwrap();
                     assert_eq!(Triad::of(&moved), Some(next));
-                    let kept = moved.iter().zip(triad.notes(4));
+                    let kept = moved.iter().zip(close);
                     assert_eq!(kept.filter(|(moved, was)| *moved == was).count(), 2);
                 }
             }
@@ -657,10 +662,25 @@ mod tests {
                 .name(Spelling::Common),
             "Am"
         );
-        assert_eq!(c.notes(4), notes([60, 64, 67]));
+        assert_eq!(c.notes(4), Some(notes([60, 64, 67])));
         assert_eq!(c.classes().map(PitchClass::get), [0, 4, 7]);
         assert_eq!(Triad::of(&notes([64, 72, 79, 84])), Some(c));
         assert_eq!(Triad::of(&notes([60, 64])), None);
+    }
+
+    #[test]
+    fn a_triad_is_voiced_in_an_octave_only_where_all_its_notes_are() {
+        let c = Triad::major(PitchClass::C);
+        assert_eq!(c.notes(9), Some(notes([120, 124, 127])));
+        assert_eq!(c.notes(-1), Some(notes([0, 4, 7])));
+        let b = Triad::major(PitchClass::new(11));
+        assert_eq!(b.notes(8), Some(notes([119, 123, 126])));
+        assert_eq!(b.notes(9), None);
+        assert_eq!(Triad::minor(PitchClass::new(1)).notes(9), None);
+        assert_eq!(
+            (c.notes(-2), c.notes(i8::MAX), c.notes(i8::MIN)),
+            (None, None, None)
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use super::kind::{Kind, Side, Sides, ValueUnit};
 use super::transform::{lcm, NodeParam, Transform, Unfit};
 use cadence_id::NodeId;
-use cadence_music::curve::{self, Point, ValueMode};
+use cadence_music::curve::{Curve, Point, ValueMode};
 use cadence_music::note::{Note, Written};
 use cadence_notation::name::Name;
 use cadence_sound::param::ParamError;
@@ -121,9 +121,7 @@ impl Body {
                 mode,
                 points,
             } => length(*period).or_else(|| {
-                let in_order = points.windows(2).all(|pair| pair[0].step < pair[1].step);
-                let inside = points.last().is_some_and(|last| last.step < *period);
-                if !in_order || !inside || points.len() > *period as usize {
+                if Curve::new(*period, points).is_err() {
                     return Some(Malformed::Points);
                 }
                 if *mode == ValueMode::Ramp && *unit == ValueUnit::Degrees {
@@ -497,7 +495,8 @@ impl Node {
                 let inside = points.iter().filter(|point| point.step < length);
                 let mut inside: Vec<_> = inside.copied().collect();
                 if inside.is_empty() {
-                    let at_start = curve::value_at(*period, *mode, points, 0.0);
+                    let curve = Curve::new(*period, points).ok();
+                    let at_start = curve.and_then(|curve| curve.value_at(*mode, 0.0));
                     inside.extend(at_start.map(|value| Point { step: 0, value }));
                 }
                 Body::Values {

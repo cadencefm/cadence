@@ -543,6 +543,7 @@ impl<'a> Parts<'a> {
         });
         let stretches: Vec<_> = stretches.collect();
         BarMap::new(self.song.time_signature, &stretches)
+            .expect("no two instances lie over each other, so no two stretches do")
     }
 
     /// How many steps long the song is.

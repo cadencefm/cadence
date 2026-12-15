@@ -177,11 +177,13 @@ impl Scale {
     }
 
     /// How far above the root the note at a place in the scale is, counting places
-    /// from 0 at the root and on through the octaves either way.
+    /// from 0 at the root and on through the octaves either way, and stopping at the
+    /// ends of what a number holds.
     pub fn semitones_at(self, place: i32) -> i32 {
         let degrees = self.degrees() as i32;
         let within = self.semitones().nth(place.rem_euclid(degrees) as usize);
-        place.div_euclid(degrees) * 12 + within.unwrap_or(0)
+        let octaves = place.div_euclid(degrees).saturating_mul(12);
+        octaves.saturating_add(within.unwrap_or(0))
     }
 
     /// The name it has, if it has one.

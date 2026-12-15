@@ -7,7 +7,7 @@ use crate::walk::{Seat, Stage, Unread, Walk, Yield};
 use cadence_id::NodeId;
 use cadence_model::material::kind::ValueUnit;
 use cadence_model::material::node::Body;
-use cadence_music::curve::{self, ValueMode};
+use cadence_music::curve::{Curve, ValueMode};
 
 impl<'a> Yield<'a> for f32 {
     type When = f64;
@@ -42,7 +42,10 @@ impl<'a> Yield<'a> for f32 {
                 mode,
                 points,
                 ..
-            } => curve::value_at(*period, *mode, points, when).ok_or(Unread::Kind(id)),
+            } => Curve::new(*period, points)
+                .ok()
+                .and_then(|curve| curve.value_at(*mode, when))
+                .ok_or(Unread::Kind(id)),
             Body::SeededValues {
                 unit,
                 period,

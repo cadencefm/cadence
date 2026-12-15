@@ -48,9 +48,10 @@ impl Velocity {
         self.0
     }
 
-    /// This velocity so many times over, stopping at either end.
+    /// This velocity so many times over, stopping at either end, however far past
+    /// it the factor would take it. A factor that is no number changes nothing.
     pub fn scaled(self, factor: f32) -> Self {
-        Self::clamped(self.0 * factor)
+        Self(scaled(self.0, factor, Self::MIN.0, Self::MAX.0))
     }
 }
 
@@ -86,9 +87,22 @@ impl NoteGate {
         self.0
     }
 
-    /// This gate so many times over, stopping at either end.
+    /// This gate so many times over, stopping at either end, however far past it the
+    /// factor would take it. A factor that is no number changes nothing.
     pub fn scaled(self, factor: f32) -> Self {
-        Self::clamped(self.0 * factor)
+        Self(scaled(self.0, factor, Self::MIN.0, Self::MAX.0))
+    }
+}
+
+/// `value` so many times over, held between `low` and `high`. A product too large
+/// for a number stops at the end it passes; one that is no number, from a factor
+/// that is none or from no value made infinitely many, leaves `value` as it is.
+fn scaled(value: f32, factor: f32, low: f32, high: f32) -> f32 {
+    let product = value * factor;
+    if product.is_nan() {
+        value
+    } else {
+        product.clamp(low, high)
     }
 }
 
@@ -173,29 +187,51 @@ impl fmt::Display for StepCondition {
     }
 }
 
-/// Where in its step a note starts: from 0 at the step's start to just short of the
-/// next step.
-#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+/// Where in its step a note starts: from 0 at the step's start to [`Offset::LATEST`],
+/// just short of the next step. Offsets are ordered as the numbers they are, and zero
+/// has no sign.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Offset(f32);
 
 impl Offset {
     pub const START: Self = Self(0.0);
-    /// As late in a step as a note moved there is put.
-    pub const LATEST: Self = Self(0.9999);
+    /// The latest a note starts in its step: the last number short of the next step.
+    pub const LATEST: Self = Self(1.0 - f32::EPSILON / 2.0);
 
     pub fn new(offset: f32) -> Option<Self> {
-        (0.0..1.0).contains(&offset).then_some(Self(offset))
+        (Self::START.0..=Self::LATEST.0)
+            .contains(&offset)
+            .then(|| Self::of(offset))
     }
 
     /// The place in the step nearest a number: one before the step is its start, one
-    /// at the next step or past it is as late as a note is put, and one that is no
-    /// number is the start.
+    /// at the next step or past it is the latest, and one that is no number is the
+    /// start.
     pub fn clamped(offset: f32) -> Self {
-        Self(sanitize_clamp(offset, 0.0, Self::LATEST.0, 0.0))
+        Self::of(sanitize_clamp(offset, Self::START.0, Self::LATEST.0, 0.0))
+    }
+
+    /// An offset in range, with zero unsigned.
+    fn of(offset: f32) -> Self {
+        Self(offset + 0.0)
     }
 
     pub const fn get(self) -> f32 {
         self.0
+    }
+}
+
+impl Eq for Offset {}
+
+impl PartialOrd for Offset {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Offset {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
     }
 }
 
@@ -524,7 +560,7 @@ impl Written {
         self.steps
             .splice(at..at, std::iter::repeat_n(step, notes.len()));
         self.notes.splice(at..at, notes.iter().copied());
-        self.notes[at..at + notes.len()].sort_by(|a, b| a.offset.get().total_cmp(&b.offset.get()));
+        self.notes[at..at + notes.len()].sort_by_key(|note| note.offset);
     }
 
     /// What is written over some steps alone, counted from the first of them.
@@ -544,18 +580,27 @@ impl Written {
 }
 
 impl Extend<(u32, Note)> for Written {
-    /// Adds each note to the others written at its step.
+    /// Adds each note to the others written at its step, after those that start no
+    /// later. The notes added are sorted once and merged with those written.
     fn extend<I: IntoIterator<Item = (u32, Note)>>(&mut self, notes: I) {
-        for (step, note) in notes {
-            let run = self.run(step);
-            let later = |held: &Note| held.offset > note.offset;
-            let at = run.start + self.notes[run].partition_point(|held| !later(held));
-            self.steps.insert(at, step);
-            self.notes.insert(at, note);
-            if let Ok(rest) = self.rests.binary_search(&step) {
-                self.rests.remove(rest);
-            }
+        let mut added: Vec<(u32, Note)> = notes.into_iter().collect();
+        if added.is_empty() {
+            return;
         }
+        added.sort_by_key(|&(step, note)| (step, note.offset));
+        let steps = std::mem::take(&mut self.steps);
+        let notes = std::mem::take(&mut self.notes);
+        let mut held = steps.into_iter().zip(notes).peekable();
+        let mut added = added.into_iter().peekable();
+        let place = |(step, note): &(u32, Note)| (*step, note.offset);
+        (self.steps, self.notes) = std::iter::from_fn(|| match (held.peek(), added.peek()) {
+            (Some(written), Some(new)) if place(new) < place(written) => added.next(),
+            (Some(_), _) => held.next(),
+            (None, _) => added.next(),
+        })
+        .unzip();
+        let steps = &self.steps;
+        self.rests.retain(|rest| steps.binary_search(rest).is_err());
     }
 }
 
@@ -618,6 +663,19 @@ mod tests {
     }
 
     #[test]
+    fn a_factor_past_what_a_number_holds_stops_at_the_end_it_passes() {
+        assert_eq!(Velocity::DEFAULT.scaled(f32::MAX), Velocity::MAX);
+        assert_eq!(Velocity::DEFAULT.scaled(f32::INFINITY), Velocity::MAX);
+        assert_eq!(Velocity::DEFAULT.scaled(-f32::MAX), Velocity::MIN);
+        assert_eq!(Velocity::MIN.scaled(f32::INFINITY), Velocity::MIN);
+        assert_eq!(NoteGate::MAX.scaled(f32::MAX), NoteGate::MAX);
+        assert_eq!(NoteGate::DEFAULT.scaled(f32::INFINITY), NoteGate::MAX);
+        assert_eq!(NoteGate::DEFAULT.scaled(f32::NEG_INFINITY), NoteGate::MIN);
+        assert_eq!(Velocity::MAX.scaled(f32::NAN), Velocity::MAX);
+        assert_eq!(NoteGate::MIN.scaled(f32::NAN), NoteGate::MIN);
+    }
+
+    #[test]
     fn a_condition_is_one_turn_of_so_many_passes() {
         assert_eq!(StepCondition::new(1, 1), Some(StepCondition::ALWAYS));
         for (turn, every) in [(0, 1), (2, 1), (1, 0), (1, 17), (17, 17)] {
@@ -659,6 +717,25 @@ mod tests {
         assert_eq!(Offset::clamped(-0.5), Offset::START);
         assert_eq!(Offset::clamped(f32::NAN), Offset::START);
         assert_eq!(Offset::clamped(0.25).get(), 0.25);
+
+        // The latest a note starts is the last number before the next step, which is
+        // both the largest offset made and the one a late place stops at.
+        let latest = Offset::LATEST.get();
+        assert!(latest < 1.0 && latest.next_up() == 1.0);
+        assert_eq!(Offset::new(latest), Some(Offset::LATEST));
+        assert_eq!(Offset::clamped(1.0), Offset::LATEST);
+        assert_eq!(Offset::clamped(latest.next_up()), Offset::LATEST);
+
+        // Zero has no sign, so offsets that are equal are ordered as equal.
+        for zero in [Offset::new(-0.0), Some(Offset::clamped(-0.0))] {
+            let zero = zero.unwrap();
+            assert!(zero.get().is_sign_positive());
+            assert_eq!(zero.cmp(&Offset::START), std::cmp::Ordering::Equal);
+        }
+        let mut offsets = [0.5, 0.0, latest, 0.25].map(Offset::clamped);
+        offsets.sort();
+        assert_eq!(offsets.map(Offset::get), [0.0, 0.25, 0.5, latest]);
+        assert!(Offset::START < Offset::LATEST);
 
         assert_eq!(Probability::new(1.0), Some(Probability::CERTAIN));
         assert_eq!(
@@ -822,6 +899,44 @@ mod tests {
         assert_eq!(written.at(3), Some(&[Note::degree(6)][..]));
         let steps: Vec<_> = written.steps().map(|(step, _)| step).collect();
         assert_eq!(steps, [0, 3, 8]);
+
+        // Notes added to those written start after any that start no later.
+        written.extend([
+            (8, late(9, 0.5)),
+            (8, Note::degree(10)),
+            (2, late(11, 0.25)),
+        ]);
+        assert_eq!(
+            written.at(8),
+            Some(
+                &[
+                    Note::degree(1),
+                    Note::degree(5),
+                    Note::degree(10),
+                    late(3, 0.5),
+                    late(9, 0.5),
+                ][..]
+            )
+        );
+        assert_eq!(written.at(2), Some(&[late(11, 0.25)][..]));
+    }
+
+    #[test]
+    fn notes_gathered_in_any_order_are_sorted_once() {
+        const MANY: u32 = 200_000;
+        let backwards = (0..MANY).rev().map(|step| (step, late(1, 0.5)));
+        let mut written: Written = backwards.collect();
+        written.write(MANY + 1, Some(&[]));
+        written.extend((0..MANY).rev().map(|step| (step, Note::degree(2))));
+        assert_eq!(written.notes().count(), 2 * MANY as usize);
+        let steps: Vec<_> = written.steps().collect();
+        let (notes, rest) = steps.split_at(MANY as usize);
+        let both = [Note::degree(2), late(1, 0.5)];
+        assert!(notes
+            .iter()
+            .zip(0..)
+            .all(|(&(step, notes), at)| (step, notes) == (at, &both[..])));
+        assert_eq!(rest, [(MANY + 1, &[][..])]);
     }
 
     #[test]

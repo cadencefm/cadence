@@ -44,12 +44,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-music::key::Key`: `root` and `scale` are public fields. Better: Nothing: each is a checked value and every pair of them is a key.
 - `cadence-music::note::StepCondition`: Writes itself as `3:4` through `Display`, while every other value is written by a notation unit. Better: A notation unit for it, with the reading side.
 - `cadence-music::bars::BarSpan`: Fields named `start_step` and `length_steps`, and `step_to_bar_beat_step` returning a one-based triple. Better: A position type with named parts.
-- `cadence-music`: Arithmetic that panics on overflow where its siblings saturate: `Key::stepped`, `Key::spell_under`, `Scale::semitones_at`, `euclidean_hit`, `BarMap::bar_span`, `next_bar_start`. Better: Saturating.
-- `cadence-music::bars` (`BarMap::new`): Overlapping changes are not checked, and it loops to `until` without a bound. Better: Checked, and bounded.
-- `cadence-music` (`Offset`): Two upper bounds and two orderings (`total_cmp` and `PartialOrd`), and it accepts -0.0. Better: One bound, one order, and no negative zero.
-- `cadence-music::curve` (`value_at`): Points at the same place and points past the period are misread. Better: Refused when the curve is made.
-- `cadence-music` (`Written`): Made from notes out of order in quadratic time. Better: Sort once.
-- `cadence-music` (`Triad::notes`): Near the top of the range the three notes collapse to `[127, 127, 127]`. Better: Refuse, or voice it downwards.
 
 ## `cadence-sound`
 
