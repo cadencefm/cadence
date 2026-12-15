@@ -1,10 +1,8 @@
 //! A voice's drive module: the drive stage, handed the amounts as the voice moves them.
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
-use cadence_dsp::finite::sanitize_clamp;
-use cadence_dsp::level::db_to_lin;
 use cadence_dsp::resonator::ModalResonator;
-use cadence_dsp::saturate::{DriveStage, DRIVE_MAX_OUTPUT_DB, DRIVE_MIN_OUTPUT_DB};
+use cadence_dsp::saturate::DriveStage;
 use cadence_dsp::smooth::smooth_step;
 use cadence_sound::instrument::DriveModule;
 
@@ -30,33 +28,21 @@ impl Amounts {
     }
 }
 
-/// The output level a drive is set to, as it is kept within its range.
-#[inline]
-fn output_db(module_db: f32) -> f32 {
-    sanitize_clamp(module_db, DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB, 0.0)
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct DriveNode {
     target: DriveModule,
     /// The amounts as far as they have come towards the target's.
     reached: Amounts,
     stage: DriveStage,
-    /// The output level the gain below was worked out from, as bits.
-    gain_of: u32,
-    gain: f64,
 }
 
 impl DriveNode {
     #[inline]
     pub(super) fn new(params: DriveModule, sample_rate: f64) -> Self {
-        let db = output_db(params.output_db);
         Self {
             target: params,
             reached: Amounts::of(&params),
             stage: DriveStage::new(sample_rate, params.mode, params.tone_hz, params.block_dc),
-            gain_of: db.to_bits(),
-            gain: db_to_lin(f64::from(db)),
         }
     }
 
@@ -109,16 +95,15 @@ impl VoiceModule for DriveNode {
     #[inline]
     fn process(&mut self, inputs: &NodeInputs, _ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
         let at = self.reached;
-        let drive = f64::from(at.drive) + inputs.cv_mono();
-        let asymmetry = f64::from(at.asymmetry);
-        let db = output_db(at.output_db);
-        if db.to_bits() != self.gain_of {
-            self.gain_of = db.to_bits();
-            self.gain = db_to_lin(f64::from(db));
-        }
-        let mix = f64::from(at.mix);
-        self.stage
-            .process(inputs.in_audio, drive, asymmetry, self.gain, mix)
+        // What is patched into its control drives it harder or softer, and the stage
+        // holds each amount to its range.
+        self.stage.process(
+            inputs.in_audio,
+            f64::from(at.drive) + inputs.cv_mono(),
+            f64::from(at.asymmetry),
+            f64::from(at.output_db),
+            f64::from(at.mix),
+        )
     }
 
     #[inline]
@@ -137,7 +122,7 @@ mod tests {
     use cadence_dsp::saturate::DriveMode;
     use cadence_playback::samples::SampleBank;
     use cadence_sound::instrument::{
-        DriveModule, InPort, ModuleKind, OutModule, PitchTracking, VcoModule, VoiceMode,
+        DriveModule, EnvModule, InPort, ModuleKind, OutModule, PitchTracking, VcoModule, VoiceMode,
     };
 
     #[test]
@@ -226,6 +211,87 @@ mod tests {
         assert!(
             (h2_blocked / h2 - 1.0).abs() < 0.01,
             "the block changed the second harmonic from {h2} to {h2_blocked}"
+        );
+    }
+
+    #[test]
+    fn what_is_patched_into_a_drives_control_adds_to_how_hard_it_is_driven() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        // A tone through a drive set to `drive`, with an envelope that holds at its
+        // top patched into the drive's control by `patched`.
+        let zone = |drive: f32, patched: f32| {
+            build_zone(
+                vec![
+                    module(
+                        1,
+                        "VCO",
+                        ModuleKind::Vco(VcoModule {
+                            waveform: Waveform::Sine,
+                            pitch_tracking: PitchTracking::Fixed,
+                            fixed_hz: 200.0,
+                            level: 0.6,
+                            ..VcoModule::default()
+                        }),
+                    ),
+                    module(
+                        2,
+                        "Drive",
+                        ModuleKind::Drive(DriveModule {
+                            mode: DriveMode::HardClip,
+                            drive,
+                            asymmetry: 0.0,
+                            block_dc: false,
+                            tone_hz: cadence_dsp::saturate::DRIVE_MAX_TONE_HZ,
+                            output_db: 0.0,
+                            mix: 1.0,
+                        }),
+                    ),
+                    module(
+                        3,
+                        "Env",
+                        ModuleKind::Env(EnvModule {
+                            attack_ms: 0.2,
+                            decay_ms: 1.0,
+                            sustain: 1.0,
+                            ..EnvModule::default()
+                        }),
+                    ),
+                    module(4, "Out", ModuleKind::Out(OutModule::default())),
+                ],
+                vec![
+                    cable(1, 1, 2, InPort::In, 1.0),
+                    cable(2, 3, 2, InPort::Cv, patched),
+                    cable(3, 2, 4, InPort::In, 1.0),
+                ],
+            )
+        };
+        // The level of what is heard once the envelope holds, in decibels.
+        let level = |drive, patched| {
+            let mut voice = sounding(&spec(&zone(drive, patched), sr, 120.0), start(60, None));
+            let mut sum = 0.0;
+            for i in 0..9_600 {
+                let frame = voice.next_frame(of(&bank));
+                if i >= 4_800 {
+                    sum += f64::from(frame[0]) * f64::from(frame[0]);
+                }
+            }
+            lin_to_db(sum / 4_800.0) / 2.0
+        };
+        let (none, some, all) = (level(0.0, 0.0), level(0.5, 0.0), level(1.0, 0.0));
+        assert!(
+            (some - none).abs() > 1.0 && (all - some).abs() > 1.0,
+            "{none} {some} {all}"
+        );
+        // Patched in, it drives as one set that much harder does.
+        assert!((level(0.0, 0.5) - some).abs() < 0.05, "{}", level(0.0, 0.5));
+        assert!((level(0.2, 0.3) - some).abs() < 0.05, "{}", level(0.2, 0.3));
+        // And no further than a drive goes, either way.
+        assert!((level(0.5, 1.0) - all).abs() < 0.05, "{}", level(0.5, 1.0));
+        assert!(
+            (level(0.5, -1.0) - none).abs() < 0.05,
+            "{}",
+            level(0.5, -1.0)
         );
     }
 

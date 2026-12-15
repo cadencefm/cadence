@@ -167,7 +167,7 @@ impl Instrument {
     /// so that one sample alone answers every key. Two or more samples none of
     /// which has a pitch make a kit, each on one key from C2 up. Of more samples than an
     /// instrument has zones, those with a pitch are taken before those without, evenly
-    /// across their range when they are too many themselves, and those without from
+    /// through them in order of pitch when they are too many themselves, and those without from
     /// the front, as the pads of a kit are; so no two samples taken share a key unless
     /// their files give them one pitch.
     pub fn from_samples(samples: &[Sample<'_>]) -> Result<Self, Refused> {

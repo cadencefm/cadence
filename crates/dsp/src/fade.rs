@@ -16,9 +16,6 @@ pub const TAIL_SILENCE_FLOOR_F32: f32 = 1e-7;
 /// Double-precision tail silence floor (`-140 dB`, `1e-7`).
 pub const TAIL_SILENCE_FLOOR_F64: f64 = 1e-7;
 
-/// Bypass crossfade settle cutoff (`-80 dB`, `1e-4`), snapping `bypass_wet` cleanly to `0.0`.
-const BYPASS_SETTLE_EPS: f64 = 1e-4;
-
 /// A share of something, from `0.0` to `1.0`, that glides to where it is set and is
 /// there once what is left of the way is silence.
 #[derive(Clone, Copy, Debug)]
@@ -27,19 +24,23 @@ pub struct Weight(Smoother);
 impl Weight {
     /// Resting at `at`, and gliding with a time constant of `time_ms`.
     pub fn new(at: f64, time_ms: f32, sample_rate: f64) -> Self {
-        Self(Smoother::new(at, time_ms, sample_rate))
+        Self(Smoother::new(Self::share(at), time_ms, sample_rate))
+    }
+
+    /// A share is from none to all, and what is not a number is none.
+    #[inline]
+    fn share(of: f64) -> f64 {
+        if of.is_nan() {
+            0.0
+        } else {
+            of.clamp(0.0, 1.0)
+        }
     }
 
     /// Where it is.
     #[inline]
     pub fn current(&self) -> f64 {
         self.0.current()
-    }
-
-    /// Where it is going.
-    #[inline]
-    pub fn target(&self) -> f64 {
-        self.0.target()
     }
 
     /// Whether it is where it is going.
@@ -51,13 +52,13 @@ impl Weight {
     /// Glides to `to` from where it is.
     #[inline]
     pub fn set_target(&mut self, to: f64) {
-        self.0.set_target(to);
+        self.0.set_target(Self::share(to));
     }
 
     /// Is at once at `at`, and going nowhere.
     #[inline]
     pub fn snap(&mut self, at: f64) {
-        self.0.snap(at);
+        self.0.snap(Self::share(at));
     }
 
     /// Is at once where it was going.
@@ -98,6 +99,7 @@ impl Weight {
 pub struct Crossover<M> {
     left: M,
     reached: M,
+    /// What was asked for while a change was under way. Nothing waits at rest.
     waiting: Option<M>,
     /// How much of `reached` is heard: all of it once the change has ended.
     share: Weight,
@@ -131,8 +133,8 @@ impl<M: Copy + PartialEq> Crossover<M> {
 
     /// Whether one thing alone is in the path and nothing waits.
     #[inline]
-    pub fn is_settled(&self) -> bool {
-        self.waiting.is_none() && self.share.is_settled()
+    fn is_settled(&self) -> bool {
+        self.share.is_settled()
     }
 
     /// Asks for `to`.
@@ -155,6 +157,7 @@ impl<M: Copy + PartialEq> Crossover<M> {
         }
     }
 
+    /// Starts from rest, where nothing waits, towards `to`, which is not where it rests.
     #[inline]
     fn begin(&mut self, to: M) {
         self.left = self.reached;
@@ -167,20 +170,18 @@ impl<M: Copy + PartialEq> Crossover<M> {
     #[inline]
     pub fn step(&mut self) -> Crossing<M> {
         if self.share.is_settled() {
-            match self.waiting.take() {
-                Some(to) => self.begin(to),
-                None => return Crossing::One(self.reached),
-            }
-        }
-        let share = self.share.step();
-        if self.share.is_settled() && self.waiting.is_none() {
             return Crossing::One(self.reached);
         }
-        Crossing::Two {
-            from: self.left,
-            to: self.reached,
-            share,
+        let (from, to) = (self.left, self.reached);
+        let share = self.share.step();
+        if !self.share.is_settled() {
+            return Crossing::Two { from, to, share };
         }
+        // The change ends with this frame, and one that waited begins with the next.
+        if let Some(next) = self.waiting.take() {
+            self.begin(next);
+        }
+        Crossing::One(to)
     }
 
     /// Is at once at the last thing asked for.
@@ -192,15 +193,15 @@ impl<M: Copy + PartialEq> Crossover<M> {
         self.share.snap(1.0);
     }
 
-    /// Moves on by `frames` in which nothing is heard. A change that waits begins when
-    /// the one under way has ended, at the end of the stretch at the earliest.
+    /// Moves on by `frames` in which nothing is heard, as that many calls to
+    /// [`Self::step`] would.
     #[inline]
     pub fn advance_silent(&mut self, frames: usize) {
-        self.share.advance_silent(frames);
-        if self.share.is_settled() {
-            if let Some(to) = self.waiting.take() {
-                self.begin(to);
+        for _ in 0..frames {
+            if self.is_settled() {
+                break;
             }
+            self.step();
         }
     }
 }
@@ -249,7 +250,7 @@ pub enum BypassStep {
 /// 8 native [`crate::effect::StereoEffect`] processors.
 #[derive(Clone, Copy, Debug)]
 pub struct BypassFader {
-    wet: Smoother,
+    wet: Weight,
     was_active: bool,
 }
 
@@ -257,7 +258,7 @@ impl BypassFader {
     #[inline]
     pub fn new(sample_rate: f64) -> Self {
         Self {
-            wet: Smoother::new(1.0, BYPASS_FADE_MS, sample_rate),
+            wet: Weight::new(1.0, BYPASS_FADE_MS, sample_rate),
             was_active: false,
         }
     }
@@ -280,7 +281,7 @@ impl BypassFader {
         if bypassed {
             !self.was_active
         } else {
-            self.wet.current() == 1.0 && self.wet.target() == 1.0
+            self.wet.is_settled() && self.wet.current() >= 1.0
         }
     }
 
@@ -324,9 +325,8 @@ impl BypassFader {
             return BypassStep::Idle;
         }
         self.wet.set_target(if bypassed { 0.0 } else { 1.0 });
-        let w = self.wet.next();
-        if bypassed && w <= BYPASS_SETTLE_EPS {
-            self.wet.snap(0.0);
+        let w = self.wet.step();
+        if bypassed && w <= 0.0 {
             return BypassStep::SettledBypass;
         }
         self.was_active = true;
@@ -379,7 +379,20 @@ mod tests {
         weight.settle();
         assert_eq!((weight.is_settled(), weight.current()), (true, 1.0));
         weight.snap(0.25);
-        assert_eq!((weight.target(), weight.current()), (0.25, 0.25));
+        assert_eq!((weight.is_settled(), weight.current()), (true, 0.25));
+
+        // It is a share: never less than none or more than all.
+        weight.snap(2.0);
+        assert_eq!(weight.current(), 1.0);
+        weight.set_target(-0.5);
+        weight.settle();
+        assert_eq!(weight.current(), 0.0);
+        weight.snap(0.5);
+        weight.set_target(f64::NAN);
+        weight.settle();
+        assert_eq!(weight.current(), 0.0);
+        assert_eq!(Weight::new(f64::NAN, 4.0, 48_000.0).current(), 0.0);
+        assert_eq!(Weight::new(7.0, 4.0, 48_000.0).current(), 1.0);
     }
 
     /// How much of each of three things is heard in a frame.
@@ -388,6 +401,7 @@ mod tests {
         match crossing {
             Crossing::One(only) => heard[only] = 1.0,
             Crossing::Two { from, to, share } => {
+                assert_ne!(from, to);
                 heard[from] = 1.0 - share;
                 heard[to] += share;
             }
@@ -473,7 +487,69 @@ mod tests {
     }
 
     #[test]
-    fn a_crossover_settled_or_left_in_silence_comes_to_what_was_last_asked_for() {
+    fn what_is_asked_for_as_a_change_ends_is_what_it_comes_to() {
+        // On each frame around the one a change ends with, with another waiting, ask
+        // for a fourth thing, or for the one that waits again.
+        let ends = {
+            let mut crossover = Crossover::new(0_usize, 3.0, 48_000.0);
+            crossover.set(1);
+            (1..)
+                .find(|_| matches!(crossover.step(), Crossing::One(1)))
+                .unwrap()
+        };
+        // The most that what is heard moves in a frame of one change alone.
+        let step = {
+            let mut once = Crossover::new(0_usize, 3.0, 48_000.0);
+            once.set(1);
+            run(&mut once, &mut [1.0, 0.0, 0.0], 4_000)
+        };
+        for asked in [2_usize, 0] {
+            for at in ends - 2..=ends + 2 {
+                let mut crossover = Crossover::new(0_usize, 3.0, 48_000.0);
+                let mut last = [1.0, 0.0, 0.0];
+                crossover.set(1);
+                run(&mut crossover, &mut last, 70);
+                crossover.set(2);
+                assert!(run(&mut crossover, &mut last, at - 70) <= step);
+                crossover.set(asked);
+                assert_eq!(crossover.target(), asked, "asked at {at}");
+                assert!(
+                    run(&mut crossover, &mut last, 12_000) <= step,
+                    "asked at {at}"
+                );
+                assert!(crossover.is_settled());
+                assert_eq!(crossover.step(), Crossing::One(asked), "asked at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_crossover_left_in_silence_is_where_as_many_frames_heard_would_leave_it() {
+        for frames in [
+            0, 1, 69, 70, 71, 500, 1_988, 1_989, 1_990, 2_500, 4_100, 48_000,
+        ] {
+            let mut heard = Crossover::new(0_usize, 3.0, 48_000.0);
+            heard.set(1);
+            for _ in 0..70 {
+                heard.step();
+            }
+            // A third thing waits for the change under way.
+            heard.set(2);
+            let mut silent = heard;
+            for _ in 0..frames {
+                heard.step();
+            }
+            silent.advance_silent(frames);
+            assert_eq!(silent.is_settled(), heard.is_settled(), "{frames}");
+            assert_eq!(silent.target(), heard.target(), "{frames}");
+            for _ in 0..3 {
+                assert_eq!(silent.step(), heard.step(), "{frames}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_settled_crossover_is_at_what_was_last_asked_for() {
         let mut crossover = Crossover::new(0_usize, 3.0, 48_000.0);
         crossover.set(1);
         crossover.step();
@@ -481,14 +557,6 @@ mod tests {
         crossover.settle();
         assert!(crossover.is_settled());
         assert_eq!(crossover.step(), Crossing::One(2));
-
-        crossover.set(0);
-        crossover.step();
-        crossover.set(1);
-        crossover.advance_silent(48_000);
-        crossover.advance_silent(48_000);
-        assert_eq!((crossover.is_settled(), crossover.target()), (true, 1));
-        assert_eq!(crossover.step(), Crossing::One(1));
     }
 
     #[test]

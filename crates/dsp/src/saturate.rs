@@ -120,9 +120,32 @@ impl SoftClipCoeffs {
     }
 }
 
-/// The shape a drive gives a sample, worked out once for where its amounts are and
-/// then applied to each sample: `drive` from `0.0` to `1.0`, and `asymmetry` from
-/// `-1.0` to `1.0`, each held to its range.
+/// How hard a drive is driven, from `0.0` to `1.0`, and how lopsided its shape is, from
+/// `-1.0` to `1.0`. Each is held to its range as this is made, and what is not a number
+/// is none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Amounts {
+    drive: f64,
+    asymmetry: f64,
+}
+
+impl Amounts {
+    const NONE: Self = Self {
+        drive: 0.0,
+        asymmetry: 0.0,
+    };
+
+    #[inline]
+    fn new(drive: f64, asymmetry: f64) -> Self {
+        Self {
+            drive: sanitize_sample(drive).clamp(0.0, 1.0),
+            asymmetry: sanitize_sample(asymmetry).clamp(-1.0, 1.0),
+        }
+    }
+}
+
+/// The shape a drive gives a sample, worked out once for where its [`Amounts`] are and
+/// then applied to each sample.
 ///
 /// - [`DriveMode::Tape`]: tube and tape saturation (`0 -> 14×` overdrive); `asymmetry`
 ///   shifts the bias, for 2nd and 4th harmonics.
@@ -151,7 +174,7 @@ struct DriveShaperCoeffs {
 }
 
 impl DriveShaperCoeffs {
-    pub const BYPASS: Self = Self {
+    const BYPASS: Self = Self {
         mode: DriveMode::Tape,
         bypass: true,
         linear_only: false,
@@ -167,12 +190,14 @@ impl DriveShaperCoeffs {
     };
 
     #[inline]
-    pub fn new(drive: f64, asymmetry: f64, mode: DriveMode) -> Self {
-        let d = sanitize_sample(drive).clamp(0.0, 1.0);
+    fn new(amounts: Amounts, mode: DriveMode) -> Self {
+        let Amounts {
+            drive: d,
+            asymmetry: a,
+        } = amounts;
         if d <= 0.0 {
             return Self::BYPASS;
         }
-        let a = sanitize_sample(asymmetry).clamp(-1.0, 1.0);
         let d2 = d * d;
         let has_asym = a != 0.0;
         let env_a = if has_asym {
@@ -265,12 +290,12 @@ impl DriveShaperCoeffs {
     }
 
     #[inline]
-    pub const fn is_bypass(self) -> bool {
+    const fn is_bypass(self) -> bool {
         self.bypass
     }
 
     #[inline]
-    pub fn shape(self, x: f64) -> f64 {
+    fn shape(self, x: f64) -> f64 {
         let x = sanitize_sample(x);
         if self.bypass {
             return x;
@@ -382,7 +407,7 @@ impl Halfband2x {
 
     /// Upsample one stereo base-rate frame into `(even, odd)` double-rate frames.
     #[inline]
-    pub fn upsample_stereo(&mut self, input: [f64; 2]) -> ([f64; 2], [f64; 2]) {
+    fn upsample_stereo(&mut self, input: [f64; 2]) -> ([f64; 2], [f64; 2]) {
         let x0 = sanitize_sample(input[0]);
         let x1 = sanitize_sample(input[1]);
         let even = [
@@ -415,7 +440,7 @@ impl Halfband2x {
 
     /// Process one stereo frame at 2× oversampling through a double-rate stereo closure `f`.
     #[inline]
-    pub fn process_stereo_with(
+    fn process_stereo_with(
         &mut self,
         input: [f64; 2],
         mut f: impl FnMut([f64; 2]) -> [f64; 2],
@@ -453,17 +478,17 @@ struct Halfband2xDryAlign {
 }
 
 impl Halfband2xDryAlign {
-    pub fn new() -> Self {
+    fn new() -> Self {
         Self::default()
     }
 
-    pub fn reset(&mut self) {
+    fn reset(&mut self) {
         *self = Self::default();
     }
 
     /// Process one stereo frame through two cascaded `HALFBAND_A0` allpass stages (`A0(z)²`).
     #[inline]
-    pub fn process_stereo(&mut self, input: [f64; 2]) -> [f64; 2] {
+    fn process_stereo(&mut self, input: [f64; 2]) -> [f64; 2] {
         let x0 = sanitize_sample(input[0]);
         let x1 = sanitize_sample(input[1]);
         let mid0 = Halfband2x::cascade(&mut self.stage1[0], &HALFBAND_A0, x0);
@@ -476,7 +501,7 @@ impl Halfband2xDryAlign {
 
     /// True once all internal allpass states have decayed below the silence floor.
     #[inline]
-    pub fn quiet(&self) -> bool {
+    fn quiet(&self) -> bool {
         const EPS: f64 = 1e-10;
         self.stage1
             .iter()
@@ -515,9 +540,11 @@ const GLIDE_MS: f32 = 4.0;
 /// a change of circuit crosses over, the tone is a [`HighCut`], and the DC blocker
 /// fades in and out.
 ///
-/// Nothing is in the path that a setting does not ask for. With no drive, the tone
-/// open and no DC block, what comes in goes out late by the oversampler and otherwise
-/// as it came, down to a steady level. Nothing is allocated.
+/// Nothing is in the path that a setting does not ask for but the oversampler, which
+/// is there as long as the stage is. With no drive, the tone open and no DC block,
+/// what comes in goes out late by the oversampler and at the level it came in, from a
+/// steady level up to the top of what is heard; above that, toward half the rate, the
+/// oversampler's filter takes it away. Nothing is allocated.
 #[derive(Clone, Copy, Debug)]
 pub struct DriveStage {
     sample_rate: f64,
@@ -529,8 +556,12 @@ pub struct DriveStage {
     /// out of it.
     dc_block: Weight,
     tone: HighCut,
-    shaper_key: (u64, u64, DriveMode),
+    /// What the shape below was worked out from.
+    shaper_of: (Amounts, DriveMode),
     shaper: DriveShaperCoeffs,
+    /// The output level, in decibels, that the gain below was worked out from.
+    gain_of: f64,
+    gain: f64,
 }
 
 impl DriveStage {
@@ -545,8 +576,10 @@ impl DriveStage {
             dc_blocker: DcBlocker::new(sample_rate),
             dc_block: Weight::new(Self::weight(block_dc), GLIDE_MS, sample_rate),
             tone: HighCut::new(sample_rate, bounds::TONE_HZ, tone_hz),
-            shaper_key: (0.0_f64.to_bits(), 0.0_f64.to_bits(), mode),
+            shaper_of: (Amounts::NONE, mode),
             shaper: DriveShaperCoeffs::BYPASS,
+            gain_of: 0.0,
+            gain: 1.0,
         }
     }
 
@@ -630,22 +663,24 @@ impl DriveStage {
 
     /// One frame through it, with the amounts it has for this frame: how hard it is
     /// driven from `0.0` to `1.0`, how lopsided the shape is from `-1.0` to `1.0`, the
-    /// output level as a gain, and the share of the shaped sound in what goes out.
+    /// output level in decibels, and the share of the shaped sound in what goes out.
+    /// Each is held to its range here.
     #[inline]
     pub fn process(
         &mut self,
         input: [f64; 2],
         drive: f64,
         asymmetry: f64,
-        output_gain: f64,
+        output_db: f64,
         mix: f64,
     ) -> [f64; 2] {
+        let amounts = Amounts::new(drive, asymmetry);
         let dry = self.dry_align.process_stereo(input);
         let shaped = match self.circuit.step() {
-            Crossing::Two { from, to, share } if drive > 0.0 => {
+            Crossing::Two { from, to, share } if amounts.drive > 0.0 => {
                 // Both circuits run in the one oversampler, and are blended at its rate.
-                let from = DriveShaperCoeffs::new(drive, asymmetry, from);
-                let to = DriveShaperCoeffs::new(drive, asymmetry, to);
+                let from = DriveShaperCoeffs::new(amounts, from);
+                let to = DriveShaperCoeffs::new(amounts, to);
                 let rest = 1.0 - share;
                 self.os.process_stereo_with(input, |x| {
                     [
@@ -656,31 +691,36 @@ impl DriveStage {
             }
             // One circuit, or two with no drive, where each passes what it is given.
             Crossing::One(mode) | Crossing::Two { to: mode, .. } => {
-                self.shaped_by(input, drive, asymmetry, mode)
+                self.shaped_by(input, amounts, mode)
             }
         };
         let level = self.level(shaped);
         let toned = self.tone.process_stereo(level);
-        let wet = [toned[0] * output_gain, toned[1] * output_gain];
-        mix_stereo(dry, wet, mix)
+        let gain = self.gain(output_db);
+        mix_stereo(dry, [toned[0] * gain, toned[1] * gain], mix)
     }
 
     /// The sound through one circuit, whose shape is worked out again only when what
     /// sets it has moved.
     #[inline]
-    fn shaped_by(
-        &mut self,
-        input: [f64; 2],
-        drive: f64,
-        asymmetry: f64,
-        mode: DriveMode,
-    ) -> [f64; 2] {
-        let key = (drive.to_bits(), asymmetry.to_bits(), mode);
-        if key != self.shaper_key {
-            self.shaper_key = key;
-            self.shaper = DriveShaperCoeffs::new(drive, asymmetry, mode);
+    fn shaped_by(&mut self, input: [f64; 2], amounts: Amounts, mode: DriveMode) -> [f64; 2] {
+        if (amounts, mode) != self.shaper_of {
+            self.shaper_of = (amounts, mode);
+            self.shaper = DriveShaperCoeffs::new(amounts, mode);
         }
         shape_drive_oversampled_2x_coeffs(&mut self.os, input, self.shaper)
+    }
+
+    /// The output level as a gain, worked out again only when the level has moved.
+    #[inline]
+    fn gain(&mut self, output_db: f64) -> f64 {
+        let (low, high) = bounds::OUTPUT_DB.into_inner();
+        let db = sanitize_clamp(output_db, f64::from(low), f64::from(high), 0.0);
+        if db != self.gain_of {
+            self.gain_of = db;
+            self.gain = db_to_lin(db);
+        }
+        self.gain
     }
 
     /// Moves what it is reaching on by `frames` of silence, as that many calls to
@@ -710,7 +750,7 @@ pub struct Drive {
     stage: DriveStage,
     drive: Smoother,
     asymmetry: Smoother,
-    output_gain: Smoother,
+    output_db: Smoother,
     mix: Smoother,
     bypass: BypassFader,
     last_patch: DrivePatch,
@@ -725,7 +765,7 @@ impl Drive {
             stage: DriveStage::new(sr, default.mode, default.tone_hz, default.block_dc),
             drive: Smoother::new(f64::from(default.drive), GLIDE_MS, sr),
             asymmetry: Smoother::new(f64::from(default.asymmetry), GLIDE_MS, sr),
-            output_gain: Smoother::new(db_to_lin(f64::from(default.output_db)), GLIDE_MS, sr),
+            output_db: Smoother::new(f64::from(default.output_db), GLIDE_MS, sr),
             mix: Smoother::new(f64::from(default.mix), GLIDE_MS, sr),
             bypass: BypassFader::new(sr),
             last_patch: default,
@@ -749,7 +789,7 @@ impl Drive {
         self.stage.reset();
         self.drive.snap(self.drive.target());
         self.asymmetry.snap(self.asymmetry.target());
-        self.output_gain.snap(self.output_gain.target());
+        self.output_db.snap(self.output_db.target());
         self.mix.snap(self.mix.target());
         self.bypass.reset();
         self.has_processed = false;
@@ -784,18 +824,17 @@ impl Drive {
             return;
         }
         self.last_patch = sanitized;
-        let out_gain = db_to_lin(out_db);
         self.stage.set(patch.mode, tone, patch.block_dc);
         if self.has_processed {
             self.drive.set_target(drive);
             self.asymmetry.set_target(asym);
-            self.output_gain.set_target(out_gain);
+            self.output_db.set_target(out_db);
             self.mix.set_target(mix);
         } else {
             self.stage.settle();
             self.drive.snap(drive);
             self.asymmetry.snap(asym);
-            self.output_gain.snap(out_gain);
+            self.output_db.snap(out_db);
             self.mix.snap(mix);
         }
     }
@@ -809,7 +848,7 @@ impl Drive {
         self.bypass.advance_silent(bypassed);
         self.drive.advance_silent(frames);
         self.asymmetry.advance_silent(frames);
-        self.output_gain.advance_silent(frames);
+        self.output_db.advance_silent(frames);
         self.mix.advance_silent(frames);
         self.stage.advance_silent(frames);
     }
@@ -834,11 +873,9 @@ impl Drive {
         let dry64 = [f64::from(dry[0]), f64::from(dry[1])];
         let drive = self.drive.next();
         let asymmetry = self.asymmetry.next();
-        let output_gain = self.output_gain.next();
+        let output_db = self.output_db.next();
         let mix = self.mix.next();
-        let active = self
-            .stage
-            .process(dry64, drive, asymmetry, output_gain, mix);
+        let active = self.stage.process(dry64, drive, asymmetry, output_db, mix);
         let out = mix_stereo(dry64, active, bypass_w);
         [out[0] as f32, out[1] as f32]
     }
@@ -882,7 +919,7 @@ mod tests {
     }
 
     fn drive_shape_mode_asym_f64(x: f64, drive: f64, asymmetry: f64, mode: DriveMode) -> f64 {
-        DriveShaperCoeffs::new(drive, asymmetry, mode).shape(x)
+        DriveShaperCoeffs::new(Amounts::new(drive, asymmetry), mode).shape(x)
     }
 
     fn drive_shape_mode_asym(x: f32, drive: f32, asymmetry: f32, mode: DriveMode) -> f32 {
@@ -1299,12 +1336,65 @@ mod tests {
         sum / 24_000.0
     }
 
+    #[test]
+    fn the_output_level_is_in_decibels_and_held_to_its_range() {
+        // One stage, given a steady level and no drive, at one output level after
+        // another: what it rests at, over what it was given.
+        let mut stage = DriveStage::new(48_000.0, DriveMode::Tape, 18_000.0, false);
+        let mut gain_at = |db: f64| {
+            let mut last = 0.0;
+            for _ in 0..2_000 {
+                last = stage.process([0.5; 2], 0.0, 0.0, db, 1.0)[0];
+            }
+            last / 0.5
+        };
+        let (low, high) = bounds::OUTPUT_DB.into_inner();
+        for (db, heard) in [
+            (0.0, 0.0),
+            (-6.0, -6.0),
+            (3.0, 3.0),
+            (-90.0, f64::from(low)),
+            (90.0, f64::from(high)),
+            // What is not a number, or has no end, is the level at rest.
+            (f64::NEG_INFINITY, 0.0),
+            (f64::NAN, 0.0),
+        ] {
+            let gain = gain_at(db);
+            assert!((gain - db_to_lin(heard)).abs() < 1e-6, "{db}: {gain}");
+        }
+    }
+
+    #[test]
+    fn with_no_drive_what_is_heard_goes_out_at_the_level_it_came_in() {
+        // The oversampler stays in the path, and its filter is level across the band
+        // that is heard, alone or mixed with the sound that came in.
+        for sr in [44_100.0, 48_000.0, 96_000.0] {
+            for mix in [1.0, 0.5] {
+                for hz in [30.0, 1_000.0, 10_000.0, 20_000.0] {
+                    let mut stage = DriveStage::new(sr, DriveMode::Tape, 18_000.0, false);
+                    let frames = sr as usize / 2;
+                    let (mut came, mut went) = (0.0, 0.0);
+                    for at in 0..frames {
+                        let x = 0.5 * (TAU * hz * at as f64 / sr).sin();
+                        let y = stage.process([x; 2], 0.0, 0.0, 0.0, mix)[0];
+                        if at > frames / 4 {
+                            came += x * x;
+                            went += y * y;
+                        }
+                    }
+                    let db = 10.0 * (went / came).log10();
+                    assert!(db.abs() < 0.05, "{hz} Hz at {sr}, mix {mix}: {db} dB");
+                }
+            }
+        }
+    }
+
     /// What a stage driven hard gives of a steady level once it rests on `mode`.
     fn rested(mode: DriveMode) -> f64 {
         let mut stage = DriveStage::new(48_000.0, mode, 20_000.0, false);
         let mut last = 0.0;
         for _ in 0..2_000 {
-            last = stage.process([0.5; 2], 0.9, 0.0, 1.0, 1.0)[0];
+            last = stage.process([0.5; 2], 0.9, 0.0, 0.0, 1.0)[0];
         }
         last
     }
@@ -1316,13 +1406,13 @@ mod tests {
         let mut stage = DriveStage::new(48_000.0, DriveMode::Tape, 20_000.0, false);
         let mut last = 0.0;
         for _ in 0..2_000 {
-            last = stage.process([0.5; 2], 0.9, 0.0, 1.0, 1.0)[0];
+            last = stage.process([0.5; 2], 0.9, 0.0, 0.0, 1.0)[0];
         }
         let mut largest = 0.0_f64;
         for &(mode, frames) in changes {
             stage.set(mode, 20_000.0, false);
             for _ in 0..frames {
-                let next = stage.process([0.5; 2], 0.9, 0.0, 1.0, 1.0)[0];
+                let next = stage.process([0.5; 2], 0.9, 0.0, 0.0, 1.0)[0];
                 largest = largest.max((next - last).abs());
                 last = next;
             }
@@ -1336,12 +1426,12 @@ mod tests {
         let until_quiet = |blocked: bool| {
             let mut stage = DriveStage::new(48_000.0, DriveMode::Tape, 20_000.0, blocked);
             for _ in 0..4_800 {
-                stage.process([0.5; 2], 0.0, 0.0, 1.0, 1.0);
+                stage.process([0.5; 2], 0.0, 0.0, 0.0, 1.0);
             }
             stage.set(DriveMode::Tape, 20_000.0, false);
             let mut frames = 0;
             while !stage.quiet() {
-                stage.process([0.0; 2], 0.0, 0.0, 1.0, 1.0);
+                stage.process([0.0; 2], 0.0, 0.0, 0.0, 1.0);
                 frames += 1;
                 assert!(frames < 48_000);
             }
@@ -1365,7 +1455,7 @@ mod tests {
             (0..400)
                 .map(|i| {
                     let x = (f64::from(i) * 0.05).sin() * 0.8;
-                    stage.process([x; 2], drive, asymmetry, 1.0, 1.0)[0]
+                    stage.process([x; 2], drive, asymmetry, 0.0, 1.0)[0]
                 })
                 .collect::<Vec<_>>()
         };
@@ -1413,17 +1503,17 @@ mod tests {
             (tape - fold).abs() > 0.05,
             "the circuits differ: {tape} {fold}"
         );
-        // No one frame carries more than a small share of the way between two circuits.
-        let gentle = apart * 0.08;
+        // No one frame carries more than a hundredth of the way between two circuits.
+        let gentle = apart * 0.01;
 
         let once = largest_step(&[(DriveMode::Fold, 2_000)]);
         assert!(once > 0.0 && once < gentle, "{once} of {apart}");
-        // It arrives.
+        // It arrives, within a twentieth of a second.
         let mut stage = DriveStage::new(48_000.0, DriveMode::Tape, 20_000.0, false);
         stage.set(DriveMode::Fold, 20_000.0, false);
         let mut last = 0.0;
-        for _ in 0..4_000 {
-            last = stage.process([0.5; 2], 0.9, 0.0, 1.0, 1.0)[0];
+        for _ in 0..2_400 {
+            last = stage.process([0.5; 2], 0.9, 0.0, 0.0, 1.0)[0];
         }
         assert!((last - fold).abs() < 1e-9, "{last} {fold}");
 
@@ -1726,7 +1816,7 @@ mod tests {
             }
             for mode in [DriveMode::Tape, DriveMode::HardClip, DriveMode::Fold] {
                 for &a in &asyms {
-                    let dc = DriveShaperCoeffs::new(d, a, mode);
+                    let dc = DriveShaperCoeffs::new(Amounts::new(d, a), mode);
                     for &x in &xs {
                         let got = dc.shape(x);
                         let expected = ref_drive(x, d, a, mode);
@@ -1740,7 +1830,7 @@ mod tests {
         }
         assert_eq!(SoftClipCoeffs::new(f64::NAN).shape(0.5), 0.5);
         assert_eq!(
-            DriveShaperCoeffs::new(f64::NAN, 0.5, DriveMode::Tape).shape(0.5),
+            DriveShaperCoeffs::new(Amounts::new(f64::NAN, 0.5), DriveMode::Tape).shape(0.5),
             0.5
         );
     }

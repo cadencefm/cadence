@@ -454,11 +454,12 @@ impl Unit for GrooveBank {
         self.at(GrooveSlot::nearest(value)).written()
     }
 
-    /// A slot is read as it is written, its number and then what it plays; or from the
-    /// name of a groove, the one called exactly that; or from its number alone; or else
-    /// from part of a name, the first groove that has the text in its name. A name may
-    /// begin with a number, so a number before other text is a slot only when that text
-    /// is what the slot plays.
+    /// A slot is read as it is written, its number and then what it plays; or from its
+    /// number alone; or from the name of a groove, the one called exactly that, and
+    /// failing that the first called that in other letter case; or else from part of a
+    /// name, the first groove that has the text in its name. A name may begin with a
+    /// number, so a number before other text is a slot only when that text is what the
+    /// slot plays.
     fn read(&self, text: &str, _span: Span) -> Result<f32, Refusal> {
         let text = text.trim();
         if text.is_empty() {
@@ -469,14 +470,16 @@ impl Unit for GrooveBank {
         let numbered = number.parse().ok().and_then(GrooveSlot::new);
         let written =
             numbered.filter(|&slot| self.at(slot).name().eq_ignore_ascii_case(rest.trim()));
-        let called = |groove: &&FilterGroove| groove.name().eq_ignore_ascii_case(text);
         let alone = numbered.filter(|_| rest.is_empty());
+        let exactly = |groove: &&FilterGroove| groove.name() == text;
+        let called = |groove: &&FilterGroove| groove.name().eq_ignore_ascii_case(text);
         let sought = text.to_ascii_lowercase();
         let like = |groove: &&FilterGroove| groove.name().to_ascii_lowercase().contains(&sought);
         let named = |found: Option<&FilterGroove>| found.map(|groove| groove.slot);
         written
-            .or_else(|| named(self.grooves.iter().find(called)))
             .or(alone)
+            .or_else(|| named(self.grooves.iter().find(exactly)))
+            .or_else(|| named(self.grooves.iter().find(called)))
             .or_else(|| named(self.grooves.iter().find(like)))
             .map(GrooveSlot::value)
             .ok_or(Refusal::Unreadable)
@@ -711,9 +714,46 @@ mod tests {
         assert_eq!(spec.read("20 12 Velvet Arch"), Ok(20.0));
         assert_eq!(spec.read("4"), Ok(4.0));
         assert_eq!(spec.read("12"), Ok(12.0));
-        // A groove called by a number alone is that name before it is a slot.
-        assert_eq!(spec.read("9"), Ok(30.0));
+        // A number alone is a slot, whatever a groove is called, and a groove called by
+        // a number is read as it is written.
+        assert_eq!(spec.read("9"), Ok(9.0));
+        assert_eq!(spec.read("30 9"), Ok(30.0));
         assert_eq!(spec.read("09 4 on the floor"), Ok(9.0));
+    }
+
+    #[test]
+    fn every_slot_reads_back_as_it_is_written_whatever_its_grooves_are_called() {
+        // Grooves called what another slot writes, by a number that is another slot,
+        // and alike but for their letter case.
+        let bank = GrooveBank::new([
+            groove(0, "127", 16, &[127]),
+            groove(5, "Pump", 16, &[127]),
+            groove(40, "05 Pump", 16, &[127]),
+            groove(41, "pump", 16, &[127]),
+            groove(42, "PUMP", 16, &[127]),
+            groove(127, "0", 16, &[127]),
+        ])
+        .unwrap();
+        let spec = bank.pattern_spec();
+        assert_eq!(laws::check(&spec), Ok(()));
+        for slot in 0..=127_u8 {
+            let slot = f32::from(slot);
+            assert_eq!(
+                spec.read(&spec.write(slot)),
+                Ok(slot),
+                "{}",
+                spec.write(slot)
+            );
+        }
+        assert_eq!(spec.read("05 Pump"), Ok(5.0));
+        assert_eq!(spec.read("40 05 Pump"), Ok(40.0));
+        assert_eq!(spec.read("0"), Ok(0.0));
+        assert_eq!(spec.read("127"), Ok(127.0));
+        // The groove called exactly that, before one called that in other letter case.
+        assert_eq!(spec.read("Pump"), Ok(5.0));
+        assert_eq!(spec.read("pump"), Ok(41.0));
+        assert_eq!(spec.read("PUMP"), Ok(42.0));
+        assert_eq!(spec.read("pUMP"), Ok(5.0));
     }
 
     #[test]
