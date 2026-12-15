@@ -93,6 +93,8 @@ Beyond that rhythm, the table of lengths names these, each at its `1.0×` baseli
 | `Tick` | `6px` | How far a beat's tick reaches up a ruler. |
 | `Over` | `4px` | How much of a meter's far end lights when its level is over the top. |
 | `Hatch` | `6px` | The distance between the lines a hatched shape is drawn with. |
+| `HatchLine` | `1px`, crisp | The width of each line a hatched shape is drawn with. |
+| `Bloom` | `2.3px` | How far the light of a glowing shape spreads: the standard deviation of its blur. |
 | `Thumb` | `4px` | How thick a scroll's thumb and its track are. |
 | `ThumbLeast` | `24px` | The shortest a scroll's thumb is, however little of the scroll it stands for. |
 | `ZoomTravel` | `120`, crisp | How far a wheel turns, with command held, to show half or twice as much of a timeline. A wheel's travel is the system's, so it is the same at every scale. |

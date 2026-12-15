@@ -3,11 +3,12 @@
 //!
 //! A container paints its surface: a tile's frame and header, a raised bar, a glass
 //! sheet, a selection. A surface over the tiles, on a layer of its own, is pointed at
-//! as a surface, so a pointer on it reaches nothing beneath. A tile's header is pointed at as the tile's own, under whatever
-//! its header holds. A leaf is painted by its own painter ([`crate::leaf`]), and
-//! nothing it paints shows outside its room. Each
-//! painter reads only the theme and the table of lengths, and says what it shows can
-//! be pointed at where it shows it, so that what is seen is what is pointed at.
+//! as a surface, so a pointer on it reaches nothing beneath. A tile's header is pointed
+//! at as the tile's own, under whatever its header holds. A leaf is painted by its own
+//! painter ([`crate::leaf`]), and nothing it paints is pointed at outside the rooms
+//! around it. Each painter reads only the theme and the table of lengths, and says what
+//! it shows can be pointed at where it shows it, so that what is seen is what is pointed
+//! at.
 
 use crate::display::{Border, Color, Corners, DisplayList, Layer, Quad, Shape};
 use crate::layout::{at_least, Bar, Placed, TileParts};
@@ -134,9 +135,9 @@ impl Pen<'_> {
     /// it, is pointed at.
     pub fn hit(&mut self, shape: Rect, target: impl FnOnce(Option<TileId>) -> Target) {
         let within = self.clip.meet(self.bound);
-        let halo = at_least(shape, self.length(Length::Target)).meet(within);
-        if halo.w > 0.0 && halo.h > 0.0 {
-            let shape = shape.meet(within);
+        let shape = shape.meet(within);
+        if shape.w > 0.0 && shape.h > 0.0 {
+            let halo = at_least(shape, self.length(Length::Target)).meet(within);
             let target = target(self.tile);
             let entry = Entry {
                 shape,
@@ -323,17 +324,28 @@ fn surface(item: &Placed<'_>, pen: &mut Pen<'_>) {
             pen.hit(parts.header, |_| Target::Chrome(ChromeHit::TileHeader(id)));
             let body = Rect {
                 y: parts.body.y,
-                h: rect.y + rect.h - parts.body.y,
+                h: (rect.y + rect.h - parts.body.y).max(0.0),
                 ..rect
             };
-            pen.draw(Quad {
-                corners: Corners::all(radius),
-                ..Quad::solid(rect, surface.header)
-            });
-            pen.draw(Quad {
-                corners: Corners::all(radius),
-                ..Quad::solid(body, surface.canvas)
-            });
+            if body.h > 0.0 {
+                let header = Rect {
+                    h: (parts.body.y - rect.y).min(rect.h).max(0.0),
+                    ..rect
+                };
+                pen.draw(Quad {
+                    corners: Corners::top(radius),
+                    ..Quad::solid(header, surface.header)
+                });
+                pen.draw(Quad {
+                    corners: Corners::bottom(radius),
+                    ..Quad::solid(body, surface.canvas)
+                });
+            } else {
+                pen.draw(Quad {
+                    corners: Corners::all(radius),
+                    ..Quad::solid(rect, surface.header)
+                });
+            }
         }
         (_, Tone::Plain) => {}
         (_, Tone::Selected) => pen.draw(Quad::solid(rect, surface.selection)),
@@ -355,7 +367,7 @@ fn surface(item: &Placed<'_>, pen: &mut Pen<'_>) {
 #[cfg(test)]
 mod tests {
     use crate::compose;
-    use crate::display::{Border, Fill, Layer, Quad};
+    use crate::display::{Border, Corners, Fill, Layer, Quad};
     use crate::testing::{frame, quads, SCREEN};
     use crate::theme::Theme;
     use cadence_model::address::Address;
@@ -410,19 +422,20 @@ mod tests {
     }
 
     #[test]
-    fn a_tiles_header_stands_raised_over_its_body() {
+    fn a_tiles_header_stands_raised_over_its_body_and_meets_it_square() {
         let scene = compose(&frame(tiles(), 1.0), SCREEN);
         let quads = quads(&scene, Layer::Base);
+        // The header covers its own height including the top rim, rounded only on top.
         let header = quads.iter().find(|(quad, _)| {
             quad.rect
                 == Rect {
                     x: 0.0,
                     y: 0.0,
                     w: 400.0,
-                    h: 600.0,
+                    h: 27.5,
                 }
         });
-        // The body starts under the header, inside the rim the focus lights.
+        // The body starts under the header, square where it meets it and rounded below.
         let body = quads.iter().find(|(quad, _)| {
             quad.rect
                 == Rect {
@@ -433,12 +446,18 @@ mod tests {
                 }
         });
         assert_eq!(
-            header.map(|(quad, _)| quad.fill),
-            Some(Fill::Solid(Theme::CADENCE_DARK.surface.header))
+            header.map(|(quad, _)| (quad.fill, quad.corners)),
+            Some((
+                Fill::Solid(Theme::CADENCE_DARK.surface.header),
+                Corners::top(6.0)
+            ))
         );
         assert_eq!(
-            body.map(|(quad, _)| quad.fill),
-            Some(Fill::Solid(Theme::CADENCE_DARK.surface.canvas))
+            body.map(|(quad, _)| (quad.fill, quad.corners)),
+            Some((
+                Fill::Solid(Theme::CADENCE_DARK.surface.canvas),
+                Corners::bottom(6.0)
+            ))
         );
     }
 
@@ -594,5 +613,41 @@ mod tests {
         for entry in scene.hits.entries() {
             assert!(entry.shape.y >= top && entry.halo.y >= top, "{entry:?}");
         }
+    }
+
+    #[test]
+    fn a_shape_clipped_wholly_outside_its_room_is_never_pointed_at_even_by_its_halo() {
+        // An item ending a quarter step left of the window lies wholly outside its
+        // lane's room, even though a target halo around it would reach inside.
+        let view = cadence_view::score::LaneView {
+            lane: cadence_id::LaneId::FIRST,
+            hue: cadence_view::leaf::Hue(0),
+            window: cadence_view::score::Window::new(16.0, 64.0).expect("a window"),
+            items: vec![cadence_view::score::ItemView {
+                item: cadence_id::ItemId::FIRST,
+                from: 15,
+                until: 16,
+                name: "Off".to_owned(),
+                selected: false,
+                silence: false,
+            }],
+        };
+        let root = column(
+            Space::None,
+            vec![cadence_view::layout::lane(view).fixed(Extent::Lane)],
+        );
+        let scene = compose(&frame(root, 1.0), SCREEN);
+        let items = scene
+            .hits
+            .entries()
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.target,
+                    Target::Score(_, cadence_view::hit::ScoreHit::Item { .. })
+                )
+            })
+            .count();
+        assert_eq!(items, 0);
     }
 }

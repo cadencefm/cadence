@@ -53,7 +53,10 @@ impl Shown for Meter {
                     bottom: colours.floor,
                 }
             } else {
-                Fill::Solid(colours.floor)
+                Fill::Across {
+                    left: colours.floor,
+                    right: colours.top,
+                }
             },
             corners: Corners::all(radius),
             ..Quad::solid(rect, colours.floor)
@@ -146,17 +149,23 @@ mod tests {
     fn a_meter_lying_along_fills_from_its_near_end_and_a_square_one_stands() {
         let lying = column(Space::None, vec![meter(0.25)]);
         let scene = compose(&frame(lying, 1.0), SCREEN);
-        let filled = quads(&scene, Layer::Base)
-            .into_iter()
-            .nth(2)
-            .map(|(_, clip)| clip);
+        let drawn = quads(&scene, Layer::Base).into_iter().nth(2);
         let near = Rect {
             x: 0.0,
             y: 0.0,
             w: 200.0,
             h: 8.0,
         };
-        assert_eq!(filled, Some(near));
+        assert_eq!(
+            drawn.map(|(quad, clip)| (quad.fill, clip)),
+            Some((
+                Fill::Across {
+                    left: Theme::CADENCE_DARK.meter.floor,
+                    right: Theme::CADENCE_DARK.meter.top,
+                },
+                near
+            ))
+        );
 
         let tracks = vec![Size::Fixed(Extent::Meter)];
         let square = grid(

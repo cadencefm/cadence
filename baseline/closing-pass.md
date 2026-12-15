@@ -279,14 +279,12 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 
 ## `cadence-view`
 
-- `cadence-view::frame::Appearance` (`ui_scale`): A bare `f32` with no range, so a frame can ask for a scale the table of lengths was not designed for, or one that is not a number. Better: A scale type held to the design system's 0.85 to 1.5, made where the setting is read.
 - `cadence-view::leaf::Button` (`press`): A button can only press something of the studio's chrome (`ChromeHit`), so a lens or an overlay with a button of its own, a rack's mute or a sheet's `Load`, has nothing to say it presses. Better: What a button presses said by the lens or overlay that shows it, as a control's address is, when the first such button is built.
 
 ## `cadence-scene`
 
 - `cadence-scene::text` (`Family::IntelOne`, the default): The face has no ♭, ♯ or ▾, and `cadence-notation` writes note names, and so keys, with ♭ and ♯: the header's key of a song in E♭ minor reaches the renderer as a glyph the face lacks. Better: A family that has every character the editor writes, or a fallback face that `text` names for what the first lacks, measured as the first is.
 - `cadence-scene::layout::arrange`: Rectangles are placed in points and never on the device's pixels, so at a fractional interface scale a hairline, a tile's rim or a grid line can straddle two pixels and blur. Better: The engine putting each edge on the pixel grid the viewport says a point has, once, where it places a node.
-- `cadence-scene::display::Quad` (`radius`) and `cadence-scene::paint` (a tile's surface): A quad rounds its four corners alike, so a tile's body is rounded where it meets its header too and the header's colour shows in its two upper corners. Better: A radius for each corner of a quad, carried to the renderer, so a header and its body meet square.
 
 ## `cadence-workspace`
 
