@@ -33,6 +33,8 @@ All colors derive strictly from `&Theme`, preserving WCAG contrast and visual hi
 | **L3 — Interactive Control** | `pill_colors` / dial caps | Resting pills, knob caps, clip bodies |
 | **L4 — Floating Overlay** | `glass` + `overlay_scrim` | Radial menus, compact popovers, Action Palette, File Hub, library browsers, Help |
 
+Each level is lighter than the one beneath it in every theme. Every ink reads at `4.5:1` or more against each surface and fill it is set on, including `border.hatch`, which hatches what nothing sounds in (an explicit `Silence`, the time past the song's end) and stays quiet enough for muted text over it.
+
 ### 1.3 Complete `&Theme` Token Discipline
 `crates/gui/src/theme.rs` is the sole owner of color, contrast, typography, spacing, stroke, radius, and glow tokens. Widgets and Lenses never synthesize visual tokens ad hoc:
 
@@ -72,6 +74,28 @@ Every pixel dimension in this specification is a **`1.0×` (`100%`) logical base
 - **Verification rule:** GUI layout and widget changes must be visually verified via headless Metal/Vulkan GPU captures across **`85%`, `100%`, and `150%` `ui_scale`** and both dark and light themes (`StudioLight`).
 
 Baseline spacing rhythm at `1.0×`: `6px` tile gap · `8–10px` card internal padding · `4–6px` control gap · `6px` panel/card corner radius (`radii.panel`) · full pill (`h/2`) for compact toggles · `3px`–`4px` for square keycap badges.
+
+Beyond that rhythm, the table of lengths names these, each at its `1.0×` baseline. A *crisp* length stays the same at every scale.
+
+| Name | `1.0×` | What it is |
+|---|---|---|
+| `Space::Tile` | `6px` | Between one tile and the next, and around them all. |
+| `Extent::Ruler` | `22px` | A timeline's bar ruler. |
+| `Extent::Lane` | `36px` | A lane of the Score. |
+| `Extent::Strip` | `64px` | A mixer strip. |
+| `Extent::Dial` | `36px` | The cell a compact dial is laid out in. |
+| `Extent::Meter` | `8px` | A meter's breadth. |
+| `Radius::Clip` | `4px` | The corners of an item on a lane. |
+| `Target` | `20px` | The least a shape that can be pointed at is across, whatever it shows. |
+| `DialTravel` | `160px` | How far a pointer travels to turn a dial from one end to the other. |
+| `Chord` | `2px`, crisp | The longest straight piece a curve is drawn with. |
+| `GridLeast` | `6px` | The closest two lines of a timeline's grid are drawn. |
+| `Tick` | `6px` | How far a beat's tick reaches up a ruler. |
+| `Over` | `4px` | How much of a meter's far end lights when its level is over the top. |
+| `Hatch` | `6px` | The distance between the lines a hatched shape is drawn with. |
+| `Thumb` | `4px` | How thick a scroll's thumb and its track are. |
+| `ThumbLeast` | `24px` | The shortest a scroll's thumb is, however little of the scroll it stands for. |
+| `ZoomTravel` | `120`, crisp | How far a wheel turns, with command held, to show half or twice as much of a timeline. A wheel's travel is the system's, so it is the same at every scale. |
 
 ---
 
