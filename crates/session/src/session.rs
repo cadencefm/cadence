@@ -136,6 +136,13 @@ impl Read for Session {
         &self.telemetry
     }
 
+    fn playhead(&self) -> Option<u32> {
+        if !self.telemetry.transport.playing {
+            return None;
+        }
+        todo!("the timeline: which transport step plays this step of the song")
+    }
+
     fn flags(&self) -> &LiveFlags {
         todo!("the live performance laid over the song: flags")
     }

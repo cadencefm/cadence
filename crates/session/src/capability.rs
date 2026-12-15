@@ -35,6 +35,9 @@ pub trait Read {
 
     fn telemetry(&self) -> &Telemetry;
 
+    /// The song step playing, while the song plays.
+    fn playhead(&self) -> Option<u32>;
+
     /// Which lanes and racks are muted and soloed by hand.
     fn flags(&self) -> &LiveFlags;
 
