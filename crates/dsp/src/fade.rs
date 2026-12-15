@@ -12,12 +12,12 @@ pub const CHOKE_MS: f64 = 3.5;
 pub const FAST_RELEASE_MS: f64 = 10.0;
 
 /// The level below which what is left of a tail is silence (`1e-7`, `-140 dB`): a
-/// time-based effect, a filter or a voice holding no more than this has stopped
-/// sounding. It is read at either width with [`Float::of`].
+/// time-based effect, a filter, an envelope or a voice holding less than this has
+/// stopped sounding, and one holding this much or more is still heard. It is read at
+/// either width with [`Float::of`]. Below it a delay or a reverb whose input is silent
+/// too may clear its lines, and a kernel may sleep through what follows, as hearing it
+/// would leave it.
 pub const TAIL_SILENCE_FLOOR: f64 = 1e-7;
-
-/// [`TAIL_SILENCE_FLOOR`] under the name `env` and `filter` read it by.
-pub(crate) const TAIL_SILENCE_FLOOR_F64: f64 = TAIL_SILENCE_FLOOR;
 
 /// A share of something, from `0.0` to `1.0`, that glides to where it is set and is
 /// there once what is left of the way is silence.

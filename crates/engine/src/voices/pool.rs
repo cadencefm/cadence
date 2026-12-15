@@ -311,7 +311,7 @@ impl RackFades {
 /// Whether a frame is loud enough to fade out rather than let go.
 fn heard(frame: [f32; 2]) -> bool {
     let floor = f32::of(TAIL_SILENCE_FLOOR);
-    frame[0].abs() > floor || frame[1].abs() > floor
+    frame[0].abs() >= floor || frame[1].abs() >= floor
 }
 
 /// The pitch a zone played one note at a time last reached.

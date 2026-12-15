@@ -7,7 +7,7 @@
 use crate::biquad::{prewarped_freq_ratio, TptOnePoleLpf};
 use crate::bounds;
 use crate::env::{CompiledFilterPattern, RhythmicEnv};
-use crate::fade::{BypassFader, BypassStep, Crossing, Crossover, TAIL_SILENCE_FLOOR_F64};
+use crate::fade::{BypassFader, BypassStep, Crossing, Crossover, TAIL_SILENCE_FLOOR};
 use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame, sanitize_sample};
 use crate::gain::mix_stereo;
 use crate::level::lin_to_db;
@@ -306,8 +306,8 @@ impl Svf {
     /// Whether both integrator states on both channels have decayed below silence (`1e-7`).
     #[inline]
     pub fn quiet(&self) -> bool {
-        self.ic1.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
-            && self.ic2.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
+        self.ic1.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR)
+            && self.ic2.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR)
     }
 }
 
@@ -389,7 +389,7 @@ impl AcidLadder {
         self.s
             .iter()
             .flatten()
-            .all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
+            .all(|v| v.abs() < TAIL_SILENCE_FLOOR)
     }
 }
 

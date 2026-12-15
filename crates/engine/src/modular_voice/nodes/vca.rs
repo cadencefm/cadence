@@ -22,12 +22,12 @@ impl VcaNode {
         }
     }
 
-    /// True when both the smoothed and target DC bias sit within [`TAIL_SILENCE_FLOOR`],
+    /// True when both the smoothed and target DC bias sit below [`TAIL_SILENCE_FLOOR`],
     /// guaranteeing an envelope-gated VCA passes exact silence once its CV reaches zero.
     #[inline]
     pub(in crate::modular_voice) fn is_bias_closed(&self) -> bool {
-        f64::from(self.current.bias).abs() <= TAIL_SILENCE_FLOOR
-            && f64::from(self.target.bias).abs() <= TAIL_SILENCE_FLOOR
+        f64::from(self.current.bias).abs() < TAIL_SILENCE_FLOOR
+            && f64::from(self.target.bias).abs() < TAIL_SILENCE_FLOOR
     }
 }
 

@@ -2,7 +2,7 @@
 //! rhythmic step envelopes.
 
 use crate::bounds;
-use crate::fade::{CHOKE_MS, TAIL_SILENCE_FLOOR_F64};
+use crate::fade::{CHOKE_MS, TAIL_SILENCE_FLOOR};
 use crate::finite::{sanitize_clamp, sanitize_sample};
 use crate::rate::sanitize_sample_rate;
 use crate::smooth::{
@@ -101,8 +101,6 @@ impl CompiledFilterPattern {
         crate::env::RhythmicEnv::eval_at(self, song_step_16th, bpm, decay_ms)
     }
 }
-
-const ENV_SILENCE: f64 = TAIL_SILENCE_FLOOR_F64;
 
 /// A time an envelope takes, in milliseconds, held to no less than `shortest`: one past
 /// either end is that end, so an endless one is the longest there is, and one that is
@@ -277,7 +275,7 @@ impl AdsrState {
             AdsrStage::Release => {
                 self.level *= self.release_coeff;
                 self.remaining = self.remaining.saturating_sub(1);
-                if self.remaining == 0 || self.level < ENV_SILENCE {
+                if self.remaining == 0 || self.level < TAIL_SILENCE_FLOOR {
                     self.level = 0.0;
                     self.stage = AdsrStage::Done;
                 }
@@ -350,7 +348,7 @@ impl HoldDecayEnv {
             self.hold_frames -= 1;
         } else {
             self.level *= self.decay_coeff;
-            if self.level < ENV_SILENCE {
+            if self.level < TAIL_SILENCE_FLOOR {
                 self.level = 0.0;
             }
         }
@@ -695,7 +693,7 @@ impl ModularEnv {
             self.bursts_left = 0;
             self.burst_countdown = 0;
             self.started = true;
-            if self.level <= ENV_SILENCE {
+            if self.level < TAIL_SILENCE_FLOOR {
                 self.level = 0.0;
                 self.adsr.stage = AdsrStage::Done;
                 self.adsr.level = 0.0;
@@ -744,7 +742,7 @@ impl ModularEnv {
         self.burst_countdown = 0;
         if !self.started {
             self.started = true;
-            if self.level <= ENV_SILENCE {
+            if self.level < TAIL_SILENCE_FLOOR {
                 self.level = 0.0;
                 self.adsr.stage = AdsrStage::Done;
                 self.adsr.level = 0.0;
@@ -798,7 +796,7 @@ impl ModularEnv {
             (EnvMode::HoldDecay, EnvMode::Adsr) => {
                 if !previous.started {
                     self.adsr.level = prev_level;
-                } else if previous.hd_done || prev_level < ENV_SILENCE {
+                } else if previous.hd_done || prev_level < TAIL_SILENCE_FLOOR {
                     self.adsr.stage = AdsrStage::Done;
                     self.adsr.level = 0.0;
                     self.adsr.remaining = 0;
@@ -818,7 +816,7 @@ impl ModularEnv {
                     self.hd_level = prev_level;
                     self.hd_releasing = false;
                     self.hd_done = false;
-                } else if previous.adsr.is_done() || prev_level < ENV_SILENCE {
+                } else if previous.adsr.is_done() || prev_level < TAIL_SILENCE_FLOOR {
                     self.hd_level = 0.0;
                     self.hd_releasing = false;
                     self.hd_done = true;
@@ -847,7 +845,7 @@ impl ModularEnv {
                 self.delay_remaining -= 1;
                 if self.level > 0.0 {
                     self.level *= self.hd_release_coeff;
-                    if self.level < ENV_SILENCE {
+                    if self.level < TAIL_SILENCE_FLOOR {
                         self.level = 0.0;
                     }
                 }
@@ -868,7 +866,7 @@ impl ModularEnv {
                 } else if self.hd_releasing {
                     let out = self.hd_level;
                     self.hd_level *= self.hd_release_coeff;
-                    if self.hd_level < ENV_SILENCE {
+                    if self.hd_level < TAIL_SILENCE_FLOOR {
                         self.hd_level = 0.0;
                         self.hd_done = true;
                     }
@@ -876,7 +874,7 @@ impl ModularEnv {
                 } else {
                     let out = self.hold_decay.next_sample();
                     self.hd_level = self.hold_decay.level();
-                    if self.hd_level < ENV_SILENCE {
+                    if self.hd_level < TAIL_SILENCE_FLOOR {
                         self.hd_level = 0.0;
                         self.hd_done = true;
                     }
@@ -1760,7 +1758,7 @@ mod tests {
             assert_eq!(adsr.next(1.0), 0.0);
             assert!(adsr.is_done());
 
-            // 2. ModularEnv HoldDecay choke uses identical CHOKE_MS rate and terminates at TAIL_SILENCE_FLOOR_F64.
+            // 2. ModularEnv HoldDecay choke uses identical CHOKE_MS rate and terminates at TAIL_SILENCE_FLOOR.
             let mut mod_hd = ModularEnv::new(
                 sr,
                 ModularEnvParams {
@@ -1788,14 +1786,14 @@ mod tests {
             assert!(mod_hd.is_done(), "sr={sr}: HoldDecay choke must complete");
             assert_eq!(mod_hd.level(), 0.0);
 
-            // 3. Standalone HoldDecayEnv flushes cleanly to 0.0 once below TAIL_SILENCE_FLOOR_F64.
+            // 3. Standalone HoldDecayEnv flushes cleanly to 0.0 once below TAIL_SILENCE_FLOOR.
             let mut hd = HoldDecayEnv::new(sr, 0.0, 20.0);
             let mut saw_floor_flush = false;
             let limit = (sr * 0.08) as usize;
             for _ in 0..limit {
                 let _ = hd.next_sample();
                 let lvl = hd.level();
-                assert!(lvl == 0.0 || lvl >= TAIL_SILENCE_FLOOR_F64);
+                assert!(lvl == 0.0 || lvl >= TAIL_SILENCE_FLOOR);
                 if lvl == 0.0 {
                     saw_floor_flush = true;
                     break;
@@ -1803,7 +1801,7 @@ mod tests {
             }
             assert!(
                 saw_floor_flush,
-                "sr={sr}: HoldDecayEnv must flush cleanly at TAIL_SILENCE_FLOOR_F64"
+                "sr={sr}: HoldDecayEnv must flush cleanly at TAIL_SILENCE_FLOOR"
             );
         }
     }
