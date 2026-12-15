@@ -13,7 +13,7 @@ pub const FAST_RELEASE_MS: f64 = 10.0;
 
 /// The level below which what is left of a tail is silence (`1e-7`, `-140 dB`): a
 /// time-based effect, a filter or a voice holding no more than this has stopped
-/// sounding. It is read at either width with [`Float::of`](crate::float::Float::of).
+/// sounding. It is read at either width with [`Float::of`].
 pub const TAIL_SILENCE_FLOOR: f64 = 1e-7;
 
 /// [`TAIL_SILENCE_FLOOR`] under the name `env` and `filter` read it by.
