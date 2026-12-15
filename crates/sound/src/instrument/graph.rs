@@ -454,9 +454,6 @@ impl Graph {
     }
 }
 
-/// A module as it may be in a graph, with its settings as they go in a zone, or why it
-/// may not: its settings cannot go in a zone, or it is bypassed and the signal cannot
-/// pass it by.
 /// `cable` as a graph takes it between a module of the kind `from` and one of the kind
 /// `to`, or why it does not: it runs from a module with an output into an input the
 /// other has, and carries the amount that input holds for its amount.
@@ -487,6 +484,9 @@ pub(super) const fn wired(
     }
 }
 
+/// A module as it may be in a graph, with its settings as they go in a zone, or why it
+/// may not: its settings cannot go in a zone, or it is bypassed and the signal cannot
+/// pass it by.
 fn sound(module: Module) -> Result<Module, Refused> {
     if module.bypassed && !module.kind.tag().is_bypassable() {
         return Err(Refused::NotBypassable(module.id));
