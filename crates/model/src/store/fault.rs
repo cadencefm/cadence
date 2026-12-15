@@ -1,7 +1,7 @@
 //! What is wrong with a file that was not read as what it should hold, and where in it.
 
 use crate::arrangement::item::Misplaced;
-use crate::arrangement::section;
+use crate::arrangement::section::ForItself;
 use crate::groove_bank::Unreferable;
 use crate::macros::Unbindable;
 use crate::material::node::Malformed;
@@ -89,8 +89,8 @@ pub enum Why {
     Grooves(filter_grooves::Refused),
     /// A macro bound to something a macro may not turn.
     Binding(Unbindable),
-    /// Something a section or an instance may not set: a node stood in for by itself.
-    Settings(section::Refused),
+    /// A node stood in for by itself.
+    StandIn(ForItself),
     /// Parts that are each well formed and do not make a project together: what the
     /// project, or the part of it that owns them, refused.
     Project(Refused),
@@ -185,7 +185,7 @@ why_from! {
     Unreferable => |unreferable| Self::GrooveBank(unreferable),
     filter_grooves::Refused => |refused| Self::Grooves(refused),
     Unbindable => |unbindable| Self::Binding(unbindable),
-    section::Refused => |refused| Self::Settings(refused),
+    ForItself => |refused| Self::StandIn(refused),
     Refused => |refused| Self::Project(refused),
     song::Refused => |refused| Self::Project(refused.into()),
     nodes::Refused => |refused| Self::Project(refused.into()),

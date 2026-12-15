@@ -109,11 +109,15 @@ pub struct StandIn {
     stand_in: NodeId,
 }
 
+/// A node to stand in for itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForItself(pub NodeId);
+
 impl StandIn {
     /// `stand_in` read in the place of `node`, unless it is `node` itself.
-    pub fn new(node: NodeId, stand_in: NodeId) -> Result<Self, Refused> {
+    pub fn new(node: NodeId, stand_in: NodeId) -> Result<Self, ForItself> {
         if node == stand_in {
-            return Err(Refused::StandInForItself(node));
+            return Err(ForItself(node));
         }
         Ok(Self { node, stand_in })
     }
@@ -237,6 +241,12 @@ pub enum Refused {
     NotPinned(Address),
     /// A node to have read as itself that is not stood in for.
     NotStoodIn(NodeId),
+}
+
+impl From<ForItself> for Refused {
+    fn from(ForItself(node): ForItself) -> Self {
+        Self::StandInForItself(node)
+    }
 }
 
 /// What a section, or one instance of it, sets for as long as it plays: what holds for
@@ -390,7 +400,8 @@ mod tests {
         // A node stands in for no node but another, whether or not one stands in for it.
         assert_eq!(stand_ins.set(a, Some(a)), Err(Refused::StandInForItself(a)));
         assert_eq!(stand_ins.set(b, Some(b)), Err(Refused::StandInForItself(b)));
-        assert_eq!(StandIn::new(a, a), Err(Refused::StandInForItself(a)));
+        assert_eq!(StandIn::new(a, a), Err(ForItself(a)));
+        assert_eq!(stand_ins.set(a, Some(a)), Err(Refused::StandInForItself(a)));
         assert_eq!(stand_ins.get(a), Some(c));
         assert_eq!(stand_ins.set(b, Some(c)), Ok(()));
         assert_eq!(stand_ins.set(b, None), Ok(()));

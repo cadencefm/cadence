@@ -8,7 +8,7 @@ use cadence_model::arrangement::context::{ConductorParam, VoiceContext, VoicePar
 use cadence_model::arrangement::item::{ContextMode, Item, Phase, Play, What};
 use cadence_model::arrangement::lane::{Lane, Launch};
 use cadence_model::arrangement::param::ContextParam;
-use cadence_model::arrangement::section::{self, Setting, SettingsRef};
+use cadence_model::arrangement::section::{ForItself, Setting, SettingsRef};
 use cadence_model::arrangement::{self, SheetRef};
 use cadence_model::groove_bank::GrooveBankRef;
 use cadence_model::macros::{self, Binding, Macro, MacroSlot};
@@ -861,8 +861,7 @@ fn what_a_file_writes_one_way_is_refused_written_another() {
         let settings = &mut file["arrangement"]["sections"][0]["settings"];
         settings["stand_ins"][0]["stand_in"] = json!(MOTIF.number());
     });
-    let refused = section::Refused::StandInForItself(MOTIF);
-    assert_eq!(itself, (stand_in.into(), Why::Settings(refused)));
+    assert_eq!(itself, (stand_in.into(), Why::StandIn(ForItself(MOTIF))));
 
     // A name is written as itself, with no space around it.
     let padded = fault(|file| file["nodes"][0]["name"] = json!("Motif "));
