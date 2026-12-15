@@ -113,10 +113,10 @@ impl Font {
         }
         let cell = self.advance * size;
         let cells = if cell > 0.0 { room / cell } else { 0.0 };
-        let kept = (cells.floor() as usize).saturating_sub(1);
-        if cells < 1.0 {
+        if !cells.is_finite() || cells < 1.0 {
             return Cow::Borrowed("");
         }
+        let kept = (cells.floor() as usize).saturating_sub(1);
         let clusters = text.grapheme_indices(true);
         let end = clusters.map(|(at, _)| at).nth(kept).unwrap_or(text.len());
         let mut shortened = String::with_capacity(end + ELLIPSIS.len_utf8());
@@ -264,6 +264,7 @@ mod tests {
         assert_eq!(font.fitted("Bassline", 10.0, 5.5 * cell), "Bass\u{2026}");
         assert_eq!(font.fitted("Bassline", 10.0, cell), "\u{2026}");
         assert_eq!(font.fitted("Bassline", 10.0, 0.5 * cell), "");
+        assert_eq!(font.fitted("Bassline", 10.0, f32::NAN), "");
     }
 
     #[test]

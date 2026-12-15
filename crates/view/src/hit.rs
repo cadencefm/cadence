@@ -112,6 +112,18 @@ pub enum ScoreHit {
     Timeline(TimeAxis),
 }
 
+impl ScoreHit {
+    /// How the timeline that was pointed at maps steps to points and back.
+    pub fn axis(&self) -> TimeAxis {
+        match *self {
+            Self::Item { axis, .. }
+            | Self::Lane { axis, .. }
+            | Self::Ruler(axis)
+            | Self::Timeline(axis) => axis,
+        }
+    }
+}
+
 /// How a timeline lies across the screen: one owner for turning song steps into
 /// points and back.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -153,6 +165,9 @@ impl TimeAxis {
         let near = self.step(x).floor().clamp(0.0, f64::from(u32::MAX));
         // The nearest whole step below a step that fits a `u32` fits one.
         let mut step = near as u32;
+        if self.width <= 0.0 || !x.is_finite() {
+            return step;
+        }
         for _ in 0..2 {
             if step > 0 && self.x(f64::from(step)) > x {
                 step -= 1;
@@ -336,7 +351,13 @@ mod tests {
         let wide = axis.showing(Window::from_start(NonZeroU64::MIN));
         assert_eq!((wide.x(0.5), wide.step_at(899.9)), (500.0, 0));
         let flat = TimeAxis { width: 0.0, ..axis };
-        assert_eq!((flat.steps(10.0), flat.step(500.0)), (0.0, 16.0));
+        assert_eq!(
+            (flat.steps(10.0), flat.step(500.0), flat.step_at(0.0)),
+            (0.0, 16.0, 16)
+        );
+        assert_eq!(axis.step_at(f32::NAN), 0);
+        assert_eq!(ScoreHit::Ruler(axis).axis(), axis);
+        assert_eq!(ScoreHit::Timeline(axis).axis(), axis);
     }
 
     #[test]

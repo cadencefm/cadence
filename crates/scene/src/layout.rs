@@ -106,6 +106,8 @@ pub fn arrange<'a>(node: &'a Node, within: Rect, layer: Layer, metrics: &Metrics
         metrics,
         laid: Laid { placed: Vec::new() },
         measured: RefCell::default(),
+        #[cfg(test)]
+        measures: std::cell::Cell::new(0),
     };
     let around = Around {
         tile: None,
@@ -284,6 +286,8 @@ struct Arranger<'m, 'a> {
     laid: Laid<'a>,
     /// How large what each node holds is, by node and axis, once measured.
     measured: RefCell<HashMap<(*const Node, bool), f32>>,
+    #[cfg(test)]
+    measures: std::cell::Cell<usize>,
 }
 
 impl<'a> Arranger<'_, 'a> {
@@ -629,6 +633,8 @@ impl<'a> Arranger<'_, 'a> {
     }
 
     fn measure(&self, node: &Node, axis: Axis) -> f32 {
+        #[cfg(test)]
+        self.measures.set(self.measures.get() + 1);
         let pad = match axis {
             Axis::Across => 2.0 * self.metrics.length(node.pad.across),
             Axis::Down => 2.0 * self.metrics.length(node.pad.down),
@@ -1329,5 +1335,45 @@ mod tests {
             ..parts.body
         };
         assert_eq!(found("beside"), Some((beside, beside, parts.inside)));
+    }
+
+    #[test]
+    fn nested_hugging_nodes_are_measured_once_each_way_at_any_depth() {
+        let metrics = crate::testing::metrics(1.0);
+        let pad = metrics.length(Space::Xs);
+        let leaf = metrics
+            .font(false)
+            .width("x", metrics.length(TextSize::Body));
+        for depth in [8usize, 16, 32, 64] {
+            let mut tree = label("x").hug();
+            for _ in 0..depth {
+                tree = row(Space::None, vec![tree]).hug().padded_across(Space::Xs);
+            }
+            let within = rect(0.0, 0.0, 2000.0, 100.0);
+            let mut arranger = Arranger {
+                metrics: &metrics,
+                laid: Laid { placed: Vec::new() },
+                measured: RefCell::default(),
+                measures: std::cell::Cell::new(0),
+            };
+            let around = Around {
+                tile: None,
+                clip: within,
+                bound: within,
+                layer: Layer::Base,
+            };
+            arranger.place(&tree, within, around);
+            let expected_width = leaf + 2.0 * pad * depth as f32;
+            let outer = arranger.laid.placed[0].rect;
+            assert_eq!(outer, within);
+            let inner = arranger.laid.placed[1].rect;
+            assert!(
+                (inner.w - (expected_width - 2.0 * pad)).abs() < 1e-3,
+                "depth {depth}: {inner:?} vs {expected_width}"
+            );
+            // Each nested hugging child plus the leaf is measured once along the
+            // row axis (strictly linear in depth, never quadratic).
+            assert_eq!(arranger.measures.get(), depth, "depth {depth}");
+        }
     }
 }
