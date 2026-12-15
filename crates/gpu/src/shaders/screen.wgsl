@@ -6,7 +6,7 @@ struct Covering {
 
 @vertex
 fn cover(@builtin(vertex_index) index: u32) -> Covering {
-    var corners = array<vec2<f32>, 3>(
+    var corners = array<vec2<f32>, SCREEN_CORNERS>(
         vec2<f32>(-1.0, -1.0),
         vec2<f32>(3.0, -1.0),
         vec2<f32>(-1.0, 3.0),

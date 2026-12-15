@@ -5,13 +5,17 @@
 //!
 //! # How a frame is drawn
 //!
-//! Every shape is drawn exactly, from what it is, at whatever scale: a quad by its
-//! signed distance, a stroke by each texel's distance from its line, a glyph by the
-//! Slug method from the quadratic curves of its outline, with no image of any glyph
-//! kept. Each texel's coverage is the share of it the shape covers. Shapes are
-//! painted in light, linear and premultiplied, into a frame of half floats; a
-//! colour becomes light in one place and light becomes sRGB bytes in one other, so
-//! a flat colour comes out as the bytes it was written with.
+//! Each kind of shape is drawn directly from its geometry at whatever scale: a quad
+//! by its signed distance with exact box-filtered straight edges; a stroke by each
+//! texel's distance from the nearest segment in its processor-computed neighbour
+//! window (wrapping around closed seams, while a translucent stroke crossing itself
+//! further along its length than its window can still overlap at the crossing); and
+//! a glyph by the Slug method from the quadratic curves of its outline, with four
+//! midpoint rays per axis below 50 texels per em and one above, adjusted for
+//! perceived weight by the text's luminance, with no rasterised glyph image kept.
+//! Shapes are painted in light, linear and premultiplied, into a frame of half
+//! floats; a colour becomes light in one place and light becomes sRGB bytes in one
+//! other, so a flat colour comes out as the bytes it was written with.
 //!
 //! Each layer is one pass, painted over the one before, its shapes in their order
 //! and batched where neighbours are of one kind under one clip. Where something on
@@ -28,10 +32,10 @@
 //!   for each of the base and the float where something on it glows; one to write
 //!   the frame out. A draw for each batch, and one for each pass over the whole
 //!   target.
-//! - Bytes sent to the device: 104 for each quad, 64 for each glyph and for each
-//!   segment of a line or of the room beneath it, 8 for each point of a line, and the
-//!   outlines and bands of glyphs drawn for the first time. Nothing else is sent once
-//!   the size and scale hold.
+//! - Bytes sent to the device: 104 for each quad, 64 for each glyph, 16 for each
+//!   segment of a line or of the room beneath it, 48 for each stroke part, 8 for
+//!   each point of a line, and the outlines and bands of glyphs drawn for the first
+//!   time. Nothing else is sent once the size and scale hold.
 //! - Memory: what the renderer keeps is refilled each frame and grows, doubling,
 //!   only when a frame needs more; it is never shrunk. A frame no larger than one
 //!   before allocates nothing of the renderer's own, and makes no buffer or texture.
@@ -53,7 +57,8 @@
 //!
 //! Nothing the device or the window can refuse stops the program. A renderer that
 //! cannot be made says why as [`Unavailable`]; a frame that cannot be drawn says why
-//! as [`Fault`]. A lost device is opened again, with everything made on it, and the
+//! as [`Fault`]. Their [`fmt::Display`] wording is for a developer's log, never for
+//! the screen. A lost device is opened again, with everything made on it, and the
 //! frame drawn on the new one; a surface that is outdated or lost is configured or
 //! made again; a window that is hidden or has no area is not drawn to.
 
@@ -129,6 +134,8 @@ pub struct Cost {
 }
 
 /// Why a renderer cannot be made, or can no longer draw.
+///
+/// Its [`fmt::Display`] wording is for a developer's log, never for the screen.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Unavailable {
     /// There is no graphics adapter to draw with.
@@ -146,6 +153,8 @@ pub enum Unavailable {
 }
 
 /// Why a frame was not drawn.
+///
+/// Its [`fmt::Display`] wording is for a developer's log, never for the screen.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fault {
     /// The device or the surface was lost and none could be had in its place.
@@ -169,7 +178,17 @@ impl fmt::Display for Unavailable {
             Self::NoFormat => {
                 f.write_str("the window's surface takes no format a frame is written in")
             }
-            Self::Font(family, face) => write!(f, "the {family:?} {face:?} font could not be read"),
+            Self::Font(family, face) => {
+                let family = match family {
+                    Family::IntelOne => "Intel One Mono",
+                    Family::JetBrains => "JetBrains Mono",
+                };
+                let face = match face {
+                    Face::Regular => "regular",
+                    Face::Bold => "bold",
+                };
+                write!(f, "the {family} {face} font could not be read")
+            }
             Self::Refused(why) => {
                 write!(f, "the graphics device refused to make the renderer: {why}")
             }
@@ -271,6 +290,7 @@ impl Renderer {
     /// Draws a display list into an image the size of its viewport at the
     /// renderer's scale: the picture a window of that size would show.
     pub fn capture(&mut self, display: &DisplayList) -> Result<Image, Fault> {
+        self.cost = Cost::default();
         let viewport = display.viewport();
         let size = Size {
             width: plan::pixels(viewport.width, self.scale.0),
@@ -287,6 +307,7 @@ impl Renderer {
     }
 
     fn present_once(&mut self, display: &DisplayList) -> Result<(), Fault> {
+        self.cost = Cost::default();
         let Some(window) = &mut self.window else {
             return Ok(());
         };
@@ -296,7 +317,6 @@ impl Renderer {
             return watch.verdict();
         };
         self.kit.prepare(&self.gpu, acquired.format);
-        self.cost = Cost::default();
         let pixels_per_point = self.scale.0;
         self.plan
             .make(display, pixels_per_point, acquired.size, &mut self.outlines);
@@ -319,12 +339,12 @@ impl Renderer {
     }
 
     fn capture_once(&mut self, display: &DisplayList, size: Size) -> Result<Image, Fault> {
+        self.cost = Cost::default();
         let largest = self.gpu.largest();
         if size.width > largest || size.height > largest {
             return Err(Fault::TooLarge(size));
         }
         let watch = self.gpu.watch();
-        self.cost = Cost::default();
         let pixels_per_point = self.scale.0;
         self.plan
             .make(display, pixels_per_point, size, &mut self.outlines);

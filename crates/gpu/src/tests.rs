@@ -4,7 +4,7 @@
 //! is present.
 
 use crate::color::text_weight;
-use crate::{Renderer, Scale};
+use crate::{Cost, Fault, Renderer, Scale, Size, Unavailable};
 use cadence_scene::display::{
     Bloom, Border, Color, Corners, DisplayList, Fill, Hatch, Layer, Point, Quad, Rect, Shape,
     Stroke, Text, Under,
@@ -1429,4 +1429,99 @@ fn closed_translucent_rings_of_any_length_paint_each_pixel_once_including_the_se
         }
         assert!(covered > 600, "{segments}-segment ring covered {covered}");
     }
+}
+
+#[test]
+fn unavailable_and_fault_display_format_without_debug_variant_names() {
+    for (family, face, expected) in [
+        (
+            Family::IntelOne,
+            Face::Regular,
+            "the Intel One Mono regular font could not be read",
+        ),
+        (
+            Family::IntelOne,
+            Face::Bold,
+            "the Intel One Mono bold font could not be read",
+        ),
+        (
+            Family::JetBrains,
+            Face::Regular,
+            "the JetBrains Mono regular font could not be read",
+        ),
+        (
+            Family::JetBrains,
+            Face::Bold,
+            "the JetBrains Mono bold font could not be read",
+        ),
+    ] {
+        let message = Unavailable::Font(family, face).to_string();
+        assert_eq!(message, expected);
+        for token in ["IntelOne", "Regular", "Bold"] {
+            assert!(!message.contains(token), "{message}");
+        }
+    }
+    assert_eq!(
+        Fault::TooLarge(Size {
+            width: 32_000,
+            height: 1_000,
+        })
+        .to_string(),
+        "a frame of 32000 by 1000 pixels is larger than the graphics device draws"
+    );
+}
+
+#[test]
+fn cost_resets_after_zero_size_capture_offscreen_present_and_refused_frame() {
+    let mut renderer = renderer(1.0);
+    let mut filled = list(40.0, 20.0);
+    filled.draw(Quad::solid(rect(0.0, 0.0, 40.0, 20.0), RED));
+
+    capture(&mut renderer, &filled);
+    assert!(renderer.cost().sent > 0 && renderer.cost().draws > 0);
+
+    // Zero-width and zero-height captures draw nothing and report zero cost.
+    let empty_w = capture(&mut renderer, &list(0.0, 20.0));
+    assert_eq!((empty_w.width, empty_w.height), (0, 20));
+    assert_eq!(renderer.cost(), Cost::default());
+
+    capture(&mut renderer, &filled);
+    assert!(renderer.cost().sent > 0);
+    let empty_h = capture(&mut renderer, &list(40.0, 0.0));
+    assert_eq!((empty_h.width, empty_h.height), (40, 0));
+    assert_eq!(renderer.cost(), Cost::default());
+
+    // Offscreen present draws nothing and resets cost.
+    capture(&mut renderer, &filled);
+    assert!(renderer.cost().sent > 0);
+    assert_eq!(renderer.present(&filled), Ok(()));
+    assert_eq!(renderer.cost(), Cost::default());
+
+    // A frame refused as TooLarge resets cost rather than carrying the prior frame's.
+    capture(&mut renderer, &filled);
+    assert!(renderer.cost().sent > 0);
+    let huge = list(1_000_000.0, 20.0);
+    assert!(matches!(renderer.capture(&huge), Err(Fault::TooLarge(_))));
+    assert_eq!(renderer.cost(), Cost::default());
+}
+
+#[test]
+fn a_tiny_scale_keeps_bloom_texels_at_least_one_pixel_wide() {
+    let mut renderer = renderer(0.01);
+    let mut display = DisplayList::new(
+        Viewport {
+            width: 20_000.0,
+            height: 1_000.0,
+        },
+        Family::IntelOne,
+        Bloom { reach: 2.3 },
+    );
+    display.draw(Quad {
+        glow: 1.0,
+        ..Quad::solid(rect(5_000.0, 200.0, 4_000.0, 600.0), WHITE)
+    });
+    let image = capture(&mut renderer, &display);
+    assert_eq!((image.width, image.height), (200, 10));
+    assert_eq!(pixel(&image, 70, 5), [255; 4]);
+    assert_eq!(pixel(&image, 5, 5), BLACK);
 }

@@ -86,8 +86,9 @@ pub struct Quad {
     /// The lines it is hatched with, where it is hatched. The fill shows only along
     /// them; the border shows whole.
     pub hatch: Option<Hatch>,
-    /// How much it blooms: its light, times this, spreads around it. Nothing for a
-    /// crisp shape.
+    /// How much it blooms: its light, times this, is blurred and added over the layer,
+    /// brightening the shape itself as well as spreading around it. Nothing for a crisp
+    /// shape.
     pub glow: f32,
 }
 

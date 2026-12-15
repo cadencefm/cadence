@@ -143,7 +143,10 @@ impl Bloom {
         let module = shader::module(
             device,
             "cadence.bloom",
-            &[("KERNEL_TAPS", Figure::Count(TAPS as u32))],
+            &[
+                ("SCREEN_CORNERS", Figure::Count(SCREEN_CORNERS)),
+                ("KERNEL_TAPS", Figure::Count(TAPS as u32)),
+            ],
             &[SCREEN, include_str!("shaders/bloom.wgsl")],
         );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

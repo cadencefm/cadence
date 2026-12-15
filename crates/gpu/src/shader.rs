@@ -15,6 +15,8 @@ pub(crate) type Named = (&'static str, Figure);
 
 /// What every shape's shader shares.
 pub(crate) const SHAPE: &str = include_str!("shaders/shape.wgsl");
+/// The corners of a shape's box, as two triangles.
+pub(crate) const SHAPE_CORNERS: u32 = 6;
 /// What every pass over the whole target shares.
 pub(crate) const SCREEN: &str = include_str!("shaders/screen.wgsl");
 /// The corners of the one triangle [`SCREEN`] covers the whole target with.

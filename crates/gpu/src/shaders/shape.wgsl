@@ -19,7 +19,7 @@ struct View {
 
 // A corner of a shape's box, from its top left, as two triangles give them.
 fn corner(index: u32) -> vec2<f32> {
-    var corners = array<vec2<f32>, 6>(
+    var corners = array<vec2<f32>, SHAPE_CORNERS>(
         vec2<f32>(0.0, 0.0),
         vec2<f32>(1.0, 0.0),
         vec2<f32>(0.0, 1.0),

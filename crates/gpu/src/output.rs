@@ -44,6 +44,7 @@ impl Output {
             device,
             "cadence.output",
             &[
+                ("SCREEN_CORNERS", Figure::Count(SCREEN_CORNERS)),
                 ("SRGB_LINEAR_KNEE", Figure::Real(srgb::LINEAR_KNEE)),
                 ("SRGB_SLOPE", Figure::Real(srgb::SLOPE)),
                 ("SRGB_GAMMA", Figure::Real(srgb::GAMMA)),

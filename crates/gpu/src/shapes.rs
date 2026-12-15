@@ -5,7 +5,7 @@ use crate::buffer::Grown;
 use crate::kind::Kind;
 use crate::outline::Outlines;
 use crate::plan::{Batch, Plan};
-use crate::shader::{self, SHAPE};
+use crate::shader::{self, Figure, SHAPE, SHAPE_CORNERS};
 use crate::{Cost, Size, LIGHT};
 use bytemuck::{Pod, Zeroable};
 
@@ -237,7 +237,7 @@ impl Shapes {
                 bound = Some(batch.kind);
             }
             pass.set_scissor_rect(scissor.x, scissor.y, scissor.width, scissor.height);
-            pass.draw(0..CORNERS, batch.instances.clone());
+            pass.draw(0..SHAPE_CORNERS, batch.instances.clone());
             draws += 1;
         }
         draws
@@ -268,9 +268,6 @@ impl Shapes {
     }
 }
 
-/// The vertices of a shape's box: two triangles.
-const CORNERS: u32 = 6;
-
 /// A kind's pipeline for each look.
 fn pipelines(
     device: &wgpu::Device,
@@ -279,7 +276,10 @@ fn pipelines(
     storage: Option<&wgpu::BindGroupLayout>,
 ) -> [wgpu::RenderPipeline; 2] {
     let spec = kind.spec();
-    let module = shader::module(device, spec.label, spec.figures, &[SHAPE, spec.source]);
+    let mut figures = Vec::with_capacity(spec.figures.len() + 1);
+    figures.push(("SHAPE_CORNERS", Figure::Count(SHAPE_CORNERS)));
+    figures.extend_from_slice(spec.figures);
+    let module = shader::module(device, spec.label, &figures, &[SHAPE, spec.source]);
     let layouts = [Some(placing), storage];
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(spec.label),

@@ -4,7 +4,7 @@
 //! without the threaded test harness. Every window it makes is hidden and never
 //! shown on screen.
 
-use cadence_gpu::{Fault, Renderer, Scale, Size};
+use cadence_gpu::{Cost, Fault, Renderer, Scale, Size};
 use cadence_scene::display::{Bloom, Color, DisplayList, Point, Quad, Rect, Text};
 use cadence_scene::text::{Face, Family};
 use cadence_scene::Viewport;
@@ -119,6 +119,54 @@ impl WindowSuite {
             return Err(format!(
                 "expected 400x200 capture, got {}x{}",
                 image.width, image.height
+            ));
+        }
+        if renderer.cost().sent == 0 {
+            return Err(format!(
+                "capture of non-empty list should report sent bytes, got {:?}",
+                renderer.cost()
+            ));
+        }
+
+        // Presenting on a zero-size window clears the previous frame's cost.
+        renderer.resize(Size {
+            width: 0,
+            height: 0,
+        });
+        renderer
+            .present(&display)
+            .map_err(|why| format!("present at zero size for cost check: {why}"))?;
+        if renderer.cost() != Cost::default() {
+            return Err(format!(
+                "zero-size present kept stale cost: {:?}",
+                renderer.cost()
+            ));
+        }
+
+        // Presenting an empty list on a hidden window also clears a prior capture's cost
+        // (whether occluded with Cost::default() or acquired with zero sent bytes).
+        renderer
+            .capture(&display)
+            .map_err(|why| format!("second capture for cost check: {why}"))?;
+        if renderer.cost().sent == 0 {
+            return Err(String::from("second capture should report sent bytes"));
+        }
+        renderer.resize(initial);
+        let empty = DisplayList::new(
+            Viewport {
+                width: 200.0,
+                height: 100.0,
+            },
+            Family::IntelOne,
+            Bloom { reach: 2.3 },
+        );
+        renderer
+            .present(&empty)
+            .map_err(|why| format!("present empty list on hidden window: {why}"))?;
+        if renderer.cost().sent != 0 {
+            return Err(format!(
+                "hidden-window present kept prior capture's cost: {:?}",
+                renderer.cost()
             ));
         }
 
