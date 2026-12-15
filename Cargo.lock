@@ -281,7 +281,10 @@ dependencies = [
  "cadence-wire",
  "cadence-workspace",
  "clap",
+ "libc",
  "objc2-core-graphics",
+ "png",
+ "rustix 1.1.6",
  "tempfile",
  "winit",
 ]

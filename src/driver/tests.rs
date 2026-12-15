@@ -169,7 +169,9 @@ impl Control for Wire {
         self.replies.push((to, reply));
     }
 
-    fn wait(&mut self, _at_most: Option<Duration>) {}
+    fn wait(&mut self, _at_most: Option<Duration>) -> Reach {
+        Reach::Open
+    }
 
     fn on_request(&mut self, _wake: Box<dyn Fn() + Send + Sync>) {}
 }

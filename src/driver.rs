@@ -436,13 +436,23 @@ pub trait Control {
     fn reply(&mut self, to: Client, reply: Reply);
 
     /// Returns when a request has arrived or the time is up, whichever is first; with
-    /// no time given, when a request has arrived.
-    fn wait(&mut self, at_most: Option<Duration>);
+    /// no time given, when a request has arrived. Returns at once, closed, when no
+    /// client can reach the editor any more and none ever will.
+    fn wait(&mut self, at_most: Option<Duration>) -> Reach;
 
     /// Has `wake` called each time a request arrives, on whatever thread it arrives:
     /// how a loop that waits on something else, as a window's waits on the desktop,
     /// learns that there is a request to take.
     fn on_request(&mut self, wake: Box<dyn Fn() + Send + Sync>);
+}
+
+/// Whether a client can still reach the editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Open,
+    /// The last way in is gone: standard input was closed, with no socket to connect
+    /// to.
+    Closed,
 }
 
 /// What the loop waits for after a turn.
@@ -542,7 +552,11 @@ pub fn run(
             Turn::Still => None,
         };
         match &mut control {
-            Some(control) => control.wait(wait),
+            Some(control) => {
+                if control.wait(wait) == Reach::Closed {
+                    return;
+                }
+            }
             None => todo!("what a session with no window and no client waits on: {wait:?}"),
         }
     }

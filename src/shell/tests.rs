@@ -1,5 +1,5 @@
 use super::*;
-use crate::driver::{Client, Reply};
+use crate::driver::{Client, Reach, Reply};
 use cadence_wire::Request;
 use std::sync::{Arc, Mutex};
 
@@ -142,7 +142,9 @@ impl Control for NotifyingControl {
 
     fn reply(&mut self, _to: Client, _reply: Reply) {}
 
-    fn wait(&mut self, _at_most: Option<Duration>) {}
+    fn wait(&mut self, _at_most: Option<Duration>) -> Reach {
+        Reach::Open
+    }
 
     fn on_request(&mut self, wake: Box<dyn Fn() + Send + Sync>) {
         self.wake = Some(wake);
