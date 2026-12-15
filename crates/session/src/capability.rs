@@ -159,7 +159,7 @@ pub trait Files {
     fn save(&mut self) -> Result<(), FileError>;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum FileError {
     /// The song has never been given a place to be kept.
     Untitled,

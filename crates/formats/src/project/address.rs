@@ -2,7 +2,7 @@
 
 use super::instrument::{InstrumentParamDto, MarkerDto};
 use super::mixer::MixerParamDto;
-use crate::fault::{a, At, Fault, Kind};
+use crate::place::{a, At};
 use crate::text::{Choice, Id};
 use cadence_id::{InstanceId, ItemId, LaneId, NodeId, RackId, SectionId};
 use cadence_model::address::{Address, Target};
@@ -11,6 +11,7 @@ use cadence_model::arrangement::param::ContextParam;
 use cadence_model::arrangement::section::SettingsRef;
 use cadence_model::macros::MacroSlot;
 use cadence_model::material::transform::NodeParam;
+use cadence_model::store::{Fault, Kind};
 use serde::{Deserialize, Serialize};
 
 /// One parameter somewhere in a project, by whose it is.

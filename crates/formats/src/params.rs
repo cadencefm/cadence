@@ -1,7 +1,8 @@
 //! Parameters as a file holds them: each under its table's name, in the form its
 //! specification keeps it in.
 
-use crate::fault::{At, Fault, Placed, Why};
+use crate::place::{At, Placed};
+use cadence_model::store::{Fault, Why};
 use cadence_notation::spec::{Param, Spec};
 use cadence_notation::unit::Kept;
 use cadence_sound::param::ParamError;

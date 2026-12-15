@@ -1,13 +1,14 @@
 //! The nodes of the material graph as a project file writes them.
 
 use super::notes::{self, StepDto};
-use crate::fault::{At, Fault, Placed};
+use crate::place::{At, Placed};
 use crate::text::{ids, Choice, Id, Text};
 use cadence_id::NodeId;
 use cadence_model::material::kind::ValueUnit;
 use cadence_model::material::node::{Body, Node};
 use cadence_model::material::nodes::Nodes;
 use cadence_model::material::transform::{ArpMode, Transform};
+use cadence_model::store::Fault;
 use cadence_music::curve::{Point, ValueMode};
 use serde::{Deserialize, Serialize};
 
@@ -488,6 +489,10 @@ mod tests {
         };
         let fault = node.read(&At::ROOT.key("nodes").index(1)).unwrap_err();
         assert_eq!(fault.at, "nodes[1].body");
-        assert!(matches!(fault.why, crate::Why::Node(_)), "{:?}", fault.why);
+        assert!(
+            matches!(fault.why, cadence_model::store::Why::Node(_)),
+            "{:?}",
+            fault.why
+        );
     }
 }

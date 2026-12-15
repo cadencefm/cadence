@@ -1,5 +1,4 @@
 use super::*;
-use crate::fault::Kind;
 use cadence_id::{
     id, EffectId, InstanceId, ItemId, LaneId, LinkId, ModulatorId, ModuleId, NodeId, RackId,
     SectionId, ZoneId,
@@ -19,6 +18,7 @@ use cadence_model::material::transform::{NodeParam, Transform};
 use cadence_model::modulation::{self, Modulation};
 use cadence_model::project::{Edit, Refused};
 use cadence_model::song;
+use cadence_model::store::Kind;
 use cadence_model::timing::{Boundary, EditTiming, LiveTiming};
 use cadence_music::key::Key;
 use cadence_music::note::{

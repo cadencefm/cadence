@@ -2,7 +2,8 @@
 //! settings are written as bytes, and nothing about where the bytes are kept.
 //!
 //! Each format is a pair of functions over bytes. Reading ends in a checked value of
-//! the model or in a [`Fault`]: there is no decoded project that was not checked.
+//! the model or in a [`Fault`](cadence_model::store::Fault), which says where in the
+//! file and why: there is no decoded project that was not checked.
 //! Nothing here opens a file, starts a thread or reads the environment.
 //!
 //! A format is the one the editor writes now. No reader for an earlier one is kept.
@@ -33,11 +34,9 @@
 //! there, and otherwise each of its parts has a line. What is written is always what
 //! writing it again would give.
 
-mod fault;
 pub mod groove_bank;
 mod layout;
 mod params;
+mod place;
 pub mod project;
 mod text;
-
-pub use fault::{Fault, Kind, Why};

@@ -1,11 +1,12 @@
 //! A song's own settings as a project file writes them.
 
-use crate::fault::{a, At, Fault, Kind, Placed};
+use crate::place::{a, At, Placed};
 use crate::text::{Choice, Id, Text, Written};
 use cadence_id::NodeId;
 use cadence_model::arrangement::context::ConductorParam;
 use cadence_model::groove_bank::GrooveBankRef;
 use cadence_model::song::{Edit, Song};
+use cadence_model::store::{Fault, Kind};
 use cadence_model::timing::{Boundary, EditTiming, LiveTiming};
 use cadence_music::key::Key;
 use cadence_music::scale::Scale;

@@ -4,8 +4,8 @@
 use super::address::AddressDto;
 use super::notes::{self, StepDto};
 use super::song::KeyDto;
-use crate::fault::{At, Fault, Kind, Placed, Why};
 use crate::params::{Params, Value};
+use crate::place::{At, Placed};
 use crate::text::{Choice, Id, Text, Written};
 use cadence_id::{InstanceId, ItemId, LaneId, NodeId, RackId, SectionId};
 use cadence_model::arrangement::context::{
@@ -17,6 +17,7 @@ use cadence_model::arrangement::section::{Instance, Pins, Section, Settings, Sta
 use cadence_model::arrangement::sheet::Sheet;
 use cadence_model::arrangement::Arrangement;
 use cadence_model::project::Parts;
+use cadence_model::store::{Fault, Kind, Why};
 use cadence_music::time::TimeSignature;
 use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::param::ParamError;

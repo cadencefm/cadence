@@ -12,10 +12,11 @@ mod mixer;
 mod notes;
 mod song;
 
-use crate::fault::{At, Fault, Placed, Why};
 use crate::layout;
+use crate::place::{At, Placed};
 use arrangement::ArrangementDto;
 use cadence_model::project::{Parts, Project};
+use cadence_model::store::{Fault, Why};
 use drivers::{MacroDto, ModulationDto};
 use material::NodeDto;
 use mixer::MixerDto;

@@ -1,7 +1,8 @@
 //! Notes as a project file writes them: the steps that are written, each with its
 //! notes.
 
-use crate::fault::{a, At, Fault, Kind};
+use crate::place::{a, At};
+use cadence_model::store::{Fault, Kind};
 use cadence_music::note::{
     Note, NoteGate, Offset, Probability, Retrigger, StepCondition, Tone, Tones, Velocity, Written,
 };

@@ -1,10 +1,11 @@
 //! The mixer as a project file writes it: the output strip, the racks and the ducks.
 
 use super::instrument::InstrumentDto;
-use crate::fault::{At, Fault, Placed, Why};
 use crate::params::Params;
+use crate::place::{At, Placed};
 use crate::text::{Choice, Id, Text};
 use cadence_id::{DuckId, EffectId, LaneId, LinkId, ModulatorId, NodeId, RackId};
+use cadence_model::store::{Fault, Why};
 use cadence_sound::instrument::ModuleParam;
 use cadence_sound::mixer::{
     Duck, DuckParam, EffectDevice, EffectKind, EffectKindTag, EffectParam, Mixer, MixerParam,

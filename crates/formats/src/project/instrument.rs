@@ -1,10 +1,11 @@
 //! An instrument as a project file writes it: its zones, each a graph of modules and
 //! cables, the parameters of the whole, and the controls pinned to its panel.
 
-use crate::fault::{a, At, Fault, Kind, Placed, Why};
 use crate::params::Params;
+use crate::place::{a, At, Placed};
 use crate::text::{Choice, Id, Text};
 use cadence_id::{CableId, ModuleId, ZoneId};
+use cadence_model::store::{Fault, Kind, Why};
 use cadence_sound::control::{Control, InstrumentParam, MarkerRef};
 use cadence_sound::instrument::{
     Cable, ChokeGroup, Graph, InPort, Instrument, KeyRange, Module, ModuleKind, ModuleKindTag,

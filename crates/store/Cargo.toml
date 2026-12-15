@@ -7,7 +7,11 @@ license.workspace = true
 description = "The filesystem under Cadence: bounded reads, whole writes, locks and paths"
 
 [dependencies]
+cadence-formats.workspace = true
 cadence-model.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

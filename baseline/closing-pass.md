@@ -148,6 +148,7 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 
 - `crates/formats/src/project/notes.rs`, a tone: Its pitch is named by one of two keys, `degree` or `key`, and which was meant is checked as it is read. Better: One text form for a pitch in `cadence-music`, written as one value.
 - `crates/formats/src/project/arrangement.rs`, a held parameter: Written in the form its parameter keeps, which is asked of the whole project, so the arrangement is read twice: once without what it holds, to have a project to ask, and once with. Better: The model answering for a parameter's form from the parts that own it, without an arrangement.
+- `cadence_model::store::Why::Shape`: Its `detail` is a sentence made by the JSON reader, or by this crate's own readers of an identity, a name, a choice and a value with one text form, so it is wording made below the workspace. Better: A typed reason for each of this crate's own refusals, and the reader's sentence kept only for what is not JSON at all.
 
 ## `cadence-playback`
 

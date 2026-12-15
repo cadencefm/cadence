@@ -2,11 +2,12 @@
 //! macros with what each turns.
 
 use super::address::{slot, TargetDto};
-use crate::fault::{At, Fault, Kind, Placed};
+use crate::place::{At, Placed};
 use crate::text::{Id, Text};
 use cadence_id::{ModulationId, NodeId};
 use cadence_model::macros::{self, Binding, Macro, Macros};
 use cadence_model::modulation::{self, Modulation, Modulations};
+use cadence_model::store::{Fault, Kind};
 use serde::{Deserialize, Serialize};
 
 /// A curve moving one target as the song plays.

@@ -1,6 +1,6 @@
 //! The groove bank's file: the patterns a song's filters follow, each in its slot.
 
-use crate::Fault;
+use cadence_model::store::Fault;
 use cadence_sound::filter_grooves::GrooveBank;
 
 /// The groove bank the bytes of a groove bank's file hold.
