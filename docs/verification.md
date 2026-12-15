@@ -16,7 +16,7 @@ The gates are listed in [AGENTS.md](https://github.com/cadencefm/cadence/blob/ma
 
 Offline renders are byte-identical from run to run on one machine. A change that is meant to leave the sound alone is checked by rendering before and after and comparing. A change that is meant to alter the sound is checked by listening to both in the same passage, and the owner's ear decides.
 
-While the editor is rebuilt, the reference is the released editor's output, recorded under [`baseline/`](https://github.com/cadencefm/cadence/blob/main/baseline/README.md): rendered audio for every example and factory kit, what every project compiles to, what every parameter does, and what every committed sample decodes to.
+While the editor is rebuilt, the released editor's renders of every example and factory kit can be made again and heard beside the rebuilt editor's; [`baseline/`](https://github.com/cadencefm/cadence/blob/main/baseline/README.md) says how. They are something to measure against, not the standard: where the two differ, the difference is judged on its merits, and a rule worth keeping is held by a test that states it, never by matching a recording of what the released editor did.
 
 ## Screen and feel
 
