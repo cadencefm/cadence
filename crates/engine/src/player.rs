@@ -5,7 +5,7 @@ use crate::mixing::Mixing;
 use crate::modular_voice::Samples;
 use crate::scheduler::Scheduler;
 use crate::voices::{Block, Now, Played, Pool};
-use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
+use cadence_dsp::rate::{control_stride_mask, AUDIO_SUB_BLOCK_FRAMES};
 use cadence_dsp::tempo::Bpm;
 use cadence_playback::samples::SampleBank;
 use cadence_playback::score::Score;
@@ -14,12 +14,17 @@ use std::ops::Range;
 #[cfg(test)]
 mod tests;
 
+/// How often what a lane moves is read where the transport is, counted from the
+/// start of each step.
+const FOLLOW_HZ: f64 = 750.0;
+
 /// A score being played.
 ///
 /// Made off the audio thread, for one score at one sample rate; nothing it does
 /// afterwards asks the heap for anything. It renders in runs of its own, each cut
 /// only where a step or a note falls due, so what is heard does not depend on how
-/// many frames at a time it is asked for.
+/// many frames at a time it is asked for. What a lane moves is read at frames set
+/// by the step alone, so it does not depend on which notes fall between either.
 pub struct Player {
     score: Score,
     samples: SampleBank,
@@ -40,6 +45,12 @@ pub struct Player {
     until: Option<u64>,
     /// The tempo of the step being played.
     bpm: Bpm,
+    /// How many frames apart what a lane moves is read.
+    follow_every: usize,
+    /// How many frames are left before it is read again.
+    follow_in: usize,
+    /// Where the transport was when it was last read.
+    followed: f64,
     /// How many frames have been rendered.
     frames: u64,
     lost: u32,
@@ -62,6 +73,9 @@ impl Player {
             playing: false,
             next: 0,
             until: None,
+            follow_every: control_stride_mask(sample_rate, FOLLOW_HZ) as usize + 1,
+            follow_in: 0,
+            followed: 0.0,
             frames: 0,
             lost: 0,
         }
@@ -183,6 +197,7 @@ impl Player {
         self.bpm = tempo_at(&self.score, step);
         self.strike_step(step);
         self.next = step + 1;
+        self.follow_in = 0;
     }
 
     /// Strikes the notes that start with a step and has the others wait.
@@ -233,19 +248,24 @@ impl Player {
     /// Renders and mixes the next run of frames, and runs the clock over them while
     /// the transport runs.
     fn run(&mut self) {
-        let position = self.position();
+        if self.follow_in == 0 {
+            self.followed = self.position();
+            self.follow_in = self.follow_every;
+            self.voices.follow(&self.score, self.followed, self.bpm);
+        }
+        let most = AUDIO_SUB_BLOCK_FRAMES.min(self.follow_in);
         let frames = if self.playing {
-            let most = self.clock.frames_before_waiting(AUDIO_SUB_BLOCK_FRAMES);
+            let most = self.clock.frames_before_waiting(most);
             let step_seconds = self.bpm.step_seconds();
             self.clock.advance(most, step_seconds, self.sample_rate)
         } else {
-            AUDIO_SUB_BLOCK_FRAMES
+            most
         };
         let samples = Samples {
             bank: &self.samples,
             preview: None,
         };
-        self.voices.follow(&self.score, position, self.bpm);
+        let position = self.followed;
         let sound = self.score.sound();
         self.voices
             .render(sound, samples, frames, &mut self.played, None);
@@ -255,6 +275,7 @@ impl Player {
                 .render(&self.score, position, self.bpm, &self.played, mixed);
         }
         self.ready = 0..frames;
+        self.follow_in = self.follow_in.saturating_sub(frames);
         self.frames = self.frames.wrapping_add(frames as u64);
     }
 }

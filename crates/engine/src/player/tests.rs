@@ -1,8 +1,8 @@
 use super::Player;
 use crate::heap_probe::assert_no_heap_operations;
 use crate::voices::fixture::{
-    first_heard, racks, racks_with, song, sound, step_frames, tones, write, zone_gone_after, BPM,
-    KICK, KIT, LEAD, RATE,
+    first_heard, racks, racks_with, song, sound, sound_under, step_frames, tones, write,
+    zone_gone_after, BPM, KICK, KIT, LEAD, RATE,
 };
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{id, LaneId};
@@ -15,7 +15,9 @@ use cadence_playback::score::{Builder, Score, Span, Tempo};
 use cadence_playback::sound::Sound;
 use cadence_sound::control::InstrumentParam;
 use cadence_sound::instrument::{Instrument, RackParam};
-use cadence_sound::mixer::{Duck, LiveFlags, Mixer, MixerName, Strip, StripRef};
+use cadence_sound::mixer::{
+    Duck, LiveFlags, Mixer, MixerName, MixerParam, Strip, StripParam, StripRef,
+};
 use std::sync::Arc;
 
 const KICKS: LaneId = id!(LaneId(1));
@@ -32,6 +34,12 @@ fn hear(player: &mut Player, frames: usize, at_a_time: usize) -> Vec<[f32; 2]> {
         player.render(asked);
     }
     heard
+}
+
+/// The level of the loudest frame of some.
+fn loudest(heard: &[[f32; 2]]) -> f32 {
+    let level = |frame: &[f32; 2]| frame[0].abs().max(frame[1].abs());
+    heard.iter().map(level).fold(0.0, f32::max)
 }
 
 /// So many steps as frames.
@@ -148,11 +156,6 @@ fn what_a_lane_moves_is_followed_as_the_transport_goes() {
 
     let heard = hear(&mut player, steps(4.0), 64);
 
-    let loudest = |heard: &[[f32; 2]]| {
-        heard
-            .iter()
-            .fold(0.0, |most, frame| frame[0].abs().max(most))
-    };
     let (at_rest, low) = (
         loudest(&heard[steps(1.0)..steps(2.0)]),
         loudest(&heard[steps(3.0)..]),
@@ -207,6 +210,92 @@ fn playing_until_a_step_stops_there_with_exactly_the_frames_of_the_steps_before_
     assert!(!player.is_playing());
     assert_eq!(player.position(), 3.0);
     assert!(player.render_run().is_none());
+}
+
+/// A song in which the lead plays every step while a lane moves its fader.
+fn lead_under_a_fader(mode: ValueMode, fader: [f32; 4]) -> Score {
+    let mut sound = sound(racks(), 4);
+    let target = MixerParam::Strip {
+        strip: StripRef::Rack(LEAD),
+        param: StripParam::Gain,
+    };
+    let moved = Moving::new(mode, fader).unwrap();
+    sound.drive_mixer(target, moved).unwrap();
+    let mut score = song(sound);
+    for slot in 0..4 {
+        write(&mut score, slot, LEAD, 0.0, &[60]);
+    }
+    score.finish().expect("a score")
+}
+
+#[test]
+fn a_value_held_for_a_step_is_read_as_the_step_begins() {
+    let mut player = player(lead_under_a_fader(ValueMode::Hold, [0.0, 0.0, 1.0, 1.0]));
+    player.play(0, None);
+
+    let started = first_heard(&hear(&mut player, steps(3.0), 64));
+
+    let on_time = steps(2.0)..steps(2.0) + 10;
+    assert!(
+        started.is_some_and(|at| on_time.contains(&at)),
+        "{started:?}"
+    );
+}
+
+#[test]
+fn a_value_that_ramps_is_followed_within_its_step() {
+    let late_in_the_first_step = |fader| {
+        let mut player = player(lead_under_a_fader(ValueMode::Ramp, fader));
+        player.play(0, None);
+        loudest(&hear(&mut player, steps(1.0), 64)[steps(0.75)..])
+    };
+
+    let level = late_in_the_first_step([1.0; 4]);
+    let falling = late_in_the_first_step([1.0, 0.0, 0.0, 0.0]);
+
+    assert!(
+        level > 0.01 && falling < 0.5 * level,
+        "{level} then {falling}"
+    );
+}
+
+/// A song in which the lead holds a chord while its level and its fader move, and
+/// the kit, which is muted, plays a note so far into the first step.
+fn moving_lead_beside_a_muted_kit(within: f32) -> Score {
+    let mut flags = LiveFlags::default();
+    flags.set_strip_muted(StripRef::Rack(KIT), true);
+    let mut sound = sound_under(racks(), flags, 4);
+    let gain = RackParam::Gain;
+    let level = [0.0, -18.0, -6.0, -24.0].map(|db| gain.spec().normalize(db));
+    let level = Moving::new(ValueMode::Ramp, level).unwrap();
+    let driven = sound.drive(LEAD, InstrumentParam::Rack { param: gain }, level);
+    driven.unwrap();
+    let fader = MixerParam::Strip {
+        strip: StripRef::Rack(LEAD),
+        param: StripParam::Gain,
+    };
+    let moved = Moving::new(ValueMode::Ramp, [1.0, 0.2, 0.8, 0.1]).unwrap();
+    sound.drive_mixer(fader, moved).unwrap();
+    let mut score = song(sound);
+    write(&mut score, 0, LEAD, 0.0, &[60, 64]);
+    write(&mut score, 0, KIT, within, &[KICK]);
+    score.finish().expect("a score")
+}
+
+#[test]
+fn what_moves_is_read_at_the_same_frames_whatever_notes_fall_between() {
+    let heard_with = |within| {
+        let mut player = player(moving_lead_beside_a_muted_kit(within));
+        player.play(0, None);
+        hear(&mut player, steps(3.0), 64)
+    };
+
+    let plain = heard_with(0.0);
+
+    assert!(first_heard(&plain).is_some());
+    for within in [0.003, 0.31, 0.77] {
+        assert!(heard_with(within) == plain, "a note {within} into the step");
+    }
 }
 
 #[test]

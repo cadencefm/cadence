@@ -94,8 +94,10 @@ fn lag(reference: &[f32], now: &[f32]) -> isize {
         .unwrap_or(coarse)
 }
 
-/// What comparing a render with its reference came to, as a line.
-pub fn compare(reference: &Mono, now: &Mono) -> String {
+/// What comparing a render with its reference came to, as a line. With `profile`,
+/// lines follow that say, second by second, how loud the reference is and how much
+/// is left over there.
+pub fn compare(reference: &Mono, now: &Mono, profile: bool) -> String {
     if reference.rate != now.rate {
         return format!("rates differ: {} against {}", reference.rate, now.rate);
     }
@@ -103,7 +105,10 @@ pub fn compare(reference: &Mono, now: &Mono) -> String {
     let (ahead, behind) = (lag.max(0) as usize, (-lag).max(0) as usize);
     let now_from = now.samples.get(ahead..).unwrap_or(&[]);
     let reference_from = reference.samples.get(behind..).unwrap_or(&[]);
+    // Each fades out over its last frames, and they are not the same frames.
+    let faded = reference.rate as usize / 100;
     let frames = now_from.len().min(reference_from.len());
+    let frames = frames.saturating_sub(faded);
     let (a, b) = (&reference_from[..frames], &now_from[..frames]);
 
     let left_over: Vec<f32> = a.iter().zip(b).map(|(a, b)| b - a).collect();
@@ -113,24 +118,24 @@ pub fn compare(reference: &Mono, now: &Mono) -> String {
     let window = reference.rate as usize / 20;
     let (in_a, in_b) = (contour(a, window), contour(b, window));
     let floor = 1e-3;
-    let mut apart: Vec<f64> = in_a
-        .iter()
-        .zip(&in_b)
-        .filter(|(a, b)| **a > floor || **b > floor)
-        .map(|(a, b)| db(b.max(1e-5) / a.max(1e-5)))
-        .collect();
-    let mean = apart.iter().sum::<f64>() / apart.len().max(1) as f64;
-    apart.iter_mut().for_each(|apart| *apart = apart.abs());
+    let windows = in_a.iter().zip(&in_b).enumerate();
+    let sounding = windows.filter(|(_, (a, b))| **a > floor || **b > floor);
+    let apart = sounding.map(|(at, (a, b))| (at, db(b.max(1e-5) / a.max(1e-5))));
+    let apart: Vec<(usize, f64)> = apart.collect();
+    let mean = apart.iter().map(|(_, apart)| apart).sum::<f64>() / apart.len().max(1) as f64;
+    let furthest = apart.iter().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
+    let furthest_at = furthest.map_or(0.0, |(at, _)| *at as f64 * 0.05);
+    let mut apart: Vec<f64> = apart.iter().map(|(_, apart)| apart.abs()).collect();
     apart.sort_by(f64::total_cmp);
     let at = |part: f64| -> f64 {
         let index = (apart.len().saturating_sub(1) as f64 * part).round() as usize;
         apart.get(index).copied().unwrap_or(0.0)
     };
     let over = apart.iter().filter(|apart| **apart > 3.0).count();
-    format!(
+    let mut said = format!(
         "frames {} against {}\tlag {lag}\tlevel {:+.2} dB\tleft over {residual:.1} dB\t\
-         loudness apart: {mean:+.2} dB mean, {:.2} median, {:.2} at 95%, {:.1} most, \
-         {over} of {} windows past 3 dB",
+         loudness apart: {mean:+.2} dB mean, {:.2} median, {:.2} at 95%, {:.1} most \
+         at {furthest_at:.2} s, {over} of {} windows past 3 dB",
         now.samples.len(),
         reference.samples.len(),
         db(rms(b) / rms(a).max(1e-9)),
@@ -138,5 +143,19 @@ pub fn compare(reference: &Mono, now: &Mono) -> String {
         at(0.95),
         at(1.0),
         apart.len(),
-    )
+    );
+    if profile {
+        let second = reference.rate as usize;
+        let seconds = a.chunks(second).zip(left_over.chunks(second)).enumerate();
+        for (at, (reference, left_over)) in seconds {
+            let (level, left) = (rms(reference), rms(left_over));
+            let line = format!(
+                "\n  {at:4} s\t{:6.1} dBFS\tleft over {:6.1} dB",
+                db(level),
+                db(left / level.max(1e-9))
+            );
+            said.push_str(&line);
+        }
+    }
+    said
 }
