@@ -228,7 +228,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-eval::window`, past the end: The tempo and the sound hold at the song's last step, so a short curve that goes round stops with the song while launches play on. Better: The song's settings still read on the running clock, with what is written over the song's length held at its end.
 - `cadence-eval::sound`, a lane's glide: A lane glides between steps if the curve that moves it glides in any passage. Better: A way of moving for each passage.
 - `cadence-eval::window::Passage`: A passage holds a whole `Parts` and a whole `LiveFlags`, of which the mixer and the racks' flags are read only in the first. Better: A passage made of what it is read for: the song without its mixer, and the lanes heard.
-- `cadence-eval::window`, an audition that cannot be read: An audition of a node that yields no notes, or is not in the song, sounds nothing and says nothing. Better: An audition refused where it is asked for.
 - `cadence-eval::window::waits`: Compares two mixers whole each time it is asked. Better: The edit saying it touches the mixer.
 - `cadence-eval`, `resounded`: That a change left every note as it was is the caller's to know; `Score::played_with` checks only that the racks are the same and every lock is still one the rack takes. Better: The `Edit` saying what it touches, so that only an edit that cannot move a note can ask.
 - `cadence-eval::freeze`: A rhythm written out keeps only whether a step is hit: a hit a stage has pushed late in its step is written on the step, since a written rhythm has no offsets. Better: A written rhythm with a place in its step for each hit, as notes have.
@@ -244,9 +243,7 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-eval::window`, order within a step: The lanes of a step are read in their order, launched or not. The old compile read the launched lanes first. Better: Nothing.
 - `crates/eval/src/clock.rs:18`, `:32`, `:36`, `:136`, `crates/eval/src/notes.rs:233`, `:394`: A period is cast with `as`, so a polymeter past `i64::MAX`, or `u32::MAX` under a variation, plays the wrong notes. Better: The clock counts in the width the model allows, or the model caps a period at what the clock counts.
 - `cadence-eval::walk::{MOST_STRUCK, FASTEST}`: The model accepts a graph that strikes millions of notes in a step (81 nodes of nested stacks) or reads millions of steps for one (nested stretches of sixteen); the walk refuses it as it reads (`Unread::Crowded`, `Unread::TooFast`), so the song is accepted and then does not compile. Better: Limits the model states and refuses an edit past, with the walk reading them from there.
-- `crates/eval/src/played.rs:277`, `crates/eval/src/window.rs:356-359`: A note that swing pushes past a looping song's last step is lost when an item plays it and kept when a launch does. Better: One rule: it lands in the next pass.
 - `crates/eval/src/clock.rs:76-84`: A neutral time-scale drops a note in the last millionth of its step. Better: The edge belongs to the next step.
-- `crates/eval/src/window.rs:360`, `:393`: A launch of a node that is not notes fails the window; an audition of one sounds nothing. Better: One rule, refused where it is asked.
 
 ## `cadence-engine`
 

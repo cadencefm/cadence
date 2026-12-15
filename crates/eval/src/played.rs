@@ -13,7 +13,7 @@ use crate::stream::{swung, Timed};
 use crate::walk::{Unread, Walk, Whose};
 use cadence_id::{ItemId, NodeId, RackId};
 use cadence_model::arrangement::context::VoiceParam;
-use cadence_model::arrangement::laid::Shown;
+use cadence_model::arrangement::laid::{Lay, Shown};
 use cadence_model::arrangement::lane::Lane;
 use cadence_model::arrangement::param::ContextParam;
 use cadence_model::controls::hold;
@@ -22,6 +22,7 @@ use cadence_model::material::transform::Transform;
 use cadence_model::measures;
 use cadence_music::note::{Note, Offset};
 use cadence_music::pitch::Pitch;
+use cadence_music::time::EndRule;
 use cadence_notation::note::MidiNote;
 use cadence_playback::score::{Lock, Sounded};
 use cadence_sound::control::Control;
@@ -285,21 +286,41 @@ impl<'a> Walk<'a> {
         Ok(played.collect())
     }
 
-    /// What an item sounds on its lane at a song step of a stretch it shows over. What
-    /// the feel pushes past the end of a step sounds in the next, where the stretch
-    /// reaches it.
+    /// What the item that shows on a lane at a song step sounds there. What the feel
+    /// pushes past the end of a step sounds in the next, where the same stretch of the
+    /// same item shows: in a song that loops, the step before its first is its last,
+    /// and what is pushed past the end sounds at the start of the next pass.
     pub fn played(
         &mut self,
         lane: &Lane,
-        shown: &Shown<'a>,
+        lay: &Lay<'a>,
         song_step: u32,
     ) -> Result<Vec<Played>, Unread> {
+        let Some(shown) = lay.at(lane.id, song_step.into()) else {
+            return Ok(Vec::new());
+        };
         let Some(now) = Reading::of_item(shown, song_step) else {
             return Ok(Vec::new());
         };
-        let reaches = song_step > shown.from;
-        let before = reaches.then(|| Reading::of_item(shown, song_step - 1));
-        self.heard(lane, now, before.flatten())
+        let before = self.step_before(song_step).and_then(|step| {
+            let there = lay
+                .at(lane.id, step.into())
+                .filter(|there| *there == shown)?;
+            Reading::of_item(there, step)
+        });
+        self.heard(lane, now, before)
+    }
+
+    /// The song step played before another: none before the first of a song that
+    /// ends, and the last before the first of a song that loops.
+    fn step_before(&self, song_step: u32) -> Option<u32> {
+        match song_step.checked_sub(1) {
+            Some(before) => Some(before),
+            None if self.parts.song.end == EndRule::Loop => {
+                u32::try_from(self.parts.steps().checked_sub(1)?).ok()
+            }
+            None => None,
+        }
     }
 
     /// The degree to write at a song step of an item's node for the item to sound
@@ -534,6 +555,27 @@ mod tests {
             ])
             .unwrap();
         assert_eq!(offsets(&cut, 2), [0]);
+    }
+
+    #[test]
+    fn what_the_feel_pushes_past_the_end_of_a_song_that_loops_sounds_as_it_comes_round() {
+        let late = (1, notes(2, &[(1, at(degree(1), 0.8))]));
+        let whole = |end| {
+            let project = band([late.clone()]).edited([song_feel(0.4)]).unwrap();
+            let steps = project.parts().steps() as u32;
+            let edits = [
+                item(1, Play::of(n(1)), 0, steps),
+                Edit::Song(Song::End(end)),
+            ];
+            (project.edited(edits).unwrap(), steps)
+        };
+        let (looping, steps) = whole(EndRule::Loop);
+        assert_eq!(steps % 2, 0, "the last step is one played late");
+        assert_eq!(offsets(&looping, steps - 1), [] as [i32; 0]);
+        assert_eq!(offsets(&looping, 0), [20]);
+        // A song that stops has no pass after its last step.
+        let (stopping, _) = whole(EndRule::Stop);
+        assert_eq!(offsets(&stopping, 0), [] as [i32; 0]);
     }
 
     #[test]
