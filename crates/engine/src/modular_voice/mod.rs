@@ -13,9 +13,9 @@ mod struck;
 pub use struck::Struck;
 
 use cadence_dsp::env::HoldDecayEnv;
-use cadence_dsp::fade::{CHOKE_MS, FAST_RELEASE_MS};
+use cadence_dsp::fade::{Weight, CHOKE_MS, FAST_RELEASE_MS};
 use cadence_dsp::finite::{flush_denormal, sanitize_sample};
-use cadence_dsp::gain::stereo_mid;
+use cadence_dsp::gain::{mix_stereo, stereo_mid};
 use cadence_dsp::osc::fm_depth_from_amount;
 use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
 use cadence_dsp::resonator::ModalResonator;
@@ -189,10 +189,9 @@ pub struct ModularVoice {
     // loop reads the frame before.
     slots: [[f64; 2]; MAX_MODULES_PER_ZONE],
     prev_slots: [[f64; 2]; MAX_MODULES_PER_ZONE],
-    /// How far each slot is passed by, from 0 (running) to 1 (passed by), moved
+    /// How far each slot is passed by, from none (running) to all (passed by), moved
     /// without a click.
-    bypass_mix: [f64; MAX_MODULES_PER_ZONE],
-    bypass_target: [f64; MAX_MODULES_PER_ZONE],
+    bypass: [Weight; MAX_MODULES_PER_ZONE],
 
     locks: Locks,
 }
@@ -300,8 +299,7 @@ impl ModularVoice {
                 .into_boxed_slice(),
             slots: [[0.0; 2]; MAX_MODULES_PER_ZONE],
             prev_slots: [[0.0; 2]; MAX_MODULES_PER_ZONE],
-            bypass_mix: [0.0; MAX_MODULES_PER_ZONE],
-            bypass_target: [0.0; MAX_MODULES_PER_ZONE],
+            bypass: [Weight::new(0.0, GLIDE_MS, sr); MAX_MODULES_PER_ZONE],
             locks: Locks::NONE,
         })
     }
@@ -443,11 +441,11 @@ impl ModularVoice {
         self.locks = Locks::NONE;
 
         let modules = zone.graph().modules();
-        let slots = self.nodes.iter_mut().zip(self.bypass_target.iter_mut());
+        let slots = self.nodes.iter_mut().zip(self.bypass.iter_mut());
         for (op, (node, bypass)) in graph.ops().iter().zip(slots) {
             let Some(module) = modules.get(usize::from(op.module_index)) else {
                 *node = ModuleNode::default();
-                *bypass = 0.0;
+                bypass.set_target(0.0);
                 continue;
             };
             let source = match samples {
@@ -463,7 +461,7 @@ impl ModularVoice {
                 sampler.move_root(root_moved);
             }
             let passed_by = module.bypassed && module.kind.tag().is_bypassable();
-            *bypass = if passed_by { 1.0 } else { 0.0 };
+            bypass.set_target(if passed_by { 1.0 } else { 0.0 });
         }
         for (cable, target) in graph.cables().iter().zip(self.cable_target.iter_mut()) {
             *target = sanitize_sample(cable.amount);
@@ -599,7 +597,9 @@ impl ModularVoice {
             self.zone_pan = self.target_zone_pan;
             self.rack_tune = self.target_rack_tune;
             self.cable_current[..cable_count].copy_from_slice(&self.cable_target[..cable_count]);
-            self.bypass_mix[..op_count].copy_from_slice(&self.bypass_target[..op_count]);
+            for bypass in self.bypass.iter_mut().take(op_count) {
+                bypass.settle();
+            }
         }
 
         if !taking_over {
@@ -676,10 +676,7 @@ impl ModularVoice {
             let Some(slot) = graph.slot_for_module(m.id) else {
                 continue;
             };
-            let running = self
-                .nodes
-                .get_mut(slot)
-                .zip(self.bypass_target.get_mut(slot));
+            let running = self.nodes.get_mut(slot).zip(self.bypass.get_mut(slot));
             let Some((node, bypass)) = running.filter(|(node, _)| node.tag() == m.kind.tag())
             else {
                 continue;
@@ -691,7 +688,7 @@ impl ModularVoice {
                 })
             });
             let passed_by = m.bypassed && m.kind.tag().is_bypassable();
-            *bypass = if passed_by { 1.0 } else { 0.0 };
+            bypass.set_target(if passed_by { 1.0 } else { 0.0 });
         }
         for c in zone.graph().cables() {
             if locks.holds(Held::Amount(c.id)) {
@@ -798,13 +795,8 @@ impl ModularVoice {
             smooth_step(current, target, s32);
         }
 
-        let passed_by = self.bypass_mix.iter_mut().zip(&self.bypass_target);
-        for (cur, &target) in passed_by.take(op_count) {
-            if (*cur - target).abs() > 1e-5 {
-                smooth_step(cur, target, s64);
-            } else {
-                *cur = target;
-            }
+        for bypass in self.bypass.iter_mut().take(op_count) {
+            bypass.step();
         }
 
         for node in self.running_mut() {
@@ -903,24 +895,13 @@ impl ModularVoice {
                 cable_peaks,
             );
             let wet = self.nodes[s].process(&inputs, &mut pctx);
-            let b = self.bypass_mix[s];
-            let out = if b <= 0.0 {
-                wet
+            // A module passed by gives what comes into it, or nothing if it makes sound.
+            let dry = if op.kind.is_audio_processor() {
+                inputs.in_audio
             } else {
-                let dry = if op.kind.is_audio_processor() {
-                    inputs.in_audio
-                } else {
-                    [0.0, 0.0]
-                };
-                if b >= 1.0 {
-                    dry
-                } else {
-                    [
-                        wet[0] + (dry[0] - wet[0]) * b,
-                        wet[1] + (dry[1] - wet[1]) * b,
-                    ]
-                }
+                [0.0, 0.0]
             };
+            let out = mix_stereo(wet, dry, self.bypass[s].current());
             let flushed = [flush_denormal(out[0]), flush_denormal(out[1])];
             self.slots[s] = flushed;
             if WATCHED {
@@ -1006,7 +987,11 @@ impl ModularVoice {
         }
         vcas.iter().all(|&s| {
             let idx = usize::from(s);
-            if self.bypass_target[idx] >= 0.5 {
+            if self
+                .bypass
+                .get(idx)
+                .is_some_and(|bypass| bypass.target() > 0.0)
+            {
                 return false;
             }
             match self.nodes.get(idx) {
@@ -1019,7 +1004,8 @@ impl ModularVoice {
     /// Whether a slot is passed by and has finished fading out.
     #[inline]
     fn passed_by(&self, slot: usize) -> bool {
-        self.bypass_target[slot] >= 0.5 && self.bypass_mix[slot] >= 0.999
+        let bypass = self.bypass.get(slot);
+        bypass.is_some_and(|bypass| bypass.is_settled() && bypass.current() >= 1.0)
     }
 
     /// Ends the voice once what decides its length is over and nothing that rings

@@ -28,7 +28,7 @@ pub(crate) const DRAIN_MARGIN_FRAMES: u32 = 4;
 /// A share of something, from `0.0` to `1.0`, that glides to where it is set and is
 /// there once what is left of the way is silence.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Weight(Smoother);
+pub struct Weight(Smoother);
 
 impl Weight {
     /// Resting at `at`, and gliding with a time constant of `time_ms`.
@@ -46,6 +46,12 @@ impl Weight {
     #[inline]
     pub fn current(&self) -> f64 {
         self.0.current()
+    }
+
+    /// Where it is going.
+    #[inline]
+    pub fn target(&self) -> f64 {
+        self.0.target()
     }
 
     /// Whether it is where it is going.
