@@ -120,7 +120,11 @@ pub trait Param: ChoiceEnum {
 
 /// An order of values that someone else keeps, such as a catalog.
 pub trait Sequence: fmt::Debug {
-    /// The entry `by` places after `from`, stopping at either end.
+    /// Its first and last entry: where a step down and a step up stop.
+    fn ends(&self) -> Span;
+
+    /// The entry `by` places after `from`, stopping at the first or last entry. `by` is
+    /// any count from `-i32::MAX` to `i32::MAX`.
     fn step(&self, from: f32, by: i32) -> f32;
 }
 

@@ -8,8 +8,8 @@
 //!
 //! 1. It rests at a value it holds ([`Broken::Rest`]).
 //! 2. The ends of its range are the ends of its dial ([`Broken::Ends`]).
-//! 3. A nudge from a value it holds, or from no number, lands on a value it holds
-//!    ([`Broken::NudgedOut`]).
+//! 3. A nudge from a value it holds lands on a value it holds ([`Broken::NudgedOut`]).
+//!    A nudge from no number is one from the rest ([`Spec::nudge`]), which is tried.
 //! 4. A nudge from a value it holds never goes against the way it is given, so one
 //!    given toward an end of the range the value is at leaves it there
 //!    ([`Broken::NudgedBack`]).
@@ -23,8 +23,8 @@
 //!    to rest at an end of the range ([`Broken::Unseen`]).
 //!
 //! The end a nudge goes no further than is an end of the range, or for a step along
-//! an order kept elsewhere ([`Step::Along`]), the order's first or last entry, where
-//! [`Sequence::step`](super::Sequence::step) stops.
+//! an order kept elsewhere ([`Step::Along`]), the order's first or last entry, as
+//! [`Sequence::ends`](super::Sequence::ends) gives them.
 
 use super::{Direction, Param, Refusal, Span, Spec, Step, Stride};
 
@@ -174,23 +174,18 @@ fn held<'a>(spec: &'a Spec<'_>) -> impl Iterator<Item = f32> + 'a {
 
 /// Whether a value is at the end a nudge in this direction goes no further than, or
 /// past it. That end is the end of the range, or for a step along an order kept
-/// elsewhere, the order's own first or last entry, where [`Sequence::step`] stops: a
-/// step of the whole order from the other end of the range comes to it.
-///
-/// [`Sequence::step`]: super::Sequence::step
+/// elsewhere, the order's own first or last entry, where the order says it ends.
 fn at_end(spec: &Spec<'_>, value: f32, direction: Direction) -> bool {
-    let Span { low, high } = spec.span();
-    let (end, across) = match direction {
-        Direction::Down => (low, (high, -i32::MAX)),
-        Direction::Up => (high, (low, i32::MAX)),
-    };
-    let end = match spec.step {
-        Step::Along { order, .. } => spec.span.clamp(order.step(across.0, across.1)),
-        _ => end,
+    let Span { low, high } = match spec.step {
+        Step::Along { order, .. } => {
+            let Span { low, high } = order.ends();
+            Span::new(spec.span.clamp(low), spec.span.clamp(high))
+        }
+        _ => spec.span(),
     };
     match direction {
-        Direction::Down => value <= end,
-        Direction::Up => value >= end,
+        Direction::Down => value <= low,
+        Direction::Up => value >= high,
     }
 }
 
@@ -209,10 +204,8 @@ fn spans_the_dial(spec: &Spec<'_>) -> Result<(), Broken> {
     }
 }
 
-/// From every value held, and from a value that is no number, which is nudged from
-/// the rest.
 fn lands_on_held_values(spec: &Spec<'_>) -> Result<(), Broken> {
-    for from in held(spec).chain([f32::NAN]) {
+    for from in held(spec) {
         for (direction, stride) in NUDGES {
             let to = spec.nudge(from, direction, stride);
             spec.check(to)
@@ -451,6 +444,10 @@ mod tests {
     struct Halfway;
 
     impl Sequence for Halfway {
+        fn ends(&self) -> Span {
+            Span::new(0.0, 8.0)
+        }
+
         fn step(&self, from: f32, by: i32) -> f32 {
             from + 0.5 * by as f32
         }
@@ -461,6 +458,10 @@ mod tests {
     struct Bouncing;
 
     impl Sequence for Bouncing {
+        fn ends(&self) -> Span {
+            Span::new(0.0, 8.0)
+        }
+
         fn step(&self, from: f32, by: i32) -> f32 {
             let by = by as f32;
             let outward = (from == 0.0 && by < 0.0) || (from == 8.0 && by > 0.0);
@@ -478,6 +479,10 @@ mod tests {
     struct Wayward;
 
     impl Sequence for Wayward {
+        fn ends(&self) -> Span {
+            Span::new(0.0, 8.0)
+        }
+
         fn step(&self, from: f32, by: i32) -> f32 {
             let by = by as f32;
             let to = if from == 0.0 || from == 8.0 {
@@ -496,6 +501,10 @@ mod tests {
     struct Inner;
 
     impl Sequence for Inner {
+        fn ends(&self) -> Span {
+            Span::new(2.0, 6.0)
+        }
+
         fn step(&self, from: f32, by: i32) -> f32 {
             let by = by as f32;
             if by == 0.0 || (by > 0.0 && from >= 6.0) || (by < 0.0 && from <= 2.0) {
@@ -515,12 +524,98 @@ mod tests {
     struct Sticking;
 
     impl Sequence for Sticking {
+        fn ends(&self) -> Span {
+            Span::new(0.0, 8.0)
+        }
+
         fn step(&self, from: f32, by: i32) -> f32 {
             if from == 4.0 && by == 1 {
                 from
             } else {
                 (from + by as f32).clamp(0.0, 8.0)
             }
+        }
+    }
+
+    /// Entries nought to eight, though a step up goes no further than six.
+    #[derive(Debug)]
+    struct Stopping;
+
+    impl Sequence for Stopping {
+        fn ends(&self) -> Span {
+            Span::new(0.0, 8.0)
+        }
+
+        fn step(&self, from: f32, by: i32) -> f32 {
+            let to = from + by as f32;
+            if by > 0 {
+                to.min(6.0).max(from)
+            } else {
+                to.max(0.0)
+            }
+        }
+    }
+
+    /// Entries nought to eight, a fine step at a time; a coarse step of two places goes
+    /// one place the other way, where there is a place there.
+    #[derive(Debug)]
+    struct BackwardCoarse;
+
+    impl Sequence for BackwardCoarse {
+        fn ends(&self) -> Span {
+            Span::new(0.0, 8.0)
+        }
+
+        fn step(&self, from: f32, by: i32) -> f32 {
+            let by = by as f32;
+            if by.abs() != 2.0 {
+                return (from + by).clamp(0.0, 8.0);
+            }
+            let back = from - by / 2.0;
+            if (0.0..=8.0).contains(&back) {
+                back
+            } else {
+                from + by / 2.0
+            }
+        }
+    }
+
+    /// Entries nought to eight, a fine step at a time; a coarse step stays.
+    #[derive(Debug)]
+    struct StillCoarse;
+
+    impl Sequence for StillCoarse {
+        fn ends(&self) -> Span {
+            Span::new(0.0, 8.0)
+        }
+
+        fn step(&self, from: f32, by: i32) -> f32 {
+            if by.abs() == 2 {
+                from
+            } else {
+                (from + by as f32).clamp(0.0, 8.0)
+            }
+        }
+    }
+
+    /// Entries nought to eight, a fine step at a time; a coarse step goes a place and a
+    /// half.
+    #[derive(Debug)]
+    struct HalfCoarse;
+
+    impl Sequence for HalfCoarse {
+        fn ends(&self) -> Span {
+            Span::new(0.0, 8.0)
+        }
+
+        fn step(&self, from: f32, by: i32) -> f32 {
+            let by = by as f32;
+            let to = if by.abs() == 2.0 {
+                from + by * 0.75
+            } else {
+                from + by
+            };
+            to.clamp(0.0, 8.0)
         }
     }
 
@@ -548,6 +643,16 @@ mod tests {
         assert_eq!(inner.nudge(6.0, Direction::Up, Stride::Fine), 6.0);
         assert_eq!(inner.nudge(1.0, Direction::Down, Stride::Fine), 1.0);
         assert_eq!(inner.nudge(1.0, Direction::Up, Stride::Fine), 2.0);
+        // An order that says it ends at eight and stops at six sticks inside itself.
+        let stopping = Spec::whole(0.0, 8.0, &Plain::COUNT, along(&Stopping));
+        breaks_only(
+            &stopping,
+            Broken::Stuck {
+                from: 6.0,
+                direction: Direction::Up,
+                stride: Stride::Fine,
+            },
+        );
     }
 
     #[test]
@@ -598,6 +703,16 @@ mod tests {
                 refusal,
             },
         );
+        // Coarse nudges are held to it as fine ones are.
+        let half_coarse = Spec::whole(0.0, 8.0, &Plain::COUNT, along(&HalfCoarse));
+        breaks_only(
+            &half_coarse,
+            Broken::NudgedOut {
+                from: 0.0,
+                to: 1.5,
+                refusal,
+            },
+        );
     }
 
     #[test]
@@ -620,6 +735,16 @@ mod tests {
                 direction: Direction::Down,
                 stride: Stride::Fine,
                 to: 2.0,
+            },
+        );
+        let backward = Spec::whole(0.0, 8.0, &Plain::COUNT, along(&BackwardCoarse));
+        breaks_only(
+            &backward,
+            Broken::NudgedBack {
+                from: 0.0,
+                direction: Direction::Down,
+                stride: Stride::Coarse,
+                to: 1.0,
             },
         );
     }
@@ -659,6 +784,16 @@ mod tests {
                 from: 4.0,
                 direction: Direction::Up,
                 stride: Stride::Fine,
+            },
+        );
+        // Coarse nudges are held to it as fine ones are.
+        let still = Spec::whole(0.0, 8.0, &Plain::COUNT, along(&StillCoarse));
+        breaks_only(
+            &still,
+            Broken::Stuck {
+                from: 0.0,
+                direction: Direction::Up,
+                stride: Stride::Coarse,
             },
         );
     }
@@ -784,6 +919,67 @@ mod tests {
                 text: "0.0000".to_owned(),
                 read: Ok(0.0),
             })
+        );
+        // Likewise the first number above the bottom.
+        const LIFTED: Faulty = Faulty {
+            full: Some(|value| {
+                if value > 0.0 && value < 1e-6 {
+                    5.0
+                } else {
+                    value
+                }
+            }),
+            ..Faulty::plain(FOUR)
+        };
+        let lifted = Spec::linear(0.0, 8.0, &LIFTED, Step::add(0.01, 0.1));
+        breaks_only(
+            &lifted,
+            Broken::ReadBack {
+                value: 0.0_f32.next_up(),
+                text: "5.0000".to_owned(),
+                read: Ok(5.0),
+            },
+        );
+        // And a tenth of a place inside each end, between the next number and the
+        // first place along the dial.
+        const EDGED: Faulty = Faulty {
+            full: Some(|value| {
+                if (0.001..0.003).contains(&value) || (7.997..7.999).contains(&value) {
+                    5.0
+                } else {
+                    value
+                }
+            }),
+            ..Faulty::plain(FOUR)
+        };
+        let edged = Spec::linear(0.0, 8.0, &EDGED, Step::add(0.01, 0.1));
+        breaks_only(
+            &edged,
+            Broken::ReadBack {
+                value: edged.denormalize(EDGE),
+                text: "5.0000".to_owned(),
+                read: Ok(5.0),
+            },
+        );
+        // The rest is tried, wherever it lies between the places along the dial.
+        const RESTLESS: Faulty = Faulty {
+            full: Some(|value| {
+                if (3.305..3.315).contains(&value) {
+                    5.0
+                } else {
+                    value
+                }
+            }),
+            ..Faulty::plain(FOUR)
+        };
+        let restless = Spec::linear(0.0, 8.0, &RESTLESS, Step::add(0.01, 0.1)).resting_at(3.31);
+        breaks_only(
+            &restless,
+            Broken::ReadBack {
+                value: 3.31,
+                text: "5.0000".to_owned(),
+                read: Ok(5.0),
+            },
         );
     }
 

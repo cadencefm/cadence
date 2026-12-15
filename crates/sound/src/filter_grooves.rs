@@ -491,6 +491,16 @@ impl Unit for GrooveBank {
 }
 
 impl Sequence for GrooveBank {
+    /// The first and last groove the bank holds, or the first and last slot of an empty
+    /// bank, which steps through the slots themselves.
+    fn ends(&self) -> Span {
+        let ends = self.grooves.first().zip(self.grooves.last());
+        let (first, last) = ends.map_or((GrooveSlot::FIRST, GrooveSlot::LAST), |(first, last)| {
+            (first.slot, last.slot)
+        });
+        Span::new(first.value(), last.value())
+    }
+
     fn step(&self, from: f32, by: i32) -> f32 {
         self.stepped(GrooveSlot::nearest(from), by).value()
     }
@@ -645,6 +655,7 @@ mod tests {
         assert_eq!(nudged(25.0, Direction::Down), 20.0);
         assert_eq!(gapped.step(25.0, 3), 25.0);
         assert_eq!(gapped.step(25.0, -3), 10.0);
+        assert_eq!(gapped.ends(), Span::new(10.0, 20.0));
 
         let spec = bank.pattern_spec();
         assert_eq!(spec.nudge(10.0, Direction::Up, Stride::Fine), 11.0);
@@ -653,6 +664,8 @@ mod tests {
         let empty = GrooveBank::empty();
         assert_eq!(empty.step(5.0, 1), 6.0);
         assert_eq!(empty.step(127.0, 1), 127.0);
+        let slots = (GrooveSlot::FIRST.value(), GrooveSlot::LAST.value());
+        assert_eq!(empty.ends(), Span::new(slots.0, slots.1));
     }
 
     #[test]

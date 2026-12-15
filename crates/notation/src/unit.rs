@@ -1378,10 +1378,14 @@ impl Unit for Listed {
 }
 
 impl Sequence for Listed {
+    fn ends(&self) -> Span {
+        Span::new(self.values[0], self.values[self.values.len() - 1])
+    }
+
     fn step(&self, from: f32, by: i32) -> f32 {
         let last = self.values.len() as i32 - 1;
         let at = entry_index(self.values, from) as i32;
-        self.values[(at + by).clamp(0, last) as usize]
+        self.values[at.saturating_add(by).clamp(0, last) as usize]
     }
 }
 
@@ -1760,6 +1764,18 @@ mod tests {
     }
 
     /// A delay's time: from a thirty-second note to two wholes, on a grid of sixty-fourths.
+    #[test]
+    fn a_list_ends_at_its_first_and_last_entry_however_far_it_is_stepped() {
+        use crate::spec::Sequence;
+        assert_eq!(DIVISIONS.ends(), Span::new(0.25, 2.0));
+        for from in [0.25, 1.0, 2.0] {
+            assert_eq!(DIVISIONS.step(from, i32::MAX), 2.0, "{from}");
+            assert_eq!(DIVISIONS.step(from, -i32::MAX), 0.25, "{from}");
+        }
+        assert_eq!(DIVISIONS.step(0.5, 1), 1.0);
+        assert_eq!(DIVISIONS.step(0.5, -1), 0.25);
+    }
+
     #[test]
     fn a_length_is_written_as_a_note_a_dotted_note_a_triplet_or_a_part_of_a_whole() {
         for (steps, text) in [
