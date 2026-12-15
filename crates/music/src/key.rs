@@ -16,6 +16,12 @@ impl Key {
         Self { root, scale }
     }
 
+    /// Its name as it is written: its root, spelt as the key spells, then its scale.
+    pub fn name(&self) -> String {
+        let root = self.root.class().name(self.spelling());
+        format!("{root} {}", self.scale.label())
+    }
+
     /// The number of the MIDI note a degree sounds, which may be off either end.
     fn number(&self, degree: Degree) -> i32 {
         i32::from(self.root.get())
@@ -152,6 +158,13 @@ mod tests {
 
     fn key(root: i32, scale: Scale) -> Key {
         Key::new(note(root), scale)
+    }
+
+    #[test]
+    fn a_key_is_named_by_its_root_as_it_spells_it_and_then_its_scale() {
+        assert_eq!(key(60, Scale::MAJOR).name(), "C Major");
+        assert_eq!(key(63, Scale::MINOR).name(), "E\u{266d} Minor");
+        assert_eq!(key(66, Scale::MAJOR).name(), "F\u{266f} Major");
     }
 
     fn degree(number: i16, accidental: i8) -> Degree {
