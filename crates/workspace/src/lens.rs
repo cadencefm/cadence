@@ -78,22 +78,37 @@ impl LensKind {
         Self::Effect,
     ];
 
-    /// The one name the lens goes by wherever it is named.
+    /// The one name the lens goes by wherever the user reads it.
     pub const fn label(self) -> &'static str {
+        self.names().1
+    }
+
+    /// Its name in the control protocol, which does not change when its label does.
+    pub const fn name(self) -> &'static str {
+        self.names().0
+    }
+
+    /// The kind of lens with this name in the control protocol.
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    /// Its name and its label.
+    const fn names(self) -> (&'static str, &'static str) {
         match self {
-            Self::Score => "Score",
-            Self::Bank => "Bank",
-            Self::Material => "Material",
-            Self::Orbit => "Orbit",
-            Self::Sample => "Sample",
-            Self::Mixer => "Mixer",
-            Self::Output => "Output",
-            Self::Take => "Take",
-            Self::Graph => "Graph",
-            Self::Midi => "MIDI",
-            Self::Macros => "Macros",
-            Self::Rack => "Rack",
-            Self::Effect => "Effect",
+            Self::Score => ("score", "Score"),
+            Self::Bank => ("bank", "Bank"),
+            Self::Material => ("material", "Material"),
+            Self::Orbit => ("orbit", "Orbit"),
+            Self::Sample => ("sample", "Sample"),
+            Self::Mixer => ("mixer", "Mixer"),
+            Self::Output => ("output", "Output"),
+            Self::Take => ("take", "Take"),
+            Self::Graph => ("graph", "Graph"),
+            Self::Midi => ("midi", "MIDI"),
+            Self::Macros => ("macros", "Macros"),
+            Self::Rack => ("rack", "Rack"),
+            Self::Effect => ("effect", "Effect"),
         }
     }
 }
@@ -165,5 +180,25 @@ pub(crate) fn open(kind: LensKind) -> Box<dyn Tile> {
         LensKind::Macros => todo!("the Macros lens"),
         LensKind::Rack => todo!("the Rack lens"),
         LensKind::Effect => todo!("the Effect lens"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_kind_of_lens_has_a_name_of_its_own_and_is_found_by_it() {
+        let names: HashSet<_> = LensKind::ALL.iter().map(|kind| kind.name()).collect();
+        assert_eq!(names.len(), LensKind::ALL.len());
+        for kind in LensKind::ALL {
+            assert_eq!(LensKind::named(kind.name()), Some(kind));
+            assert_eq!(LensKind::named(kind.label()), None, "{kind:?}");
+        }
+        assert_eq!(
+            (LensKind::Midi.name(), LensKind::Midi.label()),
+            ("midi", "MIDI")
+        );
     }
 }

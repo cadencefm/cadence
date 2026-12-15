@@ -10,6 +10,9 @@ use cadence_view::layout::Node;
 
 /// Something shown over the tiles until it is done with.
 pub trait Overlay: Responder {
+    /// Its name in the control protocol.
+    const NAME: &'static str;
+
     fn view(&self) -> Node;
 }
 
@@ -18,6 +21,7 @@ pub trait Overlay: Responder {
 pub(crate) trait Open {
     fn respond(&mut self, event: &Event<'_>, session: &mut Session, ui: &mut Ui<'_>) -> Response;
     fn view(&self) -> Node;
+    fn name(&self) -> &'static str;
 }
 
 impl<O> Open for O
@@ -31,5 +35,9 @@ where
 
     fn view(&self) -> Node {
         Overlay::view(self)
+    }
+
+    fn name(&self) -> &'static str {
+        O::NAME
     }
 }

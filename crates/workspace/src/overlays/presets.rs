@@ -50,6 +50,8 @@ impl PresetBrowser {
 }
 
 impl Overlay for PresetBrowser {
+    const NAME: &'static str = "presets";
+
     fn view(&self) -> Node {
         let lines = vec![label(format!("Preset {}", self.cursor))];
         column(Space::Xs, lines).padded(Space::Md).hug()

@@ -196,6 +196,11 @@ impl Workspace {
         self.panes.iter().map(|pane| (pane.id, pane.kind))
     }
 
+    /// The name of each open overlay, innermost last.
+    pub fn overlays(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.overlays.iter().map(|open| open.name())
+    }
+
     /// Whether a responder is at the head of the chain.
     pub fn held(&self) -> bool {
         self.holding.is_some() || !self.overlays.is_empty()
