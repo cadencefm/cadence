@@ -8,7 +8,7 @@
 //! painter reads only the theme and the table of lengths, and says what it shows can
 //! be pointed at where it shows it, so that what is seen is what is pointed at.
 
-use crate::display::{Border, Color, DisplayList, Layer, Quad, Shape};
+use crate::display::{Border, Color, Corners, DisplayList, Layer, Quad, Shape};
 use crate::layout::{Placed, TileParts};
 use crate::leaf::shown;
 use crate::metrics::{Length, Metrics, Radius, Stroke};
@@ -189,7 +189,7 @@ pub(crate) fn paint(
             }
         };
         let frame = Quad {
-            radius: metrics.length(Radius::Panel),
+            corners: Corners::all(metrics.length(Radius::Panel)),
             border: Some(border),
             ..Quad::solid(rect, Color::CLEAR)
         };
@@ -216,11 +216,11 @@ fn surface(item: &Placed<'_>, pen: &mut Pen<'_>) {
                 ..rect
             };
             pen.draw(Quad {
-                radius,
+                corners: Corners::all(radius),
                 ..Quad::solid(rect, surface.header)
             });
             pen.draw(Quad {
-                radius,
+                corners: Corners::all(radius),
                 ..Quad::solid(body, surface.canvas)
             });
         }
@@ -233,7 +233,7 @@ fn surface(item: &Placed<'_>, pen: &mut Pen<'_>) {
                 width: pen.length(Stroke::Hairline),
             };
             pen.draw(Quad {
-                radius: pen.length(Radius::Card),
+                corners: Corners::all(pen.length(Radius::Card)),
                 border: Some(border),
                 ..Quad::solid(rect, surface.glass)
             });
@@ -244,7 +244,7 @@ fn surface(item: &Placed<'_>, pen: &mut Pen<'_>) {
 #[cfg(test)]
 mod tests {
     use crate::compose;
-    use crate::display::{Layer, Quad};
+    use crate::display::{Fill, Layer, Quad};
     use crate::testing::{frame, quads, SCREEN};
     use crate::theme::Theme;
     use cadence_model::address::Address;
@@ -319,12 +319,12 @@ mod tests {
                 }
         });
         assert_eq!(
-            header.map(|(quad, _)| quad.top),
-            Some(Theme::DARK.surface.header)
+            header.map(|(quad, _)| quad.fill),
+            Some(Fill::Solid(Theme::DARK.surface.header))
         );
         assert_eq!(
-            body.map(|(quad, _)| quad.top),
-            Some(Theme::DARK.surface.canvas)
+            body.map(|(quad, _)| quad.fill),
+            Some(Fill::Solid(Theme::DARK.surface.canvas))
         );
     }
 

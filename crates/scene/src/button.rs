@@ -1,6 +1,6 @@
 //! A pill pressed to act at once, lit while what it does is happening.
 
-use crate::display::{Border, Quad};
+use crate::display::{Border, Corners, Quad};
 use crate::label::{set, Set};
 use crate::leaf::Shown;
 use crate::metrics::{Metrics, Stroke};
@@ -43,7 +43,7 @@ impl Shown for Button {
             (theme.surface.control, theme.ink.primary, Some(border))
         };
         pen.draw(Quad {
-            radius: pill.h / 2.0,
+            corners: Corners::all(pill.h / 2.0),
             border,
             ..Quad::solid(pill, fill)
         });
@@ -57,7 +57,7 @@ impl Shown for Button {
 #[cfg(test)]
 mod tests {
     use crate::compose;
-    use crate::display::Layer;
+    use crate::display::{Fill, Layer};
     use crate::testing::{frame, quads, SCREEN};
     use crate::theme::Theme;
     use cadence_view::hit::{ChromeHit, Target};
@@ -82,7 +82,8 @@ mod tests {
             let root = place(Align::Centre, Align::Centre, button(play(on)));
             let scene = compose(&frame(root, 1.0), SCREEN);
             let pill = quads(&scene, Layer::Base)[1].0;
-            assert_eq!((pill.radius * 2.0, pill.top), (pill.rect.h, fill));
+            let pill_round = pill.corners.top_left * 2.0;
+            assert_eq!((pill_round, pill.fill), (pill.rect.h, Fill::Solid(fill)));
             let target = scene
                 .hits
                 .at(Point { x: 400.0, y: 300.0 })

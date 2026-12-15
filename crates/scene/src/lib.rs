@@ -22,9 +22,9 @@ pub mod theme;
 use cadence_view::frame::{Frame, Scrolled};
 use cadence_view::hit::{HitMap, Rect};
 pub use display::DisplayList;
-use display::{Layer, Quad};
+use display::{Bloom, Layer, Quad};
 use layout::arrange;
-use metrics::Metrics;
+use metrics::{Length, Metrics};
 use paint::{Hits, Studio};
 use text::Family;
 use theme::Theme;
@@ -75,7 +75,10 @@ pub fn compose(frame: &Frame, viewport: Viewport) -> Scene {
         focused: frame.focused,
     };
     let screen = viewport.rect();
-    let mut display = DisplayList::new(viewport, family);
+    let bloom = Bloom {
+        reach: metrics.length(Length::Bloom),
+    };
+    let mut display = DisplayList::new(viewport, family, bloom);
     let mut hits = Hits::default();
     display.draw(Quad::solid(screen, theme.surface.recessed));
     let laid = arrange(&frame.root, screen, Layer::Base, &metrics);

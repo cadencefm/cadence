@@ -87,24 +87,31 @@ pub(crate) trait Instance: Pod {
 pub(crate) struct QuadInstance {
     /// Left, top, width and height.
     pub(crate) rect: [f32; 4],
-    pub(crate) top: Light,
-    pub(crate) bottom: Light,
+    /// The fill's light at the edge it runs from, and at the edge it runs to.
+    pub(crate) start: Light,
+    pub(crate) finish: Light,
     pub(crate) border: Light,
-    /// The corners' radius, the border's width, the hatch's spacing (nothing where
-    /// it is not hatched) and the glow.
+    /// Each corner's radius, from the top left round to the bottom left.
+    pub(crate) corners: [f32; 4],
+    /// The border's width, the spacing of the hatch's lines and their width
+    /// (nothing where it is not hatched), and the glow.
     pub(crate) form: [f32; 4],
+    /// The way the fill runs, as a step of one: down or across.
+    pub(crate) run: [f32; 2],
 }
 
 impl Instance for QuadInstance {
     const KIND: Kind = Kind::Quad;
 }
 
-const QUAD_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+const QUAD_ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
     0 => Float32x4,
     1 => Float32x4,
     2 => Float32x4,
     3 => Float32x4,
     4 => Float32x4,
+    5 => Float32x4,
+    6 => Float32x2,
 ];
 
 /// Which part of a stroke an instance draws.

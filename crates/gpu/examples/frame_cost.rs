@@ -4,11 +4,12 @@
 //! `cargo run -p cadence-gpu --release --example frame_cost`
 
 use cadence_gpu::{Renderer, Scale};
-use cadence_scene::display::{Border, Color, DisplayList, Layer, Quad, Stroke, Text};
+use cadence_scene::display::{
+    Bloom, Border, Color, Corners, DisplayList, Fill, Hatch, Layer, Point, Quad, Rect, Stroke, Text,
+};
+use cadence_scene::metrics::{Length, Metrics};
 use cadence_scene::text::{Face, Family};
 use cadence_scene::Viewport;
-use cadence_view::hit::Rect;
-use cadence_view::input::Point;
 use std::error::Error;
 use std::time::{Duration, Instant};
 
@@ -23,8 +24,15 @@ const POINTS: usize = 256;
 const LINE: usize = 50;
 const FRAMES: u32 = 30;
 
+/// The bloom the scene's table gives at an interface scale of one.
+fn bloom() -> Bloom {
+    Bloom {
+        reach: Metrics::new(1.0, Family::IntelOne).length(Length::Bloom),
+    }
+}
+
 fn busy() -> DisplayList {
-    let mut display = DisplayList::new(VIEWPORT, Family::IntelOne);
+    let mut display = DisplayList::new(VIEWPORT, Family::IntelOne, bloom());
     display.draw(Quad::solid(
         Rect {
             x: 0.0,
@@ -44,14 +52,19 @@ fn busy() -> DisplayList {
                 w: 12.0,
                 h: 15.0,
             },
-            top: Color::rgb(40, 44, 56),
-            bottom: Color::rgb(30, 33, 41),
-            radius: 3.0,
+            fill: Fill::Down {
+                top: Color::rgb(40, 44, 56),
+                bottom: Color::rgb(30, 33, 41),
+            },
+            corners: Corners::all(3.0),
             border: (at % 3 == 0).then_some(Border {
                 color: Color::rgb(96, 200, 255),
                 width: 1.0,
             }),
-            hatch: (at % 7 == 0).then_some(4.0),
+            hatch: (at % 7 == 0).then_some(Hatch {
+                spacing: 4.0,
+                width: 1.0,
+            }),
             glow: if at % 11 == 0 { 0.6 } else { 0.0 },
         });
     }
@@ -112,7 +125,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let scale = Scale::new(2.0).ok_or("a scale")?;
     let mut renderer = Renderer::offscreen(scale)?;
     let display = busy();
-    let empty = DisplayList::new(VIEWPORT, Family::IntelOne);
+    let empty = DisplayList::new(VIEWPORT, Family::IntelOne, bloom());
     let full = time(&mut renderer, &display)?;
     let cost = renderer.cost();
     let nothing = time(&mut renderer, &empty)?;

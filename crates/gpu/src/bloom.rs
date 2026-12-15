@@ -2,28 +2,29 @@
 //! their layer.
 //!
 //! A layer that glows is drawn once more, each shape giving its light times its
-//! glow and hiding what it covers, into a target whose texel spans [`TEXEL_POINTS`].
-//! That light is spread by a Gaussian, across and then down, and added over the
-//! layer once its shapes are painted. The spread is the same in points at every
-//! scale, so a frame looks the same at one pixel to the point and at two.
+//! glow and hiding what it covers, into a target whose texel is a share of the
+//! spread, [`DEVIATION_TEXELS`] to a deviation. That light is spread by a Gaussian,
+//! across and then down, and added over the layer once its shapes are painted. The
+//! spread is the display list's, in points, so a frame looks the same at one pixel
+//! to the point and at two.
 
 use crate::shader::{self, Figure, SCREEN, SCREEN_CORNERS};
 use crate::{Cost, Size, LIGHT};
 use bytemuck::{Pod, Zeroable};
 
-/// How many points one texel of the bloom spans. Light spread over several points
-/// needs no finer grid, and on a screen of two pixels to the point the bloom is
-/// drawn at a quarter of the frame's texels.
-pub(crate) const TEXEL_POINTS: f32 = 1.0;
-/// How far a glowing shape's light spreads: the standard deviation of the Gaussian
-/// it is spread by, in points.
-const SPREAD_POINTS: f32 = 2.3;
+/// How many texels of the bloom one deviation of its spread spans, where a pixel is
+/// no larger: enough that the Gaussian is read smoothly from texel to texel, and no
+/// more, so the light is drawn and spread on as coarse a grid as it can be.
+const DEVIATION_TEXELS: f32 = 2.3;
 /// Where the Gaussian is cut off, in standard deviations. Under three tenths of a
 /// percent of the light lies further, and what is kept is weighed to add up to all.
 const REACH_DEVIATIONS: f32 = 3.0;
 /// The most taps a pass of the spread reads: the centre, then pairs of texels either
-/// side, each pair read at once between its two.
+/// side, each pair read at once between its two. Enough for the widest spread, at
+/// [`DEVIATION_TEXELS`], out to [`REACH_DEVIATIONS`].
 const TAPS: usize = 8;
+/// The most texels either side of the centre [`TAPS`] read.
+const TAPPED: u32 = 2 * (TAPS as u32 - 1);
 
 /// A spread along one axis, as its shader reads it.
 #[repr(C)]
@@ -46,33 +47,36 @@ struct Reach {
     unused: [f32; 2],
 }
 
-/// The Gaussian's taps, each a distance from the centre in texels and a weight, the
-/// centre first, and how many there are.
-fn gaussian() -> ([[f32; 4]; TAPS], u32) {
-    let deviation = SPREAD_POINTS / TEXEL_POINTS;
-    let reach = (REACH_DEVIATIONS * deviation).ceil() as u32;
-    let weight = |texel: u32| (-((texel * texel) as f32) / (2.0 * deviation * deviation)).exp();
-    let total = weight(0) + 2.0 * (1..=reach).map(weight).sum::<f32>();
+/// The Gaussian of a deviation of `deviation` texels as taps, each a distance from
+/// the centre in texels and a weight, the centre first, and how many there are. The
+/// weights add up to all the light.
+fn gaussian(deviation: f32) -> ([[f32; 4]; TAPS], u32) {
     let mut taps = [[0.0; 4]; TAPS];
-    taps[0] = [0.0, weight(0) / total, 0.0, 0.0];
+    taps[0] = [0.0, 1.0, 0.0, 0.0];
+    let reach = (REACH_DEVIATIONS * deviation).ceil();
+    // A deviation that is not a number, or no more than nothing, spreads nothing.
+    if reach.is_nan() || reach < 1.0 {
+        return (taps, 1);
+    }
+    let reach = (reach as u32).min(TAPPED);
+    let weight = |texel: u32| (-((texel * texel) as f32) / (2.0 * deviation * deviation)).exp();
     let mut count = 1;
     for first in (1..=reach).step_by(2) {
-        if count == TAPS {
-            break;
-        }
-        let (near, far) = (
-            weight(first),
-            if first < reach {
-                weight(first + 1)
-            } else {
-                0.0
-            },
-        );
+        let near = weight(first);
+        let far = if first < reach {
+            weight(first + 1)
+        } else {
+            0.0
+        };
         let both = near + far;
         // Read between the two texels where the filter weighs them as they weigh.
-        let at = (first as f32 * near + (first + 1) as f32 * far) / both;
-        taps[count] = [at, both / total, 0.0, 0.0];
+        let at = first as f32 + far / both;
+        taps[count] = [at, both, 0.0, 0.0];
         count += 1;
+    }
+    let total = taps[0][1] + 2.0 * taps[1..count].iter().map(|tap| tap[1]).sum::<f32>();
+    for tap in &mut taps[..count] {
+        tap[1] /= total;
     }
     (taps, count as u32)
 }
@@ -99,6 +103,8 @@ pub(crate) struct Bloom {
     kernels: [wgpu::Buffer; 2],
     reach: wgpu::Buffer,
     held: Option<Reach>,
+    /// The deviation in texels and the size the kernels were last written for.
+    written: Option<(f32, Size)>,
     targets: Option<Targets>,
 }
 
@@ -209,26 +215,29 @@ impl Bloom {
             ],
             reach: buffer("cadence.bloom.reach", size_of::<Reach>()),
             held: None,
+            written: None,
             targets: None,
         }
     }
 
-    /// How many of the frame's pixels a texel of the bloom spans at a scale.
-    pub(crate) fn texel(pixels_per_point: f32) -> f32 {
-        pixels_per_point * TEXEL_POINTS
+    /// How many of the frame's pixels a texel of the bloom spans for a spread of
+    /// `reach` pixels: a share of the spread, and never less than a pixel.
+    pub(crate) fn texel(reach: f32) -> f32 {
+        (reach / DEVIATION_TEXELS).max(1.0)
     }
 
-    /// Readies the targets for a frame of `frame` pixels, keeping those it has when
-    /// they fit, and gives their size in texels.
+    /// Readies the targets and the spread for a frame of `frame` pixels and a spread
+    /// of `reach` pixels, keeping what it has where it fits, and gives the targets'
+    /// size in texels.
     pub(crate) fn fit(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: Size,
-        pixels_per_point: f32,
+        reach: f32,
         cost: &mut Cost,
     ) -> Size {
-        let texel = Self::texel(pixels_per_point);
+        let texel = Self::texel(reach);
         let texels = |pixels: u32| ((pixels as f32 / texel).ceil() as u32).max(1);
         let size = Size {
             width: texels(frame.width),
@@ -239,8 +248,26 @@ impl Bloom {
             .as_ref()
             .is_none_or(|targets| targets.size != size)
         {
-            self.targets = Some(self.make(device, queue, size));
+            self.targets = Some(self.make(device, size));
             cost.made += 3;
+        }
+        let deviation = reach / texel;
+        if self.written != Some((deviation, size)) {
+            let (taps, count) = gaussian(deviation);
+            let steps = [
+                [1.0 / size.width as f32, 0.0],
+                [0.0, 1.0 / size.height as f32],
+            ];
+            for (buffer, step) in self.kernels.iter().zip(steps) {
+                let kernel = Kernel {
+                    step,
+                    taps: count,
+                    unused: 0,
+                    kernel: taps,
+                };
+                queue.write_buffer(buffer, 0, bytemuck::bytes_of(&kernel));
+            }
+            self.written = Some((deviation, size));
         }
         let reach = Reach {
             scale: [
@@ -305,7 +332,7 @@ impl Bloom {
         pass.draw(0..SCREEN_CORNERS, 0..1);
     }
 
-    fn make(&self, device: &wgpu::Device, queue: &wgpu::Queue, size: Size) -> Targets {
+    fn make(&self, device: &wgpu::Device, size: Size) -> Targets {
         let view = |label| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -328,20 +355,6 @@ impl Bloom {
         let light = view("cadence.bloom.light");
         let across_view = view("cadence.bloom.across");
         let result_view = view("cadence.bloom.result");
-        let (taps, count) = gaussian();
-        let steps = [
-            [1.0 / size.width as f32, 0.0],
-            [0.0, 1.0 / size.height as f32],
-        ];
-        for (buffer, step) in self.kernels.iter().zip(steps) {
-            let kernel = Kernel {
-                step,
-                taps: count,
-                unused: 0,
-                kernel: taps,
-            };
-            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&kernel));
-        }
         let group = |source: &wgpu::TextureView, kernel: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("cadence.bloom"),
@@ -385,22 +398,44 @@ mod tests {
 
     #[test]
     fn the_spread_keeps_all_the_light_and_spreads_it_as_far_as_named() {
-        let (taps, count) = gaussian();
-        let count = count as usize;
-        assert!(count <= TAPS);
-        let total = taps[0][1] + 2.0 * taps[1..count].iter().map(|tap| tap[1]).sum::<f32>();
-        assert!((total - 1.0).abs() < 1e-6, "{total}");
-        // A tap between two texels reads each as near as it is to it, so the
-        // texels' own weights, and with them the spread's deviation, come back.
-        let mut variance = 0.0;
-        for (pair, tap) in taps[1..count].iter().enumerate() {
-            let near = (2 * pair + 1) as f32;
-            let [at, weight, ..] = *tap;
-            assert!((near..=near + 1.0).contains(&at), "{at}");
-            let (on_near, on_far) = (weight * (near + 1.0 - at), weight * (at - near));
-            variance += 2.0 * (on_near * near * near + on_far * (near + 1.0) * (near + 1.0));
+        for deviation in [1.5, 2.0, DEVIATION_TEXELS] {
+            let (taps, count) = gaussian(deviation);
+            let count = count as usize;
+            assert!(count <= TAPS);
+            let total = taps[0][1] + 2.0 * taps[1..count].iter().map(|tap| tap[1]).sum::<f32>();
+            assert!((total - 1.0).abs() < 1e-6, "{total}");
+            // A tap between two texels reads each as near as it is to it, so the
+            // texels' own weights, and with them the spread's deviation, come back.
+            let mut variance = 0.0;
+            for (pair, tap) in taps[1..count].iter().enumerate() {
+                let near = (2 * pair + 1) as f32;
+                let [at, weight, ..] = *tap;
+                assert!((near..=near + 1.0).contains(&at), "{at}");
+                let (on_near, on_far) = (weight * (near + 1.0 - at), weight * (at - near));
+                variance += 2.0 * (on_near * near * near + on_far * (near + 1.0) * (near + 1.0));
+            }
+            let ratio = variance.sqrt() / deviation;
+            assert!(ratio > 0.98 && ratio < 1.0, "{deviation}: {ratio}");
         }
-        let ratio = variance.sqrt() / (SPREAD_POINTS / TEXEL_POINTS);
-        assert!(ratio > 0.98 && ratio < 1.0, "{ratio}");
+    }
+
+    #[test]
+    fn the_widest_spread_is_read_out_to_its_reach() {
+        assert!((REACH_DEVIATIONS * DEVIATION_TEXELS).ceil() as u32 <= TAPPED);
+    }
+
+    #[test]
+    fn no_spread_leaves_the_light_where_it_was_given() {
+        for deviation in [0.0, -1.0, f32::NAN] {
+            let (taps, count) = gaussian(deviation);
+            assert_eq!((count, taps[0]), (1, [0.0, 1.0, 0.0, 0.0]));
+        }
+    }
+
+    #[test]
+    fn a_texel_of_the_bloom_is_a_share_of_its_spread_and_never_less_than_a_pixel() {
+        assert!((Bloom::texel(4.6) - 2.0).abs() < 1e-6);
+        assert_eq!(Bloom::texel(0.5), 1.0);
+        assert_eq!(Bloom::texel(0.0), 1.0);
     }
 }

@@ -86,10 +86,10 @@ impl Kit {
                 point: pixels_per_point,
             },
         );
-        let texel = Bloom::texel(pixels_per_point);
+        let texel = Bloom::texel(plan.reach());
         let mut bloom = Size::default();
         if (0..LAYERS).any(|at| plan.glows(at)) {
-            bloom = self.bloom.fit(device, queue, frame, pixels_per_point, cost);
+            bloom = self.bloom.fit(device, queue, frame, plan.reach(), cost);
             self.shapes.place(
                 queue,
                 Look::Glow,

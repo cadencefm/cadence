@@ -14,7 +14,6 @@ skrifa.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
-cadence-view.workspace = true
 png.workspace = true
 
 [lints]

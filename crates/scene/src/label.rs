@@ -108,7 +108,8 @@ impl Shown for Label {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display::{DisplayList, Layer, Shape};
+    use crate::display::{Bloom, DisplayList, Layer, Shape};
+    use crate::metrics::Length;
     use crate::paint::{Hits, Studio};
     use crate::text::Family;
     use crate::Viewport;
@@ -128,7 +129,10 @@ mod tests {
             height: 100.0,
         };
         let laid = crate::layout::arrange(&node, room, Layer::Base, &metrics);
-        let mut display = DisplayList::new(viewport, Family::default());
+        let bloom = Bloom {
+            reach: metrics.length(Length::Bloom),
+        };
+        let mut display = DisplayList::new(viewport, Family::default(), bloom);
         crate::paint::paint(&laid.placed, &mut display, &mut Hits::default(), &studio);
         match &display.layer(Layer::Base)[0].shape {
             Shape::Text(text) => text.clone(),

@@ -6,7 +6,7 @@
 //! written in the middle, on the dial's cap. The whole room the control is given can
 //! be pointed at.
 
-use crate::display::{Color, Quad, Stroke as Line};
+use crate::display::{Color, Corners, Quad, Stroke as Line};
 use crate::label::{set, Set};
 use crate::leaf::Shown;
 use crate::metrics::{Length, Metrics, Stroke};
@@ -88,7 +88,7 @@ impl Shown for ControlView {
             h: 2.0 * cap,
         };
         pen.draw(Quad {
-            radius: cap,
+            corners: Corners::all(cap),
             ..Quad::solid(cap_rect, theme.surface.control)
         });
 
@@ -119,7 +119,7 @@ impl Shown for ControlView {
             h: 2.0 * dot,
         };
         pen.draw(Quad {
-            radius: dot,
+            corners: Corners::all(dot),
             glow,
             ..Quad::solid(dot_rect, theme.ink.primary)
         });

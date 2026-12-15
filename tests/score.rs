@@ -1,7 +1,7 @@
 //! The Score lens drawn: what its frame paints, and what a pointer there touches.
 
 use cadence_playback::link;
-use cadence_scene::display::{Layer, Shape};
+use cadence_scene::display::{Fill, Layer, Shape};
 use cadence_scene::metrics::Metrics;
 use cadence_scene::text::Family;
 use cadence_scene::theme::Theme;
@@ -85,7 +85,10 @@ fn an_item_is_drawn_where_its_steps_lie_inside_its_lane_and_a_click_on_it_touche
             .into_iter()
             .find(|(quad, _)| quad.rect == line);
         let (body, clip) = body.expect("the second line is drawn where its steps lie");
-        assert_eq!(body.top, Theme::DARK.lane(1).faded(Theme::DARK.alpha.clip));
+        assert_eq!(
+            body.fill,
+            Fill::Solid(Theme::DARK.lane(1).faded(Theme::DARK.alpha.clip))
+        );
         assert!(
             inside(clip, lane) && inside(lane, clip),
             "{clip:?} {lane:?}"
@@ -111,7 +114,7 @@ fn a_lanes_stripe_spans_its_items_height_and_its_name_starts_past_it_by_the_tabl
     let inset = metrics.length(Space::Xs);
     let stripe = quads(&scene).into_iter().find(|(quad, _)| {
         let rect = quad.rect;
-        quad.top == Theme::DARK.lane(1)
+        quad.fill == Fill::Solid(Theme::DARK.lane(1))
             && rect.y == lane.y + inset
             && rect.h == lane.h - 2.0 * inset
     });

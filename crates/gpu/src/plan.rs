@@ -9,12 +9,16 @@ use crate::color::Light;
 use crate::kind::{GlyphInstance, Instance, Kind, Part, QuadInstance, StrokeInstance};
 use crate::outline::Outlines;
 use crate::Size;
-use cadence_scene::display::{DisplayList, Layer, Quad, Shape, Stroke, Text};
+use cadence_scene::display::{DisplayList, Fill, Layer, Quad, Shape, Stroke, Text};
 use cadence_scene::text::Family;
 use std::ops::Range;
 
 /// How many layers a display list has.
 pub(crate) const LAYERS: usize = Layer::ALL.len();
+/// A fill that runs from the top edge to the bottom one.
+const DOWN: [f32; 2] = [0.0, 1.0];
+/// A fill that runs from the left edge to the right one.
+const ACROSS: [f32; 2] = [1.0, 0.0];
 
 /// Whether what glows on a layer blooms: on the base and what floats over it, and
 /// never on the overlay, which stays crisp.
@@ -95,6 +99,8 @@ pub(crate) struct Plan {
     batches: Vec<Batch>,
     layers: [Range<usize>; LAYERS],
     glows: [bool; LAYERS],
+    /// How far the bloom spreads, in the frame's pixels.
+    reach: f32,
 }
 
 impl Plan {
@@ -110,6 +116,13 @@ impl Plan {
         self.instances.iter_mut().for_each(Vec::clear);
         self.points.clear();
         self.batches.clear();
+        let reach = list.bloom().reach * pixels_per_point;
+        // A reach that is not a number, or less than nothing, spreads nothing.
+        self.reach = if reach > 0.0 && reach.is_finite() {
+            reach
+        } else {
+            0.0
+        };
         let family = list.family();
         for (at, layer) in Layer::ALL.into_iter().enumerate() {
             let first = self.batches.len();
@@ -143,6 +156,11 @@ impl Plan {
     /// The batches of the layer at `at`, in painter's order.
     pub(crate) fn layer(&self, at: usize) -> &[Batch] {
         &self.batches[self.layers[at].clone()]
+    }
+
+    /// How far the bloom spreads, as the deviation of its blur in the frame's pixels.
+    pub(crate) fn reach(&self) -> f32 {
+        self.reach
     }
 
     /// Whether the layer at `at` blooms and something on it glows.
@@ -198,37 +216,52 @@ impl Plan {
             px(quad.rect.w),
             px(quad.rect.h),
         ];
+        let (start, finish, run) = match quad.fill {
+            Fill::Solid(color) => (color, color, DOWN),
+            Fill::Down { top, bottom } => (top, bottom, DOWN),
+            Fill::Across { left, right } => (left, right, ACROSS),
+        };
         let (border, width) = match quad.border {
             Some(border) => (Light::of(border.color), px(border.width)),
             None => (Some(Light::NONE), 0.0),
         };
-        let hatch = quad.hatch.map_or(0.0, px);
-        let figures = [
-            rect[0],
-            rect[1],
-            rect[2],
-            rect[3],
-            px(quad.radius),
-            width,
-            hatch,
-            quad.glow,
-        ];
-        let (Some(top), Some(bottom), Some(border)) =
-            (Light::of(quad.top), Light::of(quad.bottom), border)
+        let (spacing, line) = quad
+            .hatch
+            .map_or((0.0, 0.0), |hatch| (px(hatch.spacing), px(hatch.width)));
+        let corners = quad.corners;
+        let corners = [
+            corners.top_left,
+            corners.top_right,
+            corners.bottom_right,
+            corners.bottom_left,
+        ]
+        .map(px);
+        let (Some(start), Some(finish), Some(border)) =
+            (Light::of(start), Light::of(finish), border)
         else {
             return 0.0;
         };
-        if !figures.iter().all(|figure| figure.is_finite()) || rect[2] <= 0.0 || rect[3] <= 0.0 {
+        let form = [width, spacing, line, quad.glow];
+        let mut figures = rect.iter().chain(&corners).chain(&form);
+        if !figures.all(|figure| figure.is_finite()) || rect[2] <= 0.0 || rect[3] <= 0.0 {
             return 0.0;
         }
-        let radius = px(quad.radius).clamp(0.0, rect[2].min(rect[3]) / 2.0);
+        let most = rect[2].min(rect[3]) / 2.0;
+        // Lines as wide as their spacing, or wider, leave no gap: the fill shows whole.
+        let hatch = if spacing > line.max(0.0) {
+            [spacing, line.max(0.0)]
+        } else {
+            [0.0, 0.0]
+        };
         let glow = quad.glow.max(0.0);
         self.push(QuadInstance {
             rect,
-            top,
-            bottom,
+            start,
+            finish,
             border,
-            form: [radius, width.max(0.0), hatch.max(0.0), glow],
+            corners: corners.map(|radius| radius.clamp(0.0, most)),
+            form: [width.max(0.0), hatch[0], hatch[1], glow],
+            run,
         });
         glow
     }

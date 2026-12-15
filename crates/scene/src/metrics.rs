@@ -61,6 +61,11 @@ pub enum Length {
     Over,
     /// The distance between the lines a hatched shape is drawn with.
     Hatch,
+    /// The width of each line a hatched shape is drawn with.
+    HatchLine,
+    /// How far the light of a glowing shape spreads: the standard deviation of its
+    /// blur.
+    Bloom,
 }
 
 impl From<Space> for Length {
@@ -155,6 +160,8 @@ const fn figure(length: Length) -> Figure {
         Length::Tick => Scaled(6.0),
         Length::Over => Scaled(4.0),
         Length::Hatch => Scaled(6.0),
+        Length::HatchLine => Crisp(1.0),
+        Length::Bloom => Scaled(2.3),
     }
 }
 

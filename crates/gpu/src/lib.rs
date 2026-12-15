@@ -17,9 +17,10 @@
 //! and batched where neighbours are of one kind under one clip. Where something on
 //! the base or the float glows, that layer is drawn once more as the light its
 //! shapes give, each glowing shape giving its colour times its glow and every shape
-//! hiding what it covers; the light is spread by a Gaussian, across and then down,
-//! and added over the layer. A glowing shape's light spreads past its clip. The
-//! overlay never blooms. One last pass writes the frame out.
+//! hiding what it covers; the light is spread by a Gaussian as far as the list's
+//! bloom reaches, across and then down, and added over the layer. A glowing shape's
+//! light spreads past its clip. The overlay never blooms. One last pass writes the
+//! frame out.
 //!
 //! # What a frame costs
 //!
@@ -27,7 +28,7 @@
 //!   for each of the base and the float where something on it glows; one to write
 //!   the frame out. A draw for each batch, and one for each pass over the whole
 //!   target.
-//! - Bytes sent to the device: 80 for each quad, 64 for each glyph and for each
+//! - Bytes sent to the device: 104 for each quad, 64 for each glyph and for each
 //!   segment of a line or of the room beneath it, 8 for each point of a line, and the
 //!   outlines and bands of glyphs drawn for the first time. Nothing else is sent once
 //!   the size and scale hold.

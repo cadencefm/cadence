@@ -4,11 +4,12 @@
 //! no adapter, a test says so and draws nothing.
 
 use crate::{Renderer, Scale, Unavailable};
-use cadence_scene::display::{Border, Color, DisplayList, Layer, Quad, Shape, Stroke, Text, Under};
+use cadence_scene::display::{
+    Bloom, Border, Color, Corners, DisplayList, Fill, Hatch, Layer, Point, Quad, Rect, Shape,
+    Stroke, Text, Under,
+};
 use cadence_scene::text::{font, Face, Family};
 use cadence_scene::{Image, Viewport};
-use cadence_view::hit::Rect;
-use cadence_view::input::Point;
 
 /// A renderer at `pixels_per_point` on whatever adapter there is, or nothing, said
 /// aloud, where there is none.
@@ -33,8 +34,11 @@ fn capture(renderer: &mut Renderer, list: &DisplayList) -> Image {
     }
 }
 
+/// How far the tests' glowing shapes bloom, in points.
+const BLOOM: Bloom = Bloom { reach: 2.3 };
+
 fn list(width: f32, height: f32) -> DisplayList {
-    DisplayList::new(Viewport { width, height }, Family::IntelOne)
+    DisplayList::new(Viewport { width, height }, Family::IntelOne, BLOOM)
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -225,7 +229,7 @@ fn a_rounded_corner_covers_within_a_twentieth_of_each_pixels_share() {
     let mut display = list(40.0, 40.0);
     let (bounds, radius) = ([4.0, 4.0, 32.0, 32.0], 12.0);
     display.draw(Quad {
-        radius,
+        corners: Corners::all(radius),
         ..Quad::solid(rect(bounds[0], bounds[1], bounds[2], bounds[3]), WHITE)
     });
     let image = capture(&mut renderer, &display);
@@ -471,14 +475,19 @@ fn everything() -> DisplayList {
     ));
     display.draw(Quad {
         rect: rect(6.0, 6.0, 50.0, 30.0),
-        top: Color::rgb(70, 80, 120),
-        bottom: Color::rgb(30, 34, 50),
-        radius: 6.0,
+        fill: Fill::Down {
+            top: Color::rgb(70, 80, 120),
+            bottom: Color::rgb(30, 34, 50),
+        },
+        corners: Corners::all(6.0),
         border: Some(Border {
             color: Color::rgb(140, 150, 200),
             width: 1.0,
         }),
-        hatch: Some(5.0),
+        hatch: Some(Hatch {
+            spacing: 5.0,
+            width: 1.0,
+        }),
         glow: 0.0,
     });
     display.clipped(rect(60.0, 6.0, 54.0, 30.0), |display| {
@@ -508,13 +517,13 @@ fn everything() -> DisplayList {
     display.on(Layer::Float, |display| {
         display.draw(Quad {
             glow: 1.0,
-            radius: 4.0,
+            corners: Corners::all(4.0),
             ..Quad::solid(rect(70.0, 44.0, 30.0, 12.0), Color::rgb(250, 170, 40))
         });
     });
     display.on(Layer::Overlay, |display| {
         display.draw(Quad {
-            radius: 3.0,
+            corners: Corners::all(3.0),
             ..Quad::solid(
                 rect(40.0, 60.0, 70.0, 16.0),
                 Color::rgb(36, 40, 52).faded(0.9),
@@ -604,7 +613,7 @@ fn a_shape_with_a_figure_that_is_not_a_number_is_not_drawn() {
     let mut display = list(20.0, 20.0);
     display.draw(Quad::solid(rect(2.0, 2.0, f32::NAN, 10.0), RED));
     display.draw(Quad {
-        radius: f32::INFINITY,
+        corners: Corners::top(f32::INFINITY),
         ..Quad::solid(rect(2.0, 2.0, 10.0, 10.0), RED)
     });
     display.draw(Stroke {
@@ -699,9 +708,11 @@ fn a_border_lies_inside_the_edge_over_a_fill_shaded_from_top_to_bottom() {
     let mut display = list(40.0, 40.0);
     display.draw(Quad {
         rect: rect(0.0, 0.0, 40.0, 40.0),
-        top: Color::rgb(255, 0, 0),
-        bottom: Color::rgb(0, 0, 255),
-        radius: 0.0,
+        fill: Fill::Down {
+            top: Color::rgb(255, 0, 0),
+            bottom: Color::rgb(0, 0, 255),
+        },
+        corners: Corners::NONE,
         border: Some(Border {
             color: WHITE,
             width: 2.0,
@@ -733,7 +744,10 @@ fn a_hatch_shows_its_fill_only_on_its_lines() {
     };
     let mut display = list(64.0, 64.0);
     display.draw(Quad {
-        hatch: Some(8.0),
+        hatch: Some(Hatch {
+            spacing: 8.0,
+            width: 1.0,
+        }),
         ..Quad::solid(rect(0.0, 0.0, 64.0, 64.0), WHITE)
     });
     let image = capture(&mut renderer, &display);
@@ -749,6 +763,155 @@ fn a_hatch_shows_its_fill_only_on_its_lines() {
     // Halfway between two lines, and on the third from the top left corner.
     assert!(light(pixel(&image, 20, 30)[0]) < 0.01);
     assert!(light(pixel(&image, 16, 17)[0]) > 0.9);
+}
+
+#[test]
+fn a_hatch_covers_as_much_more_as_its_lines_are_wider() {
+    let Some(mut renderer) = renderer(1.0) else {
+        return;
+    };
+    let spacing = 12.0;
+    let mut shares = Vec::new();
+    for width in [1.0, 3.0] {
+        let mut display = list(96.0, 96.0);
+        display.draw(Quad {
+            hatch: Some(Hatch { spacing, width }),
+            ..Quad::solid(rect(0.0, 0.0, 96.0, 96.0), WHITE)
+        });
+        let image = capture(&mut renderer, &display);
+        let sum: f32 = (0..96)
+            .flat_map(|y| (0..96).map(move |x| (x, y)))
+            .map(|(x, y)| light(pixel(&image, x, y)[0]))
+            .sum();
+        let share = sum / (96.0 * 96.0);
+        assert!((share - width / spacing).abs() < 0.01, "{width}: {share}");
+        shares.push(share);
+    }
+    let ratio = shares[1] / shares[0];
+    assert!((ratio - 3.0).abs() < 0.15, "{ratio}");
+}
+
+#[test]
+fn lines_as_wide_as_their_spacing_fill_a_hatch_whole() {
+    let Some(mut renderer) = renderer(1.0) else {
+        return;
+    };
+    let mut display = list(32.0, 32.0);
+    display.draw(Quad {
+        hatch: Some(Hatch {
+            spacing: 4.0,
+            width: 4.0,
+        }),
+        ..Quad::solid(rect(0.0, 0.0, 32.0, 32.0), RED)
+    });
+    let image = capture(&mut renderer, &display);
+    for (x, y) in [(0, 0), (5, 9), (31, 31), (17, 2)] {
+        assert_eq!(pixel(&image, x, y), RED_BYTES, "{x}, {y}");
+    }
+}
+
+#[test]
+fn a_fill_across_runs_from_its_left_colour_to_its_right_one_in_light() {
+    let Some(mut renderer) = renderer(1.0) else {
+        return;
+    };
+    let mut display = list(100.0, 10.0);
+    display.draw(Quad {
+        fill: Fill::Across {
+            left: Color::rgb(0, 0, 0),
+            right: WHITE,
+        },
+        ..Quad::solid(rect(0.0, 0.0, 100.0, 10.0), WHITE)
+    });
+    let image = capture(&mut renderer, &display);
+    for x in [10, 50, 90] {
+        let along = (x as f32 + 0.5) / 100.0;
+        for y in [1, 5, 8] {
+            let seen = light(pixel(&image, x, y)[0]);
+            assert!((seen - along).abs() < 0.01, "{x}, {y}: {seen}");
+        }
+    }
+}
+
+#[test]
+fn a_quad_rounded_at_the_top_alone_has_square_corners_at_the_bottom() {
+    let Some(mut renderer) = renderer(1.0) else {
+        return;
+    };
+    let mut display = list(40.0, 40.0);
+    let (bounds, radius) = ([4.0, 4.0, 32.0, 32.0], 12.0);
+    display.draw(Quad {
+        corners: Corners::top(radius),
+        ..Quad::solid(rect(bounds[0], bounds[1], bounds[2], bounds[3]), WHITE)
+    });
+    let image = capture(&mut renderer, &display);
+    for y in 0..20 {
+        for x in 0..20 {
+            let expected = rounded_share(x, y, bounds, radius);
+            // The top right corner is the top left's mirror.
+            for x in [x, 39 - x] {
+                let seen = light(pixel(&image, x, y)[0]);
+                assert!(
+                    (seen - expected).abs() <= 0.05,
+                    "{x}, {y}: {seen} against {expected}"
+                );
+            }
+        }
+    }
+    // The bottom corners' pixels are covered whole, up to the corner itself.
+    for (x, y) in [(4, 35), (35, 35), (5, 34), (34, 34)] {
+        assert_eq!(pixel(&image, x, y), [255; 4], "{x}, {y}");
+    }
+    assert_eq!(pixel(&image, 3, 36), BLACK);
+}
+
+/// The light a glow of one, of white, gives at `x` beside a bar from `left` to
+/// `right` that runs the whole height of the frame: the bar's share of a Gaussian of
+/// deviation `reach` centred on `x`, summed finely across it.
+fn spread_beside(x: f32, left: f32, right: f32, reach: f32) -> f32 {
+    const STEPS_PER_POINT: u32 = 100;
+    let steps = ((right - left) * STEPS_PER_POINT as f32) as u32;
+    let step = 1.0 / STEPS_PER_POINT as f32;
+    let norm = 1.0 / (reach * (2.0 * std::f32::consts::PI).sqrt());
+    (0..steps)
+        .map(|at| {
+            let off = left + (at as f32 + 0.5) * step - x;
+            norm * (-off * off / (2.0 * reach * reach)).exp() * step
+        })
+        .sum()
+}
+
+#[test]
+fn a_glow_spreads_as_a_gaussian_of_the_lists_reach() {
+    let Some(mut renderer) = renderer(1.0) else {
+        return;
+    };
+    let (left, right) = (80.0, 120.0);
+    for reach in [2.0, 5.0] {
+        let viewport = Viewport {
+            width: 200.0,
+            height: 60.0,
+        };
+        let mut display = DisplayList::new(viewport, Family::IntelOne, Bloom { reach });
+        display.draw(Quad {
+            glow: 1.0,
+            ..Quad::solid(rect(left, 0.0, right - left, 60.0), WHITE)
+        });
+        let image = capture(&mut renderer, &display);
+        let mut worst = 0.0f32;
+        let mut lit = 0;
+        for x in (40..80).chain(120..160) {
+            let expected = spread_beside(x as f32 + 0.5, left, right, reach);
+            let seen = light(pixel(&image, x, 30)[0]);
+            worst = worst.max((seen - expected).abs());
+            lit += u32::from(expected > 0.05);
+        }
+        // Within a hundredth of the light: the texels the light is drawn on and the
+        // filter it is read back through widen the spread by a few hundredths of a
+        // deviation, and no more.
+        assert!(worst <= 0.01, "{reach}: {worst}");
+        assert!(lit as f32 >= 2.0 * reach, "{reach}: {lit} pixels lit");
+    }
 }
 
 /// How far a point is from a line through points.

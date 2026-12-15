@@ -5,7 +5,7 @@
 //! hands the same axis to what a pointer there touches, so that a step drawn at a
 //! point is the step pointed at there.
 
-use crate::display::{Border, Color, Quad};
+use crate::display::{Border, Color, Corners, Hatch, Quad};
 use crate::label::{set, Set};
 use crate::leaf::Shown;
 use crate::metrics::{Length, Metrics, Radius, Stroke};
@@ -31,6 +31,14 @@ fn upright(rect: Rect, x: f32, width: f32, color: Color) -> Quad {
         ..rect
     };
     Quad::solid(line, color)
+}
+
+/// The lines a silence and the time past the song's end are hatched with.
+fn hatch(pen: &Pen<'_>) -> Hatch {
+    Hatch {
+        spacing: pen.length(Length::Hatch),
+        width: pen.length(Length::HatchLine),
+    }
 }
 
 /// How many bars apart the bars that are marked lie: the fewest, a power of two, for
@@ -183,7 +191,7 @@ impl Shown for Timeline {
         }
         if let Some(past) = past_end(time, &axis, rect) {
             let hatch = Quad {
-                hatch: Some(pen.length(Length::Hatch)),
+                hatch: Some(hatch(pen)),
                 ..Quad::solid(past, theme.border.subtle.faded(theme.alpha.hatch))
             };
             pen.draw(Quad::solid(past, theme.surface.recessed));
@@ -251,9 +259,9 @@ fn clip(pen: &mut Pen<'_>, item: &ItemView, lane: &LaneView, axis: &TimeAxis, re
     };
     if item.silence {
         pen.draw(Quad {
-            radius,
+            corners: Corners::all(radius),
             border: Some(border),
-            hatch: Some(pen.length(Length::Hatch)),
+            hatch: Some(hatch(pen)),
             ..Quad::solid(body, theme.ink.muted.faded(theme.alpha.hatch))
         });
     } else {
@@ -263,7 +271,7 @@ fn clip(pen: &mut Pen<'_>, item: &ItemView, lane: &LaneView, axis: &TimeAxis, re
             theme.alpha.clip
         };
         pen.draw(Quad {
-            radius,
+            corners: Corners::all(radius),
             border: Some(border),
             ..Quad::solid(body, hue.faded(share))
         });
@@ -275,7 +283,7 @@ fn clip(pen: &mut Pen<'_>, item: &ItemView, lane: &LaneView, axis: &TimeAxis, re
             ..body
         };
         pen.draw(Quad {
-            radius: accent / 2.0,
+            corners: Corners::all(accent / 2.0),
             ..Quad::solid(bar, hue)
         });
     }
@@ -304,7 +312,7 @@ fn clip(pen: &mut Pen<'_>, item: &ItemView, lane: &LaneView, axis: &TimeAxis, re
 mod tests {
     use super::*;
     use crate::compose;
-    use crate::display::Layer;
+    use crate::display::{Fill, Layer};
     use crate::testing::{frame, quads, texts, SCREEN};
     use crate::theme::Theme;
     use cadence_id::{ItemId, LaneId};
@@ -427,7 +435,8 @@ mod tests {
             ]
         );
         let tinted = quads(&scene, Layer::Base).into_iter().find(|(quad, _)| {
-            quad.rect == body(0.0, 200.0) && quad.top == hue.faded(Theme::DARK.alpha.clip)
+            quad.rect == body(0.0, 200.0)
+                && quad.fill == Fill::Solid(hue.faded(Theme::DARK.alpha.clip))
         });
         assert!(tinted.is_some());
     }

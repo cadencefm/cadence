@@ -3,7 +3,7 @@
 //! Upright when it is taller than it is wide, lying along otherwise. Past the top of
 //! its scale its far end shows the level is over.
 
-use crate::display::Quad;
+use crate::display::{Corners, Fill, Quad};
 use crate::leaf::Shown;
 use crate::metrics::{Length, Metrics, Radius};
 use crate::paint::Pen;
@@ -24,7 +24,7 @@ impl Shown for Meter {
         let colours = pen.theme.meter;
         let radius = pen.length(Radius::Badge).min(rect.w.min(rect.h) / 2.0);
         pen.draw(Quad {
-            radius,
+            corners: Corners::all(radius),
             ..Quad::solid(rect, colours.track)
         });
         let level = if self.level.is_finite() {
@@ -47,8 +47,15 @@ impl Shown for Meter {
             }
         };
         let scale = Quad {
-            top: if upright { colours.top } else { colours.floor },
-            radius,
+            fill: if upright {
+                Fill::Down {
+                    top: colours.top,
+                    bottom: colours.floor,
+                }
+            } else {
+                Fill::Solid(colours.floor)
+            },
+            corners: Corners::all(radius),
             ..Quad::solid(rect, colours.floor)
         };
         pen.clipped(filled, |pen| pen.draw(scale));
@@ -64,7 +71,7 @@ impl Shown for Meter {
                 }
             };
             pen.draw(Quad {
-                radius,
+                corners: Corners::all(radius),
                 ..Quad::solid(over, colours.over)
             });
         }
@@ -74,7 +81,7 @@ impl Shown for Meter {
 #[cfg(test)]
 mod tests {
     use crate::compose;
-    use crate::display::Layer;
+    use crate::display::{Fill, Layer};
     use crate::testing::{frame, quads, SCREEN};
     use crate::theme::Theme;
     use cadence_view::hit::Rect;
@@ -98,7 +105,10 @@ mod tests {
             w: 8.0,
             h: 600.0,
         };
-        assert_eq!((track.rect, track.top), (room, Theme::DARK.meter.track));
+        assert_eq!(
+            (track.rect, track.fill),
+            (room, Fill::Solid(Theme::DARK.meter.track))
+        );
         let level = Rect {
             y: 450.0,
             h: 150.0,
@@ -106,16 +116,19 @@ mod tests {
         };
         assert_eq!(*filled, level);
         assert_eq!(
-            (scale.top, scale.bottom),
-            (Theme::DARK.meter.top, Theme::DARK.meter.floor)
+            scale.fill,
+            Fill::Down {
+                top: Theme::DARK.meter.top,
+                bottom: Theme::DARK.meter.floor
+            }
         );
     }
 
     #[test]
     fn a_level_past_the_top_shows_at_the_far_end_and_one_not_a_number_shows_nothing() {
         let over = painted(1.5);
-        let cap = over.last().map(|(quad, _)| (quad.rect.y, quad.top));
-        assert_eq!(cap, Some((0.0, Theme::DARK.meter.over)));
+        let cap = over.last().map(|(quad, _)| (quad.rect.y, quad.fill));
+        assert_eq!(cap, Some((0.0, Fill::Solid(Theme::DARK.meter.over))));
         let none = painted(f32::NAN);
         assert_eq!(none[1].1.h, 0.0);
         assert_eq!(none.len(), 2);

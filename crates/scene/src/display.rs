@@ -7,8 +7,8 @@
 
 use crate::text::{Face, Family};
 use crate::Viewport;
-use cadence_view::hit::Rect;
-use cadence_view::input::Point;
+pub use cadence_view::hit::Rect;
+pub use cadence_view::input::Point;
 
 /// A colour: red, green, blue and how much of what is beneath it covers, each from
 /// nothing to one. The three are sRGB as a theme writes them, not multiplied by the
@@ -76,20 +76,16 @@ impl Layer {
     }
 }
 
-/// A rectangle with rounded corners, filled from its top colour to its bottom one,
-/// the colours mixed as light.
+/// A rectangle with rounded corners, filled, and bordered and hatched where it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quad {
     pub rect: Rect,
-    pub top: Color,
-    pub bottom: Color,
-    /// The radius of every corner. Half the shorter side makes a pill or a circle.
-    pub radius: f32,
+    pub fill: Fill,
+    pub corners: Corners,
     pub border: Option<Border>,
-    /// The distance between the lines it is hatched with, where it is hatched. The
-    /// fill shows only along the lines, which rise from left to right, one through
-    /// the top left corner; the border shows whole.
-    pub hatch: Option<f32>,
+    /// The lines it is hatched with, where it is hatched. The fill shows only along
+    /// them; the border shows whole.
+    pub hatch: Option<Hatch>,
     /// How much it blooms: its light, times this, spreads around it. Nothing for a
     /// crisp shape.
     pub glow: f32,
@@ -100,14 +96,102 @@ impl Quad {
     pub const fn solid(rect: Rect, color: Color) -> Self {
         Self {
             rect,
-            top: color,
-            bottom: color,
-            radius: 0.0,
+            fill: Fill::Solid(color),
+            corners: Corners::NONE,
             border: None,
             hatch: None,
             glow: 0.0,
         }
     }
+}
+
+/// What a quad is filled with: one colour, or one running into another from edge to
+/// edge, the two mixed as light.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fill {
+    Solid(Color),
+    /// From the top edge's colour to the bottom edge's.
+    Down {
+        top: Color,
+        bottom: Color,
+    },
+    /// From the left edge's colour to the right edge's.
+    Across {
+        left: Color,
+        right: Color,
+    },
+}
+
+/// The radius of each corner of a quad. A corner is held to half the quad's shorter
+/// side where it is drawn, so half the shorter side all round makes a pill or a
+/// circle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Corners {
+    pub top_left: f32,
+    pub top_right: f32,
+    pub bottom_right: f32,
+    pub bottom_left: f32,
+}
+
+impl Corners {
+    /// Square at every corner.
+    pub const NONE: Self = Self::all(0.0);
+
+    /// Every corner rounded by `radius`.
+    pub const fn all(radius: f32) -> Self {
+        Self {
+            top_left: radius,
+            top_right: radius,
+            bottom_right: radius,
+            bottom_left: radius,
+        }
+    }
+
+    /// The two top corners rounded by `radius`, the others square.
+    pub const fn top(radius: f32) -> Self {
+        Self {
+            top_left: radius,
+            top_right: radius,
+            ..Self::NONE
+        }
+    }
+
+    /// The two bottom corners rounded by `radius`, the others square.
+    pub const fn bottom(radius: f32) -> Self {
+        Self {
+            bottom_right: radius,
+            bottom_left: radius,
+            ..Self::NONE
+        }
+    }
+
+    /// The two left corners rounded by `radius`, the others square.
+    pub const fn left(radius: f32) -> Self {
+        Self {
+            top_left: radius,
+            bottom_left: radius,
+            ..Self::NONE
+        }
+    }
+
+    /// The two right corners rounded by `radius`, the others square.
+    pub const fn right(radius: f32) -> Self {
+        Self {
+            top_right: radius,
+            bottom_right: radius,
+            ..Self::NONE
+        }
+    }
+}
+
+/// Parallel lines a quad is hatched with, rising from left to right, one through its
+/// top left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hatch {
+    /// The distance between one line and the next, across them.
+    pub spacing: f32,
+    /// How wide each line is. Lines as wide as their spacing or wider fill it whole.
+    pub width: f32,
 }
 
 /// A line drawn inside a quad's edge, over its fill.
@@ -190,23 +274,35 @@ pub struct Drawn {
     pub clip: Rect,
 }
 
+/// How the light of glowing shapes blooms.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bloom {
+    /// How far the light spreads: the standard deviation, in points, of the Gaussian
+    /// it is blurred with along each axis. A reach of nothing leaves it where it was
+    /// given.
+    pub reach: f32,
+}
+
 /// Everything to paint: each layer's shapes in the order they are painted.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DisplayList {
     viewport: Viewport,
     family: Family,
+    bloom: Bloom,
     layers: [Vec<Drawn>; 3],
     layer: Layer,
     clip: Rect,
 }
 
 impl DisplayList {
-    /// An empty list for a viewport, its text set in `family`, painting on the base
-    /// layer and clipped to the viewport alone.
-    pub fn new(viewport: Viewport, family: Family) -> Self {
+    /// An empty list for a viewport, its text set in `family` and its glowing shapes
+    /// blooming as `bloom` says, painting on the base layer and clipped to the
+    /// viewport alone.
+    pub fn new(viewport: Viewport, family: Family, bloom: Bloom) -> Self {
         Self {
             viewport,
             family,
+            bloom,
             layers: Default::default(),
             layer: Layer::Base,
             clip: viewport.rect(),
@@ -220,6 +316,11 @@ impl DisplayList {
     /// The family every line of text in the list is set in, each in its own face.
     pub fn family(&self) -> Family {
         self.family
+    }
+
+    /// How the light of the list's glowing shapes blooms.
+    pub fn bloom(&self) -> Bloom {
+        self.bloom
     }
 
     /// Paints a shape over what its layer already holds.
@@ -270,6 +371,7 @@ mod tests {
         width: 400.0,
         height: 300.0,
     };
+    const BLOOM: Bloom = Bloom { reach: 2.0 };
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect { x, y, w, h }
@@ -281,7 +383,7 @@ mod tests {
 
     #[test]
     fn a_shape_is_clipped_to_every_clip_around_it_and_a_clip_ends_with_its_painting() {
-        let mut list = DisplayList::new(ROOM, Family::IntelOne);
+        let mut list = DisplayList::new(ROOM, Family::IntelOne, BLOOM);
         list.draw(dot(0.0));
         list.clipped(rect(100.0, 50.0, 200.0, 200.0), |list| {
             list.draw(dot(1.0));
@@ -299,7 +401,7 @@ mod tests {
 
     #[test]
     fn clips_that_do_not_meet_leave_no_room() {
-        let mut list = DisplayList::new(ROOM, Family::IntelOne);
+        let mut list = DisplayList::new(ROOM, Family::IntelOne, BLOOM);
         list.clipped(rect(0.0, 0.0, 10.0, 10.0), |list| {
             list.clipped(rect(20.0, 20.0, 10.0, 10.0), |list| list.draw(dot(0.0)));
         });
@@ -309,7 +411,7 @@ mod tests {
 
     #[test]
     fn each_layer_keeps_the_order_it_was_painted_in_and_painting_returns_to_the_layer_around() {
-        let mut list = DisplayList::new(ROOM, Family::IntelOne);
+        let mut list = DisplayList::new(ROOM, Family::IntelOne, BLOOM);
         assert!(list.is_empty());
         list.draw(dot(0.0));
         list.on(Layer::Overlay, |list| {
@@ -335,9 +437,29 @@ mod tests {
     }
 
     #[test]
-    fn a_list_is_set_in_the_family_it_was_made_with() {
-        let list = DisplayList::new(ROOM, Family::JetBrains);
-        assert_eq!(list.family(), Family::JetBrains);
+    fn a_list_is_set_in_the_family_and_blooms_as_it_was_made_with() {
+        let bloom = Bloom { reach: 3.5 };
+        let list = DisplayList::new(ROOM, Family::JetBrains, bloom);
+        assert_eq!((list.family(), list.bloom()), (Family::JetBrains, bloom));
+    }
+
+    #[test]
+    fn a_pair_of_rounded_corners_lies_along_the_side_it_names() {
+        let r = 4.0;
+        let at = |corners: Corners| {
+            [
+                corners.top_left,
+                corners.top_right,
+                corners.bottom_right,
+                corners.bottom_left,
+            ]
+        };
+        assert_eq!(at(Corners::all(r)), [r, r, r, r]);
+        assert_eq!(at(Corners::top(r)), [r, r, 0.0, 0.0]);
+        assert_eq!(at(Corners::right(r)), [0.0, r, r, 0.0]);
+        assert_eq!(at(Corners::bottom(r)), [0.0, 0.0, r, r]);
+        assert_eq!(at(Corners::left(r)), [r, 0.0, 0.0, r]);
+        assert_eq!(at(Corners::NONE), [0.0; 4]);
     }
 
     #[test]

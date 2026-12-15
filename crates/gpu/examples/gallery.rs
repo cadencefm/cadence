@@ -4,11 +4,13 @@
 //! `cargo run -p cadence-gpu --example gallery -- <directory>`
 
 use cadence_gpu::{Renderer, Scale};
-use cadence_scene::display::{Border, Color, DisplayList, Layer, Quad, Stroke, Text, Under};
+use cadence_scene::display::{
+    Bloom, Border, Color, Corners, DisplayList, Fill, Hatch, Layer, Point, Quad, Rect, Stroke,
+    Text, Under,
+};
+use cadence_scene::metrics::{Length, Metrics};
 use cadence_scene::text::{Face, Family};
 use cadence_scene::{Image, Viewport};
-use cadence_view::hit::Rect;
-use cadence_view::input::Point;
 use std::error::Error;
 use std::fs::File;
 use std::io::BufWriter;
@@ -55,6 +57,13 @@ fn label(display: &mut DisplayList, words: &str, x: f32, y: f32) {
     text(display, words, x, y, 9.0, Face::Regular, DIM);
 }
 
+/// The bloom the scene's table gives at an interface scale of one.
+fn bloom(family: Family) -> Bloom {
+    Bloom {
+        reach: Metrics::new(1.0, family).length(Length::Bloom),
+    }
+}
+
 fn gallery(family: Family) -> DisplayList {
     let mut display = DisplayList::new(
         Viewport {
@@ -62,6 +71,7 @@ fn gallery(family: Family) -> DisplayList {
             height: 300.0,
         },
         family,
+        bloom(family),
     );
     display.draw(Quad::solid(rect(0.0, 0.0, 480.0, 300.0), GROUND));
 
@@ -69,22 +79,21 @@ fn gallery(family: Family) -> DisplayList {
     label(&mut display, "quads", 10.0, 16.0);
     display.draw(Quad::solid(rect(10.0, 22.0, 30.0, 24.0), ACCENT));
     display.draw(Quad {
-        radius: 6.0,
+        corners: Corners::all(6.0),
         ..Quad::solid(rect(46.0, 22.0, 30.0, 24.0), WARM)
     });
     display.draw(Quad {
-        radius: 12.0,
+        corners: Corners::all(12.0),
         ..Quad::solid(rect(82.0, 22.0, 44.0, 24.0), GREEN)
     });
     display.draw(Quad {
-        radius: 12.0,
+        corners: Corners::all(12.0),
         ..Quad::solid(rect(132.0, 22.0, 24.0, 24.0), RED)
     });
     display.draw(Quad {
         rect: rect(162.0, 22.0, 34.0, 24.0),
-        top: PANEL,
-        bottom: PANEL,
-        radius: 4.0,
+        fill: Fill::Solid(PANEL),
+        corners: Corners::all(4.0),
         border: Some(Border {
             color: ACCENT,
             width: 1.0,
@@ -94,9 +103,11 @@ fn gallery(family: Family) -> DisplayList {
     });
     display.draw(Quad {
         rect: rect(202.0, 22.0, 34.0, 24.0),
-        top: Color::rgb(120, 90, 230),
-        bottom: Color::rgb(30, 20, 60),
-        radius: 4.0,
+        fill: Fill::Down {
+            top: Color::rgb(120, 90, 230),
+            bottom: Color::rgb(30, 20, 60),
+        },
+        corners: Corners::all(4.0),
         border: Some(Border {
             color: Color::rgb(255, 255, 255).faded(0.25),
             width: 0.5,
@@ -106,14 +117,16 @@ fn gallery(family: Family) -> DisplayList {
     });
     display.draw(Quad {
         rect: rect(242.0, 22.0, 40.0, 24.0),
-        top: WARM.faded(0.8),
-        bottom: WARM.faded(0.8),
-        radius: 3.0,
+        fill: Fill::Solid(WARM.faded(0.8)),
+        corners: Corners::all(3.0),
         border: Some(Border {
             color: WARM,
             width: 1.0,
         }),
-        hatch: Some(4.0),
+        hatch: Some(Hatch {
+            spacing: 4.0,
+            width: 1.0,
+        }),
         glow: 0.0,
     });
     for (at, width) in [0.25f32, 0.5, 1.0, 1.5].into_iter().enumerate() {
@@ -247,9 +260,8 @@ fn gallery(family: Family) -> DisplayList {
     label(&mut display, "clip", 10.0, 236.0);
     display.draw(Quad {
         rect: rect(9.5, 241.5, 121.0, 41.0),
-        top: Color::CLEAR,
-        bottom: Color::CLEAR,
-        radius: 0.0,
+        fill: Fill::Solid(Color::CLEAR),
+        corners: Corners::all(0.0),
         border: Some(Border {
             color: DIM.faded(0.5),
             width: 0.5,
@@ -259,7 +271,7 @@ fn gallery(family: Family) -> DisplayList {
     });
     display.clipped(rect(10.0, 242.0, 120.0, 40.0), |display| {
         display.draw(Quad {
-            radius: 8.0,
+            corners: Corners::all(8.0),
             ..Quad::solid(rect(90.0, 230.0, 60.0, 30.0), Color::rgb(70, 76, 98))
         });
         display.draw(Stroke {
@@ -285,14 +297,16 @@ fn gallery(family: Family) -> DisplayList {
     for (at, level) in [0.9f32, 0.6, 0.35].into_iter().enumerate() {
         let x = 380.0 + at as f32 * 14.0;
         display.draw(Quad {
-            radius: 2.0,
+            corners: Corners::all(2.0),
             ..Quad::solid(rect(x, 22.0, 8.0, 80.0), PANEL)
         });
         display.draw(Quad {
             rect: rect(x, 22.0 + 80.0 * (1.0 - level), 8.0, 80.0 * level),
-            top: RED,
-            bottom: GREEN,
-            radius: 2.0,
+            fill: Fill::Down {
+                top: RED,
+                bottom: GREEN,
+            },
+            corners: Corners::all(2.0),
             border: None,
             hatch: None,
             glow: 0.8,
@@ -325,7 +339,7 @@ fn gallery(family: Family) -> DisplayList {
     // The float: a pill that glows, over a panel of the base it overlaps.
     display.on(Layer::Float, |display| {
         display.draw(Quad {
-            radius: 9.0,
+            corners: Corners::all(9.0),
             glow: 0.6,
             ..Quad::solid(rect(400.0, 92.0, 60.0, 18.0), WARM)
         });
@@ -336,9 +350,8 @@ fn gallery(family: Family) -> DisplayList {
     display.on(Layer::Overlay, |display| {
         display.draw(Quad {
             rect: rect(250.0, 236.0, 220.0, 56.0),
-            top: PANEL.faded(0.92),
-            bottom: PANEL.faded(0.92),
-            radius: 8.0,
+            fill: Fill::Solid(PANEL.faded(0.92)),
+            corners: Corners::all(8.0),
             border: Some(Border {
                 color: ACCENT.faded(0.6),
                 width: 1.0,
@@ -347,7 +360,7 @@ fn gallery(family: Family) -> DisplayList {
             glow: 0.0,
         });
         display.draw(Quad {
-            radius: 4.0,
+            corners: Corners::all(4.0),
             glow: 1.0,
             ..Quad::solid(rect(262.0, 250.0, 28.0, 28.0), ACCENT)
         });
