@@ -7,7 +7,13 @@ license.workspace = true
 description = "Cadence file formats: projects, presets, groove banks, takes and settings as bytes"
 
 [dependencies]
+cadence-id.workspace = true
 cadence-model.workspace = true
+cadence-music.workspace = true
+cadence-notation.workspace = true
+cadence-sound.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

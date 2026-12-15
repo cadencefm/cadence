@@ -34,7 +34,7 @@ The dependency graph is the architecture. A crate can name only what its manifes
 | `cadence-eval` | The project compiled to a score | `model`, `playback` and what they depend on |
 | `cadence-engine` | What plays a score: voices, mixing, offline render | `playback`, `sound`, `notation`, `id`, `dsp` |
 | `cadence-audio-io` | Audio and MIDI devices | `engine`, `playback` |
-| `cadence-formats` | File formats as bytes | `model`, `sound` |
+| `cadence-formats` | File formats as bytes | `model`, `sound`, `music`, `notation`, `id` |
 | `cadence-rbs` | ReBirth song import | `model`, `sound` |
 | `cadence-store` | The filesystem | `formats`, `audio-codec`, `model` |
 | `cadence-session` | One open song: document, history, transport, performance, audition, takes | `eval`, `model`, `playback` and what they depend on |
@@ -61,7 +61,7 @@ What the table rules out, and is meant to:
 3. **One driver.** The program owns the loop. A window, a controller and a control client are attachments; the loop is the same with any of them missing. Headless is the editor with nothing attached that draws.
 4. **Input travels a chain of responders.** Each consumes an event or passes it on. What a drag, a preview or a dialog lets through while it holds the head of the chain is a visible match in that responder.
 5. **One owner for each kind of state, and its fields are private to its module.** An owner offers operations. It does not lend its state out to be changed.
-6. **A value that exists is valid.** Checks happen where a value is made. There is no decoded-but-unchecked project and no validate call to remember.
+6. **A value that exists is valid.** Checks happen where a value is made. There is no decoded-but-unchecked project and no validate call to remember. A type that can be wrong on its own keeps its fields private and is made by a constructor that says why it refuses. A type that is right or wrong only inside what holds it is plain data with public fields: its holder checks it on the way in and lends it back only to read.
 7. **History belongs to one document.** Opening a song makes a new document, so undo cannot cross a load.
 8. **A gesture is one transaction.** A drag proposes to a trial; the song changes once when it ends and not at all if it is cancelled. A trial is a layer over the song, never a lock on it: every other change lands beneath it.
 9. **Revision counts what is heard and seen; history counts what the user did.** Every proposal advances the revision. One gesture is one step of undo.
@@ -78,6 +78,7 @@ What the table rules out, and is meant to:
 - **One kind of rack.** Notes and, in time, audio are played into the same racks. A rack is an instrument or nothing, and the strip its sound leaves by. A bus is a rack with no instrument that others output into. The master is the output strip, not a rack. The Mixer shows a send column for each rack that takes sends.
 - **The signal chain is unclipped 32-bit float.** Level is brought into range once, where sound leaves for a device or a file.
 - **The control protocol and the file formats may change** with the design. Scripts and examples in the repository change with them.
+- **Files are JSON.** A file says which format it is in, and only the current one is read. A parameter is written under its name in the form its specification keeps it: a number, a choice's name, or a switch. A value is on one line when it fits, so a note or a strip is one line of a difference.
 - **Decided and not yet built:** plain audio as a kind of material played into the same racks; one family of processor and one of modulator where a rack has two and three.
 
 ## The specifications

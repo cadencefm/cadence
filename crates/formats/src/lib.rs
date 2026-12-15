@@ -2,9 +2,42 @@
 //! settings are written as bytes, and nothing about where the bytes are kept.
 //!
 //! Each format is a pair of functions over bytes. Reading ends in a checked value of
-//! the model or in a fault: there is no decoded project that was not checked. Nothing
-//! here opens a file, starts a thread or reads the environment.
+//! the model or in a [`Fault`]: there is no decoded project that was not checked.
+//! Nothing here opens a file, starts a thread or reads the environment.
 //!
 //! A format is the one the editor writes now. No reader for an earlier one is kept.
+//!
+//! The project's file is built. The groove bank's is marked; a preset, a take and the
+//! settings each get a module here when the value they hold is settled.
+//!
+//! # How a format is written
+//!
+//! A file is JSON, and each kind of file has a module here that says what is in it as
+//! plain structures private to this crate. Three rules hold for all of them.
+//!
+//! - **A value that is right or wrong on its own is read as itself.** An identity, a
+//!   name and a choice are checked as the file is parsed, so a structure read from a
+//!   file never holds a zero identity or a name too long, and what is wrong is found
+//!   by its line.
+//! - **A value that is right only where it lies is given to its owner.** Whether a
+//!   module has a parameter, whether cables make a graph, whether a lane's rack is
+//!   there: the owner's own constructor says, and its refusal is the fault, found by
+//!   its path in the file.
+//! - **A parameter is written under its table's name, in the form its specification
+//!   keeps it in.** A file never holds a choice as its place in a list or a number as
+//!   text made for a person. A parameter a file leaves out rests where its kind
+//!   starts it; a name its table does not have is a fault. A new parameter is a row in
+//!   its table and no change here.
+//!
+//! A file is laid out to be read and compared: a value is on one line when it fits
+//! there, and otherwise each of its parts has a line. What is written is always what
+//! writing it again would give.
 
+mod fault;
+pub mod groove_bank;
+mod layout;
+mod params;
 pub mod project;
+mod text;
+
+pub use fault::{Fault, Kind, Why};
