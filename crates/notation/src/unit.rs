@@ -1063,7 +1063,7 @@ pub struct Bits;
 
 impl Unit for Bits {
     fn write(&self, value: f32, _: Span) -> String {
-        if value >= LOFI_BYPASS_BITS {
+        if f64::from(value) >= LOFI_BYPASS_BITS {
             "24 bit (Off)".into()
         } else {
             format!("{} bit", number(value, 1, false))
@@ -1071,7 +1071,7 @@ impl Unit for Bits {
     }
 
     fn write_short(&self, value: f32, _: Span) -> String {
-        if value >= LOFI_BYPASS_BITS {
+        if f64::from(value) >= LOFI_BYPASS_BITS {
             "Off".into()
         } else {
             format!("{}b", tenths(value, false))
@@ -1080,7 +1080,7 @@ impl Unit for Bits {
 
     fn read(&self, text: &str, span: Span) -> Result<f32, Refusal> {
         if text.eq_ignore_ascii_case("off") {
-            return Ok(span.high.max(LOFI_BYPASS_BITS));
+            return Ok(span.high.max(LOFI_BYPASS_BITS as f32));
         }
         bracketed(self, text, span, |text| {
             measured(text, &[Same(""), Same("bit"), Same("bits"), Same("b")])
