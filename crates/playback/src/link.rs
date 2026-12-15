@@ -28,6 +28,7 @@
 //! round, a score published between the two would be played with the samples before its
 //! own. Samples loaded for the next score may be taken up while the score before it still
 //! plays, from the load until that next score arrives.
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 use crate::samples::SampleBank;
 use crate::score::Score;
