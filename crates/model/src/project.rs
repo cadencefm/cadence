@@ -161,9 +161,11 @@ pub enum Refused {
     Modulations(modulation::Refused),
     /// A change the macros refused.
     Macros(macros::Refused),
-    /// A launch that waits for no bars or more than [`MAX_BOUNDARY_BARS`], or a late
-    /// tolerance past [`MAX_LATE_TOLERANCE`].
-    Timing,
+    /// A launch that waits for a multiple of no bars, or of more than
+    /// [`MAX_BOUNDARY_BARS`].
+    LaunchBars(u32),
+    /// A late tolerance of more steps than [`MAX_LATE_TOLERANCE`].
+    LateTolerance(u32),
     /// A node that is named and is not there.
     NoNode(NodeId),
     /// A lane that is named and is not there.
@@ -384,15 +386,22 @@ impl Project {
         if let Some(refused) = song.refused() {
             return Some(Refused::Song(refused));
         }
-        let bars_fit = match song.timing.launch {
-            Boundary::Bars { count } => (1..=MAX_BOUNDARY_BARS).contains(&count),
-            Boundary::Cycle { node } if !nodes.contains(node) => {
-                return Some(Refused::NoNode(node))
+        match song.timing.launch {
+            Boundary::Bars { count } if !(1..=MAX_BOUNDARY_BARS).contains(&count) => {
+                return Some(Refused::LaunchBars(count));
             }
-            Boundary::Now | Boundary::Beat | Boundary::Bar | Boundary::Cycle { .. } => true,
-        };
-        if !bars_fit || song.timing.late_tolerance_steps > MAX_LATE_TOLERANCE {
-            return Some(Refused::Timing);
+            Boundary::Cycle { node } if !nodes.contains(node) => {
+                return Some(Refused::NoNode(node));
+            }
+            Boundary::Now
+            | Boundary::Beat
+            | Boundary::Bar
+            | Boundary::Bars { .. }
+            | Boundary::Cycle { .. } => {}
+        }
+        let late = song.timing.late_tolerance_steps;
+        if late > MAX_LATE_TOLERANCE {
+            return Some(Refused::LateTolerance(late));
         }
 
         // Every node resolved once; each that is read is then looked up by identity.

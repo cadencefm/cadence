@@ -886,11 +886,11 @@ fn a_songs_own_settings_are_checked_with_the_rest() {
     );
     assert_eq!(
         timing(|timing| timing.launch = Boundary::Bars { count: 0 }),
-        Some(Refused::Timing)
+        Some(Refused::LaunchBars(0))
     );
     assert_eq!(
         timing(|timing| timing.launch = Boundary::Bars { count: 65 }),
-        Some(Refused::Timing)
+        Some(Refused::LaunchBars(65))
     );
     assert_eq!(
         timing(|timing| timing.launch = Boundary::Cycle { node: NOTES }),
@@ -904,7 +904,7 @@ fn a_songs_own_settings_are_checked_with_the_rest() {
     );
     assert_eq!(
         timing(|timing| timing.late_tolerance_steps = 5),
-        Some(Refused::Timing)
+        Some(Refused::LateTolerance(5))
     );
 
     // A project made of parts is asked what a change is.
