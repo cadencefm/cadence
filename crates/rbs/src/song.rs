@@ -139,11 +139,6 @@ impl StepCount {
     pub(crate) const fn len(self) -> usize {
         self.0 as usize
     }
-
-    #[inline]
-    pub(crate) const fn get(self) -> u8 {
-        self.0
-    }
 }
 
 impl Default for StepCount {
@@ -790,13 +785,6 @@ impl Tr808Device {
             .get(sel.index())
             .copied()
             .unwrap_or(SelectorChoice::Alt)
-    }
-
-    #[inline]
-    pub(crate) fn set_selector(&mut self, sel: Selector808, choice: SelectorChoice) {
-        if let Some(slot) = self.selectors.get_mut(sel.index()) {
-            *slot = choice;
-        }
     }
 
     #[inline]

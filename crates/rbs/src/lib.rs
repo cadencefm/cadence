@@ -16,6 +16,7 @@
 
 mod automation;
 mod calibration;
+mod convert;
 mod parse_iff;
 mod parse_smf;
 mod patterns;
@@ -118,6 +119,6 @@ pub(crate) fn parse_song(bytes: &[u8]) -> Result<song::RbsSong, Fault> {
 
 /// The project a ReBirth song file describes.
 pub fn import(bytes: &[u8]) -> Result<Project, Fault> {
-    let _song = parse_song(bytes)?;
-    todo!("convert a parsed ReBirth song into a Cadence project")
+    let song = parse_song(bytes)?;
+    convert::into_project(&song)
 }
