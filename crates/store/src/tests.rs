@@ -73,7 +73,7 @@ fn a_save_that_fails_leaves_what_was_there_and_nothing_beside_it() {
 }
 
 #[test]
-fn a_file_marked_read_only_is_not_written() {
+fn a_file_this_user_may_not_write_is_not_written() {
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("song.json");
     fs::write(&path, b"kept").unwrap();
@@ -88,39 +88,166 @@ fn a_file_marked_read_only_is_not_written() {
     assert_eq!(names(&directory), ["song.json"]);
 }
 
+#[cfg(unix)]
 #[test]
-fn what_a_write_that_stopped_left_is_cleared_by_the_next_write_of_its_target() {
+fn a_file_its_owner_may_not_write_is_not_written_whoever_else_may() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("song.json");
-    let left = file::partial_of(&path).unwrap();
-    fs::write(&left, b"half a so").unwrap();
-    assert_eq!(names(&directory), [".song.json.partial"]);
-    let project = Project::sketch();
-    assert_eq!(Disk::default().save(&path, &project), Ok(()));
+    fs::write(&path, b"kept").unwrap();
+    // The system lets whoever runs as root write anything, so there is nothing to ask.
+    if fs::metadata(&path).unwrap().uid() == 0 {
+        return;
+    }
+    // Its owner may only read it; everyone else may write it.
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o466)).unwrap();
+    assert_eq!(
+        Disk::default().save(&path, &Project::sketch()),
+        Err(StoreError::ReadOnly)
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"kept");
     assert_eq!(names(&directory), ["song.json"]);
-    assert_eq!(Disk::default().load(&path), Ok(project));
 }
 
 #[test]
-fn a_partial_file_another_write_holds_is_left_to_it() {
-    use std::io::Write;
+fn what_a_read_would_refuse_is_not_written() {
     let directory = TempDir::new().unwrap();
-    let partial = file::partial_of(&directory.path().join("song.json")).unwrap();
-    let mut held = file::claim(&partial, false).unwrap();
-    held.write_all(b"half").unwrap();
-    let refused = file::claim(&partial, false).map(drop);
-    assert_eq!(
-        refused.map_err(|error| error.kind()),
-        Err(ErrorKind::ResourceBusy)
-    );
-    assert_eq!(fs::read(&partial).unwrap(), b"half");
+    let path = directory.path().join("kept");
+    fs::write(&path, b"kept").unwrap();
+    let refused = file::replace::<()>(&path, b"eleven long", 10);
+    assert_eq!(refused, Err(StoreError::TooLarge));
+    assert_eq!(fs::read(&path).unwrap(), b"kept");
+    assert_eq!(names(&directory), ["kept"]);
+    assert_eq!(file::replace::<()>(&path, b"ten bytes.", 10), Ok(()));
+    assert_eq!(file::read::<()>(&path, 10), Ok(b"ten bytes.".to_vec()));
+}
 
-    // Let go of without taking its target's name, as by a write that stopped, it is
-    // cleared by the next.
-    drop(held);
-    let next = file::claim(&partial, false).unwrap();
-    assert_eq!(fs::read(&partial).unwrap(), b"");
-    drop(next);
+#[test]
+fn a_project_written_longer_than_a_project_is_read_is_not_saved() {
+    use cadence_model::material::kind::{Kind, ValueUnit};
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("song.json");
+    // Curves written over the longest song, with no room between their values, fit in
+    // a project's file; written as a project is written, they do not.
+    let period = Kind::Values(ValueUnit::Normalized).longest();
+    let curve = |id: u32| {
+        let point = |step: u32| format!(r#"{{"step":{step},"value":0.5}}"#);
+        let points: Vec<_> = (0..period).map(point).collect();
+        let points = points.join(",");
+        let values = format!(r#""unit":"normalized","period":{period},"mode":"hold""#);
+        format!(r#"{{"id":{id},"body":{{"values":{{{values},"points":[{points}]}}}}}},"#)
+    };
+    let mut file = project::encode(&Project::sketch());
+    let at = b"\"nodes\": [";
+    let nodes = file
+        .windows(at.len())
+        .position(|bytes| bytes == at)
+        .unwrap()
+        + at.len();
+    let curves: String = (1_000..1_004).map(curve).collect();
+    file.splice(nodes..nodes, curves.bytes());
+    fs::write(&path, &file).unwrap();
+    assert!(file.len() as u64 <= project::MAX_BYTES, "{}", file.len());
+
+    let project = Disk::default().load(&path).unwrap();
+    assert!(project::encode(&project).len() as u64 > project::MAX_BYTES);
+    assert_eq!(
+        Disk::default().save(&path, &project),
+        Err(StoreError::TooLarge)
+    );
+    assert!(
+        fs::read(&path).unwrap() == file,
+        "what was there was written over"
+    );
+    assert_eq!(names(&directory), ["song.json"]);
+}
+
+#[test]
+fn a_save_opens_changes_and_removes_nothing_beside_its_target() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("song.json");
+    let beside = [
+        ".song.json.partial".to_owned(),
+        file::own_name(0),
+        file::own_name(1),
+        format!(".cadence-{:x}-0.tmp", u32::MAX),
+    ];
+    for name in &beside {
+        fs::write(directory.path().join(name), name).unwrap();
+    }
+    let project = Project::sketch();
+    assert_eq!(Disk::default().save(&path, &project), Ok(()));
+    assert_eq!(Disk::default().save(&path, &project), Ok(()));
+    assert_eq!(Disk::default().load(&path), Ok(project));
+    for name in &beside {
+        let kept = fs::read(directory.path().join(name)).unwrap();
+        assert_eq!(kept, name.as_bytes());
+    }
+    let mut kept: Vec<_> = beside.into_iter().chain(["song.json".into()]).collect();
+    kept.sort();
+    assert_eq!(names(&directory), kept);
+}
+
+#[test]
+fn a_write_takes_a_name_of_its_own_that_nothing_has() {
+    let directory = TempDir::new().unwrap();
+    let folder = directory.path();
+    for number in [0, 1, 3] {
+        fs::write(folder.join(file::own_name(number)), b"kept").unwrap();
+    }
+    let (own, made) = file::create_own(folder, false, 0..).unwrap();
+    assert_eq!(own, folder.join(file::own_name(2)));
+    assert_eq!(made.metadata().unwrap().len(), 0);
+    for number in [0, 1, 3] {
+        let kept = fs::read(folder.join(file::own_name(number))).unwrap();
+        assert_eq!(kept, b"kept");
+    }
+    // A write with no name left to take is refused, and what has them is left as it is.
+    let taken = file::create_own(folder, false, [0, 1, 3]).map(drop);
+    assert_eq!(
+        taken.map_err(|error| error.kind()),
+        Err(ErrorKind::AlreadyExists)
+    );
+    assert_eq!(fs::read(folder.join(file::own_name(0))).unwrap(), b"kept");
+}
+
+#[test]
+fn a_name_as_long_as_a_name_may_be_is_saved() {
+    let directory = TempDir::new().unwrap();
+    let name = format!("{}.json", "s".repeat(250));
+    let path = directory.path().join(&name);
+    let project = Project::sketch();
+    assert_eq!(Disk::default().save(&path, &project), Ok(()));
+    assert_eq!(Disk::default().save(&path, &project), Ok(()));
+    assert_eq!(Disk::default().load(&path), Ok(project));
+    assert_eq!(names(&directory), [name]);
+}
+
+#[test]
+fn saves_of_one_target_at_once_each_leave_it_whole() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("song.json");
+    let projects = [Project::sketch(), bar_of(sampled(&["kits/kick.wav"]))];
+    assert_eq!(Disk::default().save(&path, &projects[0]), Ok(()));
+    std::thread::scope(|scope| {
+        for writer in 0..8 {
+            let (path, project) = (&path, &projects[writer % 2]);
+            scope.spawn(move || {
+                for _ in 0..40 {
+                    assert_eq!(Disk::default().save(path, project), Ok(()));
+                }
+            });
+        }
+        let (path, projects) = (&path, &projects);
+        scope.spawn(move || {
+            for _ in 0..200 {
+                let read = Disk::default().load(path).unwrap();
+                assert!(projects.contains(&read));
+            }
+        });
+    });
+    assert!(projects.contains(&Disk::default().load(&path).unwrap()));
+    assert_eq!(names(&directory), ["song.json"]);
 }
 
 #[test]
@@ -135,19 +262,18 @@ fn the_folder_of_a_name_with_none_is_the_current_one() {
 
 #[cfg(unix)]
 #[test]
-fn a_partial_file_in_the_place_of_a_file_is_private_until_it_has_that_files_mode() {
+fn a_new_file_in_the_place_of_a_file_is_private_until_it_has_that_files_permissions() {
     use std::os::unix::fs::PermissionsExt;
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("song.json");
-    let partial = file::partial_of(&path).unwrap();
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
 
-    let private = file::claim(&partial, true).unwrap();
-    assert_eq!(mode(&partial), 0o600);
+    let (own, private) = file::create_own(directory.path(), true, 0..).unwrap();
+    assert_eq!(mode(&own), 0o600);
     drop(private);
-    fs::remove_file(&partial).unwrap();
+    fs::remove_file(&own).unwrap();
 
-    // Written, it has the mode of the file it takes the place of.
+    // Written, it has the permissions of the file it takes the place of.
     fs::write(&path, b"kept").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     assert_eq!(Disk::default().save(&path, &Project::sketch()), Ok(()));

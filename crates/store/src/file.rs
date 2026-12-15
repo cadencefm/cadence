@@ -1,18 +1,21 @@
 //! A file read no further than its cap, and a file replaced wholly or not at all.
 
 use cadence_model::store::StoreError;
-use std::ffi::OsString;
-use std::fs::{self, File, Metadata, OpenOptions, TryLockError};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// How many links are followed from a name before it is taken to lead round in a
 /// circle.
 const MOST_LINKS: usize = 32;
 
-/// How many times a write tries to take its target's partial file while others are
-/// taking it too.
-const CLAIMS: usize = 8;
+/// How many names a write tries for its new file, each taken only where nothing has it.
+const NAMES: usize = 64;
+
+/// The count the store's own new files are numbered by in this process.
+static NUMBERED: AtomicU64 = AtomicU64::new(0);
 
 fn failed<W>(error: &io::Error) -> StoreError<W> {
     match error.kind() {
@@ -39,51 +42,88 @@ pub(crate) fn read<W>(path: &Path, cap: u64) -> Result<Vec<u8>, StoreError<W>> {
     Ok(bytes)
 }
 
-/// Puts `bytes` at `path` in the place of anything kept there, wholly or not at all.
+/// Puts `bytes` at `path` in the place of anything kept there, wholly or not at all,
+/// when a read capped at `cap` would read them back.
 ///
-/// They are written to a partial file beside it, which takes its name only once all of
-/// them are on the disk.
+/// They are written to a new file of the store's own in the target's folder, which
+/// takes the target's name only once all of them are on the disk.
 ///
+/// - What a read capped at `cap` would refuse is refused as too large, before anything
+///   is written.
 /// - A link at `path` is followed wherever it leads, whether or not anything is kept
 ///   there yet: what it names is written, and the link stays a link.
-/// - A file marked read-only is not written.
-/// - The partial file is never readable by more than the file it becomes: in the place
-///   of a file it is private until it has that file's mode, and as a new file it has the
-///   mode a new file has.
-/// - A target has one partial file, named after it, which a write holds locked until it
-///   has taken the target's name. One that nothing holds was left by a write that
-///   stopped part way, and the next write of the same target clears it. While one write
-///   holds it, another of the same target is refused. On a volume that keeps no locks
-///   a partial file is taken to be held by nothing.
-pub(crate) fn replace<W>(path: &Path, bytes: &[u8]) -> Result<(), StoreError<W>> {
-    let target = led_to(path).map_err(|error| StoreError::Io(error.kind()))?;
-    let kept = match fs::metadata(&target) {
-        Ok(kept) => Some(kept),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(StoreError::Io(error.kind())),
-    };
-    if kept
-        .as_ref()
-        .is_some_and(|kept| kept.permissions().readonly())
-    {
-        return Err(StoreError::ReadOnly);
+/// - A file this user may not write is refused as read-only, as the system answers
+///   when asked to open it for writing.
+/// - The new file is never readable by more than the file it becomes: in the place of a
+///   file it is private until it has that file's permissions, and as a new file it has
+///   the permissions a new file has.
+/// - The new file has a name of the store's own, taken only where nothing has it, so
+///   nothing else beside the target is opened, changed or removed. A write that fails
+///   removes its own new file and nothing else. Two writes of one target each leave it
+///   whole, and the one that finishes later is what is kept.
+///
+/// What this gives up:
+///
+/// - A write stopped part way, as when the process is killed, leaves its own hidden
+///   file behind.
+/// - What takes the target's place is a new file: the target's other hard links keep
+///   what was there, and its owner and extended attributes are not carried over.
+/// - Where files have no Unix permissions, the new file has what its folder gives a new
+///   file until it takes the target's.
+/// - Where a folder cannot be opened, as on Windows, the folder is not synced, and the
+///   new name is on the disk when the system puts it there.
+pub(crate) fn replace<W>(path: &Path, bytes: &[u8], cap: u64) -> Result<(), StoreError<W>> {
+    let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if length > cap {
+        return Err(StoreError::TooLarge);
     }
-    let partial = partial_of(&target).ok_or(StoreError::Io(io::ErrorKind::InvalidInput))?;
-    let mut file = claim(&partial, kept.is_some()).map_err(|error| StoreError::Io(error.kind()))?;
+    let stopped = |error: io::Error| StoreError::Io(error.kind());
+    let target = led_to(path).map_err(stopped)?;
+    let kept = kept_at(&target)?;
+    let folder = folder_of(&target);
+    let (own, mut file) = create_own(folder, kept.is_some(), numbers()).map_err(stopped)?;
     let written = write(&mut file, bytes, kept.as_ref());
-    let taken = written.and_then(|()| fs::rename(&partial, &target));
+    drop(file);
+    let taken = written.and_then(|()| fs::rename(&own, &target));
     if let Err(error) = taken {
         // Nothing has the target's name yet; what was there is as it was.
-        let _ = fs::remove_file(&partial);
-        return Err(StoreError::Io(error.kind()));
+        let _ = fs::remove_file(&own);
+        return Err(stopped(error));
     }
-    drop(file);
     // The name is on the disk once its folder is. A folder that cannot be opened for
     // that leaves the file replaced all the same.
-    if let Ok(folder) = File::open(folder_of(&target)) {
+    if let Ok(folder) = File::open(folder) {
         let _ = folder.sync_all();
     }
     Ok(())
+}
+
+/// What is kept at a target, when anything is. A file this user may not write is
+/// refused, as the system answers when asked to open it for writing; anything that is
+/// not a file is not asked, since opening it may wait on it as a pipe does, and the
+/// rename says whether it can be replaced.
+fn kept_at<W>(target: &Path) -> Result<Option<Metadata>, StoreError<W>> {
+    let kept = match fs::metadata(target) {
+        Ok(kept) => kept,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(StoreError::Io(error.kind())),
+    };
+    if kept.is_file() {
+        match OpenOptions::new().write(true).open(target) {
+            Ok(_) => {}
+            Err(error) if refuses_writing(error.kind()) => return Err(StoreError::ReadOnly),
+            Err(error) => return Err(StoreError::Io(error.kind())),
+        }
+    }
+    Ok(Some(kept))
+}
+
+/// Whether the system says a file may not be written.
+fn refuses_writing(kind: io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+    )
 }
 
 /// The file a name leads to through every link, whether or not anything is kept there
@@ -113,97 +153,52 @@ pub(crate) fn folder_of(path: &Path) -> &Path {
     }
 }
 
-/// The partial file of a target: beside it, hidden, and named after it.
-pub(crate) fn partial_of(target: &Path) -> Option<PathBuf> {
-    let mut partial = OsString::from(".");
-    partial.push(target.file_name()?);
-    partial.push(".partial");
-    Some(target.with_file_name(partial))
+/// Numbers no write in this process has named a file by.
+fn numbers() -> impl Iterator<Item = u64> {
+    std::iter::repeat_with(|| NUMBERED.fetch_add(1, Ordering::Relaxed))
 }
 
-/// A new, empty partial file, held by this write until it is dropped, and private when
-/// it is to take the place of a file. One that nothing holds is cleared first; one that
-/// another write holds is left to it, and this write is refused.
-pub(crate) fn claim(partial: &Path, private: bool) -> io::Result<File> {
-    let busy = || io::Error::from(io::ErrorKind::ResourceBusy);
-    for _ in 0..CLAIMS {
-        match create(partial, private) {
-            // Another write may clear it before it is held; then it is made again.
-            Ok(made) if held(&made)? && is_at(&made, partial)? => return Ok(made),
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                if fs::symlink_metadata(partial)?.file_type().is_symlink() {
-                    // No write makes a link; whatever left one there holds nothing.
-                    fs::remove_file(partial)?;
-                    continue;
-                }
-                let left = match File::open(partial) {
-                    Ok(left) => left,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(error),
-                };
-                if !held(&left)? {
-                    return Err(busy());
-                }
-                if is_at(&left, partial)? {
-                    fs::remove_file(partial)?;
-                }
-            }
+/// The name of the store's own new file numbered `number`: hidden, short, and the same
+/// whatever the file is to become.
+pub(crate) fn own_name(number: u64) -> String {
+    format!(".cadence-{:x}-{number:x}.tmp", process::id())
+}
+
+/// A new file of the store's own in `folder`, under the first name of `numbers` that
+/// nothing has, and private when `private`. A name that something has is passed over,
+/// and what has it is not opened.
+pub(crate) fn create_own(
+    folder: &Path,
+    private: bool,
+    numbers: impl IntoIterator<Item = u64>,
+) -> io::Result<(PathBuf, File)> {
+    for number in numbers.into_iter().take(NAMES) {
+        let own = folder.join(own_name(number));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = private;
+        match options.open(&own) {
+            Ok(file) => return Ok((own, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
     }
-    Err(busy())
+    Err(io::ErrorKind::AlreadyExists.into())
 }
 
-fn create(partial: &Path, private: bool) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    if private {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    #[cfg(not(unix))]
-    let _ = private;
-    options.open(partial)
-}
-
-/// Holds a file for this write, unless another holds it.
-fn held(file: &File) -> io::Result<bool> {
-    match file.try_lock() {
-        Ok(()) => Ok(true),
-        Err(TryLockError::WouldBlock) => Ok(false),
-        Err(TryLockError::Error(error)) if error.kind() == io::ErrorKind::Unsupported => Ok(true),
-        Err(TryLockError::Error(error)) => Err(error),
-    }
-}
-
-/// Whether a name is on a file that is open.
-fn is_at(file: &File, name: &Path) -> io::Result<bool> {
-    let named = match fs::symlink_metadata(name) {
-        Ok(named) => named,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let open = file.metadata()?;
-        Ok((open.dev(), open.ino()) == (named.dev(), named.ino()))
-    }
-    // A system that does not say which file a name is on: the name is taken to be on
-    // the file it was opened by.
-    #[cfg(not(unix))]
-    {
-        let _ = (file, named);
-        Ok(true)
-    }
-}
-
+/// Writes all of `bytes` to the disk, then gives the file what may be done with the
+/// file it is to take the place of.
 fn write(file: &mut File, bytes: &[u8], kept: Option<&Metadata>) -> io::Result<()> {
     file.write_all(bytes)?;
-    if let Some(kept) = kept {
-        file.set_permissions(kept.permissions())?;
+    file.sync_all()?;
+    match kept {
+        Some(kept) => file.set_permissions(kept.permissions()),
+        None => Ok(()),
     }
-    file.sync_all()
 }

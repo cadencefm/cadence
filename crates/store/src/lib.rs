@@ -1,9 +1,9 @@
 //! The filesystem: the one place below the program itself where a file is opened.
 //!
-//! A read stops at the cap of what it reads, and a write replaces a file wholly or not
-//! at all. Whatever is kept is read and written through `cadence-formats` and
-//! `cadence-audio-codec`; this crate knows where things are and those know what they
-//! are.
+//! A read stops at the cap of what it reads. A write replaces a file wholly or not at
+//! all, and never writes what the read of its kind of file would refuse. Whatever is
+//! kept is read and written through `cadence-formats` and `cadence-audio-codec`; this
+//! crate knows where things are and those know what they are.
 //!
 //! Each storage interface is defined beside the value it stores and implemented here,
 //! so a session is handed a store without learning that it is a disk.
@@ -63,7 +63,8 @@ impl Disk {
     /// or not at all.
     pub fn save_wav(&self, path: &Path, audio: &SampleFrames) -> Result<(), StoreError<Unwritten>> {
         let wav = cadence_audio_codec::encode(audio, &SampleMetadata::default());
-        file::replace(path, &wav.map_err(StoreError::Malformed)?)
+        let wav = wav.map_err(StoreError::Malformed)?;
+        file::replace(path, &wav, MAX_SAMPLE_FILE_BYTES)
     }
 }
 
@@ -74,7 +75,7 @@ impl SongStore for Disk {
     }
 
     fn save(&self, path: &Path, project: &Project) -> Result<(), StoreError> {
-        file::replace(path, &project::encode(project))
+        file::replace(path, &project::encode(project), project::MAX_BYTES)
     }
 
     fn groove_bank(

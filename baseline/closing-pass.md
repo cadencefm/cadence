@@ -179,10 +179,13 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-model::project`: Pins and stand-ins have no limit, and every edit walks all of them. Better: A limit, as everything else has.
 - `crates/model/src/project.rs:690-694`: Removing a lane widens a modulator that listened to it into one that hears any note, without saying so. Better: Let go as a driver is, and said.
 - `cadence-model`: Lifting a pin that is not there succeeds where unbinding or unlaunching what is not there is refused. Better: One answer.
+- `cadence-model::store::StoreError::TooLarge`, `SongStore::save`: The variant says more is kept than a file of its kind holds, so none of it was read; a save is refused with it too, when what it would write is more than a load reads, and neither doc says so. Better: Docs that say both.
 
 ## `cadence-store`
 
 - `cadence-store::Disk::named`, `cadence-model::groove_bank::GrooveBankRef`, `cadence-sound::instrument::SamplerModule::path`: A song names its groove bank by a path that must be relative and a sampler names its file by any text at all, so `Disk` reads a sample named from the root as itself and has no such case for a bank. Better: One type for a file a song names, with one rule for where it is looked for; settle it with the content being rewritten, when what the examples name is seen whole.
+
+- `crates/store/src/file.rs` (`replace`): Where files have no Unix permissions, as on Windows, the new file is not made private before it takes its target's permissions, and its folder is not synced after the rename, because a folder cannot be opened there. Better: Each platform's own way to make a new file private and a rename durable.
 
 ## `cadence-formats`
 

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "The filesystem under Cadence: bounded reads, whole writes, locks and paths"
+description = "The filesystem under Cadence: bounded reads, whole writes and paths"
 
 [dependencies]
 cadence-audio-codec.workspace = true
