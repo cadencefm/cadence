@@ -217,6 +217,7 @@ pub(crate) mod tests {
         section, section_id, stage, unfinished, LANE, RACK,
     };
     use crate::memory::{Memory, MOST_HELD};
+    use crate::walk::MOST_WORK;
     use cadence_id::{id, SectionId};
     use cadence_model::address::{Address, Target};
     use cadence_model::arrangement::context::{ConductorParam, VoiceParam};
@@ -865,5 +866,108 @@ pub(crate) mod tests {
         let nodes = vec![(1, notes(1, &chord)), (2, stage(chance, 1, &[]))];
         let peak = remembered_at_most(nodes, Err(Unread::TooCostly(n(1))));
         assert!(peak <= MOST_HELD && peak > MOST_HELD / 2, "{peak}");
+    }
+
+    /// What reading what the lane plays at song step 100 costs, cold.
+    fn lane_cost(project: &Project) -> (Result<usize, Unread>, u64) {
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let lane = &project.arrangement().lanes()[0];
+        let (read, cost) = walk.costed(|walk| walk.played(lane, 100));
+        (read.map(|played| played.len()), cost)
+    }
+
+    /// A lane playing `node` of these over 16 bars.
+    fn lane_of(nodes: Vec<(u64, Body)>, node: u64) -> Project {
+        let edits = [
+            Edit::Song(cadence_model::song::Edit::Bars(BarCount::new(16).unwrap())),
+            item(1, Play::of(n(node)), 0, 256),
+        ];
+        band(nodes).edited(edits).unwrap()
+    }
+
+    #[test]
+    fn ordinary_shapes_cost_well_within_the_limit() {
+        use cadence_model::material::transform::ArpMode;
+        use cadence_music::note::Retrigger;
+        let arp = |rate| Transform::Arp {
+            mode: ArpMode::Up,
+            rate,
+        };
+        let chord = |length| {
+            let tones: Vec<_> = (0..3)
+                .map(|nth| Tone {
+                    pitch: Pitch::degree(1 + 2 * nth),
+                    ..degree(1).tones.lead()
+                })
+                .collect();
+            let chord = Note::new(tones[0]);
+            let chord = Note {
+                tones: Tones::new(&tones).unwrap(),
+                ..chord
+            };
+            notes(length, &[(0, chord)])
+        };
+        // Six notes strummed across a step, each struck four times, twice as fast.
+        let strum: Vec<_> = (0..6)
+            .map(|nth| {
+                let note = at(degree(1 + nth as i16), nth as f32 / 12.0);
+                let note = Note {
+                    retrigger: Retrigger::new(4).unwrap(),
+                    ..note
+                };
+                (0, note)
+            })
+            .collect();
+        let strummed = vec![
+            (1, notes(2, &strum)),
+            (2, stage(Transform::TimeScale { num: 2, den: 1 }, 1, &[])),
+        ];
+        // Four voices of a swung arpeggio, each two steps after the one before.
+        let mut canon = vec![
+            (1, chord(4)),
+            (2, stage(arp(4), 1, &[])),
+            (3, stage(Transform::Swing { amount: 0.25 }, 2, &[])),
+        ];
+        for voice in 4..=6 {
+            let steps = 2 * (voice as i32 - 3);
+            canon.push((voice, stage(Transform::Shift { steps }, 3, &[])));
+        }
+        canon.push((7, stage(Transform::Stack, 3, &[4, 5, 6])));
+        // An arpeggio four times as fast, through four stages that each read two steps.
+        let mut quick = vec![
+            (1, chord(4)),
+            (2, stage(arp(4), 1, &[])),
+            (3, stage(Transform::TimeScale { num: 4, den: 1 }, 2, &[])),
+        ];
+        let twice = [
+            Transform::Swing { amount: 0.25 },
+            Transform::Ratchet { count: 2 },
+            Transform::Reverse,
+            Transform::Ratchet { count: 2 },
+        ];
+        for (node, stage_of) in (4..).zip(twice) {
+            quick.push((node, stage(stage_of, node - 1, &[])));
+        }
+        // Eight voices of a note struck eight times.
+        let mut ratchets = vec![
+            (1, notes(1, &[(0, degree(1))])),
+            (2, stage(Transform::Ratchet { count: 8 }, 1, &[])),
+        ];
+        for voice in 3..=9 {
+            let semitones = voice as i16;
+            ratchets.push((voice, stage(Transform::Transpose { semitones }, 2, &[])));
+        }
+        ratchets.push((10, stage(Transform::Stack, 2, &[3, 4, 5, 6, 7, 8, 9])));
+        let shapes = [
+            lane_of(strummed, 2),
+            lane_of(canon, 7),
+            lane_of(quick, 7),
+            lane_of(ratchets, 10),
+        ];
+        let costs: Vec<_> = shapes.iter().map(lane_cost).collect();
+        let read = [(Ok(24), 51), (Ok(8), 694), (Ok(14), 4165), (Ok(64), 232)];
+        assert_eq!(costs, read);
+        assert!(costs.iter().all(|(_, cost)| *cost < MOST_WORK / 4));
     }
 }
