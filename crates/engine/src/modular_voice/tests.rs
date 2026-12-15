@@ -2481,3 +2481,37 @@ fn a_lo_fi_glides_its_settings_on_a_take_over_from_where_they_were() {
         assert!(gone < whole * 0.25, "{which}: {gone} of {whole}");
     }
 }
+
+#[test]
+fn a_resonator_follows_its_pitch_to_within_a_ten_thousandth_of_it() {
+    // A resonator rung at 1 kHz, its pitch then moved under it by a sounding note: by
+    // two ten-thousandths it is heard to move, and by half of one it rings as it was.
+    let bank = SampleBank::default();
+    let rung = |fixed_hz: f32| {
+        in_a_row(vec![
+            sine_of(1_000.0, 0.1),
+            ModuleKind::Resonator(ResonatorModule {
+                pitch_tracking: PitchTracking::Fixed,
+                fixed_hz,
+                decay_ms: 2_000.0,
+                mix: 1.0,
+                ..ResonatorModule::default()
+            }),
+        ])
+    };
+    let moved_to = |fixed_hz: f32| {
+        let mut voice = sounding(48_000.0, &spec(&rung(1_000.0), 120.0), start(60, None));
+        for _ in 0..4_800 {
+            voice.next_frame(of(&bank));
+        }
+        voice
+            .stage(&spec(&rung(fixed_hz), 120.0))
+            .take_over(start(60, None), true);
+        (0..9_600)
+            .map(|_| voice.next_frame(of(&bank))[0])
+            .collect::<Vec<_>>()
+    };
+    let still = moved_to(1_000.0);
+    assert!(moved_to(1_000.05) == still);
+    assert!(moved_to(1_000.2) != still);
+}

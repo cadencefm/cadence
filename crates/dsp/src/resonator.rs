@@ -51,6 +51,14 @@ pub const RESONATOR_MAX_HZ: f32 = 12_000.0;
 pub const RESONATOR_MIN_DECAY_MS: f32 = 15.0;
 /// Maximum base `-60 dB` modal decay time (ms).
 pub const RESONATOR_MAX_DECAY_MS: f32 = 8_000.0;
+/// How far a frequency or a decay moves, as a share of where it is, or a setting from
+/// `0` to `1` moves, before [`ModalResonator::set_parameters`] is called again: a move
+/// smaller than this (under a fifth of a cent in frequency) rings no differently that can
+/// be heard, and setting the bank works out every one of its [`RESONATOR_MODES`] again.
+pub const RESONATOR_RETUNE_SHARE: f64 = 1e-4;
+/// The least a frequency, in hertz, or a decay, in milliseconds, moves before the bank
+/// is set again, where [`RESONATOR_RETUNE_SHARE`] of it would be less.
+pub const RESONATOR_RETUNE_LEAST: f64 = 0.01;
 /// Reference sample rate (Hz) anchoring continuous-time excitation coupling.
 pub const RESONATOR_REF_SAMPLE_RATE: f64 = 44_100.0;
 /// Audible upper mode frequency ceiling (Hz), matching `0.455 * 44_100 Hz` so high sample

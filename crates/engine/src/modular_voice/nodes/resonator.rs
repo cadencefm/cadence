@@ -8,7 +8,7 @@ use super::{
 use cadence_dsp::rate::NYQUIST_SAFE_RATIO;
 use cadence_dsp::resonator::{
     ModalResonator, ResonatorMode, RESONATOR_MAX_DECAY_MS, RESONATOR_MAX_HZ,
-    RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ,
+    RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ, RESONATOR_RETUNE_LEAST, RESONATOR_RETUNE_SHARE,
 };
 use cadence_dsp::smooth::{smooth_step, LogSmoother};
 use cadence_sound::instrument::{
@@ -30,12 +30,16 @@ impl Applied {
     /// Whether `wanted` is far enough from this to be worth setting the bank again.
     #[inline]
     fn is_stale_for(&self, wanted: &Self) -> bool {
+        let moved = |was: f64, now: f64| {
+            (now - was).abs() > (was.abs() * RESONATOR_RETUNE_SHARE).max(RESONATOR_RETUNE_LEAST)
+        };
+        let turned = |was: f32, now: f32| f64::from((now - was).abs()) > RESONATOR_RETUNE_SHARE;
         self.mode != wanted.mode
-            || (wanted.f0_hz - self.f0_hz).abs() > (self.f0_hz * 1e-4).max(0.01)
-            || (wanted.structure - self.structure).abs() > 1e-4
-            || (wanted.decay_ms - self.decay_ms).abs() > (self.decay_ms * 1e-4).max(0.01)
-            || (wanted.brightness - self.brightness).abs() > 1e-4
-            || (wanted.position - self.position).abs() > 1e-4
+            || moved(self.f0_hz, wanted.f0_hz)
+            || turned(self.structure, wanted.structure)
+            || moved(f64::from(self.decay_ms), f64::from(wanted.decay_ms))
+            || turned(self.brightness, wanted.brightness)
+            || turned(self.position, wanted.position)
     }
 }
 
