@@ -21,5 +21,5 @@ pub struct Stream {}
 /// Plays what arrives over a link on the default output device.
 pub fn play(link: Far) -> Result<Stream, Unopened> {
     let _ = link;
-    todo!("an engine on an output stream of the default device")
+    todo!("an engine on an output stream of the default device, its level brought into range once as it leaves")
 }
