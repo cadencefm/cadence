@@ -52,7 +52,7 @@ fn rule(pen: &mut Pen<'_>, rect: Rect, x: f32, color: Color) {
 
 /// Where a step of a bar, counted from the bar's first, starts.
 fn step_of(bar: &Bar, at: u32) -> f64 {
-    f64::from(bar.start) + f64::from(at)
+    bar.start as f64 + f64::from(at)
 }
 /// How many bars apart the bars that are marked lie: the fewest, a power of two, for
 /// which a mark has `room`.
@@ -68,7 +68,9 @@ fn marked_every(time: &Time, axis: &TimeAxis, room: f32) -> u32 {
 
 /// Whether a bar is marked, when every so many are.
 fn marked(bar: &Bar, every: u32) -> bool {
-    bar.number.saturating_sub(1).is_multiple_of(every)
+    bar.number
+        .saturating_sub(1)
+        .is_multiple_of(u64::from(every))
 }
 
 /// The playhead, over every tile, where it lies in the window.
@@ -90,7 +92,7 @@ fn playhead(pen: &mut Pen<'_>, time: &Time, axis: &TimeAxis, rect: Rect) {
 
 /// What lies past the song's end in `rect`, if any of it does.
 fn past_end(time: &Time, axis: &TimeAxis, rect: Rect) -> Option<Rect> {
-    let x = axis.x(f64::from(time.end)).max(rect.x);
+    let x = axis.x(time.end as f64).max(rect.x);
     let right = rect.x + rect.w;
     (x < right).then_some(Rect {
         x,
@@ -139,7 +141,7 @@ fn ruler(pen: &mut Pen<'_>, time: &Time, rect: Rect) {
         ..rect
     };
     for bar in &time.bars {
-        let x = axis.x(f64::from(bar.start));
+        let x = axis.x(bar.start as f64);
         if marked(bar, every) {
             rule(pen, rect, x, theme.border.bar);
             let room = Rect {
@@ -206,7 +208,7 @@ fn ground(pen: &mut Pen<'_>, time: &Time, rect: Rect) {
             }
         }
         if marked(bar, every) {
-            rule(pen, rect, axis.x(f64::from(bar.start)), theme.border.bar);
+            rule(pen, rect, axis.x(bar.start as f64), theme.border.bar);
         }
     }
     if let Some(past) = past_end(time, &axis, rect) {
@@ -354,7 +356,7 @@ mod tests {
     /// Steps 16 to 80 across 800 points: 12.5 points a step, the song ending at 72
     /// and playing step 24.
     fn time() -> Time {
-        let bar = |number: u32| Bar {
+        let bar = |number: u64| Bar {
             number,
             start: (number - 1) * 16,
             steps: 16,
@@ -551,7 +553,7 @@ mod tests {
         // The window starts at step 8, so the first bar's line and number lie left of
         // the timeline, over the gutter, as does the start of an item from step 0.
         let window = Window::new(8.0, 64.0).expect("a window in the song");
-        let bar = |number: u32| Bar {
+        let bar = |number: u64| Bar {
             number,
             start: (number - 1) * 16,
             steps: 16,
@@ -667,10 +669,10 @@ mod tests {
         assert_eq!(bars.first(), Some(&accent));
     }
 
-    fn bars(count: u32, steps: u32, beat: u32) -> Vec<Bar> {
-        let bar = |number: u32| Bar {
+    fn bars(count: u64, steps: u32, beat: u32) -> Vec<Bar> {
+        let bar = |number: u64| Bar {
             number,
-            start: (number - 1) * steps,
+            start: (number - 1) * u64::from(steps),
             steps,
             beat,
         };

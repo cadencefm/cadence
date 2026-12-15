@@ -140,7 +140,7 @@ impl Read for Session {
         if !self.telemetry.transport.playing {
             return None;
         }
-        todo!("the timeline: which transport step plays this step of the song")
+        todo!("the timeline: which song step the transport's step is playing")
     }
 
     fn flags(&self) -> &LiveFlags {
@@ -247,7 +247,7 @@ impl Conduct for Session {
 
     fn seek(&mut self, song_step: u32) {
         let _ = song_step;
-        todo!("the timeline: which transport step plays this step of the song")
+        todo!("the timeline: which transport step plays a song step, to seek there")
     }
 }
 

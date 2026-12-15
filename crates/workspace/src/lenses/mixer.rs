@@ -74,6 +74,10 @@ impl Responder for MixerLens {
     }
 }
 
+fn strip_level(_rack: RackId, _session: &dyn Read) -> f32 {
+    todo!("each strip's level, once telemetry carries it")
+}
+
 impl MixerLens {
     /// One strip: a name, a level and a meter. When the tile is short the meter goes
     /// first, then the name; the level stays.
@@ -82,7 +86,7 @@ impl MixerLens {
         let parts = vec![
             label(rack.name().as_str()).shed(1),
             level.fill(1),
-            meter(0.0).shed(0),
+            meter(strip_level(rack.id(), session)).shed(0),
         ];
         column(Space::Xs, parts).fixed(Extent::Strip)
     }

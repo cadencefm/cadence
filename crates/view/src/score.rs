@@ -50,9 +50,9 @@ impl Window {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bar {
     /// Counted from one.
-    pub number: u32,
+    pub number: u64,
     /// Its first step.
-    pub start: u32,
+    pub start: u64,
     /// How many steps it holds.
     pub steps: u32,
     /// How many steps each of its beats holds.
@@ -66,7 +66,7 @@ pub struct Time {
     /// The bars that lie in the window, at least in part, in order.
     pub bars: Vec<Bar>,
     /// The step after the song's last.
-    pub end: u32,
+    pub end: u64,
     /// The step playing, while the song plays.
     pub playhead: Option<u32>,
 }

@@ -210,8 +210,8 @@ impl ScoreLens {
 impl ScoreLens {
     /// The stretch of the song shown across: the one the lens was moved to, or the
     /// whole song of `end` steps and its last bar again, `bar` steps, beyond its end.
-    fn window(&self, end: u32, bar: u32) -> Window {
-        let whole = u64::from(end) + u64::from(bar.saturating_sub(1));
+    fn window(&self, end: u64, bar: u32) -> Window {
+        let whole = end + u64::from(bar.saturating_sub(1));
         let fitted = || Window::from_start(NonZeroU64::MIN.saturating_add(whole));
         self.shown.unwrap_or_else(fitted)
     }
@@ -276,26 +276,27 @@ impl Lens for ScoreLens {
         let project = session.document().project();
         let parts = project.parts();
         let bar_map = parts.bar_map();
-        let end = u32::try_from(parts.steps()).unwrap_or(u32::MAX);
-        let last = bar_map.bar_at_step(u64::from(end).saturating_sub(1));
+        let end = bar_map.bar_start(project.song().bars.get());
+        let last = bar_map.bar_at_step(end.saturating_sub(1));
         let window = self.window(end, last.length_steps);
         let first = window.first().floor() as u64;
         let spans = bar_map.spans_in_step_range(first, window.until().ceil() as u64);
-        let bars = spans.into_iter().map_while(|span| {
-            Some(Bar {
-                number: u32::try_from(span.bar).ok()?.checked_add(1)?,
-                start: u32::try_from(span.start_step).ok()?,
+        let bars = spans
+            .into_iter()
+            .map(|span| Bar {
+                number: span.bar as u64 + 1,
+                start: span.start_step,
                 steps: span.length_steps,
-                beat: u32::try_from(span.meter.steps_per_beat()).ok()?,
+                beat: span.meter.steps_per_beat() as u32,
             })
-        });
+            .collect();
         let time = Time {
             window,
-            bars: bars.collect(),
+            bars,
             end,
             playhead: session.playhead(),
         };
-        let lay = parts.lay();
+        let lay = project.arrangement().lay(end);
         let lane = |lane: &Lane| {
             let hue = Hue(lane.id.get() - 1);
             let view = LaneView {
@@ -425,7 +426,7 @@ mod tests {
         let time = time.expect("a ruler");
         assert_eq!((time.window.first(), time.window.steps()), (0.0, 80.0));
         assert_eq!((time.end, time.playhead), (64, None));
-        let bar = |number: u32| Bar {
+        let bar = |number: u64| Bar {
             number,
             start: (number - 1) * 16,
             steps: 16,
