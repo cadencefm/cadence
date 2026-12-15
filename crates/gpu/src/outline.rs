@@ -13,7 +13,6 @@ use cadence_scene::text::{font, Face, Family};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
-use std::collections::HashMap;
 
 /// How many bands a glyph's box is cut into across, and as many up.
 pub(crate) const BANDS: u32 = 8;
@@ -122,13 +121,22 @@ pub(crate) struct FaceExtents {
 }
 
 /// The outlines of every glyph drawn so far, in every face.
+///
+/// The cache is keyed by `(face, GlyphId)` in a fixed-length table sized to each
+/// embedded font's `maxp` glyph count (with an ASCII character fast-path pointing
+/// into the same outlines). Every character a face lacks maps to `GlyphId::NOTDEF`
+/// and shares one outline, so the cache and its GPU buffers are strictly bounded
+/// by the finite glyph tables of the four embedded fonts (a few thousand glyphs
+/// and a few megabytes at most, well below any WebGPU storage-binding limit).
 pub(crate) struct Outlines {
     /// Each face's font, in the order of [`FACES`].
     fonts: Vec<FontRef<'static>>,
     /// Each face's union glyph extents, when its font states them.
     extents: [Option<FaceExtents>; FACES.len()],
+    /// Fast-path table for printable ASCII characters, backed by `by_id`.
     tabled: [[Option<Glyph>; TABLED_COUNT]; FACES.len()],
-    mapped: HashMap<(usize, char), Glyph>,
+    /// Outlines indexed directly by `GlyphId`, one slice per face.
+    by_id: Vec<Vec<Option<Glyph>>>,
     curves: Vec<Curve>,
     bands: Vec<u32>,
 }
@@ -141,6 +149,7 @@ impl Outlines {
         };
         let fonts: Vec<FontRef<'static>> = FACES.into_iter().map(read).collect::<Result<_, _>>()?;
         let mut extents = [None; FACES.len()];
+        let mut by_id = Vec::with_capacity(FACES.len());
         for (slot, font) in fonts.iter().enumerate() {
             let metrics = font.metrics(Size::unscaled(), LocationRef::default());
             let em = f32::from(metrics.units_per_em.max(1));
@@ -150,12 +159,14 @@ impl Outlines {
                     max_advance: max_w / em,
                 });
             }
+            let glyph_count = (metrics.glyph_count as usize).max(1);
+            by_id.push(vec![None; glyph_count]);
         }
         Ok(Self {
             fonts,
             extents,
             tabled: [[None; TABLED_COUNT]; FACES.len()],
-            mapped: HashMap::new(),
+            by_id,
             curves: Vec::new(),
             bands: Vec::new(),
         })
@@ -175,11 +186,12 @@ impl Outlines {
             if let Some(glyph) = self.tabled[slot][(code - TABLED.start) as usize] {
                 return glyph.advance;
             }
-        } else if let Some(glyph) = self.mapped.get(&(slot, ch)) {
-            return glyph.advance;
         }
         let font = &self.fonts[slot];
         let id = font.charmap().map(ch).unwrap_or(GlyphId::NOTDEF);
+        if let Some(&Some(glyph)) = self.by_id[slot].get(id.to_u32() as usize) {
+            return glyph.advance;
+        }
         let location = LocationRef::default();
         let em = f32::from(font.metrics(Size::unscaled(), location).units_per_em.max(1));
         font.glyph_metrics(Size::unscaled(), location)
@@ -188,7 +200,8 @@ impl Outlines {
             / em
     }
 
-    /// A character's glyph in a face, its outline read the first time it is asked for.
+    /// A character's glyph in a face, its outline read the first time its glyph ID
+    /// is asked for.
     pub(crate) fn glyph(&mut self, family: Family, face: Face, ch: char) -> Glyph {
         let slot = slot(family, face);
         let code = u32::from(ch);
@@ -197,15 +210,34 @@ impl Outlines {
             if let Some(glyph) = self.tabled[slot][at] {
                 return glyph;
             }
-            let glyph = self.read(slot, ch);
+            let id = self.fonts[slot]
+                .charmap()
+                .map(ch)
+                .unwrap_or(GlyphId::NOTDEF);
+            let glyph = self.glyph_by_id(slot, id);
             self.tabled[slot][at] = Some(glyph);
             return glyph;
         }
-        if let Some(&glyph) = self.mapped.get(&(slot, ch)) {
+        let id = self.fonts[slot]
+            .charmap()
+            .map(ch)
+            .unwrap_or(GlyphId::NOTDEF);
+        self.glyph_by_id(slot, id)
+    }
+
+    /// Looks up or reads one glyph by its `GlyphId` in `slot`.
+    fn glyph_by_id(&mut self, slot: usize, id: GlyphId) -> Glyph {
+        let index = id.to_u32() as usize;
+        let (index, id) = if index < self.by_id[slot].len() {
+            (index, id)
+        } else {
+            (0, GlyphId::NOTDEF)
+        };
+        if let Some(glyph) = self.by_id[slot][index] {
             return glyph;
         }
-        let glyph = self.read(slot, ch);
-        self.mapped.insert((slot, ch), glyph);
+        let glyph = self.read(slot, id);
+        self.by_id[slot][index] = Some(glyph);
         glyph
     }
 
@@ -219,11 +251,9 @@ impl Outlines {
         &self.bands
     }
 
-    /// Reads a character's glyph from a face's font. A character the font lacks is
-    /// its missing glyph, as the font draws it.
-    fn read(&mut self, slot: usize, ch: char) -> Glyph {
+    /// Reads one glyph ID from a face's font.
+    fn read(&mut self, slot: usize, id: GlyphId) -> Glyph {
         let font = &self.fonts[slot];
-        let id = font.charmap().map(ch).unwrap_or(GlyphId::NOTDEF);
         let location = LocationRef::default();
         let em = f32::from(font.metrics(Size::unscaled(), location).units_per_em.max(1));
         let advance = font
@@ -526,5 +556,73 @@ mod tests {
                 .fold(f32::INFINITY, f32::min);
             assert!(nearest <= 2.0 * CUBIC_TOLERANCE_EM, "{nearest}");
         }
+    }
+
+    #[test]
+    fn a_thousand_missing_characters_keep_one_outline_and_cache_is_bounded() {
+        for (family, face) in FACES {
+            let mut outlines = outlines();
+            // U+4E00..U+51E8: 1,000 CJK ideographs absent from both monospace faces.
+            let first_ch = '\u{4E00}';
+            let first = outlines.glyph(family, face, first_ch);
+            let (curves, bands) = (outlines.curves().len(), outlines.bands().len());
+            assert!(first.outline.is_some() && curves > 0 && bands > 0);
+            for offset in 1u32..1000 {
+                let ch = char::from_u32(0x4E00 + offset).unwrap();
+                let next = outlines.glyph(family, face, ch);
+                assert_eq!(next, first, "{family:?} {face:?} U+{:04X}", 0x4E00 + offset);
+            }
+            assert_eq!(
+                (outlines.curves().len(), outlines.bands().len()),
+                (curves, bands),
+                "{family:?} {face:?} duplicated missing-glyph outlines"
+            );
+        }
+
+        // Loading every glyph in every embedded face stays bounded well under 16 MiB
+        // (far below WebGPU's 128 MiB storage-binding limit).
+        let mut all = outlines();
+        let total_glyphs: usize = all.by_id.iter().map(Vec::len).sum();
+        assert!(total_glyphs > 0 && total_glyphs < 20_000, "{total_glyphs}");
+        for slot in 0..FACES.len() {
+            let count = all.by_id[slot].len();
+            for id in 0..count {
+                let _ = all.glyph_by_id(slot, GlyphId::new(id as u32));
+            }
+        }
+        let bytes = all.curves().len() * size_of::<Curve>() + all.bands().len() * size_of::<u32>();
+        assert!(
+            bytes < 16 * 1024 * 1024,
+            "all {total_glyphs} glyphs across all faces took {bytes} bytes"
+        );
+    }
+
+    #[test]
+    fn a_curve_within_the_band_seam_allowance_is_listed_in_the_adjacent_band() {
+        let mut outlines = outlines();
+        // Unit square [0, 1] x [0, 1] with band 0 covering y in [0, 0.125] and band 1
+        // covering y in [0.125, 0.25]. A segment ending half a BAND_SEAM_EM shy of
+        // 0.125 must still be listed in band 1 so shader rounding cannot miss it.
+        let seam = 1.0 / BANDS as f32;
+        let near_seam = seam - 0.5 * BAND_SEAM_EM;
+        let curves = [
+            Curve::new([0.0, 0.0], [0.5, 0.0], [1.0, 0.0]),
+            Curve::new([1.0, 0.0], [1.0, 0.5], [1.0, 1.0]),
+            Curve::new([1.0, 1.0], [0.5, 1.0], [0.0, 1.0]),
+            Curve::new([0.0, 1.0], [0.0, 0.5], [0.0, 0.0]),
+            Curve::new([0.2, 0.05], [0.2, 0.08], [0.2, near_seam]),
+        ];
+        let Some(outlined) = outlines.band(&curves) else {
+            panic!("synthetic outline has area");
+        };
+        let headers = &outlines.bands()[outlined.bands as usize..];
+        let band1 = headers[1];
+        let start = (band1 & HEADER_MASK) as usize;
+        let count = (band1 >> HEADER_SHIFT) as usize;
+        let listed = &headers[start..start + count];
+        assert!(
+            listed.contains(&4),
+            "curve ending at {near_seam} (within BAND_SEAM_EM of {seam}) must appear in band 1: {listed:?}"
+        );
     }
 }
