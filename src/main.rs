@@ -52,7 +52,10 @@ fn edit(disk: Disk, headless: bool) -> ExitCode {
     let mut editor = Editor::new(session, viewport);
     if cfg!(feature = "gui") && !headless {
         #[cfg(feature = "gui")]
-        cadence::shell::run(&mut editor, None);
+        if let Err(why) = cadence::shell::run(&mut editor, None) {
+            eprintln!("cadence: {why}");
+            return ExitCode::FAILURE;
+        }
     } else {
         driver::run(&mut editor, None, None);
     }

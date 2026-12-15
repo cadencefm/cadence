@@ -54,6 +54,8 @@ skrifa = "0.50"
 unicode-segmentation = "1.13"
 pollster = "0.4"
 png = "0.18"
+winit = "0.30.13"
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
 cadence-id = { path = "crates/id" }
 cadence-dsp = { path = "crates/dsp" }
 cadence-notation = { path = "crates/notation" }
@@ -86,7 +88,7 @@ description = "A keyboard-driven live music workstation"
 default = ["gui"]
 # The window and the graphics device. Without it the program is the same editor with
 # nothing attached that draws.
-gui = ["dep:cadence-gpu"]
+gui = ["dep:cadence-gpu", "dep:winit", "dep:objc2-core-graphics"]
 
 [dependencies]
 cadence-audio-codec.workspace = true
@@ -105,6 +107,11 @@ cadence-view.workspace = true
 cadence-wire.workspace = true
 cadence-workspace.workspace = true
 clap.workspace = true
+winit = { workspace = true, optional = true }
+
+# How far the system scrolls a wheel's line.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-graphics = { workspace = true, optional = true }
 
 [dev-dependencies]
 cadence-testkit.workspace = true
