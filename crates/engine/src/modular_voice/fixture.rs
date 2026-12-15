@@ -390,6 +390,49 @@ pub(super) fn held_voice_following_an_edited_zone() -> Box<ModularVoice> {
     voice
 }
 
+/// A voice struck on the default synth with this waveform, cutoff and resonance (its
+/// own where none is given), and the envelope's cable into the filter at two octaves, a
+/// tenth of a second after it was struck, as [`held_voice_following_an_edited_zone`] is.
+pub(super) fn struck_as_held(
+    waveform: Waveform,
+    cutoff_hz: f32,
+    resonance: Option<f32>,
+) -> Box<ModularVoice> {
+    let bank = SampleBank::default();
+    let mut zone = default_synth_zone();
+    adjust(&mut zone, 1, |kind| {
+        if let ModuleKind::Vco(vco) = kind {
+            vco.waveform = waveform;
+        }
+    });
+    adjust(&mut zone, 2, |kind| {
+        if let ModuleKind::Filter(flt) = kind {
+            flt.cutoff_hz = cutoff_hz;
+            flt.resonance = resonance.unwrap_or(flt.resonance);
+        }
+    });
+    set_amount(&mut zone, 5, 2.0);
+    let mut voice = sounding(48_000.0, &spec(&zone, 120.0), start(60, None));
+    for _ in 0..4800 {
+        voice.next_frame(of(&bank));
+    }
+    voice
+}
+
+/// How far apart what two voices play over their next 960 frames on the left is at
+/// most, as a share of the loudest the first plays.
+pub(super) fn apart(one: &mut ModularVoice, other: &mut ModularVoice) -> f64 {
+    let bank = SampleBank::default();
+    let mut loudest = 0.0_f64;
+    let mut most = 0.0_f64;
+    for _ in 0..960 {
+        let (a, b) = (one.next_frame(of(&bank))[0], other.next_frame(of(&bank))[0]);
+        loudest = loudest.max(f64::from(a.abs()));
+        most = most.max(f64::from((a - b).abs()));
+    }
+    most / loudest
+}
+
 /// A zone played one note at a time, tied and gliding over 60 ms, with a 100 ms attack;
 /// the same zone with a 200 ms attack and a 20 ms release; and a voice on note 38 of the
 /// first, a quarter of the way up its attack.

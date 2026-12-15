@@ -169,8 +169,8 @@ impl VoiceModule for FilterNode {
 mod tests {
     use super::*;
     use crate::modular_voice::fixture::{
-        acid_zone, adjust, build_zone, cable, default_synth_zone, dft_power,
-        held_voice_following_an_edited_zone, m, module, of, set_amount, sounding, spec, start,
+        acid_zone, apart, build_zone, cable, dft_power, held_voice_following_an_edited_zone, m,
+        module, of, sounding, spec, start, struck_as_held,
     };
     use crate::modular_voice::{ModularVoice, Struck, VoiceStart};
     use cadence_dsp::osc::Waveform;
@@ -225,33 +225,17 @@ mod tests {
     fn a_cutoff_a_note_holds_stays_while_a_free_resonance_follows_the_zone() {
         // The note holds the cutoff at 7 kHz and the envelope's cable at two octaves,
         // and the zone moved the cutoff to 200 Hz and the resonance to 0.75 under it.
-        // A tenth of a second on, it sounds as a note struck on the zone as the note
-        // holds it does, and not as one with the zone's cutoff or its old resonance.
-        let bank = SampleBank::default();
-        let held = heard(&mut held_voice_following_an_edited_zone(), &bank, 960);
-        let struck_on = |cutoff_hz: f32, resonance: Option<f32>| {
-            let mut zone = default_synth_zone();
-            adjust(&mut zone, 2, |kind| {
-                if let ModuleKind::Filter(flt) = kind {
-                    flt.cutoff_hz = cutoff_hz;
-                    flt.resonance = resonance.unwrap_or(flt.resonance);
-                }
-            });
-            set_amount(&mut zone, 5, 2.0);
-            let mut voice = sounding(48_000.0, &spec(&zone, 120.0), start(60, None));
-            heard(&mut voice, &bank, 4_800);
-            heard(&mut voice, &bank, 960)
+        // It sounds as a note struck on the zone as the note holds it does, and not as
+        // one with the zone's cutoff or its old resonance.
+        let heard_against = |cutoff_hz: f32, resonance: Option<f32>| {
+            let mut struck = struck_as_held(Waveform::Saw, cutoff_hz, resonance);
+            apart(&mut held_voice_following_an_edited_zone(), &mut struck)
         };
-        let apart = |other: Vec<f64>| {
-            let loudest = held.iter().map(|level| level.abs()).fold(0.0, f64::max);
-            let most = held.iter().zip(&other).map(|(a, b)| (a - b).abs());
-            most.fold(0.0, f64::max) / loudest
-        };
-        let as_held = apart(struck_on(7_000.0, Some(0.75)));
+        let as_held = heard_against(7_000.0, Some(0.75));
         assert!(as_held < 1e-3, "{as_held}");
-        let followed = apart(struck_on(200.0, Some(0.75)));
+        let followed = heard_against(200.0, Some(0.75));
         assert!(followed > 0.1, "{followed}");
-        let stayed = apart(struck_on(7_000.0, None));
+        let stayed = heard_against(7_000.0, None);
         assert!(stayed > 0.01, "{stayed}");
     }
 

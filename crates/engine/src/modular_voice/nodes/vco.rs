@@ -263,10 +263,9 @@ impl VoiceModule for VcoNode {
 #[cfg(test)]
 mod tests {
     use crate::modular_voice::fixture::{
-        adjust, build_zone, cable, default_synth_zone, dft_power,
-        held_voice_following_an_edited_zone, m, module, of, sounding, spec, start,
+        adjust, apart, build_zone, cable, default_synth_zone, dft_power,
+        held_voice_following_an_edited_zone, module, of, sounding, spec, start, struck_as_held,
     };
-    use crate::modular_voice::nodes::ModuleNode;
     use cadence_dsp::osc::Waveform;
     use cadence_playback::samples::SampleBank;
     use cadence_sound::instrument::{
@@ -503,15 +502,15 @@ mod tests {
 
     #[test]
     fn a_waveform_written_to_the_zone_waits_for_the_next_note() {
-        let voice = held_voice_following_an_edited_zone();
-        let slot = voice.graph().and_then(|graph| graph.slot_for_module(m(1)));
-        let Some(ModuleNode::Vco(node)) = &voice.nodes[slot.unwrap()] else {
-            panic!("expected Vco");
+        // The zone was given a pulse wave under a note struck on its saw: the note goes
+        // on as the saw it was struck on.
+        let heard_against = |waveform| {
+            let mut struck = struck_as_held(waveform, 7_000.0, Some(0.75));
+            apart(&mut held_voice_following_an_edited_zone(), &mut struck)
         };
-        assert_eq!(
-            node.target.waveform,
-            Waveform::Saw,
-            "OnTrigger waveform must not mutate mid-voice"
-        );
+        let saw = heard_against(Waveform::Saw);
+        assert!(saw < 1e-3, "{saw}");
+        let pulse = heard_against(Waveform::Pulse);
+        assert!(pulse > 0.1, "{pulse}");
     }
 }
