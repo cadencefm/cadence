@@ -105,6 +105,9 @@ impl Responder for PresetBrowser {
                 | Command::BrowsePresets
                 | Command::Undo
                 | Command::Redo
+                | Command::ZoomIn
+                | Command::ZoomOut
+                | Command::ZoomFit
                 | Command::Save
                 | Command::Quit,
             ) => ui.status.say("Keep or cancel the preset first"),

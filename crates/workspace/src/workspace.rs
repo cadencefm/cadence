@@ -57,8 +57,6 @@ pub struct Workspace {
     appearance: Appearance,
     /// The song the tiles were last shown.
     document: DocumentId,
-    /// What each scroll found room for when the frame was last laid out.
-    scrolled: Vec<Scrolled>,
 }
 
 impl Workspace {
@@ -77,7 +75,6 @@ impl Workspace {
             status: Status::default(),
             appearance: Appearance::default(),
             document: session.document().id(),
-            scrolled: Vec::new(),
         }
     }
 
@@ -119,9 +116,16 @@ impl Workspace {
         self.subject.retain(document.project());
     }
 
-    /// Takes in what the last layout found room for.
+    /// Takes in what the last layout found room for, handing each tile its own scrolls.
     pub fn fit(&mut self, scrolled: &[Scrolled]) {
-        self.scrolled = scrolled.to_vec();
+        for pane in &mut self.panes {
+            let mine: Vec<Scrolled> = scrolled
+                .iter()
+                .copied()
+                .filter(|report| report.tile == Some(pane.id))
+                .collect();
+            pane.lens.fit(&mine);
+        }
     }
 
     /// Shows these lenses, one tile each, side by side in order, each opened afresh.
@@ -294,6 +298,7 @@ impl Workspace {
             },
             // No lens took it: there was nothing for it to act on.
             Command::Launch | Command::Mute => self.status.say("Nothing selected"),
+            Command::ZoomIn | Command::ZoomOut | Command::ZoomFit => {}
             Command::Quit => return Flow::Quit,
         }
         Flow::Continue

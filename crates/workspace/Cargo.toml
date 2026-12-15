@@ -15,6 +15,7 @@ cadence-sound.workspace = true
 cadence-view.workspace = true
 
 [dev-dependencies]
+cadence-notation.workspace = true
 cadence-testkit.workspace = true
 
 [lints]

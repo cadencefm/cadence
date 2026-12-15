@@ -178,3 +178,100 @@ fn the_play_button_in_the_header_can_be_pressed() {
     assert!(play.y >= metrics.length(Extent::HeaderRow));
     assert!(play.y + play.h <= 2.0 * metrics.length(Extent::HeaderRow));
 }
+
+#[test]
+fn scrolling_and_pinching_the_score_through_the_workspace_keeps_layout_and_hits_in_step() {
+    use cadence_model::arrangement::{
+        self,
+        lane::{Lane, LaneName},
+    };
+    use cadence_view::input::{Modifiers, Offset, Pinch, Scroll};
+    use cadence_workspace::command::Command;
+    use cadence_workspace::event::Event;
+
+    let base = arranged();
+    let template = base.arrangement().lanes()[0].clone();
+    let mut id = base.arrangement().lanes().last().expect("lane").id;
+    let edits: Vec<_> = (4..=20u64)
+        .map(|number| {
+            id = id.next().expect("next lane id");
+            arrangement::Edit::AddLane(Lane {
+                id,
+                name: LaneName::new(&format!("Lane {number}")).expect("unique lane name"),
+                ..template.clone()
+            })
+            .into()
+        })
+        .collect();
+    let (near, _far) = link::open();
+    let mut session = Session::new(
+        base.edited(edits).expect("valid arrangement"),
+        GrooveBank::empty(),
+        near,
+        Box::new(Nowhere),
+    );
+
+    let mut workspace = Workspace::new(&session);
+    workspace.lay_out(&[LensKind::Score]);
+    // A compact viewport where 20 lanes overflow and the scrollbar appears.
+    let compact = Viewport {
+        width: 1000.0,
+        height: 360.0,
+    };
+    let scene = compose(&workspace.frame(&session), compact);
+    assert_eq!(scene.scrolled.len(), 1);
+    assert_eq!(scene.scrolled[0].total, 20);
+    assert!(scene.scrolled[0].whole < 20);
+    workspace.fit(&scene.scrolled);
+
+    // Scroll down by two lane heights over the bass lane.
+    let (lane, axis) = bass(&scene);
+    let over = Point {
+        x: lane.x + lane.w / 4.0,
+        y: lane.y + lane.h / 2.0,
+    };
+    let step_at_cursor = axis.step(over.x);
+    let wheel = Scroll {
+        at: over,
+        by: Offset {
+            x: 0.0,
+            y: -2.0 * lane.h,
+        },
+        modifiers: Modifiers::default(),
+    };
+    workspace.offer(&Event::Scroll(&wheel, &scene.hits), &mut session);
+    let after_scroll = compose(&workspace.frame(&session), compact);
+    assert_eq!(after_scroll.scrolled[0].first, 2);
+
+    // Pinch 2x at `over`: the step under `over.x` stays at `over.x`.
+    let pinch = Pinch {
+        at: over,
+        by: 2.0,
+        modifiers: Modifiers::default(),
+    };
+    workspace.offer(&Event::Pinch(&pinch, &scene.hits), &mut session);
+    let after_pinch = compose(&workspace.frame(&session), compact);
+    let zoomed_axis = after_pinch
+        .hits
+        .under(over)
+        .find_map(|entry| match entry.target {
+            Target::Score(_, hit) => Some(hit.axis()),
+            _ => None,
+        })
+        .expect("timeline under cursor");
+    assert!((zoomed_axis.window.steps() - 40.0).abs() < 1e-3);
+    assert!((zoomed_axis.x(step_at_cursor) - over.x).abs() < 1e-2);
+
+    // Fit restores the whole song window.
+    workspace.offer(&Event::Command(Command::ZoomFit), &mut session);
+    let fitted = compose(&workspace.frame(&session), compact);
+    let fitted_axis = fitted
+        .hits
+        .under(over)
+        .find_map(|entry| match entry.target {
+            Target::Score(_, hit) => Some(hit.axis()),
+            _ => None,
+        })
+        .expect("timeline under cursor");
+    assert!((fitted_axis.window.steps() - 80.0).abs() < 1e-3);
+}

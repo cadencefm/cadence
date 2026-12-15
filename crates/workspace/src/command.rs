@@ -83,6 +83,9 @@ catalog! {
     BrowsePresets => ("browse_presets", "Browse Presets", key('p')),
     Undo => ("undo", "Undo", command('z')),
     Redo => ("redo", "Redo", command_shift('z')),
+    ZoomIn => ("zoom_in", "Zoom In", command('=')),
+    ZoomOut => ("zoom_out", "Zoom Out", command('-')),
+    ZoomFit => ("zoom_fit", "Fit Whole View", command('0')),
     Save => ("save", "Save", command('s')),
     Quit => ("quit", "Quit", command('q')),
 }

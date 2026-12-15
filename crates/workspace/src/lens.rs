@@ -10,6 +10,7 @@ use cadence_model::address::Address;
 use cadence_model::project::Project;
 use cadence_session::capability::Read;
 use cadence_session::Session;
+use cadence_view::frame::Scrolled;
 use cadence_view::layout::Node;
 
 /// A view of the song that fills one tile.
@@ -20,6 +21,10 @@ pub trait Lens: Responder {
 
     /// The controls a knob that follows focus addresses, in order.
     fn controls(&self, subject: &Subject) -> Vec<Address>;
+
+    /// Takes in what this lens's scrolls found room for when the frame was last laid
+    /// out.
+    fn fit(&mut self, _scrolled: &[Scrolled]) {}
 }
 
 /// Every kind of lens.
@@ -116,6 +121,7 @@ pub(crate) trait Tile {
     fn respond(&mut self, event: &Event<'_>, session: &mut Session, ui: &mut Ui<'_>) -> Response;
     fn view(&self, session: &Session, subject: &Subject) -> Node;
     fn controls(&self, subject: &Subject) -> Vec<Address>;
+    fn fit(&mut self, scrolled: &[Scrolled]);
 }
 
 impl<L> Tile for L
@@ -133,6 +139,10 @@ where
 
     fn controls(&self, subject: &Subject) -> Vec<Address> {
         Lens::controls(self, subject)
+    }
+
+    fn fit(&mut self, scrolled: &[Scrolled]) {
+        Lens::fit(self, scrolled);
     }
 }
 
