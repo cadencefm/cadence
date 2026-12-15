@@ -94,11 +94,12 @@ impl Binding {
 
     /// Where along its dial the target is with the macro turned to `turned`: `from`
     /// with the macro all the way down and `to` all the way up, exactly, and between
-    /// them in proportion.
+    /// them in proportion. It is on the dial however the macro is turned: both ends are,
+    /// each share of them is at least nothing, and the two shares come to no more than
+    /// the larger end, which is at most the top of the dial.
     pub fn at(&self, turned: f32) -> f32 {
         let turned = sanitize_unit(turned);
-        let along = self.from * (1.0 - turned) + self.to * turned;
-        along.clamp(0.0, 1.0)
+        self.from * (1.0 - turned) + self.to * turned
     }
 
     /// Whether the target moves down as the macro is turned up.
@@ -349,12 +350,18 @@ mod tests {
             [0.25, 0.75, 0.25]
         );
         // Each end is where the binding says, however its ends fall between the
-        // numbers a float holds.
+        // numbers a float holds, and every turn between them is on the dial.
         let ends = [0.0, 0.1, 0.2, 0.3, 1.0 / 3.0, 0.7, 0.9, 0.999_999_9, 1.0];
+        let turns = (0..=4096).map(|step| step as f32 / 4096.0);
+        let turns: Vec<f32> = turns
+            .chain([f32::MIN_POSITIVE, 1.0 - f32::EPSILON])
+            .collect();
         for from in ends {
             for to in ends {
                 let swept = Binding::new(TEMPO, from, to).unwrap();
                 assert_eq!([swept.at(0.0), swept.at(1.0)], [from, to], "{from} to {to}");
+                let on_the_dial = |turned: &f32| (0.0..=1.0).contains(&swept.at(*turned));
+                assert!(turns.iter().all(on_the_dial), "{from} to {to}");
             }
         }
 

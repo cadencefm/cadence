@@ -123,6 +123,10 @@ fn an_arrangement_holds_lanes_and_three_kinds_of_sheet() {
 #[test]
 fn a_draft_changes_nothing_until_it_is_finished_whole() {
     let song = song();
+    // A draft holds what the arrangement it is drafted from holds, item for item.
+    let held: &Contents = &song;
+    assert_eq!(held, &*song.draft());
+    assert_eq!(*song.draft().finish().unwrap(), *held);
     let mut draft = song.draft();
     assert_eq!(draft.apply(Edit::RemoveLane(BASS)), Ok(()));
     assert_eq!(song.lanes().len(), 2);

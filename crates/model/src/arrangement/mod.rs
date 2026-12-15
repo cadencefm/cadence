@@ -224,8 +224,8 @@ impl From<Clash> for Refused {
 }
 
 /// What an arrangement or a draft of one holds, to read. Sections and instances are
-/// kept in the order of their identities, so each is found without a search.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// kept in the order of their identities, so each is found by a binary search of them.
+#[derive(Clone, Debug, Default)]
 pub struct Contents {
     lanes: Vec<Lane>,
     song: Sheet,
@@ -235,6 +235,23 @@ pub struct Contents {
     /// whole arrangement has it, made when it was made whole, and is never changed; a
     /// draft has none, and looks for an item on every sheet.
     item_sheets: Option<Vec<(ItemId, SheetRef)>>,
+}
+
+impl PartialEq for Contents {
+    /// Two hold the same lanes, sheets, sections and instances. The sheet each item is
+    /// written on is worked out from those, so whether one has kept it says nothing of
+    /// what it holds: an arrangement and a draft of it are equal.
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            lanes,
+            song,
+            sections,
+            instances,
+            item_sheets: _,
+        } = self;
+        (lanes, song, sections, instances)
+            == (&other.lanes, &other.song, &other.sections, &other.instances)
+    }
 }
 
 impl Contents {
