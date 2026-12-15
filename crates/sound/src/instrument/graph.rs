@@ -424,19 +424,25 @@ impl Graph {
         sampler.params.move_marker(marker, frame, frames)
     }
 
-    /// The lowest and the highest root of its samplers, when it has any.
-    pub(super) fn sampler_roots(&self) -> Option<(u8, u8)> {
-        let mut roots = self.samplers().map(|(_, sampler)| sampler.params.root_midi);
+    /// The lowest and the highest root of its samplers other than `but`, when it has
+    /// any.
+    pub(super) fn sampler_roots(&self, but: Option<ModuleId>) -> Option<(u8, u8)> {
+        let others = self.samplers().filter(|(id, _)| Some(*id) != but);
+        let mut roots = others.map(|(_, sampler)| sampler.params.root_midi);
         let first = roots.next()?;
         Some(roots.fold((first, first), |(low, high), root| {
             (low.min(root), high.max(root))
         }))
     }
 
-    /// Moves the root of every sampler by `keys`, no further than the lowest key or
-    /// the top one.
-    pub(super) fn move_sampler_roots(&mut self, keys: i16) {
-        for module in &mut self.modules {
+    /// Moves the root of every sampler other than `but` by `keys`, no further than the
+    /// lowest key or the top one.
+    pub(super) fn move_sampler_roots(&mut self, keys: i16, but: Option<ModuleId>) {
+        let others = self
+            .modules
+            .iter_mut()
+            .filter(|module| Some(module.id) != but);
+        for module in others {
             if let ModuleKind::Sampler(sampler) = &mut module.kind {
                 sampler.params.move_root(keys);
             }

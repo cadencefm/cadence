@@ -128,11 +128,12 @@ impl Zone {
             self.graph_mut().set_settings(module, loaded)?;
             return Ok(());
         }
-        // The root moves first, and takes every sampler with it; then this one is
-        // given the root of its sample. Nothing moves if the sampler refuses.
+        // The sampler takes its sample and the sample's root; then the zone's root
+        // goes to it, taking every other sampler's root along. Nothing moves if the
+        // sampler refuses.
         let mut led = self.clone();
-        led.move_root(root);
         led.graph_mut().set_settings(module, loaded)?;
+        led.follow_root(module, root);
         if let Some(keys) = sample.keys() {
             led.set_keys(keys);
         }
@@ -165,8 +166,10 @@ impl Instrument {
     /// the keys out to halfway toward its neighbours unless its file states its keys,
     /// so that one sample alone answers every key. Two or more samples none of
     /// which has a pitch make a kit, each on one key from C2 up. Of more samples than an
-    /// instrument has zones, those played by pitch are taken evenly across the range,
-    /// and the pads of a kit from the front.
+    /// instrument has zones, those with a pitch are taken before those without, evenly
+    /// across their range when they are too many themselves, and those without from
+    /// the front, as the pads of a kit are; so no two samples taken share a key unless
+    /// their files give them one pitch.
     pub fn from_samples(samples: &[Sample<'_>]) -> Result<Self, Refused> {
         if samples.is_empty() {
             return Err(Refused::NoSamples);
@@ -187,39 +190,44 @@ impl Instrument {
             .collect();
         let by_pitch = placed.len() == 1 || placed.iter().any(|sample| sample.pitched);
         if by_pitch {
-            let mut rooted = [false; TOP_KEY as usize + 1];
-            for sample in placed.iter().filter(|sample| sample.pitched) {
-                rooted[usize::from(sample.root)] = true;
-            }
-            let near_middle_c = (FIRST_UNPITCHED..=TOP_KEY).chain((0..FIRST_UNPITCHED).rev());
-            let mut free = near_middle_c.filter(|&key| !rooted[usize::from(key)]);
-            for sample in placed.iter_mut().filter(|sample| !sample.pitched) {
-                // With every key rooted at already, it shares middle C.
-                sample.root = free.next().unwrap_or(FIRST_UNPITCHED);
-            }
-            placed.sort_by(|a, b| {
+            let in_order = |a: &Placed<'_>, b: &Placed<'_>| {
                 a.root
                     .cmp(&b.root)
                     .then_with(|| a.sample.softest().cmp(&b.sample.softest()))
                     .then_with(|| a.sample.name.cmp(b.sample.name))
                     .then_with(|| a.given.cmp(&b.given))
-            });
-        } else {
-            for (at, sample) in placed.iter_mut().enumerate() {
-                sample.root = pad_key(at);
-            }
-        }
-        if placed.len() > MAX_ZONES {
-            if by_pitch {
-                let last = placed.len() - 1;
+            };
+            // Which samples are taken is settled before one of no pitch is given a
+            // key, so each of those taken has a key to itself.
+            let (mut pitched, mut unpitched): (Vec<_>, Vec<_>) =
+                placed.into_iter().partition(|sample| sample.pitched);
+            pitched.sort_by(in_order);
+            if pitched.len() > MAX_ZONES {
+                let last = pitched.len() - 1;
                 let mut at = 0;
-                placed.retain(|_| {
+                pitched.retain(|_| {
                     let kept = (0..MAX_ZONES).any(|pick| pick * last / (MAX_ZONES - 1) == at);
                     at += 1;
                     kept
                 });
-            } else {
-                placed.truncate(MAX_ZONES);
+            }
+            unpitched.truncate(MAX_ZONES - pitched.len());
+            let mut rooted = [false; TOP_KEY as usize + 1];
+            for sample in &pitched {
+                rooted[usize::from(sample.root)] = true;
+            }
+            let near_middle_c = (FIRST_UNPITCHED..=TOP_KEY).chain((0..FIRST_UNPITCHED).rev());
+            let free = near_middle_c.filter(|&key| !rooted[usize::from(key)]);
+            for (sample, key) in unpitched.iter_mut().zip(free) {
+                sample.root = key;
+            }
+            placed = pitched;
+            placed.append(&mut unpitched);
+            placed.sort_by(in_order);
+        } else {
+            placed.truncate(MAX_ZONES);
+            for (at, sample) in placed.iter_mut().enumerate() {
+                sample.root = pad_key(at);
             }
         }
         let mut roots: Vec<u8> = placed
@@ -467,6 +475,53 @@ mod tests {
             (36, KeyRange::only(36).unwrap())
         );
         assert_eq!(sampler_root(&made, Graph::SAMPLER), 36);
+    }
+
+    #[test]
+    fn a_zone_following_a_sample_goes_as_far_as_its_other_samplers_can() {
+        // The sampler that takes the sample had a root of its own, twelve keys above
+        // the zone's. It is the sample's root it has afterwards, so it holds the zone
+        // back from nothing.
+        let mut zone = Zone::sample_player(name!("Bells"));
+        let mut high = zone.graph().sampler(Graph::SAMPLER).unwrap().clone();
+        high.params.root_midi = 72;
+        let high = ModuleKind::Sampler(high);
+        assert!(zone.graph_mut().set_settings(Graph::SAMPLER, high).is_ok());
+        assert_eq!(
+            (
+                zone.playing().root_midi(),
+                sampler_root(&zone, Graph::SAMPLER)
+            ),
+            (60, 72)
+        );
+        let top = stated(120);
+        let top = sample("Top", "top.wav", &top);
+        assert_eq!(zone.load_sample(Graph::SAMPLER, &top), Ok(()));
+        assert_eq!(
+            (
+                zone.playing().root_midi(),
+                sampler_root(&zone, Graph::SAMPLER)
+            ),
+            (120, 120)
+        );
+
+        // A second sampler with no sample follows the zone, and stops it where its own
+        // root would pass the top key.
+        let layer = id!(ModuleId(3));
+        let mut zone = Zone::sample_player(name!("Layers"));
+        let mut above = SamplerModule::default();
+        above.params.root_midi = 100;
+        let above = Module::new(layer, name!("Layer"), ModuleKind::Sampler(above));
+        assert_eq!(zone.graph_mut().add_module(above), Ok(()));
+        assert_eq!(zone.load_sample(Graph::SAMPLER, &top), Ok(()));
+        assert_eq!(zone.playing().root_midi(), 87);
+        assert_eq!(
+            (
+                sampler_root(&zone, Graph::SAMPLER),
+                sampler_root(&zone, layer)
+            ),
+            (120, 127)
+        );
     }
 
     #[test]
@@ -758,6 +813,41 @@ mod tests {
         );
         assert_eq!(rack.zones().len(), MAX_ZONES);
         assert_eq!(rack.lowest_key(), FIRST_PAD);
+    }
+
+    #[test]
+    fn of_more_samples_than_zones_those_with_a_pitch_are_taken_first_and_each_has_its_key() {
+        let silent = silent();
+        let tone = stated(64);
+        let mut mixed: Vec<Sample<'_>> =
+            (0..200).map(|_| sample("Hit", "h.wav", &silent)).collect();
+        mixed.insert(150, sample("Tone", "t.wav", &tone));
+        let rack = Instrument::from_samples(&mixed).unwrap();
+        assert_eq!(
+            Instrument::new(None, rack.zones().to_vec()),
+            Ok(rack.clone())
+        );
+        let mut roots: Vec<_> = rack
+            .zones()
+            .iter()
+            .map(|(_, zone)| zone.playing().root_midi())
+            .collect();
+        assert_eq!(roots.len(), MAX_ZONES);
+        assert!(roots.contains(&64), "the one sample with a pitch is taken");
+        roots.dedup();
+        assert_eq!(roots.len(), MAX_ZONES, "no two are rooted at one key");
+        // Those of no pitch go up from middle C, around the key that is taken.
+        assert_eq!(
+            (roots[0], roots[MAX_ZONES - 1]),
+            (60, 60 + MAX_ZONES as u8 - 1)
+        );
+        for key in 0..=TOP_KEY {
+            let sounding = rack
+                .zones()
+                .iter()
+                .filter(|(_, zone)| zone.matches(key, 0.8));
+            assert_eq!(sounding.count(), 1, "key {key}");
+        }
     }
 
     #[test]

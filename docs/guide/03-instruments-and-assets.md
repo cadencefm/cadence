@@ -60,7 +60,7 @@ A zone has its own modules, output and playable range. Use the **Zones** tab to 
 
 With the pointer over a zone in **Zones**, press `D` to duplicate it or `R` to rename it. The first character replaces the selected name. `Esc` cancels. Press `C` to open **Add Zone**. To layer another sound, choose **From Preset (New Zone)…**. To change just the selected zone, choose **Load Preset into** followed by its name. Both choices use single-zone presets.
 
-A Voice Rack can have up to 32 zones. Each zone can contain up to 24 modules and 64 cables.
+A Voice Rack can have up to 64 zones, so a kit cut from a sample has a pad for every slice. Each zone can contain up to 24 modules and 64 cables.
 
 ## Make your own 909 kit
 

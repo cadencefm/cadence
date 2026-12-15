@@ -6,6 +6,7 @@ use super::modules::{ModuleKind, SamplerModule};
 use super::range::{ChokeGroup, KeyRange, VelocityRange, TOP_KEY};
 use super::voice::{Playing, VoiceSettings};
 use super::{PartName, ZoneParam};
+use cadence_id::ModuleId;
 use cadence_notation::spec::{Refusal, Span};
 
 /// One zone of an instrument.
@@ -179,10 +180,23 @@ impl Zone {
         self.store(ZoneParam::RootMidi, f32::from(key));
     }
 
+    /// Moves the zone's root towards `key` as [`Self::move_root`] does, with the root
+    /// of the sampler `leader` left where it is: the zone is following the sample that
+    /// sampler holds, whose root is the sample's own and says nothing of how far the
+    /// zone can go.
+    pub(super) fn follow_root(&mut self, leader: ModuleId, key: u8) {
+        self.shift_root(f32::from(key), Some(leader));
+    }
+
     /// The keys its root may be moved to: as far as every sampler's root can follow.
     pub fn root_reach(&self) -> Span {
+        self.reach(None)
+    }
+
+    /// [`Self::root_reach`] with the sampler `but` not asked to follow.
+    fn reach(&self, but: Option<ModuleId>) -> Span {
         let root = self.playing.root_midi();
-        let (low, high) = match self.graph.sampler_roots() {
+        let (low, high) = match self.graph.sampler_roots(but) {
             Some((lowest, highest)) => (
                 root.saturating_sub(lowest),
                 root.saturating_add(TOP_KEY - highest).min(TOP_KEY),
@@ -228,11 +242,18 @@ impl Zone {
             self.playing.store(param, value);
             return;
         }
+        self.shift_root(value, None);
+    }
+
+    /// Moves the root towards `value` and every sampler's root other than `but` by as
+    /// much, no further than those can follow.
+    fn shift_root(&mut self, value: f32, but: Option<ModuleId>) {
         let root = self.playing.root_midi();
-        self.playing.store(param, self.root_reach().clamp(value));
+        let reached = self.reach(but).clamp(value);
+        self.playing.store(ZoneParam::RootMidi, reached);
         let by = i16::from(self.playing.root_midi()) - i16::from(root);
         if by != 0 {
-            self.graph.move_sampler_roots(by);
+            self.graph.move_sampler_roots(by, but);
         }
     }
 }
