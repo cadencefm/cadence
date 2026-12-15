@@ -99,6 +99,13 @@ impl Session {
             spec.denormalize(normalized),
         )]))
     }
+
+    /// Asks whatever plays the song to do something, after what it was asked before.
+    fn send(&mut self, command: Command) {
+        if self.commands.send(command).is_err() {
+            todo!("keep a command the link gives back and send it, in its order, when the far side has room")
+        }
+    }
 }
 
 impl Read for Session {
@@ -214,11 +221,11 @@ impl Rewind for Session {
 
 impl Conduct for Session {
     fn play(&mut self) {
-        self.commands.send(Command::Play);
+        self.send(Command::Play);
     }
 
     fn stop(&mut self) {
-        self.commands.send(Command::Stop);
+        self.send(Command::Stop);
     }
 
     fn seek(&mut self, song_step: u32) {
@@ -247,7 +254,7 @@ impl Perform for Session {
 impl Audition for Session {
     fn press(&mut self, rack: RackId, note: MidiNote, velocity: U7) {
         let velocity = Velocity::from_midi(velocity.get());
-        self.commands.send(Command::KeyDown {
+        self.send(Command::KeyDown {
             rack,
             note,
             velocity,
@@ -255,11 +262,11 @@ impl Audition for Session {
     }
 
     fn release(&mut self, rack: RackId, note: MidiNote) {
-        self.commands.send(Command::KeyUp { rack, note });
+        self.send(Command::KeyUp { rack, note });
     }
 
     fn silence(&mut self) {
-        self.commands.send(Command::Silence);
+        self.send(Command::Silence);
     }
 }
 

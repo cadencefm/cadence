@@ -10,6 +10,8 @@ cadence-id.workspace = true
 cadence-music.workspace = true
 cadence-notation.workspace = true
 cadence-sound.workspace = true
+rtrb.workspace = true
+triple_buffer.workspace = true
 
 [lints]
 workspace = true
