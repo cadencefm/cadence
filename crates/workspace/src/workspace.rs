@@ -117,15 +117,19 @@ impl Workspace {
     }
 
     /// Takes in what the last layout found room for, handing each tile its own scrolls.
-    pub fn fit(&mut self, scrolled: &[Scrolled]) {
+    /// Returns whether any lens needs the frame laid out once more to fill newly
+    /// exposed items.
+    pub fn fit(&mut self, scrolled: &[Scrolled]) -> bool {
+        let mut refill = false;
         for pane in &mut self.panes {
             let mine: Vec<Scrolled> = scrolled
                 .iter()
                 .copied()
                 .filter(|report| report.tile == Some(pane.id))
                 .collect();
-            pane.lens.fit(&mine);
+            refill |= pane.lens.fit(&mine);
         }
+        refill
     }
 
     /// Shows these lenses, one tile each, side by side in order, each opened afresh.
@@ -338,5 +342,143 @@ impl Workspace {
             Some(pane) => pane.lens.controls(&self.subject),
             None => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_id::LaneId;
+    use cadence_model::arrangement::{
+        self,
+        lane::{Lane, LaneName},
+    };
+    use cadence_playback::link;
+    use cadence_sound::filter_grooves::GrooveBank;
+    use cadence_testkit::{arranged, Nowhere};
+    use cadence_view::layout::{Content, Node, ScrollKey};
+
+    fn many_lanes(total: usize) -> Session {
+        let base = arranged();
+        let template = base.arrangement().lanes()[0].clone();
+        let existing = base.arrangement().lanes().len();
+        let edits = ((existing + 1)..=total).map(|number| {
+            let id = LaneId::new(number as u64).expect("lane ids start at one");
+            let name = LaneName::new(&format!("Lane {number}")).expect("unique lane name");
+            arrangement::Edit::AddLane(Lane {
+                id,
+                name,
+                ..template.clone()
+            })
+            .into()
+        });
+        let (near, _far) = link::open();
+        Session::new(
+            base.edited(edits).expect("valid arrangement"),
+            GrooveBank::empty(),
+            near,
+            Box::new(Nowhere),
+        )
+    }
+
+    fn scroll_firsts(node: &Node) -> Vec<(TileId, u32)> {
+        fn walk(node: &Node, tile: Option<TileId>, out: &mut Vec<(TileId, u32)>) {
+            match &node.content {
+                Content::Tile(shown) => {
+                    walk(&shown.header, Some(shown.id), out);
+                    walk(&shown.body, Some(shown.id), out);
+                }
+                Content::Scroll(scroll) => {
+                    if let Some(id) = tile {
+                        out.push((id, scroll.first));
+                    }
+                    for child in &scroll.stack.children {
+                        walk(child, tile, out);
+                    }
+                }
+                Content::Row(stack) | Content::Column(stack) => {
+                    for child in &stack.children {
+                        walk(child, tile, out);
+                    }
+                }
+                Content::Dock(dock) => {
+                    for edge in &dock.edges {
+                        walk(&edge.node, tile, out);
+                    }
+                    walk(&dock.centre, tile, out);
+                }
+                Content::Grid(grid) => {
+                    for cell in &grid.cells {
+                        walk(&cell.node, tile, out);
+                    }
+                }
+                Content::Layers(children) => {
+                    for child in children {
+                        walk(child, tile, out);
+                    }
+                }
+                Content::Place(placed) => walk(&placed.child, tile, out),
+                Content::Leaf(_) => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(node, None, &mut out);
+        out
+    }
+
+    #[test]
+    fn workspace_fit_delivers_each_scroll_report_only_to_its_own_tile() {
+        let session = many_lanes(16);
+        let mut workspace = Workspace::new(&session);
+        workspace.lay_out(&[LensKind::Score, LensKind::Score]);
+        let tiles: Vec<TileId> = workspace.tiles().map(|(id, _)| id).collect();
+        assert_eq!(tiles.len(), 2);
+
+        let initial = [
+            Scrolled {
+                tile: Some(tiles[0]),
+                key: ScrollKey(0),
+                first: 2,
+                whole: 4,
+                total: 16,
+                furthest: 12,
+            },
+            Scrolled {
+                tile: Some(tiles[1]),
+                key: ScrollKey(0),
+                first: 9,
+                whole: 4,
+                total: 16,
+                furthest: 12,
+            },
+        ];
+        // On the first fit, every lane was built so neither tile needs refilling.
+        assert!(!workspace.fit(&initial));
+        let frame = workspace.frame(&session);
+        assert_eq!(scroll_firsts(&frame.root), [(tiles[0], 2), (tiles[1], 9)]);
+
+        // When only the second tile grows to expose unbuilt lanes, fit asks for a refill
+        // while still delivering the first tile's updated scroll position.
+        let grown = [
+            Scrolled {
+                tile: Some(tiles[0]),
+                key: ScrollKey(0),
+                first: 3,
+                whole: 4,
+                total: 16,
+                furthest: 12,
+            },
+            Scrolled {
+                tile: Some(tiles[1]),
+                key: ScrollKey(0),
+                first: 0,
+                whole: 16,
+                total: 16,
+                furthest: 0,
+            },
+        ];
+        assert!(workspace.fit(&grown));
+        let frame = workspace.frame(&session);
+        assert_eq!(scroll_firsts(&frame.root), [(tiles[0], 3), (tiles[1], 0)]);
     }
 }

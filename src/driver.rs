@@ -90,19 +90,19 @@ impl Editor {
             Input::Key(key) => self.workspace.offer(&Event::Key(key), session),
             Input::Pointer(pointer) => {
                 let scene =
-                    Self::laid_out(&mut self.scene, &self.workspace, session, self.viewport);
+                    Self::laid_out(&mut self.scene, &mut self.workspace, session, self.viewport);
                 let event = Event::Pointer(pointer, &scene.hits);
                 self.workspace.offer(&event, session)
             }
             Input::Scroll(scroll) => {
                 let scene =
-                    Self::laid_out(&mut self.scene, &self.workspace, session, self.viewport);
+                    Self::laid_out(&mut self.scene, &mut self.workspace, session, self.viewport);
                 self.workspace
                     .offer(&Event::Scroll(scroll, &scene.hits), session)
             }
             Input::Pinch(pinch) => {
                 let scene =
-                    Self::laid_out(&mut self.scene, &self.workspace, session, self.viewport);
+                    Self::laid_out(&mut self.scene, &mut self.workspace, session, self.viewport);
                 self.workspace
                     .offer(&Event::Pinch(pinch, &scene.hits), session)
             }
@@ -128,14 +128,12 @@ impl Editor {
 
     /// The scene as things stand.
     pub fn scene(&mut self) -> &Scene {
-        let scene = Self::laid_out(
+        Self::laid_out(
             &mut self.scene,
-            &self.workspace,
+            &mut self.workspace,
             &self.session,
             self.viewport,
-        );
-        self.workspace.fit(&scene.scrolled);
-        scene
+        )
     }
 
     /// Answers a control request. With nothing attached that draws, a screenshot is the
@@ -180,11 +178,20 @@ impl Editor {
 
     fn laid_out<'a>(
         scene: &'a mut Option<Scene>,
-        workspace: &Workspace,
+        workspace: &mut Workspace,
         session: &Session,
         viewport: Viewport,
     ) -> &'a Scene {
-        scene.get_or_insert_with(|| compose(&workspace.frame(session), viewport))
+        scene.get_or_insert_with(|| {
+            let built = compose(&workspace.frame(session), viewport);
+            if workspace.fit(&built.scrolled) {
+                let rebuilt = compose(&workspace.frame(session), viewport);
+                workspace.fit(&rebuilt.scrolled);
+                rebuilt
+            } else {
+                built
+            }
+        })
     }
 }
 
@@ -338,3 +345,74 @@ pub fn run(
 
 /// How long a frame is shown with no screen to say: a sixtieth of a second.
 const FRAME: Duration = Duration::from_nanos(16_666_667);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_model::arrangement::{
+        self,
+        lane::{Lane, LaneName},
+    };
+    use cadence_playback::link;
+    use cadence_sound::filter_grooves::GrooveBank;
+    use cadence_testkit::{arranged, Nowhere};
+    use cadence_view::hit::{ScoreHit, Target};
+    use cadence_workspace::lens::LensKind;
+
+    fn twenty_lanes() -> Session {
+        let base = arranged();
+        let template = base.arrangement().lanes()[0].clone();
+        let mut id = base.arrangement().lanes().last().expect("lane").id;
+        let edits: Vec<_> = (4..=20u64)
+            .map(|number| {
+                id = id.next().expect("next lane id");
+                arrangement::Edit::AddLane(Lane {
+                    id,
+                    name: LaneName::new(&format!("Lane {number}")).expect("unique lane name"),
+                    ..template.clone()
+                })
+                .into()
+            })
+            .collect();
+        let (near, _far) = link::open();
+        Session::new(
+            base.edited(edits).expect("valid arrangement"),
+            GrooveBank::empty(),
+            near,
+            Box::new(Nowhere),
+        )
+    }
+
+    #[test]
+    fn resizing_taller_rebuilds_newly_exposed_lanes_in_the_same_scene() {
+        let compact = Viewport {
+            width: 1000.0,
+            height: 360.0,
+        };
+        let tall = Viewport {
+            width: 1000.0,
+            height: 900.0,
+        };
+        let mut editor = Editor::new(twenty_lanes(), compact);
+        editor.workspace.lay_out(&[LensKind::Score]);
+
+        let initial_lanes = editor
+            .scene()
+            .hits
+            .entries()
+            .iter()
+            .filter(|entry| matches!(entry.target, Target::Score(_, ScoreHit::Lane { .. })))
+            .count();
+        assert!(initial_lanes < 20);
+
+        editor.resize(tall);
+        let after_grow = editor
+            .scene()
+            .hits
+            .entries()
+            .iter()
+            .filter(|entry| matches!(entry.target, Target::Score(_, ScoreHit::Lane { .. })))
+            .count();
+        assert_eq!(after_grow, 20);
+    }
+}

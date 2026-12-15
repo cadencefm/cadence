@@ -274,4 +274,157 @@ fn scrolling_and_pinching_the_score_through_the_workspace_keeps_layout_and_hits_
         })
         .expect("timeline under cursor");
     assert!((fitted_axis.window.steps() - 80.0).abs() < 1e-3);
+
+    // Clicking 2 points left of the 4pt scrollbar thumb or track still lands on them via
+    // their 20pt target halo, even though both span multiple stacked lanes.
+    let (thumb_rect, track_rect) = {
+        use cadence_view::hit::{ScrollHit, ScrollPart, Toward};
+        let thumb = scene
+            .hits
+            .entries()
+            .iter()
+            .find_map(|entry| match entry.target {
+                Target::Scroll(
+                    _,
+                    ScrollHit {
+                        part: ScrollPart::Thumb { .. },
+                        ..
+                    },
+                ) => Some(entry.shape),
+                _ => None,
+            })
+            .expect("scrollbar thumb");
+        let track = scene
+            .hits
+            .entries()
+            .iter()
+            .find_map(|entry| match entry.target {
+                Target::Scroll(
+                    _,
+                    ScrollHit {
+                        part: ScrollPart::Track(Toward::End),
+                        ..
+                    },
+                ) => Some(entry.shape),
+                _ => None,
+            })
+            .expect("scrollbar end track");
+        (thumb, track)
+    };
+    let near_thumb = Point {
+        x: thumb_rect.x - 2.0,
+        y: thumb_rect.y + thumb_rect.h / 2.0,
+    };
+    assert!(matches!(
+        scene.hits.at(near_thumb).map(|e| e.target),
+        Some(Target::Scroll(
+            _,
+            cadence_view::hit::ScrollHit {
+                part: cadence_view::hit::ScrollPart::Thumb { .. },
+                ..
+            }
+        ))
+    ));
+    let near_track = Point {
+        x: track_rect.x - 2.0,
+        y: track_rect.y + track_rect.h / 2.0,
+    };
+    assert!(matches!(
+        scene.hits.at(near_track).map(|e| e.target),
+        Some(Target::Scroll(
+            _,
+            cadence_view::hit::ScrollHit {
+                part: cadence_view::hit::ScrollPart::Track(cadence_view::hit::Toward::End),
+                ..
+            }
+        ))
+    ));
+
+    // Growing the viewport from compact (6 whole lanes) to tall (20 lanes) makes fit
+    // request one refill, after which every visible lane is built and clickable.
+    let tall = Viewport {
+        width: 1000.0,
+        height: 900.0,
+    };
+    let grown_first = compose(&workspace.frame(&session), tall);
+    assert!(workspace.fit(&grown_first.scrolled));
+    let grown_full = compose(&workspace.frame(&session), tall);
+    assert!(!workspace.fit(&grown_full.scrolled));
+    let lane_hits = grown_full
+        .hits
+        .entries()
+        .iter()
+        .filter(|entry| matches!(entry.target, Target::Score(_, ScoreHit::Lane { .. })))
+        .count();
+    assert_eq!(lane_hits, 20);
+}
+
+#[test]
+fn opening_a_larger_song_after_all_lanes_fit_builds_every_visible_lane() {
+    use cadence_model::arrangement::{
+        self,
+        lane::{Lane, LaneName},
+    };
+    use cadence_view::input::{Key, KeyPress, Modifiers};
+    use cadence_workspace::event::Event;
+
+    let make_session = |total: u64| {
+        let base = arranged();
+        let template = base.arrangement().lanes()[0].clone();
+        let mut id = base.arrangement().lanes().last().expect("lane").id;
+        let edits: Vec<_> = (4..=total)
+            .map(|number| {
+                id = id.next().expect("next lane id");
+                arrangement::Edit::AddLane(Lane {
+                    id,
+                    name: LaneName::new(&format!("Lane {number}")).expect("unique lane name"),
+                    ..template.clone()
+                })
+                .into()
+            })
+            .collect();
+        let (near, _far) = link::open();
+        Session::new(
+            base.edited(edits).expect("valid arrangement"),
+            GrooveBank::empty(),
+            near,
+            Box::new(Nowhere),
+        )
+    };
+
+    let small = make_session(3);
+    let mut workspace = Workspace::new(&small);
+    workspace.lay_out(&[LensKind::Score]);
+    let tall = Viewport {
+        width: 1000.0,
+        height: 900.0,
+    };
+    let initial = compose(&workspace.frame(&small), tall);
+    assert_eq!(
+        (
+            initial.scrolled[0].whole,
+            initial.scrolled[0].total,
+            initial.scrolled[0].furthest
+        ),
+        (3, 3, 0)
+    );
+    assert!(!workspace.fit(&initial.scrolled));
+
+    // Switch to a 16-lane song and press End before the next layout: all 16 lanes are
+    // still built and clickable without leaving lanes 0..10 blank.
+    let mut larger = make_session(16);
+    let end = KeyPress {
+        key: Key::End,
+        modifiers: Modifiers::default(),
+        repeat: false,
+    };
+    workspace.offer(&Event::Key(&end), &mut larger);
+    let after = compose(&workspace.frame(&larger), tall);
+    let lane_hits = after
+        .hits
+        .entries()
+        .iter()
+        .filter(|entry| matches!(entry.target, Target::Score(_, ScoreHit::Lane { .. })))
+        .count();
+    assert_eq!(lane_hits, 16);
 }

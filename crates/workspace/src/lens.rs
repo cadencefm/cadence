@@ -23,8 +23,11 @@ pub trait Lens: Responder {
     fn controls(&self, subject: &Subject) -> Vec<Address>;
 
     /// Takes in what this lens's scrolls found room for when the frame was last laid
-    /// out.
-    fn fit(&mut self, _scrolled: &[Scrolled]) {}
+    /// out. Returns whether what was just shown reached outside what the lens built in
+    /// full, so the frame needs laying out once more.
+    fn fit(&mut self, _scrolled: &[Scrolled]) -> bool {
+        false
+    }
 }
 
 /// Every kind of lens.
@@ -121,7 +124,7 @@ pub(crate) trait Tile {
     fn respond(&mut self, event: &Event<'_>, session: &mut Session, ui: &mut Ui<'_>) -> Response;
     fn view(&self, session: &Session, subject: &Subject) -> Node;
     fn controls(&self, subject: &Subject) -> Vec<Address>;
-    fn fit(&mut self, scrolled: &[Scrolled]);
+    fn fit(&mut self, scrolled: &[Scrolled]) -> bool;
 }
 
 impl<L> Tile for L
@@ -141,8 +144,8 @@ where
         Lens::controls(self, subject)
     }
 
-    fn fit(&mut self, scrolled: &[Scrolled]) {
-        Lens::fit(self, scrolled);
+    fn fit(&mut self, scrolled: &[Scrolled]) -> bool {
+        Lens::fit(self, scrolled)
     }
 }
 

@@ -14,7 +14,7 @@ use cadence_session::capability::{Audition, Author, Conduct, Perform, Read};
 use cadence_session::song::document::{Change, Trial};
 use cadence_view::frame::Scrolled;
 use cadence_view::hit::{HitMap, ScoreHit, ScrollHit, ScrollPart, Target, TimeAxis, Toward};
-use cadence_view::input::{Key, Phase, Pinch, PointerEvent, Scroll};
+use cadence_view::input::{Key, KeyPress, Phase, Pinch, PointerEvent, Scroll};
 use cadence_view::layout::{
     blank, column, dock, docked, lane, layers, place, row, ruler, scroll, stripe, text, timeline,
     Align, Axis, Edge, Extent, Node, ScrollKey, Share, Space, TextSize,
@@ -100,7 +100,12 @@ struct ThumbDrag {
 
 impl ThumbDrag {
     fn first_at(&self, y: f32) -> u32 {
-        if self.travel <= 0.0 || self.furthest == 0 {
+        if !y.is_finite()
+            || !self.pressed_y.is_finite()
+            || !self.travel.is_finite()
+            || self.travel <= 0.0
+            || self.furthest == 0
+        {
             return self.origin_first;
         }
         let share = f64::from(y - self.pressed_y) / f64::from(self.travel);
@@ -161,6 +166,24 @@ fn lane_step_under(hits: &HitMap, point: cadence_view::input::Point) -> Option<f
         ) if key == LANES => Some(child),
         _ => None,
     })
+}
+
+/// Whether a key press navigates the Score's lanes or timeline with plain modifiers.
+fn is_navigation(press: &KeyPress) -> bool {
+    !press.modifiers.command
+        && !press.modifiers.alt
+        && !press.modifiers.shift
+        && matches!(
+            press.key,
+            Key::Up
+                | Key::Down
+                | Key::PageUp
+                | Key::PageDown
+                | Key::Home
+                | Key::End
+                | Key::Left
+                | Key::Right
+        )
 }
 
 impl ScoreLens {
@@ -295,7 +318,8 @@ impl ScoreLens {
                 };
                 if delta.is_finite() && delta != 0.0 && axis.zoom_travel > 0.0 {
                     let (end, bar) = song_extent(session);
-                    let factor = 2.0_f64.powf(f64::from(delta) / f64::from(axis.zoom_travel));
+                    let power = (f64::from(delta) / f64::from(axis.zoom_travel)).clamp(-64.0, 64.0);
+                    let factor = 2.0_f64.powf(power);
                     self.zoom_about(axis, scroll.at.x, factor, full_span(end, bar).get() as f64);
                 }
             }
@@ -402,8 +426,8 @@ impl ScoreLens {
     }
 
     /// In the middle of an item drag this lens is at the head of the chain. It keeps
-    /// the pointer, scroll, pinch, zoom commands and `Esc`. Everything else carries on
-    /// as if no drag were in flight: the song takes it beneath the trial.
+    /// the pointer, scroll, pinch, navigation keys, zoom commands and `Esc`. Everything
+    /// else carries on as if no drag were in flight: the song takes it beneath the trial.
     fn dragging_item(
         &mut self,
         drag: ItemDrag,
@@ -439,6 +463,9 @@ impl ScoreLens {
                 session.cancel(drag.trial);
                 ui.release();
             }
+            Event::Key(press) if is_navigation(press) => {
+                self.drag = Some(Drag::Item(drag));
+            }
             Event::Scroll(..)
             | Event::Pinch(..)
             | Event::Command(Command::ZoomIn | Command::ZoomOut | Command::ZoomFit) => {
@@ -452,7 +479,8 @@ impl ScoreLens {
         Response::Consumed
     }
 
-    /// Dragging the lane scrollbar's thumb keeps the pointer, scroll, pinch and `Esc`.
+    /// Dragging the lane scrollbar's thumb keeps the pointer, scroll, pinch, navigation
+    /// keys and `Esc`.
     fn dragging_thumb(
         &mut self,
         drag: ThumbDrag,
@@ -477,6 +505,9 @@ impl ScoreLens {
                 self.first_lane = drag.origin_first;
                 ui.release();
             }
+            Event::Key(press) if is_navigation(press) => {
+                self.drag = Some(Drag::Thumb(drag));
+            }
             Event::Scroll(..) | Event::Pinch(..) => {
                 self.drag = Some(Drag::Thumb(drag));
             }
@@ -496,6 +527,9 @@ impl ScoreLens {
     }
 
     fn set_window(&mut self, first: f64, steps: f64, whole: f64) {
+        if !first.is_finite() || !steps.is_finite() || !whole.is_finite() {
+            return;
+        }
         let least = LEAST_STEPS.min(whole);
         let steps = steps.clamp(least, whole);
         if (whole - steps).abs() <= 1e-6 {
@@ -507,7 +541,7 @@ impl ScoreLens {
     }
 
     fn zoom_about(&mut self, axis: TimeAxis, anchor_x: f32, factor: f64, whole: f64) {
-        if !factor.is_finite() || factor <= 0.0 {
+        if !anchor_x.is_finite() || !factor.is_finite() || factor <= 0.0 {
             return;
         }
         let current = axis.window;
@@ -575,11 +609,15 @@ impl ScoreLens {
     }
 
     /// Which lanes to build in full: those the scroll last reported as shown (plus one
-    /// cut lane) and [`LANE_MARGIN`] either side, or all of them before the first lay.
+    /// cut lane) and [`LANE_MARGIN`] either side, or all of them before the first lay or
+    /// when more lanes arrive after every lane fit without scrolling.
     fn built_range(&self, count: usize) -> Range<usize> {
         let Some(fit) = self.lanes_fit else {
             return 0..count;
         };
+        if (fit.total as usize) < count && fit.furthest == 0 {
+            return 0..count;
+        }
         let whole = (fit.whole as usize).max(1);
         let max_first = count.saturating_sub(whole);
         let start = (self.first_lane as usize).min(max_first);
@@ -710,11 +748,21 @@ impl Lens for ScoreLens {
         Vec::new()
     }
 
-    fn fit(&mut self, scrolled: &[Scrolled]) {
-        if let Some(lanes) = scrolled.iter().copied().find(|report| report.key == LANES) {
-            self.first_lane = lanes.first;
-            self.lanes_fit = Some(lanes);
-        }
+    fn fit(&mut self, scrolled: &[Scrolled]) -> bool {
+        let Some(lanes) = scrolled.iter().copied().find(|report| report.key == LANES) else {
+            return false;
+        };
+        let total = lanes.total as usize;
+        let built = self.built_range(total);
+        let shown_start = lanes.first as usize;
+        let shown_end = shown_start
+            .saturating_add(lanes.whole as usize)
+            .saturating_add(1)
+            .min(total);
+        let refill = shown_start < built.start || shown_end > built.end;
+        self.first_lane = lanes.first;
+        self.lanes_fit = Some(lanes);
+        refill
     }
 }
 
@@ -1439,5 +1487,363 @@ mod tests {
             lens.respond(&Event::Key(&press(Key::Home)), &mut probe, &mut ui);
             assert_eq!(lens.first_lane, 0);
         }
+    }
+
+    #[test]
+    fn shift_wheel_track_start_thumb_cancel_arrow_keys_and_zoom_out_move_the_score() {
+        let mut probe = Probe::new(many_lanes(12));
+        let mut lens = ScoreLens::default();
+        lens.fit(&[Scrolled {
+            tile: None,
+            key: LANES,
+            first: 5,
+            whole: 4,
+            total: 12,
+            furthest: 8,
+        }]);
+        let mut subject = Subject::default();
+        let mut status = crate::status::Status::default();
+        let mut holding = false;
+
+        let make_hits = |window: Window| {
+            let axis = test_axis(window);
+            let mut hits = HitMap::default();
+            let room = rect(0.0, 22.0, 900.0, 144.0);
+            hits.push(cadence_view::hit::Entry {
+                shape: room,
+                halo: room,
+                target: Target::Scroll(
+                    None,
+                    ScrollHit {
+                        key: LANES,
+                        along: Axis::Down,
+                        part: ScrollPart::Room { child: 36.0 },
+                    },
+                ),
+            });
+            let ground = rect(100.0, 22.0, 800.0, 144.0);
+            hits.push(cadence_view::hit::Entry {
+                shape: ground,
+                halo: ground,
+                target: Target::Score(None, ScoreHit::Timeline(axis)),
+            });
+            let track_start = rect(894.0, 24.0, 4.0, 36.0);
+            hits.push(cadence_view::hit::Entry {
+                shape: track_start,
+                halo: track_start,
+                target: Target::Scroll(
+                    None,
+                    ScrollHit {
+                        key: LANES,
+                        along: Axis::Down,
+                        part: ScrollPart::Track(Toward::Start),
+                    },
+                ),
+            });
+            let thumb = rect(894.0, 60.0, 4.0, 36.0);
+            hits.push(cadence_view::hit::Entry {
+                shape: thumb,
+                halo: thumb,
+                target: Target::Scroll(
+                    None,
+                    ScrollHit {
+                        key: LANES,
+                        along: Axis::Down,
+                        part: ScrollPart::Thumb { travel: 80.0 },
+                    },
+                ),
+            });
+            hits
+        };
+
+        let press_key = |key| KeyPress {
+            key,
+            modifiers: cadence_view::input::Modifiers::default(),
+            repeat: false,
+        };
+
+        // Zoom in twice (80 -> 40 -> 20) then ZoomOut back to 40, keeping centre at 40.
+        {
+            let mut ui = Ui::new(&mut subject, &mut status, &mut holding);
+            lens.respond(&Event::Command(Command::ZoomIn), &mut probe, &mut ui);
+            lens.respond(&Event::Command(Command::ZoomIn), &mut probe, &mut ui);
+            assert_eq!(
+                lens.shown.map(|w| (w.first(), w.steps())),
+                Some((30.0, 20.0))
+            );
+            lens.respond(&Event::Command(Command::ZoomOut), &mut probe, &mut ui);
+            assert_eq!(
+                lens.shown.map(|w| (w.first(), w.steps())),
+                Some((20.0, 40.0))
+            );
+        }
+
+        // Shift+vertical-wheel pans horizontally without scrolling lanes vertically.
+        let hits = make_hits(lens.shown.expect("zoomed"));
+        let shift_wheel = Scroll {
+            at: point(300.0, 80.0),
+            by: cadence_view::input::Offset { x: 0.0, y: -40.0 },
+            modifiers: cadence_view::input::Modifiers {
+                shift: true,
+                ..cadence_view::input::Modifiers::default()
+            },
+        };
+        {
+            let mut ui = Ui::new(&mut subject, &mut status, &mut holding);
+            lens.respond(&Event::Scroll(&shift_wheel, &hits), &mut probe, &mut ui);
+        }
+        assert!((lens.shown.expect("panned").first() - 22.0).abs() < 1e-6);
+        assert_eq!(lens.first_lane, 5);
+
+        // Left and Right keys pan by a quarter of the visible span (10 steps).
+        {
+            let mut ui = Ui::new(&mut subject, &mut status, &mut holding);
+            lens.respond(&Event::Key(&press_key(Key::Right)), &mut probe, &mut ui);
+            assert!((lens.shown.expect("right").first() - 32.0).abs() < 1e-6);
+            lens.respond(&Event::Key(&press_key(Key::Left)), &mut probe, &mut ui);
+            assert!((lens.shown.expect("left").first() - 22.0).abs() < 1e-6);
+        }
+
+        // Up and Down keys move one lane at a time.
+        {
+            let mut ui = Ui::new(&mut subject, &mut status, &mut holding);
+            lens.respond(&Event::Key(&press_key(Key::Up)), &mut probe, &mut ui);
+            assert_eq!(lens.first_lane, 4);
+            lens.respond(&Event::Key(&press_key(Key::Down)), &mut probe, &mut ui);
+            assert_eq!(lens.first_lane, 5);
+        }
+
+        // Clicking Track(Toward::Start) pages up by `whole` (4): 5 -> 1.
+        let track_press = pointer(Phase::Press, 896.0, 40.0);
+        {
+            let mut ui = Ui::new(&mut subject, &mut status, &mut holding);
+            lens.respond(&Event::Pointer(&track_press, &hits), &mut probe, &mut ui);
+        }
+        assert_eq!(lens.first_lane, 1);
+
+        // ThumbDrag Phase::Cancel restores `origin_first` and releases the hold.
+        let thumb_press = pointer(Phase::Press, 896.0, 70.0);
+        {
+            let mut ui = Ui::new(&mut subject, &mut status, &mut holding);
+            lens.respond(&Event::Pointer(&thumb_press, &hits), &mut probe, &mut ui);
+            let drag = pointer(Phase::Move, 896.0, 110.0);
+            lens.respond(&Event::Pointer(&drag, &hits), &mut probe, &mut ui);
+        }
+        assert!(holding);
+        assert_eq!(lens.first_lane, 5);
+        let cancel = pointer(Phase::Cancel, 896.0, 110.0);
+        {
+            let mut ui = Ui::new(&mut subject, &mut status, &mut holding);
+            lens.respond(&Event::Pointer(&cancel, &hits), &mut probe, &mut ui);
+        }
+        assert!(!holding);
+        assert_eq!(lens.first_lane, 1);
+    }
+
+    #[test]
+    fn navigation_keys_do_not_leak_during_drags_and_non_finite_or_extreme_inputs_stay_sane() {
+        let mut probe = Probe::new(many_lanes(12));
+        let mut lens = ScoreLens {
+            shown: Window::new(20.0, 40.0),
+            ..ScoreLens::default()
+        };
+        lens.fit(&[Scrolled {
+            tile: None,
+            key: LANES,
+            first: 4,
+            whole: 4,
+            total: 12,
+            furthest: 8,
+        }]);
+        let mut subject = Subject::default();
+        let mut status = crate::status::Status::default();
+        let mut holding = false;
+
+        let axis = test_axis(lens.shown.expect("zoomed"));
+        let mut hits = HitMap::default();
+        let body = rect(200.0, 80.0, 160.0, 32.0);
+        hits.push(cadence_view::hit::Entry {
+            shape: body,
+            halo: body,
+            target: Target::Score(
+                None,
+                ScoreHit::Item {
+                    item: item(7),
+                    axis,
+                },
+            ),
+        });
+        let thumb = rect(894.0, 60.0, 4.0, 36.0);
+        hits.push(cadence_view::hit::Entry {
+            shape: thumb,
+            halo: thumb,
+            target: Target::Scroll(
+                None,
+                ScrollHit {
+                    key: LANES,
+                    along: Axis::Down,
+                    part: ScrollPart::Thumb { travel: 80.0 },
+                },
+            ),
+        });
+
+        let press_key = |key| KeyPress {
+            key,
+            modifiers: cadence_view::input::Modifiers::default(),
+            repeat: false,
+        };
+
+        // During an item drag, navigation keys leave window and first_lane untouched.
+        let item_press = pointer(Phase::Press, 240.0, 96.0);
+        {
+            let mut ui = Ui::new(&mut subject, &mut status, &mut holding);
+            lens.respond(&Event::Pointer(&item_press, &hits), &mut probe, &mut ui);
+            for key in [
+                Key::Right,
+                Key::Left,
+                Key::Home,
+                Key::Up,
+                Key::Down,
+                Key::PageUp,
+                Key::PageDown,
+                Key::End,
+            ] {
+                assert_eq!(
+                    lens.respond(&Event::Key(&press_key(key)), &mut probe, &mut ui),
+                    Response::Consumed
+                );
+            }
+            assert_eq!(lens.shown, Window::new(20.0, 40.0));
+            assert_eq!(lens.first_lane, 4);
+            let cancel = pointer(Phase::Cancel, 240.0, 96.0);
+            lens.respond(&Event::Pointer(&cancel, &hits), &mut probe, &mut ui);
+        }
+        assert!(!holding);
+
+        // During a thumb drag, navigation keys and NaN pointer y leave first_lane intact.
+        let thumb_press = pointer(Phase::Press, 896.0, 70.0);
+        {
+            let mut ui = Ui::new(&mut subject, &mut status, &mut holding);
+            lens.respond(&Event::Pointer(&thumb_press, &hits), &mut probe, &mut ui);
+            assert_eq!(
+                lens.respond(&Event::Key(&press_key(Key::Up)), &mut probe, &mut ui),
+                Response::Consumed
+            );
+            assert_eq!(lens.first_lane, 4);
+            let nan_move = pointer(Phase::Move, 896.0, f32::NAN);
+            lens.respond(&Event::Pointer(&nan_move, &hits), &mut probe, &mut ui);
+            assert_eq!(lens.first_lane, 4);
+            let release = pointer(Phase::Release, 896.0, 70.0);
+            lens.respond(&Event::Pointer(&release, &hits), &mut probe, &mut ui);
+        }
+        assert!(!holding);
+
+        // Non-finite anchor_x leaves the zoomed window intact instead of resetting to None.
+        let before = lens.shown;
+        lens.zoom_about(axis, f32::NAN, 2.0, 80.0);
+        assert_eq!(lens.shown, before);
+
+        // Huge finite Cmd+wheel deltas clamp to LEAST_STEPS and full fit instead of
+        // overflowing to infinity or zero and turning into a no-op.
+        let huge_in = Scroll {
+            at: point(240.0, 96.0),
+            by: cadence_view::input::Offset { x: 0.0, y: 1.0e6 },
+            modifiers: cadence_view::input::Modifiers {
+                command: true,
+                ..cadence_view::input::Modifiers::default()
+            },
+        };
+        {
+            let mut ui = Ui::new(&mut subject, &mut status, &mut holding);
+            lens.respond(&Event::Scroll(&huge_in, &hits), &mut probe, &mut ui);
+        }
+        assert_eq!(lens.shown.map(|w| w.steps()), Some(LEAST_STEPS));
+
+        let huge_out = Scroll {
+            at: point(240.0, 96.0),
+            by: cadence_view::input::Offset { x: 0.0, y: -1.0e6 },
+            modifiers: cadence_view::input::Modifiers {
+                command: true,
+                ..cadence_view::input::Modifiers::default()
+            },
+        };
+        {
+            let mut ui = Ui::new(&mut subject, &mut status, &mut holding);
+            lens.respond(&Event::Scroll(&huge_out, &hits), &mut probe, &mut ui);
+        }
+        assert_eq!(lens.shown, None);
+    }
+
+    #[test]
+    fn growing_the_viewport_or_adding_lanes_never_leaves_visible_lanes_unbuilt() {
+        // Growing from a 6-lane viewport to show all 20 lanes exposes unbuilt lanes.
+        let twenty = many_lanes(20);
+        let mut lens = ScoreLens::default();
+        assert!(!lens.fit(&[Scrolled {
+            tile: None,
+            key: LANES,
+            first: 0,
+            whole: 6,
+            total: 20,
+            furthest: 14,
+        }]));
+        assert_eq!(lanes(&lens.view(&twenty, &Subject::default())).len(), 9);
+        // Steady fit needs no refill.
+        assert!(!lens.fit(&[Scrolled {
+            tile: None,
+            key: LANES,
+            first: 0,
+            whole: 6,
+            total: 20,
+            furthest: 14,
+        }]));
+        // Growing the viewport to show all 20 exposes lanes past 0..9, so fit asks for
+        // one refill, after which all 20 lanes are built and the follow-up fit is steady.
+        assert!(lens.fit(&[Scrolled {
+            tile: None,
+            key: LANES,
+            first: 0,
+            whole: 20,
+            total: 20,
+            furthest: 0,
+        }]));
+        assert_eq!(lanes(&lens.view(&twenty, &Subject::default())).len(), 20);
+        assert!(!lens.fit(&[Scrolled {
+            tile: None,
+            key: LANES,
+            first: 0,
+            whole: 20,
+            total: 20,
+            furthest: 0,
+        }]));
+
+        // When 3 lanes fit without scrolling and the song grows to 16 lanes (even with End
+        // pressed before the next fit), built_range builds all 16 lanes.
+        let mut grown = ScoreLens::default();
+        assert!(!grown.fit(&[Scrolled {
+            tile: None,
+            key: LANES,
+            first: 0,
+            whole: 3,
+            total: 3,
+            furthest: 0,
+        }]));
+        let sixteen = many_lanes(16);
+        assert_eq!(lanes(&grown.view(&sixteen, &Subject::default())).len(), 16);
+
+        let mut probe = Probe::new(many_lanes(16));
+        let mut subject = Subject::default();
+        let mut status = crate::status::Status::default();
+        let mut holding = false;
+        let end = KeyPress {
+            key: Key::End,
+            modifiers: cadence_view::input::Modifiers::default(),
+            repeat: false,
+        };
+        {
+            let mut ui = Ui::new(&mut subject, &mut status, &mut holding);
+            grown.respond(&Event::Key(&end), &mut probe, &mut ui);
+        }
+        assert_eq!(lanes(&grown.view(&sixteen, &Subject::default())).len(), 16);
     }
 }
