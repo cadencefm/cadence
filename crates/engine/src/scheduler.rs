@@ -11,8 +11,8 @@ use cadence_sound::mixer::MAX_RACKS;
 use std::num::NonZeroUsize;
 
 /// How many notes can wait at once for their place in a step. A note starts no later
-/// than the step after its own, so those that wait are the notes of the step playing
-/// and of the step before it that start in this one, the second of every two at most.
+/// than the step after its own, so those that wait are the late notes of the step
+/// playing and those the step before it pushed into it.
 pub const MOST_WAITING: usize = 256;
 /// The latest in a step, as a part of it, that a note still starts with the step.
 const WITH_THE_STEP: f32 = 1e-4;
