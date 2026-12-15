@@ -1,5 +1,4 @@
 use super::Player;
-use crate::heap_probe::assert_no_heap_operations;
 use crate::voices::fixture::{
     first_heard, kit, racks, racks_with, short_zone, song, sound, sound_under, step_frames, tones,
     write, zone_gone_after, BPM, KICK, KIT, LEAD, RATE,
@@ -23,6 +22,7 @@ use cadence_sound::mixer::{
     Duck, EffectDevice, EffectKind, FilterEffect, LiveFlags, Mixer, MixerName, MixerParam, ModKind,
     ModLink, ModTarget, Modulator, Rack, Strip, StripParam, StripRef,
 };
+use cadence_testkit::heap_probe::assert_no_heap_operations;
 use std::sync::Arc;
 
 const KICKS: LaneId = id!(LaneId(1));

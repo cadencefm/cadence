@@ -1,9 +1,25 @@
-//! What tests across the workspace share: synthetic audio and small songs to start
-//! from.
+//! What tests across the workspace share: synthetic audio, small songs to start
+//! from, and a real-time heap probe ([`heap_probe`]).
 //!
 //! A dev-dependency only. Nothing here is compiled into the editor, and nothing here
 //! reads a file that is not made by the test using it. A crate this one depends on
 //! keeps its own fixtures, since it cannot depend on this one.
+
+pub mod heap_probe;
+
+/// Installs [`heap_probe::HeapProbe`] as this test binary's global allocator so
+/// [`heap_probe::assert_no_heap_operations`] observes every allocation, reallocation and
+/// free on the calling thread.
+///
+/// Invoke once at crate root under `#[cfg(test)]` in each crate whose tests verify
+/// zero-heap real-time paths.
+#[macro_export]
+macro_rules! install_heap_probe {
+    () => {
+        #[global_allocator]
+        static ALLOCATOR: $crate::heap_probe::HeapProbe = $crate::heap_probe::HeapProbe;
+    };
+}
 
 use cadence_dsp::sampler_voice::SampleFrames;
 use cadence_id::{id, ItemId, LaneId, NodeId, RackId, ZoneId};

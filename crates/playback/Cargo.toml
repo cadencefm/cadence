@@ -13,5 +13,8 @@ cadence-sound.workspace = true
 rtrb.workspace = true
 triple_buffer.workspace = true
 
+[dev-dependencies]
+cadence-testkit.workspace = true
+
 [lints]
 workspace = true

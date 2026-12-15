@@ -246,10 +246,10 @@ impl Shaping {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::heap_probe::assert_no_heap_operations;
     use crate::voices::fixture::{short_zone, RATE};
     use cadence_dsp::level::db_to_lin;
     use cadence_sound::instrument::Common;
+    use cadence_testkit::heap_probe::assert_no_heap_operations;
     use std::f64::consts::TAU;
 
     /// What a note is given by an instrument at rest but for these, and a zone at

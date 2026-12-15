@@ -224,7 +224,6 @@ mod tests {
         assert_eq!(brightness.hold(0.3), 0.3);
         assert!((brightness.hold(f64::NAN) - 0.65).abs() < 1e-6);
     }
-    use crate::heap_probe::assert_no_heap_operations;
     use crate::modular_voice::fixture::{build_zone, cable, m, module, of, sounding, spec, start};
     use crate::modular_voice::nodes::ModuleNode;
     use crate::modular_voice::ModularVoice;
@@ -238,6 +237,7 @@ mod tests {
         DriveModule, EnvModule, InPort, LfoModule, LfoShape, ModuleKind, NoiseModule, OutModule,
         PitchTracking, ResonatorModule, VcaModule,
     };
+    use cadence_testkit::heap_probe::assert_no_heap_operations;
     use std::f64::consts::TAU;
 
     /// What the bank of a voice's resonator was last set to.

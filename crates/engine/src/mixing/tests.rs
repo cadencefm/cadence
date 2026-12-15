@@ -1,5 +1,4 @@
 use super::{Mixing, Playhead};
-use crate::heap_probe::assert_no_heap_operations;
 use crate::voices::fixture::{short_zone, song, BPM, RATE};
 use crate::voices::Block;
 use cadence_dsp::delay::{DelayMode, DelayPatch};
@@ -21,6 +20,7 @@ use cadence_sound::mixer::{
     MixerParam, ModKind, ModLink, ModTarget, Modulator, Rack, RackSend, Strip, StripParam,
     StripRef,
 };
+use cadence_testkit::heap_probe::assert_no_heap_operations;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::Arc;

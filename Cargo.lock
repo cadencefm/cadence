@@ -325,6 +325,7 @@ dependencies = [
  "cadence-notation",
  "cadence-playback",
  "cadence-sound",
+ "cadence-testkit",
 ]
 
 [[package]]
@@ -405,6 +406,7 @@ dependencies = [
  "cadence-music",
  "cadence-notation",
  "cadence-sound",
+ "cadence-testkit",
  "rtrb",
  "triple_buffer",
 ]

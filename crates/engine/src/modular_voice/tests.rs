@@ -9,7 +9,6 @@ use super::fixture::{
     tuned,
 };
 use super::*;
-use crate::heap_probe::assert_no_heap_operations;
 use cadence_dsp::env::{EnvMode, TriggerMode};
 use cadence_dsp::filter::FilterMode;
 use cadence_dsp::lofi::LOFI_MAX_RATE_HZ;
@@ -24,6 +23,7 @@ use cadence_sound::instrument::{
     ModuleKind, NoiseModule, OutModule, PitchTracking, ResonatorModule, SamplerParams, VcaModule,
     VcoModule, VoiceMode,
 };
+use cadence_testkit::heap_probe::assert_no_heap_operations;
 use std::f64::consts::TAU;
 
 /// A VCO through a filter, a long resonator and a drive into a VCA an envelope closes.

@@ -24,4 +24,4 @@ pub mod scheduler;
 pub mod voices;
 
 #[cfg(test)]
-mod heap_probe;
+cadence_testkit::install_heap_probe!();

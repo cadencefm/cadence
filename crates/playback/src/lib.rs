@@ -20,3 +20,6 @@ pub mod samples;
 pub mod score;
 pub mod sound;
 pub mod timeline;
+
+#[cfg(test)]
+cadence_testkit::install_heap_probe!();

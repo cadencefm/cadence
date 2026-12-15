@@ -6,6 +6,7 @@ use cadence_dsp::tempo::Bpm;
 use cadence_id::{ModuleId, ZoneId};
 use cadence_sound::mixer::{LiveFlags, Mixer, Strip};
 use cadence_sound::sample::{ModuleSampleKey, SampleData, SampleMetadata};
+use cadence_testkit::heap_probe::assert_no_heap_operations;
 use std::hint::spin_loop;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::Mutex;
@@ -735,4 +736,134 @@ fn every_data_byte_numbers_the_note_of_its_number() {
         let note = MidiNote::from(U7::new(byte).unwrap());
         assert_eq!(note.get(), byte);
     }
+}
+
+#[test]
+fn far_score_take_up_performs_no_heap_operations() {
+    let (mut near, mut far) = open();
+    let sample = a_sample();
+    let mut held: Option<Played> = None;
+
+    // Empty check does not touch the heap.
+    assert!(!assert_no_heap_operations(|| far.scores.take_up(&mut held)));
+    assert!(held.is_none());
+
+    // Initial take-up and idle repeat check do not touch the heap.
+    near.scores.publish(score(1), samples(1, &sample));
+    assert!(assert_no_heap_operations(|| far.scores.take_up(&mut held)));
+    assert!(!assert_no_heap_operations(|| far.scores.take_up(&mut held)));
+    assert_eq!(score_tag(&held.as_ref().unwrap().score), 1);
+
+    // Replacing a held score pushes the old one onto the return ring with zero frees,
+    // all the way until the return ring is full.
+    for tag in 2..=(RETURNED as u64 + 1) {
+        near.scores.publish(score(tag), samples(tag, &sample));
+        assert!(assert_no_heap_operations(|| far.scores.take_up(&mut held)));
+    }
+    assert_eq!(
+        score_tag(&held.as_ref().unwrap().score),
+        RETURNED as u64 + 1
+    );
+
+    // Once the return ring is full, holding off also performs zero heap operations.
+    near.scores.publish(score(999), samples(999, &sample));
+    assert!(!assert_no_heap_operations(|| far.scores.take_up(&mut held)));
+    assert_eq!(
+        score_tag(&held.as_ref().unwrap().score),
+        RETURNED as u64 + 1
+    );
+
+    near.scores.reclaim();
+    drop(held);
+}
+
+#[test]
+fn far_commands_receive_performs_no_heap_operations() {
+    let (mut near, mut far) = open();
+    let sent = [
+        key_down(60),
+        Command::Play,
+        Command::Seek(32),
+        Command::KeyUp {
+            rack: RackId::new(1).unwrap(),
+            note: MidiNote::nearest(60),
+        },
+        Command::Silence,
+        Command::Stop,
+    ];
+
+    assert_eq!(assert_no_heap_operations(|| far.commands.receive()), None);
+
+    for command in sent {
+        near.commands.send(command).unwrap();
+    }
+
+    let mut received = [None; 6];
+    let trailing = assert_no_heap_operations(|| {
+        for slot in &mut received {
+            *slot = far.commands.receive();
+        }
+        far.commands.receive()
+    });
+
+    assert_eq!(received, sent.map(Some));
+    assert_eq!(trailing, None);
+}
+
+#[test]
+fn controller_sink_send_performs_no_heap_operations() {
+    let (mut near, mut far) = open();
+    let note_on = ControllerEvent::NoteOn {
+        note: MidiNote::nearest(60),
+        velocity: U7::new(100).unwrap(),
+    };
+    let note_off = ControllerEvent::NoteOff {
+        note: MidiNote::nearest(60),
+    };
+    let cc = control(7);
+
+    // Exercise both normal ring pushes and overflow counting past capacity.
+    assert_no_heap_operations(|| {
+        far.controllers.send(note_on);
+        far.controllers.send(note_off);
+        for _ in 2..CONTROLLER_MESSAGES + 8 {
+            far.controllers.send(cc);
+        }
+    });
+
+    let (drained, lost) = near.controllers.drain().into_parts();
+    assert_eq!(drained.len(), CONTROLLER_MESSAGES);
+    assert_eq!(drained[0], note_on);
+    assert_eq!(drained[1], note_off);
+    assert_eq!(lost.count(), 8);
+}
+
+#[test]
+fn telemetry_publish_and_latest_perform_no_heap_operations() {
+    let (mut near, mut far) = open();
+    let first = Telemetry {
+        transport: Transport {
+            playing: true,
+            step: 4,
+        },
+    };
+    let second = Telemetry {
+        transport: Transport {
+            playing: true,
+            step: 8,
+        },
+    };
+
+    let (empty, latest, after) = assert_no_heap_operations(|| {
+        let empty = near.telemetry.latest();
+        far.telemetry.publish(first);
+        far.telemetry.publish(second);
+        let latest = near.telemetry.latest();
+        let after = near.telemetry.latest();
+        (empty, latest, after)
+    });
+
+    assert_eq!(empty, None);
+    assert_eq!(latest, Some(second));
+    assert_eq!(after, None);
 }

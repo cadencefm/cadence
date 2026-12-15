@@ -471,13 +471,13 @@ fn turn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::heap_probe::assert_no_heap_operations;
     use crate::voices::fixture::{
         kit, lock, rack, racks, short_zone, slot, song, sound, tones, write, KICK, KIT, LEAD, RATE,
     };
     use cadence_music::note::{Lateness, Offset};
     use cadence_playback::score::Start;
     use cadence_sound::instrument::{Instrument, RackParam};
+    use cadence_testkit::heap_probe::assert_no_heap_operations;
 
     /// A step at 120 beats a minute, which at 48 kHz is 6000 frames.
     const STEP: f64 = 0.125;

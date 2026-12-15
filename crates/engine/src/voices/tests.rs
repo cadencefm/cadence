@@ -6,7 +6,6 @@ use super::fixture::{
     HAT_OPEN, HAT_SHUT, HELD, KICK, KIT, LEAD, ROOM,
 };
 use super::{Now, Played, Pool, Watch, VOICES};
-use crate::heap_probe::assert_no_heap_operations;
 use crate::mixing::{Mixing, Playhead};
 use crate::modular_voice::fixture::{
     adjust, build_zone, cable, default_synth_zone, dft_power, m, module, runaway_zone, sample,
@@ -32,6 +31,7 @@ use cadence_sound::instrument::{
 };
 use cadence_sound::mixer::{LiveFlags, StripRef};
 use cadence_sound::sample::ModuleSampleKey;
+use cadence_testkit::heap_probe::assert_no_heap_operations;
 use std::sync::Arc;
 
 const RATE: f64 = super::fixture::RATE;
