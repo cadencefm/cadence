@@ -76,7 +76,8 @@ impl Layer {
     }
 }
 
-/// A rectangle with rounded corners, filled from its top colour to its bottom one.
+/// A rectangle with rounded corners, filled from its top colour to its bottom one,
+/// the colours mixed as light.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quad {
     pub rect: Rect,
@@ -85,9 +86,12 @@ pub struct Quad {
     /// The radius of every corner. Half the shorter side makes a pill or a circle.
     pub radius: f32,
     pub border: Option<Border>,
-    /// The distance between the lines it is hatched with, where it is hatched.
+    /// The distance between the lines it is hatched with, where it is hatched. The
+    /// fill shows only along the lines, which rise from left to right, one through
+    /// the top left corner; the border shows whole.
     pub hatch: Option<f32>,
-    /// How much it blooms: nothing for a crisp shape.
+    /// How much it blooms: its light, times this, spreads around it. Nothing for a
+    /// crisp shape.
     pub glow: f32,
 }
 
@@ -106,25 +110,31 @@ impl Quad {
     }
 }
 
-/// A line drawn inside a quad's edge.
+/// A line drawn inside a quad's edge, over its fill.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Border {
     pub color: Color,
     pub width: f32,
 }
 
-/// A line through points: a curve, a waveform, a cable, an arc.
+/// A line through points: a curve, a waveform, a cable, an arc. It covers every
+/// point within half its width of the line, so its ends and its turns are round,
+/// and one point is a dot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
     pub points: Vec<Point>,
     pub width: f32,
     pub color: Color,
-    /// What fills the room between the line and a floor beneath it.
+    /// What fills the room between the line and a floor beneath it, painted before
+    /// the line.
     pub under: Option<Under>,
+    /// How much it blooms, the room beneath it with it, as a quad's glow.
     pub glow: f32,
 }
 
-/// The fill beneath a stroke, down (or up) to a height.
+/// The fill beneath a stroke, down (or up) to a height. Each stretch of the line
+/// fills the room beneath its own run across, so where the line turns back on itself
+/// the room under both runs is filled twice.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Under {
     pub floor: f32,
@@ -143,6 +153,7 @@ pub struct Text {
     pub color: Color,
     /// How far the baseline is turned from level, in radians, clockwise on screen.
     pub turn: f32,
+    /// How much it blooms, as a quad's glow.
     pub glow: f32,
 }
 
@@ -171,7 +182,8 @@ impl From<Text> for Shape {
     }
 }
 
-/// A shape and the rectangle nothing of it is painted outside.
+/// A shape and the rectangle nothing of it is painted outside. The light a glowing
+/// shape blooms with is not paint, and spreads past it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drawn {
     pub shape: Shape,
