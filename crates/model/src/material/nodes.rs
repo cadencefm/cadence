@@ -1681,6 +1681,29 @@ mod tests {
     }
 
     #[test]
+    fn a_node_stood_in_for_that_reads_what_changes_is_taken_up_and_passed_by() {
+        // A reversal of a rhythm of one step reads it as a rhythm of two where the place
+        // stands that in for it; the place stands another rhythm in for the reversal
+        // too, which is taken up as a reader of what changed, counted, and passed by: it
+        // is read nowhere there. A reversal of it reads what stands in for it, and is
+        // read again only where that comes out otherwise than the reversal in the song.
+        let (one, two, rev, above) = (node(1), node(2), node(3), node(4));
+        let nodes = |instead: usize| {
+            let held = vec![
+                made(one, beats(1)),
+                made(two, beats(2)),
+                made(rev, apply(Transform::Reverse, one, &[])),
+                made(above, apply(Transform::Reverse, rev, &[])),
+                made(node(5), beats(instead)),
+            ];
+            Nodes::new(held).unwrap()
+        };
+        let place: &[_] = &[(one, two), (rev, node(5))];
+        assert_eq!(read_where(&nodes(1), place), (Ok(()), 1));
+        assert_eq!(read_where(&nodes(3), place), (Ok(()), 2));
+    }
+
+    #[test]
     fn a_node_stood_in_for_only_elsewhere_is_read_as_in_the_song() {
         // One place stands a rhythm in for the root of ten reversals, and another a
         // rhythm in for one beside them under a stack: where the second is checked, the
