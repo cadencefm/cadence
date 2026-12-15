@@ -1525,3 +1525,378 @@ fn a_tiny_scale_keeps_bloom_texels_at_least_one_pixel_wide() {
     assert_eq!(pixel(&image, 70, 5), [255; 4]);
     assert_eq!(pixel(&image, 5, 5), BLACK);
 }
+
+#[test]
+fn consecutive_shapes_under_different_clips_keep_their_own_scissors() {
+    let mut renderer = renderer(1.0);
+    let mut display = list(40.0, 20.0);
+    display.clipped(rect(0.0, 0.0, 20.0, 20.0), |display| {
+        display.draw(Quad::solid(rect(0.0, 0.0, 40.0, 20.0), RED));
+    });
+    display.clipped(rect(20.0, 0.0, 20.0, 20.0), |display| {
+        display.draw(Quad::solid(rect(0.0, 0.0, 40.0, 20.0), BLUE));
+    });
+    let image = capture(&mut renderer, &display);
+    assert_eq!(pixel(&image, 10, 10), RED_BYTES);
+    assert_eq!(pixel(&image, 30, 10), BLUE_BYTES);
+    assert_eq!(renderer.cost().draws, 3);
+}
+
+#[test]
+fn a_float_shape_over_a_glowing_base_draws_in_its_own_layer_and_receives_no_base_bloom() {
+    let mut renderer = renderer(1.0);
+    let mut display = list(40.0, 30.0);
+    display.draw(Quad {
+        glow: 1.0,
+        ..Quad::solid(rect(10.0, 10.0, 10.0, 10.0), RED)
+    });
+    let cover = Color::rgb(20, 20, 20);
+    display.on(Layer::Float, |display| {
+        display.draw(Quad::solid(rect(21.0, 10.0, 10.0, 10.0), cover));
+    });
+    let image = capture(&mut renderer, &display);
+    // Base's bloom runs before Float draws, so Float's opaque quad covers the bloom
+    // cleanly rather than being merged into Base and lit by Base's bloom.
+    assert_eq!(pixel(&image, 22, 15), [20, 20, 20, 255]);
+    // Base + 3 bloom passes + Float + Output = 6 passes.
+    assert_eq!(renderer.cost().passes, 6);
+}
+
+#[test]
+fn an_opaque_non_glowing_shape_hides_a_glowing_shape_behind_it_from_the_bloom() {
+    let mut renderer = renderer(1.0);
+    let mut display = list(40.0, 40.0);
+    display.draw(Quad {
+        glow: 1.0,
+        ..Quad::solid(rect(14.0, 14.0, 12.0, 12.0), RED)
+    });
+    let cover = Color::rgb(10, 10, 10);
+    display.draw(Quad::solid(rect(10.0, 10.0, 20.0, 20.0), cover));
+    let image = capture(&mut renderer, &display);
+    assert_eq!(pixel(&image, 8, 20), BLACK);
+    assert_eq!(pixel(&image, 31, 20), BLACK);
+    assert_eq!(pixel(&image, 20, 20), [10, 10, 10, 255]);
+}
+
+#[test]
+fn a_glow_conserves_energy_and_draws_no_light_from_past_the_targets_edge() {
+    let mut renderer = renderer(1.0);
+
+    // Energy conservation: a low-brightness glowing quad stays below saturation
+    // even where its bloom adds over itself, so the added bloom energy equals the
+    // quad's own painted light energy.
+    let mid = Color::rgb(128, 128, 128);
+    let make = |glow: f32| {
+        let mut display = DisplayList::new(
+            Viewport {
+                width: 100.0,
+                height: 100.0,
+            },
+            Family::IntelOne,
+            Bloom { reach: 3.0 },
+        );
+        display.draw(Quad {
+            glow,
+            ..Quad::solid(rect(45.0, 45.0, 10.0, 10.0), mid)
+        });
+        display
+    };
+    let crisp = capture(&mut renderer, &make(0.0));
+    let lit = capture(&mut renderer, &make(1.0));
+    let energy = |img: &Image| -> f32 {
+        (0..img.height)
+            .flat_map(|y| (0..img.width).map(move |x| light(pixel(img, x, y)[0])))
+            .sum()
+    };
+    let base_energy = energy(&crisp);
+    let bloom_energy = energy(&lit) - base_energy;
+    let ratio = bloom_energy / base_energy;
+    assert!(
+        (ratio - 1.0).abs() <= 0.02,
+        "bloom energy {bloom_energy} vs base {base_energy} (ratio {ratio})"
+    );
+
+    // Target edge: a glowing bar flush with x = 0 loses the negative half of its
+    // Gaussian outside the target rather than clamping to the lit edge pixel.
+    let reach = 4.0;
+    let mut edge_display = DisplayList::new(
+        Viewport {
+            width: 60.0,
+            height: 40.0,
+        },
+        Family::IntelOne,
+        Bloom { reach },
+    );
+    edge_display.draw(Quad {
+        glow: 1.0,
+        ..Quad::solid(rect(0.0, 0.0, 4.0, 40.0), mid)
+    });
+    let edge_img = capture(&mut renderer, &edge_display);
+    let bar_light = light(128);
+    let expected = bar_light + spread_beside(0.5, 0.0, 4.0, reach) * bar_light;
+    let seen = light(pixel(&edge_img, 0, 20)[0]);
+    assert!(
+        (seen - expected).abs() <= 0.02,
+        "edge pixel light {seen} against zero-padded {expected}"
+    );
+}
+
+#[test]
+fn a_single_point_stroke_draws_a_round_dot() {
+    let mut renderer = renderer(1.0);
+    let mut display = list(40.0, 40.0);
+    let width = 10.0;
+    display.draw(Stroke {
+        points: vec![Point { x: 20.0, y: 20.0 }],
+        width,
+        color: WHITE,
+        under: None,
+        glow: 0.0,
+    });
+    let image = capture(&mut renderer, &display);
+    assert_eq!(pixel(&image, 20, 20), [255; 4]);
+    assert_eq!(pixel(&image, 10, 20), BLACK);
+    let img = &image;
+    let total: f32 = (0..40)
+        .flat_map(|y| (0..40).map(move |x| light(pixel(img, x, y)[0])))
+        .sum();
+    let expected_area = std::f32::consts::PI * (width / 2.0) * (width / 2.0);
+    assert!(
+        (total - expected_area).abs() <= 3.0,
+        "dot area {total} against {expected_area}"
+    );
+}
+
+#[test]
+fn level_text_snaps_its_baseline_to_whole_pixels() {
+    let mut renderer = renderer(1.0);
+    let render = |renderer: &mut Renderer, baseline: f32| {
+        let mut display = list(30.0, 30.0);
+        display.draw(text("H", 12.0, 8.0, baseline, WHITE));
+        capture(renderer, &display)
+    };
+    let at_20 = render(&mut renderer, 20.0);
+    let at_20_4 = render(&mut renderer, 20.4);
+    let at_20_6 = render(&mut renderer, 20.6);
+    let at_21 = render(&mut renderer, 21.0);
+    assert_eq!(at_20, at_20_4);
+    assert_eq!(at_20_6, at_21);
+    assert_ne!(at_20, at_21);
+}
+
+#[test]
+fn a_string_advances_each_glyph_by_its_exact_font_advance() {
+    let mut renderer = renderer(1.0);
+    let size = 16.0;
+    let start_x = 4.0;
+    let baseline = 24.0;
+    let advance = cadence_scene::text::Font::of(Family::IntelOne, Face::Regular).width("0", size);
+
+    let mut run = list(160.0, 32.0);
+    run.draw(text("0        0", size, start_x, baseline, WHITE));
+    let run_img = capture(&mut renderer, &run);
+
+    let tenth_x = start_x + 9.0 * advance;
+    let mut single = list(160.0, 32.0);
+    single.draw(text("0", size, tenth_x, baseline, WHITE));
+    let single_img = capture(&mut renderer, &single);
+
+    let check_from = (tenth_x - 2.0).floor() as u32;
+    let mut lit = 0u32;
+    for y in 0..32 {
+        for x in check_from..160 {
+            let a = pixel(&run_img, x, y);
+            let b = pixel(&single_img, x, y);
+            assert_eq!(a, b, "10th glyph mismatch at ({x}, {y})");
+            lit += u32::from(a[0] > 128);
+        }
+    }
+    assert!(lit > 10, "10th glyph had {lit} bright pixels");
+}
+
+#[test]
+fn turned_text_rotates_both_baseline_and_ascenders_clockwise() {
+    let mut renderer = renderer(1.0);
+    let mut display = list(48.0, 48.0);
+    display.draw(Text {
+        at: Point { x: 24.0, y: 8.0 },
+        text: "H".into(),
+        face: Face::Regular,
+        size: 16.0,
+        color: WHITE,
+        turn: std::f32::consts::FRAC_PI_2,
+        glow: 0.0,
+    });
+    let image = capture(&mut renderer, &display);
+    let mut right_lit = 0u32;
+    for y in 0..48 {
+        for x in 0..23 {
+            assert_eq!(
+                pixel(&image, x, y),
+                BLACK,
+                "ascenders must rotate right (+x), not left: ({x}, {y})"
+            );
+        }
+        for x in 25..48 {
+            right_lit += u32::from(pixel(&image, x, y)[0] > 128);
+        }
+    }
+    assert!(right_lit > 15, "turned glyph lit {right_lit} pixels on +x");
+}
+
+#[test]
+fn a_gradient_halfway_between_bytes_dithers_across_both_neighbours() {
+    let mut renderer = renderer(1.0);
+    let mut display = list(64.0, 64.0);
+    display.draw(Quad {
+        fill: Fill::Down {
+            top: Color::rgb(100, 100, 100),
+            bottom: Color::rgb(101, 101, 101),
+        },
+        ..Quad::solid(rect(0.0, 0.0, 64.0, 64.0), WHITE)
+    });
+    let image = capture(&mut renderer, &display);
+    let mut low = 0u32;
+    let mut high = 0u32;
+    for x in 0..64 {
+        match pixel(&image, x, 31)[0] {
+            100 => low += 1,
+            101 => high += 1,
+            other => panic!("unexpected dithered byte {other} at x={x}"),
+        }
+    }
+    assert!(
+        low >= 10 && high >= 10,
+        "mid-step row should dither between 100 and 101: low={low}, high={high}"
+    );
+}
+
+#[test]
+fn a_quad_thinner_than_a_pixel_covers_its_exact_subpixel_share() {
+    let mut renderer = renderer(1.0);
+    let mut display = list(30.0, 30.0);
+    display.draw(Quad::solid(rect(10.3, 4.0, 0.4, 20.0), WHITE));
+    let image = capture(&mut renderer, &display);
+    let seen = light(pixel(&image, 10, 14)[0]);
+    assert!(
+        (seen - 0.4).abs() <= 0.02,
+        "0.4-pixel-wide quad covered {seen} instead of 0.40"
+    );
+    assert_eq!(pixel(&image, 9, 14), BLACK);
+    assert_eq!(pixel(&image, 11, 14), BLACK);
+}
+
+#[test]
+fn the_room_under_a_translucent_multisegment_line_has_no_double_painted_seam() {
+    let mut renderer = renderer(1.0);
+    let mut display = list(40.0, 40.0);
+    display.draw(Stroke {
+        points: vec![
+            Point { x: 5.0, y: 10.0 },
+            Point { x: 19.6, y: 10.0 },
+            Point { x: 35.0, y: 10.0 },
+        ],
+        width: 1.0,
+        color: WHITE,
+        under: Some(Under {
+            floor: 30.0,
+            color: WHITE.faded(0.5),
+        }),
+        glow: 0.0,
+    });
+    let image = capture(&mut renderer, &display);
+    for y in 16..28 {
+        for x in 6..34 {
+            let seen = light(pixel(&image, x, y)[0]);
+            assert!(
+                (seen - 0.5).abs() <= 0.015,
+                "under-fill seam at ({x}, {y}): {seen}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_corner_radius_larger_than_half_the_shorter_side_clamps_to_half() {
+    let mut renderer = renderer(1.0);
+    let draw = |renderer: &mut Renderer, radius: f32| {
+        let mut display = list(32.0, 32.0);
+        display.draw(Quad {
+            corners: Corners::all(radius),
+            ..Quad::solid(rect(6.0, 6.0, 20.0, 20.0), WHITE)
+        });
+        capture(renderer, &display)
+    };
+    let clamped = draw(&mut renderer, 10.0);
+    let oversized = draw(&mut renderer, 20.0);
+    assert_eq!(oversized, clamped);
+}
+
+#[test]
+fn a_frame_where_nothing_glows_runs_no_bloom_passes() {
+    let mut renderer = renderer(1.0);
+    let mut base_only = list(40.0, 40.0);
+    base_only.draw(Quad::solid(rect(4.0, 4.0, 12.0, 12.0), RED));
+    capture(&mut renderer, &base_only);
+    assert_eq!(renderer.cost().passes, 2);
+
+    let mut two_layers = list(40.0, 40.0);
+    two_layers.draw(Quad::solid(rect(4.0, 4.0, 12.0, 12.0), RED));
+    two_layers.on(Layer::Float, |display| {
+        display.draw(Quad::solid(rect(20.0, 4.0, 12.0, 12.0), BLUE));
+    });
+    capture(&mut renderer, &two_layers);
+    assert_eq!(renderer.cost().passes, 3);
+}
+
+#[test]
+fn a_clipped_glowing_strip_starting_mid_texel_still_blooms() {
+    let mut renderer = renderer(1.0);
+    let mut display = DisplayList::new(
+        Viewport {
+            width: 40.0,
+            height: 40.0,
+        },
+        Family::IntelOne,
+        Bloom { reach: 4.6 },
+    );
+    // At reach = 4.6, Bloom::texel is 2.0 px, so x = 1..2 starts mid-texel.
+    display.clipped(rect(1.0, 4.0, 1.0, 24.0), |display| {
+        display.draw(Quad {
+            glow: 1.0,
+            ..Quad::solid(rect(0.0, 0.0, 40.0, 40.0), WHITE)
+        });
+    });
+    let image = capture(&mut renderer, &display);
+    assert!(
+        pixel(&image, 3, 16)[0] > 10,
+        "mid-texel clipped glowing strip must bloom past its clip: {:?}",
+        pixel(&image, 3, 16)
+    );
+}
+
+#[test]
+fn a_device_lost_while_drawing_is_reopened_and_the_frame_retried() {
+    let mut renderer = renderer(1.0);
+    let display = everything();
+    let expected = capture(&mut renderer, &display);
+    let viewport = display.viewport();
+    let size = Size {
+        width: crate::plan::pixels(viewport.width, renderer.scale().pixels_per_point()),
+        height: crate::plan::pixels(viewport.height, renderer.scale().pixels_per_point()),
+    };
+    let mut attempts = 0u32;
+    let result = renderer.recovering(|renderer| {
+        attempts += 1;
+        if attempts == 1 {
+            renderer.lose_device();
+        }
+        renderer.capture_once(&display, size)
+    });
+    let image = match result {
+        Ok(image) => image,
+        Err(why) => panic!("capture recovers from a mid-frame device loss: {why}"),
+    };
+    assert_eq!(attempts, 2);
+    assert_eq!(image, expected);
+}

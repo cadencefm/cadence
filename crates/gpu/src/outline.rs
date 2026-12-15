@@ -601,10 +601,11 @@ mod tests {
     fn a_curve_within_the_band_seam_allowance_is_listed_in_the_adjacent_band() {
         let mut outlines = outlines();
         // Unit square [0, 1] x [0, 1] with band 0 covering y in [0, 0.125] and band 1
-        // covering y in [0.125, 0.25]. A segment ending half a BAND_SEAM_EM shy of
-        // 0.125 must still be listed in band 1 so shader rounding cannot miss it.
+        // covering y in [0.125, 0.25]. A segment ending 1/8192 em shy of 0.125 sits
+        // inside the seam overlap and must still be listed in band 1 so shader
+        // rounding cannot miss it.
         let seam = 1.0 / BANDS as f32;
-        let near_seam = seam - 0.5 * BAND_SEAM_EM;
+        let near_seam = seam - 1.0 / 8192.0;
         let curves = [
             Curve::new([0.0, 0.0], [0.5, 0.0], [1.0, 0.0]),
             Curve::new([1.0, 0.0], [1.0, 0.5], [1.0, 1.0]),
