@@ -1603,6 +1603,12 @@ mod tests {
         let shifted = trail.iter().filter(|read| read.node == n(3)).count();
         let moving = trail.iter().filter(|read| read.node == n(2)).count();
         assert_eq!((shifted, moving), (2, 1));
+        // What the stack costs counts the setting each time it is read, worked out
+        // or not: it is what its two inputs cost read apart, its step and its notes.
+        let (stacked, whole) = cost(&project, 5, 0);
+        let (once, later) = (cost(&project, 3, 0), cost(&project, 4, 0));
+        assert_eq!((stacked, once.0, later.0), (Ok(1), Ok(1), Ok(0)));
+        assert_eq!(whole, 1 + once.1 + later.1 + 1);
     }
 
     #[test]
@@ -1779,8 +1785,13 @@ mod tests {
             for walk in [&mut warm, &mut forgotten] {
                 walk.most_work = MOST_WORK;
                 assert_eq!(at(walk, step), (cold, cost));
-                walk.most_work = cost - 1;
-                assert_eq!(at(walk, step).0, short);
+                // Under smaller limits, sixteen or so of them, it is refused where it
+                // is read cold.
+                for most in (0..cost).step_by(cost as usize / 16 + 1) {
+                    walk.most_work = most;
+                    let refused = cost_under(&project, 7, step, most).0;
+                    assert_eq!(at(walk, step).0, refused, "{step}, {most}");
+                }
             }
         }
     }

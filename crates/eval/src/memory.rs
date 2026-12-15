@@ -261,6 +261,36 @@ mod tests {
     }
 
     #[test]
+    fn a_reading_of_notes_holds_one_and_one_for_each_note_and_each_lock_it_keeps() {
+        use crate::fixture::{degree, key, n, notes, song};
+        use crate::walk::{remembered, Walk};
+        use cadence_music::note::Offset;
+        use cadence_music::scale::Scale;
+        use cadence_sound::filter_grooves::GrooveBank;
+        let project = song([(1, notes(1, &[(0, degree(1))]))]);
+        let grooves = GrooveBank::empty();
+        let walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        let key = key(60, Scale::MAJOR);
+        let note = |locks: usize| Sounding {
+            offset: Offset::START,
+            tones: degree(1).tones,
+            key: &key,
+            locks: vec![(n(2), 0.5); locks],
+        };
+        let mut memory = Memory::holding(MOST_HELD);
+        let read = Box::from([note(0), note(3)]);
+        let kept = Kept {
+            read,
+            cost: 1,
+            reach: 0,
+        };
+        memory.keep_notes(remembered(n(1), 0, &seat), kept);
+        // The step apart from the song, the reading, its two notes and three locks.
+        assert_eq!(memory.held(), 1 + 1 + 2 + 3);
+    }
+
+    #[test]
     fn each_thing_remembered_takes_no_more_than_is_said() {
         let most = [
             size_of::<Sounding<'_>>(),

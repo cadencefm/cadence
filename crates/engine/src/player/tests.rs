@@ -768,14 +768,13 @@ fn the_transport_plays_the_last_step_it_counts_and_comes_to_rest_there() {
     assert!(!player.is_playing());
     assert_eq!(player.position(), u64::MAX as f64);
 
-    // Started there, it plays that one step.
+    // Started there, it plays that one step, each run at least a frame of it.
     let mut player = self::player(score.clone());
     player.play(u64::MAX, None);
-    let mut runs = 0;
-    while player.render_run().is_some() {
-        runs += 1;
-    }
-    assert!(runs > 0 && !player.is_playing());
+    let most = steps(2.0);
+    let runs = (0..most).take_while(|_| player.render_run().is_some());
+    let runs = runs.count();
+    assert!(runs > 0 && runs < most && !player.is_playing());
     assert_eq!(player.position(), u64::MAX as f64);
 
     // Told to stop at it, it plays nothing.
@@ -792,10 +791,9 @@ fn a_step_of_a_frame_begins_on_each_frame() {
     let score = score.finish().expect("a score");
     let mut player = Player::new(score, SampleBank::default(), 4.0);
     player.play(u64::MAX - 8, None);
-    let mut frames = 0;
-    while let Some(run) = player.render_run() {
-        frames += run.len();
-    }
+    // Each run is a frame at the least, so the nine steps are over within sixty-four.
+    let runs = (0..64).map_while(|_| player.render_run().map(<[_]>::len));
+    let frames: usize = runs.sum();
     assert_eq!(frames, 9);
     assert_eq!(player.position(), u64::MAX as f64);
 }

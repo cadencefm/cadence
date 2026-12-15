@@ -554,6 +554,9 @@ mod tests {
             // and rounds up.
             let (begun, _) = played(&score, &[0.25; 6], 10.0, at_most);
             assert_eq!(begun, [0, 3, 5, 8, 10, 13, 15]);
+            // A quarter of a frame a step: a step lasts a frame at the least.
+            let (begun, _) = played(&score, &[0.25; 4], 1.0, at_most);
+            assert_eq!(begun, [0, 1, 2, 3, 4]);
         }
 
         // Partway through a step the transport is partway to the next, while it runs.
@@ -571,6 +574,24 @@ mod tests {
             STEP_FRAMES * 3 / 4
         );
         assert!(clock.is_step_due());
+    }
+
+    #[test]
+    fn a_move_of_the_transport_starts_the_clock_over() {
+        // Two and a half frames a step: the first step rounds up, and the one after it
+        // lasts what is left.
+        let score = song(sound(racks(), 4)).finish().unwrap();
+        let lasts = |clock: &mut Scheduler, step| {
+            clock.play_step(&score, step, 0.25, 10.0, |_| {});
+            clock.advance(frames(64)).get()
+        };
+        let mut clock = Scheduler::new();
+        assert_eq!((lasts(&mut clock, 0), lasts(&mut clock, 1)), (3, 2));
+        // Moved after its first step, the clock begins again as from the start.
+        let mut clock = Scheduler::new();
+        assert_eq!(lasts(&mut clock, 0), 3);
+        clock.seek(2);
+        assert_eq!((lasts(&mut clock, 2), lasts(&mut clock, 3)), (3, 2));
     }
 
     #[test]
@@ -804,6 +825,23 @@ mod tests {
                 (1_200, KICK)
             ]
         );
+    }
+
+    #[test]
+    fn notes_due_at_one_place_in_a_step_start_the_one_written_on_the_earlier_step_first() {
+        // The kit's note is pushed a quarter into the next step, where the lead's is
+        // written: the kit's starts first, though the lead's rack comes before it.
+        let mut written = song(sound(racks(), 4));
+        let pushed = late(0.8, 0.45);
+        assert_eq!(pushed.steps(), 1.25);
+        let kick = tones(&[KICK]);
+        written.play(0, KIT, None, pushed, kick, &[]).unwrap();
+        write(&mut written, 1, LEAD, 0.25, &[60]);
+        write(&mut written, 1, KIT, 0.25, &[KICK + 1]);
+        let score = written.finish().unwrap();
+        let (begun, started) = played(&score, &[STEP; 2], RATE, 64);
+        let at = begun[1] + STEP_FRAMES as u64 / 4;
+        assert_eq!(pitches(&started), [(at, KICK), (at, 60), (at, KICK + 1)]);
     }
 
     #[test]
