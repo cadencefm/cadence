@@ -1102,3 +1102,56 @@ fn a_laid_item_reads_its_node_on_the_clock_it_names() {
     .unwrap();
     assert_eq!(song.laid(item_id(1), None).unwrap().start(), 120);
 }
+
+#[test]
+fn sections_and_instances_are_held_in_the_order_of_their_identities_however_given() {
+    let (chorus, bridge) = (id!(SectionId(2)), id!(SectionId(3)));
+    let placed = |id: InstanceId, of: SectionId, start: u32| Instance::new(id, of, start);
+    let made = |sections: Vec<Section>, instances: Vec<Instance>| {
+        Arrangement::new(Vec::new(), Sheet::default(), sections, instances)
+    };
+    let ids = |held: &Contents| {
+        let sections = held.sections().iter().map(|section| section.id.get());
+        let instances = held.instances().iter().map(|instance| instance.id.get());
+        (sections.collect::<Vec<_>>(), instances.collect::<Vec<_>>())
+    };
+
+    // Given out of order, each is held in order and found by its identity.
+    let sections = vec![section(chorus, "Chorus", 16), section(VERSE, "Verse", 16)];
+    let instances = vec![placed(SECOND, VERSE, 16), placed(FIRST, chorus, 0)];
+    let song = made(sections, instances).unwrap();
+    assert_eq!(ids(&song), (vec![1, 2], vec![1, 2]));
+    assert_eq!(song.section(VERSE).map(|held| held.id), Some(VERSE));
+    assert_eq!(song.instance(FIRST).map(|held| held.section), Some(chorus));
+
+    // Given twice, it is refused.
+    let twice = vec![section(VERSE, "Verse", 16), section(VERSE, "Again", 16)];
+    assert_eq!(
+        made(twice, Vec::new()),
+        Err(Refused::Twice(Part::Section(VERSE)))
+    );
+    let sections = vec![section(VERSE, "Verse", 16)];
+    let twice = vec![placed(FIRST, VERSE, 0), placed(FIRST, VERSE, 16)];
+    assert_eq!(
+        made(sections, twice),
+        Err(Refused::Twice(Part::Instance(FIRST)))
+    );
+
+    // Added to a draft below the identities it holds, it takes its place in order.
+    let sections = vec![section(bridge, "Bridge", 16)];
+    let mut draft = made(sections, vec![placed(SECOND, bridge, 0)])
+        .unwrap()
+        .draft();
+    let added = [
+        Edit::AddSection(section(VERSE, "Verse", 16)),
+        Edit::AddSection(section(chorus, "Chorus", 16)),
+        Edit::AddInstance(placed(FIRST, VERSE, 16)),
+    ];
+    for edit in added {
+        assert_eq!(draft.apply(edit), Ok(()));
+    }
+    let song = draft.finish().unwrap();
+    assert_eq!(ids(&song), (vec![1, 2, 3], vec![1, 2]));
+    assert_eq!(song.section(chorus).map(|held| held.id), Some(chorus));
+    assert_eq!(song.instance(FIRST).map(|held| held.start), Some(16));
+}

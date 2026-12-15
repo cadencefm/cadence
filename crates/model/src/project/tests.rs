@@ -889,6 +889,12 @@ fn a_songs_own_settings_are_checked_with_the_rest() {
         Some(Refused::LaunchBars(0))
     );
     assert_eq!(
+        timing(|timing| timing.launch = Boundary::Bars {
+            count: crate::timing::MAX_BOUNDARY_BARS
+        }),
+        None
+    );
+    assert_eq!(
         timing(|timing| timing.launch = Boundary::Bars { count: 65 }),
         Some(Refused::LaunchBars(65))
     );
