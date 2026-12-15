@@ -5,11 +5,11 @@
 //! overlay's sheet are all laid out by it, and no other code decides where anything
 //! goes.
 //!
-//! Room is shared along an axis by one rule ([`share_out`]): what is fixed, hugs or
-//! takes a named share is given that, held within the node's bounds; what is left goes
-//! to the nodes that fill, by weight, each held within its own bounds. When even the
-//! least of that does not fit, nodes leave in their shedding order. Across the axis a
-//! node is given all the room there is.
+//! Room is shared along an axis by one rule: what is fixed, hugs or takes a named
+//! share is given that, held within the node's bounds; what is left goes to the nodes
+//! that fill, by weight, each held within its own bounds. When even the least of that
+//! does not fit, nodes leave in their shedding order. Across the axis a node is given
+//! all the room there is.
 
 use crate::display::Layer;
 use crate::leaf::shown;
