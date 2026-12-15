@@ -2,7 +2,6 @@
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::filter::{filter_velocity_mod, FilterMode, FilterStage, LOWEST_CUTOFF_HZ};
-use cadence_dsp::pitch::octaves_to_ratio;
 use cadence_dsp::rate::control_stride_mask;
 use cadence_dsp::resonator::ModalResonator;
 use cadence_dsp::smooth::{smooth_step, LogSmoother};
@@ -157,9 +156,9 @@ impl VoiceModule for FilterNode {
                 at.vel_amount,
                 at.resonance,
             );
-            let moved = octaves_to_ratio(key_oct + cv_octaves + vel_mod.cutoff_octaves);
+            let moved = key_oct + cv_octaves + vel_mod.cutoff_octaves;
             self.stage
-                .tune(self.cutoff.current() * moved, vel_mod.resonance);
+                .tune(self.cutoff.current(), moved, vel_mod.resonance);
         }
         let (drive, mix) = (f64::from(at.drive), f64::from(at.mix));
         self.stage.process(inputs.in_audio, drive, mix)
@@ -176,15 +175,16 @@ mod tests {
     use super::*;
     use crate::heap_probe::assert_no_heap_operations;
     use crate::modular_voice::fixture::{
-        acid_zone, build_zone, cable, held_voice_following_an_edited_zone, lfo_swept_filter_zone,
-        m, module, of, sounding, spec, start,
+        acid_zone, build_zone, cable, dft_power, held_voice_following_an_edited_zone,
+        lfo_swept_filter_zone, m, module, of, sounding, spec, start,
     };
     use crate::modular_voice::nodes::ModuleNode;
     use crate::modular_voice::{ModularVoice, Struck, VoiceStart};
     use cadence_dsp::osc::Waveform;
     use cadence_playback::samples::SampleBank;
     use cadence_sound::instrument::{
-        InPort, ModuleKind, OutModule, PitchTracking, VcoModule, Zone,
+        Cable, EnvModule, InPort, Module, ModuleKind, ModuleParam, OutModule, PitchTracking,
+        VcoModule, Zone,
     };
 
     fn filter(voice: &ModularVoice, slot: usize) -> &FilterNode {
@@ -250,9 +250,177 @@ mod tests {
         );
     }
 
+    /// A zone of a steady tone through a filter: a sine of `level` at `hz` (1), the
+    /// filter (2), the output (3), and `more` modules cabled by `cables` beside them. Its
+    /// oscillator keeps its phase from one note to the next.
+    fn tone_through(
+        hz: f32,
+        level: f32,
+        filter: FilterModule,
+        more: Vec<Module>,
+        cables: Vec<Cable>,
+    ) -> Zone {
+        let mut modules = vec![
+            module(
+                1,
+                "VCO",
+                ModuleKind::Vco(VcoModule {
+                    waveform: Waveform::Sine,
+                    pitch_tracking: PitchTracking::Fixed,
+                    fixed_hz: hz,
+                    level,
+                    ..VcoModule::default()
+                }),
+            ),
+            module(2, "Filter", ModuleKind::Filter(filter)),
+            module(3, "Out", ModuleKind::Out(OutModule::default())),
+        ];
+        modules.extend(more);
+        let mut all = vec![
+            cable(1, 1, 2, InPort::In, 1.0),
+            cable(2, 2, 3, InPort::In, 1.0),
+        ];
+        all.extend(cables);
+        let mut zone = build_zone(modules, all);
+        let voice = zone.playing().voice();
+        zone.set_voice(voice.with_phase_reset(false));
+        zone
+    }
+
     /// A steady 300 Hz tone through a filter in `mode` at 1 kHz.
-    fn tone_through(mode: FilterMode) -> Zone {
-        build_zone(
+    fn in_mode(mode: FilterMode) -> Zone {
+        let filter = FilterModule {
+            mode,
+            cutoff_hz: 1_000.0,
+            resonance: 0.5,
+            ..FilterModule::default()
+        };
+        tone_through(300.0, 0.5, filter, vec![], vec![])
+    }
+
+    /// An envelope that opens at once and holds at its top.
+    fn held(number: u16) -> Module {
+        module(
+            number,
+            "Env",
+            ModuleKind::Env(EnvModule {
+                attack_ms: 0.2,
+                decay_ms: 1.0,
+                sustain: 1.0,
+                ..EnvModule::default()
+            }),
+        )
+    }
+
+    /// The largest step from one frame to the next of a stretch of sound.
+    fn largest_step(sound: &[f64]) -> f64 {
+        sound
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).abs())
+            .fold(0.0, f64::max)
+    }
+
+    /// The level of a stretch of sound, as the root of its mean square.
+    fn level(sound: &[f64]) -> f64 {
+        (sound.iter().map(|x| x * x).sum::<f64>() / sound.len() as f64).sqrt()
+    }
+
+    #[test]
+    fn a_filter_that_changes_mode_under_a_sounding_note_crosses_over_to_it() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        // How each mode is heard at rest: the largest step and the level of a stretch of
+        // whole turns of the tone.
+        let resting = FilterMode::ALL.map(|mode| {
+            let mut voice = sounding(&spec(&in_mode(mode), sr, 120.0), start(60, None));
+            heard(&mut voice, &bank, 4_800);
+            let sound = heard(&mut voice, &bank, 4_800);
+            (largest_step(&sound), level(&sound))
+        });
+        for (a, &(_, at_a)) in FilterMode::ALL.iter().zip(&resting) {
+            for (b, &(_, at_b)) in FilterMode::ALL.iter().zip(&resting) {
+                assert!(a == b || (at_a / at_b - 1.0).abs() > 0.03, "{a:?} {b:?}");
+            }
+        }
+        for legato in [true, false] {
+            for (from, &(from_step, _)) in FilterMode::ALL.iter().zip(&resting) {
+                for (to, &(to_step, to_level)) in FilterMode::ALL.iter().zip(&resting) {
+                    if from == to {
+                        continue;
+                    }
+                    let mut voice = sounding(&spec(&in_mode(*from), sr, 120.0), start(60, None));
+                    let mut sound = heard(&mut voice, &bank, 4_800);
+                    voice
+                        .stage(&spec(&in_mode(*to), sr, 120.0))
+                        .take_over(start(60, None), legato);
+                    sound.extend(heard(&mut voice, &bank, 7_200));
+                    // A frame moves no further than the tone does in either mode, and a
+                    // small share of the way between the two.
+                    let step = largest_step(&sound[4_799..]);
+                    let gentle = from_step.max(to_step) + 0.03 * to_level;
+                    assert!(
+                        step < gentle,
+                        "{from:?} to {to:?}, legato {legato}: a step of {step} where {gentle} is the most"
+                    );
+                    // And it ends in the mode it was taken over in.
+                    let tail = level(&sound[sound.len() - 2_400..]);
+                    assert!(
+                        (tail / to_level - 1.0).abs() < 0.005,
+                        "{from:?} to {to:?}, legato {legato}: {tail} where {to_level} is"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_voice_taken_over_at_another_rate_filters_as_one_started_at_that_rate_does() {
+        let bank = SampleBank::default();
+        // A 6 kHz tone through a low-pass two octaves below it.
+        let filter = FilterModule {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 1_500.0,
+            resonance: 0.0,
+            ..FilterModule::default()
+        };
+        let zone = tone_through(6_000.0, 0.5, filter, vec![], vec![]);
+        let power = |voice: &mut ModularVoice| {
+            let sound = heard(voice, &bank, 19_200);
+            level(&sound[9_600..])
+        };
+        let mut started = sounding(&spec(&zone, 96_000.0, 120.0), start(60, None));
+        let mut taken = sounding(&spec(&zone, 48_000.0, 120.0), start(60, None));
+        heard(&mut taken, &bank, 64);
+        taken
+            .stage(&spec(&zone, 96_000.0, 120.0))
+            .take_over(start(62, None), true);
+        // A filter left tuned for the other rate would sit an octave off, and pass the
+        // tone some ten decibels louder.
+        let change_db = 20.0 * (power(&mut taken) / power(&mut started)).log10();
+        assert!(
+            change_db.abs() < 0.1,
+            "the tone came out {change_db} dB apart"
+        );
+    }
+
+    #[test]
+    fn a_filter_mixes_and_drives_what_it_is_given_as_far_as_it_is_set_to() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        let played = |zone: &Zone| {
+            let mut voice = sounding(&spec(zone, sr, 120.0), start(60, None));
+            heard(&mut voice, &bank, 9_600).split_off(4_800)
+        };
+        // A 2 kHz tone through a low-pass three octaves below it, mixed in not at all,
+        // is heard as the tone with no filter.
+        let closed = |mix| FilterModule {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 250.0,
+            resonance: 0.0,
+            mix,
+            ..FilterModule::default()
+        };
+        let straight = build_zone(
             vec![
                 module(
                     1,
@@ -260,68 +428,198 @@ mod tests {
                     ModuleKind::Vco(VcoModule {
                         waveform: Waveform::Sine,
                         pitch_tracking: PitchTracking::Fixed,
-                        fixed_hz: 300.0,
+                        fixed_hz: 2_000.0,
                         level: 0.5,
                         ..VcoModule::default()
                     }),
                 ),
-                module(
-                    2,
-                    "Filter",
-                    ModuleKind::Filter(FilterModule {
-                        mode,
-                        cutoff_hz: 1_000.0,
-                        resonance: 0.5,
-                        ..FilterModule::default()
-                    }),
-                ),
                 module(3, "Out", ModuleKind::Out(OutModule::default())),
             ],
-            vec![
-                cable(1, 1, 2, InPort::In, 1.0),
-                cable(2, 2, 3, InPort::In, 1.0),
-            ],
-        )
-    }
+            vec![cable(1, 1, 3, InPort::In, 1.0)],
+        );
+        let tone = level(&played(&straight));
+        let unmixed = level(&played(&tone_through(
+            2_000.0,
+            0.5,
+            closed(0.0),
+            vec![],
+            vec![],
+        )));
+        let mixed = level(&played(&tone_through(
+            2_000.0,
+            0.5,
+            closed(1.0),
+            vec![],
+            vec![],
+        )));
+        assert!((unmixed / tone - 1.0).abs() < 1e-6, "{unmixed} of {tone}");
+        assert!(mixed < tone * 0.05, "{mixed} of {tone}");
 
-    /// The largest step from one frame to the next of a stretch of sound, and its
-    /// loudest frame.
-    fn steps_and_peak(sound: &[f64]) -> (f64, f64) {
-        let step = sound.windows(2).map(|pair| (pair[1] - pair[0]).abs());
-        let peak = sound.iter().map(|x| x.abs());
-        (step.fold(0.0, f64::max), peak.fold(0.0, f64::max))
+        // A 200 Hz tone through an open filter driven hard gives its third harmonic, and
+        // driven not at all gives none.
+        let open = |drive| FilterModule {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 18_000.0,
+            resonance: 0.0,
+            drive,
+            ..FilterModule::default()
+        };
+        let third = |drive| {
+            let sound = played(&tone_through(200.0, 0.5, open(drive), vec![], vec![]));
+            dft_power(&sound, 600.0, sr) / dft_power(&sound, 200.0, sr)
+        };
+        assert!(third(0.0) < 1e-9, "{} undriven", third(0.0));
+        assert!(third(1.0) > 1e-3, "{} driven", third(1.0));
     }
 
     #[test]
-    fn a_filter_that_changes_mode_under_a_sounding_note_crosses_over() {
+    fn a_filters_mix_and_drive_moved_under_a_sounding_note_glide_to_where_they_are_set() {
         let sr = 48_000.0;
         let bank = SampleBank::default();
-        let resting = FilterMode::ALL.map(|mode| {
-            let mut voice = sounding(&spec(&tone_through(mode), sr, 120.0), start(60, None));
-            heard(&mut voice, &bank, 4_800);
-            steps_and_peak(&heard(&mut voice, &bank, 4_800))
-        });
-        for (from, &(from_step, from_peak)) in FilterMode::ALL.iter().zip(&resting) {
-            for (to, &(to_step, to_peak)) in FilterMode::ALL.iter().zip(&resting) {
-                if from == to {
-                    continue;
-                }
-                let mut voice = sounding(&spec(&tone_through(*from), sr, 120.0), start(60, None));
-                let mut sound = heard(&mut voice, &bank, 4_800);
-                voice
-                    .stage(&spec(&tone_through(*to), sr, 120.0))
-                    .take_over(start(60, None), true);
-                sound.extend(heard(&mut voice, &bank, 4_800));
-                let (step, _) = steps_and_peak(&sound[4_799..]);
-                // A frame moves no further than the tone does in either mode, and a small
-                // share of the way between the two.
-                let gentle = from_step.max(to_step) + 0.03 * (from_peak + to_peak);
+        // A slow tone, whose height is the moment each is moved at.
+        let slow = |filter| tone_through(20.0, 0.5, filter, vec![], vec![]);
+        let at_height = {
+            let mut voice = sounding(
+                &spec(&slow(FilterModule::default()), sr, 120.0),
+                start(60, None),
+            );
+            let sound = heard(&mut voice, &bank, 7_200);
+            (4_800..7_200)
+                .max_by(|&a, &b| sound[a].abs().total_cmp(&sound[b].abs()))
+                .unwrap_or(4_800)
+        };
+        // Through a high-pass that takes the tone away, mixed in in full and then not at
+        // all; and through an open low-pass, driven not at all and then in full.
+        let high = FilterModule {
+            mode: FilterMode::HighPass,
+            cutoff_hz: 2_000.0,
+            resonance: 0.0,
+            mix: 1.0,
+            ..FilterModule::default()
+        };
+        let open = FilterModule {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 18_000.0,
+            resonance: 0.0,
+            drive: 0.0,
+            ..FilterModule::default()
+        };
+        for (from, param, to, there) in [
+            (
+                high,
+                ModuleParam::Mix,
+                0.0,
+                FilterModule { mix: 0.0, ..high },
+            ),
+            (
+                open,
+                ModuleParam::Drive,
+                1.0,
+                FilterModule { drive: 1.0, ..open },
+            ),
+        ] {
+            let mut voice = sounding(&spec(&slow(from), sr, 120.0), start(60, None));
+            let mut sound = heard(&mut voice, &bank, at_height);
+            voice.dial(m(2), param, param.spec().normalize(to));
+            sound.extend(heard(&mut voice, &bank, 19_200 - at_height));
+            let step = largest_step(&sound[at_height - 1..]);
+            assert!(step < 0.01, "{param:?}: a step of {step}");
+            // It arrives: it is heard as a voice set there from the start.
+            let mut set = sounding(&spec(&slow(there), sr, 120.0), start(60, None));
+            let arrived = heard(&mut set, &bank, 19_200);
+            for n in 14_400..19_200 {
                 assert!(
-                    step < gentle,
-                    "{from:?} to {to:?}: a step of {step} where {gentle} is the most"
+                    (sound[n] - arrived[n]).abs() < 1e-6,
+                    "{param:?}: frame {n}: {} where {} is",
+                    sound[n],
+                    arrived[n]
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_accent_raises_an_acid_filters_resonance_as_well_as_its_cutoff() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        // A low tone through an acid filter that an envelope holding at its top sweeps
+        // by nothing but its accent.
+        let acid = |cutoff_hz, resonance, vel_amount| {
+            let filter = FilterModule {
+                mode: FilterMode::AcidLowPass,
+                cutoff_hz,
+                resonance,
+                vel_amount,
+                ..FilterModule::default()
+            };
+            tone_through(
+                110.0,
+                0.05,
+                filter,
+                vec![held(4)],
+                vec![cable(3, 4, 2, InPort::Cv, 0.0)],
+            )
+        };
+        let note = VoiceStart {
+            velocity: Struck::new(1.0),
+            ..start(60, None)
+        };
+        let played = |zone: &Zone| {
+            let mut voice = sounding(&spec(zone, sr, 120.0), note);
+            heard(&mut voice, &bank, 9_600).split_off(4_800)
+        };
+        // Accented, it is heard as the filter set where the accent takes it.
+        let accent = filter_velocity_mod(FilterMode::AcidLowPass, 1.0, 1.0, 4.0, 0.6);
+        assert!(
+            accent.resonance > 0.7 && accent.cutoff_octaves > 1.0,
+            "{accent:?}"
+        );
+        let accented = played(&acid(400.0, 0.6, 4.0));
+        let moved = 400.0 * 2.0_f64.powf(accent.cutoff_octaves);
+        let there = played(&acid(moved as f32, accent.resonance, 0.0));
+        let apart: Vec<f64> = accented.iter().zip(&there).map(|(a, b)| a - b).collect();
+        assert!(
+            level(&apart) < level(&there) * 1e-3,
+            "{} apart in {}",
+            level(&apart),
+            level(&there)
+        );
+    }
+
+    #[test]
+    fn a_filter_is_moved_by_any_number_of_octaves_up_to_the_top_of_its_range() {
+        // At a rate whose top is more than twelve octaves above the bottom of a filter's
+        // range, a 20 kHz tone through a high-pass that two envelopes and its key tracking
+        // push fourteen octaves up.
+        let sr = 384_000.0;
+        let bank = SampleBank::default();
+        let pushed = |cutoff_hz| {
+            let filter = FilterModule {
+                mode: FilterMode::HighPass,
+                cutoff_hz,
+                resonance: 0.0,
+                key_tracking: 1.0,
+                ..FilterModule::default()
+            };
+            let zone = tone_through(
+                20_000.0,
+                0.3,
+                filter,
+                vec![held(4), held(5)],
+                vec![
+                    cable(3, 4, 2, InPort::Cv, 6.0),
+                    cable(4, 5, 2, InPort::Cv, 6.0),
+                ],
+            );
+            let mut voice = sounding(&spec(&zone, sr, 120.0), start(84, None));
+            level(&heard(&mut voice, &bank, 38_400)[19_200..])
+        };
+        // From the bottom of its range it reaches the top, as it does from the top.
+        let (from_bottom, from_top) = (pushed(20.0), pushed(20_000.0));
+        assert!(
+            (from_bottom / from_top - 1.0).abs() < 1e-3,
+            "{from_bottom} from the bottom where {from_top} is from the top"
+        );
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! describe a setting to a musician read the same constants, so the two cannot
 //! disagree about where a control stops.
 
+use crate::filter::LOWEST_CUTOFF_HZ;
 use crate::saturate::{
     DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
 };
@@ -28,7 +29,7 @@ pub const DEPTH: RangeInclusive<f32> = 0.0..=1.0;
 pub const DRIVE: RangeInclusive<f32> = 0.0..=1.0;
 pub const TONE_HZ: RangeInclusive<f32> = DRIVE_MIN_TONE_HZ..=DRIVE_MAX_TONE_HZ;
 pub const OUTPUT_DB: RangeInclusive<f32> = DRIVE_MIN_OUTPUT_DB..=DRIVE_MAX_OUTPUT_DB;
-pub const CUTOFF_HZ: RangeInclusive<f32> = 20.0..=18000.0;
+pub const CUTOFF_HZ: RangeInclusive<f32> = LOWEST_CUTOFF_HZ as f32..=18000.0;
 pub const RESONANCE: RangeInclusive<f32> = 0.0..=0.95;
 pub const THRESHOLD_DB: RangeInclusive<f32> = -48.0..=0.0;
 pub const RATIO: RangeInclusive<f32> = 1.0..=20.0;

@@ -8,15 +8,12 @@ use cadence_dsp::filter::{
 use cadence_dsp::finite::{flush_denormal, sanitize_sample};
 use cadence_dsp::gain::{pan_stereo_balance_f64, stereo_mid};
 use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
-use cadence_dsp::smooth::{one_pole_coeff_ms, LogSmoother, Smoother};
+use cadence_dsp::smooth::{one_pole_coeff_ms, LogSmoother, Smoother, GLIDE_MS};
 use cadence_sound::instrument::RackParam;
 
 /// How often the filter's coefficients are worked out again while its cutoff or its
 /// resonance moves.
 const FILTER_CONTROL_RATE_HZ: f64 = 6_000.0;
-/// How long the level, the pan, the cutoff and the resonance take to come to where
-/// they are sent.
-const GLIDE_MS: f32 = 4.0;
 
 /// The lowest and the highest cutoff the instrument's filter takes.
 fn cutoff_span() -> (f64, f64) {

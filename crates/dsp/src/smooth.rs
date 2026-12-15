@@ -10,6 +10,11 @@ pub const DECAY_LN_60DB: f64 = 6.907_755_278_982_137;
 /// Natural logarithm of `100` (`ln(100)`), yielding 99% (`-40 dB`) settling at stage end.
 pub const LN_100: f64 = 4.605_170_185_988_092;
 
+/// How long a setting takes to reach where it is set, where nothing says otherwise: the
+/// time constant, in milliseconds, of the one-pole glide it moves along. Short enough to
+/// be heard as made at once, and long enough that the change does not click.
+pub const GLIDE_MS: f32 = 4.0;
+
 /// One-pole exponential step weight `alpha = 1 - exp(-1 / (tau * sr))` for time constant `ms` ms.
 ///
 /// Used as `state += (target - state) * alpha`. Returns `1.0` (instant snap) when `ms <= 0.0`.

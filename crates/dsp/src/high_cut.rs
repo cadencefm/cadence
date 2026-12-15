@@ -12,11 +12,9 @@ use crate::rate::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, sanitize_sample_rate,
     NYQUIST_SAFE_RATIO,
 };
-use crate::smooth::{one_pole_coeff_ms, LogSmoother};
+use crate::smooth::{one_pole_coeff_ms, LogSmoother, GLIDE_MS};
 use std::ops::RangeInclusive;
 
-/// How long a change of setting takes to be heard, in milliseconds.
-const GLIDE_MS: f32 = 4.0;
 /// How often the low-pass is retuned while its cutoff glides, in hertz.
 const RETUNE_HZ: f64 = 6_000.0;
 
