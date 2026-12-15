@@ -467,16 +467,67 @@ fn a_lane_or_a_node_taken_away_takes_what_followed_it() {
     );
     assert_eq!(without_lane.arrangement().items().count(), 0);
 
-    let without_node = song.edited([nodes::Edit::Remove(OTHER_NOTES).into()]);
-    let verse = without_node.unwrap();
-    let verse = verse.arrangement().section(VERSE).unwrap();
-    assert!(verse.settings.stand_ins.is_empty());
-
-    // What still plays a node keeps the draft it was taken from from finishing.
+    // What still plays a node, or stands another in for it, keeps the draft it was
+    // taken from from finishing, and is kept when it is put back.
     assert_eq!(
         song.edited([nodes::Edit::Remove(NOTES).into()]).err(),
         Some(Refused::NoNode(NOTES))
     );
+    let removed = nodes::Edit::Remove(OTHER_NOTES).into();
+    assert_eq!(
+        song.edited([removed]).err(),
+        Some(Refused::NoNode(OTHER_NOTES))
+    );
+    let other = song.nodes().get(OTHER_NOTES).unwrap().clone();
+    let put_back = song.edited([nodes::Edit::Remove(OTHER_NOTES).into(), add(other)]);
+    assert_eq!(put_back.as_ref(), Ok(&song));
+}
+
+#[test]
+fn a_node_with_no_name_is_checked_and_a_project_holds_none_that_nothing_reads() {
+    let (loose, gone) = (id!(NodeId(9)), id!(NodeId(20)));
+    let reversed = unnamed(loose, apply(Transform::Reverse, NOTES));
+    // Finishing a draft does not keep it when nothing reads it.
+    let dropped = song().edited([add(reversed.clone())]).unwrap();
+    assert_eq!(dropped, song());
+    // It is checked all the same.
+    let reading_none = unnamed(loose, apply(Transform::Reverse, gone));
+    assert!(matches!(
+        refused([add(reading_none)]),
+        Some(Refused::Nodes(_))
+    ));
+    // A project made whole refuses one that nothing reads, and holds one that is read.
+    let whole = song();
+    let parts = whole.parts();
+    let made = |nodes: Nodes, arrangement: Arrangement| {
+        let song = song();
+        let parts = song.parts();
+        Project::new(
+            parts.song.clone(),
+            nodes,
+            parts.mixer.clone(),
+            arrangement,
+            parts.modulations.clone(),
+            parts.macros.clone(),
+        )
+    };
+    let with_loose = || {
+        let mut held: Vec<Node> = parts.nodes.iter().cloned().collect();
+        held.push(reversed.clone());
+        Nodes::new(held).unwrap()
+    };
+    let arranged = song().arrangement().clone();
+    assert_eq!(
+        made(with_loose(), arranged.clone()),
+        Err(Refused::Unread(loose))
+    );
+    let mut playing = arranged.draft();
+    let item = plays(2, 128, loose);
+    let at = SheetRef::Song;
+    playing
+        .apply(arrangement::Edit::AddItem { at, item })
+        .unwrap();
+    assert!(made(with_loose(), playing.finish().unwrap()).is_ok());
 }
 
 #[test]

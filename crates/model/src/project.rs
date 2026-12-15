@@ -182,6 +182,9 @@ pub enum Refused {
     },
     /// Nodes that do not make a graph where a section or an instance stands some in.
     StoodIn { at: SettingsRef, why: Mistyped },
+    /// A node with no name that nothing reads: no node, and nothing outside the graph.
+    /// Nothing could find it again, and finishing a draft does not keep one.
+    Unread(NodeId),
     /// A section longer than the song, or an instance or an item of the song's own
     /// sheet ending past its end.
     PastEnd(Part),
@@ -398,6 +401,14 @@ impl Project {
             Err(why) => return Some(Refused::Nodes(nodes::Refused::Mistyped(why))),
         };
         let mut room = resolved.room();
+        let inputs = nodes.iter().flat_map(|node| node.body().inputs());
+        let read: HashSet<NodeId> = inputs.chain(parts.reads()).collect();
+        let unread = nodes
+            .iter()
+            .find(|node| node.name().is_none() && !read.contains(&node.id()));
+        if let Some(node) = unread {
+            return Some(Refused::Unread(node.id()));
+        }
         let kind = |node: NodeId| match resolved.get(node) {
             Some(resolved) => Ok(resolved.kind),
             None => Err(Refused::NoNode(node)),
@@ -646,11 +657,13 @@ pub struct Draft {
 }
 
 impl Draft {
-    /// The project this draft has become, when it is whole. A node with no name that
-    /// nothing reads is not kept, nothing goes on moving its settings, and what read
-    /// another node only to move them reads it no longer: all of it until nothing more
-    /// goes, so that a project is what finishing it again gives.
+    /// The project this draft has become, when it is whole. Its nodes are checked as
+    /// they stand. Then a node with no name that nothing reads is not kept, nothing goes
+    /// on moving its settings, and what read another node only to move them reads it no
+    /// longer: all of it until nothing more goes, so that a project is what finishing it
+    /// again gives, and holds no node [`Project::new`] refuses as unread.
     pub fn finish(mut self) -> Result<Project, Refused> {
+        self.nodes.check()?;
         let mut held = self.held();
         loop {
             let outside: HashSet<NodeId> = self.parts().reads().collect();
@@ -707,10 +720,6 @@ impl Draft {
     fn change(&mut self, edit: Edit) -> Result<(), Refused> {
         match edit {
             Edit::Song(edit) => self.song.apply(edit)?,
-            Edit::Nodes(nodes::Edit::Remove(node)) => {
-                self.nodes.apply(nodes::Edit::Remove(node))?;
-                self.arrangement.forget_nodes(&HashSet::from([node]));
-            }
             Edit::Nodes(nodes::Edit::InsertStage(stage)) => {
                 let (id, after) = (stage.id(), stage.body().main());
                 self.nodes.apply(nodes::Edit::InsertStage(stage))?;
