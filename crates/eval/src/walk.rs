@@ -13,7 +13,7 @@ use cadence_id::{InstanceId, ItemId, NodeId, RackId};
 use cadence_model::address::Target;
 use cadence_model::arrangement::laid::Laid;
 use cadence_model::material::node::Body;
-use cadence_model::material::nodes::{Mistyped, Resolved, MAX_DEPTH};
+use cadence_model::material::nodes::{Mistyped, Resolved, MAX_CHAIN, MAX_DEPTH};
 use cadence_model::material::transform::{NodeParam, Transform};
 use cadence_model::project::Parts;
 use cadence_model::scope::Scope;
@@ -392,16 +392,17 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The node read wherever `id` is named where a scope holds.
+    /// The node read wherever `id` is named where a scope holds: the end of the chain of
+    /// stand-ins from it, which holds no more than [`MAX_CHAIN`].
     pub(crate) fn stood_in(&self, id: NodeId, scope: &Scope<'a>) -> Result<NodeId, Unread> {
         let mut read = id;
-        for _ in 0..MAX_DEPTH {
+        for _ in 0..=MAX_CHAIN {
             match scope.stand_in(read) {
                 Some(stand_in) => read = stand_in,
                 None => return Ok(read),
             }
         }
-        Err(Mistyped::TooDeep.into())
+        Err(Mistyped::LongChain.into())
     }
 
     /// What a node yields in a place and how it comes round there.
@@ -653,6 +654,39 @@ mod tests {
         let (_, trail) = walk.traced(|walk| walk.notes(n(3), 8, &seat));
         let read: Vec<_> = trail.iter().map(|read| (read.asked, read.node)).collect();
         assert_eq!(read, [(n(3), n(3)), (n(1), n(2))]);
+    }
+
+    #[test]
+    fn a_chain_of_as_many_stand_ins_as_a_project_holds_is_read_to_its_end() {
+        let section = id!(SectionId(1));
+        let instance = id!(InstanceId(1));
+        for links in [MAX_CHAIN - 1, MAX_CHAIN] {
+            // Each node of the chain is the first degree but its end, the fifth.
+            let end = links as u64 + 1;
+            let written = |at| match at == end {
+                true => degree(5),
+                false => degree(1),
+            };
+            let nodes = (1..=end).map(|at| (at, notes(1, &[(0, written(at))])));
+            let stand_in = |at: u64| Arrange::Setting {
+                at: SettingsRef::Instance(instance),
+                setting: Setting::StandIn {
+                    node: n(at),
+                    stand_in: Some(n(at + 1)),
+                },
+            };
+            let edits = [
+                Arrange::AddSection(Section::new(section, name!("Turn"), 4)),
+                Arrange::AddInstance(Instance::new(instance, section, 8)),
+            ];
+            let edits = edits.into_iter().chain((1..end).map(stand_in));
+            let project = song(nodes).edited(edits.map(Edit::Arrangement)).unwrap();
+            let grooves = GrooveBank::empty();
+            let mut walk = Walk::new(project.parts(), &grooves);
+            let seat = walk.seat(Whose::Song, 8).unwrap();
+            let read = walk.notes(n(1), 8, &seat).unwrap();
+            assert_eq!(read[0].sounded().lead().pitch.get(), 67, "{links}");
+        }
     }
 
     #[test]

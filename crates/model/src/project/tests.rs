@@ -432,6 +432,28 @@ fn a_stand_in_is_of_the_kind_it_stands_in_for_and_leaves_a_graph() {
     );
 }
 
+#[test]
+fn a_chain_of_stand_ins_holds_as_many_as_thirty_two() {
+    // The notes, stood in for by the first of a chain of phrases, each stood in for by
+    // the next.
+    let chained = |links: u64| {
+        let phrase = |at: u64| NodeId::new(100 + at).unwrap();
+        let name = |at: u64| NodeName::new(&format!("Phrase {at}")).unwrap();
+        let phrases = (1..=links).map(|at| add(named(phrase(at), name(at), notes(16))));
+        let mut stand_ins = vec![in_verse(stand_in(NOTES, phrase(1)))];
+        let next = |at: u64| in_verse(stand_in(phrase(at), phrase(at + 1)));
+        stand_ins.extend((1..links).map(next));
+        refused(phrases.chain(stand_ins))
+    };
+    assert_eq!(nodes::MAX_CHAIN, 32);
+    assert_eq!(chained(32), None);
+    let long = Refused::StoodIn {
+        at: IN_VERSE,
+        why: Mistyped::LongChain,
+    };
+    assert_eq!(chained(33), Some(long));
+}
+
 /// A phrase of half a bar, a variation of the notes at the thirteenth step, and another
 /// phrase of a bar.
 fn varied() -> [Edit; 3] {
