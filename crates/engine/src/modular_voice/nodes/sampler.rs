@@ -273,6 +273,7 @@ mod tests {
     use cadence_playback::samples::SampleBank;
     use cadence_sound::instrument::{
         EnvModule, FilterModule, InPort, LfoModule, LfoShape, ModuleKind, OutModule, SamplerParams,
+        VcaModule,
     };
     use cadence_sound::sample::SampleData;
     use std::sync::Arc;
@@ -629,6 +630,80 @@ mod tests {
         assert!(
             !sv.is_active(),
             "SamplerNode TrigIn voice must retire cleanly after force_release"
+        );
+    }
+
+    #[test]
+    fn a_looping_sampler_behind_a_long_envelope_ends_once_its_forced_release_shuts() {
+        let sr = 48_000.0;
+        let key = sample_key(1, 1, 1);
+        let sample = synthetic_sample(2_048, sr as u32, 440.0);
+        let bank = SampleBank::from([(key, sample)]);
+        let zone = build_zone(
+            vec![
+                module(
+                    1,
+                    "Smp",
+                    sampler(
+                        Some("./loop.wav"),
+                        SamplerParams {
+                            root_midi: 60,
+                            sample_end: 2_048,
+                            loop_mode: SampleLoopMode::Forward,
+                            loop_start: 0,
+                            loop_end: 2_048,
+                            one_shot: false,
+                            ..SamplerParams::default()
+                        },
+                    ),
+                ),
+                module(
+                    2,
+                    "Env",
+                    ModuleKind::Env(EnvModule {
+                        mode: EnvMode::Adsr,
+                        attack_ms: 1.0,
+                        decay_ms: 10.0,
+                        sustain: 1.0,
+                        release_ms: 2_000.0,
+                        trigger_mode: TriggerMode::Gate,
+                        ..EnvModule::default()
+                    }),
+                ),
+                module(
+                    3,
+                    "VCA",
+                    ModuleKind::Vca(VcaModule {
+                        gain: 1.0,
+                        bias: 0.0,
+                    }),
+                ),
+                module(4, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![
+                cable(1, 1, 3, InPort::In, 1.0),
+                cable(2, 2, 3, InPort::Cv, 1.0),
+                cable(3, 3, 4, InPort::In, 1.0),
+            ],
+        );
+        let mut voice = sounding(sr, &spec(&zone, 120.0), start(60, None));
+        for _ in 0..480 {
+            let _ = voice.next_frame(of(&bank));
+        }
+        assert!(voice.is_active());
+        voice.force_release();
+        let mut after_release = 0usize;
+        while voice.is_active() && after_release < 4_800 {
+            let _ = voice.next_frame(of(&bank));
+            after_release += 1;
+        }
+        assert!(
+            !voice.is_active(),
+            "looping sampler must stop once its forced release shuts instead of waiting for the 2 s envelope"
+        );
+        assert!(
+            (900..2_400).contains(&after_release),
+            "expected forced release around 10 ms to -140 dB, got {after_release} frames"
         );
     }
 }

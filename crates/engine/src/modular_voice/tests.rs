@@ -3044,3 +3044,160 @@ fn a_free_running_lfo_is_where_the_frames_handed_to_its_note_put_it_at_any_rate(
         }
     }
 }
+
+#[test]
+fn unbypassing_a_gating_vca_before_a_forced_release_keeps_the_envelopes_release() {
+    // A gating VCA that is unbypassed live already aims to gate the voice, even while
+    // its bypass crossfade is still gliding back in: a forced release right away follows
+    // the envelope's release rather than cutting off on the fallback gate.
+    let sr = 48_000.0;
+    let bank = SampleBank::default();
+    let vco = module(
+        1,
+        "VCO",
+        ModuleKind::Vco(VcoModule {
+            waveform: Waveform::Sine,
+            pitch_tracking: PitchTracking::Fixed,
+            fixed_hz: 220.0,
+            level: 1.0,
+            ..VcoModule::default()
+        }),
+    );
+    let env = module(
+        2,
+        "Env",
+        ModuleKind::Env(EnvModule {
+            mode: EnvMode::Adsr,
+            attack_ms: 1.0,
+            decay_ms: 10.0,
+            sustain: 1.0,
+            release_ms: 500.0,
+            trigger_mode: TriggerMode::Gate,
+            ..EnvModule::default()
+        }),
+    );
+    let mut vca_bypassed = module(
+        3,
+        "VCA",
+        ModuleKind::Vca(VcaModule {
+            gain: 1.0,
+            bias: 0.0,
+        }),
+    );
+    vca_bypassed.bypassed = true;
+    let vca_active = module(
+        3,
+        "VCA",
+        ModuleKind::Vca(VcaModule {
+            gain: 1.0,
+            bias: 0.0,
+        }),
+    );
+    let out = module(4, "Out", ModuleKind::Out(OutModule::default()));
+    let cables = vec![
+        cable(1, 1, 3, InPort::In, 1.0),
+        cable(2, 2, 3, InPort::Cv, 1.0),
+        cable(3, 3, 4, InPort::In, 1.0),
+    ];
+    let bypassed_zone = build_zone(
+        vec![vco.clone(), env.clone(), vca_bypassed, out.clone()],
+        cables.clone(),
+    );
+    let active_zone = build_zone(vec![vco, env, vca_active, out], cables);
+
+    let mut voice = sounding(sr, &spec(&active_zone, 120.0), start(60, None));
+    for _ in 0..64 {
+        let _ = voice.next_frame(of(&bank));
+    }
+    voice.follow_zone(&bypassed_zone, bypassed_zone.playing(), Common::default());
+    for _ in 0..480 {
+        let _ = voice.next_frame(of(&bank));
+    }
+    voice.follow_zone(&active_zone, active_zone.playing(), Common::default());
+    voice.force_release();
+
+    let mut tail = Vec::with_capacity(2_000);
+    for _ in 0..2_000 {
+        tail.push(voice.next_frame(of(&bank))[0]);
+    }
+    assert!(
+        voice.is_active(),
+        "voice must follow the 500 ms envelope release instead of closing on the fallback gate"
+    );
+    let rms = (tail[1_200..1_600]
+        .iter()
+        .map(|&s| f64::from(s) * f64::from(s))
+        .sum::<f64>()
+        / 400.0)
+        .sqrt();
+    assert!(
+        rms > 0.1,
+        "expected audible envelope release tail after unbypassing VCA, got rms={rms}"
+    );
+}
+
+#[test]
+fn reusing_a_larger_voice_for_a_one_shot_sampler_zone_ignores_note_off() {
+    // Reusing a voice from a zone with more modules drops the extra node slots so a
+    // stale oscillator past the new graph's end cannot clear one-shot sampler handling.
+    let sr = 48_000.0;
+    let key = sample_key(1, 1, 1);
+    let sample = synthetic_sample(4_800, sr as u32, 440.0);
+    let bank = SampleBank::from([(key, sample)]);
+
+    let big_zone = build_zone(
+        vec![
+            module(1, "VCO1", ModuleKind::Vco(VcoModule::default())),
+            module(2, "VCO2", ModuleKind::Vco(VcoModule::default())),
+            module(3, "VCO3", ModuleKind::Vco(VcoModule::default())),
+            module(4, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            cable(1, 1, 4, InPort::In, 0.3),
+            cable(2, 2, 4, InPort::In, 0.3),
+            cable(3, 3, 4, InPort::In, 0.3),
+        ],
+    );
+    let one_shot_zone = build_zone(
+        vec![
+            module(
+                1,
+                "Smp",
+                sampler(
+                    Some("./hit.wav"),
+                    SamplerParams {
+                        root_midi: 60,
+                        sample_end: 4_800,
+                        one_shot: true,
+                        ..SamplerParams::default()
+                    },
+                ),
+            ),
+            module(2, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![cable(1, 1, 2, InPort::In, 1.0)],
+    );
+
+    let mut voice = ModularVoice::idle(sr);
+    voice.stage(&spec(&big_zone, 120.0)).start(start(60, None));
+    for _ in 0..64 {
+        let _ = voice.next_frame(of(&bank));
+    }
+
+    voice
+        .stage(&spec(&one_shot_zone, 120.0))
+        .start(start(60, Some(100)));
+    let mut frames = 0usize;
+    while voice.is_active() && frames < 6_000 {
+        let _ = voice.next_frame(of(&bank));
+        frames += 1;
+    }
+    assert!(
+        !voice.is_active(),
+        "one-shot sample must finish once it reaches sample_end"
+    );
+    assert!(
+        frames >= 4_700,
+        "one-shot sampler must ignore note_off at frame 100 and play through (got {frames} frames)"
+    );
+}
