@@ -85,7 +85,7 @@ mod tests {
     use crate::testing::{frame, quads, SCREEN};
     use crate::theme::Theme;
     use cadence_view::hit::Rect;
-    use cadence_view::layout::{meter, row, Space};
+    use cadence_view::layout::{cell, column, grid, meter, row, Extent, Size, Space};
 
     fn painted(level: f32) -> Vec<(crate::display::Quad, Rect)> {
         let root = row(Space::None, vec![meter(level)]);
@@ -135,5 +135,47 @@ mod tests {
         let none = painted(f32::NAN);
         assert_eq!(none[1].1.h, 0.0);
         assert_eq!(none.len(), 2);
+    }
+
+    #[test]
+    fn a_meter_at_its_top_is_not_over() {
+        assert_eq!(painted(1.0).len(), 2);
+    }
+
+    #[test]
+    fn a_meter_lying_along_fills_from_its_near_end_and_a_square_one_stands() {
+        let lying = column(Space::None, vec![meter(0.25)]);
+        let scene = compose(&frame(lying, 1.0), SCREEN);
+        let filled = quads(&scene, Layer::Base)
+            .into_iter()
+            .nth(2)
+            .map(|(_, clip)| clip);
+        let near = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 200.0,
+            h: 8.0,
+        };
+        assert_eq!(filled, Some(near));
+
+        let tracks = vec![Size::Fixed(Extent::Meter)];
+        let square = grid(
+            tracks.clone(),
+            tracks,
+            Space::None,
+            vec![cell(0, 0, meter(0.25))],
+        );
+        let scene = compose(&frame(square, 1.0), SCREEN);
+        let filled = quads(&scene, Layer::Base)
+            .into_iter()
+            .nth(2)
+            .map(|(_, clip)| clip);
+        let floor = Rect {
+            x: 0.0,
+            y: 6.0,
+            w: 8.0,
+            h: 2.0,
+        };
+        assert_eq!(filled, Some(floor));
     }
 }

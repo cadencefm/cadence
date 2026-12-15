@@ -330,6 +330,7 @@ mod tests {
     use crate::display::{Fill, Layer, Shape};
     use crate::testing::{frame, quads, texts, SCREEN};
     use crate::theme::Theme;
+    use crate::{Scene, Viewport};
     use cadence_id::{ItemId, LaneId};
     use cadence_view::hit::Entry;
     use cadence_view::input::Point;
@@ -636,5 +637,165 @@ mod tests {
         // Beside both bodies, on the lane, the narrow item's halo is nearer.
         assert_eq!(named(13.0 * step + 3.0), Some(3));
         assert_eq!(named(20.0 * step), None);
+    }
+
+    #[test]
+    fn a_selected_item_is_tinted_more_strongly_and_an_accent_bar_runs_between_its_corners() {
+        let scene = compose(&frame(score(), 1.0), SCREEN);
+        let theme = Theme::CADENCE_DARK;
+        let quads = quads(&scene, Layer::Base);
+        let fill = |x: f32| {
+            let body = quads
+                .iter()
+                .find(|(quad, _)| quad.rect.x == x && quad.rect.y == 24.0);
+            body.map(|(quad, _)| quad.fill)
+        };
+        assert_eq!(fill(0.0), Some(Fill::Solid(theme.clip(1, false))));
+        assert_eq!(fill(300.0), Some(Fill::Solid(theme.clip(1, true))));
+        let bars: Vec<Rect> = quads
+            .iter()
+            .filter(|(quad, _)| quad.fill == Fill::Solid(theme.lane(1)))
+            .map(|(quad, _)| quad.rect)
+            .collect();
+        // Item 1 lies from 0 for 200 points, its corners 4 points round.
+        let accent = Rect {
+            x: 4.0,
+            y: 24.0,
+            w: 192.0,
+            h: 2.0,
+        };
+        assert_eq!(bars.first(), Some(&accent));
+    }
+
+    fn bars(count: u32, steps: u32, beat: u32) -> Vec<Bar> {
+        let bar = |number: u32| Bar {
+            number,
+            start: (number - 1) * steps,
+            steps,
+            beat,
+        };
+        (1..=count).map(bar).collect()
+    }
+
+    /// Forty bars of sixteen steps in a ruler `width` points wide.
+    fn ruled(width: f32, beat: u32) -> Scene {
+        let time = Time {
+            window: Window::new(0.0, 640.0).expect("a window in the song"),
+            bars: bars(40, 16, beat),
+            end: 640,
+            playhead: None,
+        };
+        let viewport = Viewport {
+            width,
+            height: 22.0,
+        };
+        compose(&frame(ruler(Ruler(time)), 1.0), viewport)
+    }
+
+    /// The room a ruler's number of two figures takes, with its padding.
+    fn numbered() -> f32 {
+        let metrics = crate::testing::metrics(1.0);
+        let figures = metrics
+            .font(false)
+            .width("00", metrics.length(TextSize::Caption));
+        figures + 2.0 * metrics.length(Space::Xs)
+    }
+
+    fn quads_in(scene: &Scene, color: crate::display::Color) -> usize {
+        let quads = quads(scene, Layer::Base).into_iter();
+        quads
+            .filter(|(quad, _)| quad.fill == Fill::Solid(color))
+            .count()
+    }
+
+    #[test]
+    fn bars_are_numbered_from_the_first_every_power_of_two_that_leaves_room_for_a_number() {
+        let numbers = |scene: &Scene| -> Vec<String> {
+            let texts = texts(scene, Layer::Base).into_iter();
+            texts.map(|text| text.text).collect()
+        };
+        let every = |step: usize| -> Vec<String> {
+            (1..=40)
+                .step_by(step)
+                .map(|bar: u32| bar.to_string())
+                .collect()
+        };
+        // A bar three quarters as wide as a number: every other bar.
+        assert_eq!(numbers(&ruled(40.0 * 0.75 * numbered(), 4)), every(2));
+        // A bar under a third as wide: every fourth, not every third.
+        assert_eq!(numbers(&ruled(40.0 * 0.3 * numbered(), 4)), every(4));
+    }
+
+    #[test]
+    fn a_ruler_ticks_beats_only_where_it_numbers_every_bar() {
+        let theme = Theme::CADENCE_DARK;
+        // Two beats a bar, each wider than the grid's least, in bars too narrow for a
+        // number each: no beat is ticked.
+        let least = crate::testing::metrics(1.0).length(Length::GridLeast);
+        let skipped = ruled(40.0 * (numbered() - 1.0), 8);
+        assert!((numbered() - 1.0) / 2.0 >= least);
+        assert_eq!(quads_in(&skipped, theme.border.beat), 0);
+        let every = ruled(40.0 * (numbered() + 1.0), 8);
+        assert_eq!(quads_in(&every, theme.border.beat), 40);
+    }
+
+    /// Four bars of sixteen steps on the ground, `width` points wide.
+    fn ground(width: f32) -> Scene {
+        let time = Time {
+            window: Window::new(0.0, 64.0).expect("a window in the song"),
+            bars: bars(4, 16, 4),
+            end: 64,
+            playhead: None,
+        };
+        let viewport = Viewport {
+            width,
+            height: 100.0,
+        };
+        compose(&frame(timeline(Timeline(time)), 1.0), viewport)
+    }
+
+    #[test]
+    fn the_ground_draws_no_line_closer_to_the_next_than_the_tables_least() {
+        let theme = Theme::CADENCE_DARK;
+        let lines = |scene: &Scene| {
+            [theme.border.step, theme.border.beat, theme.border.bar]
+                .map(|color| quads_in(scene, color))
+        };
+        let least = crate::testing::metrics(1.0).length(Length::GridLeast);
+        // Steps under the least apart, beats over it: the bar at 0 and each beat
+        // after it in a bar.
+        assert_eq!(lines(&ground(64.0 * (least - 1.0))), [0, 12, 4]);
+        // Beats under it too: bars alone.
+        assert_eq!(lines(&ground(16.0 * (least - 1.0))), [0, 0, 4]);
+        // Every step: fifteen in each bar.
+        assert_eq!(lines(&ground(64.0 * (least + 1.0))), [60, 12, 4]);
+    }
+
+    #[test]
+    fn what_lies_past_the_songs_end_is_held_to_the_room_where_the_window_starts_after_it() {
+        let time = Time {
+            window: Window::new(80.0, 64.0).expect("a window in the song"),
+            bars: bars(10, 16, 4),
+            end: 72,
+            playhead: None,
+        };
+        let root = column(
+            cadence_view::layout::Space::None,
+            vec![ruler(Ruler(time)).fixed(Extent::Ruler)],
+        );
+        let scene = compose(&frame(root, 1.0), SCREEN);
+        let recessed = Theme::CADENCE_DARK.surface.recessed;
+        let quads = quads(&scene, Layer::Base).into_iter();
+        let past: Vec<Rect> = quads
+            .filter(|(quad, _)| quad.fill == Fill::Solid(recessed) && quad.rect != SCREEN.rect())
+            .map(|(quad, _)| quad.rect)
+            .collect();
+        let whole = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 800.0,
+            h: 22.0,
+        };
+        assert_eq!(past, [whole]);
     }
 }

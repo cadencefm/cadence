@@ -243,6 +243,20 @@ mod tests {
     }
 
     #[test]
+    fn a_faces_gap_between_lines_is_shared_above_and_below_the_letters() {
+        let spaced = Font {
+            gap: 0.25,
+            ..Font::of(Family::IntelOne, Face::Regular)
+        };
+        let above = spaced.baseline(12.0) - spaced.ascent * 12.0;
+        let below = spaced.line(12.0) - spaced.baseline(12.0) - spaced.descent * 12.0;
+        assert!(
+            (above - 1.5).abs() < 1e-5 && (below - 1.5).abs() < 1e-5,
+            "{above} {below}"
+        );
+    }
+
+    #[test]
     fn a_line_with_no_room_for_all_of_it_keeps_its_start_and_ends_in_an_ellipsis() {
         let font = Font::of(Family::IntelOne, Face::Regular);
         let cell = font.width("0", 10.0);

@@ -469,6 +469,7 @@ mod tests {
         assert_eq!((amber.r, amber.b, amber.a), (1.0, 0.0, 1.0));
         assert!((amber.g - 128.0 / 255.0).abs() < 1e-6);
         assert_eq!(amber.faded(0.25).a, 0.25);
+        assert_eq!(amber.faded(0.5).faded(0.5).a, 0.25);
         assert_eq!(Color::CLEAR.a, 0.0);
     }
 }

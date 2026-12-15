@@ -237,6 +237,11 @@ mod tests {
     }
 
     #[test]
+    fn tiles_lie_the_design_systems_gap_apart() {
+        assert_eq!(at(1.0).length(Space::Tile), 6.0);
+    }
+
+    #[test]
     fn a_crisp_line_is_the_same_at_every_scale() {
         for scale in [0.85, 1.0, 1.5] {
             assert_eq!(at(scale).length(Stroke::Hairline), 1.0);

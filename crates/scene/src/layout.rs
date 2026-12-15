@@ -721,7 +721,7 @@ mod tests {
     use cadence_model::arrangement::context::ConductorParam;
     use cadence_view::layout::{
         blank, cell, column, control, dock, docked, grid, label, layers, meter, place, row, ruler,
-        scroll, tile, timeline, ScrollKey, Share, Space,
+        scroll, tile, timeline, ScrollKey, Share, Space, TextSize,
     };
     use cadence_view::leaf::ControlView;
 
@@ -958,6 +958,50 @@ mod tests {
                 ("b".to_owned(), rect(68.0, 0.0, 192.0, 20.0)),
                 ("dial".to_owned(), rect(264.0, 0.0, 36.0, 20.0)),
                 ("wide".to_owned(), rect(0.0, 24.0, 300.0, 76.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hugging_track_hugs_the_cells_in_it_alone_and_a_cell_spanning_it_takes_what_is_left() {
+        let hugging = vec![Size::Hug, Size::Hug];
+        let rows = vec![Size::Fixed(Extent::Row), Size::Fixed(Extent::Row)];
+        let cells = vec![
+            cell(0, 0, label("ab")),
+            cell(1, 0, label("cd")),
+            cell(0, 1, label("a much longer line")).spanning(2, 1),
+        ];
+        let laid_out = grid(hugging, rows, Space::Sm, cells);
+        let metrics = crate::testing::metrics(1.0);
+        let pair = metrics
+            .font(false)
+            .width("ab", metrics.length(TextSize::Body));
+        let gap = metrics.length(Space::Sm);
+        let widths: Vec<(String, f32, f32)> = rects(&laid_out, rect(0.0, 0.0, 400.0, 100.0), 1.0)
+            .into_iter()
+            .map(|(name, rect)| (name, rect.x, rect.w))
+            .collect();
+        assert_eq!(
+            widths,
+            [
+                ("ab".to_owned(), 0.0, pair),
+                ("cd".to_owned(), pair + gap, pair),
+                ("a much longer line".to_owned(), 0.0, 2.0 * pair + gap),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_docked_edge_is_never_longer_than_the_room_it_is_docked_in() {
+        let screen = dock(
+            vec![docked(Edge::Top, named("tall", Extent::Strip))],
+            named("centre", Extent::Row),
+        );
+        assert_eq!(
+            rects(&screen, rect(0.0, 0.0, 100.0, 40.0), 1.0),
+            [
+                ("tall".to_owned(), rect(0.0, 0.0, 100.0, 40.0)),
+                ("centre".to_owned(), rect(0.0, 40.0, 100.0, 0.0)),
             ]
         );
     }
