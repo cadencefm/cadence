@@ -1,6 +1,7 @@
 //! Exponential ADSR voice envelopes, UI ADSR curve evaluation, and sample-accurate
 //! rhythmic step envelopes.
 
+use crate::bounds;
 use crate::fade::{CHOKE_MS, TAIL_SILENCE_FLOOR_F64};
 use crate::finite::{sanitize_clamp, sanitize_sample};
 use crate::rate::sanitize_sample_rate;
@@ -101,6 +102,14 @@ impl CompiledFilterPattern {
 
 const ENV_SILENCE: f64 = TAIL_SILENCE_FLOOR_F64;
 
+/// A time an envelope takes, in milliseconds, held to no less than `shortest`: one past
+/// either end is that end, so an endless one is the longest there is, and one that is
+/// not a number is `shortest`.
+#[inline]
+fn held_ms(ms: f32, shortest: f32) -> f32 {
+    sanitize_clamp(ms, shortest, f32::MAX, shortest)
+}
+
 /// Stage of an [`AdsrState`] envelope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdsrStage {
@@ -127,9 +136,12 @@ pub struct AdsrState {
 }
 
 impl AdsrState {
+    /// The shortest time a stage takes, in milliseconds.
+    const SHORTEST_MS: f32 = 0.1;
+
     fn ms_to_frames(sr: f64, ms: f32) -> u64 {
-        let clamped = if ms.is_finite() { ms.max(0.1) } else { 0.1 };
-        (f64::from(clamped) * 0.001 * sr).round().max(1.0) as u64
+        let held = held_ms(ms, Self::SHORTEST_MS);
+        (f64::from(held) * 0.001 * sr).round().max(1.0) as u64
     }
 
     /// Create a freshly triggered envelope starting from `level = 0.0`.
@@ -168,8 +180,11 @@ impl AdsrState {
             attack_frames,
             decay_frames,
             release_frames,
-            decay_coeff: decay_coeff_60db_ms(f64::from(decay_ms), sr),
-            release_coeff: decay_coeff_60db_ms(f64::from(release_ms), sr),
+            decay_coeff: decay_coeff_60db_ms(f64::from(held_ms(decay_ms, Self::SHORTEST_MS)), sr),
+            release_coeff: decay_coeff_60db_ms(
+                f64::from(held_ms(release_ms, Self::SHORTEST_MS)),
+                sr,
+            ),
             one_shot,
         }
     }
@@ -304,20 +319,19 @@ pub struct HoldDecayEnv {
 }
 
 impl HoldDecayEnv {
+    /// The longest it holds, in milliseconds.
+    const LONGEST_HOLD_MS: f32 = 5_000.0;
+    /// The shortest it decays in, in milliseconds.
+    const SHORTEST_DECAY_MS: f32 = 1.0;
+
     /// Create a freshly triggered envelope at `1.0`, holding for `hold_ms` ms
-    /// before decaying exponentially (`-60 dB` in `decay_ms` ms).
+    /// before decaying exponentially (`-60 dB` in `decay_ms` ms). A hold past its
+    /// longest is its longest, and an endless decay never falls; a hold that is not a
+    /// number is none, and a decay that is not a number the shortest.
     pub fn new(sample_rate: f64, hold_ms: f32, decay_ms: f32) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
-        let hold = if hold_ms.is_finite() {
-            hold_ms.clamp(0.0, 5_000.0)
-        } else {
-            0.0
-        };
-        let decay = if decay_ms.is_finite() {
-            decay_ms.max(1.0)
-        } else {
-            1.0
-        };
+        let hold = sanitize_clamp(hold_ms, 0.0, Self::LONGEST_HOLD_MS, 0.0);
+        let decay = held_ms(decay_ms, Self::SHORTEST_DECAY_MS);
         let hold_frames = (f64::from(hold) * 0.001 * sr)
             .round()
             .clamp(0.0, u32::MAX as f64) as u32;
@@ -364,10 +378,7 @@ pub fn eval_adsr_curve(
     samples: usize,
 ) -> Vec<(f32, f32)> {
     let n = samples.max(6);
-    let seg = |ms: f32| {
-        let clamped = if ms.is_finite() { ms.max(0.5) } else { 0.5 };
-        (clamped + 1.0).ln() / 9.0
-    };
+    let seg = |ms: f32| (held_ms(ms, 0.5) + 1.0).ln() / 9.0;
     let a = seg(attack_ms).clamp(0.03, 0.30);
     let d = seg(decay_ms).clamp(0.05, 0.30);
     let s = if one_shot || !sustain.is_finite() {
@@ -531,12 +542,10 @@ pub struct ModularEnv {
 }
 
 impl ModularEnv {
+    /// How many frames a time its settings hold takes.
     #[inline]
     fn ms_to_frames(sr: f64, ms: f32) -> u64 {
-        if !ms.is_finite() || ms <= 0.0 {
-            return 0;
-        }
-        (f64::from(ms) * 0.001 * sr).round().max(0.0) as u64
+        (f64::from(ms) * 0.001 * sr).round() as u64
     }
 
     /// Create a freshly triggered [`ModularEnv`].
@@ -1171,28 +1180,27 @@ impl RhythmicEnv {
     pub const SMOOTH_ATTACK_MS: f32 = 18.0;
     /// Drift threshold (in 16th-note steps) before snapping song position on seek/loop.
     const SEEK_THRESHOLD_STEPS: f64 = 0.02;
-    const MIN_DECAY_MS: f64 = 15.0;
-    const MAX_DECAY_MS: f64 = 1500.0;
-    const DEFAULT_DECAY_MS: f64 = 240.0;
+    /// The decay an envelope is made with, and takes for one that is not a number, in
+    /// milliseconds.
+    pub const DEFAULT_DECAY_MS: f32 = 240.0;
 
+    /// A decay held to [`bounds::ENV_DECAY_MS`]: one past either end is that end, and
+    /// one that is not a number is [`Self::DEFAULT_DECAY_MS`].
     #[inline]
-    fn sanitize_decay_ms(env_decay_ms: f32) -> f32 {
-        sanitize_clamp(
-            env_decay_ms,
-            Self::MIN_DECAY_MS as f32,
-            Self::MAX_DECAY_MS as f32,
-            Self::DEFAULT_DECAY_MS as f32,
-        )
+    fn held_decay_ms(env_decay_ms: f32) -> f32 {
+        let (shortest, longest) = bounds::ENV_DECAY_MS.into_inner();
+        sanitize_clamp(env_decay_ms, shortest, longest, Self::DEFAULT_DECAY_MS)
     }
 
+    /// A decay held as [`Self::held_decay_ms`] holds it, in seconds.
     #[inline]
-    fn sanitize_decay_sec(env_decay_ms: f32) -> f64 {
-        f64::from(Self::sanitize_decay_ms(env_decay_ms)) * 0.001
+    fn held_decay_sec(env_decay_ms: f32) -> f64 {
+        f64::from(Self::held_decay_ms(env_decay_ms)) * 0.001
     }
 
     pub fn new(sample_rate: f64) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
-        let default_ms = Self::DEFAULT_DECAY_MS as f32;
+        let default_ms = Self::DEFAULT_DECAY_MS;
         Self {
             sample_rate: sr,
             pattern: CompiledFilterPattern::default(),
@@ -1220,10 +1228,12 @@ impl RhythmicEnv {
         self.clock_synced = false;
     }
 
-    /// Update pattern and decay time without disturbing clock synchronization.
+    /// Update pattern and decay time without disturbing clock synchronization. A decay
+    /// past either end of [`bounds::ENV_DECAY_MS`] is that end, and one that is not a
+    /// number is [`Self::DEFAULT_DECAY_MS`].
     pub fn set_pattern(&mut self, compiled: CompiledFilterPattern, env_decay_ms: f32) {
         self.pattern = compiled;
-        let ms = Self::sanitize_decay_ms(env_decay_ms);
+        let ms = Self::held_decay_ms(env_decay_ms);
         let tau_bits = f64::from(ms).to_bits();
         if tau_bits != self.cached_decay_tau_bits {
             self.cached_decay_tau_bits = tau_bits;
@@ -1383,7 +1393,7 @@ impl RhythmicEnv {
         let cur_slot = (abs_step % len as u64) as usize;
 
         let step_sec = bpm.step_seconds() / compiled.steps_per_sixteenth();
-        let tau_decay = Self::sanitize_decay_sec(env_decay_ms).max(0.005);
+        let tau_decay = Self::held_decay_sec(env_decay_ms);
         let tau_atk = f64::from(if compiled.smooth_attack {
             Self::SMOOTH_ATTACK_MS
         } else {
@@ -1422,7 +1432,7 @@ impl RhythmicEnv {
         let pps = points_per_step.max(1);
         let step_sec = bpm.step_seconds() / compiled.steps_per_sixteenth();
         let sub_dt = step_sec / pps as f64;
-        let tau_decay = Self::sanitize_decay_sec(env_decay_ms).max(0.005);
+        let tau_decay = Self::held_decay_sec(env_decay_ms);
         let tau_atk = f64::from(if compiled.smooth_attack {
             Self::SMOOTH_ATTACK_MS
         } else {
@@ -1924,5 +1934,81 @@ mod tests {
             (adsr_first - hd_lvl).abs() < 0.02,
             "HoldDecay -> Adsr adopt must continue smoothly: src={hd_lvl}, got={adsr_first}"
         );
+    }
+
+    #[test]
+    fn the_decay_of_a_rhythmic_envelope_is_held_to_its_range_and_one_that_is_no_number_is_its_default(
+    ) {
+        let mut steps = [0u8; MAX_FILTER_ENV_STEPS];
+        steps[0] = 127;
+        let pattern = CompiledFilterPattern {
+            resolution: 16,
+            length: 16,
+            smooth_attack: false,
+            steps,
+        };
+        let swept = |decay_ms: f32| {
+            let mut env = RhythmicEnv::new(48_000.0);
+            env.sync_song_pos(pattern, decay_ms, 0.0, Bpm::DEFAULT);
+            let heard: Vec<f64> = (0..24_000).map(|_| env.next_sample()).collect();
+            let drawn = RhythmicEnv::eval_at(&pattern, 0.75, Bpm::DEFAULT, decay_ms);
+            (heard, drawn)
+        };
+        let (shortest, longest) = bounds::ENV_DECAY_MS.into_inner();
+        assert!(swept(shortest) != swept(longest));
+        for past in [longest * 2.0, 1e30, f32::MAX, f32::INFINITY] {
+            assert!(swept(past) == swept(longest), "{past} is the longest");
+        }
+        for past in [shortest * 0.5, 0.0, -5.0, f32::NEG_INFINITY] {
+            assert!(swept(past) == swept(shortest), "{past} is the shortest");
+        }
+        assert!(swept(f32::NAN) == swept(RhythmicEnv::DEFAULT_DECAY_MS));
+    }
+
+    #[test]
+    fn an_endless_envelope_time_is_the_longest_and_one_that_is_not_a_number_the_shortest() {
+        let sr = 48_000.0;
+        let hold_decay = |hold_ms: f32, decay_ms: f32, frames: usize| {
+            let mut env = HoldDecayEnv::new(sr, hold_ms, decay_ms);
+            (0..frames).map(|_| env.next_sample()).collect::<Vec<_>>()
+        };
+        // A hold: an endless one is its longest, and one that is no number is none.
+        let held = hold_decay(f32::INFINITY, 10.0, 250_000);
+        assert!(held == hold_decay(5_000.0, 10.0, 250_000));
+        assert!(held[239_999] == 1.0 && held[249_999] < 1e-3);
+        assert!(hold_decay(f32::NAN, 10.0, 4_800) == hold_decay(0.0, 10.0, 4_800));
+        // A decay: an endless one never falls, and one that is no number is the shortest.
+        assert!(hold_decay(0.0, f32::INFINITY, 96_000)
+            .iter()
+            .all(|&level| level == 1.0));
+        assert!(hold_decay(0.0, f32::NAN, 480) == hold_decay(0.0, 1.0, 480));
+
+        // Held for `frames`, then let go for as many.
+        let adsr = |attack_ms: f32, decay_ms: f32, release_ms: f32, frames: usize| {
+            let mut env = AdsrState::new(sr, attack_ms, decay_ms, release_ms, TriggerMode::Gate);
+            let mut heard: Vec<f64> = (0..frames).map(|_| env.next(0.5)).collect();
+            env.release();
+            heard.extend((0..frames).map(|_| env.next(0.5)));
+            heard
+        };
+        // An endless attack never arrives; one that is no number is the shortest.
+        let rising = adsr(f32::INFINITY, 10.0, 10.0, 48_000);
+        assert!(rising[47_999] < 1e-6, "{}", rising[47_999]);
+        assert!(adsr(f32::NAN, 10.0, 10.0, 4_800) == adsr(0.1, 10.0, 10.0, 4_800));
+        // An endless decay stays at the top, and an endless release where it was let go.
+        let decaying = adsr(0.1, f32::INFINITY, 10.0, 48_000);
+        assert!(decaying[47_999] == 1.0, "{}", decaying[47_999]);
+        let releasing = adsr(0.1, 1.0, f32::INFINITY, 48_000);
+        assert!(releasing[95_999] == 0.5, "{}", releasing[95_999]);
+        assert!(adsr(0.1, f32::NAN, f32::NAN, 4_800) == adsr(0.1, 0.1, 0.1, 4_800));
+
+        // Drawn, an endless stage is as long as one drawn can be, and one that is no
+        // number as short.
+        let drawn = |attack_ms: f32, decay_ms: f32, release_ms: f32| {
+            eval_adsr_curve(attack_ms, decay_ms, 0.5, release_ms, false, 64)
+        };
+        let endless = f32::INFINITY;
+        assert!(drawn(endless, endless, endless) == drawn(1e9, 1e9, 1e9));
+        assert!(drawn(f32::NAN, f32::NAN, f32::NAN) == drawn(0.0, 0.0, 0.0));
     }
 }

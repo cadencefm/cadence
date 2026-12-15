@@ -1,13 +1,15 @@
 //! A voice's filter module: the filter stage, tuned to where the voice moves its cutoff.
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
-use cadence_dsp::filter::{filter_velocity_mod, FilterMode, FilterStage, LOWEST_CUTOFF_HZ};
+use cadence_dsp::filter::{filter_velocity_mod, FilterMode, FilterStage, Tuning, LOWEST_CUTOFF_HZ};
 use cadence_dsp::rate::control_stride_mask;
 use cadence_dsp::resonator::ModalResonator;
 use cadence_dsp::smooth::{smooth_step, LogSmoother};
 use cadence_sound::instrument::FilterModule;
 
-/// How often, at most, the filter follows a cutoff that a cable moves, in hertz.
+/// How often the filter follows a cutoff that a cable is moving, in hertz. It is tuned
+/// at the voice's control rate as well, whether the cable moves or not, and at once
+/// when the cable jumps [`BIG_CV_JUMP_OCTAVES`].
 const FILTER_CV_RATE_HZ: f64 = 12_000.0;
 /// How far a cable must move the cutoff, in octaves, to be followed at once.
 const BIG_CV_JUMP_OCTAVES: f64 = 0.25;
@@ -44,6 +46,7 @@ pub(in crate::modular_voice) struct FilterNode {
     /// The cutoff as far as it has come towards the target's.
     cutoff: LogSmoother,
     stage: FilterStage,
+    /// Where a cable moved the cutoff when the stage was last tuned, in octaves.
     last_cv_octaves: f64,
     cv_sub_counter: u32,
     cv_subrate_mask: u32,
@@ -59,7 +62,7 @@ impl FilterNode {
             reached: Amounts::of(&params),
             cutoff: LogSmoother::new(cutoff_hz, LOWEST_CUTOFF_HZ),
             stage: FilterStage::new(sample_rate, params.mode, cutoff_hz, params.resonance),
-            last_cv_octaves: f64::NAN,
+            last_cv_octaves: 0.0,
             cv_sub_counter: 0,
             cv_subrate_mask: control_stride_mask(sample_rate, FILTER_CV_RATE_HZ),
             has_cv: false,
@@ -105,7 +108,6 @@ impl VoiceModule for FilterNode {
             // A voice that starts from nothing holds no sound, and is where it is set.
             let cutoff_hz = self.cutoff.current();
             self.stage = FilterStage::new(ctx.sample_rate, set.mode, cutoff_hz, set.resonance);
-            self.last_cv_octaves = f64::NAN;
             return;
         }
         // One that takes over a sounding voice keeps the sound, and crosses over to
@@ -129,18 +131,13 @@ impl VoiceModule for FilterNode {
     fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
         let at = self.reached;
         let cv_octaves = inputs.cv_mono();
-        let cv_uninit = !self.last_cv_octaves.is_finite();
-        let cv_delta = if cv_uninit {
-            0.0
-        } else {
-            (cv_octaves - self.last_cv_octaves).abs()
-        };
+        // The voice's first frame after any note starts is a control tick, so the stage
+        // is tuned there wherever a cable has the cutoff.
+        let cv_delta = (cv_octaves - self.last_cv_octaves).abs();
         let sub_tick = self.cv_sub_counter == 0;
         let big_jump = self.has_cv && cv_delta >= BIG_CV_JUMP_OCTAVES;
-        let need_update = cv_uninit
-            || ctx.control_tick
-            || big_jump
-            || (self.has_cv && sub_tick && cv_delta > 1e-5);
+        let need_update =
+            ctx.control_tick || big_jump || (self.has_cv && sub_tick && cv_delta > 0.0);
         self.cv_sub_counter = if need_update {
             1 & self.cv_subrate_mask
         } else {
@@ -149,16 +146,15 @@ impl VoiceModule for FilterNode {
         if need_update {
             self.last_cv_octaves = cv_octaves;
             let key_oct = (ctx.note_pitch - 60.0) / 12.0 * f64::from(at.key_tracking);
-            let vel_mod = filter_velocity_mod(
-                self.stage.mode(),
-                ctx.velocity,
-                inputs.filter_env_level,
-                at.vel_amount,
-                at.resonance,
-            );
-            let moved = key_oct + cv_octaves + vel_mod.cutoff_octaves;
-            self.stage
-                .tune(self.cutoff.current(), moved, vel_mod.resonance);
+            let (velocity, env_level) = (ctx.velocity, inputs.filter_env_level);
+            self.stage.tune(self.cutoff.current(), |mode| {
+                let by_velocity =
+                    filter_velocity_mod(mode, velocity, env_level, at.vel_amount, at.resonance);
+                Tuning {
+                    octaves: key_oct + cv_octaves + by_velocity.octaves,
+                    resonance: by_velocity.resonance,
+                }
+            });
         }
         let (drive, mix) = (f64::from(at.drive), f64::from(at.mix));
         self.stage.process(inputs.in_audio, drive, mix)
@@ -175,16 +171,18 @@ mod tests {
     use super::*;
     use crate::heap_probe::assert_no_heap_operations;
     use crate::modular_voice::fixture::{
-        acid_zone, build_zone, cable, dft_power, held_voice_following_an_edited_zone,
-        lfo_swept_filter_zone, m, module, of, sounding, spec, start,
+        acid_zone, build_zone, cable, dft_power, held_voice_following_an_edited_zone, m, module,
+        of, sounding, spec, start,
     };
     use crate::modular_voice::nodes::ModuleNode;
     use crate::modular_voice::{ModularVoice, Struck, VoiceStart};
     use cadence_dsp::osc::Waveform;
+    use cadence_dsp::smooth::one_pole_coeff_ms;
+    use cadence_dsp::tempo::Bpm;
     use cadence_playback::samples::SampleBank;
     use cadence_sound::instrument::{
-        Cable, EnvModule, InPort, Module, ModuleKind, ModuleParam, OutModule, PitchTracking,
-        VcoModule, Zone,
+        Cable, EnvModule, InPort, LfoModule, LfoShape, Module, ModuleKind, ModuleParam, OutModule,
+        PitchTracking, VcoModule, Zone,
     };
 
     fn filter(voice: &ModularVoice, slot: usize) -> &FilterNode {
@@ -369,6 +367,63 @@ mod tests {
                         "{from:?} to {to:?}, legato {legato}: {tail} where {to_level} is"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_filter_leaving_the_path_is_tuned_for_its_own_mode_until_it_has_gone() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        // A low tone through a filter that velocity moves by four octaves at most, under
+        // an envelope that holds at its top: the acid mode by its accent, the others
+        // by velocity alone, so the two tune the cutoff far apart.
+        let zone = |mode| {
+            let filter = FilterModule {
+                mode,
+                cutoff_hz: 400.0,
+                resonance: 0.6,
+                vel_amount: 4.0,
+                ..FilterModule::default()
+            };
+            tone_through(
+                220.0,
+                0.3,
+                filter,
+                vec![held(4)],
+                vec![cable(3, 4, 2, InPort::Cv, 0.0)],
+            )
+        };
+        for velocity in [0.85, 1.0] {
+            let note = VoiceStart {
+                velocity: Struck::new(velocity),
+                ..start(60, None)
+            };
+            let resting = |mode| {
+                let mut voice = sounding(&spec(&zone(mode), sr, 120.0), note);
+                heard(&mut voice, &bank, 4_800);
+                let sound = heard(&mut voice, &bank, 4_800);
+                (largest_step(&sound), level(&sound))
+            };
+            for (from, to) in [
+                (FilterMode::LowPass, FilterMode::AcidLowPass),
+                (FilterMode::AcidLowPass, FilterMode::LowPass),
+                (FilterMode::HighPass, FilterMode::AcidLowPass),
+                (FilterMode::AcidLowPass, FilterMode::LowPass6),
+            ] {
+                let ((from_step, _), (to_step, to_level)) = (resting(from), resting(to));
+                let mut voice = sounding(&spec(&zone(from), sr, 120.0), note);
+                let mut sound = heard(&mut voice, &bank, 9_600);
+                voice
+                    .stage(&spec(&zone(to), sr, 120.0))
+                    .take_over(note, true);
+                sound.extend(heard(&mut voice, &bank, 960));
+                let step = largest_step(&sound[9_599..]);
+                let gentle = from_step.max(to_step) + 0.03 * to_level;
+                assert!(
+                    step < gentle,
+                    "{from:?} to {to:?} at {velocity}: a step of {step} where {gentle} is the most"
+                );
             }
         }
     }
@@ -570,12 +625,9 @@ mod tests {
         };
         // Accented, it is heard as the filter set where the accent takes it.
         let accent = filter_velocity_mod(FilterMode::AcidLowPass, 1.0, 1.0, 4.0, 0.6);
-        assert!(
-            accent.resonance > 0.7 && accent.cutoff_octaves > 1.0,
-            "{accent:?}"
-        );
+        assert!(accent.resonance > 0.7 && accent.octaves > 1.0, "{accent:?}");
         let accented = played(&acid(400.0, 0.6, 4.0));
-        let moved = 400.0 * 2.0_f64.powf(accent.cutoff_octaves);
+        let moved = 400.0 * 2.0_f64.powf(accent.octaves);
         let there = played(&acid(moved as f32, accent.resonance, 0.0));
         let apart: Vec<f64> = accented.iter().zip(&there).map(|(a, b)| a - b).collect();
         assert!(
@@ -622,48 +674,273 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_cv_sub_rate_follows_the_sample_rate() {
+    /// The filter a cable moves in these tests: a low-pass at 1 kHz.
+    fn low_pass() -> FilterModule {
+        FilterModule {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 1_000.0,
+            resonance: 0.5,
+            ..FilterModule::default()
+        }
+    }
+
+    /// The tone these tests filter, at frame `n` at `sr`.
+    fn tone_at(n: usize, sr: f64) -> f64 {
+        (std::f64::consts::TAU * 1_100.0 * n as f64 / sr).sin() * 0.4
+    }
+
+    /// Starts a note on a voice's filter at `sr`, with a cable into its cutoff, from
+    /// rest or taking over the note it plays.
+    fn strike(node: &mut FilterNode, sr: f64, taking_over: bool) {
+        let ctx = TriggerCtx {
+            sample_rate: sr,
+            bpm: Bpm::DEFAULT,
+            module: m(2),
+            base_seed: 1,
+            clock: 0.0,
+            vel: 0.8,
+            target_note_pitch: 60.0,
+            target_rack_tune: 0.0,
+            phase_reset: true,
+            taking_over,
+            carrying_on: false,
+            has_fm_in: false,
+            has_trig_in: false,
+            has_cv: true,
+            acid_vel_amount: None,
+        };
+        let mut state = TriggerState {
+            resonator_banks: &mut [],
+            next_res_bank: 0,
+        };
+        node.on_trigger(&ctx, &mut state);
+    }
+
+    /// `frames` of the tone through a voice's filter at `sr` whose cutoff a cable moves
+    /// to `cv(n)` octaves at frame `n`, the voice's control ticks falling every
+    /// `control` frames, and its cutoff dialled to `dialled` at frame `dial_at`.
+    fn through_the_node(
+        node: &mut FilterNode,
+        sr: f64,
+        cv: &dyn Fn(usize) -> f64,
+        control: usize,
+        dial: (usize, f32),
+        frames: usize,
+    ) -> Vec<f64> {
+        let mut heard = vec![0.0; frames];
+        play_into(node, sr, cv, control, dial, &mut heard);
+        heard
+    }
+
+    /// As [`through_the_node`], into `heard`.
+    fn play_into(
+        node: &mut FilterNode,
+        sr: f64,
+        cv: &dyn Fn(usize) -> f64,
+        control: usize,
+        (dial_at, dialled): (usize, f32),
+        heard: &mut [f64],
+    ) {
         let bank = SampleBank::default();
-        let zone = lfo_swept_filter_zone();
-        let graph = zone.graph().compiled();
-        let filter_slot = graph.slot_for_module(m(2)).unwrap();
+        let glide = one_pole_coeff_ms(5.0, sr);
+        for (n, out) in heard.iter_mut().enumerate() {
+            *out = {
+                if n == dial_at {
+                    node.target().cutoff_hz = dialled;
+                    node.sync_target_logs();
+                }
+                node.smooth_step(glide);
+                let inputs = NodeInputs {
+                    in_audio: [tone_at(n, sr); 2],
+                    cv_stereo: [cv(n); 2],
+                    ..NodeInputs::default()
+                };
+                let mut ctx = ProcessCtx {
+                    sample_rate: sr,
+                    bpm: Bpm::DEFAULT,
+                    note_pitch: 60.0,
+                    rack_tune: 0.0,
+                    velocity: 0.8,
+                    zone_pan: 0.0,
+                    control_tick: n.is_multiple_of(control),
+                    use_fallback_gate: false,
+                    fallback_env: 1.0,
+                    bank: &bank,
+                    preview: None,
+                    resonator_banks: &mut [],
+                };
+                node.process(&inputs, &mut ctx)[0]
+            };
+        }
+    }
 
-        let expected_cases = [
-            (8_000.0_f64, 0_u32),
-            (44_100.0, 3),
-            (48_000.0, 3),
-            (96_000.0, 7),
-            (192_000.0, 15),
-        ];
+    /// The same frames through a stage made as a note makes a voice's filter, with its
+    /// cutoff gliding as the voice glides it, tuned to the cutoff moved by `cv(n)`
+    /// octaves on the frames `tuned` says.
+    fn by_hand(
+        sr: f64,
+        cv: &dyn Fn(usize) -> f64,
+        tuned: &dyn Fn(usize) -> bool,
+        (dial_at, dialled): (usize, f32),
+        frames: usize,
+    ) -> Vec<f64> {
+        let mut cutoff = LogSmoother::new(1_000.0, LOWEST_CUTOFF_HZ);
+        cutoff.set_target(1_000.0);
+        cutoff.snap_to_target();
+        let mut stage = FilterStage::new(sr, FilterMode::LowPass, cutoff.current(), 0.5);
+        let glide = one_pole_coeff_ms(5.0, sr);
+        (0..frames)
+            .map(|n| {
+                if n == dial_at {
+                    cutoff.set_target(f64::from(dialled));
+                }
+                cutoff.step(glide);
+                if tuned(n) {
+                    let moved = Tuning {
+                        octaves: cv(n),
+                        resonance: 0.5,
+                    };
+                    stage.tune(cutoff.current(), |_| moved);
+                }
+                stage.process([tone_at(n, sr); 2], 0.0, 1.0)[0]
+            })
+            .collect()
+    }
 
-        for (sr, exp_flt_mask) in expected_cases {
-            let voice = sounding(&spec(&zone, sr, 120.0), start(60, None));
-            assert_eq!(
-                filter(&voice, filter_slot).cv_subrate_mask,
-                exp_flt_mask,
-                "sr={sr}: unexpected FilterNode cv_subrate_mask"
+    /// A cutoff left where it is.
+    const LEFT: (usize, f32) = (usize::MAX, 1_000.0);
+
+    #[test]
+    fn a_cable_that_jumps_a_quarter_of_an_octave_moves_the_filter_on_that_frame() {
+        let sr = 48_000.0;
+        // The voice's control ticks every sixteenth frame; the jump comes on the
+        // twenty-first.
+        for (jump, tuned_on) in [(0.25, 21), (-0.25, 21), (3.0, 21), (0.24, 24), (-0.24, 24)] {
+            let cv = move |n: usize| if n < 21 { 0.0 } else { jump };
+            let mut node = FilterNode::new(low_pass(), sr);
+            strike(&mut node, sr, false);
+            let heard = through_the_node(&mut node, sr, &cv, 16, LEFT, 1_000);
+            let tuned = move |n: usize| n.is_multiple_of(16) || n == tuned_on;
+            // A smaller one waits for the next twelve-thousandth of a second.
+            assert!(
+                heard == by_hand(sr, &cv, &tuned, LEFT, 1_000),
+                "a jump of {jump} octaves"
             );
         }
+    }
 
-        // Taking a note over at another rate sets the mask again, without the heap.
-        let mut voice = sounding(&spec(&zone, 48_000.0, 120.0), start(60, None));
-        assert_no_heap_operations(|| {
-            for (sr, exp_flt_mask) in [
-                (96_000.0, 7_u32),
-                (192_000.0, 15),
-                (44_100.0, 3),
-                (48_000.0, 3),
-            ] {
-                voice
-                    .stage(&spec(&zone, sr, 120.0))
-                    .take_over(start(64, None), true);
-                assert_eq!(filter(&voice, filter_slot).cv_subrate_mask, exp_flt_mask);
-                for _ in 0..128 {
-                    let f = voice.next_frame(of(&bank));
-                    assert!(f[0].is_finite() && f[1].is_finite());
-                }
+    #[test]
+    fn a_cable_that_moves_at_all_moves_the_filter_twelve_thousand_times_a_second() {
+        // Every fourth frame at 48 kHz, to the nearest whole power of two of frames.
+        for (sr, every) in [
+            (8_000.0, 1),
+            (44_100.0, 4),
+            (48_000.0, 4),
+            (96_000.0, 8),
+            (192_000.0, 16),
+        ] {
+            for per_frame in [1e-7, 1e-3, -2e-3] {
+                let cv = move |n: usize| n.saturating_sub(40) as f64 * per_frame;
+                let mut node = FilterNode::new(low_pass(), sr);
+                strike(&mut node, sr, false);
+                let heard = through_the_node(&mut node, sr, &cv, every * 4, LEFT, 2_000);
+                let tuned = move |n: usize| n.is_multiple_of(every);
+                assert!(
+                    heard == by_hand(sr, &cv, &tuned, LEFT, 2_000),
+                    "at {sr}, moving {per_frame} octaves a frame"
+                );
             }
-        });
+        }
+    }
+
+    #[test]
+    fn a_filter_whose_cable_is_still_is_tuned_at_the_voices_control_rate() {
+        let sr = 48_000.0;
+        let still = |_: usize| 0.5;
+        let dialled = (100, 4_000.0);
+        let mut node = FilterNode::new(low_pass(), sr);
+        strike(&mut node, sr, false);
+        let heard = through_the_node(&mut node, sr, &still, 16, dialled, 2_000);
+        let tuned = |n: usize| n.is_multiple_of(16);
+        assert!(heard == by_hand(sr, &still, &tuned, dialled, 2_000));
+    }
+
+    #[test]
+    fn a_filter_taken_over_at_another_rate_follows_its_cable_at_that_rate_without_the_heap() {
+        let cv = |n: usize| n.saturating_sub(40) as f64 * 1e-3;
+        let mut node = FilterNode::new(low_pass(), 48_000.0);
+        strike(&mut node, 48_000.0, false);
+        through_the_node(&mut node, 48_000.0, &cv, 16, LEFT, 500);
+        for (sr, every) in [(96_000.0, 8), (192_000.0, 16), (44_100.0, 4)] {
+            let mut heard = vec![0.0; 2_000];
+            assert_no_heap_operations(|| {
+                strike(&mut node, sr, true);
+                play_into(&mut node, sr, &cv, every * 4, LEFT, &mut heard);
+            });
+            let tuned = move |n: usize| n.is_multiple_of(every);
+            assert!(heard == by_hand(sr, &cv, &tuned, LEFT, 2_000), "at {sr}");
+        }
+    }
+
+    #[test]
+    fn a_cable_into_the_cutoff_moves_the_filter_from_the_first_frame_of_any_note() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        // A square wave that holds at its top for ten seconds, cabled two octaves into a
+        // filter at 300 Hz; and the filter at 1.2 kHz with nothing on that cable.
+        let zone = |cutoff_hz, octaves| {
+            let filter = FilterModule {
+                mode: FilterMode::LowPass,
+                cutoff_hz,
+                resonance: 0.5,
+                ..FilterModule::default()
+            };
+            let square = module(
+                4,
+                "LFO",
+                ModuleKind::Lfo(LfoModule {
+                    shape: LfoShape::Square,
+                    rate_hz: 0.05,
+                    retrigger: true,
+                    bipolar: true,
+                    ..LfoModule::default()
+                }),
+            );
+            tone_through(
+                3_000.0,
+                0.5,
+                filter,
+                vec![square],
+                vec![cable(3, 4, 2, InPort::Cv, octaves)],
+            )
+        };
+        let (moved, set) = (zone(300.0, 2.0), zone(1_200.0, 0.0));
+        let first = |voice: &mut ModularVoice| heard(voice, &bank, 64);
+        let alike = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
+        // From rest.
+        let mut cabled = sounding(&spec(&moved, sr, 120.0), start(60, None));
+        let mut uncabled = sounding(&spec(&set, sr, 120.0), start(60, None));
+        assert!(
+            alike(&first(&mut cabled), &first(&mut uncabled)),
+            "from rest"
+        );
+        // Taking over a sounding note partway between two of the voice's control ticks.
+        let under = zone(300.0, 0.0);
+        for voice in [&mut cabled, &mut uncabled] {
+            voice
+                .stage(&spec(&under, sr, 120.0))
+                .take_over(start(60, None), false);
+            heard(voice, &bank, 37);
+        }
+        cabled
+            .stage(&spec(&moved, sr, 120.0))
+            .take_over(start(60, None), false);
+        uncabled
+            .stage(&spec(&set, sr, 120.0))
+            .take_over(start(60, None), false);
+        assert!(
+            alike(&first(&mut cabled), &first(&mut uncabled)),
+            "taking over"
+        );
     }
 }
