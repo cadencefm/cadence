@@ -587,7 +587,8 @@ fn shape_drive_oversampled_2x_coeffs(
 /// fades in and out.
 ///
 /// Nothing is in the path that a setting does not ask for but the oversampler, which
-/// is there as long as the stage is. With no drive, the tone open and no DC block,
+/// is there as long as the stage is. With no drive, the tone at the top of its range and
+/// no DC block,
 /// what comes in goes out late by the oversampler and at the level it came in, from a
 /// steady level up to the top of what is heard; above that, toward half the rate, the
 /// oversampler's filter takes it away. Nothing is allocated.

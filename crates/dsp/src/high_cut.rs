@@ -5,12 +5,10 @@
 //! high cut open passes what it is given, sample for sample.
 
 use crate::biquad::TptOnePoleLpf;
-use crate::fade::Weight;
+use crate::bounds::{at_end_stop, End};
 use crate::finite::sanitize_clamp;
-use crate::gain::mix_stereo;
 use crate::rate::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, sanitize_sample_rate,
-    NYQUIST_SAFE_RATIO,
 };
 use crate::smooth::{one_pole_coeff_ms, LogSmoother, GLIDE_MS};
 use std::ops::RangeInclusive;
@@ -19,21 +17,20 @@ use std::ops::RangeInclusive;
 const RETUNE_HZ: f64 = 6_000.0;
 
 /// A one-pole low-pass whose cutoff glides to where it is set, and which is out of the
-/// path when it is set to the top of its range.
+/// path while its setting stands at the top of its range.
 ///
-/// The low-pass always runs, so it has followed the sound by the time it is wanted, and
-/// it is in the path only as far as the setting says: going to or from the top fades it
-/// out or in. Nothing is allocated.
+/// The low-pass always runs, so it has followed the sound by the time it is wanted: as
+/// the setting leaves the top it is in the path at once, giving what it would have given
+/// had it never left, and it leaves the path once the setting has glided to the top.
+/// Nothing is allocated.
 #[derive(Clone, Copy, Debug)]
 pub struct HighCut {
     sample_rate: f64,
-    low: f64,
-    top: f64,
-    hz: LogSmoother,
+    range: [f32; 2],
+    /// The setting, as it glides to where it is set.
+    setting: LogSmoother,
     glide: f64,
     lpf: TptOnePoleLpf,
-    /// How far the low-pass is out of the path: all the way at the top of the range.
-    open: Weight,
     tick: u32,
     stride: u32,
     /// The cutoff the low-pass is tuned to, as bits.
@@ -47,12 +44,10 @@ impl HighCut {
         let (low, top) = (f64::from(*range.start()), f64::from(*range.end()));
         let mut cut = Self {
             sample_rate,
-            low,
-            top,
-            hz: LogSmoother::new_clamped(top, low, sample_rate * NYQUIST_SAFE_RATIO),
+            range: [*range.start(), *range.end()],
+            setting: LogSmoother::new_clamped(top, low, top),
             glide: one_pole_coeff_ms(GLIDE_MS, sample_rate),
             lpf: TptOnePoleLpf::new(sample_rate, top),
-            open: Weight::new(1.0, GLIDE_MS, sample_rate),
             tick: 0,
             stride: control_stride_mask(sample_rate, RETUNE_HZ),
             tuned: 0,
@@ -61,33 +56,35 @@ impl HighCut {
         cut
     }
 
-    /// The cutoff a setting asks for, and how far out of the path it asks the low-pass
-    /// to be. A setting that is not a number asks for none.
-    fn asked(&self, hz: f32) -> (f64, f64) {
-        let within = sanitize_clamp(f64::from(hz), self.low, self.top, self.top);
-        let cutoff = clamp_freq_hz(within, self.low, self.sample_rate, self.top);
-        (cutoff, if within >= self.top { 1.0 } else { 0.0 })
+    /// The setting asked for, within its range. A setting that is not a number asks for
+    /// none.
+    fn asked(&self, hz: f32) -> f64 {
+        let [low, top] = self.range.map(f64::from);
+        sanitize_clamp(f64::from(hz), low, top, top)
+    }
+
+    /// Whether its setting stands at the top of its range, which takes it out of the
+    /// path.
+    #[inline]
+    fn is_out_of_path(&self) -> bool {
+        let [low, top] = self.range;
+        at_end_stop(&(low..=top), End::Top, self.setting.current())
     }
 
     /// Sets it at once.
     pub fn snap(&mut self, hz: f32) {
-        let (cutoff, open) = self.asked(hz);
-        self.hz.snap(cutoff);
-        self.open.snap(open);
+        self.setting.snap(self.asked(hz));
         self.retune();
     }
 
     /// Sets where it glides to.
     pub fn set_target(&mut self, hz: f32) {
-        let (cutoff, open) = self.asked(hz);
-        self.hz.set_target(cutoff);
-        self.open.set_target(open);
+        self.setting.set_target(self.asked(hz));
     }
 
     /// Ends a glide where it was going, and keeps the sound it holds.
     pub fn settle(&mut self) {
-        self.hz.snap_to_target();
-        self.open.settle();
+        self.setting.snap_to_target();
         self.retune();
     }
 
@@ -103,18 +100,20 @@ impl HighCut {
         self.lpf.reset();
     }
 
-    /// The cutoff it is at, in hertz.
+    /// The cutoff it is at, in hertz: its setting, as far as the rate carries.
     pub fn hz(&self) -> f64 {
-        self.hz.current()
+        let [low, top] = self.range.map(f64::from);
+        clamp_freq_hz(self.setting.current(), low, self.sample_rate, top)
     }
 
-    /// Whether the low-pass holds nothing that would still be heard.
+    /// Whether the low-pass holds nothing that would still be heard: out of the path,
+    /// what it holds is not heard.
     pub fn quiet(&self) -> bool {
-        self.lpf.quiet()
+        self.is_out_of_path() || self.lpf.quiet()
     }
 
     fn retune(&mut self) {
-        let hz = self.hz.current();
+        let hz = self.hz();
         if hz.to_bits() != self.tuned {
             self.tuned = hz.to_bits();
             self.lpf.set_cutoff(self.sample_rate, hz);
@@ -124,13 +123,17 @@ impl HighCut {
     /// One frame through it.
     #[inline]
     pub fn process_stereo(&mut self, input: [f64; 2]) -> [f64; 2] {
-        self.hz.step(self.glide);
+        self.setting.step(self.glide);
         if self.tick == 0 {
             self.retune();
         }
         self.tick = self.tick.wrapping_add(1) & self.stride;
         let cut = self.lpf.process_stereo(input);
-        mix_stereo(cut, input, self.open.step())
+        if self.is_out_of_path() {
+            input
+        } else {
+            cut
+        }
     }
 
     /// Moves its glides on by `frames` of silence, as that many calls to
@@ -140,14 +143,13 @@ impl HighCut {
         if frames == 0 {
             return;
         }
-        self.open.advance_silent(frames);
         match control_stride_last_tick(self.tick, self.stride, frames) {
             Some(last) => {
-                self.hz.advance_silent(self.glide, last + 1);
+                self.setting.advance_silent(self.glide, last + 1);
                 self.retune();
-                self.hz.advance_silent(self.glide, frames - 1 - last);
+                self.setting.advance_silent(self.glide, frames - 1 - last);
             }
-            None => self.hz.advance_silent(self.glide, frames),
+            None => self.setting.advance_silent(self.glide, frames),
         }
         self.tick = self.tick.wrapping_add(frames as u32) & self.stride;
     }
@@ -156,6 +158,7 @@ impl HighCut {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::TAU;
 
     const RANGE: RangeInclusive<f32> = 500.0..=20_000.0;
 
@@ -193,6 +196,54 @@ mod tests {
             assert!((at + 3.01).abs() < 0.1, "{cut} Hz: {at} dB at its cutoff");
             let below = change_db(cut, f64::from(cut) / 16.0);
             assert!(below.abs() < 0.05, "{cut} Hz: {below} dB far below it");
+        }
+    }
+
+    #[test]
+    fn coming_into_the_path_or_leaving_it_is_heard_as_nothing_but_the_setting() {
+        // Against a high cut whose range goes on past 20 kHz, so it never leaves the
+        // path: from the frame the setting leaves the top the two are the same to the
+        // bit, and while it stands there what comes in goes out.
+        for sr in [44_100.0, 48_000.0, 96_000.0] {
+            let top = *RANGE.end();
+            let mut leaves = HighCut::new(sr, RANGE, top);
+            let mut stays = HighCut::new(sr, *RANGE.start()..=40_000.0, top);
+            let x = |n: usize| {
+                let t = n as f64 / sr;
+                let x = 0.5 * (TAU * 55.0 * t).sin() + 0.3 * (TAU * 9_000.0 * t).sin();
+                [x, -x]
+            };
+            let (mut was_out, mut came_back) = (true, false);
+            for n in 0..(sr * 0.6) as usize {
+                match n * 10 / sr as usize {
+                    1 => {
+                        leaves.set_target(1_000.0);
+                        stays.set_target(1_000.0);
+                    }
+                    2 => {
+                        leaves.snap(600.0);
+                        stays.snap(600.0);
+                    }
+                    3 => {
+                        leaves.set_target(top);
+                        stays.set_target(top);
+                    }
+                    _ => {}
+                }
+                let (heard, kept) = (leaves.process_stereo(x(n)), stays.process_stereo(x(n)));
+                if leaves.is_out_of_path() {
+                    assert_eq!(heard, x(n), "at {sr}, frame {n}");
+                    came_back |= !was_out;
+                } else {
+                    assert_eq!(
+                        heard.map(f64::to_bits),
+                        kept.map(f64::to_bits),
+                        "at {sr}, {n}"
+                    );
+                }
+                was_out = leaves.is_out_of_path();
+            }
+            assert!(came_back, "it went back out of the path at {sr}");
         }
     }
 

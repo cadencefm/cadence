@@ -1,10 +1,18 @@
 //! White/Pink noise generator voice node with independent TPT 1-pole HPF and LPF band shaping.
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
-use cadence_dsp::biquad::{TptOnePoleHpf, TptOnePoleLpf, HIGH_PASS_OFF_HZ};
-use cadence_dsp::noise::{mix_seed, NoiseGen, NOISE_LPF_BYPASS_HZ};
+use cadence_dsp::biquad::{TptOnePoleHpf, TptOnePoleLpf};
+use cadence_dsp::bounds::{at_end_stop, End, NOISE_HIGHPASS_HZ};
+use cadence_dsp::noise::{mix_seed, NoiseGen};
 use cadence_dsp::smooth::{smooth_step, LogSmoother};
-use cadence_sound::instrument::NoiseModule;
+use cadence_sound::instrument::{ModuleParam, NoiseModule};
+use std::ops::RangeInclusive;
+
+/// The range the low-pass's setting is asked for within, as the module's table gives it.
+fn lowpass_range() -> RangeInclusive<f32> {
+    let span = ModuleParam::LowpassHz.spec().span();
+    span.low..=span.high
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct NoiseNode {
@@ -101,20 +109,23 @@ impl VoiceModule for NoiseNode {
         }
     }
 
+    /// Each filter goes on hearing the noise while its setting stands at the end of its
+    /// range that takes it out of the path, so it comes back in as though it had never
+    /// left.
     #[inline]
     fn process(&mut self, _inputs: &NodeInputs, _ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
         let noise = self.current;
         let colored = self.gen.next_sample(noise.color);
-        let hp = if f64::from(noise.highpass_hz) > HIGH_PASS_OFF_HZ {
-            self.hpf.process_mono(colored)
-        } else {
-            colored
-        };
-        let lp = if f64::from(noise.lowpass_hz) < NOISE_LPF_BYPASS_HZ {
-            self.lpf.process_mono(hp)
-        } else {
-            hp
-        };
+        let high_passed = self.hpf.process_mono(colored);
+        let hp_out = at_end_stop(
+            &NOISE_HIGHPASS_HZ,
+            End::Bottom,
+            f64::from(noise.highpass_hz),
+        );
+        let hp = if hp_out { colored } else { high_passed };
+        let low_passed = self.lpf.process_mono(hp);
+        let lp_out = at_end_stop(&lowpass_range(), End::Top, f64::from(noise.lowpass_hz));
+        let lp = if lp_out { hp } else { low_passed };
         let v = lp * f64::from(noise.level);
         [v, v]
     }
@@ -122,12 +133,134 @@ impl VoiceModule for NoiseNode {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
+    use super::NoiseNode;
     use crate::modular_voice::fixture::{
-        body_and_noise_zone, build_zone, cable, module, of, sounding, spec, start,
+        body_and_noise_zone, build_zone, cable, m, module, of, sounding, spec, start,
     };
-    use cadence_dsp::noise::NoiseColor;
+    use cadence_dsp::noise::{mix_seed, NoiseColor, NoiseGen};
+    use cadence_dsp::smooth::one_pole_coeff_ms;
+    use cadence_dsp::tempo::Bpm;
     use cadence_playback::samples::SampleBank;
     use cadence_sound::instrument::{InPort, ModuleKind, NoiseModule, OutModule};
+
+    const SR: f64 = 48_000.0;
+
+    /// A note on module 1 with `seed`, struck from rest or taking over a sounding voice,
+    /// carried on or not.
+    fn note(seed: u32, taking_over: bool, carrying_on: bool) -> TriggerCtx {
+        TriggerCtx {
+            sample_rate: SR,
+            bpm: Bpm::DEFAULT,
+            module: m(1),
+            base_seed: seed,
+            clock: 0.0,
+            vel: 1.0,
+            target_note_pitch: 60.0,
+            target_rack_tune: 0.0,
+            phase_reset: true,
+            taking_over,
+            carrying_on,
+            has_fm_in: false,
+            has_trig_in: false,
+            has_cv: false,
+            acid_vel_amount: None,
+        }
+    }
+
+    /// Strikes `node` with `ctx`, set to `settings` first.
+    fn strike(node: &mut NoiseNode, settings: NoiseModule, ctx: &TriggerCtx) {
+        *node.target() = settings;
+        let mut shared = TriggerState {
+            resonator_banks: &mut [],
+            next_res_bank: 0,
+        };
+        node.on_trigger(ctx, &mut shared);
+    }
+
+    /// The next `frames` of `node`, its settings gliding as a voice glides them.
+    fn run(node: &mut NoiseNode, frames: usize) -> Vec<f64> {
+        let glide = one_pole_coeff_ms(cadence_dsp::smooth::GLIDE_MS, SR);
+        let bank = SampleBank::default();
+        (0..frames)
+            .map(|_| {
+                node.smooth_step(glide);
+                node.control_tick(SR);
+                let mut ctx = ProcessCtx {
+                    sample_rate: SR,
+                    bpm: Bpm::DEFAULT,
+                    note_pitch: 60.0,
+                    rack_tune: 0.0,
+                    velocity: 1.0,
+                    zone_pan: 0.0,
+                    control_tick: true,
+                    use_fallback_gate: false,
+                    fallback_env: 1.0,
+                    bank: &bank,
+                    preview: None,
+                    resonator_banks: &mut [],
+                };
+                node.process(&NodeInputs::default(), &mut ctx)[0]
+            })
+            .collect()
+    }
+
+    fn settings(highpass_hz: f32, lowpass_hz: f32) -> NoiseModule {
+        NoiseModule {
+            color: NoiseColor::Pink,
+            highpass_hz,
+            lowpass_hz,
+            level: 0.5,
+        }
+    }
+
+    #[test]
+    fn a_noise_filter_is_out_of_the_path_only_at_the_end_of_its_range() {
+        // At both ends, what is heard is the generator the note's seed gives.
+        let mut gen = NoiseGen::new(mix_seed(9, 1), SR);
+        let raw: Vec<f64> = (0..4_800)
+            .map(|_| gen.next_sample(NoiseColor::Pink) * 0.5)
+            .collect();
+        let mut node = NoiseNode::new(settings(20.0, 20_000.0), SR);
+        strike(&mut node, settings(20.0, 20_000.0), &note(9, false, false));
+        assert!(run(&mut node, 4_800) == raw);
+        // A hair inside either end, the filter is heard.
+        for (hp, lp) in [(20.001, 20_000.0), (20.0, 19_999.0)] {
+            let mut node = NoiseNode::new(settings(hp, lp), SR);
+            strike(&mut node, settings(hp, lp), &note(9, false, false));
+            let heard = run(&mut node, 4_800);
+            let apart = heard.iter().zip(&raw).map(|(a, b)| (a - b).abs());
+            assert!(apart.fold(0.0, f64::max) > 1e-4, "{hp} {lp}");
+        }
+    }
+
+    #[test]
+    fn a_noise_filter_comes_into_the_path_as_though_it_had_never_left() {
+        // A low-pass out of the path at the top and one a hair under it, and a high-pass
+        // out of it at the bottom and one a hair over it, each pair swept to 1 kHz by a
+        // note that carries on: once in, the two of a pair are as one.
+        let swept = |from: NoiseModule, to: NoiseModule| {
+            let mut node = NoiseNode::new(from, SR);
+            strike(&mut node, from, &note(9, false, false));
+            run(&mut node, 4_800);
+            strike(&mut node, to, &note(9, true, true));
+            run(&mut node, 480)
+        };
+        let out = settings(20.0, 20_000.0);
+        let pairs = [
+            (settings(20.0, 19_999.999), settings(20.0, 1_000.0)),
+            (settings(20.001, 20_000.0), settings(1_000.0, 20_000.0)),
+        ];
+        for (kept, to) in pairs {
+            let (left, stayed) = (swept(out, to), swept(kept, to));
+            for (n, (a, b)) in left.iter().zip(&stayed).enumerate() {
+                assert!(
+                    (a - b).abs() < 1e-6,
+                    "to {to:?}, frame {n}: {a} against {b}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn noise_patched_past_a_lowpass_keeps_its_highs() {

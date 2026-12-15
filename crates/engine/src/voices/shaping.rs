@@ -2,7 +2,7 @@
 //! with the zone's, its place in the stereo field, and its low-pass filter.
 
 use super::given::Given;
-use cadence_dsp::filter::{FilterMode, FilterStage, Tuning};
+use cadence_dsp::filter::{Asked, EndStops, FilterMode, FilterStage, Tuning};
 use cadence_dsp::finite::flush_denormal;
 use cadence_dsp::gain::{pan_stereo_balance, stereo_mid};
 use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
@@ -20,6 +20,17 @@ fn cutoff_span() -> (f64, f64) {
 
 /// The instrument's filter: a low-pass, neither driven nor mixed with what comes in.
 const MODE: FilterMode = FilterMode::LowPass;
+
+/// The instrument's filter, out of the path where its cutoff stands at the top of its
+/// range with no resonance.
+fn filter_at(sample_rate: f64, cutoff_hz: f64, resonance: f32) -> FilterStage {
+    let range = |param: RackParam| {
+        let span = param.spec().span();
+        span.low..=span.high
+    };
+    let ends = EndStops::of(range(RackParam::Cutoff), range(RackParam::Resonance));
+    FilterStage::new(sample_rate, MODE, cutoff_hz, resonance).with_end_stops(ends)
+}
 
 /// What became of the frames a voice rendered.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,7 +73,7 @@ impl Shaping {
             cutoff: LogSmoother::new_clamped(highest, lowest, highest),
             cutoff_coeff: one_pole_coeff_ms(GLIDE_MS, sr),
             resonance: Smoother::new(0.0, GLIDE_MS, sr),
-            filter: FilterStage::new(sr, MODE, highest, 0.0),
+            filter: filter_at(sr, highest, 0.0),
             stride: 0,
             stride_mask: control_stride_mask(sr, FILTER_CONTROL_RATE_HZ),
         }
@@ -86,10 +97,16 @@ impl Shaping {
         }
     }
 
-    /// Tunes the filter to where its cutoff and its resonance have come.
+    /// Tunes the filter to where its cutoff and its resonance have come. Nothing moves
+    /// them but their settings.
     #[inline]
     fn tune(&mut self, cutoff: f64, resonance: f32) {
-        self.filter.tune(cutoff, |_| Tuning {
+        let asked = Asked {
+            cutoff_hz: cutoff,
+            resonance,
+            moved: false,
+        };
+        self.filter.tune(asked, |_| Tuning {
             octaves: 0.0,
             resonance,
         });
@@ -109,7 +126,7 @@ impl Shaping {
         self.balance = (pan.to_bits(), Self::balance(pan));
         self.cutoff = LogSmoother::new_clamped(cutoff, lowest, highest);
         self.resonance = Smoother::new(f64::from(resonance), GLIDE_MS, sr);
-        self.filter = FilterStage::new(sr, MODE, self.cutoff.current(), resonance);
+        self.filter = filter_at(sr, self.cutoff.current(), resonance);
         self.stride = 0;
     }
 
@@ -176,19 +193,6 @@ impl Shaping {
             self.tune(cutoff, resonance);
             let [left, right] = self.gains_at(pan);
             let scale = [left * level, right * level];
-
-            if self.filter.is_open() {
-                // A voice that rendered nothing still gives out one silent frame.
-                let heard = if ran == 0 { 1 } else { ran }.min(frames);
-                for (i, raw) in raw.iter().enumerate().take(heard) {
-                    give(i, shaped([f64::from(raw[0]), f64::from(raw[1])], scale));
-                }
-                return Shaped {
-                    frames: heard,
-                    last,
-                    over: finished,
-                };
-            }
 
             let mut heard = 0usize;
             let mut over = false;
@@ -298,29 +302,41 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_open_filter_is_not_run_at_any_rate_and_a_closed_one_is() {
+    fn a_filter_at_the_top_of_its_range_with_no_resonance_is_out_of_the_path_at_any_rate() {
         for (rate, pitch) in [
             (24_000.0, 8_500.0),
             (44_100.0, 16_000.0),
             (96_000.0, 16_000.0),
         ] {
-            let sine: Vec<[f32; 2]> = (0..4_096)
+            let sine: Vec<[f32; 2]> = (0..16_384)
                 .map(|n| [(TAU * pitch * f64::from(n) / rate).sin() as f32 * 0.5; 2])
                 .collect();
-            let through = |set: &[(RackParam, f32)]| {
+            // Struck with `from`, then sent to `to` 1024 frames in.
+            let through = |from: &[(RackParam, f32)], to: &[(RackParam, f32)]| {
                 let mut shaping = Shaping::new(rate);
-                shaping.snap(&given(set));
+                shaping.snap(&given(from));
                 let mut out = Vec::new();
-                for block in sine.chunks(64) {
+                for (n, block) in sine.chunks(64).enumerate() {
+                    if n == 16 {
+                        shaping.aim(&given(to));
+                    }
                     out.extend(shaped(&mut shaping, block, false).0);
                 }
                 out
             };
+            let top = [(RackParam::Cutoff, 20_000.0)];
             // Open as far as it goes, a filter would still colour a pitch this near the
             // top of a slow rate: what comes out is what went in.
-            assert_eq!(through(&[(RackParam::Cutoff, 20_000.0)]), sine, "at {rate}");
-            let closed = through(&[(RackParam::Cutoff, 2_000.0)]);
-            assert!(loudest(&closed[2_048..]) < 0.5 * 0.2, "at {rate}");
+            assert_eq!(through(&top, &top), sine, "at {rate}");
+            // Glided back to the top, it is out of the path again once it is there.
+            let closed = [(RackParam::Cutoff, 2_000.0)];
+            let opened = through(&closed, &top);
+            assert!(loudest(&opened[..1_024]) < 0.5 * 0.2, "at {rate}");
+            assert_eq!(opened[14_336..], sine[14_336..], "at {rate}");
+            // The least resonance keeps it in the path, at the top all the same.
+            let resonant = [(RackParam::Cutoff, 20_000.0), (RackParam::Resonance, 0.01)];
+            let kept = through(&resonant, &resonant);
+            assert!(kept[2_048..] != sine[2_048..], "at {rate}");
         }
     }
 

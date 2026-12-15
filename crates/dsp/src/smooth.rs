@@ -227,12 +227,15 @@ impl Smoother {
 /// Ideal for perceptual frequency and time parameters (Hz, ms) where exponential
 /// glides move linearly in pitch/octaves. Clamps inputs to `[min_val, max_val]`
 /// (with `min_val > 0.0`) before taking `ln()`, preventing `-Inf`/`NaN` states,
-/// and caches the linear value so settled reads cost zero `exp()` calls.
+/// and caches the linear value so settled reads cost zero `exp()` calls. Once it has
+/// arrived it is exactly the value it was set to.
 #[derive(Clone, Copy, Debug)]
 pub struct LogSmoother {
     current_log: f64,
     target_log: f64,
     current_val: f64,
+    /// The value it was set to, held to its range.
+    target_val: f64,
     min_val: f64,
     max_val: f64,
 }
@@ -259,6 +262,7 @@ impl LogSmoother {
             current_log: 0.0,
             target_log: 0.0,
             current_val: min_v,
+            target_val: min_v,
             min_val: min_v,
             max_val: max_v,
         };
@@ -280,7 +284,8 @@ impl LogSmoother {
     /// Set a new target value (linear domain) to approach exponentially in log space.
     #[inline]
     pub fn set_target(&mut self, value: f64) {
-        self.target_log = self.clamp_val(value).ln();
+        self.target_val = self.clamp_val(value);
+        self.target_log = self.target_val.ln();
     }
 
     /// Snap both current and target values immediately (click-free init/reset).
@@ -291,6 +296,7 @@ impl LogSmoother {
         self.current_log = lg;
         self.target_log = lg;
         self.current_val = clamped;
+        self.target_val = clamped;
     }
 
     /// Snap current state directly to the already-configured target without recomputing `ln()`.
@@ -298,7 +304,7 @@ impl LogSmoother {
     pub fn snap_to_target(&mut self) {
         if self.current_log != self.target_log {
             self.current_log = self.target_log;
-            self.current_val = self.current_log.exp();
+            self.current_val = self.target_val;
         }
     }
 
@@ -326,8 +332,18 @@ impl LogSmoother {
                 next
             };
         }
-        self.current_val = self.current_log.exp();
+        self.current_val = self.at_log();
         self.current_val
+    }
+
+    /// The linear value where it is: exactly the value it was set to once there.
+    #[inline]
+    fn at_log(&self) -> f64 {
+        if self.current_log == self.target_log {
+            self.target_val
+        } else {
+            self.current_log.exp()
+        }
     }
 
     /// Current linear-domain smoothed value without advancing state.
@@ -339,7 +355,7 @@ impl LogSmoother {
     /// Configured target value in the linear domain.
     #[inline]
     pub fn target(&self) -> f64 {
-        self.target_log.exp()
+        self.target_val
     }
 
     /// Whether the smoother has converged to its target.
@@ -378,7 +394,7 @@ impl LogSmoother {
             }
             self.current_log = next;
         }
-        self.current_val = self.current_log.exp();
+        self.current_val = self.at_log();
     }
 }
 
@@ -612,6 +628,30 @@ mod tests {
                 d_hi, 18_000.0,
                 "smooth_step stalled toward 18000 at sr={sr}"
             );
+        }
+    }
+
+    #[test]
+    fn a_log_smoother_glided_to_a_value_arrives_at_exactly_that_value() {
+        for value in [20_000.0, 18_000.0, 19.999, 0.37, 1e6, 440.0] {
+            let mut stepped = LogSmoother::new(1.0, 1e-3);
+            stepped.set_target(value);
+            let mut silent = stepped;
+            // A glide of a hundredth a frame is there well within ten thousand frames.
+            let mut frames = 0;
+            while !stepped.is_settled() || stepped.current() != stepped.target() {
+                stepped.step(0.01);
+                frames += 1;
+                assert!(frames < 10_000, "{value}: {}", stepped.current());
+            }
+            assert_eq!(stepped.current().to_bits(), f64::to_bits(value), "{value}");
+            assert_eq!(stepped.target().to_bits(), f64::to_bits(value), "{value}");
+            silent.advance_silent(0.01, 1_000_000);
+            assert_eq!(silent.current().to_bits(), f64::to_bits(value), "{value}");
+            let mut snapped = LogSmoother::new(1.0, 1e-3);
+            snapped.set_target(value);
+            snapped.snap_to_target();
+            assert_eq!(snapped.current().to_bits(), f64::to_bits(value), "{value}");
         }
     }
 

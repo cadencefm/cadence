@@ -1,12 +1,14 @@
 //! A voice's filter module: the filter stage, tuned to where the voice moves its cutoff.
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
-use cadence_dsp::filter::{filter_velocity_mod, FilterMode, FilterStage, Tuning, LOWEST_CUTOFF_HZ};
+use cadence_dsp::filter::{
+    filter_velocity_mod, Asked, EndStops, FilterMode, FilterStage, Tuning, LOWEST_CUTOFF_HZ,
+};
 use cadence_dsp::pitch::semitones_to_octaves;
 use cadence_dsp::rate::control_stride_mask;
 use cadence_dsp::resonator::ModalResonator;
 use cadence_dsp::smooth::{smooth_step, LogSmoother};
-use cadence_sound::instrument::FilterModule;
+use cadence_sound::instrument::{FilterModule, ModuleParam};
 
 /// How often the filter follows a cutoff that a cable is moving, in hertz. It is tuned
 /// at the voice's control rate as well, whether the cable moves or not, and at once
@@ -54,6 +56,17 @@ pub(in crate::modular_voice) struct FilterNode {
     has_cv: bool,
 }
 
+/// A filter module's stage, out of the path where its settings stand at the ends of
+/// their ranges and nothing moves them.
+fn stage_at(sample_rate: f64, set: &FilterModule, cutoff_hz: f64) -> FilterStage {
+    let range = |param: ModuleParam| {
+        let span = param.spec().span();
+        span.low..=span.high
+    };
+    let ends = EndStops::of(range(ModuleParam::Cutoff), range(ModuleParam::Resonance));
+    FilterStage::new(sample_rate, set.mode, cutoff_hz, set.resonance).with_end_stops(ends)
+}
+
 impl FilterNode {
     #[inline]
     pub(super) fn new(params: FilterModule, sample_rate: f64) -> Self {
@@ -62,7 +75,7 @@ impl FilterNode {
             target: params,
             reached: Amounts::of(&params),
             cutoff: LogSmoother::new(cutoff_hz, LOWEST_CUTOFF_HZ),
-            stage: FilterStage::new(sample_rate, params.mode, cutoff_hz, params.resonance),
+            stage: stage_at(sample_rate, &params, cutoff_hz),
             last_cv_octaves: 0.0,
             cv_sub_counter: 0,
             cv_subrate_mask: control_stride_mask(sample_rate, FILTER_CV_RATE_HZ),
@@ -106,7 +119,7 @@ impl VoiceModule for FilterNode {
         if !ctx.taking_over {
             // A voice that starts from nothing holds no sound, and is where it is set.
             let cutoff_hz = self.cutoff.current();
-            self.stage = FilterStage::new(ctx.sample_rate, set.mode, cutoff_hz, set.resonance);
+            self.stage = stage_at(ctx.sample_rate, &set, cutoff_hz);
             return;
         }
         // One that takes over a sounding voice keeps the sound, and crosses over to
@@ -146,7 +159,14 @@ impl VoiceModule for FilterNode {
             self.last_cv_octaves = cv_octaves;
             let key_oct = semitones_to_octaves(ctx.note_pitch - 60.0) * f64::from(at.key_tracking);
             let (velocity, env_level) = (ctx.velocity, inputs.filter_env_level);
-            self.stage.tune(self.cutoff.current(), |mode| {
+            // A cable, key tracking or velocity in force moves the filter, wherever it
+            // has taken it.
+            let asked = Asked {
+                cutoff_hz: self.cutoff.current(),
+                resonance: at.resonance,
+                moved: self.has_cv || at.key_tracking != 0.0 || at.vel_amount != 0.0,
+            };
+            self.stage.tune(asked, |mode| {
                 let by_velocity =
                     filter_velocity_mod(mode, velocity, env_level, at.vel_amount, at.resonance);
                 Tuning {
@@ -633,6 +653,86 @@ mod tests {
             (from_bottom / from_top - 1.0).abs() < 1e-3,
             "{from_bottom} from the bottom where {from_top} is from the top"
         );
+    }
+
+    #[test]
+    fn a_filter_module_is_out_of_the_path_only_where_its_settings_stand_at_their_ends() {
+        // A tone near the top of what the rate carries, which a low-pass at 20 kHz still
+        // colours, against the same filter mixed to none of it.
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        let through = |filter: FilterModule, more: Vec<Module>, cables: Vec<Cable>| {
+            let zone = tone_through(19_000.0, 0.5, filter, more, cables);
+            let mut voice = sounding(sr, &spec(&zone, 120.0), start(60, None));
+            heard(&mut voice, &bank, 2_400)
+        };
+        let at = |mode, cutoff_hz| FilterModule {
+            mode,
+            cutoff_hz,
+            resonance: 0.0,
+            ..FilterModule::default()
+        };
+        let dry = through(
+            FilterModule {
+                mix: 0.0,
+                ..at(FilterMode::LowPass, 1_000.0)
+            },
+            vec![],
+            vec![],
+        );
+        let out = [
+            at(FilterMode::LowPass, 20_000.0),
+            at(FilterMode::AcidLowPass, 20_000.0),
+            at(FilterMode::LowPass6, 20_000.0),
+            at(FilterMode::HighPass, 20.0),
+            // The one-pole has no resonance to ask for.
+            FilterModule {
+                resonance: 0.5,
+                ..at(FilterMode::LowPass6, 20_000.0)
+            },
+        ];
+        for filter in out {
+            assert!(through(filter, vec![], vec![]) == dry, "{filter:?}");
+        }
+        // Anything in force that moves it keeps it in the path, even where it has moved
+        // it nowhere: key tracking on the note it is tuned from, velocity, a cable.
+        let top = at(FilterMode::LowPass, 20_000.0);
+        let kept = [
+            (
+                FilterModule {
+                    resonance: 0.01,
+                    ..top
+                },
+                vec![],
+                vec![],
+            ),
+            (
+                FilterModule {
+                    key_tracking: 0.5,
+                    ..top
+                },
+                vec![],
+                vec![],
+            ),
+            (
+                FilterModule {
+                    vel_amount: 1.0,
+                    ..top
+                },
+                vec![],
+                vec![],
+            ),
+            (top, vec![held(4)], vec![cable(3, 4, 2, InPort::Cv, 1.0)]),
+            (at(FilterMode::LowPass, 19_999.0), vec![], vec![]),
+            (at(FilterMode::HighPass, 20.001), vec![], vec![]),
+            (at(FilterMode::BandPass, 20_000.0), vec![], vec![]),
+        ];
+        for (filter, more, cables) in kept {
+            let heard = through(filter, more, cables);
+            let apart = heard.iter().zip(&dry).map(|(a, b)| (a - b).abs());
+            let apart = apart.fold(0.0, f64::max);
+            assert!(apart > 1e-4, "{filter:?}: {apart} from what came in");
+        }
     }
 
     /// The filter a cable moves in these tests: a low-pass at 1 kHz.

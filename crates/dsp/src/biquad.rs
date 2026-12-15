@@ -6,7 +6,7 @@
 //! share the exact same formulas as the real-time DSP processors so UI plots
 //! never drift from heard audio.
 
-use crate::bounds;
+use crate::bounds::{self, at_end_stop, End};
 use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR};
 use crate::finite::{
     flush_denormal, sanitize_at_least, sanitize_clamp, sanitize_frame, sanitize_sample,
@@ -49,12 +49,6 @@ impl Default for EqPatch {
 /// Maximum boost/cut magnitude (dB) accepted by RBJ shelf and peaking helpers so
 /// `10^(gain_db / 40)` stays strictly bounded and finite.
 pub const RBJ_MAX_GAIN_DB: f64 = 48.0;
-
-/// Where a high-pass is off, in hertz: one set to this or lower is out of the path. It
-/// is half a hertz above the bottom of a high-pass's range ([`bounds::HPF_HZ`]): one
-/// set within half a hertz of there is set to the bottom of it, where it asks for no
-/// filter, as a high cut at the top of its range does.
-pub const HIGH_PASS_OFF_HZ: f64 = *bounds::HPF_HZ.start() as f64 + 0.5;
 
 /// Fixed low-shelf corner frequency (Hz) for Cadence's 4-band studio [`struct@Eq`].
 pub const EQ_LOW_SHELF_HZ: f64 = 120.0;
@@ -669,7 +663,9 @@ fn sanitize_eq_patch(patch: &EqPatch) -> EqPatch {
 pub(crate) fn eq_stage_coeffs(patch: &EqPatch, sample_rate: f64) -> [BiquadCoeffs; 4] {
     let sr = sanitize_sample_rate(sample_rate);
     let p = sanitize_eq_patch(patch);
-    let hpf = if f64::from(p.hpf_hz) <= HIGH_PASS_OFF_HZ {
+    // A high-pass set to the bottom of its range asks for no filter, and is out of the
+    // path.
+    let hpf = if at_end_stop(&bounds::HPF_HZ, End::Bottom, f64::from(p.hpf_hz)) {
         BiquadCoeffs::bypass()
     } else {
         BiquadCoeffs::highpass(sr, f64::from(p.hpf_hz), FRAC_1_SQRT_2)
@@ -929,18 +925,13 @@ mod tests {
             };
             eq_stage_coeffs(&patch, 48_000.0)[0]
         };
-        // Off from the bottom of its range to half a hertz above it.
+        // Off at the bottom of its range, and below it, which is held to the bottom.
         let bottom = *bounds::HPF_HZ.start();
-        for hpf_hz in [
-            bottom,
-            bottom + 0.5,
-            HIGH_PASS_OFF_HZ as f32,
-            f32::NEG_INFINITY,
-        ] {
+        for hpf_hz in [bottom, bottom - 1.0, f32::NEG_INFINITY] {
             assert_eq!(at(hpf_hz), BiquadCoeffs::bypass(), "{hpf_hz}");
         }
-        // Just above it there is a high-pass, which takes off what is below it.
-        let on = at(bottom + 0.51);
+        // The least step above it there is a high-pass, which takes off what is below it.
+        let on = at(bottom.next_up());
         assert_ne!(on, BiquadCoeffs::bypass());
         assert!(on.magnitude(5.0, 48_000.0) < 0.1);
         assert!((on.magnitude(1_000.0, 48_000.0) - 1.0).abs() < 1e-3);
