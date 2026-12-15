@@ -10,7 +10,9 @@
 use crate::biquad::TptOnePoleLpf;
 use crate::bounds;
 use crate::delay::MonoDelayLine;
-use crate::fade::{crossed, BypassFader, BypassStep, Crossing, Crossover, TAIL_SILENCE_FLOOR};
+use crate::fade::{
+    crossed, BypassFader, BypassStep, Crossing, Crossover, DRAIN_MARGIN_FRAMES, TAIL_SILENCE_FLOOR,
+};
 use crate::finite::{sanitize_clamp, sanitize_frame};
 use crate::float::Float;
 use crate::gain::mix_stereo;
@@ -46,6 +48,20 @@ impl Default for ReverbPatch {
 }
 
 const LINES: usize = 8;
+/// How long a line of the network is built to be, in seconds: room for the longest
+/// line at the largest size (about 101 ms) and the prime length it is moved to.
+const LINE_CAP_SECONDS: f64 = 0.115;
+/// How long the predelay is built to be, in seconds: room for the longest predelay
+/// ([`bounds::PREDELAY_MS`]) and the frame a reading between two frames reaches.
+const PREDELAY_CAP_SECONDS: f64 = 0.125;
+/// How long a diffuser is built to be, in seconds: room for the longest (about 6 ms)
+/// at any rate and the prime length it is moved to.
+const DIFFUSER_CAP_SECONDS: f64 = 0.008;
+/// How often the damping's cutoff is worked out again as it glides, in hertz.
+const CONTROL_RATE_HZ: f64 = 3_000.0;
+/// The most a line feeds back into the network: under unity, so a tail always dies
+/// away. At the longest decay the shortest line feeds back about 0.99, under it.
+const MOST_FEEDBACK: f64 = 0.9995;
 const BASE_FDN_48K: [f64; LINES] = [
     1493.0, 1601.0, 1747.0, 1867.0, 1999.0, 2137.0, 2281.0, 2417.0,
 ];
@@ -183,6 +199,13 @@ pub struct Reverb {
     has_processed: bool,
 }
 
+/// How many times its length at 48 kHz's base a line is at `size`, from `0.0` to `1.0`:
+/// from 0.65 to twice as long.
+#[inline]
+fn line_scale(size: f64) -> f64 {
+    0.65 + 1.35 * size
+}
+
 /// The longest of a set of line lengths.
 #[inline]
 fn longest(lengths: [usize; LINES]) -> usize {
@@ -192,9 +215,9 @@ fn longest(lengths: [usize; LINES]) -> usize {
 impl Reverb {
     pub fn new(sample_rate: f64) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
-        let line_cap = (sr * 0.115).ceil() as usize;
-        let predelay_cap = (sr * 0.125).ceil() as usize;
-        let diff_cap = (sr * 0.008).ceil() as usize;
+        let line_cap = (sr * LINE_CAP_SECONDS).ceil() as usize;
+        let predelay_cap = (sr * PREDELAY_CAP_SECONDS).ceil() as usize;
+        let diff_cap = (sr * DIFFUSER_CAP_SECONDS).ceil() as usize;
         let diffuser_lengths = coprime_scaled_lengths(BASE_DIFFUSER_48K, 1.0, sr, diff_cap);
         let default = ReverbPatch::default();
         let (damp_lo, damp_hi) = bounds::DAMPING_HZ.into_inner();
@@ -211,7 +234,7 @@ impl Reverb {
         );
         let initial_lengths = coprime_scaled_lengths(
             BASE_FDN_48K,
-            0.65 + 1.35 * f64::from(default.size),
+            line_scale(f64::from(default.size)),
             sr,
             line_cap,
         );
@@ -237,7 +260,7 @@ impl Reverb {
             bypass: BypassFader::new(sr),
             target: default,
             ctrl_count: 0,
-            ctrl_mask: control_stride_mask(sr, 3_000.0),
+            ctrl_mask: control_stride_mask(sr, CONTROL_RATE_HZ),
             tail_silent_frames: 0,
             tail_quiet: true,
             has_processed: false,
@@ -363,9 +386,9 @@ impl Reverb {
         }
         self.target = sanitized;
 
-        let scale = 0.65 + 1.35 * size;
         let line_cap = self.lines[0].capacity();
-        let new_lengths = coprime_scaled_lengths(BASE_FDN_48K, scale, self.sample_rate, line_cap);
+        let new_lengths =
+            coprime_scaled_lengths(BASE_FDN_48K, line_scale(size), self.sample_rate, line_cap);
         self.lengths.set(new_lengths);
         // Lines that hold nothing sound the same at any length.
         if !self.has_processed || self.tail_quiet {
@@ -375,7 +398,7 @@ impl Reverb {
         let mut target_fb = [0.0_f64; LINES];
         for (i, &len) in new_lengths.iter().enumerate() {
             let delay_sec = len as f64 / self.sample_rate;
-            target_fb[i] = 10.0_f64.powf(-3.0 * delay_sec / decay).min(0.9995);
+            target_fb[i] = 10.0_f64.powf(-3.0 * delay_sec / decay).min(MOST_FEEDBACK);
         }
 
         let predelay_frames =
@@ -554,7 +577,8 @@ impl Reverb {
                 let drain_frames = (max_predelay.ceil() as usize)
                     .saturating_add(max_diff)
                     .saturating_add(max_fdn)
-                    .saturating_add(4) as u32;
+                    .saturating_add(DRAIN_MARGIN_FRAMES as usize)
+                    as u32;
                 if self.tail_silent_frames >= drain_frames {
                     // O(1) ring resets (zero memset on RT thread) guarantee zero stale tails.
                     for ring in self

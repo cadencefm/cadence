@@ -3,11 +3,13 @@
 //!
 //! Supports mono-seeded L→R→L ping-pong bounce, independent stereo dual-delay mode
 //! with smooth click-free feedback-matrix blending, crossfaded time changes without
-//! pitch chirp, `.max(20.0)` BPM guard, a [`HighCut`] on its repeats that is
-//! none unless it is set, and click-free bypass crossfade.
+//! pitch chirp, a time in steps of a tempo held by [`Bpm`], a [`HighCut`] on its
+//! repeats that is none unless it is set, and click-free bypass crossfade.
 
 use crate::bounds;
-use crate::fade::{crossed, BypassFader, BypassStep, Crossing, Crossover, TAIL_SILENCE_FLOOR};
+use crate::fade::{
+    crossed, BypassFader, BypassStep, Crossing, Crossover, DRAIN_MARGIN_FRAMES, TAIL_SILENCE_FLOOR,
+};
 use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame};
 use crate::float::Float;
 use crate::gain::mix_stereo;
@@ -30,6 +32,11 @@ modes! {
 
 /// The longest delay time a line is built to hold.
 pub const MAX_DELAY_SECONDS: f64 = 12.0;
+
+/// The least a delay is built to hold, in seconds, however little it is asked for: more
+/// than the shortest time its settings ask for, half a step at the fastest tempo
+/// (25 ms).
+const MIN_DELAY_SECONDS: f64 = 0.1;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DelayPatch {
@@ -304,7 +311,12 @@ impl Delay {
     /// Construct a delay buffer with an explicit maximum duration in seconds.
     pub fn with_max_seconds(sample_rate: f64, max_seconds: f64) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
-        let secs = sanitize_clamp(max_seconds, 0.1, MAX_DELAY_SECONDS, MAX_DELAY_SECONDS);
+        let secs = sanitize_clamp(
+            max_seconds,
+            MIN_DELAY_SECONDS,
+            MAX_DELAY_SECONDS,
+            MAX_DELAY_SECONDS,
+        );
         let cap = (sr * secs).ceil() as usize;
         Self {
             line: DelayLine::new(cap),
@@ -480,7 +492,7 @@ impl Delay {
             if tail_peak < floor && self.high_cut.quiet() {
                 self.tail_silent_frames = self.tail_silent_frames.saturating_add(1);
                 let active_delay = longest.max(self.time.target());
-                let drain_frames = (active_delay.ceil() as u32).saturating_add(4);
+                let drain_frames = (active_delay.ceil() as u32).saturating_add(DRAIN_MARGIN_FRAMES);
                 if self.tail_silent_frames >= drain_frames {
                     // O(1) validity reset (zero memset on RT thread) clears any longer stale history.
                     self.line.reset();

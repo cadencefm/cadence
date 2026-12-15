@@ -5,6 +5,9 @@ use crate::finite::sanitize_frame;
 /// Uniform zero-allocation stereo insert effect contract implemented by all
 /// native Cadence studio effects (`Eq`, `RhythmicFilter`, `Compressor`,
 /// `Limiter`, `Drive`, `Chorus`, `Delay`, `Reverb`).
+///
+/// What is not a number, or has no end, does not enter an effect: a sample of it is
+/// heard as silence, through the effect and past it while it is bypassed.
 pub trait StereoEffect {
     /// Process one stereo sample frame; when `bypassed` is true, pass dry audio
     /// with click-free crossfade and consistent delay/tail handling.
@@ -72,6 +75,11 @@ pub trait StereoEffect {
     /// True when internal delay/reverb/filter/envelope/lookahead state is completely
     /// drained and bypass crossfade is settled for `bypassed`, so feeding `[0.0, 0.0]`
     /// produces `[0.0, 0.0]` with no ringing tail or state drift.
+    ///
+    /// What a delay, a reverb or a chorus holds is taken to have drained once its
+    /// input and what it reads have stayed below [`crate::fade::TAIL_SILENCE_FLOOR`]
+    /// for as long as it reads back: it then clears its lines, and sleeping through
+    /// what follows leaves it as hearing it would.
     fn is_quiet(&self, bypassed: bool) -> bool;
 
     /// Advance parameter smoothers, control-rate coefficient caches, and free-running

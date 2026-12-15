@@ -19,6 +19,12 @@ pub const FAST_RELEASE_MS: f64 = 10.0;
 /// would leave it.
 pub const TAIL_SILENCE_FLOOR: f64 = 1e-7;
 
+/// How many frames past the longest a line is read back a delay, a reverb or a chorus
+/// waits, its input and what it reads both below [`TAIL_SILENCE_FLOOR`], before what the
+/// line holds is taken to have left it: the four frames a cubic reading between two
+/// frames spans.
+pub(crate) const DRAIN_MARGIN_FRAMES: u32 = 4;
+
 /// A share of something, from `0.0` to `1.0`, that glides to where it is set and is
 /// there once what is left of the way is silence.
 #[derive(Clone, Copy, Debug)]

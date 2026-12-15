@@ -45,11 +45,11 @@ impl Default for EqPatch {
 /// `10^(gain_db / 40)` stays strictly bounded and finite.
 pub const RBJ_MAX_GAIN_DB: f64 = 48.0;
 
-/// Where a high-pass is off, in hertz: one set to this or lower is out of the path. A
-/// high-pass's range starts at 20 Hz, and one set within half a hertz of there is set
-/// to the bottom of it, where it asks for no filter, as a high cut at the top of its
-/// range does.
-pub const HIGH_PASS_OFF_HZ: f64 = 20.5;
+/// Where a high-pass is off, in hertz: one set to this or lower is out of the path. It
+/// is half a hertz above the bottom of a high-pass's range ([`bounds::HPF_HZ`]): one
+/// set within half a hertz of there is set to the bottom of it, where it asks for no
+/// filter, as a high cut at the top of its range does.
+pub const HIGH_PASS_OFF_HZ: f64 = *bounds::HPF_HZ.start() as f64 + 0.5;
 
 /// Fixed low-shelf corner frequency (Hz) for Cadence's 4-band studio [`struct@Eq`].
 pub const EQ_LOW_SHELF_HZ: f64 = 120.0;

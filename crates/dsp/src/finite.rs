@@ -56,10 +56,11 @@ pub fn sanitize_at_least<F: Float>(x: F, lo: F) -> F {
     }
 }
 
-/// The value, or zero if it is not a number, has no end, or is too small to stay a
-/// normal one.
+/// The value, or zero if it is not a number, has no end, or is smaller in size than
+/// [`Float::DENORMAL_FLOOR`], where it is taken for zero before it can become subnormal.
 ///
-/// Recursive state that decays towards zero is passed through this so it stops there.
+/// A recursive kernel's state is passed through this, so state decaying towards zero is
+/// zero once it is below the floor, and never runs subnormal.
 #[inline]
 pub fn flush_denormal<F: Float>(x: F) -> F {
     if !x.is_finite() || x.abs() < F::DENORMAL_FLOOR {

@@ -99,7 +99,7 @@ pub fn trim_sample_buffers(
 }
 
 /// Trimmed, mono-compacted, fade-smoothed voice buffer summary returned by [`extract_trimmed_voice_buffers`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TrimmedVoiceBuffers {
     pub left: Vec<f32>,
     /// `None` when stereo L/R difference is below `mono_epsilon`.
@@ -140,7 +140,10 @@ pub fn extract_trimmed_voice_buffers(
         .iter()
         .rposition(|f| f[0].abs().max(f[1].abs()) > tail_threshold)
         .unwrap_or(onset);
-    let end = (last_audible + 1 + fade_frames).min(frames.len());
+    let end = last_audible
+        .saturating_add(1)
+        .saturating_add(fade_frames)
+        .min(frames.len());
 
     let slice = &frames[onset..end];
     let mut left: Vec<f32> = Vec::with_capacity(slice.len());
@@ -396,5 +399,16 @@ mod tests {
         assert_eq!(faded.left[100], 1e-6);
         assert!(faded.left[100..].windows(2).all(|w| w[1] <= w[0]));
         assert_eq!(faded.left.last(), Some(&0.0));
+
+        // A fade longer than all there is keeps all there is and fades it, however long.
+        let whole = render(1e6);
+        assert_eq!(whole.left.len(), 350);
+        for longer in [1e300, f64::MAX, f64::INFINITY] {
+            assert_eq!(render(longer), whole, "{longer}");
+        }
+        // A fade under nothing, or that is not a number, is none.
+        for none in [-5.0, f64::NEG_INFINITY, f64::NAN] {
+            assert_eq!(render(none), unfaded, "{none}");
+        }
     }
 }

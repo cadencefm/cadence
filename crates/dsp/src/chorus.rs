@@ -7,7 +7,7 @@
 
 use crate::bounds;
 use crate::delay::DelayLine;
-use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR};
+use crate::fade::{BypassFader, BypassStep, DRAIN_MARGIN_FRAMES, TAIL_SILENCE_FLOOR};
 use crate::finite::{sanitize_clamp, sanitize_frame, sanitize_sample, sanitize_unit};
 use crate::float::Float;
 use crate::gain::mix_stereo;
@@ -42,6 +42,10 @@ impl Default for ChorusPatch {
 
 const MAX_CHORUS_SECONDS: f64 = 0.064;
 
+/// The longest the chorus reads back, in seconds, with room: its second voice at the
+/// far end of its widest sweep is about 14.6 ms back.
+const DRAIN_SECONDS: f64 = 0.017;
+
 /// Evaluate primary stereo quadrature LFO channels `(L, R)` at normalized cycle `phase_cycles`
 /// and stereo spread `width ∈ [0.0, 1.0]` (0° mono -> 90° quadrature wide).
 ///
@@ -54,6 +58,9 @@ pub fn eval_quadrature(phase_cycles: f64, width: f64) -> [f64; 2] {
 }
 
 /// Dual-voice stereo quadrature LFO oscillator (`phase ∈ [0, 1)`).
+///
+/// Its rate is the chorus's, held to [`bounds::RATE_HZ`]: one past either end is that
+/// end, and one that is not a number is the slowest.
 #[derive(Clone, Copy, Debug)]
 pub struct QuadratureLfo {
     sample_rate: f64,
@@ -78,21 +85,27 @@ impl QuadratureLfo {
         self.phase
     }
 
+    /// How far through a cycle it moves in a frame at `rate_hz`.
+    #[inline]
+    fn cycles_per_frame(&self, rate_hz: f64) -> f64 {
+        let (slowest, fastest) = bounds::RATE_HZ.into_inner();
+        let (slowest, fastest) = (f64::from(slowest), f64::from(fastest));
+        sanitize_clamp(rate_hz, slowest, fastest, slowest) / self.sample_rate
+    }
+
     /// Advance by one sample and return `(voice1_lr, voice2_lr)` in `[-1.0, 1.0]`.
     #[inline]
     pub fn next(&mut self, rate_hz: f64, width: f64) -> ([f64; 2], [f64; 2]) {
         let v1 = eval_quadrature(self.phase, width);
         let v2 = [-v1[0], -v1[1]];
-        let inc = sanitize_clamp(rate_hz, 0.0, 40.0, 0.0) / self.sample_rate;
-        self.phase = phase_wrap(self.phase + inc);
+        self.phase = phase_wrap(self.phase + self.cycles_per_frame(rate_hz));
         (v1, v2)
     }
 
     /// Advance LFO phase by `frames` samples in O(1) while the chorus is sleeping on silence.
     #[inline]
     pub fn advance_frames(&mut self, frames: usize, rate_hz: f64) {
-        let inc = sanitize_clamp(rate_hz, 0.0, 40.0, 0.0) / self.sample_rate;
-        self.phase = phase_wrap(self.phase + inc * frames as f64);
+        self.phase = phase_wrap(self.phase + self.cycles_per_frame(rate_hz) * frames as f64);
     }
 }
 
@@ -120,7 +133,7 @@ impl Chorus {
     pub fn new(sample_rate: f64) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
         let cap = ((sr * MAX_CHORUS_SECONDS).ceil() as usize).max(256);
-        let drain_frames = ((sr * 0.017).ceil() as u32).saturating_add(4);
+        let drain_frames = ((sr * DRAIN_SECONDS).ceil() as u32).saturating_add(DRAIN_MARGIN_FRAMES);
         let default = ChorusPatch::default();
         let mut ch = Self {
             sample_rate: sr,
@@ -560,9 +573,14 @@ mod tests {
             slept.advance_frames(100, rate);
             (heard.next(0.0, 1.0), slept.next(0.0, 1.0))
         };
-        assert_eq!(after(f64::INFINITY), after(40.0));
-        assert_eq!(after(f64::NEG_INFINITY), after(0.0));
-        assert_eq!(after(f64::NAN), after(0.0));
-        assert_ne!(after(40.0).0, after(0.0).0);
+        // Past the chorus's fastest, 6 Hz, is its fastest, and under its slowest,
+        // 0.05 Hz, is its slowest.
+        assert_eq!(after(f64::INFINITY), after(6.0));
+        assert_eq!(after(40.0), after(6.0));
+        assert_ne!(after(5.9), after(6.0));
+        assert_eq!(after(f64::NEG_INFINITY), after(0.05));
+        assert_eq!(after(0.0), after(0.05));
+        assert_eq!(after(f64::NAN), after(0.05));
+        assert_ne!(after(0.06), after(0.05));
     }
 }
