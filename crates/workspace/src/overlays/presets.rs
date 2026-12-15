@@ -7,7 +7,7 @@ use crate::responder::{Responder, Ui};
 use cadence_id::RackId;
 use cadence_session::capability::{Audition, Author};
 use cadence_session::song::document::{Rejected, Trial};
-use cadence_view::input::{ENTER, ESCAPE};
+use cadence_view::input::Key;
 use cadence_view::layout::{column, label, Node, Space};
 
 crate::authority! {
@@ -67,16 +67,16 @@ impl Responder for PresetBrowser {
     ) -> Response {
         match *event {
             Event::Key(key) => match key.key {
-                'j' | 'k' => {
+                Key::Char('j' | 'k') => {
                     self.cursor = match key.key {
-                        'j' => self.cursor.saturating_add(1),
+                        Key::Char('j') => self.cursor.saturating_add(1),
                         _ => self.cursor.saturating_sub(1),
                     };
                     if let Err(why) = self.hear(session) {
                         ui.status.refuse(&why);
                     }
                 }
-                ENTER => {
+                Key::Enter => {
                     if let Some(trial) = self.trial.take() {
                         match session.keep(trial) {
                             Ok(_) => ui.status.say("Loaded preset"),
@@ -85,7 +85,7 @@ impl Responder for PresetBrowser {
                     }
                     self.done(session, ui);
                 }
-                ESCAPE => {
+                Key::Escape => {
                     if let Some(trial) = self.trial.take() {
                         session.cancel(trial);
                     }

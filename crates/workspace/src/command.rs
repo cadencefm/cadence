@@ -5,7 +5,7 @@
 //! named for what the user asks, not for the lens that answers, and it travels the
 //! chain like any other event: the responder that understands it consumes it.
 
-use cadence_view::input::{KeyPress, Modifiers};
+use cadence_view::input::{Key, KeyPress, Modifiers};
 
 /// What a command is called, and the key that asks for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,13 +15,13 @@ pub struct Spec {
     /// The one label shown wherever the command appears.
     pub label: &'static str,
     /// The key it is on until the user binds another.
-    pub key: Option<Key>,
+    pub key: Option<Chord>,
 }
 
 /// A key with the modifiers held as it is pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Key {
-    pub key: char,
+pub struct Chord {
+    pub key: Key,
     pub modifiers: Modifiers,
 }
 
@@ -31,26 +31,28 @@ const PLAIN: Modifiers = Modifiers {
     command: false,
 };
 
-const fn key(key: char) -> Option<Key> {
-    let modifiers = PLAIN;
-    Some(Key { key, modifiers })
+const fn key(key: char) -> Option<Chord> {
+    let (key, modifiers) = (Key::Char(key), PLAIN);
+    Some(Chord { key, modifiers })
 }
 
-const fn command(key: char) -> Option<Key> {
+const fn command(key: char) -> Option<Chord> {
     let modifiers = Modifiers {
         command: true,
         ..PLAIN
     };
-    Some(Key { key, modifiers })
+    let key = Key::Char(key);
+    Some(Chord { key, modifiers })
 }
 
-const fn command_shift(key: char) -> Option<Key> {
+const fn command_shift(key: char) -> Option<Chord> {
     let modifiers = Modifiers {
         command: true,
         shift: true,
         ..PLAIN
     };
-    Some(Key { key, modifiers })
+    let key = Key::Char(key);
+    Some(Chord { key, modifiers })
 }
 
 macro_rules! catalog {
@@ -94,7 +96,7 @@ impl Command {
 
     /// The command a key press asks for.
     pub fn on(press: &KeyPress) -> Option<Self> {
-        let pressed = Key {
+        let pressed = Chord {
             key: press.key,
             modifiers: press.modifiers,
         };
@@ -127,9 +129,9 @@ mod tests {
                 .iter()
                 .filter_map(|command| Some((*command, command.spec().key?)))
         };
-        let keys: HashSet<Key> = keyed().map(|(_, key)| key).collect();
+        let keys: HashSet<Chord> = keyed().map(|(_, key)| key).collect();
         assert_eq!(keys.len(), keyed().count());
-        for (command, Key { key, modifiers }) in keyed() {
+        for (command, Chord { key, modifiers }) in keyed() {
             let repeat = false;
             let press = KeyPress {
                 key,
@@ -139,7 +141,7 @@ mod tests {
             assert_eq!(Command::on(&press), Some(command));
         }
         let unbound = KeyPress {
-            key: 'z',
+            key: Key::Char('z'),
             modifiers: PLAIN,
             repeat: false,
         };

@@ -13,7 +13,7 @@ use cadence_model::project::Project;
 use cadence_session::capability::{Audition, Author, Conduct, Perform, Read};
 use cadence_session::song::document::{Change, Trial};
 use cadence_view::hit::{HitMap, ScoreHit, Target, TimeAxis};
-use cadence_view::input::{Phase, PointerEvent, ESCAPE};
+use cadence_view::input::{Key, Phase, PointerEvent};
 use cadence_view::layout::{
     blank, column, dock, docked, lane, layers, place, row, ruler, scroll, stripe, text, timeline,
     Align, Axis, Edge, Extent, Node, ScrollKey, Share, Space, TextSize,
@@ -193,7 +193,7 @@ impl ScoreLens {
                 }
                 Phase::Press => self.drag = Some(drag),
             },
-            Event::Key(key) if key.key == ESCAPE => {
+            Event::Key(key) if key.key == Key::Escape => {
                 session.cancel(drag.trial);
                 ui.release();
             }

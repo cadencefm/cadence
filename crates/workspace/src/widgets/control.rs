@@ -9,7 +9,7 @@ use crate::responder::{Responder, Ui};
 use cadence_model::address::Address;
 use cadence_session::capability::{Adjust, Hand, Read};
 use cadence_view::hit::Target;
-use cadence_view::input::{Phase, ESCAPE};
+use cadence_view::input::{Key, Phase};
 use cadence_view::layout::{control, Node};
 use cadence_view::leaf::ControlView;
 
@@ -93,7 +93,7 @@ impl Responder for Control {
                 }
                 Phase::Press => self.held = Some(held),
             },
-            (Some(held), Event::Key(key)) if key.key == ESCAPE => {
+            (Some(held), Event::Key(key)) if key.key == Key::Escape => {
                 session.withdraw(held.hand);
                 ui.release();
             }

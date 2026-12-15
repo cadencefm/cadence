@@ -57,12 +57,35 @@ pub struct Pinch {
     pub modifiers: Modifiers,
 }
 
-pub const ENTER: char = '\n';
-pub const ESCAPE: char = '\u{1b}';
+/// A key of the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Key {
+    /// A key that types a character, named by that character; the space bar is a
+    /// space. With nothing held but shift it is the character typed, and shift is not
+    /// also reported as held: `?` and never shift with `/`, `A` and never shift with
+    /// `a`. With command or alt held it is the character the key types alone, and
+    /// shift is reported.
+    Char(char),
+    Enter,
+    Escape,
+    Tab,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    /// A function key, by its number.
+    F(u8),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct KeyPress {
-    pub key: char,
+    pub key: Key,
     pub modifiers: Modifiers,
     /// Sent by the system while the key is held.
     pub repeat: bool,
