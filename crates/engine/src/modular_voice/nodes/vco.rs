@@ -103,7 +103,7 @@ impl VcoNode {
 
     #[inline]
     fn update_unison(&mut self) {
-        let count_u8 = self.current.unison_voices.min(MAX_UNISON as u8);
+        let count_u8 = self.current.unison_voices;
         let key = (
             count_u8,
             self.current.unison_detune_cents.to_bits(),
@@ -232,8 +232,7 @@ impl VoiceModule for VcoNode {
         let pw = self
             .pulse_width
             .hold(f64::from(vco.pulse_width) + inputs.pw_cv);
-        // The zone holds at least one copy; the oscillator holds no more than it has.
-        let unison_count = usize::from(vco.unison_voices).min(MAX_UNISON);
+        let unison_count = usize::from(vco.unison_voices);
         let level = f64::from(vco.level) * unison_gain_comp(unison_count);
 
         let step_params = VcoStepParams {

@@ -14,7 +14,9 @@ pub use struck::Struck;
 
 use cadence_dsp::env::HoldDecayEnv;
 use cadence_dsp::fade::{Weight, CHOKE_MS, FAST_RELEASE_MS};
-use cadence_dsp::finite::{flush_denormal, sanitize_level_frame, sanitize_sample};
+use cadence_dsp::finite::{
+    flush_denormal, sanitize_clamp, sanitize_level_frame, sanitize_sample, sanitize_unit,
+};
 use cadence_dsp::gain::{mix_stereo, stereo_mid};
 use cadence_dsp::osc::fm_depth_from_amount;
 use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
@@ -49,9 +51,9 @@ pub struct VoiceStart {
     /// [`ModularVoice::note_off`].
     pub gate_frames: Option<u32>,
     pub seed: u32,
-    /// Where free-running oscillators and LFOs are in their cycle, for a zone that
-    /// does not reset phase.
-    pub clock_seconds: f64,
+    /// How many frames the engine has rendered, from which free-running oscillators and
+    /// LFOs are where they are in their cycle, for a zone that does not reset phase.
+    pub clock: u64,
     /// The pitch the zone's last note reached, as a fractional key, for a note that
     /// glides in from it and takes over no sounding voice.
     pub glide_from_pitch: Option<f64>,
@@ -536,7 +538,9 @@ impl ModularVoice {
                 && self.voice_settings.pitch_tracking != PitchTracking::Fixed;
             let from = start.glide_from_pitch.filter(|p| p.is_finite() && glides);
             let notes = [MidiNote::LOWEST, MidiNote::HIGHEST].map(|note| f64::from(note.get()));
-            self.note_pitch = from.map_or(target_pitch, |from| from.clamp(notes[0], notes[1]));
+            self.note_pitch = from.map_or(target_pitch, |from| {
+                sanitize_clamp(from, notes[0], notes[1], target_pitch)
+            });
         }
 
         // What the zone makes its sound from decides how its voice ends.
@@ -578,12 +582,8 @@ impl ModularVoice {
         self.control_counter = 0;
         self.gate = Closing::OPEN;
 
-        let clock = if start.clock_seconds.is_finite() {
-            start.clock_seconds.max(0.0)
-        } else {
-            0.0
-        };
-        let base_seed = start.seed.max(1);
+        let clock = start.clock as f64 / self.sample_rate;
+        let base_seed = start.seed;
 
         if !carrying_on {
             self.velocity = self.target_velocity;
@@ -1165,7 +1165,7 @@ fn gather_node_inputs<const WATCHED: bool>(
                 inputs.cv_stereo[0] += raw_src[0] * amt;
                 inputs.cv_stereo[1] += raw_src[1] * amt;
                 if op.kind == ModuleKindTag::Filter && ops[from].kind == ModuleKindTag::Env {
-                    let env_lvl = stereo_mid(raw_src).clamp(0.0, 1.0);
+                    let env_lvl = sanitize_unit(stereo_mid(raw_src));
                     if env_lvl > inputs.filter_env_level {
                         inputs.filter_env_level = env_lvl;
                     }

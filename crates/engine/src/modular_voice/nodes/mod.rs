@@ -412,3 +412,31 @@ impl ModuleNode {
         dispatch_module_node!(self, |n| n.is_tail_quiet(resonator_banks))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pitch_is_moved_by_no_more_than_the_most_semitones_and_by_none_when_not_a_number() {
+        let moved = |mode: PitchTracking, pitch_cv: f64| {
+            tracked_pitch_arg(TrackedPitch {
+                mode,
+                fixed_hz: 440.0,
+                note_pitch: 60.0,
+                rack_tune: 0.5,
+                tune_semitones: 2.0,
+                fine_cents: 50.0,
+                pitch_cv,
+            })
+        };
+        // Tuned 0.5 + 2 + 0.5 = 3 semitones up, and a cable moves it on.
+        assert_eq!(moved(PitchTracking::Fixed, 4.0), (7.0, 440.0));
+        assert_eq!(moved(PitchTracking::Fixed, 20_000.0), (12_000.0, 440.0));
+        assert_eq!(moved(PitchTracking::Fixed, -20_000.0), (-12_000.0, 440.0));
+        assert_eq!(moved(PitchTracking::Fixed, f64::NAN), (0.0, 440.0));
+        assert_eq!(moved(PitchTracking::Chromatic, 4.0), (67.0, 0.0));
+        assert_eq!(moved(PitchTracking::Chromatic, 20_000.0), (12_060.0, 0.0));
+        assert_eq!(moved(PitchTracking::Chromatic, f64::NAN), (60.0, 0.0));
+    }
+}

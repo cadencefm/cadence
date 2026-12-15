@@ -84,7 +84,7 @@ impl Ducking {
                 lane: duck.source_lane(),
                 strip,
                 depth: duck.depth(),
-                recovery: (f64::from(duck.recovery_ms()) * 0.001 * sample_rate).max(1.0),
+                recovery: f64::from(duck.recovery_ms()) * 0.001 * sample_rate,
                 coming: Awaited::new(late),
                 since: f64::INFINITY,
                 level: Smoother::new(1.0, PRESS_MS, sample_rate),

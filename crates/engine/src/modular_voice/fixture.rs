@@ -141,7 +141,7 @@ pub(super) fn start(note: u8, gate_frames: Option<u32>) -> VoiceStart {
         velocity: Struck::new(0.9),
         gate_frames,
         seed: 0x1234_abcd,
-        clock_seconds: 1.25,
+        clock: 60_000,
         glide_from_pitch: None,
     }
 }

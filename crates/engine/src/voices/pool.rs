@@ -427,11 +427,6 @@ impl Pool {
         sanitize_clamp(frames, 1.0, f64::from(u32::MAX), 1.0) as u32
     }
 
-    /// Where whatever runs free of the notes is in its cycle, in seconds.
-    fn clock_seconds(&self, now: &Now<'_>) -> f64 {
-        now.frames as f64 / self.rate
-    }
-
     /// The voices that are sounding, each by its place in the pool.
     fn each_sounding(&self) -> impl Iterator<Item = usize> + '_ {
         let sounding = self.sounding[..self.sounding_count].iter();
@@ -718,7 +713,7 @@ impl Pool {
             velocity: note.velocity,
             gate_frames,
             seed: note.seed,
-            clock_seconds: self.clock_seconds(now),
+            clock: now.frames,
             glide_from_pitch: glides.then(|| self.mono.pitch(seat)).flatten(),
         };
         let taken_over = mono.then(|| self.mono_voice(seat, voices.legato)).flatten();
@@ -1014,7 +1009,7 @@ impl Pool {
             velocity: Struck::new(velocity),
             gate_frames: None,
             seed,
-            clock_seconds: self.clock_seconds(now),
+            clock: now.frames,
             glide_from_pitch: None,
         };
         self.preview(now, zone, Common::default(), start);
@@ -1049,7 +1044,7 @@ impl Pool {
                 velocity,
                 gate_frames: Some(gate_frames),
                 seed: mix_seed(seed, layer as u32),
-                clock_seconds: self.clock_seconds(now),
+                clock: now.frames,
                 glide_from_pitch: None,
             };
             self.preview(now, zone, instrument.common(), start);

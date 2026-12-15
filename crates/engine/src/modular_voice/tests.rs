@@ -3,7 +3,7 @@
 //! by, loops, and playing without the heap.
 
 use super::fixture::{
-    acid_zone, adjust, body_and_noise_zone, build_zone, c, cable, default_synth_zone,
+    acid_zone, adjust, apart, body_and_noise_zone, build_zone, c, cable, default_synth_zone,
     gliding_mono_note, held_voice_following_an_edited_zone, in_rack, lfo_swept_filter_zone, m,
     module, of, panned, runaway_zone, sample_key, sampler, sounding, spec, start, synthetic_sample,
     tuned,
@@ -2514,4 +2514,34 @@ fn a_resonator_follows_its_pitch_to_within_a_ten_thousandth_of_it() {
     let still = moved_to(1_000.0);
     assert!(moved_to(1_000.05) == still);
     assert!(moved_to(1_000.2) != still);
+}
+
+#[test]
+fn a_note_glides_in_from_no_further_than_the_ends_of_the_keys_and_not_at_all_from_what_is_not_a_number(
+) {
+    // A zone played one note at a time, gliding over 200 ms, struck on key 60 as if its
+    // last note had reached `from`: from past the top key, 127, it is heard as from 127;
+    // from past the bottom, 0, as from 0; and from what is not a number as from 60.
+    let mut zone = default_synth_zone();
+    zone.set_voice(
+        zone.playing()
+            .voice()
+            .with_voice_mode(VoiceMode::Mono)
+            .with_glide_ms(200.0)
+            .unwrap(),
+    );
+    let gliding_from = |from: f64| {
+        let begun = VoiceStart {
+            glide_from_pitch: Some(from),
+            ..start(60, None)
+        };
+        sounding(48_000.0, &spec(&zone, 120.0), begun)
+    };
+    let glide = apart(&mut gliding_from(127.0), &mut gliding_from(60.0));
+    assert!(glide > 0.1, "a glide from 127 is heard: {glide}");
+    for (from, heard_as) in [(200.0, 127.0), (-50.0, 0.0), (f64::NAN, 60.0)] {
+        let (mut moved, mut held) = (gliding_from(from), gliding_from(heard_as));
+        let apart = apart(&mut moved, &mut held);
+        assert!(apart < 1e-9, "from {from}: {apart}");
+    }
 }
