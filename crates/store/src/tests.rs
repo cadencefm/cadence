@@ -458,3 +458,34 @@ fn a_picture_is_kept_whole_and_bytes_that_are_not_a_png_are_not_kept() {
     assert_eq!(fs::read(&path).unwrap(), png);
     assert_eq!(names(directory.path()), ["shot.png"]);
 }
+
+#[test]
+fn a_picture_past_the_cap_or_at_a_folder_or_read_only_file_is_refused() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("shot.png");
+    let valid = [PNG_SIGNATURE.as_slice(), b"kept"].concat();
+    assert_eq!(Disk::default().save_png(&path, &valid), Ok(()));
+
+    let mut huge = vec![0u8; MAX_PNG_BYTES as usize + 1];
+    huge[..PNG_SIGNATURE.len()].copy_from_slice(&PNG_SIGNATURE);
+    assert_eq!(
+        Disk::default().save_png(&path, &huge),
+        Err(StoreError::TooLarge)
+    );
+    assert_eq!(fs::read(&path).unwrap(), valid);
+
+    assert_eq!(
+        Disk::default().save_png(directory.path(), &valid),
+        Err(StoreError::NotAFile)
+    );
+
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&path, permissions).unwrap();
+    assert_eq!(
+        Disk::default().save_png(&path, &valid),
+        Err(StoreError::ReadOnly)
+    );
+    assert_eq!(fs::read(&path).unwrap(), valid);
+    assert_eq!(names(directory.path()), ["shot.png"]);
+}
