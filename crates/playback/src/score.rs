@@ -267,7 +267,8 @@ impl Score {
             Span::Live { from, .. } => (from..from.saturating_add(steps)).contains(&transport),
             Span::Song { end } => end == EndRule::Loop || transport < steps,
         };
-        covered.then_some((transport % steps) as usize)
+        let slot = transport.checked_rem(steps).filter(|_| covered)?;
+        usize::try_from(slot).ok()
     }
 
     /// The events of a slot, in the order they sound.

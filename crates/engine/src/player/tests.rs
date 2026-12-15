@@ -731,6 +731,73 @@ fn a_note_moves_the_mixing_on_the_frame_its_sound_reaches_what_it_moves() {
     );
 }
 
+/// What is heard over four steps at `bpm` of the lead ringing on from a note at the
+/// first step, through a master whose fader an envelope pulls down while a note of the
+/// kicks' lane is held; the kit plays a kick on that lane at the second step, held for
+/// `gate` steps.
+fn lead_under_a_kick_held_for(bpm: Bpm, gate: f32) -> Vec<[f32; 2]> {
+    use cadence_music::note::{NoteGate, Tones};
+    let name = |name| MixerName::new(name).expect("a short name");
+    let env = ModKind::Env(EnvModule {
+        attack_ms: 0.1,
+        sustain: 0.5,
+        release_ms: 20.0,
+        ..EnvModule::default()
+    });
+    let by = id!(ModulatorId(1));
+    let modulator = Modulator::new(by, name("Env"), env, false, Some(KICKS));
+    let fader = ModTarget::Strip {
+        param: StripParam::Gain,
+    };
+    let link = ModLink::new(id!(LinkId(1)), by, fader, -0.5).expect("a link");
+    let modulators = vec![modulator.expect("a modulator")];
+    let master = Strip::new(name("Master"), Vec::new(), modulators, vec![link], 1.0, 0.0);
+    let racks = racks_with(Instrument::of(zone_gone_after(2_000.0)));
+    let mixer = Mixer::new(master.expect("a strip"), racks, Vec::new());
+    let sound = Sound::new(
+        mixer.expect("a mixer"),
+        LiveFlags::default(),
+        Arc::from([]),
+        4,
+        Err,
+    );
+    let sound = sound.expect("nothing followed");
+    let span = Span::Song { end: EndRule::Loop };
+    let mut score = Builder::new(span, 4, Tempo::steady(bpm), sound, [KICKS]).expect("a score");
+    write(&mut score, 0, LEAD, 0.0, &[60]);
+    let gate = NoteGate::new(gate).expect("a gate");
+    let kick = Tones::one(cadence_music::note::Tone {
+        gate,
+        ..tones(&[KICK]).lead()
+    });
+    let on_time = Start::on_time(Offset::START);
+    let kick = score.play(1, KIT, Some(KICKS), on_time, kick, &[]);
+    kick.expect("a note the score takes");
+    let mut player = player(score.finish().expect("a score"));
+    player.play(0, None);
+    let frames = (4.0 * bpm.step_seconds() * RATE).round() as usize;
+    hear(&mut player, frames, 64)
+}
+
+#[test]
+fn a_struck_note_is_held_for_the_frames_its_gate_lasts_at_the_tempo_it_is_played() {
+    // At 120 beats a minute a step is 6,000 frames at 48 kHz, so a kick at the second
+    // step held half a step lets go at frame 9,000; at 90 a step is 8,000 frames, and
+    // it lets go at frame 12,000. Until then it is heard as one held to the end.
+    for (bpm, let_go) in [(120.0, 9_000), (90.0, 12_000)] {
+        let bpm = Bpm::clamped(bpm);
+        let held = lead_under_a_kick_held_for(bpm, 0.5);
+        let longer = lead_under_a_kick_held_for(bpm, 4.0);
+        let apart = held
+            .iter()
+            .zip(&longer)
+            .position(|(one, other)| one != other);
+        let apart = apart.expect("a kick let go sooner is heard to be");
+        let within = let_go..let_go + AUDIO_SUB_BLOCK_FRAMES;
+        assert!(within.contains(&apart), "at {bpm:?} let go at {apart}");
+    }
+}
+
 #[test]
 fn playing_asks_the_heap_for_nothing() {
     let mut player = player(busy_song());

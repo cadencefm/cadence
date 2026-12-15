@@ -462,7 +462,7 @@ fn turn(
     let turns = turns.get_mut(slot.index())?;
     let turn = *turns;
     *turns = turn.wrapping_add(1);
-    let seed = mix_seed(0, step as u32)
+    let seed = mix_seed(0, fold_seed(step))
         ^ fold_seed(rack.get())
         ^ turn.wrapping_mul(SECONDARY_WEYL_SALT_32);
     Some((rack, turn, seed))
@@ -651,8 +651,10 @@ mod tests {
         all.dedup();
         assert_eq!(all.len(), 6);
         assert_eq!(first, seeds(0));
-        // The song comes round: step 4 is step 0 again, and is seeded as step 4.
+        // The song comes round: step 4 is step 0 again, and is seeded as step 4, and
+        // the step as many steps on as 32 bits count is seeded as itself too.
         assert_ne!(first, seeds(4));
+        assert_ne!(seeds(4), seeds(4 + (1 << 32)));
     }
 
     #[test]
