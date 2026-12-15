@@ -302,8 +302,7 @@ impl Mixing {
         if let Some(tried) = voices.previewed().and_then(|tried| tried.get(..frames)) {
             for (out, tried) in out.iter_mut().zip(tried) {
                 let [left, right] = sanitize_frame(*tried);
-                out[0] += left;
-                out[1] += right;
+                *out = sanitize_frame([out[0] + left, out[1] + right]);
             }
         }
     }

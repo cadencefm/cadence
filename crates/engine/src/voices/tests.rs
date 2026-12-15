@@ -7,12 +7,14 @@ use super::fixture::{
 };
 use super::{Now, Played, Pool, Watch, VOICES};
 use crate::heap_probe::assert_no_heap_operations;
+use crate::mixing::{Mixing, Playhead};
 use crate::modular_voice::fixture::{
     adjust, build_zone, cable, default_synth_zone, dft_power, m, module, runaway_zone, sample,
     sampler, synthetic_sample,
 };
 use crate::modular_voice::Watched;
 use cadence_dsp::osc::Waveform;
+use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
 use cadence_dsp::sampler_voice::SampleLoopMode;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{id, RackId, ZoneId};
@@ -22,6 +24,7 @@ use cadence_playback::samples::SampleBank;
 use cadence_playback::score::Lock;
 use cadence_playback::score::Score;
 use cadence_sound::control::{Control, InstrumentParam, MarkerRef};
+use cadence_sound::instrument::KeyRange;
 use cadence_sound::instrument::{
     ChokeGroup, InPort, Instrument, LfoModule, LfoShape, ModuleKind, ModuleParam, OutModule,
     PitchTracking, RackParam, SampleMarker, SamplerParams, VcaModule, VcoModule, VoiceMode, Zone,
@@ -178,6 +181,126 @@ fn a_voice_that_runs_away_ends_and_is_silence_from_the_frame_it_ends_on() {
     assert!((40..70).contains(&ended), "{ended}");
     assert!(heard[ended - 1].abs() > 1e30, "{}", heard[ended - 1]);
     assert_eq!(pool.sounding(), 0);
+}
+
+#[test]
+fn a_runaway_voice_through_a_resonant_instrument_filter_clears_immediately_in_pool_and_mixing() {
+    // An instrument filter that is ringing at 1 kHz with resonance must not keep ringing
+    // after its voice faults on a runaway loop: the rack and master are silent from the
+    // fault frame onward, and a sibling voice on the same rack is left intact.
+    let mut lead = zones([runaway_zone(0.0, 0.0)]);
+    lead.set_param(
+        InstrumentParam::Rack {
+            param: RackParam::Cutoff,
+        },
+        1_000.0,
+    )
+    .unwrap();
+    lead.set_param(
+        InstrumentParam::Rack {
+            param: RackParam::Resonance,
+        },
+        0.5,
+    )
+    .unwrap();
+    let score = song_with(lead);
+    let bank = SampleBank::default();
+    let mut voices = pool();
+    let mut mixing = Mixing::new(score.sound(), RATE);
+    let mut block = super::Block::new();
+    let mut master = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
+
+    voices.play(&now(&score, &bank), &played(&score, LEAD, &tones(&[60])));
+    assert_eq!(voices.sounding(), 1);
+
+    let lead_slot = slot(&score, LEAD);
+    let mut retired_at_block = None;
+    let mut fault_frame_global = None;
+    let mut rack_heard = Vec::new();
+    let mut master_heard = Vec::new();
+    for blk_idx in 0..80 {
+        let run = mixing.run();
+        let n = run.frames().get();
+        let at = Playhead::reading((blk_idx * AUDIO_SUB_BLOCK_FRAMES) as f64 / 6_000.0, BPM);
+        assert_no_heap_operations(|| {
+            voices.render(score.sound(), &bank, n, &mut block, None);
+            mixing.render(&score, at, run, &block, &mut master);
+        });
+        let rack_slice = block.sound(lead_slot).unwrap_or(&[]);
+        for i in 0..n {
+            let f = rack_slice.get(i).copied().unwrap_or([0.0; 2]);
+            assert!(f[0].is_finite() && f[1].is_finite(), "rack {blk_idx}:{i}");
+            rack_heard.push(f);
+        }
+        for (i, &f) in master.iter().take(n).enumerate() {
+            assert!(f[0].is_finite() && f[1].is_finite(), "master {blk_idx}:{i}");
+            master_heard.push(f);
+        }
+        if retired_at_block.is_none() && voices.sounding() == 0 {
+            retired_at_block = Some(blk_idx);
+            // Every frame after the last non-zero frame in this block must be zero.
+            let last_nz = rack_heard
+                .iter()
+                .rposition(|f| f[0] != 0.0 || f[1] != 0.0)
+                .map_or(0, |idx| idx + 1);
+            fault_frame_global = Some(last_nz);
+        }
+    }
+
+    let retired_blk = retired_at_block.expect("runaway voice must retire");
+    assert!(
+        retired_blk <= 3,
+        "voice should retire on the fault block, not ring on (retired at block {retired_blk})"
+    );
+    let fault_at = fault_frame_global.unwrap();
+    assert!((40..135).contains(&fault_at), "fault_at={fault_at}");
+    for (i, (&r, &m)) in rack_heard[fault_at..]
+        .iter()
+        .zip(&master_heard[fault_at..])
+        .enumerate()
+    {
+        assert_eq!(r, [0.0; 2], "rack non-zero {} frames after fault", i);
+        assert_eq!(m, [0.0; 2], "master non-zero {} frames after fault", i);
+    }
+
+    // A sibling voice playing a steady tone on the same rack is undisturbed after its
+    // runaway neighbour faults.
+    let mut steady = short_zone();
+    let mut runaway = runaway_zone(0.0, 0.0);
+    steady.set_keys(KeyRange::only(60).unwrap());
+    runaway.set_keys(KeyRange::only(62).unwrap());
+    let mut pair = zones([steady, runaway]);
+    pair.set_param(
+        InstrumentParam::Rack {
+            param: RackParam::Cutoff,
+        },
+        1_000.0,
+    )
+    .unwrap();
+    pair.set_param(
+        InstrumentParam::Rack {
+            param: RackParam::Resonance,
+        },
+        0.5,
+    )
+    .unwrap();
+    let pair_score = song_with(pair);
+    let mut voices = pool();
+    voices.play(
+        &now(&pair_score, &bank),
+        &played(&pair_score, LEAD, &tones(&[60, 62])),
+    );
+    assert_eq!(voices.sounding(), 2);
+    let pair_heard = record(&mut voices, &pair_score, &bank, 512, LEAD);
+    assert_eq!(voices.sounding(), 1);
+    let tail_peak = pair_heard[256..]
+        .iter()
+        .map(|s| s.abs())
+        .fold(0.0_f64, f64::max);
+    assert!(
+        tail_peak > 0.05 && tail_peak.is_finite(),
+        "sibling voice must keep sounding cleanly: peak={tail_peak}"
+    );
 }
 
 #[test]

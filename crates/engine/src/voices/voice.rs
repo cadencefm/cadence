@@ -3,7 +3,7 @@
 
 use super::given::Given;
 use super::shaping::Shaping;
-use crate::frames::first_mut;
+use crate::frames::{first, first_mut};
 use crate::modular_voice::{
     ModularVoice, SampleSource, Samples, Staged, VoiceStart, Watched, ZoneTriggerSpec,
 };
@@ -484,14 +484,36 @@ impl Voice {
         }
         let mut raw = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
         let raw = first_mut(&mut raw, frames);
-        let ran = match heard {
+        let rendered = match heard {
             Some(heard) => self.kernel.render_block_watched(samples, raw, heard),
             None => self.kernel.render_block(samples, raw),
         };
+        if rendered.faulted {
+            let before = rendered.frames.saturating_sub(1);
+            if before > 0 {
+                let scope = scope.map(|scope| first_mut(scope, before));
+                self.shaping.run(
+                    first(raw, before),
+                    before,
+                    false,
+                    first_mut(out, before),
+                    scope,
+                );
+            }
+            self.shaping.clear();
+            self.age = self.age.saturating_add(rendered.frames as u32);
+            self.last_output = [0.0; 2];
+            self.sounding = None;
+            return;
+        }
         let finished = !self.kernel.is_active();
-        let shaped = self
-            .shaping
-            .run(raw, ran, finished, first_mut(out, frames), scope);
+        let shaped = self.shaping.run(
+            raw,
+            rendered.frames,
+            finished,
+            first_mut(out, frames),
+            scope,
+        );
         self.age = self.age.saturating_add(shaped.frames as u32);
         if let Some(last) = shaped.last {
             self.last_output = last;

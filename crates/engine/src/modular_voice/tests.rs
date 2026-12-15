@@ -686,7 +686,9 @@ fn played_both_ways(
             *slot = frame_voice.next_frame(of(bank));
             ref_written += 1;
         }
-        let blk_written = block_voice.render_block(of(bank), &mut blk_buf[..chunk]);
+        let blk_rendered = block_voice.render_block(of(bank), &mut blk_buf[..chunk]);
+        let blk_written = blk_rendered.frames;
+        assert!(!blk_rendered.faulted, "{name} chunk {ci}: unexpected fault");
         assert_eq!(
             blk_written, ref_written,
             "{name} chunk {ci} ({chunk}): written mismatch {blk_written} vs {ref_written}"
@@ -831,7 +833,7 @@ fn rung_out(voice: &mut ModularVoice, zone: &Zone, bank: &SampleBank) -> f32 {
     assert_no_heap_operations(|| {
         voice.stage(&zspec).start(start(60, Some(240)));
         while voice.is_active() && total < max_retire_frames {
-            let n = voice.render_block(of(bank), &mut blk);
+            let n = voice.render_block(of(bank), &mut blk).frames;
             for frame in &blk[..n] {
                 assert!(frame[0].is_finite() && frame[1].is_finite());
                 if total >= env_done_frames {
@@ -2093,6 +2095,145 @@ fn a_loop_that_runs_away_ends_its_voice_on_the_first_frame_it_is_not_a_level() {
             "sr={sr}: {ended:?}"
         );
         assert!(loudest > 0.1 && loudest < 2.0, "sr={sr}: {loudest}");
+    }
+}
+
+#[test]
+fn a_runaway_feedback_loop_into_a_sanitising_module_still_ends_its_voice() {
+    // A feedback wire that overflows into a filter, resonator or lo-fi overflows before
+    // the module sanitises its input, so the voice ends on that frame even when the loop
+    // does not reach the output directly or passes through a saturating drive.
+    let bank = SampleBank::default();
+    let full_vel = VoiceStart {
+        velocity: Struck::new(1.0),
+        ..start(60, None)
+    };
+    let sine = || {
+        module(
+            1,
+            "Sine",
+            ModuleKind::Vco(VcoModule {
+                waveform: Waveform::Sine,
+                pitch_tracking: PitchTracking::Fixed,
+                fixed_hz: 220.0,
+                level: 1.0,
+                ..VcoModule::default()
+            }),
+        )
+    };
+    let unheard_loop = |kind: ModuleKind| {
+        build_zone(
+            vec![
+                sine(),
+                module(2, "Loop", kind),
+                module(3, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![
+                cable(1, 1, 2, InPort::In, 1.0),
+                cable(2, 2, 2, InPort::In, 2.0),
+                cable(3, 1, 3, InPort::In, 1.0),
+            ],
+        )
+    };
+    let lp = FilterModule {
+        mode: FilterMode::LowPass,
+        cutoff_hz: 10_000.0,
+        resonance: 0.0,
+        ..FilterModule::default()
+    };
+    let lp6 = FilterModule {
+        mode: FilterMode::LowPass6,
+        cutoff_hz: 10_000.0,
+        resonance: 0.0,
+        ..FilterModule::default()
+    };
+    let resonator = ResonatorModule {
+        mode: ResonatorMode::Plate,
+        decay_ms: 200.0,
+        mix: 1.0,
+        ..ResonatorModule::default()
+    };
+    let lofi = LoFiModule {
+        bits: 24.0,
+        rate_hz: 48_000.0,
+        ..LoFiModule::default()
+    };
+    let lp_via_vca = build_zone(
+        vec![
+            sine(),
+            module(2, "Filter", ModuleKind::Filter(lp)),
+            module(
+                3,
+                "VCA",
+                ModuleKind::Vca(VcaModule {
+                    gain: 1.0,
+                    bias: 0.0,
+                }),
+            ),
+            module(4, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            cable(1, 1, 2, InPort::In, 1.0),
+            cable(2, 2, 3, InPort::In, 1.0),
+            cable(3, 3, 2, InPort::In, 2.0),
+            cable(4, 1, 4, InPort::In, 1.0),
+        ],
+    );
+    let lofi_via_drive = build_zone(
+        vec![
+            sine(),
+            module(2, "LoFi", ModuleKind::LoFi(lofi)),
+            module(3, "Drive", ModuleKind::Drive(DriveModule::default())),
+            module(4, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            cable(1, 1, 2, InPort::In, 1.0),
+            cable(2, 2, 2, InPort::In, 2.0),
+            cable(3, 2, 3, InPort::In, 1.0),
+            cable(4, 3, 4, InPort::In, 1.0),
+        ],
+    );
+
+    let cases: [(&str, Zone); 6] = [
+        ("Filter::LowPass", unheard_loop(ModuleKind::Filter(lp))),
+        ("Filter::LowPass6", unheard_loop(ModuleKind::Filter(lp6))),
+        ("Resonator", unheard_loop(ModuleKind::Resonator(resonator))),
+        ("LoFi", unheard_loop(ModuleKind::LoFi(lofi))),
+        ("Filter::LowPass->VCA", lp_via_vca),
+        ("LoFi->Drive->Out", lofi_via_drive),
+    ];
+
+    for (name, zone) in &cases {
+        assert!(zone.graph().compiled().has_feedback(), "{name}");
+        let mut voice = sounding(48_000.0, &spec(zone, 120.0), full_vel);
+        let mut blk = [[0.0_f32; 2]; 64];
+        let mut fault_frame = None;
+        let mut total = 0usize;
+        assert_no_heap_operations(|| {
+            for _ in 0..80 {
+                let rendered = voice.render_block(of(&bank), &mut blk);
+                for &frame in &blk[..rendered.frames] {
+                    assert!(
+                        frame[0].is_finite() && frame[1].is_finite(),
+                        "{name} frame {total}: non-finite {frame:?}"
+                    );
+                    total += 1;
+                }
+                if rendered.faulted {
+                    assert_eq!(blk[rendered.frames - 1], [0.0; 2], "{name}");
+                    assert!(!voice.is_active(), "{name}");
+                    fault_frame = Some(total - 1);
+                    break;
+                }
+                assert!(voice.is_active(), "{name}: ended without faulting");
+            }
+        });
+        assert!(
+            fault_frame.is_some(),
+            "{name}: runaway loop did not fault within 5,120 frames"
+        );
+        // Once ended, the voice stays silent.
+        assert_eq!(voice.next_frame(of(&bank)), [0.0; 2], "{name}");
     }
 }
 

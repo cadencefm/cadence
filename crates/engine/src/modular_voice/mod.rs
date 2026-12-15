@@ -81,6 +81,15 @@ pub struct ZoneTriggerSpec<'a> {
     pub common: Common,
 }
 
+/// What a voice rendered in one block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rendered {
+    /// How many frames were written into the output slice.
+    pub frames: usize,
+    /// Whether the voice ended because a wire, module, or output became non-finite.
+    pub faulted: bool,
+}
+
 /// The samples a voice may play from while it renders.
 #[derive(Clone, Copy)]
 pub struct Samples<'a> {
@@ -149,6 +158,7 @@ impl Locks {
 #[derive(Debug)]
 pub struct ModularVoice {
     active: bool,
+    faulted: bool,
     released: bool,
     sample_rate: f64,
     bpm: Bpm,
@@ -264,6 +274,7 @@ impl ModularVoice {
         let sr = sanitize_sample_rate(sample_rate);
         Box::new(Self {
             active: false,
+            faulted: false,
             released: true,
             sample_rate: sr,
             bpm: Bpm::DEFAULT,
@@ -579,6 +590,7 @@ impl ModularVoice {
         self.any_sampler_has_trig_in = any_sampler_trig;
 
         self.active = true;
+        self.faulted = false;
         self.released = false;
         self.age = 0;
         self.gate_frames = start.gate_frames;
@@ -896,9 +908,9 @@ impl ModularVoice {
             resonator_banks: &mut self.resonator_banks,
         };
 
-        // Whether every module has given a level so far: a loop that gains with nothing
-        // in it to hold it runs away, and the voice ends on the first frame a module gives
-        // what is not a number or has no end.
+        // Whether every wire and module has carried a finite level so far: a loop that
+        // gains with nothing in it to hold it runs away, and the voice ends on the first
+        // frame any wire or module carries what is not a number or has no end.
         let mut finite = true;
         let running = self.nodes.iter_mut().zip(ops).zip(&self.bypass);
         for (s, ((node, op), bypass)) in running.enumerate() {
@@ -909,6 +921,7 @@ impl ModularVoice {
                 &self.slots,
                 &self.prev_slots,
                 cable_peaks,
+                &mut finite,
             );
             let wet = node.process(&inputs, &mut pctx);
             // A module passed by gives what comes into it, or nothing if it makes sound;
@@ -954,18 +967,19 @@ impl ModularVoice {
         self.age = self.age.saturating_add(1);
         self.update_voice_lifetime();
 
-        // A module, or the frame the voice gives out, that is not a level ends the voice,
-        // and the frame is silence.
+        // A wire, a module, or the frame the voice gives out that is not a level ends the
+        // voice, and the frame is silence.
         if !(finite && out[0].is_finite() && out[1].is_finite()) {
             self.active = false;
+            self.faulted = true;
             return [0.0; 2];
         }
         out
     }
 
-    /// Renders frames into `out` until it is full or the voice is over, and says how
-    /// many it rendered.
-    pub fn render_block(&mut self, samples: Samples<'_>, out: &mut [[f32; 2]]) -> usize {
+    /// Renders frames into `out` until it is full or the voice is over, reporting how many
+    /// it rendered and whether it ended on a non-finite fault.
+    pub fn render_block(&mut self, samples: Samples<'_>, out: &mut [[f32; 2]]) -> Rendered {
         let mut written = 0usize;
         for frame in out.iter_mut() {
             if !self.active {
@@ -974,7 +988,10 @@ impl ModularVoice {
             *frame = self.next_frame_inner::<false>(samples, &mut [], &mut []);
             written += 1;
         }
-        written
+        Rendered {
+            frames: written,
+            faulted: written > 0 && self.faulted,
+        }
     }
 
     /// The same, and tells `heard` the loudest each module's output and each cable's
@@ -984,7 +1001,7 @@ impl ModularVoice {
         samples: Samples<'_>,
         out: &mut [[f32; 2]],
         mut heard: impl FnMut(Watched, f32),
-    ) -> usize {
+    ) -> Rendered {
         let mut mod_peaks = [0.0_f32; MAX_MODULES_PER_ZONE];
         let mut cable_peaks = [0.0_f32; MAX_CABLES_PER_ZONE];
         let mut written = 0usize;
@@ -1003,7 +1020,10 @@ impl ModularVoice {
                 heard(Watched::Cable(cable.cable_id), peak);
             }
         }
-        written
+        Rendered {
+            frames: written,
+            faulted: written > 0 && self.faulted,
+        }
     }
 
     /// Whether every amplifier that only the voice's envelopes open has closed, so
@@ -1141,7 +1161,8 @@ fn acid_filter_vel_amount_for_env(
     best
 }
 
-/// Sums what the cables arriving at a slot bring to each of its inputs.
+/// Sums what the cables arriving at a slot bring to each of its inputs, clearing `finite`
+/// if any wire or summed input is non-finite.
 #[inline(always)]
 fn gather_node_inputs<const WATCHED: bool>(
     graph: &CompiledGraph,
@@ -1150,6 +1171,7 @@ fn gather_node_inputs<const WATCHED: bool>(
     slots: &[[f64; 2]],
     prev_slots: &[[f64; 2]],
     cable_peaks: &mut [f32],
+    finite: &mut bool,
 ) -> NodeInputs {
     let mut inputs = NodeInputs::default();
     let (ops, cables) = (graph.ops(), graph.cables());
@@ -1177,7 +1199,7 @@ fn gather_node_inputs<const WATCHED: bool>(
             if let Some(peak_slot) = cable_peaks.get_mut(ci) {
                 let src_mag = raw_src[0].abs().max(raw_src[1].abs()) as f32;
                 let level = cable_signal_level(op.kind, c.to_port, src_mag, amt_f32);
-                if level > *peak_slot {
+                if level.is_finite() && level > *peak_slot {
                     *peak_slot = level;
                 }
             }
@@ -1187,31 +1209,38 @@ fn gather_node_inputs<const WATCHED: bool>(
             InPort::In => {
                 inputs.in_audio[0] += raw_src[0] * amt;
                 inputs.in_audio[1] += raw_src[1] * amt;
+                *finite &= inputs.in_audio[0].is_finite() & inputs.in_audio[1].is_finite();
             }
             InPort::Cv => {
                 inputs.cv_stereo[0] += raw_src[0] * amt;
                 inputs.cv_stereo[1] += raw_src[1] * amt;
+                *finite &= inputs.cv_stereo[0].is_finite() & inputs.cv_stereo[1].is_finite();
                 if op.kind == ModuleKindTag::Filter && source.kind == ModuleKindTag::Env {
                     // An envelope gives a level from nothing to all the way open.
                     let env_lvl = stereo_mid(raw_src);
                     if env_lvl > inputs.filter_env_level {
                         inputs.filter_env_level = env_lvl;
                     }
+                    *finite &= inputs.filter_env_level.is_finite();
                 }
             }
             InPort::PitchCv => {
                 inputs.pitch_cv += stereo_mid(raw_src) * amt;
+                *finite &= inputs.pitch_cv.is_finite();
             }
             InPort::FmIn => {
                 let mono = stereo_mid(raw_src);
                 let depth = amt.signum() * fm_depth_from_amount(amt.abs() as f32);
                 inputs.fm_cycles += mono * depth;
+                *finite &= inputs.fm_cycles.is_finite();
             }
             InPort::PwCv => {
                 inputs.pw_cv += stereo_mid(raw_src) * amt;
+                *finite &= inputs.pw_cv.is_finite();
             }
             InPort::TrigIn => {
                 inputs.trig_in += stereo_mid(raw_src) * amt;
+                *finite &= inputs.trig_in.is_finite();
             }
         }
     }

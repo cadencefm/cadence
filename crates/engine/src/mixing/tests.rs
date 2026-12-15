@@ -556,6 +556,23 @@ fn what_is_tried_out_with_no_level_is_silence_beside_the_master() {
     assert_heard(mixed[0], [0.4, 0.4]);
     assert_heard(mixed[1], [0.4, 0.4 + 0.25]);
     assert_heard(mixed[2], [0.4 + 0.25, 0.4 + 0.25]);
+
+    // When the master and what is tried out are each finite but their sum overflows,
+    // the overflowing channel is silence rather than infinity.
+    desk.voices.clear();
+    let (played, _) = desk.voices.rack(slot, false, AUDIO_SUB_BLOCK_FRAMES);
+    played.fill([0.4, 0.4]);
+    played[0] = [3.0e38, -3.0e38];
+    played[1] = [3.0e38, 0.4];
+    let tried = desk.voices.preview(AUDIO_SUB_BLOCK_FRAMES);
+    tried.fill([0.25, 0.25]);
+    tried[0] = [3.0e38, -3.0e38];
+    tried[1] = [3.0e38, 0.25];
+
+    let mixed = desk.mix();
+    assert_eq!(mixed[0], [0.0, 0.0]);
+    assert_heard(mixed[1], [0.0, 0.4 + 0.25]);
+    assert_heard(mixed[2], [0.4 + 0.25, 0.4 + 0.25]);
 }
 
 #[test]
