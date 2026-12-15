@@ -560,6 +560,8 @@ mod tests {
         control(ControlView {
             address: Address::Song(ConductorParam::Tempo),
             normalized: 0.5,
+            text: String::new(),
+            bipolar: false,
             held: false,
         })
     }

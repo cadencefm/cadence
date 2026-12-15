@@ -28,9 +28,16 @@ struct Held {
 impl Control {
     pub fn view(&self, address: Address, session: &dyn Read) -> Node {
         let holds = |held: &Held| held.hand.address() == address;
+        let normalized = session.value(address);
+        let spec = session.spec(address);
+        let text = spec.as_ref().map_or_else(String::new, |spec| {
+            spec.write_short(spec.denormalize(normalized))
+        });
         control(ControlView {
             address,
-            normalized: session.value(address),
+            normalized,
+            text,
+            bipolar: spec.is_some_and(|spec| spec.is_bipolar()),
             held: self.held.as_ref().is_some_and(holds),
         })
     }

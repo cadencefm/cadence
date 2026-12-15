@@ -1,0 +1,526 @@
+//! The Score's timeline: the bar ruler, the ground under the lanes, and each lane with
+//! what shows on it.
+//!
+//! Each maps the song's steps to the room it is given through one [`TimeAxis`], and
+//! hands the same axis to what a pointer there touches, so that a step drawn at a
+//! point is the step pointed at there.
+
+use crate::display::{Border, Color, Quad};
+use crate::label::{set, Set};
+use crate::leaf::Shown;
+use crate::metrics::{Length, Metrics, Radius, Stroke};
+use crate::paint::Pen;
+use cadence_view::hit::{Rect, ScoreHit, Target, TimeAxis};
+use cadence_view::layout::{Axis, Space, TextSize};
+use cadence_view::score::{Bar, ItemView, LaneView, Ruler, Time, Timeline, Window};
+
+/// How the window lies across `rect`.
+fn axis(window: Window, rect: Rect) -> TimeAxis {
+    TimeAxis {
+        left: rect.x,
+        first_step: window.first_step,
+        points_per_step: rect.w / window.steps.get() as f32,
+    }
+}
+
+/// A line straight down `rect` at `x`, `width` wide.
+fn upright(rect: Rect, x: f32, width: f32, color: Color) -> Quad {
+    let line = Rect {
+        x,
+        w: width,
+        ..rect
+    };
+    Quad::solid(line, color)
+}
+
+/// How many bars apart the bars that are marked lie: the fewest, a power of two, for
+/// which a mark has `room`.
+fn marked_every(time: &Time, axis: &TimeAxis, room: f32) -> u32 {
+    let shortest = time.bars.iter().map(|bar| bar.steps).min().unwrap_or(1);
+    let bar = shortest as f32 * axis.points_per_step;
+    let mut every = 1u32;
+    while bar * (every as f32) < room && every < u32::MAX / 2 {
+        every *= 2;
+    }
+    every
+}
+
+/// Whether a bar is marked, when every so many are.
+fn marked(bar: &Bar, every: u32) -> bool {
+    bar.number.saturating_sub(1).is_multiple_of(every)
+}
+
+/// The playhead, over every tile, where it lies in the window.
+fn playhead(pen: &mut Pen<'_>, time: &Time, axis: &TimeAxis, rect: Rect) {
+    let Some(step) = time.playhead else {
+        return;
+    };
+    let width = pen.length(Stroke::Accent);
+    let x = axis.x(i64::from(step));
+    if x + width < rect.x || x > rect.x + rect.w {
+        return;
+    }
+    let quad = Quad {
+        glow: pen.theme.glow.playhead,
+        ..upright(rect, x - width / 2.0, width, pen.theme.accent.playhead)
+    };
+    pen.floating(|pen| pen.draw(quad));
+}
+
+/// What lies past the song's end in `rect`, if any of it does.
+fn past_end(time: &Time, axis: &TimeAxis, rect: Rect) -> Option<Rect> {
+    let x = axis.x(i64::from(time.end)).max(rect.x);
+    let right = rect.x + rect.w;
+    (x < right).then_some(Rect {
+        x,
+        w: right - x,
+        ..rect
+    })
+}
+
+impl Shown for Ruler {
+    fn content(&self, _axis: Axis, _metrics: &Metrics) -> f32 {
+        0.0
+    }
+
+    fn pointed(&self) -> bool {
+        true
+    }
+
+    fn paint(&self, pen: &mut Pen<'_>, rect: Rect) {
+        let Self(time) = self;
+        let theme = pen.theme;
+        let axis = axis(time.window, rect);
+        let hairline = pen.length(Stroke::Hairline);
+        if let Some(past) = past_end(time, &axis, rect) {
+            pen.draw(Quad::solid(past, theme.surface.recessed));
+        }
+
+        let size = TextSize::Caption;
+        let font = pen.metrics.font(false);
+        let digits = time
+            .bars
+            .last()
+            .map_or(1, |bar| bar.number.to_string().len());
+        let number = font.width(&"0".repeat(digits), pen.length(size));
+        let pad = pen.length(Space::Xs);
+        let every = marked_every(time, &axis, number + 2.0 * pad);
+        let tick = pen.length(Length::Tick).min(rect.h);
+        let ticks = Rect {
+            y: rect.y + rect.h - tick,
+            h: tick,
+            ..rect
+        };
+        for bar in &time.bars {
+            let x = axis.x(i64::from(bar.start));
+            if marked(bar, every) {
+                pen.draw(upright(rect, x, hairline, theme.border.bar));
+                let room = Rect {
+                    x: x + pad,
+                    w: number + pad,
+                    h: rect.h - tick,
+                    ..rect
+                };
+                let how = Set::of(size, theme.ink.secondary);
+                set(pen, &bar.number.to_string(), room, how);
+            } else {
+                pen.draw(upright(ticks, x, hairline, theme.border.bar));
+            }
+            let beat = bar.beat as f32 * axis.points_per_step;
+            if every == 1 && bar.beat > 0 && beat >= pen.length(Length::GridLeast) {
+                let beats = (bar.beat..bar.steps).step_by(bar.beat as usize);
+                for at in beats {
+                    let x = axis.x(i64::from(bar.start + at));
+                    pen.draw(upright(ticks, x, hairline, theme.border.beat));
+                }
+            }
+        }
+        let edge = Rect {
+            y: rect.y + rect.h - hairline,
+            h: hairline,
+            ..rect
+        };
+        pen.draw(Quad::solid(edge, theme.border.hairline));
+        playhead(pen, time, &axis, rect);
+        pen.hit(rect, |tile| Target::Score(tile, ScoreHit::Ruler(axis)));
+    }
+}
+
+impl Shown for Timeline {
+    fn content(&self, _axis: Axis, _metrics: &Metrics) -> f32 {
+        0.0
+    }
+
+    fn pointed(&self) -> bool {
+        false
+    }
+
+    fn paint(&self, pen: &mut Pen<'_>, rect: Rect) {
+        let Self(time) = self;
+        let theme = pen.theme;
+        let axis = axis(time.window, rect);
+        let hairline = pen.length(Stroke::Hairline);
+        let least = pen.length(Length::GridLeast);
+        let room = |steps: u32| steps as f32 * axis.points_per_step >= least;
+        let every = marked_every(time, &axis, least);
+        for bar in &time.bars {
+            if room(1) {
+                for at in 1..bar.steps {
+                    let x = axis.x(i64::from(bar.start + at));
+                    pen.draw(upright(rect, x, hairline, theme.border.step));
+                }
+            }
+            if bar.beat > 0 && room(bar.beat) {
+                for at in (bar.beat..bar.steps).step_by(bar.beat as usize) {
+                    let x = axis.x(i64::from(bar.start + at));
+                    pen.draw(upright(rect, x, hairline, theme.border.beat));
+                }
+            }
+            if marked(bar, every) {
+                let x = axis.x(i64::from(bar.start));
+                pen.draw(upright(rect, x, hairline, theme.border.bar));
+            }
+        }
+        if let Some(past) = past_end(time, &axis, rect) {
+            let hatch = Quad {
+                hatch: Some(pen.length(Length::Hatch)),
+                ..Quad::solid(past, theme.border.subtle.faded(theme.alpha.hatch))
+            };
+            pen.draw(Quad::solid(past, theme.surface.recessed));
+            pen.draw(hatch);
+            pen.draw(upright(rect, past.x, hairline, theme.border.bar));
+        }
+        playhead(pen, time, &axis, rect);
+    }
+}
+
+impl Shown for LaneView {
+    fn content(&self, _axis: Axis, _metrics: &Metrics) -> f32 {
+        0.0
+    }
+
+    fn pointed(&self) -> bool {
+        true
+    }
+
+    fn paint(&self, pen: &mut Pen<'_>, rect: Rect) {
+        let axis = axis(self.window, rect);
+        let hairline = pen.length(Stroke::Hairline);
+        let edge = Rect {
+            y: rect.y + rect.h - hairline,
+            h: hairline,
+            ..rect
+        };
+        pen.draw(Quad::solid(edge, pen.theme.border.subtle));
+        let lane = self.lane;
+        pen.hit(rect, |tile| {
+            Target::Score(tile, ScoreHit::Lane { lane, axis })
+        });
+        pen.clipped(rect, |pen| {
+            for item in &self.items {
+                clip(pen, item, self, &axis, rect);
+            }
+        });
+    }
+}
+
+/// One stretch where an item shows: a tinted body with an accent bar along its top
+/// and its name, or a hatched body for a silence.
+fn clip(pen: &mut Pen<'_>, item: &ItemView, lane: &LaneView, axis: &TimeAxis, rect: Rect) {
+    let theme = pen.theme;
+    let inset = pen.length(Space::Xs);
+    let left = axis.x(i64::from(item.from));
+    let body = Rect {
+        x: left,
+        y: rect.y + inset,
+        w: axis.x(i64::from(item.until)) - left,
+        h: (rect.h - 2.0 * inset).max(0.0),
+    };
+    let hue = theme.lane(lane.hue.0);
+    let radius = pen.length(Radius::Clip).min(body.w / 2.0).max(0.0);
+    let border = if item.selected {
+        Border {
+            color: theme.border.focus,
+            width: pen.length(Stroke::Focus),
+        }
+    } else {
+        Border {
+            color: theme.border.hairline,
+            width: pen.length(Stroke::Hairline),
+        }
+    };
+    if item.silence {
+        pen.draw(Quad {
+            radius,
+            border: Some(border),
+            hatch: Some(pen.length(Length::Hatch)),
+            ..Quad::solid(body, theme.ink.muted.faded(theme.alpha.hatch))
+        });
+    } else {
+        let share = if item.selected {
+            theme.alpha.clip_selected
+        } else {
+            theme.alpha.clip
+        };
+        pen.draw(Quad {
+            radius,
+            border: Some(border),
+            ..Quad::solid(body, hue.faded(share))
+        });
+        let accent = pen.length(Stroke::Accent);
+        let bar = Rect {
+            x: body.x + radius,
+            w: (body.w - 2.0 * radius).max(0.0),
+            h: accent,
+            ..body
+        };
+        pen.draw(Quad {
+            radius: accent / 2.0,
+            ..Quad::solid(bar, hue)
+        });
+    }
+    let pad = pen.length(Space::Sm);
+    let size = TextSize::Caption;
+    let line = pen.metrics.font(false).line(pen.length(size));
+    let title = Rect {
+        x: body.x + pad,
+        y: body.y + pen.length(Stroke::Accent) + inset,
+        w: body.w - 2.0 * pad,
+        h: line,
+    };
+    let ink = if item.silence {
+        theme.ink.muted
+    } else {
+        theme.ink.primary
+    };
+    pen.clipped(body, |pen| set(pen, &item.name, title, Set::of(size, ink)));
+    let (id, axis) = (item.item, *axis);
+    pen.hit(body, |tile| {
+        Target::Score(tile, ScoreHit::Item { item: id, axis })
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compose;
+    use crate::display::Layer;
+    use crate::testing::{frame, quads, texts, SCREEN};
+    use crate::theme::Theme;
+    use cadence_id::{ItemId, LaneId};
+    use cadence_view::hit::Entry;
+    use cadence_view::input::Point;
+    use cadence_view::layout::{column, lane, layers, ruler, timeline, Extent, Node};
+    use cadence_view::leaf::Hue;
+    use cadence_view::score::Bar;
+    use std::num::NonZeroU32;
+
+    const LANE: LaneId = match LaneId::new(4) {
+        Some(lane) => lane,
+        None => LaneId::FIRST,
+    };
+
+    fn id(number: u64) -> ItemId {
+        ItemId::new(number).unwrap_or(ItemId::FIRST)
+    }
+
+    fn window() -> Window {
+        Window {
+            first_step: 16,
+            steps: NonZeroU32::new(64).expect("more than none"),
+        }
+    }
+
+    /// Steps 16 to 80 across 800 points: 12.5 points a step, the song ending at 72
+    /// and playing step 24.
+    fn time() -> Time {
+        let bar = |number: u32| Bar {
+            number,
+            start: (number - 1) * 16,
+            steps: 16,
+            beat: 4,
+        };
+        Time {
+            window: window(),
+            bars: (2..=5).map(bar).collect(),
+            end: 72,
+            playhead: Some(24),
+        }
+    }
+
+    fn item(id: u64, from: u32, until: u32, silence: bool) -> ItemView {
+        ItemView {
+            item: self::id(id),
+            from,
+            until,
+            name: format!("Item {id}"),
+            selected: id == 2,
+            silence,
+        }
+    }
+
+    /// A ruler over a lane, both over the timeline's ground.
+    fn score() -> Node {
+        let view = LaneView {
+            lane: LANE,
+            hue: Hue(1),
+            window: window(),
+            items: vec![
+                item(1, 16, 32, false),
+                item(2, 40, 48, false),
+                item(3, 60, 90, true),
+            ],
+        };
+        let rows = column(
+            cadence_view::layout::Space::None,
+            vec![
+                ruler(Ruler(time())).fixed(Extent::Ruler),
+                lane(view).fixed(Extent::Lane),
+            ],
+        );
+        layers(vec![timeline(Timeline(time())), rows])
+    }
+
+    fn axis() -> TimeAxis {
+        TimeAxis {
+            left: 0.0,
+            first_step: 16,
+            points_per_step: 12.5,
+        }
+    }
+
+    fn at(x: f32, y: f32) -> Option<Target> {
+        let scene = compose(&frame(score(), 1.0), SCREEN);
+        scene
+            .hits
+            .at(Point { x, y })
+            .map(|entry: &Entry| entry.target)
+    }
+
+    #[test]
+    fn an_item_is_drawn_from_its_first_step_to_its_last_inset_in_its_lane_and_clipped_to_it() {
+        let scene = compose(&frame(score(), 1.0), SCREEN);
+        let hue = Theme::DARK.lane(1);
+        let lane = Rect {
+            x: 0.0,
+            y: 22.0,
+            w: 800.0,
+            h: 36.0,
+        };
+        let bodies: Vec<(Rect, Rect)> = quads(&scene, Layer::Base)
+            .into_iter()
+            .filter(|(quad, _)| quad.border.is_some() && quad.rect.y == 24.0)
+            .map(|(quad, clip)| (quad.rect, clip))
+            .collect();
+        let body = |x: f32, w: f32| Rect {
+            x,
+            y: 24.0,
+            w,
+            h: 32.0,
+        };
+        assert_eq!(
+            bodies,
+            [
+                (body(0.0, 200.0), lane),
+                (body(300.0, 100.0), lane),
+                (body(550.0, 375.0), lane),
+            ]
+        );
+        let tinted = quads(&scene, Layer::Base).into_iter().find(|(quad, _)| {
+            quad.rect == body(0.0, 200.0) && quad.top == hue.faded(Theme::DARK.alpha.clip)
+        });
+        assert!(tinted.is_some());
+    }
+
+    #[test]
+    fn a_silence_is_hatched_and_a_selected_item_wears_the_focus_rim() {
+        let scene = compose(&frame(score(), 1.0), SCREEN);
+        let quads = quads(&scene, Layer::Base);
+        let find = |x: f32| {
+            quads
+                .iter()
+                .find(|(quad, _)| quad.rect.x == x && quad.rect.y == 24.0)
+        };
+        let silence = find(550.0).map(|(quad, _)| quad.hatch.is_some());
+        let selected = find(300.0)
+            .and_then(|(quad, _)| quad.border)
+            .map(|border| border.color);
+        assert_eq!(silence, Some(true));
+        assert_eq!(selected, Some(Theme::DARK.border.focus));
+    }
+
+    #[test]
+    fn a_pointer_on_an_item_touches_it_and_elsewhere_on_the_lane_touches_the_lane() {
+        let item = ScoreHit::Item {
+            item: id(2),
+            axis: axis(),
+        };
+        let empty = ScoreHit::Lane {
+            lane: LANE,
+            axis: axis(),
+        };
+        assert_eq!(at(350.0, 40.0), Some(Target::Score(None, item)));
+        assert_eq!(at(450.0, 40.0), Some(Target::Score(None, empty)));
+        assert_eq!(at(450.0, 300.0), None);
+    }
+
+    #[test]
+    fn the_ruler_turns_a_point_across_it_into_the_step_there() {
+        let Some(Target::Score(None, ScoreHit::Ruler(axis))) = at(100.0, 10.0) else {
+            panic!("the ruler is not there");
+        };
+        assert_eq!(axis, self::axis());
+        assert_eq!(axis.step(100.0), 24.0);
+        assert_eq!(axis.x(24), 100.0);
+    }
+
+    #[test]
+    fn the_ruler_numbers_each_bar_from_its_line() {
+        let scene = compose(&frame(score(), 1.0), SCREEN);
+        let numbers: Vec<(String, f32)> = texts(&scene, Layer::Base)
+            .into_iter()
+            .filter(|text| text.at.y < 22.0)
+            .map(|text| (text.text, text.at.x))
+            .collect();
+        assert_eq!(
+            numbers,
+            [
+                ("2".to_owned(), 2.0),
+                ("3".to_owned(), 202.0),
+                ("4".to_owned(), 402.0),
+                ("5".to_owned(), 602.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_playhead_is_drawn_over_every_tile_on_its_step() {
+        let scene = compose(&frame(score(), 1.0), SCREEN);
+        let lines: Vec<Rect> = quads(&scene, Layer::Float)
+            .into_iter()
+            .map(|(quad, _)| quad.rect)
+            .collect();
+        let line = |y: f32, h: f32| Rect {
+            x: 99.0,
+            y,
+            w: 2.0,
+            h,
+        };
+        assert_eq!(lines, [line(0.0, 600.0), line(0.0, 22.0)]);
+    }
+
+    #[test]
+    fn what_lies_past_the_songs_end_is_hatched() {
+        let scene = compose(&frame(score(), 1.0), SCREEN);
+        let past = Rect {
+            x: 700.0,
+            y: 0.0,
+            w: 100.0,
+            h: 600.0,
+        };
+        let hatched = quads(&scene, Layer::Base)
+            .into_iter()
+            .any(|(quad, _)| quad.rect == past && quad.hatch.is_some());
+        assert!(hatched);
+    }
+}

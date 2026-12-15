@@ -1,12 +1,12 @@
-//! Each kind of leaf, in one place: how large what it shows is, and whether a pointer
-//! can touch it.
+//! Each kind of leaf, in one place: how large what it shows is, whether a pointer can
+//! touch it, and its painter.
 
 use crate::metrics::Metrics;
-use cadence_view::frame::ScoreCanvas;
-use cadence_view::layout::{Axis, Extent, Leaf};
-use cadence_view::leaf::{ControlView, Label, Meter};
+use crate::paint::Pen;
+use cadence_view::hit::Rect;
+use cadence_view::layout::{Axis, Leaf};
 
-/// What the layout asks of a leaf.
+/// A kind of leaf, to the layout and to the painter.
 pub(crate) trait Shown {
     /// How large what it shows is along `axis`.
     fn content(&self, axis: Axis, metrics: &Metrics) -> f32;
@@ -14,6 +14,9 @@ pub(crate) trait Shown {
     /// Whether it can be pointed at, and so is never laid out smaller than a pointer's
     /// target.
     fn pointed(&self) -> bool;
+
+    /// Draws it in `rect`, and says what a pointer there touches.
+    fn paint(&self, pen: &mut Pen<'_>, rect: Rect);
 }
 
 /// What each kind of leaf is. A new kind is a variant of [`Leaf`] and an arm here.
@@ -21,12 +24,17 @@ pub(crate) fn shown(leaf: &Leaf) -> &dyn Shown {
     match leaf {
         Leaf::Blank => &Nothing,
         Leaf::Label(label) => label,
+        Leaf::Stripe(hue) => hue,
+        Leaf::Button(button) => button,
         Leaf::Control(view) => view,
         Leaf::Meter(meter) => meter,
-        Leaf::Score(canvas) => canvas,
+        Leaf::Ruler(ruler) => ruler,
+        Leaf::Timeline(timeline) => timeline,
+        Leaf::Lane(lane) => lane,
     }
 }
 
+/// Room with nothing in it.
 struct Nothing;
 
 impl Shown for Nothing {
@@ -37,49 +45,6 @@ impl Shown for Nothing {
     fn pointed(&self) -> bool {
         false
     }
-}
 
-impl Shown for Label {
-    fn content(&self, axis: Axis, metrics: &Metrics) -> f32 {
-        let font = metrics.font(self.strong);
-        let size = metrics.length(self.size);
-        match axis {
-            Axis::Across => font.width(&self.text, size),
-            Axis::Down => font.line(size),
-        }
-    }
-
-    fn pointed(&self) -> bool {
-        false
-    }
-}
-
-impl Shown for ControlView {
-    fn content(&self, _axis: Axis, metrics: &Metrics) -> f32 {
-        metrics.length(Extent::Dial)
-    }
-
-    fn pointed(&self) -> bool {
-        true
-    }
-}
-
-impl Shown for Meter {
-    fn content(&self, _axis: Axis, metrics: &Metrics) -> f32 {
-        metrics.length(Extent::Meter)
-    }
-
-    fn pointed(&self) -> bool {
-        false
-    }
-}
-
-impl Shown for ScoreCanvas {
-    fn content(&self, _axis: Axis, _metrics: &Metrics) -> f32 {
-        0.0
-    }
-
-    fn pointed(&self) -> bool {
-        true
-    }
+    fn paint(&self, _pen: &mut Pen<'_>, _rect: Rect) {}
 }

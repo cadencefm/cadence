@@ -5,21 +5,29 @@
 //! nothing else, so it needs no graphics device and cannot name a session or a
 //! workspace. What a press or a drag means is for the lens that drew the shape to say.
 
+mod button;
+mod control;
 pub mod display;
+mod label;
 pub mod layout;
 mod leaf;
+mod meter;
 pub mod metrics;
+mod paint;
+mod score;
+mod stripe;
 pub mod text;
 pub mod theme;
 
 use cadence_view::frame::{Frame, Scrolled};
-use cadence_view::hit::{ControlHit, Entry, HitMap, Rect, Target};
-use cadence_view::layout::{Content, Leaf};
+use cadence_view::hit::{HitMap, Rect};
 pub use display::DisplayList;
-use display::{Color, Layer, Quad};
-use layout::{arrange, Placed};
+use display::{Layer, Quad};
+use layout::arrange;
 use metrics::Metrics;
+use paint::{Hits, Studio};
 use text::Family;
+use theme::Theme;
 
 /// The room there is to draw in, in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,53 +63,91 @@ pub struct Scene {
     pub scrolled: Vec<Scrolled>,
 }
 
-/// Lays a frame out in a viewport.
+/// Lays a frame out in a viewport and paints it: the tiles on the base layer, then
+/// each overlay over everything, dimming what is beneath where it dims.
 pub fn compose(frame: &Frame, viewport: Viewport) -> Scene {
     let metrics = Metrics::new(frame.appearance.ui_scale, Family::default());
-    let screen = viewport.rect();
-    let mut laid = arrange(&frame.root, screen, Layer::Base, &metrics);
-    for overlay in &frame.overlays {
-        let over = arrange(&overlay.root, screen, Layer::Overlay, &metrics);
-        laid.placed.extend(over.placed);
-        laid.scrolled.extend(over.scrolled);
-    }
-    let mut scene = Scene {
-        display: DisplayList::new(viewport),
-        hits: HitMap::default(),
-        scrolled: laid.scrolled,
+    let theme = Theme::of(frame.appearance.light);
+    let studio = Studio {
+        theme,
+        metrics: &metrics,
+        focused: frame.focused,
     };
-    for item in &laid.placed {
-        paint(item, &mut scene);
+    let screen = viewport.rect();
+    let mut display = DisplayList::new(viewport);
+    let mut hits = Hits::default();
+    display.draw(Quad::solid(screen, theme.surface.recessed));
+    let laid = arrange(&frame.root, screen, Layer::Base, &metrics);
+    paint::paint(&laid.placed, &mut display, &mut hits, &studio);
+    let mut scrolled = laid.scrolled;
+    for overlay in &frame.overlays {
+        if overlay.dims {
+            let scrim = Quad::solid(screen, theme.surface.scrim);
+            display.on(Layer::Overlay, |display| display.draw(scrim));
+            hits.cover();
+        }
+        let laid = arrange(&overlay.root, screen, Layer::Overlay, &metrics);
+        paint::paint(&laid.placed, &mut display, &mut hits, &studio);
+        scrolled.extend(laid.scrolled);
     }
-    scene
+    Scene {
+        display,
+        hits: hits.into_map(),
+        scrolled,
+    }
 }
 
-/// Draws one node in the rectangle it was given, and says what a pointer there would
-/// be touching.
-fn paint(item: &Placed<'_>, scene: &mut Scene) {
-    let Content::Leaf(leaf) = &item.node.content else {
-        return;
+/// What the painters' tests compose frames with.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use crate::display::{Drawn, Shape, Text};
+    use cadence_view::frame::{Appearance, Chrome, TileId};
+    use cadence_view::layout::Node;
+
+    pub const SCREEN: Viewport = Viewport {
+        width: 800.0,
+        height: 600.0,
     };
-    match (leaf, item.tile) {
-        (Leaf::Control(view), tile) => {
-            // The control's own painter is not built: a control is the room it was
-            // given, so that what is pointed at is what is seen.
-            scene
-                .display
-                .draw(Quad::solid(item.rect, Color::rgb(128, 128, 128)));
-            let hit = ControlHit {
-                address: view.address,
-                normalized: view.normalized,
-                travel_points: item.rect.h,
-            };
-            scene.hits.push(Entry {
-                shape: item.rect,
-                target: Target::Control(tile, hit),
-            });
+
+    /// A frame showing `root` alone, dark, at a scale.
+    pub fn frame(root: Node, ui_scale: f32) -> Frame {
+        Frame {
+            appearance: Appearance {
+                ui_scale,
+                light: false,
+            },
+            chrome: Chrome {
+                playing: false,
+                status: None,
+            },
+            root,
+            overlays: Vec::new(),
+            focused: TileId::new(0),
         }
-        (Leaf::Blank, _) => {}
-        (Leaf::Label(_), _) => todo!("the label painter and text"),
-        (Leaf::Meter(_), _) => todo!("the meter painter"),
-        (Leaf::Score(_), _) => todo!("the score painter and its hits"),
+    }
+
+    pub fn metrics(ui_scale: f32) -> Metrics {
+        Metrics::new(ui_scale, Family::default())
+    }
+
+    /// Every quad on a layer, with its clip.
+    pub fn quads(scene: &Scene, layer: Layer) -> Vec<(Quad, Rect)> {
+        let drawn = scene.display.layer(layer).iter();
+        let quads = drawn.filter_map(|Drawn { shape, clip }| match shape {
+            Shape::Quad(quad) => Some((*quad, *clip)),
+            Shape::Stroke(_) | Shape::Text(_) => None,
+        });
+        quads.collect()
+    }
+
+    /// Every line of text on a layer.
+    pub fn texts(scene: &Scene, layer: Layer) -> Vec<Text> {
+        let drawn = scene.display.layer(layer).iter();
+        let texts = drawn.filter_map(|drawn| match &drawn.shape {
+            Shape::Text(text) => Some(text.clone()),
+            Shape::Quad(_) | Shape::Stroke(_) => None,
+        });
+        texts.collect()
     }
 }

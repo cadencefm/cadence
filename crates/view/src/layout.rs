@@ -10,8 +10,9 @@
 //! puts a node smaller than its room somewhere in it, and a tile is one of the
 //! workspace's tiles under its header. Everything else is a [`Leaf`]: something shown.
 
-use crate::frame::{ScoreCanvas, TileId};
-use crate::leaf::{ControlView, Label, Meter};
+use crate::frame::TileId;
+use crate::leaf::{Button, ControlView, Hue, Label, Meter};
+use crate::score::{LaneView, Ruler, Timeline};
 
 /// A distance from the design system's spacing scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +101,8 @@ pub enum Tone {
     Selected,
     /// On the raised surface of a bar or a header.
     Raised,
+    /// A sheet floating over everything.
+    Glass,
 }
 
 /// Which of the screen's layers a node is painted on. A node is never painted lower
@@ -157,10 +160,14 @@ pub enum Leaf {
     /// Room and nothing in it.
     Blank,
     Label(Label),
+    /// A band of a lane's colour.
+    Stripe(Hue),
+    Button(Button),
     Control(ControlView),
     Meter(Meter),
-    /// Drawing that maps musical coordinates itself.
-    Score(ScoreCanvas),
+    Ruler(Ruler),
+    Timeline(Timeline),
+    Lane(LaneView),
 }
 
 /// Children one after another along an axis.
@@ -367,8 +374,27 @@ pub fn meter(level: f32) -> Node {
     )
 }
 
-pub fn score(canvas: ScoreCanvas) -> Node {
-    node(Size::Fill(1), Content::Leaf(Leaf::Score(canvas)))
+pub fn stripe(hue: Hue) -> Node {
+    node(
+        Size::Fixed(Extent::Stripe),
+        Content::Leaf(Leaf::Stripe(hue)),
+    )
+}
+
+pub fn button(button: Button) -> Node {
+    node(Size::Hug, Content::Leaf(Leaf::Button(button)))
+}
+
+pub fn ruler(ruler: Ruler) -> Node {
+    node(Size::Fill(1), Content::Leaf(Leaf::Ruler(ruler)))
+}
+
+pub fn timeline(timeline: Timeline) -> Node {
+    node(Size::Fill(1), Content::Leaf(Leaf::Timeline(timeline)))
+}
+
+pub fn lane(view: LaneView) -> Node {
+    node(Size::Fill(1), Content::Leaf(Leaf::Lane(view)))
 }
 
 impl Node {
@@ -427,6 +453,11 @@ impl Node {
 
     pub fn raised(mut self) -> Self {
         self.tone = Tone::Raised;
+        self
+    }
+
+    pub fn glass(mut self) -> Self {
+        self.tone = Tone::Glass;
         self
     }
 

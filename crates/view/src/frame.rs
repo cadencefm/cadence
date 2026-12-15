@@ -1,7 +1,6 @@
 //! One frame, described by meaning and arrangement.
 
 use crate::layout::{Node, ScrollKey};
-use cadence_id::ItemId;
 
 /// Tells one tile of the workspace from another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -48,18 +47,6 @@ pub struct Overlay {
     pub dims: bool,
     /// Laid out in the whole screen.
     pub root: Node,
-}
-
-/// What the score's timeline shows.
-pub struct ScoreCanvas {
-    pub items: Vec<ItemView>,
-    pub steps_per_screen: f32,
-}
-
-pub struct ItemView {
-    pub item: ItemId,
-    pub start_step: u32,
-    pub selected: bool,
 }
 
 /// What a scroll found room for, reported back so that paging and scrolling match

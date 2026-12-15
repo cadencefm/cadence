@@ -9,7 +9,7 @@ use cadence_model::address::Address;
 use cadence_model::arrangement::{self, item, lane::Launch};
 use cadence_session::capability::{Audition, Author, Conduct, Perform, Read};
 use cadence_session::song::document::{Change, Trial};
-use cadence_view::hit::{HitMap, ScoreHit, Target};
+use cadence_view::hit::{HitMap, ScoreHit, Target, TimeAxis};
 use cadence_view::input::{Phase, PointerEvent, ESCAPE};
 use cadence_view::layout::Node;
 
@@ -35,13 +35,13 @@ struct Drag {
     length: u32,
     origin_step: i32,
     pressed_x: f32,
-    points_per_step: f32,
+    axis: TimeAxis,
 }
 
 impl Drag {
     /// The change that has the item start where the pointer has carried it.
     fn moved(&self, pointer: &PointerEvent) -> Change {
-        let travelled = ((pointer.at.x - self.pressed_x) / self.points_per_step).round();
+        let travelled = self.axis.steps(pointer.at.x - self.pressed_x).round();
         let place = item::Edit::Place {
             lane: self.lane,
             start: self.origin_step.saturating_add(travelled as i32),
@@ -109,11 +109,7 @@ impl ScoreLens {
             return Response::Pass;
         };
         match hit {
-            ScoreHit::Item {
-                item,
-                start_step: _,
-                points_per_step,
-            } => {
+            ScoreHit::Item { item, axis } => {
                 let arrangement = session.document().project().arrangement();
                 let Some((_, written)) = arrangement.item(item) else {
                     return Response::Pass;
@@ -128,13 +124,14 @@ impl ScoreLens {
                     length,
                     origin_step,
                     pressed_x: pointer.at.x,
-                    points_per_step,
+                    axis,
                 });
                 ui.hold();
             }
-            ScoreHit::Ruler { points_per_step } => {
-                let across = (pointer.at.x / points_per_step).max(0.0) as u32;
-                session.seek(self.first_step.saturating_add(across));
+            ScoreHit::Lane { .. } => ui.subject.item = None,
+            ScoreHit::Ruler(axis) => {
+                let step = axis.step(pointer.at.x).max(0.0).floor();
+                session.seek(step.min(f64::from(u32::MAX)) as u32);
             }
         }
         Response::Consumed

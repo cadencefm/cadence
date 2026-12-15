@@ -7,7 +7,7 @@
 
 use crate::frame::TileId;
 use crate::input::Point;
-use cadence_id::ItemId;
+use cadence_id::{ItemId, LaneId};
 use cadence_model::address::Address;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,14 +68,42 @@ pub enum ChromeHit {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScoreHit {
-    Item {
-        item: ItemId,
-        start_step: u32,
-        points_per_step: f32,
-    },
-    Ruler {
-        points_per_step: f32,
-    },
+    /// Where an item shows.
+    Item { item: ItemId, axis: TimeAxis },
+    /// A lane where nothing shows.
+    Lane { lane: LaneId, axis: TimeAxis },
+    /// The bar ruler above the lanes.
+    Ruler(TimeAxis),
+}
+
+/// How a timeline lies across the screen: one owner for turning song steps into
+/// points and back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimeAxis {
+    /// Where the window's first step starts across the screen.
+    pub left: f32,
+    pub first_step: u32,
+    pub points_per_step: f32,
+}
+
+impl TimeAxis {
+    /// Where a song step starts across the screen. A step before the first lies left
+    /// of the timeline.
+    pub fn x(&self, step: i64) -> f32 {
+        let steps = step - i64::from(self.first_step);
+        self.left + steps as f32 * self.points_per_step
+    }
+
+    /// The song step a point across the screen lies over, with how far into it.
+    pub fn step(&self, x: f32) -> f64 {
+        let steps = f64::from((x - self.left) / self.points_per_step);
+        f64::from(self.first_step) + steps
+    }
+
+    /// How many steps a distance across the screen covers.
+    pub fn steps(&self, points: f32) -> f32 {
+        points / self.points_per_step
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

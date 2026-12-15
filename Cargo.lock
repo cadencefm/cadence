@@ -279,6 +279,7 @@ dependencies = [
 name = "cadence-scene"
 version = "0.3.1"
 dependencies = [
+ "cadence-id",
  "cadence-model",
  "cadence-view",
  "skrifa",

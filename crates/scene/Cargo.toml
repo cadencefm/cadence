@@ -11,6 +11,7 @@ cadence-view.workspace = true
 skrifa.workspace = true
 
 [dev-dependencies]
+cadence-id.workspace = true
 cadence-model.workspace = true
 
 [lints]

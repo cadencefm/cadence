@@ -1,5 +1,6 @@
 //! What each kind of leaf shows, by meaning: never a length or a colour.
 
+use crate::hit::ChromeHit;
 use crate::layout::{Align, TextSize};
 use cadence_model::address::Address;
 
@@ -56,12 +57,29 @@ impl Label {
     }
 }
 
+/// One of the colours lanes are told apart by, counted round as often as it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Hue(pub u32);
+
+/// Something pressed to act at once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Button {
+    pub text: String,
+    pub press: ChromeHit,
+    /// What it does is happening now.
+    pub on: bool,
+}
+
 /// What a control shows.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ControlView {
     pub address: Address,
     /// Where it stands, from nothing to one along its dial.
     pub normalized: f32,
+    /// Its value, written as its parameter writes it.
+    pub text: String,
+    /// Its dial is centred: it reads out from the middle.
+    pub bipolar: bool,
     /// A hand is on it.
     pub held: bool,
 }

@@ -135,7 +135,7 @@ impl Theme {
             card: hex(0x121925),
             control: hex(0x182131),
             glass: hex(0x131C2B),
-            scrim: tint(0x05080F, 0.72),
+            scrim: tint(0x05080F, 0.40),
             selection: hex(0x1B2B3F),
         },
         border: Borders {
@@ -196,7 +196,7 @@ impl Theme {
             card: hex(0xF7F8FA),
             control: hex(0xFDFDFE),
             glass: hex(0xFAFBFD),
-            scrim: tint(0x161D29, 0.38),
+            scrim: tint(0x161D29, 0.18),
             selection: hex(0xD2E6E9),
         },
         border: Borders {

@@ -16,3 +16,4 @@ pub mod hit;
 pub mod input;
 pub mod layout;
 pub mod leaf;
+pub mod score;
