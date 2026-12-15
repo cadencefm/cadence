@@ -399,9 +399,6 @@ fn the_built_in_sketch_reads_back_as_it_was_written() {
 fn a_song_that_uses_everything_reads_back_as_it_was_written() {
     let song = everything();
     let bytes = encode(&song);
-    if let Ok(path) = std::env::var("CADENCE_FORMATS_DUMP") {
-        std::fs::write(path, &bytes).unwrap();
-    }
     let read = decode(&bytes).unwrap();
     assert_eq!(read.song(), song.song());
     assert_eq!(read.nodes(), song.nodes());
