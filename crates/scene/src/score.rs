@@ -724,8 +724,9 @@ mod tests {
         };
         // A bar three quarters as wide as a number: every other bar.
         assert_eq!(numbers(&ruled(40.0 * 0.75 * numbered(), 4)), every(2));
-        // A bar under a third as wide: every fourth, not every third.
-        assert_eq!(numbers(&ruled(40.0 * 0.3 * numbered(), 4)), every(4));
+        // A bar two-fifths as wide: three bars would fit a number, yet power-of-two
+        // thinning jumps from every second to every fourth, not every third.
+        assert_eq!(numbers(&ruled(40.0 * 0.4 * numbered(), 4)), every(4));
     }
 
     #[test]

@@ -342,6 +342,7 @@ mod tests {
         assert_eq!(axis.points_per_step(), 12.5);
         assert_eq!(axis.x(24.0), 200.0);
         assert_eq!(axis.step(200.0), 24.0);
+        assert_eq!(axis.step(206.25), 24.5);
         assert_eq!(axis.steps(25.0), 2.0);
         assert_eq!(axis.step_at(206.25), 24);
         assert_eq!(axis.step_at(212.49), 24);

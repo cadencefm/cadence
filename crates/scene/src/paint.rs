@@ -482,20 +482,32 @@ mod tests {
 
     #[test]
     fn what_floats_is_pointed_at_before_what_lies_under_it() {
+        let over = place(
+            Align::Centre,
+            Align::Centre,
+            control(ControlView {
+                normalized: 0.75,
+                ..dial()
+            }),
+        )
+        .floating();
         let under = control(dial());
-        let over = place(Align::Centre, Align::Centre, control(dial())).floating();
-        let mut frame = frame(layers(vec![under, over]), 1.0);
+        // Even painted earlier in the tree, the floating dial lies above the base one.
+        let mut frame = frame(layers(vec![over, under]), 1.0);
         frame.focused = TileId::new(9);
         let scene = compose(&frame, SCREEN);
         let entry = scene.hits.at(Point { x: 400.0, y: 300.0 });
-        // The ring of the dial placed in the middle, not the one filling the screen.
-        let small = Rect {
+        let ring = Rect {
             x: 385.0,
             y: 285.0,
             w: 30.0,
             h: 30.0,
         };
-        assert_eq!(entry.map(|entry| entry.shape), Some(small));
+        assert_eq!(entry.map(|entry| entry.shape), Some(ring));
+        match entry.map(|entry| entry.target) {
+            Some(Target::Control(None, hit)) => assert_eq!(hit.normalized, 0.75),
+            other => panic!("expected floating control, got {other:?}"),
+        }
     }
 
     #[test]
