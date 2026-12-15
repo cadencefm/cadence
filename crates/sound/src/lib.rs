@@ -7,5 +7,6 @@ pub mod instrument;
 pub mod mixer;
 pub mod param;
 pub mod presets;
+mod ranges;
 pub mod sample;
 mod steps;

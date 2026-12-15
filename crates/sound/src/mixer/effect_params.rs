@@ -3,16 +3,21 @@
 
 use super::EffectKindTag;
 use crate::filter_grooves::GrooveSlot;
+use crate::ranges::{linear, logarithmic, share};
 use crate::steps::{HALF_OR_TWO, ONE_OR_TEN, TENTH_OR_HALF};
-use cadence_dsp::bounds::{HIGH_CUT_HZ, TIME_STEPS};
+use cadence_dsp::bounds::{
+    ASYMMETRY, ATTACK_MS, CEILING_DB, CUTOFF_HZ, DAMPING_HZ, DECAY_SECONDS, DEPTH, DRIVE,
+    ENV_AMOUNT_OCTAVES, ENV_DECAY_MS, FEEDBACK, HIGH_CUT_HZ, HIGH_DB, HPF_HZ, INPUT_DRIVE_DB,
+    LOW_DB, MAKEUP_DB, MID_DB, MID_HZ, MID_Q, MIX, OUTPUT_DB, PREDELAY_MS, RATE_HZ, RATIO,
+    RELEASE_MS, RESONANCE, SIZE, THRESHOLD_DB, TIME_STEPS, TONE_HZ, WIDTH,
+};
 use cadence_dsp::delay::DelayMode;
 use cadence_dsp::filter::FilterMode;
-use cadence_dsp::saturate::{
-    DriveMode, DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
-};
+use cadence_dsp::saturate::DriveMode;
 use cadence_notation::choice::normalize_choice_token;
 use cadence_notation::spec::{Param, Snap, Spec, Step};
 use cadence_notation::unit::{self, Listed};
+use std::ops::RangeInclusive;
 
 cadence_notation::define_choice_enum! {
     /// A parameter of an effect. Each kind of effect has some of these.
@@ -108,21 +113,20 @@ const DELAY_LENGTHS: &[f32] = &[
 /// A delay's time: one of [`DELAY_LENGTHS`], written as a note value.
 static DELAY_TIME: Listed = Listed::new(DELAY_LENGTHS, &unit::NoteValue);
 
-/// A frequency spread by ratio.
-const fn frequency(low: f32, high: f32) -> Spec<'static> {
-    Spec::logarithmic(low, high, &unit::Hertz, Step::ratio(1.08, 1.35))
+/// A frequency along `range`, spread by ratio.
+const fn frequency(range: RangeInclusive<f32>) -> Spec<'static> {
+    logarithmic(range, &unit::Hertz, Step::ratio(1.08, 1.35))
 }
 
-/// A band gain or level in decibels.
-const fn level(low: f32, high: f32) -> Spec<'static> {
-    Spec::linear(low, high, &unit::Decibels, HALF_OR_TWO)
+/// A band gain or a level in decibels along `range`.
+const fn level(range: RangeInclusive<f32>) -> Spec<'static> {
+    linear(range, &unit::Decibels, HALF_OR_TWO)
 }
 
-/// A time spread by ratio, kept to round numbers as it is nudged.
-const fn time(low: f32, high: f32, snap: Snap) -> Spec<'static> {
-    Spec::logarithmic(
-        low,
-        high,
+/// A time along `range`, spread by ratio and kept to round numbers as it is nudged.
+const fn time(range: RangeInclusive<f32>, snap: Snap) -> Spec<'static> {
+    logarithmic(
+        range,
         &unit::Milliseconds,
         Step::snapped_ratio(1.12, 1.4, snap),
     )
@@ -201,30 +205,30 @@ impl EffectParam {
     pub const fn spec(self) -> &'static Spec<'static> {
         match self {
             Self::Time => const { &Spec::listed(&DELAY_TIME) },
-            Self::Feedback => {
-                const { &Spec::linear(0.0, 0.88, &unit::Percent::PLAIN, Step::HUNDREDTHS) }
-            }
-            Self::Mix | Self::Size | Self::Width | Self::Depth | Self::Drive => {
-                const { &Spec::SHARE }
-            }
-            Self::Decay => const { &Spec::linear(0.2, 12.0, &unit::Seconds, TENTH_OR_HALF) },
-            Self::Damping => const { &frequency(500.0, 18_000.0) },
-            Self::Predelay => const { &Spec::linear(0.0, 120.0, &unit::Milliseconds, ONE_OR_TEN) },
-            Self::Hpf => const { &frequency(20.0, 600.0) },
-            Self::Low | Self::Mid | Self::High => const { &level(-12.0, 12.0) },
-            Self::Rate => const { &frequency(0.05, 6.0) },
-            Self::Tone => const { &frequency(DRIVE_MIN_TONE_HZ, DRIVE_MAX_TONE_HZ) },
-            Self::Output => const { &level(DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB) },
+            Self::Feedback => const { &share(FEEDBACK) },
+            Self::Mix => const { &share(MIX) },
+            Self::Size => const { &share(SIZE) },
+            Self::Width => const { &share(WIDTH) },
+            Self::Depth => const { &share(DEPTH) },
+            Self::Drive => const { &share(DRIVE) },
+            Self::Decay => const { &linear(DECAY_SECONDS, &unit::Seconds, TENTH_OR_HALF) },
+            Self::Damping => const { &frequency(DAMPING_HZ) },
+            Self::Predelay => const { &linear(PREDELAY_MS, &unit::Milliseconds, ONE_OR_TEN) },
+            Self::Hpf => const { &frequency(HPF_HZ) },
+            Self::Low => const { &level(LOW_DB) },
+            Self::Mid => const { &level(MID_DB) },
+            Self::High => const { &level(HIGH_DB) },
+            Self::Rate => const { &frequency(RATE_HZ) },
+            Self::Tone => const { &frequency(TONE_HZ) },
+            Self::Output => const { &level(OUTPUT_DB) },
             Self::FilterMode => const { &Spec::choice::<FilterMode>() },
-            Self::Cutoff => const { &frequency(20.0, 18_000.0) },
-            Self::Resonance => {
-                const { &Spec::linear(0.0, 0.95, &unit::Percent::PLAIN, Step::HUNDREDTHS) }
-            }
-            Self::Threshold => const { &level(-48.0, 0.0) },
-            Self::Ratio => const { &Spec::logarithmic(1.0, 20.0, &unit::Ratio, HALF_OR_TWO) },
-            Self::Attack => const { &time(0.5, 100.0, Snap::TenthsBelowTen) },
-            Self::Release => const { &time(10.0, 1_000.0, Snap::TenthsBelowTen) },
-            Self::Makeup => const { &level(-6.0, 24.0) },
+            Self::Cutoff => const { &frequency(CUTOFF_HZ) },
+            Self::Resonance => const { &share(RESONANCE) },
+            Self::Threshold => const { &level(THRESHOLD_DB) },
+            Self::Ratio => const { &logarithmic(RATIO, &unit::Ratio, HALF_OR_TWO) },
+            Self::Attack => const { &time(ATTACK_MS, Snap::TenthsBelowTen) },
+            Self::Release => const { &time(RELEASE_MS, Snap::TenthsBelowTen) },
+            Self::Makeup => const { &level(MAKEUP_DB) },
             Self::EnvPattern => {
                 const {
                     &Spec::whole(
@@ -236,24 +240,22 @@ impl EffectParam {
                 }
             }
             Self::EnvAmount => {
-                const { &Spec::linear(-4.0, 4.0, &unit::Octaves::OR_OFF, TENTH_OR_HALF) }
+                const { &linear(ENV_AMOUNT_OCTAVES, &unit::Octaves::OR_OFF, TENTH_OR_HALF) }
             }
-            Self::EnvDecay => const { &time(15.0, 1_500.0, Snap::Whole) },
-            Self::MidFreq => const { &frequency(160.0, 6_000.0) },
-            Self::MidQ => {
-                const { &Spec::logarithmic(0.3, 8.0, &unit::Quality, Step::ratio(1.10, 1.45)) }
-            }
+            Self::EnvDecay => const { &time(ENV_DECAY_MS, Snap::Whole) },
+            Self::MidFreq => const { &frequency(MID_HZ) },
+            Self::MidQ => const { &logarithmic(MID_Q, &unit::Quality, Step::ratio(1.10, 1.45)) },
             Self::Ceiling => {
-                const { &Spec::linear(-18.0, -0.1, &unit::Decibels, Step::quanta(10.0, 1.0, 10.0)) }
+                const { &linear(CEILING_DB, &unit::Decibels, Step::quanta(10.0, 1.0, 10.0)) }
             }
-            Self::InputDrive => const { &level(0.0, 24.0) },
+            Self::InputDrive => const { &level(INPUT_DRIVE_DB) },
             Self::DelayMode => const { &Spec::choice::<DelayMode>() },
             Self::DriveMode => const { &Spec::choice::<DriveMode>() },
             Self::Asymmetry => {
-                const { &Spec::linear(-1.0, 1.0, &unit::Percent::BIPOLAR, Step::HUNDREDTHS) }
+                const { &linear(ASYMMETRY, &unit::Percent::BIPOLAR, Step::HUNDREDTHS) }
             }
             // At its top there is no filter: see `cadence_dsp::high_cut`.
-            Self::HighCut => const { &frequency(*HIGH_CUT_HZ.start(), *HIGH_CUT_HZ.end()) },
+            Self::HighCut => const { &frequency(HIGH_CUT_HZ) },
             Self::BlockDc => const { &Spec::toggle() },
         }
     }

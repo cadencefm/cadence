@@ -2,25 +2,27 @@
 //! what its value may be.
 
 use super::modules::LfoShape;
+use super::range::TOP_KEY;
 use super::voice::{PitchTracking, VoiceMode};
 use crate::instrument::modules::{ModuleKindTag, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
+use crate::ranges::{linear, logarithmic, share, whole};
 use crate::steps::{
     FIFTIETH_OR_TENTH, FIVE_OR_FIFTY, HALF_OR_FIVE, HALF_OR_TWO, ONE, ONE_OR_TEN, ONE_OR_TWELVE,
     TENTH_OR_HALF_MORE, TWENTIETH_OR_HALF,
 };
+use cadence_dsp::bounds::{ASYMMETRY, DRIVE, HPF_HZ, MIX, OUTPUT_DB, RESONANCE, TONE_HZ};
 use cadence_dsp::env::{EnvMode, TriggerMode};
-use cadence_dsp::filter::FilterMode;
+use cadence_dsp::filter::{FilterMode, ACID_FILTER_VEL_MAX, LOWEST_CUTOFF_HZ};
 use cadence_dsp::lofi::{LOFI_MAX_BITS, LOFI_MAX_RATE_HZ, LOFI_MIN_BITS, LOFI_MIN_RATE_HZ};
 use cadence_dsp::noise::NoiseColor;
-use cadence_dsp::osc::Waveform;
+use cadence_dsp::osc::{Waveform, MAX_UNISON};
 use cadence_dsp::resonator::{ResonatorMode, RESONATOR_MAX_DECAY_MS, RESONATOR_MIN_DECAY_MS};
 use cadence_dsp::sampler_voice::SampleLoopMode;
-use cadence_dsp::saturate::{
-    DriveMode, DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
-};
+use cadence_dsp::saturate::DriveMode;
 use cadence_notation::choice::normalize_choice_token;
 use cadence_notation::spec::{Param, Spec, Step};
 use cadence_notation::unit::{self, Listed};
+use std::ops::RangeInclusive;
 
 /// When a changed value reaches a voice that is already sounding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,9 +154,7 @@ impl ZoneParam {
                 const { &Spec::linear(0.0, 2_000.0, &unit::Milliseconds, FIVE_OR_FIFTY) }
             }
             Self::PitchTracking => const { &Spec::choice::<PitchTracking>() },
-            Self::RootMidi => {
-                const { &Spec::whole(0.0, 127.0, &unit::Note, ONE_OR_TWELVE).resting_at(60.0) }
-            }
+            Self::RootMidi => const { &whole(KEYS, &unit::Note, ONE_OR_TWELVE).resting_at(60.0) },
         }
     }
 
@@ -306,20 +306,23 @@ const fn structural(spec: Spec<'static>) -> Row {
     }
 }
 
-/// A frequency spread by ratio.
-const fn frequency(low: f32, high: f32) -> Spec<'static> {
-    Spec::logarithmic(low, high, &unit::Hertz, TENTH_OR_HALF_MORE)
+/// A frequency along `range`, spread by ratio.
+const fn frequency(range: RangeInclusive<f32>) -> Spec<'static> {
+    logarithmic(range, &unit::Hertz, TENTH_OR_HALF_MORE)
 }
 
-/// A time spread by ratio.
-const fn time(low: f32, high: f32) -> Spec<'static> {
-    Spec::logarithmic(low, high, &unit::Milliseconds, TENTH_OR_HALF_MORE)
+/// A time along `range`, spread by ratio.
+const fn time(range: RangeInclusive<f32>) -> Spec<'static> {
+    logarithmic(range, &unit::Milliseconds, TENTH_OR_HALF_MORE)
 }
 
-/// A count.
-const fn count(low: f32, high: f32) -> Spec<'static> {
-    Spec::whole(low, high, &unit::Plain::COUNT, ONE)
+/// A count along `range`.
+const fn count(range: RangeInclusive<f32>) -> Spec<'static> {
+    whole(range, &unit::Plain::COUNT, ONE)
 }
+
+/// Every key, as a parameter's values.
+const KEYS: RangeInclusive<f32> = 0.0..=TOP_KEY as f32;
 
 macro_rules! match_module_param_aliases {
     ($kind:expr, $key:expr, {
@@ -383,16 +386,14 @@ impl ModuleParam {
             }
             Self::Level => const { &live(Spec::SHARE) },
             Self::VcoPitchTrack => const { &on_trigger(Spec::choice::<PitchTracking>()) },
-            Self::FixedHz => const { &live(frequency(20.0, 20_000.0)) },
-            Self::UnisonVoices => const { &on_trigger(count(1.0, 7.0)) },
+            Self::FixedHz => const { &live(frequency(20.0..=20_000.0)) },
+            Self::UnisonVoices => const { &on_trigger(count(1.0..=MAX_UNISON as f32)) },
             Self::UnisonDetune => {
                 const { &live(Spec::linear(0.0, 50.0, &unit::Cents, ONE_OR_TEN)) }
             }
             Self::UnisonWidth => const { &live(Spec::SHARE) },
 
-            Self::RootMidi => {
-                const { &on_trigger(Spec::whole(0.0, 127.0, &unit::Note, ONE_OR_TWELVE)) }
-            }
+            Self::RootMidi => const { &on_trigger(whole(KEYS, &unit::Note, ONE_OR_TWELVE)) },
             Self::CoarseTune => {
                 const {
                     &live(Spec::whole(
@@ -417,50 +418,42 @@ impl ModuleParam {
             Self::OneShot => const { &structural(Spec::toggle()) },
 
             Self::NoiseColor => const { &on_trigger(Spec::choice::<NoiseColor>()) },
-            Self::HighpassHz => const { &live(frequency(20.0, 18_000.0)) },
-            Self::LowpassHz => const { &live(frequency(20.0, 20_000.0)) },
+            Self::HighpassHz => const { &live(frequency(*HPF_HZ.start()..=18_000.0)) },
+            Self::LowpassHz => const { &live(frequency(20.0..=20_000.0)) },
 
             Self::EnvMode => const { &on_trigger(Spec::choice::<EnvMode>()) },
-            Self::Attack => const { &on_trigger(time(0.1, 10_000.0)) },
+            Self::Attack => const { &on_trigger(time(0.1..=10_000.0)) },
             Self::Hold => {
                 const { &on_trigger(Spec::linear(0.0, 500.0, &unit::Milliseconds, HALF_OR_FIVE)) }
             }
-            Self::Decay | Self::Release => const { &on_trigger(time(1.0, 20_000.0)) },
+            Self::Decay | Self::Release => const { &on_trigger(time(1.0..=20_000.0)) },
             Self::Sustain => const { &live(Spec::SHARE) },
             Self::TriggerMode => const { &on_trigger(Spec::choice::<TriggerMode>()) },
             Self::DelayMs => {
                 const { &on_trigger(Spec::linear(0.0, 500.0, &unit::Milliseconds, FIVE_OR_FIFTY)) }
             }
-            Self::Bursts => const { &on_trigger(count(1.0, 8.0)) },
+            Self::Bursts => const { &on_trigger(count(1.0..=8.0)) },
             Self::BurstSpacingMs => {
                 const { &on_trigger(Spec::linear(2.0, 50.0, &unit::Milliseconds, HALF_OR_FIVE)) }
             }
 
             Self::LfoShape => const { &on_trigger(Spec::choice::<LfoShape>()) },
-            Self::LfoRate => const { &live(frequency(0.01, 40.0)) },
+            Self::LfoRate => const { &live(frequency(0.01..=40.0)) },
             Self::LfoSync | Self::LfoRetrigger | Self::LfoBipolar => {
                 const { &on_trigger(Spec::toggle()) }
             }
             Self::LfoDivision => const { &on_trigger(Spec::listed(&LFO_DIVISION)) },
 
             Self::FilterMode => const { &on_trigger(Spec::choice::<FilterMode>()) },
-            Self::Cutoff => const { &live(frequency(20.0, 20_000.0)) },
-            Self::Resonance => {
-                const {
-                    &live(Spec::linear(
-                        0.0,
-                        0.95,
-                        &unit::Percent::PLAIN,
-                        Step::HUNDREDTHS,
-                    ))
-                }
-            }
-            Self::Drive | Self::KeyTrack | Self::Mix => const { &live(Spec::SHARE) },
+            Self::Cutoff => const { &live(frequency(LOWEST_CUTOFF_HZ as f32..=20_000.0)) },
+            Self::Resonance => const { &live(share(RESONANCE)) },
+            Self::Drive => const { &live(share(DRIVE)) },
+            Self::KeyTrack => const { &live(Spec::SHARE) },
+            Self::Mix => const { &live(share(MIX)) },
             Self::VelAmount => {
                 const {
-                    &live(Spec::linear(
-                        0.0,
-                        4.0,
+                    &live(linear(
+                        0.0..=ACID_FILTER_VEL_MAX as f32,
                         &unit::Octaves::PLAIN,
                         TWENTIETH_OR_HALF,
                     ))
@@ -482,44 +475,32 @@ impl ModuleParam {
             Self::DriveMode => const { &on_trigger(Spec::choice::<DriveMode>()) },
             Self::Asymmetry => {
                 const {
-                    &live(Spec::linear(
-                        -1.0,
-                        1.0,
+                    &live(linear(
+                        ASYMMETRY,
                         &unit::Percent::BIPOLAR,
                         Step::fraction(0.01, 0.05),
                     ))
                 }
             }
             Self::BlockDc => const { &live(Spec::toggle()) },
-            Self::ToneHz => const { &live(frequency(DRIVE_MIN_TONE_HZ, DRIVE_MAX_TONE_HZ)) },
-            Self::OutputDb => {
-                const {
-                    &live(Spec::linear(
-                        DRIVE_MIN_OUTPUT_DB,
-                        DRIVE_MAX_OUTPUT_DB,
-                        &unit::Decibels,
-                        HALF_OR_TWO,
-                    ))
-                }
-            }
+            Self::ToneHz => const { &live(frequency(TONE_HZ)) },
+            Self::OutputDb => const { &live(linear(OUTPUT_DB, &unit::Decibels, HALF_OR_TWO)) },
 
             Self::Bits => {
                 const {
-                    &live(Spec::linear(
-                        LOFI_MIN_BITS,
-                        LOFI_MAX_BITS,
+                    &live(linear(
+                        LOFI_MIN_BITS..=LOFI_MAX_BITS,
                         &unit::Bits,
                         HALF_OR_TWO,
                     ))
                 }
             }
-            Self::SampleRateHz => const { &live(frequency(LOFI_MIN_RATE_HZ, LOFI_MAX_RATE_HZ)) },
+            Self::SampleRateHz => const { &live(frequency(LOFI_MIN_RATE_HZ..=LOFI_MAX_RATE_HZ)) },
 
             Self::GainDb => {
                 const {
-                    &live(Spec::linear(
-                        OUT_MIN_GAIN_DB,
-                        OUT_MAX_GAIN_DB,
+                    &live(linear(
+                        OUT_MIN_GAIN_DB..=OUT_MAX_GAIN_DB,
                         &unit::Decibels,
                         HALF_OR_TWO,
                     ))
@@ -531,7 +512,7 @@ impl ModuleParam {
             Self::ResonatorMode => const { &on_trigger(Spec::choice::<ResonatorMode>()) },
             Self::Structure | Self::Brightness | Self::Position => const { &live(Spec::SHARE) },
             Self::ResonatorDecay => {
-                const { &live(time(RESONATOR_MIN_DECAY_MS, RESONATOR_MAX_DECAY_MS)) }
+                const { &live(time(RESONATOR_MIN_DECAY_MS..=RESONATOR_MAX_DECAY_MS)) }
             }
         }
     }
