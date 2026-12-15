@@ -18,6 +18,123 @@ pub const TAIL_SILENCE_FLOOR_F64: f64 = 1e-7;
 /// Bypass crossfade settle cutoff (`-80 dB`, `1e-4`), snapping `bypass_wet` cleanly to `0.0`.
 const BYPASS_SETTLE_EPS: f64 = 1e-4;
 
+/// Which of a set of things is in the path, and how one gives way to another without a
+/// click: for a moment both are heard, the one arrived at rising as the one left falls.
+///
+/// A change asked for while one is under way turns back from where it has got to when
+/// it is to the thing being left, and otherwise waits for the one under way to end, so
+/// what is heard never jumps.
+#[derive(Clone, Copy, Debug)]
+pub struct Crossover<M> {
+    left: M,
+    reached: M,
+    waiting: Option<M>,
+    /// How much of `reached` is heard: all of it once the change has ended.
+    share: Smoother,
+}
+
+/// What is in the path for one frame of a [`Crossover`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Crossing<M> {
+    /// One thing alone.
+    One(M),
+    /// Two together: `share` of `to`, from `0.0` to `1.0`, and the rest of `from`.
+    Two { from: M, to: M, share: f64 },
+}
+
+impl<M: Copy + PartialEq> Crossover<M> {
+    /// Resting at `at`, with changes that take `time_ms`.
+    pub fn new(at: M, time_ms: f32, sample_rate: f64) -> Self {
+        Self {
+            left: at,
+            reached: at,
+            waiting: None,
+            share: Smoother::new(1.0, time_ms, sample_rate),
+        }
+    }
+
+    /// What it rests at or is on its way to: the last thing asked for.
+    #[inline]
+    pub fn target(&self) -> M {
+        self.waiting.unwrap_or(self.reached)
+    }
+
+    /// Whether one thing alone is in the path and nothing waits.
+    #[inline]
+    pub fn is_settled(&self) -> bool {
+        self.waiting.is_none() && self.share.is_settled()
+    }
+
+    /// Asks for `to`.
+    #[inline]
+    pub fn set(&mut self, to: M) {
+        if to == self.reached {
+            self.waiting = None;
+        } else if self.share.is_settled() {
+            self.begin(to);
+        } else if to == self.left {
+            // Back the way it came, from as far as it has got.
+            let rest = 1.0 - self.share.current();
+            self.left = self.reached;
+            self.reached = to;
+            self.share.snap(rest);
+            self.share.set_target(1.0);
+            self.waiting = None;
+        } else {
+            self.waiting = Some(to);
+        }
+    }
+
+    #[inline]
+    fn begin(&mut self, to: M) {
+        self.left = self.reached;
+        self.reached = to;
+        self.share.snap(0.0);
+        self.share.set_target(1.0);
+    }
+
+    /// What is in the path for the next frame.
+    #[inline]
+    pub fn step(&mut self) -> Crossing<M> {
+        if self.share.is_settled() {
+            match self.waiting.take() {
+                Some(to) => self.begin(to),
+                None => return Crossing::One(self.reached),
+            }
+        }
+        let share = self.share.next();
+        if self.share.is_settled() && self.waiting.is_none() {
+            return Crossing::One(self.reached);
+        }
+        Crossing::Two {
+            from: self.left,
+            to: self.reached,
+            share,
+        }
+    }
+
+    /// Is at once at the last thing asked for.
+    #[inline]
+    pub fn settle(&mut self) {
+        self.reached = self.target();
+        self.left = self.reached;
+        self.waiting = None;
+        self.share.snap(1.0);
+    }
+
+    /// Moves on by `frames` in which nothing is heard. A change that waits begins when
+    /// the one under way has ended, at the end of the stretch at the earliest.
+    #[inline]
+    pub fn advance_silent(&mut self, frames: usize) {
+        self.share.advance_silent(frames);
+        if self.share.is_settled() {
+            if let Some(to) = self.waiting.take() {
+                self.begin(to);
+            }
+        }
+    }
+}
+
 /// Smooth half-cosine (Hann) fade-in gain for normalized `progress ∈ [0.0, 1.0]`.
 ///
 /// Maps `0.0 -> 0.0`, `0.5 -> 0.5`, and `1.0 -> 1.0` with zero slope at both endpoints.
@@ -150,6 +267,115 @@ impl BypassFader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How much of each of three things is heard in a frame.
+    fn heard(crossing: Crossing<usize>) -> [f64; 3] {
+        let mut heard = [0.0; 3];
+        match crossing {
+            Crossing::One(only) => heard[only] = 1.0,
+            Crossing::Two { from, to, share } => {
+                heard[from] = 1.0 - share;
+                heard[to] += share;
+            }
+        }
+        heard
+    }
+
+    /// Runs a crossover for `frames`, and gives the most that the share of any one
+    /// thing moved in a frame.
+    fn run(crossover: &mut Crossover<usize>, last: &mut [f64; 3], frames: usize) -> f64 {
+        let mut most = 0.0_f64;
+        for _ in 0..frames {
+            let now = heard(crossover.step());
+            assert!((now.iter().sum::<f64>() - 1.0).abs() < 1e-12, "{now:?}");
+            for (was, is) in last.iter().zip(now) {
+                most = most.max((was - is).abs());
+            }
+            *last = now;
+        }
+        most
+    }
+
+    #[test]
+    fn a_crossover_moves_from_one_thing_to_another_a_little_each_frame() {
+        let mut crossover = Crossover::new(0_usize, 3.0, 48_000.0);
+        assert!(crossover.is_settled());
+        assert_eq!(crossover.step(), Crossing::One(0));
+
+        crossover.set(1);
+        assert_eq!(crossover.target(), 1);
+        assert!(!crossover.is_settled());
+        let mut last = [1.0, 0.0, 0.0];
+        let step = run(&mut crossover, &mut last, 1);
+        assert!(step > 0.0 && step < 0.08, "{step}");
+        assert!(run(&mut crossover, &mut last, 4_000) <= step);
+        assert!(crossover.is_settled());
+        assert_eq!(crossover.step(), Crossing::One(1));
+        // Asking for where it is changes nothing.
+        crossover.set(1);
+        assert_eq!(crossover.step(), Crossing::One(1));
+    }
+
+    #[test]
+    fn a_change_asked_for_during_another_never_makes_what_is_heard_jump() {
+        let mut once = Crossover::new(0_usize, 3.0, 48_000.0);
+        once.set(1);
+        let step = run(&mut once, &mut [1.0, 0.0, 0.0], 4_000);
+
+        // Back to what was being left: it turns round from where it has got to.
+        let mut crossover = Crossover::new(0_usize, 3.0, 48_000.0);
+        let mut last = [1.0, 0.0, 0.0];
+        crossover.set(1);
+        run(&mut crossover, &mut last, 70);
+        let reached = last[1];
+        assert!(reached > 0.2 && reached < 0.8, "{reached}");
+        crossover.set(0);
+        assert_eq!(crossover.target(), 0);
+        assert!(run(&mut crossover, &mut last, 1) <= step);
+        assert!(last[1] < reached && last[1] > reached - step);
+        assert!(run(&mut crossover, &mut last, 4_000) <= step);
+        assert_eq!(last, [1.0, 0.0, 0.0]);
+
+        // On to a third: the change under way ends first.
+        crossover.set(1);
+        run(&mut crossover, &mut last, 70);
+        let reached = last[1];
+        crossover.set(2);
+        assert_eq!(crossover.target(), 2);
+        assert!(run(&mut crossover, &mut last, 1) <= step);
+        assert!(last[1] > reached && last[2] == 0.0, "{last:?}");
+        assert!(run(&mut crossover, &mut last, 8_000) <= step);
+        assert_eq!(last, [0.0, 0.0, 1.0]);
+
+        // However many are asked for on the way, nothing jumps, and it comes to rest at
+        // the last of them.
+        for to in [0, 1, 2, 0, 2, 1] {
+            crossover.set(to);
+            assert!(run(&mut crossover, &mut last, 25) <= step, "to {to}");
+        }
+        assert!(run(&mut crossover, &mut last, 12_000) <= step);
+        assert_eq!(last, [0.0, 1.0, 0.0]);
+        assert!(crossover.is_settled());
+    }
+
+    #[test]
+    fn a_crossover_settled_or_left_in_silence_comes_to_what_was_last_asked_for() {
+        let mut crossover = Crossover::new(0_usize, 3.0, 48_000.0);
+        crossover.set(1);
+        crossover.step();
+        crossover.set(2);
+        crossover.settle();
+        assert!(crossover.is_settled());
+        assert_eq!(crossover.step(), Crossing::One(2));
+
+        crossover.set(0);
+        crossover.step();
+        crossover.set(1);
+        crossover.advance_silent(48_000);
+        crossover.advance_silent(48_000);
+        assert_eq!((crossover.is_settled(), crossover.target()), (true, 1));
+        assert_eq!(crossover.step(), Crossing::One(1));
+    }
 
     #[test]
     fn hann_fade_in_and_out_endpoints_symmetry_and_clamping() {

@@ -8,12 +8,11 @@
 
 use crate::biquad::DcBlocker;
 use crate::bounds;
-use crate::fade::{BypassFader, BypassStep};
+use crate::fade::{BypassFader, BypassStep, Crossing, Crossover};
 use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame, sanitize_sample};
 use crate::gain::mix_stereo;
 use crate::high_cut::HighCut;
 use crate::level::db_to_lin;
-use crate::level::LIN_FLOOR;
 use crate::rate::sanitize_sample_rate;
 use crate::smooth::Smoother;
 
@@ -588,11 +587,7 @@ const GLIDE_MS: f32 = 4.0;
 #[derive(Clone, Copy, Debug)]
 pub struct DriveStage {
     sample_rate: f64,
-    mode: DriveMode,
-    /// The circuit it is crossing over from.
-    left: DriveMode,
-    /// How far it has crossed over: all the way once it runs one circuit.
-    crossed: Smoother,
+    circuit: Crossover<DriveMode>,
     os: Halfband2x,
     dry_align: Halfband2xDryAlign,
     dc_blocker: DcBlocker,
@@ -610,9 +605,7 @@ impl DriveStage {
         let sample_rate = sanitize_sample_rate(sample_rate);
         Self {
             sample_rate,
-            mode,
-            left: mode,
-            crossed: Smoother::new(1.0, CROSS_MS, sample_rate),
+            circuit: Crossover::new(mode, CROSS_MS, sample_rate),
             os: Halfband2x::new(),
             dry_align: Halfband2xDryAlign::new(),
             dc_blocker: DcBlocker::new(sample_rate),
@@ -648,12 +641,7 @@ impl DriveStage {
     /// the DC blocker fades in or out.
     #[inline]
     pub fn set(&mut self, mode: DriveMode, tone_hz: f32, block_dc: bool) {
-        if mode != self.mode {
-            self.left = self.mode;
-            self.mode = mode;
-            self.crossed.snap(0.0);
-            self.crossed.set_target(1.0);
-        }
+        self.circuit.set(mode);
         self.tone.set_target(tone_hz);
         self.dc_block.set_target(Self::weight(block_dc));
     }
@@ -661,8 +649,7 @@ impl DriveStage {
     /// Is at once where it was going, and keeps the sound it holds.
     #[inline]
     pub fn settle(&mut self) {
-        self.left = self.mode;
-        self.crossed.snap(1.0);
+        self.circuit.settle();
         self.tone.settle();
         self.dc_block.snap(self.dc_block.target());
         self.rest_blocker(true);
@@ -719,31 +706,47 @@ impl DriveStage {
         output_gain: f64,
         mix: f64,
     ) -> [f64; 2] {
-        let crossed = self.crossed.next();
         let dry = self.dry_align.process_stereo(input);
-        let shaped = if drive <= 0.0 || crossed >= 1.0 - LIN_FLOOR {
-            let key = (drive.to_bits(), asymmetry.to_bits(), self.mode);
-            if key != self.shaper_key {
-                self.shaper_key = key;
-                self.shaper = DriveShaperCoeffs::new(drive, asymmetry, self.mode);
+        let shaped = match self.circuit.step() {
+            Crossing::Two { from, to, share } if drive > 0.0 => {
+                // Both circuits run in the one oversampler, and are blended at its rate.
+                let from = DriveShaperCoeffs::new(drive, asymmetry, from);
+                let to = DriveShaperCoeffs::new(drive, asymmetry, to);
+                let rest = 1.0 - share;
+                self.os.process_stereo_with(input, |x| {
+                    [
+                        from.shape(x[0]) * rest + to.shape(x[0]) * share,
+                        from.shape(x[1]) * rest + to.shape(x[1]) * share,
+                    ]
+                })
             }
-            shape_drive_oversampled_2x_coeffs(&mut self.os, input, self.shaper)
-        } else {
-            // Both circuits run in the one oversampler, and are blended at its rate.
-            let from = DriveShaperCoeffs::new(drive, asymmetry, self.left);
-            let to = DriveShaperCoeffs::new(drive, asymmetry, self.mode);
-            let rest = 1.0 - crossed;
-            self.os.process_stereo_with(input, |x| {
-                [
-                    from.shape(x[0]) * rest + to.shape(x[0]) * crossed,
-                    from.shape(x[1]) * rest + to.shape(x[1]) * crossed,
-                ]
-            })
+            // One circuit, or two with no drive, where each passes what it is given.
+            Crossing::One(mode) | Crossing::Two { to: mode, .. } => {
+                self.shaped_by(input, drive, asymmetry, mode)
+            }
         };
         let level = self.level(shaped);
         let toned = self.tone.process_stereo(level);
         let wet = [toned[0] * output_gain, toned[1] * output_gain];
         mix_stereo(dry, wet, mix)
+    }
+
+    /// The sound through one circuit, whose shape is worked out again only when what
+    /// sets it has moved.
+    #[inline]
+    fn shaped_by(
+        &mut self,
+        input: [f64; 2],
+        drive: f64,
+        asymmetry: f64,
+        mode: DriveMode,
+    ) -> [f64; 2] {
+        let key = (drive.to_bits(), asymmetry.to_bits(), mode);
+        if key != self.shaper_key {
+            self.shaper_key = key;
+            self.shaper = DriveShaperCoeffs::new(drive, asymmetry, mode);
+        }
+        shape_drive_oversampled_2x_coeffs(&mut self.os, input, self.shaper)
     }
 
     /// Moves what it is reaching on by `frames` of silence, as that many calls to
@@ -753,7 +756,7 @@ impl DriveStage {
         if frames == 0 {
             return;
         }
-        self.crossed.advance_silent(frames);
+        self.circuit.advance_silent(frames);
         let was_in = self.dc_block.current() > 0.0;
         self.dc_block.advance_silent(frames);
         self.rest_blocker(was_in);
@@ -1340,6 +1343,83 @@ mod tests {
             }
         }
         sum / 24_000.0
+    }
+
+    /// What a stage driven hard gives of a steady level once it rests on `mode`.
+    fn rested(mode: DriveMode) -> f64 {
+        let mut stage = DriveStage::new(48_000.0, mode, 20_000.0, false);
+        let mut last = 0.0;
+        for _ in 0..2_000 {
+            last = stage.process([0.5; 2], 0.9, 0.0, 1.0, 1.0)[0];
+        }
+        last
+    }
+
+    /// The largest step from one frame to the next while a stage driven hard, given a
+    /// steady level, is taken through `changes`: each a circuit and the frames it is
+    /// then run for.
+    fn largest_step(changes: &[(DriveMode, usize)]) -> f64 {
+        let mut stage = DriveStage::new(48_000.0, DriveMode::Tape, 20_000.0, false);
+        let mut last = 0.0;
+        for _ in 0..2_000 {
+            last = stage.process([0.5; 2], 0.9, 0.0, 1.0, 1.0)[0];
+        }
+        let mut largest = 0.0_f64;
+        for &(mode, frames) in changes {
+            stage.set(mode, 20_000.0, false);
+            for _ in 0..frames {
+                let next = stage.process([0.5; 2], 0.9, 0.0, 1.0, 1.0)[0];
+                largest = largest.max((next - last).abs());
+                last = next;
+            }
+        }
+        largest
+    }
+
+    #[test]
+    fn a_change_of_circuit_is_crossed_over_to_however_soon_another_follows() {
+        let (tape, clip, fold) = (
+            rested(DriveMode::Tape),
+            rested(DriveMode::HardClip),
+            rested(DriveMode::Fold),
+        );
+        let apart = (tape - fold)
+            .abs()
+            .max((tape - clip).abs())
+            .max((clip - fold).abs());
+        assert!(
+            (tape - fold).abs() > 0.05,
+            "the circuits differ: {tape} {fold}"
+        );
+        // No one frame carries more than a small share of the way between two circuits.
+        let gentle = apart * 0.08;
+
+        let once = largest_step(&[(DriveMode::Fold, 2_000)]);
+        assert!(once > 0.0 && once < gentle, "{once} of {apart}");
+        // It arrives.
+        let mut stage = DriveStage::new(48_000.0, DriveMode::Tape, 20_000.0, false);
+        stage.set(DriveMode::Fold, 20_000.0, false);
+        let mut last = 0.0;
+        for _ in 0..4_000 {
+            last = stage.process([0.5; 2], 0.9, 0.0, 1.0, 1.0)[0];
+        }
+        assert!((last - fold).abs() < 1e-9, "{last} {fold}");
+
+        // Half a crossover in, it is sent back, or on to a third.
+        let half = (0.0015 * 48_000.0) as usize;
+        let back = largest_step(&[(DriveMode::Fold, half), (DriveMode::Tape, 2_000)]);
+        assert!(back < gentle, "{back} of {apart}");
+        let on = [
+            (DriveMode::Fold, half),
+            (DriveMode::HardClip, half),
+            (DriveMode::Tape, half),
+            (DriveMode::Fold, 4_000),
+        ];
+        assert!(
+            largest_step(&on) < gentle,
+            "{} of {apart}",
+            largest_step(&on)
+        );
     }
 
     #[test]
