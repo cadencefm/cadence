@@ -3,7 +3,9 @@
 //! tempo as far as a kernel that keeps time with the song needs it.
 //!
 //! The same functions answer for the audio thread and for anything that draws
-//! a response curve, so sound and picture cannot disagree. The real-time
+//! a response curve, so sound and picture cannot disagree: a curve is worked out
+//! from the coefficients a kernel runs on, or is the kernel's own output narrowed
+//! for the picture. The real-time
 //! kernels allocate nothing once constructed. The crate depends on nothing:
 //! each kernel's settings and modes are defined beside it, and [`bounds`] holds
 //! the range each setting is held to.

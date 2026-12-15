@@ -67,11 +67,14 @@ pub const DRIVE_MIN_OUTPUT_DB: f32 = -12.0;
 pub const DRIVE_MAX_OUTPUT_DB: f32 = 6.0;
 
 /// How little a `tanh` stage is driven, as the gain `k` it multiplies a sample by before
-/// its `tanh`, below which it is taken for the straight line it then is.
+/// its `tanh`, below which it is taken for the straight line it then nearly is, and a
+/// sample through it costs a multiplication instead of a `tanh`.
 ///
-/// Below it, `tanh(k x) / tanh(k)` parts from `x` by less than `k² / 3` of full scale for
-/// a sample within it, and by less than a millionth of the sample up to `+24 dBFS`: less
-/// than an `f32` sample can hold, while dividing by `tanh(k)` there would lose digits.
+/// Below it, `tanh(k x) / tanh(k)` parts from `x` by about `k² (x² - 1) / 3` of the
+/// sample: less than a step of an `f32` sample within full scale, and less than a
+/// millionth of the sample up to `+24 dBFS`, which is as much as about fourteen steps of
+/// an `f32` sample there. It is the largest power of ten at which the line stays within
+/// a millionth of the curve that far up.
 const STRAIGHT_LINE_GAIN: f64 = 1e-4;
 
 /// A symmetric soft clip for a voice or a filter's drive, worked out once for where

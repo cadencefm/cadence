@@ -30,9 +30,11 @@ pub enum BufferFault {
     ChannelLengths { left: usize, right: usize },
     /// The level its peak was to be brought to is not a number.
     TargetNotFinite,
-    /// Nothing in it is louder than silence.
+    /// Nothing in it is louder than silence: for a render, no frame is louder than the
+    /// onset threshold; for a normalization, its peak is no louder than the level that
+    /// counts as silence.
     Silent,
-    /// A sample in it is not a number.
+    /// A sample in what it keeps is not a number, or has no end.
     NotFinite,
     /// Its peak is over full scale.
     OverFullScale { peak: f32 },

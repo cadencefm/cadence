@@ -42,7 +42,8 @@ pub trait Float:
     fn tan(self) -> Self;
     fn round(self) -> Self;
     /// What is left of the value after taking out as many whole `divisor`s as fit, so
-    /// that it lies from zero up to `divisor`.
+    /// that it lies from zero up to `divisor`. A value a hair under a whole number of
+    /// them leaves what rounds to `divisor` itself, at either width.
     fn rem_euclid(self, divisor: Self) -> Self;
     fn max(self, other: Self) -> Self;
     fn min(self, other: Self) -> Self;

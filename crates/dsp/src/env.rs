@@ -85,11 +85,7 @@ impl CompiledFilterPattern {
     #[inline]
     pub fn step_at(&self, song_step_16th: f64) -> (u64, usize, u8) {
         let len = usize::from(self.length).clamp(1, MAX_FILTER_ENV_STEPS);
-        let pos = if song_step_16th.is_finite() {
-            song_step_16th.max(0.0)
-        } else {
-            0.0
-        };
+        let pos = sanitize_at_least(song_step_16th, 0.0);
         let pat_pos = (pos * self.steps_per_sixteenth()).floor() as u64;
         let slot = (pat_pos % len as u64) as usize;
         (pat_pos, slot, self.steps[slot])
@@ -1494,6 +1490,10 @@ mod tests {
         }
         // A position after the start is that position, however small.
         assert!(heard(1.25) != start);
+        for before in [-0.0, -3.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(pattern.step_at(before), pattern.step_at(0.0), "{before}");
+        }
+        assert_eq!(pattern.step_at(5.5), (5, 5, 90));
         assert_eq!(
             heard(1.25).1,
             RhythmicEnv::eval_at(&pattern, 1.25, Bpm::DEFAULT, 240.0)

@@ -82,7 +82,9 @@ pub fn limiter_lookahead_frames(sample_rate: f64) -> usize {
 ///
 /// Single source of truth for `Compressor` (`knee_db = 6.0`, `ratio = 1..20`),
 /// `Limiter` (`knee_db = 2.0`, `ratio = f64::INFINITY`), and UI transfer plots. A ratio
-/// with no end limits; one that is not a number, or is below unity, compresses nothing.
+/// with no end above limits; one at or below unity, one with no end below, and one that
+/// is not a number compress nothing. A knee under nothing, with no end, or that is not a
+/// number is none, and the knee is hard.
 #[inline]
 pub fn soft_knee_gr_db<F: Float>(input_db: F, threshold_db: F, ratio: F, knee_db: F) -> F {
     if !input_db.is_finite() || !threshold_db.is_finite() {
