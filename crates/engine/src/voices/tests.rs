@@ -5,7 +5,7 @@ use super::fixture::{
     short_zone, slot, song, sound, sound_under, tones, zone_gone_after, zones, BPM, FIRST,
     HAT_OPEN, HAT_SHUT, HELD, KICK, KIT, LEAD, ROOM,
 };
-use super::{Played, Pool, Watch, VOICES};
+use super::{Now, Played, Pool, Watch, VOICES};
 use crate::heap_probe::assert_no_heap_operations;
 use crate::modular_voice::fixture::{
     adjust, build_zone, cable, default_synth_zone, dft_power, m, module, runaway_zone, sample,
@@ -1579,5 +1579,44 @@ fn a_sampler_struck_again_plays_its_sample_from_the_start_and_one_carried_on_pla
             assert!(after[0].abs() < last * 0.01, "{last} then {}", after[0]);
             assert!(after[47] < last * 0.02, "{last} then {}", after[47]);
         }
+    }
+}
+
+#[test]
+fn a_note_struck_later_finds_a_free_running_lfo_where_the_frames_rendered_put_it() {
+    // An LFO that runs free of the notes, straight to the output.
+    let zone = build_zone(
+        vec![
+            module(
+                1,
+                "LFO",
+                ModuleKind::Lfo(LfoModule {
+                    rate_hz: 3.0,
+                    retrigger: false,
+                    ..LfoModule::default()
+                }),
+            ),
+            module(2, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![cable(1, 1, 2, InPort::In, 1.0)],
+    );
+    let score = song_with(zones([zone]));
+    let bank = SampleBank::default();
+    let struck_at = |frames: u64, heard: usize| {
+        let mut pool = pool();
+        let at = Now {
+            frames,
+            ..now(&score, &bank)
+        };
+        pool.hit(&at, LEAD, key(60), 1.0, 1, 1.0);
+        record(&mut pool, &score, &bank, heard, LEAD)
+    };
+    // Struck 6 000 frames on, it is where one struck at the start has got to by then.
+    let from_start = struck_at(0, 7_000);
+    let later = struck_at(6_000, 1_000);
+    assert!(from_start[0].abs() < 1e-6);
+    assert!(later[0].abs() > 0.1, "{}", later[0]);
+    for (n, (a, b)) in later.iter().zip(&from_start[6_000..]).enumerate() {
+        assert!((a - b).abs() < 1e-4, "frame {n}: {a} against {b}");
     }
 }

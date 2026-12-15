@@ -2717,3 +2717,189 @@ fn every_module_that_draws_on_a_notes_seed_sounds_at_seed_zero_and_apart_from_se
         assert!(zero != one, "{user}");
     }
 }
+
+/// A level held still for fifty seconds: a square LFO a hundredth of a hertz slow into
+/// the output, with no envelope, so the voice's own gate is all that closes it.
+fn held_level() -> Zone {
+    build_zone(
+        vec![
+            module(
+                1,
+                "LFO",
+                ModuleKind::Lfo(LfoModule {
+                    shape: LfoShape::Square,
+                    rate_hz: 0.01,
+                    retrigger: true,
+                    ..LfoModule::default()
+                }),
+            ),
+            module(2, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![cable(1, 1, 2, InPort::In, 1.0)],
+    )
+}
+
+/// A looped sample of one steady level, played by a sampler alone.
+fn held_sample() -> (Zone, SampleBank) {
+    let params = SamplerParams {
+        loop_mode: SampleLoopMode::Forward,
+        ..SamplerParams::default()
+    };
+    let zone = build_zone(
+        vec![
+            module(1, "Sampler", sampler(None, params)),
+            module(2, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![cable(1, 1, 2, InPort::In, 1.0)],
+    );
+    let level = crate::modular_voice::fixture::sample(48_000, vec![0.5; 4_800].into(), None);
+    (
+        zone,
+        SampleBank::from([(sample_key(TAKEN_RACK, 1, 1), level)]),
+    )
+}
+
+/// What a voice gives over `frames`, against what it gave on the frame before `end`
+/// ended its note, frame by frame from the frame after.
+fn falling(
+    zone: &Zone,
+    bank: &SampleBank,
+    mut end: impl FnMut(&mut ModularVoice, usize),
+    frames: usize,
+) -> (Vec<f64>, Box<ModularVoice>) {
+    let mut voice = sounding(48_000.0, &at(zone), start(60, None));
+    let mut before = 0.0;
+    for _ in 0..480 {
+        before = f64::from(voice.next_frame(of(bank))[0]);
+    }
+    assert!(before > 0.1, "{before}");
+    let heard = (0..frames)
+        .map(|n| {
+            end(&mut voice, n);
+            f64::from(voice.next_frame(of(bank))[0]) / before
+        })
+        .collect();
+    (heard, voice)
+}
+
+#[test]
+fn a_note_ended_falls_sixty_decibels_in_its_own_time_from_its_next_frame() {
+    // A choke in 3.5 ms, and a note let go or forced to end in 10 ms, at 48 kHz.
+    let bank = SampleBank::default();
+    type End = fn(&mut ModularVoice);
+    let ends: [(&str, End, usize); 3] = [
+        ("choked", ModularVoice::choke, 168),
+        ("let go", ModularVoice::note_off, 480),
+        ("forced", ModularVoice::force_release, 480),
+    ];
+    for (how, end, frames) in ends {
+        let once = |voice: &mut ModularVoice, n: usize| {
+            if n == 0 {
+                end(voice);
+            }
+        };
+        let (heard, _) = falling(&held_level(), &bank, once, frames);
+        // The frame after it ends is the first step down, and the last of its time is
+        // 60 dB down.
+        let step = 10f64.powf(-3.0 / frames as f64);
+        assert!((heard[0] / step - 1.0).abs() < 1e-3, "{how}: {}", heard[0]);
+        let down = heard[frames - 1];
+        assert!((down / 1e-3 - 1.0).abs() < 0.05, "{how}: {down}");
+    }
+}
+
+#[test]
+fn a_note_let_go_again_as_it_falls_goes_on_falling_as_it_was() {
+    // Through the voice's gate, and through a sampler's own release.
+    let (sample, sample_bank) = held_sample();
+    for (zone, bank) in [(held_level(), SampleBank::default()), (sample, sample_bank)] {
+        let once = |voice: &mut ModularVoice, n: usize| {
+            if n == 0 {
+                voice.note_off();
+            }
+        };
+        let again = |voice: &mut ModularVoice, _: usize| voice.note_off();
+        let (falls, _) = falling(&zone, &bank, once, 480);
+        let (let_go_again, _) = falling(&zone, &bank, again, 480);
+        assert!(falls[479] < 1e-2, "{}", falls[479]);
+        assert!(let_go_again == falls);
+    }
+}
+
+#[test]
+fn a_note_choked_and_then_let_go_goes_on_falling_in_the_chokes_time() {
+    // Through the voice's gate, and through a sampler's own release.
+    let (sample, sample_bank) = held_sample();
+    for (zone, bank) in [(held_level(), SampleBank::default()), (sample, sample_bank)] {
+        let choked = |voice: &mut ModularVoice, n: usize| {
+            if n == 0 {
+                voice.choke();
+            }
+        };
+        let then_let_go = |voice: &mut ModularVoice, n: usize| match n {
+            0 => voice.choke(),
+            _ => voice.note_off(),
+        };
+        let (falls, _) = falling(&zone, &bank, choked, 168);
+        let (let_go, _) = falling(&zone, &bank, then_let_go, 168);
+        assert!(falls[167] < 2e-3, "{}", falls[167]);
+        assert!(let_go == falls);
+    }
+}
+
+#[test]
+fn a_looped_sample_let_go_ends_its_voice_once_it_has_fallen_below_what_is_heard() {
+    // 140 dB down, where nothing is heard, is seven-thirds of 10 ms on.
+    let (zone, bank) = held_sample();
+    let once = |voice: &mut ModularVoice, n: usize| {
+        if n == 0 {
+            voice.note_off();
+        }
+    };
+    let (_, mut voice) = falling(&zone, &bank, once, 1_100);
+    assert!(voice.is_active(), "it ended early");
+    for _ in 0..40 {
+        voice.next_frame(of(&bank));
+    }
+    assert!(!voice.is_active(), "it never ended");
+}
+
+#[test]
+fn a_free_running_lfo_is_where_the_frames_handed_to_its_note_put_it_at_any_rate() {
+    let bank = SampleBank::default();
+    let zone = build_zone(
+        vec![
+            module(
+                1,
+                "LFO",
+                ModuleKind::Lfo(LfoModule {
+                    rate_hz: 3.0,
+                    retrigger: false,
+                    ..LfoModule::default()
+                }),
+            ),
+            module(2, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![cable(1, 1, 2, InPort::In, 1.0)],
+    );
+    for sr in [24_000.0, 48_000.0, 96_000.0] {
+        let heard = |clock: u64, frames: usize| {
+            let note = VoiceStart {
+                clock,
+                ..start(60, None)
+            };
+            let mut voice = sounding(sr, &spec(&zone, 120.0), note);
+            (0..frames)
+                .map(|_| voice.next_frame(of(&bank))[0])
+                .collect::<Vec<_>>()
+        };
+        // Struck 5 000 frames in, it is where one struck at the start has got to by
+        // then: at 24 kHz, a quarter of a turn and more.
+        let from_start = heard(0, 6_000);
+        let later = heard(5_000, 1_000);
+        assert!(from_start[0].abs() < 1e-6, "at {sr}");
+        for (n, (a, b)) in later.iter().zip(&from_start[5_000..]).enumerate() {
+            assert!((a - b).abs() < 1e-4, "at {sr}, frame {n}: {a} against {b}");
+        }
+    }
+}
