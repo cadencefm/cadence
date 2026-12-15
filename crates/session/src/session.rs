@@ -16,6 +16,7 @@ use cadence_model::project::{Edit, Project};
 use cadence_model::store::{SongStore, Unread};
 use cadence_music::note::Velocity;
 use cadence_notation::note::MidiNote;
+use cadence_notation::spec::Spec;
 use cadence_playback::link::{
     Command, CommandQueue, ControllerEvent, ControllerFeed, Drained, Near, Telemetry,
     TelemetryFeed, U7,
@@ -120,6 +121,11 @@ impl Read for Session {
     fn value(&self, address: Address) -> f32 {
         let _ = address;
         todo!("one precedence for a parameter's sounding value: ride, driver, written")
+    }
+
+    fn spec(&self, address: Address) -> Option<Spec<'_>> {
+        let parts = self.song.document().project().parts();
+        parts.spec(address, &self.grooves)
     }
 
     fn dirty(&self) -> bool {

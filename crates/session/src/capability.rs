@@ -13,6 +13,7 @@ use cadence_model::address::Address;
 use cadence_model::arrangement::lane::Launch;
 use cadence_model::store::{StoreError, Unread};
 use cadence_notation::note::MidiNote;
+use cadence_notation::spec::Spec;
 use cadence_playback::link::{ControllerEvent, Telemetry, U7};
 use cadence_sound::mixer::{LiveFlags, StripRef};
 use std::path::Path;
@@ -24,6 +25,10 @@ pub trait Read {
     /// A parameter's value as it sounds now, from nothing to one along its dial, by
     /// the one precedence: a hand riding it, over what drives it, over what is written.
     fn value(&self, address: Address) -> f32;
+
+    /// What the parameter at an address may be, and how its values are written, when
+    /// there is one.
+    fn spec(&self, address: Address) -> Option<Spec<'_>>;
 
     /// Whether the song differs from what was last saved or opened.
     fn dirty(&self) -> bool;
