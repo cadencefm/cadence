@@ -442,8 +442,9 @@ impl Plan {
             let closed = n >= 2 && self.points[first as usize] == self.points[last as usize];
             // Two segments can both shade one texel only when their bounding boxes
             // sit within twice the segment reach (half-width + half the widest texel).
-            let max_texel = if glow > 0.0 { reach_texel } else { 1.0 };
-            let gap = 2.0 * (half + 0.5 * max_texel) + 1e-3;
+            // Every shape on a blooming layer is drawn into its glow target at
+            // `reach_texel` to occlude glow behind it, whether or not it glows.
+            let gap = 2.0 * (half + 0.5 * reach_texel) + 1e-3;
             self.compute_stroke_windows(first as usize, n, closed, gap);
             let mut line_emitted = false;
             for local in 0..n {

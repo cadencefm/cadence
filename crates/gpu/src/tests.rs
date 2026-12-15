@@ -247,6 +247,33 @@ fn shapes_outside_their_scissor_are_culled_before_sending() {
         partial_cost.sent > 0 && partial_cost.sent < 10 * glyph_bytes,
         "only glyphs reaching the clip are sent: {partial_cost:?}"
     );
+
+    // A partially clipped multi-segment stroke sends only the segments near the clip.
+    let mut partial_stroke = list(200.0, 40.0);
+    partial_stroke.clipped(rect(0.0, 0.0, 30.0, 40.0), |display| {
+        display.draw(Stroke {
+            points: (0..=200)
+                .map(|step| Point {
+                    x: step as f32,
+                    y: 20.0,
+                })
+                .collect(),
+            width: 2.0,
+            color: WHITE,
+            under: None,
+            glow: 0.0,
+        });
+    });
+    let _ = capture(&mut renderer, &partial_stroke);
+    let stroke_cost = renderer.cost();
+    let stroke_bytes = std::mem::size_of::<crate::kind::StrokeInstance>() as u64;
+    let points_and_info = 201 * std::mem::size_of::<[f32; 2]>() as u64
+        + std::mem::size_of::<crate::kind::StrokeInfo>() as u64;
+    assert!(
+        stroke_cost.sent > points_and_info
+            && stroke_cost.sent < points_and_info + 50 * stroke_bytes,
+        "only stroke segments reaching the clip are sent: {stroke_cost:?}"
+    );
 }
 
 #[test]
@@ -729,9 +756,14 @@ fn text_covers_the_pixels_its_outline_covers() {
 #[test]
 fn light_on_dark_and_dark_on_light_stems_match_in_perceived_width() {
     let sample = "HHIIllnn0011+-=";
-    let srgb_luma = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    let srgb_luma = |c: Color| {
+        text_weight::LUMA_R * c.r + text_weight::LUMA_G * c.g + text_weight::LUMA_B * c.b
+    };
     let px_luma = |px: [u8; 4]| {
-        (0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2])) / 255.0
+        (text_weight::LUMA_R * f32::from(px[0])
+            + text_weight::LUMA_G * f32::from(px[1])
+            + text_weight::LUMA_B * f32::from(px[2]))
+            / 255.0
     };
 
     for scale in [1.0f32, 1.5, 2.0] {
@@ -1385,19 +1417,46 @@ fn a_line_paints_its_width_without_double_painting_joins_folds_or_closed_seams()
 #[test]
 fn closed_translucent_rings_of_any_length_paint_each_pixel_once_including_the_seam() {
     let mut renderer = renderer(1.0);
-    for segments in [8usize, 18, 64, 512] {
-        let mut points: Vec<Point> = (0..segments)
-            .map(|step| {
-                let turn = step as f32 / segments as f32 * std::f32::consts::TAU;
-                Point {
-                    x: 40.0 + 24.0 * turn.cos(),
-                    y: 40.0 + 24.0 * turn.sin(),
-                }
-            })
-            .collect();
-        // Close the ring by repeating its exact first point as its last.
-        points.push(points[0]);
+    let mut cases: Vec<(String, Vec<Point>, u32)> = [8usize, 18, 64, 512]
+        .into_iter()
+        .map(|segments| {
+            let mut points: Vec<Point> = (0..segments)
+                .map(|step| {
+                    let turn = step as f32 / segments as f32 * std::f32::consts::TAU;
+                    Point {
+                        x: 40.0 + 24.0 * turn.cos(),
+                        y: 40.0 + 24.0 * turn.sin(),
+                    }
+                })
+                .collect();
+            // Close the ring by repeating its exact first point as its last.
+            points.push(points[0]);
+            (format!("{segments}-segment ring"), points, 600)
+        })
+        .collect();
+    // Tight even-length closed shapes whose antipodal segments overlap each other.
+    cases.push((
+        String::from("2-segment closed stroke"),
+        vec![
+            Point { x: 20.0, y: 40.0 },
+            Point { x: 60.0, y: 40.0 },
+            Point { x: 20.0, y: 40.0 },
+        ],
+        150,
+    ));
+    cases.push((
+        String::from("4-segment tight closed square"),
+        vec![
+            Point { x: 38.0, y: 38.0 },
+            Point { x: 42.0, y: 38.0 },
+            Point { x: 42.0, y: 42.0 },
+            Point { x: 38.0, y: 42.0 },
+            Point { x: 38.0, y: 38.0 },
+        ],
+        40,
+    ));
 
+    for (label, points, min_covered) in cases {
         let mut display = list(80.0, 80.0);
         let width = 6.0;
         display.draw(Stroke {
@@ -1416,18 +1475,18 @@ fn closed_translucent_rings_of_any_length_paint_each_pixel_once_including_the_se
                 let seen = light(pixel(&image, x, y)[0]);
                 assert!(
                     seen <= 0.5 + 0.01,
-                    "{segments}-segment ring double-painted at ({x}, {y}): {seen}"
+                    "{label} double-painted at ({x}, {y}): {seen}"
                 );
                 if distance < width / 2.0 - 0.5 {
                     assert!(
                         seen >= 0.49,
-                        "{segments}-segment ring missed interior pixel ({x}, {y}): {seen}"
+                        "{label} missed interior pixel ({x}, {y}): {seen}"
                     );
                     covered += 1;
                 }
             }
         }
-        assert!(covered > 600, "{segments}-segment ring covered {covered}");
+        assert!(covered > min_covered, "{label} covered {covered}");
     }
 }
 
