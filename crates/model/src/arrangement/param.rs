@@ -9,7 +9,7 @@ use cadence_notation::spec::Spec;
 use cadence_sound::param::ParamError;
 
 /// One parameter somewhere in an arrangement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ContextParam {
     /// What a lane plays everything with.
     Lane { lane: LaneId, param: VoiceParam },

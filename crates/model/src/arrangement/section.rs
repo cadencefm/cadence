@@ -130,8 +130,8 @@ impl StandIn {
 }
 
 /// Parameters held at a value for as long as a section or one instance of it plays,
-/// whatever is written where each parameter lives. They are kept in the order they were
-/// last held.
+/// whatever is written where each parameter lives. They are kept in the order of their
+/// addresses, so a parameter is found without a search of them all.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pins {
     held: Vec<(Address, f32)>,
@@ -146,31 +146,34 @@ impl Pins {
         self.held.len()
     }
 
-    /// Each parameter held, with the value it is held at.
+    /// Each parameter held, with the value it is held at, in the order of their
+    /// addresses.
     pub fn iter(&self) -> impl Iterator<Item = (Address, f32)> + '_ {
         self.held.iter().copied()
     }
 
-    /// The value a parameter is held at, when it is held: found by a search of them all.
+    /// Where the parameter at an address is held, or where it would go.
+    fn position(&self, address: Address) -> Result<usize, usize> {
+        self.held
+            .binary_search_by_key(&address, |(pinned, _)| *pinned)
+    }
+
+    /// The value a parameter is held at, when it is held.
     pub fn get(&self, address: Address) -> Option<f32> {
-        let held = self.held.iter().find(|(pinned, _)| *pinned == address);
-        held.map(|(_, value)| *value)
+        let at = self.position(address).ok()?;
+        Some(self.held[at].1)
     }
 
     /// Holds a parameter at a value, or with none lets it go. Letting go of one that is
     /// not held is refused.
     fn set(&mut self, address: Address, value: Option<f32>) -> Result<(), Refused> {
-        let at = self.held.iter().position(|(pinned, _)| *pinned == address);
-        match (at, value) {
-            (None, None) => Err(Refused::NotPinned(address)),
-            (at, value) => {
-                if let Some(at) = at {
-                    self.held.remove(at);
-                }
-                self.held.extend(value.map(|value| (address, value)));
-                Ok(())
-            }
+        match (self.position(address), value) {
+            (Ok(at), Some(value)) => self.held[at].1 = value,
+            (Err(at), Some(value)) => self.held.insert(at, (address, value)),
+            (Ok(at), None) => drop(self.held.remove(at)),
+            (Err(_), None) => return Err(Refused::NotPinned(address)),
         }
+        Ok(())
     }
 
     /// Lets go of each parameter held whose target is in `gone`.
@@ -184,9 +187,9 @@ impl FromIterator<(Address, f32)> for Pins {
     /// The last value given for a parameter is the one it is held at, as setting each in
     /// turn holds it.
     fn from_iter<T: IntoIterator<Item = (Address, f32)>>(pins: T) -> Self {
-        Self {
-            held: last_given(pins),
-        }
+        let mut held = last_given(pins);
+        held.sort_unstable_by_key(|(address, _)| *address);
+        Self { held }
     }
 }
 
@@ -281,7 +284,7 @@ impl Settings {
 
 /// Names the settings of a section, or of one instance of one. The song's own settings
 /// are its [`Song`](crate::song::Song), which stands nothing in and holds nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SettingsRef {
     Section(SectionId),
     Instance(InstanceId),
@@ -426,9 +429,29 @@ mod tests {
         assert_eq!(collected, held);
         assert_eq!(
             collected.iter().collect::<Vec<_>>(),
-            [(feel, 0.1), (tempo, 100.0)]
+            [(tempo, 100.0), (feel, 0.1)]
         );
         assert_eq!(held.set(feel, None), Ok(()));
         assert_eq!(held.set(feel, None), Err(Refused::NotPinned(feel)));
+    }
+
+    #[test]
+    fn pins_are_kept_in_the_order_of_their_addresses_and_each_is_found_by_its_own() {
+        let address = |node: u64| Address::Node {
+            node: NodeId::new(node).unwrap(),
+            param: crate::material::transform::NodeParam::Transpose,
+        };
+        let given = (1..=64).rev().chain((1..=64).step_by(3));
+        let collected: Pins = given.map(|node| (address(node), node as f32)).collect();
+        let held: Vec<Address> = collected.iter().map(|(address, _)| address).collect();
+        assert_eq!(held, (1..=64).map(address).collect::<Vec<_>>());
+        let found = |node| collected.get(address(node));
+        assert!((1..=64).all(|node| found(node) == Some(node as f32)));
+        assert_eq!(found(65), None);
+        let mut set = Pins::default();
+        for node in (1..=64).rev() {
+            set.set(address(node), Some(node as f32)).unwrap();
+        }
+        assert_eq!(set, collected);
     }
 }

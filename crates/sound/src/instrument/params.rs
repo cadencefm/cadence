@@ -62,6 +62,7 @@ pub static LFO_DIVISION: Listed = Listed::new(
 
 cadence_notation::define_choice_enum! {
     /// A parameter of a whole rack, applied on top of every zone.
+    #[derive(PartialOrd, Ord)]
     pub enum RackParam [array] {
         Gain => ("gain", "Gain", ["rack_gain", "kit_gain", "level"]),
         Pan => ("pan", "Pan", ["rack_pan", "kit_pan"]),
@@ -119,6 +120,7 @@ impl RackParam {
 
 cadence_notation::define_choice_enum! {
     /// A parameter of one zone: its place in the mix and how its voices are played.
+    #[derive(PartialOrd, Ord)]
     pub enum ZoneParam [array] {
         Gain => ("gain", "Zone Gain", ["zone_gain", "gain_db", "level"]),
         Pan => ("pan", "Zone Pan", ["zone_pan"]),
@@ -205,6 +207,7 @@ impl SampleMarker {
 
 cadence_notation::define_choice_enum! {
     /// A parameter of a module. Each kind of module has some of these on its faceplate.
+    #[derive(PartialOrd, Ord)]
     pub enum ModuleParam [array] {
         // Oscillator
         Waveform => ("waveform", "Wave"),

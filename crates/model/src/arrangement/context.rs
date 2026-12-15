@@ -14,6 +14,7 @@ use cadence_notation::unit;
 
 cadence_notation::define_choice_enum! {
     /// A voice setting that is a number.
+    #[derive(PartialOrd, Ord)]
     pub enum VoiceParam [array] {
         Transpose => ("transpose", "Transpose", ["semitones", "semi", "st"]),
         Dynamics => ("dynamics", "Dynamics", ["dyn", "velocity", "vel", "scale", "velocity_scale"]),
@@ -82,6 +83,7 @@ impl VoiceContext {
 
 cadence_notation::define_choice_enum! {
     /// A conductor setting that is a number.
+    #[derive(PartialOrd, Ord)]
     pub enum ConductorParam [array] {
         Tempo => ("tempo", "Tempo", ["bpm"]),
         Feel => ("feel", "Feel", ["swing"]),

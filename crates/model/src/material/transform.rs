@@ -163,6 +163,7 @@ impl TransformKind {
 
 cadence_notation::define_choice_enum! {
     /// A setting of a transform that is a number. Each kind of transform has some.
+    #[derive(PartialOrd, Ord)]
     pub enum NodeParam {
         Transpose => ("transpose", "Transpose", ["semitones", "semi", "st"]),
         Velocity => ("velocity", "Velocity", ["vel", "scale", "velocity_scale"]),

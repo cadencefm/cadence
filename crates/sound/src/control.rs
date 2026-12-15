@@ -18,7 +18,7 @@ pub const MAX_NOTE_CONTROLS: usize = 16;
 /// A parameter on a rack: one of the rack's own, a zone's, a module's, or the
 /// amount of a cable. Each has a value and a specification, which the rack
 /// answers for.
-#[derive(Clone, Copy, Debug, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialOrd, Ord)]
 pub enum InstrumentParam {
     Rack {
         param: RackParam,

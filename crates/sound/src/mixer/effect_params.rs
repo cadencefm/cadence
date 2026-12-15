@@ -21,6 +21,7 @@ use std::ops::RangeInclusive;
 
 cadence_notation::define_choice_enum! {
     /// A parameter of an effect. Each kind of effect has some of these.
+    #[derive(PartialOrd, Ord)]
     pub enum EffectParam [array] {
         Time => ("time", "Time", ["steps"]),
         Feedback => ("feedback", "Feedback", ["fb"]),

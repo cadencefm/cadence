@@ -21,7 +21,7 @@ use std::ops::Deref;
 
 /// One parameter somewhere in a project: something with a value and a specification
 /// that the project answers for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Address {
     /// A parameter of a rack's instrument.
     Instrument {

@@ -13,7 +13,7 @@ use cadence_notation::unit;
 use std::fmt;
 
 /// Names a strip: the one in front of the output, or the one a rack ends in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum StripRef {
     Rack(RackId),
     Master,
@@ -59,6 +59,7 @@ impl StripRef {
 
 cadence_notation::define_choice_enum! {
     /// A parameter every [`Strip`] has.
+    #[derive(PartialOrd, Ord)]
     pub enum StripParam {
         Gain => ("gain", "Gain", ["level", "trim"]),
         Pan => ("pan", "Pan"),

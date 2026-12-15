@@ -442,8 +442,8 @@ fn a_parameter_is_written_under_its_name_in_the_form_it_is_kept() {
     let Kept::Name(held) = EffectParam::DelayMode.spec().keep(1.0) else {
         panic!("a delay's mode is kept by name");
     };
-    assert_eq!(pins[0], json!({"address": mode, "value": held}));
-    assert_eq!(pins[1]["value"], json!(-0.5));
+    assert_eq!(pins[0]["value"], json!(-0.5));
+    assert_eq!(pins[1], json!({"address": mode, "value": held}));
 
     // What is left unset is left out.
     let lanes = &file["arrangement"]["lanes"];

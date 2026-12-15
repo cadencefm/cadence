@@ -5,7 +5,7 @@ use crate::instrument::ModuleParam;
 use cadence_id::{EffectId, LinkId, ModulatorId, RackId};
 
 /// One parameter somewhere in a [`super::Mixer`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MixerParam {
     /// The fader or pan of a strip.
     Strip { strip: StripRef, param: StripParam },
