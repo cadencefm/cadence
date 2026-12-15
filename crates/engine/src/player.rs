@@ -1,0 +1,277 @@
+//! What plays a score: its clock, the voices of its racks and their mixing, kept
+//! together.
+
+use crate::mixing::Mixing;
+use crate::modular_voice::Samples;
+use crate::scheduler::Scheduler;
+use crate::voices::{Block, Now, Played, Pool};
+use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
+use cadence_dsp::tempo::Bpm;
+use cadence_playback::samples::SampleBank;
+use cadence_playback::score::Score;
+use std::ops::Range;
+
+#[cfg(test)]
+mod tests;
+
+/// A score being played.
+///
+/// Made off the audio thread, for one score at one sample rate; nothing it does
+/// afterwards asks the heap for anything. It renders in runs of its own, each cut
+/// only where a step or a note falls due, so what is heard does not depend on how
+/// many frames at a time it is asked for.
+pub struct Player {
+    score: Score,
+    samples: SampleBank,
+    sample_rate: f64,
+    clock: Scheduler,
+    voices: Pool,
+    mixing: Mixing,
+    /// What the voices rendered for the run being mixed.
+    played: Box<Block>,
+    /// The run last mixed.
+    mixed: Box<[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]>,
+    /// The frames of `mixed` not yet given out.
+    ready: Range<usize>,
+    playing: bool,
+    /// The transport step played next.
+    next: u64,
+    /// The step the transport stops at by itself, when it was started with one.
+    until: Option<u64>,
+    /// The tempo of the step being played.
+    bpm: Bpm,
+    /// How many frames have been rendered.
+    frames: u64,
+    lost: u32,
+}
+
+impl Player {
+    /// A score with the samples its racks play, at rest on its first step.
+    pub fn new(score: Score, samples: SampleBank, sample_rate: f64) -> Self {
+        Self {
+            mixing: Mixing::new(score.sound(), sample_rate),
+            bpm: tempo_at(&score, 0),
+            score,
+            samples,
+            sample_rate,
+            clock: Scheduler::new(),
+            voices: Pool::new(sample_rate),
+            played: Block::new(),
+            mixed: Box::new([[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]),
+            ready: 0..0,
+            playing: false,
+            next: 0,
+            until: None,
+            frames: 0,
+            lost: 0,
+        }
+    }
+
+    /// The score being played.
+    pub const fn score(&self) -> &Score {
+        &self.score
+    }
+
+    /// Starts the transport at a step. With `until`, it stops by itself when it
+    /// reaches that step, and comes to rest there.
+    ///
+    /// This and [`Self::stop`] take hold with the next run of frames the player
+    /// renders, which is less than a block's worth after the frames already given.
+    pub fn play(&mut self, from: u64, until: Option<u64>) {
+        self.clock.seek(from);
+        self.next = from;
+        self.until = until;
+        self.bpm = tempo_at(&self.score, from);
+        self.playing = true;
+    }
+
+    /// Stops the transport where it is. Notes that are sounding last as long as they
+    /// were written to, and notes that were waiting for their frame are not played.
+    pub fn stop(&mut self) {
+        self.rest_at(self.clock.step());
+    }
+
+    pub const fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    /// Where the transport is, in steps: partway through a step while it runs.
+    pub fn position(&self) -> f64 {
+        let (step, within) = self.clock.position(self.playing);
+        step as f64 + within
+    }
+
+    /// How many frames late everything is given out, so that what runs beside an
+    /// effect that looks ahead stays in time with it.
+    pub const fn latency(&self) -> usize {
+        self.mixing.latency()
+    }
+
+    /// How many notes were not played because too many were waiting for their frame
+    /// at once.
+    pub const fn lost(&self) -> u32 {
+        self.lost
+    }
+
+    /// Renders the next frames, as many as `out` holds, whether or not the transport
+    /// runs.
+    pub fn render(&mut self, out: &mut [[f32; 2]]) {
+        let mut given = 0;
+        while let Some(out) = out.get_mut(given..).filter(|out| !out.is_empty()) {
+            if self.ready.is_empty() {
+                self.begin();
+                self.run();
+            }
+            let frames = self.ready.len().min(out.len());
+            let from = self.ready.start;
+            if let Some(run) = self.mixed.get(from..from + frames) {
+                out[..frames].copy_from_slice(run);
+            }
+            self.ready.start += frames;
+            given += frames;
+        }
+    }
+
+    /// Renders the next run of frames while the transport runs, and gives it: as far
+    /// as the next step or the next note that falls due, and a block's worth at
+    /// most. Gives nothing once the transport has stopped, so that whoever renders a
+    /// stretch of a score has exactly its frames.
+    ///
+    /// Frames an earlier [`Self::render`] left over are given first.
+    pub fn render_run(&mut self) -> Option<&[[f32; 2]]> {
+        if self.ready.is_empty() {
+            self.begin();
+            if !self.playing {
+                return None;
+            }
+            self.run();
+        }
+        let ready = std::mem::replace(&mut self.ready, 0..0);
+        self.mixed.get(ready)
+    }
+
+    /// Comes to rest at a step.
+    fn rest_at(&mut self, step: u64) {
+        self.playing = false;
+        self.until = None;
+        self.clock.seek(step);
+        self.next = step;
+        self.bpm = tempo_at(&self.score, step);
+    }
+
+    /// Plays what has fallen due: the notes that waited for this frame, and the next
+    /// step when the clock has reached it, unless the transport stops there.
+    fn begin(&mut self) {
+        if !self.playing {
+            return;
+        }
+        // Notes late in a step are struck before the step after it begins.
+        self.strike_due();
+        if !self.clock.is_step_due() {
+            return;
+        }
+        self.clock.begin_step();
+        let step = self.next;
+        if let Some(until) = self.until.filter(|&until| step >= until) {
+            self.rest_at(until);
+            return;
+        }
+        if let Some(rest) = self.score.stops_at(step) {
+            self.rest_at(rest);
+            return;
+        }
+        self.bpm = tempo_at(&self.score, step);
+        self.strike_step(step);
+        self.next = step + 1;
+    }
+
+    /// Strikes the notes that start with a step and has the others wait.
+    fn strike_step(&mut self, step: u64) {
+        let Self {
+            score,
+            samples,
+            clock,
+            voices,
+            mixing,
+            ..
+        } = self;
+        let now = Now {
+            score,
+            samples,
+            sample_rate: self.sample_rate,
+            bpm: self.bpm,
+            frames: self.frames,
+        };
+        let step_seconds = self.bpm.step_seconds();
+        let strike = |played: Played<'_>| strike(voices, mixing, &now, &played);
+        let lost = clock.play_step(score, step, step_seconds, self.sample_rate, strike);
+        self.lost = self.lost.saturating_add(lost);
+    }
+
+    /// Strikes the waiting notes whose frame has come.
+    fn strike_due(&mut self) {
+        let Self {
+            score,
+            samples,
+            clock,
+            voices,
+            mixing,
+            ..
+        } = self;
+        let now = Now {
+            score,
+            samples,
+            sample_rate: self.sample_rate,
+            bpm: self.bpm,
+            frames: self.frames,
+        };
+        clock.play_due(score.sound(), |played| {
+            strike(voices, mixing, &now, &played);
+        });
+    }
+
+    /// Renders and mixes the next run of frames, and runs the clock over them while
+    /// the transport runs.
+    fn run(&mut self) {
+        let position = self.position();
+        let frames = if self.playing {
+            let most = self.clock.frames_before_waiting(AUDIO_SUB_BLOCK_FRAMES);
+            let step_seconds = self.bpm.step_seconds();
+            self.clock.advance(most, step_seconds, self.sample_rate)
+        } else {
+            AUDIO_SUB_BLOCK_FRAMES
+        };
+        let samples = Samples {
+            bank: &self.samples,
+            preview: None,
+        };
+        self.voices.follow(&self.score, position, self.bpm);
+        let sound = self.score.sound();
+        self.voices
+            .render(sound, samples, frames, &mut self.played, None);
+        let frames = frames.min(AUDIO_SUB_BLOCK_FRAMES);
+        if let Some(mixed) = self.mixed.get_mut(..frames) {
+            self.mixing
+                .render(&self.score, position, self.bpm, &self.played, mixed);
+        }
+        self.ready = 0..frames;
+        self.frames = self.frames.wrapping_add(frames as u64);
+    }
+}
+
+/// The tempo a transport step is played at.
+fn tempo_at(score: &Score, step: u64) -> Bpm {
+    let tempo = score.tempo();
+    score.slot(step).map_or(tempo.base(), |slot| tempo.at(slot))
+}
+
+/// Strikes a note of the score: its voices start, and the mixing is told of it for
+/// as long as its longest tone is held.
+fn strike(voices: &mut Pool, mixing: &mut Mixing, now: &Now<'_>, played: &Played<'_>) {
+    voices.play(now, played);
+    let held = played.tones.iter().map(|tone| tone.gate.as_f32());
+    let steps = f64::from(held.fold(0.0, f32::max));
+    let frames = (steps * now.bpm.step_seconds() * now.sample_rate).round();
+    let frames = frames.clamp(1.0, f64::from(u32::MAX)) as u32;
+    mixing.struck(played.rack, played.lane, frames);
+}

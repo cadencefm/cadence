@@ -7,7 +7,7 @@ use cadence_id::{EffectId, ModuleId, RackId, ZoneId};
 use cadence_sound::control::{InstrumentParam, MarkerRef, Undrivable};
 use cadence_sound::filter_grooves::GrooveSlot;
 use cadence_sound::instrument::{FrameControls, FrameValue};
-use cadence_sound::mixer::{LiveFlags, Mixer, MixerParam, Rack, StripRef};
+use cadence_sound::mixer::{Heard, LiveFlags, Mixer, MixerParam, Rack, StripRef};
 use std::fmt;
 use std::sync::Arc;
 
@@ -97,6 +97,8 @@ impl From<Undrivable> for Undriven {
 pub struct Sound {
     mixer: Mixer,
     flags: LiveFlags,
+    /// What of the mixer is heard under the flags.
+    heard: Heard,
     /// How many steps every lane is written over.
     steps: usize,
     params: Vec<Lane<OnRack<InstrumentParam>>>,
@@ -117,6 +119,7 @@ impl Sound {
         steps: usize,
     ) -> Self {
         Self {
+            heard: mixer.heard(&flags),
             mixer,
             flags,
             steps,
@@ -134,6 +137,11 @@ impl Sound {
 
     pub const fn flags(&self) -> &LiveFlags {
         &self.flags
+    }
+
+    /// What of the mixer is heard while racks are muted and soloed as the flags say.
+    pub const fn heard(&self) -> &Heard {
+        &self.heard
     }
 
     /// How many steps every lane is written over.

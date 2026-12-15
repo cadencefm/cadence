@@ -97,8 +97,13 @@ pub(crate) fn racks() -> Vec<Rack> {
 }
 
 pub(crate) fn sound(racks: Vec<Rack>, steps: usize) -> Sound {
+    sound_under(racks, LiveFlags::default(), steps)
+}
+
+/// Racks as they are heard while muted and soloed as `flags` say.
+pub(crate) fn sound_under(racks: Vec<Rack>, flags: LiveFlags, steps: usize) -> Sound {
     let mixer = Mixer::new(Strip::master(), racks, Vec::new()).expect("racks a mixer takes");
-    Sound::new(mixer, LiveFlags::default(), Arc::from([]), steps)
+    Sound::new(mixer, flags, Arc::from([]), steps)
 }
 
 pub(crate) fn tone(note: u8) -> Tone<MidiNote> {
@@ -134,6 +139,17 @@ pub(crate) fn empty_song() -> Score {
     song(sound(racks(), 4)).finish().expect("a score")
 }
 
+/// How many frames a step lasts at the tempo and the rate of the tests.
+pub(crate) fn step_frames() -> f64 {
+    BPM.step_seconds() * RATE
+}
+
+/// The frame sound is first heard on.
+pub(crate) fn first_heard(frames: &[[f32; 2]]) -> Option<usize> {
+    let heard = |frame: &[f32; 2]| frame[0].abs().max(frame[1].abs()) > 1e-5;
+    frames.iter().position(heard)
+}
+
 /// A note written at a slot of a score being made.
 pub(crate) fn write(score: &mut Builder, slot: usize, rack: RackId, within: f32, notes: &[u8]) {
     let offset = Offset::new(within).expect("a place within a step");
@@ -160,6 +176,7 @@ pub(crate) fn now<'a>(score: &'a Score, samples: &'a SampleBank) -> Now<'a> {
 pub(crate) fn played<'a>(score: &Score, rack: RackId, tones: &'a Sounded) -> Played<'a> {
     Played {
         rack: slot(score, rack),
+        lane: None,
         tones,
         locks: &[],
         seed: 7,
@@ -192,20 +209,13 @@ impl Heard {
     }
 }
 
-/// Renders so many frames of the pool's voices, with every rack heard unless
-/// `silenced` and no samples, and says how loud everything was.
-pub(crate) fn listen(pool: &mut Pool, score: &Score, frames: usize, silenced: bool) -> Heard {
+/// Renders so many frames of the pool's voices with no samples, and says how loud
+/// everything was.
+pub(crate) fn listen(pool: &mut Pool, score: &Score, frames: usize) -> Heard {
     let mut heard = Heard::silence();
-    render(
-        pool,
-        score,
-        &SampleBank::default(),
-        frames,
-        silenced,
-        |block| {
-            heard.hear(score, block);
-        },
-    );
+    render(pool, score, &SampleBank::default(), frames, |block| {
+        heard.hear(score, block);
+    });
     heard
 }
 
@@ -220,7 +230,7 @@ pub(crate) fn record(
 ) -> Vec<f64> {
     let mut recorded = Vec::with_capacity(frames);
     let slot = slot(score, rack);
-    render(pool, score, bank, frames, false, |block| {
+    render(pool, score, bank, frames, |block| {
         let sound = block.sound(slot).unwrap_or(&[]);
         recorded.extend(sound.iter().map(|frame| f64::from(frame[0])));
     });
@@ -232,7 +242,6 @@ fn render(
     score: &Score,
     bank: &SampleBank,
     frames: usize,
-    silenced: bool,
     mut rendered: impl FnMut(&Block),
 ) {
     let samples = Samples {
@@ -244,7 +253,7 @@ fn render(
     while left > 0 {
         let now = left.min(64);
         left -= now;
-        pool.render(score.sound(), samples, now, |_| !silenced, &mut block, None);
+        pool.render(score.sound(), samples, now, &mut block, None);
         rendered(&block);
     }
 }

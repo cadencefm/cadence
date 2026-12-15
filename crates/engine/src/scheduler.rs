@@ -1,8 +1,8 @@
 //! The step clock of a playing score, and the notes that start partway into a step.
 
 use crate::voices::Played;
-use cadence_dsp::noise::{mix_seed, SECONDARY_WEYL_SALT_32};
-use cadence_id::RackId;
+use cadence_dsp::noise::{fold_seed, mix_seed, SECONDARY_WEYL_SALT_32};
+use cadence_id::{LaneId, RackId};
 use cadence_playback::score::{Lock, Score, Sounded};
 use cadence_playback::sound::Sound;
 use cadence_sound::control::MAX_NOTE_CONTROLS;
@@ -54,6 +54,7 @@ struct Waiting {
     /// The rack that plays it. It is found again when the note starts, since the
     /// racks may have been put in another order, or the rack taken away, meanwhile.
     rack: RackId,
+    lane: Option<LaneId>,
     tones: Sounded,
     locks: Option<Kept>,
 }
@@ -207,13 +208,14 @@ impl Scheduler {
             let turn = *turns;
             *turns = turn.wrapping_add(1);
             let seed = mix_seed(0, step as u32)
-                ^ rack.id().get() as u32
+                ^ fold_seed(rack.id().get())
                 ^ turn.wrapping_mul(SECONDARY_WEYL_SALT_32);
             let locks = score.locks(event);
             let within = event.offset().get();
             if within <= WITH_THE_STEP {
                 play(Played {
                     rack: slot,
+                    lane: event.lane(),
                     tones: event.tones(),
                     locks,
                     seed,
@@ -234,6 +236,7 @@ impl Scheduler {
                 turn,
                 seed,
                 rack: rack.id(),
+                lane: event.lane(),
                 tones: *event.tones(),
                 locks: Kept::of(locks),
             });
@@ -289,6 +292,7 @@ impl Scheduler {
             };
             play(Played {
                 rack,
+                lane: waiting.lane,
                 tones: &waiting.tones,
                 locks: waiting.locks(),
                 seed: waiting.seed,

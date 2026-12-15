@@ -1,0 +1,290 @@
+use super::Player;
+use crate::heap_probe::assert_no_heap_operations;
+use crate::voices::fixture::{
+    first_heard, racks, racks_with, song, sound, step_frames, tones, write, zone_gone_after, BPM,
+    KICK, KIT, LEAD, RATE,
+};
+use cadence_dsp::tempo::Bpm;
+use cadence_id::{id, LaneId};
+use cadence_music::curve::ValueMode;
+use cadence_music::note::Offset;
+use cadence_music::time::EndRule;
+use cadence_playback::moving::Moving;
+use cadence_playback::samples::SampleBank;
+use cadence_playback::score::{Builder, Score, Span, Tempo};
+use cadence_playback::sound::Sound;
+use cadence_sound::control::InstrumentParam;
+use cadence_sound::instrument::{Instrument, RackParam};
+use cadence_sound::mixer::{Duck, LiveFlags, Mixer, MixerName, Strip, StripRef};
+use std::sync::Arc;
+
+const KICKS: LaneId = id!(LaneId(1));
+
+/// A player of a score with no samples.
+fn player(score: Score) -> Player {
+    Player::new(score, SampleBank::default(), RATE)
+}
+
+/// The next frames of a player, asked for so many at a time.
+fn hear(player: &mut Player, frames: usize, at_a_time: usize) -> Vec<[f32; 2]> {
+    let mut heard = vec![[0.0; 2]; frames];
+    for asked in heard.chunks_mut(at_a_time) {
+        player.render(asked);
+    }
+    heard
+}
+
+/// So many steps as frames.
+fn steps(steps: f64) -> usize {
+    (steps * step_frames()).round() as usize
+}
+
+/// Whether sound starts within a few frames of a place.
+#[track_caller]
+fn assert_starts_at(heard: &[[f32; 2]], frame: usize) {
+    let started = first_heard(heard);
+    let near = started.is_some_and(|started| (frame..frame + 4).contains(&started));
+    assert!(near, "sound started at {started:?}, not at {frame}");
+}
+
+/// A looping song of four steps with a note of the lead at one of them.
+fn song_with_a_note(slot: usize, within: f32) -> Score {
+    let mut score = song(sound(racks(), 4));
+    write(&mut score, slot, LEAD, within, &[60]);
+    score.finish().expect("a score")
+}
+
+#[test]
+fn a_note_is_heard_from_the_frame_its_step_begins() {
+    let mut player = player(song_with_a_note(2, 0.0));
+    player.play(0, None);
+
+    assert!(player.is_playing());
+    assert_starts_at(&hear(&mut player, steps(4.0), 64), steps(2.0));
+}
+
+#[test]
+fn nothing_of_the_score_is_played_until_the_transport_is_started() {
+    let mut player = player(song_with_a_note(0, 0.0));
+
+    assert!(!player.is_playing());
+    assert_eq!(first_heard(&hear(&mut player, steps(4.0), 64)), None);
+    assert_eq!(player.position(), 0.0);
+    assert!(player.render_run().is_none());
+}
+
+#[test]
+fn a_note_written_partway_into_a_step_starts_on_its_frame() {
+    let mut player = player(song_with_a_note(1, 0.5));
+    player.play(0, None);
+
+    assert_starts_at(&hear(&mut player, steps(4.0), 64), steps(1.5));
+}
+
+#[test]
+fn playing_starts_at_the_step_it_is_told_and_says_where_it_is() {
+    let mut player = player(song_with_a_note(2, 0.0));
+    player.play(2, None);
+
+    let heard = hear(&mut player, steps(0.5), 64);
+
+    assert_starts_at(&heard, 0);
+    assert!(
+        (player.position() - 2.5).abs() < 0.02,
+        "{}",
+        player.position()
+    );
+}
+
+/// A song of four steps in which the lead plays every step, some of its notes
+/// partway in, while its level moves.
+fn busy_song() -> Score {
+    let mut sound = sound(racks(), 4);
+    let gain = RackParam::Gain;
+    let along = |db| gain.spec().normalize(db);
+    let moving = Moving::new(
+        ValueMode::Ramp,
+        [along(0.0), along(-12.0), along(-3.0), along(-24.0)],
+    );
+    let driven = sound.drive(LEAD, InstrumentParam::Rack { param: gain }, moving.unwrap());
+    driven.unwrap();
+    let mut score = song(sound);
+    for (slot, within) in [(0, 0.0), (1, 0.3), (2, 0.0), (3, 0.7)] {
+        write(&mut score, slot, LEAD, within, &[60, 64]);
+        write(&mut score, slot, KIT, 0.0, &[KICK]);
+    }
+    score.finish().expect("a score")
+}
+
+#[test]
+fn what_is_heard_does_not_depend_on_how_many_frames_are_asked_for_at_a_time() {
+    let heard_by = |at_a_time| {
+        let mut player = player(busy_song());
+        player.play(0, None);
+        hear(&mut player, steps(6.0), at_a_time)
+    };
+
+    let whole = heard_by(steps(6.0));
+
+    assert!(first_heard(&whole).is_some());
+    for at_a_time in [1, 7, 64, 1_000] {
+        assert!(heard_by(at_a_time) == whole, "{at_a_time} frames at a time");
+    }
+}
+
+#[test]
+fn what_a_lane_moves_is_followed_as_the_transport_goes() {
+    let mut sound = sound(racks(), 4);
+    let gain = RackParam::Gain;
+    let (rest, low) = (gain.spec().normalize(0.0), gain.spec().normalize(-24.0));
+    let fading = Moving::new(ValueMode::Hold, [rest, rest, low, low]).unwrap();
+    let driven = sound.drive(LEAD, InstrumentParam::Rack { param: gain }, fading);
+    driven.unwrap();
+    let mut score = song(sound);
+    write(&mut score, 1, LEAD, 0.0, &[60]);
+    write(&mut score, 3, LEAD, 0.0, &[60]);
+    let mut player = player(score.finish().expect("a score"));
+    player.play(0, None);
+
+    let heard = hear(&mut player, steps(4.0), 64);
+
+    let loudest = |heard: &[[f32; 2]]| {
+        heard
+            .iter()
+            .fold(0.0, |most, frame| frame[0].abs().max(most))
+    };
+    let (at_rest, low) = (
+        loudest(&heard[steps(1.0)..steps(2.0)]),
+        loudest(&heard[steps(3.0)..]),
+    );
+    assert!(
+        at_rest > 0.01 && low < 0.2 * at_rest,
+        "{at_rest} then {low}"
+    );
+}
+
+/// The song with a note at its third step, ending as `end` says.
+fn song_ending(end: EndRule) -> Score {
+    let span = Span::Song { end };
+    let sound = sound(racks(), 4);
+    let mut score = Builder::new(span, 4, Tempo::steady(BPM), sound, []).expect("a score");
+    write(&mut score, 2, LEAD, 0.0, &[60]);
+    score.finish().expect("a score")
+}
+
+#[test]
+fn a_song_that_loops_plays_on_and_one_that_stops_comes_to_rest_at_its_start() {
+    let mut looping = player(song_ending(EndRule::Loop));
+    looping.play(0, None);
+    hear(&mut looping, steps(5.0), 64);
+    assert_starts_at(&hear(&mut looping, steps(3.0), 64), steps(1.0));
+    assert!(looping.is_playing());
+
+    let mut stopping = player(song_ending(EndRule::Stop));
+    stopping.play(0, None);
+    hear(&mut stopping, steps(5.0), 64);
+    assert!(!stopping.is_playing());
+    assert_eq!(stopping.position(), 0.0);
+    assert_eq!(first_heard(&hear(&mut stopping, steps(3.0), 64)), None);
+}
+
+#[test]
+fn playing_until_a_step_stops_there_with_exactly_the_frames_of_the_steps_before_it() {
+    let mut player = player(song_with_a_note(2, 0.0));
+    player.play(1, Some(3));
+
+    let mut heard = Vec::new();
+    while let Some(run) = player.render_run() {
+        heard.extend_from_slice(run);
+    }
+
+    assert!(
+        heard.len().abs_diff(steps(2.0)) <= 1,
+        "{} frames",
+        heard.len()
+    );
+    assert_starts_at(&heard, steps(1.0));
+    assert!(!player.is_playing());
+    assert_eq!(player.position(), 3.0);
+    assert!(player.render_run().is_none());
+}
+
+#[test]
+fn each_step_lasts_as_long_as_its_tempo_says() {
+    let twice = Bpm::clamped(BPM.as_f64() * 2.0);
+    let tempo = Tempo::stepped(BPM, vec![BPM, twice, BPM, BPM]);
+    let span = Span::Song { end: EndRule::Loop };
+    let mut score = Builder::new(span, 4, tempo, sound(racks(), 4), []).expect("a score");
+    write(&mut score, 2, LEAD, 0.0, &[60]);
+    let mut player = player(score.finish().expect("a score"));
+    player.play(0, None);
+
+    assert_starts_at(&hear(&mut player, steps(4.0), 64), steps(1.5));
+}
+
+#[test]
+fn stopping_leaves_notes_that_waited_unplayed_and_the_transport_where_it_was() {
+    let mut player = player(song_with_a_note(1, 0.9));
+    player.play(0, None);
+    hear(&mut player, steps(1.5), 64);
+
+    player.stop();
+
+    assert!(!player.is_playing());
+    assert_eq!(player.position(), 1.0);
+    assert_eq!(first_heard(&hear(&mut player, steps(2.0), 64)), None);
+}
+
+/// How loud the lead's long note is over the half step after a kick, when the lead's
+/// strip ducks under the kicks' lane and the kick is written on `lane`. The kit is
+/// muted, so only the lead is heard.
+fn lead_after_a_kick(lane: Option<LaneId>) -> f32 {
+    let name = |name| MixerName::new(name).expect("a short name");
+    let lead = StripRef::Rack(LEAD);
+    let duck = Duck::new(id!(DuckId(1)), name("Duck"), KICKS, lead, 1.0, 400.0);
+    let racks = racks_with(Instrument::of(zone_gone_after(2_000.0)));
+    let mixer = Mixer::new(Strip::master(), racks, vec![duck.expect("a duck")]);
+    let mut flags = LiveFlags::default();
+    flags.set_strip_muted(StripRef::Rack(KIT), true);
+    let sound = Sound::new(mixer.expect("a mixer"), flags, Arc::from([]), 4);
+    let span = Span::Song { end: EndRule::Loop };
+    let mut score = Builder::new(span, 4, Tempo::steady(BPM), sound, [KICKS]).expect("a score");
+    write(&mut score, 0, LEAD, 0.0, &[60]);
+    let at_once = Offset::new(0.0).expect("the start of a step");
+    let kick = score.play(2, KIT, lane, at_once, tones(&[KICK]), &[]);
+    kick.expect("a note the score takes");
+    let mut player = player(score.finish().expect("a score"));
+    player.play(0, None);
+    hear(&mut player, steps(2.0), 64);
+    let after = hear(&mut player, steps(0.5), 64);
+    after
+        .iter()
+        .fold(0.0, |loudest, frame| frame[0].abs().max(loudest))
+}
+
+#[test]
+fn the_mixing_is_told_of_each_note_and_the_lane_it_is_written_on() {
+    let ducked = lead_after_a_kick(Some(KICKS));
+    let free = lead_after_a_kick(None);
+
+    assert!(free > 0.01, "the lead was heard at {free}");
+    assert!(ducked < 0.5 * free, "{ducked} against {free}");
+}
+
+#[test]
+fn playing_asks_the_heap_for_nothing() {
+    let mut player = player(busy_song());
+    let mut out = [[0.0; 2]; 1_000];
+
+    assert_no_heap_operations(|| {
+        player.play(0, None);
+        for _ in 0..40 {
+            player.render(&mut out);
+        }
+        player.stop();
+        player.render(&mut out);
+        player.play(2, Some(3));
+        while player.render_run().is_some() {}
+    });
+    assert_eq!(player.lost(), 0);
+}

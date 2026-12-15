@@ -58,7 +58,7 @@ impl Mixing {
     /// The mixing of `sound` at `sample_rate`, silent, with everything at rest.
     pub fn new(sound: &Sound, sample_rate: f64) -> Self {
         let mixer = sound.mixer();
-        let heard = mixer.heard(sound.flags());
+        let heard = sound.heard();
         let racks = mixer.order();
         let racks = racks.iter().filter_map(|&id| mixer.rack(id));
         let racks: Vec<_> = racks.collect();
@@ -66,7 +66,7 @@ impl Mixing {
             StripRef::Master => Some(racks.len()),
             StripRef::Rack(id) => racks.iter().position(|rack| rack.id() == id),
         };
-        let rack = |rack| Channel::rack(sound, rack, &heard, place, sample_rate);
+        let rack = |rack| Channel::rack(sound, rack, heard, place, sample_rate);
         let mut channels: Vec<Channel> = racks.iter().copied().map(rack).collect();
         channels.push(Channel::master(sound, heard.master(), sample_rate));
 

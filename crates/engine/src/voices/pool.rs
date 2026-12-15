@@ -11,7 +11,7 @@ use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::noise::{mix_seed, SECONDARY_WEYL_SALT_32};
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
 use cadence_dsp::tempo::Bpm;
-use cadence_id::{RackId, ZoneId};
+use cadence_id::{LaneId, RackId, ZoneId};
 use cadence_notation::note::MidiNote;
 use cadence_playback::samples::SampleBank;
 use cadence_playback::score::{Lock, Score, Sounded};
@@ -90,6 +90,8 @@ impl Now<'_> {
 pub struct Played<'a> {
     /// The rack that plays it, as a slot of the sound the note is struck against.
     pub rack: Slot,
+    /// The lane it is written on, when it is written on one.
+    pub lane: Option<LaneId>,
     pub tones: &'a Sounded,
     /// The controls of the rack set for this note alone.
     pub locks: &'a [Lock],
@@ -883,15 +885,14 @@ impl Pool {
     /// Renders up to [`AUDIO_SUB_BLOCK_FRAMES`] frames of every sounding voice into
     /// `out`, rack by rack, with the fading last frames of voices that were taken.
     ///
-    /// Something tried out on a rack that `heard` says is silenced goes to the
-    /// preview instead, and is still shown on the rack's scope. `watch` names a zone
-    /// whose voices tell what each module and cable carried.
+    /// Something tried out on a rack whose instrument the sound says is not heard
+    /// goes to the preview instead, and is still shown on the rack's scope. `watch`
+    /// names a zone whose voices tell what each module and cable carried.
     pub fn render(
         &mut self,
         sound: &Sound,
         samples: Samples<'_>,
         frames: usize,
-        heard: impl Fn(Slot) -> bool,
         out: &mut Block,
         mut watch: Option<Watch<'_>>,
     ) {
@@ -919,7 +920,7 @@ impl Pool {
                         }
                         _ => None,
                     };
-                    let cued = origin.is_audition() && !heard(slot);
+                    let cued = origin.is_audition() && !sound.heard().plays(seat.rack);
                     let (into, scope) = out.rack(slot, cued, frames);
                     voice.render(samples, into, scope, watched);
                 }
@@ -945,7 +946,9 @@ impl Pool {
             let Some(fade) = held.as_mut() else {
                 continue;
             };
-            let slot = fade.origin.seat().map(|seat| sound.slot_of(seat.rack));
+            let seat = fade.origin.seat();
+            let slot = seat.map(|seat| sound.slot_of(seat.rack));
+            let plays = seat.is_some_and(|seat| sound.heard().plays(seat.rack));
             let per_frame = 1.0 / f32::from(fade.total.max(1));
             let steps = frames.min(usize::from(fade.remaining));
             let fading = |fade: &mut Fade| {
@@ -955,7 +958,7 @@ impl Pool {
             };
             match slot {
                 Some(Some(slot)) => {
-                    let cued = fade.origin.is_audition() && !heard(slot);
+                    let cued = fade.origin.is_audition() && !plays;
                     let (into, mut scope) = out.rack(slot, cued, frames);
                     for (at, frame) in into.iter_mut().enumerate().take(steps) {
                         let [left, right] = fading(fade);
@@ -1026,7 +1029,7 @@ mod tests {
                 (KIT, voice - 128)
             };
             pool.key_down(&now(score, bank), on, key(note as u8), 1.0, voice as u32);
-            listen(&mut pool, score, 64, false);
+            listen(&mut pool, score, 64);
         }
         assert_eq!(pool.sounding(), VOICES - spare);
         pool
@@ -1047,9 +1050,9 @@ mod tests {
         let fade = pool.fades.iter().flatten().next().unwrap();
         assert_eq!(fade.origin.seat().map(|seat| seat.rack), Some(LEAD));
         assert_eq!((fade.total, fade.remaining), (96, 96));
-        listen(&mut pool, &score, 64, false);
+        listen(&mut pool, &score, 64);
         assert_eq!(pool.fades.iter().flatten().next().unwrap().remaining, 32);
-        listen(&mut pool, &score, 64, false);
+        listen(&mut pool, &score, 64);
         assert!(pool.fades.iter().all(Option::is_none));
     }
 
@@ -1098,7 +1101,7 @@ mod tests {
         let mut block = Block::new();
         // One frame of a rack: its sound and its scope.
         let mut frame = |pool: &mut Pool, score: &Score, rack: RackId| {
-            pool.render(score.sound(), samples, 1, |_| true, &mut block, None);
+            pool.render(score.sound(), samples, 1, &mut block, None);
             let slot = slot(score, rack);
             let sound = block.sound(slot).map_or([0.0; 2], |sound| sound[0]);
             (sound, block.scope(slot).map_or(0.0, |scope| scope[0]))
@@ -1186,7 +1189,7 @@ mod tests {
         let mut pool = full_but(&score, &bank, 0);
         let mut serial = 0;
         pool.key_up(&now(&score, &bank), KIT, key(50), &mut serial);
-        listen(&mut pool, &score, 64, false);
+        listen(&mut pool, &score, 64);
         let releasing = pool.voices.iter().filter(|voice| voice.is_releasing());
         assert_eq!(releasing.count(), 1);
 
@@ -1202,7 +1205,7 @@ mod tests {
         let mut pool = Pool::new(RATE);
         // The oldest voice of all is the preview's.
         pool.audition_sample(&now(&score, &bank), &default_synth_zone(), key(60), 1);
-        listen(&mut pool, &score, 64, false);
+        listen(&mut pool, &score, 64);
         for voice in 0..VOICES - 1 {
             let (on, note) = if voice < 128 {
                 (LEAD, voice)
@@ -1210,7 +1213,7 @@ mod tests {
                 (KIT, voice - 128)
             };
             pool.key_down(&now(&score, &bank), on, key(note as u8), 1.0, voice as u32);
-            listen(&mut pool, &score, 64, false);
+            listen(&mut pool, &score, 64);
         }
         pool.hit(&now(&score, &bank), KIT, key(127), 1.0, 999);
         assert!(pool.is_auditioning());
@@ -1260,7 +1263,7 @@ mod tests {
         // A key is scaled to nine tenths before a layer is chosen for it.
         pool.key_down(&at, LEAD, key(60), 0.4, 1);
         assert_eq!(held(&pool), [(soft, 60)]);
-        listen(&mut pool, &score, 64, false);
+        listen(&mut pool, &score, 64);
         let level = |pool: &Pool| pool.voices.iter().map(Voice::level).fold(0.0, f32::max);
         let before = level(&pool);
         assert!(before > 0.0);
@@ -1321,7 +1324,7 @@ mod tests {
         pool.hit(&now(&score, &bank), LEAD, key(48), 1.0, 1);
         assert_eq!(pitches(&pool), (48.0, 48.0));
         assert_eq!(pool.mono_pitch(seat), Some(48.0));
-        listen(&mut pool, &score, 48_000, false);
+        listen(&mut pool, &score, 48_000);
         assert_eq!(pool.sounding(), 0);
 
         // The next note starts from the pitch the last one ended on, on a voice from

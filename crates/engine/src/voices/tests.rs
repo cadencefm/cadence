@@ -2,8 +2,8 @@
 
 use super::fixture::{
     empty_song, key, kit, listen, lock, ms, now, on_key, played, rack, racks, racks_with, record,
-    short_zone, slot, song, sound, tones, zone_gone_after, zones, BPM, FIRST, HAT_OPEN, HAT_SHUT,
-    KICK, KIT, LEAD, ROOM,
+    short_zone, slot, song, sound, sound_under, tones, zone_gone_after, zones, BPM, FIRST,
+    HAT_OPEN, HAT_SHUT, KICK, KIT, LEAD, ROOM,
 };
 use super::{Played, Pool, Watch, VOICES};
 use crate::heap_probe::assert_no_heap_operations;
@@ -13,7 +13,7 @@ use crate::modular_voice::fixture::{
 use crate::modular_voice::Watched;
 use cadence_dsp::osc::Waveform;
 use cadence_dsp::tempo::Bpm;
-use cadence_id::id;
+use cadence_id::{id, RackId};
 use cadence_music::curve::ValueMode;
 use cadence_playback::moving::Moving;
 use cadence_playback::samples::SampleBank;
@@ -24,6 +24,7 @@ use cadence_sound::instrument::{
     InPort, Instrument, LfoModule, LfoShape, ModuleKind, ModuleParam, OutModule, PitchTracking,
     RackParam, SampleMarker, SamplerParams, VcaModule, VcoModule, VoiceMode, Zone, ZoneParam,
 };
+use cadence_sound::mixer::{LiveFlags, StripRef};
 use cadence_sound::sample::ModuleSampleKey;
 
 const RATE: f64 = super::fixture::RATE;
@@ -57,6 +58,13 @@ fn song_that_fades() -> Score {
     song(sound).finish().unwrap()
 }
 
+/// The flags that mute one rack.
+fn muted(rack: RackId) -> LiveFlags {
+    let mut flags = LiveFlags::default();
+    flags.set_strip_muted(StripRef::Rack(rack), true);
+    flags
+}
+
 #[test]
 fn a_note_of_the_score_is_heard_on_its_rack_and_its_scope_until_it_ends() {
     let (score, bank) = (empty_song(), SampleBank::default());
@@ -65,7 +73,7 @@ fn a_note_of_the_score_is_heard_on_its_rack_and_its_scope_until_it_ends() {
     pool.play(&now(&score, &bank), &played(&score, LEAD, &tones(&[60])));
     assert_eq!(pool.sounding(), 1);
 
-    let heard = listen(&mut pool, &score, ms(50.0), false);
+    let heard = listen(&mut pool, &score, ms(50.0));
     assert!(heard.rack(&score, LEAD) > 0.01);
     assert!(heard.scope(&score, LEAD) > 0.01);
     assert_eq!(
@@ -77,9 +85,9 @@ fn a_note_of_the_score_is_heard_on_its_rack_and_its_scope_until_it_ends() {
     // A step at 120 is an eighth of a second, a note is held for three quarters of
     // its step, and the zone is gone 20 ms after.
     assert_eq!(pool.sounding(), 1);
-    listen(&mut pool, &score, ms(400.0), false);
+    listen(&mut pool, &score, ms(400.0));
     assert_eq!(pool.sounding(), 0);
-    let after = listen(&mut pool, &score, ms(10.0), false);
+    let after = listen(&mut pool, &score, ms(10.0));
     assert_eq!(after.rack(&score, LEAD), 0.0);
 }
 
@@ -154,27 +162,27 @@ fn a_zone_chokes_the_others_of_its_group_on_its_own_rack() {
     let open_hat_and_lead = |pool: &mut Pool| {
         pool.hit(&at, KIT, key(HAT_OPEN), 1.0, 1);
         pool.hit(&at, LEAD, key(HAT_OPEN), 1.0, 2);
-        listen(pool, &score, ms(50.0), false);
+        listen(pool, &score, ms(50.0));
     };
 
     // Left alone, both ring on long after they were let go.
     let mut pool = pool();
     open_hat_and_lead(&mut pool);
-    listen(&mut pool, &score, ms(600.0), false);
+    listen(&mut pool, &score, ms(600.0));
     assert_eq!(pool.sounding(), 2);
 
     // The kick is in no group and chokes nothing.
     pool.hit(&at, KIT, key(KICK), 1.0, 3);
-    listen(&mut pool, &score, ms(600.0), false);
+    listen(&mut pool, &score, ms(600.0));
     assert_eq!(pool.sounding(), 2);
 
     // The shut hat cuts the open hat short, and leaves the lead.
     let mut pool = self::pool();
     open_hat_and_lead(&mut pool);
     pool.hit(&at, KIT, key(HAT_SHUT), 1.0, 3);
-    listen(&mut pool, &score, ms(600.0), false);
+    listen(&mut pool, &score, ms(600.0));
     assert_eq!(pool.sounding(), 1);
-    let left = listen(&mut pool, &score, ms(10.0), false);
+    let left = listen(&mut pool, &score, ms(10.0));
     assert!(left.rack(&score, LEAD) > 0.0);
     assert_eq!(left.rack(&score, KIT), 0.0);
 }
@@ -189,13 +197,13 @@ fn zones_struck_together_do_not_choke_each_other() {
     let bank = SampleBank::default();
     let mut pool = pool();
     pool.hit(&now(&score, &bank), LEAD, key(HAT_OPEN), 1.0, 1);
-    listen(&mut pool, &score, ms(600.0), false);
+    listen(&mut pool, &score, ms(600.0));
     assert_eq!(pool.sounding(), 2);
 
     // The next note chokes both, and its own two ring.
     pool.hit(&now(&score, &bank), LEAD, key(HAT_OPEN), 1.0, 2);
     assert_eq!(pool.sounding(), 4);
-    listen(&mut pool, &score, ms(600.0), false);
+    listen(&mut pool, &score, ms(600.0));
     assert_eq!(pool.sounding(), 2);
 }
 
@@ -212,12 +220,12 @@ fn a_zone_played_one_note_at_a_time_keeps_one_voice() {
         let one = song_with(Instrument::of(mono(short_zone(), legato)));
         let mut pool = self::pool();
         pool.hit(&now(&one, &bank), LEAD, key(60), 1.0, 1);
-        listen(&mut pool, &one, ms(20.0), false);
+        listen(&mut pool, &one, ms(20.0));
         pool.hit(&now(&one, &bank), LEAD, key(64), 1.0, 2);
         assert_eq!(pool.sounding(), 1);
         // The note that took over is heard from the first frame, where a voice from
         // rest would only be starting to speak.
-        let taken_over = listen(&mut pool, &one, 8, false);
+        let taken_over = listen(&mut pool, &one, 8);
         assert!(taken_over.rack(&one, LEAD) > 0.01);
     }
 }
@@ -228,16 +236,16 @@ fn a_key_holds_its_note_until_it_comes_up() {
     let at = now(&score, &bank);
     let mut pool = pool();
     pool.key_down(&at, LEAD, key(60), 1.0, 1);
-    listen(&mut pool, &score, ms(2_000.0), false);
+    listen(&mut pool, &score, ms(2_000.0));
     assert_eq!(pool.sounding(), 1);
 
     let mut serial = 10;
     pool.key_up(&at, LEAD, key(61), &mut serial);
-    listen(&mut pool, &score, ms(100.0), false);
+    listen(&mut pool, &score, ms(100.0));
     assert_eq!(pool.sounding(), 1);
 
     pool.key_up(&at, LEAD, key(60), &mut serial);
-    listen(&mut pool, &score, ms(100.0), false);
+    listen(&mut pool, &score, ms(100.0));
     assert_eq!(pool.sounding(), 0);
     assert_eq!(serial, 10);
 }
@@ -248,10 +256,10 @@ fn a_key_struck_again_lets_go_of_the_note_it_held() {
     let at = now(&score, &bank);
     let mut pool = pool();
     pool.key_down(&at, LEAD, key(60), 1.0, 1);
-    listen(&mut pool, &score, ms(50.0), false);
+    listen(&mut pool, &score, ms(50.0));
     pool.key_down(&at, LEAD, key(60), 1.0, 2);
     assert_eq!(pool.sounding(), 2);
-    listen(&mut pool, &score, ms(100.0), false);
+    listen(&mut pool, &score, ms(100.0));
     assert_eq!(pool.sounding(), 1);
 }
 
@@ -270,12 +278,12 @@ fn a_zone_played_one_note_at_a_time_falls_back_to_the_last_key_still_held() {
     // Each key that comes up hands the voice to the last still down.
     for up in [67, 64] {
         pool.key_up(&at, LEAD, key(up), &mut serial);
-        listen(&mut pool, &score, ms(200.0), false);
+        listen(&mut pool, &score, ms(200.0));
         assert_eq!(pool.sounding(), 1);
     }
     assert_eq!(serial, 2);
     pool.key_up(&at, LEAD, key(60), &mut serial);
-    listen(&mut pool, &score, ms(200.0), false);
+    listen(&mut pool, &score, ms(200.0));
     assert_eq!((pool.sounding(), serial), (0, 2));
 }
 
@@ -294,7 +302,7 @@ fn cleared_the_keys_that_were_down_are_handed_no_note() {
     // A key struck and let go afterwards is the only one down: its note ends.
     pool.key_down(&at, LEAD, key(67), 1.0, 3);
     pool.key_up(&at, LEAD, key(67), &mut serial);
-    listen(&mut pool, &score, ms(200.0), false);
+    listen(&mut pool, &score, ms(200.0));
     assert_eq!((pool.sounding(), serial), (0, 0));
 }
 
@@ -311,7 +319,7 @@ fn every_key_is_let_go_at_once() {
     pool.play(&at, &played(&score, LEAD, &tones(&[72])));
     assert_eq!(pool.sounding(), 5);
     pool.release_keys();
-    listen(&mut pool, &score, ms(60.0), false);
+    listen(&mut pool, &score, ms(60.0));
     assert_eq!(pool.sounding(), 1);
 }
 
@@ -322,19 +330,21 @@ fn what_is_tried_out_on_a_silenced_rack_is_heard_on_the_preview_and_seen_on_the_
     let mut pool = pool();
     pool.audition(&at, LEAD, key(60), 1.0, 1);
     assert!(pool.is_auditioning());
-    let heard = listen(&mut pool, &score, ms(20.0), true);
+    let silenced = song(sound_under(racks(), muted(LEAD), 4)).finish();
+    let silenced = silenced.expect("a score");
+    let heard = listen(&mut pool, &silenced, ms(20.0));
     assert_eq!(heard.rack(&score, LEAD), 0.0);
     assert!(heard.preview > 0.01 && heard.scope(&score, LEAD) > 0.01);
 
     // On a rack that is heard it sounds through the rack.
-    let heard = listen(&mut pool, &score, ms(20.0), false);
+    let heard = listen(&mut pool, &score, ms(20.0));
     assert!(heard.rack(&score, LEAD) > 0.01);
     assert_eq!(heard.preview, 0.0);
 
     // A note of the score on the silenced rack is not the preview's.
     let mut pool = self::pool();
     pool.play(&at, &played(&score, LEAD, &tones(&[60])));
-    let heard = listen(&mut pool, &score, ms(20.0), true);
+    let heard = listen(&mut pool, &silenced, ms(20.0));
     assert!(heard.rack(&score, LEAD) > 0.01);
     assert_eq!(heard.preview, 0.0);
     assert!(!pool.is_auditioning());
@@ -374,9 +384,8 @@ fn something_tried_out_is_held_until_it_has_opened_and_is_being_tried_until_its_
     let bank = SampleBank::default();
     let mut pool = pool();
     pool.audition(&now(&score, &bank), LEAD, key(60), 0.9, 1);
-    let loudest_of_next = |pool: &mut Pool, milliseconds| {
-        listen(pool, &score, ms(milliseconds), false).rack(&score, LEAD)
-    };
+    let loudest_of_next =
+        |pool: &mut Pool, milliseconds| listen(pool, &score, ms(milliseconds)).rack(&score, LEAD);
 
     // A quarter of a second in it is still opening; at eight tenths it is open.
     let opening = loudest_of_next(&mut pool, 250.0);
@@ -426,7 +435,7 @@ fn what_is_not_in_the_song_is_tried_out_on_the_preview_alone() {
     pool.audition_instrument(&at, &kit(), key(KICK), 0.9, 1);
     assert!(pool.is_auditioning());
     assert_eq!(pool.sounding(), 1);
-    let heard = listen(&mut pool, &score, ms(20.0), false);
+    let heard = listen(&mut pool, &score, ms(20.0));
     assert!(heard.preview > 0.01);
     for rack in [LEAD, ROOM, KIT] {
         assert_eq!(
@@ -438,15 +447,15 @@ fn what_is_not_in_the_song_is_tried_out_on_the_preview_alone() {
     // A key no zone answers to plays the first zone at its own root.
     pool.audition_instrument(&at, &kit(), key(100), 0.9, 2);
     assert_eq!(pool.sounding(), 1);
-    assert!(listen(&mut pool, &score, ms(20.0), false).preview > 0.01);
+    assert!(listen(&mut pool, &score, ms(20.0)).preview > 0.01);
 
     // A zone by itself, and it stops at once when told to.
     pool.audition_sample(&at, &default_synth_zone(), key(60), 3);
     assert_eq!(pool.sounding(), 1);
-    assert!(listen(&mut pool, &score, ms(20.0), false).preview > 0.01);
+    assert!(listen(&mut pool, &score, ms(20.0)).preview > 0.01);
     pool.stop_auditions();
     assert_eq!(pool.sounding(), 0);
-    assert_eq!(listen(&mut pool, &score, ms(20.0), false).preview, 0.0);
+    assert_eq!(listen(&mut pool, &score, ms(20.0)).preview, 0.0);
 }
 
 #[test]
@@ -454,7 +463,7 @@ fn a_lock_sets_a_note_apart_and_holds_what_it_set() {
     let (score, bank) = (song_that_fades(), SampleBank::default());
     let at = now(&score, &bank);
     let chord = tones(&[60]);
-    let loud = |pool: &mut Pool| listen(pool, &score, ms(40.0), false).rack(&score, LEAD);
+    let loud = |pool: &mut Pool| listen(pool, &score, ms(40.0)).rack(&score, LEAD);
 
     let mut free = pool();
     free.play(&at, &played(&score, LEAD, &chord));
@@ -480,8 +489,8 @@ fn a_lock_sets_a_note_apart_and_holds_what_it_set() {
     // it down and the locked note stays.
     free.follow(&score, 2.0, BPM);
     held.follow(&score, 2.0, BPM);
-    listen(&mut free, &score, ms(20.0), false);
-    listen(&mut held, &score, ms(20.0), false);
+    listen(&mut free, &score, ms(20.0));
+    listen(&mut held, &score, ms(20.0));
     let (followed, stayed) = (loud(&mut free), loud(&mut held));
     assert!(followed < locked * 0.5, "{followed} against {locked}");
     assert!(stayed > locked * 0.5, "{stayed} against {locked}");
@@ -492,7 +501,7 @@ fn a_lock_on_what_its_zone_no_longer_has_is_passed_over() {
     let (score, bank) = (empty_song(), SampleBank::default());
     let at = now(&score, &bank);
     let chord = tones(&[60]);
-    let loud = |pool: &mut Pool| listen(pool, &score, ms(40.0), false).rack(&score, LEAD);
+    let loud = |pool: &mut Pool| listen(pool, &score, ms(40.0)).rack(&score, LEAD);
     let mut plain = pool();
     plain.play(&at, &played(&score, LEAD, &chord));
 
@@ -603,7 +612,7 @@ fn locks_on_a_samplers_edges_play_another_stretch_of_its_sample_for_one_note() {
             };
             pool.play(&now(&score, &bank), &note);
             for _ in 0..40 {
-                pool.render(score.sound(), samples, 64, |_| true, &mut block, None);
+                pool.render(score.sound(), samples, 64, &mut block, None);
                 let sound = block.sound(slot(&score, LEAD)).unwrap_or(&[]);
                 *peak = sound
                     .iter()
@@ -615,7 +624,7 @@ fn locks_on_a_samplers_edges_play_another_stretch_of_its_sample_for_one_note() {
     assert!((peaks[1] / peaks[0] - 0.25).abs() < 0.03, "{peaks:?}");
     assert!((peaks[2] - peaks[0]).abs() < 0.01, "{peaks:?}");
     // Each voice ends with its note.
-    listen(&mut pool, &score, ms(100.0), false);
+    listen(&mut pool, &score, ms(100.0));
     assert_eq!(pool.sounding(), 0);
 }
 
@@ -633,7 +642,7 @@ fn a_zones_place_and_level_and_its_instruments_tuning_reach_its_rack() {
     let mut pool = pool();
     pool.play(&now(&score, &bank), &played(&score, LEAD, &tones(&[60])));
     assert_eq!(pool.sounding(), 2);
-    let [left, right] = listen(&mut pool, &score, ms(40.0), false).sides(&score, LEAD);
+    let [left, right] = listen(&mut pool, &score, ms(40.0)).sides(&score, LEAD);
     let doubled = cadence_dsp::level::db_to_lin(6.0);
     assert!(left > 0.05);
     assert!((right / left - doubled).abs() < 0.05, "{right} / {left}");
@@ -654,7 +663,7 @@ fn a_zones_place_and_level_and_its_instruments_tuning_reach_its_rack() {
             ..played(&centred, LEAD, &chord)
         },
     );
-    let [left, right] = listen(&mut pool, &centred, ms(40.0), false).sides(&centred, LEAD);
+    let [left, right] = listen(&mut pool, &centred, ms(40.0)).sides(&centred, LEAD);
     assert!(right > 0.05 && left < right * 0.001, "{left} and {right}");
 
     // The A above middle C, as written and with its instrument tuned an octave up.
@@ -748,7 +757,7 @@ fn a_lock_on_a_module_or_a_cable_holds_against_the_lanes_and_what_is_free_follow
     let score = over_the_song(cable, [1.0, 1.0, 0.0, 0.0]);
     let nothing = [Lock::new(cable.into(), place(cable, 0.0))];
     let (mut free, mut locked) = (start(&score, &[]), start(&score, &nothing));
-    let loud = |pool: &mut Pool| listen(pool, &score, ms(20.0), false).rack(&score, LEAD);
+    let loud = |pool: &mut Pool| listen(pool, &score, ms(20.0)).rack(&score, LEAD);
     let carried = loud(&mut free);
     assert!(carried > 0.05);
     assert_eq!(loud(&mut locked), 0.0);
@@ -770,7 +779,7 @@ fn a_note_of_the_score_starts_where_the_lanes_are_and_a_hand_starts_as_written()
     let (score, bank) = (song_that_fades(), SampleBank::default());
     let at = now(&score, &bank);
     let chord = tones(&[60]);
-    let loud = |pool: &mut Pool| listen(pool, &score, ms(40.0), false).rack(&score, LEAD);
+    let loud = |pool: &mut Pool| listen(pool, &score, ms(40.0)).rack(&score, LEAD);
 
     let mut early = pool();
     early.play(&at, &played(&score, LEAD, &chord));
@@ -867,7 +876,7 @@ fn a_sound_written_anew_drops_what_it_no_longer_has_and_is_followed() {
     pool.rewritten(quiet.sound());
     assert_eq!(pool.sounding(), 2);
     pool.follow(&quiet, 0.0, BPM);
-    listen(&mut pool, &quiet, ms(100.0), false);
+    listen(&mut pool, &quiet, ms(100.0));
     assert_eq!(pool.sounding(), 1);
 
     // The kit is taken away: its voice stops at once, and its key is forgotten.
@@ -912,14 +921,7 @@ fn a_watched_zone_says_how_loud_its_modules_and_cables_are_and_no_other_does() {
                     zone,
                     heard: &mut heard,
                 };
-                pool.render(
-                    score.sound(),
-                    samples,
-                    64,
-                    |_| true,
-                    &mut block,
-                    Some(watch),
-                );
+                pool.render(score.sound(), samples, 64, &mut block, Some(watch));
             }
         });
         (modules, cables)
@@ -950,23 +952,21 @@ fn no_more_voices_sound_than_there_are() {
     let mut pool = pool();
     for note in 0..VOICES + 40 {
         pool.hit(&at, LEAD, key((note % 128) as u8), 1.0, note as u32);
-        listen(&mut pool, &score, 8, false);
+        listen(&mut pool, &score, 8);
     }
     assert_eq!(pool.sounding(), VOICES);
-    let heard = listen(&mut pool, &score, ms(10.0), false);
+    let heard = listen(&mut pool, &score, ms(10.0));
     assert!(heard.rack(&score, LEAD).is_finite() && heard.rack(&score, LEAD) > 0.0);
     pool.clear();
     assert_eq!(pool.sounding(), 0);
-    assert_eq!(
-        listen(&mut pool, &score, ms(10.0), false).rack(&score, LEAD),
-        0.0
-    );
+    assert_eq!(listen(&mut pool, &score, ms(10.0)).rack(&score, LEAD), 0.0);
 }
 
 #[test]
 fn the_voices_are_played_followed_and_rendered_without_the_heap() {
     let (score, bank) = (song_that_fades(), SampleBank::default());
     let other = song_with(Instrument::of(mono(short_zone(), true)));
+    let silenced = song(sound_under(racks(), muted(KIT), 4)).finish().unwrap();
     let preview = default_synth_zone();
     let trial = kit();
     let chord = tones(&[60, 64, 67]);
@@ -995,15 +995,11 @@ fn the_voices_are_played_followed_and_rendered_without_the_heap() {
                 f64::from(step) * 0.5,
                 Bpm::clamped(BPM.as_f64() + f64::from(step)),
             );
+            // What is tried out on the kit goes to the preview while the kit is
+            // muted.
+            let heard = if step % 2 == 0 { &score } else { &silenced };
             for _ in 0..12 {
-                pool.render(
-                    score.sound(),
-                    samples,
-                    64,
-                    |_| step % 2 == 0,
-                    &mut block,
-                    None,
-                );
+                pool.render(heard.sound(), samples, 64, &mut block, None);
             }
         }
         pool.key_up(&at, LEAD, key(48), &mut serial);
@@ -1012,7 +1008,7 @@ fn the_voices_are_played_followed_and_rendered_without_the_heap() {
         pool.stop_auditions();
         pool.rewritten(other.sound());
         pool.follow(&other, 0.0, BPM);
-        pool.render(other.sound(), samples, 64, |_| true, &mut block, None);
+        pool.render(other.sound(), samples, 64, &mut block, None);
         pool.release_keys();
         pool.clear();
     });
