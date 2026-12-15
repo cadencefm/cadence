@@ -1,0 +1,188 @@
+//! The kinds of shape the device draws, and what one instance of each holds.
+//!
+//! A display list's quad is one quad instance; its stroke is a stroke part for each
+//! segment of the line and of the room beneath it; its text is a glyph instance for
+//! each glyph with an outline. [`Kind::spec`] is the one table of how each kind is
+//! handed to the device.
+
+use crate::color::Light;
+use crate::outline::{BANDS, HEADER_MASK, HEADER_SHIFT};
+use crate::shader::{Figure, Named};
+use bytemuck::{Pod, Zeroable};
+
+/// A kind of instance, each drawn by its own shader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Quad,
+    Stroke,
+    Glyph,
+}
+
+/// How a kind is handed to the device.
+pub(crate) struct Spec {
+    pub(crate) label: &'static str,
+    pub(crate) source: &'static str,
+    /// The figures its shader shares with this crate.
+    pub(crate) figures: &'static [Named],
+    /// How an instance lies in its buffer.
+    pub(crate) stride: u64,
+    pub(crate) attributes: &'static [wgpu::VertexAttribute],
+    /// How many read-only storage buffers its fragments read, bound in order.
+    pub(crate) storage: u32,
+}
+
+impl Kind {
+    pub(crate) const ALL: [Self; 3] = [Self::Quad, Self::Stroke, Self::Glyph];
+    pub(crate) const COUNT: usize = Self::ALL.len();
+
+    pub(crate) const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub(crate) fn spec(self) -> Spec {
+        match self {
+            Self::Quad => Spec {
+                label: "cadence.quad",
+                source: include_str!("shaders/quad.wgsl"),
+                figures: &[],
+                stride: size_of::<QuadInstance>() as u64,
+                attributes: &QUAD_ATTRIBUTES,
+                storage: 0,
+            },
+            Self::Stroke => Spec {
+                label: "cadence.stroke",
+                source: include_str!("shaders/stroke.wgsl"),
+                figures: &[
+                    ("LINE", Figure::Count(Part::Line as u32)),
+                    ("UNDER", Figure::Count(Part::Under as u32)),
+                ],
+                stride: size_of::<StrokeInstance>() as u64,
+                attributes: &STROKE_ATTRIBUTES,
+                storage: 1,
+            },
+            Self::Glyph => Spec {
+                label: "cadence.glyph",
+                source: include_str!("shaders/glyph.wgsl"),
+                figures: &[
+                    ("BANDS", Figure::Count(BANDS)),
+                    ("HEADER_SHIFT", Figure::Count(HEADER_SHIFT)),
+                    ("HEADER_MASK", Figure::Count(HEADER_MASK)),
+                ],
+                stride: size_of::<GlyphInstance>() as u64,
+                attributes: &GLYPH_ATTRIBUTES,
+                storage: 2,
+            },
+        }
+    }
+}
+
+/// An instance of one kind.
+pub(crate) trait Instance: Pod {
+    const KIND: Kind;
+}
+
+/// A rounded rectangle, in the frame's pixels.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct QuadInstance {
+    /// Left, top, width and height.
+    pub(crate) rect: [f32; 4],
+    pub(crate) top: Light,
+    pub(crate) bottom: Light,
+    pub(crate) border: Light,
+    /// The corners' radius, the border's width, the hatch's spacing (nothing where
+    /// it is not hatched) and the glow.
+    pub(crate) form: [f32; 4],
+}
+
+impl Instance for QuadInstance {
+    const KIND: Kind = Kind::Quad;
+}
+
+const QUAD_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    0 => Float32x4,
+    1 => Float32x4,
+    2 => Float32x4,
+    3 => Float32x4,
+    4 => Float32x4,
+];
+
+/// Which part of a stroke an instance draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// A segment of the line.
+    Line,
+    /// The room between a segment and the floor.
+    Under,
+}
+
+/// One segment of a stroke's line, or of the room beneath it, in the frame's pixels.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct StrokeInstance {
+    /// The segment's first point and its last.
+    pub(crate) ends: [f32; 4],
+    /// Where the segment's first point is among the frame's points, where its line's
+    /// first and last points are, and which [`Part`] it is.
+    pub(crate) place: [u32; 4],
+    pub(crate) light: Light,
+    /// Half the line's width, the floor, the glow, and nothing.
+    pub(crate) form: [f32; 4],
+}
+
+impl Instance for StrokeInstance {
+    const KIND: Kind = Kind::Stroke;
+}
+
+const STROKE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+    0 => Float32x4,
+    1 => Uint32x4,
+    2 => Float32x4,
+    3 => Float32x4,
+];
+
+/// One glyph, placed in the frame's pixels.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct GlyphInstance {
+    /// Where its origin falls.
+    pub(crate) origin: [f32; 2],
+    /// Where one em to the right of the origin lies from it, and one em above.
+    pub(crate) across: [f32; 2],
+    pub(crate) up: [f32; 2],
+    /// Its outline's bounds in ems: left, bottom, right and top.
+    pub(crate) rect: [f32; 4],
+    pub(crate) light: Light,
+    /// Where its bands start.
+    pub(crate) bands: u32,
+    pub(crate) glow: f32,
+}
+
+impl Instance for GlyphInstance {
+    const KIND: Kind = Kind::Glyph;
+}
+
+const GLYPH_ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    0 => Float32x2,
+    1 => Float32x2,
+    2 => Float32x2,
+    3 => Float32x4,
+    4 => Float32x4,
+    5 => Uint32,
+    6 => Float32,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_has_its_place_and_its_attributes_fill_its_stride() {
+        for (at, kind) in Kind::ALL.into_iter().enumerate() {
+            assert_eq!(kind.index(), at);
+            let spec = kind.spec();
+            let filled: u64 = spec.attributes.iter().map(|each| each.format.size()).sum();
+            assert_eq!(filled, spec.stride, "{}", spec.label);
+        }
+    }
+}

@@ -44,6 +44,8 @@ pub enum Reply {
     Stale(State),
     /// Nothing is attached that can draw.
     Undrawn,
+    /// What draws could not, for the reason given.
+    Unpainted(String),
 }
 
 impl Editor {
@@ -121,8 +123,9 @@ impl Editor {
                 vec![Input::Change(change)]
             }
             Request::Screenshot => {
-                let reply = match draw {
-                    Some(draw) => Reply::Image(draw.capture(&self.scene().display)),
+                let reply = match draw.map(|draw| draw.capture(&self.scene().display)) {
+                    Some(Ok(image)) => Reply::Image(image),
+                    Some(Err(why)) => Reply::Unpainted(why.to_string()),
                     None => Reply::Undrawn,
                 };
                 return (reply, Flow::Continue);
@@ -165,13 +168,16 @@ pub trait Window {
     fn events(&mut self) -> Vec<WindowEvent>;
 }
 
+/// Why whatever draws could not, in its own words.
+pub type Failure = Box<dyn std::error::Error + Send + Sync>;
+
 /// Whatever draws: onto a window's surface, or into images with no window at all.
 pub trait Draw {
     /// Puts a display list on the screen, where there is one.
-    fn present(&mut self, display: &DisplayList);
+    fn present(&mut self, display: &DisplayList) -> Result<(), Failure>;
 
     /// A display list as pixels.
-    fn capture(&mut self, display: &DisplayList) -> Image;
+    fn capture(&mut self, display: &DisplayList) -> Result<Image, Failure>;
 }
 
 /// A connection to control clients.
@@ -221,7 +227,9 @@ pub fn run(
             }
         }
         if let Some(draw) = &mut draw {
-            draw.present(&editor.scene().display);
+            if let Err(why) = draw.present(&editor.scene().display) {
+                todo!("tell the user where they read it that the screen could not be drawn: {why}")
+            }
         }
     }
 }
