@@ -3,7 +3,6 @@
 use crate::place::{a, At, Placed};
 use crate::text::{Choice, Id, Text, Written};
 use cadence_id::NodeId;
-use cadence_model::arrangement::context::ConductorParam;
 use cadence_model::groove_bank::GrooveBankRef;
 use cadence_model::song::{Edit, Song};
 use cadence_model::store::{Fault, Kind};
@@ -83,9 +82,10 @@ struct GrooveBankDto {
 
 impl From<&Key> for KeyDto {
     fn from(key: &Key) -> Self {
-        let semitones = key.scale.semitones().map(|semitones| semitones as i8);
+        let Key { root, scale } = *key;
+        let semitones = scale.semitones().map(|semitones| semitones as i8);
         Self {
-            root: key.root.get(),
+            root: root.get(),
             scale: ScaleDto(semitones.collect()),
         }
     }
@@ -99,13 +99,30 @@ impl KeyDto {
             Scale::new(&self.scale.0).ok(),
             &at.key("scale"),
         )?;
-        Ok(Key::new(root, scale))
+        Ok(Key { root, scale })
     }
 }
 
 impl From<&Song> for SongDto {
     fn from(song: &Song) -> Self {
-        let launch = match song.timing.launch {
+        let Song {
+            title,
+            key,
+            tempo,
+            time_signature,
+            bars,
+            harmony,
+            feel,
+            end,
+            timing,
+            groove_bank,
+        } = song;
+        let LiveTiming {
+            launch,
+            edits,
+            late_tolerance_steps,
+        } = *timing;
+        let launch = match launch {
             Boundary::Now => BoundaryDto::Now,
             Boundary::Beat => BoundaryDto::Beat,
             Boundary::Bar => BoundaryDto::Bar,
@@ -114,27 +131,27 @@ impl From<&Song> for SongDto {
                 node: Id::from(node),
             },
         };
-        let edits = match song.timing.edits {
+        let edits = match edits {
             EditTiming::Now => EditTimingDto::Now,
             EditTiming::Launch => EditTimingDto::Launch,
         };
-        let groove_bank = song.groove_bank.as_ref().map(|bank| GrooveBankDto {
+        let groove_bank = groove_bank.as_ref().map(|bank| GrooveBankDto {
             path: bank.path().to_owned(),
             fingerprint: Written::from(bank.fingerprint()),
         });
         Self {
-            title: Text::from(&song.title),
-            key: KeyDto::from(&song.key),
-            tempo: song.tempo.as_f32(),
-            meter: Written::from(song.time_signature),
-            bars: song.bars.get(),
-            harmony: song.harmony.map(Id::from),
-            feel: song.param(ConductorParam::Feel),
-            end: Choice::from(song.end),
+            title: Text::from(title),
+            key: KeyDto::from(key),
+            tempo: tempo.as_f32(),
+            meter: Written::from(*time_signature),
+            bars: bars.get(),
+            harmony: harmony.map(Id::from),
+            feel: *feel,
+            end: Choice::from(*end),
             timing: TimingDto {
                 launch,
                 edits,
-                late_tolerance_steps: song.timing.late_tolerance_steps,
+                late_tolerance_steps,
             },
             groove_bank,
         }
@@ -169,18 +186,27 @@ impl SongDto {
             Some(harmony) => Some(harmony.read(&at.key("harmony"))?),
             None => None,
         };
-        let mut song = Song::titled(self.title.read(&at.key("title"))?);
-        song.key = self.key.read(&at.key("key"))?;
-        song.time_signature = self.meter.read(&at.key("meter"))?;
-        song.bars = a(Kind::Bars, BarCount::new(self.bars), &at.key("bars"))?;
-        song.harmony = harmony;
-        song.end = self.end.read(&at.key("end"))?;
-        song.timing = LiveTiming {
-            launch,
-            edits,
-            late_tolerance_steps: self.timing.late_tolerance_steps,
+        let title = self.title.read(&at.key("title"))?;
+        // The song's specification checks a tempo and a feel as each is set, and this
+        // crate names no tempo of its own: the song starts at its resting tempo and with
+        // no feel, and is set to the ones written.
+        let resting = Song::titled(title.clone()).tempo;
+        let mut song = Song {
+            title,
+            key: self.key.read(&at.key("key"))?,
+            tempo: resting,
+            time_signature: self.meter.read(&at.key("meter"))?,
+            bars: a(Kind::Bars, BarCount::new(self.bars), &at.key("bars"))?,
+            harmony,
+            feel: None,
+            end: self.end.read(&at.key("end"))?,
+            timing: LiveTiming {
+                launch,
+                edits,
+                late_tolerance_steps: self.timing.late_tolerance_steps,
+            },
+            groove_bank,
         };
-        song.groove_bank = groove_bank;
         song.apply(Edit::Tempo(self.tempo)).at(&at.key("tempo"))?;
         song.apply(Edit::Feel(self.feel)).at(&at.key("feel"))?;
         Ok(song)

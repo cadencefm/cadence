@@ -9,8 +9,8 @@ use cadence_model::store::{Fault, Kind, Why};
 use cadence_sound::control::{Control, InstrumentParam, MarkerRef};
 use cadence_sound::instrument::{
     Cable, ChokeGroup, Graph, InPort, Instrument, KeyRange, Module, ModuleKind, ModuleKindTag,
-    ModuleParam, PanelPin, Playing, RackParam, SampleMarker, SamplerModule, VelocityRange, Zone,
-    ZoneParam,
+    ModuleParam, OutPort, PanelPin, Playing, RackParam, SampleMarker, SamplerModule, SamplerParams,
+    VelocityRange, Zone, ZoneParam,
 };
 use cadence_sound::sample::{SampleSlice, Slices};
 use serde::{Deserialize, Serialize};
@@ -159,9 +159,12 @@ fn is_open(frame: &usize) -> bool {
 impl From<&Instrument> for InstrumentDto {
     fn from(instrument: &Instrument) -> Self {
         let common = instrument.common();
-        let pin = |pin: &PanelPin| PinDto {
-            control: ControlDto::from(pin.target),
-            label: pin.label.as_ref().map(Text::from),
+        let pin = |pin: &PanelPin| {
+            let PanelPin { target, label } = pin;
+            PinDto {
+                control: ControlDto::from(*target),
+                label: label.as_ref().map(Text::from),
+            }
         };
         Self {
             kit_name: instrument.kit_name().map(Text::from),
@@ -258,16 +261,21 @@ impl ZoneDto {
 
 impl From<&Module> for ModuleDto {
     fn from(module: &Module) -> Self {
-        let kind = &module.kind;
+        let Module {
+            id,
+            name,
+            kind,
+            bypassed,
+        } = module;
         let sample = match kind {
             ModuleKind::Sampler(sampler) => Some(SampleDto::from(sampler)),
             _ => None,
         };
         Self {
-            id: Id::from(module.id),
-            name: Text::from(&module.name),
+            id: Id::from(*id),
+            name: Text::from(name),
             kind: Choice::from(kind.tag()),
-            bypassed: module.bypassed,
+            bypassed: *bypassed,
             params: Params::keep(kind.params(), |param| kind.param(param)),
             sample,
         }
@@ -300,17 +308,40 @@ impl ModuleDto {
 
 impl From<&SamplerModule> for SampleDto {
     fn from(sampler: &SamplerModule) -> Self {
-        let slice = |slice: &SampleSlice| SliceDto {
-            frame: slice.frame,
-            label: slice.label.as_ref().map(Text::from),
+        let SamplerModule {
+            path,
+            params,
+            slices,
+        } = sampler;
+        // The rest of how a sampler plays are parameters of its module, written with
+        // them.
+        let SamplerParams {
+            sample_start,
+            sample_end,
+            loop_start,
+            loop_end,
+            root_midi: _,
+            coarse_semitones: _,
+            fine_cents: _,
+            loop_mode: _,
+            loop_xfade_ms: _,
+            one_shot: _,
+            level: _,
+        } = *params;
+        let slice = |slice: &SampleSlice| {
+            let SampleSlice { frame, label } = slice;
+            SliceDto {
+                frame: *frame,
+                label: label.as_ref().map(Text::from),
+            }
         };
         Self {
-            path: sampler.path.clone(),
-            start: sampler.params.sample_start,
-            end: sampler.params.sample_end,
-            loop_start: sampler.params.loop_start,
-            loop_end: sampler.params.loop_end,
-            slices: sampler.slices.iter().map(slice).collect(),
+            path: path.clone(),
+            start: sample_start,
+            end: sample_end,
+            loop_start,
+            loop_end,
+            slices: slices.iter().map(slice).collect(),
         }
     }
 }
@@ -334,37 +365,72 @@ impl SampleDto {
         if *slices != *written {
             return Err(slices_at.fault(Kind::Slices));
         }
-        sampler.path.clone_from(&self.path);
-        sampler.params.sample_start = self.start;
-        sampler.params.sample_end = self.end;
-        sampler.params.loop_start = self.loop_start;
-        sampler.params.loop_end = self.loop_end;
-        sampler.slices = slices;
+        // The rest of how it plays are its module's parameters, read before it.
+        let SamplerParams {
+            root_midi,
+            coarse_semitones,
+            fine_cents,
+            loop_mode,
+            loop_xfade_ms,
+            one_shot,
+            level,
+            sample_start: _,
+            sample_end: _,
+            loop_start: _,
+            loop_end: _,
+        } = sampler.params;
+        *sampler = SamplerModule {
+            path: self.path.clone(),
+            params: SamplerParams {
+                root_midi,
+                coarse_semitones,
+                fine_cents,
+                sample_start: self.start,
+                sample_end: self.end,
+                loop_mode,
+                loop_start: self.loop_start,
+                loop_end: self.loop_end,
+                loop_xfade_ms,
+                one_shot,
+                level,
+            },
+            slices,
+        };
         Ok(())
     }
 }
 
 impl From<&Cable> for CableDto {
     fn from(cable: &Cable) -> Self {
+        // A module has one output, so a cable is written by where it goes.
+        let Cable {
+            id,
+            from_module,
+            from_port: OutPort::Out,
+            to_module,
+            to_port,
+            amount,
+        } = *cable;
         Self {
-            id: Id::from(cable.id),
-            from: Id::from(cable.from_module),
-            to: Id::from(cable.to_module),
-            port: Choice::from(cable.to_port),
-            amount: cable.amount,
+            id: Id::from(id),
+            from: Id::from(from_module),
+            to: Id::from(to_module),
+            port: Choice::from(to_port),
+            amount,
         }
     }
 }
 
 impl CableDto {
     fn read(&self, at: &At<'_>) -> Result<Cable, Fault> {
-        Ok(Cable::new(
-            self.id.read(&at.key("id"))?,
-            self.from.read(&at.key("from"))?,
-            self.to.read(&at.key("to"))?,
-            self.port.read(&at.key("port"))?,
-            self.amount,
-        ))
+        Ok(Cable {
+            id: self.id.read(&at.key("id"))?,
+            from_module: self.from.read(&at.key("from"))?,
+            from_port: OutPort::Out,
+            to_module: self.to.read(&at.key("to"))?,
+            to_port: self.port.read(&at.key("port"))?,
+            amount: self.amount,
+        })
     }
 }
 
@@ -442,10 +508,15 @@ impl InstrumentParamDto {
 
 impl From<MarkerRef> for MarkerDto {
     fn from(marker: MarkerRef) -> Self {
+        let MarkerRef {
+            zone,
+            module,
+            marker,
+        } = marker;
         Self {
-            zone: Id::from(marker.zone),
-            module: Id::from(marker.module),
-            marker: Choice::from(marker.marker),
+            zone: Id::from(zone),
+            module: Id::from(module),
+            marker: Choice::from(marker),
         }
     }
 }

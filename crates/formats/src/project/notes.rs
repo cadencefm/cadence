@@ -93,16 +93,23 @@ pub(crate) fn read(steps: &[StepDto], at: &At<'_>) -> Result<Written, Fault> {
 
 impl From<&Note> for NoteDto {
     fn from(note: &Note) -> Self {
-        let condition = (!note.condition.is_always()).then(|| ConditionDto {
-            turn: note.condition.turn(),
-            every: note.condition.every(),
+        let Note {
+            tones,
+            offset,
+            condition,
+            probability,
+            retrigger,
+        } = note;
+        let condition = (!condition.is_always()).then(|| ConditionDto {
+            turn: condition.turn(),
+            every: condition.every(),
         });
         Self {
-            tones: note.tones.iter().map(ToneDto::from).collect(),
-            offset: note.offset.get(),
+            tones: tones.iter().map(ToneDto::from).collect(),
+            offset: offset.get(),
             condition,
-            probability: (!note.probability.is_certain()).then(|| note.probability.get()),
-            retrigger: (note.retrigger != Retrigger::ONCE).then(|| note.retrigger.count()),
+            probability: (!probability.is_certain()).then(|| probability.get()),
+            retrigger: (*retrigger != Retrigger::ONCE).then(|| retrigger.count()),
         }
     }
 }
@@ -145,7 +152,12 @@ impl NoteDto {
 
 impl From<&Tone> for ToneDto {
     fn from(tone: &Tone) -> Self {
-        let (degree, accidental, key) = match tone.pitch {
+        let Tone {
+            pitch,
+            velocity,
+            gate,
+        } = *tone;
+        let (degree, accidental, key) = match pitch {
             Pitch::Degree(degree) => (Some(degree.number()), degree.accidental(), None),
             Pitch::Midi(key) => (None, 0, Some(key.get())),
         };
@@ -153,8 +165,8 @@ impl From<&Tone> for ToneDto {
             degree,
             accidental,
             key,
-            velocity: tone.velocity.as_f32(),
-            gate: tone.gate.as_f32(),
+            velocity: velocity.as_f32(),
+            gate: gate.as_f32(),
         }
     }
 }

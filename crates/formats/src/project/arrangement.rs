@@ -174,19 +174,37 @@ impl ArrangementDto {
     /// form each pinned parameter keeps its value in.
     pub(crate) fn write(arrangement: &Arrangement, parts: &Parts<'_>) -> Self {
         let items = |sheet: &Sheet| sheet.iter().map(ItemDto::from).collect();
-        let section = |section: &Section| SectionDto {
-            id: Id::from(section.id),
-            name: Text::from(&section.name),
-            length: section.length,
-            settings: SettingsDto::write(&section.settings, parts),
-            sheet: items(&section.sheet),
+        let section = |section: &Section| {
+            let Section {
+                id,
+                name,
+                length,
+                settings,
+                sheet,
+            } = section;
+            SectionDto {
+                id: Id::from(*id),
+                name: Text::from(name),
+                length: *length,
+                settings: SettingsDto::write(settings, parts),
+                sheet: items(sheet),
+            }
         };
-        let instance = |instance: &Instance| InstanceDto {
-            id: Id::from(instance.id),
-            section: Id::from(instance.section),
-            start: instance.start,
-            settings: SettingsDto::write(&instance.settings, parts),
-            sheet: items(&instance.sheet),
+        let instance = |instance: &Instance| {
+            let Instance {
+                id,
+                section,
+                start,
+                settings,
+                sheet,
+            } = instance;
+            InstanceDto {
+                id: Id::from(*id),
+                section: Id::from(*section),
+                start: *start,
+                settings: SettingsDto::write(settings, parts),
+                sheet: items(sheet),
+            }
         };
         Self {
             lanes: arrangement.lanes().iter().map(LaneDto::from).collect(),
@@ -252,17 +270,31 @@ fn read_voice(params: &Params, at: &At<'_>) -> Result<VoiceContext, Fault> {
 
 impl From<&Lane> for LaneDto {
     fn from(lane: &Lane) -> Self {
-        let launch = |launch: &Launch| LaunchDto {
-            node: Id::from(launch.node),
-            phase: Choice::from(launch.phase),
-            offset: launch.offset,
+        let Lane {
+            id,
+            name,
+            rack,
+            voice: context,
+            launch: launches,
+        } = lane;
+        let launch = |launch: &Launch| {
+            let Launch {
+                node,
+                phase,
+                offset,
+            } = *launch;
+            LaunchDto {
+                node: Id::from(node),
+                phase: Choice::from(phase),
+                offset,
+            }
         };
         Self {
-            id: Id::from(lane.id),
-            name: Text::from(&lane.name),
-            rack: Id::from(lane.rack),
-            params: voice(&lane.voice),
-            launch: lane.launch.iter().map(launch).collect(),
+            id: Id::from(*id),
+            name: Text::from(name),
+            rack: Id::from(*rack),
+            params: voice(context),
+            launch: launches.iter().map(launch).collect(),
         }
     }
 }
@@ -289,17 +321,24 @@ impl LaneDto {
 impl From<&Item> for ItemDto {
     fn from(item: &Item) -> Self {
         let what = match item.what() {
-            What::Play(play) => WhatDto::Play(PlayDto {
-                node: Id::from(play.node),
-                phase: Choice::from(play.phase),
-                offset: play.offset,
-                context: match play.context {
+            What::Play(Play {
+                node,
+                phase,
+                offset,
+                context,
+                voice: own,
+                exceptions,
+            }) => WhatDto::Play(PlayDto {
+                node: Id::from(*node),
+                phase: Choice::from(*phase),
+                offset: *offset,
+                context: match *context {
                     ContextMode::Follow => ContextDto::Follow,
                     ContextMode::Own => ContextDto::Own,
                     ContextMode::Instance(instance) => ContextDto::Instance(Id::from(instance)),
                 },
-                params: voice(&play.voice),
-                exceptions: notes::write(&play.exceptions),
+                params: voice(own),
+                exceptions: notes::write(exceptions),
             }),
             What::Silence => WhatDto::Silence,
         };
@@ -364,7 +403,11 @@ impl SettingsDto {
     }
 
     fn write(settings: &Settings, parts: &Parts<'_>) -> Self {
-        let conductor = &settings.conductor;
+        let Settings {
+            conductor,
+            stand_ins,
+            pins,
+        } = settings;
         let stand_in = |(node, stand_in)| StandInDto {
             node: Id::from(node),
             stand_in: Id::from(stand_in),
@@ -383,8 +426,8 @@ impl SettingsDto {
             harmony: conductor.harmony.map(Id::from),
             meter: conductor.time_signature.map(Written::from),
             params: Params::keep(&ConductorParam::ALL, |param| conductor.get(param)),
-            stand_ins: settings.stand_ins.iter().map(stand_in).collect(),
-            pins: settings.pins.iter().map(pin).collect(),
+            stand_ins: stand_ins.iter().map(stand_in).collect(),
+            pins: pins.iter().map(pin).collect(),
         }
     }
 

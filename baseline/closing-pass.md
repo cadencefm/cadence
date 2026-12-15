@@ -190,7 +190,7 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `crates/formats/src/project/arrangement.rs`, a held parameter: Written in the form its parameter keeps, which is asked of the whole project, so the arrangement is read twice: once without what it holds, to have a project to ask, and once with. Better: The model answering for a parameter's form from the parts that own it, without an arrangement.
 - `cadence-formats::params`: A parameter of -0.0 is written and reads back as 0.0, so what is read is not what was written. Better: No negative zero in a spec.
 - `crates/formats/src/project/material.rs:85-134`: A transform's settings are written under their fields' names, not the parameter table's. Better: Through the table, as every other parameter is; before the songs are converted.
-- `cadence-formats`: What is written is copied out of the model field by field. Better: Destructured, so a new field does not compile until it is written.
+- `cadence-formats`, what it writes through accessors: `cadence_model` `project::Project`, `material::node::Node`, `arrangement::item::Item`, `arrangement::context::ConductorContext` (a public key, harmony and meter beside a private tempo and feel), `macros::Macro`, `macros::Binding` and `groove_bank::GrooveBankRef`; `cadence_sound` `mixer::{Mixer, Strip, Rack, RackSend, EffectDevice, Modulator, ModLink, Duck}`, `instrument::{Instrument, Zone}` and `filter_grooves::FilterGroove`. Their fields are private, so a file copies each out by its accessors and makes it by its constructor, and a field added to one compiles without being written. Better: Each owner hands out what it is made of as one value a file takes apart whole, and is made from one.
 
 ## `cadence-playback`
 

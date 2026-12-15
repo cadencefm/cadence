@@ -14,7 +14,7 @@
 //! # How a format is written
 //!
 //! A file is JSON, and each kind of file has a module here that says what is in it as
-//! plain structures private to this crate. Four rules hold for all of them.
+//! plain structures private to this crate. Five rules hold for all of them.
 //!
 //! - **What is wrong is a fact, found by its place.** A fault says where, as the
 //!   path of keys and entries of lists from the file's root, and why, as a value
@@ -24,6 +24,9 @@
 //! - **A value that is right or wrong on its own is checked as it is read from its
 //!   place.** A structure holds an identity, a name and a choice as they are written,
 //!   and each is read into the model's own value at its path.
+//! - **A value is written whole and read whole.** A model value with public fields is
+//!   taken apart in full where it is written and made in full where it is read, so a
+//!   field added to it does not compile until a file holds it.
 //! - **A value that is right only where it lies is given to its owner.** Whether a
 //!   module has a parameter, whether cables make a graph, whether a lane's rack is
 //!   there: the owner's own constructor says, and its refusal is the fault, found by

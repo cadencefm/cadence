@@ -42,11 +42,19 @@ struct BindingDto {
 }
 
 pub(crate) fn write_modulations(modulations: &Modulations) -> Vec<ModulationDto> {
-    let written = |modulation: &Modulation| ModulationDto {
-        id: Id::from(modulation.id),
-        name: Text::from(&modulation.name),
-        target: modulation.target.into(),
-        node: Id::from(modulation.node),
+    let written = |modulation: &Modulation| {
+        let Modulation {
+            id,
+            name,
+            target,
+            node,
+        } = modulation;
+        ModulationDto {
+            id: Id::from(*id),
+            name: Text::from(name),
+            target: (*target).into(),
+            node: Id::from(*node),
+        }
     };
     modulations.iter().map(written).collect()
 }
