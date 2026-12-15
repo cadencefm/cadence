@@ -3,7 +3,7 @@
 //! shared by audio processing and anything that draws the transfer curve.
 
 use crate::fade::TAIL_SILENCE_FLOOR;
-use crate::finite::sanitize_sample;
+use crate::finite::{sanitize_clamp, sanitize_sample};
 use crate::float::Float;
 use crate::gain::mix_stereo;
 use crate::rate::sanitize_sample_rate;
@@ -16,25 +16,26 @@ pub const LOFI_MAX_BITS: f32 = 24.0;
 pub const LOFI_BYPASS_BITS: f32 = 23.95;
 /// Minimum sample-rate hold clock frequency (Hz).
 pub const LOFI_MIN_RATE_HZ: f32 = 500.0;
-/// Maximum sample-rate hold clock frequency (Hz).
+/// Maximum sample-rate hold clock frequency (Hz). At the top of its range the rate
+/// reduction is out of the path, at any engine rate, as the bit depth is at the top of
+/// its own; below it, the clock holds each sample for as long as it says.
 pub const LOFI_MAX_RATE_HZ: f32 = 48_000.0;
 
 /// Continuous mid-tread bit quantizer.
 ///
-/// - Transparently bypassed when `bits >= LOFI_BYPASS_BITS` (or non-finite).
+/// - `bits` is held to `LOFI_MIN_BITS..=LOFI_MAX_BITS`; one that is not a number is the top.
+/// - Transparently bypassed when `bits >= LOFI_BYPASS_BITS`.
 /// - Strictly odd-symmetric (`q(-x) == -q(x)`) and zero-centered (`q(0.0) == 0.0`),
 ///   preventing DC offset on silent passages.
 /// - Supports continuous fractional bit depths (`2.0..=24.0`) without zipper clicks.
 #[inline]
 pub fn lofi_quantize<F: Float>(x: F, bits: F) -> F {
     let x = sanitize_sample(x);
-    if !bits.is_finite() || bits >= F::of(f64::from(LOFI_BYPASS_BITS)) {
+    let top = F::of(f64::from(LOFI_MAX_BITS));
+    let b = sanitize_clamp(bits, F::of(f64::from(LOFI_MIN_BITS)), top, top);
+    if b >= F::of(f64::from(LOFI_BYPASS_BITS)) {
         return x;
     }
-    let b = bits.clamp(
-        F::of(f64::from(LOFI_MIN_BITS)),
-        F::of(f64::from(LOFI_MAX_BITS)),
-    );
     let half_levels = F::of(2.0).powf(b - F::ONE);
     let q = (x * half_levels).round() / half_levels;
     if q == F::ZERO {
@@ -49,16 +50,7 @@ pub fn lofi_quantize<F: Float>(x: F, bits: F) -> F {
 #[inline]
 pub fn lofi_transfer_sample(x: f32, bits: f32, mix: f32) -> f32 {
     let dry = sanitize_sample(x);
-    let m = if mix.is_finite() {
-        mix.clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    if m <= 0.0 {
-        return dry;
-    }
-    let wet = lofi_quantize(dry, bits);
-    dry * (1.0 - m) + wet * m
+    mix_stereo([dry; 2], [lofi_quantize(dry, bits); 2], mix)[0]
 }
 
 /// Zero-allocation stereo bit-depth quantizer and phase-accumulating sample-rate
@@ -108,9 +100,12 @@ impl LoFiProcessor {
 
     /// Process one stereo frame at `f64` precision.
     ///
-    /// - Sample-rate hold is bypassed when `rate_hz >= sample_rate`.
-    /// - Bit quantization is bypassed when `bits >= 23.95`.
-    /// - `mix` blends linearly between dry input (`0.0`) and lo-fi processed output (`1.0`).
+    /// - `rate_hz` is held to `LOFI_MIN_RATE_HZ..=LOFI_MAX_RATE_HZ`, one that is not a
+    ///   number being the top. The sample-rate hold is out of the path at the top, and at
+    ///   or above the engine's rate.
+    /// - Bit quantization is bypassed when `bits >= LOFI_BYPASS_BITS`.
+    /// - `mix` blends linearly between dry input (`0.0`) and lo-fi processed output
+    ///   (`1.0`), by [`mix_stereo`].
     #[inline]
     pub fn process_stereo(
         &mut self,
@@ -120,19 +115,15 @@ impl LoFiProcessor {
         mix: f32,
     ) -> [f64; 2] {
         let dry = [sanitize_sample(input[0]), sanitize_sample(input[1])];
-        let m = if mix.is_finite() {
-            f64::from(mix.clamp(0.0, 1.0))
-        } else {
-            1.0
-        };
+        let rate_hz = sanitize_clamp(
+            rate_hz,
+            LOFI_MIN_RATE_HZ,
+            LOFI_MAX_RATE_HZ,
+            LOFI_MAX_RATE_HZ,
+        );
+        let rate = f64::from(rate_hz);
 
-        let rate = if rate_hz.is_finite() {
-            f64::from(rate_hz).max(f64::from(LOFI_MIN_RATE_HZ))
-        } else {
-            self.sample_rate
-        };
-
-        let decimated = if rate >= self.sample_rate - 1e-6 {
+        let decimated = if rate_hz >= LOFI_MAX_RATE_HZ || rate >= self.sample_rate - 1e-6 {
             self.held = dry;
             self.phase = 0.0;
             self.primed = true;
@@ -153,20 +144,12 @@ impl LoFiProcessor {
             self.held
         };
 
-        if m <= 0.0 {
-            return dry;
-        }
-
-        let b = if bits.is_finite() {
-            f64::from(bits)
-        } else {
-            f64::from(LOFI_MAX_BITS)
-        };
+        let bits = f64::from(bits);
         let wet = [
-            lofi_quantize(decimated[0], b),
-            lofi_quantize(decimated[1], b),
+            lofi_quantize(decimated[0], bits),
+            lofi_quantize(decimated[1], bits),
         ];
-        mix_stereo(dry, wet, m)
+        mix_stereo(dry, wet, f64::from(mix))
     }
 
     /// Process one mono sample at `f64` precision.
@@ -287,7 +270,8 @@ mod tests {
             }
         }
 
-        // At 96 kHz, 47_998 Hz and 47_999 Hz must decimate smoothly without a sudden bypass jump.
+        // At 96 kHz, 47_998 Hz and 47_999 Hz decimate alike: below the top of its range,
+        // the clock holds each sample for as long as it says.
         let mut p_below = LoFiProcessor::new(96_000.0);
         let mut p_edge = LoFiProcessor::new(96_000.0);
         let mut diff_energy = 0.0_f64;
@@ -300,6 +284,36 @@ mod tests {
         assert!(
             diff_energy < 1e-6,
             "96 kHz clock sweep across 47_999 Hz must not jump to bypass: diff_energy={diff_energy}"
+        );
+    }
+
+    #[test]
+    fn at_the_top_of_its_clock_the_rate_reduction_is_out_of_the_path_at_any_engine_rate() {
+        let ramp = |i: usize| [i as f64 * 0.01, -(i as f64) * 0.007];
+        let heard = |sample_rate: f64, rate_hz: f32| {
+            let mut proc = LoFiProcessor::new(sample_rate);
+            (0..64)
+                .map(|i| proc.process_stereo(ramp(i), LOFI_MAX_BITS, rate_hz, 1.0))
+                .collect::<Vec<_>>()
+        };
+        let dry = (0..64).map(ramp).collect::<Vec<_>>();
+        for sample_rate in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            for rate_hz in [LOFI_MAX_RATE_HZ, f32::INFINITY, f32::NAN] {
+                assert_eq!(
+                    heard(sample_rate, rate_hz),
+                    dry,
+                    "{sample_rate} Hz, {rate_hz}"
+                );
+            }
+        }
+        // Just under the top, at an engine rate above it, the clock holds samples.
+        let under = LOFI_MAX_RATE_HZ - 1.0;
+        assert_ne!(heard(96_000.0, under), dry);
+        assert_eq!(heard(96_000.0, under)[1], dry[0]);
+        // Past the bottom is the bottom: the slowest clock.
+        assert_eq!(
+            heard(96_000.0, f32::NEG_INFINITY),
+            heard(96_000.0, LOFI_MIN_RATE_HZ)
         );
     }
 }

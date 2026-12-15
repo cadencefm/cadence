@@ -179,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hold_rate_is_continuous_up_to_its_ceiling_above_48_khz() {
+    fn above_48_khz_the_hold_rate_is_continuous_below_its_top_and_out_of_the_path_at_it() {
         let sr = 96_000.0;
         let bank = SampleBank::default();
         let make_lofi = |rate_hz: f32, mix: f32| {
@@ -213,8 +213,8 @@ mod tests {
                 ],
             )
         };
-        // At 96 kHz, 47_998 Hz and 47_999 Hz must decimate continuously (no sudden bypass cliff
-        //    at LOFI_MAX_RATE_HZ - 1.0), and 48_000 Hz must still genuinely decimate relative to dry.
+        // At 96 kHz, 47_998 Hz and 47_999 Hz decimate continuously, and at 48_000 Hz, the
+        //    top of its range, the rate reduction is out of the path: what is heard is dry.
         let z_47998 = make_lofi(47_998.0, 1.0);
         let z_47999 = make_lofi(47_999.0, 1.0);
         let z_48000 = make_lofi(48_000.0, 1.0);
@@ -224,22 +224,22 @@ mod tests {
         let mut v_48 = sounding(&spec(&z_48000, sr, 120.0), start(60, None));
         let mut v_dry = sounding(&spec(&z_dry, sr, 120.0), start(60, None));
         let mut edge_diff = 0.0_f64;
-        let mut decimation_diff = 0.0_f64;
+        let mut top_diff = 0.0_f64;
         for _ in 0..64 {
             let a = f64::from(v_98.next_frame(of(&bank))[0]);
             let b = f64::from(v_99.next_frame(of(&bank))[0]);
             let c = f64::from(v_48.next_frame(of(&bank))[0]);
             let d = f64::from(v_dry.next_frame(of(&bank))[0]);
             edge_diff += (a - b).abs();
-            decimation_diff += (c - d).abs();
+            top_diff += (c - d).abs();
         }
         assert!(
             edge_diff < 1e-5,
             "LoFiNode at 96 kHz must stay continuous across 47_999 Hz (edge_diff={edge_diff:.6})"
         );
-        assert!(
-            decimation_diff > 0.1,
-            "LoFiNode at 96 kHz / 48_000 Hz must still decimate rather than bypass (decimation_diff={decimation_diff:.6})"
+        assert_eq!(
+            top_diff, 0.0,
+            "LoFiNode at 96 kHz / 48_000 Hz is out of the path (top_diff={top_diff:.6})"
         );
     }
 
