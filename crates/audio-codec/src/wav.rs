@@ -2,7 +2,7 @@
 
 use crate::pcm::{self, Audio};
 use crate::{riff, stated};
-use cadence_dsp::finite::sanitize_sample;
+use cadence_dsp::finite::sanitize_clamp;
 use cadence_dsp::sampler_voice::SampleFrames;
 use cadence_sound::sample::{SampleMetadata, Undecoded};
 use std::ops::RangeInclusive;
@@ -72,10 +72,11 @@ pub struct Restated {
     pub stated: SampleMetadata,
 }
 
-/// A sample as 16-bit PCM: what is not a number is silence, and what is past full scale
-/// stops there. This is where level is held as sound leaves for a file.
+/// A sample as 16-bit PCM: what is not a number is silence, and what is past full scale,
+/// however far and with no end, stops there. This is where level is held as sound leaves
+/// for a file.
 pub(crate) fn quantize_pcm_i16(sample: f32) -> i16 {
-    (sanitize_sample(sample).clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
+    (sanitize_clamp(sample, -1.0, 1.0, 0.0) * f32::from(i16::MAX)).round() as i16
 }
 
 /// The bytes of a WAV of some audio, 16 bits to a sample, stating this of it. A loop or
@@ -381,13 +382,44 @@ mod tests {
         }
         assert_eq!(encode(&at_rate(48_000, 0), &nothing), Err(Unwritten::Empty));
         // What is no number is written as silence, and what is past full scale as full.
-        let odd = [f32::NAN, f32::INFINITY, 2.5, -3.0, 0.5]
+        let odd = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 2.5, -3.0, 0.5]
             .to_vec()
             .into_boxed_slice();
         let odd = SampleFrames::new(48_000, odd, None).unwrap();
         let read = decode(encode(&odd, &nothing).unwrap(), None).unwrap();
         let full = 32_767.0 / 32_768.0;
         let half = 16_384.0 / 32_768.0;
-        assert_eq!(read.audio().left(), [0.0, 0.0, full, -full, half]);
+        assert_eq!(read.audio().left(), [0.0, full, -full, full, -full, half]);
+    }
+
+    #[test]
+    fn whatever_a_decoded_sample_holds_leaves_for_a_file_finite_through_any_gain() {
+        // A float file holding the most 32 bits hold, what has no end and what is no
+        // number is read as levels that are numbers, the most at the most.
+        let held = [
+            f32::MAX,
+            -f32::MAX,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            0.25,
+        ];
+        let read = decode(crate::fixture::float_wave(48_000, 1, &held), None).unwrap();
+        let most = f32::MAX;
+        assert_eq!(read.audio().left(), [most, -most, most, -most, 0.0, 0.25]);
+        // Through a gain above one the most a float holds has no end, which leaves for a
+        // file at full scale; what is no number leaves as silence.
+        let full = 32_767.0 / 32_768.0;
+        for gain in [1.0, 2.0, 1.0e3, f32::MAX] {
+            let heard: Vec<f32> = read.audio().left().iter().map(|l| l * gain).collect();
+            let heard = SampleFrames::new(48_000, heard.into_boxed_slice(), None).unwrap();
+            let written = encode(&heard, &SampleMetadata::default()).unwrap();
+            let left = decode(written, None).unwrap().audio().left().to_vec();
+            assert!(
+                left.iter().all(|level| level.is_finite()),
+                "{gain}: {left:?}"
+            );
+            assert_eq!(&left[..5], [full, -full, full, -full, 0.0], "{gain}");
+        }
     }
 }

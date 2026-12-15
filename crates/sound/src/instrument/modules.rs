@@ -547,17 +547,13 @@ impl SamplerParams {
         self.one_shot && matches!(self.loop_mode, SampleLoopMode::Off)
     }
 
-    /// Chooses how the sampler loops. Looping needs a loop it can play, so a loop
-    /// shorter than [`Loop::MIN_FRAMES`] is opened to the end of the sample.
-    /// Whether it is one-shot stays as it was, and counts again when looping is
-    /// turned off.
+    /// Chooses how the sampler loops, and nothing else. The loop's markers stay as they
+    /// are stored, and a voice plays them as [`played_loop`] does, so a loop stored shorter
+    /// than [`Loop::MIN_FRAMES`] plays, shows and is restated that many frames long.
+    /// Whether it is one-shot stays as it was, and counts again when looping is turned
+    /// off.
     pub fn set_loop_mode(&mut self, mode: SampleLoopMode) {
         self.loop_mode = mode;
-        let empty =
-            self.loop_end != 0 && self.loop_end < self.loop_start.saturating_add(Loop::MIN_FRAMES);
-        if mode != SampleLoopMode::Off && empty {
-            self.loop_end = 0;
-        }
     }
 }
 
@@ -1082,9 +1078,9 @@ impl ModuleKind {
     /// These settings as they go in a zone, with every parameter at the value its
     /// specification holds for it, or why they cannot: a parameter whose specification
     /// holds none, or a sampler that does not name its file sensibly or play forwards.
-    /// A sampler's loop mode is held as [`SamplerParams::set_loop_mode`] holds it, so a
-    /// loop written shorter than [`Loop::MIN_FRAMES`], where no sample's length is known,
-    /// is opened to the end of the sample.
+    /// A sampler's loop is whatever pair of markers is written, which a voice plays as
+    /// [`played_loop`] plays it, so holding the settings neither refuses nor changes it,
+    /// in whatever order its parameters are held.
     pub fn check(mut self) -> Result<Self, Malformed> {
         let params = self.params();
         self.settings_mut().hold(params).map_err(Malformed::Param)?;
@@ -1580,21 +1576,16 @@ mod tests {
 
     #[test]
     fn a_sampler_that_loops_is_held_by_its_key_and_keeps_one_shot_as_it_was_set() {
-        let mut empty = SamplerParams {
+        let mut backwards = SamplerParams {
             loop_start: 400,
             loop_end: 100,
             ..Default::default()
         };
-        assert!(empty.one_shot && empty.plays_once());
-        empty.set_loop_mode(SampleLoopMode::Forward);
-        assert!(empty.one_shot && !empty.plays_once());
-        // Looping opens a loop that ends where it starts.
-        assert_eq!(empty.loop_end, 0);
-        let end = empty.marker(SampleMarker::LoopEnd, 2_400).unwrap();
-        assert_eq!(end.frame(), 2_400);
-        assert_eq!(end.spec().write(end.frame() as f32), "End");
-        empty.set_loop_mode(SampleLoopMode::Off);
-        assert!(empty.plays_once());
+        assert!(backwards.one_shot && backwards.plays_once());
+        backwards.set_loop_mode(SampleLoopMode::Forward);
+        assert!(backwards.one_shot && !backwards.plays_once());
+        backwards.set_loop_mode(SampleLoopMode::Off);
+        assert!(backwards.plays_once());
 
         let mut playable = SamplerParams {
             loop_start: 100,
@@ -1789,38 +1780,135 @@ mod tests {
         assert_eq!((looped.loop_start, looped.loop_end), (1_000 - gap, 1_000));
         let cropped = set([(SampleMarker::Start, 400), (SampleMarker::End, 401)]);
         assert_eq!((cropped.sample_start, cropped.sample_end), (400, 401));
+    }
 
-        // Looping opens a loop too short to play, and so does holding a module's settings.
-        let mut short = SamplerParams {
-            loop_start: 300,
-            loop_end: 300 + gap - 1,
-            ..SamplerParams::default()
-        };
-        let sampler = |params| {
-            ModuleKind::Sampler(SamplerModule {
-                params,
-                ..SamplerModule::default()
-            })
-        };
-        let looping = SamplerParams {
-            loop_mode: SampleLoopMode::Forward,
-            ..short
-        };
-        let loop_end = |kind: ModuleKind| match kind {
-            ModuleKind::Sampler(sampler) => sampler.params.loop_end,
-            _ => usize::MAX,
-        };
-        assert_eq!(sampler(looping).check().map(loop_end), Ok(0));
-        let long_enough = SamplerParams {
-            loop_end: 300 + gap,
-            ..looping
-        };
-        assert_eq!(sampler(long_enough).check().map(loop_end), Ok(300 + gap));
-        short.set_loop_mode(SampleLoopMode::PingPong);
-        assert_eq!(short.loop_end, 0);
-        let mut long_enough = long_enough;
-        long_enough.set_loop_mode(SampleLoopMode::PingPong);
-        assert_eq!(long_enough.loop_end, 300 + gap);
+    /// Loops as they may be stored on a sampler of a sample of 1,000 frames: shorter than
+    /// a loop's fewest frames, ending where or before it starts, left open, and long.
+    const STORED_LOOPS: [(usize, usize); 6] = [
+        (300, 301),
+        (300, 300),
+        (400, 100),
+        (999, 1_000),
+        (300, 0),
+        (300, 600),
+    ];
+
+    fn sampler_looping(mode: SampleLoopMode, (loop_start, loop_end): (usize, usize)) -> ModuleKind {
+        ModuleKind::Sampler(SamplerModule {
+            params: SamplerParams {
+                loop_mode: mode,
+                loop_start,
+                loop_end,
+                ..SamplerParams::default()
+            },
+            ..SamplerModule::default()
+        })
+    }
+
+    fn sampler_params(kind: &ModuleKind) -> SamplerParams {
+        match kind {
+            ModuleKind::Sampler(sampler) => sampler.params,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn choosing_a_loop_mode_leaves_the_loops_markers_as_they_are() {
+        for pair in STORED_LOOPS {
+            let modes = SampleLoopMode::ALL;
+            for (from, to) in modes.iter().flat_map(|from| modes.map(|to| (*from, to))) {
+                let context = format!("{pair:?}, {from:?} to {to:?}");
+                let kind = sampler_looping(from, pair);
+                let before = sampler_params(&kind);
+                let shown = |params: SamplerParams| {
+                    [SampleMarker::LoopStart, SampleMarker::LoopEnd]
+                        .map(|marker| params.marker(marker, 1_000).map(|shown| shown.frame()))
+                };
+
+                let mut set = before;
+                set.set_loop_mode(to);
+                let mut chosen = kind.clone();
+                chosen
+                    .set_param(ModuleParam::LoopMode, to.to_index() as f32)
+                    .unwrap();
+                for after in [set, sampler_params(&chosen)] {
+                    assert_eq!(after.loop_mode, to, "{context}");
+                    assert_eq!((after.loop_start, after.loop_end), pair, "{context}");
+                    assert_eq!(shown(after), shown(before), "{context}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn holding_a_samplers_settings_gives_back_its_loop_as_written_in_any_order() {
+        for pair in STORED_LOOPS {
+            for mode in SampleLoopMode::ALL {
+                let context = format!("{pair:?}, {mode:?}");
+                let written = sampler_looping(mode, pair);
+                // In the order of its table.
+                let held = written.clone().check().unwrap();
+                assert_eq!(held, written, "{context}");
+                // In the order opposite.
+                let mut reversed = written.clone();
+                let mut order = reversed.params().to_vec();
+                order.reverse();
+                reversed.settings_mut().hold(&order).unwrap();
+                assert_eq!(reversed, written, "{context}");
+                // The mode chosen before the loop is written, and after.
+                let mut mode_first = sampler_looping(SampleLoopMode::Off, (0, 0));
+                mode_first
+                    .set_param(ModuleParam::LoopMode, mode.to_index() as f32)
+                    .unwrap();
+                if let ModuleKind::Sampler(sampler) = &mut mode_first {
+                    (sampler.params.loop_start, sampler.params.loop_end) = pair;
+                }
+                let mut mode_last = sampler_looping(SampleLoopMode::Off, pair);
+                mode_last
+                    .set_param(ModuleParam::LoopMode, mode.to_index() as f32)
+                    .unwrap();
+                for held in [mode_first, mode_last] {
+                    assert_eq!(held.check().unwrap(), written, "{context}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sampler_stored_with_a_short_loop_shows_and_restates_the_loop_a_voice_plays() {
+        let gap = Loop::MIN_FRAMES;
+        let sample = sample_stating(1_000, SampleMetadata::default());
+        // Shorter than a loop's fewest frames, and ending before it starts: the end gives
+        // way to the start.
+        for (pair, played) in [
+            ((300, 301), (300, 300 + gap)),
+            ((400, 100), (400, 400 + gap)),
+        ] {
+            assert_eq!(played_loop(0, 1_000, pair.0, pair.1), Some(played));
+            for mode in [SampleLoopMode::Forward, SampleLoopMode::PingPong] {
+                let mut kind = sampler_looping(SampleLoopMode::Off, pair);
+                kind.set_param(ModuleParam::LoopMode, mode.to_index() as f32)
+                    .unwrap();
+                let ModuleKind::Sampler(sampler) = kind.check().unwrap() else {
+                    unreachable!()
+                };
+                let params = sampler.params;
+                assert_eq!((params.loop_start, params.loop_end), pair);
+                let shown = |marker| params.marker(marker, 1_000).unwrap().frame();
+                assert_eq!(
+                    (shown(SampleMarker::LoopStart), shown(SampleMarker::LoopEnd)),
+                    played,
+                    "{pair:?}, {mode:?}"
+                );
+                let looped = Loop::new(mode, played.0, played.1);
+                assert!(looped.is_some());
+                assert_eq!(
+                    sampler.restated(&sample).looped,
+                    looped,
+                    "{pair:?}, {mode:?}"
+                );
+            }
+        }
     }
 
     /// What a voice plays of each edit to a loop: a marker moved, or set alone or with its
@@ -2010,11 +2098,7 @@ mod tests {
                 usize::MAX,
             ];
             for (loop_start, loop_end) in places.iter().flat_map(|a| places.map(|b| (*a, b))) {
-                for mode in [
-                    SampleLoopMode::Off,
-                    SampleLoopMode::Forward,
-                    SampleLoopMode::PingPong,
-                ] {
+                for mode in SampleLoopMode::ALL {
                     let sampler = SamplerModule {
                         params: SamplerParams {
                             loop_mode: mode,
