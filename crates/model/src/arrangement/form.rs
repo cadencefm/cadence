@@ -5,6 +5,8 @@ use super::context::ConductorContext;
 use super::section::{Instance, Section, Settings};
 use super::Contents;
 use crate::address::Address;
+use crate::material::nodes::Mistyped;
+use crate::material::replacements::Replacements;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{InstanceId, NodeId, SectionId};
 use cadence_music::key::Key;
@@ -71,11 +73,24 @@ impl<'a> Placed<'a> {
         own.feel().or(shared.feel())
     }
 
-    /// The node read here wherever `node` is named.
+    /// The node that stands in here for `node` directly: the instance's own, or else its
+    /// section's. It may be stood in for in turn; what is read wherever `node` is named
+    /// is the last of that chain, as [`Placed::replacements`] gives it.
     pub fn stand_in(&self, node: NodeId) -> Option<NodeId> {
         let (own, shared) = self.settings();
         let stood_in = own.stand_ins.get(node);
         stood_in.or_else(|| shared.stand_ins.get(node))
+    }
+
+    /// What is read here in place of each node the instance or its section stands
+    /// another in for, each chain of stand-ins followed once: in proportion to the
+    /// stand-ins of both. Refused where a chain comes back to a node on it, or is longer
+    /// than [`MAX_DEPTH`](crate::material::nodes::MAX_DEPTH).
+    pub fn replacements(&self) -> Result<Replacements, Mistyped> {
+        let (own, shared) = self.settings();
+        let stood_in = own.stand_ins.iter().chain(shared.stand_ins.iter());
+        let stood_in = stood_in.map(|(node, _)| node);
+        Replacements::follow(stood_in, |node| self.stand_in(node))
     }
 
     /// Whether any node is read for another here.

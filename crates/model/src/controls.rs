@@ -9,6 +9,7 @@
 
 use crate::material::node::Body;
 use crate::material::nodes::{Graph, MAX_DEPTH};
+use crate::material::replacements::Replacements;
 use crate::material::transform::Transform;
 use crate::project::Parts;
 use cadence_id::{LaneId, NodeId, RackId};
@@ -90,14 +91,7 @@ struct Trace<'a, F> {
 
 impl<F: Fn(NodeId) -> Option<NodeId>> Trace<'_, F> {
     fn follow(&mut self, read: NodeId) {
-        let mut id = read;
-        let mut hops = 0;
-        while let Some(stand_in) = (self.replaced)(id) {
-            if hops == MAX_DEPTH {
-                return;
-            }
-            (id, hops) = (stand_in, hops + 1);
-        }
+        let id = (self.replaced)(read).unwrap_or(read);
         if self.path.len() >= MAX_DEPTH || self.path.contains(&id) {
             return;
         }
@@ -151,11 +145,15 @@ impl Parts<'_> {
     /// and of its launch slots.
     pub fn note_controls(&self) -> NoteControls {
         let mut found = NoteControls::default();
-        // An instance that stands nothing in is played as the song alone is.
+        // An instance that stands nothing in is played as the song alone is. One whose
+        // stand-ins come round to themselves, which no project holds, reads nothing.
         let instances = self.arrangement.instances().iter();
-        let within = instances.filter_map(|instance| self.scope_in(instance.id));
-        let within = within.filter(|scope| scope.within().is_some_and(|placed| placed.stands_in()));
-        let scopes: Vec<_> = std::iter::once(self.song_scope()).chain(within).collect();
+        let within = instances.filter_map(|instance| self.arrangement.placed(instance.id));
+        let within = within.filter(|placed| placed.stands_in());
+        let within = within.filter_map(|placed| placed.replacements().ok());
+        let scopes: Vec<_> = std::iter::once(Replacements::default())
+            .chain(within)
+            .collect();
         for lane in self.arrangement.lanes() {
             let Some(instrument) = self.mixer.instrument(lane.rack) else {
                 continue;
@@ -173,7 +171,7 @@ impl Parts<'_> {
                     instrument,
                     lane: lane.id,
                     rack: lane.rack,
-                    replaced: |node| scope.stand_in(node),
+                    replaced: |node| scope.get(node),
                     path: Vec::new(),
                     held: Vec::new(),
                     found: &mut found,

@@ -9,43 +9,36 @@
 use super::Parts;
 use crate::address::{Address, Target};
 use crate::arrangement::section::SettingsRef;
-use crate::material::nodes::MAX_DEPTH;
+use crate::material::replacements::Replacements;
 use cadence_id::{ModulationId, NodeId};
 use std::collections::{HashMap, HashSet};
 
 /// A modulation whose curve reads, at any remove, a node whose setting it moves, and
-/// where it does: everywhere, or only in the section or instance named, which stands
-/// some nodes in for others.
-pub(super) fn feedback(parts: &Parts<'_>) -> Option<(ModulationId, Option<SettingsRef>)> {
+/// where it does: everywhere, or only in the section or instance named, which reads
+/// some nodes in place of others as `scoped` says.
+///
+/// Where reading comes round only in a section or an instance, it comes round through
+/// a node that reads one it stands in for, and that node is read, at any remove, by the
+/// curve of a modulation on the way round; so only one that stands in for a node some
+/// curve reads is followed. One that is costs the nodes that read what it stands in
+/// for, at any remove, with what each reads; one that is not costs its stand-ins.
+pub(super) fn feedback(
+    parts: &Parts<'_>,
+    scoped: &[(SettingsRef, Replacements)],
+) -> Option<(ModulationId, Option<SettingsRef>)> {
     let reads = Reads::new(parts)?;
     if let Some(modulation) = reads.around(None, |_| None) {
         return Some((modulation, None));
     }
-    let arrangement = parts.arrangement;
-    for section in arrangement.sections() {
-        let stand_ins = &section.settings.stand_ins;
-        let stood_in = stand_ins.iter().map(|(node, _)| node);
-        let modulation = reads.around(Some(stood_in.collect()), |node| stand_ins.get(node));
-        if let Some(modulation) = modulation {
-            return Some((modulation, Some(SettingsRef::Section(section.id))));
+    let curved = reads.curved();
+    scoped.iter().find_map(|(at, replacements)| {
+        if !replacements.nodes().any(|node| curved.contains(&node)) {
+            return None;
         }
-    }
-    for placed in arrangement.form() {
-        let (own, shared) = (
-            &placed.instance.settings.stand_ins,
-            &placed.section.settings.stand_ins,
-        );
-        // With none of its own, an instance reads as its section does.
-        if own.is_empty() {
-            continue;
-        }
-        let stood_in = own.iter().chain(shared.iter()).map(|(node, _)| node);
-        let modulation = reads.around(Some(stood_in.collect()), |node| placed.stand_in(node));
-        if let Some(modulation) = modulation {
-            return Some((modulation, Some(SettingsRef::Instance(placed.instance.id))));
-        }
-    }
-    None
+        let stood_in = replacements.nodes().collect();
+        let modulation = reads.around(Some(stood_in), |node| replacements.get(node))?;
+        Some((modulation, Some(*at)))
+    })
 }
 
 /// The nodes whose settings each modulation moves, directly or through the macro it
@@ -114,41 +107,48 @@ impl<'p> Reads<'p> {
         })
     }
 
+    /// Every node the curve of a modulation that moves a node reads, at any remove, either
+    /// way, the curves among them: in one walk of what they read.
+    fn curved(&self) -> HashSet<NodeId> {
+        let curves = self.moved.values().flatten().map(|(_, curve)| *curve);
+        let mut pending: Vec<NodeId> = curves.collect();
+        let mut curved = HashSet::new();
+        while let Some(node) = pending.pop() {
+            if curved.insert(node) {
+                let read = self.read_by(node, &|_| None).into_iter();
+                pending.extend(read.map(|(read, _)| read));
+            }
+        }
+        curved
+    }
+
     /// What a node reads, each with the modulation it is read through when it is a curve,
-    /// with each node `replaced` stands another in for read in its place.
+    /// with what `read` gives read in place of each, as [`Replacements::get`] gives it.
     fn read_by(
         &self,
         node: NodeId,
-        replaced: &impl Fn(NodeId) -> Option<NodeId>,
+        read: &impl Fn(NodeId) -> Option<NodeId>,
     ) -> Vec<(NodeId, Option<ModulationId>)> {
-        // Followed no further than reading resolves, which refuses a longer chain.
-        let read = |mut id: NodeId| {
-            for _ in 0..MAX_DEPTH {
-                match replaced(id) {
-                    Some(next) if next != id => id = next,
-                    _ => break,
-                }
-            }
-            id
-        };
         let inputs = self.parts.nodes.get(node).into_iter();
         let inputs = inputs.flat_map(|held| held.body().inputs().map(|input| (input, None)));
         let curves = self.moved.get(&node).into_iter().flatten();
         let curves = curves.map(|(modulation, curve)| (*curve, Some(*modulation)));
+        let read = |id| read(id).unwrap_or(id);
         inputs
             .chain(curves)
             .map(|(id, by)| (read(id), by))
             .collect()
     }
 
-    /// A modulation whose curve comes round to a node it moves, where `replaced` stands
-    /// nodes in for those in `stood_in`. With `stood_in` named, only the nodes that read
-    /// one of them, at any remove, read otherwise than everywhere, so only they are
-    /// followed; without, every node is.
+    /// A modulation whose curve comes round to a node it moves, where `read` gives the
+    /// node read in place of each of those in `stood_in`. With `stood_in` named, only the
+    /// nodes that read one of them, at any remove, read otherwise than everywhere, so only
+    /// they are followed, each asking `read` once for each node it reads; without, every
+    /// node is.
     fn around(
         &self,
         stood_in: Option<Vec<NodeId>>,
-        replaced: impl Fn(NodeId) -> Option<NodeId>,
+        read: impl Fn(NodeId) -> Option<NodeId>,
     ) -> Option<ModulationId> {
         let mut nodes: Vec<NodeId> = match stood_in {
             None => self.parts.nodes.iter().map(|node| node.id()).collect(),
@@ -169,7 +169,7 @@ impl<'p> Reads<'p> {
         let edges: Vec<Vec<(usize, Option<ModulationId>)>> = nodes
             .iter()
             .map(|node| {
-                let read = self.read_by(*node, &replaced).into_iter();
+                let read = self.read_by(*node, &read).into_iter();
                 read.filter_map(|(id, by)| Some((*place.get(&id)?, by)))
                     .collect()
             })
@@ -265,3 +265,6 @@ impl Rounds {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

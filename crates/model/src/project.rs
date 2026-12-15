@@ -16,6 +16,7 @@ use crate::macros::{self, MacroSlot, Macros};
 use crate::material::kind::{Kind, ValueUnit};
 use crate::material::node;
 use crate::material::nodes::{self, Mistyped, Nodes, Resolutions, Room};
+use crate::material::replacements::Replacements;
 use crate::modulation::{self, Modulations};
 use crate::song::{self, Song, SongName};
 use crate::timing::{Boundary, MAX_BOUNDARY_BARS, MAX_LATE_TOLERANCE};
@@ -409,7 +410,6 @@ impl Project {
             Ok(resolved) => resolved,
             Err(why) => return Some(Refused::Nodes(nodes::Refused::Mistyped(why))),
         };
-        let mut room = resolved.room();
         let inputs = nodes.iter().flat_map(|node| node.body().inputs());
         let read: HashSet<NodeId> = inputs.chain(parts.reads()).collect();
         let unread = nodes
@@ -460,6 +460,7 @@ impl Project {
             }
         }
 
+        let mut scopes = Scopes::new(&resolved);
         let steps = parts.steps();
         let past = |end: i64| end > steps as i64;
         for section in arrangement.sections() {
@@ -467,12 +468,11 @@ impl Project {
             if past(i64::from(section.length)) {
                 return Some(Refused::PastEnd(Part::Section(section.id)));
             }
+            if let Some(refused) = harmony(at.into(), section.settings.conductor.harmony) {
+                return Some(refused);
+            }
             let stand_ins = &section.settings.stand_ins;
-            let stood_in = |node| stand_ins.get(node);
-            let nodes = stand_ins.iter().map(|(node, _)| node);
-            if let Some(refused) = harmony(at.into(), section.settings.conductor.harmony)
-                .or_else(|| stand_ins_at(&resolved, &mut room, at, stand_ins, nodes, stood_in))
-            {
+            if let Err(refused) = scopes.check(at, stand_ins, stand_ins.replacements()) {
                 return Some(refused);
             }
         }
@@ -487,17 +487,11 @@ impl Project {
             }
             // With none of its own, an instance stands in what its section does, which
             // is checked with the section.
-            let (own, shared) = (
-                &instance.settings.stand_ins,
-                &placed.section.settings.stand_ins,
-            );
+            let own = &instance.settings.stand_ins;
             if own.is_empty() {
                 continue;
             }
-            let stood_in = |node| placed.stand_in(node);
-            let nodes = own.iter().chain(shared.iter()).map(|(node, _)| node);
-            let refused = stand_ins_at(&resolved, &mut room, at, own, nodes, stood_in);
-            if let Some(refused) = refused {
+            if let Err(refused) = scopes.check(at, own, placed.replacements()) {
                 return Some(refused);
             }
         }
@@ -535,7 +529,7 @@ impl Project {
             }
         }
 
-        if let Some((modulation, at)) = feedback::feedback(&parts) {
+        if let Some((modulation, at)) = feedback::feedback(&parts, &scopes.scoped) {
             return Some(Refused::Feedback { modulation, at });
         }
 
@@ -555,29 +549,63 @@ impl Project {
     }
 }
 
-/// What is wrong with the stand-ins of one section or instance: a pair of two kinds, or
-/// a graph that does not resolve with all that apply there stood in. `pairs` are its own,
-/// `nodes` every node stood in for there, and `stood_in` what is read for each.
-fn stand_ins_at(
-    resolved: &Resolutions<'_>,
-    room: &mut Room,
-    at: SettingsRef,
-    pairs: &StandIns,
-    nodes: impl IntoIterator<Item = NodeId>,
-    stood_in: impl Fn(NodeId) -> Option<NodeId>,
-) -> Option<Refused> {
-    for (node, stand_in) in pairs.iter() {
-        match (resolved.get(node), resolved.get(stand_in)) {
-            (None, _) => return Some(Refused::NoNode(node)),
-            (_, None) => return Some(Refused::NoNode(stand_in)),
-            (Some(a), Some(b)) if a.kind != b.kind => {
-                return Some(Refused::StandIn { at, node, stand_in });
-            }
-            _ => {}
+/// The sections and instances that stand some nodes in for others, each checked as it
+/// comes, with what each reads in place of them.
+struct Scopes<'r> {
+    resolved: &'r Resolutions<'r>,
+    room: Room,
+    /// What each reads in place of the nodes it stands in for, in the order checked, where
+    /// it reads otherwise than every one before it: one that reads as another does is
+    /// whole there as that one is, and is not checked again.
+    scoped: Vec<(SettingsRef, Replacements)>,
+    checked: HashSet<Replacements>,
+}
+
+impl<'r> Scopes<'r> {
+    fn new(resolved: &'r Resolutions<'r>) -> Self {
+        Self {
+            resolved,
+            room: resolved.room(),
+            scoped: Vec::new(),
+            checked: HashSet::new(),
         }
     }
-    let why = resolved.stood_in(room, nodes, stood_in).err()?;
-    Some(Refused::StoodIn { at, why })
+
+    /// Checks one section or instance: each of its own pairs of one kind, and every
+    /// node resolving with what `replacements` gives read in place of each node it names,
+    /// a chain of stand-ins that comes back to a node on it or runs too long refused with
+    /// it. `pairs` are its own. It costs its pairs, those `replacements` was worked out
+    /// from, and the nodes that read what is stood in for, each with its inputs.
+    fn check(
+        &mut self,
+        at: SettingsRef,
+        pairs: &StandIns,
+        replacements: Result<Replacements, Mistyped>,
+    ) -> Result<(), Refused> {
+        let resolved = self.resolved;
+        for (node, stand_in) in pairs.iter() {
+            match (resolved.get(node), resolved.get(stand_in)) {
+                (None, _) => return Err(Refused::NoNode(node)),
+                (_, None) => return Err(Refused::NoNode(stand_in)),
+                (Some(a), Some(b)) if a.kind != b.kind => {
+                    return Err(Refused::StandIn { at, node, stand_in });
+                }
+                _ => {}
+            }
+        }
+        let stood_in = |why| Refused::StoodIn { at, why };
+        let replacements = replacements.map_err(stood_in)?;
+        if replacements.is_empty() || self.checked.contains(&replacements) {
+            return Ok(());
+        }
+        let read = |node| replacements.get(node);
+        resolved
+            .stood_in(&mut self.room, replacements.nodes(), read)
+            .map_err(stood_in)?;
+        self.checked.insert(replacements.clone());
+        self.scoped.push((at, replacements));
+        Ok(())
+    }
 }
 
 impl<'a> Parts<'a> {

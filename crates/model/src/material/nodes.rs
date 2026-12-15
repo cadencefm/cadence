@@ -6,6 +6,7 @@
 
 use super::kind::{Kind, Need, Side};
 use super::node::{self, Body, Node, NodeName};
+use super::replacements::Chains;
 use cadence_id::NodeId;
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
@@ -14,7 +15,7 @@ use std::ops::Deref;
 pub const MAX_NODES: usize = 4096;
 
 /// The most nodes between a node and the farthest source it is made from, itself
-/// included.
+/// included, and the most stand-ins one chain of them holds.
 pub const MAX_DEPTH: usize = 32;
 
 /// What a node yields and how it comes round.
@@ -108,8 +109,9 @@ pub enum Edit {
 }
 
 /// The nodes of a graph or of a draft of one, to read. They are kept in one list in
-/// the order of their identities, so a node is found by its identity without a search
-/// of the list, and there is nothing beside the list to keep in step with it.
+/// the order of their identities, and nothing beside the list is kept in step with it:
+/// a node is found by its identity with a binary search, in the logarithm of how many
+/// there are.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Graph {
     nodes: Vec<Node>,
@@ -185,22 +187,24 @@ impl Memo for Again<'_> {
 
 /// One walk of the graph. Each node is resolved once, with the height of what it is made
 /// of, so a node shared by many chains is walked once and still held to the limit on the
-/// longest. What `memo` knows already is not walked at all.
-struct Walk<'a, F, M> {
+/// longest. What `memo` knows already is not walked at all. Wherever a node is named,
+/// `read` gives the node read in its place, which is the node itself where nothing
+/// stands in for it; the walk asks once for each node named, and follows no chain.
+struct Walk<'a, R, M> {
     nodes: &'a Graph,
-    replaced: F,
+    read: R,
     memo: M,
 }
 
-impl<F, M> Walk<'_, F, M>
+impl<R, M> Walk<'_, R, M>
 where
-    F: Fn(NodeId) -> Option<NodeId>,
+    R: FnMut(NodeId) -> Result<NodeId, Mistyped>,
     M: Memo,
 {
     /// What the node read wherever `id` is named resolves to, `depth` nodes below the
     /// one the walk started from.
     fn resolve(&mut self, id: NodeId, depth: usize) -> Result<Known, Mistyped> {
-        let read = self.read(id)?;
+        let read = (self.read)(id)?;
         let at = self
             .nodes
             .position(read)
@@ -221,26 +225,6 @@ where
         }
         self.memo.set(at, Mark::Done(known));
         Ok(known)
-    }
-
-    /// The node read wherever `id` is named: the last of the nodes that stand in for one
-    /// another from it, no more than [`MAX_DEPTH`] of them.
-    fn read(&self, id: NodeId) -> Result<NodeId, Mistyped> {
-        let Some(mut read) = (self.replaced)(id) else {
-            return Ok(id);
-        };
-        let mut passed = vec![id];
-        while let Some(next) = (self.replaced)(read) {
-            if next == read || passed.contains(&next) {
-                return Err(Mistyped::Cycle(next));
-            }
-            if passed.len() >= MAX_DEPTH {
-                return Err(Mistyped::TooDeep);
-            }
-            passed.push(read);
-            read = next;
-        }
-        Ok(read)
     }
 
     /// One input of a node `depth` nodes below where the walk started, raising `height`
@@ -390,25 +374,28 @@ impl Graph {
 
     /// What a node yields and how it comes round.
     pub fn resolve(&self, id: NodeId) -> Result<Resolved, Mistyped> {
-        self.resolve_where(id, |_| None)
+        let mut walk = self.walk(Ok, HashMap::new());
+        walk.resolve(id, 0).map(|known| known.resolved)
     }
 
-    /// The same where some nodes are stood in for by others: wherever a node is read,
-    /// what `replaced` gives for it is read in its place, and what gives for that in turn,
-    /// no more than [`MAX_DEPTH`] times over.
+    /// The same where some nodes are stood in for by others a pair at a time: wherever a
+    /// node is named, what `replaced` gives for it is read in its place, and what it gives
+    /// for that in turn, no more than [`MAX_DEPTH`] times over. Each chain is followed
+    /// once in the walk, as [`Replacements`](super::replacements::Replacements) follows it.
     pub fn resolve_where(
         &self,
         id: NodeId,
         replaced: impl Fn(NodeId) -> Option<NodeId>,
     ) -> Result<Resolved, Mistyped> {
-        let mut walk = self.walk(replaced, HashMap::new());
+        let mut chains = Chains::new(replaced);
+        let mut walk = self.walk(|id| chains.end(id), HashMap::new());
         walk.resolve(id, 0).map(|known| known.resolved)
     }
 
-    fn walk<F, M>(&self, replaced: F, memo: M) -> Walk<'_, F, M> {
+    fn walk<R, M>(&self, read: R, memo: M) -> Walk<'_, R, M> {
         Walk {
             nodes: self,
-            replaced,
+            read,
             memo,
         }
     }
@@ -416,7 +403,7 @@ impl Graph {
     /// Every node resolved in one walk of the graph, or the first thing that keeps one
     /// from resolving.
     pub(crate) fn resolutions(&self) -> Result<Resolutions<'_>, Mistyped> {
-        let mut walk = self.walk(|_| None, vec![None; self.nodes.len()]);
+        let mut walk = self.walk(Ok, vec![None; self.nodes.len()]);
         let known = self.nodes.iter().map(|node| walk.resolve(node.id(), 0));
         let known = known.collect::<Result<Vec<_>, _>>()?;
         let mut readers = vec![Vec::new(); self.nodes.len()];
@@ -499,15 +486,18 @@ impl Resolutions<'_> {
         Some(self.known[at].resolved)
     }
 
-    /// Whether every node still resolves where `replaced` has nodes read in place of
-    /// those in `stood_in`. Only the nodes that read one of those, at any remove, can
-    /// resolve otherwise, so only they are walked again: the check costs what the
-    /// stand-ins reach, not the graph.
+    /// Whether every node still resolves where `read` gives the node read in place of
+    /// each of those in `stood_in`, as
+    /// [`Replacements::get`](super::replacements::Replacements::get) gives it. Only the nodes that
+    /// read one of those, at any remove, can resolve otherwise, so only they are walked
+    /// again, each asking `read` once for each of its inputs; what lies below them is
+    /// known already and is not walked. The check costs the nodes stood in for and the
+    /// nodes that read them, each with its inputs, not the graph.
     pub(crate) fn stood_in(
         &self,
         room: &mut Room,
         stood_in: impl IntoIterator<Item = NodeId>,
-        replaced: impl Fn(NodeId) -> Option<NodeId>,
+        read: impl Fn(NodeId) -> Option<NodeId>,
     ) -> Result<(), Mistyped> {
         let graph = self.graph;
         room.stamp += 1;
@@ -531,7 +521,7 @@ impl Resolutions<'_> {
             marks: &mut room.marks,
             stamp,
         };
-        let mut walk = graph.walk(replaced, memo);
+        let mut walk = graph.walk(|id| Ok(read(id).unwrap_or(id)), memo);
         walked
             .into_iter()
             .try_for_each(|at| walk.resolve(graph.nodes[at].id(), 0).map(drop))
@@ -1317,8 +1307,8 @@ mod tests {
     }
 
     /// A ladder of stages, each reading the one before it and the first, over a chain
-    /// that the first is made of. Gives the nodes and how many inputs they read in all.
-    fn ladder(rungs: u64, chain: u64) -> (Nodes, usize) {
+    /// that the first is made of.
+    fn ladder(rungs: u64, chain: u64) -> Nodes {
         let mut held = vec![made(node(1), notes(16))];
         for number in 2..=chain {
             held.push(made(
@@ -1334,24 +1324,34 @@ mod tests {
                 apply(Transform::Stack, read[0], &read[1..]),
             ));
         }
-        let inputs = held.iter().map(|node| node.body().inputs().count()).sum();
-        (Nodes::new(held).unwrap(), inputs)
+        Nodes::new(held).unwrap()
     }
 
     #[test]
     fn a_node_read_by_many_chains_is_resolved_once() {
         // Each input of each node is read once however many chains reach it, at however
-        // many depths.
+        // many depths: walked again from the bottom of the ladder, each node above it is
+        // asked for once as itself and once for each input, and nothing below it is.
         for (rungs, chain) in [(4, 1), (20, 10)] {
-            let (nodes, inputs) = ladder(rungs, chain);
-            let top = node(chain + rungs);
+            let nodes = ladder(rungs, chain);
+            let resolutions = nodes.resolutions().unwrap();
             let read = std::cell::Cell::new(0);
             let counted = |_| {
                 read.set(read.get() + 1);
                 None
             };
+            let mut room = resolutions.room();
+            let bottom = node(chain);
+            assert_eq!(resolutions.stood_in(&mut room, [bottom], counted), Ok(()));
+            let walked = rungs as usize + 1;
+            let inputs = 2 * rungs as usize + usize::from(chain > 1);
+            assert_eq!(read.get(), walked + inputs);
+
+            // Stood in for a pair at a time, each node is asked for once.
+            read.set(0);
+            let top = node(chain + rungs);
             assert!(nodes.resolve_where(top, counted).is_ok());
-            assert_eq!(read.get(), inputs + 1);
+            assert_eq!(read.get(), nodes.len());
         }
     }
 

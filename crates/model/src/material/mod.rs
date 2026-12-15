@@ -5,4 +5,5 @@ pub mod groove;
 pub mod kind;
 pub mod node;
 pub mod nodes;
+pub mod replacements;
 pub mod transform;

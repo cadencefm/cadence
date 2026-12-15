@@ -61,7 +61,8 @@ impl<'a> Scope<'a> {
         set.or(self.song.feel)
     }
 
-    /// The node read wherever `node` is named. The song stands nothing in.
+    /// The node that stands in for `node` directly, which may be stood in for in turn,
+    /// as [`Placed::stand_in`] gives it. The song stands nothing in.
     pub fn stand_in(&self, node: NodeId) -> Option<NodeId> {
         self.within.and_then(|placed| placed.stand_in(node))
     }

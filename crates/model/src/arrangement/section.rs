@@ -5,6 +5,8 @@ use super::context::ConductorContext;
 use super::sheet::Sheet;
 use super::{Limit, Reader};
 use crate::address::{Address, Target};
+use crate::material::nodes::Mistyped;
+use crate::material::replacements::Replacements;
 use cadence_id::{InstanceId, NodeId, SectionId};
 use cadence_music::key::Key;
 use cadence_music::time::TimeSignature;
@@ -43,10 +45,19 @@ impl StandIns {
             .binary_search_by_key(&node, |(stood_in_for, _)| *stood_in_for)
     }
 
-    /// What stands in for a node, when anything does.
+    /// What stands in for a node directly, when anything does.
     pub fn get(&self, node: NodeId) -> Option<NodeId> {
         let at = self.position(node).ok()?;
         Some(self.pairs[at].1)
+    }
+
+    /// What is read in place of each node stood in for, where these are all the
+    /// stand-ins there are, each chain of them followed once: in proportion to how many
+    /// there are. Refused where a chain comes back to a node on it, or is longer than
+    /// [`MAX_DEPTH`](crate::material::nodes::MAX_DEPTH).
+    pub fn replacements(&self) -> Result<Replacements, Mistyped> {
+        let stood_in = self.pairs.iter().map(|(node, _)| *node);
+        Replacements::follow(stood_in, |node| self.get(node))
     }
 
     /// Stands `stand_in` in for a node, or with none has the node read as itself again.
