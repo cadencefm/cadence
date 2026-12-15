@@ -921,6 +921,38 @@ mod tests {
     }
 
     #[test]
+    fn an_arpeggio_plays_a_note_from_the_step_a_chance_struck_it_until_its_gate_ends() {
+        // A note every step, held six steps, through a chance that strikes about one in
+        // five: what the chance lets through is not the same every so many steps.
+        let base = notes(1, &[(0, held_for(1, 6.0))]);
+        let chance = Transform::Chance {
+            probability: 0.2,
+            seed: 7,
+        };
+        let up = Transform::Arp {
+            mode: ArpMode::Up,
+            rate: 1,
+        };
+        let nodes = [
+            (1, base),
+            (2, stage(chance, 1, &[])),
+            (3, stage(up, 2, &[])),
+        ];
+        let project = song(nodes);
+        let steps = |heard: Vec<(i64, u32, u8)>| heard.into_iter().map(|(step, _, _)| step);
+        let struck: Vec<i64> = steps(heard(&project, 2, -5..48)).collect();
+        let played: Vec<i64> = steps(heard(&project, 3, 0..48)).collect();
+        // A step plays while a note struck there or in the five steps before is held.
+        let held = |step: &i64| struck.iter().any(|at| (step - 5..=*step).contains(at));
+        let expected: Vec<i64> = (0..48).filter(held).collect();
+        assert_eq!(played, expected);
+        // The chance leaves a gap longer than a gate, and steps it did not strike are
+        // played for what is still held.
+        assert!(expected.len() < 48);
+        assert!(expected.iter().any(|step| !struck.contains(step)));
+    }
+
+    #[test]
     fn a_fixed_note_keeps_its_pitch_through_every_stage_that_moves_degrees() {
         let degrees = crate::fixture::curve(ValueUnit::Degrees, ValueMode::Hold, 4, &[(0, 2.0)]);
         let base = notes(1, &[(0, fixed(61)), (0, degree(1))]);
