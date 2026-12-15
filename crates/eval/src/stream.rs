@@ -95,6 +95,13 @@ impl<'a, S: Struck<'a>> Yield<'a> for Vec<S> {
         S::kept(self, walk, id, step, seat);
     }
 
+    /// What a step strikes comes in the order it starts, and what starts together in
+    /// the order it was made.
+    fn ordered(mut self) -> Self {
+        self.sort_by(|one, other| one.offset().get().total_cmp(&other.offset().get()));
+        self
+    }
+
     fn written(
         walk: &mut Walk<'a>,
         id: NodeId,
@@ -162,7 +169,6 @@ impl<'a, S: Struck<'a>> Yield<'a> for Vec<S> {
             Transform::Chance { seed, .. } => {
                 let share = walk.setting(stage.id, NodeParam::ChanceProb, seat, depth)?;
                 let mut struck: Vec<S> = walk.read(stage.main, step, seat, depth)?;
-                struck.sort_by(|a, b| a.offset().get().total_cmp(&b.offset().get()));
                 let mut place = 0_u32;
                 struck.retain(|_| {
                     let kept = draw(*seed, stage.id, step, place) < share;

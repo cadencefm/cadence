@@ -591,18 +591,18 @@ mod tests {
         );
         assert_eq!(gates(&project, 1, 0), [0.375, 0.375, 0.75]);
         // A note however little later bounds the spread, which is never less than the
-        // shortest a retrigger is spread over.
+        // shortest a retrigger is spread over: the second strike comes after it.
         let close = [(0, twice), (0, at(degree(3), 5e-7))];
         let project = song([(1, notes(1, &close))]);
         assert_eq!(
             heard(&project, 1, 0..1),
-            [(0, 0, C), (0, 0, C), (0, 0, C + 4)]
+            [(0, 0, C), (0, 0, C + 4), (0, 0, C)]
         );
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
         let seat = walk.alone();
         let struck = walk.notes(n(1), 0, &seat).unwrap();
-        let second = struck[1].offset.get();
+        let second = struck[2].offset.get();
         assert_eq!(second, SHORTEST_SPREAD / 2.0);
     }
 
@@ -666,16 +666,16 @@ mod tests {
         let swung = stage(Transform::Swing { amount: 0.4 }, 1, &[]);
         let ratchet = stage(Transform::Ratchet { count: 2 }, 1, &[]);
         let project = song([(1, base), (2, swung), (3, ratchet)]);
-        // Step one is an odd step: its note lands past the end, early in step two, and
-        // is given before the note written there, which is on time.
-        assert_eq!(heard(&project, 2, 0..4), [(2, 15, C + 2), (2, 0, C + 4)]);
+        // Step one is an odd step: its note lands past the end, early in step two,
+        // after the note written there, which is on time.
+        assert_eq!(heard(&project, 2, 0..4), [(2, 0, C + 4), (2, 15, C + 2)]);
         // The second strike of the late note lands a quarter into step two.
         assert_eq!(
             heard(&project, 3, 0..4),
             [
                 (1, 75, C + 2),
-                (2, 25, C + 2),
                 (2, 0, C + 4),
+                (2, 25, C + 2),
                 (2, 50, C + 4)
             ]
         );

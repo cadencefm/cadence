@@ -186,6 +186,11 @@ pub(crate) trait Yield<'a>: Sized {
     /// Keeps what was read here.
     fn kept(&self, _walk: &mut Walk<'a>, _key: (NodeId, Self::When), _seat: &Seat<'a>) {}
 
+    /// The reading in the order it is given in.
+    fn ordered(self) -> Self {
+        self
+    }
+
     /// What a node that is no transform yields.
     fn written(
         walk: &mut Walk<'a>,
@@ -745,6 +750,7 @@ impl<'a> Walk<'a> {
             | Body::Euclidean { .. }
             | Body::Variation { .. }) => Y::written(self, id, body, when, seat, deeper)?,
         };
+        let read = read.ordered();
         read.kept(self, (id, when), seat);
         Ok(read)
     }
