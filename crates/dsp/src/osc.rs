@@ -783,10 +783,21 @@ mod tests {
                 );
             }
         }
-        assert_ne!(
-            ideal_waveform(Waveform::Pulse, 0.5, *PULSE_WIDTH.end()),
-            ideal_waveform(Waveform::Pulse, 0.5, *PULSE_WIDTH.start())
-        );
+        // Within the range a width is the width asked for, up to each end of it.
+        let (narrowest, widest) = PULSE_WIDTH.into_inner();
+        for (phase, inside, end) in [
+            (narrowest + 0.002, narrowest + 0.004, narrowest),
+            (widest - 0.002, widest - 0.004, widest),
+        ] {
+            assert_ne!(
+                ideal_waveform(Waveform::Pulse, phase, inside),
+                ideal_waveform(Waveform::Pulse, phase, end)
+            );
+            assert_ne!(
+                oscillator_sample(Waveform::Pulse, phase, 1e-4, inside),
+                oscillator_sample(Waveform::Pulse, phase, 1e-4, end)
+            );
+        }
     }
 
     #[test]
