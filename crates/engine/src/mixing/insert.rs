@@ -14,7 +14,7 @@ use cadence_dsp::saturate::Drive;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::EffectId;
 use cadence_playback::sound::Sound;
-use cadence_sound::mixer::{EffectDevice, EffectKind, EffectParam, MixerParam};
+use cadence_sound::mixer::{EffectDevice, EffectKind, EffectParam, MixerParam, ModTarget, Strip};
 
 /// The running state of one effect, of the kind its settings are.
 enum Kernel {
@@ -132,9 +132,21 @@ pub(super) struct Insert {
 }
 
 impl Insert {
+    /// The effects of `strip` in `sound`, in order, each silent, at `sample_rate`.
+    pub fn chain(sound: &Sound, strip: &Strip, sample_rate: f64) -> Box<[Self]> {
+        let links = strip.links();
+        let insert = |effect: &EffectDevice| {
+            let device = effect.id();
+            let target = |param| ModTarget::Effect { device, param };
+            let linked = |param| links.iter().any(|link| link.target() == target(param));
+            Self::new(sound, effect, sample_rate, linked)
+        };
+        strip.chain().iter().map(insert).collect()
+    }
+
     /// The effect `device` of `sound`, silent, at `sample_rate`. `linked` says which
     /// of its parameters a modulation link of its strip reaches.
-    pub fn new(
+    fn new(
         sound: &Sound,
         device: &EffectDevice,
         sample_rate: f64,

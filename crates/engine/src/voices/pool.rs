@@ -6,10 +6,11 @@ use super::given::Given;
 use super::keys::KeysDown;
 use super::voice::{Following, Moved, Origin, Seat, Strike, Voice};
 use crate::modular_voice::{SampleSource, Samples, Struck, VoiceStart, Watched};
-use cadence_dsp::fade::TAIL_SILENCE_FLOOR_F32;
+use cadence_dsp::fade::{FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64};
 use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::noise::{mix_seed, SECONDARY_WEYL_SALT_32};
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
+use cadence_dsp::smooth::decay_coeff_60db_ms;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{LaneId, RackId, ZoneId};
 use cadence_notation::note::MidiNote;
@@ -23,19 +24,12 @@ use cadence_sound::mixer::{MAX_INSTRUMENTS, MAX_RACKS};
 pub const VOICES: usize = 256;
 /// The most zones of an instrument one note plays.
 const MOST_ZONES_A_NOTE_PLAYS: usize = 8;
-/// How long the last frame of a voice taken while sounding takes to fade out.
-const FADE_SECONDS: f64 = 0.002;
-const FADE_FRAMES: (u16, u16) = (16, 2048);
 /// How many zones played one note at a time have the pitch they last reached
 /// remembered, for the next note to glide from.
 const MONO_MEMORY: usize = MAX_INSTRUMENTS * 4;
 
 /// How long a hit played by hand is held, in seconds.
 const HIT_SECONDS: f64 = 0.22;
-
-fn fade_frames(sample_rate: f64) -> u16 {
-    ((FADE_SECONDS * sample_rate).round() as u16).clamp(FADE_FRAMES.0, FADE_FRAMES.1)
-}
 
 /// How long a zone tried out is held, in seconds: long enough for the slowest of the
 /// envelopes that decide its length to open, and between half a second and three.
@@ -153,6 +147,60 @@ impl<'a> Playable<'a> {
     }
 }
 
+/// One zone of a rack about to play a note: where it sits, the note, and what the
+/// instrument and the zone give the note there.
+#[derive(Clone, Copy)]
+struct Layer<'a, 'r> {
+    seat: Seat,
+    slot: Slot,
+    zone: &'a Zone,
+    note: Request<'r>,
+    /// Where on the lanes the note starts, when it comes from the score.
+    position: Option<f64>,
+    given: Given,
+}
+
+impl<'a, 'r> Layer<'a, 'r> {
+    /// The zone at `index` among the rack's, playing the note `note` makes for it.
+    fn of(
+        now: &Now<'_>,
+        rack: Playable<'a>,
+        index: usize,
+        note: impl FnOnce(&Zone) -> Request<'r>,
+    ) -> Option<Self> {
+        let (id, zone) = rack.instrument.zones().get(index)?;
+        let note = note(zone);
+        let position = note.position.map(|at| now.score.lanes_at(at));
+        let (sound, on_zone) = (now.sound(), (*id, zone));
+        let given = Given::read(
+            sound,
+            rack.slot,
+            rack.instrument,
+            on_zone,
+            position,
+            note.locks,
+        );
+        let seat = Seat {
+            rack: rack.id,
+            zone: *id,
+        };
+        Some(Self {
+            seat,
+            slot: rack.slot,
+            zone,
+            note,
+            position,
+            given,
+        })
+    }
+
+    /// Whether the zone plays the note one note at a time, on the voice it is
+    /// sounding when it is sounding one.
+    fn is_mono(&self) -> bool {
+        self.given.playing().voice().voice_mode == VoiceMode::Mono
+    }
+}
+
 /// The zones of an instrument one note plays, by where they are among its zones.
 #[derive(Clone, Copy)]
 struct Matched {
@@ -194,47 +242,47 @@ impl Matched {
     }
 }
 
-/// The last frames of voices taken while they sounded, fading out together. One more
-/// is added to what is fading where it has come down to, and the whole is gone a
-/// fade's length after the last was added: nothing is ever cut, however many are
-/// taken at once.
+/// The last frames of voices taken or stopped while they sounded, fading out
+/// together. Each is heard once more on the frame after its voice's last, and from
+/// there goes down as a voice let go at once does, 60 dB in [`FAST_RELEASE_MS`],
+/// whenever it was added and however many fade beside it. Below the floor of
+/// silence the fade is over.
 #[derive(Clone, Copy, Debug, Default)]
 struct Fade {
-    from: [f32; 2],
-    /// How many frames of the fade are left.
-    remaining: u16,
+    level: [f64; 2],
 }
 
 impl Fade {
-    const fn is_over(&self) -> bool {
-        self.remaining == 0
-    }
-
-    /// What it gives next, when a fade lasts `length` frames.
-    fn level(&self, length: u16) -> [f32; 2] {
-        let gain = f32::from(self.remaining) / f32::from(length.max(1));
-        [self.from[0] * gain, self.from[1] * gain]
+    fn is_over(&self) -> bool {
+        self.level == [0.0; 2]
     }
 
     /// Adds the last frame of one more voice.
-    fn add(&mut self, frame: [f32; 2], length: u16) {
-        let [left, right] = self.level(length);
-        self.from = [left + frame[0], right + frame[1]];
-        self.remaining = length;
+    fn add(&mut self, frame: [f32; 2]) {
+        self.level[0] += f64::from(frame[0]);
+        self.level[1] += f64::from(frame[1]);
     }
 
-    /// Adds what is left of it to `into`, and as one channel to `scope`.
-    fn render(&mut self, into: &mut [[f32; 2]], mut scope: Option<&mut [f32]>, length: u16) {
+    /// Adds what is left of it to `into`, and as one channel to `scope`, leaving
+    /// `coeff` of it from each frame to the next.
+    fn render(&mut self, into: &mut [[f32; 2]], mut scope: Option<&mut [f32]>, coeff: f64) {
         for (at, frame) in into.iter_mut().enumerate() {
             if self.is_over() {
                 break;
             }
-            let [left, right] = self.level(length);
-            self.remaining -= 1;
+            let [left, right] = self.level.map(|side| side as f32);
             frame[0] += left;
             frame[1] += right;
             if let Some(shown) = scope.as_deref_mut().and_then(|scope| scope.get_mut(at)) {
                 *shown += stereo_mid([left, right]);
+            }
+            self.level = self.level.map(|side| side * coeff);
+            if self
+                .level
+                .iter()
+                .all(|side| side.abs() <= TAIL_SILENCE_FLOOR_F64)
+            {
+                self.level = [0.0; 2];
             }
         }
     }
@@ -281,8 +329,8 @@ pub struct Pool {
     /// that has any, and on the preview.
     fades: [Option<RackFades>; MAX_RACKS],
     previewed: Fade,
-    /// How many frames a fade lasts.
-    fade_length: u16,
+    /// How much of what fades is left from one frame to the next.
+    fade: f64,
     keys: Box<[KeysDown]>,
     mono: Box<[Option<MonoPitch>]>,
     mono_cursor: usize,
@@ -299,7 +347,7 @@ impl Pool {
             cursor: 0,
             fades: [None; MAX_RACKS],
             previewed: Fade::default(),
-            fade_length: fade_frames(sample_rate),
+            fade: decay_coeff_60db_ms(FAST_RELEASE_MS, sample_rate),
             keys: vec![KeysDown::NONE; MAX_INSTRUMENTS].into_boxed_slice(),
             mono: vec![None; MONO_MEMORY].into_boxed_slice(),
             mono_cursor: 0,
@@ -344,7 +392,7 @@ impl Pool {
             if voice.origin() == Some(Origin::Preview) {
                 let last = voice.last_output();
                 if heard(last) {
-                    self.previewed.add(last, self.fade_length);
+                    self.previewed.add(last);
                 }
                 voice.stop();
                 self.sounding_count -= 1;
@@ -489,7 +537,6 @@ impl Pool {
         if !heard(last) {
             return;
         }
-        let length = self.fade_length;
         let fade = match origin.seat() {
             None => Some(&mut self.previewed),
             Some(seat) => {
@@ -505,7 +552,7 @@ impl Pool {
             }
         };
         if let Some(fade) = fade {
-            fade.add(last, length);
+            fade.add(last);
         }
     }
 
@@ -566,38 +613,40 @@ impl Pool {
         index
     }
 
-    /// Cuts short every voice on a rack whose choke group is among `groups`, but the
-    /// voices `spared`.
-    fn choke(&mut self, rack: RackId, groups: u16, spared: &[Option<usize>]) {
+    /// Cuts short every voice on a rack whose choke group is among `groups`, but those
+    /// whose seat is `spared`.
+    fn choke(&mut self, rack: RackId, groups: u16, spared: impl Fn(Seat) -> bool) {
         for at in 0..self.sounding_count {
-            let index = usize::from(self.sounding[at]);
-            if spared.contains(&Some(index)) {
+            let voice = &mut self.voices[usize::from(self.sounding[at])];
+            let on_rack = voice.seat().filter(|seat| seat.rack == rack);
+            if on_rack.is_none_or(&spared) {
                 continue;
             }
-            let voice = &mut self.voices[index];
-            let on_rack = voice.seat().is_some_and(|seat| seat.rack == rack);
             let group = voice.choke_group().map_or(0, |group| group.number());
-            if on_rack && group > 0 && groups & (1u16 << group) != 0 {
+            if group > 0 && groups & (1u16 << group) != 0 {
                 voice.choke();
             }
         }
     }
 
     /// The voice a zone played one note at a time is sounding, for its next note to
-    /// take over: one not yet in its release before one that is. Any other voice of
-    /// the zone is let go. With it, whether the next note carries the envelopes on:
-    /// the zone plays legato, and the voice's note is still held.
+    /// take over: one not yet in its release before one that is, and never one whose
+    /// tail has outlasted its wait and is fading out, which fades on to its end. Any
+    /// other voice of the zone is let go. With it, whether the next note carries the
+    /// envelopes on: the zone plays legato, and the voice's note is still held.
     fn mono_voice(&mut self, seat: Seat, legato: bool) -> Option<(usize, bool)> {
-        let of_zone = |index: &usize| self.voices[*index].sounds(seat);
-        let held = |index: &usize| of_zone(index) && !self.voices[*index].is_releasing();
-        let taken = self
-            .each_sounding()
-            .find(held)
-            .or_else(|| self.each_sounding().find(of_zone))?;
+        let of_zone = |voice: &Voice| voice.sounds(seat) && !voice.is_closing();
+        let held = |voice: &Voice| of_zone(voice) && !voice.is_releasing();
+        let first = |is: &dyn Fn(&Voice) -> bool| {
+            let mut sounding = self.each_sounding();
+            sounding.find(|&index| is(&self.voices[index]))
+        };
+        let taken = first(&held).or_else(|| first(&of_zone))?;
         for at in 0..self.sounding_count {
             let index = usize::from(self.sounding[at]);
-            if index != taken && self.voices[index].sounds(seat) {
-                self.voices[index].force_release();
+            let voice = &mut self.voices[index];
+            if index != taken && of_zone(voice) {
+                voice.force_release();
             }
         }
         let voice = &self.voices[taken];
@@ -605,32 +654,17 @@ impl Pool {
     }
 
     /// Plays one zone of an instrument for a note: on the voice the zone is sounding,
-    /// when the zone is played one note at a time, and otherwise on a new one. Says
-    /// which voice it played on.
-    fn strike_zone(
-        &mut self,
-        now: &Now<'_>,
-        rack: Playable<'_>,
-        index: usize,
-        note: &Request<'_>,
-    ) -> Option<usize> {
-        let (id, zone) = rack.instrument.zones().get(index)?;
-        let seat = Seat {
-            rack: rack.id,
-            zone: *id,
-        };
-        let sound = now.sound();
-        let position = note.position.map(|at| now.score.lanes_at(at));
-        let on_zone = (*id, zone);
-        let given = Given::read(
-            sound,
-            rack.slot,
-            rack.instrument,
-            on_zone,
+    /// when the zone is played one note at a time, and otherwise on a new one.
+    fn strike_zone(&mut self, now: &Now<'_>, layer: &Layer<'_, '_>) {
+        let Layer {
+            seat,
+            slot,
+            zone,
+            note,
             position,
-            note.locks,
-        );
-
+            given,
+        } = *layer;
+        let sound = now.sound();
         let sample_rate = now.sample_rate;
         let gate_frames = match note.hold {
             Hold::Key(_) => None,
@@ -640,7 +674,7 @@ impl Pool {
             }
         };
         let voices = given.playing().voice();
-        let mono = voices.voice_mode == VoiceMode::Mono;
+        let mono = layer.is_mono();
         let glides = mono && voices.glide_ms() > 0.0;
         let start = VoiceStart {
             note: note.note,
@@ -673,7 +707,7 @@ impl Pool {
         let moved = Moved {
             sound,
             bank: now.samples,
-            slot: rack.slot,
+            slot,
             seat,
             position,
             locks: note.locks,
@@ -685,13 +719,13 @@ impl Pool {
             self.remember_mono_pitch(seat, reached);
         }
         self.count_sounding(at);
-        Some(at)
     }
 
-    /// Plays every zone a note matched, each as one layer of it, and then cuts short
-    /// what those zones choke on the rack, but for the voices the note itself sounds
-    /// on: zones struck together do not choke one another, and a zone played one
-    /// note at a time does not choke the voice it takes over.
+    /// Cuts short what the zones a note matched choke on the rack, and then plays each
+    /// of those zones as one layer of the note: zones struck together do not choke one
+    /// another, and a zone played one note at a time does not choke the voices it
+    /// takes over. Cut short first, a voice of the group is in its release when a
+    /// layer asks for a voice, and is taken before any voice still held.
     fn strike_layers<'r>(
         &mut self,
         now: &Now<'_>,
@@ -699,15 +733,19 @@ impl Pool {
         matched: &Matched,
         layer: impl Fn(usize, &Zone) -> Request<'r>,
     ) {
-        let mut struck = [None; MOST_ZONES_A_NOTE_PLAYS];
-        let layers = matched.zones().iter().zip(struck.iter_mut()).enumerate();
-        for (at, (&index, voice)) in layers {
-            if let Some((_, zone)) = rack.instrument.zones().get(index) {
-                *voice = self.strike_zone(now, rack, index, &layer(at, zone));
-            }
+        let mut layers = [None; MOST_ZONES_A_NOTE_PLAYS];
+        let zones = matched.zones().iter().enumerate();
+        for ((at, &index), prepared) in zones.zip(layers.iter_mut()) {
+            *prepared = Layer::of(now, rack, index, |zone| layer(at, zone));
         }
+        let layers = layers.iter().flatten();
         if matched.chokes != 0 {
-            self.choke(rack.id, matched.chokes, &struck);
+            let mono = layers.clone().filter(|layer| layer.is_mono());
+            let taken_over = |seat: Seat| mono.clone().any(|layer| layer.seat == seat);
+            self.choke(rack.id, matched.chokes, taken_over);
+        }
+        for layer in layers {
+            self.strike_zone(now, layer);
         }
     }
 
@@ -772,7 +810,9 @@ impl Pool {
                 position: None,
                 locks: &[],
             };
-            self.strike_zone(now, rack, index, &note);
+            if let Some(layer) = Layer::of(now, rack, index, |_| note) {
+                self.strike_zone(now, &layer);
+            }
         }
     }
 
@@ -1069,7 +1109,7 @@ impl Pool {
             self.sounding[at] = self.sounding[self.sounding_count];
         }
 
-        let length = self.fade_length;
+        let coeff = self.fade;
         for held in &mut self.fades {
             let Some(fades) = held.as_mut() else {
                 continue;
@@ -1083,7 +1123,7 @@ impl Pool {
             for (fade, cued) in [(&mut fades.played, false), (&mut fades.tried, cued)] {
                 if !fade.is_over() {
                     let (into, scope) = out.rack(slot, cued, frames);
-                    fade.render(into, scope, length);
+                    fade.render(into, scope, coeff);
                 }
             }
             if fades.is_over() {
@@ -1091,7 +1131,7 @@ impl Pool {
             }
         }
         if !self.previewed.is_over() {
-            self.previewed.render(out.preview(frames), None, length);
+            self.previewed.render(out.preview(frames), None, coeff);
         }
     }
 }
@@ -1103,7 +1143,7 @@ mod tests {
         adjust, build_zone, cable, default_synth_zone, module, sample, sampler,
     };
     use crate::voices::fixture::{
-        key, listen, now, rack, slot, song, sound, zone_gone_after, KIT, LEAD, RATE,
+        key, listen, ms, now, rack, slot, song, sound, zone_gone_after, KIT, LEAD, RATE,
     };
     use cadence_dsp::sampler_voice::SampleLoopMode;
     use cadence_playback::score::Score;
@@ -1114,19 +1154,22 @@ mod tests {
     /// Renders one frame and gives a rack's sound and its scope.
     type OneFrame<'a> = dyn FnMut(&mut Pool, &Score, RackId) -> ([f32; 2], f32) + 'a;
 
-    /// Two synths that answer to every key and ring for two seconds.
+    /// Two synths that answer to every key, each note gone 20 ms after it is let go.
     fn two_synths() -> Score {
-        let synth = || Instrument::of(zone_gone_after(2_000.0));
+        let synth = || Instrument::of(zone_gone_after(20.0));
         let racks = vec![rack(LEAD, "Lead", synth()), rack(KIT, "Other", synth())];
         song(sound(racks, 4)).finish().unwrap()
     }
 
-    /// Whether a voice of the pool is held by this key on this rack.
-    fn holds(pool: &Pool, rack: RackId, note: u8) -> bool {
-        let held = |voice: &Voice| {
-            voice.key() == Some(key(note)) && voice.seat().is_some_and(|seat| seat.rack == rack)
-        };
-        pool.voices.iter().any(held)
+    /// Whether a key of the lead holds a note: once whatever was already ending has
+    /// ended, letting the key up ends a note, and one voice fewer sounds.
+    fn holds(pool: &mut Pool, score: &Score, note: u8) -> bool {
+        let bank = SampleBank::default();
+        listen(pool, score, ms(30.0));
+        let sounding = pool.sounding();
+        pool.key_up(&now(score, &bank), LEAD, key(note), &mut 0);
+        listen(pool, score, ms(30.0));
+        pool.sounding() < sounding
     }
 
     /// A pool with every voice but `spare` held by a key: the lead's keys from the
@@ -1147,29 +1190,13 @@ mod tests {
     }
 
     #[test]
-    fn with_every_voice_held_a_new_note_takes_the_oldest_and_fades_it_out() {
+    fn with_every_voice_held_a_new_note_takes_the_oldest() {
         let (score, bank) = (two_synths(), SampleBank::default());
         let mut pool = full_but(&score, &bank, 0);
-        assert!(holds(&pool, LEAD, 0) && pool.fades.iter().all(Option::is_none));
-
         pool.hit(&now(&score, &bank), KIT, key(60), 1.0, 999);
         assert_eq!(pool.sounding(), VOICES);
-        assert!(!holds(&pool, LEAD, 0) && holds(&pool, LEAD, 1));
-
-        // The last frame of the voice that was taken fades out on its own rack, over
-        // two milliseconds.
-        let fading = |pool: &Pool| {
-            let fades = pool.fades.iter().flatten();
-            fades
-                .map(|fades| (fades.rack, fades.played.remaining))
-                .next()
-        };
-        assert_eq!(pool.fade_length, 96);
-        assert_eq!(fading(&pool), Some((LEAD, 96)));
-        listen(&mut pool, &score, 64);
-        assert_eq!(fading(&pool), Some((LEAD, 32)));
-        listen(&mut pool, &score, 64);
-        assert!(pool.fades.iter().all(Option::is_none));
+        assert!(!holds(&mut pool, &score, 0));
+        assert!(holds(&mut pool, &score, 1));
     }
 
     #[test]
@@ -1232,8 +1259,6 @@ mod tests {
             for note in 0..VOICES {
                 pool.hit(&now(&score, &bank), KIT, key(60), 1.0, note as u32);
             }
-            let on_lead = |voice: &Voice| voice.seat().is_some_and(|seat| seat.rack == LEAD);
-            assert!(!pool.voices.iter().any(on_lead));
             last
         };
 
@@ -1242,22 +1267,26 @@ mod tests {
         assert!(before[0] > 0.2 && before[0] > before[1] * 2.0, "{before:?}");
         assert!((scope - stereo_mid(before)).abs() < 1e-6);
 
-        // Two milliseconds: from the frame the voice was taken on, down steadily, the
-        // scope showing what the rack sounds, and then nothing at all.
-        let mut above = f32::INFINITY;
-        for at in 0..96 {
+        // From the frame the voice was taken on, down ever more slowly, the scope
+        // showing what the rack sounds: 60 dB down in ten milliseconds, as a voice let
+        // go at once is, and then nothing at all.
+        let mut fading = Vec::new();
+        loop {
             let (sound, scope) = frame(&mut pool, &score, LEAD);
-            assert!(
-                scope > 0.0 && scope < above,
-                "frame {at}: {scope} after {above}"
-            );
-            assert!((scope - stereo_mid(sound)).abs() < 1e-6, "frame {at}");
-            if at == 0 {
-                assert!((scope - stereo_mid(before)).abs() < 1e-5);
+            if sound == [0.0; 2] {
+                assert_eq!(scope, 0.0);
+                break;
             }
-            above = scope;
+            assert!((scope - stereo_mid(sound)).abs() < 1e-6);
+            fading.push(sound);
+            assert!(fading.len() < ms(30.0), "{sound:?} after 30 ms");
         }
-        assert_eq!(frame(&mut pool, &score, LEAD), ([0.0; 2], 0.0));
+        assert_eq!(fading[0], before);
+        let steps: Vec<f32> = fading.windows(2).map(|two| two[0][0] - two[1][0]).collect();
+        assert!(steps.windows(2).all(|two| two[0] > 0.0 && two[1] < two[0]));
+        let at_ten = fading[ms(10.0)];
+        assert!((at_ten[0] / before[0] - 1e-3).abs() < 1e-5, "{at_ten:?}");
+        assert!((at_ten[1] / before[1] - 1e-3).abs() < 1e-5, "{at_ten:?}");
 
         // The racks change places while a fade runs: it stays with its rack.
         pool.clear();
@@ -1268,16 +1297,17 @@ mod tests {
         let (sound, scope) = frame(&mut pool, &turned, LEAD);
         assert!(scope > 0.0 && (scope - stereo_mid(sound)).abs() < 1e-6);
 
-        // The rack is taken out: the fade goes with it when the pool is told, and is
-        // dropped when it is rendered into a sound without the rack untold.
+        // The rack is taken out: the fade goes with it when the pool is told, and when
+        // it is rendered into a sound without the rack untold. Either way, it is not
+        // heard when the rack comes back.
         let alone = song_of(vec![other]);
         pool.rewritten(alone.sound());
-        assert!(pool.fades.iter().all(Option::is_none));
+        pool.rewritten(score.sound());
+        assert_eq!(frame(&mut pool, &score, LEAD), ([0.0; 2], 0.0));
         pool.clear();
         taken(&mut pool, &mut frame);
-        assert!(pool.fades.iter().any(Option::is_some));
         assert_eq!(frame(&mut pool, &alone, KIT), ([0.0; 2], 0.0));
-        assert!(pool.fades.iter().all(Option::is_none));
+        assert_eq!(frame(&mut pool, &score, LEAD), ([0.0; 2], 0.0));
     }
 
     #[test]
@@ -1306,13 +1336,10 @@ mod tests {
         let mut serial = 0;
         pool.key_up(&now(&score, &bank), KIT, key(50), &mut serial);
         listen(&mut pool, &score, 64);
-        let releasing = pool.voices.iter().filter(|voice| voice.is_releasing());
-        assert_eq!(releasing.count(), 1);
 
         pool.hit(&now(&score, &bank), KIT, key(60), 1.0, 999);
-        assert!(holds(&pool, LEAD, 0));
-        assert!(pool.voices.iter().all(|voice| !voice.is_releasing()));
         assert_eq!(pool.sounding(), VOICES);
+        assert!(holds(&mut pool, &score, 0));
     }
 
     #[test]
@@ -1333,7 +1360,7 @@ mod tests {
         }
         pool.hit(&now(&score, &bank), KIT, key(127), 1.0, 999);
         assert!(pool.is_auditioning());
-        assert!(!holds(&pool, LEAD, 0));
+        assert!(!holds(&mut pool, &score, 0));
     }
 
     #[test]
@@ -1342,7 +1369,7 @@ mod tests {
         let mut pool = full_but(&score, &bank, 1);
         pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 999);
         assert_eq!(pool.sounding(), VOICES);
-        assert!(holds(&pool, LEAD, 0) && pool.fades.iter().all(Option::is_none));
+        assert!(holds(&mut pool, &score, 0));
     }
 
     #[test]

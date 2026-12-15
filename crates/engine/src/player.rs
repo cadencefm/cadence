@@ -1,7 +1,7 @@
 //! What plays a score: its clock, the voices of its racks and their mixing, kept
 //! together.
 
-use crate::mixing::{Mixing, Transport};
+use crate::mixing::{Mixing, Playhead};
 use crate::modular_voice::Samples;
 use crate::scheduler::Scheduler;
 use crate::voices::{Block, Now, Played, Pool};
@@ -51,7 +51,7 @@ pub struct Player {
     /// How many frames are left before it is read again.
     follow_in: usize,
     /// Where the transport was when it was last read.
-    followed: f64,
+    read: Playhead,
     /// How many frames have been rendered.
     frames: u64,
     lost: u32,
@@ -60,9 +60,10 @@ pub struct Player {
 impl Player {
     /// A score with the samples its racks play, at rest on its first step.
     pub fn new(score: Score, samples: SampleBank, sample_rate: f64) -> Self {
+        let bpm = tempo_at(&score, 0);
         Self {
             mixing: Mixing::new(score.sound(), sample_rate),
-            bpm: tempo_at(&score, 0),
+            bpm,
             score,
             samples,
             sample_rate,
@@ -76,7 +77,7 @@ impl Player {
             until: None,
             follow_every: control_stride_mask(sample_rate, FOLLOW_HZ) as usize + 1,
             follow_in: 0,
-            followed: 0.0,
+            read: Playhead::reading(0.0, bpm),
             frames: 0,
             lost: 0,
         }
@@ -250,35 +251,29 @@ impl Player {
     /// the transport runs.
     fn run(&mut self) {
         if self.follow_in == 0 {
-            self.followed = self.position();
+            self.read = Playhead::reading(self.position(), self.bpm);
             self.follow_in = self.follow_every;
-            self.voices.follow(&self.score, self.followed, self.bpm);
+            self.voices.follow(&self.score, self.read.lanes(), self.bpm);
         }
-        let at = Transport {
-            position: self.position(),
-            lanes: self.followed,
-            bpm: self.bpm,
-        };
-        let most = AUDIO_SUB_BLOCK_FRAMES.min(self.follow_in);
-        let most = self.mixing.frames_before_due(most);
-        let frames = if self.playing {
-            let most = self.clock.frames_before_waiting(most);
+        let at = self.read.moved(self.position(), self.bpm);
+        let run = self.mixing.run().at_most(self.follow_in);
+        let run = if self.playing {
+            let most = self.clock.frames_before_waiting(run.frames());
             let step_seconds = self.bpm.step_seconds();
-            self.clock.advance(most, step_seconds, self.sample_rate)
+            run.at_most(self.clock.advance(most, step_seconds, self.sample_rate))
         } else {
-            most
+            run
         };
         let samples = Samples {
             bank: &self.samples,
             preview: None,
         };
         let sound = self.score.sound();
+        let frames = run.frames();
         self.voices
             .render(sound, samples, frames, &mut self.played, None);
-        let frames = frames.min(AUDIO_SUB_BLOCK_FRAMES);
-        if let Some(mixed) = self.mixed.get_mut(..frames) {
-            self.mixing.render(&self.score, at, &self.played, mixed);
-        }
+        self.mixing
+            .render(&self.score, at, run, &self.played, &mut self.mixed);
         self.ready = 0..frames;
         self.follow_in = self.follow_in.saturating_sub(frames);
         self.frames = self.frames.wrapping_add(frames as u64);

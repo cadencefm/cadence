@@ -4,7 +4,7 @@ use crate::voices::fixture::{
     first_heard, racks, racks_with, short_zone, song, sound, sound_under, step_frames, tones,
     write, zone_gone_after, BPM, KICK, KIT, LEAD, RATE,
 };
-use cadence_dsp::dynamics::LimiterPatch;
+use cadence_dsp::dynamics::{limiter_lookahead_frames, LimiterPatch};
 use cadence_dsp::env::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use cadence_dsp::filter::FilterPatch;
 use cadence_dsp::tempo::Bpm;
@@ -468,6 +468,67 @@ fn the_mixing_is_told_of_each_note_and_the_lane_it_is_written_on() {
 
     assert!(free > 0.01, "the lead was heard at {free}");
     assert!(ducked < 0.5 * free, "{ducked} against {free}");
+}
+
+/// How far into the third step the kick of the next test falls.
+const KICK_WITHIN: f32 = 0.37;
+
+/// Three steps of the lead ringing on from a note at the first, through a master that
+/// looks ahead and whose fader an envelope pulls down on every note of the kicks'
+/// lane; the kit plays a kick so far into the third step, written on `lane`.
+fn lead_through_a_master_moved_by_a_kick(lane: Option<LaneId>) -> Vec<[f32; 2]> {
+    let name = |name| MixerName::new(name).expect("a short name");
+    let limiter = EffectKind::Limiter(LimiterPatch::default());
+    let limiter = EffectDevice::new(id!(EffectId(1)), name("Limiter"), false, limiter);
+    let env = ModKind::Env(EnvModule {
+        attack_ms: 0.1,
+        sustain: 0.5,
+        release_ms: 20.0,
+        ..EnvModule::default()
+    });
+    let by = id!(ModulatorId(1));
+    let modulator = Modulator::new(by, name("Env"), env, false, Some(KICKS));
+    let fader = ModTarget::Strip {
+        param: StripParam::Gain,
+    };
+    let link = ModLink::new(id!(LinkId(1)), by, fader, -0.5).expect("a link");
+    let chain = vec![limiter.expect("settings of the kind")];
+    let modulators = vec![modulator.expect("a modulator")];
+    let master = Strip::new(name("Master"), chain, modulators, vec![link], 1.0, 0.0);
+    let racks = racks_with(Instrument::of(zone_gone_after(2_000.0)));
+    let mixer = Mixer::new(master.expect("a strip"), racks, Vec::new());
+    let sound = Sound::new(
+        mixer.expect("a mixer"),
+        LiveFlags::default(),
+        Arc::from([]),
+        4,
+    );
+    let span = Span::Song { end: EndRule::Loop };
+    let mut score = Builder::new(span, 4, Tempo::steady(BPM), sound, [KICKS]).expect("a score");
+    write(&mut score, 0, LEAD, 0.0, &[60]);
+    let within = Offset::new(KICK_WITHIN).expect("a place within a step");
+    let kick = score.play(2, KIT, lane, within, tones(&[KICK]), &[]);
+    kick.expect("a note the score takes");
+    let mut player = player(score.finish().expect("a score"));
+    player.play(0, None);
+    hear(&mut player, steps(3.0), 64)
+}
+
+#[test]
+fn a_note_moves_the_mixing_on_the_frame_its_sound_reaches_what_it_moves() {
+    let moved = lead_through_a_master_moved_by_a_kick(Some(KICKS));
+    let unmoved = lead_through_a_master_moved_by_a_kick(None);
+
+    let apart = moved
+        .iter()
+        .zip(&unmoved)
+        .position(|(moved, unmoved)| moved != unmoved);
+    let apart = apart.expect("a kick on the lane moves the master's fader");
+    let reached = steps(2.0 + f64::from(KICK_WITHIN)) + limiter_lookahead_frames(RATE);
+    assert!(
+        apart.abs_diff(reached) <= 1,
+        "moved at {apart}, and the kick's sound reaches the fader at {reached}"
+    );
 }
 
 #[test]

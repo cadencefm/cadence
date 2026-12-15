@@ -12,11 +12,45 @@ use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
 use cadence_id::RackId;
 use cadence_playback::sound::{MixerTarget, Slot, Sound};
 use cadence_sound::mixer::{
-    EffectDevice, Heard, MixerParam, ModTarget, Rack, RackSend, Strip, StripParam, StripRef,
+    Heard, MixerParam, ModTarget, Rack, RackSend, Strip, StripParam, StripRef,
 };
 
 /// One block of stereo sound.
 pub(super) type Frames = [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
+
+/// The strips a rack's sound goes on into: the one it outputs into, and those it
+/// sends to.
+pub(super) fn feeds(rack: &Rack) -> impl Iterator<Item = StripRef> + '_ {
+    let sends = rack
+        .sends()
+        .iter()
+        .map(|send| StripRef::Rack(send.target()));
+    std::iter::once(rack.output()).chain(sends)
+}
+
+/// A strip as it stands among the strips: its place, its effects, and how many frames
+/// after a note its sound reaches each strip and leaves it.
+pub(super) struct Placed<'a> {
+    pub at: usize,
+    pub chain: Box<[Insert]>,
+    pub arrives: &'a [usize],
+    pub leaves: &'a [usize],
+}
+
+impl Placed<'_> {
+    /// How late sound reaches this strip.
+    fn arrives(&self) -> usize {
+        self.arrives.get(self.at).copied().unwrap_or(0)
+    }
+
+    /// How long what leaves this strip for the strip at `to` waits for what reaches
+    /// that one later.
+    fn wait_for(&self, to: usize) -> usize {
+        let leaves = self.leaves.get(self.at).copied().unwrap_or(0);
+        let there = self.arrives.get(to).copied().unwrap_or(leaves);
+        there.saturating_sub(leaves)
+    }
+}
 
 /// What every strip is given for one block.
 pub(super) struct Pass<'a> {
@@ -125,25 +159,46 @@ pub(super) struct Channel {
 }
 
 impl Channel {
-    fn new(sound: &Sound, at: StripRef, strip: &Strip, sample_rate: f64) -> Self {
-        let links = strip.links();
-        let insert = |effect: &EffectDevice| {
-            let device = effect.id();
-            let target = |param| ModTarget::Effect { device, param };
-            let linked = |param| links.iter().any(|link| link.target() == target(param));
-            Insert::new(sound, effect, sample_rate, linked)
-        };
-        let chain: Box<[Insert]> = strip.chain().iter().map(insert).collect();
-        // The sound reaches an effect once it has come through those before it, and
-        // the fader and the sends once it has come through them all.
-        let lag = |target: ModTarget| {
+    /// The strip `at` of `sound`, which is `strip`, where `placed` puts it, with the
+    /// ways its sound leaves by.
+    fn new(
+        sound: &Sound,
+        (at, strip): (StripRef, &Strip),
+        placed: Placed<'_>,
+        (output, sends): (Option<Way>, Box<[Sent]>),
+        sample_rate: f64,
+    ) -> Self {
+        let arrives = placed.arrives();
+        let chain = placed.chain;
+        // A note's sound reaches an effect once it has come through those before it
+        // and the fader once it has come through them all. It reaches the pan once it
+        // has also waited for what reaches the strip it outputs into later, and a send
+        // once it has waited for what reaches the rack it is sent to; the master pans
+        // what it lets out as it leaves.
+        let after = |target: ModTarget| {
             let before = |insert: &&Insert| match target {
                 ModTarget::Effect { device, .. } => insert.id() != device,
                 ModTarget::Strip { .. } | ModTarget::Send { .. } => true,
             };
-            chain.iter().take_while(before).map(Insert::latency).sum()
+            let through: usize = chain.iter().take_while(before).map(Insert::latency).sum();
+            let waits = match target {
+                ModTarget::Effect { .. }
+                | ModTarget::Strip {
+                    param: StripParam::Gain,
+                } => 0,
+                ModTarget::Strip {
+                    param: StripParam::Pan,
+                } => output.as_ref().map_or(0, |way| way.wait),
+                ModTarget::Send { target } => {
+                    let sent = sends.iter().find(|sent| sent.target == target);
+                    sent.map_or(0, |sent| sent.way.wait)
+                }
+            };
+            arrives + through + waits
         };
-        let modulation = Modulation::new(sound, at, strip, sample_rate, lag);
+        let modulation = Modulation::new(sound, at, strip, sample_rate, after);
+        let ways = output.iter().chain(sends.iter().map(|sent| &sent.way));
+        let longest = ways.map(|way| way.wait).max().unwrap_or(0);
         let param = |param| MixerParam::Strip { strip: at, param };
         Self {
             voices: None,
@@ -165,37 +220,40 @@ impl Channel {
                 Pan::new(strip.pan()),
             ),
             modulation,
-            sends: Box::default(),
-            output: None,
-            held: None,
+            sends,
+            output,
+            held: Held::new(longest),
             open: true,
         }
     }
 
-    /// The master of `sound`, which lets sound out when `open`.
-    pub fn master(sound: &Sound, open: bool, sample_rate: f64) -> Self {
-        let strip = sound.mixer().master();
+    /// The master of `sound`, where `placed` puts it, which lets sound out when
+    /// `open`.
+    pub fn master(sound: &Sound, open: bool, placed: Placed<'_>, sample_rate: f64) -> Self {
+        let strip = (StripRef::Master, sound.mixer().master());
         Self {
             open,
-            ..Self::new(sound, StripRef::Master, strip, sample_rate)
+            ..Self::new(sound, strip, placed, (None, Box::default()), sample_rate)
         }
     }
 
-    /// A rack of `sound`. `heard` says what of it is heard, and `place` where a
-    /// strip is among the strips.
+    /// A rack of `sound`, where `placed` puts it. `heard` says what of it is heard,
+    /// and `place` where a strip is among the strips.
     pub fn rack(
         sound: &Sound,
         rack: &Rack,
         heard: &Heard,
         place: impl Fn(StripRef) -> Option<usize>,
+        placed: Placed<'_>,
         sample_rate: f64,
     ) -> Self {
         let id = rack.id();
         let way = |to: StripRef| {
+            let at = place(to)?;
             Some(Way {
-                to: place(to)?,
+                to: at,
                 carried: heard.carries(id, to),
-                wait: 0,
+                wait: placed.wait_for(at),
             })
         };
         let sent = |send: &RackSend| {
@@ -208,53 +266,26 @@ impl Channel {
                 amount: Glide::at(send.amount()),
             })
         };
+        let output = way(rack.output());
+        let sends = rack.sends().iter().filter_map(sent).collect();
+        let late = placed.arrives();
         let voices = |slot| Voices {
             slot,
             heard: heard.plays(id),
-            wait: 0,
-            held: None,
+            wait: late,
+            held: Held::new(late),
         };
+        let voices = rack.instrument().and(sound.slot_of(id)).map(voices);
+        let strip = (rack.strip_ref(), rack.strip());
         Self {
-            voices: rack.instrument().and(sound.slot_of(id)).map(voices),
-            sends: rack.sends().iter().filter_map(sent).collect(),
-            output: way(rack.output()),
-            ..Self::new(sound, rack.strip_ref(), rack.strip(), sample_rate)
+            voices,
+            ..Self::new(sound, strip, placed, (output, sends), sample_rate)
         }
     }
 
     /// The slot of the voices that play into it, when its rack has an instrument.
     pub fn slot(&self) -> Option<Slot> {
         self.voices.as_ref().map(|voices| voices.slot)
-    }
-
-    /// How many frames late its chain gives out what goes in.
-    pub fn latency(&self) -> usize {
-        self.chain.iter().map(Insert::latency).sum()
-    }
-
-    /// The strips it feeds, each by its place.
-    pub fn feeds(&self) -> impl Iterator<Item = usize> + '_ {
-        let sends = self.sends.iter().map(|sent| &sent.way);
-        self.output.iter().chain(sends).map(|way| way.to)
-    }
-
-    /// Has everything here wait for what is later than it. `arrives` says how late
-    /// sound reaches each strip, and `leaves` how late it leaves this one.
-    pub fn align(&mut self, at: usize, arrives: &[usize], leaves: usize) {
-        let arrives_here = arrives.get(at).copied().unwrap_or(0);
-        self.modulation.align(arrives_here);
-        if let Some(voices) = &mut self.voices {
-            voices.wait = arrives_here;
-            voices.held = Held::new(arrives_here);
-        }
-        let sends = self.sends.iter_mut().map(|sent| &mut sent.way);
-        let mut longest = 0;
-        for way in self.output.iter_mut().chain(sends) {
-            let there = arrives.get(way.to).copied().unwrap_or(leaves);
-            way.wait = there.saturating_sub(leaves);
-            longest = longest.max(way.wait);
-        }
-        self.held = Held::new(longest);
     }
 
     /// Whether a note ever starts anything here.

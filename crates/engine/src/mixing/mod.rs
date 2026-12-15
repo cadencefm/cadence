@@ -24,10 +24,10 @@ use cadence_dsp::tempo::Bpm;
 use cadence_id::LaneId;
 use cadence_playback::score::Score;
 use cadence_playback::sound::{Slot, Sound};
-use cadence_sound::mixer::{Duck, Rack, StripRef, MAX_RACKS};
-use channel::{Channel, Frames, Pass};
+use cadence_sound::mixer::{Duck, Rack, Strip, StripRef, MAX_RACKS};
+use channel::{feeds, Channel, Frames, Pass, Placed};
 use ducking::Ducking;
-use insert::Moment;
+use insert::{Insert, Moment};
 use modulation::Strike;
 use value::Reading;
 
@@ -35,15 +35,63 @@ use value::Reading;
 /// sent, so that no change of level is heard as a click.
 const GLIDE_MS: f32 = 10.0;
 
-/// Where the transport is for a block being mixed.
+/// Where a run being mixed stands on the transport: where the transport is at the
+/// run's first frame, which whatever keeps time follows, and where it was when what
+/// the lanes move was last read, which is where the run reads them.
 #[derive(Clone, Copy, Debug)]
-pub struct Transport {
-    /// Where it is at the block's first frame, in steps. Whatever keeps time with
-    /// the transport follows it from there.
-    pub position: f64,
+pub struct Playhead {
+    /// In steps.
+    position: f64,
+    /// In steps.
+    lanes: f64,
+    bpm: Bpm,
+}
+
+impl Playhead {
+    /// The transport at `position`, in steps, and at `bpm`, with what the lanes move
+    /// read there.
+    pub const fn reading(position: f64, bpm: Bpm) -> Self {
+        Self {
+            position,
+            lanes: position,
+            bpm,
+        }
+    }
+
+    /// The transport since moved to `position` and `bpm`, with what the lanes move
+    /// still read where it was.
+    #[must_use]
+    pub const fn moved(self, position: f64, bpm: Bpm) -> Self {
+        Self {
+            position,
+            bpm,
+            ..self
+        }
+    }
+
     /// Where what the lanes move is read, in steps.
-    pub lanes: f64,
-    pub bpm: Bpm,
+    pub const fn lanes(self) -> f64 {
+        self.lanes
+    }
+}
+
+/// A run of frames mixed at once: a block's worth at most, and cut where a note a
+/// modulator waits for falls due, so that the modulator hears the note on its frame.
+/// A run can be cut shorter and never made longer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run(usize);
+
+impl Run {
+    /// How many frames it lasts.
+    pub const fn frames(self) -> usize {
+        self.0
+    }
+
+    /// The run cut to `frames` frames, when it is longer.
+    #[must_use]
+    pub fn at_most(self, frames: usize) -> Self {
+        Self(self.0.min(frames))
+    }
 }
 
 /// The mixing of one sound.
@@ -73,28 +121,48 @@ impl Mixing {
         let racks = mixer.order();
         let racks = racks.iter().filter_map(|&id| mixer.rack(id));
         let racks: Vec<_> = racks.collect();
+        let master = racks.len();
         let place = |strip: StripRef| match strip {
-            StripRef::Master => Some(racks.len()),
+            StripRef::Master => Some(master),
             StripRef::Rack(id) => racks.iter().position(|rack| rack.id() == id),
         };
-        let rack = |rack| Channel::rack(sound, rack, heard, place, sample_rate);
-        let mut channels: Vec<Channel> = racks.iter().copied().map(rack).collect();
-        channels.push(Channel::master(sound, heard.master(), sample_rate));
+        let chain = |strip: &Strip| Insert::chain(sound, strip, sample_rate);
+        let chains: Vec<Box<[Insert]>> = racks.iter().map(|rack| chain(rack.strip())).collect();
+        let master_chain = chain(mixer.master());
 
         // Sound reaches a strip as late as the latest of what feeds it, and leaves
         // it later by what its own chain takes. Every strip is fed only by strips
-        // before it, so one pass settles each before it is read.
-        let mut arrives = vec![0_usize; channels.len()];
-        let mut leaves = vec![0_usize; channels.len()];
-        for (at, channel) in channels.iter().enumerate() {
-            leaves[at] = arrives[at] + channel.latency();
-            for to in channel.feeds() {
+        // before it, and the master by any, so one pass settles each before it is
+        // read.
+        let latency = |chain: &[Insert]| chain.iter().map(Insert::latency).sum::<usize>();
+        let mut arrives = vec![0_usize; master + 1];
+        let mut leaves = vec![0_usize; master + 1];
+        for (at, (rack, chain)) in racks.iter().zip(&chains).enumerate() {
+            leaves[at] = arrives[at] + latency(chain);
+            for to in feeds(rack).filter_map(place) {
                 arrives[to] = arrives[to].max(leaves[at]);
             }
         }
-        for (at, channel) in channels.iter_mut().enumerate() {
-            channel.align(at, &arrives, leaves[at]);
-        }
+        leaves[master] = arrives[master] + latency(&master_chain);
+
+        let placed = |at, chain| Placed {
+            at,
+            chain,
+            arrives: &arrives,
+            leaves: &leaves,
+        };
+        let rack = |(at, (rack, chain))| {
+            Channel::rack(sound, rack, heard, place, placed(at, chain), sample_rate)
+        };
+        let racks_placed = racks.iter().copied().zip(chains).enumerate();
+        let mut channels: Vec<Channel> = racks_placed.map(rack).collect();
+        let master_placed = placed(master, master_chain);
+        channels.push(Channel::master(
+            sound,
+            heard.master(),
+            master_placed,
+            sample_rate,
+        ));
         // Everything reaches the master, which is last.
         let reaches = |from: &&Rack| {
             let reached = |to: &&Rack| mixer.reaches(from.id(), to.id());
@@ -159,25 +227,30 @@ impl Mixing {
         }
     }
 
-    /// How many frames can be mixed, `most` at most, before a note a modulator is
-    /// waiting for falls due within them. Mixed in blocks cut there, a modulator
-    /// hears each note on the frame its sound reaches what the modulator moves;
-    /// one that falls due within a block is heard from the block's first frame.
-    pub fn frames_before_due(&self, most: usize) -> usize {
-        let most = u32::try_from(most).unwrap_or(u32::MAX);
+    /// The longest run that can be mixed next: a block's worth, cut where a note a
+    /// modulator is waiting for falls due.
+    pub fn run(&self) -> Run {
+        let most = AUDIO_SUB_BLOCK_FRAMES as u32;
         let channels = self.channels.iter();
         let due = channels.fold(most, |most, channel| channel.frames_before_due(most));
-        due as usize
+        Run(due as usize)
     }
 
-    /// Mixes one block of up to [`AUDIO_SUB_BLOCK_FRAMES`] frames into `out`: what
-    /// `voices` played, with the lanes of the score's sound read and whatever keeps
-    /// time following the transport as `at` says.
+    /// Mixes a run into the first of the frames of `out`: what `voices` played over
+    /// it, with the lanes of the score's sound read and whatever keeps time following
+    /// the transport as `at` says.
     ///
     /// `score` is the one whose sound this mixing was made for. What was tried out
     /// apart from the song is heard beside what leaves the master, not through it.
-    pub fn render(&mut self, score: &Score, at: Transport, voices: &Block, out: &mut [[f32; 2]]) {
-        let frames = out.len().min(AUDIO_SUB_BLOCK_FRAMES);
+    pub fn render(
+        &mut self,
+        score: &Score,
+        at: Playhead,
+        run: Run,
+        voices: &Block,
+        out: &mut Frames,
+    ) {
+        let frames = run.frames();
         let Some(out) = out.get_mut(..frames).filter(|out| !out.is_empty()) else {
             return;
         };

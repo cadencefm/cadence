@@ -1,10 +1,11 @@
 //! What moves a strip's settings by itself: its modulators as they run, and the
 //! links from them.
 //!
-//! A note is heard by a modulator when the note's sound reaches what the modulator
-//! moves: an effect once it has come through the effects before it, the fader and
-//! the sends once it has come through them all. A modulator that moves things the
-//! sound reaches at different times runs once for each.
+//! A modulator hears a note when the note does something to it, which an envelope's
+//! always does and an LFO's does only when the LFO starts its cycle again with each
+//! note. It hears it when the note's sound reaches what the modulator moves. A
+//! modulator that moves things the sound reaches at different times runs once for
+//! each.
 
 use super::value::{Awaited, Driven, Reading};
 use cadence_dsp::env::ModularEnv;
@@ -40,9 +41,8 @@ const COMING: usize = 4;
 /// One modulator, running for what it moves at one place in its strip.
 struct Running {
     id: ModulatorId,
-    /// How many frames after the sound reaches the strip it reaches what this moves.
-    lag: usize,
-    /// How many frames after a note is struck it is heard here.
+    /// How many frames after a note is struck its sound reaches what this moves, and
+    /// this hears it.
     after: u32,
     /// The notes still to be heard.
     coming: Awaited<Strike, COMING>,
@@ -71,7 +71,7 @@ impl Running {
         sound: &Sound,
         strip: StripRef,
         modulator: &Modulator,
-        lag: usize,
+        after: u32,
         sample_rate: f64,
     ) -> Self {
         let rest = *modulator.kind();
@@ -94,8 +94,7 @@ impl Running {
         };
         let mut running = Self {
             id,
-            lag,
-            after: 0,
+            after,
             coming: Awaited::new(),
             rest,
             kind: rest,
@@ -141,13 +140,19 @@ impl Running {
         self.sound();
     }
 
-    /// Whether a note is one it listens for.
+    /// Whether it listens for a note, and the note does something to it as it now
+    /// is: an envelope starts again with every note it listens for, and an LFO only
+    /// when it starts its cycle again with each.
     fn hears(&self, strike: &Strike) -> bool {
         let meant = match self.trigger_lane {
             Some(lane) => strike.lane == Some(lane),
             None => strike.through,
         };
-        meant && !self.bypassed
+        let moved = match self.kind {
+            ModKind::Env(_) => true,
+            ModKind::Lfo(lfo) => lfo.retrigger,
+        };
+        meant && moved && !self.bypassed
     }
 
     fn strike(&mut self, strike: &Strike, sample_rate: f64) {
@@ -213,15 +218,15 @@ pub(super) struct Modulation {
 }
 
 impl Modulation {
-    /// The modulators and links of `strip` as `sound` has them, at rest. `lag` says
-    /// how many frames after the sound reaches the strip it reaches what a link
+    /// The modulators and links of `strip` as `sound` has them, at rest. `after`
+    /// says how many frames after a note is struck its sound reaches what a link
     /// moves.
     pub fn new(
         sound: &Sound,
         at: StripRef,
         strip: &Strip,
         sample_rate: f64,
-        lag: impl Fn(ModTarget) -> usize,
+        after: impl Fn(ModTarget) -> usize,
     ) -> Self {
         let mut running: Vec<Running> = Vec::new();
         let mut links = Vec::new();
@@ -229,11 +234,12 @@ impl Modulation {
             let Some(modulator) = strip.modulator(link.from_mod()) else {
                 continue;
             };
-            let (id, lag) = (modulator.id(), lag(link.target()));
-            let same = |run: &Running| run.id == id && run.lag == lag;
+            let after = u32::try_from(after(link.target())).unwrap_or(u32::MAX);
+            let id = modulator.id();
+            let same = |run: &Running| run.id == id && run.after == after;
             let from = running.iter().position(same);
             let from = from.unwrap_or_else(|| {
-                running.push(Running::new(sound, at, modulator, lag, sample_rate));
+                running.push(Running::new(sound, at, modulator, after, sample_rate));
                 running.len() - 1
             });
             let depth = MixerParam::ModLink {
@@ -254,16 +260,7 @@ impl Modulation {
         }
     }
 
-    /// Has every modulator wait for what it moves, when the sound of a note reaches
-    /// the strip `late` frames after the note is struck.
-    pub fn align(&mut self, late: usize) {
-        for running in &mut self.running {
-            let after = late.saturating_add(running.lag);
-            running.after = u32::try_from(after).unwrap_or(u32::MAX);
-        }
-    }
-
-    /// Whether anything here is started by notes.
+    /// Whether anything here may hear a note.
     pub fn hears_notes(&self) -> bool {
         !self.running.is_empty()
     }

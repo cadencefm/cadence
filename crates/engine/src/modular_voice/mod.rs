@@ -401,6 +401,12 @@ impl ModularVoice {
         self.fallback_releasing
     }
 
+    /// Whether its tail has outlasted its wait and is fading out.
+    #[inline]
+    pub const fn is_closing(&self) -> bool {
+        self.active && self.closing.is_some()
+    }
+
     #[inline]
     pub fn current_level(&self) -> f32 {
         if !self.active {

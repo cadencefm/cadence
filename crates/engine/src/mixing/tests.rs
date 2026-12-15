@@ -1,4 +1,4 @@
-use super::{Mixing, Transport};
+use super::{Mixing, Playhead};
 use crate::heap_probe::assert_no_heap_operations;
 use crate::voices::fixture::{short_zone, song, BPM, RATE};
 use crate::voices::Block;
@@ -21,6 +21,7 @@ use cadence_sound::mixer::{
     MixerParam, ModKind, ModLink, ModTarget, Modulator, Rack, RackSend, Strip, StripParam,
     StripRef,
 };
+use std::ops::Range;
 use std::sync::Arc;
 
 const LEAD: RackId = id!(RackId(1));
@@ -202,24 +203,31 @@ impl Desk {
         }
     }
 
+    /// Mixes runs until `out` is full, each as long as the mixing can mix at once.
+    /// Before each, `play` has the voices play what they do over the frames of `out`
+    /// the run is.
+    fn fill(&mut self, out: &mut [[f32; 2]], play: impl Fn(&mut Block, &Score, Range<usize>)) {
+        let mut from = 0;
+        while from < out.len() {
+            let run = self.mixing.run().at_most(out.len() - from);
+            let frames = from..from + run.frames();
+            self.voices.clear();
+            play(&mut self.voices, &self.score, frames.clone());
+            let mut mixed = [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES];
+            let at = self.at();
+            self.mixing
+                .render(&self.score, at, run, &self.voices, &mut mixed);
+            out[frames.clone()].copy_from_slice(&mixed[..run.frames()]);
+            from = frames.end;
+        }
+    }
+
     /// Mixes one block in which each of these racks' voices play one level
     /// throughout.
     fn block(&mut self, played: &[(RackId, [f32; 2])]) -> [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES] {
-        self.voices.clear();
-        for &(rack, level) in played {
-            self.play(rack).fill(level);
-        }
-        self.mix()
-    }
-
-    /// Where a rack's voices play, for the block about to be mixed.
-    fn play(&mut self, rack: RackId) -> &mut [[f32; 2]] {
-        let slot = self
-            .score
-            .sound()
-            .slot_of(rack)
-            .expect("a rack of the sound");
-        self.voices.rack(slot, false, AUDIO_SUB_BLOCK_FRAMES).0
+        let mut heard = [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES];
+        self.fill(&mut heard, levels(played));
+        heard
     }
 
     /// Mixes one block of what these racks' voices play.
@@ -227,47 +235,27 @@ impl Desk {
         &mut self,
         played: &[(RackId, [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES])],
     ) -> [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES] {
-        self.voices.clear();
-        for (rack, frames) in played {
-            self.play(*rack).copy_from_slice(frames);
-        }
-        self.mix()
-    }
-
-    /// Everything heard over so many frames in which these racks' voices play one
-    /// level each, mixed in blocks cut where a note a modulator waits for falls due.
-    fn record_cut(&mut self, frames: usize, played: &[(RackId, [f32; 2])]) -> Vec<[f32; 2]> {
-        let mut heard = Vec::with_capacity(frames);
-        while heard.len() < frames {
-            let most = AUDIO_SUB_BLOCK_FRAMES.min(frames - heard.len());
-            let run = self.mixing.frames_before_due(most);
-            self.voices.clear();
-            for &(rack, level) in played {
-                self.play(rack).fill(level);
+        let mut heard = [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES];
+        self.fill(&mut heard, |voices, score, frames| {
+            for (rack, sound) in played {
+                let into = playing_on(voices, score, *rack, frames.len());
+                into.copy_from_slice(&sound[frames.clone()]);
             }
-            let mut out = [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES];
-            let out = &mut out[..run];
-            self.mixing
-                .render(&self.score, self.at(), &self.voices, out);
-            heard.extend_from_slice(out);
-        }
+        });
         heard
     }
 
     /// Where the transport is, with the lanes read there.
-    fn at(&self) -> Transport {
-        Transport {
-            position: self.position,
-            lanes: self.position,
-            bpm: self.bpm,
-        }
+    fn at(&self) -> Playhead {
+        Playhead::reading(self.position, self.bpm)
     }
 
-    /// Mixes one block of whatever the voices hold.
+    /// Mixes the next run of whatever the voices hold.
     fn mix(&mut self) -> [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES] {
         let mut out = [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES];
+        let (at, run) = (self.at(), self.mixing.run());
         self.mixing
-            .render(&self.score, self.at(), &self.voices, &mut out);
+            .render(&self.score, at, run, &self.voices, &mut out);
         out
     }
 
@@ -306,10 +294,8 @@ impl Desk {
     /// Everything heard over so many frames in which these racks' voices play one
     /// level each.
     fn record_level(&mut self, frames: usize, played: &[(RackId, [f32; 2])]) -> Vec<[f32; 2]> {
-        let mut heard = Vec::with_capacity(frames + AUDIO_SUB_BLOCK_FRAMES);
-        while heard.len() < frames {
-            heard.extend(self.block(played));
-        }
+        let mut heard = vec![[0.0; 2]; frames];
+        self.fill(&mut heard, levels(played));
         heard
     }
 
@@ -322,6 +308,26 @@ impl Desk {
             .expect("a rack of the sound");
         let gate = (HELD_MS * 0.001 * RATE) as u32;
         self.mixing.struck(slot, lane, gate);
+    }
+}
+
+/// Where a rack's voices play over so many frames of a run.
+fn playing_on<'a>(
+    voices: &'a mut Block,
+    score: &Score,
+    rack: RackId,
+    frames: usize,
+) -> &'a mut [[f32; 2]] {
+    let slot = score.sound().slot_of(rack).expect("a rack of the sound");
+    voices.rack(slot, false, frames).0
+}
+
+/// Has each of these racks' voices play one level throughout.
+fn levels(played: &[(RackId, [f32; 2])]) -> impl Fn(&mut Block, &Score, Range<usize>) + '_ {
+    move |voices, score, frames| {
+        for &(rack, level) in played {
+            playing_on(voices, score, rack, frames.len()).fill(level);
+        }
     }
 }
 
@@ -745,6 +751,46 @@ fn a_modulator_that_runs_by_itself_moves_what_it_is_linked_to_without_any_note()
 }
 
 #[test]
+fn a_note_moves_an_lfo_only_when_the_lfo_starts_again_with_each_note() {
+    // What the lead's fader gives of a steady level over a tenth of a second from a
+    // note partway into a block, with or without the note. An LFO sweeps the fader,
+    // behind a limiter, so a note's sound reaches the fader later than the note.
+    let heard = |retrigger: bool, struck: bool| {
+        let sweep = ModKind::Lfo(LfoModule {
+            rate_hz: 10.0,
+            retrigger,
+            ..LfoModule::default()
+        });
+        let by = id!(ModulatorId(1));
+        let modulator = Modulator::new(by, named("Lfo"), sweep, false, None);
+        let fader = ModTarget::Strip {
+            param: StripParam::Gain,
+        };
+        let link = ModLink::new(id!(LinkId(1)), by, fader, -0.5).expect("a link");
+        let modulators = vec![modulator.expect("a modulator")];
+        let lead = Strip::new(
+            named("Lead"),
+            vec![limiter()],
+            modulators,
+            vec![link],
+            1.0,
+            0.0,
+        );
+        let lead = playing(LEAD, lead.expect("a strip"), MASTER, &[]);
+        let mut desk = Desk::of(mixer(vec![lead]));
+        let played = [(LEAD, [0.5, 0.5])];
+        desk.record_level(4_800 + 10, &played);
+        if struck {
+            desk.strike(LEAD, None);
+        }
+        desk.record_level(4_800, &played)
+    };
+
+    assert!(heard(false, true) == heard(false, false));
+    assert!(heard(true, true) != heard(true, false));
+}
+
+#[test]
 fn a_link_moves_a_parameter_of_an_effect() {
     let mix = ModTarget::Effect {
         device: FIRST,
@@ -840,30 +886,46 @@ fn level_compressor(id: EffectId) -> EffectDevice {
     EffectDevice::new(id, named("Level"), false, kind).expect("settings of the kind")
 }
 
+/// The lead's strip with these effects, and an envelope that opens at once on a note
+/// of the kicks' lane linked to `target` by `amount`.
+fn moved_by_kicks(chain: Vec<EffectDevice>, (target, amount): (ModTarget, f32)) -> Strip {
+    let by = id!(ModulatorId(1));
+    let modulator = Modulator::new(by, named("Env"), opening_at_once(), false, Some(KICKS));
+    let link = ModLink::new(id!(LinkId(1)), by, target, amount).expect("a link");
+    let modulators = vec![modulator.expect("a modulator")];
+    Strip::new(named("Lead"), chain, modulators, vec![link], 1.0, 0.0).expect("a strip")
+}
+
 /// How many frames after a note on the kicks' lane, struck partway into a block,
-/// what the lead's strip gives of a steady level first moves: the lead's strip has
-/// these effects, and a modulator linked to `target` or a duck under the kicks.
-fn moved_after_a_kick(chain: Vec<EffectDevice>, target: Option<(ModTarget, f32)>) -> usize {
-    let (modulators, links, ducks) = match target {
-        Some((target, amount)) => {
-            let by = id!(ModulatorId(1));
-            let modulator = Modulator::new(by, named("Env"), opening_at_once(), false, Some(KICKS));
-            let link = ModLink::new(id!(LinkId(1)), by, target, amount).expect("a link");
-            (vec![modulator.expect("a modulator")], vec![link], vec![])
-        }
-        None => (vec![], vec![], vec![duck(KICKS, StripRef::Rack(LEAD))]),
-    };
-    let lead = Strip::new(named("Lead"), chain, modulators, links, 1.0, 0.0);
-    let lead = playing(LEAD, lead.expect("a strip"), MASTER, &[]);
-    let mut desk = Desk::of(Mixer::new(unity(), vec![lead], ducks).expect("a mixer"));
+/// what is heard of a steady level the lead plays first moves.
+fn moved_after_a_kick(mixer: Mixer) -> usize {
+    let mut desk = Desk::of(mixer);
     let played = [(LEAD, [0.5, 0.5])];
-    desk.record_cut(4_800 + 10, &played);
-    let steady = desk.record_cut(1, &played)[0];
+    desk.record_level(4_800 + 10, &played);
+    let steady = desk.record_level(1, &played)[0];
 
     desk.strike(LEAD, Some(KICKS));
-    let heard = desk.record_cut(ahead() + 4 * AUDIO_SUB_BLOCK_FRAMES, &played);
-    let moved = |frame: &[f32; 2]| (frame[0] - steady[0]).abs() > 1e-6;
+    let heard = desk.record_level(ahead() + 4 * AUDIO_SUB_BLOCK_FRAMES, &played);
+    let moved = |frame: &[f32; 2]| (0..2).any(|side| (frame[side] - steady[side]).abs() > 1e-6);
     heard.iter().position(moved).expect("what the note moves")
+}
+
+/// How many frames after a note on the kicks' lane what the lead's strip gives of a
+/// steady level first moves: the lead's strip has these effects, and a modulator
+/// linked to `target` or a duck under the kicks.
+fn moved_on_the_lead(chain: Vec<EffectDevice>, target: Option<(ModTarget, f32)>) -> usize {
+    let (lead, ducks) = match target {
+        Some(target) => (moved_by_kicks(chain, target), vec![]),
+        None => {
+            let lead = Strip::new(named("Lead"), chain, vec![], vec![], 1.0, 0.0);
+            (
+                lead.expect("a strip"),
+                vec![duck(KICKS, StripRef::Rack(LEAD))],
+            )
+        }
+    };
+    let lead = playing(LEAD, lead, MASTER, &[]);
+    moved_after_a_kick(Mixer::new(unity(), vec![lead], ducks).expect("a mixer"))
 }
 
 #[test]
@@ -882,14 +944,38 @@ fn a_note_moves_a_strip_on_the_frame_its_sound_reaches_what_it_moves() {
     // The sound comes out of the strip as late as the limiter looks ahead, and so
     // does every change a note makes to it: a duck's, and a modulator's on the
     // fader or on an effect, wherever the effect is.
-    let ducked = moved_after_a_kick(vec![limiter()], None);
+    let ducked = moved_on_the_lead(vec![limiter()], None);
     assert_eq!(ducked, ahead());
-    let faded = moved_after_a_kick(vec![limiter()], Some((fader, -1.0)));
+    let faded = moved_on_the_lead(vec![limiter()], Some((fader, -1.0)));
     assert_eq!(faded, ahead());
-    let lowered = moved_after_a_kick(after_the_limiter(), Some((makeup, -0.5)));
+    let lowered = moved_on_the_lead(after_the_limiter(), Some((makeup, -0.5)));
     assert_eq!(lowered, ahead());
-    let lowered = moved_after_a_kick(before_the_limiter(), Some((makeup, -0.5)));
+    let lowered = moved_on_the_lead(before_the_limiter(), Some((makeup, -0.5)));
     assert_eq!(lowered, ahead());
+}
+
+#[test]
+fn a_note_moves_a_pan_or_a_send_on_the_frame_its_sound_reaches_them() {
+    let pan = ModTarget::Strip {
+        param: StripParam::Pan,
+    };
+    let send = ModTarget::Send { target: ROOM };
+    for moved in [(pan, 1.0), (send, -1.0)] {
+        // The pad reaches the room and the master through a limiter, so what the lead
+        // sends the room and what it gives the master both wait for it there.
+        let lead = playing(LEAD, moved_by_kicks(vec![], moved), MASTER, &[(ROOM, 0.5)]);
+        let pad = playing(
+            PAD,
+            strip(1.0, 0.0, vec![limiter()]),
+            StripRef::Rack(ROOM),
+            &[],
+        );
+        let room = bus(ROOM, unity(), MASTER, &[]);
+
+        let heard = moved_after_a_kick(mixer(vec![lead, pad, room]));
+
+        assert_eq!(heard, ahead(), "{:?}", moved.0);
+    }
 }
 
 #[test]
