@@ -153,7 +153,7 @@ impl EffectParam {
     pub const fn spec(self) -> &'static Spec<'static> {
         match self {
             Self::Time => {
-                const { &Spec::linear(0.5, 32.0, &unit::Steps, Step::quanta(4.0, 1.0, 4.0)) }
+                const { &Spec::note_values(0.5, 32.0, &unit::NoteValue::SIXTY_FOURTHS, 4.0) }
             }
             Self::Feedback => {
                 const { &Spec::linear(0.0, 0.88, &unit::Percent::PLAIN, Step::HUNDREDTHS) }

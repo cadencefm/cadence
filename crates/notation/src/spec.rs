@@ -5,7 +5,7 @@
 //! implemented here, so no parameter carries its own arithmetic or its own text.
 
 use crate::choice::ChoiceEnum;
-use crate::unit::{Choice, Kept, Listed, Toggle, Unit};
+use crate::unit::{Choice, Kept, Listed, NoteValue, Toggle, Unit};
 use cadence_dsp::gain::{
     channel_gain_to_norm, norm_to_channel_gain, nudge_channel_gain_db, MAX_CHANNEL_GAIN,
 };
@@ -359,6 +359,15 @@ impl<'a> Spec<'a> {
                 coarse: 1,
             },
         )
+    }
+
+    /// A length locked to the tempo, from `low` to `high` steps, written as note
+    /// values on its unit's grid and nudged one place along that grid, or `coarse`
+    /// places at a coarse step, so every length a nudge reaches has a note value of its
+    /// own.
+    pub const fn note_values(low: f32, high: f32, unit: &'a NoteValue, coarse: f32) -> Self {
+        let step = Step::quanta(unit.places_per_step(), 1.0, coarse);
+        Self::linear(low, high, unit, step)
     }
 
     /// A linear channel gain on the fader law.
