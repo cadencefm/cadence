@@ -213,6 +213,8 @@ impl Workspace {
     fn aim(&self, event: &Event<'_>) -> Option<TileId> {
         match event {
             Event::Pointer(pointer, hits) => hits.at(pointer.at)?.target.tile(),
+            Event::Scroll(scroll, hits) => hits.at(scroll.at)?.target.tile(),
+            Event::Pinch(pinch, hits) => hits.at(pinch.at)?.target.tile(),
             Event::Key(_) | Event::Controller(_) | Event::Command(_) | Event::Change(_) => {
                 Some(self.focused)
             }
@@ -257,7 +259,9 @@ impl Workspace {
                 Response::Consumed
             }
             Event::Controller(event) => self.controller(event, session),
-            Event::Key(_) | Event::Pointer(..) => Response::Pass,
+            Event::Key(_) | Event::Pointer(..) | Event::Scroll(..) | Event::Pinch(..) => {
+                Response::Pass
+            }
         };
         (response, flow)
     }

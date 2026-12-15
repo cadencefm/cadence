@@ -108,7 +108,7 @@ impl Responder for PresetBrowser {
                 | Command::Save
                 | Command::Quit,
             ) => ui.status.say("Keep or cancel the preset first"),
-            Event::Pointer(..) => {}
+            Event::Pointer(..) | Event::Scroll(..) | Event::Pinch(..) => {}
         }
         Response::Consumed
     }

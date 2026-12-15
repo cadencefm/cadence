@@ -7,13 +7,17 @@ use crate::command::Command;
 use cadence_playback::link::ControllerEvent;
 use cadence_session::song::document::Change;
 use cadence_view::hit::HitMap;
-use cadence_view::input::{KeyPress, PointerEvent};
+use cadence_view::input::{KeyPress, Pinch, PointerEvent, Scroll};
 
 #[derive(Clone, Copy)]
 pub enum Event<'a> {
     Key(&'a KeyPress),
     /// A pointer event and the hit map of the frame it was made against.
     Pointer(&'a PointerEvent, &'a HitMap),
+    /// A scroll and the hit map of the frame it was made against.
+    Scroll(&'a Scroll, &'a HitMap),
+    /// A pinch and the hit map of the frame it was made against.
+    Pinch(&'a Pinch, &'a HitMap),
     Controller(&'a ControllerEvent),
     /// From a key binding, the palette, a radial, a controller binding or a client.
     Command(Command),

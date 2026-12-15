@@ -98,6 +98,12 @@ impl ScoreLens {
             (Event::Pointer(pointer, hits), _) if pointer.phase == Phase::Press => {
                 self.press(pointer, hits, session, ui)
             }
+            (Event::Scroll(..), _) => {
+                todo!("the Score scrolled: its lanes up and down, its timeline along")
+            }
+            (Event::Pinch(..), _) => {
+                todo!("the Score pinched: its timeline zoomed about the step under the fingers")
+            }
             (Event::Command(Command::Launch), Some(item)) => {
                 let arrangement = session.document().project().arrangement();
                 let launch = arrangement.item(item).and_then(|(_, item)| {
@@ -191,7 +197,12 @@ impl ScoreLens {
                 session.cancel(drag.trial);
                 ui.release();
             }
-            Event::Key(_) | Event::Controller(_) | Event::Command(_) | Event::Change(_) => {
+            Event::Key(_)
+            | Event::Scroll(..)
+            | Event::Pinch(..)
+            | Event::Controller(_)
+            | Event::Command(_)
+            | Event::Change(_) => {
                 self.drag = Some(drag);
                 return self.resting(event, session, ui);
             }

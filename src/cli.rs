@@ -13,6 +13,10 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "FOLDER")]
     pub data: Option<PathBuf>,
 
+    /// Open no window: the same editor, with nothing attached that draws to a screen.
+    #[arg(long)]
+    pub headless: bool,
+
     /// With nothing asked for, the editor opens.
     #[command(subcommand)]
     pub asked: Option<Asked>,
@@ -65,7 +69,13 @@ mod tests {
 
     #[test]
     fn with_nothing_asked_for_the_editor_opens_and_half_a_render_is_refused() {
-        assert!(Cli::try_parse_from(["cadence"]).unwrap().asked.is_none());
+        let plain = Cli::try_parse_from(["cadence"]).unwrap();
+        assert!(plain.asked.is_none() && !plain.headless);
+        assert!(
+            Cli::try_parse_from(["cadence", "--headless"])
+                .unwrap()
+                .headless
+        );
         assert!(Cli::try_parse_from(["cadence", "render", "song.json"]).is_err());
         assert!(Cli::try_parse_from(["cadence", "render", "a", "b", "--rate", "fast"]).is_err());
     }

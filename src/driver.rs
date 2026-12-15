@@ -5,22 +5,29 @@
 //! window it is headless, with no control client it is a plain desktop session, and
 //! with both a client drives the editor the user is watching. Nothing else differs
 //! between the modes, and nothing here knows what a graphics device is.
+//!
+//! The loop is taken a [`turn`] at a time, because a desktop's window owns the thread
+//! it runs on and calls in: the window's loop takes a turn each time it wakes, and
+//! with no window [`run`] takes them. A turn says what to wait for before the next.
 
 use cadence_playback::link::ControllerEvent;
 use cadence_scene::{compose, DisplayList, Image, Scene, Viewport};
 use cadence_session::capability::{Audition, Read};
 use cadence_session::song::document::Change;
 use cadence_session::Session;
-use cadence_view::input::{KeyPress, PointerEvent};
+use cadence_view::input::{KeyPress, Pinch, PointerEvent, Scroll};
 use cadence_wire::{Request, State};
 use cadence_workspace::command::Command;
 use cadence_workspace::event::Event;
 use cadence_workspace::{Flow, Workspace};
+use std::time::Duration;
 
 /// One thing that happened, from any source.
 pub enum Input {
     Key(KeyPress),
     Pointer(PointerEvent),
+    Scroll(Scroll),
+    Pinch(Pinch),
     Controller(ControllerEvent),
     Command(Command),
     Change(Change),
@@ -87,12 +94,36 @@ impl Editor {
                 let event = Event::Pointer(pointer, &scene.hits);
                 self.workspace.offer(&event, session)
             }
+            Input::Scroll(scroll) => {
+                let scene =
+                    Self::laid_out(&mut self.scene, &self.workspace, session, self.viewport);
+                self.workspace
+                    .offer(&Event::Scroll(scroll, &scene.hits), session)
+            }
+            Input::Pinch(pinch) => {
+                let scene =
+                    Self::laid_out(&mut self.scene, &self.workspace, session, self.viewport);
+                self.workspace
+                    .offer(&Event::Pinch(pinch, &scene.hits), session)
+            }
             Input::Controller(event) => self.workspace.offer(&Event::Controller(event), session),
             Input::Command(command) => self.workspace.offer(&Event::Command(*command), session),
             Input::Change(change) => self.workspace.offer(&Event::Change(change), session),
         };
         self.scene = None;
         flow
+    }
+
+    /// The room there is to draw in changed.
+    pub fn resize(&mut self, viewport: Viewport) {
+        self.viewport = viewport;
+        self.scene = None;
+    }
+
+    /// Whether anything on the screen moves with nobody touching it, so that the next
+    /// frame differs from this one.
+    pub fn moving(&self) -> bool {
+        todo!("what moves by itself: a song playing, a meter falling, a fade in flight")
     }
 
     /// The scene as things stand.
@@ -114,6 +145,8 @@ impl Editor {
             Request::State => Vec::new(),
             Request::Keys(keys) => keys.into_iter().map(Input::Key).collect(),
             Request::Pointer(event) => vec![Input::Pointer(event)],
+            Request::Scroll(scroll) => vec![Input::Scroll(scroll)],
+            Request::Pinch(pinch) => vec![Input::Pinch(pinch)],
             Request::Controller(event) => vec![Input::Controller(event)],
             Request::Run(command) => vec![Input::Command(command)],
             Request::Change { expecting, change } => {
@@ -162,12 +195,6 @@ pub enum WindowEvent {
     Closed,
 }
 
-/// A window on the user's screen, as a source of input.
-pub trait Window {
-    /// Everything that happened to it since the last call.
-    fn events(&mut self) -> Vec<WindowEvent>;
-}
-
 /// Why whatever draws could not, in its own words.
 pub type Failure = Box<dyn std::error::Error + Send + Sync>;
 
@@ -180,56 +207,115 @@ pub trait Draw {
     fn capture(&mut self, display: &DisplayList) -> Result<Image, Failure>;
 }
 
-/// A connection to control clients.
+/// One control client among those connected, as the connection names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Client(pub u64);
+
+/// A connection to control clients. What a client sent that is not a request never
+/// arrives here: the connection answers that itself.
 pub trait Control {
-    /// Every request received since the last call.
-    fn requests(&mut self) -> Vec<Request>;
-    fn reply(&mut self, reply: Reply);
+    /// Every request received since the last call, in the order received, each with
+    /// the client that asked.
+    fn requests(&mut self) -> Vec<(Client, Request)>;
+
+    /// Answers a request of a client's: one reply for each request, in the client's
+    /// own order.
+    fn reply(&mut self, to: Client, reply: Reply);
+
+    /// Returns when a request has arrived or the time is up, whichever is first; with
+    /// no time given, when a request has arrived.
+    fn wait(&mut self, at_most: Option<Duration>);
 }
 
-/// The loop, with whatever is attached.
+/// What the loop waits for after a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// The editor was quit: there is no next turn.
+    Quit,
+    /// Something on the screen moves by itself: the next turn is the next frame.
+    Moving,
+    /// Nothing changes until something happens: the next turn is the next window
+    /// event or control request.
+    Still,
+}
+
+/// One turn of the loop, with whatever is attached: what moved by itself is taken in,
+/// then each thing the window reported, then each control request, and the scene is
+/// drawn.
+pub fn turn(
+    editor: &mut Editor,
+    events: impl IntoIterator<Item = WindowEvent>,
+    mut draw: Option<&mut dyn Draw>,
+    control: Option<&mut dyn Control>,
+) -> Turn {
+    if editor.tick() == Flow::Quit {
+        return Turn::Quit;
+    }
+    for event in events {
+        let flow = match event {
+            WindowEvent::Input(input) => editor.offer(input),
+            WindowEvent::Resized(viewport) => {
+                editor.resize(viewport);
+                Flow::Continue
+            }
+            WindowEvent::Closed => editor.offer(Input::Command(Command::Quit)),
+        };
+        if flow == Flow::Quit {
+            return Turn::Quit;
+        }
+    }
+    if let Some(control) = control {
+        for (client, request) in control.requests() {
+            let drawing: Option<&mut dyn Draw> = match &mut draw {
+                Some(draw) => Some(&mut **draw),
+                None => None,
+            };
+            let (reply, flow) = editor.handle(request, drawing);
+            control.reply(client, reply);
+            if flow == Flow::Quit {
+                return Turn::Quit;
+            }
+        }
+    }
+    if let Some(draw) = draw {
+        if let Err(why) = draw.present(&editor.scene().display) {
+            todo!("tell the user where they read it that the screen could not be drawn: {why}")
+        }
+    }
+    if editor.moving() {
+        Turn::Moving
+    } else {
+        Turn::Still
+    }
+}
+
+/// The loop with no window: turns taken as fast as the screen would show them while
+/// anything moves, and otherwise as control requests arrive.
 pub fn run(
     editor: &mut Editor,
-    mut window: Option<&mut dyn Window>,
     mut draw: Option<&mut dyn Draw>,
     mut control: Option<&mut dyn Control>,
 ) {
     loop {
-        if editor.tick() == Flow::Quit {
-            return;
-        }
-        if let Some(window) = &mut window {
-            for event in window.events() {
-                let flow = match event {
-                    WindowEvent::Input(input) => editor.offer(input),
-                    WindowEvent::Resized(viewport) => {
-                        editor.viewport = viewport;
-                        Flow::Continue
-                    }
-                    WindowEvent::Closed => editor.offer(Input::Command(Command::Quit)),
-                };
-                if flow == Flow::Quit {
-                    return;
-                }
-            }
-        }
-        if let Some(control) = &mut control {
-            for request in control.requests() {
-                let drawing: Option<&mut dyn Draw> = match &mut draw {
-                    Some(draw) => Some(&mut **draw),
-                    None => None,
-                };
-                let (reply, flow) = editor.handle(request, drawing);
-                control.reply(reply);
-                if flow == Flow::Quit {
-                    return;
-                }
-            }
-        }
-        if let Some(draw) = &mut draw {
-            if let Err(why) = draw.present(&editor.scene().display) {
-                todo!("tell the user where they read it that the screen could not be drawn: {why}")
-            }
+        let drawing: Option<&mut dyn Draw> = match &mut draw {
+            Some(draw) => Some(&mut **draw),
+            None => None,
+        };
+        let listening: Option<&mut dyn Control> = match &mut control {
+            Some(control) => Some(&mut **control),
+            None => None,
+        };
+        let wait = match turn(editor, [], drawing, listening) {
+            Turn::Quit => return,
+            Turn::Moving => Some(FRAME),
+            Turn::Still => None,
+        };
+        match &mut control {
+            Some(control) => control.wait(wait),
+            None => todo!("what a session with no window and no client waits on: {wait:?}"),
         }
     }
 }
+
+/// How long a frame is shown with no screen to say: a sixtieth of a second.
+const FRAME: Duration = Duration::from_nanos(16_666_667);

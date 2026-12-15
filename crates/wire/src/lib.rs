@@ -14,7 +14,7 @@ use cadence_session::capability::Read;
 use cadence_session::song::document::{Change, Revision, VersionId};
 use cadence_session::Session;
 use cadence_view::frame::TileId;
-use cadence_view::input::{KeyPress, PointerEvent};
+use cadence_view::input::{KeyPress, Pinch, PointerEvent, Scroll};
 use cadence_workspace::command::Command;
 use cadence_workspace::lens::{LensKind, Subject};
 use cadence_workspace::Workspace;
@@ -25,6 +25,8 @@ pub enum Request {
     State,
     Keys(Vec<KeyPress>),
     Pointer(PointerEvent),
+    Scroll(Scroll),
+    Pinch(Pinch),
     Controller(ControllerEvent),
     Run(Command),
     /// A change to the song. It is refused unless the client names the recorded version

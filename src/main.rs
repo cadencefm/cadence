@@ -19,7 +19,7 @@ fn main() -> ExitCode {
     let disk = Disk::new(cli.data);
     match cli.asked {
         Some(Asked::Render(asked)) => rendered(&disk, &asked),
-        None => edit(disk),
+        None => edit(disk, cli.headless),
     }
 }
 
@@ -38,8 +38,9 @@ fn rendered(disk: &Disk, asked: &cli::Render) -> ExitCode {
     }
 }
 
-/// Opens the editor on a new song.
-fn edit(disk: Disk) -> ExitCode {
+/// Opens the editor on a new song, in a window unless it was asked for without one
+/// or was built without one.
+fn edit(disk: Disk, headless: bool) -> ExitCode {
     let (near, far) = link::open();
     play(far);
     let project = Project::titled(name!("Untitled"));
@@ -49,7 +50,12 @@ fn edit(disk: Disk) -> ExitCode {
         height: 1052.0,
     };
     let mut editor = Editor::new(session, viewport);
-    driver::run(&mut editor, None, None, None);
+    if cfg!(feature = "gui") && !headless {
+        #[cfg(feature = "gui")]
+        cadence::shell::run(&mut editor, None);
+    } else {
+        driver::run(&mut editor, None, None);
+    }
     ExitCode::SUCCESS
 }
 

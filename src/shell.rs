@@ -1,7 +1,7 @@
 //! The window and the graphics device: the only part of the program that is absent
 //! from a build without `gui`.
 
-use crate::driver::{Draw, Failure, Window, WindowEvent};
+use crate::driver::{Control, Draw, Editor, Failure};
 use cadence_gpu::Renderer;
 use cadence_scene::{DisplayList, Image};
 
@@ -15,11 +15,10 @@ impl Draw for Renderer {
     }
 }
 
-/// A window of the desktop.
-pub struct Desktop {}
-
-impl Window for Desktop {
-    fn events(&mut self) -> Vec<WindowEvent> {
-        todo!("the desktop window: keys, pointer, resize and close as window events")
-    }
+/// Opens the desktop's window on an editor and takes the driver's turns from the
+/// window's own loop, on the thread the desktop gives windows, until the editor is
+/// quit.
+pub fn run(editor: &mut Editor, control: Option<&mut dyn Control>) {
+    let _ = (editor, control);
+    todo!("the desktop window: its keys, pointer, scroll, pinch, resize and close as window events, a turn each time it wakes")
 }
