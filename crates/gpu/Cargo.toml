@@ -15,6 +15,11 @@ wgpu.workspace = true
 
 [dev-dependencies]
 png.workspace = true
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+
+[[test]]
+name = "window"
+harness = false
 
 [lints]
 workspace = true

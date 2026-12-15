@@ -92,10 +92,13 @@ impl Gpu {
 
     /// Starts listening for what the device refuses, until [`Watch::verdict`].
     pub(crate) fn watch(&self) -> Watch {
+        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         Watch {
-            memory: self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory),
-            internal: self.device.push_error_scope(wgpu::ErrorFilter::Internal),
-            validation: self.device.push_error_scope(wgpu::ErrorFilter::Validation),
+            // Kept in pop order (last pushed first) so both `verdict` and `Drop`
+            // pop every scope in exact reverse of push order.
+            scopes: Some([validation, internal, memory]),
             stray: Arc::clone(&self.stray),
         }
     }
@@ -108,22 +111,24 @@ impl Gpu {
 }
 
 /// Listens for what the device refuses while a piece of work is recorded.
+///
+/// Dropping a watch without calling [`Watch::verdict`] still pops its error scopes in
+/// reverse order, so an early return never leaves the device's scope stack misaligned.
 pub(crate) struct Watch {
-    memory: wgpu::ErrorScopeGuard,
-    internal: wgpu::ErrorScopeGuard,
-    validation: wgpu::ErrorScopeGuard,
+    scopes: Option<[wgpu::ErrorScopeGuard; 3]>,
     stray: Arc<Mutex<Option<Fault>>>,
 }
 
 impl Watch {
     /// The first thing the device refused since the watch began, or anything it
     /// refused unwatched before.
-    pub(crate) fn verdict(self) -> Result<(), Fault> {
+    pub(crate) fn verdict(mut self) -> Result<(), Fault> {
         let mut refused = None;
-        // Scopes end in the reverse of the order they began in.
-        for scope in [self.validation, self.internal, self.memory] {
-            if let Some(error) = settled(scope.pop()) {
-                refused.get_or_insert(Fault::from(error));
+        if let Some(scopes) = self.scopes.take() {
+            for scope in scopes {
+                if let Some(error) = settled(scope.pop()) {
+                    refused.get_or_insert(Fault::from(error));
+                }
             }
         }
         let stray = self
@@ -134,6 +139,16 @@ impl Watch {
         match stray.or(refused) {
             Some(fault) => Err(fault),
             None => Ok(()),
+        }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if let Some(scopes) = self.scopes.take() {
+            for scope in scopes {
+                let _ = settled(scope.pop());
+            }
         }
     }
 }
@@ -158,5 +173,74 @@ impl From<wgpu::Error> for Fault {
             wgpu::Error::Validation { description, .. } => Self::Refused(description),
             wgpu::Error::Internal { description, .. } => Self::Refused(description),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offscreen() -> Gpu {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        match Gpu::new(instance, None) {
+            Ok(gpu) => gpu,
+            Err(why) => panic!("an offscreen graphics device is opened: {why}"),
+        }
+    }
+
+    #[test]
+    fn dropping_a_watch_at_any_point_pops_its_scopes_in_reverse_order() {
+        let gpu = offscreen();
+
+        // Dropped immediately without recording any work.
+        let watch = gpu.watch();
+        drop(watch);
+        assert_eq!(gpu.watch().verdict(), Ok(()));
+
+        // Dropped after recording valid work, as an early return would.
+        {
+            let _watch = gpu.watch();
+            let _buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
+                label: Some("watch.valid"),
+                size: 64,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        assert_eq!(gpu.watch().verdict(), Ok(()));
+
+        // Dropped after a validation refusal inside the watched scope.
+        {
+            let _watch = gpu.watch();
+            let _bad = gpu.device().create_texture(&wgpu::TextureDescriptor {
+                label: Some("watch.invalid"),
+                size: wgpu::Extent3d {
+                    width: gpu.largest().saturating_add(1),
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+        }
+        assert_eq!(gpu.watch().verdict(), Ok(()));
+
+        // Nested watches dropped in reverse, and a watch dropped during an unwind.
+        {
+            let outer = gpu.watch();
+            let inner = gpu.watch();
+            drop(inner);
+            drop(outer);
+        }
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _watch = gpu.watch();
+            panic!("early unwind");
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(gpu.watch().verdict(), Ok(()));
     }
 }
