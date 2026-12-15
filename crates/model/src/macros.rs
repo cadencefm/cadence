@@ -93,13 +93,23 @@ impl Binding {
     }
 
     /// Where along its dial the target is with the macro turned to `turned`: `from`
-    /// with the macro all the way down and `to` all the way up, exactly, and between
-    /// them in proportion. It is on the dial however the macro is turned: both ends are,
-    /// each share of them is at least nothing, and the two shares come to no more than
-    /// the larger end, which is at most the top of the dial.
+    /// with the macro all the way down and `to` all the way up, each exactly as it was
+    /// given, a zero of either sign included, and between them in proportion. Between the ends it is `from` moved on by the share turned of
+    /// the way to `to`, so it moves only towards `to` as the macro is turned up, since
+    /// each step of the sum rounds the same way at every turn, and not at all where the
+    /// two ends are one. Short of all the way up the share is below one, so the way
+    /// moved falls at least half a unit in the last place short of the way to `to` as
+    /// that is rounded, which is itself at most half a unit long: it never passes `to`,
+    /// and is on the dial however the macro is turned.
     pub fn at(&self, turned: f32) -> f32 {
         let turned = sanitize_unit(turned);
-        self.from * (1.0 - turned) + self.to * turned
+        if turned <= 0.0 {
+            return self.from;
+        }
+        if turned >= 1.0 {
+            return self.to;
+        }
+        self.from + (self.to - self.from) * turned
     }
 
     /// Whether the target moves down as the macro is turned up.
@@ -334,6 +344,51 @@ mod tests {
     }
 
     #[test]
+    fn a_binding_moves_its_target_one_way_only_and_not_at_all_where_its_ends_are_one() {
+        // Ends that no float holds exactly, ends a unit in the last place apart, and ends
+        // that are one; turns dense at the bottom, across the dial, and every float in
+        // the last stretch below the top.
+        let pairs = [
+            (0.7, 0.7),
+            (0.1, 0.7),
+            (0.7, 0.1),
+            (0.3, 1.0 / 3.0),
+            (1.0 / 3.0, 0.3),
+            (0.3, f32::from_bits(0.3_f32.to_bits() + 1)),
+            (0.0, 0.999_999_9),
+            (0.999_999_9, 0.0),
+            (f32::MIN_POSITIVE, 1.0),
+            (0.2, 0.9),
+            (0.9, 0.2),
+            (0.0, 0.0),
+            (1.0, 1.0),
+        ];
+        let low = (0..4096).map(|bits| f32::from_bits(bits << 12));
+        let across = (0..=65_536).map(|step| step as f32 / 65_536.0);
+        let high = (1..=1 << 14).map(|below| f32::from_bits(1.0_f32.to_bits() - below));
+        let mut turns: Vec<f32> = low.chain(across).chain(high).collect();
+        turns.sort_by(f32::total_cmp);
+        for (from, to) in pairs {
+            let swept = Binding::new(TEMPO, from, to).unwrap();
+            assert_eq!([swept.at(0.0), swept.at(1.0)], [from, to], "{from} to {to}");
+            let at: Vec<f32> = turns.iter().map(|turned| swept.at(*turned)).collect();
+            let (lower, upper) = (from.min(to), from.max(to));
+            assert!(
+                at.iter().all(|at| (lower..=upper).contains(at)),
+                "{from} to {to}"
+            );
+            let onward = |pair: &[f32]| match swept.is_inverted() {
+                true => pair[1] <= pair[0],
+                false => pair[1] >= pair[0],
+            };
+            assert!(at.windows(2).all(onward), "{from} to {to}");
+            if from == to {
+                assert!(at.iter().all(|at| *at == from), "{from}");
+            }
+        }
+    }
+
+    #[test]
     fn a_binding_sweeps_its_target_either_way_along_the_dial() {
         let up = Binding::new(TEMPO, 0.25, 0.75).unwrap();
         assert!(!up.is_inverted());
@@ -363,6 +418,21 @@ mod tests {
                 let on_the_dial = |turned: &f32| (0.0..=1.0).contains(&swept.at(*turned));
                 assert!(turns.iter().all(on_the_dial), "{from} to {to}");
             }
+        }
+
+        // An end given as a zero below nought is where the binding puts its target, bit
+        // for bit, at its end of the sweep.
+        let bits = |at: f32| at.to_bits();
+        for (from, to) in [
+            (-0.0, 0.5),
+            (0.5, -0.0),
+            (-0.0, 0.0),
+            (0.0, -0.0),
+            (-0.0, -0.0),
+        ] {
+            let swept = Binding::new(TEMPO, from, to).unwrap();
+            let ends = [swept.at(0.0), swept.at(-0.0), swept.at(1.0)];
+            assert_eq!(ends.map(bits), [from, from, to].map(bits), "{from} to {to}");
         }
 
         assert_eq!(Binding::new(TEMPO, -0.1, 1.0), Err(Unbindable::OffTheDial));
