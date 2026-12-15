@@ -24,6 +24,57 @@ pub(crate) mod srgb {
     pub const OFFSET: f32 = 0.055;
 }
 
+/// Text coverage contrast and gamma adjustment by the text colour's luminance.
+///
+/// Blending raw geometric coverage as linear alpha makes light text on dark surfaces
+/// appear heavy and soft while dark text on light surfaces appears thin, because
+/// display output is gamma-encoded (sRGB). Following Skia (`SkMaskGamma`) and
+/// DirectWrite, coverage is adjusted by the text colour's perceptual luminance where
+/// it becomes light so stems of either polarity keep matching perceived weight.
+pub(crate) mod text_weight {
+    /// ITU-R BT.709 relative luminance weights for linear red, green and blue.
+    pub const LUMA_R: f32 = 0.2126;
+    pub const LUMA_G: f32 = 0.7152;
+    pub const LUMA_B: f32 = 0.0722;
+    /// Blend gamma between Skia's macOS exponent (`2.0`) and the full-range sRGB
+    /// power (`2.2`): light text maps coverage `c -> c^GAMMA` and dark text maps
+    /// `c -> 1 - (1 - c)^GAMMA`, blended smoothly across perceptual foreground
+    /// luminance (`smoothstep(0, 1, y)`) so both pure black/white and non-black /
+    /// non-white UI surfaces keep matching perceived stem weight without reading the
+    /// destination pixel. Matches macOS CoreText (greyscale, smoothing off) without
+    /// extra contrast lift.
+    pub const GAMMA: f32 = 2.1;
+
+    /// Adjusts geometric glyph `coverage` in `[0, 1]` by the text colour's linear
+    /// luminance `linear_luma` in `[0, 1]` to produce the linear blending alpha.
+    #[cfg(test)]
+    pub(crate) fn adjust(coverage: f32, linear_luma: f32) -> f32 {
+        let c = coverage.clamp(0.0, 1.0);
+        let y = linear_luma.clamp(0.0, 1.0).powf(1.0 / GAMMA);
+        let polarity = y * y * (3.0 - 2.0 * y);
+        let dark_ink = 1.0 - (1.0 - c).powf(GAMMA);
+        let light_ink = c.powf(GAMMA);
+        dark_ink + (light_ink - dark_ink) * polarity
+    }
+
+    /// Recovers geometric coverage from the adjusted linear alpha for a given
+    /// `linear_luma`, by bisection on the strictly increasing [`adjust`] curve.
+    #[cfg(test)]
+    pub(crate) fn invert(alpha: f32, linear_luma: f32) -> f32 {
+        let target = alpha.clamp(0.0, 1.0);
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..24 {
+            let mid = 0.5 * (lo + hi);
+            if adjust(mid, linear_luma) < target {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+}
+
 /// Light: linear red, green and blue, premultiplied by how much it hides of what is
 /// beneath, and that share.
 #[repr(C)]
@@ -99,5 +150,25 @@ mod tests {
         color.g = 0.5;
         color.a = f32::INFINITY;
         assert_eq!(Light::of(color), None);
+    }
+
+    #[test]
+    fn text_weight_is_exact_at_ends_symmetric_across_polarity_and_invertible() {
+        for luma in [0.0f32, 0.2, 0.5, 0.8, 1.0] {
+            assert_eq!(text_weight::adjust(0.0, luma), 0.0);
+            assert_eq!(text_weight::adjust(1.0, luma), 1.0);
+            for step in 1..10 {
+                let c = step as f32 / 10.0;
+                let a = text_weight::adjust(c, luma);
+                let back = text_weight::invert(a, luma);
+                assert!((back - c).abs() < 1e-5, "{luma}, {c}: {back}");
+            }
+        }
+        for step in 1..10 {
+            let c = step as f32 / 10.0;
+            let white = text_weight::adjust(c, 1.0);
+            let black = text_weight::adjust(1.0 - c, 0.0);
+            assert!((white + black - 1.0).abs() < 1e-6, "{c}: {white} + {black}");
+        }
     }
 }

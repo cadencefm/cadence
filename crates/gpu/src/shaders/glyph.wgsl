@@ -2,13 +2,18 @@
 // quadratic curves of its outline, with no image of any glyph kept anywhere.
 //
 // The method is Eric Lengyel's ("GPU-Centered Font Rendering Directly from Glyph
-// Outlines", Journal of Computer Graphics Techniques 6(2), 2017). From a texel's
-// centre one ray runs right and one runs up. Each curve a ray crosses adds or takes
-// away the share of the texel on its inner side, and the two rays' sums are weighed
-// by how near their crossings are. Which roots of a curve a ray can cross is read
-// from the table of his reference shader, MIT licensed, copyright (c) 2017-2026
-// Terathon Software LLC. A glyph's box is cut into bands across and up, and a ray
-// weighs only the curves its band lists, nearest first so it can stop early.
+// Outlines", Journal of Computer Graphics Techniques 6(2), 2017). Each horizontal
+// ray integrates the exact 1D share along x at its height and each vertical ray
+// integrates the exact 1D share along y at its column. Below `MULTI_RAY_TEXELS`
+// texels per em, four midpoint-spaced rays per axis integrate the 2D share of the
+// texel in one 4-wide vector pass so thin stems, diagonals and sharp corners stay
+// accurate; above that threshold one ray per axis suffices. Which roots of a curve
+// a ray can cross is read from the table of his reference shader, MIT licensed,
+// copyright (c) 2017-2026 Terathon Software LLC.
+//
+// Where coverage becomes linear blending alpha, `text_weight` applies a luminance-
+// dependent contrast and gamma curve (Skia / DirectWrite style) so light text on
+// dark surfaces and dark text on light surfaces read with matching stem weight.
 
 // How little a curve may bend, in ems, to be solved as a straight line: where it
 // is, its crossing is under a thousandth of a pixel from the line's at any size
@@ -23,6 +28,11 @@ const HALF: f32 = 0.5;
 // ray can cross its first root (the low byte) and its second (the high byte).
 const ROOTS: u32 = 0x2E74u;
 const ROOT_BITS: u32 = 0x0101u;
+// Below this many texels per em, cast four midpoint-spaced rays per axis to
+// integrate the texel's 2D area accurately across thin strokes and corners.
+const MULTI_RAY_TEXELS: f32 = 50.0;
+// Four midpoint offsets across [-0.5, +0.5] of a texel.
+const QUAD_OFFSETS: vec4<f32> = vec4<f32>(-0.375, -0.125, 0.125, 0.375);
 
 struct Curve {
     // The first point and the control point, then the last point, in ems, y up.
@@ -88,8 +98,18 @@ fn root_code(y1: f32, y2: f32, y3: f32) -> u32 {
     return (ROOTS >> shift) & ROOT_BITS;
 }
 
-// Where a curve, moved so the texel's centre is at the origin, meets the line
-// y = 0: the x of each of its two roots.
+// Four-wide root eligibility code for four parallel rays at once.
+fn root_code4(y1: vec4<f32>, y2: vec4<f32>, y3: vec4<f32>) -> vec4<u32> {
+    let i1 = bitcast<vec4<u32>>(y1) >> vec4<u32>(31u);
+    let i2 = bitcast<vec4<u32>>(y2) >> vec4<u32>(30u);
+    let i3 = bitcast<vec4<u32>>(y3) >> vec4<u32>(29u);
+    var shift = (i2 & vec4<u32>(2u)) | (i1 & vec4<u32>(~2u));
+    shift = (i3 & vec4<u32>(4u)) | (shift & vec4<u32>(~4u));
+    return (vec4<u32>(ROOTS) >> shift) & vec4<u32>(ROOT_BITS);
+}
+
+// Where a curve, moved so the sample point is at the origin, meets the line y = 0:
+// the x of each of its two roots.
 fn crossings(from_via: vec4<f32>, to: vec2<f32>) -> vec2<f32> {
     let a = from_via.xy - from_via.zw * 2.0 + to;
     let b = from_via.xy - from_via.zw;
@@ -109,16 +129,34 @@ fn crossings(from_via: vec4<f32>, to: vec2<f32>) -> vec2<f32> {
     );
 }
 
-// What a ray from the texel's centre gathers from the curves of one band: the
-// winding it crosses, each crossing counted by the share of the texel past it, and
-// how near its nearest crossing is, as a weight. Where `up` holds, the band's curves
-// are turned a quarter, so the ray that runs right along them runs up the glyph.
+// What a ray (or four-ray bundle) gathers from the curves of one axis: average
+// coverage across its rays and summed edge-proximity weight.
 struct Gathered {
     cover: f32,
     weight: f32,
 }
 
-fn gather(in: Fragment, header_at: u32, up: bool) -> Gathered {
+fn band_of(coord: f32, lo: f32, span: f32) -> u32 {
+    let unit = clamp((coord - lo) / span, 0.0, 1.0);
+    return min(u32(unit * f32(BANDS)), BANDS - 1u);
+}
+
+fn gather_ray(in: Fragment, at: vec2<f32>, span: vec2<f32>, up: bool) -> Gathered {
+    if up {
+        if at.x < in.rect.x || at.x > in.rect.z {
+            return Gathered(0.0, 0.0);
+        }
+    } else {
+        if at.y < in.rect.y || at.y > in.rect.w {
+            return Gathered(0.0, 0.0);
+        }
+    }
+    let b = select(
+        band_of(at.y, in.rect.y, span.y),
+        band_of(at.x, in.rect.x, span.x),
+        up,
+    );
+    let header_at = select(in.bands + b, in.bands + BANDS + b, up);
     let header = bands[header_at];
     let start = in.bands + (header & HEADER_MASK);
     let count = header >> HEADER_SHIFT;
@@ -128,8 +166,8 @@ fn gather(in: Fragment, header_at: u32, up: bool) -> Gathered {
     var gathered = Gathered(0.0, 0.0);
     for (var i = 0u; i < count; i = i + 1u) {
         let curve = curves[bands[start + i]];
-        var from_via = curve.from_via - vec4<f32>(in.em, in.em);
-        var to = curve.to.xy - in.em;
+        var from_via = curve.from_via - vec4<f32>(at, at);
+        var to = curve.to.xy - at;
         if up {
             from_via = from_via.yxwz;
             to = to.yx;
@@ -155,26 +193,157 @@ fn gather(in: Fragment, header_at: u32, up: bool) -> Gathered {
     return gathered;
 }
 
-// The share of a texel inside the glyph's outline: the two rays' shares, each
-// weighed by how near its nearest crossing is to the texel's centre, and never less
-// than the lesser of them.
+// Casts four parallel midpoint-spaced rays across one texel along one axis.
+// When all four rays lie inside one band and inside the glyph's box, each curve is
+// loaded once and solved across all four rays in vector registers.
+fn gather_quad(in: Fragment, span: vec2<f32>, up: bool) -> Gathered {
+    let cut_em = select(in.em.y, in.em.x, up);
+    let cut_lo = select(in.rect.y, in.rect.x, up);
+    let cut_hi = select(in.rect.w, in.rect.z, up);
+    let cut_span = select(span.y, span.x, up);
+    let cut_texel = 1.0 / select(in.texels.y, in.texels.x, up);
+    let offs = QUAD_OFFSETS * cut_texel;
+    let min_cut = cut_em + offs.x;
+    let max_cut = cut_em + offs.w;
+
+    if max_cut < cut_lo || min_cut > cut_hi {
+        return Gathered(0.0, 0.0);
+    }
+
+    let b_lo = band_of(min_cut, cut_lo, cut_span);
+    let b_hi = band_of(max_cut, cut_lo, cut_span);
+    if b_lo == b_hi && min_cut >= cut_lo && max_cut <= cut_hi {
+        let header_at = select(in.bands + b_lo, in.bands + BANDS + b_lo, up);
+        let header = bands[header_at];
+        let start = in.bands + (header & HEADER_MASK);
+        let count = header >> HEADER_SHIFT;
+        let texels = select(in.texels.x, in.texels.y, up);
+        let sense = select(1.0, -1.0, up);
+        var covers = vec4<f32>(0.0);
+        var weights = vec4<f32>(0.0);
+        for (var i = 0u; i < count; i = i + 1u) {
+            let curve = curves[bands[start + i]];
+            var from_via = curve.from_via - vec4<f32>(in.em, in.em);
+            var to = curve.to.xy - in.em;
+            if up {
+                from_via = from_via.yxwz;
+                to = to.yx;
+            }
+            if max(max(from_via.x, from_via.z), to.x) * texels < -HALF {
+                break;
+            }
+            let cy_min = min(min(from_via.y, from_via.w), to.y);
+            let cy_max = max(max(from_via.y, from_via.w), to.y);
+            if cy_max < offs.x || cy_min > offs.w {
+                continue;
+            }
+            let y1 = vec4<f32>(from_via.y) - offs;
+            let y2 = vec4<f32>(from_via.w) - offs;
+            let y3 = vec4<f32>(to.y) - offs;
+            let code = root_code4(y1, y2, y3);
+            if any(code != vec4<u32>(0u)) {
+                let a = from_via.xy - from_via.zw * 2.0 + to;
+                let b = from_via.xy - from_via.zw;
+                var t1: vec4<f32>;
+                var t2: vec4<f32>;
+                if abs(a.y) < STRAIGHT_EM {
+                    let inv = select(0.5 / b.y, 0.0, abs(b.y) < LEVEL_EM);
+                    t1 = y1 * inv;
+                    t2 = t1;
+                } else {
+                    let d = sqrt(max(vec4<f32>(b.y * b.y) - a.y * y1, vec4<f32>(0.0)));
+                    let inv_ay = 1.0 / a.y;
+                    t1 = (vec4<f32>(b.y) - d) * inv_ay;
+                    t2 = (vec4<f32>(b.y) + d) * inv_ay;
+                }
+                let c1 = (code & vec4<u32>(1u)) != vec4<u32>(0u);
+                if any(c1) {
+                    let r1 = ((a.x * t1 - b.x * 2.0) * t1 + from_via.x) * texels;
+                    let cov1 = sense * clamp(r1 + HALF, vec4<f32>(0.0), vec4<f32>(1.0));
+                    let w1 = clamp(1.0 - abs(r1) / HALF, vec4<f32>(0.0), vec4<f32>(1.0));
+                    covers += select(vec4<f32>(0.0), cov1, c1);
+                    weights = max(weights, select(vec4<f32>(0.0), w1, c1));
+                }
+                let c2 = code > vec4<u32>(1u);
+                if any(c2) {
+                    let r2 = ((a.x * t2 - b.x * 2.0) * t2 + from_via.x) * texels;
+                    let cov2 = sense * clamp(r2 + HALF, vec4<f32>(0.0), vec4<f32>(1.0));
+                    let w2 = clamp(1.0 - abs(r2) / HALF, vec4<f32>(0.0), vec4<f32>(1.0));
+                    covers -= select(vec4<f32>(0.0), cov2, c2);
+                    weights = max(weights, select(vec4<f32>(0.0), w2, c2));
+                }
+            }
+        }
+        let clamped = clamp(abs(covers), vec4<f32>(0.0), vec4<f32>(1.0));
+        return Gathered(dot(clamped, vec4<f32>(0.25)), dot(weights, vec4<f32>(1.0)));
+    }
+
+    var sum_c = 0.0;
+    var sum_w = 0.0;
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        let off = offs[k];
+        let at = select(
+            in.em + vec2<f32>(0.0, off),
+            in.em + vec2<f32>(off, 0.0),
+            up,
+        );
+        let g = gather_ray(in, at, span, up);
+        sum_c += clamp(abs(g.cover), 0.0, 1.0);
+        sum_w += g.weight;
+    }
+    return Gathered(sum_c * 0.25, sum_w);
+}
+
+// The share of a texel inside the glyph's outline.
 fn coverage(in: Fragment) -> f32 {
     let span = in.rect.zw - in.rect.xy;
-    let unit = clamp((in.em - in.rect.xy) / span, vec2<f32>(0.0), vec2<f32>(1.0));
-    let band = min(vec2<u32>(unit * f32(BANDS)), vec2<u32>(BANDS - 1u));
-    let across = gather(in, in.bands + band.y, false);
-    let up = gather(in, in.bands + BANDS + band.x, true);
+    let smallest = min(in.texels.x, in.texels.y);
+    if smallest >= MULTI_RAY_TEXELS {
+        let across = gather_ray(in, in.em, span, false);
+        let up = gather_ray(in, in.em, span, true);
+        let weights = across.weight + up.weight;
+        let weighed = select(
+            0.0,
+            abs(across.cover * across.weight + up.cover * up.weight) / weights,
+            weights > 0.0,
+        );
+        return clamp(max(weighed, min(abs(across.cover), abs(up.cover))), 0.0, 1.0);
+    }
+    let across = gather_quad(in, span, false);
+    let up = gather_quad(in, span, true);
     let weights = across.weight + up.weight;
-    let weighed = select(0.0, abs(across.cover * across.weight + up.cover * up.weight) / weights, weights > 0.0);
-    return clamp(max(weighed, min(abs(across.cover), abs(up.cover))), 0.0, 1.0);
+    let weighed = select(
+        0.5 * (across.cover + up.cover),
+        (across.cover * across.weight + up.cover * up.weight) / weights,
+        weights > 0.0,
+    );
+    return clamp(weighed, 0.0, 1.0);
+}
+
+// Adjusts geometric coverage by the text colour's perceptual luminance so linear
+// alpha blending preserves matching stem weight for light-on-dark and dark-on-light
+// text (Skia / DirectWrite gamma and contrast treatment).
+fn text_weight(cov: f32, light: vec4<f32>) -> f32 {
+    let c = clamp(cov, 0.0, 1.0);
+    let straight = light.rgb / max(light.a, 1e-6);
+    let lin_luma = clamp(
+        dot(straight, vec3<f32>(TEXT_LUMA_R, TEXT_LUMA_G, TEXT_LUMA_B)),
+        0.0,
+        1.0,
+    );
+    let luma = pow(lin_luma, 1.0 / TEXT_GAMMA);
+    let polarity = smoothstep(0.0, 1.0, luma);
+    let dark_ink = 1.0 - pow(1.0 - c, TEXT_GAMMA);
+    let light_ink = pow(c, TEXT_GAMMA);
+    return mix(dark_ink, light_ink, polarity);
 }
 
 @fragment
 fn paint(in: Fragment) -> @location(0) vec4<f32> {
-    return in.light * coverage(in);
+    return in.light * text_weight(coverage(in), in.light);
 }
 
 @fragment
 fn glow(in: Fragment) -> @location(0) vec4<f32> {
-    return glowing(in.light * coverage(in), in.glow);
+    return glowing(in.light * text_weight(coverage(in), in.light), in.glow);
 }

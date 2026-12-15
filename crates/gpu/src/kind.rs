@@ -5,7 +5,7 @@
 //! each glyph with an outline. [`Kind::spec`] is the one table of how each kind is
 //! handed to the device.
 
-use crate::color::Light;
+use crate::color::{text_weight, Light};
 use crate::outline::{BANDS, HEADER_MASK, HEADER_SHIFT};
 use crate::shader::{Figure, Named};
 use bytemuck::{Pod, Zeroable};
@@ -71,6 +71,10 @@ impl Kind {
                     ("BANDS", Figure::Count(BANDS)),
                     ("HEADER_SHIFT", Figure::Count(HEADER_SHIFT)),
                     ("HEADER_MASK", Figure::Count(HEADER_MASK)),
+                    ("TEXT_LUMA_R", Figure::Real(text_weight::LUMA_R)),
+                    ("TEXT_LUMA_G", Figure::Real(text_weight::LUMA_G)),
+                    ("TEXT_LUMA_B", Figure::Real(text_weight::LUMA_B)),
+                    ("TEXT_GAMMA", Figure::Real(text_weight::GAMMA)),
                 ],
                 stride: size_of::<GlyphInstance>() as u64,
                 attributes: &GLYPH_ATTRIBUTES,

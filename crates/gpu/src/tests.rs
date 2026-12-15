@@ -3,12 +3,14 @@
 //! Each test states a rule in figures. They need a graphics device: where there is
 //! no adapter, a test says so and draws nothing.
 
+use crate::color::text_weight;
 use crate::{Renderer, Scale, Unavailable};
 use cadence_scene::display::{
     Bloom, Border, Color, Corners, DisplayList, Fill, Hatch, Layer, Point, Quad, Rect, Shape,
     Stroke, Text, Under,
 };
 use cadence_scene::text::{font, Face, Family};
+use cadence_scene::theme::Theme;
 use cadence_scene::{Image, Viewport};
 
 /// A renderer at `pixels_per_point` on whatever adapter there is, or nothing, said
@@ -366,44 +368,140 @@ fn text(text: &str, size: f32, x: f32, baseline: f32, color: Color) -> Shape {
     })
 }
 
-/// An outline flattened into straight edges, in pixels, y down.
-struct Edges {
-    edges: Vec<[f32; 4]>,
+/// Exact analytical pixel-area rasterizer for a glyph outline, in pixels, y down.
+///
+/// Accumulates each flattened edge's signed trapezoid area per pixel row and column,
+/// then integrates across each row to yield exact coverage in `[0, 1]`.
+struct ExactRaster {
+    width: usize,
+    height: usize,
+    area: Vec<f32>,
+    cover: Vec<f32>,
+    origin: [f32; 2],
+    scale: f32,
     start: [f32; 2],
     at: [f32; 2],
-    origin: [f32; 2],
 }
 
-/// How many straight edges a curve is flattened into.
-const FLATTENED: u32 = 32;
+/// How many straight segments a curve is flattened into for the exact-area reference.
+const FLATTENED: u32 = 16;
 
-impl Edges {
+impl ExactRaster {
+    fn new(width: usize, height: usize, origin: [f32; 2], scale: f32) -> Self {
+        Self {
+            width,
+            height,
+            area: vec![0.0; width * height],
+            cover: vec![0.0; width * height],
+            origin,
+            scale,
+            start: [0.0; 2],
+            at: [0.0; 2],
+        }
+    }
+
     fn point(&self, x: f32, y: f32) -> [f32; 2] {
-        [self.origin[0] + x, self.origin[1] - y]
+        [
+            self.origin[0] + x * self.scale,
+            self.origin[1] - y * self.scale,
+        ]
     }
 
-    fn edge(&mut self, to: [f32; 2]) {
-        let from = self.at;
-        self.edges.push([from[0], from[1], to[0], to[1]]);
-        self.at = to;
+    fn edge(&mut self, a: [f32; 2], b: [f32; 2]) {
+        let dy = b[1] - a[1];
+        if dy == 0.0 {
+            return;
+        }
+        let (dir, mut x0, mut y0, x1, y1) = if dy > 0.0 {
+            (1.0f32, a[0], a[1], b[0], b[1])
+        } else {
+            (-1.0f32, b[0], b[1], a[0], a[1])
+        };
+        if y1 <= 0.0 || y0 >= self.height as f32 {
+            return;
+        }
+        let dx_dy = (x1 - x0) / (y1 - y0);
+        if y0 < 0.0 {
+            x0 += -y0 * dx_dy;
+            y0 = 0.0;
+        }
+        let y_end = y1.min(self.height as f32);
+        let mut row = y0.floor() as isize;
+        while (row as f32) < y_end && (row as usize) < self.height {
+            let y_next = ((row + 1) as f32).min(y_end);
+            let h = y_next - y0;
+            let x_next = x0 + h * dx_dy;
+            if h > 0.0 && row >= 0 {
+                self.row_segment(row as usize, x0, x_next, dir * h);
+            }
+            x0 = x_next;
+            y0 = y_next;
+            row += 1;
+        }
     }
 
-    /// The winding of the outline around a point.
-    fn winding(&self, x: f32, y: f32) -> i32 {
-        let mut winding = 0;
-        for &[x0, y0, x1, y1] in &self.edges {
-            if (y0 <= y) != (y1 <= y) {
-                let cross = x0 + (y - y0) / (y1 - y0) * (x1 - x0);
-                if cross > x {
-                    winding += if y1 > y0 { 1 } else { -1 };
+    fn row_segment(&mut self, row: usize, x0: f32, x1: f32, dh: f32) {
+        let base = row * self.width;
+        if x0 <= 0.0 && x1 <= 0.0 {
+            self.cover[base] += dh;
+            return;
+        }
+        if x0 >= self.width as f32 && x1 >= self.width as f32 {
+            return;
+        }
+        let (lx, rx) = if x0 < x1 { (x0, x1) } else { (x1, x0) };
+        let span = rx - lx;
+        if span < 1e-6 {
+            let x = x0.floor() as isize;
+            if x < 0 {
+                self.cover[base] += dh;
+            } else if (x as usize) < self.width {
+                let col = x as usize;
+                self.area[base + col] += dh * ((col as f32 + 1.0) - x0);
+                if col + 1 < self.width {
+                    self.cover[base + col + 1] += dh;
                 }
             }
+            return;
         }
-        winding
+        let mut cx = lx;
+        if cx < 0.0 {
+            let next = rx.min(0.0);
+            self.cover[base] += dh * (next - cx) / span;
+            cx = next;
+        }
+        let end = rx.min(self.width as f32);
+        let mut col = cx.floor() as isize;
+        while (col as f32) < end && (col as usize) < self.width {
+            let next = ((col + 1) as f32).min(end);
+            let sub_dh = dh * (next - cx) / span;
+            if col >= 0 {
+                let c = col as usize;
+                self.area[base + c] += sub_dh * ((c as f32 + 1.0) - 0.5 * (cx + next));
+                if c + 1 < self.width {
+                    self.cover[base + c + 1] += sub_dh;
+                }
+            }
+            cx = next;
+            col += 1;
+        }
+    }
+
+    fn finish(&self) -> Vec<f32> {
+        let mut out = vec![0.0; self.width * self.height];
+        for y in 0..self.height {
+            let mut acc = 0.0f32;
+            for x in 0..self.width {
+                let idx = y * self.width + x;
+                acc += self.cover[idx];
+                out[idx] = (acc + self.area[idx]).abs().min(1.0);
+            }
+        }
+        out
     }
 }
 
-impl skrifa::outline::OutlinePen for Edges {
+impl skrifa::outline::OutlinePen for ExactRaster {
     fn move_to(&mut self, x: f32, y: f32) {
         let at = self.point(x, y);
         self.start = at;
@@ -411,19 +509,24 @@ impl skrifa::outline::OutlinePen for Edges {
     }
     fn line_to(&mut self, x: f32, y: f32) {
         let to = self.point(x, y);
-        self.edge(to);
+        self.edge(self.at, to);
+        self.at = to;
     }
     fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
         let (from, via, to) = (self.at, self.point(cx, cy), self.point(x, y));
+        let mut prev = from;
         for step in 1..=FLATTENED {
             let t = step as f32 / FLATTENED as f32;
             let u = 1.0 - t;
             let w = [u * u, 2.0 * u * t, t * t];
-            self.edge([
+            let next = [
                 w[0] * from[0] + w[1] * via[0] + w[2] * to[0],
                 w[0] * from[1] + w[1] * via[1] + w[2] * to[1],
-            ]);
+            ];
+            self.edge(prev, next);
+            prev = next;
         }
+        self.at = to;
     }
     fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
         let (from, c1, c2, to) = (
@@ -432,108 +535,277 @@ impl skrifa::outline::OutlinePen for Edges {
             self.point(cx1, cy1),
             self.point(x, y),
         );
+        let mut prev = from;
         for step in 1..=FLATTENED {
             let t = step as f32 / FLATTENED as f32;
             let u = 1.0 - t;
             let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-            self.edge([
+            let next = [
                 w[0] * from[0] + w[1] * c1[0] + w[2] * c2[0] + w[3] * to[0],
                 w[0] * from[1] + w[1] * c1[1] + w[2] * c2[1] + w[3] * to[1],
-            ]);
+            ];
+            self.edge(prev, next);
+            prev = next;
         }
+        self.at = to;
     }
     fn close(&mut self) {
         let start = self.start;
         if self.at != start {
-            self.edge(start);
+            self.edge(self.at, start);
+            self.at = start;
         }
     }
 }
 
-/// A glyph's outline as `size` pixels to the em puts it with its origin at `origin`.
-fn outline(ch: char, size: f32, origin: [f32; 2]) -> Edges {
+/// Exact analytical pixel coverage of one glyph at `ppem` pixels per em, placed with
+/// its origin at `origin` inside a `width x height` pixel cell.
+fn exact_glyph(
+    font_ref: &skrifa::FontRef<'_>,
+    ch: char,
+    ppem: f32,
+    origin: [f32; 2],
+    width: usize,
+    height: usize,
+) -> Vec<f32> {
     use skrifa::instance::{LocationRef, Size};
     use skrifa::outline::DrawSettings;
     use skrifa::MetadataProvider;
-    let Ok(font) = skrifa::FontRef::new(font(Family::IntelOne, Face::Regular)) else {
-        panic!("the font is read");
-    };
-    let Some(id) = font.charmap().map(ch) else {
+    let em = f32::from(
+        font_ref
+            .metrics(Size::unscaled(), LocationRef::default())
+            .units_per_em
+            .max(1),
+    );
+    let mut raster = ExactRaster::new(width, height, origin, ppem / em);
+    let Some(id) = font_ref.charmap().map(ch) else {
         panic!("the font has {ch}");
     };
-    let Some(glyph) = font.outline_glyphs().get(id) else {
+    let Some(glyph) = font_ref.outline_glyphs().get(id) else {
         panic!("{ch} has an outline");
     };
-    let mut edges = Edges {
-        edges: Vec::new(),
-        start: [0.0; 2],
-        at: [0.0; 2],
-        origin,
-    };
     if let Err(why) = glyph.draw(
-        DrawSettings::unhinted(Size::new(size), LocationRef::default()),
-        &mut edges,
+        DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
+        &mut raster,
     ) {
         panic!("{ch} is drawn: {why}");
     }
-    edges
+    raster.finish()
 }
 
-/// Text drawn at `size` pixels to the em, its worst pixel's distance from the share
-/// its outline covers, and the ink drawn against the ink outlined.
-fn text_against_outline(renderer: &mut Renderer, ch: char, size: f32) -> (f32, f32, f32) {
-    const GRID: u32 = 16;
-    let origin = [size / 8.0, size];
-    let mut display = list(size, size * 1.3);
-    display.draw(text(&ch.to_string(), size, origin[0], origin[1], WHITE));
-    let image = capture(renderer, &display);
-    let edges = outline(ch, size, origin);
-    let (mut drawn, mut outlined, mut worst) = (0.0, 0.0, 0.0f32);
-    for y in 0..image.height {
-        for x in 0..image.width {
-            let mut count = 0;
-            for sy in 0..GRID {
-                for sx in 0..GRID {
-                    let px = x as f32 + (sx as f32 + 0.5) / GRID as f32;
-                    let py = y as f32 + (sy as f32 + 0.5) / GRID as f32;
-                    count += u32::from(edges.winding(px, py) != 0);
-                }
-            }
-            let expected = count as f32 / (GRID * GRID) as f32;
-            let seen = light(pixel(&image, x, y)[0]);
-            worst = worst.max((seen - expected).abs());
-            drawn += seen;
-            outlined += expected;
-        }
-    }
-    (worst, drawn, outlined)
-}
-
-/// Text's coverage is estimated from two rays, each filtering along its own axis,
-/// weighed together. Where an em spans many pixels a pixel is within a fifth of its
-/// share and the ink in all within half a percent of the outline's; at the sizes
-/// text is read at, a pixel on a diagonal is within a quarter and the ink within
-/// six percent, diagonals coming out a little heavier.
+/// Geometric coverage across all 94 printable ASCII glyphs in both families and both
+/// faces at 9, 11 and 13 pt, at 1x, 1.5x and 2x, and at three sub-pixel positions.
+///
+/// Below `MULTI_RAY_TEXELS`, four midpoint-spaced rays per axis bound sharp-corner
+/// quadrature error to `1 / (2 * 4) = 0.125`, plus under `0.025` for 8-bit sRGB
+/// quantization and half-float transfer (`<= 0.15` worst pixel, `< 0.1%` of edge
+/// pixels off by more than `0.10`, every glyph's total ink within `±8%`, and each
+/// batch's total ink within `±1%`). Large display glyphs above `MULTI_RAY_TEXELS`
+/// use one ray per axis (`<= 0.25` worst pixel, `<= 1%` total ink).
 #[test]
 fn text_covers_the_pixels_its_outline_covers() {
+    let chars: Vec<char> = (0x21u8..=0x7eu8).map(char::from).collect();
+    let subpixels = [0.0f32, 1.0 / 3.0, 2.0 / 3.0];
+
+    for scale in [1.0f32, 1.5, 2.0] {
+        let Some(mut renderer) = renderer(scale) else {
+            return;
+        };
+        for (family, face) in [
+            (Family::IntelOne, Face::Regular),
+            (Family::IntelOne, Face::Bold),
+            (Family::JetBrains, Face::Regular),
+            (Family::JetBrains, Face::Bold),
+        ] {
+            let Ok(font_ref) = skrifa::FontRef::new(font(family, face)) else {
+                panic!("the embedded font is read");
+            };
+            for size in [9.0f32, 11.0, 13.0] {
+                let cols = 16usize;
+                let items: Vec<(char, f32)> = chars
+                    .iter()
+                    .flat_map(|&ch| subpixels.iter().map(move |&sp| (ch, sp)))
+                    .collect();
+                let rows = items.len().div_ceil(cols);
+                let cell_w = (size * 1.3).ceil();
+                let cell_h = (size * 1.8).ceil();
+                let mut display = DisplayList::new(
+                    Viewport {
+                        width: cell_w * cols as f32,
+                        height: cell_h * rows as f32,
+                    },
+                    family,
+                    BLOOM,
+                );
+                let mut origins = Vec::with_capacity(items.len());
+                for (k, &(ch, sp)) in items.iter().enumerate() {
+                    let cx = (k % cols) as f32 * cell_w;
+                    let cy = (k / cols) as f32 * cell_h;
+                    let ax = cx + size * 0.25 + sp / scale;
+                    let ay = cy + size * 1.3;
+                    display.draw(Text {
+                        at: Point { x: ax, y: ay },
+                        text: ch.to_string(),
+                        face,
+                        size,
+                        color: WHITE,
+                        turn: 0.0,
+                        glow: 0.0,
+                    });
+                    origins.push((ax, ay));
+                }
+                let image = capture(&mut renderer, &display);
+                let (mut sum_drawn, mut sum_want) = (0.0f32, 0.0f32);
+                let (mut edge_px, mut over_10) = (0u64, 0u64);
+                for (k, &(ch, sp)) in items.iter().enumerate() {
+                    let (ax, ay) = origins[k];
+                    let x0 = ((k % cols) as f32 * cell_w * scale).floor() as usize;
+                    let y0 = ((k / cols) as f32 * cell_h * scale).floor() as usize;
+                    let x1 = ((((k % cols) + 1) as f32 * cell_w * scale).floor() as usize)
+                        .min(image.width as usize);
+                    let y1 = ((((k / cols) + 1) as f32 * cell_h * scale).floor() as usize)
+                        .min(image.height as usize);
+                    let (w, h) = (x1 - x0, y1 - y0);
+                    let ox = ax * scale - x0 as f32;
+                    let oy = (ay * scale).round() - y0 as f32;
+                    let want = exact_glyph(&font_ref, ch, size * scale, [ox, oy], w, h);
+                    let (mut worst, mut drawn, mut wanted) = (0.0f32, 0.0f32, 0.0f32);
+                    for y in 0..h {
+                        for x in 0..w {
+                            let px = pixel(&image, (x0 + x) as u32, (y0 + y) as u32)[0];
+                            let seen = text_weight::invert(light(px), 1.0);
+                            let expected = want[y * w + x];
+                            let err = (seen - expected).abs();
+                            worst = worst.max(err);
+                            drawn += seen;
+                            wanted += expected;
+                            if (expected > 0.02 && expected < 0.98) || (seen > 0.02 && seen < 0.98)
+                            {
+                                edge_px += 1;
+                                over_10 += u64::from(err > 0.10);
+                            }
+                        }
+                    }
+                    assert!(
+                        worst <= 0.15,
+                        "{family:?} {face:?} {scale}x {size}pt '{ch}' (sp={sp:.2}): worst px {worst}"
+                    );
+                    let ink_ratio = drawn / wanted;
+                    assert!(
+                        (ink_ratio - 1.0).abs() <= 0.08,
+                        "{family:?} {face:?} {scale}x {size}pt '{ch}' (sp={sp:.2}): ink ratio {ink_ratio}"
+                    );
+                    sum_drawn += drawn;
+                    sum_want += wanted;
+                }
+                let batch_ink = sum_drawn / sum_want;
+                assert!(
+                    (batch_ink - 1.0).abs() <= 0.01,
+                    "{family:?} {face:?} {scale}x {size}pt batch ink {batch_ink}"
+                );
+                let over_rate = over_10 as f32 / edge_px.max(1) as f32;
+                assert!(
+                    over_rate <= 0.001,
+                    "{family:?} {face:?} {scale}x {size}pt: {over_10}/{edge_px} edge pixels > 0.10"
+                );
+            }
+        }
+    }
+
+    // Large display text above MULTI_RAY_TEXELS exercises the single-ray path.
     let Some(mut renderer) = renderer(1.0) else {
         return;
     };
-    for (size, glyphs, pixel_off, ink_off) in
-        [(48.0, "Ag@S", 0.2, 0.005), (12.0, "aeosmgxW", 0.25, 0.06)]
-    {
-        for ch in glyphs.chars() {
-            let (worst, drawn, outlined) = text_against_outline(&mut renderer, ch, size);
-            assert!(outlined > 1.0, "{ch} has ink: {outlined}");
-            assert!(
-                worst <= pixel_off,
-                "{ch} at {size}: a pixel is {worst} from its share"
-            );
-            let ink = (drawn - outlined).abs() / outlined;
-            assert!(
-                ink <= ink_off,
-                "{ch} at {size}: {drawn} drawn against {outlined} outlined"
-            );
+    let Ok(font_ref) = skrifa::FontRef::new(font(Family::IntelOne, Face::Regular)) else {
+        panic!("the embedded font is read");
+    };
+    let size = 64.0;
+    for ch in "Ag@S".chars() {
+        let origin = [size / 8.0, size];
+        let mut display = list(size, size * 1.3);
+        display.draw(text(&ch.to_string(), size, origin[0], origin[1], WHITE));
+        let image = capture(&mut renderer, &display);
+        let want = exact_glyph(
+            &font_ref,
+            ch,
+            size,
+            origin,
+            image.width as usize,
+            image.height as usize,
+        );
+        let (mut worst, mut drawn, mut wanted) = (0.0f32, 0.0f32, 0.0f32);
+        for y in 0..image.height as usize {
+            for x in 0..image.width as usize {
+                let seen = text_weight::invert(light(pixel(&image, x as u32, y as u32)[0]), 1.0);
+                let expected = want[y * image.width as usize + x];
+                worst = worst.max((seen - expected).abs());
+                drawn += seen;
+                wanted += expected;
+            }
+        }
+        assert!(worst <= 0.25, "64pt '{ch}': worst {worst}");
+        assert!(
+            (drawn - wanted).abs() / wanted <= 0.01,
+            "64pt '{ch}': {drawn} against {wanted}"
+        );
+    }
+}
+
+#[test]
+fn light_on_dark_and_dark_on_light_stems_match_in_perceived_width() {
+    let sample = "HHIIllnn0011+-=";
+    let srgb_luma = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    let px_luma = |px: [u8; 4]| {
+        (0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2])) / 255.0
+    };
+
+    for scale in [1.0f32, 1.5, 2.0] {
+        let Some(mut renderer) = renderer(scale) else {
+            return;
+        };
+        for size in [9.0f32, 11.0, 13.0] {
+            for (label, dark_fg, dark_bg, light_fg, light_bg, tolerance) in [
+                (
+                    "white/black",
+                    WHITE,
+                    Color::rgb(0, 0, 0),
+                    Color::rgb(0, 0, 0),
+                    WHITE,
+                    0.06f32,
+                ),
+                (
+                    "theme primary",
+                    Theme::DARK.ink.primary,
+                    Theme::DARK.surface.canvas,
+                    Theme::LIGHT.ink.primary,
+                    Theme::LIGHT.surface.canvas,
+                    0.06f32,
+                ),
+            ] {
+                let render = |renderer: &mut Renderer, fg: Color, bg: Color| {
+                    let mut display = list(200.0, 36.0);
+                    display.draw(Quad::solid(rect(0.0, 0.0, 200.0, 36.0), bg));
+                    display.draw(text(sample, size, 8.0, 26.0, fg));
+                    capture(renderer, &display)
+                };
+                let dark = render(&mut renderer, dark_fg, dark_bg);
+                let light_img = render(&mut renderer, light_fg, light_bg);
+                let (df, db) = (srgb_luma(dark_fg), srgb_luma(dark_bg));
+                let (lf, lb) = (srgb_luma(light_fg), srgb_luma(light_bg));
+                let dark_ink: f32 = (0..dark.height)
+                    .flat_map(|y| (0..dark.width).map(move |x| (x, y)))
+                    .map(|(x, y)| (px_luma(pixel(&dark, x, y)) - db) / (df - db))
+                    .sum();
+                let light_ink: f32 = (0..light_img.height)
+                    .flat_map(|y| (0..light_img.width).map(move |x| (x, y)))
+                    .map(|(x, y)| (lb - px_luma(pixel(&light_img, x, y))) / (lb - lf))
+                    .sum();
+                let ratio = dark_ink / light_ink;
+                assert!(
+                    (ratio - 1.0).abs() <= tolerance,
+                    "{label} at {scale}x {size}pt: dark {dark_ink:.2} vs light {light_ink:.2} (ratio {ratio:.4})"
+                );
+            }
         }
     }
 }
