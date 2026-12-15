@@ -719,37 +719,102 @@ mod tests {
     }
 
     #[test]
-    fn a_pan_or_a_width_is_the_same_law_at_either_width() {
-        let near = |narrow: [f32; 2], wide: [f64; 2]| {
-            narrow
-                .iter()
-                .zip(wide)
-                .all(|(&n, w)| (f64::from(n) - w).abs() <= 4.0 * f64::from(f32::EPSILON))
-        };
+    fn a_pan_keeps_its_power_and_its_ends_at_either_width() {
+        use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
         for i in -40..=40 {
             let pan = f64::from(i) / 40.0;
-            let narrow = pan as f32;
-            assert!(near(
-                pan_mono_equal_power(narrow),
-                pan_mono_equal_power(f64::from(narrow))
-            ));
-            assert!(near(
-                pan_stereo_balance(narrow),
-                pan_stereo_balance(f64::from(narrow))
-            ));
-            let width = narrow + 1.0;
-            let frame = [0.6_f32, -0.25];
-            assert!(near(
-                stereo_ms_width_uncorrelated(frame, width),
-                stereo_ms_width_uncorrelated(frame.map(f64::from), f64::from(width))
-            ));
+            // A quarter turn from all left to all right, its two sides the cosine and
+            // the sine of how far round it is.
+            let turned = (pan + 1.0) * FRAC_PI_4;
+            let [l, r] = pan_mono_equal_power(pan);
+            assert!((l - turned.cos()).abs() < 1e-12 && (r - turned.sin()).abs() < 1e-12);
+            assert!((l * l + r * r - 1.0).abs() < 1e-12, "{pan}");
+            let [l, r] = pan_mono_equal_power(pan as f32);
+            assert!((f64::from(l) - turned.cos()).abs() < 1e-6, "{pan}");
+            assert!((f64::from(r) - turned.sin()).abs() < 1e-6, "{pan}");
+            assert!((l * l + r * r - 1.0).abs() < 1e-6, "{pan}");
         }
-        // The ends and the centre are exact at both.
-        assert_eq!(pan_stereo_balance(0.0_f32), [1.0, 1.0]);
+        assert_eq!(pan_mono_equal_power(-1.0_f64), [1.0, 0.0]);
+        assert_eq!(pan_mono_equal_power(1.0_f64), [0.0, 1.0]);
         assert_eq!(pan_mono_equal_power(-1.0_f32), [1.0, 0.0]);
-        assert_eq!(
-            stereo_ms_width_uncorrelated([0.6_f32, -0.2], 1.0),
-            [0.6, -0.2]
+        assert_eq!(pan_mono_equal_power(1.0_f32), [0.0, 1.0]);
+        let [l, r] = pan_mono_equal_power(0.0_f32);
+        assert!((f64::from(l) - FRAC_1_SQRT_2).abs() < 1e-7);
+        assert_eq!(l, r);
+    }
+
+    #[test]
+    fn a_balance_is_unity_at_its_centre_and_on_the_side_it_leans_to_at_either_width() {
+        use std::f64::consts::FRAC_PI_4;
+        assert_eq!(pan_stereo_balance(0.0_f64), [1.0, 1.0]);
+        assert_eq!(pan_stereo_balance(0.0_f32), [1.0, 1.0]);
+        for i in 1..40 {
+            let pan = f64::from(i) / 40.0;
+            // The side it leans from is turned down along a tangent, to nothing at the end.
+            let down = ((1.0 - pan) * FRAC_PI_4).tan();
+            let [l, r] = pan_stereo_balance(pan);
+            assert!(r == 1.0 && (l - down).abs() < 1e-12, "{pan}");
+            let [l, r] = pan_stereo_balance(-pan);
+            assert!(l == 1.0 && (r - down).abs() < 1e-12, "{pan}");
+            let [l, r] = pan_stereo_balance(pan as f32);
+            assert!(r == 1.0 && (f64::from(l) - down).abs() < 1e-6, "{pan}");
+            let [l, r] = pan_stereo_balance(-pan as f32);
+            assert!(l == 1.0 && (f64::from(r) - down).abs() < 1e-6, "{pan}");
+        }
+        assert_eq!(pan_stereo_balance(1.0_f32), [0.0, 1.0]);
+        assert_eq!(pan_stereo_balance(-1.0_f32), [1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_width_keeps_the_mid_and_scales_the_side_at_either_width() {
+        // Mid and side are the half sum and the half difference; a width scales the side
+        // by itself and both by what keeps an uncorrelated pair's power.
+        let expected = |frame: [f64; 2], width: f64| {
+            let (mid, side) = (0.5 * (frame[0] + frame[1]), 0.5 * (frame[0] - frame[1]));
+            let keep = (2.0 / (1.0 + width * width)).sqrt();
+            [(mid + side * width) * keep, (mid - side * width) * keep]
+        };
+        for frame in [[0.6, -0.2], [1.0, 0.0], [-0.3, 0.9]] {
+            for width in [0.0, 0.25, 0.5, 0.999, 1.0005, 1.25, 1.5, 2.0] {
+                let law = expected(frame, width);
+                let wide = stereo_ms_width_uncorrelated(frame, width);
+                for (heard, law) in wide.into_iter().zip(law) {
+                    assert!((heard - law).abs() < 1e-12, "{frame:?} at {width}");
+                }
+                let narrow = stereo_ms_width_uncorrelated(frame.map(|x| x as f32), width as f32);
+                for (heard, law) in narrow.into_iter().zip(law) {
+                    assert!(
+                        (f64::from(heard) - law).abs() < 1e-6,
+                        "{frame:?} at {width}"
+                    );
+                }
+            }
+            // Past the widest, two, is two; at one it is the frame itself.
+            assert_eq!(
+                stereo_ms_width_uncorrelated(frame, 3.0),
+                stereo_ms_width_uncorrelated(frame, 2.0)
+            );
+            assert_eq!(stereo_ms_width_uncorrelated(frame, 1.0), frame);
+            let narrow = frame.map(|x| x as f32);
+            assert_eq!(stereo_ms_width_uncorrelated(narrow, 1.0), narrow);
+        }
+    }
+
+    #[test]
+    fn a_recovery_under_a_frame_recovers_in_one_frame() {
+        for recovery in [0.5, 0.0, -3.0, f64::NAN, f64::NEG_INFINITY] {
+            for elapsed in [0.0, 0.25, 0.5, 1.0] {
+                assert_eq!(
+                    duck_recovery_gain(1.0, elapsed, recovery),
+                    duck_recovery_gain(1.0, elapsed, 1.0),
+                    "{recovery} at {elapsed}"
+                );
+            }
+        }
+        // Over a frame, a recovery is itself.
+        assert_ne!(
+            duck_recovery_gain(1.0, 0.5, 2.0),
+            duck_recovery_gain(1.0, 0.5, 1.0)
         );
     }
 

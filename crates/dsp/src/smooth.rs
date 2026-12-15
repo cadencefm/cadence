@@ -434,7 +434,8 @@ mod tests {
                 reverb.process([1.0, 1.0], false)[0]
             })
         };
-        let constant = (f64::from(GLIDE_MS) * 0.001 * RATE).round() as usize;
+        // The time constant of a glide, four milliseconds, in frames at 48 kHz.
+        let constant = 192;
         for (name, mut effect) in [("chorus", chorus), ("delay", delay), ("reverb", reverb)] {
             assert_eq!(effect(Some(0.2)), 0.8, "{name}");
             // The frame it is set on is the first of the glide, and this the last.
@@ -623,6 +624,23 @@ mod tests {
         // With no top, there is no end to go to, and what has none is the lowest.
         let mut open = LogSmoother::new(1_000.0, 20.0);
         assert_eq!(at(&mut open, 1e30), 1e30);
+        assert_eq!(at(&mut open, f64::MAX), f64::MAX);
         assert_eq!(at(&mut open, f64::INFINITY), 20.0);
+        assert_eq!(at(&mut open, f64::NAN), 20.0);
+        assert_eq!(at(&mut open, 3.0), 20.0);
+    }
+
+    #[test]
+    fn a_log_smoothers_lowest_under_nothing_with_no_end_or_no_number_is_the_least_above_nothing() {
+        for lowest in [0.0, -3.0, f64::NEG_INFINITY, f64::INFINITY, f64::NAN] {
+            let mut smoother = LogSmoother::new(1.0, lowest);
+            assert_eq!(smoother.current(), 1.0, "{lowest}");
+            smoother.snap(0.0);
+            assert_eq!(smoother.current(), f64::MIN_POSITIVE, "{lowest}");
+        }
+        let mut largest = LogSmoother::new(1.0, f64::MAX);
+        assert_eq!(largest.current(), f64::MAX);
+        largest.snap(f64::INFINITY);
+        assert_eq!(largest.current(), f64::MAX);
     }
 }

@@ -834,6 +834,68 @@ impl crate::effect::StereoEffect for Eq {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_eqs_coefficients_glide_in_the_one_glide_time() {
+        // After silence, a single frame of level: with nothing held from before, the
+        // first frame through each stage is the frame times where that stage's leading
+        // coefficient has got to, so what is heard is where the coefficients are.
+        let heard = |first: EqPatch, then: EqPatch| {
+            let mut eq = Eq::new(48_000.0);
+            eq.set_parameters(first);
+            for _ in 0..4_800 {
+                eq.process([0.0; 2], false);
+            }
+            eq.set_parameters(then);
+            // One time constant of four milliseconds at 48 kHz, the last frame heard.
+            for _ in 1..192 {
+                eq.process([0.0; 2], false);
+            }
+            f64::from(eq.process([1.0; 2], false)[0])
+        };
+        let flat = EqPatch::default();
+        let bright = EqPatch {
+            high_db: 12.0,
+            ..flat
+        };
+        let (start, end) = (heard(flat, flat), heard(bright, bright));
+        assert!((start - end).abs() > 0.5);
+        let left = (heard(flat, bright) - end) / (start - end);
+        assert!((left - (-1.0_f64).exp()).abs() < 1e-3, "{left}");
+    }
+
+    #[test]
+    fn a_q_under_its_bottom_with_no_end_or_no_number_is_its_bottom() {
+        for q in [
+            0.05,
+            0.01,
+            0.0,
+            -2.0,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NAN,
+        ] {
+            assert_eq!(
+                BiquadCoeffs::highpass(48_000.0, 1_000.0, q),
+                BiquadCoeffs::highpass(48_000.0, 1_000.0, 0.1),
+                "{q}"
+            );
+            assert_eq!(
+                BiquadCoeffs::peaking(48_000.0, 1_000.0, q, 6.0),
+                BiquadCoeffs::peaking(48_000.0, 1_000.0, 0.1, 6.0),
+                "{q}"
+            );
+        }
+        // Above it, a Q is itself.
+        assert_ne!(
+            BiquadCoeffs::highpass(48_000.0, 1_000.0, 0.2),
+            BiquadCoeffs::highpass(48_000.0, 1_000.0, 0.1)
+        );
+        assert_ne!(
+            BiquadCoeffs::peaking(48_000.0, 1_000.0, 0.2, 6.0),
+            BiquadCoeffs::peaking(48_000.0, 1_000.0, 0.1, 6.0)
+        );
+    }
+
     fn measure_eq_db(patch: EqPatch, freq: f64, sr: f64) -> f64 {
         let mut eq = Eq::new(sr);
         eq.set_parameters(patch);

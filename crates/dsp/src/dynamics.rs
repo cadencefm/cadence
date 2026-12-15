@@ -779,29 +779,199 @@ mod tests {
     use super::*;
     use std::f64::consts::TAU;
 
+    /// The gain reduction of a soft knee as Giannoulis, Massberg and Reiss give it
+    /// ("Digital Dynamic Range Compressor Design", JAES 2012), worked out here in its
+    /// own terms: the line through the threshold at slope `1 - 1/ratio`, met by a
+    /// parabola over the knee.
+    fn textbook_gr_db(input: f64, threshold: f64, ratio: f64, knee: f64) -> f64 {
+        let over = input - threshold;
+        let slope = 1.0 - 1.0 / ratio;
+        if 2.0 * over < -knee {
+            0.0
+        } else if 2.0 * over > knee {
+            slope * over
+        } else {
+            slope * (over + knee / 2.0).powi(2) / (2.0 * knee)
+        }
+    }
+
     #[test]
-    fn a_soft_knee_reduces_by_the_same_law_at_either_width() {
-        for ratio in [1.0_f32, 2.0, 8.0, 20.0, f32::INFINITY] {
-            for knee in [0.0_f32, LIMITER_KNEE_DB, COMPRESSOR_KNEE_DB] {
-                for i in -40..=40 {
-                    let input = -20.0 + i as f32 * 0.25;
-                    let narrow = soft_knee_gr_db(input, -20.0, ratio, knee);
-                    let wide =
-                        soft_knee_gr_db(f64::from(input), -20.0, f64::from(ratio), f64::from(knee));
+    fn a_soft_knee_reduces_as_the_textbook_knee_does_at_either_width() {
+        for ratio in [1.0, 1.5, 2.0, 4.0, 8.0, 20.0] {
+            for knee in [2.0, 6.0, 12.0] {
+                for i in -80..=80 {
+                    let input = -20.0 + f64::from(i) * 0.125;
+                    let law = textbook_gr_db(input, -20.0, ratio, knee);
+                    let wide = soft_knee_gr_db(input, -20.0, ratio, knee);
                     assert!(
-                        (f64::from(narrow) - wide).abs() <= 1e-5,
-                        "{ratio}:1, {knee} dB knee, {input} dB: {narrow} against {wide}"
+                        (wide - law).abs() <= 1e-12 * law.abs().max(1.0),
+                        "{ratio}:1, {knee} dB knee, {input} dB: {wide} against {law}"
+                    );
+                    let narrow = soft_knee_gr_db(input as f32, -20.0, ratio as f32, knee as f32);
+                    assert!(
+                        (f64::from(narrow) - law).abs() <= 1e-5 * law.abs().max(1.0),
+                        "{ratio}:1, {knee} dB knee, {input} dB: {narrow} against {law}"
                     );
                 }
             }
         }
-        // A ratio with no end limits, and one that is not a number compresses nothing.
+        // A hard knee is the line alone, at either width.
+        assert_eq!(soft_knee_gr_db(-10.0_f64, -20.0, 4.0, 0.0), 7.5);
+        assert_eq!(soft_knee_gr_db(-10.0_f32, -20.0, 4.0, 0.0), 7.5);
+        assert_eq!(soft_knee_gr_db(-30.0_f64, -20.0, 4.0, 0.0), 0.0);
+        // A ratio with no end limits: everything over the threshold comes off.
         assert_eq!(soft_knee_gr_db(-10.0_f32, -20.0, f32::INFINITY, 0.0), 10.0);
-        assert_eq!(soft_knee_gr_db(-10.0_f32, -20.0, f32::NAN, 0.0), 0.0);
-        assert_eq!(
-            soft_knee_gr_db(-10.0_f64, -20.0, f64::NEG_INFINITY, 0.0),
-            0.0
-        );
+        assert_eq!(soft_knee_gr_db(-10.0_f64, -20.0, f64::INFINITY, 0.0), 10.0);
+    }
+
+    #[test]
+    fn a_ratio_at_or_under_unity_with_no_end_below_or_no_number_compresses_nothing() {
+        for ratio in [1.0, 0.5, 0.0, -2.0, f64::NEG_INFINITY, f64::NAN] {
+            for knee in [0.0, 6.0] {
+                assert_eq!(
+                    soft_knee_gr_db(-10.0_f64, -20.0, ratio, knee),
+                    0.0,
+                    "{ratio}"
+                );
+                let narrow = soft_knee_gr_db(-10.0_f32, -20.0, ratio as f32, knee as f32);
+                assert_eq!(narrow, 0.0, "{ratio}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_knee_under_nothing_with_no_end_or_no_number_is_hard() {
+        for input in [-30.0, -21.0, -20.0, -19.0, -10.0] {
+            let hard = soft_knee_gr_db(input, -20.0_f64, 4.0, 0.0);
+            for knee in [-6.0, f64::NEG_INFINITY, f64::INFINITY, f64::NAN] {
+                assert_eq!(soft_knee_gr_db(input, -20.0, 4.0, knee), hard, "{knee}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_soft_knee_meets_the_line_at_its_upper_edge_and_nothing_at_its_lower() {
+        let (ratio, knee) = (4.0_f64, 6.0);
+        let slope = 1.0 - 1.0 / ratio;
+        for inside in [1e-9, 1e-6, 1e-3] {
+            let upper = soft_knee_gr_db(-20.0 + 3.0 - inside, -20.0, ratio, knee);
+            assert!(
+                (upper - slope * 3.0).abs() < 2.0 * inside,
+                "{inside}: {upper}"
+            );
+            let lower = soft_knee_gr_db(-20.0 - 3.0 + inside, -20.0, ratio, knee);
+            assert!(lower.abs() < inside, "{inside}: {lower}");
+        }
+    }
+
+    /// The frames in four milliseconds at 48 kHz: one time constant of a glide.
+    const GLIDE_FRAMES: usize = 192;
+
+    /// What is heard, as a share of a steady level, once a dynamics processor set to
+    /// `first` and settled is set to `then` and has run a glide's time constant.
+    fn heard_after_a_step<P: Copy>(
+        mut effect: impl FnMut(Option<P>, f32) -> f32,
+        first: P,
+        then: P,
+        level: f32,
+    ) -> f64 {
+        effect(Some(first), level);
+        for _ in 0..4_800 {
+            effect(None, level);
+        }
+        effect(Some(then), level);
+        let mut out = 0.0;
+        for _ in 1..GLIDE_FRAMES {
+            out = effect(None, level);
+        }
+        f64::from(out) / f64::from(level)
+    }
+
+    /// How much of the way from where `first` puts what is heard to where `then` does
+    /// is left after a glide's time constant, as `measure` reads what is heard.
+    fn left_of_the_way<P: Copy>(
+        build: impl Fn() -> Box<dyn FnMut(Option<P>, f32) -> f32>,
+        first: P,
+        then: P,
+        level: f32,
+        measure: impl Fn(f64) -> f64,
+    ) -> f64 {
+        let start = measure(heard_after_a_step(build(), first, first, level));
+        let end = measure(heard_after_a_step(build(), then, then, level));
+        let at = measure(heard_after_a_step(build(), first, then, level));
+        (at - end) / (start - end)
+    }
+
+    fn compressor() -> Box<dyn FnMut(Option<CompressorPatch>, f32) -> f32> {
+        let mut compressor = Compressor::new(48_000.0);
+        Box::new(move |patch, level| {
+            if let Some(patch) = patch {
+                compressor.set_parameters(patch);
+            }
+            compressor.process([level; 2], false)[0]
+        })
+    }
+
+    fn limiter() -> Box<dyn FnMut(Option<LimiterPatch>, f32) -> f32> {
+        let mut limiter = Limiter::new(48_000.0);
+        Box::new(move |patch, level| {
+            if let Some(patch) = patch {
+                limiter.set_parameters(patch);
+            }
+            limiter.process([level; 2], false)[0]
+        })
+    }
+
+    fn decibels(share: f64) -> f64 {
+        20.0 * share.log10()
+    }
+
+    #[test]
+    fn a_compressors_makeup_and_mix_glide_in_the_one_glide_time() {
+        // A level far under the threshold, so nothing is compressed: what is heard is
+        // the level, made up and mixed with itself.
+        let quiet = CompressorPatch {
+            threshold_db: 0.0,
+            makeup_db: 0.0,
+            mix: 1.0,
+            ..CompressorPatch::default()
+        };
+        let made_up = CompressorPatch {
+            makeup_db: 12.0,
+            ..quiet
+        };
+        let left = left_of_the_way(compressor, quiet, made_up, 0.01, |share| share);
+        assert!((left - (-1.0_f64).exp()).abs() < 1e-3, "makeup: {left}");
+
+        let mixed = |mix| CompressorPatch { mix, ..made_up };
+        let left = left_of_the_way(compressor, mixed(0.2), mixed(0.8), 0.01, |share| share);
+        assert!((left - (-1.0_f64).exp()).abs() < 1e-3, "mix: {left}");
+    }
+
+    #[test]
+    fn a_limiters_drive_ceiling_and_mix_glide_in_the_one_glide_time() {
+        // Under the ceiling, what is heard is the level driven, and mixed with itself.
+        let open = LimiterPatch {
+            ceiling_db: -0.1,
+            input_drive_db: 0.0,
+            mix: 1.0,
+            ..LimiterPatch::default()
+        };
+        let driven = LimiterPatch {
+            input_drive_db: 12.0,
+            ..open
+        };
+        let left = left_of_the_way(limiter, open, driven, 0.01, decibels);
+        assert!((left - (-1.0_f64).exp()).abs() < 1e-3, "drive: {left}");
+
+        let mixed = |mix| LimiterPatch { mix, ..driven };
+        let left = left_of_the_way(limiter, mixed(0.2), mixed(0.8), 0.01, |share| share);
+        assert!((left - (-1.0_f64).exp()).abs() < 1e-3, "mix: {left}");
+
+        // Over it, what is heard is the ceiling, wherever it has got to on its way down.
+        let ceiling = |ceiling_db| LimiterPatch { ceiling_db, ..open };
+        let left = left_of_the_way(limiter, ceiling(-3.0), ceiling(-12.0), 1.0, decibels);
+        assert!((left - (-1.0_f64).exp()).abs() < 1e-3, "ceiling: {left}");
     }
 
     #[test]

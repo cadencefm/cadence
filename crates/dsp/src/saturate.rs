@@ -940,6 +940,9 @@ impl crate::effect::StereoEffect for Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The gain into a `tanh` under which a drive is a straight line: a ten-thousandth.
+    const LINE_UNDER: f64 = 1e-4;
     use std::f64::consts::TAU;
 
     fn soft_clip_drive(x: f32, drive: f32) -> f32 {
@@ -1830,7 +1833,7 @@ mod tests {
                 SoftClipCoeffs::new(gain / 5.0).shape(x)
             }
         };
-        let (under, over) = (STRAIGHT_LINE_GAIN * 0.999, STRAIGHT_LINE_GAIN * 1.001);
+        let (under, over) = (LINE_UNDER * 0.999, LINE_UNDER * 1.001);
         for tape in [false, true] {
             let slope = shape(tape, under, 1.0);
             assert!(slope > 0.99 && slope < 1.0, "tape {tape}: {slope}");
@@ -1845,7 +1848,7 @@ mod tests {
                 );
             }
             // Well over it, the curve bends.
-            let bent = STRAIGHT_LINE_GAIN * 1e3;
+            let bent = LINE_UNDER * 1e3;
             assert!(shape(tape, bent, 16.0) < 16.0 * shape(tape, bent, 1.0) * (1.0 - 1e-6));
         }
     }
@@ -1860,7 +1863,7 @@ mod tests {
             }
             let k = d * 5.0;
             let comp = (1.0 + k).powf(-0.22);
-            if k < STRAIGHT_LINE_GAIN {
+            if k < LINE_UNDER {
                 x * comp
             } else {
                 (k * x).tanh() / k.tanh() * comp
@@ -1880,7 +1883,7 @@ mod tests {
                     let k = d * 1.5 + d2 * 12.5;
                     let bias = 0.70 * a * env_a;
                     let comp = (1.0 + k).powf(-0.18);
-                    if k < STRAIGHT_LINE_GAIN {
+                    if k < LINE_UNDER {
                         x * comp
                     } else {
                         ((k * x + bias).tanh() - bias.tanh()) / k.tanh() * comp

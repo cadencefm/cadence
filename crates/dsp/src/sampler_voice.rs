@@ -428,6 +428,33 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_crossfade_under_nothing_with_no_end_or_no_number_is_none() {
+        let left: Vec<f32> = (0..256).map(|i| (i as f32 * 0.37).sin()).collect();
+        let sample = make_sample(left, None, 48_000);
+        let played = |mode, xfade_ms: f32| {
+            let region = SamplerRegion {
+                loop_mode: mode,
+                loop_xfade_ms: xfade_ms,
+                ..SamplerRegion::default()
+            };
+            let mut cursor = SamplerCursor::new(0, true);
+            (0..1_024)
+                .map(|_| cursor.step(&sample, region, 0.75, 48_000.0)[0].to_bits())
+                .collect::<Vec<_>>()
+        };
+        for mode in [SampleLoopMode::Forward, SampleLoopMode::PingPong] {
+            let none = played(mode, 0.0);
+            for given in [-2.0, f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
+                assert_eq!(played(mode, given), none, "{mode:?} {given}");
+            }
+            // The longest a loop takes is half of it, however long one is asked for.
+            let half = played(mode, 128.0 / 48.0);
+            assert_ne!(half, none, "{mode:?}");
+            assert_eq!(played(mode, f32::MAX), half, "{mode:?}");
+        }
+    }
+
+    #[test]
     fn sample_hermite_interpolates_linear_ramp_exactly_and_guards_edges() {
         let left: Vec<f32> = (0..16).map(|i| i as f32 * 0.05).collect();
         let right: Vec<f32> = (0..16).map(|i| -(i as f32) * 0.05).collect();

@@ -374,6 +374,115 @@ mod tests {
     use super::*;
     use crate::biquad::TptOnePoleLpf;
 
+    /// All wet, with no high cut.
+    fn swept(rate_hz: f32, depth: f32, width: f32) -> ChorusPatch {
+        ChorusPatch {
+            rate_hz,
+            depth,
+            width,
+            high_cut_hz: 20_000.0,
+            mix: 1.0,
+        }
+    }
+
+    /// How far back, in frames, the chorus reads on average in each channel, frame by
+    /// frame, set to `first` and then, from frame `at`, to `then`: heard from what it
+    /// makes of a rising line, where a cubic reading of a straight line is the line, so
+    /// each frame heard is the line where it was read.
+    fn reads(first: ChorusPatch, then: ChorusPatch, at: usize, frames: usize) -> Vec<[f64; 2]> {
+        const SLOPE: f64 = 1e-5;
+        let mut chorus = Chorus::new(48_000.0);
+        chorus.set_parameters(first);
+        (0..frames)
+            .map(|n| {
+                if n == at {
+                    chorus.set_parameters(then);
+                }
+                let line = (SLOPE * n as f64) as f32;
+                let heard = chorus.process([line; 2], false);
+                heard.map(|y| n as f64 - f64::from(y) / SLOPE)
+            })
+            .collect()
+    }
+
+    /// Where a sweep is, in radians: from the reads of a sweep at full width, where the
+    /// right is a quarter of a cycle on from the left, about the reads of none.
+    fn angle(swept: [f64; 2], centre: [f64; 2]) -> f64 {
+        (swept[0] - centre[0]).atan2(swept[1] - centre[1])
+    }
+
+    /// The frame of a step, and the last frame of the time constant of a glide from
+    /// it, four milliseconds at 48 kHz on.
+    const STEP: usize = 1_900;
+    const GLIDED: usize = STEP + 192 - 1;
+
+    #[test]
+    fn a_chorus_depth_glides_in_the_one_glide_time() {
+        // A quarter of a cycle into a fast sweep, where the left reads furthest back.
+        let none = reads(swept(6.0, 0.0, 1.0), swept(6.0, 0.0, 1.0), STEP, GLIDED + 1);
+        let full = reads(swept(6.0, 1.0, 1.0), swept(6.0, 1.0, 1.0), STEP, GLIDED + 1);
+        let step = reads(swept(6.0, 0.2, 1.0), swept(6.0, 1.0, 1.0), STEP, GLIDED + 1);
+        let swing = |reads: &[[f64; 2]]| reads[GLIDED][0] - none[GLIDED][0];
+        let depth = swing(&step) / swing(&full);
+        let left = (depth - 1.0) / (0.2 - 1.0);
+        assert!((left - (-1.0_f64).exp()).abs() < 5e-3, "{left}");
+    }
+
+    #[test]
+    fn a_chorus_width_glides_in_the_one_glide_time() {
+        // At the start of a slow sweep: the right is as far on from the left as the
+        // width spreads them.
+        let patch = |width| swept(0.05, 1.0, width);
+        let at = |first, then| reads(patch(first), patch(then), STEP, GLIDED + 1)[GLIDED];
+        let centre = reads(
+            swept(0.05, 0.0, 1.0),
+            swept(0.05, 0.0, 1.0),
+            STEP,
+            GLIDED + 1,
+        );
+        let centre = centre[GLIDED];
+        let full = at(1.0, 1.0);
+        let (radius, left_angle) = (
+            (full[0] - centre[0]).hypot(full[1] - centre[1]),
+            angle(full, centre),
+        );
+        let spread = |reads: [f64; 2]| ((reads[1] - centre[1]) / radius).asin() - left_angle;
+        let (start, end) = (spread(at(0.0, 0.0)), spread(at(0.5, 0.5)));
+        assert!((end - start - std::f64::consts::FRAC_PI_4).abs() < 1e-3);
+        let left = (spread(at(0.0, 0.5)) - end) / (start - end);
+        assert!((left - (-1.0_f64).exp()).abs() < 5e-3, "{left}");
+    }
+
+    #[test]
+    fn a_chorus_rate_glides_in_the_one_glide_time() {
+        // A fast sweep slowed: how much further it gets than the slow one would have,
+        // after a time constant, against how much further it gets in all.
+        let frames = STEP + 2_400;
+        let centre = reads(swept(6.0, 0.0, 1.0), swept(6.0, 0.0, 1.0), STEP, frames);
+        let heard = reads(swept(6.0, 1.0, 1.0), swept(0.05, 1.0, 1.0), STEP, frames);
+        let at = |n: usize| angle(heard[n], centre[n]);
+        let slow = (at(frames - 1) - at(frames - 401)) / 400.0;
+        let further = |n: usize| at(n) - at(STEP - 1) - (n + 1 - STEP) as f64 * slow;
+        let left = 1.0 - further(GLIDED) / further(frames - 1);
+        assert!((left - (-1.0_f64).exp()).abs() < 5e-3, "{left}");
+    }
+
+    #[test]
+    fn a_chorus_hearing_either_channel_alone_is_not_quiet() {
+        for heard in [[0.0, 1.0], [1.0, 0.0]] {
+            let mut chorus = Chorus::new(48_000.0);
+            chorus.set_parameters(ChorusPatch::default());
+            for n in 0..4_800 {
+                let x = (n as f32 * 0.05).sin() * 0.5;
+                chorus.process([x * heard[0], x * heard[1]], false);
+            }
+            assert!(
+                !crate::effect::StereoEffect::is_quiet(&chorus, false),
+                "{heard:?}"
+            );
+        }
+    }
+
     #[test]
     fn chorus_mix_100_has_zero_dry_bleed_and_mix_50_has_flat_bass() {
         for sr in [44_100.0, 48_000.0, 96_000.0] {

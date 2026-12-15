@@ -411,4 +411,73 @@ mod tests {
             assert_eq!(render(none), unfaded, "{none}");
         }
     }
+
+    #[test]
+    fn a_rendered_tail_fades_from_the_frame_after_the_last_audible_along_a_raised_cosine() {
+        // A stereo voice, its right channel half its left.
+        let mut frames = vec![[0.0_f32; 2]; 400];
+        for frame in &mut frames[50..150] {
+            *frame = [0.5, 0.25];
+        }
+        for frame in &mut frames[150..] {
+            *frame = [1e-6, 5e-7];
+        }
+        let faded = extract_trimmed_voice_buffers(&frames, 48_000, 1e-4, -90.0, 1.0, 1e-6).unwrap();
+        let right = faded.right.expect("a stereo voice");
+        // Over its 48 frames the fade falls from one to nothing as half of one and the
+        // cosine of a half turn times how far along it is.
+        let fade = |frame: usize| {
+            let along = (frame - 100) as f64 / 47.0;
+            (0.5 * (1.0 + (std::f64::consts::PI * along).cos())) as f32
+        };
+        for frame in 100..148 {
+            let (left_heard, right_heard) = (faded.left[frame], right[frame]);
+            assert!((left_heard - 1e-6 * fade(frame)).abs() <= 1e-12, "{frame}");
+            assert!((right_heard - 5e-7 * fade(frame)).abs() <= 1e-12, "{frame}");
+        }
+        assert_eq!(faded.left[100], 1e-6);
+        assert_eq!((faded.left[147], right[147]), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_tail_threshold_over_the_whole_voice_keeps_it_from_its_onset() {
+        let mut frames = vec![[0.0_f32; 2]; 400];
+        for frame in &mut frames[50..150] {
+            *frame = [0.5, 0.5];
+        }
+        let voice = extract_trimmed_voice_buffers(&frames, 48_000, 1e-4, 6.0, 0.0, 1e-6).unwrap();
+        assert_eq!(voice.left, vec![0.5]);
+        let voice = extract_trimmed_voice_buffers(&frames, 48_000, 1e-4, 6.0, 1.0, 1e-6).unwrap();
+        assert_eq!(voice.left.len(), 49);
+        assert_eq!(voice.left[0], 0.5);
+    }
+
+    #[test]
+    fn an_edit_of_a_buffer_with_no_frames_is_refused_as_empty() {
+        let empty = |result: Result<_, BufferError>| result.err().map(|error| error.fault);
+        assert_eq!(
+            empty(trim_sample_buffers(&[], Some(&[]), 0, 1)),
+            Some(BufferFault::Empty)
+        );
+        assert_eq!(
+            empty(fade_sample_buffers(&[], None, 0, 1, 1, false)),
+            Some(BufferFault::Empty)
+        );
+        assert_eq!(
+            empty(reverse_sample_buffers(&[], None)),
+            Some(BufferFault::Empty)
+        );
+    }
+
+    #[test]
+    fn a_fade_one_frame_long_silences_that_frame_and_nothing_else() {
+        let (faded, _) = fade_sample_buffers(&[1.0; 4], None, 1, 4, 1, true).unwrap();
+        assert_eq!(faded, vec![1.0, 0.0, 1.0, 1.0]);
+        let (faded, _) = fade_sample_buffers(&[1.0; 4], None, 0, 3, 1, false).unwrap();
+        assert_eq!(faded, vec![1.0, 1.0, 0.0, 1.0]);
+        for fade_in in [true, false] {
+            let (faded, _) = fade_sample_buffers(&[1.0], None, 0, 1, 1, fade_in).unwrap();
+            assert_eq!(faded, vec![0.0]);
+        }
+    }
 }

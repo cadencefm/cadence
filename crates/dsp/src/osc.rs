@@ -480,6 +480,10 @@ mod tests {
         }
         let mut clock = PhaseClock::default();
         assert_eq!(clock.advance(48_000, 3.0, 48_000.0), 3);
+        // The largest rate there is completes as many cycles as the count holds.
+        let mut clock = PhaseClock::default();
+        assert_eq!(clock.advance(1, f64::MAX, 48_000.0), u32::MAX);
+        assert!((0.0..1.0).contains(&clock.phase()));
     }
 
     #[test]
@@ -845,40 +849,91 @@ mod tests {
         }
     }
 
+    /// Each waveform at named points of its cycle, as `(phase, pulse width, value)`.
+    const NAMED_POINTS: [(Waveform, f64, f64, f64); 17] = [
+        (Waveform::Sine, 0.0, 0.5, 0.0),
+        (Waveform::Sine, 0.25, 0.5, 1.0),
+        (Waveform::Sine, 0.75, 0.5, -1.0),
+        (Waveform::Triangle, 0.0, 0.5, 0.0),
+        (Waveform::Triangle, 0.25, 0.5, 1.0),
+        (Waveform::Triangle, 0.5, 0.5, 0.0),
+        (Waveform::Triangle, 0.75, 0.5, -1.0),
+        (Waveform::Saw, 0.0, 0.5, -1.0),
+        (Waveform::Saw, 0.5, 0.5, 0.0),
+        (Waveform::Saw, 0.75, 0.5, 0.5),
+        // A pulse is high before its width and low from it on, about a level that
+        // leaves it with no offset: a square swings a full step either side of nothing.
+        (Waveform::Pulse, 0.0, 0.5, 1.0),
+        (Waveform::Pulse, 0.49, 0.5, 1.0),
+        (Waveform::Pulse, 0.5, 0.5, -1.0),
+        (Waveform::Pulse, 0.99, 0.5, -1.0),
+        // A quarter-wide pulse is high a quarter of its cycle, from half a step up.
+        (Waveform::Pulse, 0.1, 0.25, 1.5),
+        (Waveform::Pulse, 0.25, 0.25, -0.5),
+        (Waveform::Pulse, 0.9, 0.25, -0.5),
+    ];
+
     #[test]
-    fn a_waveform_is_the_same_shape_at_either_width() {
-        for waveform in Waveform::ALL {
-            for i in -8..=72 {
-                let phase = i as f32 / 64.0;
-                for width in [0.02_f32, 0.3, 0.5, 0.98] {
-                    let narrow = ideal_waveform(waveform, phase, width);
-                    let wide = ideal_waveform(waveform, f64::from(phase), f64::from(width));
-                    assert!(
-                        (f64::from(narrow) - wide).abs() <= 8.0 * f64::from(f32::EPSILON),
-                        "{waveform:?} at {phase}: {narrow} against {wide}"
-                    );
-                }
-            }
-        }
-        for phase in [-2.75_f32, -0.25, 0.0, 0.5, 1.0, 3.5] {
-            assert_eq!(
-                f64::from(phase_wrap(phase)),
-                phase_wrap(f64::from(phase)),
-                "{phase}"
+    fn a_waveform_has_its_value_at_named_points_of_its_cycle_at_either_width() {
+        for (waveform, phase, width, value) in NAMED_POINTS {
+            let wide = ideal_waveform(waveform, phase, width);
+            assert!(
+                (wide - value).abs() < 1e-12,
+                "{waveform:?} at {phase}: {wide}"
             );
+            let narrow = ideal_waveform(waveform, phase as f32, width as f32);
+            assert!(
+                (f64::from(narrow) - value).abs() < 1e-6,
+                "{waveform:?} at {phase}: {narrow}"
+            );
+            // A whole number of cycles on or back is the same point.
+            for cycles in [-3.0, 1.0, 2.0] {
+                let wide = ideal_waveform(waveform, phase + cycles, width);
+                assert!(
+                    (wide - value).abs() < 1e-12,
+                    "{waveform:?} at {phase}+{cycles}"
+                );
+                let narrow = ideal_waveform(waveform, (phase + cycles) as f32, width as f32);
+                assert!((f64::from(narrow) - value).abs() < 1e-5);
+            }
         }
     }
 
     #[test]
-    fn a_pulse_width_past_its_range_is_the_end_of_it() {
+    fn a_wrapped_phase_is_from_zero_up_to_one_at_either_width() {
+        for (phase, wrapped) in [
+            (-2.75, 0.25),
+            (-0.25, 0.75),
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (3.5, 0.5),
+        ] {
+            assert_eq!(phase_wrap(phase), wrapped);
+            assert_eq!(phase_wrap(phase as f32), wrapped as f32);
+        }
+        // A hair under a whole cycle back is under one, however near.
+        for hair in [1e-20, 1e-12, 1e-9] {
+            let wide = phase_wrap(-hair);
+            assert!((0.0..1.0).contains(&wide), "{hair}: {wide}");
+            let narrow = phase_wrap(-hair as f32);
+            assert!((0.0..1.0).contains(&narrow), "{hair}: {narrow}");
+        }
+        assert_eq!(phase_wrap(f64::NAN), 0.0);
+        assert_eq!(phase_wrap(f32::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn a_pulse_is_from_two_hundredths_to_ninety_eight_hundredths_of_its_cycle_high() {
+        // Past either end is that end, and one that is not a number is the narrowest.
         for phase in [0.01, 0.3, 0.6, 0.99] {
-            let (narrowest, widest) = PULSE_WIDTH.into_inner();
             for (given, held) in [
-                (f64::INFINITY, widest),
-                (1.0, widest),
-                (f64::NEG_INFINITY, narrowest),
-                (0.0, narrowest),
-                (f64::NAN, narrowest),
+                (f64::INFINITY, 0.98),
+                (1.0, 0.98),
+                (0.99, 0.98),
+                (f64::NEG_INFINITY, 0.02),
+                (0.0, 0.02),
+                (0.01, 0.02),
+                (f64::NAN, 0.02),
             ] {
                 assert_eq!(
                     ideal_waveform(Waveform::Pulse, phase, given),
@@ -893,11 +948,7 @@ mod tests {
             }
         }
         // Within the range a width is the width asked for, up to each end of it.
-        let (narrowest, widest) = PULSE_WIDTH.into_inner();
-        for (phase, inside, end) in [
-            (narrowest + 0.002, narrowest + 0.004, narrowest),
-            (widest - 0.002, widest - 0.004, widest),
-        ] {
+        for (phase, inside, end) in [(0.022, 0.024, 0.02), (0.978, 0.976, 0.98)] {
             assert_ne!(
                 ideal_waveform(Waveform::Pulse, phase, inside),
                 ideal_waveform(Waveform::Pulse, phase, end)
@@ -907,6 +958,7 @@ mod tests {
                 oscillator_sample(Waveform::Pulse, phase, 1e-4, end)
             );
         }
+        assert_eq!(PULSE_WIDTH, 0.02..=0.98);
     }
 
     #[test]

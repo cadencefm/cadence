@@ -53,11 +53,12 @@ mod tests {
             assert_eq!(semitones_to_octaves(semitones), octaves);
             assert_eq!(semitones_to_octaves(semitones as f32), octaves as f32);
         }
+        // A semitone is the twelfth root of two, at either width.
         for semitones in [-30.5_f64, -7.0, 0.25, 7.0, 19.0] {
-            assert_eq!(
-                semitones_to_ratio(semitones),
-                octaves_to_ratio(semitones_to_octaves(semitones))
-            );
+            let ratio = 2.0_f64.powf(semitones / 12.0);
+            assert!((semitones_to_ratio(semitones) - ratio).abs() <= 1e-12 * ratio);
+            let narrow = f64::from(semitones_to_ratio(semitones as f32));
+            assert!((narrow - ratio).abs() <= 1e-6 * ratio, "{semitones}");
             assert!((semitones_to_octaves(semitones) * 12.0 - semitones).abs() < 1e-12);
         }
     }

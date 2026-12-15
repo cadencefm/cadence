@@ -1072,3 +1072,27 @@ fn all_effects_and_modes_fade_a_bypass_through_silence_as_far_as_through_sound()
         }
     }
 }
+
+#[test]
+fn an_effect_holding_a_line_hears_a_level_at_the_tail_floor_in_either_channel() {
+    use crate::fade::TAIL_SILENCE_FLOOR;
+    use crate::float::Float;
+    let at = f32::of(TAIL_SILENCE_FLOOR);
+    for case in &all_effect_cases() {
+        // What the others hold drains in a few frames, and they are quiet once it is
+        // under the floor, whatever they last heard.
+        let holds_a_line = match case.tag {
+            Kernel::Delay | Kernel::Reverb | Kernel::Chorus | Kernel::Limiter => true,
+            Kernel::Eq | Kernel::Drive | Kernel::Filter | Kernel::Compressor => false,
+        };
+        if !holds_a_line {
+            continue;
+        }
+        for level in [[at, 0.0], [0.0, -at], [at, at]] {
+            let mut fx = case.build(48_000.0);
+            fx.apply(case.preset_a, 0.0);
+            fx.process(level, false);
+            assert!(!fx.is_quiet(false), "{} hearing {level:?}", case.name);
+        }
+    }
+}

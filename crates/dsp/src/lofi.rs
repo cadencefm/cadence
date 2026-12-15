@@ -317,6 +317,29 @@ mod tests {
     }
 
     #[test]
+    fn a_reduced_rate_takes_a_sample_each_time_its_clock_passes_a_whole_tick() {
+        // A clock of three eighths of the engine's rate, and of a quarter of it.
+        for (sr, rate, ticks, per) in [
+            (48_000.0, 18_000.0, 3, 8),
+            (44_100.0, 11_025.0, 1, 4),
+            (96_000.0, 36_000.0, 3, 8),
+        ] {
+            let mut proc = LoFiProcessor::new(sr);
+            let mut taken = 0;
+            for n in 0..4_096_usize {
+                let x = n as f64 * 1e-4;
+                // A frame is taken when the clock, `ticks` in `per` frames, passes a
+                // whole tick, and the first frame is taken.
+                if n == 0 || n * ticks / per > (n - 1) * ticks / per {
+                    taken = n;
+                }
+                let held = proc.process_mono(x, 24.0, rate, 1.0);
+                assert_eq!(held, taken as f64 * 1e-4, "{sr} at {rate}, frame {n}");
+            }
+        }
+    }
+
+    #[test]
     fn at_the_top_of_its_clock_the_rate_reduction_is_out_of_the_path_at_any_engine_rate() {
         let ramp = |i: usize| [i as f64 * 0.01, -(i as f64) * 0.007];
         let heard = |sample_rate: f64, rate_hz: f32| {

@@ -644,14 +644,13 @@ impl crate::effect::StereoEffect for Reverb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::smooth::CROSS_MS;
     use std::f64::consts::{PI, TAU};
 
     const RATE: f64 = 48_000.0;
 
-    /// How many frames a change of size takes.
+    /// How many frames a change of size takes: ten milliseconds at 48 kHz.
     fn crossing() -> usize {
-        (CROSS_MS * 0.001 * RATE).round() as usize
+        480
     }
 
     fn room(size: f32) -> ReverbPatch {
@@ -668,6 +667,12 @@ mod tests {
     /// What a reverb hearing a low tone gives for `frames`, set to each size in `changes`
     /// before the frame given with it.
     fn heard(changes: &[(usize, f32)], frames: usize) -> Vec<[f32; 2]> {
+        heard_from(0, changes, frames)
+    }
+
+    /// What a reverb hearing silence and then, from frame `begins`, a low tone gives for
+    /// `frames`, set to each size in `changes` before the frame given with it.
+    fn heard_from(begins: usize, changes: &[(usize, f32)], frames: usize) -> Vec<[f32; 2]> {
         let mut reverb = Reverb::new(RATE);
         let mut changes = changes.iter().peekable();
         (0..frames)
@@ -675,10 +680,49 @@ mod tests {
                 while let Some(&(_, size)) = changes.next_if(|(at, _)| *at == n) {
                     reverb.set_parameters(room(size));
                 }
-                let x = (TAU * 55.0 * n as f64 / RATE).sin() as f32 * 0.5;
+                let x = if n < begins {
+                    0.0
+                } else {
+                    (TAU * 55.0 * n as f64 / RATE).sin() as f32 * 0.5
+                };
                 reverb.process([x, x * 0.5], false)
             })
             .collect()
+    }
+
+    /// Where a change of size is asked for, and where the tone it hears begins: the
+    /// lines of the smallest room, at most 1,571 frames long, read the tone through a
+    /// crossing, and those of the largest, at least 2,999 long, the silence before it.
+    const AT: usize = 10_000;
+    const BEGINS: usize = AT - 2_000;
+
+    #[test]
+    fn a_change_of_size_crosses_along_a_raised_cosine_in_ten_milliseconds() {
+        let frames = AT + 1_200;
+        let smallest = heard_from(BEGINS, &[(0, 0.0)], frames);
+        let changed = heard_from(BEGINS, &[(0, 0.0), (AT, 1.0)], frames);
+        assert_eq!(changed[..AT], smallest[..AT]);
+        let peak = smallest[AT..AT + 480]
+            .iter()
+            .map(|f| f[0].abs().max(f[1].abs()))
+            .fold(0.0, f32::max);
+        assert!(peak > 0.01);
+        // Over 480 frames the old reading gives way along half a cosine: what is heard
+        // is the old reading less the share of the way the crossing has come.
+        for k in 0..479 {
+            let along = (k + 1) as f64 / 480.0;
+            let share = 0.5 - 0.5 * (PI * along).cos();
+            for ch in 0..2 {
+                let expected = (1.0 - share) * f64::from(smallest[AT + k][ch]);
+                let heard = f64::from(changed[AT + k][ch]);
+                assert!(
+                    (heard - expected).abs() <= 1e-6 * f64::from(peak),
+                    "frame {k} of the crossing, channel {ch}: {heard} against {expected}"
+                );
+            }
+        }
+        // From the 480th frame on it reads the new lengths alone, and hears the silence.
+        assert!(changed[AT + 479..AT + 990].iter().all(|f| *f == [0.0; 2]));
     }
 
     /// The most what is heard moves from one frame to the next.
@@ -709,47 +753,19 @@ mod tests {
 
     #[test]
     fn a_change_of_size_asked_for_during_a_crossing_is_heard_a_crossing_later() {
-        let (at, n) = (48_000, crossing());
-        let lengths = |size| {
-            let mut reverb = Reverb::new(RATE);
-            reverb.set_parameters(room(size));
-            reverb.fdn_lengths()
-        };
-        let (first, second, third) = (lengths(0.35), lengths(0.72), lengths(0.5));
-        assert!(first != second && second != third && third != first);
-        // The lengths a frame is read at: one set, or one set giving way to another.
-        let ends = |reading| match reading {
-            Crossing::One(at) => (at, at),
-            Crossing::Two { from, to, .. } => (from, to),
-        };
-        let mut reverb = Reverb::new(RATE);
-        reverb.set_parameters(room(0.35));
-        for frame in 0..at + 3 * n {
-            if frame == at {
-                reverb.set_parameters(room(0.72));
-            }
-            // Asked for halfway through the crossing to the second size.
-            if frame == at + n / 2 {
-                reverb.set_parameters(room(0.5));
-            }
-            let mut ahead = reverb.lengths;
-            let read = ends(ahead.step());
-            let expected = if frame < at {
-                (first, first)
-            } else if frame < at + n - 1 {
-                (first, second)
-            } else if frame == at + n - 1 {
-                (second, second)
-            } else if frame < at + 2 * n - 1 {
-                (second, third)
-            } else {
-                (third, third)
-            };
-            assert_eq!(read, expected, "frame {frame}");
-            let x = (TAU * 55.0 * frame as f64 / RATE).sin() as f32 * 0.5;
-            reverb.process([x, x], false);
-        }
-        assert_eq!(reverb.fdn_lengths(), third);
+        // Asked for halfway through the crossing to the largest room, a middling one is
+        // heard as if asked for when that crossing ends, 480 frames after it began.
+        let frames = AT + 2_200;
+        let during = heard_from(BEGINS, &[(0, 0.0), (AT, 1.0), (AT + 240, 0.5)], frames);
+        let after = heard_from(BEGINS, &[(0, 0.0), (AT, 1.0), (AT + 480, 0.5)], frames);
+        assert_eq!(during, after);
+        // Between the two crossings the largest room's lengths read silence alone; then
+        // the middling room's reach the tone.
+        assert_eq!(during[AT + 479], [0.0; 2]);
+        assert!(during[AT + 480..AT + 960].iter().any(|f| f[0].abs() > 1e-3));
+        // Asked for at once, it is heard at once.
+        let at_once = heard_from(BEGINS, &[(0, 0.0), (AT, 0.5)], frames);
+        assert_ne!(during[AT..AT + 480], at_once[AT..AT + 480]);
     }
 
     #[test]
@@ -952,7 +968,8 @@ mod tests {
             });
 
             // At t = tau * ln(2), LogSmoother reaches geometric mean sqrt(500 * 12500) = 2500 Hz.
-            let tau = f64::from(GLIDE_MS) * 0.001;
+            // A damping glides in four milliseconds.
+            let tau = 0.004;
             let half_frames = (tau * 2.0_f64.ln() * sr_f).round() as usize;
             let mut prev = verb.damping_hz_current();
             for _ in 0..half_frames {

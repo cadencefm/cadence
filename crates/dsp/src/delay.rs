@@ -548,14 +548,13 @@ impl crate::effect::StereoEffect for Delay {
 mod tests {
     use super::*;
     use crate::biquad::TptOnePoleLpf;
-    use crate::smooth::CROSS_MS;
     use std::f64::consts::{PI, TAU};
 
     const RATE: f64 = 48_000.0;
 
-    /// How many frames a change of time takes.
+    /// How many frames a change of time takes: ten milliseconds at 48 kHz.
     fn crossing() -> usize {
-        (CROSS_MS * 0.001 * RATE).round() as usize
+        480
     }
 
     /// What a delay repeating a tone and nothing else gives for `frames`, set to each
@@ -604,6 +603,19 @@ mod tests {
         assert_eq!(changed[at + n - 1..], long[at + n - 1..]);
         assert_ne!(changed[at], short[at]);
         assert_ne!(changed[at + n - 2], long[at + n - 2]);
+        // Over 480 frames one reading gives way to the other along half a cosine.
+        for k in 0..479 {
+            let share = 0.5 - 0.5 * (PI * (k + 1) as f64 / 480.0).cos();
+            for ch in 0..2 {
+                let (from, to) = (f64::from(short[at + k][ch]), f64::from(long[at + k][ch]));
+                let expected = from + (to - from) * share;
+                let heard = f64::from(changed[at + k][ch]);
+                assert!(
+                    (heard - expected).abs() <= 1e-6,
+                    "frame {k}: {heard} against {expected}"
+                );
+            }
+        }
         // No frame moves by more than the tone does, and the most the raised cosine
         // moves in a frame times how far apart the two readings can be.
         let tone = most_step(&short[at - 2_000..at]);

@@ -73,6 +73,32 @@ mod tests {
         );
         assert_eq!(clamp_freq_hz(f64::NAN, 20.0, 48_000.0, 1_000.0), 1_000.0);
         assert_eq!(clamp_freq_hz(5.0, 20.0, 48_000.0, 1_000.0), 20.0);
+        // Past either end is that end, however far.
+        assert_eq!(
+            clamp_freq_hz(f64::INFINITY, 20.0, 48_000.0, 1_000.0),
+            21_600.0
+        );
+        assert_eq!(clamp_freq_hz(f64::MAX, 20.0, 48_000.0, 1_000.0), 21_600.0);
+        assert_eq!(
+            clamp_freq_hz(f64::NEG_INFINITY, 20.0, 48_000.0, 1_000.0),
+            20.0
+        );
+        // A fallback past the range is held to it.
+        assert_eq!(clamp_freq_hz(f64::NAN, 20.0, 48_000.0, 1e9), 21_600.0);
+    }
+
+    #[test]
+    fn a_floor_under_nothing_with_no_end_or_no_number_is_none() {
+        for floor in [-5.0, f64::NEG_INFINITY, f64::INFINITY, f64::NAN] {
+            assert_eq!(clamp_freq_hz(1_000.0, floor, 48_000.0, 1_000.0), 1_000.0);
+            assert_eq!(clamp_freq_hz(3.0, floor, 48_000.0, 1_000.0), 3.0);
+        }
+        // A floor over what the rate can carry leaves a range the wrong way round, which
+        // is its floor alone, as any range held by `sanitize_clamp` is.
+        assert_eq!(
+            clamp_freq_hz(1_000.0, f64::MAX, 48_000.0, 1_000.0),
+            f64::MAX
+        );
     }
 
     #[test]
