@@ -544,6 +544,28 @@ fn a_value_of_another_kind_than_its_place_holds_is_found_where_it_is() {
 }
 
 #[test]
+fn a_value_nested_however_deep_is_read_without_running_out_of_room() {
+    let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    let in_params = |depth: usize| {
+        let mut file = sketch_with(|_| {});
+        let at = b"\"params\":{";
+        let place = file
+            .windows(at.len())
+            .position(|bytes| bytes == at)
+            .unwrap()
+            + at.len();
+        let unknown = format!("\"p\": {}, ", nested(depth));
+        file.splice(place..place, unknown.bytes());
+        decode(&file).unwrap_err().why
+    };
+    for depth in [100, 1_000_000] {
+        assert_eq!(in_params(depth), Why::Param(ParamError::Absent));
+    }
+    let song = fault_in(format!("{{\"format\": 4, \"song\": {}}}", nested(1_000_000)).as_bytes());
+    assert_eq!(song, ("song".into(), Why::Not(Kind::Structure)));
+}
+
+#[test]
 fn a_structure_is_written_as_one_and_never_as_a_list() {
     let timing = fault(|file| file["song"]["timing"] = json!([{"bar": null}, "now", 1]));
     assert_eq!(timing, ("song.timing".into(), Why::Not(Kind::Structure)));
