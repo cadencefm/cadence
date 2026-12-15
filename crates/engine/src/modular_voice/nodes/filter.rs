@@ -185,7 +185,7 @@ mod tests {
 
     fn filter(voice: &ModularVoice, slot: usize) -> &FilterNode {
         match &voice.nodes[slot] {
-            ModuleNode::Filter(node) => node,
+            Some(ModuleNode::Filter(node)) => node,
             _ => panic!("expected FilterNode at slot {slot}"),
         }
     }

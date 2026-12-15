@@ -32,7 +32,7 @@ use cadence_sound::instrument::{
 };
 use cadence_sound::sample::{ModuleSampleKey, SampleData};
 use closing::Closing;
-use nodes::{ModuleNode, NodeInputs, ProcessCtx, Source, TriggerCtx, TriggerState};
+use nodes::{stage, ModuleNode, NodeInputs, ProcessCtx, Source, TriggerCtx, TriggerState};
 
 const VOICE_CONTROL_RATE_HZ: f64 = 3_000.0;
 
@@ -181,7 +181,9 @@ pub struct ModularVoice {
     cable_target: [f32; MAX_CABLES_PER_ZONE],
     // One node for each slot of the graph, and the resonators' mode banks, both made
     // once with the voice.
-    nodes: Box<[ModuleNode]>,
+    /// The node each place of the graph runs, in the order it runs them; a place
+    /// that runs no module holds nothing.
+    nodes: Box<[Option<ModuleNode>]>,
     resonator_banks: Box<[ModalResonator]>,
 
     // What each slot put out this frame and the frame before; a cable that closes a
@@ -285,7 +287,7 @@ impl ModularVoice {
             graph: None,
             cable_current: [0.0; MAX_CABLES_PER_ZONE],
             cable_target: [0.0; MAX_CABLES_PER_ZONE],
-            nodes: vec![ModuleNode::default(); MAX_MODULES_PER_ZONE].into_boxed_slice(),
+            nodes: vec![None; MAX_MODULES_PER_ZONE].into_boxed_slice(),
             resonator_banks: vec![ModalResonator::new(sr); MAX_RESONATORS_PER_ZONE]
                 .into_boxed_slice(),
             slots: [[0.0; 2]; MAX_MODULES_PER_ZONE],
@@ -330,7 +332,7 @@ impl ModularVoice {
 
     /// The nodes the graph runs, in the order it runs them.
     #[inline]
-    fn running_mut(&mut self) -> &mut [ModuleNode] {
+    fn running_mut(&mut self) -> &mut [Option<ModuleNode>] {
         let count = self.graph.as_ref().map_or(0, |graph| graph.ops().len());
         self.nodes.get_mut(..count).unwrap_or(&mut [])
     }
@@ -342,7 +344,7 @@ impl ModularVoice {
         }
         let (envs, samplers) = (self.lifetime_envs(), self.sampler_slots());
         if !envs.is_empty() {
-            return envs.iter().all(|&s| match self.nodes.get(usize::from(s)) {
+            return envs.iter().all(|&s| match self.node_at(usize::from(s)) {
                 Some(ModuleNode::Env(node)) => node.is_releasing(),
                 _ => true,
             });
@@ -350,7 +352,7 @@ impl ModularVoice {
         if self.sampler_only && !samplers.is_empty() {
             return samplers
                 .iter()
-                .all(|&s| match self.nodes.get(usize::from(s)) {
+                .all(|&s| match self.node_at(usize::from(s)) {
                     Some(ModuleNode::Sampler(node)) => node.is_releasing(),
                     _ => true,
                 });
@@ -367,7 +369,7 @@ impl ModularVoice {
         if !envs.is_empty() {
             let mut max_env = 0.0_f64;
             for &s in envs {
-                if let Some(ModuleNode::Env(node)) = self.nodes.get(usize::from(s)) {
+                if let Some(ModuleNode::Env(node)) = self.node_at(usize::from(s)) {
                     max_env = max_env.max(node.level());
                 }
             }
@@ -376,7 +378,7 @@ impl ModularVoice {
         if self.sampler_only && !samplers.is_empty() {
             let mut max_s = 0.0_f64;
             for &s in samplers {
-                if let Some(ModuleNode::Sampler(node)) = self.nodes.get(usize::from(s)) {
+                if let Some(ModuleNode::Sampler(node)) = self.node_at(usize::from(s)) {
                     max_s = max_s.max(node.level());
                 }
             }
@@ -431,7 +433,7 @@ impl ModularVoice {
         let slots = self.nodes.iter_mut().zip(self.bypass.iter_mut());
         for (op, (node, bypass)) in graph.ops().iter().zip(slots) {
             let Some(module) = modules.get(usize::from(op.module_index)) else {
-                *node = ModuleNode::default();
+                *node = None;
                 bypass.set_target(0.0);
                 continue;
             };
@@ -443,8 +445,8 @@ impl ModularVoice {
                     module: op.module_id,
                 }),
             };
-            node.stage(&module.kind, sr, source);
-            if let (ModuleNode::Sampler(sampler), true) = (&mut *node, root_moved != 0) {
+            stage(node, &module.kind, sr, source);
+            if let (Some(ModuleNode::Sampler(sampler)), true) = (&mut *node, root_moved != 0) {
                 sampler.move_root(root_moved);
             }
             let passed_by = module.bypassed && module.kind.tag().is_bypassable();
@@ -497,7 +499,7 @@ impl ModularVoice {
         if envs.is_empty() {
             return false;
         }
-        envs.iter().all(|&s| match self.nodes.get(usize::from(s)) {
+        envs.iter().all(|&s| match self.node_at(usize::from(s)) {
             Some(ModuleNode::Env(node)) => node.runs_once(target),
             _ => false,
         })
@@ -547,6 +549,9 @@ impl ModularVoice {
         let mut all_samplers_one_shot = has_samplers;
         let mut any_sampler_trig = false;
         for (s, node) in self.nodes.iter().take(op_count).enumerate() {
+            let Some(node) = node else {
+                continue;
+            };
             match node {
                 ModuleNode::Vco(_) | ModuleNode::Noise(_) => has_non_sampler_source = true,
                 ModuleNode::Sampler(smp) => {
@@ -600,8 +605,8 @@ impl ModularVoice {
             resonator_banks: &mut self.resonator_banks,
             next_res_bank: 0,
         };
-        for s in 0..op_count {
-            let acid_vel_amount = if ops[s].kind == ModuleKindTag::Env {
+        for (s, op) in ops.iter().enumerate() {
+            let acid_vel_amount = if op.kind == ModuleKindTag::Env {
                 acid_filter_vel_amount_for_env(cables, &self.nodes[..op_count], s as u8)
             } else {
                 None
@@ -609,7 +614,7 @@ impl ModularVoice {
             let tctx = TriggerCtx {
                 sample_rate: sr,
                 bpm: self.bpm,
-                module: ops[s].module_id,
+                module: op.module_id,
                 base_seed,
                 clock,
                 vel,
@@ -623,7 +628,9 @@ impl ModularVoice {
                 has_cv: arrives_at(graph, s, InPort::Cv),
                 acid_vel_amount,
             };
-            self.nodes[s].on_trigger(&tctx, &mut tstate);
+            if let Some(Some(node)) = self.nodes.get_mut(s) {
+                node.on_trigger(&tctx, &mut tstate);
+            }
         }
     }
 
@@ -645,7 +652,13 @@ impl ModularVoice {
     #[inline]
     fn node_mut(&mut self, module: ModuleId) -> Option<&mut ModuleNode> {
         let slot = self.graph.as_ref()?.slot_for_module(module)?;
-        self.nodes.get_mut(slot)
+        self.nodes.get_mut(slot)?.as_mut()
+    }
+
+    /// The node a place holds, if it holds one.
+    #[inline]
+    fn node_at(&self, slot: usize) -> Option<&ModuleNode> {
+        self.nodes.get(slot)?.as_ref()
     }
 
     /// Takes from the zone as it is now written all that reaches a sounding voice at
@@ -663,7 +676,8 @@ impl ModularVoice {
             let Some(slot) = graph.slot_for_module(m.id) else {
                 continue;
             };
-            let running = self.nodes.get_mut(slot).zip(self.bypass.get_mut(slot));
+            let node = self.nodes.get_mut(slot).and_then(Option::as_mut);
+            let running = node.zip(self.bypass.get_mut(slot));
             let Some((node, bypass)) = running.filter(|(node, _)| node.tag() == m.kind.tag())
             else {
                 continue;
@@ -725,7 +739,7 @@ impl ModularVoice {
         if !has_lifetime_envs && !self.gate.is_closing() {
             self.gate.close(self.fall(FAST_RELEASE_MS));
         }
-        for node in self.running_mut() {
+        for node in self.running_mut().iter_mut().flatten() {
             node.on_note_off(has_lifetime_envs);
         }
     }
@@ -740,7 +754,7 @@ impl ModularVoice {
         let fall = self.fall(FAST_RELEASE_MS);
         self.gate.close(fall);
         let sr = self.sample_rate;
-        for node in self.running_mut() {
+        for node in self.running_mut().iter_mut().flatten() {
             node.on_force_release(sr, fall);
         }
     }
@@ -755,7 +769,7 @@ impl ModularVoice {
         let fall = self.fall(CHOKE_MS);
         self.gate.close(fall);
         let sr = self.sample_rate;
-        for node in self.running_mut() {
+        for node in self.running_mut().iter_mut().flatten() {
             node.on_choke(sr, fall);
         }
     }
@@ -786,7 +800,7 @@ impl ModularVoice {
             bypass.step();
         }
 
-        for node in self.running_mut() {
+        for node in self.running_mut().iter_mut().flatten() {
             node.smooth_step(s64);
         }
     }
@@ -797,7 +811,7 @@ impl ModularVoice {
             self.sync_glide_coeff();
         }
         let sr = self.sample_rate;
-        for node in self.running_mut() {
+        for node in self.running_mut().iter_mut().flatten() {
             node.control_tick(sr);
         }
     }
@@ -881,7 +895,10 @@ impl ModularVoice {
                 &self.prev_slots[..op_count],
                 cable_peaks,
             );
-            let wet = self.nodes[s].process(&inputs, &mut pctx);
+            let wet = match self.nodes.get_mut(s) {
+                Some(Some(node)) => node.process(&inputs, &mut pctx),
+                _ => [0.0; 2],
+            };
             // A module passed by gives what comes into it, or nothing if it makes sound.
             let dry = if op.kind.is_audio_processor() {
                 inputs.in_audio
@@ -981,7 +998,7 @@ impl ModularVoice {
             {
                 return false;
             }
-            match self.nodes.get(idx) {
+            match self.node_at(idx) {
                 Some(ModuleNode::Vca(node)) => node.is_bias_closed(),
                 _ => true,
             }
@@ -1006,7 +1023,7 @@ impl ModularVoice {
             if self.passed_by(idx) {
                 return true;
             }
-            match self.nodes.get(idx) {
+            match self.node_at(idx) {
                 Some(ModuleNode::Env(node)) => node.is_done(),
                 _ => true,
             }
@@ -1016,7 +1033,7 @@ impl ModularVoice {
             if self.passed_by(idx) {
                 return true;
             }
-            match self.nodes.get(idx) {
+            match self.node_at(idx) {
                 Some(ModuleNode::Sampler(node)) => !node.is_playing(),
                 _ => true,
             }
@@ -1051,7 +1068,7 @@ impl ModularVoice {
             return true;
         };
         let quiet = |slot: usize| {
-            let node = self.nodes.get(slot);
+            let node = self.node_at(slot);
             node.is_none_or(|node| node.is_tail_quiet(&self.resonator_banks))
         };
         if (graph.lifetime_envs().is_empty() && !self.sampler_only)
@@ -1079,13 +1096,13 @@ fn arrives_at(graph: &CompiledGraph, slot: usize, port: InPort) -> bool {
 /// most of any such filter the envelope in `env_slot` is cabled to.
 fn acid_filter_vel_amount_for_env(
     cables: &[CompiledCable],
-    nodes: &[ModuleNode],
+    nodes: &[Option<ModuleNode>],
     env_slot: u8,
 ) -> Option<f32> {
     let mut best: Option<f32> = None;
     for c in cables {
         if c.from_slot == env_slot && c.to_port == InPort::Cv {
-            if let Some(ModuleNode::Filter(flt)) = nodes.get(usize::from(c.to_slot)) {
+            if let Some(Some(ModuleNode::Filter(flt))) = nodes.get(usize::from(c.to_slot)) {
                 if let Some(amount) = flt.accent_amount() {
                     best = Some(best.map_or(amount, |b| b.max(amount)));
                 }

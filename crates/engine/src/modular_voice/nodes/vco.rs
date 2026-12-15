@@ -505,7 +505,7 @@ mod tests {
     fn a_waveform_written_to_the_zone_waits_for_the_next_note() {
         let voice = held_voice_following_an_edited_zone();
         let slot = voice.graph().and_then(|graph| graph.slot_for_module(m(1)));
-        let ModuleNode::Vco(node) = &voice.nodes[slot.unwrap()] else {
+        let Some(ModuleNode::Vco(node)) = &voice.nodes[slot.unwrap()] else {
             panic!("expected Vco");
         };
         assert_eq!(

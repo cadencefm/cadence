@@ -25,12 +25,6 @@ pub(in crate::modular_voice) struct OutNode {
     cached_pan: [f64; 2],
 }
 
-impl Default for OutNode {
-    fn default() -> Self {
-        Self::new(OutModule::default())
-    }
-}
-
 impl OutNode {
     #[inline]
     pub(super) fn new(params: OutModule) -> Self {
@@ -227,7 +221,7 @@ mod tests {
         let mut v = ModularVoice::idle(sr);
         let staged = v.stage(&spec(&z, 120.0));
         let out_slot = g.slot_for_module(m(2)).expect("Out module slot");
-        if let ModuleNode::Out(node) = &mut staged.voice.nodes[out_slot] {
+        if let Some(ModuleNode::Out(node)) = &mut staged.voice.nodes[out_slot] {
             node.target.gain_db = gain_db;
         } else {
             panic!("expected OutNode at slot {out_slot}");

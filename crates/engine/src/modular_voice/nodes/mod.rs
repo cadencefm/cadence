@@ -236,81 +236,89 @@ fn kind_of<N: VoiceModule>(_: &N) -> ModuleKindTag {
     N::Settings::KIND
 }
 
-/// The node in one slot of a voice: the settings and the signal state of one kind of
-/// module, which cannot be of two kinds.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum ModuleNode {
-    Vco(VcoNode),
-    Sampler(SamplerNode),
-    Noise(NoiseNode),
-    Env(EnvNode),
-    Lfo(LfoNode),
-    Filter(FilterNode),
-    Vca(VcaNode),
-    Drive(DriveNode),
-    LoFi(LoFiNode),
-    Resonator(ResonatorNode),
-    Out(OutNode),
-}
+/// Makes, from one table of the kinds of module a voice runs, each with the node that
+/// runs it and how one is made at the voice's rate: the node enum, the macro that runs
+/// the same code on whichever kind a place holds, and the builder.
+macro_rules! module_nodes {
+    ($d:tt ($rate:ident, $source:ident) $($kind:ident($node:ident): $module:ident => $made:expr,)+) => {
+        /// The node in one place of a voice: the settings and the signal state of one
+        /// kind of module, which cannot be of two kinds.
+        #[derive(Clone, Copy, Debug)]
+        pub(super) enum ModuleNode {
+            $($kind($node),)+
+        }
 
-impl Default for ModuleNode {
-    fn default() -> Self {
-        Self::Out(OutNode::default())
-    }
-}
+        /// Runs the same code on the node of whichever kind a place holds.
+        macro_rules! dispatch_module_node {
+            ($d node:expr, |$d inner:ident| $d body:expr) => {
+                match $d node {
+                    $(ModuleNode::$kind($d inner) => $d body,)+
+                }
+            };
+        }
 
-/// Runs the same code on the node of whichever kind a slot holds.
-macro_rules! dispatch_module_node {
-    ($node:expr, |$inner:ident| $body:expr) => {
-        match $node {
-            ModuleNode::Vco($inner) => $body,
-            ModuleNode::Sampler($inner) => $body,
-            ModuleNode::Noise($inner) => $body,
-            ModuleNode::Env($inner) => $body,
-            ModuleNode::Lfo($inner) => $body,
-            ModuleNode::Filter($inner) => $body,
-            ModuleNode::Vca($inner) => $body,
-            ModuleNode::Drive($inner) => $body,
-            ModuleNode::LoFi($inner) => $body,
-            ModuleNode::Resonator($inner) => $body,
-            ModuleNode::Out($inner) => $body,
+        // Each node runs the settings of the kind it is entered for, or the program is
+        // not built.
+        $(
+            const _: () = assert!(
+                matches!(
+                    <<$node as VoiceModule>::Settings as ModuleSettings>::KIND,
+                    ModuleKindTag::$kind
+                ),
+                concat!(stringify!($node), " runs another kind's settings than ", stringify!($kind)),
+            );
+        )+
+
+        impl ModuleNode {
+            /// A node for a module, at rest, at the voice's rate. A sampler is told
+            /// where its sample comes from.
+            #[inline]
+            fn from_kind(kind: &ModuleKind, $rate: f64, $source: Source) -> Self {
+                match kind {
+                    $(ModuleKind::$kind($module) => Self::$kind($made),)+
+                }
+            }
         }
     };
 }
 
-impl ModuleNode {
-    /// A node for a module, at rest. A sampler is told where its sample comes from.
-    #[inline]
-    fn from_kind(kind: &ModuleKind, sample_rate: f64, source: Source) -> Self {
-        match kind {
-            ModuleKind::Vco(m) => Self::Vco(VcoNode::new(*m)),
-            ModuleKind::Sampler(m) => {
-                Self::Sampler(SamplerNode::new(m.params, sample_rate, source))
+module_nodes! {$ (sample_rate, source)
+    Vco(VcoNode): m => VcoNode::new(*m),
+    Sampler(SamplerNode): m => SamplerNode::new(m.params, sample_rate, source),
+    Noise(NoiseNode): m => NoiseNode::new(*m, sample_rate),
+    Env(EnvNode): m => EnvNode::new(*m, sample_rate),
+    Lfo(LfoNode): m => LfoNode::new(*m),
+    Filter(FilterNode): m => FilterNode::new(*m, sample_rate),
+    Vca(VcaNode): m => VcaNode::new(*m),
+    Drive(DriveNode): m => DriveNode::new(*m, sample_rate),
+    LoFi(LoFiNode): m => LoFiNode::new(*m, sample_rate),
+    Resonator(ResonatorNode): m => ResonatorNode::new(*m),
+    Out(OutNode): m => OutNode::new(*m),
+}
+
+/// Points the node a place holds at a module's settings for the note about to start.
+/// A node that already runs this kind of module keeps the settings it has reached and
+/// its signal state; a place that holds nothing, or a node of another kind, is given a
+/// node made at rest.
+#[inline]
+pub(super) fn stage(
+    place: &mut Option<ModuleNode>,
+    kind: &ModuleKind,
+    sample_rate: f64,
+    source: Source,
+) {
+    if let Some(node) = place {
+        if dispatch_module_node!(node, |n| staged(n, kind)) {
+            if let ModuleNode::Sampler(sampler) = node {
+                sampler.play_from(source);
             }
-            ModuleKind::Noise(m) => Self::Noise(NoiseNode::new(*m, sample_rate)),
-            ModuleKind::Env(m) => Self::Env(EnvNode::new(*m, sample_rate)),
-            ModuleKind::Lfo(m) => Self::Lfo(LfoNode::new(*m)),
-            ModuleKind::Filter(m) => Self::Filter(FilterNode::new(*m, sample_rate)),
-            ModuleKind::Vca(m) => Self::Vca(VcaNode::new(*m)),
-            ModuleKind::Drive(m) => Self::Drive(DriveNode::new(*m, sample_rate)),
-            ModuleKind::LoFi(m) => Self::LoFi(LoFiNode::new(*m, sample_rate)),
-            ModuleKind::Resonator(m) => Self::Resonator(ResonatorNode::new(*m)),
-            ModuleKind::Out(m) => Self::Out(OutNode::new(*m)),
+            return;
         }
     }
+    *place = Some(ModuleNode::from_kind(kind, sample_rate, source));
+}
 
-    /// Points the node at a module's settings for the note about to start. A node
-    /// that already runs this kind of module keeps the settings it has reached and
-    /// its signal state; one of another kind is replaced.
-    #[inline]
-    pub(super) fn stage(&mut self, kind: &ModuleKind, sample_rate: f64, source: Source) {
-        if !dispatch_module_node!(self, |n| staged(n, kind)) {
-            *self = Self::from_kind(kind, sample_rate, source);
-        } else if let Self::Sampler(sampler) = self {
-            sampler.play_from(source);
-        }
-    }
-
+impl ModuleNode {
     #[inline]
     pub(super) fn tag(&self) -> ModuleKindTag {
         dispatch_module_node!(self, |n| kind_of(n))
