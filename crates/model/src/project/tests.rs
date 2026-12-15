@@ -961,3 +961,102 @@ fn what_holds_at_a_place_is_the_instances_settings_over_the_songs() {
     assert_eq!(whose(parts.scope_of(&shown[1].laid, 78)), None);
     assert_eq!(whose(parts.scope_of(&shown[2].laid, 100)), Some(second));
 }
+
+/// The song with two share curves, the first shifted, and the share `read` reversed.
+fn with_a_reversed_share(read: NodeId) -> Project {
+    let share = || curve(ValueUnit::Normalized, ValueMode::Ramp, 16, 0.5);
+    let edits = [
+        add(named(SHARE, name!("Share"), share())),
+        add(named(OTHER_SHARE, name!("Other share"), share())),
+        add(named(
+            SHIFTED,
+            name!("Shifted"),
+            apply(Transform::Shift { steps: 0 }, SHARE),
+        )),
+        add(named(
+            REVERSED,
+            name!("Reversed"),
+            apply(Transform::Reverse, read),
+        )),
+    ];
+    song().edited(edits).unwrap()
+}
+
+const SHIFTED: NodeId = id!(NodeId(5));
+const SHARE: NodeId = id!(NodeId(6));
+const REVERSED: NodeId = id!(NodeId(7));
+const OTHER_SHARE: NodeId = id!(NodeId(8));
+const SHIFTING: Address = Address::Node {
+    node: SHIFTED,
+    param: crate::material::transform::NodeParam::ShiftSteps,
+};
+
+fn moving_by(target: Address, node: NodeId) -> Edit {
+    let held = Modulation {
+        id: id!(ModulationId(1)),
+        name: name!("Move"),
+        target: target.into(),
+        node,
+    };
+    modulation::Edit::Add(held).into()
+}
+
+#[test]
+fn a_modulation_does_not_move_a_node_its_curve_reads() {
+    let feedback = |at| Refused::Feedback {
+        modulation: id!(ModulationId(1)),
+        at,
+    };
+    // The curve reads the shifted share, whose shift it would move.
+    let reading = with_a_reversed_share(SHIFTED);
+    let mut draft = reading.draft();
+    assert_eq!(
+        draft.apply(moving_by(SHIFTING, REVERSED)),
+        Err(feedback(None))
+    );
+    assert_eq!(draft.finish().as_ref(), Ok(&reading));
+
+    // So it does through a macro that turns the shift, whichever is made first.
+    let slot = MacroSlot::ALL[0];
+    let turning = macros::Edit::Add {
+        slot,
+        held: macros::Macro::new(name!("Shift")),
+    };
+    let binding = macros::Binding::new(SHIFTING.into(), 0.0, 1.0).unwrap();
+    let bound = macros::Edit::Bind { slot, binding };
+    let by_macro = moving_by(Address::Macro(slot), REVERSED);
+    let mut draft = reading.draft();
+    assert_eq!(draft.apply(turning.clone().into()), Ok(()));
+    assert_eq!(draft.apply(by_macro.clone()), Ok(()));
+    assert_eq!(draft.apply(bound.clone().into()), Err(feedback(None)));
+    let mut draft = reading.draft();
+    assert_eq!(draft.apply(turning.into()), Ok(()));
+    assert_eq!(draft.apply(bound.into()), Ok(()));
+    assert_eq!(draft.apply(by_macro), Err(feedback(None)));
+
+    // A curve that reads another share moves the shifted one, until a section or an
+    // instance stands the shifted share in for the other, which a project made whole
+    // refuses.
+    let other = with_a_reversed_share(OTHER_SHARE);
+    let moved = other.edited([moving_by(SHIFTING, REVERSED)]).unwrap();
+    let standing = moved.edited([in_verse(stand_in(OTHER_SHARE, SHIFTED))]);
+    assert_eq!(standing, Err(feedback(Some(IN_VERSE))));
+    let standing = moved.edited([in_first(stand_in(OTHER_SHARE, SHIFTED))]);
+    assert_eq!(standing, Err(feedback(Some(IN_FIRST))));
+    let parts = moved.parts();
+    let mut arrangement = moved.arrangement().draft();
+    let stood_in = arrangement::Edit::Setting {
+        at: IN_VERSE,
+        setting: stand_in(OTHER_SHARE, SHIFTED),
+    };
+    arrangement.apply(stood_in).unwrap();
+    let whole = Project::new(
+        parts.song.clone(),
+        moved.nodes().clone(),
+        parts.mixer.clone(),
+        arrangement.finish().unwrap(),
+        parts.modulations.clone(),
+        parts.macros.clone(),
+    );
+    assert_eq!(whole, Err(feedback(Some(IN_VERSE))));
+}

@@ -192,6 +192,14 @@ pub enum Refused {
         modulation: ModulationId,
         node: NodeId,
     },
+    /// A modulation whose curve reads, at any remove, a node whose setting it moves,
+    /// directly or through a macro, so that reading the node would never end. `at` is
+    /// the section or instance whose stand-ins make it so, or none when it is so
+    /// everywhere.
+    Feedback {
+        modulation: ModulationId,
+        at: Option<SettingsRef>,
+    },
     /// Something moved or held that may not be.
     Undrivable {
         by: Driver,
@@ -507,6 +515,10 @@ impl Project {
             }
         }
 
+        if let Some((modulation, at)) = feedback::feedback(&parts) {
+            return Some(Refused::Feedback { modulation, at });
+        }
+
         let mut driven = parts.driven();
         let undrivable = driven.find_map(|(by, target)| {
             let why = parts.drivable(target).err()?;
@@ -677,7 +689,16 @@ impl Draft {
     /// is for [`Draft::finish`] to say.
     pub fn apply(&mut self, edit: Edit) -> Result<(), Refused> {
         let mut held = self.held();
+        let moves = matches!(edit, Edit::Modulations(_) | Edit::Macros(_));
+        let before = moves.then(|| (self.modulations.clone(), self.macros.clone()));
         self.change(edit)?;
+        // What moves a node is not made to read the node it moves.
+        if let Some((modulations, macros)) = before {
+            if let Some((modulation, at)) = feedback::feedback(&self.parts()) {
+                (self.modulations, self.macros) = (modulations, macros);
+                return Err(Refused::Feedback { modulation, at });
+            }
+        }
         self.let_go(&mut held);
         Ok(())
     }
@@ -741,6 +762,8 @@ impl Draft {
         !gone.is_empty()
     }
 }
+
+mod feedback;
 
 #[cfg(test)]
 mod tests;
