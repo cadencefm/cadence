@@ -304,7 +304,8 @@ mod tests {
 
     #[test]
     fn an_item_has_a_length_and_a_start_a_song_could_hold() {
-        let most = MAX_SONG_STEPS as u32;
+        // The longest song is 131,072 steps; an item is read at most 1,048,576 steps off.
+        let most = 131_072;
         let item = playing(-4, 16, Play::of(NODE)).unwrap();
         assert_eq!((item.start(), item.length(), item.end()), (-4, 16, 12));
         assert!(item.play().is_some() && !item.is_silence());
@@ -317,7 +318,7 @@ mod tests {
         let silence = Item::new(ITEM, LANE, 0, most, What::Silence).unwrap();
         assert!(silence.is_silence() && silence.play().is_none());
         let far = Play {
-            offset: MAX_OFFSET as i32 + 1,
+            offset: 1_048_577,
             ..Play::of(NODE)
         };
         assert_eq!(playing(0, 16, far), Err(Misplaced::Offset));

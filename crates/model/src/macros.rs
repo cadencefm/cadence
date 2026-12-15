@@ -566,7 +566,7 @@ mod tests {
             held: knob(name!("Wide")),
         };
         macros.apply(wide).unwrap();
-        for node in 1..=MAX_BINDINGS as u64 {
+        for node in 1..=16 {
             macros.apply(bind(slot, setting(node))).unwrap();
         }
         assert_eq!(macros.apply(bind(slot, setting(99))), Err(Refused::Full));

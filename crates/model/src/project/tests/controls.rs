@@ -2,7 +2,7 @@ use super::*;
 use crate::controls::{Stage, Why};
 use crate::material::transform::ControlName;
 use cadence_id::ZoneId;
-use cadence_sound::control::{Control, ControlResolveError, InstrumentParam, MAX_NOTE_CONTROLS};
+use cadence_sound::control::{Control, ControlResolveError, InstrumentParam};
 use cadence_sound::instrument::ModuleParam;
 
 const SHARE: NodeId = id!(NodeId(5));
@@ -134,7 +134,8 @@ fn a_note_carries_only_so_many_controls() {
         "c1",
         "c2",
     ];
-    assert_eq!(names.len(), MAX_NOTE_CONTROLS + 1);
+    // A lane holds as many as 16 controls.
+    assert_eq!(names.len(), 17);
     // Each stage reads the one before it; the last made is the one played.
     let ids: Vec<_> = (10..).map_while(NodeId::new).take(names.len()).collect();
     let mains = std::iter::once(NOTES).chain(ids.iter().copied());
@@ -145,7 +146,7 @@ fn a_note_carries_only_so_many_controls() {
     let song = curved().edited(stages.chain([play])).unwrap();
     let controls = song.parts().note_controls();
     // The stage farthest from the lane is the one too many, and holds nothing.
-    assert_eq!(controls.locks().len(), MAX_NOTE_CONTROLS);
+    assert_eq!(controls.locks().len(), 16);
     assert_eq!(controls.faults(), [(stage(first), Why::TooMany)]);
 }
 

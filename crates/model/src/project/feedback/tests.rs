@@ -8,7 +8,7 @@ use crate::arrangement::Arrangement;
 use crate::macros::{self, Binding, Macro, MacroSlot, Macros};
 use crate::material::kind::ValueUnit;
 use crate::material::node::{Body, Node, NodeName};
-use crate::material::nodes::{Mistyped, Nodes, MAX_CHAIN, MAX_DEPTH};
+use crate::material::nodes::{Mistyped, Nodes};
 use crate::material::transform::{NodeParam, Transform};
 use crate::modulation::{self, Modulation, Modulations};
 use crate::project::{Project, Refused, Tally};
@@ -375,7 +375,7 @@ impl Drawn {
         }
         let column = self.one_in(8);
         if column {
-            for height in 2..=MAX_DEPTH as u64 {
+            for height in 2..=32 {
                 let below = match height {
                     2 => 1,
                     _ => COLUMN + height - 1,
@@ -474,7 +474,7 @@ impl Drawn {
             settings.stand_ins = pairs.into_iter().collect();
         }
         if self.one_in(24) {
-            let links = MAX_CHAIN as u64 - 1 + self.below(3);
+            let links = 31 + self.below(3);
             let link = |at: u64| match at {
                 0 => 1,
                 _ => CHAIN + at,
@@ -537,7 +537,7 @@ enum Outcome {
 
 /// The node read in place of each node where `hop` gives what stands in for a node
 /// directly, each chain followed step by step; none where a chain comes back to a node
-/// on it or runs to more than [`MAX_CHAIN`] stand-ins.
+/// on it or runs to more than 32 stand-ins.
 fn followed(
     nodes: &[NodeId],
     hop: &dyn Fn(NodeId) -> Option<NodeId>,
@@ -547,7 +547,7 @@ fn followed(
         let mut passed = vec![node];
         let mut at = node;
         while let Some(next) = hop(at) {
-            if passed.contains(&next) || passed.len() > MAX_CHAIN {
+            if passed.contains(&next) || passed.len() > 32 {
                 return None;
             }
             passed.push(next);

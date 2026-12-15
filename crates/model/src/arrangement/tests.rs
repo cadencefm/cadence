@@ -329,8 +329,8 @@ fn instances_lie_on_the_song_without_overlapping() {
         })
     );
     assert_eq!(placed(128), None);
-    let most = MAX_SONG_STEPS as u32;
-    assert_eq!(placed(most - 63), Some(Refused::PastEnd(third)));
+    // The longest song is 131,072 steps.
+    assert_eq!(placed(131_072 - 63), Some(Refused::PastEnd(third)));
 
     let moved = |start| {
         refused([Edit::Instance {
@@ -458,7 +458,7 @@ fn a_lane_has_its_place_and_one_launch_slot_for_a_node() {
         })
     );
     let far = Launch {
-        offset: -(MAX_OFFSET as i32) - 1,
+        offset: -1_048_577,
         ..Launch::of(NOTES)
     };
     assert_eq!(
@@ -916,7 +916,7 @@ fn the_instance_a_step_is_in_is_found_looking_at_one_more_for_each_doubling_of_t
 }
 
 #[test]
-fn what_is_found_by_where_it_is_or_when_it_starts_is_kept_through_every_change() {
+fn what_is_found_by_its_place_its_sheet_or_its_start_is_kept_through_every_change() {
     let sub = id!(LaneId(3));
     let fourth = id!(InstanceId(4));
     let start = |instance, at| Edit::Instance {
@@ -936,14 +936,16 @@ fn what_is_found_by_where_it_is_or_when_it_starts_is_kept_through_every_change()
             edit: InstanceEdit::Section(CHORUS),
         },
         Edit::RemoveInstance(fourth),
+        Edit::RemoveItem(item_id(3)),
+        add(SheetRef::Instance(SECOND), silence(3, LEAD, 0)),
         start(THIRD, 128),
         Edit::RemoveSection(VERSE),
     ];
     let mut draft = song().draft();
     for edit in edits {
         draft.apply(edit).unwrap();
-        // What the draft holds is what the same parts made whole hold, and each lane and
-        // the form are found where those parts put them.
+        // What the draft holds is what the same parts made whole hold, and each lane,
+        // each item and the form are found where those parts put them.
         let made = Arrangement::new(
             draft.lanes().to_vec(),
             draft.song().clone(),
@@ -953,6 +955,9 @@ fn what_is_found_by_where_it_is_or_when_it_starts_is_kept_through_every_change()
         assert_eq!(*made.unwrap(), *draft);
         for held in draft.lanes() {
             assert_eq!(draft.lane(held.id), Some(held));
+        }
+        for (at, held) in draft.items() {
+            assert_eq!(draft.item(held.id()), Some((at, held)));
         }
         let starts = draft.instances().iter().map(|held| (held.start, held.id));
         let mut starts: Vec<_> = starts.collect();

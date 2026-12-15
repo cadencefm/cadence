@@ -65,7 +65,7 @@ mod tests {
         let kept = GrooveBankRef::new(" presets/filter_grooves.json ", fingerprint).unwrap();
         assert_eq!(kept.path(), "presets/filter_grooves.json");
         assert_eq!(kept.fingerprint(), fingerprint);
-        let long = "g".repeat(MAX_GROOVE_BANK_PATH_LEN + 1);
+        let long = "g".repeat(513);
         let refused = [
             ("", Unreferable::Length),
             ("  ", Unreferable::Length),

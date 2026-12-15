@@ -1345,16 +1345,17 @@ mod tests {
 
     #[test]
     fn a_chain_is_held_to_its_depth_however_its_nodes_are_shared() {
+        // A chain holds as many as 32 nodes, its source included.
         let mut chain = vec![made(node(1), notes(16))];
-        for number in 2..=(MAX_DEPTH as u64) {
+        for number in 2..=32 {
             chain.push(made(
                 node(number),
                 apply(Transform::Reverse, node(number - 1), &[]),
             ));
         }
         let nodes = Nodes::new(chain).unwrap();
-        let deepest = node(MAX_DEPTH as u64);
-        let past = node(MAX_DEPTH as u64 + 1);
+        let deepest = node(32);
+        let past = node(33);
         let adding = |body: Body| with(&nodes, made(past, body)).map(drop);
         assert_eq!(
             adding(apply(Transform::Reverse, deepest, &[])),
@@ -1365,6 +1366,23 @@ mod tests {
             Err(Refused::Mistyped(Mistyped::TooDeep))
         );
         assert_eq!(adding(apply(Transform::Stack, node(1), &[node(2)])), Ok(()));
+    }
+
+    #[test]
+    fn a_loop_longer_than_the_deepest_chain_is_too_deep_before_it_comes_round() {
+        // Each node of a loop reads the one before it, and the first reads the last.
+        let looped = |length: u64| {
+            let nodes = (1..=length).map(|number| {
+                let before = if number == 1 { length } else { number - 1 };
+                made(node(number), apply(Transform::Reverse, node(before), &[]))
+            });
+            Nodes::new(nodes.collect())
+        };
+        assert!(matches!(
+            looped(32),
+            Err(Refused::Mistyped(Mistyped::Cycle(_)))
+        ));
+        assert_eq!(looped(33), Err(Refused::Mistyped(Mistyped::TooDeep)));
     }
 
     #[test]
@@ -1544,13 +1562,13 @@ mod tests {
         // phrase in for the top, so that the top is not read there, and the place after
         // it, changing what is under the column alike, is checked all the same.
         let mut held = vec![made(node(1), notes(16))];
-        for number in 2..=MAX_DEPTH as u64 {
+        for number in 2..=32 {
             held.push(made(
                 node(number),
                 apply(Transform::Reverse, node(number - 1), &[]),
             ));
         }
-        let top = node(MAX_DEPTH as u64);
+        let top = node(32);
         let (under, taller, phrase) = (node(100), node(101), node(102));
         held.push(made(under, notes(16)));
         held.push(made(taller, apply(Transform::Reverse, under, &[])));

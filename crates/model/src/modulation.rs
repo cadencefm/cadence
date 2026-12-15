@@ -218,7 +218,7 @@ mod tests {
     #[test]
     fn a_song_has_room_for_so_many_modulations() {
         let mut modulations = Modulations::default();
-        for id in 1..=MAX_MODULATIONS as u64 {
+        for id in 1..=256 {
             let mut one = moving(id, ConductorParam::Tempo);
             one.target = Target::Param(Address::Node {
                 node: NodeId::new(id).unwrap(),

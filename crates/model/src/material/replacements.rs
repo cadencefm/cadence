@@ -141,20 +141,42 @@ mod tests {
 
     #[test]
     fn a_chain_is_read_to_its_end_and_no_further_than_the_limit() {
-        let most = MAX_CHAIN as u64;
-        let stood_in = (1..=most).map(node);
-        let read = Replacements::follow(stood_in, chain(most)).unwrap();
-        assert!((1..=most).all(|at| read.get(node(at)) == Some(node(most + 1))));
-        assert_eq!(read.get(node(most + 1)), None);
-        assert_eq!(read.nodes().count(), MAX_CHAIN);
+        // A chain holds as many as 32 stand-ins.
+        let stood_in = (1..=32).map(node);
+        let read = Replacements::follow(stood_in, chain(32)).unwrap();
+        assert!((1..=32).all(|at| read.get(node(at)) == Some(node(33))));
+        assert_eq!(read.get(node(33)), None);
+        assert_eq!(read.nodes().count(), 32);
 
-        let stood_in = (1..=most + 1).map(node);
-        let longer = Replacements::follow(stood_in, chain(most + 1));
+        let stood_in = (1..=33).map(node);
+        let longer = Replacements::follow(stood_in, chain(33));
         assert_eq!(longer, Err(Mistyped::LongChain));
         // Even from its far end, where the rest of it is followed already.
-        let stood_in = (1..=most + 1).rev().map(node);
-        let longer = Replacements::follow(stood_in, chain(most + 1));
+        let stood_in = (1..=33).rev().map(node);
+        let longer = Replacements::follow(stood_in, chain(33));
         assert_eq!(longer, Err(Mistyped::LongChain));
+    }
+
+    #[test]
+    fn a_chain_past_the_limit_is_refused_having_asked_for_no_more_than_one_past_it() {
+        let asked = Cell::new(0);
+        let counted = |at| {
+            asked.set(asked.get() + 1);
+            chain(1000)(at)
+        };
+        let read = Replacements::follow([node(1)], counted);
+        assert_eq!(read, Err(Mistyped::LongChain));
+        assert_eq!(asked.get(), 33);
+    }
+
+    #[test]
+    fn a_node_nothing_stands_in_for_is_read_as_itself_and_is_not_among_them() {
+        let read = Replacements::follow([node(1), node(5)], chain(2)).unwrap();
+        assert_eq!(read.nodes().collect::<Vec<_>>(), [node(1)]);
+        assert_eq!(
+            (read.get(node(1)), read.get(node(5))),
+            (Some(node(3)), None)
+        );
     }
 
     #[test]

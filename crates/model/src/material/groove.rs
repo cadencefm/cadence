@@ -56,7 +56,7 @@ mod tests {
     use super::*;
     use cadence_id::{id, NodeId};
     use cadence_notation::name;
-    use cadence_sound::filter_grooves::{GrooveSlot, MAX_GROOVE_STEPS};
+    use cadence_sound::filter_grooves::GrooveSlot;
 
     const CURVE: NodeId = id!(NodeId(1));
     const STAGE: NodeId = id!(NodeId(2));
@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(period(written(&groove(8, false, four.clone()))), 8);
         assert_eq!(period(written(&groove(32, false, four))), 2);
         // The longest and loudest groove is still a node.
-        let full = vec![MAX_STEP_LEVEL; MAX_GROOVE_STEPS];
+        let full = vec![127; 64];
         assert_eq!(period(written(&groove(16, true, full))), 64);
     }
 }

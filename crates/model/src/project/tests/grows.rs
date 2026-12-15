@@ -89,6 +89,28 @@ fn a_chain_of_its_own_in_each_place_counts_what_reads_it_once_for_each_way_it_is
 }
 
 #[test]
+fn what_each_place_follows_round_a_modulation_is_counted() {
+    // Only where a modulation's curve reads what a place stands in for is the place
+    // followed round from what stands in, and each step of it is a reading.
+    let followed = |moved| {
+        let shape = StoodIn {
+            places: Places::quartered(32),
+            links: 2,
+            readers: 64,
+            inputs: 4,
+            own: true,
+            instances_too: true,
+            moved,
+        };
+        let (project, tally) = shape.shape().counted();
+        assert_eq!(project.err(), None);
+        tally.readings.followed()
+    };
+    let moved = [Moved::Nothing, Moved::Apart, Moved::Through];
+    assert_eq!(moved.map(followed), [0, 0, 66]);
+}
+
+#[test]
 fn places_holding_one_chain_count_its_readers_once() {
     let one = |instances, readers| {
         StoodIn {

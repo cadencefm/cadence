@@ -578,7 +578,6 @@ impl Node {
 mod tests {
     use super::*;
     use cadence_id::id;
-    use cadence_music::tempo::MAX_SONG_STEPS;
     use cadence_notation::name;
 
     const A: NodeId = id!(NodeId(1));
@@ -633,7 +632,8 @@ mod tests {
             written: [(4, &[][..])].into_iter().collect(),
         };
         assert_eq!(rested.malformed(), Some(Malformed::Rest { step: 4 }));
-        let most = MAX_LITERAL_STEPS;
+        // Notes written out are as many as 1,024 steps long.
+        let most = 1024;
         assert_eq!(notes(0, &[]).malformed(), Some(Malformed::Length { most }));
         assert_eq!(
             notes(most + 1, &[]).malformed(),
@@ -861,7 +861,7 @@ mod tests {
     #[test]
     fn a_node_that_is_written_out_or_generated_is_as_long_as_it_is_made() {
         let made = |body: Body| Node::new(A, None, body).unwrap();
-        let most = MAX_LITERAL_STEPS;
+        let most = 1024;
 
         let mut written = made(notes(16, &[0, 7, 8, 15]));
         assert_eq!(written.resize(8), Ok(()));
@@ -901,14 +901,10 @@ mod tests {
         assert_eq!(cut(ValueMode::Hold), Ok(at_start(ValueMode::Hold, 1.0)));
         assert_eq!(cut(ValueMode::Ramp), Ok(at_start(ValueMode::Ramp, 0.5)));
         let mut line = made(curve(share, ValueMode::Hold, &[(4, 0.0), (12, 1.0)]));
-        assert_eq!(line.resize(MAX_SONG_STEPS as u32), Ok(()));
-        let longest = Malformed::Length {
-            most: MAX_SONG_STEPS as u32,
-        };
-        assert_eq!(
-            line.resize(MAX_SONG_STEPS as u32 + 1),
-            Err(Refused::Malformed(longest))
-        );
+        // A curve is as long as the longest song, 131,072 steps.
+        assert_eq!(line.resize(131_072), Ok(()));
+        let longest = Malformed::Length { most: 131_072 };
+        assert_eq!(line.resize(131_073), Err(Refused::Malformed(longest)));
 
         // A generated rhythm keeps the pulses that fit, and turns as far round its new
         // length as round its old.
