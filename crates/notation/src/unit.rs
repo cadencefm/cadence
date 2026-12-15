@@ -771,31 +771,37 @@ fn steps_or_note_value(text: &str) -> Result<f32, Refusal> {
 /// as long again as a quarter. Each side is a whole number no larger than a `u32`
 /// holds, and the note is not a zero part of a whole.
 fn note_value(numerator: &str, denominator: &str) -> Result<f32, Refusal> {
-    let (denominator, times) = if let Some(plain) = denominator.strip_suffix(['t', 'T']) {
-        (plain, 2.0 / 3.0)
+    // A triplet lasts two thirds of its note, and a dotted note three halves.
+    let (denominator, (times, per)) = if let Some(plain) = denominator.strip_suffix(['t', 'T']) {
+        (plain, (2, 3))
     } else if let Some(plain) = denominator.strip_suffix(['.', 'd']) {
-        (plain, 1.5)
+        (plain, (3, 2))
     } else {
-        (denominator, 1.0)
+        (denominator, (1, 1))
     };
     let whole = |side: &str| side.trim().parse::<u32>().map_err(|_| Refusal::Unreadable);
     let (numerator, denominator) = (whole(numerator)?, whole(denominator)?);
     if denominator == 0 {
         return Err(Refusal::Unreadable);
     }
-    let wholes = f64::from(numerator) / f64::from(denominator);
-    Ok((wholes * f64::from(STEPS_PER_WHOLE) * times) as f32)
+    // Whole numbers multiplied exactly and divided once, so the length is read as near
+    // as a number holds it.
+    let steps = u64::from(numerator) * u64::from(STEPS_PER_WHOLE) * times;
+    let per = u64::from(denominator) * per;
+    Ok((steps as f64 / per as f64) as f32)
 }
 
-/// A length locked to the tempo, written as the note value it lasts: the part of a
-/// whole note it is, in lowest terms, a step being a sixteenth, with no suffix. One
-/// step is `1/16`, two `1/8`, three `3/16`, four `1/4`, six `3/8`, eight `1/2`, sixteen
-/// `1/1`, twenty-four `3/2` and half a step `1/32`.
+/// A length locked to the tempo, written as the note value it lasts, with no suffix.
+/// A step is a sixteenth, and the note value is the part of a whole note the length
+/// is, in lowest terms: one step is `1/16`, two `1/8`, three `3/16`, six `3/8`,
+/// sixteen `1/1`, twenty-four `3/2`, half a step `1/32`. Where that part is in thirds,
+/// the length is a triplet, written as the note it is two thirds of with a `t` after
+/// it: a twelfth of a whole note is `1/8t`, a sixth `1/4t`, five twelfths `5/8t`.
 ///
-/// It is written on a grid of so many places to a step, the grid its parameter is
-/// nudged along ([`Spec::note_values`](crate::spec::Spec::note_values)), so every
-/// length a nudge reaches has a note value of its own. A length between two places is
-/// written as the nearer, and one halfway on the side a nudge rounds it to.
+/// It is written to the nearest place on its grid of twelve places to a step, which
+/// holds every 64th note and every triplet down to a triplet 64th, and which
+/// [`Spec::note_values`](crate::spec::Spec::note_values) holds a length to. Every place
+/// has a note value of its own, read back as exactly that place.
 ///
 /// Read as a note value (`3/16`), as a triplet with a `t` or `T` after it (`1/8t`, two
 /// thirds as long), dotted with a `.` or `d` after it (`1/4.`, half as long again), or
@@ -803,18 +809,16 @@ fn note_value(numerator: &str, denominator: &str) -> Result<f32, Refusal> {
 /// Nothing else is read. A length back in time, which no synced parameter holds, is
 /// written and read with a minus sign before it.
 #[derive(Debug)]
-pub struct NoteValue {
-    places: u16,
-}
+pub struct NoteValue;
 
 impl NoteValue {
-    /// Sixty-fourth notes: four places to a step.
-    pub const SIXTY_FOURTHS: Self = Self { places: 4 };
+    /// The places of its grid in one step: twelve, three to a 64th note and two to a
+    /// triplet 64th.
+    const PLACES: u32 = 12;
 
-    /// The places on its grid in one step.
-    pub(crate) const fn places_per_step(&self) -> f32 {
-        self.places as f32
-    }
+    /// The same twelve, as the number a length in steps is multiplied by to count its
+    /// places.
+    pub(crate) const PLACES_PER_STEP: f32 = Self::PLACES as f32;
 }
 
 impl Unit for NoteValue {
@@ -823,14 +827,20 @@ impl Unit for NoteValue {
             return number(value, 0, false);
         }
         // A cast from a number too large for the grid stops at the grid's last place.
-        let places = (value.abs() * self.places_per_step()).round() as u64;
+        let places = u128::from((value.abs() * Self::PLACES_PER_STEP).round() as u64);
         if places == 0 {
             return "0".into();
         }
-        let whole = u64::from(self.places) * u64::from(STEPS_PER_WHOLE);
-        let common = greatest_common_divisor(places, whole);
+        let whole = u128::from(Self::PLACES * STEPS_PER_WHOLE);
+        let (part, of) = lowest_terms(places, whole);
         let sign = if value < 0.0 { "-" } else { "" };
-        format!("{sign}{}/{}", places / common, whole / common)
+        if of % 3 == 0 {
+            // A triplet: two thirds of the note written.
+            let (part, of) = lowest_terms(part * 3, of * 2);
+            format!("{sign}{part}/{of}t")
+        } else {
+            format!("{sign}{part}/{of}")
+        }
     }
 
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
@@ -842,12 +852,13 @@ impl Unit for NoteValue {
     }
 }
 
-/// The largest number both `a` and `b` are a whole number of times.
-const fn greatest_common_divisor(mut a: u64, mut b: u64) -> u64 {
+/// `part` of `of` in lowest terms.
+const fn lowest_terms(part: u128, of: u128) -> (u128, u128) {
+    let (mut a, mut b) = (part, of);
     while b != 0 {
         (a, b) = (b, a % b);
     }
-    a
+    (part / a, of / a)
 }
 
 /// A whole count of steps to either side: `+4`.
@@ -1226,39 +1237,29 @@ impl<T: ChoiceEnum> Unit for Choice<T> {
     }
 }
 
-/// A short list of supported values, each written by a label.
+/// A short list of supported values, each written, read and kept by the unit of what
+/// they are.
 #[derive(Debug)]
 pub struct Listed {
     values: &'static [f32],
-    labels: &'static [&'static str],
+    unit: &'static (dyn Unit + Sync),
 }
 
 impl Listed {
-    /// `values` in rising order with one label each, no two the same. At least two.
+    /// `values` in rising order, at least two, written by `unit`.
     ///
     /// # Panics
     ///
     /// When the list is not such a list. In a constant that stops the build.
-    pub const fn new(values: &'static [f32], labels: &'static [&'static str]) -> Self {
-        assert!(
-            values.len() == labels.len() && values.len() >= 2,
-            "a list has at least two values and one label for each"
-        );
+    pub const fn new(values: &'static [f32], unit: &'static (dyn Unit + Sync)) -> Self {
+        assert!(values.len() >= 2, "a list has at least two values");
         let mut at = 0;
         while at < values.len() {
             assert!(values[at].is_finite(), "a listed value is a number");
             assert!(at == 0 || values[at - 1] < values[at], "listed values rise");
-            let mut before = 0;
-            while before < at {
-                assert!(
-                    !same_text(labels[before], labels[at]),
-                    "no two listed values have one label"
-                );
-                before += 1;
-            }
             at += 1;
         }
-        Self { values, labels }
+        Self { values, unit }
     }
 
     pub const fn values(&self) -> &'static [f32] {
@@ -1267,37 +1268,29 @@ impl Listed {
 }
 
 impl Unit for Listed {
-    fn write(&self, value: f32, _: Span) -> String {
-        self.labels[entry_index(self.values, value)].into()
+    fn write(&self, value: f32, span: Span) -> String {
+        self.unit.write(value, span)
     }
 
-    fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
-        self.labels
-            .iter()
-            .position(|label| *label == text)
-            .map(|at| self.values[at])
-            .ok_or(Refusal::Unreadable)
+    fn write_short(&self, value: f32, span: Span) -> String {
+        self.unit.write_short(value, span)
+    }
+
+    fn read(&self, text: &str, span: Span) -> Result<f32, Refusal> {
+        self.unit.read(text, span)
     }
 
     fn hint(&self) -> &'static str {
-        "one of its listed values, as written"
+        "one of its listed values"
     }
-}
 
-/// Whether two texts are the same, byte for byte.
-const fn same_text(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
+    fn keep(&self, value: f32) -> Kept<'static> {
+        self.unit.keep(value)
     }
-    let mut at = 0;
-    while at < a.len() {
-        if a[at] != b[at] {
-            return false;
-        }
-        at += 1;
+
+    fn kept(&self, kept: Kept<'_>) -> Result<f32, Refusal> {
+        self.unit.kept(kept)
     }
-    true
 }
 
 impl Sequence for Listed {
@@ -1317,7 +1310,7 @@ mod tests {
     const WIDE: Span = Span::new(0.0, 2.0);
     const EITHER: Span = Span::new(-1.0, 1.0);
 
-    const DIVISIONS: Listed = Listed::new(&[0.25, 0.5, 1.0, 2.0], &["1/64", "1/32", "1/16", "1/8"]);
+    const DIVISIONS: Listed = Listed::new(&[0.25, 0.5, 1.0, 2.0], &NoteValue);
 
     /// Every unit, on a dial of the kind it is used on.
     fn every_unit() -> [Spec<'static>; 32] {
@@ -1342,7 +1335,7 @@ mod tests {
             Spec::linear(-4.0, 4.0, &Octaves::OR_OFF, fine),
             Spec::whole(0.0, 127.0, &Note, Step::whole(12.0)),
             Spec::linear(0.5, 32.0, &Steps, fine),
-            Spec::note_values(0.5, 32.0, &NoteValue::SIXTY_FOURTHS, 4.0),
+            Spec::note_values(0.5, 32.0),
             Spec::whole(-64.0, 64.0, &Shift, fine),
             Spec::whole(-14.0, 14.0, &ScaleDegrees, fine),
             Spec::whole(1.0, 16.0, &Multiplier, fine),
@@ -1663,7 +1656,14 @@ mod tests {
     }
 
     /// A delay's time: from a thirty-second note to two wholes, on a grid of sixty-fourths.
-    const SYNCED: Spec<'static> = Spec::note_values(0.5, 32.0, &NoteValue::SIXTY_FOURTHS, 4.0);
+    const SYNCED: Spec<'static> = Spec::note_values(0.5, 32.0);
+
+    /// The lengths on a synced length's grid between its ends, rising.
+    fn synced_places() -> impl Iterator<Item = f32> {
+        let Span { low, high } = SYNCED.span();
+        let twelfths = |steps: f32| (steps * 12.0) as u16;
+        (twelfths(low)..=twelfths(high)).map(|place| f32::from(place) / 12.0)
+    }
 
     #[test]
     fn a_synced_length_is_written_as_the_part_of_a_whole_note_it_lasts() {
@@ -1673,51 +1673,122 @@ mod tests {
             (0.5, "1/32"),
             (1.0, "1/16"),
             (1.25, "5/64"),
+            (1.5, "3/32"),
             (2.0, "1/8"),
             (3.0, "3/16"),
             (4.0, "1/4"),
             (6.0, "3/8"),
             (8.0, "1/2"),
             (16.0, "1/1"),
+            (16.25, "65/64"),
             (24.0, "3/2"),
             (32.0, "2/1"),
         ] {
-            let unit = NoteValue::SIXTY_FOURTHS;
-            let written = (unit.write(steps, span), unit.write_short(steps, span));
+            let written = (
+                NoteValue.write(steps, span),
+                NoteValue.write_short(steps, span),
+            );
             assert_eq!(written, (text.to_owned(), text.to_owned()), "{steps}");
         }
-        // Between two places on the grid, the nearer; halfway, the later, where a
-        // nudge rounds it.
-        for (steps, text) in [
-            (1.1, "1/16"),
-            (1.2, "5/64"),
-            (1.125, "5/64"),
-            (1.0 + 1.0 / 3.0, "5/64"),
-        ] {
+        // Between two places on the grid, the nearer.
+        for (steps, text) in [(0.99, "1/16"), (1.26, "5/64"), (1.3, "1/8t")] {
             assert_eq!(SYNCED.write(steps), text, "{steps}");
         }
     }
 
     #[test]
-    fn every_synced_length_a_nudge_reaches_has_a_note_value_of_its_own() {
-        let mut steps = SYNCED.span().low;
+    fn a_synced_triplet_is_written_as_the_note_it_is_two_thirds_of() {
+        for (steps, text) in [
+            (1.0 / 6.0, "1/64t"),
+            (1.0 / 3.0, "1/32t"),
+            (2.0 / 3.0, "1/16t"),
+            (4.0 / 3.0, "1/8t"),
+            (8.0 / 3.0, "1/4t"),
+            (20.0 / 3.0, "5/8t"),
+            (16.0 / 3.0, "1/2t"),
+            (32.0 / 3.0, "1/1t"),
+            (64.0 / 3.0, "2/1t"),
+            (19.0 / 12.0, "19/128t"),
+        ] {
+            assert_eq!(SYNCED.write(steps), text, "{steps}");
+            assert_eq!(SYNCED.write_short(steps), text, "{steps}");
+        }
+    }
+
+    #[test]
+    fn every_place_on_the_synced_grid_reads_back_as_itself() {
         let mut written = Vec::new();
-        loop {
+        for steps in synced_places() {
             let text = SYNCED.write(steps);
             assert_eq!(SYNCED.read(&text), Ok(steps), "{text}");
             written.push(text);
-            let next = SYNCED.nudge(steps, Direction::Up, Stride::Fine);
+        }
+        // From a thirty-second note to two wholes by twelfths of a step.
+        assert_eq!(written.len(), 379);
+        written.sort();
+        written.dedup();
+        assert_eq!(written.len(), 379);
+        assert_eq!(crate::spec::laws::check(&SYNCED), Ok(()));
+    }
+
+    #[test]
+    fn a_synced_length_holds_only_the_places_of_its_grid() {
+        assert!(SYNCED.is_discrete());
+        for steps in synced_places() {
+            assert_eq!(SYNCED.check(steps), Ok(()), "{steps}");
+        }
+        for steps in [1.1, 3.2, 0.5 + 1.0 / 24.0, 32.0 - 1.0 / 24.0] {
+            assert_eq!(SYNCED.check(steps), Err(Refusal::NotOnGrid), "{steps}");
+        }
+        for (text, steps) in [
+            ("1/8t", 4.0 / 3.0),
+            ("1/4t", 8.0 / 3.0),
+            ("1/16.", 1.5),
+            ("3/16", 3.0),
+            ("3", 3.0),
+            ("1.25 steps", 1.25),
+            // A hair from a place is the place.
+            ("1.33333", 4.0 / 3.0),
+        ] {
+            assert_eq!(SYNCED.read(text), Ok(steps), "{text}");
+        }
+        assert_eq!(SYNCED.read("1/5"), Err(Refusal::NotOnGrid));
+        assert_eq!(SYNCED.read("1.1"), Err(Refusal::NotOnGrid));
+        // Anywhere along the dial is a place.
+        for at in 0..=1000 {
+            let steps = SYNCED.denormalize(f32::from(at as u16) / 1000.0);
+            assert_eq!(SYNCED.check(steps), Ok(()), "{at}");
+        }
+    }
+
+    #[test]
+    fn a_synced_length_is_nudged_by_sixty_fourths_or_steps_from_any_place() {
+        use Direction::{Down, Up};
+        use Stride::{Coarse, Fine};
+        for (from, direction, stride, to) in [
+            (3.0, Up, Fine, 3.25),
+            (3.0, Down, Coarse, 2.0),
+            (4.0 / 3.0, Up, Fine, 19.0 / 12.0),
+            (4.0 / 3.0, Down, Fine, 13.0 / 12.0),
+            (4.0 / 3.0, Up, Coarse, 7.0 / 3.0),
+            (8.0 / 3.0, Down, Coarse, 5.0 / 3.0),
+        ] {
+            assert_eq!(SYNCED.nudge(from, direction, stride), to, "{from}");
+        }
+        // From a triplet, every fine nudge up lands on the grid and is seen.
+        let mut steps = 2.0 / 3.0;
+        let mut nudges = 0;
+        loop {
+            let next = SYNCED.nudge(steps, Up, Fine);
             if next == steps {
                 break;
             }
-            steps = next;
+            assert_eq!(SYNCED.check(next), Ok(()), "{next}");
+            assert_ne!(SYNCED.write(next), SYNCED.write(steps), "{steps}");
+            assert_eq!(SYNCED.read(&SYNCED.write(next)), Ok(next));
+            (steps, nudges) = (next, nudges + 1);
         }
-        // From a thirty-second note to two wholes by sixty-fourths.
-        assert_eq!(written.len(), 127);
-        written.sort();
-        written.dedup();
-        assert_eq!(written.len(), 127);
-        assert_eq!(crate::spec::laws::check(&SYNCED), Ok(()));
+        assert_eq!((steps, nudges), (32.0, 126));
     }
 
     #[test]
@@ -1730,6 +1801,11 @@ mod tests {
             ("2/1", 32.0),
             ("1/8t", 4.0 / 3.0),
             ("1/8T", 4.0 / 3.0),
+            ("1/4t", 8.0 / 3.0),
+            ("5/8t", 20.0 / 3.0),
+            ("1/16t", 2.0 / 3.0),
+            ("1/64t", 1.0 / 6.0),
+            ("1/16.", 1.5),
             ("1/4.", 6.0),
             ("1/4d", 6.0),
             ("3/16.", 4.5),
@@ -1742,13 +1818,10 @@ mod tests {
             ("-1/16", -1.0),
             ("-3", -3.0),
         ] {
-            assert_eq!(
-                NoteValue::SIXTY_FOURTHS.read(text, span),
-                Ok(steps),
-                "{text}"
-            );
+            assert_eq!(NoteValue.read(text, span), Ok(steps), "{text}");
         }
-        assert_eq!(NoteValue::SIXTY_FOURTHS.write(-1.0, span), "-1/16");
+        assert_eq!(NoteValue.write(-1.0, span), "-1/16");
+        assert_eq!(NoteValue.write(-4.0 / 3.0, span), "-1/8t");
         for (text, refusal) in [
             ("1/0", Refusal::Unreadable),
             ("0/0", Refusal::Unreadable),
@@ -1768,11 +1841,7 @@ mod tests {
             ("3 bars", Refusal::WrongUnit),
             ("2st", Refusal::WrongUnit),
         ] {
-            assert_eq!(
-                NoteValue::SIXTY_FOURTHS.read(text, span),
-                Err(refusal),
-                "{text}"
-            );
+            assert_eq!(NoteValue.read(text, span), Err(refusal), "{text}");
         }
         // As large or small a note as a whole number holds is read, and is out of range.
         for text in ["4294967295/1", "1/4294967295", "4294967295/1t"] {

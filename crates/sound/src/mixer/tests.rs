@@ -1414,8 +1414,8 @@ fn delay_and_drive_modes_roundtrip_params_parsing_and_nudging() {
     assert!(EffectParam::DriveMode.spec().is_discrete());
     assert!(EffectParam::FilterMode.spec().is_discrete());
     assert!(EffectParam::EnvPattern.spec().is_discrete());
+    assert!(EffectParam::Time.spec().is_discrete());
     assert!(!EffectParam::Drive.spec().is_discrete());
-    assert!(!EffectParam::Time.spec().is_discrete());
 
     for p in EffectParam::ALL {
         assert_eq!(

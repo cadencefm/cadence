@@ -50,9 +50,7 @@ pub static LFO_DIVISION: Listed = Listed::new(
     &[
         0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 32.0, 64.0,
     ],
-    &[
-        "1/64", "1/32", "1/16", "1/8", "3/16", "1/4", "3/8", "1/2", "3/4", "1/1", "2/1", "4/1",
-    ],
+    &unit::NoteValue,
 );
 
 /// One whole number at either stride.
