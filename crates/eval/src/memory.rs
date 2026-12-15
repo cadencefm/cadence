@@ -117,15 +117,20 @@ impl<'a> Memory<'a> {
         self.held = 0;
     }
 
+    /// What the walk it is lent to keeps at a song step, as it is held apart from the
+    /// other walks'.
+    fn whose(&self, song_step: Option<u64>) -> Whose {
+        (self.lent, song_step)
+    }
+
     pub(crate) fn notes(&self, key: &Remembered) -> Option<&Kept<Box<[Sounding<'a>]>>> {
-        self.steps
-            .get(&(self.lent, key.song_step()))?
-            .notes
-            .get(key)
+        let step = self.steps.get(&self.whose(key.song_step()))?;
+        step.notes.get(key)
     }
 
     pub(crate) fn hits(&self, key: &Remembered) -> Option<&Kept<Box<[Hit]>>> {
-        self.steps.get(&(self.lent, key.song_step()))?.hits.get(key)
+        let step = self.steps.get(&self.whose(key.song_step()))?;
+        step.hits.get(key)
     }
 
     pub(crate) fn setting(
@@ -134,10 +139,8 @@ impl<'a> Memory<'a> {
         param: NodeParam,
         song_step: Option<u64>,
     ) -> Option<&Kept<f32>> {
-        self.steps
-            .get(&(self.lent, song_step))?
-            .settings
-            .get(&(node, param))
+        let step = self.steps.get(&self.whose(song_step))?;
+        step.settings.get(&(node, param))
     }
 
     pub(crate) fn keep_notes(&mut self, key: Remembered, kept: Kept<Box<[Sounding<'a>]>>) {
@@ -182,7 +185,7 @@ impl<'a> Memory<'a> {
         if held >= self.most {
             return;
         }
-        let song_step = (self.lent, song_step);
+        let song_step = self.whose(song_step);
         loop {
             let begun = self.steps.contains_key(&song_step);
             let needed = held + usize::from(!begun);
@@ -337,6 +340,49 @@ mod tests {
         assert!(!kept(&memory, 1, Some(0)) && !kept(&memory, 2, Some(0)));
         memory.lend(1);
         assert!(kept(&memory, 2, Some(0)) && kept(&memory, 3, Some(0)));
+    }
+
+    #[test]
+    fn the_walks_that_share_a_memory_each_recall_only_the_notes_and_hits_they_kept() {
+        use crate::fixture::{degree, key, n, notes, song};
+        use crate::stream::Hit;
+        use crate::walk::{remembered, Walk};
+        use cadence_music::scale::Scale;
+        use cadence_sound::filter_grooves::GrooveBank;
+        let project = song([(1, notes(1, &[(0, degree(1))]))]);
+        let grooves = GrooveBank::empty();
+        let walk = Walk::new(project.parts(), &grooves);
+        let (seat, key) = (walk.alone(), key(60, Scale::MAJOR));
+        let note = Sounding {
+            offset: cadence_music::note::Offset::START,
+            tones: degree(1).tones,
+            key: &key,
+            locks: Vec::new(),
+        };
+        let at = remembered(n(1), 0, &seat);
+        let mut memory = Memory::holding(MOST_HELD);
+        let read = Box::from([note]);
+        memory.keep_notes(
+            at,
+            Kept {
+                read,
+                cost: 1,
+                reach: 0,
+            },
+        );
+        let read = Box::from([Hit::ON_THE_STEP]);
+        memory.keep_hits(
+            at,
+            Kept {
+                read,
+                cost: 1,
+                reach: 0,
+            },
+        );
+        memory.lend(1);
+        assert!(memory.notes(&at).is_none() && memory.hits(&at).is_none());
+        memory.lend(0);
+        assert!(memory.notes(&at).is_some() && memory.hits(&at).is_some());
     }
 
     #[test]
