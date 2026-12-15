@@ -20,8 +20,6 @@ fn cutoff_span() -> (f64, f64) {
 
 /// The instrument's filter: a low-pass, neither driven nor mixed with what comes in.
 const MODE: FilterMode = FilterMode::LowPass;
-const DRIVE: f64 = 0.0;
-const MIX: f64 = 1.0;
 
 /// What became of the frames a voice rendered.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -194,7 +192,7 @@ impl Shaping {
             let mut over = false;
             for (i, raw) in raw.iter().enumerate().take(frames) {
                 let input = [f64::from(raw[0]), f64::from(raw[1])];
-                give(i, shaped(self.filter.process(input, DRIVE, MIX), scale));
+                give(i, shaped(self.filter.process(input), scale));
                 heard += 1;
                 if i + 1 >= ran && finished && self.filter.quiet() {
                     over = true;
@@ -222,7 +220,7 @@ impl Shaping {
             }
             self.stride = self.stride.wrapping_add(1) & self.stride_mask;
             let input = [f64::from(raw[0]), f64::from(raw[1])];
-            let stereo = self.filter.process(input, DRIVE, MIX);
+            let stereo = self.filter.process(input);
             let [left, right] = self.gains_at(pan);
             give(i, shaped(stereo, [left * level, right * level]));
             heard += 1;

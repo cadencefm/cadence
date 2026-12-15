@@ -155,8 +155,9 @@ impl VoiceModule for FilterNode {
                 }
             });
         }
-        let (drive, mix) = (f64::from(at.drive), f64::from(at.mix));
-        self.stage.process(inputs.in_audio, drive, mix)
+        self.stage
+            .set_amounts(f64::from(at.drive), f64::from(at.mix));
+        self.stage.process(inputs.in_audio)
     }
 
     #[inline]
@@ -762,7 +763,7 @@ mod tests {
                     };
                     stage.tune(cutoff.current(), |_| moved);
                 }
-                stage.process([tone_at(n, sr); 2], 0.0, 1.0)[0]
+                stage.process([tone_at(n, sr); 2])[0]
             })
             .collect()
     }

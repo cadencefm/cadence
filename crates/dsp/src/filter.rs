@@ -579,6 +579,25 @@ impl Topology {
     }
 }
 
+/// What the frames of a stage run until something more is asked of it: decided where a
+/// mode, a tuning or the amounts are asked for, and as a change ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Path {
+    /// A change of mode crossing over, or the filter on its way into the path or out of
+    /// it: every frame works out where each is.
+    Moving,
+    /// At rest in the path in this mode, with no drive and all of it heard: the filter
+    /// alone.
+    Filter(FilterMode),
+    /// At rest in the path in this mode, driven or mixed with what came in.
+    Shaped(FilterMode),
+    /// At rest out of the path, with no drive and all of it heard: what comes in goes
+    /// out.
+    Out,
+    /// At rest out of the path, driven or mixed with what came in.
+    OutShaped,
+}
+
 /// Where one filter of a stage is tuned.
 #[derive(Clone, Copy, Debug)]
 struct Tuned {
@@ -639,6 +658,10 @@ pub struct FilterStage {
     /// The drive the shape below was worked out for, as bits.
     shaped_by: u64,
     shape: SoftClipCoeffs,
+    /// The share of the filtered sound in what goes out.
+    mix: f64,
+    /// What the next frame runs.
+    path: Path,
 }
 
 impl FilterStage {
@@ -671,12 +694,15 @@ impl FilterStage {
             tuned: [bottom; 3],
             shaped_by: 0.0_f64.to_bits(),
             shape: SoftClipCoeffs::BYPASS,
+            mix: 1.0,
+            path: Path::Moving,
         };
         stage.tune(cutoff_hz, |_| Tuning {
             octaves: 0.0,
             resonance,
         });
         stage.open.settle();
+        stage.decide();
         stage
     }
 
@@ -694,6 +720,52 @@ impl FilterStage {
         }
         self.mode.set(mode);
         self.aim_open();
+        self.decide();
+    }
+
+    /// Drives what comes in from `0.0` to `1.0`, and gives out `mix` of the filtered
+    /// sound with the rest of what came in. A new stage is not driven and gives out
+    /// all of it.
+    #[inline]
+    pub fn set_amounts(&mut self, drive: f64, mix: f64) {
+        if drive.to_bits() == self.shaped_by && mix.to_bits() == self.mix.to_bits() {
+            return;
+        }
+        if drive.to_bits() != self.shaped_by {
+            self.shaped_by = drive.to_bits();
+            self.shape = SoftClipCoeffs::new(drive);
+        }
+        self.mix = mix;
+        self.decide();
+    }
+
+    /// Decides what the next frames run: while a mode crosses over or the filter moves
+    /// into the path or out of it, every frame works it out; at rest, a frame runs the
+    /// filter of its mode, or nothing, and drives and mixes only as far as it is asked.
+    /// The filters at rest are the path; one that comes into it starts holding nothing.
+    #[inline]
+    fn decide(&mut self) {
+        if !(self.mode.is_settled() && self.open.is_settled()) {
+            self.path = Path::Moving;
+            return;
+        }
+        let plain = f64::from_bits(self.shaped_by) == 0.0 && self.mix == 1.0;
+        self.path = if self.open.current() >= 1.0 {
+            self.take_path(0);
+            if plain {
+                Path::Out
+            } else {
+                Path::OutShaped
+            }
+        } else {
+            let mode = self.mode.target();
+            self.take_path(Topology::of(mode).bit());
+            if plain {
+                Path::Filter(mode)
+            } else {
+                Path::Shaped(mode)
+            }
+        };
     }
 
     /// Whether the mode asked for is a low-pass open at the top, which leaves nothing
@@ -752,6 +824,7 @@ impl FilterStage {
             }
         }
         self.aim_open();
+        self.decide();
     }
 
     /// The mode a topology plays, or would play were it in the path.
@@ -852,6 +925,7 @@ impl FilterStage {
     pub fn settle(&mut self) {
         self.mode.settle();
         self.open.settle();
+        self.decide();
     }
 
     /// Forgets the sound it holds, and stays where it is set.
@@ -870,10 +944,26 @@ impl FilterStage {
         self.clear();
     }
 
-    /// One frame through it: driven from `0.0` to `1.0`, and the share of the filtered
-    /// sound in what goes out.
+    /// One frame through it, driven and mixed as [`Self::set_amounts`] asks.
     #[inline]
-    pub fn process(&mut self, input: [f64; 2], drive: f64, mix: f64) -> [f64; 2] {
+    pub fn process(&mut self, input: [f64; 2]) -> [f64; 2] {
+        match self.path {
+            Path::Filter(mode) => self.through(mode, input),
+            Path::Shaped(mode) => {
+                let filtered = self.through(mode, self.driven(input));
+                mix_stereo(input, filtered, self.mix)
+            }
+            Path::Out => sanitize_frame(input),
+            Path::OutShaped => mix_stereo(input, self.driven(input), self.mix),
+            Path::Moving => self.moving(input),
+        }
+    }
+
+    /// One frame while something moves: the mode crossing over, the filter on its way
+    /// into the path or out of it. Once both are at rest, the next frames run the path
+    /// that rest decides.
+    #[inline]
+    fn moving(&mut self, input: [f64; 2]) -> [f64; 2] {
         let crossing = self.mode.step();
         let open = self.open.step();
         let path = if open >= 1.0 {
@@ -882,9 +972,12 @@ impl FilterStage {
             Topology::run_by(crossing)
         };
         self.take_path(path);
-        let driven = self.driven(input, drive);
+        let driven = self.driven(input);
+        if self.mode.is_settled() && self.open.is_settled() {
+            self.decide();
+        }
         if path == 0 {
-            return mix_stereo(input, driven, mix);
+            return mix_stereo(input, driven, self.mix);
         }
         let filtered = match crossing {
             Crossing::One(mode) => self.through(mode, driven),
@@ -911,27 +1004,30 @@ impl FilterStage {
             }
         };
         let wet = mix_stereo(filtered, driven, open);
-        mix_stereo(input, wet, mix)
+        mix_stereo(input, wet, self.mix)
     }
 
-    /// The sound driven into the soft clip, whose shape is worked out again only when
-    /// the drive has moved.
+    /// The sound driven into the soft clip.
     #[inline]
-    fn driven(&mut self, input: [f64; 2], drive: f64) -> [f64; 2] {
-        if drive.to_bits() != self.shaped_by {
-            self.shaped_by = drive.to_bits();
-            self.shape = SoftClipCoeffs::new(drive);
-        }
+    fn driven(&self, input: [f64; 2]) -> [f64; 2] {
         [self.shape.shape(input[0]), self.shape.shape(input[1])]
     }
 
-    /// The sound through the filter of one mode.
+    /// The sound through the filter of one mode. Each arm names its mode, so each runs
+    /// the one output it gives.
     #[inline]
     fn through(&mut self, mode: FilterMode, driven: [f64; 2]) -> [f64; 2] {
-        match Topology::of(mode) {
-            Topology::StateVariable => self.svf.process_stereo(driven, self.svf_coeffs, mode),
-            Topology::Ladder => self.acid.process_stereo(driven, self.acid_coeffs),
-            Topology::OnePole => self.one_pole.process_stereo(driven),
+        let coeffs = self.svf_coeffs;
+        match mode {
+            FilterMode::LowPass => self.svf.process_stereo(driven, coeffs, FilterMode::LowPass),
+            FilterMode::BandPass => self
+                .svf
+                .process_stereo(driven, coeffs, FilterMode::BandPass),
+            FilterMode::HighPass => self
+                .svf
+                .process_stereo(driven, coeffs, FilterMode::HighPass),
+            FilterMode::AcidLowPass => self.acid.process_stereo(driven, self.acid_coeffs),
+            FilterMode::LowPass6 => self.one_pole.process_stereo(driven),
         }
     }
 
@@ -941,6 +1037,7 @@ impl FilterStage {
     pub fn advance_silent(&mut self, frames: usize) {
         self.mode.advance_silent(frames);
         self.open.advance_silent(frames);
+        self.decide();
     }
 
     /// Whether the filters in its path hold nothing that would still be heard.
@@ -1183,7 +1280,8 @@ impl RhythmicFilter {
         self.ctrl_count = self.ctrl_count.wrapping_add(1) & self.ctrl_mask;
 
         let dry64 = [f64::from(dry[0]), f64::from(dry[1])];
-        let out = self.stage.process(dry64, drive, mix * bypass_w);
+        self.stage.set_amounts(drive, mix * bypass_w);
+        let out = self.stage.process(dry64);
         [
             sanitize_sample(out[0] as f32),
             sanitize_sample(out[1] as f32),
@@ -1719,7 +1817,7 @@ mod tests {
                         resonance: 0.5,
                     });
                 }
-                let tuned = stage.process([f64::from(x); 2], 0.0, 1.0);
+                let tuned = stage.process([f64::from(x); 2]);
                 assert_eq!(heard[0], tuned[0] as f32, "sr={sr} frame {n}");
             }
         }
@@ -1798,7 +1896,7 @@ mod tests {
                 };
                 stage.tune(cutoff.current(), |_| swept);
             }
-            let tuned = stage.process([f64::from(x as f32); 2], 0.0, 1.0);
+            let tuned = stage.process([f64::from(x as f32); 2]);
             assert_eq!(heard[0], tuned[0] as f32, "frame {n}");
         }
     }
@@ -1894,9 +1992,7 @@ mod tests {
         for sr in [24_000.0, 44_100.0, 96_000.0] {
             let through = |mode, cutoff_hz, resonance| {
                 let mut stage = FilterStage::new(sr, mode, cutoff_hz, resonance);
-                let out: Vec<[f64; 2]> = (0..2_400)
-                    .map(|n| stage.process(bright(sr, n), 0.0, 1.0))
-                    .collect();
+                let out: Vec<[f64; 2]> = (0..2_400).map(|n| stage.process(bright(sr, n))).collect();
                 (out, stage.is_open())
             };
             let input: Vec<[f64; 2]> = (0..2_400).map(|n| bright(sr, n)).collect();
@@ -1939,7 +2035,7 @@ mod tests {
             let mut largest = 0.0_f64;
             let mut heard = Vec::new();
             for n in from..from + frames {
-                let out = stage.process(bright(SR, n), 0.0, 1.0);
+                let out = stage.process(bright(SR, n));
                 largest = largest.max((out[1] - last[1]).abs());
                 last = out;
                 heard.push(out);
@@ -2044,9 +2140,10 @@ mod tests {
     /// What a stage gives of a steady level once it rests in `mode`.
     fn rested(mode: FilterMode) -> f64 {
         let mut stage = FilterStage::new(SR, mode, 1_000.0, 0.5);
+        stage.set_amounts(0.3, 1.0);
         let mut last = 0.0;
         for _ in 0..4_000 {
-            last = stage.process([0.5; 2], 0.3, 1.0)[0];
+            last = stage.process([0.5; 2])[0];
         }
         last
     }
@@ -2056,15 +2153,16 @@ mod tests {
     /// run for.
     fn largest_step(from: FilterMode, changes: &[(FilterMode, usize)]) -> f64 {
         let mut stage = FilterStage::new(SR, from, 1_000.0, 0.5);
+        stage.set_amounts(0.3, 1.0);
         let mut last = 0.0;
         for _ in 0..4_000 {
-            last = stage.process([0.5; 2], 0.3, 1.0)[0];
+            last = stage.process([0.5; 2])[0];
         }
         let mut largest = 0.0_f64;
         for &(mode, frames) in changes {
             stage.set_mode(mode);
             for _ in 0..frames {
-                let next = stage.process([0.5; 2], 0.3, 1.0)[0];
+                let next = stage.process([0.5; 2])[0];
                 largest = largest.max((next - last).abs());
                 last = next;
             }
@@ -2099,13 +2197,14 @@ mod tests {
                 );
                 // It arrives.
                 let mut stage = FilterStage::new(SR, from, 1_000.0, 0.5);
+                stage.set_amounts(0.3, 1.0);
                 for _ in 0..4_000 {
-                    stage.process([0.5; 2], 0.3, 1.0);
+                    stage.process([0.5; 2]);
                 }
                 stage.set_mode(to);
                 let mut last = 0.0;
                 for _ in 0..8_000 {
-                    last = stage.process([0.5; 2], 0.3, 1.0)[0];
+                    last = stage.process([0.5; 2])[0];
                 }
                 assert!(
                     (last - at_to).abs() < 1e-9,
@@ -2153,7 +2252,7 @@ mod tests {
                             stage.set_mode(mode);
                         }
                     }
-                    stage.process([input(n); 2], 0.0, 1.0)[0]
+                    stage.process([input(n); 2])[0]
                 })
                 .collect();
             let step = heard[rest - 1..]
@@ -2183,7 +2282,7 @@ mod tests {
         let enters = rest + (0.01 * SR) as usize;
         let mut alone = FilterStage::new(SR, third, 1_000.0, 0.5);
         let alone: Vec<f64> = (enters..heard.len())
-            .map(|n| alone.process([input(n); 2], 0.0, 1.0)[0])
+            .map(|n| alone.process([input(n); 2])[0])
             .collect();
         let on = rest + (0.02 * SR) as usize;
         for n in on..heard.len() {
@@ -2200,7 +2299,7 @@ mod tests {
         for n in 0..warmup + measure {
             // Quiet enough that the acid ladder's own saturation leaves it be.
             let x = (TAU * hz * n as f64 / sr).sin() * 0.02;
-            let y = stage.process([x; 2], 0.0, 1.0)[0];
+            let y = stage.process([x; 2])[0];
             if n >= warmup {
                 inward += x * x;
                 outward += y * y;
@@ -2311,8 +2410,9 @@ mod tests {
     fn a_stage_driven_into_its_soft_clip_gives_odd_harmonics_and_one_not_driven_none() {
         let harmonics = |drive| {
             let mut stage = FilterStage::new(SR, FilterMode::LowPass, 18_000.0, 0.0);
+            stage.set_amounts(drive, 1.0);
             let out: Vec<f64> = (0..9_600)
-                .map(|n| stage.process([sine(200.0, 0.5, n); 2], drive, 1.0)[0])
+                .map(|n| stage.process([sine(200.0, 0.5, n); 2])[0])
                 .skip(4_800)
                 .collect();
             (power_at(&out, 200.0), power_at(&out, 600.0))
@@ -2323,16 +2423,82 @@ mod tests {
         assert!(third > first * 1e-3, "{third} of {first} driven");
     }
 
+    /// A frame of each kind a stage can be handed, by `n`: a sound, a level far past
+    /// what is heard, values too small to hold, a negative zero, and values that are not
+    /// numbers or have no end.
+    fn every_kind(sr: f64, n: usize) -> [f64; 2] {
+        let t = n as f64 / sr;
+        let x = (TAU * 330.0 * t).sin() * 0.8 + (TAU * 4_100.0 * t).sin() * 0.3;
+        match n % 97 {
+            11 => [f64::NAN, x],
+            23 => [x, f64::INFINITY],
+            37 => [f64::NEG_INFINITY, -0.0],
+            53 => [1e-310, -1e-310],
+            71 => [40.0, -40.0],
+            _ => [x, -0.7 * x],
+        }
+    }
+
+    #[test]
+    fn a_stage_at_rest_gives_bit_for_bit_what_a_frame_worked_out_in_full_gives() {
+        let modes = FilterMode::ALL;
+        for sr in [44_100.0, 48_000.0, 96_000.0] {
+            for (m, mode) in modes.into_iter().enumerate() {
+                let next_mode = modes[(m + 1) % modes.len()];
+                // Closed, and open at the top with no resonance, which a low-pass leaves.
+                for (cutoff_hz, resonance) in [(900.0, 0.6), (OPEN_FROM_HZ, 0.0)] {
+                    for (drive, mix) in [(0.0, 1.0), (0.7, 1.0), (0.0, 0.4), (0.7, 0.4)] {
+                        let mut stage = FilterStage::new(sr, mode, cutoff_hz, resonance);
+                        stage.set_amounts(drive, mix);
+                        let mut in_full = stage;
+                        for n in 0..3_000 {
+                            let both = [&mut stage, &mut in_full];
+                            for each in both {
+                                match n {
+                                    700 => each.set_mode(next_mode),
+                                    1_400 => {
+                                        each.tune(2_000.0, |_| Tuning {
+                                            octaves: 0.0,
+                                            resonance: 0.3,
+                                        });
+                                        each.set_amounts(0.7 - drive, 1.0);
+                                    }
+                                    2_100 => each.tune(OPEN_FROM_HZ, |_| Tuning {
+                                        octaves: 0.0,
+                                        resonance: 0.0,
+                                    }),
+                                    2_600 => {
+                                        each.set_mode(mode);
+                                        each.reset();
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            let input = every_kind(sr, n);
+                            let heard = stage.process(input).map(f64::to_bits);
+                            let worked = in_full.moving(input).map(f64::to_bits);
+                            assert_eq!(
+                                heard, worked,
+                                "{mode:?} at {cutoff_hz} Hz, {sr} Hz, drive {drive}, mix {mix}, frame {n}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn with_no_mix_what_comes_in_goes_out_as_it_came() {
         let mut stage = FilterStage::new(SR, FilterMode::AcidLowPass, 300.0, 0.9);
+        stage.set_amounts(1.0, 0.0);
         for n in 0..4_000 {
             if n == 1_000 {
                 stage.set_mode(FilterMode::HighPass);
             }
             let x = (TAU * 220.0 * n as f64 / SR).sin() * 1.7;
             let input = [x, -0.5 * x];
-            assert_eq!(stage.process(input, 1.0, 0.0), input, "frame {n}");
+            assert_eq!(stage.process(input), input, "frame {n}");
         }
     }
 
@@ -2342,7 +2508,7 @@ mod tests {
         (0..frames)
             .map(|n| {
                 let x = sine(hz, 0.05, n);
-                (x, stage.process([x; 2], 0.0, 1.0)[0])
+                (x, stage.process([x; 2])[0])
             })
             .collect()
     }
@@ -2380,7 +2546,7 @@ mod tests {
         let mut stage = FilterStage::new(SR, mode, 150.0, 0.95);
         for n in 0..2_000 {
             let x = if n % 400 < 200 { 0.5 } else { -0.5 };
-            stage.process([x; 2], 0.0, 1.0);
+            stage.process([x; 2]);
         }
         stage
     }
@@ -2397,13 +2563,13 @@ mod tests {
             let mut stage = ringing(first);
             stage.set_mode(other);
             let rang = (0..2_000)
-                .map(|_| stage.process([0.0; 2], 0.0, 1.0)[0].abs())
+                .map(|_| stage.process([0.0; 2])[0].abs())
                 .fold(0.0, f64::max);
             assert!(rang > 0.01, "{first:?} rang as it left: {rang}");
             // Back in the path, it gives silence for silence.
             stage.set_mode(first);
             for n in 0..4_000 {
-                let heard = stage.process([0.0; 2], 0.0, 1.0);
+                let heard = stage.process([0.0; 2]);
                 assert_eq!(heard, [0.0; 2], "{first:?} back from {other:?}: frame {n}");
             }
         }
@@ -2419,8 +2585,8 @@ mod tests {
         settled.settle();
         let mut kept = 0.0_f64;
         for n in 0..2_000 {
-            let heard = settled.process([0.0; 2], 0.0, 1.0);
-            assert_eq!(heard, always.process([0.0; 2], 0.0, 1.0), "frame {n}");
+            let heard = settled.process([0.0; 2]);
+            assert_eq!(heard, always.process([0.0; 2]), "frame {n}");
             kept = kept.max(heard[0].abs());
         }
         assert!(kept > 0.01, "the ring went on: {kept}");
@@ -2431,7 +2597,7 @@ mod tests {
         left.set_mode(FilterMode::LowPass);
         left.settle();
         for n in 0..2_000 {
-            assert_eq!(left.process([0.0; 2], 0.0, 1.0), [0.0; 2], "frame {n}");
+            assert_eq!(left.process([0.0; 2]), [0.0; 2], "frame {n}");
         }
 
         // A cleared one holds nothing and stays in its mode.
@@ -2439,7 +2605,7 @@ mod tests {
         cleared.clear();
         assert_eq!(cleared.mode(), FilterMode::AcidLowPass);
         for n in 0..2_000 {
-            assert_eq!(cleared.process([0.0; 2], 0.0, 1.0), [0.0; 2], "frame {n}");
+            assert_eq!(cleared.process([0.0; 2]), [0.0; 2], "frame {n}");
         }
     }
 
@@ -2451,7 +2617,7 @@ mod tests {
             stage.set_mode(FilterMode::AcidLowPass);
         }
         for _ in 0..60 {
-            played.process([0.0; 2], 0.0, 1.0);
+            played.process([0.0; 2]);
         }
         slept.advance_silent(60);
         let woken = |stage: &mut FilterStage| tone(stage, 1_000.0, 400);
@@ -2472,7 +2638,7 @@ mod tests {
         stage.set_mode(FilterMode::LowPass);
         stage.settle();
         for _ in 0..48 {
-            stage.process([0.0; 2], 0.0, 1.0);
+            stage.process([0.0; 2]);
         }
         assert!(stage.quiet());
     }

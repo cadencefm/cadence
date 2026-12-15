@@ -156,7 +156,7 @@ impl<M: Copy + PartialEq> Crossover<M> {
 
     /// Whether one thing alone is in the path and nothing waits.
     #[inline]
-    fn is_settled(&self) -> bool {
+    pub(crate) fn is_settled(&self) -> bool {
         self.come >= self.frames
     }
 
