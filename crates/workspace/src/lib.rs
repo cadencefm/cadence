@@ -22,6 +22,7 @@
 //! - **Wording.** Everything the user reads is said through [`status::Status`] or a
 //!   view function here. A crate below this one returns a value saying what happened.
 
+mod chrome;
 pub mod command;
 pub mod event;
 pub mod lens;

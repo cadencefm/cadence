@@ -102,7 +102,7 @@ pub fn compose(frame: &Frame, viewport: Viewport) -> Scene {
 pub(crate) mod testing {
     use super::*;
     use crate::display::{Drawn, Shape, Text};
-    use cadence_view::frame::{Appearance, Chrome, TileId};
+    use cadence_view::frame::{Appearance, TileId};
     use cadence_view::layout::Node;
 
     pub const SCREEN: Viewport = Viewport {
@@ -116,10 +116,6 @@ pub(crate) mod testing {
             appearance: Appearance {
                 ui_scale,
                 light: false,
-            },
-            chrome: Chrome {
-                playing: false,
-                status: None,
             },
             root,
             overlays: Vec::new(),

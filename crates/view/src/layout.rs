@@ -94,6 +94,21 @@ pub struct Bounds {
     pub most: Option<Extent>,
 }
 
+/// The room a node leaves inside its edges around what it holds: as much at each end
+/// across, and as much at each end down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pad {
+    pub across: Space,
+    pub down: Space,
+}
+
+impl Pad {
+    pub const NONE: Self = Self {
+        across: Space::None,
+        down: Space::None,
+    };
+}
+
 /// How a node stands out from its surroundings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -133,8 +148,7 @@ pub enum Align {
 pub struct Node {
     pub size: Size,
     pub bounds: Bounds,
-    /// The room it leaves inside its edges around what it holds.
-    pub pad: Space,
+    pub pad: Pad,
     /// When room runs out, nodes leave in ascending order. One with no order stays.
     pub shed: Option<u8>,
     pub tone: Tone,
@@ -253,7 +267,7 @@ fn node(size: Size, content: Content) -> Node {
     Node {
         size,
         bounds: Bounds::default(),
-        pad: Space::None,
+        pad: Pad::NONE,
         shed: None,
         tone: Tone::Plain,
         lift: Lift::Base,
@@ -467,9 +481,18 @@ impl Node {
         self
     }
 
-    /// Sets the room the node leaves inside its edges around what it holds.
+    /// Sets the room the node leaves inside every edge around what it holds.
     pub fn padded(mut self, pad: Space) -> Self {
-        self.pad = pad;
+        self.pad = Pad {
+            across: pad,
+            down: pad,
+        };
+        self
+    }
+
+    /// Sets the room the node leaves inside its left and right edges.
+    pub fn padded_across(mut self, pad: Space) -> Self {
+        self.pad.across = pad;
         self
     }
 }

@@ -18,8 +18,7 @@ impl TileId {
 
 pub struct Frame {
     pub appearance: Appearance,
-    pub chrome: Chrome,
-    /// The tiles, split as the workspace has them.
+    /// The studio's chrome and the tiles inside it, split as the workspace has them.
     pub root: Node,
     /// Open overlays, outermost first.
     pub overlays: Vec<Overlay>,
@@ -31,13 +30,6 @@ pub struct Appearance {
     /// How large everything is drawn, 1 being the size it was designed at.
     pub ui_scale: f32,
     pub light: bool,
-}
-
-/// What surrounds the tiles.
-pub struct Chrome {
-    pub playing: bool,
-    /// The one line of feedback.
-    pub status: Option<String>,
 }
 
 /// Something shown over the tiles, on the screen's top layer.

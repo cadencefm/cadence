@@ -79,13 +79,14 @@ fn lifted(layer: Layer, lift: Lift) -> Layer {
     }
 }
 
-/// `rect` with `inset` taken off every side, never less than nothing.
-fn inset(rect: Rect, inset: f32) -> Rect {
-    let w = (rect.w - 2.0 * inset).max(0.0);
-    let h = (rect.h - 2.0 * inset).max(0.0);
+/// `rect` with `across` taken off its left and right and `down` off its top and
+/// bottom, never less than nothing.
+fn inset(rect: Rect, across: f32, down: f32) -> Rect {
+    let w = (rect.w - 2.0 * across).max(0.0);
+    let h = (rect.h - 2.0 * down).max(0.0);
     Rect {
-        x: rect.x + inset,
-        y: rect.y + inset,
+        x: rect.x + across,
+        y: rect.y + down,
         w,
         h,
     }
@@ -182,7 +183,8 @@ struct Arranger<'m, 'a> {
 impl<'a> Arranger<'_, 'a> {
     fn place(&mut self, node: &'a Node, rect: Rect, around: Around) {
         let layer = lifted(around.layer, node.lift);
-        let inner = inset(rect, self.metrics.length(node.pad));
+        let (across, down) = (node.pad.across, node.pad.down);
+        let inner = inset(rect, self.metrics.length(across), self.metrics.length(down));
         self.laid.placed.push(Placed {
             rect,
             inner,
@@ -454,7 +456,10 @@ impl<'a> Arranger<'_, 'a> {
     /// How large what a node holds is along `axis`, its padding included, whatever its
     /// size asks for.
     fn content(&self, node: &Node, axis: Axis) -> f32 {
-        let pad = 2.0 * self.metrics.length(node.pad);
+        let pad = match axis {
+            Axis::Across => 2.0 * self.metrics.length(node.pad.across),
+            Axis::Down => 2.0 * self.metrics.length(node.pad.down),
+        };
         let inside = match &node.content {
             Content::Row(stack) => self.stacked(stack, Axis::Across, axis),
             Content::Column(stack) => self.stacked(stack, Axis::Down, axis),
@@ -713,12 +718,17 @@ mod tests {
     }
 
     #[test]
-    fn padding_leaves_room_inside_a_node_on_every_side() {
+    fn padding_leaves_room_inside_a_node_on_every_side_or_only_across() {
         let padded = column(Space::None, vec![named("a", Extent::Row)]).padded(Space::Md);
         let within = rect(10.0, 20.0, 100.0, 100.0);
         assert_eq!(
             rects(&padded, within, 1.0),
             [("a".to_owned(), rect(18.0, 28.0, 84.0, 20.0))]
+        );
+        let across = row(Space::None, vec![named("a", Extent::Row)]).padded_across(Space::Lg);
+        assert_eq!(
+            rects(&across, within, 1.0),
+            [("a".to_owned(), rect(22.0, 20.0, 20.0, 100.0))]
         );
     }
 

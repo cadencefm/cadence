@@ -14,10 +14,11 @@ use cadence_session::capability::{
 };
 use cadence_session::song::document::DocumentId;
 use cadence_session::Session;
-use cadence_view::frame::{Appearance, Chrome, Frame, Overlay, Scrolled, TileId};
+use cadence_view::frame::{Appearance, Frame, Overlay, Scrolled, TileId};
 use cadence_view::hit::{ChromeHit, Target};
 use cadence_view::input::Phase;
-use cadence_view::layout::{label, place, row, tile, Align, Space};
+use cadence_view::layout::{place, row, text, tile, Align, Space, TextSize};
+use cadence_view::leaf::Label;
 
 /// Whether the editor carries on after an input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,24 +127,47 @@ impl Workspace {
         self.scrolled = scrolled.to_vec();
     }
 
-    /// What every lens and overlay shows, collected in painter's order. Reading only:
-    /// building a frame changes neither the session nor the workspace.
+    /// Shows these lenses, one tile each, side by side in order, each opened afresh.
+    /// The first has the focus.
+    pub fn lay_out(&mut self, kinds: &[LensKind]) {
+        let numbers = 1..;
+        let panes = numbers
+            .zip(kinds)
+            .map(|(id, &kind)| Pane::showing(id, kind));
+        self.panes = panes.collect();
+        self.holding = None;
+        if let Some(first) = self.panes.first() {
+            self.focused = first.id;
+        }
+    }
+
+    /// Sets how large everything is drawn and in which polarity.
+    pub fn appear(&mut self, appearance: Appearance) {
+        self.appearance = appearance;
+    }
+
+    /// What every lens and overlay shows, inside the studio's chrome, collected in
+    /// painter's order. Reading only: building a frame changes neither the session nor
+    /// the workspace.
     pub fn frame(&self, session: &Session) -> Frame {
         let shown = |pane: &Pane| {
-            let header = label(pane.kind.label());
+            let name = Label::new(pane.kind.label()).size(TextSize::Small).strong();
+            let header = row(Space::Sm, vec![text(name)]).padded_across(Space::Md);
             tile(pane.id, header, pane.lens.view(session, &self.subject))
         };
         let overlay = |open: &dyn Open| Overlay {
             dims: true,
-            root: place(Align::Centre, Align::Centre, open.view()),
+            root: place(
+                Align::Centre,
+                Align::Centre,
+                open.view().glass().padded(Space::Md),
+            ),
         };
+        let tiles = row(Space::Tile, self.panes.iter().map(shown).collect());
+        let tiles = tiles.padded(Space::Tile);
         Frame {
             appearance: self.appearance,
-            chrome: Chrome {
-                playing: session.telemetry().transport.playing,
-                status: self.status.line().map(Into::into),
-            },
-            root: row(Space::Xs, self.panes.iter().map(shown).collect()),
+            root: crate::chrome::around(tiles, session, self.status.line()),
             overlays: self.overlays.iter().map(|open| overlay(&**open)).collect(),
             focused: self.focused,
         }
