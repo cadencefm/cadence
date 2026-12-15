@@ -92,9 +92,12 @@ impl Binding {
         self.to
     }
 
-    /// Where along its dial the target is with the macro turned to `turned`.
+    /// Where along its dial the target is with the macro turned to `turned`: `from`
+    /// with the macro all the way down and `to` all the way up, exactly, and between
+    /// them in proportion.
     pub fn at(&self, turned: f32) -> f32 {
-        let along = self.from + (self.to - self.from) * sanitize_unit(turned);
+        let turned = sanitize_unit(turned);
+        let along = self.from * (1.0 - turned) + self.to * turned;
         along.clamp(0.0, 1.0)
     }
 
@@ -345,6 +348,15 @@ mod tests {
             [up.at(-1.0), up.at(2.0), up.at(f32::NAN)],
             [0.25, 0.75, 0.25]
         );
+        // Each end is where the binding says, however its ends fall between the
+        // numbers a float holds.
+        let ends = [0.0, 0.1, 0.2, 0.3, 1.0 / 3.0, 0.7, 0.9, 0.999_999_9, 1.0];
+        for from in ends {
+            for to in ends {
+                let swept = Binding::new(TEMPO, from, to).unwrap();
+                assert_eq!([swept.at(0.0), swept.at(1.0)], [from, to], "{from} to {to}");
+            }
+        }
 
         assert_eq!(Binding::new(TEMPO, -0.1, 1.0), Err(Unbindable::OffTheDial));
         assert_eq!(
