@@ -10,7 +10,7 @@ use crate::arrangement::{self, SheetRef};
 use crate::material::kind::ValueUnit;
 use crate::material::node::{Body, Node, NodeName};
 use crate::material::nodes;
-use crate::material::transform::{ControlName, Transform};
+use crate::material::transform::Transform;
 use crate::modulation::{self, Modulation};
 use crate::project::{Edit, Project};
 use crate::song;
@@ -118,7 +118,7 @@ fn material() -> [Edit; 9] {
         max: 0.74,
     };
     let pan = Transform::Control {
-        target: ControlName::new("pan").expect("a control name"),
+        target: name!("pan"),
     };
     [
         node(MOTIF, name!("Motif"), motif),
