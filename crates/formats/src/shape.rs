@@ -3,11 +3,17 @@
 //!
 //! The JSON reader parses the text, and every value it finds passes through here on
 //! its way to the structure that holds it, where it is checked against what its place
-//! holds: a switch, a number of the place's width, text, a list, a structure, or a
-//! choice written as its name or as a structure under its name. A key written twice,
-//! a key a structure has no place for and a key it needs that is not written are each
-//! a fault at their own place. What the JSON reader says is kept only for text that is
-//! not JSON at all.
+//! holds: a switch, a number, text, a list, a structure, or a choice written as its
+//! name or as a structure under its name. A number is read as the nearest value its
+//! place holds; one of another sign or wholeness than its place holds, or past the
+//! range of its place, is a fault there. A key written twice, a key a structure has no
+//! place for and a key it needs that is not written are each a fault at their own
+//! place.
+//!
+//! What the JSON reader refuses as it reads the text is found by the line and column
+//! where it stopped, with what it says of it: text that is not JSON, and a number past
+//! the range of an `f64` (`1e400`) or text that escapes half of a character
+//! (`"\ud800"`), which no value holds.
 
 use crate::place::At;
 use cadence_model::store::{Fault, Kind, Why};
@@ -32,13 +38,17 @@ pub(crate) fn read<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, Faul
     let read = whole.deserialize(&mut json);
     let read = read.and_then(|value| json.end().map(|()| value));
     read.map_err(|error| match held.take() {
-        // Every file is a structure at its root.
+        // A file is a structure at its root, so a refusal no nearer place found is
+        // found there.
         Some(shape) => shape.found_at(&At::ROOT, Kind::Structure),
         None => not_json(&error),
     })
 }
 
-/// Text that is not JSON, where the JSON reader stopped and what it made of it.
+/// What the JSON reader refused as it read the text: where it stopped, and what it
+/// made of it. The reader counts a column as the bytes of its line up to the one it
+/// stopped at, which is none where the text ends at the start of a line: there it
+/// stopped at the line's first column.
 fn not_json(error: &serde_json::Error) -> Fault {
     let (line, column) = (error.line(), error.column());
     let said = error.to_string();
@@ -46,7 +56,7 @@ fn not_json(error: &serde_json::Error) -> Fault {
     let detail = detail.unwrap_or(&said).to_owned();
     At::ROOT.fault(Why::NotJson {
         line,
-        column,
+        column: column.max(1),
         detail,
     })
 }
@@ -55,33 +65,25 @@ fn not_json(error: &serde_json::Error) -> Fault {
 #[derive(Debug)]
 enum Shape {
     Found(Fault),
-    /// Made by what was reading a value, which knows what is wrong if anything does and,
-    /// for a key of a structure, which key. The nearest place that knows what it holds
-    /// places it.
-    Unplaced {
-        why: Option<Why>,
-        under: Option<Box<str>>,
+    /// What is written is not what its place holds. The nearest place that knows what
+    /// it holds finds it there.
+    Wrong,
+    /// A key a structure has no place for, or one it needs that is not written. The
+    /// structure finds it under itself.
+    Key {
+        why: Why,
+        key: Box<str>,
     },
 }
 
 impl Shape {
-    fn unplaced(why: Option<Why>, under: Option<&str>) -> Self {
-        let under = under.map(Into::into);
-        Self::Unplaced { why, under }
-    }
-
-    /// The fault, placed at `at`, which holds a value of `kind`, if nothing nearer
-    /// placed it.
+    /// The fault, found at `at`, which holds a value of `kind`, if nothing nearer
+    /// found it.
     fn found_at(self, at: &At<'_>, kind: Kind) -> Fault {
         match self {
             Self::Found(fault) => fault,
-            Self::Unplaced { why, under } => {
-                let why = why.unwrap_or(Why::Not(kind));
-                match under {
-                    Some(key) => at.key(&key).fault(why),
-                    None => at.fault(why),
-                }
-            }
+            Self::Wrong => at.fault(Why::Not(kind)),
+            Self::Key { why, key } => at.key(&key).fault(why),
         }
     }
 }
@@ -135,26 +137,37 @@ impl<E: de::Error> std::error::Error for Stop<E> {}
 
 impl<E: de::Error> de::Error for Stop<E> {
     /// A refusal that says no more than that what is written is not what its place
-    /// holds.
+    /// holds: a value of another kind, a choice under a name it does not have, or one
+    /// written another way than its own.
     fn custom<T: Display>(_: T) -> Self {
-        Self::Shape(Shape::unplaced(None, None))
-    }
-
-    fn unknown_variant(_: &str, _: &'static [&'static str]) -> Self {
-        Self::Shape(Shape::unplaced(Some(Why::Not(Kind::Choice)), None))
+        Self::Shape(Shape::Wrong)
     }
 
     fn unknown_field(field: &str, _: &'static [&'static str]) -> Self {
-        Self::Shape(Shape::unplaced(Some(Why::Unknown), Some(field)))
+        let key = field.into();
+        Self::Shape(Shape::Key {
+            why: Why::Unknown,
+            key,
+        })
     }
 
     fn missing_field(field: &'static str) -> Self {
-        Self::Shape(Shape::unplaced(Some(Why::Missing), Some(field)))
+        let key = field.into();
+        Self::Shape(Shape::Key {
+            why: Why::Missing,
+            key,
+        })
     }
+}
 
-    fn duplicate_field(field: &'static str) -> Self {
-        Self::Shape(Shape::unplaced(Some(Why::Twice), Some(field)))
-    }
+/// The nearest `f32` to `number`, unless it is past the range of an `f32`.
+pub(crate) fn single(number: f64) -> Option<f32> {
+    Some(number as f32).filter(|single| single.is_finite())
+}
+
+/// What is written is not what its place holds.
+fn wrong<E>() -> Stop<E> {
+    Stop::Shape(Shape::Wrong)
 }
 
 /// What a place holds.
@@ -162,7 +175,7 @@ impl<E: de::Error> de::Error for Stop<E> {
 enum Want {
     /// A value of one kind.
     Of(Kind),
-    /// A number no wider than an `f32`.
+    /// A number an `f32` holds the nearest of: one not past its range.
     Single,
     /// Whatever is written: a value its structure reads as it finds it.
     Any,
@@ -177,8 +190,6 @@ enum Want {
 enum Found {
     Switch,
     Number,
-    /// A number wider than an `f32`.
-    Wide,
     Text,
     Null,
     List,
@@ -203,7 +214,7 @@ impl Want {
             (Self::Of(kind), found) => matches!(
                 (kind, found),
                 (Kind::Switch, Found::Switch)
-                    | (Kind::Number, Found::Number | Found::Wide)
+                    | (Kind::Number, Found::Number)
                     | (Kind::Text, Found::Text)
                     | (Kind::List, Found::List)
                     | (Kind::Structure, Found::Structure)
@@ -339,12 +350,22 @@ impl Here<'_> {
     /// Refuses what is written here when it is not what the place holds.
     fn check<E: de::Error>(self, found: Found) -> Result<(), E> {
         match self.want.holds() {
-            Some(kind) if !self.want.takes(found) => {
-                let fault = self.at.fault(Why::Not(kind));
-                Err(Stop::Shape(Shape::Found(fault)).into_json(self.held))
-            }
+            Some(kind) if !self.want.takes(found) => Err(self.found(Why::Not(kind))),
             _ => Ok(()),
         }
+    }
+
+    /// Refuses a number past the range of what this place holds.
+    fn check_range<E: de::Error>(self, number: f64) -> Result<(), E> {
+        match self.want {
+            Want::Single if single(number).is_none() => Err(self.found(Why::Not(Kind::Number))),
+            _ => Ok(()),
+        }
+    }
+
+    /// What is wrong here, as the JSON reader takes it.
+    fn found<E: de::Error>(self, why: Why) -> E {
+        Stop::Shape(Shape::Found(self.at.fault(why))).into_json(self.held)
     }
 
     /// What reading the value here ended in, as the JSON reader takes it, with a fault
@@ -368,8 +389,7 @@ impl Here<'_> {
         mut map: A,
     ) -> Result<V::Value, A::Error> {
         let Some(name) = map.next_key::<String>()? else {
-            let fault = self.at.fault(Why::Not(Kind::Choice));
-            return Err(Stop::Shape(Shape::Found(fault)).into_json(self.held));
+            return Err(self.found(Why::Not(Kind::Choice)));
         };
         let tagged = Tagged {
             map: &mut map,
@@ -391,12 +411,6 @@ impl Here<'_> {
             }
         }
     }
-}
-
-/// A choice written another way than its own: a choice that holds nothing written as
-/// a structure, or one that holds something written as its name alone.
-fn not_a_choice<E>() -> Stop<E> {
-    Stop::Shape(Shape::unplaced(Some(Why::Not(Kind::Choice)), None))
 }
 
 /// What the JSON reader found at a place, checked against what the place holds before
@@ -433,8 +447,8 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Wrap<'_, V> {
 
     fn visit_f64<E: de::Error>(self, value: f64) -> Result<V::Value, E> {
         let Self { visitor, here } = self;
-        let wide = (value as f32).is_infinite();
-        here.check(if wide { Found::Wide } else { Found::Number })?;
+        here.check(Found::Number)?;
+        here.check_range(value)?;
         here.answer(visitor.visit_f64(value))
     }
 
@@ -646,6 +660,7 @@ impl<'de, E: de::Error> EnumAccess<'de> for Named<'_, E> {
     }
 }
 
+/// A choice written as its name alone holds nothing.
 impl<'de, E: de::Error> VariantAccess<'de> for Named<'_, E> {
     type Error = Stop<E>;
 
@@ -654,11 +669,11 @@ impl<'de, E: de::Error> VariantAccess<'de> for Named<'_, E> {
     }
 
     fn newtype_variant_seed<S: DeserializeSeed<'de>>(self, _: S) -> Result<S::Value, Self::Error> {
-        Err(not_a_choice())
+        Err(wrong())
     }
 
     fn tuple_variant<V: Visitor<'de>>(self, _: usize, _: V) -> Result<V::Value, Self::Error> {
-        Err(not_a_choice())
+        Err(wrong())
     }
 
     fn struct_variant<V: Visitor<'de>>(
@@ -666,7 +681,7 @@ impl<'de, E: de::Error> VariantAccess<'de> for Named<'_, E> {
         _: &'static [&'static str],
         _: V,
     ) -> Result<V::Value, Self::Error> {
-        Err(not_a_choice())
+        Err(wrong())
     }
 }
 
@@ -700,11 +715,14 @@ impl<'de, A: MapAccess<'de>> EnumAccess<'de> for Tagged<'_, '_, A> {
     }
 }
 
+/// A choice written as a structure under its name holds a value or a structure there.
+/// One that holds nothing is written as its name alone, and a file holds no choice that
+/// holds a list.
 impl<'de, A: MapAccess<'de>> VariantAccess<'de> for Tagged<'_, '_, A> {
     type Error = Stop<A::Error>;
 
     fn unit_variant(self) -> Result<(), Self::Error> {
-        Err(not_a_choice())
+        Err(wrong())
     }
 
     fn newtype_variant_seed<S: DeserializeSeed<'de>>(
@@ -714,12 +732,8 @@ impl<'de, A: MapAccess<'de>> VariantAccess<'de> for Tagged<'_, '_, A> {
         self.value(seed)
     }
 
-    fn tuple_variant<V: Visitor<'de>>(
-        self,
-        len: usize,
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        self.value(AsList { len, visitor })
+    fn tuple_variant<V: Visitor<'de>>(self, _: usize, _: V) -> Result<V::Value, Self::Error> {
+        Err(wrong())
     }
 
     fn struct_variant<V: Visitor<'de>>(
@@ -728,20 +742,6 @@ impl<'de, A: MapAccess<'de>> VariantAccess<'de> for Tagged<'_, '_, A> {
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
         self.value(AsStructure { fields, visitor })
-    }
-}
-
-/// What a choice holds, read as a list.
-struct AsList<V> {
-    len: usize,
-    visitor: V,
-}
-
-impl<'de, V: Visitor<'de>> DeserializeSeed<'de> for AsList<V> {
-    type Value = V::Value;
-
-    fn deserialize<D: Deserializer<'de>>(self, inner: D) -> Result<V::Value, D::Error> {
-        inner.deserialize_tuple(self.len, self.visitor)
     }
 }
 
@@ -756,5 +756,16 @@ impl<'de, V: Visitor<'de>> DeserializeSeed<'de> for AsStructure<V> {
 
     fn deserialize<D: Deserializer<'de>>(self, inner: D) -> Result<V::Value, D::Error> {
         inner.deserialize_struct("", self.fields, self.visitor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_no_nearer_place_finds_is_found_at_the_root_which_holds_a_structure() {
+        let unit = read::<()>(b"[]").unwrap_err();
+        assert_eq!(unit, At::ROOT.fault(Kind::Structure));
     }
 }

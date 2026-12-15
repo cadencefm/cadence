@@ -19,8 +19,10 @@
 //! - **What is wrong is a fact, found by its place.** A fault says where, as the
 //!   path of keys and entries of lists from the file's root, and why, as a value
 //!   with no words: a key written twice, a key the format has no place for, one it
-//!   needs that is not written, a value of another kind than its place holds. Only
-//!   text that is not JSON at all is found by its line, in the JSON reader's words.
+//!   needs that is not written, a value of another kind than its place holds. What
+//!   the JSON reader refuses as it reads the text is found instead by the line and
+//!   column where it stopped, in its own words: text that is not JSON, and a number
+//!   or text no value holds (`1e400`, `"\ud800"`).
 //! - **A value that is right or wrong on its own is checked as it is read from its
 //!   place.** A structure holds an identity, a name and a choice as they are written,
 //!   and each is read into the model's own value at its path.

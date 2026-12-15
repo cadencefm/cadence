@@ -451,23 +451,40 @@ fn only_a_file_in_this_format_is_read() {
     assert_eq!(fault_in(b"{}"), ("format".into(), Why::Missing));
 }
 
+/// Where the JSON reader stopped, as the line and the column of the whole file.
+fn stopped(bytes: &[u8]) -> (usize, usize) {
+    match fault_in(bytes) {
+        (at, Why::NotJson { line, column, .. }) if at.is_empty() => (line, column),
+        fault => panic!("what the JSON reader refuses is found where it stopped, not {fault:?}"),
+    }
+}
+
 #[test]
 fn text_that_is_not_json_is_found_by_its_line_and_column() {
-    let (at, why) = fault_in(b"{\"format\": 4,\n  \"song\": [1 2]}");
-    let Why::NotJson {
-        line,
-        column,
-        detail,
-    } = why
-    else {
+    assert_eq!(stopped(b"{\"format\": 4,\n  \"song\": [1 2]}"), (2, 14));
+    let (_, why) = fault_in(b"{\"format\": 4,\n  \"song\": [1 2]}");
+    let Why::NotJson { detail, .. } = why else {
         panic!("text that is not JSON is said to be, not {why:?}");
     };
-    assert_eq!((at.as_str(), line, column), ("", 2, 14));
     assert!(!detail.contains("line"), "{detail}");
-    let (_, cut) = fault_in(b"{\"format\": 4,");
-    assert!(matches!(cut, Why::NotJson { line: 1, .. }), "{cut:?}");
-    let (_, more) = fault_in(&[encode(&Project::sketch()), b"{}".to_vec()].concat());
-    assert!(matches!(more, Why::NotJson { .. }), "{more:?}");
+    assert_eq!(stopped(b"{\"format\": 4,"), (1, 13));
+    // A file ends with a break, and what follows it is refused where it starts.
+    let more = [encode(&Project::sketch()), b"{}".to_vec()].concat();
+    let last = more.split(|&byte| byte == b'\n').count();
+    assert_eq!(stopped(&more), (last, 1));
+
+    // Columns count from one, and text that ends where a line starts ends at its first.
+    assert_eq!(stopped(b""), (1, 1));
+    assert_eq!(stopped(b"{\n"), (2, 1));
+}
+
+#[test]
+fn json_no_value_holds_is_found_where_the_json_reader_stopped() {
+    let song = |song: &str| format!("{{\"format\": 4,\n  \"song\": {song}}}");
+    let tempo = song("{\"tempo\": 1e400}");
+    assert_eq!(stopped(tempo.as_bytes()), (2, 25));
+    let title = song("{\"title\": \"\\ud800\"}");
+    assert_eq!(stopped(title.as_bytes()), (2, 28));
 }
 
 #[test]
@@ -526,7 +543,8 @@ fn a_value_of_another_kind_than_its_place_holds_is_found_where_it_is() {
             Why::Not(Kind::Switch)
         )
     );
-    // A number wider than its place is not read as the nearest it holds.
+    // A number is read as the nearest value its place holds, and one past the range of
+    // its place is refused.
     assert_eq!(
         not(|file| file["mixer"]["racks"][0]["sends"] = json!([{"target": 2, "amount": 1e39}])),
         (
