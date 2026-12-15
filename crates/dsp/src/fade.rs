@@ -81,6 +81,9 @@ impl Weight {
     /// Where it is for the next frame.
     #[inline]
     pub fn step(&mut self) -> f64 {
+        if self.is_settled() {
+            return self.0.current();
+        }
         let to = self.0.target();
         if (to - self.0.next()).abs() <= LIN_FLOOR {
             self.0.snap(to);

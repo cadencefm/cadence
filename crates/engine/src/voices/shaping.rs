@@ -29,7 +29,7 @@ fn filter_at(sample_rate: f64, cutoff_hz: f64, resonance: f32) -> FilterStage {
         span.low..=span.high
     };
     let ends = EndStops::of(range(RackParam::Cutoff), range(RackParam::Resonance));
-    FilterStage::new(sample_rate, MODE, cutoff_hz, resonance).with_end_stops(ends)
+    FilterStage::new(sample_rate, MODE, cutoff_hz, resonance, ends)
 }
 
 /// What became of the frames a voice rendered.
@@ -308,7 +308,7 @@ mod tests {
             (44_100.0, 16_000.0),
             (96_000.0, 16_000.0),
         ] {
-            let sine: Vec<[f32; 2]> = (0..16_384)
+            let sine: Vec<[f32; 2]> = (0..20_480)
                 .map(|n| [(TAU * pitch * f64::from(n) / rate).sin() as f32 * 0.5; 2])
                 .collect();
             // Struck with `from`, then sent to `to` 1024 frames in.
@@ -332,7 +332,7 @@ mod tests {
             let closed = [(RackParam::Cutoff, 2_000.0)];
             let opened = through(&closed, &top);
             assert!(loudest(&opened[..1_024]) < 0.5 * 0.2, "at {rate}");
-            assert_eq!(opened[14_336..], sine[14_336..], "at {rate}");
+            assert_eq!(opened[18_432..], sine[18_432..], "at {rate}");
             // The least resonance keeps it in the path, at the top all the same.
             let resonant = [(RackParam::Cutoff, 20_000.0), (RackParam::Resonance, 0.01)];
             let kept = through(&resonant, &resonant);
@@ -477,5 +477,80 @@ mod tests {
             }
             shaping.clear();
         });
+    }
+
+    #[test]
+    fn sweeping_an_instruments_filter_to_the_top_and_back_never_steps_on_ac_tones() {
+        for rate in [44_100.0, 48_000.0, 96_000.0] {
+            let warm_blocks = ((rate * 0.1) as usize).div_ceil(64);
+            let leg_blocks = ((rate * 0.25) as usize).div_ceil(64);
+            let total = (warm_blocks + leg_blocks * 2) * 64;
+            let warm = warm_blocks * 64;
+            let end_open = (warm_blocks + leg_blocks) * 64 - 1;
+
+            let run = |signal: &[[f32; 2]], top_hz: f32| {
+                let mut shaping = Shaping::new(rate);
+                shaping.snap(&given(&[(RackParam::Cutoff, 10_000.0)]));
+                let mut out = Vec::with_capacity(total);
+                for (b, block) in signal.chunks(64).enumerate() {
+                    if b == warm_blocks {
+                        shaping.aim(&given(&[(RackParam::Cutoff, top_hz)]));
+                    } else if b == warm_blocks + leg_blocks {
+                        shaping.aim(&given(&[(RackParam::Cutoff, 10_000.0)]));
+                    }
+                    out.extend(shaped(&mut shaping, block, false).0);
+                }
+                out
+            };
+
+            // Multi-phase 15 kHz sine: check that the transition never injects a step
+            // larger than the dry or filtered waveform itself across phases.
+            for phase_idx in 0..4 {
+                let phase = f64::from(phase_idx) * std::f64::consts::FRAC_PI_4;
+                let sine: Vec<[f32; 2]> = (0..total)
+                    .map(|n| [(TAU * 15_000.0 * n as f64 / rate + phase).sin() as f32; 2])
+                    .collect();
+                let leaves = run(&sine, 20_000.0);
+                let stays = run(&sine, 19_999.0);
+                let mut max_excess = 0.0_f64;
+                for n in warm + 1..total {
+                    let step_y = f64::from((leaves[n][0] - leaves[n - 1][0]).abs());
+                    let step_x = f64::from((sine[n][0] - sine[n - 1][0]).abs());
+                    let step_r = f64::from((stays[n][0] - stays[n - 1][0]).abs());
+                    max_excess = max_excess.max(step_y - step_x.max(step_r));
+                }
+                assert_eq!(leaves[end_open], sine[end_open], "at {rate}");
+                assert!(
+                    max_excess < 0.03,
+                    "at {rate} phase {phase_idx}: 15 kHz excess single-sample step {max_excess}"
+                );
+            }
+
+            // White noise: track the effective blend weight w = (y - r) / (x - r) wherever
+            // dry and filtered diverge and verify it glides smoothly rather than jumping.
+            let mut rng = cadence_dsp::noise::XorShift32::new(0x5EED_4242);
+            let noise: Vec<[f32; 2]> = (0..total)
+                .map(|_| [rng.next_bipolar_f64() as f32; 2])
+                .collect();
+            let leaves = run(&noise, 20_000.0);
+            let stays = run(&noise, 19_999.0);
+            let mut prev: Option<(usize, f64)> = None;
+            let mut max_rate = 0.0_f64;
+            for n in warm..total {
+                let gap = f64::from(noise[n][0] - stays[n][0]);
+                if gap.abs() > 0.15 {
+                    let w = f64::from(leaves[n][0] - stays[n][0]) / gap;
+                    if let Some((pn, pw)) = prev {
+                        max_rate = max_rate.max((w - pw).abs() / (n - pn) as f64);
+                    }
+                    prev = Some((n, w));
+                }
+            }
+            assert_eq!(leaves[end_open], noise[end_open], "noise at {rate}");
+            assert!(
+                max_rate < 0.03,
+                "at {rate}: white-noise end-stop blend rate {max_rate}/sample"
+            );
+        }
     }
 }

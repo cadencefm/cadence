@@ -64,7 +64,7 @@ fn stage_at(sample_rate: f64, set: &FilterModule, cutoff_hz: f64) -> FilterStage
         span.low..=span.high
     };
     let ends = EndStops::of(range(ModuleParam::Cutoff), range(ModuleParam::Resonance));
-    FilterStage::new(sample_rate, set.mode, cutoff_hz, set.resonance).with_end_stops(ends)
+    FilterStage::new(sample_rate, set.mode, cutoff_hz, set.resonance, ends)
 }
 
 impl FilterNode {
@@ -119,7 +119,22 @@ impl VoiceModule for FilterNode {
         if !ctx.taking_over {
             // A voice that starts from nothing holds no sound, and is where it is set.
             let cutoff_hz = self.cutoff.current();
-            self.stage = stage_at(ctx.sample_rate, &set, cutoff_hz);
+            let mut stage = stage_at(ctx.sample_rate, &set, cutoff_hz);
+            if ctx.has_cv || set.key_tracking != 0.0 || set.vel_amount != 0.0 {
+                stage.tune(
+                    Asked {
+                        cutoff_hz,
+                        resonance: set.resonance,
+                        moved: true,
+                    },
+                    |_| Tuning {
+                        octaves: 0.0,
+                        resonance: set.resonance,
+                    },
+                );
+                stage.settle();
+            }
+            self.stage = stage;
             return;
         }
         // One that takes over a sounding voice keeps the sound, and crosses over to
@@ -848,7 +863,13 @@ mod tests {
         let mut cutoff = LogSmoother::new(1_000.0, LOWEST_CUTOFF_HZ);
         cutoff.set_target(1_000.0);
         cutoff.snap_to_target();
-        let mut stage = FilterStage::new(sr, FilterMode::LowPass, cutoff.current(), 0.5);
+        let mut stage = FilterStage::new(
+            sr,
+            FilterMode::LowPass,
+            cutoff.current(),
+            0.5,
+            EndStops::NONE,
+        );
         let glide = one_pole_coeff_ms(5.0, sr);
         (0..frames)
             .map(|n| {
@@ -861,7 +882,14 @@ mod tests {
                         octaves: cv(n),
                         resonance: 0.5,
                     };
-                    stage.tune(cutoff.current(), |_| moved);
+                    stage.tune(
+                        Asked {
+                            cutoff_hz: cutoff.current(),
+                            resonance: 0.5,
+                            moved: true,
+                        },
+                        |_| moved,
+                    );
                 }
                 stage.process([tone_at(n, sr); 2])[0]
             })
@@ -986,5 +1014,84 @@ mod tests {
             .take_over(start(60, None), false);
         let (cabled, uncabled) = (first(&mut cabled), first(&mut uncabled));
         assert!((cabled[0] - uncabled[0]).abs() > 1e-4, "taking over");
+    }
+
+    #[test]
+    fn dialling_a_filter_modules_cutoff_to_the_top_opens_it_at_the_end_stop() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        // Start below the top on a bright 19 kHz tone, then dial cutoff to normalized 1.0:
+        // once the cutoff glide and end-stop crossfade settle, it must match a voice set
+        // directly to 20_000.0 Hz (dry pass-through).
+        let low = FilterModule {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 1_000.0,
+            resonance: 0.0,
+            ..FilterModule::default()
+        };
+        let top = FilterModule {
+            cutoff_hz: 20_000.0,
+            ..low
+        };
+        let mut dialled = sounding(
+            sr,
+            &spec(&tone_through(19_000.0, 0.5, low, vec![], vec![]), 120.0),
+            start(60, None),
+        );
+        let mut direct = sounding(
+            sr,
+            &spec(&tone_through(19_000.0, 0.5, top, vec![], vec![]), 120.0),
+            start(60, None),
+        );
+        // Settle initial state, then dial cutoff to 1.0 and let both glide + crossfade finish.
+        heard(&mut dialled, &bank, 480);
+        heard(&mut direct, &bank, 480);
+        dialled.dial(m(2), ModuleParam::Cutoff, 1.0);
+        heard(&mut dialled, &bank, 12_000);
+        heard(&mut direct, &bank, 12_000);
+        let after_dial = heard(&mut dialled, &bank, 2_400);
+        let after_direct = heard(&mut direct, &bank, 2_400);
+        let max_diff = after_dial
+            .iter()
+            .zip(&after_direct)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_diff < 1e-7,
+            "dial(Cutoff, 1.0) failed to reach the open end stop: max diff {max_diff}"
+        );
+    }
+
+    #[test]
+    fn dialling_a_high_pass_filter_module_into_and_out_of_its_end_stop_never_clicks() {
+        let bank = SampleBank::default();
+        for sr in [44_100.0, 48_000.0, 96_000.0] {
+            let normal_step = std::f64::consts::TAU * 55.0 * 0.5 / sr;
+            let hpf = FilterModule {
+                mode: FilterMode::HighPass,
+                cutoff_hz: 200.0,
+                resonance: 0.0,
+                ..FilterModule::default()
+            };
+            let zone = tone_through(55.0, 0.5, hpf, vec![], vec![]);
+            let mut voice = sounding(sr, &spec(&zone, 120.0), start(60, None));
+            let warm = (sr * 0.1) as usize;
+            let leg = (sr * 0.2) as usize;
+            let mut sound = heard(&mut voice, &bank, warm);
+            voice.dial(m(2), ModuleParam::Cutoff, 0.0);
+            sound.extend(heard(&mut voice, &bank, leg));
+            voice.dial(
+                m(2),
+                ModuleParam::Cutoff,
+                ModuleParam::Cutoff.spec().normalize(200.0),
+            );
+            sound.extend(heard(&mut voice, &bank, leg));
+            let step = largest_step(&sound[warm - 1..]);
+            assert!(
+                step < normal_step * 4.0,
+                "sr={sr}: HPF hand-dial 55 Hz max step {step} ({:.1}x normal {normal_step})",
+                step / normal_step
+            );
+        }
     }
 }

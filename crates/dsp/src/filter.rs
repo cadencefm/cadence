@@ -7,7 +7,9 @@
 use crate::biquad::{prewarped_freq_ratio, TptOnePoleLpf};
 use crate::bounds::{self, at_end_stop, End};
 use crate::env::{CompiledFilterPattern, RhythmicEnv};
-use crate::fade::{crossed, BypassFader, BypassStep, Crossing, Crossover, TAIL_SILENCE_FLOOR};
+use crate::fade::{
+    crossed, BypassFader, BypassStep, Crossing, Crossover, Weight, TAIL_SILENCE_FLOOR,
+};
 use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame, sanitize_sample};
 use crate::gain::mix_stereo;
 use crate::level::lin_to_db;
@@ -576,7 +578,8 @@ impl Topology {
 /// mode, a tuning or the amounts are asked for, and as a change ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Path {
-    /// A change of mode crossing over: every frame works out where each is.
+    /// A change of mode or an end-stop crossfade is under way: every frame works out
+    /// where each is.
     Moving,
     /// At rest in the path in this mode, with no drive and all of it heard: the filter
     /// alone.
@@ -604,39 +607,37 @@ pub struct Asked {
     pub moved: bool,
 }
 
-impl From<f64> for Asked {
-    /// A cutoff asked for with no resonance and nothing moving it.
-    fn from(cutoff_hz: f64) -> Self {
-        Self {
-            cutoff_hz,
-            resonance: 0.0,
-            moved: false,
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stops {
+    cutoff_hz: [f32; 2],
+    resonance: [f32; 2],
 }
 
 /// The ranges a stage's settings are asked for within, whose ends take it out of the
 /// path: the top of the cutoff's for a low-pass, its bottom for a high-pass, and for a
 /// resonant mode the bottom of the resonance's as well.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EndStops {
-    cutoff_hz: [f32; 2],
-    resonance: [f32; 2],
-}
+pub struct EndStops(Option<Stops>);
 
 impl EndStops {
+    /// No end stops: the stage stays in the path at every setting.
+    pub const NONE: Self = Self(None);
+
     pub fn of(cutoff_hz: RangeInclusive<f32>, resonance: RangeInclusive<f32>) -> Self {
-        Self {
+        Self(Some(Stops {
             cutoff_hz: [*cutoff_hz.start(), *cutoff_hz.end()],
             resonance: [*resonance.start(), *resonance.end()],
-        }
+        }))
     }
 
     /// Whether `asked` takes a stage in `mode` out of the path: its cutoff at the end of
     /// its range that asks the mode for nothing, its resonance, where the mode has one,
     /// at the bottom of its range, and nothing moving either.
     fn leave(self, mode: FilterMode, asked: Asked) -> bool {
-        let [lowest, highest] = self.cutoff_hz;
+        let Some(stops) = self.0 else {
+            return false;
+        };
+        let [lowest, highest] = stops.cutoff_hz;
         let cutoffs = lowest..=highest;
         let cut = match mode {
             FilterMode::LowPass | FilterMode::AcidLowPass | FilterMode::LowPass6 => {
@@ -645,7 +646,7 @@ impl EndStops {
             FilterMode::HighPass => at_end_stop(&cutoffs, End::Bottom, asked.cutoff_hz),
             FilterMode::BandPass => false,
         };
-        let [least, most] = self.resonance;
+        let [least, most] = stops.resonance;
         let resonant = mode != FilterMode::LowPass6;
         let unresonant = || at_end_stop(&(least..=most), End::Bottom, f64::from(asked.resonance));
         !asked.moved && cut && (!resonant || unresonant())
@@ -681,21 +682,21 @@ impl Tuned {
 ///
 /// Nothing is in the path that a setting does not ask for: the soft clip only as far
 /// as the drive asks, and the acid ladder's own saturation, which is part of the sound
-/// of that mode and is chosen with it. A stage given its [`EndStops`] is out of the path
-/// where its settings, as they are [`Asked`], stand at the end of their ranges that asks
-/// its mode for nothing and nothing moves them: what comes in goes out, at once, while
-/// its filter goes on hearing what it would be given, so it comes back into the path as
-/// though it had never left it, as a [`HighCut`](crate::high_cut::HighCut) does at the
-/// top of its range. With no mix, what comes in goes out as it came. Nothing is
-/// allocated.
+/// of that mode and is chosen with it. A stage whose [`EndStops`] take it out of the
+/// path crossfades smoothly between filtered and dry over [`GLIDE_MS`] while its filter
+/// goes on hearing what passes, so entering or leaving an end stop never steps in a
+/// single sample, as a [`HighCut`](crate::high_cut::HighCut) does at the top of its
+/// range. With no mix, what comes in goes out as it came. Nothing is allocated.
 #[derive(Clone, Copy, Debug)]
 pub struct FilterStage {
     sample_rate: f64,
     mode: Crossover<FilterMode>,
-    /// The ranges whose ends take it out of the path, if it has any.
-    ends: Option<EndStops>,
+    /// The ranges whose ends take it out of the path, or [`EndStops::NONE`].
+    ends: EndStops,
     /// What its settings last asked for.
     asked: Asked,
+    /// How far the stage is out of the path (`0.0` in path, `1.0` dry pass-through).
+    open: Weight,
     /// The topologies the last frame ran, as bits.
     in_path: u8,
     svf: Svf,
@@ -718,20 +719,33 @@ pub struct FilterStage {
 
 impl FilterStage {
     /// A stage at `sample_rate` in `mode`, tuned to `cutoff_hz` and `resonance` in every
-    /// mode as [`Self::tune`] tunes it, and holding no sound. A cutoff that is not a
-    /// number is the lowest.
-    pub fn new(sample_rate: f64, mode: FilterMode, cutoff_hz: f64, resonance: f32) -> Self {
+    /// mode as [`Self::tune`] tunes it, with end-stop bypass rules `ends`, and holding no
+    /// sound. A cutoff that is not a number is the lowest.
+    pub fn new(
+        sample_rate: f64,
+        mode: FilterMode,
+        cutoff_hz: f64,
+        resonance: f32,
+        ends: EndStops,
+    ) -> Self {
         let sample_rate = sanitize_sample_rate(sample_rate);
         let lowest = LOWEST_CUTOFF_HZ;
         let bottom = Tuned {
             cutoff_hz: lowest,
             resonance: 0.0,
         };
+        let asked = Asked {
+            cutoff_hz,
+            resonance,
+            moved: false,
+        };
+        let open_at = if ends.leave(mode, asked) { 1.0 } else { 0.0 };
         let mut stage = Self {
             sample_rate,
             mode: Crossover::new(mode, sample_rate),
-            ends: None,
-            asked: Asked::from(cutoff_hz),
+            ends,
+            asked,
+            open: Weight::new(open_at, GLIDE_MS, sample_rate),
             in_path: Topology::of(mode).bit(),
             svf: Svf::default(),
             acid: AcidLadder::default(),
@@ -749,25 +763,12 @@ impl FilterStage {
             mix: 1.0,
             path: Path::Moving,
         };
-        stage.tune(
-            Asked {
-                cutoff_hz,
-                resonance,
-                moved: false,
-            },
-            |_| Tuning {
-                octaves: 0.0,
-                resonance,
-            },
-        );
+        stage.tune_filters(cutoff_hz, |_| Tuning {
+            octaves: 0.0,
+            resonance,
+        });
+        stage.decide();
         stage
-    }
-
-    /// The stage, out of the path where its settings stand at the ends of `ends`.
-    pub fn with_end_stops(mut self, ends: EndStops) -> Self {
-        self.ends = Some(ends);
-        self.decide();
-        self
     }
 
     /// The mode it rests in or is on its way to: the last one asked for.
@@ -802,20 +803,23 @@ impl FilterStage {
         self.decide();
     }
 
-    /// Decides what the next frames run: while a mode crosses over, every frame works it
-    /// out; at rest, a frame runs the filter of its mode, in the path or out of it, and
-    /// drives and mixes only as far as it is asked. The filters at rest are the path; one
-    /// that comes into it starts holding nothing.
+    /// Decides what the next frames run: while a mode crosses over or the end-stop
+    /// crossfade is settling, every frame works it out; at rest, a frame runs the filter
+    /// of its mode, in the path or out of it, and drives and mixes only as far as it is
+    /// asked. The filters at rest are the path; one that comes into it starts holding
+    /// nothing.
     #[inline]
     fn decide(&mut self) {
-        if !self.mode.is_settled() {
+        let mode = self.mode.target();
+        self.open
+            .set_target(if self.leaves(mode) { 1.0 } else { 0.0 });
+        if !self.mode.is_settled() || !self.open.is_settled() {
             self.path = Path::Moving;
             return;
         }
         let plain = self.plain();
-        let mode = self.mode.target();
         self.take_path(Topology::of(mode).bit());
-        self.path = match (self.leaves(mode), plain) {
+        self.path = match (self.open.current() >= 1.0, plain) {
             (true, true) => Path::Out(mode),
             (true, false) => Path::OutShaped(mode),
             (false, true) => Path::Filter(mode),
@@ -833,7 +837,7 @@ impl FilterStage {
     /// Whether what its settings ask for takes it out of the path in `mode`.
     #[inline]
     fn leaves(&self, mode: FilterMode) -> bool {
-        self.ends.is_some_and(|ends| ends.leave(mode, self.asked))
+        self.ends.leave(mode, self.asked)
     }
 
     /// Whether it rests out of the path: what goes out is what comes in, driven and
@@ -843,20 +847,9 @@ impl FilterStage {
         matches!(self.path, Path::Out(_) | Path::OutShaped(_))
     }
 
-    /// Tunes each filter to the cutoff `asked` is at with the [`Tuning`] `tuning` gives for
-    /// the mode it plays: the state-variable filter, which plays three, for the one it
-    /// plays last.
-    /// A cutoff past either end of what the stage can be tuned to, from
-    /// [`LOWEST_CUTOFF_HZ`] to the highest its rate carries as [`clamp_freq_hz`] holds a
-    /// frequency, is that end however far past it is; one that is not a number leaves
-    /// the cutoff where it is. A resonance is held to [`bounds::RESONANCE`], and one
-    /// that is not a number is none. A filter whose cutoff and resonance have not moved
-    /// is not worked out again. Whether the stage is out of the path is decided from what
-    /// is `asked`, as its [`EndStops`] say.
+    /// Tunes each filter topology's coefficients without touching end-stop state.
     #[inline]
-    pub fn tune(&mut self, asked: impl Into<Asked>, tuning: impl Fn(FilterMode) -> Tuning) {
-        let asked = asked.into();
-        let base_hz = asked.cutoff_hz;
+    fn tune_filters(&mut self, base_hz: f64, tuning: impl Fn(FilterMode) -> Tuning) {
         for topology in Topology::ALL {
             let Tuning { octaves, resonance } = tuning(self.played_by(topology));
             let was = self.tuned[topology.index()];
@@ -876,6 +869,21 @@ impl FilterStage {
                 self.retune(topology);
             }
         }
+    }
+
+    /// Tunes each filter to the cutoff `asked` is at with the [`Tuning`] `tuning` gives for
+    /// the mode it plays: the state-variable filter, which plays three, for the one it
+    /// plays last.
+    /// A cutoff past either end of what the stage can be tuned to, from
+    /// [`LOWEST_CUTOFF_HZ`] to the highest its rate carries as [`clamp_freq_hz`] holds a
+    /// frequency, is that end however far past it is; one that is not a number leaves
+    /// the cutoff where it is. A resonance is held to [`bounds::RESONANCE`], and one
+    /// that is not a number is none. A filter whose cutoff and resonance have not moved
+    /// is not worked out again. Whether the stage is out of the path is decided from what
+    /// is `asked`, as its [`EndStops`] say.
+    #[inline]
+    pub fn tune(&mut self, asked: Asked, tuning: impl Fn(FilterMode) -> Tuning) {
+        self.tune_filters(asked.cutoff_hz, tuning);
         if asked != self.asked {
             self.asked = asked;
             self.decide();
@@ -971,14 +979,16 @@ impl FilterStage {
         }
     }
 
-    /// Is at once in the last mode asked for. The filter of that mode goes on with the
-    /// sound it holds if it was in the path, and comes in holding nothing if it was
-    /// not; the sound of a filter that leaves the path is no longer heard. So what is
-    /// heard can step: call it only where nothing has been heard yet, or together with
-    /// [`Self::clear`], as [`Self::reset`] does.
+    /// Is at once in the last mode asked for and settled in or out of the path. The
+    /// filter of that mode goes on with the sound it holds if it was in the path, and
+    /// comes in holding nothing if it was not; the sound of a filter that leaves the path
+    /// is no longer heard. So what is heard can step: call it only where nothing has been
+    /// heard yet, or together with [`Self::clear`], as [`Self::reset`] does.
     #[inline]
     pub fn settle(&mut self) {
         self.mode.settle();
+        let mode = self.mode.target();
+        self.open.snap(if self.leaves(mode) { 1.0 } else { 0.0 });
         self.decide();
     }
 
@@ -1020,31 +1030,16 @@ impl FilterStage {
         }
     }
 
-    /// One frame while the mode crosses over, from one filter to the other, each heard as
-    /// it would be at rest in or out of the path. Once the crossing ends, the next frames
-    /// run the path that rest decides.
+    /// One frame while a mode crosses over or the end-stop crossfade is settling. Once
+    /// both settle, the next frames run the path that rest decides.
     #[inline]
     fn moving(&mut self, input: [f64; 2]) -> [f64; 2] {
         let crossing = self.mode.step();
         self.take_path(Topology::run_by(crossing));
+        let open = self.open.step();
         let driven = self.driven(input);
-        if self.mode.is_settled() {
-            self.decide();
-        }
-        // Out of the path, a stage with nothing to shape keeps nothing of what passes.
-        let out = if self.plain() { input } else { driven };
-        let heard = |stage: &Self, mode: FilterMode, filtered: [f64; 2]| {
-            if stage.leaves(mode) {
-                out
-            } else {
-                filtered
-            }
-        };
-        let wet = match crossing {
-            Crossing::One(mode) => {
-                let filtered = self.through(mode, driven);
-                heard(self, mode, filtered)
-            }
+        let filtered = match crossing {
+            Crossing::One(mode) => self.through(mode, driven),
             Crossing::Two { from, to, share } => {
                 let (left, reached) = match (Topology::of(from), Topology::of(to)) {
                     // Two outputs of the one state-variable filter, stepped once.
@@ -1061,14 +1056,29 @@ impl FilterStage {
                     }
                     _ => (self.through(from, driven), self.through(to, driven)),
                 };
-                let (left, reached) = (heard(self, from, left), heard(self, to, reached));
                 [
                     crossed(left[0], reached[0], share),
                     crossed(left[1], reached[1], share),
                 ]
             }
         };
-        mix_stereo(input, wet, self.mix)
+        if self.mode.is_settled() && self.open.is_settled() {
+            self.decide();
+        }
+        // Out of the path, a stage with nothing to shape keeps nothing of what passes.
+        let out = if self.plain() { input } else { driven };
+        let wet = if open >= 1.0 {
+            out
+        } else if open <= 0.0 {
+            filtered
+        } else {
+            mix_stereo(filtered, out, open)
+        };
+        if self.plain() {
+            wet
+        } else {
+            mix_stereo(input, wet, self.mix)
+        }
     }
 
     /// The sound driven into the soft clip.
@@ -1095,11 +1105,12 @@ impl FilterStage {
         }
     }
 
-    /// Moves a change of mode on by `frames`, as that many frames of silence through a
-    /// stage that holds nothing would.
+    /// Moves a change of mode and any end-stop crossfade on by `frames`, as that many
+    /// frames of silence through a stage that holds nothing would.
     #[inline]
     pub fn advance_silent(&mut self, frames: usize) {
         self.mode.advance_silent(frames);
+        self.open.advance_silent(frames);
         self.decide();
     }
 
@@ -1152,8 +1163,13 @@ impl RhythmicFilter {
         let default = FilterPatch::default();
         let cutoff_hz = f64::from(default.cutoff_hz);
         let mut f = Self {
-            stage: FilterStage::new(sr, default.mode, cutoff_hz, default.resonance)
-                .with_end_stops(EndStops::of(bounds::CUTOFF_HZ, bounds::RESONANCE)),
+            stage: FilterStage::new(
+                sr,
+                default.mode,
+                cutoff_hz,
+                default.resonance,
+                EndStops::of(bounds::CUTOFF_HZ, bounds::RESONANCE),
+            ),
             cutoff: LogSmoother::new(cutoff_hz, LOWEST_CUTOFF_HZ),
             cutoff_coeff: one_pole_coeff_ms(GLIDE_MS, sr),
             resonance: Smoother::new(f64::from(default.resonance), GLIDE_MS, sr),
@@ -1172,7 +1188,6 @@ impl RhythmicFilter {
     }
 
     pub fn reset(&mut self) {
-        self.stage.reset();
         self.env.reset();
         self.cutoff.snap_to_target();
         self.resonance.snap(self.resonance.target());
@@ -1183,6 +1198,7 @@ impl RhythmicFilter {
         self.has_processed = false;
         self.ctrl_count = 0;
         self.retune(0.0);
+        self.stage.reset();
     }
 
     fn set_parameters_common(&mut self, patch: FilterPatch) {
@@ -1243,13 +1259,13 @@ impl RhythmicFilter {
             self.mix.set_target(mix);
             self.env_amount.set_target(amt);
         } else {
-            self.stage.settle();
             self.cutoff.snap(fc);
             self.resonance.snap(res);
             self.drive.snap(drv);
             self.mix.snap(mix);
             self.env_amount.snap(amt);
             self.retune(self.env.current());
+            self.stage.settle();
         }
     }
 
@@ -1872,7 +1888,7 @@ mod tests {
             mixer.set_parameters(patch(200.0));
             // A stage tuned to a cutoff that glides to where it is set in octaves, in the
             // one glide time every setting glides in.
-            let mut stage = FilterStage::new(sr, FilterMode::LowPass, 200.0, 0.5);
+            let mut stage = FilterStage::new(sr, FilterMode::LowPass, 200.0, 0.5, EndStops::NONE);
             let mut cutoff = LogSmoother::new(200.0, LOWEST_CUTOFF_HZ);
             let glide = one_pole_coeff_ms(GLIDE_MS, sr);
             let rest = every * 64;
@@ -1885,10 +1901,17 @@ mod tests {
                 let heard = mixer.process([x, x], false);
                 cutoff.step(glide);
                 if n % every == 0 {
-                    stage.tune(cutoff.current(), |_| Tuning {
-                        octaves: 0.0,
-                        resonance: 0.5,
-                    });
+                    stage.tune(
+                        Asked {
+                            cutoff_hz: cutoff.current(),
+                            resonance: 0.5,
+                            moved: false,
+                        },
+                        |_| Tuning {
+                            octaves: 0.0,
+                            resonance: 0.5,
+                        },
+                    );
                 }
                 let tuned = stage.process([f64::from(x); 2]);
                 assert_eq!(heard[0], tuned[0] as f32, "sr={sr} frame {n}");
@@ -1933,7 +1956,7 @@ mod tests {
         // By hand: a stage tuned eight frames apart to the cutoff, swept by an envelope
         // that keeps time with the song whatever the amount, times the amount gliding
         // in the one glide time.
-        let mut stage = FilterStage::new(SR, FilterMode::LowPass, 900.0, 0.5);
+        let mut stage = FilterStage::new(SR, FilterMode::LowPass, 900.0, 0.5, EndStops::NONE);
         let mut env = RhythmicEnv::new(SR);
         env.set_pattern(
             CompiledFilterPattern::neutral(),
@@ -1967,7 +1990,14 @@ mod tests {
                     octaves: level * octaves.current(),
                     resonance: 0.5,
                 };
-                stage.tune(cutoff.current(), |_| swept);
+                stage.tune(
+                    Asked {
+                        cutoff_hz: cutoff.current(),
+                        resonance: 0.5,
+                        moved: octaves.current() != 0.0,
+                    },
+                    |_| swept,
+                );
             }
             let tuned = stage.process([f64::from(x as f32); 2]);
             assert_eq!(heard[0], tuned[0] as f32, "frame {n}");
@@ -2019,14 +2049,21 @@ mod tests {
     #[test]
     fn a_change_of_resonance_alone_is_heard() {
         let resonant = |stage: &mut FilterStage, resonance| {
-            stage.tune(1_000.0, |_| Tuning {
-                octaves: 0.0,
-                resonance,
-            });
+            stage.tune(
+                Asked {
+                    cutoff_hz: 1_000.0,
+                    resonance,
+                    moved: false,
+                },
+                |_| Tuning {
+                    octaves: 0.0,
+                    resonance,
+                },
+            );
         };
-        let mut moved = FilterStage::new(SR, FilterMode::LowPass, 1_000.0, 0.2);
-        let mut made = FilterStage::new(SR, FilterMode::LowPass, 1_000.0, 0.9);
-        let mut left = FilterStage::new(SR, FilterMode::LowPass, 1_000.0, 0.2);
+        let mut moved = FilterStage::new(SR, FilterMode::LowPass, 1_000.0, 0.2, EndStops::NONE);
+        let mut made = FilterStage::new(SR, FilterMode::LowPass, 1_000.0, 0.9, EndStops::NONE);
+        let mut left = FilterStage::new(SR, FilterMode::LowPass, 1_000.0, 0.2, EndStops::NONE);
         resonant(&mut moved, 0.9);
         let (moved, made, left) = (
             tone(&mut moved, 1_000.0, 2_400),
@@ -2041,7 +2078,7 @@ mod tests {
     fn the_highest_cutoff_of_a_stage_is_the_share_of_its_rate_the_rate_names() {
         for sr in [44_100.0, 48_000.0, 96_000.0] {
             let top = (sr * crate::rate::NYQUIST_SAFE_RATIO) as f32;
-            let mut stage = FilterStage::new(sr, FilterMode::HighPass, 1e12, 0.0);
+            let mut stage = FilterStage::new(sr, FilterMode::HighPass, 1e12, 0.0, EndStops::NONE);
             let probe = sr * 0.3;
             let heard = passed_db(&mut stage, probe, sr);
             let at_top = filter_magnitude_db(FilterMode::HighPass, top, 0.0, probe, sr);
@@ -2069,16 +2106,13 @@ mod tests {
     fn a_stage_is_out_of_the_path_only_where_its_settings_stand_at_their_end_stops() {
         for sr in [24_000.0, 44_100.0, 96_000.0] {
             let input: Vec<[f64; 2]> = (0..2_400).map(|n| bright(sr, n)).collect();
-            let through = |mode, asked: Asked, ends: Option<EndStops>| {
-                let made = FilterStage::new(sr, mode, asked.cutoff_hz, asked.resonance);
-                let mut stage = match ends {
-                    Some(ends) => made.with_end_stops(ends),
-                    None => made,
-                };
+            let through = |mode, asked: Asked, ends: EndStops| {
+                let mut stage = FilterStage::new(sr, mode, asked.cutoff_hz, asked.resonance, ends);
                 stage.tune(asked, |_| Tuning {
                     octaves: 0.0,
                     resonance: asked.resonance,
                 });
+                stage.settle();
                 let out: Vec<[f64; 2]> = input.iter().map(|&x| stage.process(x)).collect();
                 (out == input, stage.is_out_of_path())
             };
@@ -2096,15 +2130,16 @@ mod tests {
                 // At the top, or past it, with no resonance and nothing moving it, what
                 // comes in goes out.
                 for hz in [20_000.0, 1e9] {
-                    let out = through(mode, asked(hz, 0.0, false), Some(ends()));
+                    let out = through(mode, asked(hz, 0.0, false), ends());
                     assert_eq!(out, (true, true), "{mode:?} at {hz} Hz and {sr}");
                 }
-                // A hair under the top, moved by anything, or with no end stops, it
-                // filters.
+                // A hair under the top, moved by anything, or with EndStops::NONE (even
+                // at infinity), it filters.
                 for (asked, ends) in [
-                    (asked(19_999.0, 0.0, false), Some(ends())),
-                    (asked(20_000.0, 0.0, true), Some(ends())),
-                    (asked(20_000.0, 0.0, false), None),
+                    (asked(19_999.0, 0.0, false), ends()),
+                    (asked(20_000.0, 0.0, true), ends()),
+                    (asked(20_000.0, 0.0, false), EndStops::NONE),
+                    (asked(f64::INFINITY, 0.0, false), EndStops::NONE),
                 ] {
                     let out = through(mode, asked, ends);
                     assert_eq!(out, (false, false), "{mode:?}, {asked:?}, {sr}");
@@ -2113,107 +2148,232 @@ mod tests {
             // A resonance a hair over the bottom keeps a resonant low-pass in the path;
             // the one-pole has none to ask for.
             for mode in [FilterMode::LowPass, FilterMode::AcidLowPass] {
-                let out = through(mode, asked(20_000.0, 1e-6, false), Some(ends()));
+                let out = through(mode, asked(20_000.0, 1e-6, false), ends());
                 assert_eq!(out, (false, false), "{mode:?} at {sr}");
             }
-            let out = through(
-                FilterMode::LowPass6,
-                asked(20_000.0, 0.5, false),
-                Some(ends()),
-            );
+            let out = through(FilterMode::LowPass6, asked(20_000.0, 0.5, false), ends());
             assert_eq!(out, (true, true), "the one-pole at {sr}");
-            // A high-pass leaves at the bottom; a band-pass never does.
-            let out = through(FilterMode::HighPass, asked(20.0, 0.0, false), Some(ends()));
+            // A high-pass leaves at the bottom (unless EndStops::NONE); a band-pass never does.
+            let out = through(FilterMode::HighPass, asked(20.0, 0.0, false), ends());
             assert_eq!(out, (true, true), "a high-pass at {sr}");
             let out = through(
                 FilterMode::HighPass,
-                asked(20.001, 0.0, false),
-                Some(ends()),
+                asked(f64::NEG_INFINITY, 0.0, false),
+                EndStops::NONE,
             );
+            assert_eq!(
+                out,
+                (false, false),
+                "a high-pass with EndStops::NONE at {sr}"
+            );
+            let out = through(FilterMode::HighPass, asked(20.001, 0.0, false), ends());
             assert_eq!(out, (false, false), "a high-pass at {sr}");
-            let out = through(
-                FilterMode::BandPass,
-                asked(20_000.0, 0.0, false),
-                Some(ends()),
-            );
+            let out = through(FilterMode::BandPass, asked(20_000.0, 0.0, false), ends());
             assert_eq!(out, (false, false), "a band-pass at {sr}");
         }
     }
 
     #[test]
-    fn coming_into_the_path_or_leaving_it_is_heard_as_nothing_but_the_setting() {
-        // A low tone and a bright one, against a stage that never leaves the path because
-        // something moves it by nothing: from the frame the setting leaves its end stop
-        // the two are the same to the bit, and while it is there what comes in goes out.
-        let input = |sr: f64, n: usize| {
-            let t = n as f64 / sr;
-            let x = 0.5 * (TAU * 55.0 * t).sin() + 0.3 * (TAU * 6_000.0 * t).sin();
-            [x, -x]
-        };
-        // The setting held at its end stop for a tenth of a second, then swept along an
-        // envelope of `ms` by `octaves`, or stepped there at once.
-        let setting = |sr: f64, from: f64, octaves: f64, ms: Option<f64>, n: usize| {
-            let held = (sr * 0.1) as usize;
-            if n < held {
-                return from;
-            }
-            let t = (n - held) as f64;
-            let gone = ms.map_or(1.0, |ms| 1.0 - (-t / (ms * 0.001 * sr)).exp());
-            from * (octaves * gone).exp2()
-        };
-        let cases = [
-            (FilterMode::LowPass, 20_000.0, -7.0),
-            (FilterMode::AcidLowPass, 20_000.0, -7.0),
-            (FilterMode::LowPass6, 20_000.0, -7.0),
-            (FilterMode::HighPass, 20.0, 7.0),
-        ];
+    fn coming_into_the_path_or_leaving_it_crossfades_without_a_click_and_keeps_the_filter_warm() {
+        // 1. High-pass 200 -> 20 -> 200 Hz on 55 Hz and 30 Hz sines across 44.1 / 48 / 96 kHz:
+        //    must never produce a single-sample jump (a 1-sample hard switch jumps 50x-434x).
         for sr in [44_100.0, 48_000.0, 96_000.0] {
-            for (mode, from, octaves) in cases {
-                // Swept in 2, 10 and 50 ms, and stepped, to 200 Hz from the top.
-                let stepped = (200.0_f64 / from).log2();
-                let sweeps = [
-                    (octaves, Some(2.0)),
-                    (octaves, Some(10.0)),
-                    (octaves, Some(50.0)),
-                    (
-                        if mode == FilterMode::HighPass {
-                            octaves
-                        } else {
-                            stepped
-                        },
-                        None,
-                    ),
-                ];
-                for (octaves, ms) in sweeps {
-                    let made = || FilterStage::new(sr, mode, from, 0.0).with_end_stops(ends());
-                    let (mut leaves, mut stays) = (made(), made());
-                    for n in 0..(sr * 0.3) as usize {
-                        let hz = setting(sr, from, octaves, ms, n);
-                        let tuning = |_| Tuning {
-                            octaves: 0.0,
-                            resonance: 0.0,
-                        };
-                        let asked = |moved| Asked {
+            let glide = one_pole_coeff_ms(GLIDE_MS, sr);
+            for tone_hz in [30.0_f64, 55.0] {
+                let normal_step = TAU * tone_hz / sr;
+                let mut stage = FilterStage::new(sr, FilterMode::HighPass, 200.0, 0.0, ends());
+                let mut cutoff = LogSmoother::new_clamped(200.0, 20.0, 20_000.0);
+                let warm = (sr * 0.1) as usize;
+                let leg = (sr * 0.2) as usize;
+                let mut last = 0.0_f64;
+                let mut max_step = 0.0_f64;
+                let mut went_out = false;
+                let mut came_in = false;
+                for n in 0..warm + leg * 2 {
+                    if n == warm {
+                        cutoff.set_target(20.0);
+                    } else if n == warm + leg {
+                        cutoff.set_target(200.0);
+                    }
+                    let hz = cutoff.step(glide);
+                    stage.tune(
+                        Asked {
                             cutoff_hz: hz,
                             resonance: 0.0,
-                            moved,
-                        };
-                        leaves.tune(asked(false), tuning);
-                        stays.tune(asked(true), tuning);
-                        let x = input(sr, n);
-                        let (heard, kept) = (leaves.process(x), stays.process(x));
-                        if hz == from {
-                            assert_eq!(heard, x, "{mode:?} at {sr}, {ms:?}, frame {n}");
-                        } else {
-                            assert_eq!(
-                                heard.map(f64::to_bits),
-                                kept.map(f64::to_bits),
-                                "{mode:?} at {sr}, {ms:?}, frame {n}"
-                            );
+                            moved: false,
+                        },
+                        |_| Tuning {
+                            octaves: 0.0,
+                            resonance: 0.0,
+                        },
+                    );
+                    let x = (TAU * tone_hz * n as f64 / sr).sin();
+                    let y = stage.process([x, -x])[0];
+                    if n > warm {
+                        max_step = max_step.max((y - last).abs());
+                    }
+                    if n == warm + leg - 1 {
+                        assert!(stage.is_out_of_path(), "sr={sr}: HPF never settled out");
+                        assert_eq!(y, x, "sr={sr}: HPF out of path must pass dry");
+                        went_out = true;
+                    }
+                    if n == warm + leg * 2 - 1 {
+                        assert!(!stage.is_out_of_path(), "sr={sr}: HPF never returned");
+                        came_in = true;
+                    }
+                    last = y;
+                }
+                assert!(went_out && came_in);
+                assert!(
+                    max_step < normal_step * 4.0,
+                    "sr={sr} {tone_hz} Hz HPF: max step {max_step} ({:.1}x normal {normal_step})",
+                    max_step / normal_step
+                );
+            }
+
+            // 2. Low-pass modes (LP, AcidLP, LP6) 10 kHz -> 20 kHz -> 10 kHz on 15 kHz sine
+            //    and white noise: smooth crossfade with zero single-sample discontinuity,
+            //    and warm filter state matching EndStops::NONE once settled back in path.
+            for mode in [
+                FilterMode::LowPass,
+                FilterMode::AcidLowPass,
+                FilterMode::LowPass6,
+            ] {
+                let mut leaves = FilterStage::new(sr, mode, 10_000.0, 0.0, ends());
+                let mut stays = FilterStage::new(sr, mode, 10_000.0, 0.0, EndStops::NONE);
+                let mut cutoff = LogSmoother::new_clamped(10_000.0, 20.0, 20_000.0);
+                let warm = (sr * 0.1) as usize;
+                let leg = (sr * 0.25) as usize;
+                let (mut prev_x, mut prev_r, mut prev_y) = (0.0_f64, 0.0_f64, 0.0_f64);
+                let mut max_excess = 0.0_f64;
+                for n in 0..warm + leg * 2 {
+                    if n == warm {
+                        cutoff.set_target(20_000.0);
+                    } else if n == warm + leg {
+                        cutoff.set_target(10_000.0);
+                    }
+                    let hz = cutoff.step(glide);
+                    let asked = Asked {
+                        cutoff_hz: hz,
+                        resonance: 0.0,
+                        moved: false,
+                    };
+                    let tuning = |_| Tuning {
+                        octaves: 0.0,
+                        resonance: 0.0,
+                    };
+                    leaves.tune(asked, tuning);
+                    stays.tune(asked, tuning);
+                    let x = (TAU * 15_000.0 * n as f64 / sr).sin();
+                    let y = leaves.process([x, -x])[0];
+                    let r = stays.process([x, -x])[0];
+                    if n > warm {
+                        let step_y = (y - prev_y).abs();
+                        let bound = (x - prev_x).abs().max((r - prev_r).abs());
+                        max_excess = max_excess.max(step_y - bound);
+                    }
+                    if n == warm + leg - 1 {
+                        assert!(leaves.is_out_of_path());
+                        assert_eq!(y, x);
+                    }
+                    if n == warm + leg * 2 - 1 {
+                        assert!(!leaves.is_out_of_path());
+                        assert_eq!(
+                            y.to_bits(),
+                            r.to_bits(),
+                            "sr={sr} {mode:?}: warm filter must match EndStops::NONE once settled"
+                        );
+                    }
+                    (prev_x, prev_r, prev_y) = (x, r, y);
+                }
+                assert!(
+                    max_excess < 0.03,
+                    "sr={sr} {mode:?}: 15 kHz excess single-sample step {max_excess}"
+                );
+
+                // White noise transition check: effective blend weight moves smoothly.
+                let mut leaves = FilterStage::new(sr, mode, 10_000.0, 0.0, ends());
+                let mut stays = FilterStage::new(sr, mode, 10_000.0, 0.0, EndStops::NONE);
+                let mut cutoff = LogSmoother::new_clamped(10_000.0, 20.0, 20_000.0);
+                let mut rng = crate::noise::XorShift32::new(77);
+                let mut last: Option<(usize, f64)> = None;
+                let mut max_rate = 0.0_f64;
+                for n in 0..warm + leg * 2 {
+                    if n == warm {
+                        cutoff.set_target(20_000.0);
+                    } else if n == warm + leg {
+                        cutoff.set_target(10_000.0);
+                    }
+                    let hz = cutoff.step(glide);
+                    let asked = Asked {
+                        cutoff_hz: hz,
+                        resonance: 0.0,
+                        moved: false,
+                    };
+                    let tuning = |_| Tuning {
+                        octaves: 0.0,
+                        resonance: 0.0,
+                    };
+                    leaves.tune(asked, tuning);
+                    stays.tune(asked, tuning);
+                    let x = rng.next_bipolar_f64();
+                    let y = leaves.process([x, x])[0];
+                    let r = stays.process([x, x])[0];
+                    let span = x - r;
+                    if n >= warm && span.abs() > 0.1 {
+                        let w = (y - r) / span;
+                        assert!(
+                            (-1e-6..=1.0 + 1e-6).contains(&w),
+                            "sr={sr} {mode:?} frame {n}: w={w}"
+                        );
+                        if let Some((prev_n, prev_w)) = last {
+                            let rate = (w - prev_w).abs() / (n - prev_n) as f64;
+                            max_rate = max_rate.max(rate);
                         }
+                        last = Some((n, w));
                     }
                 }
+                assert!(
+                    max_rate < 0.02,
+                    "sr={sr} {mode:?}: white-noise crossfade weight jumped at {max_rate}/sample"
+                );
             }
+
+            // 3. RhythmicFilter HPF 200 -> 20 -> 200 Hz on 55 Hz sine across sample rates.
+            let normal_step = TAU * 55.0 / sr;
+            let mut rf = RhythmicFilter::new(sr);
+            let hpf = |cutoff_hz| FilterPatch {
+                mode: FilterMode::HighPass,
+                cutoff_hz,
+                resonance: 0.0,
+                drive: 0.0,
+                mix: 1.0,
+                env_amount: 0.0,
+                ..FilterPatch::default()
+            };
+            rf.set_parameters(hpf(200.0));
+            let warm = (sr * 0.1) as usize;
+            let leg = (sr * 0.2) as usize;
+            let mut last = 0.0_f64;
+            let mut max_step = 0.0_f64;
+            for n in 0..warm + leg * 2 {
+                if n == warm {
+                    rf.set_parameters(hpf(20.0));
+                } else if n == warm + leg {
+                    rf.set_parameters(hpf(200.0));
+                }
+                let x = (TAU * 55.0 * n as f64 / sr).sin() as f32;
+                let y = f64::from(rf.process([x, x], false)[0]);
+                if n > warm {
+                    max_step = max_step.max((y - last).abs());
+                }
+                last = y;
+            }
+            assert!(
+                max_step < normal_step * 4.0,
+                "sr={sr}: RhythmicFilter HPF 55 Hz max step {max_step} ({:.1}x normal {normal_step})",
+                max_step / normal_step
+            );
         }
     }
 
@@ -2286,7 +2446,7 @@ mod tests {
 
     /// What a stage gives of a steady level once it rests in `mode`.
     fn rested(mode: FilterMode) -> f64 {
-        let mut stage = FilterStage::new(SR, mode, 1_000.0, 0.5);
+        let mut stage = FilterStage::new(SR, mode, 1_000.0, 0.5, EndStops::NONE);
         stage.set_amounts(0.3, 1.0);
         let mut last = 0.0;
         for _ in 0..4_000 {
@@ -2299,7 +2459,7 @@ mod tests {
     /// a steady level, is taken through `changes`: each a mode and the frames it is then
     /// run for.
     fn largest_step(from: FilterMode, changes: &[(FilterMode, usize)]) -> f64 {
-        let mut stage = FilterStage::new(SR, from, 1_000.0, 0.5);
+        let mut stage = FilterStage::new(SR, from, 1_000.0, 0.5, EndStops::NONE);
         stage.set_amounts(0.3, 1.0);
         let mut last = 0.0;
         for _ in 0..4_000 {
@@ -2343,7 +2503,7 @@ mod tests {
                     "{from:?} to {to:?} and back: {back} of {apart}"
                 );
                 // It arrives.
-                let mut stage = FilterStage::new(SR, from, 1_000.0, 0.5);
+                let mut stage = FilterStage::new(SR, from, 1_000.0, 0.5, EndStops::NONE);
                 stage.set_amounts(0.3, 1.0);
                 for _ in 0..4_000 {
                     stage.process([0.5; 2]);
@@ -2391,7 +2551,7 @@ mod tests {
         // then asked for each of `asked` in turn, at the frame beside it, and what it
         // gave.
         let run = |from, asked: &[(usize, FilterMode)]| {
-            let mut stage = FilterStage::new(SR, from, 1_000.0, 0.5);
+            let mut stage = FilterStage::new(SR, from, 1_000.0, 0.5, EndStops::NONE);
             let heard: Vec<f64> = (0..rest + 6_000)
                 .map(|n| {
                     for &(at, mode) in asked {
@@ -2427,7 +2587,7 @@ mod tests {
         // comes into the path from the next frame holding nothing: from a fiftieth of a
         // second after the second was asked for, what is heard is that filter alone.
         let enters = rest + (0.01 * SR) as usize;
-        let mut alone = FilterStage::new(SR, third, 1_000.0, 0.5);
+        let mut alone = FilterStage::new(SR, third, 1_000.0, 0.5, EndStops::NONE);
         let alone: Vec<f64> = (enters..heard.len())
             .map(|n| alone.process([input(n); 2])[0])
             .collect();
@@ -2459,7 +2619,7 @@ mod tests {
     fn each_mode_of_a_stage_passes_a_tone_as_its_response_says() {
         for sr in [44_100.0, 48_000.0, 96_000.0] {
             for mode in FilterMode::ALL {
-                let mut stage = FilterStage::new(sr, mode, 1_000.0, 0.65);
+                let mut stage = FilterStage::new(sr, mode, 1_000.0, 0.65, EndStops::NONE);
                 for hz in [250.0, 1_000.0, 3_500.0] {
                     let heard = passed_db(&mut stage, hz, sr);
                     let response = filter_magnitude_db(mode, 1_000.0, 0.65, hz, sr);
@@ -2476,11 +2636,19 @@ mod tests {
     fn a_filter_is_tuned_no_lower_than_twenty_hertz() {
         // A 6 dB low-pass passes a tone at its cutoff three decibels down.
         for (base, octaves) in [(20.0, 0.0), (5.0, 0.0), (1_000.0, -40.0)] {
-            let mut stage = FilterStage::new(SR, FilterMode::LowPass6, 1_000.0, 0.0);
-            stage.tune(base, |_| Tuning {
-                octaves,
-                resonance: 0.0,
-            });
+            let mut stage =
+                FilterStage::new(SR, FilterMode::LowPass6, 1_000.0, 0.0, EndStops::NONE);
+            stage.tune(
+                Asked {
+                    cutoff_hz: base,
+                    resonance: 0.0,
+                    moved: false,
+                },
+                |_| Tuning {
+                    octaves,
+                    resonance: 0.0,
+                },
+            );
             let heard = tone(&mut stage, 20.0, 28_800);
             let db = lin_to_db(passed(&heard, 4_800, 24_000));
             assert!(
@@ -2495,12 +2663,20 @@ mod tests {
         // What a stage in the 6 dB mode, tuned to each of `tunings` in turn, gives of a
         // tone.
         let heard = |tunings: &[(f64, f64)]| {
-            let mut stage = FilterStage::new(SR, FilterMode::LowPass6, 1_000.0, 0.0);
+            let mut stage =
+                FilterStage::new(SR, FilterMode::LowPass6, 1_000.0, 0.0, EndStops::NONE);
             for &(base, octaves) in tunings {
-                stage.tune(base, |_| Tuning {
-                    octaves,
-                    resonance: 0.0,
-                });
+                stage.tune(
+                    Asked {
+                        cutoff_hz: base,
+                        resonance: 0.0,
+                        moved: false,
+                    },
+                    |_| Tuning {
+                        octaves,
+                        resonance: 0.0,
+                    },
+                );
             }
             tone(&mut stage, 3_000.0, 2_400)
         };
@@ -2556,7 +2732,8 @@ mod tests {
     #[test]
     fn a_stage_driven_into_its_soft_clip_gives_odd_harmonics_and_one_not_driven_none() {
         let harmonics = |drive| {
-            let mut stage = FilterStage::new(SR, FilterMode::LowPass, 18_000.0, 0.0);
+            let mut stage =
+                FilterStage::new(SR, FilterMode::LowPass, 18_000.0, 0.0, EndStops::NONE);
             stage.set_amounts(drive, 1.0);
             let out: Vec<f64> = (0..9_600)
                 .map(|n| stage.process([sine(200.0, 0.5, n); 2])[0])
@@ -2596,8 +2773,7 @@ mod tests {
                 // where a low-pass or a high-pass leaves it.
                 for (cutoff_hz, resonance) in [(900.0, 0.6), (20_000.0, 0.0), (20.0, 0.0)] {
                     for (drive, mix) in [(0.0, 1.0), (0.7, 1.0), (0.0, 0.4), (0.7, 0.4)] {
-                        let mut stage =
-                            FilterStage::new(sr, mode, cutoff_hz, resonance).with_end_stops(ends());
+                        let mut stage = FilterStage::new(sr, mode, cutoff_hz, resonance, ends());
                         stage.set_amounts(drive, mix);
                         let mut in_full = stage;
                         for n in 0..3_000 {
@@ -2606,16 +2782,30 @@ mod tests {
                                 match n {
                                     700 => each.set_mode(next_mode),
                                     1_400 => {
-                                        each.tune(2_000.0, |_| Tuning {
-                                            octaves: 0.0,
-                                            resonance: 0.3,
-                                        });
+                                        each.tune(
+                                            Asked {
+                                                cutoff_hz: 2_000.0,
+                                                resonance: 0.3,
+                                                moved: false,
+                                            },
+                                            |_| Tuning {
+                                                octaves: 0.0,
+                                                resonance: 0.3,
+                                            },
+                                        );
                                         each.set_amounts(0.7 - drive, 1.0);
                                     }
-                                    2_100 => each.tune(cutoff_hz, |_| Tuning {
-                                        octaves: 0.0,
-                                        resonance: 0.0,
-                                    }),
+                                    2_100 => each.tune(
+                                        Asked {
+                                            cutoff_hz,
+                                            resonance: 0.0,
+                                            moved: false,
+                                        },
+                                        |_| Tuning {
+                                            octaves: 0.0,
+                                            resonance: 0.0,
+                                        },
+                                    ),
                                     2_600 => {
                                         each.set_mode(mode);
                                         each.reset();
@@ -2639,7 +2829,7 @@ mod tests {
 
     #[test]
     fn with_no_mix_what_comes_in_goes_out_as_it_came() {
-        let mut stage = FilterStage::new(SR, FilterMode::AcidLowPass, 300.0, 0.9);
+        let mut stage = FilterStage::new(SR, FilterMode::AcidLowPass, 300.0, 0.9, EndStops::NONE);
         stage.set_amounts(1.0, 0.0);
         for n in 0..4_000 {
             if n == 1_000 {
@@ -2664,16 +2854,23 @@ mod tests {
 
     #[test]
     fn every_filter_in_the_path_or_waiting_for_it_is_tuned_where_the_stage_is() {
-        let mut stage = FilterStage::new(SR, FilterMode::AcidLowPass, 200.0, 0.0);
+        let mut stage = FilterStage::new(SR, FilterMode::AcidLowPass, 200.0, 0.0, EndStops::NONE);
         tone(&mut stage, 1_000.0, 4_000);
         stage.set_mode(FilterMode::LowPass6);
         tone(&mut stage, 1_000.0, 24);
         // Retuned while it crosses, both are opened: a tone well below the cutoff
         // passes whole through the crossing.
-        stage.tune(8_000.0, |_| Tuning {
-            octaves: 0.0,
-            resonance: 0.0,
-        });
+        stage.tune(
+            Asked {
+                cutoff_hz: 8_000.0,
+                resonance: 0.0,
+                moved: false,
+            },
+            |_| Tuning {
+                octaves: 0.0,
+                resonance: 0.0,
+            },
+        );
         let crossing = tone(&mut stage, 1_000.0, 960);
         for from in (48..crossing.len()).step_by(48) {
             let through = passed(&crossing, from - 48, 48);
@@ -2692,7 +2889,7 @@ mod tests {
 
     /// A stage in `mode` that rings at a low cutoff with a high resonance.
     fn ringing(mode: FilterMode) -> FilterStage {
-        let mut stage = FilterStage::new(SR, mode, 150.0, 0.95);
+        let mut stage = FilterStage::new(SR, mode, 150.0, 0.95, EndStops::NONE);
         for n in 0..2_000 {
             let x = if n % 400 < 200 { 0.5 } else { -0.5 };
             stage.process([x; 2]);
@@ -2760,7 +2957,7 @@ mod tests {
 
     #[test]
     fn a_crossing_moves_on_through_silence_as_if_it_had_been_played() {
-        let mut played = FilterStage::new(SR, FilterMode::LowPass, 1_000.0, 0.3);
+        let mut played = FilterStage::new(SR, FilterMode::LowPass, 1_000.0, 0.3, EndStops::NONE);
         let mut slept = played;
         for stage in [&mut played, &mut slept] {
             stage.set_mode(FilterMode::AcidLowPass);

@@ -3,8 +3,9 @@
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::biquad::{TptOnePoleHpf, TptOnePoleLpf};
 use cadence_dsp::bounds::{at_end_stop, End, NOISE_HIGHPASS_HZ};
+use cadence_dsp::fade::Weight;
 use cadence_dsp::noise::{mix_seed, NoiseGen};
-use cadence_dsp::smooth::{smooth_step, LogSmoother};
+use cadence_dsp::smooth::{smooth_step, LogSmoother, GLIDE_MS};
 use cadence_sound::instrument::{ModuleParam, NoiseModule};
 use std::ops::RangeInclusive;
 
@@ -12,6 +13,19 @@ use std::ops::RangeInclusive;
 fn lowpass_range() -> RangeInclusive<f32> {
     let span = ModuleParam::LowpassHz.spec().span();
     span.low..=span.high
+}
+
+/// Blends a filtered sample with its unfiltered input along an end-stop crossfade weight
+/// (`0.0` in path, `1.0` out of path).
+#[inline]
+fn blend_open(filtered: f64, dry: f64, open: f64) -> f64 {
+    if open >= 1.0 {
+        dry
+    } else if open <= 0.0 {
+        filtered
+    } else {
+        filtered * (1.0 - open) + dry * open
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +37,9 @@ pub(in crate::modular_voice) struct NoiseNode {
     lpf: TptOnePoleLpf,
     hp: LogSmoother,
     lp: LogSmoother,
+    /// How far each filter is out of the path (`0.0` in path, `1.0` dry pass-through).
+    hp_open: Weight,
+    lp_open: Weight,
     /// The cutoffs, as bits, the high-pass and the low-pass are tuned to.
     hp_tuned: u64,
     lp_tuned: u64,
@@ -33,12 +50,24 @@ impl NoiseNode {
     pub(super) fn new(params: NoiseModule, sample_rate: f64) -> Self {
         let hp = LogSmoother::new(f64::from(params.highpass_hz), 20.0);
         let lp = LogSmoother::new(f64::from(params.lowpass_hz), 20.0);
+        let hp_at = if at_end_stop(&NOISE_HIGHPASS_HZ, End::Bottom, hp.current()) {
+            1.0
+        } else {
+            0.0
+        };
+        let lp_at = if at_end_stop(&lowpass_range(), End::Top, lp.current()) {
+            1.0
+        } else {
+            0.0
+        };
         Self {
             current: params,
             target: params,
             gen: NoiseGen::new(1, sample_rate),
             hpf: TptOnePoleHpf::new(sample_rate, hp.current()),
             lpf: TptOnePoleLpf::new(sample_rate, lp.current()),
+            hp_open: Weight::new(hp_at, GLIDE_MS, sample_rate),
+            lp_open: Weight::new(lp_at, GLIDE_MS, sample_rate),
             hp_tuned: hp.current().to_bits(),
             lp_tuned: lp.current().to_bits(),
             hp,
@@ -83,6 +112,24 @@ impl VoiceModule for NoiseNode {
         let lp_hz = self.lp.current();
         self.hpf = TptOnePoleHpf::new(ctx.sample_rate, hp_hz);
         self.lpf = TptOnePoleLpf::new(ctx.sample_rate, lp_hz);
+        self.hp_open = Weight::new(
+            if at_end_stop(&NOISE_HIGHPASS_HZ, End::Bottom, hp_hz) {
+                1.0
+            } else {
+                0.0
+            },
+            GLIDE_MS,
+            ctx.sample_rate,
+        );
+        self.lp_open = Weight::new(
+            if at_end_stop(&lowpass_range(), End::Top, lp_hz) {
+                1.0
+            } else {
+                0.0
+            },
+            GLIDE_MS,
+            ctx.sample_rate,
+        );
         self.hp_tuned = hp_hz.to_bits();
         self.lp_tuned = lp_hz.to_bits();
     }
@@ -110,22 +157,20 @@ impl VoiceModule for NoiseNode {
     }
 
     /// Each filter goes on hearing the noise while its setting stands at the end of its
-    /// range that takes it out of the path, so it comes back in as though it had never
-    /// left.
+    /// range that takes it out of the path, and crossfades smoothly over [`GLIDE_MS`]
+    /// when entering or leaving that end stop.
     #[inline]
     fn process(&mut self, _inputs: &NodeInputs, _ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
         let noise = self.current;
         let colored = self.gen.next_sample(noise.color);
         let high_passed = self.hpf.process_mono(colored);
-        let hp_out = at_end_stop(
-            &NOISE_HIGHPASS_HZ,
-            End::Bottom,
-            f64::from(noise.highpass_hz),
-        );
-        let hp = if hp_out { colored } else { high_passed };
+        let hp_out = at_end_stop(&NOISE_HIGHPASS_HZ, End::Bottom, self.hp.current());
+        self.hp_open.set_target(if hp_out { 1.0 } else { 0.0 });
+        let hp = blend_open(high_passed, colored, self.hp_open.step());
         let low_passed = self.lpf.process_mono(hp);
-        let lp_out = at_end_stop(&lowpass_range(), End::Top, f64::from(noise.lowpass_hz));
-        let lp = if lp_out { hp } else { low_passed };
+        let lp_out = at_end_stop(&lowpass_range(), End::Top, self.lp.current());
+        self.lp_open.set_target(if lp_out { 1.0 } else { 0.0 });
+        let lp = blend_open(low_passed, hp, self.lp_open.step());
         let v = lp * f64::from(noise.level);
         [v, v]
     }
@@ -235,28 +280,126 @@ mod tests {
     }
 
     #[test]
-    fn a_noise_filter_comes_into_the_path_as_though_it_had_never_left() {
-        // A low-pass out of the path at the top and one a hair under it, and a high-pass
-        // out of it at the bottom and one a hair over it, each pair swept to 1 kHz by a
-        // note that carries on: once in, the two of a pair are as one.
-        let swept = |from: NoiseModule, to: NoiseModule| {
-            let mut node = NoiseNode::new(from, SR);
-            strike(&mut node, from, &note(9, false, false));
-            run(&mut node, 4_800);
-            strike(&mut node, to, &note(9, true, true));
-            run(&mut node, 480)
+    fn a_noise_filter_crossfades_at_either_end_stop_without_a_step_and_stays_warm() {
+        // Across 44.1 / 48 / 96 kHz, sweeping white noise LPF 10k -> 20k -> 10k and pink
+        // noise HPF 200 -> 20 -> 200 must crossfade smoothly (never jumping in 1 frame
+        // relative to a pair that stops just shy of the end stop) and converge once
+        // settled back in path because the filters stayed fed.
+        let run_at = |sr: f64, start: NoiseModule, mid: NoiseModule, back: NoiseModule| {
+            let warm = (sr * 0.1) as usize;
+            let leg = (sr * 0.25) as usize;
+            let glide = one_pole_coeff_ms(cadence_dsp::smooth::GLIDE_MS, sr);
+            let bank = SampleBank::default();
+            let mut node = NoiseNode::new(start, sr);
+            let ctx_at = |taking_over, carrying_on| TriggerCtx {
+                sample_rate: sr,
+                ..note(9, taking_over, carrying_on)
+            };
+            strike(&mut node, start, &ctx_at(false, false));
+            let step = |node: &mut NoiseNode, frames: usize| -> Vec<f64> {
+                (0..frames)
+                    .map(|_| {
+                        node.smooth_step(glide);
+                        node.control_tick(sr);
+                        let mut ctx = ProcessCtx {
+                            sample_rate: sr,
+                            bpm: Bpm::DEFAULT,
+                            note_pitch: 60.0,
+                            rack_tune: 0.0,
+                            velocity: 1.0,
+                            zone_pan: 0.0,
+                            control_tick: true,
+                            use_fallback_gate: false,
+                            fallback_env: 1.0,
+                            bank: &bank,
+                            preview: None,
+                            resonator_banks: &mut [],
+                        };
+                        node.process(&NodeInputs::default(), &mut ctx)[0]
+                    })
+                    .collect()
+            };
+            let mut out = step(&mut node, warm);
+            strike(&mut node, mid, &ctx_at(true, true));
+            out.extend(step(&mut node, leg));
+            strike(&mut node, back, &ctx_at(true, true));
+            out.extend(step(&mut node, leg));
+            (out, warm, leg)
         };
-        let out = settings(20.0, 20_000.0);
-        let pairs = [
-            (settings(20.0, 19_999.999), settings(20.0, 1_000.0)),
-            (settings(20.001, 20_000.0), settings(1_000.0, 20_000.0)),
-        ];
-        for (kept, to) in pairs {
-            let (left, stayed) = (swept(out, to), swept(kept, to));
-            for (n, (a, b)) in left.iter().zip(&stayed).enumerate() {
+
+        let make = |color, highpass_hz, lowpass_hz| NoiseModule {
+            color,
+            highpass_hz,
+            lowpass_hz,
+            level: 0.5,
+        };
+
+        for sr in [44_100.0, 48_000.0, 96_000.0] {
+            // Raw generator output with the same seed.
+            let mut gen_w = NoiseGen::new(mix_seed(9, 1), sr);
+            let mut gen_p = NoiseGen::new(mix_seed(9, 1), sr);
+            let cases = [
+                (
+                    "white LPF",
+                    make(NoiseColor::White, 20.0, 10_000.0),
+                    make(NoiseColor::White, 20.0, 20_000.0),
+                    make(NoiseColor::White, 20.0, 19_999.0),
+                    NoiseColor::White,
+                ),
+                (
+                    "pink HPF",
+                    make(NoiseColor::Pink, 200.0, 20_000.0),
+                    make(NoiseColor::Pink, 20.0, 20_000.0),
+                    make(NoiseColor::Pink, 20.05, 20_000.0),
+                    NoiseColor::Pink,
+                ),
+            ];
+            for (label, start, end_stop, shy, color) in cases {
+                let (leaves, warm, leg) = run_at(sr, start, end_stop, start);
+                let (stays, _, _) = run_at(sr, start, shy, start);
+                let raw: Vec<f64> = (0..leaves.len())
+                    .map(|_| {
+                        let g = match color {
+                            NoiseColor::White => &mut gen_w,
+                            NoiseColor::Pink => &mut gen_p,
+                        };
+                        g.next_sample(color) * 0.5
+                    })
+                    .collect();
+                // Settled at the end stop, dry passes bit-for-bit.
+                let end_open = warm + leg - 1;
+                assert_eq!(
+                    leaves[end_open], raw[end_open],
+                    "sr={sr} {label}: did not settle dry at end stop"
+                );
+                // Settled back in the path, warm filter matches the one that never left.
+                let tail_diff = leaves[warm + leg * 2 - 480..]
+                    .iter()
+                    .zip(&stays[warm + leg * 2 - 480..])
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0_f64, f64::max);
                 assert!(
-                    (a - b).abs() < 1e-6,
-                    "to {to:?}, frame {n}: {a} against {b}"
+                    tail_diff < 1e-4,
+                    "sr={sr} {label}: warm filter diverged from stayed ({tail_diff})"
+                );
+                // Effective blend weight between filtered `stays` and dry `raw` moves
+                // smoothly rather than stepping 0 <-> 1 in a single frame.
+                let mut last: Option<(usize, f64)> = None;
+                let mut max_rate = 0.0_f64;
+                for n in warm..leaves.len() {
+                    let span = raw[n] - stays[n];
+                    if span.abs() > 0.05 {
+                        let w = (leaves[n] - stays[n]) / span;
+                        if let Some((prev_n, prev_w)) = last {
+                            let rate = (w - prev_w).abs() / (n - prev_n) as f64;
+                            max_rate = max_rate.max(rate);
+                        }
+                        last = Some((n, w));
+                    }
+                }
+                assert!(
+                    max_rate < 0.03,
+                    "sr={sr} {label}: crossfade weight jumped at {max_rate}/sample"
                 );
             }
         }
