@@ -10,7 +10,7 @@ pub use fault::{Fault, Kind, Place, Step, Why};
 
 use crate::groove_bank::GrooveBankRef;
 use crate::project::Project;
-use cadence_sound::filter_grooves::GrooveBank;
+use cadence_sound::filter_grooves::{BankFingerprint, GrooveBank};
 use cadence_sound::sample::{ModuleSampleKey, SampleData, Undecoded};
 use std::io;
 use std::path::Path;
@@ -37,11 +37,17 @@ pub enum StoreError<W = Fault> {
     Malformed(W),
 }
 
-/// Something a song names that was not read, so that the song is played without it.
+/// Something a song names that was not read as the song names it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Unread {
     /// Its groove bank. Every slot plays what an empty slot does.
     GrooveBank(StoreError),
+    /// Its groove bank, read, holding other grooves than the bank the song names: it
+    /// has changed since the song was kept. The slots play what it holds.
+    GrooveBankChanged {
+        named: BankFingerprint,
+        found: BankFingerprint,
+    },
     /// The file a sampler names. The sampler is silent.
     Sample {
         sampler: ModuleSampleKey,
@@ -96,13 +102,20 @@ pub trait SongStore {
         let mut unread = Vec::new();
         let named = project.song().groove_bank.as_ref();
         let grooves = named.map(|named| self.groove_bank(Some(path), named));
-        let grooves = match grooves {
-            Some(Ok(grooves)) => grooves,
-            Some(Err(why)) => {
+        let grooves = match (named, grooves) {
+            (Some(named), Some(Ok(grooves))) if grooves.fingerprint() != named.fingerprint() => {
+                unread.push(Unread::GrooveBankChanged {
+                    named: named.fingerprint(),
+                    found: grooves.fingerprint(),
+                });
+                grooves
+            }
+            (_, Some(Ok(grooves))) => grooves,
+            (_, Some(Err(why))) => {
                 unread.push(Unread::GrooveBank(why));
                 GrooveBank::empty()
             }
-            None => GrooveBank::empty(),
+            (_, None) => GrooveBank::empty(),
         };
         // A file several samplers name is read once.
         let mut files: Vec<(&str, Read)> = Vec::new();

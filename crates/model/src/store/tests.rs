@@ -185,3 +185,24 @@ fn a_song_that_names_nothing_opens_with_an_empty_bank_and_one_not_kept_does_not_
     let nowhere = store.open(Path::new("songs/two.json"));
     assert_eq!(nowhere.map(|kept| kept.project), Err(StoreError::Missing));
 }
+
+#[test]
+fn a_song_opens_with_its_bank_changed_since_it_was_kept_and_says_so() {
+    let path = Path::new("songs/one.json");
+    let project = song(&["kick.wav"], true);
+    let mut changed = bank();
+    changed.put(FilterGroove::neutral(GrooveSlot::new(4).unwrap()));
+    let store = Memory {
+        projects: vec![(path.to_owned(), project)],
+        banks: vec![("presets/grooves.json", changed.clone())],
+        samples: vec![("kick.wav", sample(10))],
+        ..Memory::default()
+    };
+    let kept = store.open(path).unwrap();
+    assert_eq!(kept.grooves, changed);
+    let said = Unread::GrooveBankChanged {
+        named: bank().fingerprint(),
+        found: changed.fingerprint(),
+    };
+    assert_eq!(kept.unread, [said]);
+}
