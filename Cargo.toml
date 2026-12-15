@@ -45,6 +45,7 @@ tempfile = "3"
 libc = "0.2"
 rustix = { version = "1.1.6", features = ["fs"] }
 clap = { version = "4", features = ["derive"] }
+cpal = "0.18"
 rtrb = "0.4"
 triple_buffer = "9"
 cadence-id = { path = "crates/id" }
