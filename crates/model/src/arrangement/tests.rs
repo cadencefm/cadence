@@ -727,7 +727,7 @@ fn a_node_taken_away_is_stood_in_for_nowhere() {
     for edit in stood_in {
         assert_eq!(draft.apply(edit), Ok(()));
     }
-    draft.forget_node(NOTES);
+    draft.forget_nodes(&HashSet::from([NOTES]));
     let song = draft.finish().unwrap();
     assert!(song.section(VERSE).unwrap().settings.stand_ins.is_empty());
     assert_eq!(

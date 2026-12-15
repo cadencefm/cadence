@@ -3,6 +3,7 @@
 use crate::address::Target;
 use cadence_id::{ModulationId, NodeId};
 use cadence_notation::name::Name;
+use std::collections::HashSet;
 
 /// The most modulations a song has.
 pub const MAX_MODULATIONS: usize = 256;
@@ -128,9 +129,9 @@ impl Modulations {
         Ok(())
     }
 
-    /// Has nothing move a target.
-    pub(crate) fn forget(&mut self, target: Target) {
-        self.held.retain(|held| held.target != target);
+    /// Has nothing move any of the targets in `gone`.
+    pub(crate) fn forget(&mut self, gone: &HashSet<Target>) {
+        self.held.retain(|held| !gone.contains(&held.target));
     }
 
     /// Follows `to` wherever a modulation followed `from`.
@@ -210,7 +211,7 @@ mod tests {
         let gone = Err(Refused::Absent(first));
         assert_eq!(modulations.apply(Edit::Remove(first)), gone);
         assert_eq!(modulations.apply(target(first, tempo)), gone);
-        modulations.forget(Address::Song(feel).into());
+        modulations.forget(&HashSet::from([Address::Song(feel).into()]));
         assert!(modulations.is_empty());
     }
 

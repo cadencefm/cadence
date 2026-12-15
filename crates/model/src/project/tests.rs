@@ -419,11 +419,12 @@ fn a_stand_in_is_of_the_kind_it_stands_in_for_and_leaves_a_graph() {
         redefine(OTHER_NOTES, apply(Transform::Reverse, NOTES)),
         in_first(stand_in(NOTES, OTHER_NOTES)),
     ]);
+    // The node that reads the one it stands in for reads itself.
     assert_eq!(
         round,
         Some(Refused::StoodIn {
             at: IN_FIRST,
-            why: Mistyped::Cycle(NOTES)
+            why: Mistyped::Cycle(OTHER_NOTES)
         })
     );
 }

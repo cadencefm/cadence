@@ -4,6 +4,7 @@ use crate::address::{Address, Target};
 use cadence_dsp::finite::sanitize_unit;
 use cadence_notation::name::Name;
 use cadence_notation::spec::{Refusal, Spec};
+use std::collections::HashSet;
 
 /// The most targets one macro turns.
 pub const MAX_BINDINGS: usize = 16;
@@ -299,10 +300,11 @@ impl Macros {
         Ok(())
     }
 
-    /// Has no macro turn a target.
-    pub(crate) fn forget(&mut self, target: Target) {
+    /// Has no macro turn any of the targets in `gone`.
+    pub(crate) fn forget(&mut self, gone: &HashSet<Target>) {
         for held in self.slots.iter_mut().flatten() {
-            held.unbind(target);
+            held.bindings
+                .retain(|binding| !gone.contains(&binding.target));
         }
     }
 }
@@ -455,8 +457,7 @@ mod tests {
         assert_eq!(macros.apply(rename(first)), Ok(()));
         assert_eq!(macros.apply(rename(third)), Err(Refused::Empty));
         assert_eq!(macros.get(first).unwrap().name.as_str(), "Rise");
-        macros.forget(FEEL);
-        macros.forget(TEMPO);
+        macros.forget(&HashSet::from([FEEL, TEMPO]));
         assert!(macros.get(first).unwrap().bindings().is_empty());
     }
 

@@ -98,7 +98,8 @@ impl Contents {
         self.place(self.instance(instance)?)
     }
 
-    fn place<'a>(&'a self, instance: &'a Instance) -> Option<Placed<'a>> {
+    /// An instance with its section, when the section is there.
+    pub(super) fn place<'a>(&'a self, instance: &'a Instance) -> Option<Placed<'a>> {
         let section = self.section(instance.section)?;
         Some(Placed { instance, section })
     }

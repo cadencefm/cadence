@@ -15,7 +15,7 @@ use crate::arrangement::{self, Arrangement, Part, SheetRef};
 use crate::macros::{self, MacroSlot, Macros};
 use crate::material::kind::{Kind, ValueUnit};
 use crate::material::node;
-use crate::material::nodes::{self, Mistyped, Nodes};
+use crate::material::nodes::{self, Mistyped, Nodes, Resolutions, Room};
 use crate::modulation::{self, Modulations};
 use crate::song::{self, Song, SongName};
 use crate::timing::{Boundary, MAX_BOUNDARY_BARS, MAX_LATE_TOLERANCE};
@@ -384,9 +384,15 @@ impl Project {
             return Some(Refused::Timing);
         }
 
-        let kind = |node: NodeId| match nodes.resolve(node) {
-            Ok(resolved) => Ok(resolved.kind),
-            Err(_) => Err(Refused::NoNode(node)),
+        // Every node resolved once; each that is read is then looked up by identity.
+        let resolved = match nodes.resolutions() {
+            Ok(resolved) => resolved,
+            Err(why) => return Some(Refused::Nodes(nodes::Refused::Mistyped(why))),
+        };
+        let mut room = resolved.room();
+        let kind = |node: NodeId| match resolved.get(node) {
+            Some(resolved) => Ok(resolved.kind),
+            None => Err(Refused::NoNode(node)),
         };
         let harmony = |at: SheetRef, node: Option<NodeId>| match node.map(|node| (node, kind(node)))
         {
@@ -433,10 +439,11 @@ impl Project {
             if past(i64::from(section.length)) {
                 return Some(Refused::PastEnd(Part::Section(section.id)));
             }
-            let set = &section.settings;
-            let stood_in = |node| set.stand_ins.get(node);
-            if let Some(refused) = harmony(at.into(), set.conductor.harmony)
-                .or_else(|| self.stand_ins(at, &set.stand_ins, stood_in))
+            let stand_ins = &section.settings.stand_ins;
+            let stood_in = |node| stand_ins.get(node);
+            let nodes = stand_ins.iter().map(|(node, _)| node);
+            if let Some(refused) = harmony(at.into(), section.settings.conductor.harmony)
+                .or_else(|| stand_ins_at(&resolved, &mut room, at, stand_ins, nodes, stood_in))
             {
                 return Some(refused);
             }
@@ -447,11 +454,22 @@ impl Project {
             if past(placed.end() as i64) {
                 return Some(Refused::PastEnd(Part::Instance(instance.id)));
             }
-            let set = &instance.settings;
+            if let Some(refused) = harmony(at.into(), instance.settings.conductor.harmony) {
+                return Some(refused);
+            }
+            // With none of its own, an instance stands in what its section does, which
+            // is checked with the section.
+            let (own, shared) = (
+                &instance.settings.stand_ins,
+                &placed.section.settings.stand_ins,
+            );
+            if own.is_empty() {
+                continue;
+            }
             let stood_in = |node| placed.stand_in(node);
-            if let Some(refused) = harmony(at.into(), set.conductor.harmony)
-                .or_else(|| self.stand_ins(at, &set.stand_ins, stood_in))
-            {
+            let nodes = own.iter().chain(shared.iter()).map(|(node, _)| node);
+            let refused = stand_ins_at(&resolved, &mut room, at, own, nodes, stood_in);
+            if let Some(refused) = refused {
                 return Some(refused);
             }
         }
@@ -503,31 +521,31 @@ impl Project {
             })
         })
     }
+}
 
-    /// What is wrong with the stand-ins of one section or instance: a pair of two
-    /// kinds, or a graph that does not resolve with all that apply there stood in.
-    fn stand_ins(
-        &self,
-        at: SettingsRef,
-        pairs: &StandIns,
-        stood_in: impl Fn(NodeId) -> Option<NodeId>,
-    ) -> Option<Refused> {
-        for (node, stand_in) in pairs.iter() {
-            match (self.nodes.resolve(node), self.nodes.resolve(stand_in)) {
-                (Err(_), _) => return Some(Refused::NoNode(node)),
-                (_, Err(_)) => return Some(Refused::NoNode(stand_in)),
-                (Ok(a), Ok(b)) if a.kind != b.kind => {
-                    return Some(Refused::StandIn { at, node, stand_in });
-                }
-                _ => {}
+/// What is wrong with the stand-ins of one section or instance: a pair of two kinds, or
+/// a graph that does not resolve with all that apply there stood in. `pairs` are its own,
+/// `nodes` every node stood in for there, and `stood_in` what is read for each.
+fn stand_ins_at(
+    resolved: &Resolutions<'_>,
+    room: &mut Room,
+    at: SettingsRef,
+    pairs: &StandIns,
+    nodes: impl IntoIterator<Item = NodeId>,
+    stood_in: impl Fn(NodeId) -> Option<NodeId>,
+) -> Option<Refused> {
+    for (node, stand_in) in pairs.iter() {
+        match (resolved.get(node), resolved.get(stand_in)) {
+            (None, _) => return Some(Refused::NoNode(node)),
+            (_, None) => return Some(Refused::NoNode(stand_in)),
+            (Some(a), Some(b)) if a.kind != b.kind => {
+                return Some(Refused::StandIn { at, node, stand_in });
             }
+            _ => {}
         }
-        if pairs.is_empty() {
-            return None;
-        }
-        let why = self.nodes.resolves_where(stood_in).err()?;
-        Some(Refused::StoodIn { at, why })
     }
+    let why = resolved.stood_in(room, nodes, stood_in).err()?;
+    Some(Refused::StoodIn { at, why })
 }
 
 impl<'a> Parts<'a> {
@@ -624,10 +642,8 @@ impl Draft {
         let mut held = self.held();
         loop {
             let outside: HashSet<NodeId> = self.parts().reads().collect();
-            let dropped = self.nodes.drop_unread(&outside);
-            for node in &dropped {
-                self.arrangement.forget_node(*node);
-            }
+            let dropped: HashSet<NodeId> = self.nodes.drop_unread(&outside).into_iter().collect();
+            self.arrangement.forget_nodes(&dropped);
             let let_go = self.let_go(&mut held);
             if dropped.is_empty() && !let_go {
                 break;
@@ -672,7 +688,7 @@ impl Draft {
             Edit::Song(edit) => self.song.apply(edit)?,
             Edit::Nodes(nodes::Edit::Remove(node)) => {
                 self.nodes.apply(nodes::Edit::Remove(node))?;
-                self.arrangement.forget_node(node);
+                self.arrangement.forget_nodes(&HashSet::from([node]));
             }
             Edit::Nodes(nodes::Edit::InsertStage(stage)) => {
                 let (id, after) = (stage.id(), stage.body().main());
@@ -718,11 +734,10 @@ impl Draft {
             .drain(..)
             .partition(|target| parts.drivable(*target).is_ok());
         *held = still;
-        for target in &gone {
-            self.modulations.forget(*target);
-            self.macros.forget(*target);
-            self.arrangement.forget_pinned(*target);
-        }
+        let gone: HashSet<Target> = gone.into_iter().collect();
+        self.modulations.forget(&gone);
+        self.macros.forget(&gone);
+        self.arrangement.forget_pinned(&gone);
         !gone.is_empty()
     }
 }

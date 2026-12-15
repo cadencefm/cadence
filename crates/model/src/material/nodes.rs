@@ -107,46 +107,162 @@ pub enum Edit {
     Node { node: NodeId, edit: node::Edit },
 }
 
-/// The nodes of a graph or of a draft of one, to read.
+/// The nodes of a graph or of a draft of one, to read. They are kept in one list in
+/// the order of their identities, so a node is found by its identity without a search
+/// of the list, and there is nothing beside the list to keep in step with it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Graph {
     nodes: Vec<Node>,
 }
 
-/// One walk of the graph. What it has resolved is remembered by depth as well as by
-/// node, so a node shared by two chains is still held to the limit on the longer.
-struct Walk<'a, F> {
-    nodes: &'a Graph,
-    replaced: F,
-    path: Vec<NodeId>,
-    seen: HashMap<(NodeId, usize), Resolved>,
+/// What is known of a node once it is resolved: what it yields, and how many nodes the
+/// longest chain down from it holds, itself included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Known {
+    resolved: Resolved,
+    height: usize,
 }
 
-impl<F: Fn(NodeId) -> Option<NodeId>> Walk<'_, F> {
-    fn resolve(&mut self, id: NodeId, depth: usize) -> Result<Resolved, Mistyped> {
+/// How far a walk has come with a node.
+#[derive(Clone, Copy, Debug)]
+enum Mark {
+    /// Being resolved: met again before it is, it reads itself.
+    Walking,
+    Done(Known),
+}
+
+/// What a walk remembers of the nodes it comes to, by their places in the graph's list.
+trait Memo {
+    /// What is known of a node, or how far the walk has come with it.
+    fn get(&self, at: usize) -> Option<Mark>;
+    fn set(&mut self, at: usize, mark: Mark);
+}
+
+/// A walk that knows nothing beforehand and remembers only what it comes to.
+impl Memo for HashMap<usize, Mark> {
+    fn get(&self, at: usize) -> Option<Mark> {
+        HashMap::get(self, &at).copied()
+    }
+
+    fn set(&mut self, at: usize, mark: Mark) {
+        self.insert(at, mark);
+    }
+}
+
+/// A walk of the whole graph, remembering each node in its place.
+impl Memo for Vec<Option<Mark>> {
+    fn get(&self, at: usize) -> Option<Mark> {
+        self[at]
+    }
+
+    fn set(&mut self, at: usize, mark: Mark) {
+        self[at] = Some(mark);
+    }
+}
+
+/// A walk again of the nodes stamped `stamp` in `again`, which knows the rest already.
+/// What it remembers carries the stamp, so the room it is kept in serves walk after walk.
+struct Again<'r> {
+    known: &'r [Known],
+    again: &'r [u32],
+    marks: &'r mut [(u32, Mark)],
+    stamp: u32,
+}
+
+impl Memo for Again<'_> {
+    fn get(&self, at: usize) -> Option<Mark> {
+        if self.again[at] != self.stamp {
+            return Some(Mark::Done(self.known[at]));
+        }
+        let (stamp, mark) = self.marks[at];
+        (stamp == self.stamp).then_some(mark)
+    }
+
+    fn set(&mut self, at: usize, mark: Mark) {
+        self.marks[at] = (self.stamp, mark);
+    }
+}
+
+/// One walk of the graph. Each node is resolved once, with the height of what it is made
+/// of, so a node shared by many chains is walked once and still held to the limit on the
+/// longest. What `memo` knows already is not walked at all.
+struct Walk<'a, F, M> {
+    nodes: &'a Graph,
+    replaced: F,
+    memo: M,
+}
+
+impl<F, M> Walk<'_, F, M>
+where
+    F: Fn(NodeId) -> Option<NodeId>,
+    M: Memo,
+{
+    /// What the node read wherever `id` is named resolves to, `depth` nodes below the
+    /// one the walk started from.
+    fn resolve(&mut self, id: NodeId, depth: usize) -> Result<Known, Mistyped> {
+        let read = self.read(id)?;
+        let at = self
+            .nodes
+            .position(read)
+            .map_err(|_| Mistyped::Missing(read))?;
+        match self.memo.get(at) {
+            Some(Mark::Done(known)) => return Ok(known),
+            Some(Mark::Walking) => return Err(Mistyped::Cycle(read)),
+            None => {}
+        }
+        // A chain this deep below where the walk started is too deep for that node.
         if depth >= MAX_DEPTH {
             return Err(Mistyped::TooDeep);
         }
-        if let Some(&resolved) = self.seen.get(&(id, depth)) {
-            return Ok(resolved);
+        self.memo.set(at, Mark::Walking);
+        let known = self.define(at, depth)?;
+        if known.height > MAX_DEPTH {
+            return Err(Mistyped::TooDeep);
         }
-        if self.path.contains(&id) {
-            return Err(Mistyped::Cycle(id));
-        }
-        self.path.push(id);
-        let resolved = match (self.replaced)(id) {
-            Some(_) if self.path.len() > MAX_DEPTH => Err(Mistyped::TooDeep),
-            Some(replacement) => self.resolve(replacement, depth),
-            None => self.define(id, depth),
-        };
-        self.path.pop();
-        let resolved = resolved?;
-        self.seen.insert((id, depth), resolved);
-        Ok(resolved)
+        self.memo.set(at, Mark::Done(known));
+        Ok(known)
     }
 
-    fn define(&mut self, id: NodeId, depth: usize) -> Result<Resolved, Mistyped> {
-        let node = self.nodes.get(id).ok_or(Mistyped::Missing(id))?;
+    /// The node read wherever `id` is named: the last of the nodes that stand in for one
+    /// another from it, no more than [`MAX_DEPTH`] of them.
+    fn read(&self, id: NodeId) -> Result<NodeId, Mistyped> {
+        let Some(mut read) = (self.replaced)(id) else {
+            return Ok(id);
+        };
+        let mut passed = vec![id];
+        while let Some(next) = (self.replaced)(read) {
+            if next == read || passed.contains(&next) {
+                return Err(Mistyped::Cycle(next));
+            }
+            if passed.len() >= MAX_DEPTH {
+                return Err(Mistyped::TooDeep);
+            }
+            passed.push(read);
+            read = next;
+        }
+        Ok(read)
+    }
+
+    /// One input of a node `depth` nodes below where the walk started, raising `height`
+    /// to hold what the input is made of.
+    fn input(
+        &mut self,
+        id: NodeId,
+        depth: usize,
+        height: &mut usize,
+    ) -> Result<Resolved, Mistyped> {
+        let known = self.resolve(id, depth + 1)?;
+        *height = (*height).max(known.height + 1);
+        Ok(known.resolved)
+    }
+
+    /// What the node at a place in the list yields, `depth` nodes below where the walk
+    /// started.
+    fn define(&mut self, at: usize, depth: usize) -> Result<Known, Mistyped> {
+        let nodes = self.nodes;
+        let node = &nodes.nodes[at];
+        let id = node.id();
+        let mut height = 1;
         let (kind, period, written, repeats) = match node.body() {
             Body::Notes {
                 length_steps,
@@ -163,7 +279,7 @@ impl<F: Fn(NodeId) -> Option<NodeId>> Walk<'_, F> {
             }
             Body::Euclidean { steps, .. } => (Kind::Rhythm, Some(u64::from(*steps)), None, true),
             Body::Variation { base, changes } => {
-                let base = self.resolve(*base, depth + 1)?;
+                let base = self.input(*base, depth, &mut height)?;
                 if !base.kind.offers(Need::Notes) {
                     return Err(Mistyped::Lacks {
                         node: id,
@@ -186,7 +302,7 @@ impl<F: Fn(NodeId) -> Option<NodeId>> Walk<'_, F> {
                 sides,
             } => {
                 let kind = transform.kind();
-                let main = self.resolve(*main, depth + 1)?;
+                let main = self.input(*main, depth, &mut height)?;
                 if !main.kind.offers(kind.needs()) {
                     return Err(Mistyped::Lacks {
                         node: id,
@@ -198,7 +314,7 @@ impl<F: Fn(NodeId) -> Option<NodeId>> Walk<'_, F> {
                 let mut periods = Vec::with_capacity(sides.len());
                 let mut sides_repeat = true;
                 for &side in sides {
-                    let side = self.resolve(side, depth + 1)?;
+                    let side = self.input(side, depth, &mut height)?;
                     if !want.accepts(side.kind, main.kind) {
                         return Err(Mistyped::Side {
                             node: id,
@@ -219,11 +335,14 @@ impl<F: Fn(NodeId) -> Option<NodeId>> Walk<'_, F> {
             }
         };
         match period {
-            Some(period) if period > 0 => Ok(Resolved {
-                kind,
-                period,
-                length: written.unwrap_or(period),
-                repeats,
+            Some(period) if period > 0 => Ok(Known {
+                resolved: Resolved {
+                    kind,
+                    period,
+                    length: written.unwrap_or(period),
+                    repeats,
+                },
+                height,
             }),
             _ => Err(Mistyped::TooLong(id)),
         }
@@ -239,22 +358,27 @@ impl Graph {
         self.nodes.is_empty()
     }
 
-    /// The nodes, in the order they were added.
+    /// The nodes, in the order of their identities.
     pub fn iter(&self) -> impl Iterator<Item = &Node> + '_ {
         self.nodes.iter()
     }
 
+    /// Where the node with an identity is in the list, or where it would go.
+    fn position(&self, id: NodeId) -> Result<usize, usize> {
+        self.nodes.binary_search_by_key(&id, Node::id)
+    }
+
     pub fn get(&self, id: NodeId) -> Option<&Node> {
-        self.nodes.iter().find(|node| node.id() == id)
+        self.position(id).ok().map(|at| &self.nodes[at])
     }
 
     pub fn contains(&self, id: NodeId) -> bool {
-        self.get(id).is_some()
+        self.position(id).is_ok()
     }
 
     /// The lowest identity no node has had the chance to take.
     pub fn next_id(&self) -> Option<NodeId> {
-        NodeId::after(self.nodes.iter().map(Node::id))
+        NodeId::after(self.nodes.last().map(Node::id))
     }
 
     /// The nodes that read `id` directly.
@@ -264,71 +388,50 @@ impl Graph {
             .filter(move |node| node.body().inputs().any(|input| input == id))
     }
 
-    /// Whether `node` is `other` or is made from it at any remove, through every input.
-    /// Where `replaced` has one node read in place of another, both count: the node
-    /// that is named and the one read for it.
-    pub fn draws_on(
-        &self,
-        node: NodeId,
-        other: NodeId,
-        replaced: impl Fn(NodeId) -> Option<NodeId>,
-    ) -> bool {
-        let mut pending = vec![node];
-        let mut seen = HashSet::new();
-        while let Some(mut id) = pending.pop() {
-            loop {
-                if id == other {
-                    return true;
-                }
-                if !seen.insert(id) {
-                    break;
-                }
-                match replaced(id) {
-                    Some(stand_in) => id = stand_in,
-                    None => {
-                        let read = self.get(id).map(|node| node.body().inputs());
-                        pending.extend(read.into_iter().flatten());
-                        break;
-                    }
-                }
-            }
-        }
-        false
-    }
-
     /// What a node yields and how it comes round.
     pub fn resolve(&self, id: NodeId) -> Result<Resolved, Mistyped> {
         self.resolve_where(id, |_| None)
     }
 
     /// The same where some nodes are stood in for by others: wherever a node is read,
-    /// what `replaced` gives for it is read in its place.
+    /// what `replaced` gives for it is read in its place, and what gives for that in turn,
+    /// no more than [`MAX_DEPTH`] times over.
     pub fn resolve_where(
         &self,
         id: NodeId,
         replaced: impl Fn(NodeId) -> Option<NodeId>,
     ) -> Result<Resolved, Mistyped> {
-        self.walk(replaced).resolve(id, 0)
+        let mut walk = self.walk(replaced, HashMap::new());
+        walk.resolve(id, 0).map(|known| known.resolved)
     }
 
-    /// Whether every node resolves where some are stood in for by others.
-    pub fn resolves_where(
-        &self,
-        replaced: impl Fn(NodeId) -> Option<NodeId>,
-    ) -> Result<(), Mistyped> {
-        let mut walk = self.walk(replaced);
-        self.nodes
-            .iter()
-            .try_for_each(|node| walk.resolve(node.id(), 0).map(drop))
-    }
-
-    fn walk<F: Fn(NodeId) -> Option<NodeId>>(&self, replaced: F) -> Walk<'_, F> {
+    fn walk<F, M>(&self, replaced: F, memo: M) -> Walk<'_, F, M> {
         Walk {
             nodes: self,
             replaced,
-            path: Vec::new(),
-            seen: HashMap::new(),
+            memo,
         }
+    }
+
+    /// Every node resolved in one walk of the graph, or the first thing that keeps one
+    /// from resolving.
+    pub(crate) fn resolutions(&self) -> Result<Resolutions<'_>, Mistyped> {
+        let mut walk = self.walk(|_| None, vec![None; self.nodes.len()]);
+        let known = self.nodes.iter().map(|node| walk.resolve(node.id(), 0));
+        let known = known.collect::<Result<Vec<_>, _>>()?;
+        let mut readers = vec![Vec::new(); self.nodes.len()];
+        for (at, node) in self.nodes.iter().enumerate() {
+            for input in node.body().inputs() {
+                if let Ok(read) = self.position(input) {
+                    readers[read].push(at);
+                }
+            }
+        }
+        Ok(Resolutions {
+            graph: self,
+            known,
+            readers,
+        })
     }
 
     /// The first thing that keeps these nodes from being a graph.
@@ -336,25 +439,102 @@ impl Graph {
         if self.nodes.len() > MAX_NODES {
             return Some(Refused::Full);
         }
-        let mut ids = HashSet::with_capacity(self.nodes.len());
+        let twice = self
+            .nodes
+            .windows(2)
+            .find(|pair| pair[0].id() == pair[1].id());
+        if let Some(pair) = twice {
+            return Some(Refused::Twice(pair[0].id()));
+        }
         let mut names = HashSet::new();
         for node in &self.nodes {
-            if !ids.insert(node.id()) {
-                return Some(Refused::Twice(node.id()));
-            }
             if let Some(name) = node.name().filter(|name| !names.insert(name.as_str())) {
                 return Some(Refused::NameTaken(name.clone()));
             }
         }
         for node in &self.nodes {
-            if let Some(gone) = node.body().inputs().find(|input| !ids.contains(input)) {
+            if let Some(gone) = node.body().inputs().find(|input| !self.contains(*input)) {
                 return Some(Refused::Read {
                     node: gone,
                     by: node.id(),
                 });
             }
         }
-        self.resolves_where(|_| None).err().map(Refused::Mistyped)
+        self.resolutions().err().map(Refused::Mistyped)
+    }
+}
+
+/// Every node of a graph resolved once, to be read again by identity, and to resolve
+/// again only what changes where some nodes are stood in for by others.
+pub(crate) struct Resolutions<'a> {
+    graph: &'a Graph,
+    /// What is known of each node, at its place in the graph's list.
+    known: Vec<Known>,
+    /// The places of the nodes that read each node, at its place in the list.
+    readers: Vec<Vec<usize>>,
+}
+
+/// Room to walk some nodes of a graph again, kept from one walk to the next: each node
+/// walked again is stamped with the walk, and what the walk comes to know of it is kept
+/// beside the stamp.
+pub(crate) struct Room {
+    again: Vec<u32>,
+    marks: Vec<(u32, Mark)>,
+    stamp: u32,
+}
+
+impl Resolutions<'_> {
+    /// Room to walk the graph's nodes again in.
+    pub(crate) fn room(&self) -> Room {
+        Room {
+            again: vec![0; self.known.len()],
+            marks: vec![(0, Mark::Walking); self.known.len()],
+            stamp: 0,
+        }
+    }
+
+    /// What a node yields and how it comes round, when it is in the graph.
+    pub(crate) fn get(&self, id: NodeId) -> Option<Resolved> {
+        let at = self.graph.position(id).ok()?;
+        Some(self.known[at].resolved)
+    }
+
+    /// Whether every node still resolves where `replaced` has nodes read in place of
+    /// those in `stood_in`. Only the nodes that read one of those, at any remove, can
+    /// resolve otherwise, so only they are walked again: the check costs what the
+    /// stand-ins reach, not the graph.
+    pub(crate) fn stood_in(
+        &self,
+        room: &mut Room,
+        stood_in: impl IntoIterator<Item = NodeId>,
+        replaced: impl Fn(NodeId) -> Option<NodeId>,
+    ) -> Result<(), Mistyped> {
+        let graph = self.graph;
+        room.stamp += 1;
+        let stamp = room.stamp;
+        let mut walked = Vec::new();
+        let mut pending: Vec<usize> = stood_in
+            .into_iter()
+            .filter_map(|id| graph.position(id).ok())
+            .collect();
+        while let Some(at) = pending.pop() {
+            if room.again[at] != stamp {
+                room.again[at] = stamp;
+                walked.push(at);
+                pending.extend(&self.readers[at]);
+            }
+        }
+        walked.sort_unstable();
+        let memo = Again {
+            known: &self.known,
+            again: &room.again,
+            marks: &mut room.marks,
+            stamp,
+        };
+        let mut walk = graph.walk(replaced, memo);
+        walked
+            .into_iter()
+            .try_for_each(|at| walk.resolve(graph.nodes[at].id(), 0).map(drop))
     }
 }
 
@@ -371,9 +551,10 @@ impl Deref for Nodes {
 }
 
 impl Nodes {
-    /// These nodes as a graph, when no two share an identity or a name and every one
-    /// resolves.
-    pub fn new(nodes: Vec<Node>) -> Result<Self, Refused> {
+    /// These nodes as a graph, in any order, when no two share an identity or a name and
+    /// every one resolves.
+    pub fn new(mut nodes: Vec<Node>) -> Result<Self, Refused> {
+        nodes.sort_by_key(Node::id);
         Draft(Graph { nodes }).finish()
     }
 
@@ -398,9 +579,15 @@ impl Deref for Draft {
 impl Draft {
     /// The graph this draft has become, when it is one.
     pub fn finish(self) -> Result<Nodes, Refused> {
+        self.check()?;
+        Ok(Nodes(self.0))
+    }
+
+    /// Whether this draft is a graph as it stands.
+    pub fn check(&self) -> Result<(), Refused> {
         match self.0.broken() {
             Some(refused) => Err(refused),
-            None => Ok(Nodes(self.0)),
+            None => Ok(()),
         }
     }
 
@@ -415,13 +602,11 @@ impl Draft {
                 if !self.contains(after) {
                     return Err(Refused::Absent(after));
                 }
-                if self.contains(id) {
-                    return Err(Refused::Twice(id));
-                }
+                let at = self.position(id).err().ok_or(Refused::Twice(id))?;
                 // The stage is not among them yet, so it goes on reading its input.
                 let readers = self.0.nodes.iter_mut();
                 readers.for_each(|held| held.read_instead(after, id));
-                self.0.nodes.push(stage);
+                self.0.nodes.insert(at, stage);
                 Ok(())
             }
             Edit::Fork { of, id, name } => {
@@ -430,48 +615,62 @@ impl Draft {
             }
             Edit::Remove(id) => self.take(id).map(drop),
             Edit::Node { node, edit } => {
-                let held = self.0.nodes.iter_mut().find(|held| held.id() == node);
-                let held = held.ok_or(Refused::Absent(node))?;
+                let at = self.position(node).map_err(|_| Refused::Absent(node))?;
+                let held = &mut self.0.nodes[at];
                 held.apply(edit).map_err(|why| Refused::Node { node, why })
             }
         }
     }
 
     fn add(&mut self, node: Node) -> Result<(), Refused> {
-        if self.contains(node.id()) {
-            return Err(Refused::Twice(node.id()));
-        }
-        self.0.nodes.push(node);
+        let id = node.id();
+        let at = self.position(id).err().ok_or(Refused::Twice(id))?;
+        self.0.nodes.insert(at, node);
         Ok(())
     }
 
     fn take(&mut self, id: NodeId) -> Result<Node, Refused> {
-        let at = self.0.nodes.iter().position(|node| node.id() == id);
-        at.map(|at| self.0.nodes.remove(at))
-            .ok_or(Refused::Absent(id))
+        let at = self.position(id).map_err(|_| Refused::Absent(id))?;
+        Ok(self.0.nodes.remove(at))
     }
 
     /// Takes away every node with no name that nothing reads: no node here, and
     /// nothing `outside` the graph. What that leaves unread goes too. Gives the
-    /// identities of those taken.
+    /// identities of those taken, in order. Each node is looked at once for each node
+    /// that reads it.
     pub(crate) fn drop_unread(&mut self, outside: &HashSet<NodeId>) -> Vec<NodeId> {
-        let mut dropped = Vec::new();
-        loop {
-            let nodes = self.0.nodes.iter();
-            let inside: HashSet<NodeId> = nodes.flat_map(|node| node.body().inputs()).collect();
-            let before = dropped.len();
-            self.0.nodes.retain(|node| {
-                let id = node.id();
-                let kept = node.name().is_some() || outside.contains(&id) || inside.contains(&id);
-                if !kept {
-                    dropped.push(id);
+        let graph = &self.0;
+        let mut readers = vec![0_usize; graph.nodes.len()];
+        let inputs = |at: usize| {
+            let inputs = graph.nodes[at].body().inputs();
+            inputs.filter_map(|input| graph.position(input).ok())
+        };
+        for at in 0..graph.nodes.len() {
+            inputs(at).for_each(|read| readers[read] += 1);
+        }
+        let loose = |at: usize, readers: &[usize]| {
+            let node = &graph.nodes[at];
+            readers[at] == 0 && node.name().is_none() && !outside.contains(&node.id())
+        };
+        let mut pending: Vec<usize> = (0..graph.nodes.len())
+            .filter(|&at| loose(at, &readers))
+            .collect();
+        let mut dropped = vec![false; graph.nodes.len()];
+        while let Some(at) = pending.pop() {
+            if std::mem::replace(&mut dropped[at], true) {
+                continue;
+            }
+            for read in inputs(at) {
+                readers[read] -= 1;
+                if loose(read, &readers) {
+                    pending.push(read);
                 }
-                kept
-            });
-            if dropped.len() == before {
-                return dropped;
             }
         }
+        let held = std::mem::take(&mut self.0.nodes).into_iter().zip(dropped);
+        let (gone, kept): (Vec<_>, Vec<_>) = held.partition(|(_, gone)| *gone);
+        self.0.nodes = kept.into_iter().map(|(node, _)| node).collect();
+        gone.into_iter().map(|(node, _)| node.id()).collect()
     }
 }
 
@@ -655,37 +854,6 @@ mod tests {
         let nodes = with(&sources(), made(NEXT, varied)).unwrap();
         assert_eq!(repeats(&nodes, NEXT), Ok(false));
         assert_eq!(repeats(&nodes, NOTES), Ok(true));
-    }
-
-    #[test]
-    fn a_node_draws_on_what_it_is_made_from_and_on_what_stands_in() {
-        let nodes = sources();
-        let masked = with(&nodes, made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM]))).unwrap();
-        let alone = |_| None;
-        assert!(masked.draws_on(NEXT, NEXT, alone));
-        assert!(masked.draws_on(NEXT, NOTES, alone));
-        assert!(masked.draws_on(NEXT, RHYTHM, alone));
-        assert!(!masked.draws_on(NEXT, SHARE, alone));
-        assert!(!masked.draws_on(NOTES, NEXT, alone));
-
-        // Where another rhythm stands in, both the one named and the one read count,
-        // and so does what the one read is made from.
-        let other = node(6);
-        let turned = node(7);
-        let hits = Body::Rhythm {
-            steps: vec![true, true],
-        };
-        let reversed = apply(Transform::Reverse, other, &[]);
-        let edits = [
-            Edit::Add(made(other, hits)),
-            Edit::Add(made(turned, reversed)),
-        ];
-        let masked = changed(&masked, edits).unwrap();
-        let stood_in = |id| (id == RHYTHM).then_some(turned);
-        assert!(masked.draws_on(NEXT, RHYTHM, stood_in));
-        assert!(masked.draws_on(NEXT, turned, stood_in));
-        assert!(masked.draws_on(NEXT, other, stood_in));
-        assert!(!masked.draws_on(NEXT, other, alone));
     }
 
     #[test]
@@ -1082,7 +1250,148 @@ mod tests {
         ));
         let round = |id| (id == RHYTHM).then_some(NEXT);
         assert_eq!(nodes.resolve_where(NEXT, round), Err(Mistyped::Cycle(NEXT)));
-        assert_eq!(nodes.resolves_where(stood_in), Ok(()));
-        assert!(nodes.resolves_where(wrong).is_err());
+        let resolutions = nodes.resolutions().unwrap();
+        let mut room = resolutions.room();
+        assert_eq!(resolutions.stood_in(&mut room, [RHYTHM], stood_in), Ok(()));
+        assert!(resolutions.stood_in(&mut room, [RHYTHM], wrong).is_err());
+        assert_eq!(resolutions.stood_in(&mut room, [RHYTHM], stood_in), Ok(()));
+        // Nodes that stand in for one another are read through to the last.
+        let third = node(7);
+        let nodes = with(
+            &nodes,
+            made(
+                third,
+                Body::Rhythm {
+                    steps: vec![true; 7],
+                },
+            ),
+        )
+        .unwrap();
+        let chain = |id| match id {
+            id if id == RHYTHM => Some(other),
+            id if id == other => Some(third),
+            _ => None,
+        };
+        assert_eq!(nodes.resolve_where(NEXT, chain), resolved(Kind::Notes, 112));
+        let round = |id| match id {
+            id if id == RHYTHM => Some(other),
+            id if id == other => Some(RHYTHM),
+            _ => None,
+        };
+        assert_eq!(
+            nodes.resolve_where(NEXT, round),
+            Err(Mistyped::Cycle(RHYTHM))
+        );
+    }
+
+    #[test]
+    fn a_node_is_found_by_its_identity_whatever_order_they_are_given_in() {
+        let given = [SHARE, NOTES, DEGREES, RHYTHM];
+        let made_each = |id| match id {
+            id if id == NOTES => made(id, notes(16)),
+            id => made(id, curve(ValueUnit::Normalized, 4)),
+        };
+        let nodes = Nodes::new(given.map(made_each).to_vec()).unwrap();
+        let held: Vec<_> = nodes.iter().map(Node::id).collect();
+        assert_eq!(held, [NOTES, RHYTHM, DEGREES, SHARE]);
+        assert!(given
+            .iter()
+            .all(|id| nodes.get(*id).map(Node::id) == Some(*id)));
+        assert_eq!(nodes.get(NEXT), None);
+        assert_eq!(nodes.next_id(), Some(NEXT));
+
+        // What a draft adds, forks or puts in as a stage is found the same way.
+        let stage = made(node(9), apply(Transform::Reverse, NOTES, &[]));
+        let fork = Edit::Fork {
+            of: SHARE,
+            id: node(6),
+            name: None,
+        };
+        let edits = [Edit::InsertStage(stage), fork, Edit::Remove(DEGREES)];
+        let changed = changed(&nodes, edits).unwrap();
+        let held: Vec<_> = changed.iter().map(Node::id).collect();
+        assert_eq!(held, [NOTES, RHYTHM, SHARE, node(6), node(9)]);
+        assert!(held
+            .iter()
+            .all(|id| changed.get(*id).map(Node::id) == Some(*id)));
+    }
+
+    /// A ladder of stages, each reading the one before it and the first, over a chain
+    /// that the first is made of. Gives the nodes and how many inputs they read in all.
+    fn ladder(rungs: u64, chain: u64) -> (Nodes, usize) {
+        let mut held = vec![made(node(1), notes(16))];
+        for number in 2..=chain {
+            held.push(made(
+                node(number),
+                apply(Transform::Reverse, node(number - 1), &[]),
+            ));
+        }
+        let first = node(chain);
+        for number in chain + 1..=chain + rungs {
+            let read = [node(number - 1), first];
+            held.push(made(
+                node(number),
+                apply(Transform::Stack, read[0], &read[1..]),
+            ));
+        }
+        let inputs = held.iter().map(|node| node.body().inputs().count()).sum();
+        (Nodes::new(held).unwrap(), inputs)
+    }
+
+    #[test]
+    fn a_node_read_by_many_chains_is_resolved_once() {
+        // Each input of each node is read once however many chains reach it, at however
+        // many depths.
+        for (rungs, chain) in [(4, 1), (20, 10)] {
+            let (nodes, inputs) = ladder(rungs, chain);
+            let top = node(chain + rungs);
+            let read = std::cell::Cell::new(0);
+            let counted = |_| {
+                read.set(read.get() + 1);
+                None
+            };
+            assert!(nodes.resolve_where(top, counted).is_ok());
+            assert_eq!(read.get(), inputs + 1);
+        }
+    }
+
+    #[test]
+    fn a_stand_in_is_checked_against_only_what_reads_what_it_stands_in_for() {
+        // However many nodes the graph holds, standing one in walks the nodes that read
+        // it and no others.
+        let walked = |more: u64| {
+            let mut held = vec![
+                made(NOTES, notes(16)),
+                made(
+                    RHYTHM,
+                    Body::Rhythm {
+                        steps: vec![true; 3],
+                    },
+                ),
+                made(NEXT, apply(Transform::Mask, NOTES, &[RHYTHM])),
+            ];
+            let other = node(6);
+            held.push(made(
+                other,
+                Body::Rhythm {
+                    steps: vec![true; 5],
+                },
+            ));
+            for number in 0..more {
+                let id = node(100 + number);
+                held.push(made(id, apply(Transform::Reverse, NOTES, &[])));
+            }
+            let nodes = Nodes::new(held).unwrap();
+            let resolutions = nodes.resolutions().unwrap();
+            let read = std::cell::Cell::new(0);
+            let stood_in = |id| {
+                read.set(read.get() + 1);
+                (id == RHYTHM).then_some(other)
+            };
+            let mut room = resolutions.room();
+            assert_eq!(resolutions.stood_in(&mut room, [RHYTHM], stood_in), Ok(()));
+            read.get()
+        };
+        assert_eq!(walked(10), walked(1_000));
     }
 }

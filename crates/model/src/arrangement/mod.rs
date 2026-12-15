@@ -15,7 +15,7 @@ pub mod param;
 pub mod section;
 pub mod sheet;
 
-use crate::address::Target;
+use crate::address::{Address, Target};
 use cadence_id::{InstanceId, ItemId, LaneId, NodeId, SectionId};
 use cadence_music::tempo::MAX_SONG_STEPS;
 use cadence_sound::param::ParamError;
@@ -89,6 +89,14 @@ pub enum Limit {
     Launches,
     /// Launch slots on one lane.
     LaneLaunches,
+    /// Nodes one section or one instance stands in for others. What they reach is walked
+    /// again for each section and each instance when a project is made whole, so they are
+    /// kept to two for each lane a song may have.
+    StandIns,
+    /// Parameters one section or one instance holds. A pin is found by walking them each
+    /// time its parameter is read while its section plays, so they are kept to what holds
+    /// every macro and a couple of settings on each rack.
+    Pins,
 }
 
 impl Limit {
@@ -100,6 +108,8 @@ impl Limit {
             Self::Instances => 1024,
             Self::Items => 4096,
             Self::Launches => 512,
+            Self::StandIns => 2 * Self::Lanes.most(),
+            Self::Pins => 64,
         }
     }
 }
@@ -150,6 +160,10 @@ pub enum Refused {
     Item { item: ItemId, why: Misplaced },
     /// A launch slot to take away that the lane does not have.
     NotLaunched { lane: LaneId, node: NodeId },
+    /// A parameter to let go of that a section or an instance does not hold.
+    NotPinned { at: SettingsRef, address: Address },
+    /// A node to have read as itself that a section or an instance does not stand in for.
+    NotStoodIn { at: SettingsRef, node: NodeId },
     /// No such parameter, or a value it refuses.
     Param {
         param: ContextParam,
@@ -209,13 +223,18 @@ impl From<Clash> for Refused {
     }
 }
 
-/// What an arrangement or a draft of one holds, to read.
+/// What an arrangement or a draft of one holds, to read. Sections and instances are
+/// kept in the order of their identities, so each is found without a search.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Contents {
     lanes: Vec<Lane>,
     song: Sheet,
     sections: Vec<Section>,
     instances: Vec<Instance>,
+    /// The sheet each item is written on, in the order of the items' identities. A
+    /// whole arrangement has it, made when it was made whole, and is never changed; a
+    /// draft has none, and looks for an item on every sheet.
+    item_sheets: Option<Vec<(ItemId, SheetRef)>>,
 }
 
 impl Contents {
@@ -238,7 +257,10 @@ impl Contents {
     }
 
     pub fn section(&self, id: SectionId) -> Option<&Section> {
-        self.sections.iter().find(|section| section.id == id)
+        let at = self
+            .sections
+            .binary_search_by_key(&id, |section| section.id);
+        at.ok().map(|at| &self.sections[at])
     }
 
     pub fn instances(&self) -> &[Instance] {
@@ -246,7 +268,10 @@ impl Contents {
     }
 
     pub fn instance(&self, id: InstanceId) -> Option<&Instance> {
-        self.instances.iter().find(|instance| instance.id == id)
+        let at = self
+            .instances
+            .binary_search_by_key(&id, |instance| instance.id);
+        at.ok().map(|at| &self.instances[at])
     }
 
     pub fn sheet(&self, at: SheetRef) -> Option<&Sheet> {
@@ -280,8 +305,21 @@ impl Contents {
 
     /// An item and the sheet it is written on.
     pub fn item(&self, id: ItemId) -> Option<(SheetRef, &Item)> {
-        self.sheets()
-            .find_map(|(at, sheet)| sheet.get(id).map(|item| (at, item)))
+        let Some(item_sheets) = &self.item_sheets else {
+            let mut sheets = self.sheets();
+            return sheets.find_map(|(at, sheet)| sheet.get(id).map(|item| (at, item)));
+        };
+        let at = item_sheets.binary_search_by_key(&id, |(item, _)| *item);
+        let at = item_sheets[at.ok()?].1;
+        Some((at, self.sheet(at)?.get(id)?))
+    }
+
+    /// The sheet each item is written on, in the order of the items' identities.
+    fn item_sheets(&self) -> Vec<(ItemId, SheetRef)> {
+        let items = self.items().map(|(at, item)| (item.id(), at));
+        let mut item_sheets: Vec<_> = items.collect();
+        item_sheets.sort_unstable_by_key(|(item, _)| *item);
+        item_sheets
     }
 
     /// Everything in the arrangement that reads a node, with the node, once for each
@@ -382,11 +420,11 @@ impl Contents {
         }
 
         names.clear();
-        let mut sections = HashSet::new();
+        let mut sections = self.sections.windows(2);
+        if let Some(pair) = sections.find(|pair| pair[0].id == pair[1].id) {
+            return Some(Refused::Twice(Part::Section(pair[0].id)));
+        }
         for section in &self.sections {
-            if !sections.insert(section.id) {
-                return Some(Refused::Twice(Part::Section(section.id)));
-            }
             if !names.insert(section.name.as_str()) {
                 return Some(Refused::NameTaken(section.name.to_string()));
             }
@@ -395,13 +433,13 @@ impl Contents {
             }
         }
 
-        let mut instances = HashSet::new();
+        let mut instances = self.instances.windows(2);
+        if let Some(pair) = instances.find(|pair| pair[0].id == pair[1].id) {
+            return Some(Refused::Twice(Part::Instance(pair[0].id)));
+        }
         let mut spans = Vec::with_capacity(self.instances.len());
         for instance in &self.instances {
-            if !instances.insert(instance.id) {
-                return Some(Refused::Twice(Part::Instance(instance.id)));
-            }
-            let Some(placed) = self.placed(instance.id) else {
+            let Some(placed) = self.place(instance) else {
                 return Some(Refused::Absent(Part::Section(instance.section)));
             };
             if placed.end() > MAX_SONG_STEPS as u64 {
@@ -427,7 +465,7 @@ impl Contents {
             }
             let play = item.play();
             if let Some(ContextMode::Instance(read)) = play.map(|play| play.context) {
-                if !instances.contains(&read) {
+                if self.instance(read).is_none() {
                     return Some(Refused::Absent(Part::Instance(read)));
                 }
             }
@@ -446,14 +484,25 @@ impl Contents {
                 }
             }
         }
-        None
+        let mut settings = self.settings();
+        settings.find_map(|(_, settings)| settings.full().map(Refused::Full))
     }
 }
 
 /// The lanes of a song and everything written for them, whole: every part that is named
 /// is there, and nothing lies over anything it may not.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Arrangement(Contents);
+
+impl Default for Arrangement {
+    /// An arrangement with nothing in it.
+    fn default() -> Self {
+        Self(Contents {
+            item_sheets: Some(Vec::new()),
+            ..Contents::default()
+        })
+    }
+}
 
 impl Deref for Arrangement {
     type Target = Contents;
@@ -464,25 +513,42 @@ impl Deref for Arrangement {
 }
 
 impl Arrangement {
-    /// An arrangement of these parts, when they are whole together.
+    /// An arrangement of these parts, the sections and the instances in any order, when
+    /// they are whole together.
     pub fn new(
         lanes: Vec<Lane>,
         song: Sheet,
-        sections: Vec<Section>,
-        instances: Vec<Instance>,
+        mut sections: Vec<Section>,
+        mut instances: Vec<Instance>,
     ) -> Result<Self, Refused> {
+        sections.sort_by_key(|section| section.id);
+        instances.sort_by_key(|instance| instance.id);
         let draft = Draft(Contents {
             lanes,
             song,
             sections,
             instances,
+            item_sheets: None,
         });
         draft.finish()
     }
 
     /// A copy to change.
     pub fn draft(&self) -> Draft {
-        Draft(self.0.clone())
+        let Contents {
+            lanes,
+            song,
+            sections,
+            instances,
+            item_sheets: _,
+        } = &self.0;
+        Draft(Contents {
+            lanes: lanes.clone(),
+            song: song.clone(),
+            sections: sections.clone(),
+            instances: instances.clone(),
+            item_sheets: None,
+        })
     }
 }
 
@@ -506,11 +572,12 @@ fn take<T, I: PartialEq>(parts: &mut Vec<T>, wanted: I, id: impl Fn(&T) -> I) ->
 
 impl Draft {
     /// The arrangement this draft has become, when it is whole.
-    pub fn finish(self) -> Result<Arrangement, Refused> {
-        match self.0.broken() {
-            Some(refused) => Err(refused),
-            None => Ok(Arrangement(self.0)),
+    pub fn finish(mut self) -> Result<Arrangement, Refused> {
+        if let Some(refused) = self.0.broken() {
+            return Err(refused);
         }
+        self.0.item_sheets = Some(self.0.item_sheets());
+        Ok(Arrangement(self.0))
     }
 
     /// Makes one change, or refuses it and stays as it was. What it leaves need not be
@@ -565,14 +632,15 @@ impl Draft {
                 sheet.replace(changed)?;
             }
             Edit::AddSection(section) => {
-                if self.section(section.id).is_some() {
-                    return Err(Refused::Twice(Part::Section(section.id)));
-                }
-                self.0.sections.push(section);
+                let id = section.id;
+                let at = self.0.sections.binary_search_by_key(&id, |held| held.id);
+                let at = at.err().ok_or(Refused::Twice(Part::Section(id)))?;
+                self.0.sections.insert(at, section);
             }
             Edit::RemoveSection(id) => {
-                take(&mut self.0.sections, id, |section| section.id)
-                    .ok_or(Refused::Absent(Part::Section(id)))?;
+                let at = self.0.sections.binary_search_by_key(&id, |held| held.id);
+                let at = at.map_err(|_| Refused::Absent(Part::Section(id)))?;
+                self.0.sections.remove(at);
                 let of_it = |instance: &Instance| instance.section == id;
                 let placed = self.0.instances.iter().filter(|instance| of_it(instance));
                 let gone: Vec<_> = placed.map(|instance| instance.id).collect();
@@ -587,14 +655,15 @@ impl Draft {
                     .apply(edit);
             }
             Edit::AddInstance(instance) => {
-                if self.instance(instance.id).is_some() {
-                    return Err(Refused::Twice(Part::Instance(instance.id)));
-                }
-                self.0.instances.push(instance);
+                let id = instance.id;
+                let at = self.0.instances.binary_search_by_key(&id, |held| held.id);
+                let at = at.err().ok_or(Refused::Twice(Part::Instance(id)))?;
+                self.0.instances.insert(at, instance);
             }
             Edit::RemoveInstance(id) => {
-                take(&mut self.0.instances, id, |instance| instance.id)
-                    .ok_or(Refused::Absent(Part::Instance(id)))?;
+                let at = self.0.instances.binary_search_by_key(&id, |held| held.id);
+                let at = at.map_err(|_| Refused::Absent(Part::Instance(id)))?;
+                self.0.instances.remove(at);
                 self.forget_instance(id);
             }
             Edit::Instance { instance, edit } => {
@@ -604,7 +673,12 @@ impl Draft {
             }
             Edit::Setting { at, setting } => {
                 let settings = self.settings_of_mut(at);
-                settings.ok_or(Refused::Absent(at.into()))?.apply(setting);
+                let settings = settings.ok_or(Refused::Absent(at.into()))?;
+                settings.apply(setting).map_err(|why| match why {
+                    section::Refused::Full(limit) => Refused::Full(limit),
+                    section::Refused::NotPinned(address) => Refused::NotPinned { at, address },
+                    section::Refused::NotStoodIn(node) => Refused::NotStoodIn { at, node },
+                })?;
             }
             Edit::Set { param, value } => {
                 self.set_param(param, value)
@@ -631,12 +705,19 @@ impl Draft {
     }
 
     fn section_mut(&mut self, id: SectionId) -> Option<&mut Section> {
-        self.0.sections.iter_mut().find(|section| section.id == id)
+        let at = self
+            .0
+            .sections
+            .binary_search_by_key(&id, |section| section.id);
+        at.ok().map(|at| &mut self.0.sections[at])
     }
 
     fn instance_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
-        let mut instances = self.0.instances.iter_mut();
-        instances.find(|instance| instance.id == id)
+        let at = self
+            .0
+            .instances
+            .binary_search_by_key(&id, |instance| instance.id);
+        at.ok().map(|at| &mut self.0.instances[at])
     }
 
     fn sheet_mut(&mut self, at: SheetRef) -> Result<&mut Sheet, Refused> {
@@ -678,19 +759,16 @@ impl Draft {
         }
     }
 
-    /// Has no section and no instance hold a target at a value.
-    pub(crate) fn forget_pinned(&mut self, target: Target) {
-        let Target::Param(address) = target else {
-            return;
-        };
+    /// Has no section and no instance hold any of the targets in `gone` at a value.
+    pub(crate) fn forget_pinned(&mut self, gone: &HashSet<Target>) {
         self.settings_mut()
-            .for_each(|settings| settings.pins.set(address, None));
+            .for_each(|settings| settings.pins.forget(gone));
     }
 
-    /// Has a node read as itself wherever another stood in for it.
-    pub(crate) fn forget_node(&mut self, node: NodeId) {
+    /// Has each node in `gone` read as itself wherever another stood in for it.
+    pub(crate) fn forget_nodes(&mut self, gone: &HashSet<NodeId>) {
         self.settings_mut()
-            .for_each(|settings| settings.stand_ins.set(node, None));
+            .for_each(|settings| settings.stand_ins.forget(gone));
     }
 
     /// Reads `to` wherever the arrangement read `from`: everywhere
