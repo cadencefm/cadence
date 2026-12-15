@@ -5,12 +5,16 @@
 //! its standard input and output. Each client is served by threads of its own, so
 //! the loop only ever takes requests that have arrived and hands back replies, and
 //! never waits on a client. Every figure that holds a client is in [`Limits`].
+//!
+//! `cadence ctl` and `cadence mcp` are clients, in [`ctl`] and [`mcp`].
 
+pub mod ctl;
 #[cfg(unix)]
 pub mod dial;
 #[cfg(unix)]
 mod folder;
 mod lines;
+pub mod mcp;
 mod outbox;
 mod peer;
 mod picture;

@@ -531,33 +531,22 @@ fn drive(
 }
 
 /// The loop with no window: turns taken as fast as the screen would show them while
-/// anything moves, and otherwise as control requests arrive.
-pub fn run(
-    editor: &mut Editor,
-    mut draw: Option<&mut dyn Draw>,
-    mut control: Option<&mut dyn Control>,
-) {
+/// anything moves, and otherwise as control requests arrive. With no window, a
+/// connection to clients is the only way to reach the editor, so there is always one;
+/// the loop ends when the editor is quit or the last way in is gone.
+pub fn run(editor: &mut Editor, mut draw: Option<&mut dyn Draw>, control: &mut dyn Control) {
     loop {
         let drawing: Option<&mut dyn Draw> = match &mut draw {
             Some(draw) => Some(&mut **draw),
             None => None,
         };
-        let listening: Option<&mut dyn Control> = match &mut control {
-            Some(control) => Some(&mut **control),
-            None => None,
-        };
-        let wait = match turn(editor, [], drawing, listening) {
+        let wait = match turn(editor, [], drawing, Some(&mut *control)) {
             Turn::Quit => return,
             Turn::Moving => Some(FRAME),
             Turn::Still => None,
         };
-        match &mut control {
-            Some(control) => {
-                if control.wait(wait) == Reach::Closed {
-                    return;
-                }
-            }
-            None => todo!("what a session with no window and no client waits on: {wait:?}"),
+        if control.wait(wait) == Reach::Closed {
+            return;
         }
     }
 }
