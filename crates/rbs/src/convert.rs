@@ -1221,7 +1221,7 @@ fn device_enable_and_pattern(
     }
 }
 
-fn build_fx_timelines(song: &RbsSong, total_steps: u32) -> FxTimelines {
+pub(crate) fn build_fx_timelines(song: &RbsSong, total_steps: u32) -> FxTimelines {
     let init_303: [Tb303PanelState; 2] = std::array::from_fn(|i| {
         let [first_dev, _] = &song.tb303;
         let dev = song.tb303.get(i).unwrap_or(first_dev);

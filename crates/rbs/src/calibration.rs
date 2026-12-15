@@ -17,11 +17,13 @@ use cadence_notation::spec::{Scale, Spec};
 use cadence_notation::unit::Kept;
 use cadence_sound::control::InstrumentParam;
 use cadence_sound::instrument::{
-    self, drum_keys, Cable, ChokeGroup, Graph, GraphEdit, InPort, Instrument, KitName, Module,
-    ModuleKindTag, ModuleParam, PartName, RackParam, Zone, ZoneEdit, ZoneParam,
+    self, cable_amount_spec, drum_keys, Cable, ChokeGroup, Graph, GraphEdit, InPort, Instrument,
+    KitName, Module, ModuleKindTag, ModuleParam, PartName, RackParam, Zone, ZoneEdit, ZoneParam,
     MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
 };
-use cadence_sound::mixer::{self, EffectDevice, EffectKindTag, EffectParam, MixerName, StripParam};
+use cadence_sound::mixer::{
+    self, EffectDevice, EffectKindTag, EffectParam, MixerName, RackSend, StripParam,
+};
 
 // ---------------------------------------------------------------------------
 // Shared calibration math & Spec helpers
@@ -119,7 +121,10 @@ pub(crate) fn tb303_resonance(knob: Knob) -> f32 {
 }
 
 pub(crate) fn tb303_env_mod(knob: Knob) -> f32 {
-    (0.75 + knob.unit() * 4.45).clamp(-6.0, 6.0)
+    clamp_spec(
+        cable_amount_spec(ModuleKindTag::Filter, InPort::Cv),
+        0.75 + knob.unit() * 4.45,
+    )
 }
 
 pub(crate) fn tb303_decay_ms(knob: Knob, vintage: bool) -> f32 {
@@ -404,7 +409,7 @@ pub(crate) fn build_tb303_instrument(state: &Tb303PanelState, vintage: bool) -> 
 pub(crate) const SYNTH_CHANNEL_GAIN_SCALE: f32 = 1.0;
 pub(crate) const DRUM_CHANNEL_GAIN_SCALE: f32 = 0.94;
 pub(crate) const ECHO_RETURN_GAIN: f32 = 1.0;
-pub(crate) const ECHO_SEND_SCALE: f32 = 0.76;
+const ECHO_SEND_SCALE: f32 = 0.76;
 pub(crate) const MASTER_GAIN_SCALE: f32 = 0.88;
 pub(crate) const MASTER_GAIN_MAX: f32 = 0.96;
 
@@ -421,11 +426,11 @@ pub(crate) fn mixer_pan(knob: Knob) -> f32 {
     )
 }
 
-pub(crate) fn mixer_level(knob: Knob) -> f32 {
+fn mixer_level(knob: Knob) -> f32 {
     knob.unit()
 }
 
-pub(crate) const fn channel_gain_scale(ch: Channel) -> f32 {
+const fn channel_gain_scale(ch: Channel) -> f32 {
     if ch.is_synth() {
         SYNTH_CHANNEL_GAIN_SCALE
     } else {
@@ -439,19 +444,19 @@ pub(crate) fn channel_gain(ch: Channel, level: Knob, enabled: bool) -> f32 {
     }
     clamp_spec(
         StripParam::Gain.spec(),
-        (mixer_level(level) * channel_gain_scale(ch)).clamp(0.0, 1.0),
+        mixer_level(level) * channel_gain_scale(ch),
     )
 }
 
 pub(crate) fn master_gain(level: Knob) -> f32 {
     clamp_spec(
         StripParam::Gain.spec(),
-        (mixer_level(level) * MASTER_GAIN_SCALE).clamp(0.0, MASTER_GAIN_MAX),
+        (mixer_level(level) * MASTER_GAIN_SCALE).min(MASTER_GAIN_MAX),
     )
 }
 
 pub(crate) fn echo_send(level: Knob) -> f32 {
-    (mixer_level(level) * ECHO_SEND_SCALE).clamp(0.0, 1.0)
+    clamp_spec(&RackSend::LEVEL, mixer_level(level) * ECHO_SEND_SCALE)
 }
 
 /// Convert ReBirth Delay `(steps, grid)` into the nearest listed Cadence `EffectParam::Time`
@@ -490,9 +495,12 @@ pub(crate) fn dist_tone_hz(shape: Knob) -> f32 {
 }
 
 pub(crate) fn dist_output_db(drive: f32) -> f32 {
+    let normalized = EffectParam::Drive
+        .spec()
+        .normalize(clamp_spec(EffectParam::Drive.spec(), drive));
     clamp_spec(
         EffectParam::Output.spec(),
-        (-11.0 * drive.clamp(0.0, 1.0).powf(0.65)).min(0.0),
+        (-11.0 * normalized.powf(0.65)).min(0.0),
     )
 }
 
@@ -755,10 +763,12 @@ pub(crate) fn tr909_flam_offset(flam_knob: Knob, song_bpm: f64) -> f32 {
 /// `0.72` and scale ADSR `decay_ms` by `2.6x` to avoid double-enveloping recorded hits.
 const SAMPLE_DECAY_SUSTAIN_THRESHOLD: f32 = 0.72;
 const SAMPLE_DECAY_SCALE: f32 = 2.6;
+const SAMPLE_DECAY_MIN_MS: f32 = 35.0;
+const SAMPLE_DECAY_MAX_MS: f32 = 10_000.0;
 
 pub(crate) fn sample_decay_ms(raw_decay_ms: f32) -> f32 {
     let scaled = if raw_decay_ms.is_finite() {
-        (raw_decay_ms * SAMPLE_DECAY_SCALE).clamp(35.0, 10_000.0)
+        (raw_decay_ms * SAMPLE_DECAY_SCALE).clamp(SAMPLE_DECAY_MIN_MS, SAMPLE_DECAY_MAX_MS)
     } else {
         400.0
     };
@@ -776,11 +786,12 @@ pub(crate) fn zone_level_db(knob: Knob, trim_db: f32) -> f32 {
 }
 
 pub(crate) fn presence_cutoff_hz(knob: Knob) -> f32 {
+    let max_hz = ModuleParam::Cutoff.spec().span().high;
     let t = knob.unit();
     let hz = if t < 0.85 {
-        norm_to_log(t / 0.85, 3600.0, 20_000.0)
+        norm_to_log(t / 0.85, 3600.0, max_hz)
     } else {
-        20_000.0
+        max_hz
     };
     clamp_spec(ModuleParam::Cutoff.spec(), hz)
 }
@@ -1112,6 +1123,17 @@ pub(crate) struct DrumZoneControlSpec<K: Copy> {
 }
 
 impl<K: Copy> DrumZoneControlSpec<K> {
+    pub(crate) const fn param_spec(self) -> &'static Spec<'static> {
+        match self.kind {
+            DrumZoneParamKind::Gain { .. } => ZoneParam::Gain.spec(),
+            DrumZoneParamKind::Cutoff { .. } | DrumZoneParamKind::Presence => {
+                ModuleParam::Cutoff.spec()
+            }
+            DrumZoneParamKind::Decay { .. } => ModuleParam::Decay.spec(),
+            DrumZoneParamKind::Tune { .. } => ModuleParam::CoarseTune.spec(),
+        }
+    }
+
     pub(crate) fn native_value(self, raw: Knob) -> f32 {
         match self.kind {
             DrumZoneParamKind::Gain { trim_db } => zone_level_db(raw, trim_db),
@@ -1984,9 +2006,17 @@ pub(crate) fn ensure_zone_decay_env(inst: &mut Instrument, zone_id: ZoneId) -> O
     Some(env_id)
 }
 
+/// Margin below `ModuleParam::Cutoff`'s upper end stop treated as fully open (no filter spliced).
+const CUTOFF_OPEN_EPS_HZ: f32 = 1.0;
+
+#[inline]
+fn is_cutoff_open(hz: f32) -> bool {
+    hz >= ModuleParam::Cutoff.spec().span().high - CUTOFF_OPEN_EPS_HZ
+}
+
 fn apply_zone_tune_static(inst: &mut Instrument, zone_id: ZoneId, semitones: f32) {
     let st = if semitones.is_finite() {
-        semitones.clamp(-24.0, 24.0)
+        semitones
     } else {
         0.0
     };
@@ -2022,7 +2052,7 @@ fn apply_zone_cutoff_static(inst: &mut Instrument, zone_id: ZoneId, cutoff_hz: f
         .zone(zone_id)
         .and_then(|z| find_zone_module(z, ModuleKindTag::Filter))
         .is_some();
-    if hz >= 19_999.0 && !has_filter {
+    if is_cutoff_open(hz) && !has_filter {
         return;
     }
     if let Some(flt_id) = ensure_zone_filter(inst, zone_id) {
@@ -2038,11 +2068,12 @@ fn apply_zone_cutoff_static(inst: &mut Instrument, zone_id: ZoneId, cutoff_hz: f
 }
 
 fn apply_zone_presence_static(inst: &mut Instrument, zone_id: ZoneId, knob: Knob) {
+    let max_hz = ModuleParam::Cutoff.spec().span().high;
     let cap_hz = presence_cutoff_hz(knob);
     let existing = inst
         .zone(zone_id)
         .and_then(|z| find_zone_module(z, ModuleKindTag::Filter));
-    if cap_hz >= 19_999.0 && existing.is_none() {
+    if is_cutoff_open(cap_hz) && existing.is_none() {
         return;
     }
     if let Some(flt_id) = ensure_zone_filter(inst, zone_id) {
@@ -2051,7 +2082,7 @@ fn apply_zone_presence_static(inst: &mut Instrument, zone_id: ZoneId, knob: Knob
             module: flt_id,
             param: ModuleParam::Cutoff,
         };
-        let cur = inst.param(target).unwrap_or(20_000.0);
+        let cur = inst.param(target).unwrap_or(max_hz);
         let _ = inst.set_param(target, cur.min(cap_hz));
     }
 }

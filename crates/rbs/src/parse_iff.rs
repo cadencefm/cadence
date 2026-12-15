@@ -401,9 +401,9 @@ fn parse_mixr(p: &[u8], is_4_0: bool, is_4_1: bool, song: &mut RbsSong) -> Resul
         }
     } else {
         song.mixer.comp_target =
-            CompTarget::from_v2_code(byte_at(p, 1, Chunk::Mixr)?.min(5)).unwrap_or(CompTarget::Off);
+            CompTarget::from_v2_code(byte_at(p, 1, Chunk::Mixr)?).unwrap_or(CompTarget::Off);
         song.mixer.pcf_target =
-            PcfTarget::from_v2_code(byte_at(p, 2, Chunk::Mixr)?.min(4)).unwrap_or(PcfTarget::Off);
+            PcfTarget::from_v2_code(byte_at(p, 2, Chunk::Mixr)?).unwrap_or(PcfTarget::Off);
         for ch in Channel::ALL {
             let base = 16 + 12 * ch.index();
             if let Some(slot) = song.mixer.channels.get_mut(ch.index()) {
@@ -644,8 +644,8 @@ fn parse_single_trak(
 
     let mut cursor = 4usize;
     let mut abs_pos: u32 = 0;
-    let mut last_comp_pos: i64 = 0;
-    let mut last_pcf_pos: i64 = 0;
+    let mut last_comp_pos: i64 = -1;
+    let mut last_pcf_pos: i64 = -1;
 
     for _ in 0..count {
         // Up to 5-byte MIDI VLQ keeping low 32 bits (covers wrapping 32-bit backward deltas).
@@ -671,28 +671,18 @@ fn parse_single_trak(
         cursor += 2;
 
         let candidate_pos = abs_pos.wrapping_add(delta);
+        let Some(pos) = TrackPos::try_new(candidate_pos) else {
+            continue;
+        };
+        abs_pos = candidate_pos;
+
         if track_idx == 0 && is_4_0 {
-            let remapped = remap_v40_mixer(
-                ctrl,
-                val,
-                candidate_pos,
-                &mut last_comp_pos,
-                &mut last_pcf_pos,
-            );
-            let Some(pos) = TrackPos::try_new(candidate_pos) else {
-                continue;
-            };
-            abs_pos = candidate_pos;
+            let remapped = remap_v40_mixer(ctrl, val, pos, &mut last_comp_pos, &mut last_pcf_pos);
             if let Some(ev) = remapped.and_then(|(c, v)| decode_mixer_event(c, v, true)) {
                 song.tracks.mixer.push(Timed { pos, event: ev });
             }
             continue;
         }
-
-        let Some(pos) = TrackPos::try_new(candidate_pos) else {
-            continue;
-        };
-        abs_pos = candidate_pos;
 
         match track_idx {
             0 => {
@@ -748,17 +738,19 @@ fn parse_single_trak(
 fn remap_v40_mixer(
     ctrl: u8,
     val: u8,
-    candidate_pos: u32,
+    pos: TrackPos,
     last_comp_pos: &mut i64,
     last_pcf_pos: &mut i64,
 ) -> Option<(u8, u8)> {
+    let pos_i64 = i64::from(pos.get());
     match ctrl {
+        0 => Some((0, val)),
         1 => {
             if val != 0 {
-                *last_comp_pos = i64::from(candidate_pos);
+                *last_comp_pos = pos_i64;
                 Some((1, 1))
-            } else if i64::from(candidate_pos) > *last_comp_pos {
-                *last_comp_pos = i64::from(candidate_pos);
+            } else if pos_i64 > *last_comp_pos {
+                *last_comp_pos = pos_i64;
                 Some((1, 0))
             } else {
                 None
@@ -772,10 +764,10 @@ fn remap_v40_mixer(
                 1..=4 => Some((5 + 6 * c + sub, val)),
                 5 => {
                     if val != 0 {
-                        *last_pcf_pos = i64::from(candidate_pos);
+                        *last_pcf_pos = pos_i64;
                         Some((2, c + 1))
-                    } else if i64::from(candidate_pos) > *last_pcf_pos {
-                        *last_pcf_pos = i64::from(candidate_pos);
+                    } else if pos_i64 > *last_pcf_pos {
+                        *last_pcf_pos = pos_i64;
                         Some((2, 0))
                     } else {
                         None
@@ -783,19 +775,19 @@ fn remap_v40_mixer(
                 }
                 6 => {
                     if val != 0 {
-                        *last_comp_pos = i64::from(candidate_pos);
+                        *last_comp_pos = pos_i64;
                         Some((1, c + 2))
-                    } else if i64::from(candidate_pos) > *last_comp_pos {
-                        *last_comp_pos = i64::from(candidate_pos);
+                    } else if pos_i64 > *last_comp_pos {
+                        *last_comp_pos = pos_i64;
                         Some((1, 0))
                     } else {
                         None
                     }
                 }
-                _ => Some((ctrl, val)),
+                _ => None,
             }
         }
-        _ => Some((ctrl, val)),
+        _ => None,
     }
 }
 
@@ -875,12 +867,13 @@ fn decode_tr808_event(ctrl: u8, val: u8, pre_4_2: bool) -> Option<Tr808Event> {
             let &(_, knob, is_tom_tune) = TR808_PARAM_KNOBS
                 .iter()
                 .find(|&&(idx, _, _)| idx == usize::from(ctrl))?;
+            let raw = Knob::try_new(val)?;
             let mapped = if pre_4_2 && is_tom_tune {
-                (val / 2).saturating_add(32)
+                Knob::from_pre_42_tom(raw.get())
             } else {
-                val
+                raw
             };
-            Some(Tr808Event::Knob(knob, Knob::try_new(mapped)?))
+            Some(Tr808Event::Knob(knob, mapped))
         }
     }
 }

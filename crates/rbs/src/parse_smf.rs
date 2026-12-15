@@ -278,6 +278,12 @@ fn unpack_1x_sysex_block(packed: &[u8]) -> Vec<u8> {
 /// truncated or unsupported-version `TinY` payload.
 fn decode_1x_sysex(packed: &[u8], song: &mut RbsSong) -> Result<bool, Fault> {
     let block = unpack_1x_sysex_block(packed);
+    if block.len() < 9 {
+        return Err(Fault::Truncated {
+            container: SMF,
+            chunk: Some(Chunk::SysEx),
+        });
+    }
     if block.get(5..9) != Some(b"TinY") {
         return Ok(false);
     }

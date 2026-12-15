@@ -2,14 +2,14 @@
 //! pan/send, Compressor, Distortion, TR-808/TR-909 per-zone drum controls, and PCF.
 
 use crate::calibration::{
-    channel_gain_scale, clamp_spec, delay_feedback, delay_steps, dist_drive, dist_output_db,
-    dist_tone_hz, ensure_zone_decay_env_in_draft, ensure_zone_filter_in_draft, find_drum_zone_id,
-    find_zone_sampler, master_gain, mixer_level, mixer_pan, pcf_cutoff_hz, pcf_decay_ms,
+    channel_gain, clamp_spec, delay_feedback, delay_steps, dist_drive, dist_output_db,
+    dist_tone_hz, echo_send, ensure_zone_decay_env_in_draft, ensure_zone_filter_in_draft,
+    find_drum_zone_id, find_zone_sampler, master_gain, mixer_pan, pcf_cutoff_hz, pcf_decay_ms,
     pcf_env_amount, pcf_env_pattern, pcf_filter_mode_value, pcf_resonance, presence_cutoff_hz,
     resolve_tb303_targets, tb303_waveform_value, CompControl, DrumSdPairSpec, DrumZoneControlSpec,
     DrumZoneParamKind, PcfControl, Tb303Control, Tb303ControlSpec, Tb303PanelState, COMP_CONTROLS,
-    ECHO_RETURN_GAIN, ECHO_SEND_SCALE, PCF_CONTROLS, TB303_CONTROLS, TR808_SD_PAIR,
-    TR808_ZONE_CONTROLS, TR909_SD_PAIR, TR909_ZONE_CONTROLS,
+    ECHO_RETURN_GAIN, PCF_CONTROLS, TB303_CONTROLS, TR808_SD_PAIR, TR808_ZONE_CONTROLS,
+    TR909_SD_PAIR, TR909_ZONE_CONTROLS,
 };
 use crate::patterns::alloc_unique_node_name;
 use crate::song::{
@@ -27,7 +27,7 @@ use cadence_music::curve::{Point, ValueMode};
 use cadence_notation::name;
 use cadence_sound::control::InstrumentParam;
 use cadence_sound::instrument::{self, drum_keys, ModuleParam, ZoneParam};
-use cadence_sound::mixer::{self, EffectParam, MixerParam, StripParam, StripRef};
+use cadence_sound::mixer::{self, EffectParam, MixerParam, RackSend, StripParam, StripRef};
 use std::collections::{BTreeMap, HashSet};
 
 pub(crate) fn series_val<T: Copy>(map: &BTreeMap<u32, T>, step: u32, fallback: T) -> T {
@@ -291,6 +291,11 @@ struct ModSink<'a> {
 }
 
 impl ModSink<'_> {
+    fn has_budget(&self) -> bool {
+        let parts = self.draft.parts();
+        parts.nodes.len() < MAX_NODES && parts.modulations.len() < MAX_MODULATIONS
+    }
+
     fn push(&mut self, label: &str, target: Target, mode: ValueMode, points: Vec<Point>) -> bool {
         if points.len() < 2 {
             return false;
@@ -456,7 +461,6 @@ pub(crate) fn apply_song_automations(
         }
         let init_en = fx.ch_init_en.get(c).copied().unwrap_or(true);
         let init_lvl = fx.ch_init_lvl.get(c).copied().unwrap_or(Knob::CENTER);
-        let scale = channel_gain_scale(ch);
         let steps = union_step_keys(en_series, lvl_series, true);
         let mut gain_map: BTreeMap<u32, f32> = BTreeMap::new();
         for s in steps {
@@ -465,12 +469,7 @@ pub(crate) fn apply_song_automations(
             }
             let en = series_val(en_series, s, init_en);
             let lvl = series_val(lvl_series, s, init_lvl);
-            let eff = if en {
-                (mixer_level(lvl) * scale).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            gain_map.insert(s, eff);
+            gain_map.insert(s, channel_gain(ch, lvl, en));
         }
         let (mode, pts) = if !lvl_varies {
             (
@@ -719,7 +718,7 @@ pub(crate) fn apply_song_automations(
         if let Some(send_series) = fx.ch_send_series.get(c) {
             let snd_map: BTreeMap<u32, f32> = send_series
                 .iter()
-                .map(|(&s, &v)| (s, (mixer_level(v) * ECHO_SEND_SCALE).clamp(0.0, 1.0)))
+                .map(|(&s, &v)| (s, RackSend::LEVEL.normalize(echo_send(v))))
                 .collect();
             sink.push(
                 &format!("{} Echo", ch.prefix()),
@@ -1077,8 +1076,9 @@ pub(crate) fn apply_song_automations(
     }
 }
 
-/// Emit per-zone drum voice automations onto `rack_id`, splicing Filter / Decay Env on
-/// sampled pads through `mixer::Edit::SetInstrument` only when a knob actually moves.
+/// Emit per-zone drum voice automations onto `rack_id`, splicing `Tone Filter` or
+/// `Decay VCA + Decay Env` through `Draft` graph edits (`ensure_zone_filter_in_draft` /
+/// `ensure_zone_decay_env_in_draft`) only when a knob varies and budget permits.
 #[allow(clippy::too_many_arguments)]
 fn emit_drum_zone_automations<K: Copy>(
     prefix: &str,
@@ -1101,34 +1101,36 @@ fn emit_drum_zone_automations<K: Copy>(
             .instrument(rack_id)
             .and_then(|kit| find_drum_zone_id(kit, drum_keys::SD));
         if let Some(sd_zone_id) = sd_zone {
-            let flt_id = ensure_zone_filter_in_draft(sink.draft, rack_id, sd_zone_id);
-            if let Some(flt_id) = flt_id {
-                let tone_init = knob_init(sd_pair.tone);
-                let snap_init = knob_init(sd_pair.snappy);
-                let steps = union_step_keys(&tone_series, &snap_series, true);
-                let mut mapped = BTreeMap::new();
-                for s in steps {
-                    if s >= total_steps {
-                        break;
-                    }
-                    let vt = series_val(&tone_series, s, tone_init);
-                    let vs = series_val(&snap_series, s, snap_init);
-                    let hz = (sd_pair.cutoff_fn)(vt).min(presence_cutoff_hz(vs));
-                    mapped.insert(s, ModuleParam::Cutoff.spec().normalize(hz));
+            let tone_init = knob_init(sd_pair.tone);
+            let snap_init = knob_init(sd_pair.snappy);
+            let steps = union_step_keys(&tone_series, &snap_series, true);
+            let mut mapped = BTreeMap::new();
+            for s in steps {
+                if s >= total_steps {
+                    break;
                 }
-                sink.push(
-                    &format!("{prefix} SD Cutoff"),
-                    Target::Param(Address::Instrument {
-                        rack: rack_id,
-                        param: InstrumentParam::Module {
-                            zone: sd_zone_id,
-                            module: flt_id,
-                            param: ModuleParam::Cutoff,
-                        },
-                    }),
-                    ValueMode::Ramp,
-                    compress_points(&mapped, ValueMode::Ramp, total_steps, None),
-                );
+                let vt = series_val(&tone_series, s, tone_init);
+                let vs = series_val(&snap_series, s, snap_init);
+                let hz = (sd_pair.cutoff_fn)(vt).min(presence_cutoff_hz(vs));
+                mapped.insert(s, ModuleParam::Cutoff.spec().normalize(hz));
+            }
+            let pts = compress_points(&mapped, ValueMode::Ramp, total_steps, None);
+            if pts.len() >= 2 && sink.has_budget() {
+                if let Some(flt_id) = ensure_zone_filter_in_draft(sink.draft, rack_id, sd_zone_id) {
+                    sink.push(
+                        &format!("{prefix} SD Cutoff"),
+                        Target::Param(Address::Instrument {
+                            rack: rack_id,
+                            param: InstrumentParam::Module {
+                                zone: sd_zone_id,
+                                module: flt_id,
+                                param: ModuleParam::Cutoff,
+                            },
+                        }),
+                        ValueMode::Ramp,
+                        pts,
+                    );
+                }
             }
         }
     }
@@ -1139,11 +1141,26 @@ fn emit_drum_zone_automations<K: Copy>(
         if !series_varies(&series) {
             continue;
         }
+        let pspec = spec.param_spec();
+        let mapped: BTreeMap<u32, f32> = series
+            .iter()
+            .map(|(&s, &v)| {
+                let native = clamp_spec(pspec, spec.native_value(v));
+                (s, pspec.normalize(native))
+            })
+            .collect();
+        let pts = compress_points(&mapped, ValueMode::Ramp, total_steps, None);
+        if pts.len() < 2 {
+            continue;
+        }
         let targets: [(Option<u8>, Option<&'static str>); 2] = [
             (Some(spec.key), Some(spec.label)),
             (spec.alt_key, spec.alt_label),
         ];
         for (maybe_key, maybe_lbl) in targets {
+            if !sink.has_budget() {
+                return;
+            }
             let (Some(key), Some(voice_label)) = (maybe_key, maybe_lbl) else {
                 continue;
             };
@@ -1159,23 +1176,6 @@ fn emit_drum_zone_automations<K: Copy>(
             let Some(param) = resolve_kit_zone_target(sink.draft, rack_id, zone_id, spec) else {
                 continue;
             };
-            let Some(pspec) = sink
-                .draft
-                .parts()
-                .mixer
-                .instrument(rack_id)
-                .and_then(|kit| kit.spec(param))
-            else {
-                continue;
-            };
-            let mapped: BTreeMap<u32, f32> = series
-                .iter()
-                .map(|(&s, &v)| {
-                    let native = clamp_spec(&pspec, spec.native_value(v));
-                    (s, pspec.normalize(native))
-                })
-                .collect();
-            let pts = compress_points(&mapped, ValueMode::Ramp, total_steps, None);
             if sink.push(
                 &format!("{prefix} {voice_label} {}", spec.param_tag),
                 Target::Param(Address::Instrument {
@@ -1183,7 +1183,7 @@ fn emit_drum_zone_automations<K: Copy>(
                     param,
                 }),
                 ValueMode::Ramp,
-                pts,
+                pts.clone(),
             ) {
                 if let InstrumentParam::Module {
                     module,
