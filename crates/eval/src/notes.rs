@@ -367,8 +367,9 @@ impl<'a> Struck<'a> for Sounding<'a> {
             }
             Transform::Ratchet { .. } => {
                 let count = |walk: &mut Walk<'a>, seat: &Seat<'a>| {
+                    // A whole count, as its measure holds it, and far below a `u8`'s end.
                     let count = walk.setting(id, NodeParam::RatchetCount, seat, depth)?;
-                    Ok::<u8, Unread>(count.round() as u8)
+                    Ok::<u8, Unread>(count as u8)
                 };
                 let mut notes = Vec::new();
                 if let Some(before) = walk.before(seat)? {
