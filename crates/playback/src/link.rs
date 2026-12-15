@@ -193,7 +193,7 @@ impl<T> RingSink<T> {
     /// is counted as lost.
     pub fn send(&mut self, item: T) {
         if self.ring.push(item).is_err() {
-            self.lost.fetch_add(1, Ordering::Relaxed);
+            self.lost.fetch_add(1, Ordering::Release);
         }
     }
 }
@@ -208,10 +208,15 @@ pub struct RingFeed<T> {
 impl<T> RingFeed<T> {
     /// Drains every item waiting, oldest first, together with how many items were lost
     /// since the last drain.
+    ///
+    /// Loads the lost counter with `Acquire` before reading `slots()` so any item pushed
+    /// before an overflow counted in `lost` is included in this drain; a caller that
+    /// applies `items` and then silences on `lost.any()` never observes a `NoteOn` in a
+    /// later drain whose `NoteOff` was already accounted for here.
     pub fn drain(&mut self) -> Drained<T> {
+        let total = self.lost.load(Ordering::Acquire);
         let waiting = self.ring.slots();
         let items = (0..waiting).map_while(|_| self.ring.pop().ok()).collect();
-        let total = self.lost.load(Ordering::Relaxed);
         let lost = Lost(total.saturating_sub(self.seen_lost));
         self.seen_lost = total;
         Drained { items, lost }
@@ -300,6 +305,12 @@ impl<T: Send> Publisher<T> {
             self.input.publish();
             drop(self.input.input_buffer_mut().take());
         }
+    }
+}
+
+impl<T: Send> Drop for Publisher<T> {
+    fn drop(&mut self) {
+        self.reclaim();
     }
 }
 

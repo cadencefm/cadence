@@ -61,13 +61,13 @@ impl Editor {
         self.session.tick();
         let mut flow = Flow::Continue;
         let (events, lost) = self.session.controllers().into_parts();
-        if lost.any() {
-            self.session.silence();
-        }
         for event in events {
             if self.offer(Input::Controller(event)) == Flow::Quit {
                 flow = Flow::Quit;
             }
+        }
+        if lost.any() {
+            self.session.silence();
         }
         self.workspace.tick(&self.session);
         self.scene = None;

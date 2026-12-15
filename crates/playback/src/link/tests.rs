@@ -245,7 +245,18 @@ fn controller_messages_past_a_full_queue_are_counted_per_drain_and_in_total() {
     let (drained, lost) = near.controllers.drain().into_parts();
     assert_eq!(drained.len(), CONTROLLER_MESSAGES);
     assert_eq!(lost.count(), 2);
+    assert!(lost.any());
     assert_eq!(near.controllers.lost(), 5);
+
+    // A single lost message also sets `Lost::any()`.
+    for sent in 0..CONTROLLER_MESSAGES + 1 {
+        far.controllers.send(control(sent));
+    }
+    let (drained, lost) = near.controllers.drain().into_parts();
+    assert_eq!(drained.len(), CONTROLLER_MESSAGES);
+    assert_eq!(lost.count(), 1);
+    assert!(lost.any());
+    assert_eq!(near.controllers.lost(), 6);
 }
 
 /// Tracks live values, drop order, and rejects drops off the owning thread when required.
@@ -623,4 +634,97 @@ fn two_threads_always_see_each_score_with_its_own_sample_bank() {
     });
 
     assert_eq!(last, ROUNDS);
+}
+
+#[test]
+fn dropping_publisher_while_taker_lives_frees_returned_values_on_near_thread() {
+    let near_thread = thread::current().id();
+    let tracker = Tracker::strict(near_thread);
+    let Newest {
+        mut near,
+        far: mut taker,
+    } = Newest::<Tracked>::open();
+    let mut held = None;
+
+    // Publish and take up enough times to fill the return ring while `taker` still lives.
+    near.publish(tracker.make(0));
+    assert!(taker.take_up(&mut held));
+    for tag in 1..=RETURNED as u64 {
+        near.publish(tracker.make(tag));
+        assert!(taker.take_up(&mut held));
+    }
+    assert_eq!(tracker.live(), 1 + RETURNED);
+
+    // Dropping the near end immediately reclaims every already-returned value on the near
+    // thread without waiting for `taker` to drop.
+    drop(near);
+    assert_eq!(tracker.live(), 1);
+    let dropped = tracker.dropped();
+    assert_eq!(dropped.len(), RETURNED);
+    assert!(dropped.iter().all(|&(_, thread)| thread == near_thread));
+
+    drop((held, taker));
+    assert_eq!(tracker.live(), 0);
+}
+
+#[test]
+fn concurrent_overflow_never_leaves_held_keys_stuck_when_silenced_after_drain() {
+    #[derive(Clone, Copy)]
+    enum KeyEvent {
+        Down(usize),
+        Up(usize),
+    }
+
+    const ROUNDS: usize = 400;
+    const PAIRS: usize = 128;
+    let deadline = Instant::now() + Duration::from_secs(10);
+
+    for round in 0..ROUNDS {
+        let (mut sink, mut feed) = lossy_ring::<KeyEvent>(16);
+        let mut held = vec![false; PAIRS];
+        let mut saw_loss = false;
+
+        let apply = |events: &[KeyEvent], lost: Lost, held: &mut [bool]| {
+            for &event in events {
+                match event {
+                    KeyEvent::Down(id) => held[id] = true,
+                    KeyEvent::Up(id) => held[id] = false,
+                }
+            }
+            if lost.any() {
+                held.fill(false);
+            }
+        };
+
+        thread::scope(|scope| {
+            let producer = scope.spawn(move || {
+                for id in 0..PAIRS {
+                    sink.send(KeyEvent::Down(id));
+                    sink.send(KeyEvent::Up(id));
+                }
+            });
+            while !producer.is_finished() {
+                assert!(Instant::now() < deadline, "round {round} timed out");
+                let (events, lost) = feed.drain().into_parts();
+                saw_loss |= lost.any();
+                apply(&events, lost, &mut held);
+                if events.is_empty() && !lost.any() {
+                    spin_loop();
+                }
+            }
+        });
+        let (events, lost) = feed.drain().into_parts();
+        saw_loss |= lost.any();
+        apply(&events, lost, &mut held);
+
+        let stuck: Vec<usize> = held
+            .iter()
+            .enumerate()
+            .filter_map(|(id, &down)| down.then_some(id))
+            .collect();
+        assert!(
+            stuck.is_empty(),
+            "round {round} left stuck keys after drain+silence: {stuck:?} (saw_loss={saw_loss})"
+        );
+    }
 }
