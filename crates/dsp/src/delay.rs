@@ -7,7 +7,7 @@
 //! none unless it is set, and click-free bypass crossfade.
 
 use crate::bounds;
-use crate::fade::{hann_fade_in, BypassFader, BypassStep, TAIL_SILENCE_FLOOR};
+use crate::fade::{BypassFader, BypassStep, Crossing, Crossover, TAIL_SILENCE_FLOOR};
 use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame};
 use crate::float::Float;
 use crate::gain::mix_stereo;
@@ -281,11 +281,9 @@ impl DelayLine {
 pub struct Delay {
     line: DelayLine,
     sample_rate: f64,
-    time_a: f64,
-    time_b: f64,
-    target_time: f64,
-    xfade: f64,
-    xfade_step: f64,
+    /// How far back the line is read, in frames: a change of time crosses from one
+    /// reading to the other, so the pitch of what is repeated never bends.
+    time: Crossover<f64>,
     feedback: Smoother,
     mix: Smoother,
     ping_pong_blend: Smoother,
@@ -298,8 +296,6 @@ pub struct Delay {
 }
 
 impl Delay {
-    const XFADE_SEC: f64 = 0.030;
-
     /// Construct an eagerly allocated delay buffer supporting [`MAX_DELAY_SECONDS`] (12 s).
     pub fn new(sample_rate: f64) -> Self {
         Self::with_max_seconds(sample_rate, MAX_DELAY_SECONDS)
@@ -310,15 +306,10 @@ impl Delay {
         let sr = sanitize_sample_rate(sample_rate);
         let secs = sanitize_clamp(max_seconds, 0.1, MAX_DELAY_SECONDS, MAX_DELAY_SECONDS);
         let cap = (sr * secs).ceil() as usize;
-        let xfade_frames = (sr * Self::XFADE_SEC).max(16.0);
         Self {
             line: DelayLine::new(cap),
             sample_rate: sr,
-            time_a: 1.0,
-            time_b: 1.0,
-            target_time: 1.0,
-            xfade: 1.0,
-            xfade_step: 1.0 / xfade_frames,
+            time: Crossover::new(1.0, sr),
             feedback: Smoother::new(0.0, 5.0, sr),
             mix: Smoother::new(1.0, 5.0, sr),
             ping_pong_blend: Smoother::new(1.0, 5.0, sr),
@@ -339,9 +330,7 @@ impl Delay {
     pub fn reset(&mut self) {
         self.line.reset();
         self.high_cut.reset();
-        self.time_a = self.target_time;
-        self.time_b = self.target_time;
-        self.xfade = 1.0;
+        self.time.settle();
         self.feedback.snap(self.feedback.target());
         self.mix.snap(self.mix.target());
         self.ping_pong_blend.snap(self.ping_pong_blend.target());
@@ -394,11 +383,8 @@ impl Delay {
             DelayMode::Stereo => 0.0,
         };
 
-        self.target_time = target_time;
+        self.time.set(target_time);
         if !self.has_processed {
-            self.time_a = target_time;
-            self.time_b = target_time;
-            self.xfade = 1.0;
             self.feedback.snap(fb);
             self.high_cut.snap(high_cut);
             self.mix.snap(mix);
@@ -408,14 +394,10 @@ impl Delay {
             self.high_cut.set_target(high_cut);
             self.mix.set_target(mix);
             self.ping_pong_blend.set_target(pp);
-            if self.tail_quiet {
-                self.time_a = target_time;
-                self.time_b = target_time;
-                self.xfade = 1.0;
-            } else if self.xfade >= 1.0 && (target_time - self.time_a).abs() > 0.5 {
-                self.time_b = target_time;
-                self.xfade = 0.0;
-            }
+        }
+        // A line that holds nothing sounds the same read anywhere.
+        if !self.has_processed || self.tail_quiet {
+            self.time.settle();
         }
     }
 
@@ -430,9 +412,7 @@ impl Delay {
         self.high_cut.advance_silent(frames);
         self.mix.advance_silent(frames);
         self.ping_pong_blend.advance_silent(frames);
-        self.time_a = self.target_time;
-        self.time_b = self.target_time;
-        self.xfade = 1.0;
+        self.time.advance_silent(frames);
     }
 
     pub fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2] {
@@ -453,26 +433,13 @@ impl Delay {
         let pp = self.ping_pong_blend.next();
         let st = 1.0 - pp;
 
-        // Crossfaded delay time transitions eliminate harsh Doppler pitch chirps.
-        let delayed = if self.xfade < 1.0 {
-            self.xfade = (self.xfade + self.xfade_step).min(1.0);
-            let a = self.line.read_cubic(self.time_a);
-            let b = self.line.read_cubic(self.time_b);
-            let w = hann_fade_in(self.xfade as f32);
-            let out = [a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w];
-            if self.xfade >= 1.0 {
-                self.time_a = self.time_b;
-                if (self.target_time - self.time_a).abs() > 0.5 {
-                    self.time_b = self.target_time;
-                    self.xfade = 0.0;
-                }
+        // How far back is read, and the longest of the readings heard.
+        let (delayed, longest) = match self.time.step() {
+            Crossing::One(at) => (self.line.read_cubic(at), at),
+            Crossing::Two { from, to, share } => {
+                let (left, reached) = (self.line.read_cubic(from), self.line.read_cubic(to));
+                (mix_stereo(left, reached, share as f32), from.max(to))
             }
-            out
-        } else {
-            if (self.target_time - self.time_a).abs() > 1e-6 {
-                self.time_a = self.target_time;
-            }
-            self.line.read_cubic(self.time_a)
         };
 
         // Feed [0, 0] while bypassed so the delay tail ages out cleanly and never resurfaces.
@@ -507,19 +474,13 @@ impl Delay {
                 .max(next_r.abs());
             if tail_peak < floor && self.high_cut.quiet() {
                 self.tail_silent_frames = self.tail_silent_frames.saturating_add(1);
-                let active_delay = if self.xfade < 1.0 {
-                    self.time_a.max(self.time_b).max(self.target_time)
-                } else {
-                    self.time_a.max(self.target_time)
-                };
+                let active_delay = longest.max(self.time.target());
                 let drain_frames = (active_delay.ceil() as u32).saturating_add(4);
                 if self.tail_silent_frames >= drain_frames {
                     // O(1) validity reset (zero memset on RT thread) clears any longer stale history.
                     self.line.reset();
                     self.high_cut.clear();
-                    self.time_a = self.target_time;
-                    self.time_b = self.target_time;
-                    self.xfade = 1.0;
+                    self.time.settle();
                     self.tail_silent_frames = 0;
                     self.tail_quiet = true;
                 }
@@ -529,9 +490,7 @@ impl Delay {
         }
         if bypass_settled {
             if self.tail_quiet {
-                self.time_a = self.target_time;
-                self.time_b = self.target_time;
-                self.xfade = 1.0;
+                self.time.settle();
                 self.bypass.mark_idle();
             }
             return dry;
@@ -572,6 +531,99 @@ impl crate::effect::StereoEffect for Delay {
 mod tests {
     use super::*;
     use crate::biquad::TptOnePoleLpf;
+    use crate::fade::CROSS_MS;
+    use std::f64::consts::{PI, TAU};
+
+    const RATE: f64 = 48_000.0;
+
+    /// How many frames a change of time takes.
+    fn crossing() -> usize {
+        (CROSS_MS * 0.001 * RATE).round() as usize
+    }
+
+    /// What a delay repeating a tone and nothing else gives for `frames`, set to each
+    /// number of steps in `changes` before the frame given with it.
+    fn repeated(changes: &[(usize, f32)], frames: usize) -> Vec<[f32; 2]> {
+        let bpm = Bpm::clamped(120.0);
+        let mut delay = Delay::with_max_seconds(RATE, 1.0);
+        let mut changes = changes.iter().peekable();
+        (0..frames)
+            .map(|n| {
+                while let Some(&(_, steps)) = changes.next_if(|(at, _)| *at == n) {
+                    let patch = DelayPatch {
+                        mode: DelayMode::Stereo,
+                        steps,
+                        feedback: 0.0,
+                        mix: 1.0,
+                        ..DelayPatch::default()
+                    };
+                    delay.set_parameters(patch, bpm);
+                }
+                let x = (TAU * 330.0 * n as f64 / RATE).sin() as f32 * 0.5;
+                delay.process([x, -x], false)
+            })
+            .collect()
+    }
+
+    /// The most what is heard moves from one frame to the next across `frames`.
+    fn most_step(heard: &[[f32; 2]]) -> f32 {
+        heard
+            .windows(2)
+            .map(|w| (w[1][0] - w[0][0]).abs().max((w[1][1] - w[0][1]).abs()))
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_change_of_time_crosses_from_one_reading_to_the_other_in_one_crossing() {
+        // Half a step is 3,000 frames back, a step 6,000; the line holds both by `at`.
+        let (at, n) = (8_000, crossing());
+        let frames = at + 3 * n;
+        let short = repeated(&[(0, 0.5)], frames);
+        let long = repeated(&[(0, 1.0)], frames);
+        let changed = repeated(&[(0, 0.5), (at, 1.0)], frames);
+        // Before the change it is the one reading, and once the crossing is over the
+        // other, sample for sample; in between it is neither.
+        assert_eq!(changed[..at], short[..at]);
+        assert_eq!(changed[at + n - 1..], long[at + n - 1..]);
+        assert_ne!(changed[at], short[at]);
+        assert_ne!(changed[at + n - 2], long[at + n - 2]);
+        // No frame moves by more than the tone does, and the most the raised cosine
+        // moves in a frame times how far apart the two readings can be.
+        let tone = most_step(&short[at - 2_000..at]);
+        let allowed = tone + (PI / (2.0 * n as f64)) as f32 * 1.0 + 1e-6;
+        let step = most_step(&changed[at - 1..at + n]);
+        assert!(step <= allowed, "{step} against {allowed}");
+    }
+
+    #[test]
+    fn a_change_of_time_asked_for_during_a_crossing_is_heard_a_crossing_later() {
+        let (at, n) = (8_000, crossing());
+        let frames = at + 4 * n;
+        let once = repeated(&[(0, 0.5), (at, 1.0)], frames);
+        // Asked for halfway through, a third time waits for the crossing under way to
+        // end, and is then heard as if it were asked for as it ended.
+        let waited = repeated(&[(0, 0.5), (at, 1.0), (at + n / 2, 0.75)], frames);
+        let as_it_ended = repeated(&[(0, 0.5), (at, 1.0), (at + n, 0.75)], frames);
+        let after_it_ended = repeated(&[(0, 0.5), (at, 1.0), (at + n + 1, 0.75)], frames);
+        assert_eq!(waited, as_it_ended);
+        assert_eq!(waited[..at + n], once[..at + n]);
+        assert_ne!(waited[at + n], once[at + n]);
+        assert_ne!(after_it_ended[at + n], as_it_ended[at + n]);
+        let third = repeated(&[(0, 0.75)], frames);
+        assert_eq!(waited[at + 2 * n - 1..], third[at + 2 * n - 1..]);
+
+        // Asked back to the time being left, it turns round from where it has got to.
+        let short = repeated(&[(0, 0.5)], frames);
+        let back = repeated(&[(0, 0.5), (at, 1.0), (at + n / 2, 0.5)], frames);
+        assert_eq!(back[at + n - 1..], short[at + n - 1..]);
+        assert_ne!(back[at + n - 2], short[at + n - 2]);
+        let tone = most_step(&short[at - 2_000..at]);
+        let allowed = tone + (PI / (2.0 * n as f64)) as f32 + 1e-6;
+        for heard in [&waited, &back] {
+            let step = most_step(&heard[at - 1..at + 3 * n]);
+            assert!(step <= allowed, "{step} against {allowed}");
+        }
+    }
 
     #[test]
     fn centered_mono_impulse_bounces_asymmetrically_left_right_left() {
@@ -728,9 +780,9 @@ mod tests {
             Bpm::clamped(40.0),
         );
         assert!(
-            (delay.target_time - sr * MAX_DELAY_SECONDS).abs() < 1.5,
+            (delay.time.target() - sr * MAX_DELAY_SECONDS).abs() < 1.5,
             "32 steps at 40 BPM should hit exact MAX_DELAY_SECONDS ceiling ({})",
-            delay.target_time
+            delay.time.target()
         );
         delay.set_parameters(
             DelayPatch {
@@ -742,7 +794,7 @@ mod tests {
             },
             Bpm::clamped(20.0),
         );
-        assert!(delay.target_time <= delay.line.capacity() as f64 + 1e-6);
+        assert!(delay.time.target() <= delay.line.capacity() as f64 + 1e-6);
         let out = delay.process([0.5, 0.5], false);
         assert!(out[0].is_finite() && out[1].is_finite());
     }

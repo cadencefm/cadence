@@ -91,7 +91,7 @@ impl Weight {
 
 /// How long one thing takes to give way to another, in milliseconds: long enough that
 /// the change does not click, and short enough to be heard as made at once.
-const CROSS_MS: f64 = 10.0;
+pub(crate) const CROSS_MS: f64 = 10.0;
 
 /// Which of a set of things is in the path, and how one gives way to another without a
 /// click: for a hundredth of a second both are heard, the one arrived at rising along

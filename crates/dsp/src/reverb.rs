@@ -10,7 +10,7 @@
 use crate::biquad::TptOnePoleLpf;
 use crate::bounds;
 use crate::delay::MonoDelayLine;
-use crate::fade::{hann_fade_in, BypassFader, BypassStep, TAIL_SILENCE_FLOOR};
+use crate::fade::{BypassFader, BypassStep, Crossing, Crossover, TAIL_SILENCE_FLOOR};
 use crate::finite::{sanitize_clamp, sanitize_frame};
 use crate::float::Float;
 use crate::gain::mix_stereo;
@@ -164,11 +164,9 @@ pub struct Reverb {
     diffuser: [MonoDelayLine; 4],
     diffuser_lengths: [usize; 4],
     damping_lpf: [TptOnePoleLpf; LINES],
-    lengths_a: [usize; LINES],
-    lengths_b: [usize; LINES],
-    target_lengths: [usize; LINES],
-    size_xfade: f64,
-    size_xfade_step: f64,
+    /// How long each line is, in frames: a change of size crosses from one set of
+    /// readings to the other.
+    lengths: Crossover<[usize; LINES]>,
     feedback: [Smoother; LINES],
     damping_hz: LogSmoother,
     damping_coeff: f64,
@@ -185,9 +183,13 @@ pub struct Reverb {
     has_processed: bool,
 }
 
-impl Reverb {
-    const SIZE_XFADE_SEC: f64 = 0.015;
+/// The longest of a set of line lengths.
+#[inline]
+fn longest(lengths: [usize; LINES]) -> usize {
+    lengths.into_iter().max().unwrap_or(0)
+}
 
+impl Reverb {
     pub fn new(sample_rate: f64) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
         let line_cap = (sr * 0.115).ceil() as usize;
@@ -213,7 +215,6 @@ impl Reverb {
             sr,
             line_cap,
         );
-        let xfade_frames = (sr * Self::SIZE_XFADE_SEC).max(16.0);
         let mut effect = Self {
             sample_rate: sr,
             lines: std::array::from_fn(|_| MonoDelayLine::new(line_cap)),
@@ -221,11 +222,7 @@ impl Reverb {
             diffuser: std::array::from_fn(|_| MonoDelayLine::new(diff_cap)),
             diffuser_lengths,
             damping_lpf: std::array::from_fn(|_| TptOnePoleLpf::new(sr, init_damp)),
-            lengths_a: initial_lengths,
-            lengths_b: initial_lengths,
-            target_lengths: initial_lengths,
-            size_xfade: 1.0,
-            size_xfade_step: 1.0 / xfade_frames,
+            lengths: Crossover::new(initial_lengths, sr),
             feedback: std::array::from_fn(|_| Smoother::new(0.0, 5.0, sr)),
             damping_hz: LogSmoother::new_clamped(
                 init_damp,
@@ -268,7 +265,7 @@ impl Reverb {
     /// Active integer-prime FDN delay lengths in frames at the active sample rate.
     #[inline]
     pub fn fdn_lengths(&self) -> [usize; LINES] {
-        self.target_lengths
+        self.lengths.target()
     }
 
     pub fn reset(&mut self) {
@@ -283,9 +280,7 @@ impl Reverb {
         for lpf in &mut self.damping_lpf {
             lpf.reset();
         }
-        self.lengths_a = self.target_lengths;
-        self.lengths_b = self.target_lengths;
-        self.size_xfade = 1.0;
+        self.lengths.settle();
         for fb in &mut self.feedback {
             fb.snap(fb.target());
         }
@@ -371,7 +366,11 @@ impl Reverb {
         let scale = 0.65 + 1.35 * size;
         let line_cap = self.lines[0].capacity();
         let new_lengths = coprime_scaled_lengths(BASE_FDN_48K, scale, self.sample_rate, line_cap);
-        self.target_lengths = new_lengths;
+        self.lengths.set(new_lengths);
+        // Lines that hold nothing sound the same at any length.
+        if !self.has_processed || self.tail_quiet {
+            self.lengths.settle();
+        }
 
         let mut target_fb = [0.0_f64; LINES];
         for (i, &len) in new_lengths.iter().enumerate() {
@@ -383,9 +382,6 @@ impl Reverb {
             (predelay_ms * 0.001 * self.sample_rate).clamp(0.0, self.predelay[0].capacity() as f64);
 
         if !self.has_processed {
-            self.lengths_a = new_lengths;
-            self.lengths_b = new_lengths;
-            self.size_xfade = 1.0;
             for (fb, val) in self.feedback.iter_mut().zip(target_fb) {
                 fb.snap(val);
             }
@@ -398,14 +394,6 @@ impl Reverb {
             self.mix.snap(mix);
             self.width.snap(width);
         } else {
-            if self.tail_quiet {
-                self.lengths_a = new_lengths;
-                self.lengths_b = new_lengths;
-                self.size_xfade = 1.0;
-            } else if self.size_xfade >= 1.0 && new_lengths != self.lengths_a {
-                self.lengths_b = new_lengths;
-                self.size_xfade = 0.0;
-            }
             for (fb, val) in self.feedback.iter_mut().zip(target_fb) {
                 fb.set_target(val);
             }
@@ -448,9 +436,7 @@ impl Reverb {
         for fb in &mut self.feedback {
             fb.advance_silent(frames);
         }
-        self.lengths_a = self.target_lengths;
-        self.lengths_b = self.target_lengths;
-        self.size_xfade = 1.0;
+        self.lengths.advance_silent(frames);
     }
 
     pub fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2] {
@@ -506,36 +492,24 @@ impl Reverb {
             diffuse[ch] = self.diffuser[ch * 2 + 1].allpass_integer(v0, d1, ALLPASS_GAIN);
         }
 
-        let size_w = if self.size_xfade < 1.0 {
-            self.size_xfade = (self.size_xfade + self.size_xfade_step).min(1.0);
-            Some(hann_fade_in(self.size_xfade as f32))
-        } else {
-            None
-        };
-
+        let reading = self.lengths.step();
         let mut values = [0.0_f32; LINES];
         let mut wet = [0.0_f32; 2];
         let mut max_tail_abs = diffuse[0].abs().max(diffuse[1].abs());
         for (i, value) in values.iter_mut().enumerate() {
-            let delayed = if let Some(w) = size_w {
-                let a = self.lines[i].read_integer(self.lengths_a[i]);
-                let b = self.lines[i].read_integer(self.lengths_b[i]);
-                a + (b - a) * w
-            } else {
-                self.lines[i].read_integer(self.lengths_a[i])
+            let line = &self.lines[i];
+            let delayed = match reading {
+                Crossing::One(at) => line.read_integer(at[i]),
+                Crossing::Two { from, to, share } => {
+                    let left = line.read_integer(from[i]);
+                    left + (line.read_integer(to[i]) - left) * share as f32
+                }
             };
             max_tail_abs = max_tail_abs.max(delayed.abs());
             let damped = self.damping_lpf[i].process_mono(f64::from(delayed)) as f32;
             *value = damped;
             wet[0] += delayed * LEFT[i] * NORM;
             wet[1] += delayed * RIGHT[i] * NORM;
-        }
-        if size_w.is_some() && self.size_xfade >= 1.0 {
-            self.lengths_a = self.lengths_b;
-            if self.target_lengths != self.lengths_a {
-                self.lengths_b = self.target_lengths;
-                self.size_xfade = 0.0;
-            }
         }
 
         // Fast Walsh-Hadamard 8×8 orthogonal mixing matrix.
@@ -566,14 +540,11 @@ impl Reverb {
                 let max_predelay = predelay_frames.max(self.predelay_frames.target());
                 let max_diff = (self.diffuser_lengths[0] + self.diffuser_lengths[1])
                     .max(self.diffuser_lengths[2] + self.diffuser_lengths[3]);
-                let max_fdn = self
-                    .lengths_a
-                    .iter()
-                    .chain(self.lengths_b.iter())
-                    .chain(self.target_lengths.iter())
-                    .copied()
-                    .max()
-                    .unwrap_or(0);
+                let read = match reading {
+                    Crossing::One(at) => longest(at),
+                    Crossing::Two { from, to, .. } => longest(from).max(longest(to)),
+                };
+                let max_fdn = read.max(longest(self.lengths.target()));
                 let drain_frames = (max_predelay.ceil() as usize)
                     .saturating_add(max_diff)
                     .saturating_add(max_fdn)
@@ -591,9 +562,7 @@ impl Reverb {
                     for lpf in &mut self.damping_lpf {
                         lpf.reset();
                     }
-                    self.lengths_a = self.target_lengths;
-                    self.lengths_b = self.target_lengths;
-                    self.size_xfade = 1.0;
+                    self.lengths.settle();
                     self.tail_silent_frames = 0;
                     self.tail_quiet = true;
                 }
@@ -603,9 +572,7 @@ impl Reverb {
         }
         if bypass_settled {
             if self.tail_quiet {
-                self.lengths_a = self.target_lengths;
-                self.lengths_b = self.target_lengths;
-                self.size_xfade = 1.0;
+                self.lengths.settle();
                 self.bypass.mark_idle();
             }
             return dry;
@@ -647,7 +614,113 @@ impl crate::effect::StereoEffect for Reverb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::consts::TAU;
+    use crate::fade::CROSS_MS;
+    use std::f64::consts::{PI, TAU};
+
+    const RATE: f64 = 48_000.0;
+
+    /// How many frames a change of size takes.
+    fn crossing() -> usize {
+        (CROSS_MS * 0.001 * RATE).round() as usize
+    }
+
+    fn room(size: f32) -> ReverbPatch {
+        ReverbPatch {
+            size,
+            decay_seconds: 0.45,
+            damping_hz: 9_000.0,
+            predelay_ms: 0.0,
+            mix: 1.0,
+            width: 1.0,
+        }
+    }
+
+    /// What a reverb hearing a low tone gives for `frames`, set to each size in `changes`
+    /// before the frame given with it.
+    fn heard(changes: &[(usize, f32)], frames: usize) -> Vec<[f32; 2]> {
+        let mut reverb = Reverb::new(RATE);
+        let mut changes = changes.iter().peekable();
+        (0..frames)
+            .map(|n| {
+                while let Some(&(_, size)) = changes.next_if(|(at, _)| *at == n) {
+                    reverb.set_parameters(room(size));
+                }
+                let x = (TAU * 55.0 * n as f64 / RATE).sin() as f32 * 0.5;
+                reverb.process([x, x * 0.5], false)
+            })
+            .collect()
+    }
+
+    /// The most what is heard moves from one frame to the next.
+    fn most_step(heard: &[[f32; 2]]) -> f32 {
+        heard
+            .windows(2)
+            .map(|w| (w[1][0] - w[0][0]).abs().max((w[1][1] - w[0][1]).abs()))
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_change_of_size_carries_no_step_larger_than_its_crossing_allows() {
+        let (at, n) = (48_000, crossing());
+        let frames = at + 4_800;
+        let steady = heard(&[(0, 0.35)], frames);
+        let changed = heard(&[(0, 0.35), (at, 0.72)], frames);
+        // No frame moves by more than the tone through the room does, and the most the
+        // raised cosine moves in a frame times how far apart two readings of it can be.
+        let tone = most_step(&steady[at - 4_800..at]);
+        let peak = changed[at - 4_800..]
+            .iter()
+            .map(|f| f[0].abs().max(f[1].abs()))
+            .fold(0.0, f32::max);
+        let allowed = tone + (PI / (2.0 * n as f64)) as f32 * 2.0 * peak;
+        let step = most_step(&changed[at - 1..]);
+        assert!(step <= allowed, "{step} against {allowed}");
+    }
+
+    #[test]
+    fn a_change_of_size_asked_for_during_a_crossing_is_heard_a_crossing_later() {
+        let (at, n) = (48_000, crossing());
+        let lengths = |size| {
+            let mut reverb = Reverb::new(RATE);
+            reverb.set_parameters(room(size));
+            reverb.fdn_lengths()
+        };
+        let (first, second, third) = (lengths(0.35), lengths(0.72), lengths(0.5));
+        assert!(first != second && second != third && third != first);
+        // The lengths a frame is read at: one set, or one set giving way to another.
+        let ends = |reading| match reading {
+            Crossing::One(at) => (at, at),
+            Crossing::Two { from, to, .. } => (from, to),
+        };
+        let mut reverb = Reverb::new(RATE);
+        reverb.set_parameters(room(0.35));
+        for frame in 0..at + 3 * n {
+            if frame == at {
+                reverb.set_parameters(room(0.72));
+            }
+            // Asked for halfway through the crossing to the second size.
+            if frame == at + n / 2 {
+                reverb.set_parameters(room(0.5));
+            }
+            let mut ahead = reverb.lengths;
+            let read = ends(ahead.step());
+            let expected = if frame < at {
+                (first, first)
+            } else if frame < at + n - 1 {
+                (first, second)
+            } else if frame == at + n - 1 {
+                (second, second)
+            } else if frame < at + 2 * n - 1 {
+                (second, third)
+            } else {
+                (third, third)
+            };
+            assert_eq!(read, expected, "frame {frame}");
+            let x = (TAU * 55.0 * frame as f64 / RATE).sin() as f32 * 0.5;
+            reverb.process([x, x], false);
+        }
+        assert_eq!(reverb.fdn_lengths(), third);
+    }
 
     #[test]
     fn rt60_envelope_hits_exact_minus_60_db_at_decay_seconds() {
