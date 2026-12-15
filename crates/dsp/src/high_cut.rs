@@ -5,13 +5,14 @@
 //! high cut open passes what it is given, sample for sample.
 
 use crate::biquad::TptOnePoleLpf;
+use crate::fade::Weight;
 use crate::finite::sanitize_clamp;
 use crate::gain::mix_stereo;
 use crate::rate::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, sanitize_sample_rate,
     NYQUIST_SAFE_RATIO,
 };
-use crate::smooth::{one_pole_coeff_ms, LogSmoother, Smoother};
+use crate::smooth::{one_pole_coeff_ms, LogSmoother};
 use std::ops::RangeInclusive;
 
 /// How long a change of setting takes to be heard, in milliseconds.
@@ -34,7 +35,7 @@ pub struct HighCut {
     glide: f64,
     lpf: TptOnePoleLpf,
     /// How far the low-pass is out of the path: all the way at the top of the range.
-    open: Smoother,
+    open: Weight,
     tick: u32,
     stride: u32,
     /// The cutoff the low-pass is tuned to, as bits.
@@ -53,7 +54,7 @@ impl HighCut {
             hz: LogSmoother::new_clamped(top, low, sample_rate * NYQUIST_SAFE_RATIO),
             glide: one_pole_coeff_ms(GLIDE_MS, sample_rate),
             lpf: TptOnePoleLpf::new(sample_rate, top),
-            open: Smoother::new(1.0, GLIDE_MS, sample_rate),
+            open: Weight::new(1.0, GLIDE_MS, sample_rate),
             tick: 0,
             stride: control_stride_mask(sample_rate, RETUNE_HZ),
             tuned: 0,
@@ -88,7 +89,7 @@ impl HighCut {
     /// Ends a glide where it was going, and keeps the sound it holds.
     pub fn settle(&mut self) {
         self.hz.snap_to_target();
-        self.open.snap(self.open.target());
+        self.open.settle();
         self.retune();
     }
 
@@ -131,7 +132,7 @@ impl HighCut {
         }
         self.tick = self.tick.wrapping_add(1) & self.stride;
         let cut = self.lpf.process_stereo(input);
-        mix_stereo(cut, input, self.open.next())
+        mix_stereo(cut, input, self.open.step())
     }
 
     /// Moves its glides on by `frames` of silence, as that many calls to

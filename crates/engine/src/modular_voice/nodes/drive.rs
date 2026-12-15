@@ -92,12 +92,9 @@ impl VoiceModule for DriveNode {
             self.stage = DriveStage::new(ctx.sample_rate, set.mode, set.tone_hz, set.block_dc);
             return;
         }
-        // One that takes over a sounding voice keeps the sound, and only a note that
-        // carries on from the last glides to what is now set.
+        // One that takes over a sounding voice keeps the sound, and its stage reaches
+        // what is now set without a step in what is heard.
         self.set_stage();
-        if !ctx.carrying_on {
-            self.stage.settle();
-        }
     }
 
     #[inline]
@@ -296,11 +293,12 @@ mod tests {
     }
 
     #[test]
-    fn a_note_that_carries_on_from_the_last_crosses_over_to_another_circuit() {
+    fn a_note_that_takes_over_a_sounding_voice_crosses_over_to_another_circuit() {
         let sr = 48_000.0;
         let bank = SampleBank::default();
-        // A slow tone, driven hard, on a zone whose notes carry on from one another.
-        let zone = |mode| {
+        // A slow tone, driven hard, on a zone played one note at a time, whose notes
+        // carry on from one another or do not, and whose oscillator keeps its phase.
+        let zone = |mode, legato| {
             let mut zone = build_zone(
                 vec![
                     module(
@@ -333,10 +331,14 @@ mod tests {
                 ],
             );
             let voice = zone.playing().voice();
-            zone.set_voice(voice.with_voice_mode(VoiceMode::Mono).with_legato(true));
+            zone.set_voice(
+                voice
+                    .with_voice_mode(VoiceMode::Mono)
+                    .with_legato(legato)
+                    .with_phase_reset(false),
+            );
             zone
         };
-        let (tape, fold) = (zone(DriveMode::Tape), zone(DriveMode::Fold));
         // The note is taken over where the tone is at its height, and the two circuits
         // are furthest apart.
         let until = 5_400;
@@ -348,23 +350,40 @@ mod tests {
             }
             (voice, last)
         };
-        let apart = (run(&tape, until).1 - run(&fold, until).1).abs();
-        assert!(apart > 0.1, "{apart}");
-
-        let (mut voice, mut last) = run(&tape, until);
-        voice
-            .stage(&spec(&fold, sr, 120.0))
-            .take_over(start(60, None), true);
-        let mut largest = 0.0_f32;
-        for _ in 0..2_400 {
-            let next = voice.next_frame(of(&bank))[0];
-            largest = largest.max((next - last).abs());
-            last = next;
+        // The largest step from one frame to the next after a voice on one zone is
+        // taken over by a note on another, and where it is heard to end.
+        let taken = |from: &_, to: &_, legato| {
+            let (mut voice, mut last) = run(from, until);
+            voice
+                .stage(&spec(to, sr, 120.0))
+                .take_over(start(60, None), legato);
+            let mut largest = 0.0_f32;
+            for _ in 0..2_400 {
+                let next = voice.next_frame(of(&bank))[0];
+                largest = largest.max((next - last).abs());
+                last = next;
+            }
+            (largest, last)
+        };
+        for legato in [true, false] {
+            let (tape, fold) = (zone(DriveMode::Tape, legato), zone(DriveMode::Fold, legato));
+            let apart = (run(&tape, until).1 - run(&fold, until).1).abs();
+            assert!(apart > 0.1, "{apart}");
+            // A note on the same circuit steps no more than the tone itself does.
+            let (same, _) = taken(&tape, &tape, legato);
+            assert!(same < apart * 0.02, "legato {legato}: {same} of {apart}");
+            let (largest, last) = taken(&tape, &fold, legato);
+            assert!(
+                largest < apart * 0.2,
+                "legato {legato}: {largest} of {apart}"
+            );
+            // And it has arrived: it sounds as a voice on that circuit all along does.
+            let all_along = run(&fold, until + 2_400).1;
+            assert!(
+                (last - all_along).abs() < 1e-4,
+                "legato {legato}: {last} {all_along}"
+            );
         }
-        assert!(largest < apart * 0.2, "{largest} of {apart}");
-        // And it has arrived: it sounds as a voice that was on that circuit all along.
-        let all_along = run(&fold, until + 2_400).1;
-        assert!((last - all_along).abs() < 1e-4, "{last} {all_along}");
     }
 
     #[test]
