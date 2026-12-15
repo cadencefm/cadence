@@ -76,7 +76,7 @@ impl VcoNode {
                 fixed_hz: f64::from(vco.fixed_hz),
                 note_pitch: ctx.target_note_pitch,
                 rack_tune: ctx.target_rack_tune,
-                tune_semitones: vco.tune_semitones,
+                tune_semitones: f64::from(vco.tune_semitones),
                 fine_cents: vco.fine_cents,
                 pitch_cv: 0.0,
             },
@@ -212,7 +212,7 @@ impl VoiceModule for VcoNode {
             fixed_hz: self.fixed_hz.current(),
             note_pitch: ctx.note_pitch,
             rack_tune: ctx.rack_tune,
-            tune_semitones: vco.tune_semitones,
+            tune_semitones: f64::from(vco.tune_semitones),
             fine_cents: vco.fine_cents,
             pitch_cv: inputs.pitch_cv,
         });

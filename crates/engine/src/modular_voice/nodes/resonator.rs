@@ -161,7 +161,7 @@ impl VoiceModule for ResonatorNode {
                         fixed_hz: self.fixed_hz.current(),
                         note_pitch: ctx.note_pitch,
                         rack_tune: ctx.rack_tune,
-                        tune_semitones: res.tune_semitones,
+                        tune_semitones: f64::from(res.tune_semitones),
                         fine_cents: res.fine_cents,
                         pitch_cv: inputs.pitch_cv,
                     },

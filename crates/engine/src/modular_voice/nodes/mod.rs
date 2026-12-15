@@ -51,7 +51,7 @@ pub(super) struct TrackedPitch {
     pub fixed_hz: f64,
     pub note_pitch: f64,
     pub rack_tune: f64,
-    pub tune_semitones: f32,
+    pub tune_semitones: f64,
     pub fine_cents: f32,
     pub pitch_cv: f64,
 }
@@ -64,8 +64,7 @@ pub(super) struct TrackedPitch {
 /// the fixed frequency and the note are what the zone and the voice hold.
 #[inline]
 pub(super) fn tracked_pitch_arg(p: TrackedPitch) -> (f64, f64) {
-    let offset =
-        p.rack_tune + f64::from(p.tune_semitones) + f64::from(p.fine_cents) * 0.01 + p.pitch_cv;
+    let offset = p.rack_tune + p.tune_semitones + f64::from(p.fine_cents) * 0.01 + p.pitch_cv;
     let offset = sanitize_clamp(offset, -MOST_SEMITONES, MOST_SEMITONES, 0.0);
     match p.mode {
         PitchTracking::Fixed => (offset, p.fixed_hz),

@@ -1,14 +1,16 @@
 //! Modular stereo sample-player voice node backed by [`SamplerParams`] and [`SamplerCursor`].
 
-use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule, TRIG_THRESHOLD};
+use super::{
+    tracked_pitch_arg, NodeInputs, ProcessCtx, TrackedPitch, TriggerCtx, TriggerState, VoiceModule,
+    TRIG_THRESHOLD,
+};
 use crate::modular_voice::closing::Closing;
 use cadence_dsp::env::HoldDecayEnv;
 use cadence_dsp::fade::FAST_RELEASE_MS;
-use cadence_dsp::finite::sanitize_clamp;
-use cadence_dsp::pitch::{semitones_to_ratio, MOST_SEMITONES};
+use cadence_dsp::pitch::semitones_to_ratio;
 use cadence_dsp::sampler_voice::SamplerCursor;
 use cadence_dsp::smooth::smooth_step;
-use cadence_sound::instrument::{FrameControls, SamplerParams};
+use cadence_sound::instrument::{FrameControls, PitchTracking, SamplerParams};
 use cadence_sound::sample::{ModuleSampleKey, SampleData};
 
 /// Where a sampler's sample comes from.
@@ -208,12 +210,17 @@ impl VoiceModule for SamplerNode {
         };
 
         let sr = ctx.sample_rate;
-        let semis = (ctx.note_pitch - f64::from(smp.root_midi))
-            + ctx.rack_tune
-            + self.coarse_smooth
-            + f64::from(smp.fine_cents) * 0.01
-            + inputs.pitch_cv;
-        let semis = sanitize_clamp(semis, -MOST_SEMITONES, MOST_SEMITONES, 0.0);
+        // The note, moved as a tracked oscillator's is, above the sample's root.
+        let (pitch, _) = tracked_pitch_arg(TrackedPitch {
+            mode: PitchTracking::Chromatic,
+            fixed_hz: 0.0,
+            note_pitch: ctx.note_pitch,
+            rack_tune: ctx.rack_tune,
+            tune_semitones: self.coarse_smooth,
+            fine_cents: smp.fine_cents,
+            pitch_cv: inputs.pitch_cv,
+        });
+        let semis = pitch - f64::from(smp.root_midi);
         let ratio_key = (semis.to_bits(), sample.sample_rate());
         if ratio_key != self.cached_ratio_key {
             self.cached_ratio_key = ratio_key;
@@ -258,9 +265,12 @@ mod tests {
     use crate::modular_voice::ZoneTriggerSpec;
     use cadence_dsp::env::{EnvMode, TriggerMode};
     use cadence_dsp::filter::FilterMode;
+    use cadence_dsp::osc::Waveform;
+    use cadence_dsp::sampler_voice::SampleLoopMode;
     use cadence_playback::samples::SampleBank;
     use cadence_sound::instrument::{
-        EnvModule, FilterModule, InPort, LfoModule, LfoShape, ModuleKind, OutModule, SamplerParams,
+        EnvModule, FilterModule, InPort, LfoModule, LfoShape, ModuleKind, OutModule, PitchTracking,
+        SamplerParams, VcaModule, VcoModule,
     };
     use std::sync::Arc;
 
@@ -345,6 +355,85 @@ mod tests {
             !voice.is_active(),
             "one-shot sampler zone must terminate after sample_end"
         );
+    }
+
+    #[test]
+    fn a_pitch_cable_that_is_not_a_number_moves_a_sample_by_nothing() {
+        let sr = 48_000.0;
+        let rack = 7u64;
+        let key = sample_key(rack, 1, 4);
+        let bank = SampleBank::from([(key, synthetic_sample(48_000, 48_000, 480.0))]);
+        // Two loops that run away alike, a sine into a VCA of gain two that feeds itself
+        // twice over, into the sampler's pitch: the one raising it and the other lowering
+        // it as far, so the two take nothing from the pitch until each is a level with no
+        // end, when what they bring together is not a number.
+        let feeding = |id: u16, name: &'static str| {
+            module(
+                id,
+                name,
+                ModuleKind::Vca(VcaModule {
+                    gain: 2.0,
+                    bias: 0.0,
+                }),
+            )
+        };
+        let zone = build_zone(
+            vec![
+                module(
+                    1,
+                    "Sine",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        pitch_tracking: PitchTracking::Fixed,
+                        fixed_hz: 220.0,
+                        level: 1.0,
+                        ..VcoModule::default()
+                    }),
+                ),
+                feeding(2, "Up"),
+                feeding(3, "Down"),
+                module(
+                    4,
+                    "Smp",
+                    sampler(
+                        Some("./tone.wav"),
+                        SamplerParams {
+                            root_midi: 60,
+                            loop_mode: SampleLoopMode::Forward,
+                            ..SamplerParams::default()
+                        },
+                    ),
+                ),
+                module(5, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![
+                cable(1, 1, 2, InPort::In, 1.0),
+                cable(2, 2, 2, InPort::In, 2.0),
+                cable(3, 1, 3, InPort::In, 1.0),
+                cable(4, 3, 3, InPort::In, 2.0),
+                cable(5, 2, 4, InPort::PitchCv, 1.0),
+                cable(6, 3, 4, InPort::PitchCv, -1.0),
+                cable(7, 4, 5, InPort::In, 1.0),
+            ],
+        );
+        let zone_spec = ZoneTriggerSpec {
+            samples: in_rack(rack),
+            ..spec(&zone, 120.0)
+        };
+        // An octave over the sample's root, so the tone of 480 Hz is heard at 960.
+        let mut voice = sounding(sr, &zone_spec, start(72, None));
+        let heard: Vec<f64> = (0..6_000)
+            .map(|_| f64::from(voice.next_frame(of(&bank))[0]))
+            .collect();
+        // Before the loops run away and long after.
+        for frames in [&heard[..480], &heard[1_200..]] {
+            let (at_note, at_root) = (dft_power(frames, 960.0, sr), dft_power(frames, 480.0, sr));
+            assert!(
+                at_note > 1e-2 && at_note > at_root * 100.0,
+                "{at_note} at 960 Hz, {at_root} at 480 Hz"
+            );
+        }
+        assert!(voice.is_active());
     }
 
     #[test]
