@@ -8,7 +8,7 @@
 
 use crate::biquad::DcBlocker;
 use crate::bounds;
-use crate::fade::{BypassFader, BypassStep, Crossing, Crossover, Weight};
+use crate::fade::{crossed, BypassFader, BypassStep, Crossing, Crossover, Weight};
 use crate::finite::{
     flush_denormal, sanitize_at_least, sanitize_clamp, sanitize_frame, sanitize_sample,
     sanitize_unit,
@@ -717,11 +717,10 @@ impl DriveStage {
                 // Both circuits run in the one oversampler, and are blended at its rate.
                 let from = self.shapes[0].at(amounts, from);
                 let to = self.shapes[1].at(amounts, to);
-                let rest = 1.0 - share;
                 self.os.process_stereo_with(input, |x| {
                     [
-                        from.shape(x[0]) * rest + to.shape(x[0]) * share,
-                        from.shape(x[1]) * rest + to.shape(x[1]) * share,
+                        crossed(from.shape(x[0]), to.shape(x[0]), share),
+                        crossed(from.shape(x[1]), to.shape(x[1]), share),
                     ]
                 })
             }

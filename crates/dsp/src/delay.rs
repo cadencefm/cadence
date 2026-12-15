@@ -7,7 +7,7 @@
 //! none unless it is set, and click-free bypass crossfade.
 
 use crate::bounds;
-use crate::fade::{BypassFader, BypassStep, Crossing, Crossover, TAIL_SILENCE_FLOOR};
+use crate::fade::{crossed, BypassFader, BypassStep, Crossing, Crossover, TAIL_SILENCE_FLOOR};
 use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame};
 use crate::float::Float;
 use crate::gain::mix_stereo;
@@ -438,7 +438,12 @@ impl Delay {
             Crossing::One(at) => (self.line.read_cubic(at), at),
             Crossing::Two { from, to, share } => {
                 let (left, reached) = (self.line.read_cubic(from), self.line.read_cubic(to));
-                (mix_stereo(left, reached, share as f32), from.max(to))
+                let share = share as f32;
+                let heard = [
+                    crossed(left[0], reached[0], share),
+                    crossed(left[1], reached[1], share),
+                ];
+                (heard, from.max(to))
             }
         };
 

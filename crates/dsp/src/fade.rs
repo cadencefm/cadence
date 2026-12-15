@@ -116,6 +116,13 @@ pub(crate) enum Crossing<M> {
     Two { from: M, to: M, share: f64 },
 }
 
+/// What is heard of two readings while a [`Crossover`] crosses: `share` of what is
+/// read at where it goes, and the rest of what is read at where it leaves.
+#[inline]
+pub(crate) fn crossed<F: Float>(from: F, to: F, share: F) -> F {
+    from * (F::ONE - share) + to * share
+}
+
 impl<M: Copy + PartialEq> Crossover<M> {
     /// Resting at `at`, at `sample_rate`.
     pub fn new(at: M, sample_rate: f64) -> Self {
@@ -363,6 +370,20 @@ impl BypassFader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crossing_hears_its_share_of_where_it_goes_and_the_rest_of_where_it_leaves() {
+        assert_eq!(crossed(2.0_f64, 6.0, 0.25), 3.0);
+        assert_eq!(crossed(2.0_f32, 6.0, 0.25), 3.0);
+        assert_eq!(crossed(-1.0_f64, 1.0, 0.5), 0.0);
+        assert_eq!(crossed(-1.0_f32, 1.0, 0.5), 0.0);
+        // Where it has not begun, all of what it leaves; where it has ended, all of where
+        // it goes, exactly.
+        assert_eq!(crossed(0.3_f64, -0.7, 0.0), 0.3);
+        assert_eq!(crossed(0.3_f64, -0.7, 1.0), -0.7);
+        assert_eq!(crossed(0.3_f32, -0.7, 0.0), 0.3);
+        assert_eq!(crossed(0.3_f32, -0.7, 1.0), -0.7);
+    }
 
     #[test]
     fn a_tail_is_silent_below_minus_140_db_at_either_width() {

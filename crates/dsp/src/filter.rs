@@ -7,7 +7,7 @@
 use crate::biquad::{prewarped_freq_ratio, TptOnePoleLpf};
 use crate::bounds;
 use crate::env::{CompiledFilterPattern, RhythmicEnv};
-use crate::fade::{BypassFader, BypassStep, Crossing, Crossover, TAIL_SILENCE_FLOOR};
+use crate::fade::{crossed, BypassFader, BypassStep, Crossing, Crossover, TAIL_SILENCE_FLOOR};
 use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame, sanitize_sample};
 use crate::gain::mix_stereo;
 use crate::level::lin_to_db;
@@ -845,10 +845,9 @@ impl FilterStage {
                     }
                     _ => (self.through(from, driven), self.through(to, driven)),
                 };
-                let rest = 1.0 - share;
                 [
-                    left[0] * rest + reached[0] * share,
-                    left[1] * rest + reached[1] * share,
+                    crossed(left[0], reached[0], share),
+                    crossed(left[1], reached[1], share),
                 ]
             }
         };

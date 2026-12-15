@@ -10,7 +10,7 @@
 use crate::biquad::TptOnePoleLpf;
 use crate::bounds;
 use crate::delay::MonoDelayLine;
-use crate::fade::{BypassFader, BypassStep, Crossing, Crossover, TAIL_SILENCE_FLOOR};
+use crate::fade::{crossed, BypassFader, BypassStep, Crossing, Crossover, TAIL_SILENCE_FLOOR};
 use crate::finite::{sanitize_clamp, sanitize_frame};
 use crate::float::Float;
 use crate::gain::mix_stereo;
@@ -493,18 +493,24 @@ impl Reverb {
         }
 
         let reading = self.lengths.step();
+        let mut read = [0.0_f32; LINES];
+        match reading {
+            Crossing::One(at) => {
+                for ((read, line), at) in read.iter_mut().zip(&self.lines).zip(at) {
+                    *read = line.read_integer(at);
+                }
+            }
+            Crossing::Two { from, to, share } => {
+                let share = share as f32;
+                for (i, (read, line)) in read.iter_mut().zip(&self.lines).enumerate() {
+                    *read = crossed(line.read_integer(from[i]), line.read_integer(to[i]), share);
+                }
+            }
+        }
         let mut values = [0.0_f32; LINES];
         let mut wet = [0.0_f32; 2];
         let mut max_tail_abs = diffuse[0].abs().max(diffuse[1].abs());
-        for (i, value) in values.iter_mut().enumerate() {
-            let line = &self.lines[i];
-            let delayed = match reading {
-                Crossing::One(at) => line.read_integer(at[i]),
-                Crossing::Two { from, to, share } => {
-                    let left = line.read_integer(from[i]);
-                    left + (line.read_integer(to[i]) - left) * share as f32
-                }
-            };
+        for (i, (value, delayed)) in values.iter_mut().zip(read).enumerate() {
             max_tail_abs = max_tail_abs.max(delayed.abs());
             let damped = self.damping_lpf[i].process_mono(f64::from(delayed)) as f32;
             *value = damped;
