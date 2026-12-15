@@ -7,12 +7,16 @@
 
 use crate::biquad::{DcBlocker, TptOnePoleLpf};
 use crate::bounds;
-use crate::math::{
-    clamp_freq_hz, control_stride_last_tick, control_stride_mask, db_to_lin, db_to_lin_f64,
-    flush_denormal_f64, mix_stereo_f64, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame,
-    sanitize_sample, sanitize_sample_f64, sanitize_sample_rate, BypassFader, BypassStep,
-    LogSmoother, Smoother, LIN_FLOOR_F64, NYQUIST_SAFE_RATIO,
+use crate::fade::{BypassFader, BypassStep};
+use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame, sanitize_sample};
+use crate::gain::mix_stereo;
+use crate::level::db_to_lin;
+use crate::level::LIN_FLOOR;
+use crate::rate::{
+    clamp_freq_hz, control_stride_last_tick, control_stride_mask, sanitize_sample_rate,
+    NYQUIST_SAFE_RATIO,
 };
+use crate::smooth::{one_pole_coeff_ms, LogSmoother, Smoother};
 
 modes! {
     /// The waveshaper circuit a drive stage models.
@@ -77,7 +81,7 @@ impl SoftClipCoeffs {
 
     #[inline]
     pub fn new(drive: f64) -> Self {
-        let d = sanitize_sample_f64(drive).clamp(0.0, 1.0);
+        let d = sanitize_sample(drive).clamp(0.0, 1.0);
         if d <= 0.0 {
             return Self::BYPASS;
         }
@@ -101,7 +105,7 @@ impl SoftClipCoeffs {
 
     #[inline]
     pub fn shape(self, x: f64) -> f64 {
-        let x = sanitize_sample_f64(x);
+        let x = sanitize_sample(x);
         if self.bypass {
             return x;
         }
@@ -167,11 +171,11 @@ impl DriveShaperCoeffs {
 
     #[inline]
     pub fn new(drive: f64, asymmetry: f64, mode: DriveMode) -> Self {
-        let d = sanitize_sample_f64(drive).clamp(0.0, 1.0);
+        let d = sanitize_sample(drive).clamp(0.0, 1.0);
         if d <= 0.0 {
             return Self::BYPASS;
         }
-        let a = sanitize_sample_f64(asymmetry).clamp(-1.0, 1.0);
+        let a = sanitize_sample(asymmetry).clamp(-1.0, 1.0);
         let d2 = d * d;
         let has_asym = a != 0.0;
         let env_a = if has_asym {
@@ -270,7 +274,7 @@ impl DriveShaperCoeffs {
 
     #[inline]
     pub fn shape(self, x: f64) -> f64 {
-        let x = sanitize_sample_f64(x);
+        let x = sanitize_sample(x);
         if self.bypass {
             return x;
         }
@@ -371,7 +375,7 @@ pub fn asymmetric_drive_shape(x: f32, drive: f32) -> f32 {
 /// behind a Master bus or Limiter!
 #[inline]
 pub fn soft_knee_guard_f64(x: f64, knee: f64, headroom: f64) -> f64 {
-    let x = sanitize_sample_f64(x);
+    let x = sanitize_sample(x);
     let knee = if knee.is_finite() { knee.max(0.0) } else { 0.0 };
     let a = x.abs();
     if a <= knee {
@@ -416,13 +420,13 @@ pub fn drive_transfer_sample(x: f32, patch: &DrivePatch) -> f32 {
     let (out_lo, out_hi) = bounds::OUTPUT_DB.into_inner();
     let (mix_lo, mix_hi) = bounds::MIX.into_inner();
     let shaped = drive_shape_mode_asym(x, patch.drive, patch.asymmetry, patch.mode);
-    let out_gain = db_to_lin(crate::math::sanitize_clamp_f32(
+    let out_gain = db_to_lin(crate::finite::sanitize_clamp(
         patch.output_db,
         out_lo,
         out_hi,
         def.output_db,
     ));
-    let mix = crate::math::sanitize_clamp_f32(patch.mix, mix_lo, mix_hi, def.mix);
+    let mix = crate::finite::sanitize_clamp(patch.mix, mix_lo, mix_hi, def.mix);
     x * (1.0 - mix) + shaped * out_gain * mix
 }
 
@@ -463,7 +467,7 @@ impl Halfband2x {
         for i in 0..2 {
             let a = coeffs[i];
             let y = a * x + state[i];
-            state[i] = flush_denormal_f64(x - a * y);
+            state[i] = flush_denormal(x - a * y);
             x = y;
         }
         x
@@ -472,7 +476,7 @@ impl Halfband2x {
     /// Upsample one mono base-rate sample (channel 0) into `(even, odd)` double-rate samples.
     #[inline]
     pub fn upsample_mono(&mut self, input: f64) -> (f64, f64) {
-        let x0 = sanitize_sample_f64(input);
+        let x0 = sanitize_sample(input);
         let even = Self::cascade(&mut self.up_a0[0], &HALFBAND_A0, x0);
         let odd = Self::cascade(&mut self.up_a1[0], &HALFBAND_A1, x0);
         (even, odd)
@@ -481,8 +485,8 @@ impl Halfband2x {
     /// Upsample one stereo base-rate frame into `(even, odd)` double-rate frames.
     #[inline]
     pub fn upsample_stereo(&mut self, input: [f64; 2]) -> ([f64; 2], [f64; 2]) {
-        let x0 = sanitize_sample_f64(input[0]);
-        let x1 = sanitize_sample_f64(input[1]);
+        let x0 = sanitize_sample(input[0]);
+        let x1 = sanitize_sample(input[1]);
         let even = [
             Self::cascade(&mut self.up_a0[0], &HALFBAND_A0, x0),
             Self::cascade(&mut self.up_a0[1], &HALFBAND_A0, x1),
@@ -497,10 +501,10 @@ impl Halfband2x {
     /// Downsample one `(even, odd)` double-rate frame pair back into one stereo base-rate frame.
     #[inline]
     pub fn downsample_stereo(&mut self, even: [f64; 2], odd: [f64; 2]) -> [f64; 2] {
-        let e0 = sanitize_sample_f64(even[0]);
-        let e1 = sanitize_sample_f64(even[1]);
-        let o0 = sanitize_sample_f64(odd[0]);
-        let o1 = sanitize_sample_f64(odd[1]);
+        let e0 = sanitize_sample(even[0]);
+        let e1 = sanitize_sample(even[1]);
+        let o0 = sanitize_sample(odd[0]);
+        let o1 = sanitize_sample(odd[1]);
         let out = [
             0.5 * (Self::cascade(&mut self.dn_a0[0], &HALFBAND_A0, e0)
                 + Self::cascade(&mut self.dn_a1[0], &HALFBAND_A1, self.dn_odd_prev[0])),
@@ -563,8 +567,8 @@ impl Halfband2xDryAlign {
     /// Process one stereo frame through two cascaded `HALFBAND_A0` allpass stages (`A0(z)²`).
     #[inline]
     pub fn process_stereo(&mut self, input: [f64; 2]) -> [f64; 2] {
-        let x0 = sanitize_sample_f64(input[0]);
-        let x1 = sanitize_sample_f64(input[1]);
+        let x0 = sanitize_sample(input[0]);
+        let x1 = sanitize_sample(input[1]);
         let mid0 = Halfband2x::cascade(&mut self.stage1[0], &HALFBAND_A0, x0);
         let mid1 = Halfband2x::cascade(&mut self.stage1[1], &HALFBAND_A0, x1);
         [
@@ -665,7 +669,7 @@ impl Drive {
             mode_xfade: Smoother::new(1.0, 3.0, sr),
             drive: Smoother::new(init_drive, 4.0, sr),
             asymmetry: Smoother::new(init_asym, 4.0, sr),
-            output_gain: Smoother::new(db_to_lin_f64(f64::from(default.output_db)), 4.0, sr),
+            output_gain: Smoother::new(db_to_lin(f64::from(default.output_db)), 4.0, sr),
             mix: Smoother::new(f64::from(default.mix), 4.0, sr),
             tone_hz: LogSmoother::new_clamped(
                 init_tone,
@@ -731,32 +735,32 @@ impl Drive {
         let (out_lo, out_hi) = bounds::OUTPUT_DB.into_inner();
         let (mix_lo, mix_hi) = bounds::MIX.into_inner();
         let (tone_lo, tone_hi) = bounds::TONE_HZ.into_inner();
-        let drive = sanitize_clamp_f64(
+        let drive = sanitize_clamp(
             f64::from(patch.drive),
             f64::from(drv_lo),
             f64::from(drv_hi),
             f64::from(def.drive),
         );
-        let asym = sanitize_clamp_f64(
+        let asym = sanitize_clamp(
             f64::from(patch.asymmetry),
             f64::from(asym_lo),
             f64::from(asym_hi),
             f64::from(def.asymmetry),
         );
-        let out_db = sanitize_clamp_f64(
+        let out_db = sanitize_clamp(
             f64::from(patch.output_db),
             f64::from(out_lo),
             f64::from(out_hi),
             f64::from(def.output_db),
         );
-        let mix = sanitize_clamp_f64(
+        let mix = sanitize_clamp(
             f64::from(patch.mix),
             f64::from(mix_lo),
             f64::from(mix_hi),
             f64::from(def.mix),
         );
         let tone = clamp_freq_hz(
-            sanitize_clamp_f64(
+            sanitize_clamp(
                 f64::from(patch.tone_hz),
                 f64::from(tone_lo),
                 f64::from(tone_hi),
@@ -778,7 +782,7 @@ impl Drive {
             return;
         }
         self.last_patch = sanitized;
-        let out_gain = db_to_lin_f64(out_db);
+        let out_gain = db_to_lin(out_db);
         if !self.has_processed {
             self.mode = patch.mode;
             self.prev_mode = patch.mode;
@@ -881,7 +885,7 @@ impl Drive {
 
         let dry64 = [f64::from(dry[0]), f64::from(dry[1])];
         let dry_aligned = self.dry_align.process_stereo(dry64);
-        let shaped = if drv <= 0.0 || m_xf >= 1.0 - LIN_FLOOR_F64 {
+        let shaped = if drv <= 0.0 || m_xf >= 1.0 - LIN_FLOOR {
             let key = (drv.to_bits(), asym.to_bits(), self.mode);
             if key != self.cached_shaper_key {
                 self.cached_shaper_key = key;
@@ -904,8 +908,8 @@ impl Drive {
         let dc_free = self.dc_blocker.process_stereo(shaped);
         let toned = self.tone_lpf.process_stereo(dc_free);
         let wet = [toned[0] * out_g, toned[1] * out_g];
-        let active_out = mix_stereo_f64(dry_aligned, wet, mix);
-        let out = mix_stereo_f64(dry64, active_out, bypass_w);
+        let active_out = mix_stereo(dry_aligned, wet, mix);
+        let out = mix_stereo(dry64, active_out, bypass_w);
         [out[0] as f32, out[1] as f32]
     }
 }
@@ -1283,7 +1287,7 @@ mod tests {
                     out_sq += y[0] * y[0];
                 }
             }
-            let diff_db = crate::math::lin_to_db_f64((out_sq / in_sq).sqrt());
+            let diff_db = crate::level::lin_to_db((out_sq / in_sq).sqrt());
             assert!(
                 diff_db.abs() < 0.02,
                 "Halfband2x must be flat at {freq_hz} Hz @ 44.1 kHz, got {diff_db:+.4} dB"
@@ -1454,8 +1458,8 @@ mod tests {
     #[test]
     fn precomputed_shaper_coeffs_match_closed_form_reference_across_all_modes() {
         let ref_soft_clip = |x: f64, drive: f64| -> f64 {
-            let x = sanitize_sample_f64(x);
-            let d = sanitize_sample_f64(drive).clamp(0.0, 1.0);
+            let x = sanitize_sample(x);
+            let d = sanitize_sample(drive).clamp(0.0, 1.0);
             if d <= 0.0 {
                 return x;
             }
@@ -1468,12 +1472,12 @@ mod tests {
             }
         };
         let ref_drive = |x: f64, drive: f64, asym: f64, mode: DriveMode| -> f64 {
-            let x = sanitize_sample_f64(x);
-            let d = sanitize_sample_f64(drive).clamp(0.0, 1.0);
+            let x = sanitize_sample(x);
+            let d = sanitize_sample(drive).clamp(0.0, 1.0);
             if d <= 0.0 {
                 return x;
             }
-            let a = sanitize_sample_f64(asym).clamp(-1.0, 1.0);
+            let a = sanitize_sample(asym).clamp(-1.0, 1.0);
             let d2 = d * d;
             let env_a = 1.0 - (-5.0 * d).exp();
             match mode {
@@ -1568,7 +1572,7 @@ mod tests {
                         sum_sq += mix * mix;
                     }
                 }
-                let gain_db = crate::math::lin_to_db_f64((sum_sq / in_sq).sqrt());
+                let gain_db = crate::level::lin_to_db((sum_sq / in_sq).sqrt());
                 assert!(
                     gain_db.abs() < 0.02,
                     "sr={sr} freq={freq:.0} Hz: Halfband2xDryAlign parallel sum drifted {gain_db:+.4} dB"
@@ -1604,7 +1608,7 @@ mod tests {
                         out_sq += f64::from(y[0]) * f64::from(y[0]);
                     }
                 }
-                let gain_db = crate::math::lin_to_db_f64((out_sq / in_sq).sqrt());
+                let gain_db = crate::level::lin_to_db((out_sq / in_sq).sqrt());
                 assert!(
                     gain_db > -2.0 && gain_db < 0.2,
                     "sr={sr} freq={freq:.0} Hz: parallel Drive(drive=0, mix=0.5) combed to {gain_db:+.2} dB"

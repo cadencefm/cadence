@@ -6,11 +6,12 @@
 //! plugin delay compensation stays constant without stale bursts.
 
 use crate::bounds;
-use crate::math::{
-    db_to_lin_f64, lin_to_db_f64, mix_stereo_f64, one_pole_decay_ms, sanitize_clamp_f32,
-    sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64, sanitize_sample_rate, BypassFader,
-    BypassStep, Smoother, LN_100, TAIL_SILENCE_FLOOR_F32,
-};
+use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR_F32};
+use crate::finite::{sanitize_clamp, sanitize_frame, sanitize_sample};
+use crate::gain::mix_stereo;
+use crate::level::{db_to_lin, lin_to_db};
+use crate::rate::sanitize_sample_rate;
+use crate::smooth::{one_pole_decay_ms, Smoother, LN_100};
 
 /// Zero-allocation stereo-linked feed-forward bus/master compressor with soft knee,
 /// makeup gain, and parallel mix.
@@ -92,7 +93,7 @@ pub fn soft_knee_gr_db_f64(input_db: f64, threshold_db: f64, ratio: f64, knee_db
     } else {
         0.0
     };
-    let knee = sanitize_sample_f64(knee_db).max(0.0);
+    let knee = sanitize_sample(knee_db).max(0.0);
     let over = input_db - threshold_db;
     if knee <= 1e-6 {
         if over <= 0.0 {
@@ -157,7 +158,7 @@ impl Compressor {
             ratio: f64::from(default.ratio),
             attack_decay: one_pole_decay_ms(default.attack_ms, sr),
             release_decay: one_pole_decay_ms(default.release_ms, sr),
-            makeup_gain: Smoother::new(db_to_lin_f64(f64::from(default.makeup_db)), 4.0, sr),
+            makeup_gain: Smoother::new(db_to_lin(f64::from(default.makeup_db)), 4.0, sr),
             mix: Smoother::new(f64::from(default.mix), 4.0, sr),
             bypass: BypassFader::new(sr),
             gr_db: 0.0,
@@ -197,27 +198,27 @@ impl Compressor {
         let (rel_lo, rel_hi) = bounds::RELEASE_MS.into_inner();
         let (mk_lo, mk_hi) = bounds::MAKEUP_DB.into_inner();
         let (mix_lo, mix_hi) = bounds::MIX.into_inner();
-        let threshold_db = sanitize_clamp_f64(
+        let threshold_db = sanitize_clamp(
             f64::from(patch.threshold_db),
             f64::from(th_lo),
             f64::from(th_hi),
             f64::from(def.threshold_db),
         );
-        let ratio = sanitize_clamp_f64(
+        let ratio = sanitize_clamp(
             f64::from(patch.ratio),
             f64::from(rat_lo),
             f64::from(rat_hi),
             f64::from(def.ratio),
         );
-        let att_ms = sanitize_clamp_f32(patch.attack_ms, att_lo, att_hi, def.attack_ms);
-        let rel_ms = sanitize_clamp_f32(patch.release_ms, rel_lo, rel_hi, def.release_ms);
-        let makeup_db = sanitize_clamp_f64(
+        let att_ms = sanitize_clamp(patch.attack_ms, att_lo, att_hi, def.attack_ms);
+        let rel_ms = sanitize_clamp(patch.release_ms, rel_lo, rel_hi, def.release_ms);
+        let makeup_db = sanitize_clamp(
             f64::from(patch.makeup_db),
             f64::from(mk_lo),
             f64::from(mk_hi),
             f64::from(def.makeup_db),
         );
-        let mix = sanitize_clamp_f64(
+        let mix = sanitize_clamp(
             f64::from(patch.mix),
             f64::from(mix_lo),
             f64::from(mix_hi),
@@ -239,7 +240,7 @@ impl Compressor {
         self.ratio = ratio;
         self.attack_decay = one_pole_decay_ms(att_ms, self.sample_rate);
         self.release_decay = one_pole_decay_ms(rel_ms, self.sample_rate);
-        let makeup = db_to_lin_f64(makeup_db);
+        let makeup = db_to_lin(makeup_db);
         if !self.has_processed {
             self.makeup_gain.snap(makeup);
             self.mix.snap(mix);
@@ -281,7 +282,7 @@ impl Compressor {
         };
 
         let peak = f64::from(dry[0].abs().max(dry[1].abs()));
-        let level_db = lin_to_db_f64(peak);
+        let level_db = lin_to_db(peak);
         let target_gr_db = soft_knee_gr_db_f64(
             level_db,
             self.threshold_db,
@@ -304,11 +305,11 @@ impl Compressor {
         let gain = if self.gr_db <= 0.0 {
             makeup
         } else {
-            db_to_lin_f64(-self.gr_db) * makeup
+            db_to_lin(-self.gr_db) * makeup
         };
         let dry64 = [f64::from(dry[0]), f64::from(dry[1])];
         let wet = [dry64[0] * gain, dry64[1] * gain];
-        let out = mix_stereo_f64(dry64, wet, wet_mix * bypass_w);
+        let out = mix_stereo(dry64, wet, wet_mix * bypass_w);
         [out[0] as f32, out[1] as f32]
     }
 }
@@ -434,9 +435,9 @@ impl Limiter {
             mix: Smoother::new(f64::from(default.mix), 4.0, sr),
             bypass: BypassFader::new(sr),
             cached_ceiling_db_bits: init_ceil.to_bits(),
-            cached_ceiling_lin: db_to_lin_f64(init_ceil),
+            cached_ceiling_lin: db_to_lin(init_ceil),
             cached_drive_db_bits: init_drive.to_bits(),
-            cached_drive_lin: db_to_lin_f64(init_drive),
+            cached_drive_lin: db_to_lin(init_drive),
             attack_decay,
             release_decay: one_pole_decay_ms(default.release_ms, sr),
             gr_db: 0.0,
@@ -508,20 +509,20 @@ impl Limiter {
         let (drv_lo, drv_hi) = bounds::INPUT_DRIVE_DB.into_inner();
         let (rel_lo, rel_hi) = bounds::RELEASE_MS.into_inner();
         let (mix_lo, mix_hi) = bounds::MIX.into_inner();
-        let ceil = sanitize_clamp_f64(
+        let ceil = sanitize_clamp(
             f64::from(patch.ceiling_db),
             f64::from(ceil_lo),
             f64::from(ceil_hi),
             f64::from(def.ceiling_db),
         );
-        let drive = sanitize_clamp_f64(
+        let drive = sanitize_clamp(
             f64::from(patch.input_drive_db),
             f64::from(drv_lo),
             f64::from(drv_hi),
             f64::from(def.input_drive_db),
         );
-        let rel_ms = sanitize_clamp_f32(patch.release_ms, rel_lo, rel_hi, def.release_ms);
-        let mix = sanitize_clamp_f64(
+        let rel_ms = sanitize_clamp(patch.release_ms, rel_lo, rel_hi, def.release_ms);
+        let mix = sanitize_clamp(
             f64::from(patch.mix),
             f64::from(mix_lo),
             f64::from(mix_hi),
@@ -591,14 +592,14 @@ impl Limiter {
         let ceiling_bits = ceiling_db.to_bits();
         if ceiling_bits != self.cached_ceiling_db_bits {
             self.cached_ceiling_db_bits = ceiling_bits;
-            self.cached_ceiling_lin = db_to_lin_f64(ceiling_db);
+            self.cached_ceiling_lin = db_to_lin(ceiling_db);
         }
         self.drive_db.advance_silent(frames);
         let drive_db = self.drive_db.current();
         let drive_bits = drive_db.to_bits();
         if drive_bits != self.cached_drive_db_bits {
             self.cached_drive_db_bits = drive_bits;
-            self.cached_drive_lin = db_to_lin_f64(drive_db);
+            self.cached_drive_lin = db_to_lin(drive_db);
         }
         self.mix.advance_silent(frames);
         if bypassed {
@@ -643,7 +644,7 @@ impl Limiter {
         let ceiling_bits = ceiling_db.to_bits();
         if ceiling_bits != self.cached_ceiling_db_bits {
             self.cached_ceiling_db_bits = ceiling_bits;
-            self.cached_ceiling_lin = db_to_lin_f64(ceiling_db);
+            self.cached_ceiling_lin = db_to_lin(ceiling_db);
         }
         let ceiling_lin = self.cached_ceiling_lin;
 
@@ -651,7 +652,7 @@ impl Limiter {
         let drive_bits = drive_db.to_bits();
         if drive_bits != self.cached_drive_db_bits {
             self.cached_drive_db_bits = drive_bits;
-            self.cached_drive_lin = db_to_lin_f64(drive_db);
+            self.cached_drive_lin = db_to_lin(drive_db);
         }
         let drive_lin = self.cached_drive_lin;
         let mix = self.mix.next();
@@ -662,7 +663,7 @@ impl Limiter {
             f64::from(dry_in[0].abs().max(dry_in[1].abs())) * drive_lin
         };
         let window_peak = self.push_window_peak(in_peak);
-        let window_db = lin_to_db_f64(window_peak);
+        let window_db = lin_to_db(window_peak);
         let target_gr_db = soft_knee_gr_db_f64(
             window_db,
             ceiling_db,
@@ -682,7 +683,7 @@ impl Limiter {
         let del_r = f64::from(delayed_dry[1]) * drive_lin;
         let delayed_peak = del_l.abs().max(del_r.abs());
         if delayed_peak > ceiling_lin {
-            let req_gr_db = (lin_to_db_f64(delayed_peak) - ceiling_db).max(0.0);
+            let req_gr_db = (lin_to_db(delayed_peak) - ceiling_db).max(0.0);
             if req_gr_db > self.gr_db {
                 self.gr_db = req_gr_db;
             }
@@ -695,12 +696,12 @@ impl Limiter {
         let gain = if self.gr_db <= 0.0 {
             1.0
         } else {
-            db_to_lin_f64(-self.gr_db)
+            db_to_lin(-self.gr_db)
         };
         let wet_l = (del_l * gain).clamp(-ceiling_lin, ceiling_lin);
         let wet_r = (del_r * gain).clamp(-ceiling_lin, ceiling_lin);
 
-        let out = mix_stereo_f64(
+        let out = mix_stereo(
             [f64::from(delayed_dry[0]), f64::from(delayed_dry[1])],
             [wet_l, wet_r],
             mix * bypass_w,
@@ -856,7 +857,7 @@ mod tests {
         for sr in [44_100.0, 48_000.0, 96_000.0] {
             let mut lim = Limiter::new(sr);
             let ceiling_db = -3.0_f32;
-            let ceiling_lin = crate::math::db_to_lin(ceiling_db);
+            let ceiling_lin = crate::level::db_to_lin(ceiling_db);
             lim.set_parameters(LimiterPatch {
                 ceiling_db,
                 input_drive_db: 12.0,

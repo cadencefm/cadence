@@ -573,8 +573,8 @@ fn module_otherwise_named(graph: &Graph, token: &str) -> Option<ModuleId> {
 /// as zero and the result stays within `0.0..=1.0`.
 #[inline]
 pub fn ramp_normalized(a: f32, b: f32, frac: f32) -> f32 {
-    let a = cadence_dsp::math::sanitize_unit(a);
-    (a + (cadence_dsp::math::sanitize_unit(b) - a) * frac).clamp(0.0, 1.0)
+    let a = cadence_dsp::finite::sanitize_unit(a);
+    (a + (cadence_dsp::finite::sanitize_unit(b) - a) * frac).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]

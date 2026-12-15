@@ -1,7 +1,7 @@
 //! What the pool renders into: the sound of the voices rack by rack, and of the
 //! preview.
 
-use cadence_dsp::math::AUDIO_SUB_BLOCK_FRAMES;
+use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
 use cadence_playback::sound::Slot;
 use cadence_sound::mixer::MAX_RACKS;
 

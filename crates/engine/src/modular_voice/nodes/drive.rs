@@ -2,16 +2,16 @@
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::biquad::{DcBlocker, TptOnePoleLpf};
-use cadence_dsp::math::{
-    db_to_lin_f64, mix_stereo_f64, sanitize_clamp_f32, sanitize_clamp_f64, smooth_step_f32,
-    LogSmoother,
-};
+use cadence_dsp::finite::sanitize_clamp;
+use cadence_dsp::gain::mix_stereo;
+use cadence_dsp::level::db_to_lin;
 use cadence_dsp::resonator::ModalResonator;
 use cadence_dsp::saturate::{
     shape_drive_oversampled_2x_coeffs, DriveMode, DriveShaperCoeffs, Halfband2x,
     Halfband2xDryAlign, DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB,
     DRIVE_MIN_TONE_HZ,
 };
+use cadence_dsp::smooth::{smooth_step, LogSmoother};
 use cadence_sound::instrument::DriveModule;
 
 #[derive(Clone, Copy, Debug)]
@@ -33,9 +33,9 @@ pub(in crate::modular_voice) struct DriveNode {
 impl DriveNode {
     #[inline]
     pub(super) fn new(params: DriveModule, sample_rate: f64) -> Self {
-        let init_drive = sanitize_clamp_f64(f64::from(params.drive), 0.0, 1.0, 0.0);
-        let init_asym = sanitize_clamp_f64(f64::from(params.asymmetry), -1.0, 1.0, 0.0);
-        let clamped_db = sanitize_clamp_f32(
+        let init_drive = sanitize_clamp(f64::from(params.drive), 0.0, 1.0, 0.0);
+        let init_asym = sanitize_clamp(f64::from(params.asymmetry), -1.0, 1.0, 0.0);
+        let clamped_db = sanitize_clamp(
             params.output_db,
             DRIVE_MIN_OUTPUT_DB,
             DRIVE_MAX_OUTPUT_DB,
@@ -59,7 +59,7 @@ impl DriveNode {
             cached_shaper_key: (init_drive.to_bits(), init_asym.to_bits(), params.mode),
             cached_shaper: DriveShaperCoeffs::new(init_drive, init_asym, params.mode),
             cached_out_db_bits: clamped_db.to_bits(),
-            cached_out_gain: db_to_lin_f64(f64::from(clamped_db)),
+            cached_out_gain: db_to_lin(f64::from(clamped_db)),
         }
     }
 }
@@ -114,10 +114,10 @@ impl VoiceModule for DriveNode {
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        smooth_step_f32(&mut self.current.drive, self.target.drive, s32);
-        smooth_step_f32(&mut self.current.asymmetry, self.target.asymmetry, s32);
-        smooth_step_f32(&mut self.current.output_db, self.target.output_db, s32);
-        smooth_step_f32(&mut self.current.mix, self.target.mix, s32);
+        smooth_step(&mut self.current.drive, self.target.drive, s32);
+        smooth_step(&mut self.current.asymmetry, self.target.asymmetry, s32);
+        smooth_step(&mut self.current.output_db, self.target.output_db, s32);
+        smooth_step(&mut self.current.mix, self.target.mix, s32);
         self.current.tone_hz = self.tone.step(s64) as f32;
     }
 
@@ -135,8 +135,8 @@ impl VoiceModule for DriveNode {
     fn process(&mut self, inputs: &NodeInputs, _ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
         let drv = self.current;
         let cv_mono = inputs.cv_mono();
-        let eff_drive = sanitize_clamp_f64(f64::from(drv.drive) + cv_mono, 0.0, 1.0, 0.0);
-        let asym = sanitize_clamp_f64(f64::from(drv.asymmetry), -1.0, 1.0, 0.0);
+        let eff_drive = sanitize_clamp(f64::from(drv.drive) + cv_mono, 0.0, 1.0, 0.0);
+        let asym = sanitize_clamp(f64::from(drv.asymmetry), -1.0, 1.0, 0.0);
         let shaper_key = (eff_drive.to_bits(), asym.to_bits(), drv.mode);
         if shaper_key != self.cached_shaper_key {
             self.cached_shaper_key = shaper_key;
@@ -148,15 +148,15 @@ impl VoiceModule for DriveNode {
         let dc_free = self.dc_blocker.process_stereo(shaped);
         let toned = self.tone_lpf.process_stereo(dc_free);
         let clamped_db =
-            sanitize_clamp_f32(drv.output_db, DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB, 0.0);
+            sanitize_clamp(drv.output_db, DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB, 0.0);
         let out_db_bits = clamped_db.to_bits();
         if out_db_bits != self.cached_out_db_bits {
             self.cached_out_db_bits = out_db_bits;
-            self.cached_out_gain = db_to_lin_f64(f64::from(clamped_db));
+            self.cached_out_gain = db_to_lin(f64::from(clamped_db));
         }
         let out_g = self.cached_out_gain;
         let wet = [toned[0] * out_g, toned[1] * out_g];
-        mix_stereo_f64(dry_aligned, wet, f64::from(drv.mix))
+        mix_stereo(dry_aligned, wet, f64::from(drv.mix))
     }
 
     #[inline]
@@ -175,7 +175,7 @@ mod tests {
         start,
     };
     use crate::modular_voice::nodes::ModuleNode;
-    use cadence_dsp::math::lin_to_db_f64;
+    use cadence_dsp::level::lin_to_db;
     use cadence_dsp::osc::Waveform;
     use cadence_dsp::saturate::DriveMode;
     use cadence_playback::samples::SampleBank;
@@ -348,7 +348,7 @@ mod tests {
                     par_sq += f64::from(yp[0]).powi(2);
                 }
             }
-            let diff_db = lin_to_db_f64((par_sq / dry_sq).sqrt());
+            let diff_db = lin_to_db((par_sq / dry_sq).sqrt());
             assert!(
                 diff_db > -1.5 && diff_db < 0.25,
                 "sr={sr}: parallel DriveNode combed 7.9 kHz sine to {diff_db:+.2} dB"

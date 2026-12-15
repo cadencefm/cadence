@@ -188,7 +188,7 @@ impl VelocityRange {
     /// velocity that is not a number is silence. The high end goes along when the low
     /// end passes it.
     pub fn with_low(self, velocity: f32) -> Self {
-        let low = cadence_dsp::math::sanitize_unit(velocity);
+        let low = cadence_dsp::finite::sanitize_unit(velocity);
         Self {
             low,
             high: self.high.max(low),

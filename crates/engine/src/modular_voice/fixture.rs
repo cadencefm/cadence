@@ -7,6 +7,7 @@ use cadence_dsp::filter::FilterMode;
 use cadence_dsp::noise::NoiseColor;
 use cadence_dsp::osc::Waveform;
 use cadence_dsp::sampler_voice::SampleFrames;
+use cadence_dsp::tempo::Bpm;
 use cadence_id::{id, CableId, ModuleId, RackId, ZoneId};
 use cadence_notation::note::MidiNote;
 use cadence_playback::samples::SampleBank;
@@ -129,7 +130,7 @@ pub(super) fn spec(zone: &Zone, sample_rate: f64, bpm: f64) -> ZoneTriggerSpec<'
             zone: ZONE,
         },
         sample_rate,
-        bpm,
+        bpm: Bpm::clamped(bpm),
         playing: zone.playing(),
         common: Common::default(),
     }

@@ -1,6 +1,6 @@
 //! A value that moves over the steps of a score.
 
-use cadence_dsp::math::sanitize_unit;
+use cadence_dsp::finite::sanitize_unit;
 use cadence_music::curve::ValueMode;
 use cadence_sound::control::ramp_normalized;
 use cadence_sound::instrument::FrameValue;

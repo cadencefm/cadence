@@ -7,11 +7,12 @@
 use crate::biquad::TptOnePoleLpf;
 use crate::bounds;
 use crate::delay::DelayLine;
-use crate::math::{
-    mix_stereo_f64, sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64, sanitize_sample_rate,
-    BypassFader, BypassStep, Smoother, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64,
-};
+use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64};
+use crate::finite::{sanitize_clamp, sanitize_frame, sanitize_sample};
+use crate::gain::mix_stereo;
 use crate::osc::phase_wrap;
+use crate::rate::sanitize_sample_rate;
+use crate::smooth::Smoother;
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,8 +43,8 @@ const BBD_TONE_HZ: f64 = 8_500.0;
 /// Single source of truth shared between [`QuadratureLfo`] DSP and UI chorus visualizers.
 #[inline]
 pub fn eval_quadrature(phase_cycles: f64, width: f64) -> [f64; 2] {
-    let a = sanitize_sample_f64(phase_cycles) * TAU;
-    let spread = sanitize_sample_f64(width).clamp(0.0, 1.0) * FRAC_PI_2;
+    let a = sanitize_sample(phase_cycles) * TAU;
+    let spread = sanitize_sample(width).clamp(0.0, 1.0) * FRAC_PI_2;
     [a.sin(), (a + spread).sin()]
 }
 
@@ -77,7 +78,7 @@ impl QuadratureLfo {
     pub fn next(&mut self, rate_hz: f64, width: f64) -> ([f64; 2], [f64; 2]) {
         let v1 = eval_quadrature(self.phase, width);
         let v2 = [-v1[0], -v1[1]];
-        let inc = sanitize_sample_f64(rate_hz).clamp(0.0, 40.0) / self.sample_rate;
+        let inc = sanitize_sample(rate_hz).clamp(0.0, 40.0) / self.sample_rate;
         self.phase = phase_wrap(self.phase + inc);
         (v1, v2)
     }
@@ -85,7 +86,7 @@ impl QuadratureLfo {
     /// Advance LFO phase by `frames` samples in O(1) while the chorus is sleeping on silence.
     #[inline]
     pub fn advance_frames(&mut self, frames: usize, rate_hz: f64) {
-        let inc = sanitize_sample_f64(rate_hz).clamp(0.0, 40.0) / self.sample_rate;
+        let inc = sanitize_sample(rate_hz).clamp(0.0, 40.0) / self.sample_rate;
         self.phase = phase_wrap(self.phase + inc * frames as f64);
     }
 }
@@ -161,25 +162,25 @@ impl Chorus {
         let (depth_lo, depth_hi) = bounds::DEPTH.into_inner();
         let (width_lo, width_hi) = bounds::WIDTH.into_inner();
         let (mix_lo, mix_hi) = bounds::MIX.into_inner();
-        let rate = sanitize_clamp_f64(
+        let rate = sanitize_clamp(
             f64::from(patch.rate_hz),
             f64::from(rate_lo),
             f64::from(rate_hi),
             f64::from(def.rate_hz),
         );
-        let depth = sanitize_clamp_f64(
+        let depth = sanitize_clamp(
             f64::from(patch.depth),
             f64::from(depth_lo),
             f64::from(depth_hi),
             f64::from(def.depth),
         );
-        let width = sanitize_clamp_f64(
+        let width = sanitize_clamp(
             f64::from(patch.width),
             f64::from(width_lo),
             f64::from(width_hi),
             f64::from(def.width),
         );
-        let mix = sanitize_clamp_f64(
+        let mix = sanitize_clamp(
             f64::from(patch.mix),
             f64::from(mix_lo),
             f64::from(mix_hi),
@@ -307,7 +308,7 @@ impl Chorus {
         }
 
         // True (1 - mix) * dry + mix * wet law (zero dry bleed at 100% wet, flat bass at 50% mix!).
-        let out = mix_stereo_f64(
+        let out = mix_stereo(
             [f64::from(dry[0]), f64::from(dry[1])],
             toned,
             mix * bypass_w,
@@ -389,7 +390,7 @@ mod tests {
                         out_sq += f64::from(y[0]) * f64::from(y[0]);
                     }
                 }
-                let gain_db = crate::math::lin_to_db_f64((out_sq / in_sq).sqrt());
+                let gain_db = crate::level::lin_to_db((out_sq / in_sq).sqrt());
                 assert!(
                     (-1.0..=0.15).contains(&gain_db),
                     "sr={sr} mix={test_mix}: 10 Hz bass gain={gain_db:+.2} dB (expected ~0 dB)"

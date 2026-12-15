@@ -7,9 +7,9 @@ use crate::arrangement::item::ContextMode;
 use crate::arrangement::laid::Laid;
 use crate::project::Parts;
 use crate::song::Song;
+use cadence_dsp::tempo::Bpm;
 use cadence_id::{InstanceId, NodeId};
 use cadence_music::key::Key;
-use cadence_music::tempo::Bpm;
 use cadence_music::time::TimeSignature;
 
 /// Whose settings are read: the song's alone, or an instance's over its section's over

@@ -12,11 +12,13 @@
 //! - `Plate`: 2D circular bronze plate / bell / gong / cymbal following Weyl modal density
 //!   with natural radial-asymmetry doublet splittings and bell-to-edge strike weighting.
 
-use crate::math::{
-    flush_denormal_f64, mix_stereo_f64, sanitize_clamp_f64, sanitize_sample_f64,
-    sanitize_sample_rate, DECAY_LN_60DB, LIN_FLOOR_F64, SMOOTH_SETTLE_EPS_F64,
-};
+use crate::finite::{flush_denormal, sanitize_clamp, sanitize_sample};
+use crate::float::Float;
+use crate::gain::mix_stereo;
+use crate::level::LIN_FLOOR;
+use crate::rate::sanitize_sample_rate;
 use crate::saturate::VOICE_GUARD_CEILING;
+use crate::smooth::DECAY_LN_60DB;
 use std::f64::consts::{PI, TAU};
 
 modes! {
@@ -37,7 +39,7 @@ const MAX_POLE_RADIUS: f64 = 0.999_999_9;
 /// Minimum `1 - r²` floor guarding excitation normalization against rounding underflow.
 const MIN_POLE_ENERGY_FLOOR: f64 = 1e-12;
 /// Stereo-vs-mono channel equality threshold (`-240 dB`).
-const STEREO_MATCH_EPS: f64 = SMOOTH_SETTLE_EPS_F64;
+const STEREO_MATCH_EPS: f64 = f64::SETTLED;
 
 /// Number of parallel complex damped physical modes in [`ModalResonator`].
 pub const RESONATOR_MODES: usize = 32;
@@ -99,21 +101,21 @@ pub fn resonator_mode_descriptors(
 ) -> [ResonatorModeDescriptor; RESONATOR_MODES] {
     let sr = sanitize_sample_rate(sample_rate);
     let max_hz = (sr * 0.455).min(RESONATOR_AUDIBLE_MAX_HZ);
-    let f0 = sanitize_clamp_f64(
+    let f0 = sanitize_clamp(
         base_hz,
         f64::from(RESONATOR_MIN_HZ),
         max_hz.min(f64::from(RESONATOR_MAX_HZ)),
         440.0,
     );
-    let struc = sanitize_clamp_f64(f64::from(structure), 0.0, 1.0, 0.5);
-    let dec_ms = sanitize_clamp_f64(
+    let struc = sanitize_clamp(f64::from(structure), 0.0, 1.0, 0.5);
+    let dec_ms = sanitize_clamp(
         f64::from(decay_ms),
         f64::from(RESONATOR_MIN_DECAY_MS),
         f64::from(RESONATOR_MAX_DECAY_MS),
         900.0,
     );
-    let bright = sanitize_clamp_f64(f64::from(brightness), 0.0, 1.0, 0.65);
-    let pos = sanitize_clamp_f64(f64::from(position), 0.0, 1.0, 0.35);
+    let bright = sanitize_clamp(f64::from(brightness), 0.0, 1.0, 0.65);
+    let pos = sanitize_clamp(f64::from(position), 0.0, 1.0, 0.35);
 
     let mut out = [ResonatorModeDescriptor::default(); RESONATOR_MODES];
     let damp_slope = -2.2 + 2.45 * bright;
@@ -304,9 +306,9 @@ impl ModalResonator {
     /// Process one stereo frame `[L, R]` with linear dry/wet `mix ∈ [0.0, 1.0]`.
     #[inline]
     pub fn process_stereo(&mut self, input: [f64; 2], mix: f64) -> [f64; 2] {
-        let dry_l = sanitize_sample_f64(input[0]);
-        let dry_r = sanitize_sample_f64(input[1]);
-        let m = sanitize_clamp_f64(mix, 0.0, 1.0, 1.0);
+        let dry_l = sanitize_sample(input[0]);
+        let dry_r = sanitize_sample(input[1]);
+        let m = sanitize_clamp(mix, 0.0, 1.0, 1.0);
         let n = self.active_count;
         if n == 0 {
             return [dry_l * (1.0 - m), dry_r * (1.0 - m)];
@@ -329,8 +331,8 @@ impl ModalResonator {
                 let s = self.sin_r[k];
                 let re = self.re[0][k];
                 let im = self.im[0][k];
-                let nre = flush_denormal_f64(re * c - im * s + x_l * self.input_b[k]);
-                let nim = flush_denormal_f64(re * s + im * c);
+                let nre = flush_denormal(re * c - im * s + x_l * self.input_b[k]);
+                let nim = flush_denormal(re * s + im * c);
                 self.re[0][k] = nre;
                 self.im[0][k] = nim;
                 self.re[1][k] = nre;
@@ -348,16 +350,16 @@ impl ModalResonator {
 
                 let re0 = self.re[0][k];
                 let im0 = self.im[0][k];
-                let nre0 = flush_denormal_f64(re0 * c - im0 * s + x_l * b);
-                let nim0 = flush_denormal_f64(re0 * s + im0 * c);
+                let nre0 = flush_denormal(re0 * c - im0 * s + x_l * b);
+                let nim0 = flush_denormal(re0 * s + im0 * c);
                 self.re[0][k] = nre0;
                 self.im[0][k] = nim0;
                 wet_l += nim0 * g;
 
                 let re1 = self.re[1][k];
                 let im1 = self.im[1][k];
-                let nre1 = flush_denormal_f64(re1 * c - im1 * s + x_r * b);
-                let nim1 = flush_denormal_f64(re1 * s + im1 * c);
+                let nre1 = flush_denormal(re1 * c - im1 * s + x_r * b);
+                let nim1 = flush_denormal(re1 * s + im1 * c);
                 self.re[1][k] = nre1;
                 self.im[1][k] = nim1;
                 wet_r += nim1 * g;
@@ -374,7 +376,7 @@ impl ModalResonator {
             }
         }
 
-        mix_stereo_f64([dry_l, dry_r], [wet_l, wet_r], m)
+        mix_stereo([dry_l, dry_r], [wet_l, wet_r], m)
     }
 
     /// Whether every active mode on both channels has decayed below `-120 dB` (`1e-6`).
@@ -382,8 +384,8 @@ impl ModalResonator {
     pub fn quiet(&self) -> bool {
         let n = self.active_count;
         for k in 0..n {
-            if self.re[0][k].abs() + self.im[0][k].abs() >= LIN_FLOOR_F64
-                || self.re[1][k].abs() + self.im[1][k].abs() >= LIN_FLOOR_F64
+            if self.re[0][k].abs() + self.im[0][k].abs() >= LIN_FLOOR
+                || self.re[1][k].abs() + self.im[1][k].abs() >= LIN_FLOOR
             {
                 return false;
             }
@@ -429,7 +431,7 @@ mod tests {
                 mag_early > 1e-3,
                 "sr={sr}: early f0 magnitude too small {mag_early}"
             );
-            let drop_db = crate::math::lin_to_db_f64(mag_late / mag_early);
+            let drop_db = crate::level::lin_to_db(mag_late / mag_early);
             assert!(
                 (-61.0..=-59.0).contains(&drop_db),
                 "sr={sr}: expected -60.0 dB drop at 400 ms, got {drop_db:.2} dB"
@@ -527,7 +529,7 @@ mod tests {
 
     #[test]
     fn resonator_modes_and_excitation_gain_are_sample_rate_invariant() {
-        use crate::math::lin_to_db_f64;
+        use crate::level::lin_to_db;
         use crate::noise::{mix_seed, NoiseGen};
 
         // 1. High-f0 Plate activates the exact same audible mode set and weights across 44.1..192 kHz.
@@ -577,7 +579,7 @@ mod tests {
                 let y = res.process_stereo([x, x], 1.0)[0];
                 sum_h2 += y * y;
             }
-            lin_to_db_f64((sum_h2 * (sr / RESONATOR_REF_SAMPLE_RATE)).sqrt())
+            lin_to_db((sum_h2 * (sr / RESONATOR_REF_SAMPLE_RATE)).sqrt())
         };
         let ref_parseval_db = parseval_db(44_100.0);
         for sr in [48_000.0, 96_000.0, 192_000.0] {
@@ -602,7 +604,7 @@ mod tests {
                     sum_sq += y * y;
                 }
             }
-            lin_to_db_f64((sum_sq / frames as f64).sqrt())
+            lin_to_db((sum_sq / frames as f64).sqrt())
         };
         let ref_noise_db = measure_noise_plate_db(44_100.0);
         for sr in [48_000.0, 96_000.0, 192_000.0] {
@@ -629,7 +631,7 @@ mod tests {
                     sum_sq += y * y;
                 }
             }
-            lin_to_db_f64((sum_sq / frames as f64).sqrt())
+            lin_to_db((sum_sq / frames as f64).sqrt())
         };
         let ref_tonal_db = measure_tonal_db(44_100.0);
         for sr in [24_000.0, 48_000.0, 96_000.0, 192_000.0] {
@@ -703,7 +705,7 @@ mod tests {
                 late_im += y * ang.sin();
             }
         }
-        let drop_db = crate::math::lin_to_db_f64(late_re.hypot(late_im) / early_re.hypot(early_im));
+        let drop_db = crate::level::lin_to_db(late_re.hypot(late_im) / early_re.hypot(early_im));
         assert!(
             (-15.15..=-14.85).contains(&drop_db),
             "192 kHz 8000 ms RT60 expected -15.0 dB at 2.0 s, got {drop_db:.3} dB"

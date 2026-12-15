@@ -8,12 +8,14 @@
 
 use crate::biquad::TptOnePoleLpf;
 use crate::bounds;
-use crate::gain::stereo_mid_f64;
-use crate::math::{
-    flush_denormal_f32, hann_fade_in, hermite4_f32, mix_stereo_f32, sanitize_clamp_f64,
-    sanitize_frame, sanitize_sample_rate, step_seconds_at_bpm, BypassFader, BypassStep, Smoother,
-    TAIL_SILENCE_FLOOR_F32,
-};
+use crate::fade::{hann_fade_in, BypassFader, BypassStep, TAIL_SILENCE_FLOOR_F32};
+use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame};
+use crate::gain::mix_stereo;
+use crate::gain::stereo_mid;
+use crate::interp::hermite4;
+use crate::rate::sanitize_sample_rate;
+use crate::smooth::Smoother;
+use crate::tempo::Bpm;
 
 modes! {
     /// How the delay's two lines are fed: one mono-summed line bouncing left to right, or two independent lines.
@@ -96,7 +98,7 @@ impl MonoDelayLine {
     /// Linearly interpolated fractional delay read (`distance >= 1.0`).
     #[inline]
     pub fn read_linear(&self, distance: f64) -> f32 {
-        let d = sanitize_clamp_f64(distance, 1.0, self.capacity().max(1) as f64, 1.0);
+        let d = sanitize_clamp(distance, 1.0, self.capacity().max(1) as f64, 1.0);
         let whole = d.floor() as usize;
         let frac = (d - whole as f64) as f32;
         let a = self.read_integer(whole);
@@ -108,7 +110,7 @@ impl MonoDelayLine {
     #[inline]
     pub fn write(&mut self, value: f32) {
         let len = self.data.len();
-        self.data[self.write] = flush_denormal_f32(value);
+        self.data[self.write] = flush_denormal(value);
         self.write += 1;
         if self.write >= len {
             self.write = 0;
@@ -169,7 +171,7 @@ impl DelayLine {
         if len == 0 {
             return;
         }
-        self.data[self.write] = [flush_denormal_f32(frame[0]), flush_denormal_f32(frame[1])];
+        self.data[self.write] = [flush_denormal(frame[0]), flush_denormal(frame[1])];
         self.write += 1;
         if self.write >= len {
             self.write = 0;
@@ -201,7 +203,7 @@ impl DelayLine {
         if max_d == 0 {
             return [0.0; 2];
         }
-        let d = sanitize_clamp_f64(delay_samples, 1.0, max_d as f64, 1.0);
+        let d = sanitize_clamp(delay_samples, 1.0, max_d as f64, 1.0);
         let whole = d.floor() as usize;
         let frac = (d - whole as f64) as f32;
         let a = self.read_integer(whole);
@@ -217,7 +219,7 @@ impl DelayLine {
         if max_d == 0 {
             return [0.0; 2];
         }
-        let d = sanitize_clamp_f64(delay_samples, 1.0, max_d as f64, 1.0);
+        let d = sanitize_clamp(delay_samples, 1.0, max_d as f64, 1.0);
         let whole = d.floor() as usize;
         let t = (d - whole as f64) as f32;
         if t.abs() < 1e-6 {
@@ -231,8 +233,8 @@ impl DelayLine {
         let y2 = self.read_integer(whole + 1);
         let y3 = self.read_integer(whole + 2);
         [
-            hermite4_f32(y0[0], y1[0], y2[0], y3[0], t),
-            hermite4_f32(y0[1], y1[1], y2[1], y3[1], t),
+            hermite4(y0[0], y1[0], y2[0], y3[0], t),
+            hermite4(y0[1], y1[1], y2[1], y3[1], t),
         ]
     }
 
@@ -247,7 +249,7 @@ impl DelayLine {
         if max_d == 0 {
             return 0.0;
         }
-        let d = sanitize_clamp_f64(delay_samples, 1.0, max_d as f64, 1.0);
+        let d = sanitize_clamp(delay_samples, 1.0, max_d as f64, 1.0);
         let whole = d.floor() as usize;
         let t = (d - whole as f64) as f32;
         if t.abs() < 1e-6 {
@@ -262,7 +264,7 @@ impl DelayLine {
         let y1 = self.read_integer(whole)[ch];
         let y2 = self.read_integer(whole + 1)[ch];
         let y3 = self.read_integer(whole + 2)[ch];
-        hermite4_f32(y0, y1, y2, y3, t)
+        hermite4(y0, y1, y2, y3, t)
     }
 }
 
@@ -284,7 +286,7 @@ pub struct Delay {
     ping_pong_blend: Smoother,
     bypass: BypassFader,
     damp_lpf: TptOnePoleLpf,
-    last_params: Option<(DelayPatch, f64)>,
+    last_params: Option<(DelayPatch, Bpm)>,
     tail_silent_frames: u32,
     tail_quiet: bool,
     has_processed: bool,
@@ -302,7 +304,7 @@ impl Delay {
     /// Construct a delay buffer with an explicit maximum duration in seconds.
     pub fn with_max_seconds(sample_rate: f64, max_seconds: f64) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
-        let secs = sanitize_clamp_f64(max_seconds, 0.1, MAX_DELAY_SECONDS, MAX_DELAY_SECONDS);
+        let secs = sanitize_clamp(max_seconds, 0.1, MAX_DELAY_SECONDS, MAX_DELAY_SECONDS);
         let cap = (sr * secs).ceil() as usize;
         let xfade_frames = (sr * Self::XFADE_SEC).max(16.0);
         Self {
@@ -345,33 +347,26 @@ impl Delay {
         self.has_processed = false;
     }
 
-    pub fn set_parameters(&mut self, patch: DelayPatch, bpm: f64) {
+    pub fn set_parameters(&mut self, patch: DelayPatch, bpm: Bpm) {
         let def = DelayPatch::default();
-        let safe_bpm = sanitize_clamp_f64(
-            bpm,
-            crate::math::MIN_TEMPO_BPM,
-            crate::math::MAX_TEMPO_BPM,
-            crate::math::DEFAULT_TEMPO_BPM,
-        );
         let max_d = self.line.capacity().max(1) as f64;
         let (steps_lo, steps_hi) = bounds::TIME_STEPS.into_inner();
         let (fb_lo, fb_hi) = bounds::FEEDBACK.into_inner();
         let (mix_lo, mix_hi) = bounds::MIX.into_inner();
-        let steps = sanitize_clamp_f64(
+        let steps = sanitize_clamp(
             f64::from(patch.steps),
             f64::from(steps_lo),
             f64::from(steps_hi),
             f64::from(def.steps),
         );
-        let target_time =
-            (self.sample_rate * step_seconds_at_bpm(safe_bpm) * steps).clamp(1.0, max_d);
-        let fb = sanitize_clamp_f64(
+        let target_time = (self.sample_rate * bpm.step_seconds() * steps).clamp(1.0, max_d);
+        let fb = sanitize_clamp(
             f64::from(patch.feedback),
             f64::from(fb_lo),
             f64::from(fb_hi),
             f64::from(def.feedback),
         );
-        let mix = sanitize_clamp_f64(
+        let mix = sanitize_clamp(
             f64::from(patch.mix),
             f64::from(mix_lo),
             f64::from(mix_hi),
@@ -383,10 +378,10 @@ impl Delay {
             feedback: fb as f32,
             mix: mix as f32,
         };
-        if self.has_processed && self.last_params == Some((sanitized, safe_bpm)) {
+        if self.has_processed && self.last_params == Some((sanitized, bpm)) {
             return;
         }
-        self.last_params = Some((sanitized, safe_bpm));
+        self.last_params = Some((sanitized, bpm));
         let pp = match patch.mode {
             DelayMode::PingPong => 1.0,
             DelayMode::Stereo => 0.0,
@@ -485,7 +480,7 @@ impl Delay {
         // Smooth convex blend between Stereo (independent dual-channel feedback) and
         // PingPong (mono-summed Left injection bouncing L -> R -> L). Provably BIBO-stable
         // for every blend weight in [0, 1] because row L1 norm == fb <= 0.95.
-        let ping_in = stereo_mid_f64([f64::from(feed[0]), f64::from(feed[1])]);
+        let ping_in = stereo_mid([f64::from(feed[0]), f64::from(feed[1])]);
         let pp_l = ping_in + damped[1] * fb;
         let pp_r = damped[0] * fb;
         let st_l = f64::from(feed[0]) + damped[0] * fb;
@@ -531,7 +526,7 @@ impl Delay {
             }
             return dry;
         }
-        mix_stereo_f32(dry, delayed, (mix * bypass_w) as f32)
+        mix_stereo(dry, delayed, (mix * bypass_w) as f32)
     }
 }
 
@@ -581,7 +576,7 @@ mod tests {
                     feedback: 0.6,
                     mix: 1.0,
                 },
-                bpm,
+                Bpm::clamped(bpm),
             );
 
             // Inject centered mono impulse [1.0, 1.0].
@@ -632,24 +627,6 @@ mod tests {
     }
 
     #[test]
-    fn delay_guards_invalid_and_extreme_bpm_values() {
-        let mut delay = Delay::with_max_seconds(48_000.0, 1.0);
-        for bpm in [300.0, 0.0, -40.0, f64::NAN, f64::INFINITY] {
-            delay.set_parameters(
-                DelayPatch {
-                    mode: DelayMode::PingPong,
-                    steps: 0.5,
-                    feedback: 0.3,
-                    mix: 1.0,
-                },
-                bpm,
-            );
-            let y = delay.process([0.5, -0.5], false);
-            assert!(y[0].is_finite() && y[1].is_finite(), "bpm={bpm}: y={y:?}");
-        }
-    }
-
-    #[test]
     fn delay_time_change_crossfades_without_nan_and_reset_clears_history() {
         let mut delay = Delay::with_max_seconds(48_000.0, 2.0);
         delay.set_parameters(
@@ -659,7 +636,7 @@ mod tests {
                 feedback: 0.5,
                 mix: 1.0,
             },
-            120.0,
+            Bpm::clamped(120.0),
         );
         for i in 0..4800 {
             if i == 2400 {
@@ -670,7 +647,7 @@ mod tests {
                         feedback: 0.5,
                         mix: 1.0,
                     },
-                    120.0,
+                    Bpm::clamped(120.0),
                 );
             }
             let x = if i < 200 { [0.5, 0.5] } else { [0.0, 0.0] };
@@ -700,7 +677,7 @@ mod tests {
                 feedback: 0.0,
                 mix: 1.0,
             },
-            bpm,
+            Bpm::clamped(bpm),
         );
         let mut peak_before = 0.0_f32;
         let mut tap_sum = 0.0_f64;
@@ -732,7 +709,7 @@ mod tests {
                 feedback: 0.25,
                 mix: 1.0,
             },
-            40.0,
+            Bpm::clamped(40.0),
         );
         assert!(
             (delay.target_time - sr * MAX_DELAY_SECONDS).abs() < 1.5,
@@ -746,7 +723,7 @@ mod tests {
                 feedback: 0.25,
                 mix: 1.0,
             },
-            20.0,
+            Bpm::clamped(20.0),
         );
         assert!(delay.target_time <= delay.line.capacity() as f64 + 1e-6);
         let out = delay.process([0.5, 0.5], false);
@@ -770,7 +747,7 @@ mod tests {
 
             let run_impulse = |imp: [f32; 2]| -> Vec<[f32; 2]> {
                 let mut delay = Delay::with_max_seconds(sr, 2.0);
-                delay.set_parameters(patch, bpm);
+                delay.set_parameters(patch, Bpm::clamped(bpm));
                 let mut out = Vec::with_capacity(tap_frames * 4);
                 for i in 0..(tap_frames * 4) {
                     let x = if i == 0 { imp } else { [0.0, 0.0] };
@@ -852,15 +829,15 @@ mod tests {
             mode: DelayMode::Stereo,
             ..pp
         };
-        delay.set_parameters(pp, bpm);
+        delay.set_parameters(pp, Bpm::clamped(bpm));
 
         let mut prev = [0.0_f32; 2];
         let mut max_step_jump = 0.0_f32;
         for i in 0..24_000 {
             if i == 8_000 {
-                delay.set_parameters(st, bpm);
+                delay.set_parameters(st, Bpm::clamped(bpm));
             } else if i == 16_000 {
-                delay.set_parameters(pp, bpm);
+                delay.set_parameters(pp, Bpm::clamped(bpm));
             }
             let phase = std::f64::consts::TAU * 220.0 * i as f64 / sr;
             let x = [(phase.sin() * 0.25) as f32, (phase.sin() * 0.12) as f32];
@@ -891,7 +868,7 @@ mod tests {
                     feedback: 0.2,
                     mix: 1.0,
                 },
-                240.0, // 1/16 = 62.5 ms -> 0.25 step = ~15.6 ms
+                Bpm::clamped(240.0), // 1/16 = 62.5 ms -> 0.25 step = ~15.6 ms
             );
             // Seed audible history into the delay line.
             for _ in 0..64 {
@@ -921,7 +898,7 @@ mod tests {
                     feedback: 0.5,
                     mix: 1.0,
                 },
-                240.0,
+                Bpm::clamped(240.0),
             );
             let check_frames = (sr * 0.15) as usize;
             for _ in 0..check_frames {
@@ -936,7 +913,7 @@ mod tests {
                     feedback: f32::NAN,
                     mix: f32::NAN,
                 },
-                f64::NAN,
+                Bpm::DEFAULT,
             );
             let y = delay.process([0.5, -0.5], false);
             assert!(y[0].is_finite() && y[1].is_finite());

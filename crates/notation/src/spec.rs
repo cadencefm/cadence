@@ -9,7 +9,7 @@ use crate::unit::{Choice, Listed, Toggle, Unit};
 use cadence_dsp::gain::{
     channel_gain_to_norm, norm_to_channel_gain, nudge_channel_gain_db, MAX_CHANNEL_GAIN,
 };
-use cadence_dsp::math::{log_to_norm, norm_to_log};
+use cadence_dsp::taper::{log_to_norm, norm_to_log};
 use std::fmt;
 
 /// How close to a whole number a value on a [`Scale::Whole`] must be.

@@ -7,11 +7,13 @@
 //! never drift from heard audio.
 
 use crate::bounds;
-use crate::math::{
-    clamp_freq_hz, db_to_lin_f64, flush_denormal_f64, lin_to_db_f64, mix_stereo_f64,
-    one_pole_coeff_ms, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64,
-    sanitize_sample_rate, BypassFader, BypassStep, SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F64,
-};
+use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR_F64};
+use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame, sanitize_sample};
+use crate::float::Float;
+use crate::gain::mix_stereo;
+use crate::level::{db_to_lin, lin_to_db};
+use crate::rate::{clamp_freq_hz, sanitize_sample_rate};
+use crate::smooth::one_pole_coeff_ms;
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,7 +64,7 @@ pub(crate) fn prewarped_freq_ratio(
 ) -> f64 {
     let sr = sanitize_sample_rate(sample_rate);
     let fc = clamp_freq_hz(cutoff_hz, min_fc_hz, sr, default_fc_hz);
-    let f = sanitize_clamp_f64(freq_hz, 0.0, sr * 0.499_999, 0.0);
+    let f = sanitize_clamp(freq_hz, 0.0, sr * 0.499_999, 0.0);
     (PI * f / sr).tan() / (PI * fc / sr).tan().max(1e-12)
 }
 
@@ -70,8 +72,8 @@ pub(crate) fn prewarped_freq_ratio(
 /// at `center_hz` with quality factor `q`, clamped into `20..=20_000 Hz`.
 #[inline]
 pub fn eq_band_half_gain_edges(center_hz: f32, q: f32) -> (f32, f32) {
-    let fc = sanitize_clamp_f64(f64::from(center_hz), 20.0, 20_000.0, 1_000.0);
-    let q = sanitize_clamp_f64(f64::from(q), 0.1, 32.0, 1.0);
+    let fc = sanitize_clamp(f64::from(center_hz), 20.0, 20_000.0, 1_000.0);
+    let q = sanitize_clamp(f64::from(q), 0.1, 32.0, 1.0);
     let inv_2q = 0.5 / q;
     let rad = (1.0 + inv_2q * inv_2q).sqrt();
     let f_lo = (fc * (rad - inv_2q)).clamp(20.0, 20_000.0) as f32;
@@ -133,7 +135,7 @@ impl BiquadCoeffs {
     pub fn highpass(sample_rate: f64, freq_hz: f64, q: f64) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
         let f = clamp_freq_hz(freq_hz, 10.0, sr, 10.0);
-        let q = sanitize_sample_f64(q).max(0.1);
+        let q = sanitize_sample(q).max(0.1);
         let w0 = TAU * f / sr;
         let cos_w0 = w0.cos();
         let alpha = w0.sin() / (2.0 * q);
@@ -151,12 +153,12 @@ impl BiquadCoeffs {
 
     /// RBJ Cookbook low-shelf filter (`S = 1.0` Butterworth shelf slope).
     pub fn low_shelf(sample_rate: f64, freq_hz: f64, gain_db: f64) -> Self {
-        let gain_db = sanitize_clamp_f64(gain_db, -RBJ_MAX_GAIN_DB, RBJ_MAX_GAIN_DB, 0.0);
+        let gain_db = sanitize_clamp(gain_db, -RBJ_MAX_GAIN_DB, RBJ_MAX_GAIN_DB, 0.0);
         if gain_db.abs() < 0.01 {
             return Self::bypass();
         }
         let sr = sanitize_sample_rate(sample_rate);
-        let a = db_to_lin_f64(gain_db * 0.5);
+        let a = db_to_lin(gain_db * 0.5);
         let f = clamp_freq_hz(freq_hz, 20.0, sr, 20.0);
         let w0 = TAU * f / sr;
         let cos_w0 = w0.cos();
@@ -176,14 +178,14 @@ impl BiquadCoeffs {
 
     /// RBJ Cookbook peaking EQ filter.
     pub fn peaking(sample_rate: f64, freq_hz: f64, q: f64, gain_db: f64) -> Self {
-        let gain_db = sanitize_clamp_f64(gain_db, -RBJ_MAX_GAIN_DB, RBJ_MAX_GAIN_DB, 0.0);
+        let gain_db = sanitize_clamp(gain_db, -RBJ_MAX_GAIN_DB, RBJ_MAX_GAIN_DB, 0.0);
         if gain_db.abs() < 0.01 {
             return Self::bypass();
         }
         let sr = sanitize_sample_rate(sample_rate);
-        let a = db_to_lin_f64(gain_db * 0.5);
+        let a = db_to_lin(gain_db * 0.5);
         let f = clamp_freq_hz(freq_hz, 20.0, sr, 20.0);
-        let q = sanitize_sample_f64(q).max(0.1);
+        let q = sanitize_sample(q).max(0.1);
         let w0 = TAU * f / sr;
         let cos_w0 = w0.cos();
         let alpha = w0.sin() / (2.0 * q);
@@ -201,12 +203,12 @@ impl BiquadCoeffs {
 
     /// RBJ Cookbook high-shelf filter (`S = 1.0` Butterworth shelf slope).
     pub fn high_shelf(sample_rate: f64, freq_hz: f64, gain_db: f64) -> Self {
-        let gain_db = sanitize_clamp_f64(gain_db, -RBJ_MAX_GAIN_DB, RBJ_MAX_GAIN_DB, 0.0);
+        let gain_db = sanitize_clamp(gain_db, -RBJ_MAX_GAIN_DB, RBJ_MAX_GAIN_DB, 0.0);
         if gain_db.abs() < 0.01 {
             return Self::bypass();
         }
         let sr = sanitize_sample_rate(sample_rate);
-        let a = db_to_lin_f64(gain_db * 0.5);
+        let a = db_to_lin(gain_db * 0.5);
         let f = clamp_freq_hz(freq_hz, 20.0, sr, 20.0);
         let w0 = TAU * f / sr;
         let cos_w0 = w0.cos();
@@ -231,7 +233,7 @@ impl BiquadCoeffs {
             return 1.0;
         }
         let sr = sanitize_sample_rate(sample_rate);
-        let w = TAU * sanitize_sample_f64(freq_hz).clamp(0.0, sr * 0.5) / sr;
+        let w = TAU * sanitize_sample(freq_hz).clamp(0.0, sr * 0.5) / sr;
         let cw = w.cos();
         let sw = w.sin();
         let c2w = (2.0 * w).cos();
@@ -246,7 +248,7 @@ impl BiquadCoeffs {
     /// Exact magnitude response in decibels (`-120 dB` floor).
     #[inline]
     pub fn magnitude_db(&self, freq_hz: f64, sample_rate: f64) -> f64 {
-        lin_to_db_f64(self.magnitude(freq_hz, sample_rate))
+        lin_to_db(self.magnitude(freq_hz, sample_rate))
     }
 
     #[inline]
@@ -348,7 +350,7 @@ impl StereoBiquad {
         let a = self.smooth_coeff;
         for _ in 0..frames {
             let diff = self.current.max_diff(self.target);
-            if !diff.is_finite() || diff <= SMOOTH_SETTLE_EPS_F64 {
+            if !diff.is_finite() || diff <= f64::SETTLED {
                 if !diff.is_finite() {
                     self.z1 = [0.0; 2];
                     self.z2 = [0.0; 2];
@@ -372,9 +374,9 @@ impl StereoBiquad {
     /// Process one stereo `f64` frame.
     #[inline]
     pub fn process(&mut self, input: [f64; 2]) -> [f64; 2] {
-        let x = [sanitize_sample_f64(input[0]), sanitize_sample_f64(input[1])];
+        let x = [sanitize_sample(input[0]), sanitize_sample(input[1])];
         let diff = self.current.max_diff(self.target);
-        if !diff.is_finite() || diff <= SMOOTH_SETTLE_EPS_F64 {
+        if !diff.is_finite() || diff <= f64::SETTLED {
             if !diff.is_finite() {
                 self.z1 = [0.0; 2];
                 self.z2 = [0.0; 2];
@@ -401,9 +403,9 @@ impl StereoBiquad {
             let y = c.b0 * x[ch] + self.z1[ch];
             let z1 = c.b1 * x[ch] - c.a1 * y + self.z2[ch];
             let z2 = c.b2 * x[ch] - c.a2 * y;
-            self.z1[ch] = flush_denormal_f64(z1);
-            self.z2[ch] = flush_denormal_f64(z2);
-            out[ch] = sanitize_sample_f64(y);
+            self.z1[ch] = flush_denormal(z1);
+            self.z2[ch] = flush_denormal(z2);
+            out[ch] = sanitize_sample(y);
         }
         out
     }
@@ -454,10 +456,10 @@ impl TptOnePoleLpf {
 
     #[inline]
     pub fn process_mono(&mut self, input: f64) -> f64 {
-        let x = sanitize_sample_f64(input);
+        let x = sanitize_sample(input);
         let v = self.g_coeff * (x - self.s[0]);
         let y = v + self.s[0];
-        self.s[0] = flush_denormal_f64(y + v);
+        self.s[0] = flush_denormal(y + v);
         y
     }
 
@@ -465,10 +467,10 @@ impl TptOnePoleLpf {
     pub fn process_stereo(&mut self, input: [f64; 2]) -> [f64; 2] {
         let mut out = [0.0; 2];
         for ch in 0..2 {
-            let x = sanitize_sample_f64(input[ch]);
+            let x = sanitize_sample(input[ch]);
             let v = self.g_coeff * (x - self.s[ch]);
             let y = v + self.s[ch];
-            self.s[ch] = flush_denormal_f64(y + v);
+            self.s[ch] = flush_denormal(y + v);
             out[ch] = y;
         }
         out
@@ -492,7 +494,7 @@ impl TptOnePoleLpf {
     /// Exact magnitude response in decibels (`-3.01 dB` at `fc`, `0.0 dB` at DC).
     #[inline]
     pub fn magnitude_db(cutoff_hz: f64, freq_hz: f64, sample_rate: f64) -> f64 {
-        lin_to_db_f64(Self::magnitude(cutoff_hz, freq_hz, sample_rate))
+        lin_to_db(Self::magnitude(cutoff_hz, freq_hz, sample_rate))
     }
 }
 
@@ -534,13 +536,13 @@ impl TptOnePoleHpf {
 
     #[inline]
     pub fn process_mono(&mut self, input: f64) -> f64 {
-        let x = sanitize_sample_f64(input);
+        let x = sanitize_sample(input);
         x - self.lpf.process_mono(x)
     }
 
     #[inline]
     pub fn process_stereo(&mut self, input: [f64; 2]) -> [f64; 2] {
-        let x = [sanitize_sample_f64(input[0]), sanitize_sample_f64(input[1])];
+        let x = [sanitize_sample(input[0]), sanitize_sample(input[1])];
         let lp = self.lpf.process_stereo(x);
         [x[0] - lp[0], x[1] - lp[1]]
     }
@@ -555,7 +557,7 @@ impl TptOnePoleHpf {
     /// Exact magnitude response in decibels (`-3.01 dB` at `fc`, `0.0 dB` at Nyquist).
     #[inline]
     pub fn magnitude_db(cutoff_hz: f64, freq_hz: f64, sample_rate: f64) -> f64 {
-        lin_to_db_f64(Self::magnitude(cutoff_hz, freq_hz, sample_rate))
+        lin_to_db(Self::magnitude(cutoff_hz, freq_hz, sample_rate))
     }
 }
 
@@ -608,10 +610,10 @@ impl DcBlocker {
 
     #[inline]
     pub fn process_mono(&mut self, input: f64) -> f64 {
-        let x = sanitize_sample_f64(input);
+        let x = sanitize_sample(input);
         let y = x - self.x1[0] + self.r * self.y1[0];
         self.x1[0] = x;
-        self.y1[0] = flush_denormal_f64(y);
+        self.y1[0] = flush_denormal(y);
         self.y1[0] * self.norm
     }
 
@@ -619,10 +621,10 @@ impl DcBlocker {
     pub fn process_stereo(&mut self, input: [f64; 2]) -> [f64; 2] {
         let mut out = [0.0; 2];
         for ch in 0..2 {
-            let x = sanitize_sample_f64(input[ch]);
+            let x = sanitize_sample(input[ch]);
             let y = x - self.x1[ch] + self.r * self.y1[ch];
             self.x1[ch] = x;
-            self.y1[ch] = flush_denormal_f64(y);
+            self.y1[ch] = flush_denormal(y);
             out[ch] = self.y1[ch] * self.norm;
         }
         out
@@ -659,12 +661,12 @@ fn sanitize_eq_patch(patch: &EqPatch) -> EqPatch {
     let (mid_q_lo, mid_q_hi) = bounds::MID_Q.into_inner();
     let (high_lo, high_hi) = bounds::HIGH_DB.into_inner();
     EqPatch {
-        hpf_hz: sanitize_clamp_f32(patch.hpf_hz, hpf_lo, hpf_hi, def.hpf_hz),
-        low_db: sanitize_clamp_f32(patch.low_db, low_lo, low_hi, def.low_db),
-        mid_db: sanitize_clamp_f32(patch.mid_db, mid_lo, mid_hi, def.mid_db),
-        mid_hz: sanitize_clamp_f32(patch.mid_hz, mid_f_lo, mid_f_hi, def.mid_hz),
-        mid_q: sanitize_clamp_f32(patch.mid_q, mid_q_lo, mid_q_hi, def.mid_q),
-        high_db: sanitize_clamp_f32(patch.high_db, high_lo, high_hi, def.high_db),
+        hpf_hz: sanitize_clamp(patch.hpf_hz, hpf_lo, hpf_hi, def.hpf_hz),
+        low_db: sanitize_clamp(patch.low_db, low_lo, low_hi, def.low_db),
+        mid_db: sanitize_clamp(patch.mid_db, mid_lo, mid_hi, def.mid_db),
+        mid_hz: sanitize_clamp(patch.mid_hz, mid_f_lo, mid_f_hi, def.mid_hz),
+        mid_q: sanitize_clamp(patch.mid_q, mid_q_lo, mid_q_hi, def.mid_q),
+        high_db: sanitize_clamp(patch.high_db, high_lo, high_hi, def.high_db),
     }
 }
 
@@ -698,7 +700,7 @@ pub fn eq_response_db(patch: &EqPatch, freq_hz: f64, sample_rate: f64) -> f64 {
     let mag = stages
         .iter()
         .fold(1.0_f64, |acc, c| acc * c.magnitude(freq_hz, sr));
-    lin_to_db_f64(mag)
+    lin_to_db(mag)
 }
 
 /// 4-band studio parametric EQ (`HPF` + `Low Shelf` + sweepable `Mid Peak` + `High Shelf`)
@@ -804,7 +806,7 @@ impl Eq {
         s = self.mid.process(s);
         s = self.high.process(s);
 
-        let out = mix_stereo_f64(dry64, s, wet_mix);
+        let out = mix_stereo(dry64, s, wet_mix);
         [out[0] as f32, out[1] as f32]
     }
 }
@@ -859,7 +861,7 @@ mod tests {
                 out_sq += f64::from(y[0]) * f64::from(y[0]);
             }
         }
-        lin_to_db_f64((out_sq / in_sq.max(1e-18)).sqrt())
+        lin_to_db((out_sq / in_sq.max(1e-18)).sqrt())
     }
 
     #[test]
@@ -915,7 +917,7 @@ mod tests {
                         out_sq += y * y;
                     }
                 }
-                let measured_db = lin_to_db_f64((out_sq / in_sq).sqrt());
+                let measured_db = lin_to_db((out_sq / in_sq).sqrt());
                 let predicted_db = TptOnePoleHpf::magnitude_db(fc, freq, sr);
                 assert!(
                     (measured_db - predicted_db).abs() < tol,

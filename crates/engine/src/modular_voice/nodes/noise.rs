@@ -2,8 +2,8 @@
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::biquad::{TptOnePoleHpf, TptOnePoleLpf};
-use cadence_dsp::math::{smooth_step_f32, LogSmoother};
 use cadence_dsp::noise::{mix_seed, NoiseGen, NOISE_HPF_BYPASS_HZ, NOISE_LPF_BYPASS_HZ};
+use cadence_dsp::smooth::{smooth_step, LogSmoother};
 use cadence_sound::instrument::NoiseModule;
 
 #[derive(Clone, Copy, Debug)]
@@ -96,7 +96,7 @@ impl VoiceModule for NoiseNode {
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        smooth_step_f32(&mut self.current.level, self.target.level, s32);
+        smooth_step(&mut self.current.level, self.target.level, s32);
         self.current.highpass_hz = self.hp.step(s64) as f32;
         self.current.lowpass_hz = self.lp.step(s64) as f32;
     }

@@ -1,11 +1,11 @@
 //! Exponential ADSR voice envelopes, UI ADSR curve evaluation, and sample-accurate
 //! rhythmic step envelopes.
 
-use crate::math::{
-    decay_coeff_60db_ms, one_pole_coeff_ms, one_pole_decay_ms, sanitize_clamp_f32,
-    sanitize_sample_f64, sanitize_sample_rate, step_seconds_at_bpm, CHOKE_MS, DECAY_LN_60DB,
-    TAIL_SILENCE_FLOOR_F64,
-};
+use crate::fade::{CHOKE_MS, TAIL_SILENCE_FLOOR_F64};
+use crate::finite::{sanitize_clamp, sanitize_sample};
+use crate::rate::sanitize_sample_rate;
+use crate::smooth::{decay_coeff_60db_ms, one_pole_coeff_ms, one_pole_decay_ms, DECAY_LN_60DB};
+use crate::tempo::Bpm;
 
 modes! {
     /// Whether an envelope follows its gate or runs to completion from one trigger.
@@ -94,7 +94,7 @@ impl CompiledFilterPattern {
 
     /// Lightweight deterministic preview of `(active_slot, env_level_0_to_1)` at `song_step_16th`
     /// for UI visualizers so the GPU Filter Deck matches the real-time DSP sweep exactly.
-    pub fn preview_envelope(&self, song_step_16th: f64, bpm: f64, decay_ms: f32) -> (usize, f32) {
+    pub fn preview_envelope(&self, song_step_16th: f64, bpm: Bpm, decay_ms: f32) -> (usize, f32) {
         crate::env::RhythmicEnv::eval_at(self, song_step_16th, bpm, decay_ms)
     }
 }
@@ -235,7 +235,7 @@ impl AdsrState {
         let sustain = if self.one_shot {
             0.0
         } else {
-            f64::from(crate::math::sanitize_unit(sustain))
+            f64::from(crate::finite::sanitize_unit(sustain))
         };
         match self.stage {
             AdsrStage::Attack => {
@@ -495,15 +495,15 @@ impl ModularEnvParams {
     fn sanitized(self) -> Self {
         Self {
             mode: self.mode,
-            attack_ms: sanitize_clamp_f32(self.attack_ms, 0.1, 10_000.0, 4.0),
-            hold_ms: sanitize_clamp_f32(self.hold_ms, 0.0, 500.0, 0.0),
-            decay_ms: sanitize_clamp_f32(self.decay_ms, 1.0, 20_000.0, 250.0),
-            sustain: sanitize_clamp_f32(self.sustain, 0.0, 1.0, 0.7),
-            release_ms: sanitize_clamp_f32(self.release_ms, 1.0, 20_000.0, 180.0),
+            attack_ms: sanitize_clamp(self.attack_ms, 0.1, 10_000.0, 4.0),
+            hold_ms: sanitize_clamp(self.hold_ms, 0.0, 500.0, 0.0),
+            decay_ms: sanitize_clamp(self.decay_ms, 1.0, 20_000.0, 250.0),
+            sustain: sanitize_clamp(self.sustain, 0.0, 1.0, 0.7),
+            release_ms: sanitize_clamp(self.release_ms, 1.0, 20_000.0, 180.0),
             trigger_mode: self.trigger_mode,
-            delay_ms: sanitize_clamp_f32(self.delay_ms, 0.0, 500.0, 0.0),
+            delay_ms: sanitize_clamp(self.delay_ms, 0.0, 500.0, 0.0),
             bursts: self.bursts.clamp(1, 8),
-            burst_spacing_ms: sanitize_clamp_f32(self.burst_spacing_ms, 2.0, 50.0, 10.0),
+            burst_spacing_ms: sanitize_clamp(self.burst_spacing_ms, 2.0, 50.0, 10.0),
         }
     }
 }
@@ -1177,7 +1177,7 @@ impl RhythmicEnv {
 
     #[inline]
     fn sanitize_decay_ms(env_decay_ms: f32) -> f32 {
-        sanitize_clamp_f32(
+        sanitize_clamp(
             env_decay_ms,
             Self::MIN_DECAY_MS as f32,
             Self::MAX_DECAY_MS as f32,
@@ -1203,7 +1203,7 @@ impl RhythmicEnv {
             env_raw: 0.0,
             env_smooth: 0.0,
             song_pos: 0.0,
-            steps_per_sample: 1.0 / (step_seconds_at_bpm(120.0) * sr),
+            steps_per_sample: 1.0 / (Bpm::DEFAULT.step_seconds() * sr),
             last_pat_step: u64::MAX,
             last_ctrl_pos: f64::NAN,
             transport_running: false,
@@ -1241,11 +1241,11 @@ impl RhythmicEnv {
         compiled: CompiledFilterPattern,
         env_decay_ms: f32,
         song_pos: f64,
-        bpm: f64,
+        bpm: Bpm,
     ) {
         self.set_pattern(compiled, env_decay_ms);
-        self.steps_per_sample = 1.0 / (step_seconds_at_bpm(bpm) * self.sample_rate);
-        let pos = sanitize_sample_f64(song_pos).max(0.0);
+        self.steps_per_sample = 1.0 / (bpm.step_seconds() * self.sample_rate);
+        let pos = sanitize_sample(song_pos).max(0.0);
 
         if !self.clock_synced {
             self.song_pos = pos;
@@ -1373,17 +1373,16 @@ impl RhythmicEnv {
     pub fn eval_at(
         compiled: &CompiledFilterPattern,
         song_step_16th: f64,
-        bpm: f64,
+        bpm: Bpm,
         env_decay_ms: f32,
     ) -> (usize, f32) {
         let len = usize::from(compiled.length).clamp(1, MAX_FILTER_ENV_STEPS);
-        let pat_pos_f =
-            sanitize_sample_f64(song_step_16th).max(0.0) * compiled.steps_per_sixteenth();
+        let pat_pos_f = sanitize_sample(song_step_16th).max(0.0) * compiled.steps_per_sixteenth();
         let abs_step = pat_pos_f.floor() as u64;
         let frac = (pat_pos_f - pat_pos_f.floor()).clamp(0.0, 1.0);
         let cur_slot = (abs_step % len as u64) as usize;
 
-        let step_sec = crate::math::step_seconds_at_bpm(bpm) / compiled.steps_per_sixteenth();
+        let step_sec = bpm.step_seconds() / compiled.steps_per_sixteenth();
         let tau_decay = Self::sanitize_decay_sec(env_decay_ms).max(0.005);
         let tau_atk = f64::from(if compiled.smooth_attack {
             Self::SMOOTH_ATTACK_MS
@@ -1416,12 +1415,12 @@ impl RhythmicEnv {
     pub fn preview(
         compiled: &CompiledFilterPattern,
         env_decay_ms: f32,
-        bpm: f64,
+        bpm: Bpm,
         points_per_step: usize,
     ) -> Vec<f32> {
         let len = usize::from(compiled.length).clamp(1, MAX_FILTER_ENV_STEPS);
         let pps = points_per_step.max(1);
-        let step_sec = crate::math::step_seconds_at_bpm(bpm) / compiled.steps_per_sixteenth();
+        let step_sec = bpm.step_seconds() / compiled.steps_per_sixteenth();
         let sub_dt = step_sec / pps as f64;
         let tau_decay = Self::sanitize_decay_sec(env_decay_ms).max(0.005);
         let tau_atk = f64::from(if compiled.smooth_attack {
@@ -1556,11 +1555,12 @@ mod tests {
             for i in 0..(step_samples * total_steps) {
                 let song_pos = i as f64 / step_samples as f64;
                 if i % 64 == 0 {
-                    env.sync_song_pos(pat, decay_ms, song_pos, bpm);
+                    env.sync_song_pos(pat, decay_ms, song_pos, Bpm::clamped(bpm));
                 }
                 let rt = env.next_sample();
                 if i % 1000 == 500 {
-                    let (_, pred) = RhythmicEnv::eval_at(&pat, song_pos, bpm, decay_ms);
+                    let (_, pred) =
+                        RhythmicEnv::eval_at(&pat, song_pos, Bpm::clamped(bpm), decay_ms);
                     max_err = max_err.max((rt - f64::from(pred)).abs());
                 }
             }
@@ -1571,8 +1571,8 @@ mod tests {
 
             // Stopping transport halts immediately without double-triggering.
             let stop_pos = 8.0;
-            env.sync_song_pos(pat, decay_ms, stop_pos, bpm);
-            env.sync_song_pos(pat, decay_ms, stop_pos, bpm);
+            env.sync_song_pos(pat, decay_ms, stop_pos, Bpm::clamped(bpm));
+            env.sync_song_pos(pat, decay_ms, stop_pos, Bpm::clamped(bpm));
             let before = env.current();
             for _ in 0..500 {
                 env.next_sample();
@@ -1582,7 +1582,7 @@ mod tests {
                 "stopped transport must not double-trigger"
             );
 
-            let preview = RhythmicEnv::preview(&pat, decay_ms, bpm, 4);
+            let preview = RhythmicEnv::preview(&pat, decay_ms, Bpm::clamped(bpm), 4);
             assert_eq!(preview.len(), usize::from(pat.length) * 4);
             assert!(preview
                 .iter()
@@ -1708,7 +1708,7 @@ mod tests {
     }
 
     #[test]
-    fn rhythmic_env_eval_and_preview_sanitize_nan_decay_and_bpm() {
+    fn rhythmic_env_eval_and_preview_sanitize_nan_decay() {
         let mut pat = CompiledFilterPattern {
             length: 4,
             ..CompiledFilterPattern::default()
@@ -1716,10 +1716,10 @@ mod tests {
         pat.steps[0] = 127;
         pat.steps[2] = 96;
 
-        let (slot, val) = RhythmicEnv::eval_at(&pat, 0.5, f64::NAN, f32::NAN);
+        let (slot, val) = RhythmicEnv::eval_at(&pat, 0.5, Bpm::DEFAULT, f32::NAN);
         assert!(slot < 4 && val.is_finite() && (0.0..=1.0).contains(&val));
 
-        let prev = RhythmicEnv::preview(&pat, f32::NAN, f64::NAN, 8);
+        let prev = RhythmicEnv::preview(&pat, f32::NAN, Bpm::DEFAULT, 8);
         assert_eq!(prev.len(), 32);
         assert!(prev
             .iter()

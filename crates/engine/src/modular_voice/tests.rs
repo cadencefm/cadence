@@ -16,6 +16,7 @@ use cadence_dsp::osc::Waveform;
 use cadence_dsp::resonator::ResonatorMode;
 use cadence_dsp::sampler_voice::SampleLoopMode;
 use cadence_dsp::saturate::{DriveMode, VOICE_GUARD_CEILING, VOICE_GUARD_KNEE};
+use cadence_dsp::tempo::Bpm;
 use cadence_sound::instrument::{
     DriveModule, EnvModule, FilterModule, Graph, LfoModule, LfoShape, LoFiModule, Module,
     ModuleKind, NoiseModule, OutModule, PitchTracking, ResonatorModule, SamplerParams, VcaModule,
@@ -699,8 +700,8 @@ fn played_both_ways(
     let chunks = [1usize, 7, 13, 64, 31, 64, 19, 64, 64, 64];
     for (ci, &chunk) in chunks.iter().enumerate() {
         if ci == 3 {
-            frame_voice.set_bpm(128.0);
-            block_voice.set_bpm(128.0);
+            frame_voice.set_bpm(Bpm::clamped(128.0));
+            block_voice.set_bpm(Bpm::clamped(128.0));
             frame_voice.follow_zone(zone, panned(zone, 0.1), Common::default());
             block_voice.follow_zone(zone, panned(zone, 0.1), Common::default());
         }
@@ -930,7 +931,7 @@ fn a_note_is_played_from_its_start_to_a_choke_without_the_heap() {
             let f = voice.next_frame(of(&bank));
             assert!(f[0].is_finite() && f[1].is_finite());
         }
-        voice.set_bpm(128.0);
+        voice.set_bpm(Bpm::clamped(128.0));
         voice.follow_zone(&zone, zone.playing(), Common::default());
         voice
             .stage(&spec(&zone, 48_000.0, 128.0))

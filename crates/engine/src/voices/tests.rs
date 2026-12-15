@@ -12,6 +12,7 @@ use crate::modular_voice::fixture::{
 };
 use crate::modular_voice::Watched;
 use cadence_dsp::osc::Waveform;
+use cadence_dsp::tempo::Bpm;
 use cadence_id::id;
 use cadence_music::curve::ValueMode;
 use cadence_playback::moving::Moving;
@@ -469,7 +470,7 @@ fn a_lock_sets_a_note_apart_and_holds_what_it_set() {
         },
     );
     let locked = loud(&mut held);
-    let quarter = cadence_dsp::math::db_to_lin(-12.0);
+    let quarter = cadence_dsp::level::db_to_lin(-12.0);
     assert!(
         (locked / at_rest - quarter).abs() < 0.01,
         "{locked} / {at_rest}"
@@ -532,7 +533,7 @@ fn a_lock_on_what_its_zone_no_longer_has_is_passed_over() {
         },
     );
     assert_eq!(locked.sounding(), 1);
-    let quarter = cadence_dsp::math::db_to_lin(-12.0);
+    let quarter = cadence_dsp::level::db_to_lin(-12.0);
     let (plain, locked) = (loud(&mut plain), loud(&mut locked));
     assert!(
         (locked / plain - quarter).abs() < 0.01,
@@ -633,7 +634,7 @@ fn a_zones_place_and_level_and_its_instruments_tuning_reach_its_rack() {
     pool.play(&now(&score, &bank), &played(&score, LEAD, &tones(&[60])));
     assert_eq!(pool.sounding(), 2);
     let [left, right] = listen(&mut pool, &score, ms(40.0), false).sides(&score, LEAD);
-    let doubled = cadence_dsp::math::db_to_lin(6.0);
+    let doubled = cadence_dsp::level::db_to_lin(6.0);
     assert!(left > 0.05);
     assert!((right / left - doubled).abs() < 0.05, "{right} / {left}");
 
@@ -846,7 +847,7 @@ fn a_sounding_voice_keeps_time_with_the_tempo_it_is_told_of() {
     // of a second, and at 150 a tenth.
     record(&mut pool, &score, &bank, 4_500, LEAD);
     assert_eq!(openings(&mut pool), 8);
-    pool.follow(&score, 0.0, 150.0);
+    pool.follow(&score, 0.0, Bpm::clamped(150.0));
     assert_eq!(openings(&mut pool), 10);
 }
 
@@ -989,7 +990,11 @@ fn the_voices_are_played_followed_and_rendered_without_the_heap() {
         pool.hit(&at, KIT, key(HAT_SHUT), 0.9, 3);
         pool.audition(&at, KIT, key(KICK), 0.9, 4);
         for step in 0..8 {
-            pool.follow(&score, f64::from(step) * 0.5, BPM + f64::from(step));
+            pool.follow(
+                &score,
+                f64::from(step) * 0.5,
+                Bpm::clamped(BPM.as_f64() + f64::from(step)),
+            );
             for _ in 0..12 {
                 pool.render(
                     score.sound(),

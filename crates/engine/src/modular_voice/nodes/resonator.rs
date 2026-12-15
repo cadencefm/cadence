@@ -5,11 +5,13 @@ use super::{
     resolve_tracked_pitch_hz, NodeInputs, ProcessCtx, TrackedPitch, TriggerCtx, TriggerState,
     VoiceModule,
 };
-use cadence_dsp::math::{sanitize_clamp_f32, smooth_step_f32, LogSmoother, NYQUIST_SAFE_RATIO};
+use cadence_dsp::finite::sanitize_clamp;
+use cadence_dsp::rate::NYQUIST_SAFE_RATIO;
 use cadence_dsp::resonator::{
     ModalResonator, ResonatorMode, RESONATOR_MAX_DECAY_MS, RESONATOR_MAX_HZ,
     RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ,
 };
+use cadence_dsp::smooth::{smooth_step, LogSmoother};
 use cadence_sound::instrument::{ResonatorModule, MAX_RESONATORS_PER_ZONE};
 
 /// What a bank was last set to.
@@ -138,18 +140,18 @@ impl VoiceModule for ResonatorNode {
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        smooth_step_f32(
+        smooth_step(
             &mut self.current.tune_semitones,
             self.target.tune_semitones,
             s32,
         );
-        smooth_step_f32(&mut self.current.fine_cents, self.target.fine_cents, s32);
+        smooth_step(&mut self.current.fine_cents, self.target.fine_cents, s32);
         self.current.fixed_hz = self.fixed_hz.step(s64) as f32;
-        smooth_step_f32(&mut self.current.structure, self.target.structure, s32);
+        smooth_step(&mut self.current.structure, self.target.structure, s32);
         self.current.decay_ms = self.decay.step(s64) as f32;
-        smooth_step_f32(&mut self.current.brightness, self.target.brightness, s32);
-        smooth_step_f32(&mut self.current.position, self.target.position, s32);
-        smooth_step_f32(&mut self.current.mix, self.target.mix, s32);
+        smooth_step(&mut self.current.brightness, self.target.brightness, s32);
+        smooth_step(&mut self.current.position, self.target.position, s32);
+        smooth_step(&mut self.current.mix, self.target.mix, s32);
     }
 
     #[inline]
@@ -174,9 +176,9 @@ impl VoiceModule for ResonatorNode {
                     440.0,
                 );
                 let eff_bright = if self.has_cv {
-                    sanitize_clamp_f32(res.brightness + inputs.cv_mono() as f32, 0.0, 1.0, 0.65)
+                    sanitize_clamp(res.brightness + inputs.cv_mono() as f32, 0.0, 1.0, 0.65)
                 } else {
-                    sanitize_clamp_f32(res.brightness, 0.0, 1.0, 0.65)
+                    sanitize_clamp(res.brightness, 0.0, 1.0, 0.65)
                 };
                 let wanted = Applied {
                     mode: res.mode,
@@ -223,8 +225,8 @@ mod tests {
     use crate::modular_voice::nodes::ModuleNode;
     use crate::modular_voice::ModularVoice;
     use cadence_dsp::env::{EnvMode, TriggerMode};
-    use cadence_dsp::math::NYQUIST_SAFE_RATIO;
     use cadence_dsp::noise::NoiseColor;
+    use cadence_dsp::rate::NYQUIST_SAFE_RATIO;
     use cadence_dsp::resonator::{ResonatorMode, RESONATOR_MAX_HZ};
     use cadence_dsp::saturate::DriveMode;
     use cadence_playback::samples::SampleBank;

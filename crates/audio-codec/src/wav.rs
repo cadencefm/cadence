@@ -1,7 +1,7 @@
 //! A sample as the bytes of a WAV file: 16-bit PCM, with what is stated of it.
 
 use crate::{riff, stated};
-use cadence_dsp::math::quantize_pcm_i16;
+use cadence_dsp::finite::sanitize_sample;
 use cadence_dsp::sampler_voice::SampleFrames;
 use cadence_sound::sample::{SampleData, SampleMetadata};
 use std::fmt;
@@ -49,6 +49,12 @@ impl fmt::Display for Unwritten {
 impl std::error::Error for Unwritten {}
 
 /// The length of a WAV of some chunks, when a sample's file may be that long.
+/// A sample as 16-bit PCM: what is not a number is silence, and what is past full scale
+/// stops there. This is where level is held as sound leaves for a file.
+pub(crate) fn quantize_pcm_i16(sample: f32) -> i16 {
+    (sanitize_sample(sample).clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
+}
+
 fn length(chunks: Option<usize>) -> Result<usize, Unwritten> {
     let length = chunks.and_then(riff::wave_length);
     let length = length.filter(|length| *length as u64 <= MAX_SAMPLE_FILE_BYTES);

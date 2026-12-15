@@ -1,0 +1,511 @@
+//! Moving a value to where it is going over time: one-pole coefficients and the
+//! smoothers built on them.
+
+use crate::finite::sanitize_sample;
+use crate::float::Float;
+use crate::rate::sanitize_sample_rate;
+
+/// Natural logarithm of `1000` (`ln(1000)`), yielding `-60 dB` (`1e-3`) attenuation at stage end.
+pub const DECAY_LN_60DB: f64 = 6.907_755_278_982_137;
+/// Natural logarithm of `100` (`ln(100)`), yielding 99% (`-40 dB`) settling at stage end.
+pub const LN_100: f64 = 4.605_170_185_988_092;
+
+/// One-pole exponential step weight `alpha = 1 - exp(-1 / (tau * sr))` for time constant `ms` ms.
+///
+/// Used as `state += (target - state) * alpha`. Returns `1.0` (instant snap) when `ms <= 0.0`.
+#[inline]
+pub fn one_pole_coeff_ms(ms: f32, sample_rate: f64) -> f64 {
+    let sr = sanitize_sample_rate(sample_rate);
+    if !ms.is_finite() || ms <= 0.0 {
+        return 1.0;
+    }
+    let tau_samples = f64::from(ms) * 0.001 * sr;
+    (1.0 - (-1.0 / tau_samples).exp()).clamp(0.0, 1.0)
+}
+
+/// One-pole exponential decay multiplier `exp(-1 / (tau * sr))` for time constant `ms` ms.
+///
+/// Used as `state = decay * state + (1 - decay) * target`. Returns `0.0` when `ms <= 0.0`.
+#[inline]
+pub fn one_pole_decay_ms(ms: f32, sample_rate: f64) -> f64 {
+    let sr = sanitize_sample_rate(sample_rate);
+    if !ms.is_finite() || ms <= 0.0 {
+        return 0.0;
+    }
+    let tau_samples = f64::from(ms) * 0.001 * sr;
+    (-1.0 / tau_samples).exp().clamp(0.0, 1.0)
+}
+
+/// Exponential portamento/glide step coefficient settling 99% (`-40 dB`, `ln(100)`) in `ms` ms.
+///
+/// Used as `pitch += (target - pitch) * coeff`. Returns `1.0` (instant snap) when `ms <= 0.0`.
+#[inline]
+pub fn glide_coeff_ms(ms: f32, sample_rate: f64) -> f64 {
+    let sr = sanitize_sample_rate(sample_rate);
+    if !ms.is_finite() || ms <= 0.0 {
+        return 1.0;
+    }
+    let frames = f64::from(ms) * 0.001 * sr;
+    (1.0 - (-LN_100 / frames).exp()).clamp(0.0, 1.0)
+}
+
+/// Per-sample exponential decay multiplier reaching `-60 dB` (`1e-3`) in `ms` milliseconds.
+///
+/// Used as `level *= coeff` (or `level = target + (level - target) * coeff`).
+/// Clamps `ms` to `>= 0.1` ms (defaulting non-finite values to `0.1` ms) and rounds the
+/// stage length to at least `1.0` sample frame at `sanitize_sample_rate(sr)`.
+#[inline]
+pub fn decay_coeff_60db_ms(ms: f64, sr: f64) -> f64 {
+    let sr = sanitize_sample_rate(sr);
+    let clamped_ms = if ms.is_finite() { ms.max(0.1) } else { 0.1 };
+    let frames = (clamped_ms * 0.001 * sr).round().max(1.0);
+    (-DECAY_LN_60DB / frames).exp()
+}
+
+/// Zero-allocation 1-pole exponential parameter smoother (`f64`).
+#[derive(Clone, Copy, Debug)]
+pub struct Smoother {
+    current: f64,
+    target: f64,
+    coeff: f64,
+}
+
+/// Moves `current` towards `target` by the share `coeff` of what is left, and lands on
+/// the target exactly once it is within [`Float::SETTLED`] of it or a step would no
+/// longer move it.
+///
+/// So a smoothed value never stalls short of where it is going, never lingers as a
+/// subnormal on the way to zero, and reads the same every time once it has arrived.
+#[inline]
+pub fn smooth_step<F: Float>(current: &mut F, target: F, coeff: F) {
+    let target = sanitize_sample(target);
+    if *current == target {
+        return;
+    }
+    let diff = target - *current;
+    if !diff.is_finite() || diff.abs() <= F::SETTLED * target.abs().max(F::ONE) {
+        *current = target;
+        return;
+    }
+    let c = if coeff.is_finite() {
+        coeff.clamp(F::ZERO, F::ONE)
+    } else {
+        F::ONE
+    };
+    let next = *current + diff * c;
+    *current = if c > F::ZERO && next == *current {
+        target
+    } else {
+        next
+    };
+}
+
+impl Smoother {
+    const SETTLE_EPS: f64 = f64::SETTLED;
+
+    /// Create a smoother initialized at `initial` with time constant `time_ms` ms at `sample_rate`.
+    #[inline]
+    pub fn new(initial: f64, time_ms: f32, sample_rate: f64) -> Self {
+        let init = sanitize_sample(initial);
+        Self {
+            current: init,
+            target: init,
+            coeff: one_pole_coeff_ms(time_ms, sample_rate),
+        }
+    }
+
+    /// Snap both current and target values immediately (click-free init/reset).
+    #[inline]
+    pub fn snap(&mut self, value: f64) {
+        let v = sanitize_sample(value);
+        self.current = v;
+        self.target = v;
+    }
+
+    /// Set a new target value to approach exponentially.
+    #[inline]
+    pub fn set_target(&mut self, value: f64) {
+        self.target = sanitize_sample(value);
+    }
+
+    /// Read the configured target value.
+    #[inline]
+    pub fn target(&self) -> f64 {
+        self.target
+    }
+
+    #[inline]
+    fn settle_tol(&self) -> f64 {
+        Self::SETTLE_EPS * self.target.abs().max(1.0)
+    }
+
+    /// Advance by one sample and return the smoothed value.
+    #[allow(clippy::should_implement_trait)]
+    #[inline]
+    pub fn next(&mut self) -> f64 {
+        if self.current == self.target {
+            return self.current;
+        }
+        let diff = self.target - self.current;
+        if diff.abs() <= self.settle_tol() {
+            self.current = self.target;
+        } else {
+            let next = self.current + diff * self.coeff;
+            self.current = if self.coeff > 0.0 && next == self.current {
+                self.target
+            } else {
+                next
+            };
+        }
+        self.current
+    }
+
+    /// Current smoothed value without advancing state.
+    #[inline]
+    pub fn current(&self) -> f64 {
+        self.current
+    }
+
+    /// Whether the smoother has converged to its target.
+    #[inline]
+    pub fn is_settled(&self) -> bool {
+        (self.target - self.current).abs() <= self.settle_tol()
+    }
+
+    /// Advance smoother state across `frames` silent or idle-bypassed samples.
+    ///
+    /// Costs O(1) once converged (`current == target`) and steps identically to
+    /// `frames` calls to [`Smoother::next`] while slewing, stopping early upon
+    /// settling to `target`.
+    #[inline]
+    pub fn advance_silent(&mut self, frames: usize) {
+        if self.current == self.target || frames == 0 {
+            return;
+        }
+        for _ in 0..frames {
+            self.next();
+            if self.current == self.target {
+                break;
+            }
+        }
+    }
+}
+
+/// Zero-allocation 1-pole smoother operating in the natural-logarithm domain (`f64`).
+///
+/// Ideal for perceptual frequency and time parameters (Hz, ms) where exponential
+/// glides move linearly in pitch/octaves. Clamps inputs to `[min_val, max_val]`
+/// (with `min_val > 0.0`) before taking `ln()`, preventing `-Inf`/`NaN` states,
+/// and caches the linear value so settled reads cost zero `exp()` calls.
+#[derive(Clone, Copy, Debug)]
+pub struct LogSmoother {
+    current_log: f64,
+    target_log: f64,
+    current_val: f64,
+    min_val: f64,
+    max_val: f64,
+}
+
+impl LogSmoother {
+    const SETTLE_EPS: f64 = f64::SETTLED;
+
+    /// Create a log-domain smoother with lower bound `min_val > 0` and no upper cap.
+    #[inline]
+    pub fn new(initial: f64, min_val: f64) -> Self {
+        Self::new_clamped(initial, min_val, f64::INFINITY)
+    }
+
+    /// Create a log-domain smoother clamped strictly inside `[min_val, max_val]`.
+    #[inline]
+    pub fn new_clamped(initial: f64, min_val: f64, max_val: f64) -> Self {
+        let min_v = if min_val.is_finite() {
+            min_val.max(f64::MIN_POSITIVE)
+        } else {
+            f64::MIN_POSITIVE
+        };
+        let max_v = if max_val.is_nan() {
+            f64::INFINITY
+        } else {
+            max_val.max(min_v)
+        };
+        let mut s = Self {
+            current_log: 0.0,
+            target_log: 0.0,
+            current_val: min_v,
+            min_val: min_v,
+            max_val: max_v,
+        };
+        s.snap(initial);
+        s
+    }
+
+    #[inline]
+    fn clamp_val(&self, value: f64) -> f64 {
+        if value.is_finite() {
+            value.clamp(self.min_val, self.max_val)
+        } else {
+            self.min_val
+        }
+    }
+
+    /// Set a new target value (linear domain) to approach exponentially in log space.
+    #[inline]
+    pub fn set_target(&mut self, value: f64) {
+        self.target_log = self.clamp_val(value).ln();
+    }
+
+    /// Snap both current and target values immediately (click-free init/reset).
+    #[inline]
+    pub fn snap(&mut self, value: f64) {
+        let clamped = self.clamp_val(value);
+        let lg = clamped.ln();
+        self.current_log = lg;
+        self.target_log = lg;
+        self.current_val = clamped;
+    }
+
+    /// Snap current state directly to the already-configured target without recomputing `ln()`.
+    #[inline]
+    pub fn snap_to_target(&mut self) {
+        if self.current_log != self.target_log {
+            self.current_log = self.target_log;
+            self.current_val = self.current_log.exp();
+        }
+    }
+
+    /// Advance by one sample using one-pole step coefficient `coeff` (`0.0..=1.0`)
+    /// and return the current linear-domain value.
+    #[inline]
+    pub fn step(&mut self, coeff: f64) -> f64 {
+        if self.current_log == self.target_log {
+            return self.current_val;
+        }
+        let diff = self.target_log - self.current_log;
+        let tol = Self::SETTLE_EPS * self.target_log.abs().max(1.0);
+        if diff.abs() <= tol {
+            self.current_log = self.target_log;
+        } else {
+            let c = if coeff.is_finite() {
+                coeff.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let next = self.current_log + diff * c;
+            self.current_log = if c > 0.0 && next == self.current_log {
+                self.target_log
+            } else {
+                next
+            };
+        }
+        self.current_val = self.current_log.exp();
+        self.current_val
+    }
+
+    /// Current linear-domain smoothed value without advancing state.
+    #[inline]
+    pub const fn current(&self) -> f64 {
+        self.current_val
+    }
+
+    /// Configured target value in the linear domain.
+    #[inline]
+    pub fn target(&self) -> f64 {
+        self.target_log.exp()
+    }
+
+    /// Whether the smoother has converged to its target.
+    #[inline]
+    pub fn is_settled(&self) -> bool {
+        (self.target_log - self.current_log).abs()
+            <= Self::SETTLE_EPS * self.target_log.abs().max(1.0)
+    }
+
+    /// Advance smoother state across `frames` silent or idle-bypassed samples.
+    ///
+    /// Costs O(1) once converged (`current_log == target_log`) and refreshes
+    /// `current_val` with a single `exp()` after advancing `current_log` identically
+    /// to `frames` calls to [`LogSmoother::step`].
+    #[inline]
+    pub fn advance_silent(&mut self, coeff: f64, frames: usize) {
+        if self.current_log == self.target_log || frames == 0 {
+            return;
+        }
+        let tol = Self::SETTLE_EPS * self.target_log.abs().max(1.0);
+        let c = if coeff.is_finite() {
+            coeff.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        for _ in 0..frames {
+            let diff = self.target_log - self.current_log;
+            if diff.abs() <= tol {
+                self.current_log = self.target_log;
+                break;
+            }
+            let next = self.current_log + diff * c;
+            if c > 0.0 && next == self.current_log {
+                self.current_log = self.target_log;
+                break;
+            }
+            self.current_log = next;
+        }
+        self.current_val = self.current_log.exp();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smoother_converges_with_sample_rate_invariant_time_constant() {
+        for sr in [44_100.0, 48_000.0, 96_000.0] {
+            let mut sm = Smoother::new(0.0, 10.0, sr);
+            assert!(sm.is_settled());
+            sm.set_target(1.0);
+            assert!(!sm.is_settled());
+            let tau_samples = (0.010 * sr).round() as usize;
+            let mut val = 0.0;
+            for _ in 0..tau_samples {
+                val = sm.next();
+            }
+            // After 1 time constant, exponential step reaches 1 - 1/e ~= 0.6321.
+            let expected = 1.0 - (-1.0_f64).exp();
+            assert!(
+                (val - expected).abs() < 0.005,
+                "sr={sr}: val={val}, expected={expected}"
+            );
+            // After 30 time constants it settles completely.
+            for _ in 0..(tau_samples * 30) {
+                sm.next();
+            }
+            assert!(sm.is_settled());
+            assert_eq!(sm.current(), 1.0);
+
+            sm.snap(0.25);
+            assert!(sm.is_settled());
+            assert_eq!(sm.current(), 0.25);
+        }
+    }
+
+    #[test]
+    fn decay_coeff_60db_reaches_minus_60db_and_clamps_invalid_inputs() {
+        for sr in [44_100.0, 48_000.0, 96_000.0] {
+            for ms in [3.5, 10.0, 120.0] {
+                let coeff = decay_coeff_60db_ms(ms, sr);
+                assert!(
+                    coeff > 0.0 && coeff < 1.0,
+                    "ms={ms}, sr={sr}, coeff={coeff}"
+                );
+                let frames = (ms * 0.001 * sr).round().max(1.0) as i32;
+                let end_level = coeff.powi(frames);
+                assert!(
+                    (end_level - 1e-3).abs() < 1e-12,
+                    "ms={ms}, sr={sr}: expected 1e-3 (-60 dB), got {end_level}"
+                );
+            }
+        }
+        // Non-finite / non-positive ms clamp to 0.1 ms cleanly; NaN sr falls back to 48 kHz.
+        let min_48k = decay_coeff_60db_ms(0.1, 48_000.0);
+        assert_eq!(decay_coeff_60db_ms(0.0, 48_000.0), min_48k);
+        assert_eq!(decay_coeff_60db_ms(-5.0, 48_000.0), min_48k);
+        assert_eq!(decay_coeff_60db_ms(f64::NAN, 48_000.0), min_48k);
+        assert_eq!(
+            decay_coeff_60db_ms(10.0, f64::NAN),
+            decay_coeff_60db_ms(10.0, 48_000.0)
+        );
+    }
+
+    #[test]
+    fn log_smoother_glides_geometrically_clamps_bounds_and_settles() {
+        let mut sm = LogSmoother::new_clamped(100.0, 20.0, 10_000.0);
+        assert!(sm.is_settled());
+        assert_eq!(sm.current(), 100.0);
+
+        // Moving 50% of the way in log-space from 100 Hz to 10_000 Hz lands on geometric mean 1_000 Hz.
+        sm.set_target(10_000.0);
+        assert!(!sm.is_settled());
+        let mid = sm.step(0.5);
+        assert!(
+            (mid - 1_000.0).abs() < 1e-9,
+            "expected geometric mean 1000.0, got {mid}"
+        );
+        assert_eq!(sm.current(), mid);
+
+        // Converges cleanly to target.
+        let coeff = one_pole_coeff_ms(5.0, 48_000.0);
+        for _ in 0..20_000 {
+            sm.step(coeff);
+        }
+        assert!(sm.is_settled());
+        assert!((sm.current() - 10_000.0).abs() < 1e-6);
+
+        // Enforces min/max clamps and NaN safety.
+        sm.snap(1.0);
+        assert_eq!(sm.current(), 20.0);
+        sm.set_target(50_000.0);
+        sm.snap_to_target();
+        assert!((sm.current() - 10_000.0).abs() < 1e-9);
+        sm.snap(f64::NAN);
+        assert_eq!(sm.current(), 20.0);
+    }
+
+    #[test]
+    fn smoothers_settle_cleanly_without_subnormal_or_ulp_stalls() {
+        // Smoother targeting high-magnitude values (e.g. 18 kHz) settles cleanly across sample rates.
+        for sr in [44_100.0_f64, 48_000.0, 192_000.0] {
+            let mut sm = Smoother::new(600.0, 4.0, sr);
+            sm.set_target(18_000.0);
+            let max_frames = (sr * 0.25) as usize;
+            for _ in 0..max_frames {
+                sm.next();
+            }
+            assert!(
+                sm.is_settled() && sm.current() == 18_000.0,
+                "Smoother stalled at sr={sr}: current={} target={}",
+                sm.current(),
+                sm.target()
+            );
+        }
+
+        // LogSmoother settles cleanly even at 384 kHz.
+        let mut lsm = LogSmoother::new_clamped(600.0, 20.0, 20_000.0);
+        lsm.set_target(18_000.0);
+        let coeff_384 = one_pole_coeff_ms(5.0, 384_000.0);
+        for _ in 0..(384_000 / 2) {
+            lsm.step(coeff_384);
+        }
+        assert!(lsm.is_settled());
+
+        // smooth_step snaps cleanly to 0.0 (no subnormal tail) and 1.0 (no ULP stall).
+        for sr in [48_000.0_f64, 192_000.0] {
+            let s64 = one_pole_coeff_ms(5.0, sr);
+            let s32 = s64 as f32;
+            let frames = (sr * 0.2) as usize;
+
+            let mut to_zero = 1.0_f32;
+            for _ in 0..frames {
+                smooth_step(&mut to_zero, 0.0, s32);
+            }
+            assert_eq!(to_zero, 0.0, "smooth_step stalled toward 0 at sr={sr}");
+
+            let mut to_one = 0.5_f32;
+            for _ in 0..frames {
+                smooth_step(&mut to_one, 1.0, s32);
+            }
+            assert_eq!(to_one, 1.0, "smooth_step stalled toward 1 at sr={sr}");
+
+            let mut d_zero = 1.0_f64;
+            let mut d_hi = 600.0_f64;
+            for _ in 0..frames {
+                smooth_step(&mut d_zero, 0.0, s64);
+                smooth_step(&mut d_hi, 18_000.0, s64);
+            }
+            assert_eq!(d_zero, 0.0, "smooth_step stalled toward 0 at sr={sr}");
+            assert_eq!(
+                d_hi, 18_000.0,
+                "smooth_step stalled toward 18000 at sr={sr}"
+            );
+        }
+    }
+}

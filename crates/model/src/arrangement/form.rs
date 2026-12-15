@@ -5,9 +5,9 @@ use super::context::ConductorContext;
 use super::section::{Instance, Section, Settings};
 use super::Contents;
 use crate::address::Address;
+use cadence_dsp::tempo::Bpm;
 use cadence_id::{InstanceId, NodeId, SectionId};
 use cadence_music::key::Key;
-use cadence_music::tempo::Bpm;
 use cadence_music::time::TimeSignature;
 
 /// A section where one instance places it. What the instance sets holds there, and

@@ -5,9 +5,9 @@
 //! section over the song, an item over its lane.
 
 use crate::measures;
+use cadence_dsp::tempo::Bpm;
 use cadence_id::NodeId;
 use cadence_music::key::Key;
-use cadence_music::tempo::Bpm;
 use cadence_music::time::TimeSignature;
 use cadence_notation::spec::{Refusal, Spec, Step};
 use cadence_notation::unit;

@@ -2,8 +2,8 @@
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::lofi::{LoFiProcessor, LOFI_MAX_RATE_HZ, LOFI_MIN_RATE_HZ};
-use cadence_dsp::math::{smooth_step_f32, LogSmoother};
 use cadence_dsp::resonator::ModalResonator;
+use cadence_dsp::smooth::{smooth_step, LogSmoother};
 use cadence_sound::instrument::LoFiModule;
 
 #[derive(Clone, Copy, Debug)]
@@ -70,8 +70,8 @@ impl VoiceModule for LoFiNode {
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        smooth_step_f32(&mut self.current.bits, self.target.bits, s32);
-        smooth_step_f32(&mut self.current.mix, self.target.mix, s32);
+        smooth_step(&mut self.current.bits, self.target.bits, s32);
+        smooth_step(&mut self.current.mix, self.target.mix, s32);
         self.current.rate_hz = self.rate.step(s64) as f32;
     }
 

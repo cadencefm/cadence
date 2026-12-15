@@ -4,9 +4,9 @@
 use super::{Block, Now, Played, Pool};
 use crate::modular_voice::fixture::{adjust, default_synth_zone};
 use crate::modular_voice::Samples;
+use cadence_dsp::tempo::Bpm;
 use cadence_id::{id, RackId, ZoneId};
 use cadence_music::note::{NoteGate, Offset, Tone, Tones, Velocity};
-use cadence_music::tempo::Bpm;
 use cadence_music::time::EndRule;
 use cadence_notation::note::MidiNote;
 use cadence_playback::samples::SampleBank;
@@ -18,7 +18,7 @@ use cadence_sound::mixer::{LiveFlags, Mixer, MixerName, Rack, Strip, MAX_RACKS};
 use std::sync::Arc;
 
 pub(crate) const RATE: f64 = 48_000.0;
-pub(crate) const BPM: f64 = 120.0;
+pub(crate) const BPM: Bpm = Bpm::DEFAULT;
 
 /// A synth of one zone.
 pub(crate) const LEAD: RackId = id!(RackId(1));
@@ -123,7 +123,7 @@ pub(crate) fn lock(param: RackParam, value: f32) -> Lock {
 /// A song of so many steps over a sound, that loops.
 pub(crate) fn song(sound: Sound) -> Builder {
     let span = Span::Song { end: EndRule::Loop };
-    let tempo = Tempo::steady(Bpm::new(BPM).expect("a tempo"));
+    let tempo = Tempo::steady(BPM);
     let steps = sound.steps();
     Builder::new(span, steps, tempo, sound, []).expect("a sound that fits its score")
 }

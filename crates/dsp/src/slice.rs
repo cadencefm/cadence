@@ -1,9 +1,9 @@
 //! Pure, deterministic waveform analysis, live peak tracking, slicing, and offline sample
 //! buffer DSP (`trim`, `normalize`, `reverse`, `fade-in`/`fade-out`).
-use crate::gain::stereo_mid_f32;
-use crate::math::{
-    db_to_lin, hann_fade_in, hann_fade_out, lin_to_db, sanitize_clamp_f32, sanitize_sample,
-};
+use crate::fade::{hann_fade_in, hann_fade_out};
+use crate::finite::{sanitize_clamp, sanitize_sample};
+use crate::gain::stereo_mid;
+use crate::level::{db_to_lin, lin_to_db};
 use std::fmt;
 
 /// The most slice markers one sample carries.
@@ -115,7 +115,7 @@ impl LivePeakRecorder {
     /// Push newly captured stereo frames in O(frames.len()) time.
     pub fn push_stereo(&mut self, frames: &[[f32; 2]]) {
         for &frame in frames {
-            let m = stereo_mid_f32(frame);
+            let m = stereo_mid(frame);
             if self.cur_count == 0 {
                 self.cur_min = m.min(0.0);
                 self.cur_max = m.max(0.0);
@@ -469,7 +469,7 @@ pub fn compute_waveform_peaks_window(
 fn mono_sample(left: &[f32], right: Option<&[f32]>, index: usize) -> f32 {
     let l = left.get(index).copied().unwrap_or(0.0);
     match right {
-        Some(r) => stereo_mid_f32([l, r.get(index).copied().unwrap_or(l)]),
+        Some(r) => stereo_mid([l, r.get(index).copied().unwrap_or(l)]),
         None => sanitize_sample(l),
     }
 }
@@ -563,9 +563,8 @@ pub fn detect_transient_slices(
     let end = end_frame.clamp(start + 1, total);
     let span = end - start;
     let sr = sample_rate.clamp(8_000, 384_000) as f32;
-    let sens = sanitize_clamp_f32(sensitivity, 0.0, 1.0, 0.5);
-    let min_gap_ms =
-        sanitize_clamp_f32(min_gap_ms, MIN_TRANSIENT_GAP_MS, MAX_TRANSIENT_GAP_MS, 50.0);
+    let sens = sanitize_clamp(sensitivity, 0.0, 1.0, 0.5);
+    let min_gap_ms = sanitize_clamp(min_gap_ms, MIN_TRANSIENT_GAP_MS, MAX_TRANSIENT_GAP_MS, 50.0);
     let min_gap_frames = ((min_gap_ms * 0.001) * sr).round() as usize;
     let cap = max_slices.min(MAX_SAMPLE_SLICES);
 

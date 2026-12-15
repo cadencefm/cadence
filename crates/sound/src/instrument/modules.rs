@@ -18,6 +18,7 @@ use cadence_dsp::osc::Waveform;
 use cadence_dsp::resonator::ResonatorMode;
 use cadence_dsp::sampler_voice::SampleLoopMode;
 use cadence_dsp::saturate::{DriveMode, DrivePatch};
+use cadence_dsp::tempo::Bpm;
 use cadence_id::ModuleId;
 use cadence_notation::choice::ChoiceEnum;
 use cadence_notation::note::MidiNote;
@@ -755,13 +756,9 @@ impl Default for LfoModule {
 
 impl LfoModule {
     #[inline]
-    pub fn effective_hz(&self, bpm: f64) -> f64 {
+    pub fn effective_hz(&self, bpm: Bpm) -> f64 {
         if self.sync {
-            let safe_bpm = bpm.clamp(
-                cadence_dsp::math::MIN_TEMPO_BPM,
-                cadence_dsp::math::MAX_TEMPO_BPM,
-            );
-            (safe_bpm / 15.0) / f64::from(self.division_steps.max(0.25))
+            (bpm.as_f64() / 15.0) / f64::from(self.division_steps.max(0.25))
         } else {
             f64::from(self.rate_hz)
         }
@@ -789,7 +786,7 @@ impl LfoModule {
     /// Deterministic analytical LFO value at fractional 16th-note step `clock_steps` and `bpm`
     /// (used for live UI modulation readouts and free-running phase alignment).
     #[inline]
-    pub fn eval_at_steps(&self, clock_steps: f64, bpm: f64) -> f64 {
+    pub fn eval_at_steps(&self, clock_steps: f64, bpm: Bpm) -> f64 {
         let safe_steps = if clock_steps.is_finite() {
             clock_steps.max(0.0)
         } else {
@@ -798,22 +795,14 @@ impl LfoModule {
         let phase = if self.sync {
             cadence_dsp::osc::phase_wrap(safe_steps / f64::from(self.division_steps.max(0.25)))
         } else {
-            let safe_bpm = bpm.clamp(
-                cadence_dsp::math::MIN_TEMPO_BPM,
-                cadence_dsp::math::MAX_TEMPO_BPM,
-            );
-            let seconds = safe_steps * (15.0 / safe_bpm);
+            let seconds = safe_steps * bpm.step_seconds();
             cadence_dsp::osc::phase_wrap(seconds * f64::from(self.rate_hz))
         };
         let hold = if self.shape == LfoShape::SampleHold {
             let cycle = if self.sync {
                 (safe_steps / f64::from(self.division_steps.max(0.25))).floor() as u32
             } else {
-                let safe_bpm = bpm.clamp(
-                    cadence_dsp::math::MIN_TEMPO_BPM,
-                    cadence_dsp::math::MAX_TEMPO_BPM,
-                );
-                ((safe_steps * (15.0 / safe_bpm)) * f64::from(self.rate_hz)).floor() as u32
+                ((safe_steps * bpm.step_seconds()) * f64::from(self.rate_hz)).floor() as u32
             };
             let mut rng = cadence_dsp::noise::XorShift32::new(
                 cycle

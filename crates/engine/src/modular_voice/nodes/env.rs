@@ -3,7 +3,7 @@
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule, TRIG_THRESHOLD};
 use cadence_dsp::env::{ModularEnv, TriggerMode};
 use cadence_dsp::filter::{acid_filter_decay_ms, FilterMode};
-use cadence_dsp::math::smooth_step_f32;
+use cadence_dsp::smooth::smooth_step;
 use cadence_sound::instrument::EnvModule;
 
 #[derive(Clone, Copy, Debug)]
@@ -118,7 +118,7 @@ impl VoiceModule for EnvNode {
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        smooth_step_f32(&mut self.current.sustain, self.target.sustain, s32);
+        smooth_step(&mut self.current.sustain, self.target.sustain, s32);
     }
 
     #[inline]

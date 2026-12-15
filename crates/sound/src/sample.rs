@@ -2,7 +2,7 @@
 //! says about playing it.
 
 use crate::instrument::{KeyRange, MidiVelocities, ModuleParam};
-use cadence_dsp::math::sanitize_clamp_f32;
+use cadence_dsp::finite::sanitize_clamp;
 use cadence_dsp::sampler_voice::{SampleFrames, SampleLoopMode};
 use cadence_dsp::slice::{compute_waveform_peaks_window, MAX_SAMPLE_SLICES};
 use cadence_id::{ModuleId, RackId, ZoneId};
@@ -167,7 +167,7 @@ impl FineTune {
     /// no number is none.
     pub fn nearest(cents: f32) -> Self {
         let span = ModuleParam::Fine.spec().span();
-        Self(sanitize_clamp_f32(cents, span.low, span.high, 0.0))
+        Self(sanitize_clamp(cents, span.low, span.high, 0.0))
     }
 
     pub fn cents(self) -> f32 {

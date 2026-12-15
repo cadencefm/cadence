@@ -8,11 +8,10 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 
 - `cadence-dsp`, every effect kernel: A kernel sanitises and clamps its settings on every update, though authored values are validated before they arrive. Better: Settings that can only hold finite in-range values (private fields, checked construction), so a kernel trusts what it is given.
 - `cadence-dsp`, settings structs: Bare `f32` fields with the unit in the name (`cutoff_hz`, `decay_seconds`, `threshold_db`). Better: Unit types (`Hz`, `Db`, `Ms`), so a decibel cannot be passed where a ratio is expected.
-- `cadence-dsp::math`, `gain`: Fifteen or so `f32`/`f64` twins of one function (`db_to_lin` and `db_to_lin_f64`). Better: One generic function over a float trait.
-- `cadence-dsp::math`: One 1,500-line module for decibels, smoothing, fades, interpolation, tempo and PCM quantisation. Better: Modules by subject (`level`, `smooth`, `interp`, `tempo`, `pcm`).
 - `cadence-dsp::slice`: One module for a live peak recorder, transient detection, grid slicing and offline buffer edits. Better: Separate modules; the peak recorder is not slicing.
 - `cadence-dsp::slice::BufferError`: The sentences a musician reads are still produced by the error's `Display`. Better: The error carries facts; the workspace owns the wording.
-- `cadence-dsp::math`: Tempo limits and `step_seconds_at_bpm` live with signal math because the delay syncs to tempo. Better: Musical time in one place below both.
+- `cadence-dsp::gain`: `pan_mono_equal_power`, `pan_stereo_balance` and `stereo_ms_width_uncorrelated` each have an `_f64` form and a narrow form that widens, calls it and narrows. Better: One function over `Float`, once `Float` has the trigonometry they need.
+- `cadence-dsp::fade`: `TAIL_SILENCE_FLOOR_F32` and `TAIL_SILENCE_FLOOR_F64` are one number written twice. Better: One constant, read at either width.
 
 ## `cadence-notation`
 
@@ -25,7 +24,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 ## `cadence-music`
 
 - `cadence-music`, the evaluator (fixed in `music`): twice: Whether a conditional note sounds on a pass: `StepCondition::matches` (one-based pass) and the evaluator's own `rem_euclid` check (zero-based). Better: `StepCondition::sounds_on(pass)`, zero-based; the walk calls it.
-- `cadence-music::tempo`, `cadence-dsp::math`: Tempo limits, `sanitize_bpm` and `step_seconds_at_bpm` are defined in the signal crate, and `Bpm` is built on them. Better: Tempo defined in `music`; kernels take seconds.
 - `cadence-music::note`, the evaluator: A note left to chance is drawn by its index among the notes of its step, so writing an earlier note in the step re-rolls the later ones. Better: A draw keyed by something the note keeps, such as its lead pitch.
 - `cadence-music::time`: `TICKS_PER_BEAT`, `TICKS_PER_STEP` and `format_tick_duration` are the phrase-bloom editor's sub-step cursor grid and nothing else uses them. Better: With that editor in the workspace.
 - `cadence-music::note::Tones`: The first tone is the lead: the one a single-voice instrument plays and the one a chord is named from, by position. Better: A lead named by the type, or no lead at all.
@@ -213,7 +211,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-engine::modular_voice`: `VOICE_CONTROL_RATE_HZ`, the tail constants, and `FILTER_CV_RATE_HZ` in the filter node: How often a voice does its slower work, and how long it waits on a tail, as constants of the engine. Better: Named in `cadence_dsp::bounds` beside the other rates if anything else comes to need them.
 - `cadence-engine::modular_voice::nodes`: `ModuleNode::default`, `OutNode::default` (`nodes/mod.rs:253`, `nodes/out.rs:29-33`): A place in a voice that holds no module holds an Out node made at 48 kHz, as filler that never runs. Better: Places that hold nothing (`Option<ModuleNode>`, or a list with its length).
 - `cadence-engine::voices`: `Pool::new(sample_rate)` and `Now::sample_rate`; `ModularVoice::idle(sample_rate)` and `ZoneTriggerSpec::sample_rate`: The rate is said when the voices are made and again with every note. Better: Voices made for a rate, which a note does not restate.
-- `cadence-engine::voices`: `Now::bpm`, `Pool::follow(.., bpm)`, the kernel's `bpm: f64`: Tempo is a bare `f64` below the score, sanitised again by the kernel; `Bpm` stops at `Score::tempo`. Better: `Bpm` as far as the voice.
 - `cadence-engine::voices`: `Pool::rewritten`: Whoever replaces the sound must call it, and nothing makes them: a pool that is not told goes on following settings by the old places. Better: The pool is handed a new sound through the one entry that also does this.
 - `cadence-engine::voices`: `MOST_ZONES_A_NOTE_PLAYS` (was `MAX_MATCHED_ZONES`): One note plays at most eight zones of an instrument; a ninth that answers is not played, without a word. Better: A limit `sound` states and an instrument is checked against, or none.
 - `cadence-engine::voices`: `VOICES`, `FADES`, the audition velocities and lengths; `scheduler::MOST_WAITING`: How many voices, fades and waiting notes there are, and how hard and how long something tried out is played, as constants of the engine. Better: The audition's velocity and length are how the editor tries a sound, and belong with whoever asks.

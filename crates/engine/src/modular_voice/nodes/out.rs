@@ -8,10 +8,12 @@
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::biquad::DcBlocker;
+use cadence_dsp::finite::sanitize_clamp;
 use cadence_dsp::gain::{pan_mono_equal_power_f64, stereo_ms_decode_f64, stereo_ms_encode_f64};
-use cadence_dsp::math::{db_to_lin_f64, sanitize_clamp_f32, sanitize_clamp_f64, smooth_step_f32};
+use cadence_dsp::level::db_to_lin;
 use cadence_dsp::resonator::ModalResonator;
 use cadence_dsp::saturate::voice_guard_f64;
+use cadence_dsp::smooth::smooth_step;
 use cadence_sound::instrument::{OutModule, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
 
 #[derive(Clone, Copy, Debug)]
@@ -35,15 +37,15 @@ impl Default for OutNode {
 impl OutNode {
     #[inline]
     pub(super) fn new(params: OutModule, sample_rate: f64) -> Self {
-        let pan = sanitize_clamp_f64(f64::from(params.pan), -1.0, 1.0, 0.0);
-        let gain_db = sanitize_clamp_f32(params.gain_db, OUT_MIN_GAIN_DB, OUT_MAX_GAIN_DB, 0.0);
+        let pan = sanitize_clamp(f64::from(params.pan), -1.0, 1.0, 0.0);
+        let gain_db = sanitize_clamp(params.gain_db, OUT_MIN_GAIN_DB, OUT_MAX_GAIN_DB, 0.0);
         Self {
             current: params,
             target: params,
             dc_blocker: DcBlocker::new(sample_rate),
             has_cv: false,
             cached_gain_db_bits: gain_db.to_bits(),
-            cached_gain_lin: db_to_lin_f64(f64::from(gain_db)),
+            cached_gain_lin: db_to_lin(f64::from(gain_db)),
             cached_pan_bits: pan.to_bits(),
             cached_pan: pan_mono_equal_power_f64(pan),
         }
@@ -75,9 +77,9 @@ impl VoiceModule for OutNode {
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        smooth_step_f32(&mut self.current.gain_db, self.target.gain_db, s32);
-        smooth_step_f32(&mut self.current.pan, self.target.pan, s32);
-        smooth_step_f32(&mut self.current.spread, self.target.spread, s32);
+        smooth_step(&mut self.current.gain_db, self.target.gain_db, s32);
+        smooth_step(&mut self.current.pan, self.target.pan, s32);
+        smooth_step(&mut self.current.spread, self.target.spread, s32);
     }
 
     #[inline]
@@ -90,20 +92,20 @@ impl VoiceModule for OutNode {
         if ctx.use_fallback_gate {
             sig = [sig[0] * ctx.fallback_env, sig[1] * ctx.fallback_env];
         }
-        let spread = sanitize_clamp_f64(f64::from(out_p.spread), 0.0, 1.0, 0.0);
+        let spread = sanitize_clamp(f64::from(out_p.spread), 0.0, 1.0, 0.0);
         if spread > 0.0 {
             let [mid, side] = stereo_ms_encode_f64(sig);
             sig = stereo_ms_decode_f64(mid, side * (1.0 + spread));
         }
         let centered = self.dc_blocker.process_stereo(sig);
-        let gain_db = sanitize_clamp_f32(out_p.gain_db, OUT_MIN_GAIN_DB, OUT_MAX_GAIN_DB, 0.0);
+        let gain_db = sanitize_clamp(out_p.gain_db, OUT_MIN_GAIN_DB, OUT_MAX_GAIN_DB, 0.0);
         let gain_db_bits = gain_db.to_bits();
         if gain_db_bits != self.cached_gain_db_bits {
             self.cached_gain_db_bits = gain_db_bits;
-            self.cached_gain_lin = db_to_lin_f64(f64::from(gain_db));
+            self.cached_gain_lin = db_to_lin(f64::from(gain_db));
         }
         let gain = self.cached_gain_lin * ctx.velocity;
-        let eff_pan = sanitize_clamp_f64(
+        let eff_pan = sanitize_clamp(
             f64::from(out_p.pan) + f64::from(ctx.zone_pan),
             -1.0,
             1.0,
@@ -136,7 +138,7 @@ mod tests {
     use crate::modular_voice::nodes::ModuleNode;
     use crate::modular_voice::{ModularVoice, VoiceStart};
     use cadence_dsp::gain::{pan_mono_equal_power_f64, stereo_ms_encode_f64};
-    use cadence_dsp::math::db_to_lin_f64;
+    use cadence_dsp::level::db_to_lin;
     use cadence_dsp::osc::Waveform;
     use cadence_dsp::sampler_voice::SampleLoopMode;
     use cadence_playback::samples::SampleBank;
@@ -324,7 +326,7 @@ mod tests {
 
         let (_, _, rms_0, _) = run_case(0.0, 0.0);
         let (peak_12_l, peak_12_r, rms_12, buf_12) = run_case(12.0, 0.0);
-        let expected_gain = db_to_lin_f64(12.0);
+        let expected_gain = db_to_lin(12.0);
         let expected_center_peak = expected_gain * pan_mono_equal_power_f64(0.0)[0];
 
         assert!(

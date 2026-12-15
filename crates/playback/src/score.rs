@@ -5,10 +5,11 @@
 //! lock is one that instrument takes, and every lane is as long as the score.
 
 use crate::sound::{Slot, Sound};
-use cadence_dsp::math::sanitize_unit;
+use cadence_dsp::finite::sanitize_unit;
+use cadence_dsp::tempo::Bpm;
 use cadence_id::{LaneId, RackId};
 use cadence_music::note::{Offset, Tones};
-use cadence_music::tempo::{Bpm, MAX_SONG_STEPS};
+use cadence_music::tempo::MAX_SONG_STEPS;
 use cadence_music::time::EndRule;
 use cadence_notation::note::MidiNote;
 use cadence_sound::control::{Control, Undrivable, MAX_NOTE_CONTROLS};

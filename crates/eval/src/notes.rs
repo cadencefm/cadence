@@ -6,7 +6,7 @@ use crate::draw::{draw, ARP_SEED};
 use crate::stream::{swung, Hit, Struck, Timed};
 use crate::trail::Seen;
 use crate::walk::{remembered, Place, Seat, Stage, Unread, Walk};
-use cadence_dsp::math::sanitize_unit;
+use cadence_dsp::finite::sanitize_unit;
 use cadence_id::NodeId;
 use cadence_model::material::node::Body;
 use cadence_model::material::transform::{ArpMode, NodeParam, Transform};

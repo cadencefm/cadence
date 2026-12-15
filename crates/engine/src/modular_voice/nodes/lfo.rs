@@ -1,9 +1,9 @@
 //! Tempo-syncable multi-shape LFO voice node with Sample/Hold PRNG.
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
-use cadence_dsp::math::LogSmoother;
 use cadence_dsp::noise::XorShift32;
 use cadence_dsp::osc::phase_wrap;
+use cadence_dsp::smooth::LogSmoother;
 use cadence_sound::instrument::LfoModule;
 
 #[derive(Clone, Copy, Debug)]

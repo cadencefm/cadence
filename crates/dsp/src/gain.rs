@@ -17,15 +17,14 @@
 //!   panning and all mixer strips so nested Audio -> Group -> Master chains never compound
 //!   `-3 dB` center attenuation.
 //!
-//! Voltage-average Mid/Side and mono downmix helpers ([`stereo_mid_f64`],
-//! [`stereo_mid_f32`], [`stereo_ms_encode_f64`], [`stereo_ms_decode_f64`]) preserve exact
+//! Voltage-average Mid/Side and mono downmix helpers ([`stereo_mid`],
+//! [`stereo_ms_encode_f64`], [`stereo_ms_decode_f64`]) preserve exact
 //! unity (`[x, x] -> x`) for mono CV/FM modulation, oscilloscope display, and mono DAC
 //! downmixes paired with unity-centered stereo buses.
 
-use crate::math::{
-    db_to_lin, lin_to_db, sanitize_clamp_f64, sanitize_sample, sanitize_sample_f64,
-    SMOOTH_SETTLE_EPS_F64,
-};
+use crate::finite::{sanitize_clamp, sanitize_sample};
+use crate::float::Float;
+use crate::level::{db_to_lin, lin_to_db, LIN_FLOOR};
 use std::f64::consts::FRAC_PI_4;
 
 /// Upper fader stepping headroom in decibels (`+6.0 dB` studio console boost).
@@ -132,7 +131,7 @@ pub fn pan_mono_equal_power(pan: f32) -> [f32; 2] {
 /// Constant-power mono panner in `f64` (`L² + R² == 1.0` across `-1.0..=1.0`).
 #[inline]
 pub fn pan_mono_equal_power_f64(pan: f64) -> [f64; 2] {
-    let p = sanitize_sample_f64(pan).clamp(-1.0, 1.0);
+    let p = sanitize_sample(pan).clamp(-1.0, 1.0);
     if p <= -1.0 {
         return [1.0, 0.0];
     }
@@ -162,7 +161,7 @@ pub fn pan_stereo_balance(pan: f32) -> [f32; 2] {
 /// Unity-normalized equal-power stereo balance panner in `f64`.
 #[inline]
 pub fn pan_stereo_balance_f64(pan: f64) -> [f64; 2] {
-    let p = sanitize_sample_f64(pan).clamp(-1.0, 1.0);
+    let p = sanitize_sample(pan).clamp(-1.0, 1.0);
     if p <= -1.0 {
         return [1.0, 0.0];
     }
@@ -202,22 +201,27 @@ pub fn apply_strip_gain(input: [f32; 2], gain: f32, scale: f32, duck: f32, pan: 
     apply_pan_balance(apply_fader_gain(input, gain, scale, duck), pan)
 }
 
-/// Voltage-average stereo-to-mono Mid sum (`0.5 * (L + R)`) in `f64`.
-///
-/// Preserves exact unity for correlated mono/CV signals (`[v, v] -> v`) and sanitizes
-/// non-finite inputs to `0.0`. Used across modular CV/FM mono inputs and M/S encoding.
+/// The mid of a stereo pair, `0.5 * (L + R)`: a signal that is the same on both sides
+/// comes through at its own level. What is not a number counts as zero.
 #[inline]
-pub fn stereo_mid_f64(stereo: [f64; 2]) -> f64 {
-    0.5 * (sanitize_sample_f64(stereo[0]) + sanitize_sample_f64(stereo[1]))
+pub fn stereo_mid<F: Float>(stereo: [F; 2]) -> F {
+    F::of(0.5) * (sanitize_sample(stereo[0]) + sanitize_sample(stereo[1]))
 }
 
-/// Voltage-average stereo-to-mono Mid sum (`0.5 * (L + R)`) in `f32`.
-///
-/// Preserves exact unity for centered stereo buses (`[1.0, 1.0] -> 1.0`) without clipping
-/// mono DACs, oscilloscopes, or mono waveform taps.
+/// A dry and a wet stereo pair blended by `mix`. A mix within a millionth of either end
+/// is that end exactly, and one that is not a number is all wet.
 #[inline]
-pub fn stereo_mid_f32(stereo: [f32; 2]) -> f32 {
-    0.5 * (sanitize_sample(stereo[0]) + sanitize_sample(stereo[1]))
+pub fn mix_stereo<F: Float>(dry: [F; 2], wet: [F; 2], mix: F) -> [F; 2] {
+    let m = sanitize_clamp(mix, F::ZERO, F::ONE, F::ONE);
+    let end = F::of(LIN_FLOOR);
+    if m >= F::ONE - end {
+        wet
+    } else if m <= end {
+        dry
+    } else {
+        let inv = F::ONE - m;
+        [dry[0] * inv + wet[0] * m, dry[1] * inv + wet[1] * m]
+    }
 }
 
 /// Encode stereo `[L, R]` into voltage-average Mid/Side `[mid, side]` (`f64`).
@@ -225,8 +229,8 @@ pub fn stereo_mid_f32(stereo: [f32; 2]) -> f32 {
 /// Exact inverse of [`stereo_ms_decode_f64`]: `mid = 0.5 * (L + R)`, `side = 0.5 * (L - R)`.
 #[inline]
 pub fn stereo_ms_encode_f64(stereo: [f64; 2]) -> [f64; 2] {
-    let l = sanitize_sample_f64(stereo[0]);
-    let r = sanitize_sample_f64(stereo[1]);
+    let l = sanitize_sample(stereo[0]);
+    let r = sanitize_sample(stereo[1]);
     [0.5 * (l + r), 0.5 * (l - r)]
 }
 
@@ -235,8 +239,8 @@ pub fn stereo_ms_encode_f64(stereo: [f64; 2]) -> [f64; 2] {
 /// Exact inverse of [`stereo_ms_encode_f64`].
 #[inline]
 pub fn stereo_ms_decode_f64(mid: f64, side: f64) -> [f64; 2] {
-    let m = sanitize_sample_f64(mid);
-    let s = sanitize_sample_f64(side);
+    let m = sanitize_sample(mid);
+    let s = sanitize_sample(side);
     [m + s, m - s]
 }
 
@@ -250,10 +254,10 @@ pub fn stereo_ms_decode_f64(mid: f64, side: f64) -> [f64; 2] {
 ///   stereo sources such as FDN reverb outputs.
 #[inline]
 pub fn stereo_ms_width_uncorrelated_f64(stereo: [f64; 2], width: f64) -> [f64; 2] {
-    let l = sanitize_sample_f64(stereo[0]);
-    let r = sanitize_sample_f64(stereo[1]);
-    let w = sanitize_clamp_f64(width, 0.0, 2.0, 1.0);
-    if (w - 1.0).abs() <= SMOOTH_SETTLE_EPS_F64 {
+    let l = sanitize_sample(stereo[0]);
+    let r = sanitize_sample(stereo[1]);
+    let w = sanitize_clamp(width, 0.0, 2.0, 1.0);
+    if (w - 1.0).abs() <= f64::SETTLED {
         return [l, r];
     }
     let [mid, raw_side] = stereo_ms_encode_f64([l, r]);
@@ -277,7 +281,7 @@ pub fn stereo_ms_width_uncorrelated(stereo: [f32; 2], width: f32) -> [f32; 2] {
 /// Single source of truth shared between mixer ducking envelopes and visual curves.
 #[inline]
 pub fn duck_recovery_gain(depth: f32, elapsed_frames: f64, recovery_frames: f64) -> f32 {
-    let depth = crate::math::sanitize_unit(depth);
+    let depth = crate::finite::sanitize_unit(depth);
     let rec = if recovery_frames.is_finite() {
         recovery_frames.max(1.0)
     } else {
@@ -295,9 +299,9 @@ pub fn duck_recovery_gain(depth: f32, elapsed_frames: f64, recovery_frames: f64)
 /// Apply stereo-balance spread (`pan * width`) to a mono sample `value` (`f64`).
 #[inline]
 pub fn apply_stereo_spread(value: f64, pan: f64, width: f64) -> [f64; 2] {
-    let v = sanitize_sample_f64(value);
-    let p = sanitize_clamp_f64(pan, -1.0, 1.0, 0.0);
-    let w = sanitize_clamp_f64(width, 0.0, 1.0, 0.0);
+    let v = sanitize_sample(value);
+    let p = sanitize_clamp(pan, -1.0, 1.0, 0.0);
+    let w = sanitize_clamp(width, 0.0, 1.0, 0.0);
     let [pl, pr] = pan_stereo_balance_f64(p * w);
     [v * pl, v * pr]
 }
@@ -358,8 +362,8 @@ impl StereoMeterBallistics {
         };
         let sq_decay = decay64 * decay64;
         let alpha = (1.0 - sq_decay).clamp(0.0, 1.0);
-        let sq_floor = f64::from(crate::math::TAIL_SILENCE_FLOOR_F32)
-            * f64::from(crate::math::TAIL_SILENCE_FLOOR_F32);
+        let sq_floor = f64::from(crate::fade::TAIL_SILENCE_FLOOR_F32)
+            * f64::from(crate::fade::TAIL_SILENCE_FLOOR_F32);
         let prev_sq_l = if self.out_sq[0].is_finite() {
             self.out_sq[0].max(0.0)
         } else {
@@ -412,8 +416,8 @@ impl StereoMeterBallistics {
             0.0
         };
         let sq_decay = decay64 * decay64;
-        let sq_floor = f64::from(crate::math::TAIL_SILENCE_FLOOR_F32)
-            * f64::from(crate::math::TAIL_SILENCE_FLOOR_F32);
+        let sq_floor = f64::from(crate::fade::TAIL_SILENCE_FLOOR_F32)
+            * f64::from(crate::fade::TAIL_SILENCE_FLOOR_F32);
         for sq in &mut self.out_sq {
             let next = *sq * sq_decay;
             *sq = if !next.is_finite() || next < sq_floor {
@@ -692,7 +696,7 @@ mod tests {
                 out_e[1] += y[1] * y[1];
             }
             for ch in 0..2 {
-                let diff_db = crate::math::lin_to_db_f64((out_e[ch] / in_e[ch]).sqrt());
+                let diff_db = crate::level::lin_to_db((out_e[ch] / in_e[ch]).sqrt());
                 assert!(
                     diff_db.abs() < 0.01,
                     "width={w} ch={ch}: uncorrelated RMS drifted by {diff_db:+.4} dB"
@@ -705,8 +709,8 @@ mod tests {
     fn stereo_mid_and_ms_helpers_preserve_unity_roundtrip_and_sanitize() {
         // Exact unity on mono frames (including > 1.0 headroom).
         for &v in &[-2.5_f64, -1.0, -0.25, 0.0, 0.5, 1.0, 3.5] {
-            assert_eq!(stereo_mid_f64([v, v]), v);
-            assert_eq!(stereo_mid_f32([v as f32, v as f32]), v as f32);
+            assert_eq!(stereo_mid([v, v]), v);
+            assert_eq!(stereo_mid([v as f32, v as f32]), v as f32);
             assert_eq!(stereo_ms_encode_f64([v, v]), [v, 0.0]);
             assert_eq!(stereo_ms_decode_f64(v, 0.0), [v, v]);
             assert_eq!(stereo_ms_encode_f64([v, -v]), [0.0, v]);
@@ -714,19 +718,19 @@ mod tests {
         }
 
         // Asymmetric stereo voltage-average mid sum.
-        assert!((stereo_mid_f64([1.0, 0.0]) - 0.5).abs() < 1e-12);
-        assert!((stereo_mid_f64([1.2, -0.4]) - 0.4).abs() < 1e-12);
-        assert_eq!(stereo_mid_f64([-1.0, 1.0]), 0.0);
-        assert!((stereo_mid_f32([1.0, 0.0]) - 0.5).abs() < 1e-6);
-        assert!((stereo_mid_f32([1.2, -0.4]) - 0.4).abs() < 1e-6);
-        assert_eq!(stereo_mid_f32([-1.0, 1.0]), 0.0);
+        assert!((stereo_mid([1.0, 0.0]) - 0.5).abs() < 1e-12);
+        assert!((stereo_mid([1.2, -0.4]) - 0.4).abs() < 1e-12);
+        assert_eq!(stereo_mid([-1.0, 1.0]), 0.0);
+        assert!((stereo_mid([1.0, 0.0]) - 0.5).abs() < 1e-6);
+        assert!((stereo_mid([1.2, -0.4]) - 0.4).abs() < 1e-6);
+        assert_eq!(stereo_mid([-1.0, 1.0]), 0.0);
 
         // Exact M/S encode <-> decode roundtrip across arbitrary stereo amplitudes.
         let vals = [-3.25_f64, -1.0, -0.3, 0.0, 0.4, 1.0, 2.75];
         for &l in &vals {
             for &r in &vals {
                 let [m, s] = stereo_ms_encode_f64([l, r]);
-                assert!((m - stereo_mid_f64([l, r])).abs() < 1e-12);
+                assert!((m - stereo_mid([l, r])).abs() < 1e-12);
                 let [rl, rr] = stereo_ms_decode_f64(m, s);
                 assert!(
                     (rl - l).abs() < 1e-12 && (rr - r).abs() < 1e-12,
@@ -736,12 +740,12 @@ mod tests {
         }
 
         // Non-finite sanitization on all four helpers.
-        assert_eq!(stereo_mid_f64([f64::NAN, 0.8]), 0.4);
-        assert_eq!(stereo_mid_f64([0.8, f64::INFINITY]), 0.4);
-        assert_eq!(stereo_mid_f64([f64::NEG_INFINITY, f64::NAN]), 0.0);
-        assert!((stereo_mid_f32([f32::NAN, 0.8]) - 0.4).abs() < 1e-6);
-        assert!((stereo_mid_f32([0.8, f32::INFINITY]) - 0.4).abs() < 1e-6);
-        assert_eq!(stereo_mid_f32([f32::NEG_INFINITY, f32::NAN]), 0.0);
+        assert_eq!(stereo_mid([f64::NAN, 0.8]), 0.4);
+        assert_eq!(stereo_mid([0.8, f64::INFINITY]), 0.4);
+        assert_eq!(stereo_mid([f64::NEG_INFINITY, f64::NAN]), 0.0);
+        assert!((stereo_mid([f32::NAN, 0.8]) - 0.4).abs() < 1e-6);
+        assert!((stereo_mid([0.8, f32::INFINITY]) - 0.4).abs() < 1e-6);
+        assert_eq!(stereo_mid([f32::NEG_INFINITY, f32::NAN]), 0.0);
         assert_eq!(stereo_ms_encode_f64([f64::NAN, 0.6]), [0.3, -0.3]);
         assert_eq!(stereo_ms_encode_f64([0.6, f64::INFINITY]), [0.3, 0.3]);
         assert_eq!(

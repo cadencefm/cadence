@@ -1,7 +1,7 @@
 //! Macros: the eight knobs of a song, each turning whatever is bound to it.
 
 use crate::address::{Address, Target};
-use cadence_dsp::math::sanitize_unit;
+use cadence_dsp::finite::sanitize_unit;
 use cadence_notation::name::Name;
 use cadence_notation::spec::{Refusal, Spec};
 

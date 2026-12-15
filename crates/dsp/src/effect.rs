@@ -1,6 +1,6 @@
 //! The contract every insert effect kernel meets.
 
-use crate::math::sanitize_frame;
+use crate::finite::sanitize_frame;
 
 /// Uniform zero-allocation stereo insert effect contract implemented by all
 /// native Cadence studio effects (`Eq`, `RhythmicFilter`, `Compressor`,
@@ -11,7 +11,7 @@ pub trait StereoEffect {
     fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2];
 
     /// Fast block-level check for idle-bypassed state (typically delegates to
-    /// [`crate::math::BypassFader::check_idle_bypass`]).
+    /// [`crate::fade::BypassFader::check_idle_bypass`]).
     ///
     /// When `true`, [`StereoEffect::process_block`] sanitizes the buffer in place and
     /// advances silent state in O(1) without executing per-frame audio DSP.

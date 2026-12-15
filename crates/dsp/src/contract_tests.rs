@@ -15,9 +15,10 @@ use crate::dynamics::{
 use crate::effect::StereoEffect;
 use crate::env::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use crate::filter::{FilterMode, FilterPatch, RhythmicFilter};
-use crate::math::AUDIO_SUB_BLOCK_FRAMES;
+use crate::rate::AUDIO_SUB_BLOCK_FRAMES;
 use crate::reverb::{Reverb, ReverbPatch};
 use crate::saturate::{Drive, DriveMode, DrivePatch};
+use crate::tempo::Bpm;
 use std::f64::consts::TAU;
 
 const CONTRACT_SAMPLE_RATES: [f64; 2] = [48_000.0, 96_000.0];
@@ -91,7 +92,7 @@ impl StereoEffect for ContractEffect {
 enum EffectPreset {
     Delay {
         patch: DelayPatch,
-        bpm: f64,
+        bpm: Bpm,
     },
     Reverb(ReverbPatch),
     Eq(EqPatch),
@@ -100,7 +101,7 @@ enum EffectPreset {
     Filter {
         patch: FilterPatch,
         pattern: CompiledFilterPattern,
-        bpm: f64,
+        bpm: Bpm,
     },
     Compressor(CompressorPatch),
     Limiter(LimiterPatch),
@@ -244,7 +245,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                                 feedback: 0.45,
                                 mix: 0.65,
                             },
-                            bpm: 132.0,
+                            bpm: Bpm::clamped(132.0),
                         },
                         preset_b: EffectPreset::Delay {
                             patch: DelayPatch {
@@ -253,7 +254,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                                 feedback: 0.28,
                                 mix: 0.85,
                             },
-                            bpm: 118.0,
+                            bpm: Bpm::clamped(118.0),
                         },
                         max_drain_sec: 4.0,
                     });
@@ -368,7 +369,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                                 env_decay_ms: 140.0,
                             },
                             pattern: CompiledFilterPattern::neutral(),
-                            bpm: 124.0,
+                            bpm: Bpm::clamped(124.0),
                         },
                         preset_b: EffectPreset::Filter {
                             patch: FilterPatch {
@@ -381,7 +382,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                                 env_decay_ms: 260.0,
                             },
                             pattern: CompiledFilterPattern::neutral(),
-                            bpm: 124.0,
+                            bpm: Bpm::clamped(124.0),
                         },
                         max_drain_sec: 1.5,
                     });
@@ -401,7 +402,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                                 env_decay_ms: 45.0,
                             },
                             pattern: filter_pattern(false),
-                            bpm: 128.0,
+                            bpm: Bpm::clamped(128.0),
                         },
                         preset_b: EffectPreset::Filter {
                             patch: FilterPatch {
@@ -414,7 +415,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                                 env_decay_ms: 75.0,
                             },
                             pattern: filter_pattern(true),
-                            bpm: 128.0,
+                            bpm: Bpm::clamped(128.0),
                         },
                         max_drain_sec: 1.5,
                     });

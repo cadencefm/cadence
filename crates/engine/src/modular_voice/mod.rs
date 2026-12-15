@@ -8,15 +8,15 @@
 pub(crate) mod fixture;
 mod nodes;
 
-use cadence_dsp::gain::stereo_mid_f64;
-use cadence_dsp::math::{
-    control_stride_mask, decay_coeff_60db_ms, flush_denormal_f64, glide_coeff_ms,
-    one_pole_coeff_ms, sanitize_bpm, sanitize_sample, sanitize_sample_rate, smooth_step_f32,
-    smooth_step_f64, CHOKE_MS, DEFAULT_TEMPO_BPM, FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
-};
+use cadence_dsp::fade::{CHOKE_MS, FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64};
+use cadence_dsp::finite::{flush_denormal, sanitize_sample};
+use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::osc::fm_depth_from_amount;
+use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
 use cadence_dsp::resonator::ModalResonator;
 use cadence_dsp::saturate::voice_guard_f64;
+use cadence_dsp::smooth::{decay_coeff_60db_ms, glide_coeff_ms, one_pole_coeff_ms, smooth_step};
+use cadence_dsp::tempo::Bpm;
 use cadence_id::{CableId, ModuleId, RackId, ZoneId};
 use cadence_notation::note::MidiNote;
 use cadence_playback::samples::SampleBank;
@@ -75,7 +75,7 @@ pub struct ZoneTriggerSpec<'a> {
     pub zone: &'a Zone,
     pub samples: SampleSource,
     pub sample_rate: f64,
-    pub bpm: f64,
+    pub bpm: Bpm,
     /// How the zone plays this note: as written, with whatever moves or locks it for
     /// the note. A root that is not the zone's own takes the samplers' roots with it.
     pub playing: Playing,
@@ -151,7 +151,7 @@ pub struct ModularVoice {
     active: bool,
     released: bool,
     sample_rate: f64,
-    bpm: f64,
+    bpm: Bpm,
     age: u64,
     gate_frames: Option<u32>,
     voice_settings: VoiceSettings,
@@ -277,7 +277,7 @@ impl ModularVoice {
             active: false,
             released: true,
             sample_rate: sr,
-            bpm: DEFAULT_TEMPO_BPM,
+            bpm: Bpm::DEFAULT,
             age: 0,
             gate_frames: None,
             voice_settings: VoiceSettings::default(),
@@ -452,7 +452,7 @@ impl ModularVoice {
         let same_modules = held.is_some_and(|held| held.same_modules(graph));
         self.sample_rate = sr;
         self.control_mask = control_stride_mask(sr, VOICE_CONTROL_RATE_HZ);
-        self.bpm = sanitize_bpm(bpm);
+        self.bpm = bpm;
         self.smoothing = one_pole_coeff_ms(5.0, sr);
         self.voice_settings = playing.voice();
         self.sync_glide_coeff();
@@ -673,10 +673,8 @@ impl ModularVoice {
 
     /// Sets the tempo that whatever keeps time with the song follows.
     #[inline]
-    pub fn set_bpm(&mut self, bpm: f64) {
-        if bpm.is_finite() {
-            self.bpm = sanitize_bpm(bpm);
-        }
+    pub fn set_bpm(&mut self, bpm: Bpm) {
+        self.bpm = bpm;
     }
 
     /// Moves towards the zone's pan and its instrument's tuning as the voice now has
@@ -815,22 +813,22 @@ impl ModularVoice {
     fn smooth_params(&mut self) {
         let s64 = self.smoothing;
         let s32 = s64 as f32;
-        smooth_step_f64(&mut self.velocity, self.target_velocity, s64);
-        smooth_step_f32(&mut self.zone_pan, self.target_zone_pan, s32);
-        smooth_step_f64(&mut self.rack_tune, self.target_rack_tune, s64);
+        smooth_step(&mut self.velocity, self.target_velocity, s64);
+        smooth_step(&mut self.zone_pan, self.target_zone_pan, s32);
+        smooth_step(&mut self.rack_tune, self.target_rack_tune, s64);
 
         let graph = self.graph.as_ref();
         let (op_count, cable_count) =
             graph.map_or((0, 0), |graph| (graph.ops().len(), graph.cables().len()));
         let amounts = self.cable_current.iter_mut().zip(&self.cable_target);
         for (current, &target) in amounts.take(cable_count) {
-            smooth_step_f32(current, target, s32);
+            smooth_step(current, target, s32);
         }
 
         let passed_by = self.bypass_mix.iter_mut().zip(&self.bypass_target);
         for (cur, &target) in passed_by.take(op_count) {
             if (*cur - target).abs() > 1e-5 {
-                smooth_step_f64(cur, target, s64);
+                smooth_step(cur, target, s64);
             } else {
                 *cur = target;
             }
@@ -879,7 +877,7 @@ impl ModularVoice {
         self.smooth_params();
 
         if self.voice_settings.glide_ms() > 0.0 {
-            smooth_step_f64(
+            smooth_step(
                 &mut self.note_pitch,
                 self.target_note_pitch,
                 self.glide_coeff,
@@ -954,7 +952,7 @@ impl ModularVoice {
                     ]
                 }
             };
-            let flushed = [flush_denormal_f64(out[0]), flush_denormal_f64(out[1])];
+            let flushed = [flush_denormal(out[0]), flush_denormal(out[1])];
             self.slots[s] = flushed;
             if WATCHED {
                 if let Some(peak_slot) = mod_peaks.get_mut(s) {
@@ -1263,25 +1261,25 @@ fn gather_node_inputs<const WATCHED: bool>(
                 inputs.cv_stereo[0] += raw_src[0] * amt;
                 inputs.cv_stereo[1] += raw_src[1] * amt;
                 if op.kind == ModuleKindTag::Filter && ops[from].kind == ModuleKindTag::Env {
-                    let env_lvl = stereo_mid_f64(raw_src).clamp(0.0, 1.0);
+                    let env_lvl = stereo_mid(raw_src).clamp(0.0, 1.0);
                     if env_lvl > inputs.filter_env_level {
                         inputs.filter_env_level = env_lvl;
                     }
                 }
             }
             InPort::PitchCv => {
-                inputs.pitch_cv += stereo_mid_f64(raw_src) * amt;
+                inputs.pitch_cv += stereo_mid(raw_src) * amt;
             }
             InPort::FmIn => {
-                let mono = stereo_mid_f64(raw_src);
+                let mono = stereo_mid(raw_src);
                 let depth = amt.signum() * fm_depth_from_amount(amt.abs() as f32);
                 inputs.fm_cycles += mono * depth;
             }
             InPort::PwCv => {
-                inputs.pw_cv += stereo_mid_f64(raw_src) * amt;
+                inputs.pw_cv += stereo_mid(raw_src) * amt;
             }
             InPort::TrigIn => {
-                inputs.trig_in += stereo_mid_f64(raw_src) * amt;
+                inputs.trig_in += stereo_mid(raw_src) * amt;
             }
         }
     }

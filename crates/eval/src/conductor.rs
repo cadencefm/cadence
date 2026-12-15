@@ -6,12 +6,12 @@
 
 use crate::driven::Moment;
 use crate::walk::Walk;
+use cadence_dsp::tempo::Bpm;
 use cadence_model::address::Address;
 use cadence_model::arrangement::context::{ConductorContext, ConductorParam};
 use cadence_model::arrangement::param::ContextParam;
 use cadence_model::arrangement::section::SettingsRef;
 use cadence_model::scope::Scope;
-use cadence_music::tempo::Bpm;
 
 /// Where a scope reads a conductor setting above the song, nearest first: its
 /// instance, then the instance's section.

@@ -1,6 +1,6 @@
 //! What an instrument and one of its zones give a note.
 
-use cadence_dsp::math::db_to_lin;
+use cadence_dsp::level::db_to_lin;
 use cadence_id::ZoneId;
 use cadence_playback::score::Lock;
 use cadence_playback::sound::{Slot, Sound};

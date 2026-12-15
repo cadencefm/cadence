@@ -2,10 +2,10 @@
 //! through-zero FM), ideal UI waveform evaluation, constant-power unison helpers,
 //! and 2× polyphase-halfband oversampled through-zero linear FM.
 
+use crate::finite::sanitize_sample;
 use crate::gain::pan_mono_equal_power_f64;
-use crate::math::{
-    sanitize_sample_f64, sanitize_sample_rate, semitones_to_ratio_f64, NYQUIST_SAFE_RATIO,
-};
+use crate::pitch::semitones_to_ratio;
+use crate::rate::{sanitize_sample_rate, NYQUIST_SAFE_RATIO};
 use crate::saturate::Halfband2x;
 use std::f64::consts::{SQRT_2, TAU};
 
@@ -27,7 +27,7 @@ pub const MAX_UNISON: usize = 7;
 /// Wrap phase into `[0.0, 1.0)`.
 #[inline]
 pub fn phase_wrap(phase: f64) -> f64 {
-    let p = sanitize_sample_f64(phase);
+    let p = sanitize_sample(phase);
     let wrapped = p.rem_euclid(1.0);
     if wrapped >= 1.0 {
         0.0
@@ -59,7 +59,7 @@ impl PhaseClock {
     /// Return the number of completed cycles, including sample-and-hold transitions.
     #[inline]
     pub fn advance(&mut self, frames: usize, hz: f64, sample_rate: f64) -> u32 {
-        let rate = sanitize_sample_f64(hz).max(0.0) / sample_rate.max(1.0);
+        let rate = sanitize_sample(hz).max(0.0) / sample_rate.max(1.0);
         if rate != self.cycles_per_frame {
             self.anchor = self.phase();
             self.frames = 0;
@@ -79,7 +79,7 @@ impl PhaseClock {
 /// traversals of the discontinuity receive exact width and polarity suppression.
 #[inline]
 pub fn poly_blep(t: f64, dt: f64) -> f64 {
-    let adt = sanitize_sample_f64(dt).abs().min(0.49);
+    let adt = sanitize_sample(dt).abs().min(0.49);
     if adt < 1e-12 {
         return 0.0;
     }
@@ -98,7 +98,7 @@ pub fn poly_blep(t: f64, dt: f64) -> f64 {
 /// for signed phase increment `dt` (triangle slope discontinuities, including reverse crossings).
 #[inline]
 pub fn poly_blamp(t: f64, dt: f64) -> f64 {
-    let adt = sanitize_sample_f64(dt).abs().min(0.49);
+    let adt = sanitize_sample(dt).abs().min(0.49);
     if adt < 1e-12 {
         return 0.0;
     }
@@ -130,7 +130,7 @@ pub fn ideal_waveform_f64(waveform: Waveform, phase: f64, pulse_width: f64) -> f
         }
         Waveform::Saw => 2.0 * phase - 1.0,
         Waveform::Pulse => {
-            let width = sanitize_sample_f64(pulse_width).clamp(0.02, 0.98);
+            let width = sanitize_sample(pulse_width).clamp(0.02, 0.98);
             let bipolar = if phase < width { 1.0 } else { -1.0 };
             bipolar - (2.0 * width - 1.0)
         }
@@ -152,7 +152,7 @@ pub fn oscillator_sample(waveform: Waveform, phase: f64, dt: f64, pulse_width: f
         Waveform::Sine => (TAU * phase).sin(),
         Waveform::Saw => 2.0 * phase - 1.0 - poly_blep(phase, dt),
         Waveform::Pulse => {
-            let pw = sanitize_sample_f64(pulse_width).clamp(0.02, 0.98);
+            let pw = sanitize_sample(pulse_width).clamp(0.02, 0.98);
             (if phase < pw { 1.0 } else { -1.0 }) - (2.0 * pw - 1.0) + poly_blep(phase, dt)
                 - poly_blep(phase_wrap(phase - pw), dt)
         }
@@ -167,7 +167,7 @@ pub fn oscillator_sample(waveform: Waveform, phase: f64, dt: f64, pulse_width: f
 /// Convert a detune offset in cents to a frequency multiplier (`2^(cents / 1200)`).
 #[inline]
 pub fn unison_detune_ratio(cents: f64) -> f64 {
-    semitones_to_ratio_f64(sanitize_sample_f64(cents) / 100.0)
+    semitones_to_ratio(sanitize_sample(cents) / 100.0)
 }
 
 /// Loudness compensation for `count` uncorrelated detuned unison voices (`1 / sqrt(N)`),
@@ -212,7 +212,7 @@ pub fn unison_offsets(
     } else {
         0.0
     });
-    let w = crate::math::sanitize_unit(width);
+    let w = crate::finite::sanitize_unit(width);
     let mut out = [UnisonVoiceOffset::default(); MAX_UNISON];
     for (i, slot) in out.iter_mut().take(n).enumerate() {
         let norm = if n == 1 {
@@ -240,7 +240,7 @@ pub fn unison_offsets(
 /// Map normalized `osc_b_fm ∈ [0.0, 1.0]` to linear phase-modulation depth in cycles.
 #[inline]
 pub fn fm_depth_from_amount(fm_amount: f32) -> f64 {
-    let f = f64::from(crate::math::sanitize_unit(fm_amount));
+    let f = f64::from(crate::finite::sanitize_unit(fm_amount));
     f * f * 2.5
 }
 
@@ -266,8 +266,8 @@ pub fn step_vco_bank(
 ) -> [f64; 2] {
     let count = params.unison_count.clamp(1, MAX_UNISON);
     let sr = sanitize_sample_rate(params.sample_rate);
-    let base_hz = sanitize_sample_f64(params.base_hz).max(0.0);
-    let level = sanitize_sample_f64(params.level);
+    let base_hz = sanitize_sample(params.base_hz).max(0.0);
+    let level = sanitize_sample(params.level);
     let nyq_cap = sr * NYQUIST_SAFE_RATIO;
     if count == 1 {
         let dt = base_hz.min(nyq_cap) / sr;
@@ -277,12 +277,12 @@ pub fn step_vco_bank(
     }
     let mut acc = [0.0_f64; 2];
     for copy in 0..count {
-        let ratio = sanitize_sample_f64(unison_ratios[copy]).max(0.0);
+        let ratio = sanitize_sample(unison_ratios[copy]).max(0.0);
         let dt = (base_hz * ratio).min(nyq_cap) / sr;
         let val = oscillator_sample(params.waveform, phases[copy], dt, params.pw) * level;
         phases[copy] = phase_wrap(phases[copy] + dt);
-        acc[0] += val * sanitize_sample_f64(unison_pan[copy][0]);
-        acc[1] += val * sanitize_sample_f64(unison_pan[copy][1]);
+        acc[0] += val * sanitize_sample(unison_pan[copy][0]);
+        acc[1] += val * sanitize_sample(unison_pan[copy][1]);
     }
     acc
 }
@@ -307,11 +307,11 @@ pub fn step_vco_bank_fm_2x(
 ) -> [f64; 2] {
     let count = params.unison_count.clamp(1, MAX_UNISON);
     let sr = sanitize_sample_rate(params.sample_rate);
-    let base_hz = sanitize_sample_f64(params.base_hz).max(0.0);
-    let level = sanitize_sample_f64(params.level);
-    let fm_cycles = sanitize_sample_f64(fm_cycles);
+    let base_hz = sanitize_sample(params.base_hz).max(0.0);
+    let level = sanitize_sample(params.level);
+    let fm_cycles = sanitize_sample(fm_cycles);
     let nyq_cap = sr * NYQUIST_SAFE_RATIO;
-    let prev_fm = sanitize_sample_f64(*prev_fm_2x);
+    let prev_fm = sanitize_sample(*prev_fm_2x);
     let (fm_even, fm_odd) = os.upsample_mono(fm_cycles);
     let dfm0 = fm_even - prev_fm;
     let dfm1 = fm_odd - fm_even;
@@ -338,7 +338,7 @@ pub fn step_vco_bank_fm_2x(
         let mut acc0 = [0.0_f64; 2];
         let mut acc1 = [0.0_f64; 2];
         for copy in 0..count {
-            let ratio = sanitize_sample_f64(unison_ratios[copy]).max(0.0);
+            let ratio = sanitize_sample(unison_ratios[copy]).max(0.0);
             let half_dt = ((base_hz * ratio).min(nyq_cap) / sr) * 0.5;
             let s0 = oscillator_sample(
                 params.waveform,
@@ -354,8 +354,8 @@ pub fn step_vco_bank_fm_2x(
                 params.pw,
             ) * level;
             phases[copy] = phase_wrap(phases[copy] + half_dt);
-            let pan_l = sanitize_sample_f64(unison_pan[copy][0]);
-            let pan_r = sanitize_sample_f64(unison_pan[copy][1]);
+            let pan_l = sanitize_sample(unison_pan[copy][0]);
+            let pan_r = sanitize_sample(unison_pan[copy][1]);
             acc0[0] += s0 * pan_l;
             acc0[1] += s0 * pan_r;
             acc1[0] += s1 * pan_l;
@@ -427,7 +427,7 @@ mod tests {
 
         let rms1 = measure_rms(1, 0.0);
         let rms5 = measure_rms(5, 18.0);
-        let diff_db = crate::math::lin_to_db_f64(rms5 / rms1);
+        let diff_db = crate::level::lin_to_db(rms5 / rms1);
         assert!(
             diff_db.abs() < 1.0,
             "5 detuned unison voices should match 1-voice RMS within 1 dB: rms1={rms1:.4}, rms5={rms5:.4}, diff={diff_db:+.2} dB"
@@ -567,14 +567,14 @@ mod tests {
         };
         let true_hb = dft_mag(&buf_hb, 17_100.0);
         let true_1x = dft_mag(&buf_1x, 17_100.0);
-        let passband_err_db = crate::math::lin_to_db_f64(true_hb / true_1x);
+        let passband_err_db = crate::level::lin_to_db(true_hb / true_1x);
         assert!(
             passband_err_db.abs() < 0.05,
             "2x Halfband FM must preserve 17.1 kHz sideband flatly: err={passband_err_db:+.4} dB"
         );
         let alias_hb = dft_mag(&buf_hb, 16_100.0);
         let alias_1x = dft_mag(&buf_1x, 16_100.0);
-        let reject_db = crate::math::lin_to_db_f64((alias_hb + 1e-12) / alias_1x);
+        let reject_db = crate::level::lin_to_db((alias_hb + 1e-12) / alias_1x);
         assert!(
             reject_db < -35.0,
             "2x Halfband FM must crush 16.1 kHz foldback alias by >35 dB vs 1x: {reject_db:+.1} dB (hb={alias_hb:.6}, 1x={alias_1x:.6})"

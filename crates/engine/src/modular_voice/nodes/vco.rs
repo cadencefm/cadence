@@ -4,13 +4,15 @@ use super::{
     resolve_tracked_pitch_hz, tracked_pitch_arg, tracked_pitch_arg_to_hz, NodeInputs, ProcessCtx,
     TrackedPitch, TriggerCtx, TriggerState, VoiceModule,
 };
-use cadence_dsp::math::{sanitize_clamp_f64, smooth_step_f32, LogSmoother, NYQUIST_SAFE_RATIO};
+use cadence_dsp::finite::sanitize_clamp;
 use cadence_dsp::noise::{mix_seed, XorShift32};
 use cadence_dsp::osc::{
     phase_wrap, step_vco_bank, step_vco_bank_fm_2x, unison_gain_comp, unison_offsets,
     VcoStepParams, MAX_UNISON,
 };
+use cadence_dsp::rate::NYQUIST_SAFE_RATIO;
 use cadence_dsp::saturate::Halfband2x;
+use cadence_dsp::smooth::{smooth_step, LogSmoother};
 use cadence_sound::instrument::{PitchTracking, VcoModule};
 
 const VCO_MIN_HZ: f64 = 0.01;
@@ -171,20 +173,20 @@ impl VoiceModule for VcoNode {
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        smooth_step_f32(
+        smooth_step(
             &mut self.current.tune_semitones,
             self.target.tune_semitones,
             s32,
         );
-        smooth_step_f32(&mut self.current.fine_cents, self.target.fine_cents, s32);
-        smooth_step_f32(&mut self.current.pulse_width, self.target.pulse_width, s32);
-        smooth_step_f32(&mut self.current.level, self.target.level, s32);
-        smooth_step_f32(
+        smooth_step(&mut self.current.fine_cents, self.target.fine_cents, s32);
+        smooth_step(&mut self.current.pulse_width, self.target.pulse_width, s32);
+        smooth_step(&mut self.current.level, self.target.level, s32);
+        smooth_step(
             &mut self.current.unison_detune_cents,
             self.target.unison_detune_cents,
             s32,
         );
-        smooth_step_f32(
+        smooth_step(
             &mut self.current.unison_width,
             self.target.unison_width,
             s32,
@@ -228,7 +230,7 @@ impl VoiceModule for VcoNode {
             );
         }
         let base_hz = self.cached_base_hz;
-        let pw = sanitize_clamp_f64(f64::from(vco.pulse_width) + inputs.pw_cv, 0.02, 0.98, 0.5);
+        let pw = sanitize_clamp(f64::from(vco.pulse_width) + inputs.pw_cv, 0.02, 0.98, 0.5);
         let unison_count = usize::from(vco.unison_voices.clamp(1, MAX_UNISON as u8));
         let level = f64::from(vco.level) * unison_gain_comp(unison_count);
 

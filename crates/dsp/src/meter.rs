@@ -1,15 +1,16 @@
 //! Exact window measurements, including silence. No ballistic decay or peak hold.
-use crate::gain::stereo_mid_f64;
-use crate::math::{lin_to_db_f64, sanitize_sample};
+use crate::finite::sanitize_sample;
+use crate::gain::stereo_mid;
+use crate::level::lin_to_db;
 
 /// Peak of the louder channel, in dBFS.
 pub fn stereo_peak_db([left, right]: [f64; 2]) -> f64 {
-    lin_to_db_f64(left.max(right))
+    lin_to_db(left.max(right))
 }
 
 /// Stereo RMS in dBFS, with equal weight per channel.
 pub fn stereo_rms_db(rms: [f64; 2]) -> f64 {
-    lin_to_db_f64(stereo_mid_f64(rms.map(|level| level * level)).sqrt())
+    lin_to_db(stereo_mid(rms.map(|level| level * level)).sqrt())
 }
 
 /// Integrates stereo frames in one signal domain. Use a separate meter for

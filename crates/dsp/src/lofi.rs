@@ -2,10 +2,10 @@
 //! decimator (`LoFiProcessor`) plus transfer-curve evaluation (`lofi_transfer_sample`)
 //! shared by audio processing and anything that draws the transfer curve.
 
-use crate::math::{
-    mix_stereo_f64, sanitize_sample, sanitize_sample_f64, sanitize_sample_rate,
-    TAIL_SILENCE_FLOOR_F64,
-};
+use crate::fade::TAIL_SILENCE_FLOOR_F64;
+use crate::finite::sanitize_sample;
+use crate::gain::mix_stereo;
+use crate::rate::sanitize_sample_rate;
 
 /// Minimum continuous bit-depth for [`LoFiProcessor`].
 pub const LOFI_MIN_BITS: f32 = 2.0;
@@ -28,7 +28,7 @@ const LOFI_BYPASS_BITS_F64: f64 = 23.95;
 /// - Supports continuous fractional bit depths (`2.0..=24.0`) without zipper clicks.
 #[inline]
 pub fn lofi_quantize_f64(x: f64, bits: f64) -> f64 {
-    let x = sanitize_sample_f64(x);
+    let x = sanitize_sample(x);
     if !bits.is_finite() || bits >= LOFI_BYPASS_BITS_F64 {
         return x;
     }
@@ -123,7 +123,7 @@ impl LoFiProcessor {
         rate_hz: f32,
         mix: f32,
     ) -> [f64; 2] {
-        let dry = [sanitize_sample_f64(input[0]), sanitize_sample_f64(input[1])];
+        let dry = [sanitize_sample(input[0]), sanitize_sample(input[1])];
         let m = if mix.is_finite() {
             f64::from(mix.clamp(0.0, 1.0))
         } else {
@@ -170,7 +170,7 @@ impl LoFiProcessor {
             lofi_quantize_f64(decimated[0], b),
             lofi_quantize_f64(decimated[1], b),
         ];
-        mix_stereo_f64(dry, wet, m)
+        mix_stereo(dry, wet, m)
     }
 
     /// Process one mono sample at `f64` precision.

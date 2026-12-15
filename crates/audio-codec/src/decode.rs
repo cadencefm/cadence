@@ -4,7 +4,7 @@
 use crate::riff::{self, le_u32, Chunks};
 use crate::stated;
 use crate::wav::RATES;
-use cadence_dsp::math::sanitize_sample;
+use cadence_dsp::finite::sanitize_sample;
 use cadence_dsp::sampler_voice::SampleFrames;
 use cadence_sound::sample::{SampleData, SampleMetadata};
 use std::fmt;
@@ -425,7 +425,7 @@ mod tests {
 
     /// A WavPack stream of 16-bit audio, as its one block.
     fn packed(audio: &SampleFrames) -> Vec<u8> {
-        let pcm = |sample: &f32| i32::from(cadence_dsp::math::quantize_pcm_i16(*sample));
+        let pcm = |sample: &f32| i32::from(crate::wav::quantize_pcm_i16(*sample));
         let (channels, samples): (u32, Vec<i32>) = match audio.right() {
             Some(right) => {
                 let frames = audio.left().iter().zip(right);

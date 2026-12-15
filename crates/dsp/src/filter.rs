@@ -6,13 +6,18 @@
 use crate::biquad::{prewarped_freq_ratio, DcBlocker, TptOnePoleLpf};
 use crate::bounds;
 use crate::env::{CompiledFilterPattern, RhythmicEnv};
-use crate::math::{
-    clamp_freq_hz, control_stride_last_tick, control_stride_mask, flush_denormal_f64,
-    lin_to_db_f64, mix_stereo_f64, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame,
-    sanitize_sample, sanitize_sample_f64, sanitize_sample_rate, BypassFader, BypassStep,
-    LogSmoother, Smoother, LIN_FLOOR_F64, NYQUIST_SAFE_RATIO, TAIL_SILENCE_FLOOR_F64,
+use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR_F64};
+use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame, sanitize_sample};
+use crate::gain::mix_stereo;
+use crate::level::lin_to_db;
+use crate::level::LIN_FLOOR;
+use crate::rate::{
+    clamp_freq_hz, control_stride_last_tick, control_stride_mask, sanitize_sample_rate,
+    NYQUIST_SAFE_RATIO,
 };
 use crate::saturate::SoftClipCoeffs;
+use crate::smooth::{one_pole_coeff_ms, LogSmoother, Smoother};
+use crate::tempo::Bpm;
 use std::f64::consts::{LN_2, PI};
 
 modes! {
@@ -131,8 +136,8 @@ pub fn filter_velocity_mod(
     filter_vel_amount: f32,
     base_resonance: f32,
 ) -> AcidAccentMod {
-    let vel = crate::math::sanitize_unit_f64(velocity);
-    let env = crate::math::sanitize_unit_f64(filter_envelope);
+    let vel = crate::finite::sanitize_unit(velocity);
+    let env = crate::finite::sanitize_unit(filter_envelope);
     let vel_amt = if filter_vel_amount.is_finite() {
         f64::from(filter_vel_amount)
     } else {
@@ -225,12 +230,12 @@ impl Svf {
 
     #[inline]
     fn step_channel_all(&mut self, ch: usize, input: f64, coeff: SvfCoeffs) -> (f64, f64, f64) {
-        let x = sanitize_sample_f64(input);
+        let x = sanitize_sample(input);
         let v3 = x - self.ic2[ch];
         let band = coeff.a1 * self.ic1[ch] + coeff.a2 * v3;
         let low = self.ic2[ch] + coeff.a2 * self.ic1[ch] + coeff.a3 * v3;
-        self.ic1[ch] = flush_denormal_f64(2.0 * band - self.ic1[ch]);
-        self.ic2[ch] = flush_denormal_f64(2.0 * low - self.ic2[ch]);
+        self.ic1[ch] = flush_denormal(2.0 * band - self.ic1[ch]);
+        self.ic2[ch] = flush_denormal(2.0 * low - self.ic2[ch]);
         let high = x - coeff.k * band - low;
         (low, band, high)
     }
@@ -336,7 +341,7 @@ impl AcidLadder {
 
     #[inline]
     fn step_channel(&mut self, ch: usize, input: f64, coeff: AcidCoeffs) -> f64 {
-        let x = sanitize_sample_f64(input);
+        let x = sanitize_sample(input);
         let g = coeff.g_big;
         let om = 1.0 - g;
         let st = &mut self.s[ch];
@@ -346,7 +351,7 @@ impl AcidLadder {
         for state in st.iter_mut() {
             let v = g * (sig - *state);
             let y = v + *state;
-            *state = flush_denormal_f64(y + v);
+            *state = flush_denormal(y + v);
             sig = y;
         }
         sig
@@ -385,7 +390,7 @@ pub fn svf_transfer(
     sample_rate: f64,
 ) -> (f64, f64) {
     let u = prewarped_freq_ratio(f64::from(cutoff_hz), freq_hz, 20.0, 1_000.0, sample_rate);
-    let res = sanitize_clamp_f64(f64::from(resonance), 0.0, 0.95, 0.0);
+    let res = sanitize_clamp(f64::from(resonance), 0.0, 0.95, 0.0);
     let k = 2.0 - 1.98 * res;
     let d_re = 1.0 - u * u;
     let d_im = k * u;
@@ -418,7 +423,7 @@ pub fn acid_ladder_transfer(
     sample_rate: f64,
 ) -> (f64, f64) {
     let u = prewarped_freq_ratio(f64::from(cutoff_hz), freq_hz, 20.0, 1_000.0, sample_rate);
-    let res = sanitize_clamp_f64(f64::from(resonance), 0.0, 0.95, 0.0);
+    let res = sanitize_clamp(f64::from(resonance), 0.0, 0.95, 0.0);
     let k = ACID_LADDER_K_SCALE * res;
     let u2 = u * u;
     let u4 = u2 * u2;
@@ -467,7 +472,7 @@ pub fn filter_magnitude_db(
     freq_hz: f64,
     sample_rate: f64,
 ) -> f64 {
-    lin_to_db_f64(filter_magnitude(
+    lin_to_db(filter_magnitude(
         mode,
         cutoff_hz,
         resonance,
@@ -487,11 +492,11 @@ pub fn filter_mix_magnitude_db(
     freq_hz: f64,
     sample_rate: f64,
 ) -> f64 {
-    let m = sanitize_clamp_f64(f64::from(mix), 0.0, 1.0, 1.0);
+    let m = sanitize_clamp(f64::from(mix), 0.0, 1.0, 1.0);
     let (h_re, h_im) = filter_transfer(mode, cutoff_hz, resonance, freq_hz, sample_rate);
     let re = (1.0 - m) + m * h_re;
     let im = m * h_im;
-    lin_to_db_f64(re.hypot(im))
+    lin_to_db(re.hypot(im))
 }
 
 /// Stereo resonant multi-mode rhythmic filter insert processor composing
@@ -532,7 +537,7 @@ impl RhythmicFilter {
         let sr = sanitize_sample_rate(sample_rate);
         let default = FilterPatch::default();
         let init_fc = clamp_freq_hz(f64::from(default.cutoff_hz), 20.0, sr, 1_000.0);
-        let init_drive = sanitize_clamp_f64(f64::from(default.drive), 0.0, 1.0, 0.0);
+        let init_drive = sanitize_clamp(f64::from(default.drive), 0.0, 1.0, 0.0);
         let mut f = Self {
             sample_rate: sr,
             mode: default.mode,
@@ -618,7 +623,7 @@ impl RhythmicFilter {
         let (amt_lo, amt_hi) = bounds::ENV_AMOUNT_OCTAVES.into_inner();
         let (dec_lo, dec_hi) = bounds::ENV_DECAY_MS.into_inner();
         let fc = clamp_freq_hz(
-            sanitize_clamp_f64(
+            sanitize_clamp(
                 f64::from(patch.cutoff_hz),
                 f64::from(fc_lo),
                 f64::from(fc_hi),
@@ -628,31 +633,31 @@ impl RhythmicFilter {
             self.sample_rate,
             f64::from(def.cutoff_hz),
         );
-        let res = sanitize_clamp_f64(
+        let res = sanitize_clamp(
             f64::from(patch.resonance),
             f64::from(res_lo),
             f64::from(res_hi),
             f64::from(def.resonance),
         );
-        let drv = sanitize_clamp_f64(
+        let drv = sanitize_clamp(
             f64::from(patch.drive),
             f64::from(drv_lo),
             f64::from(drv_hi),
             f64::from(def.drive),
         );
-        let mix = sanitize_clamp_f64(
+        let mix = sanitize_clamp(
             f64::from(patch.mix),
             f64::from(mix_lo),
             f64::from(mix_hi),
             f64::from(def.mix),
         );
-        let amt = sanitize_clamp_f64(
+        let amt = sanitize_clamp(
             f64::from(patch.env_amount),
             f64::from(amt_lo),
             f64::from(amt_hi),
             f64::from(def.env_amount),
         );
-        let env_decay_ms = sanitize_clamp_f64(
+        let env_decay_ms = sanitize_clamp(
             f64::from(patch.env_decay_ms),
             f64::from(dec_lo),
             f64::from(dec_hi),
@@ -723,7 +728,7 @@ impl RhythmicFilter {
         patch: FilterPatch,
         compiled: CompiledFilterPattern,
         song_pos: f64,
-        bpm: f64,
+        bpm: Bpm,
     ) {
         self.set_parameters_common(patch);
         self.env
@@ -875,7 +880,7 @@ impl RhythmicFilter {
             dry64
         };
 
-        let filtered = if m_xf >= 1.0 - LIN_FLOOR_F64 {
+        let filtered = if m_xf >= 1.0 - LIN_FLOOR {
             match self.mode {
                 FilterMode::AcidLowPass => self.acid.process_stereo(driven, self.acid_coeffs),
                 FilterMode::LowPass6 => self.one_pole.process_stereo(driven),
@@ -910,11 +915,8 @@ impl RhythmicFilter {
         };
 
         let dc_free = self.dc_blocker.process_stereo(filtered);
-        let wet = [
-            sanitize_sample_f64(dc_free[0]),
-            sanitize_sample_f64(dc_free[1]),
-        ];
-        let out = mix_stereo_f64(dry64, wet, mix * bypass_w);
+        let wet = [sanitize_sample(dc_free[0]), sanitize_sample(dc_free[1])];
+        let out = mix_stereo(dry64, wet, mix * bypass_w);
         [
             sanitize_sample(out[0] as f32),
             sanitize_sample(out[1] as f32),
@@ -984,7 +986,7 @@ mod tests {
                 out_sq += y * y;
             }
         }
-        lin_to_db_f64((out_sq / in_sq).sqrt())
+        lin_to_db((out_sq / in_sq).sqrt())
     }
 
     #[test]
@@ -1047,7 +1049,7 @@ mod tests {
                 out_sq += f64::from(y[0]) * f64::from(y[0]);
             }
         }
-        let measured_db = lin_to_db_f64((out_sq / in_sq).sqrt());
+        let measured_db = lin_to_db((out_sq / in_sq).sqrt());
         let predicted_db = filter_mix_magnitude_db(FilterMode::LowPass, 800.0, 0.3, 0.5, freq, sr);
         assert!(
             (measured_db - predicted_db).abs() < 0.5,
@@ -1082,7 +1084,7 @@ mod tests {
         for i in 0..24_000 {
             if i % 64 == 0 {
                 let pos = (i as f64) * bpm / (15.0 * sr);
-                f.set_parameters_with_clock(patch, pat0, pos, bpm);
+                f.set_parameters_with_clock(patch, pat0, pos, Bpm::clamped(bpm));
             }
             let s = (TAU * 1500.0 * i as f64 / sr).sin() as f32 * 0.5;
             let y = f.process([s, s], false);
@@ -1286,7 +1288,7 @@ mod tests {
                 peak > 4.5,
                 "sr={sr}: expected unclipped resonant peak > 4.5, got {peak}"
             );
-            let measured_db = lin_to_db_f64((out_sq / in_sq).sqrt());
+            let measured_db = lin_to_db((out_sq / in_sq).sqrt());
             let expected_db = filter_magnitude_db(FilterMode::LowPass, 1_000.0, 0.95, 1_000.0, sr);
             assert!(
                 (measured_db - expected_db).abs() < 0.5,

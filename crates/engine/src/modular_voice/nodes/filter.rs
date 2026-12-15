@@ -5,12 +5,13 @@ use cadence_dsp::biquad::TptOnePoleLpf;
 use cadence_dsp::filter::{
     filter_velocity_mod, AcidCoeffs, AcidLadder, FilterMode, Svf, SvfCoeffs,
 };
-use cadence_dsp::math::{
-    clamp_freq_hz, control_stride_mask, mix_stereo_f64, octaves_to_ratio_f64, sanitize_clamp_f32,
-    sanitize_clamp_f64, smooth_step_f32, LogSmoother,
-};
+use cadence_dsp::finite::sanitize_clamp;
+use cadence_dsp::gain::mix_stereo;
+use cadence_dsp::pitch::octaves_to_ratio;
+use cadence_dsp::rate::{clamp_freq_hz, control_stride_mask};
 use cadence_dsp::resonator::ModalResonator;
 use cadence_dsp::saturate::SoftClipCoeffs;
+use cadence_dsp::smooth::{smooth_step, LogSmoother};
 use cadence_sound::instrument::FilterModule;
 
 const FILTER_CV_RATE_HZ: f64 = 12_000.0;
@@ -39,7 +40,7 @@ impl FilterNode {
     #[inline]
     pub(super) fn new(params: FilterModule, sample_rate: f64) -> Self {
         let fc = clamp_freq_hz(f64::from(params.cutoff_hz), 20.0, sample_rate, 1_000.0);
-        let drv = f64::from(sanitize_clamp_f32(params.drive, 0.0, 1.0, 0.0));
+        let drv = f64::from(sanitize_clamp(params.drive, 0.0, 1.0, 0.0));
         Self {
             current: params,
             target: params,
@@ -168,15 +169,15 @@ impl VoiceModule for FilterNode {
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
         self.current.cutoff_hz = self.cutoff.step(s64) as f32;
-        smooth_step_f32(&mut self.current.resonance, self.target.resonance, s32);
-        smooth_step_f32(&mut self.current.drive, self.target.drive, s32);
-        smooth_step_f32(
+        smooth_step(&mut self.current.resonance, self.target.resonance, s32);
+        smooth_step(&mut self.current.drive, self.target.drive, s32);
+        smooth_step(
             &mut self.current.key_tracking,
             self.target.key_tracking,
             s32,
         );
-        smooth_step_f32(&mut self.current.vel_amount, self.target.vel_amount, s32);
-        smooth_step_f32(&mut self.current.mix, self.target.mix, s32);
+        smooth_step(&mut self.current.vel_amount, self.target.vel_amount, s32);
+        smooth_step(&mut self.current.mix, self.target.mix, s32);
     }
 
     #[inline]
@@ -211,14 +212,14 @@ impl VoiceModule for FilterNode {
                 flt.vel_amount,
                 flt.resonance,
             );
-            let total_oct = sanitize_clamp_f64(
+            let total_oct = sanitize_clamp(
                 key_oct + cv_octaves + vel_mod.cutoff_octaves,
                 -12.0,
                 12.0,
                 0.0,
             );
             let fc = clamp_freq_hz(
-                self.cutoff.current() * octaves_to_ratio_f64(total_oct),
+                self.cutoff.current() * octaves_to_ratio(total_oct),
                 20.0,
                 sr,
                 1_000.0,
@@ -226,7 +227,7 @@ impl VoiceModule for FilterNode {
             self.update_coeffs(sr, flt.mode, fc, vel_mod.resonance);
         }
 
-        let drv = f64::from(sanitize_clamp_f32(flt.drive, 0.0, 1.0, 0.0));
+        let drv = f64::from(sanitize_clamp(flt.drive, 0.0, 1.0, 0.0));
         let driven = if drv > 0.0 {
             let drv_bits = drv.to_bits();
             if drv_bits != self.cached_drive_bits {
@@ -243,7 +244,7 @@ impl VoiceModule for FilterNode {
             FilterMode::LowPass6 => self.one_pole.process_stereo(driven),
             mode => self.svf.process_stereo(driven, self.svf_coeffs, mode),
         };
-        mix_stereo_f64(inputs.in_audio, wet, f64::from(flt.mix))
+        mix_stereo(inputs.in_audio, wet, f64::from(flt.mix))
     }
 
     #[inline]

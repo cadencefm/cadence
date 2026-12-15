@@ -1,7 +1,8 @@
 //! Voltage-controlled amplifier and 4-quadrant audio-rate ring modulator voice node.
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
-use cadence_dsp::math::{smooth_step_f32, TAIL_SILENCE_FLOOR_F64};
+use cadence_dsp::fade::TAIL_SILENCE_FLOOR_F64;
+use cadence_dsp::smooth::smooth_step;
 use cadence_sound::instrument::VcaModule;
 
 #[derive(Clone, Copy, Debug)]
@@ -49,8 +50,8 @@ impl VoiceModule for VcaNode {
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        smooth_step_f32(&mut self.current.gain, self.target.gain, s32);
-        smooth_step_f32(&mut self.current.bias, self.target.bias, s32);
+        smooth_step(&mut self.current.gain, self.target.gain, s32);
+        smooth_step(&mut self.current.bias, self.target.bias, s32);
     }
 
     #[inline]

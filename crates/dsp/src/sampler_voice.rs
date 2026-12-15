@@ -2,7 +2,9 @@
 //! stereo sample lookup and [`SamplerCursor`] supporting One-Shot (`Off`),
 //! crossfaded `Forward` looping, and crossfaded `PingPong` looping.
 
-use crate::math::{hermite4_f64, sanitize_sample, sanitize_sample_f64, sanitize_sample_rate};
+use crate::finite::sanitize_sample;
+use crate::interp::hermite4;
+use crate::rate::sanitize_sample_rate;
 
 modes! {
     /// How a sample region repeats while a voice holds it.
@@ -129,14 +131,14 @@ pub fn sample_hermite_stereo_f64(
     let f1 = sample.frame_stereo(i_1);
     let f2 = sample.frame_stereo(i_2);
     [
-        sanitize_sample_f64(hermite4_f64(
+        sanitize_sample(hermite4(
             f64::from(fm1[0]),
             f64::from(f0[0]),
             f64::from(f1[0]),
             f64::from(f2[0]),
             frac,
         )),
-        sanitize_sample_f64(hermite4_f64(
+        sanitize_sample(hermite4(
             f64::from(fm1[1]),
             f64::from(f0[1]),
             f64::from(f1[1]),

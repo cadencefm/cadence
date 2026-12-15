@@ -2,7 +2,7 @@
 //! which passes it sounds at all.
 
 use crate::pitch::Pitch;
-use cadence_dsp::math::sanitize_clamp_f32;
+use cadence_dsp::finite::sanitize_clamp;
 use std::fmt;
 use std::ops::{Deref, DerefMut, Range};
 
@@ -31,7 +31,7 @@ impl Velocity {
     /// and one that is no number is the default.
     pub fn clamped(velocity: f32) -> Self {
         let (low, high) = (Self::MIN.0, Self::MAX.0);
-        Self(sanitize_clamp_f32(velocity, low, high, Self::DEFAULT.0))
+        Self(sanitize_clamp(velocity, low, high, Self::DEFAULT.0))
     }
 
     /// From the seven bits a MIDI message carries.
@@ -79,7 +79,7 @@ impl NoteGate {
     /// one that is no number is the default.
     pub fn clamped(steps: f32) -> Self {
         let (low, high) = (Self::MIN.0, Self::MAX.0);
-        Self(sanitize_clamp_f32(steps, low, high, Self::DEFAULT.0))
+        Self(sanitize_clamp(steps, low, high, Self::DEFAULT.0))
     }
 
     pub const fn as_f32(self) -> f32 {
@@ -191,7 +191,7 @@ impl Offset {
     /// at the next step or past it is as late as a note is put, and one that is no
     /// number is the start.
     pub fn clamped(offset: f32) -> Self {
-        Self(sanitize_clamp_f32(offset, 0.0, Self::LATEST.0, 0.0))
+        Self(sanitize_clamp(offset, 0.0, Self::LATEST.0, 0.0))
     }
 
     pub const fn get(self) -> f32 {

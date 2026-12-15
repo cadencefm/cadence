@@ -5,11 +5,10 @@ use super::given::Given;
 use cadence_dsp::filter::{
     FilterMode, Svf, SvfCoeffs, SVF_BYPASS_CUTOFF_HZ, SVF_BYPASS_RESONANCE_EPS,
 };
-use cadence_dsp::gain::{pan_stereo_balance_f64, stereo_mid_f32};
-use cadence_dsp::math::{
-    control_stride_mask, flush_denormal_f32, one_pole_coeff_ms, sanitize_sample,
-    sanitize_sample_rate, LogSmoother, Smoother,
-};
+use cadence_dsp::finite::{flush_denormal, sanitize_sample};
+use cadence_dsp::gain::{pan_stereo_balance_f64, stereo_mid};
+use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
+use cadence_dsp::smooth::{one_pole_coeff_ms, LogSmoother, Smoother};
 use cadence_sound::instrument::RackParam;
 
 /// How often the filter's coefficients are worked out again while its cutoff or its
@@ -167,7 +166,7 @@ impl Shaping {
             out[i][0] += output[0];
             out[i][1] += output[1];
             if let Some(scope) = scope.as_deref_mut() {
-                scope[i] += stereo_mid_f32(output);
+                scope[i] += stereo_mid(output);
             }
             last = Some(output);
         };
@@ -192,8 +191,8 @@ impl Shaping {
                 let heard = if ran == 0 { 1 } else { ran }.min(frames);
                 for (i, raw) in raw.iter().enumerate().take(heard) {
                     let output = [
-                        flush_denormal_f32(sanitize_sample((f64::from(raw[0]) * scale_l) as f32)),
-                        flush_denormal_f32(sanitize_sample((f64::from(raw[1]) * scale_r) as f32)),
+                        flush_denormal(sanitize_sample((f64::from(raw[0]) * scale_l) as f32)),
+                        flush_denormal(sanitize_sample((f64::from(raw[1]) * scale_r) as f32)),
                     ];
                     give(i, output);
                 }
@@ -216,8 +215,8 @@ impl Shaping {
                         FilterMode::LowPass,
                     );
                     let output = [
-                        flush_denormal_f32(sanitize_sample((stereo[0] * scale_l) as f32)),
-                        flush_denormal_f32(sanitize_sample((stereo[1] * scale_r) as f32)),
+                        flush_denormal(sanitize_sample((stereo[0] * scale_l) as f32)),
+                        flush_denormal(sanitize_sample((stereo[1] * scale_r) as f32)),
                     ];
                     give(i, output);
                     heard += 1;
@@ -263,8 +262,8 @@ impl Shaping {
 
             let [left, right] = self.gains_at(pan);
             let output = [
-                flush_denormal_f32(sanitize_sample((stereo[0] * left * level) as f32)),
-                flush_denormal_f32(sanitize_sample((stereo[1] * right * level) as f32)),
+                flush_denormal(sanitize_sample((stereo[0] * left * level) as f32)),
+                flush_denormal(sanitize_sample((stereo[1] * right * level) as f32)),
             ];
             give(i, output);
             heard += 1;
@@ -286,7 +285,7 @@ mod tests {
     use super::*;
     use crate::heap_probe::assert_no_heap_operations;
     use crate::voices::fixture::{short_zone, RATE};
-    use cadence_dsp::math::db_to_lin;
+    use cadence_dsp::level::db_to_lin;
     use cadence_sound::instrument::Common;
     use std::f64::consts::TAU;
 
@@ -334,7 +333,7 @@ mod tests {
         for ((raw, out), scope) in raw.iter().zip(&out).zip(&scope) {
             // What is there already is added to.
             assert_eq!(*out, [1.0 + raw[0], 1.0 + raw[1]]);
-            assert_eq!(*scope, 0.5 + stereo_mid_f32(*raw));
+            assert_eq!(*scope, 0.5 + stereo_mid(*raw));
         }
         assert_eq!(shaping.level(), 1.0);
     }
@@ -396,7 +395,7 @@ mod tests {
         shaping.snap(&Given::written(common, &zone), RATE);
 
         let (out, _) = shaped(&mut shaping, &raw, false);
-        let level = f64::from(db_to_lin(-12.0));
+        let level = f64::from(db_to_lin(-12.0_f32));
         let [left, right] = pan_stereo_balance_f64(0.5);
         assert!((0.0..1.0).contains(&left) && right == 1.0);
         for frame in &out {

@@ -23,10 +23,10 @@ The dependency graph is the architecture. A crate can name only what its manifes
 
 | Crate | Holds | May depend on |
 |---|---|---|
-| `cadence-dsp` | Signal processing as pure functions and kernels | nothing |
+| `cadence-dsp` | Signal processing as pure functions and kernels, and tempo as a checked value | nothing |
 | `cadence-id` | Identities of the things a song is made of | nothing |
 | `cadence-notation` | Names, choices, units, and the one specification of a parameter | `dsp` |
-| `cadence-music` | Pitch, time, tempo, scales, notes | `notation`, `dsp` |
+| `cadence-music` | Pitch, time, scales, notes | `notation`, `dsp` |
 | `cadence-sound` | Racks, instruments, strips, effects, the mixer and their parameters | `id`, `notation`, `dsp` |
 | `cadence-audio-codec` | Audio files as samples and back | `sound`, `notation`, `dsp` |
 | `cadence-model` | The authored project: material, arrangement, song, macros, and the one way to change them | `sound`, `music`, `notation`, `id`, `dsp` |

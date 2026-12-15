@@ -6,9 +6,11 @@ use super::given::Given;
 use super::keys::KeysDown;
 use super::voice::{Following, Moved, Origin, Seat, Strike, Voice};
 use crate::modular_voice::{SampleSource, Samples, VoiceStart, Watched};
-use cadence_dsp::gain::stereo_mid_f32;
-use cadence_dsp::math::{sanitize_sample, step_seconds_at_bpm, AUDIO_SUB_BLOCK_FRAMES};
+use cadence_dsp::finite::sanitize_sample;
+use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::noise::{mix_seed, SECONDARY_WEYL_SALT_32};
+use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
+use cadence_dsp::tempo::Bpm;
 use cadence_id::{RackId, ZoneId};
 use cadence_notation::note::MidiNote;
 use cadence_playback::samples::SampleBank;
@@ -67,7 +69,7 @@ pub struct Now<'a> {
     pub score: &'a Score,
     pub samples: &'a SampleBank,
     pub sample_rate: f64,
-    pub bpm: f64,
+    pub bpm: Bpm,
     /// How many frames have been rendered since the engine started, which is where
     /// whatever runs free of the notes is in its cycle.
     pub frames: u64,
@@ -668,7 +670,7 @@ impl Pool {
         let Some(rack) = Playable::at(now.sound(), played.rack) else {
             return;
         };
-        let step_seconds = step_seconds_at_bpm(now.bpm);
+        let step_seconds = now.bpm.step_seconds();
         for (index, tone) in played.tones.iter().enumerate() {
             let seed = match index as u32 {
                 0 => played.seed,
@@ -852,7 +854,7 @@ impl Pool {
     /// instruments and zones, when the sound has been written anew
     /// ([`Self::rewritten`]); and what the lanes on their racks have moved to at
     /// `position` on the transport, in steps.
-    pub fn follow(&mut self, score: &Score, position: f64, bpm: f64) {
+    pub fn follow(&mut self, score: &Score, position: f64, bpm: Bpm) {
         let rewritten = std::mem::take(&mut self.rewritten);
         let sound = score.sound();
         let position = score.lanes_at(position);
@@ -958,7 +960,7 @@ impl Pool {
                     for (at, frame) in into.iter_mut().enumerate().take(steps) {
                         let [left, right] = fading(fade);
                         if let Some(scope) = scope.as_deref_mut() {
-                            scope[at] += stereo_mid_f32([left, right]);
+                            scope[at] += stereo_mid([left, right]);
                         }
                         frame[0] += left;
                         frame[1] += right;
@@ -1119,7 +1121,7 @@ mod tests {
         let mut pool = Pool::new(RATE);
         let (before, scope) = taken(&mut pool, &mut frame);
         assert!(before[0] > 0.2 && before[0] > before[1] * 2.0, "{before:?}");
-        assert!((scope - stereo_mid_f32(before)).abs() < 1e-6);
+        assert!((scope - stereo_mid(before)).abs() < 1e-6);
 
         // Two milliseconds: from the frame the voice was taken on, down steadily, the
         // scope showing what the rack sounds, and then nothing at all.
@@ -1130,9 +1132,9 @@ mod tests {
                 scope > 0.0 && scope < above,
                 "frame {at}: {scope} after {above}"
             );
-            assert!((scope - stereo_mid_f32(sound)).abs() < 1e-6, "frame {at}");
+            assert!((scope - stereo_mid(sound)).abs() < 1e-6, "frame {at}");
             if at == 0 {
-                assert!((scope - stereo_mid_f32(before)).abs() < 1e-5);
+                assert!((scope - stereo_mid(before)).abs() < 1e-5);
             }
             above = scope;
         }
@@ -1145,7 +1147,7 @@ mod tests {
         let turned = song_of(vec![other.clone(), lead]);
         pool.rewritten(turned.sound());
         let (sound, scope) = frame(&mut pool, &turned, LEAD);
-        assert!(scope > 0.0 && (scope - stereo_mid_f32(sound)).abs() < 1e-6);
+        assert!(scope > 0.0 && (scope - stereo_mid(sound)).abs() < 1e-6);
 
         // The rack is taken out: the fade goes with it when the pool is told, and is
         // dropped when it is rendered into a sound without the rack untold.

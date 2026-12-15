@@ -6,7 +6,8 @@ use super::shaping::Shaping;
 use crate::modular_voice::{
     ModularVoice, SampleSource, Samples, Staged, VoiceStart, Watched, ZoneTriggerSpec,
 };
-use cadence_dsp::math::AUDIO_SUB_BLOCK_FRAMES;
+use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
+use cadence_dsp::tempo::Bpm;
 use cadence_id::{RackId, ZoneId};
 use cadence_notation::note::MidiNote;
 use cadence_playback::samples::SampleBank;
@@ -78,7 +79,7 @@ pub(super) struct Strike<'a> {
     pub(super) key: Option<MidiNote>,
     pub(super) start: VoiceStart,
     pub(super) sample_rate: f64,
-    pub(super) bpm: f64,
+    pub(super) bpm: Bpm,
     /// With `Some`, the note takes over from the one the voice is sounding, as a
     /// zone played one note at a time does, and with `Some(true)` its envelopes carry
     /// on.
@@ -349,7 +350,7 @@ impl Voice {
     }
 
     /// Takes up the tempo.
-    pub(super) fn set_bpm(&mut self, bpm: f64) {
+    pub(super) fn set_bpm(&mut self, bpm: Bpm) {
         self.kernel.set_bpm(bpm);
     }
 

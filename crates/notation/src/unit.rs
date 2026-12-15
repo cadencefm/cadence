@@ -8,8 +8,9 @@ use crate::choice::{normalize_choice_token, ChoiceEnum};
 use crate::note::{MidiNote, Spelling as NoteSpelling};
 use crate::spec::{entry_index, Refusal, Sequence, Span};
 use cadence_dsp::gain::MAX_CHANNEL_GAIN_CEILING_DB;
+use cadence_dsp::level::LIN_FLOOR;
+use cadence_dsp::level::{db_to_lin, lin_to_db};
 use cadence_dsp::lofi::LOFI_BYPASS_BITS;
-use cadence_dsp::math::{db_to_lin, lin_to_db, LIN_FLOOR_F32};
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -125,7 +126,7 @@ pub struct Gain;
 
 impl Gain {
     fn is_silent(gain: f32) -> bool {
-        !gain.is_finite() || gain <= LIN_FLOOR_F32
+        !gain.is_finite() || f64::from(gain) <= LIN_FLOOR
     }
 
     /// The level without its unit: `-inf`, `+0.0`, `-6.0`.
@@ -1118,7 +1119,7 @@ mod tests {
 
     #[test]
     fn a_level_never_reads_minus_zero_and_silence_reads_minus_infinity() {
-        for silent in [0.0, LIN_FLOOR_F32, -1.0, f32::NAN] {
+        for silent in [0.0, LIN_FLOOR as f32, -1.0, f32::NAN] {
             assert_eq!(Gain::level(silent), "-inf");
         }
         assert_eq!(Gain::level(1.0), "+0.0");

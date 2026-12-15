@@ -1,5 +1,5 @@
 //! Pure Blackman-windowed sinc stereo resampler (zero I/O, zero backend dependencies).
-use crate::math::{sanitize_frame, sanitize_sample};
+use crate::finite::{sanitize_frame, sanitize_sample};
 
 /// Anti-aliased Blackman-windowed sinc stereo resampler (e.g. downsampling live
 /// 48 kHz speaker audio cleanly to 24 kHz WAV).

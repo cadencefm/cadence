@@ -1,0 +1,92 @@
+//! Keeping a value a number, and in range.
+
+use crate::float::Float;
+
+/// The value, or zero if it is not a number.
+#[inline]
+pub fn sanitize_sample<F: Float>(x: F) -> F {
+    if x.is_finite() {
+        x
+    } else {
+        F::ZERO
+    }
+}
+
+/// A stereo frame with whatever is not a number replaced by zero.
+#[inline]
+pub fn sanitize_frame<F: Float>(frame: [F; 2]) -> [F; 2] {
+    [sanitize_sample(frame[0]), sanitize_sample(frame[1])]
+}
+
+/// A value held to `0.0..=1.0`; one that is not a number reads as zero.
+#[inline]
+pub fn sanitize_unit<F: Float>(x: F) -> F {
+    sanitize_clamp(x, F::ZERO, F::ONE, F::ZERO)
+}
+
+/// A value held to `lo..=hi`; one that is not a number reads as `fallback`, held to
+/// the same range.
+#[inline]
+pub fn sanitize_clamp<F: Float>(x: F, lo: F, hi: F, fallback: F) -> F {
+    let hi = hi.max(lo);
+    if x.is_finite() {
+        x.clamp(lo, hi)
+    } else {
+        fallback.clamp(lo, hi)
+    }
+}
+
+/// The value, or zero if it is not a number or is too small to stay a normal one.
+///
+/// Recursive state that decays towards zero is passed through this so it stops there.
+#[inline]
+pub fn flush_denormal<F: Float>(x: F) -> F {
+    if !x.is_finite() || x.abs() < F::DENORMAL_FLOOR {
+        F::ZERO
+    } else {
+        x
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_not_a_number_reads_as_zero() {
+        assert_eq!(sanitize_sample(f32::NAN), 0.0);
+        assert_eq!(sanitize_sample(f32::INFINITY), 0.0);
+        assert_eq!(sanitize_sample(f64::NEG_INFINITY), 0.0);
+        assert_eq!(sanitize_sample(0.25_f32), 0.25);
+        assert_eq!(sanitize_frame([f32::NAN, 0.5]), [0.0, 0.5]);
+    }
+
+    #[test]
+    fn what_is_too_small_to_stay_normal_reads_as_zero() {
+        assert_eq!(flush_denormal(1e-25_f32), 0.0);
+        assert_eq!(flush_denormal(-1e-30_f32), 0.0);
+        assert_eq!(flush_denormal(f32::NAN), 0.0);
+        assert_eq!(flush_denormal(1e-10_f32), 1e-10);
+        assert_eq!(flush_denormal(1e-25_f64), 0.0);
+        assert_eq!(flush_denormal(f64::INFINITY), 0.0);
+        assert_eq!(flush_denormal(1e-18_f64), 1e-18);
+    }
+
+    #[test]
+    fn sanitize_clamp_guards_non_finite_and_out_of_range_inputs() {
+        assert_eq!(sanitize_clamp(0.5, 0.0, 1.0, 0.25), 0.5);
+        assert_eq!(sanitize_clamp(-5.0, 0.0, 1.0, 0.25), 0.0);
+        assert_eq!(sanitize_clamp(5.0, 0.0, 1.0, 0.25), 1.0);
+        assert_eq!(sanitize_clamp(f32::NAN, 0.0, 1.0, 0.25), 0.25);
+        assert_eq!(sanitize_clamp(f32::INFINITY, 0.0, 1.0, 2.0), 1.0);
+        assert_eq!(sanitize_clamp(f32::NEG_INFINITY, 0.0, 1.0, -2.0), 0.0);
+
+        assert_eq!(sanitize_clamp(440.0, 20.0, 20_000.0, 1_000.0), 440.0);
+        assert_eq!(sanitize_clamp(f64::NAN, 20.0, 20_000.0, 1_000.0), 1_000.0);
+        assert_eq!(
+            sanitize_clamp(f64::INFINITY, 20.0, 20_000.0, 1_000.0),
+            1_000.0
+        );
+        assert_eq!(sanitize_clamp(f64::NEG_INFINITY, 20.0, 20_000.0, 5.0), 20.0);
+    }
+}

@@ -4,7 +4,8 @@
 
 use crate::filter::FilterMode;
 use crate::filter::{Svf, SvfCoeffs};
-use crate::math::{flush_denormal_f64, sanitize_sample_f64, sanitize_sample_rate};
+use crate::finite::{flush_denormal, sanitize_sample};
+use crate::rate::sanitize_sample_rate;
 use std::f64::consts::TAU;
 
 modes! {
@@ -192,10 +193,10 @@ impl PinkFilter {
     /// Filter one constant-PSD white noise sample into pink noise (`-3 dB/octave`).
     #[inline]
     pub fn process(&mut self, white: f64) -> f64 {
-        let mut x = sanitize_sample_f64(white);
+        let mut x = sanitize_sample(white);
         for k in 0..PINK_STAGES {
             let y = self.b0[k] * x + self.s[k];
-            self.s[k] = flush_denormal_f64(self.b1[k] * x + self.p[k] * y);
+            self.s[k] = flush_denormal(self.b1[k] * x + self.p[k] * y);
             x = y;
         }
         x * PINK_OUTPUT_GAIN
@@ -406,7 +407,7 @@ mod tests {
     #[test]
     fn noise_gen_white_and_pink_are_sample_rate_invariant() {
         use crate::biquad::TptOnePoleLpf;
-        use crate::math::lin_to_db_f64;
+        use crate::level::lin_to_db;
 
         // 1. At 44.1 kHz, white noise equals unscaled XorShift32 bit-for-bit.
         let mut gen44 = NoiseGen::new(0x55aa_1234, NOISE_REF_SAMPLE_RATE);
@@ -435,7 +436,7 @@ mod tests {
                     sum_sq += y * y;
                 }
             }
-            lin_to_db_f64((sum_sq / frames as f64).sqrt())
+            lin_to_db((sum_sq / frames as f64).sqrt())
         };
 
         let ref_white_wb = measure_rms_db(44_100.0, NoiseColor::White, 0);
@@ -484,7 +485,7 @@ mod tests {
                     out_sq += y * y;
                 }
             }
-            lin_to_db_f64((out_sq / in_sq.max(1e-18)).sqrt())
+            lin_to_db((out_sq / in_sq.max(1e-18)).sqrt())
         };
 
         let ref_1k = measure_pink_gain_db(44_100.0, 1_000.0);

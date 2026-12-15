@@ -1,5 +1,6 @@
 //! Signal math for Cadence: oscillators, filters, envelopes, delays, gain and
-//! pan laws, saturation, dynamics, meters, interpolation and quantisation.
+//! pan laws, saturation, dynamics, meters, smoothing and interpolation, and
+//! tempo as far as a kernel that keeps time with the song needs it.
 //!
 //! The same functions answer for the audio thread and for anything that draws
 //! a response curve, so sound and picture cannot disagree. The real-time
@@ -36,19 +37,28 @@ pub mod delay;
 pub mod dynamics;
 pub mod effect;
 pub mod env;
+pub mod fade;
 pub mod filter;
+pub mod finite;
+pub mod float;
 pub mod gain;
+pub mod interp;
+pub mod level;
 pub mod lofi;
-pub mod math;
 pub mod meter;
 pub mod noise;
 pub mod osc;
+pub mod pitch;
+pub mod rate;
 pub mod resample;
 pub mod resonator;
 pub mod reverb;
 pub mod sampler_voice;
 pub mod saturate;
 pub mod slice;
+pub mod smooth;
+pub mod taper;
+pub mod tempo;
 
 #[cfg(test)]
 mod contract_tests;

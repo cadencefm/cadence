@@ -27,9 +27,11 @@ pub(super) use vco::VcoNode;
 
 pub(super) use sampler::Source;
 
-use cadence_dsp::gain::stereo_mid_f64;
-use cadence_dsp::math::{midi_to_hz, sanitize_clamp_f64, semitones_to_ratio_f64};
+use cadence_dsp::finite::sanitize_clamp;
+use cadence_dsp::gain::stereo_mid;
+use cadence_dsp::pitch::{midi_to_hz, semitones_to_ratio};
 use cadence_dsp::resonator::ModalResonator;
+use cadence_dsp::tempo::Bpm;
 use cadence_id::ModuleId;
 use cadence_playback::samples::SampleBank;
 use cadence_sound::instrument::{
@@ -61,11 +63,11 @@ pub(super) fn tracked_pitch_arg(p: TrackedPitch) -> (f64, f64) {
         p.rack_tune + f64::from(p.tune_semitones) + f64::from(p.fine_cents) * 0.01 + p.pitch_cv;
     match p.mode {
         PitchTracking::Fixed => (
-            sanitize_clamp_f64(offset, -96.0, 96.0, 0.0),
-            sanitize_clamp_f64(p.fixed_hz, 0.0, 1e9, 440.0),
+            sanitize_clamp(offset, -96.0, 96.0, 0.0),
+            sanitize_clamp(p.fixed_hz, 0.0, 1e9, 440.0),
         ),
         PitchTracking::Chromatic => (
-            sanitize_clamp_f64(p.note_pitch + offset, -64.0, 180.0, 69.0),
+            sanitize_clamp(p.note_pitch + offset, -64.0, 180.0, 69.0),
             0.0,
         ),
     }
@@ -82,10 +84,10 @@ pub(super) fn tracked_pitch_arg_to_hz(
     fallback_hz: f64,
 ) -> f64 {
     let raw_hz = match mode {
-        PitchTracking::Fixed => fixed_hz * semitones_to_ratio_f64(pitch_arg),
+        PitchTracking::Fixed => fixed_hz * semitones_to_ratio(pitch_arg),
         PitchTracking::Chromatic => midi_to_hz(pitch_arg),
     };
-    sanitize_clamp_f64(raw_hz, min_hz, max_hz, fallback_hz)
+    sanitize_clamp(raw_hz, min_hz, max_hz, fallback_hz)
 }
 
 /// Resolve a pitch-tracked (`Fixed` or `Chromatic`) module's base frequency in Hz,
@@ -105,7 +107,7 @@ pub(super) fn resolve_tracked_pitch_hz(
 #[derive(Clone, Copy)]
 pub(super) struct TriggerCtx {
     pub sample_rate: f64,
-    pub bpm: f64,
+    pub bpm: Bpm,
     pub module: ModuleId,
     pub base_seed: u32,
     pub clock: f64,
@@ -143,14 +145,14 @@ impl NodeInputs {
     /// Voltage-average mono CV sum (`0.5 * (L + R)`), preserving exact unity for mono CV wires.
     #[inline]
     pub(super) fn cv_mono(&self) -> f64 {
-        stereo_mid_f64(self.cv_stereo)
+        stereo_mid(self.cv_stereo)
     }
 }
 
 /// Shared per-frame voice context passed into [`VoiceModule::process`].
 pub(super) struct ProcessCtx<'a> {
     pub sample_rate: f64,
-    pub bpm: f64,
+    pub bpm: Bpm,
     pub note_pitch: f64,
     pub rack_tune: f64,
     pub velocity: f64,

@@ -1,11 +1,10 @@
 //! Modular stereo sample-player voice node backed by [`SamplerParams`] and [`SamplerCursor`].
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule, TRIG_THRESHOLD};
-use cadence_dsp::math::{
-    decay_coeff_60db_ms, semitones_to_ratio_f64, smooth_step_f32, smooth_step_f64, FAST_RELEASE_MS,
-    TAIL_SILENCE_FLOOR_F64,
-};
+use cadence_dsp::fade::{FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64};
+use cadence_dsp::pitch::semitones_to_ratio;
 use cadence_dsp::sampler_voice::{SampleLoopMode, SamplerCursor};
+use cadence_dsp::smooth::{decay_coeff_60db_ms, smooth_step};
 use cadence_sound::instrument::{FrameControls, SamplerParams};
 use cadence_sound::sample::{ModuleSampleKey, SampleData};
 
@@ -165,14 +164,14 @@ impl VoiceModule for SamplerNode {
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        smooth_step_f64(
+        smooth_step(
             &mut self.coarse_smooth,
             f64::from(self.target.coarse_semitones),
             s64,
         );
         self.current.coarse_semitones = self.target.coarse_semitones;
-        smooth_step_f32(&mut self.current.fine_cents, self.target.fine_cents, s32);
-        smooth_step_f32(&mut self.current.level, self.target.level, s32);
+        smooth_step(&mut self.current.fine_cents, self.target.fine_cents, s32);
+        smooth_step(&mut self.current.level, self.target.level, s32);
     }
 
     #[inline]
@@ -217,7 +216,7 @@ impl VoiceModule for SamplerNode {
         if ratio_key != self.cached_ratio_key {
             self.cached_ratio_key = ratio_key;
             self.last_step_ratio =
-                (f64::from(sample.sample_rate()) / sr) * semitones_to_ratio_f64(semis);
+                (f64::from(sample.sample_rate()) / sr) * semitones_to_ratio(semis);
         }
         let step_ratio = self.last_step_ratio;
         let raw = self.cursor.step(sample, smp.region(), step_ratio, sr);
