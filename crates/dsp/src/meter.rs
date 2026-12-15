@@ -52,10 +52,15 @@ impl StereoSignalMeter {
     fn observe(&mut self, frame: [f64; 2]) {
         self.frames += 1;
         self.cross += frame[0] * frame[1];
-        for (ch, sample) in frame.into_iter().enumerate() {
-            self.peak[ch] = self.peak[ch].max(sample.abs());
-            self.sum[ch] += sample;
-            self.squares[ch] += sample * sample;
+        for (((sample, peak), sum), squares) in frame
+            .into_iter()
+            .zip(&mut self.peak)
+            .zip(&mut self.sum)
+            .zip(&mut self.squares)
+        {
+            *peak = peak.max(sample.abs());
+            *sum += sample;
+            *squares += sample * sample;
             self.full_scale_samples += u64::from(sample.abs() >= 1.0);
         }
     }
@@ -65,10 +70,16 @@ impl StereoSignalMeter {
     pub fn merge(&mut self, other: &Self) {
         self.frames += other.frames;
         self.cross += other.cross;
-        for ch in 0..2 {
-            self.peak[ch] = self.peak[ch].max(other.peak[ch]);
-            self.sum[ch] += other.sum[ch];
-            self.squares[ch] += other.squares[ch];
+        for (((peak, other_peak), (sum, other_sum)), (squares, other_squares)) in self
+            .peak
+            .iter_mut()
+            .zip(other.peak)
+            .zip(self.sum.iter_mut().zip(other.sum))
+            .zip(self.squares.iter_mut().zip(other.squares))
+        {
+            *peak = peak.max(other_peak);
+            *sum += other_sum;
+            *squares += other_squares;
         }
         self.full_scale_samples += other.full_scale_samples;
         self.non_finite |= other.non_finite;

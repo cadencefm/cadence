@@ -109,7 +109,7 @@ impl MonoDelayLine {
         } else {
             self.write + len - distance
         };
-        self.data[idx]
+        self.data.get(idx).copied().unwrap_or(0.0)
     }
 
     /// Linearly interpolated fractional delay read (`distance >= 1.0`).
@@ -127,7 +127,9 @@ impl MonoDelayLine {
     #[inline]
     pub fn write(&mut self, value: f32) {
         let len = self.data.len();
-        self.data[self.write] = flush_denormal(value);
+        if let Some(slot) = self.data.get_mut(self.write) {
+            *slot = flush_denormal(value);
+        }
         self.write += 1;
         if self.write >= len {
             self.write = 0;
@@ -188,7 +190,9 @@ impl DelayLine {
         if len == 0 {
             return;
         }
-        self.data[self.write] = [flush_denormal(frame[0]), flush_denormal(frame[1])];
+        if let Some(slot) = self.data.get_mut(self.write) {
+            *slot = [flush_denormal(frame[0]), flush_denormal(frame[1])];
+        }
         self.write += 1;
         if self.write >= len {
             self.write = 0;
@@ -210,7 +214,7 @@ impl DelayLine {
         } else {
             self.write + len - distance
         };
-        self.data[idx]
+        self.data.get(idx).copied().unwrap_or([0.0; 2])
     }
 
     /// Linearly interpolated fractional delay read.
@@ -266,21 +270,29 @@ impl DelayLine {
         if max_d == 0 {
             return 0.0;
         }
+        let read = |distance: usize| {
+            let [l, r] = self.read_integer(distance);
+            if ch == 0 {
+                l
+            } else {
+                r
+            }
+        };
         let d = sanitize_clamp(delay_samples, 1.0, max_d as f64, 1.0);
         let whole = d.floor() as usize;
         let t = (d - whole as f64) as f32;
         if t.abs() < 1e-6 {
-            return self.read_integer(whole)[ch];
+            return read(whole);
         }
         if whole < 2 || whole + 2 >= self.data.len() {
-            let a = self.read_integer(whole)[ch];
-            let b = self.read_integer(whole + 1)[ch];
+            let a = read(whole);
+            let b = read(whole + 1);
             return a + (b - a) * t;
         }
-        let y0 = self.read_integer(whole - 1)[ch];
-        let y1 = self.read_integer(whole)[ch];
-        let y2 = self.read_integer(whole + 1)[ch];
-        let y3 = self.read_integer(whole + 2)[ch];
+        let y0 = read(whole - 1);
+        let y1 = read(whole);
+        let y2 = read(whole + 1);
+        let y3 = read(whole + 2);
         hermite4(y0, y1, y2, y3, t)
     }
 }

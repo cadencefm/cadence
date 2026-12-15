@@ -153,15 +153,19 @@ pub fn detect_transient_slices(
     }
 
     // Half-wave rectified combined log-energy flux novelty curve.
-    let mut flux = vec![0.0_f32; num_hops];
-    for h in 1..num_hops {
-        let df_hf = (hf_log[h] - hf_log[h - 1]).max(0.0);
-        let df_bb = (bb_log[h] - bb_log[h - 1]).max(0.0);
-        flux[h] = df_hf * 0.70 + df_bb * 0.55;
+    let mut flux = Vec::with_capacity(num_hops);
+    flux.push(0.0_f32);
+    for (hf, bb) in hf_log.windows(2).zip(bb_log.windows(2)) {
+        let (&[hf_prev, hf_cur], &[bb_prev, bb_cur]) = (hf, bb) else {
+            continue;
+        };
+        let df_hf = (hf_cur - hf_prev).max(0.0);
+        let df_bb = (bb_cur - bb_prev).max(0.0);
+        flux.push(df_hf * 0.70 + df_bb * 0.55);
     }
     // Check if audio starts abruptly right at `start` (hop 0 already loud).
     let noise_floor = (global_peak * (0.08 - sens * 0.065)).max(0.004);
-    let start_is_attack = hop_peak[0] >= noise_floor * 1.5;
+    let start_is_attack = hop_peak.first().copied().unwrap_or(0.0) >= noise_floor * 1.5;
 
     // Adaptive local threshold over ±75 ms neighborhood.
     let half_ctx = ((0.075 * sr) / hop as f32).round().max(3.0) as usize;
@@ -178,24 +182,30 @@ pub fn detect_transient_slices(
         last_picked_hop = Some(0);
     }
 
-    for h in 1..(num_hops - 1) {
-        let f = flux[h];
+    for (offset, win) in flux.windows(3).enumerate() {
+        let h = offset + 1;
+        let &[prev_f, f, next_f] = win else {
+            continue;
+        };
         if f < min_flux {
             continue;
         }
         // Strict local maximum (allowing flat plateau start).
-        if f < flux[h - 1] || f <= flux[h + 1] {
+        if f < prev_f || f <= next_f {
             continue;
         }
         // Verify real audible energy at or immediately after this onset.
-        let local_peak = hop_peak[h].max(hop_peak[(h + 1).min(num_hops - 1)]);
+        let peak_here = hop_peak.get(h).copied().unwrap_or(0.0);
+        let peak_next = hop_peak.get(h + 1).copied().unwrap_or(peak_here);
+        let local_peak = peak_here.max(peak_next);
         if local_peak < noise_floor {
             continue;
         }
         // Local adaptive mean threshold.
         let ctx_lo = h.saturating_sub(half_ctx);
         let ctx_hi = (h + half_ctx + 1).min(num_hops);
-        let ctx_mean = flux[ctx_lo..ctx_hi].iter().sum::<f32>() / (ctx_hi - ctx_lo).max(1) as f32;
+        let ctx_slice = flux.get(ctx_lo..ctx_hi).unwrap_or(&[]);
+        let ctx_mean = ctx_slice.iter().sum::<f32>() / ctx_slice.len().max(1) as f32;
         if f < ctx_mean * thresh_mult + min_flux * 0.45 {
             continue;
         }
@@ -223,10 +233,17 @@ pub fn detect_transient_slices(
             continue;
         }
         let mut foot = h;
-        let peak_amp = hop_peak[h].max(hop_peak[(h + 1).min(num_hops - 1)]);
+        let peak_here = hop_peak.get(h).copied().unwrap_or(0.0);
+        let peak_next = hop_peak.get(h + 1).copied().unwrap_or(peak_here);
+        let peak_amp = peak_here.max(peak_next);
         let foot_thresh = (peak_amp * 0.12).max(noise_floor * 0.5);
-        while foot > 0 && foot + 3 >= h && hop_peak[foot - 1] >= foot_thresh {
-            if flux[foot - 1] <= flux[foot] * 0.15 {
+        while foot > 0
+            && foot + 3 >= h
+            && hop_peak.get(foot - 1).copied().unwrap_or(0.0) >= foot_thresh
+        {
+            let prev_flux = flux.get(foot - 1).copied().unwrap_or(0.0);
+            let cur_flux = flux.get(foot).copied().unwrap_or(0.0);
+            if prev_flux <= cur_flux * 0.15 {
                 break;
             }
             foot -= 1;

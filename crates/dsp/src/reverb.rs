@@ -170,7 +170,10 @@ fn coprime_scaled_lengths<const N: usize>(
     let mut out = [2usize; N];
     for (i, base) in base_48k.into_iter().enumerate() {
         let target = (base * scale * sample_rate / 48_000.0).round() as usize;
-        out[i] = nearest_distinct_prime(target, &out[..i], 5, max_len);
+        let prime = nearest_distinct_prime(target, out.get(..i).unwrap_or(&[]), 5, max_len);
+        if let Some(slot) = out.get_mut(i) {
+            *slot = prime;
+        }
     }
     out
 }
@@ -400,11 +403,10 @@ impl Reverb {
             self.lengths.settle();
         }
 
-        let mut target_fb = [0.0_f64; LINES];
-        for (i, &len) in new_lengths.iter().enumerate() {
+        let target_fb = new_lengths.map(|len| {
             let delay_sec = len as f64 / self.sample_rate;
-            target_fb[i] = 10.0_f64.powf(-3.0 * delay_sec / decay).min(MOST_FEEDBACK);
-        }
+            10.0_f64.powf(-3.0 * delay_sec / decay).min(MOST_FEEDBACK)
+        });
 
         let predelay_frames =
             (predelay_ms * 0.001 * self.sample_rate).clamp(0.0, self.predelay[0].capacity() as f64);
@@ -503,22 +505,31 @@ impl Reverb {
             self.tail_quiet = false;
             self.tail_silent_frames = 0;
         }
-        let mut diffuse = [0.0_f32; 2];
-        for ch in 0..2 {
+        let [pre_l, pre_r] = &mut self.predelay;
+        let [diff_l0, diff_l1, diff_r0, diff_r1] = &mut self.diffuser;
+        let [dl0, dl1, dr0, dr1] = self.diffuser_lengths;
+        let diffuse_ch = |input: f32,
+                          predelay: &mut MonoDelayLine,
+                          d0: &mut MonoDelayLine,
+                          d1: &mut MonoDelayLine,
+                          len0: usize,
+                          len1: usize| {
             let predelayed = if predelay_frames <= 0.0 {
-                feed[ch]
+                input
             } else if predelay_frames < 1.0 {
-                let prev = self.predelay[ch].read_integer(1);
-                feed[ch] + (prev - feed[ch]) * (predelay_frames as f32)
+                let prev = predelay.read_integer(1);
+                input + (prev - input) * (predelay_frames as f32)
             } else {
-                self.predelay[ch].read_linear(predelay_frames)
+                predelay.read_linear(predelay_frames)
             };
-            self.predelay[ch].write(feed[ch]);
-            let d0 = self.diffuser_lengths[ch * 2];
-            let d1 = self.diffuser_lengths[ch * 2 + 1];
-            let v0 = self.diffuser[ch * 2].allpass_integer(predelayed, d0, ALLPASS_GAIN);
-            diffuse[ch] = self.diffuser[ch * 2 + 1].allpass_integer(v0, d1, ALLPASS_GAIN);
-        }
+            predelay.write(input);
+            let v0 = d0.allpass_integer(predelayed, len0, ALLPASS_GAIN);
+            d1.allpass_integer(v0, len1, ALLPASS_GAIN)
+        };
+        let diffuse = [
+            diffuse_ch(feed[0], pre_l, diff_l0, diff_l1, dl0, dl1),
+            diffuse_ch(feed[1], pre_r, diff_r0, diff_r1, dr0, dr1),
+        ];
 
         let reading = self.lengths.step();
         let mut read = [0.0_f32; LINES];
@@ -530,42 +541,74 @@ impl Reverb {
             }
             Crossing::Two { from, to, share } => {
                 let share = share as f32;
-                for (i, (read, line)) in read.iter_mut().zip(&self.lines).enumerate() {
-                    *read = crossed(line.read_integer(from[i]), line.read_integer(to[i]), share);
+                for (((read, line), from), to) in read.iter_mut().zip(&self.lines).zip(from).zip(to)
+                {
+                    *read = crossed(line.read_integer(from), line.read_integer(to), share);
                 }
             }
         }
         let mut values = [0.0_f32; LINES];
         let mut wet = [0.0_f32; 2];
         let mut max_tail_abs = diffuse[0].abs().max(diffuse[1].abs());
-        for (i, (value, delayed)) in values.iter_mut().zip(read).enumerate() {
+        for ((((value, delayed), lpf), left_sign), right_sign) in values
+            .iter_mut()
+            .zip(read)
+            .zip(&mut self.damping_lpf)
+            .zip(LEFT)
+            .zip(RIGHT)
+        {
             max_tail_abs = max_tail_abs.max(delayed.abs());
-            let damped = self.damping_lpf[i].process_mono(f64::from(delayed)) as f32;
+            let damped = lpf.process_mono(f64::from(delayed)) as f32;
             *value = damped;
-            wet[0] += delayed * LEFT[i] * NORM;
-            wet[1] += delayed * RIGHT[i] * NORM;
+            wet[0] += delayed * left_sign * NORM;
+            wet[1] += delayed * right_sign * NORM;
         }
 
         // Fast Walsh-Hadamard 8×8 orthogonal mixing matrix.
-        let mut stride = 1;
-        while stride < LINES {
-            for base in (0..LINES).step_by(stride * 2) {
-                for offset in 0..stride {
-                    let a = values[base + offset];
-                    let b = values[base + offset + stride];
-                    values[base + offset] = a + b;
-                    values[base + offset + stride] = a - b;
-                }
-            }
-            stride *= 2;
-        }
+        let [v0, v1, v2, v3, v4, v5, v6, v7] = values;
+        let (a0, a1, a2, a3, a4, a5, a6, a7) = (
+            v0 + v1,
+            v0 - v1,
+            v2 + v3,
+            v2 - v3,
+            v4 + v5,
+            v4 - v5,
+            v6 + v7,
+            v6 - v7,
+        );
+        let (b0, b1, b2, b3, b4, b5, b6, b7) = (
+            a0 + a2,
+            a1 + a3,
+            a0 - a2,
+            a1 - a3,
+            a4 + a6,
+            a5 + a7,
+            a4 - a6,
+            a5 - a7,
+        );
+        let values = [
+            b0 + b4,
+            b1 + b5,
+            b2 + b6,
+            b3 + b7,
+            b0 - b4,
+            b1 - b5,
+            b2 - b6,
+            b3 - b7,
+        ];
 
-        for (i, value) in values.into_iter().enumerate() {
-            let fb = self.feedback[i].next() as f32;
-            let inject = (diffuse[0] * LEFT[i] + diffuse[1] * RIGHT[i]) * NORM;
+        for ((((value, fb), line), left_sign), right_sign) in values
+            .into_iter()
+            .zip(&mut self.feedback)
+            .zip(&mut self.lines)
+            .zip(LEFT)
+            .zip(RIGHT)
+        {
+            let fb = fb.next() as f32;
+            let inject = (diffuse[0] * left_sign + diffuse[1] * right_sign) * NORM;
             let written = inject + value * NORM * fb;
             max_tail_abs = max_tail_abs.max(written.abs());
-            self.lines[i].write(written);
+            line.write(written);
         }
 
         if !self.tail_quiet && feed_silent {

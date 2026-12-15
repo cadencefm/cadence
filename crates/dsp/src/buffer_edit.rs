@@ -93,8 +93,8 @@ pub fn trim_sample_buffers(
     let total = frames_of(BufferEdit::Trim, left, right)?;
     let start = start_frame.min(total.saturating_sub(1));
     let end = end_frame.clamp(start + 1, total);
-    let new_left = left[start..end].to_vec();
-    let new_right = right.map(|r| r[start..end].to_vec());
+    let new_left = left.get(start..end).unwrap_or(&[]).to_vec();
+    let new_right = right.map(|r| r.get(start..end).unwrap_or(&[]).to_vec());
     Ok((new_left, new_right))
 }
 
@@ -145,7 +145,9 @@ pub fn extract_trimmed_voice_buffers(
         .saturating_add(fade_frames)
         .min(frames.len());
 
-    let slice = &frames[onset..end];
+    let Some(slice) = frames.get(onset..end) else {
+        return Err(fault(BufferFault::Silent));
+    };
     let mut left: Vec<f32> = Vec::with_capacity(slice.len());
     let mut right: Vec<f32> = Vec::with_capacity(slice.len());
     let mut peak = 0.0_f32;
@@ -168,8 +170,12 @@ pub fn extract_trimmed_voice_buffers(
     }
 
     let fade_start = left.len() - fade_frames.min(left.len());
-    fade_in_place(&mut left[fade_start..], false);
-    fade_in_place(&mut right[fade_start..], false);
+    if let Some(tail) = left.get_mut(fade_start..) {
+        fade_in_place(tail, false);
+    }
+    if let Some(tail) = right.get_mut(fade_start..) {
+        fade_in_place(tail, false);
+    }
 
     let dc_abs = (sum_l.abs().max(sum_r.abs()) / left.len().max(1) as f64) as f32;
     let is_mono = max_lr_diff < mono_epsilon;
@@ -252,9 +258,11 @@ pub fn fade_sample_buffers(
     };
     let mut new_left = left.to_vec();
     let mut new_right = right.map(<[f32]>::to_vec);
-    fade_in_place(&mut new_left[faded.clone()], fade_in);
-    if let Some(r) = new_right.as_mut() {
-        fade_in_place(&mut r[faded], fade_in);
+    if let Some(seg) = new_left.get_mut(faded.clone()) {
+        fade_in_place(seg, fade_in);
+    }
+    if let Some(seg) = new_right.as_mut().and_then(|r| r.get_mut(faded)) {
+        fade_in_place(seg, fade_in);
     }
     Ok((new_left, new_right))
 }

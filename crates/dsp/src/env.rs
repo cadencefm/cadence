@@ -77,7 +77,7 @@ impl CompiledFilterPattern {
     #[inline]
     pub fn active_steps(&self) -> &[u8] {
         let len = usize::from(self.length).clamp(1, MAX_FILTER_ENV_STEPS);
-        &self.steps[..len]
+        self.steps.get(..len).unwrap_or(&self.steps)
     }
 
     /// Resolve absolute pattern step, wrapped slot index, and trigger velocity (`0..=127`)
@@ -88,7 +88,7 @@ impl CompiledFilterPattern {
         let pos = sanitize_at_least(song_step_16th, 0.0);
         let pat_pos = (pos * self.steps_per_sixteenth()).floor() as u64;
         let slot = (pat_pos % len as u64) as usize;
-        (pat_pos, slot, self.steps[slot])
+        (pat_pos, slot, self.steps.get(slot).copied().unwrap_or(0))
     }
 
     /// Lightweight deterministic preview of `(active_slot, env_level_0_to_1)` at `song_step_16th`
@@ -1124,7 +1124,9 @@ pub fn eval_modular_env_curve(params: ModularEnvParams, samples: usize) -> Vec<(
         let mut trimmed = Vec::with_capacity(n);
         for i in 0..n {
             let idx = i * (xs.len() - 1) / (n - 1);
-            trimmed.push(xs[idx]);
+            if let Some(&x) = xs.get(idx) {
+                trimmed.push(x);
+            }
         }
         xs = trimmed;
     }
@@ -1399,7 +1401,7 @@ impl RhythmicEnv {
         let mut smooth = 0.0_f64;
         for s in start..=abs_step {
             let slot = (s % len as u64) as usize;
-            let v = compiled.steps[slot];
+            let v = compiled.steps.get(slot).copied().unwrap_or(0);
             if v > 0 {
                 raw = f64::from(v) / 127.0;
             }
@@ -1438,7 +1440,7 @@ impl RhythmicEnv {
         let mut smooth = 0.0_f64;
         for s in 0..warmup_steps {
             let slot = s % len;
-            let v = compiled.steps[slot];
+            let v = compiled.steps.get(slot).copied().unwrap_or(0);
             if v > 0 {
                 raw = f64::from(v) / 127.0;
             }

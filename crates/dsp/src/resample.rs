@@ -38,7 +38,9 @@ pub fn resample_stereo(frames: &[[f32; 2]], src_rate: u32, dst_rate: u32) -> Vec
                 + 0.08 * (4.0 * std::f64::consts::PI * u).cos();
             let w = sinc * win;
             let clamped = tap.clamp(0, max_idx) as usize;
-            let sample = frames[clamped];
+            let Some(&sample) = frames.get(clamped) else {
+                continue;
+            };
             acc_l += f64::from(sanitize_sample(sample[0])) * w;
             acc_r += f64::from(sanitize_sample(sample[1])) * w;
             norm += w;

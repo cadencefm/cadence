@@ -288,13 +288,18 @@ pub fn step_vco_bank(
         return [val, val];
     }
     let mut acc = [0.0_f64; 2];
-    for copy in 0..count {
-        let ratio = sanitize_clamp(unison_ratios[copy], 0.0, f64::MAX, 0.0);
+    for ((phase, &ratio), &pan) in phases
+        .iter_mut()
+        .zip(unison_ratios)
+        .zip(unison_pan)
+        .take(count)
+    {
+        let ratio = sanitize_clamp(ratio, 0.0, f64::MAX, 0.0);
         let dt = (base_hz * ratio).min(nyq_cap) / sr;
-        let val = oscillator_sample(params.waveform, phases[copy], dt, params.pw) * level;
-        phases[copy] = phase_wrap(phases[copy] + dt);
-        acc[0] += val * sanitize_sample(unison_pan[copy][0]);
-        acc[1] += val * sanitize_sample(unison_pan[copy][1]);
+        let val = oscillator_sample(params.waveform, *phase, dt, params.pw) * level;
+        *phase = phase_wrap(*phase + dt);
+        acc[0] += val * sanitize_sample(pan[0]);
+        acc[1] += val * sanitize_sample(pan[1]);
     }
     acc
 }
@@ -349,25 +354,30 @@ pub fn step_vco_bank_fm_2x(
     } else {
         let mut acc0 = [0.0_f64; 2];
         let mut acc1 = [0.0_f64; 2];
-        for copy in 0..count {
-            let ratio = sanitize_clamp(unison_ratios[copy], 0.0, f64::MAX, 0.0);
+        for ((phase, &ratio), &pan) in phases
+            .iter_mut()
+            .zip(unison_ratios)
+            .zip(unison_pan)
+            .take(count)
+        {
+            let ratio = sanitize_clamp(ratio, 0.0, f64::MAX, 0.0);
             let half_dt = ((base_hz * ratio).min(nyq_cap) / sr) * 0.5;
             let s0 = oscillator_sample(
                 params.waveform,
-                phase_wrap(phases[copy] + fm_even),
+                phase_wrap(*phase + fm_even),
                 half_dt + dfm0,
                 params.pw,
             ) * level;
-            phases[copy] = phase_wrap(phases[copy] + half_dt);
+            *phase = phase_wrap(*phase + half_dt);
             let s1 = oscillator_sample(
                 params.waveform,
-                phase_wrap(phases[copy] + fm_odd),
+                phase_wrap(*phase + fm_odd),
                 half_dt + dfm1,
                 params.pw,
             ) * level;
-            phases[copy] = phase_wrap(phases[copy] + half_dt);
-            let pan_l = sanitize_sample(unison_pan[copy][0]);
-            let pan_r = sanitize_sample(unison_pan[copy][1]);
+            *phase = phase_wrap(*phase + half_dt);
+            let pan_l = sanitize_sample(pan[0]);
+            let pan_r = sanitize_sample(pan[1]);
             acc0[0] += s0 * pan_l;
             acc0[1] += s0 * pan_r;
             acc1[0] += s1 * pan_l;

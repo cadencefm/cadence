@@ -375,6 +375,16 @@ impl StereoBiquad {
         }
     }
 
+    #[inline]
+    fn step_channel(x: f64, z1: &mut f64, z2: &mut f64, c: BiquadCoeffs) -> f64 {
+        let y = c.b0 * x + *z1;
+        let next_z1 = c.b1 * x - c.a1 * y + *z2;
+        let next_z2 = c.b2 * x - c.a2 * y;
+        *z1 = flush_denormal(next_z1);
+        *z2 = flush_denormal(next_z2);
+        sanitize_sample(y)
+    }
+
     /// Process one stereo `f64` frame.
     #[inline]
     pub fn process(&mut self, input: [f64; 2]) -> [f64; 2] {
@@ -402,16 +412,11 @@ impl StereoBiquad {
         }
 
         let c = self.current;
-        let mut out = [0.0; 2];
-        for ch in 0..2 {
-            let y = c.b0 * x[ch] + self.z1[ch];
-            let z1 = c.b1 * x[ch] - c.a1 * y + self.z2[ch];
-            let z2 = c.b2 * x[ch] - c.a2 * y;
-            self.z1[ch] = flush_denormal(z1);
-            self.z2[ch] = flush_denormal(z2);
-            out[ch] = sanitize_sample(y);
-        }
-        out
+        let ([z1_l, z1_r], [z2_l, z2_r]) = (&mut self.z1, &mut self.z2);
+        [
+            Self::step_channel(x[0], z1_l, z2_l, c),
+            Self::step_channel(x[1], z1_r, z2_r, c),
+        ]
     }
 }
 
@@ -459,25 +464,26 @@ impl TptOnePoleLpf {
     }
 
     #[inline]
-    pub fn process_mono(&mut self, input: f64) -> f64 {
+    fn step_channel(g_coeff: f64, s: &mut f64, input: f64) -> f64 {
         let x = sanitize_sample(input);
-        let v = self.g_coeff * (x - self.s[0]);
-        let y = v + self.s[0];
-        self.s[0] = flush_denormal(y + v);
+        let v = g_coeff * (x - *s);
+        let y = v + *s;
+        *s = flush_denormal(y + v);
         y
     }
 
     #[inline]
+    pub fn process_mono(&mut self, input: f64) -> f64 {
+        Self::step_channel(self.g_coeff, &mut self.s[0], input)
+    }
+
+    #[inline]
     pub fn process_stereo(&mut self, input: [f64; 2]) -> [f64; 2] {
-        let mut out = [0.0; 2];
-        for ch in 0..2 {
-            let x = sanitize_sample(input[ch]);
-            let v = self.g_coeff * (x - self.s[ch]);
-            let y = v + self.s[ch];
-            self.s[ch] = flush_denormal(y + v);
-            out[ch] = y;
-        }
-        out
+        let [s_l, s_r] = &mut self.s;
+        [
+            Self::step_channel(self.g_coeff, s_l, input[0]),
+            Self::step_channel(self.g_coeff, s_r, input[1]),
+        ]
     }
 
     /// Exact complex transfer function `H_LP(jw) = (re, im)` at `freq_hz` for `cutoff_hz`.
@@ -610,25 +616,26 @@ impl DcBlocker {
     }
 
     #[inline]
-    pub fn process_mono(&mut self, input: f64) -> f64 {
+    fn step_channel(r: f64, norm: f64, x1: &mut f64, y1: &mut f64, input: f64) -> f64 {
         let x = sanitize_sample(input);
-        let y = x - self.x1[0] + self.r * self.y1[0];
-        self.x1[0] = x;
-        self.y1[0] = flush_denormal(y);
-        self.y1[0] * self.norm
+        let y = x - *x1 + r * *y1;
+        *x1 = x;
+        *y1 = flush_denormal(y);
+        *y1 * norm
+    }
+
+    #[inline]
+    pub fn process_mono(&mut self, input: f64) -> f64 {
+        Self::step_channel(self.r, self.norm, &mut self.x1[0], &mut self.y1[0], input)
     }
 
     #[inline]
     pub fn process_stereo(&mut self, input: [f64; 2]) -> [f64; 2] {
-        let mut out = [0.0; 2];
-        for ch in 0..2 {
-            let x = sanitize_sample(input[ch]);
-            let y = x - self.x1[ch] + self.r * self.y1[ch];
-            self.x1[ch] = x;
-            self.y1[ch] = flush_denormal(y);
-            out[ch] = self.y1[ch] * self.norm;
-        }
-        out
+        let ([x1_l, x1_r], [y1_l, y1_r]) = (&mut self.x1, &mut self.y1);
+        [
+            Self::step_channel(self.r, self.norm, x1_l, y1_l, input[0]),
+            Self::step_channel(self.r, self.norm, x1_r, y1_r, input[1]),
+        ]
     }
 
     /// Whether both channels have settled below silence (`1e-7`).

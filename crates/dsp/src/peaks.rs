@@ -78,14 +78,21 @@ impl LivePeakRecorder {
 
     fn coalesce_half(&mut self) {
         let pairs = self.bins.len() / 2;
+        let trailing = (!self.bins.len().is_multiple_of(2))
+            .then(|| self.bins.last().copied())
+            .flatten();
         for i in 0..pairs {
-            let a = self.bins[i * 2];
-            let b = self.bins[i * 2 + 1];
-            self.bins[i] = (a.0.min(b.0), a.1.max(b.1));
+            let (Some(&a), Some(&b)) = (self.bins.get(i * 2), self.bins.get(i * 2 + 1)) else {
+                break;
+            };
+            if let Some(slot) = self.bins.get_mut(i) {
+                *slot = (a.0.min(b.0), a.1.max(b.1));
+            }
         }
-        if !self.bins.len().is_multiple_of(2) {
-            let tail = self.bins[self.bins.len() - 1];
-            self.bins[pairs] = tail;
+        if let Some(tail) = trailing {
+            if let Some(slot) = self.bins.get_mut(pairs) {
+                *slot = tail;
+            }
             self.bins.truncate(pairs + 1);
         } else {
             self.bins.truncate(pairs);

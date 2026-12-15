@@ -552,10 +552,16 @@ impl Limiter {
     #[inline]
     fn push_window_peak(&mut self, peak: f64) -> f64 {
         let cap = self.deque.len();
+        if cap == 0 {
+            return peak;
+        }
         let idx = self.sample_index;
         let max_age = self.lookahead as u64;
         while self.deque_head != self.deque_tail
-            && idx.saturating_sub(self.deque[self.deque_head].0) > max_age
+            && self
+                .deque
+                .get(self.deque_head)
+                .is_some_and(|&(sample, _)| idx.saturating_sub(sample) > max_age)
         {
             let next = self.deque_head + 1;
             self.deque_head = if next >= cap { 0 } else { next };
@@ -566,17 +572,21 @@ impl Limiter {
             } else {
                 self.deque_tail - 1
             };
-            if self.deque[prev].1 <= peak {
+            if self.deque.get(prev).is_some_and(|&(_, val)| val <= peak) {
                 self.deque_tail = prev;
             } else {
                 break;
             }
         }
-        self.deque[self.deque_tail] = (idx, peak);
+        if let Some(slot) = self.deque.get_mut(self.deque_tail) {
+            *slot = (idx, peak);
+        }
         let next_tail = self.deque_tail + 1;
         self.deque_tail = if next_tail >= cap { 0 } else { next_tail };
         self.sample_index = idx.wrapping_add(1);
-        self.deque[self.deque_head].1
+        self.deque
+            .get(self.deque_head)
+            .map_or(peak, |&(_, val)| val)
     }
 
     #[inline]
@@ -615,8 +625,11 @@ impl Limiter {
     pub fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2] {
         self.has_processed = true;
         let dry_in = sanitize_frame(input);
-        let delayed_dry = self.delay_buf[self.write_idx];
-        self.delay_buf[self.write_idx] = dry_in;
+        let delayed_dry = if let Some(slot) = self.delay_buf.get_mut(self.write_idx) {
+            std::mem::replace(slot, dry_in)
+        } else {
+            dry_in
+        };
         self.write_idx += 1;
         if self.write_idx >= self.lookahead {
             self.write_idx = 0;
@@ -728,8 +741,11 @@ impl crate::effect::StereoEffect for Limiter {
             let mut w = self.write_idx;
             for frame in buf.iter_mut() {
                 let dry_in = sanitize_frame(*frame);
-                let delayed_dry = self.delay_buf[w];
-                self.delay_buf[w] = dry_in;
+                let delayed_dry = if let Some(slot) = self.delay_buf.get_mut(w) {
+                    std::mem::replace(slot, dry_in)
+                } else {
+                    dry_in
+                };
                 w += 1;
                 if w >= lookahead {
                     w = 0;

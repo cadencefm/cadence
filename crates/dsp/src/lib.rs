@@ -19,7 +19,8 @@
         clippy::expect_used,
         clippy::panic,
         clippy::unimplemented,
-        clippy::unreachable
+        clippy::unreachable,
+        clippy::indexing_slicing
     )
 )]
 

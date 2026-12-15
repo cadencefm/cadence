@@ -248,13 +248,18 @@ impl Svf {
     }
 
     #[inline]
-    fn step_channel_all(&mut self, ch: usize, input: f64, coeff: SvfCoeffs) -> (f64, f64, f64) {
+    fn step_channel_all(
+        ic1: &mut f64,
+        ic2: &mut f64,
+        input: f64,
+        coeff: SvfCoeffs,
+    ) -> (f64, f64, f64) {
         let x = sanitize_sample(input);
-        let v3 = x - self.ic2[ch];
-        let band = coeff.a1 * self.ic1[ch] + coeff.a2 * v3;
-        let low = self.ic2[ch] + coeff.a2 * self.ic1[ch] + coeff.a3 * v3;
-        self.ic1[ch] = flush_denormal(2.0 * band - self.ic1[ch]);
-        self.ic2[ch] = flush_denormal(2.0 * low - self.ic2[ch]);
+        let v3 = x - *ic2;
+        let band = coeff.a1 * *ic1 + coeff.a2 * v3;
+        let low = *ic2 + coeff.a2 * *ic1 + coeff.a3 * v3;
+        *ic1 = flush_denormal(2.0 * band - *ic1);
+        *ic2 = flush_denormal(2.0 * low - *ic2);
         let high = x - coeff.k * band - low;
         (low, band, high)
     }
@@ -269,14 +274,20 @@ impl Svf {
     }
 
     #[inline]
-    fn step_channel(&mut self, ch: usize, input: f64, coeff: SvfCoeffs, mode: FilterMode) -> f64 {
-        let (low, band, high) = self.step_channel_all(ch, input, coeff);
+    fn step_channel(
+        ic1: &mut f64,
+        ic2: &mut f64,
+        input: f64,
+        coeff: SvfCoeffs,
+        mode: FilterMode,
+    ) -> f64 {
+        let (low, band, high) = Self::step_channel_all(ic1, ic2, input, coeff);
         Self::select_mode(mode, low, band, high)
     }
 
     #[inline]
     pub fn process_mono(&mut self, input: f64, coeff: SvfCoeffs, mode: FilterMode) -> f64 {
-        self.step_channel(0, input, coeff, mode)
+        Self::step_channel(&mut self.ic1[0], &mut self.ic2[0], input, coeff, mode)
     }
 
     #[inline]
@@ -286,9 +297,10 @@ impl Svf {
         coeff: SvfCoeffs,
         mode: FilterMode,
     ) -> [f64; 2] {
+        let ([ic1_l, ic1_r], [ic2_l, ic2_r]) = (&mut self.ic1, &mut self.ic2);
         [
-            self.step_channel(0, input[0], coeff, mode),
-            self.step_channel(1, input[1], coeff, mode),
+            Self::step_channel(ic1_l, ic2_l, input[0], coeff, mode),
+            Self::step_channel(ic1_r, ic2_r, input[1], coeff, mode),
         ]
     }
 
@@ -300,8 +312,9 @@ impl Svf {
         input: [f64; 2],
         coeff: SvfCoeffs,
     ) -> ([f64; 2], [f64; 2], [f64; 2]) {
-        let (l0, b0, h0) = self.step_channel_all(0, input[0], coeff);
-        let (l1, b1, h1) = self.step_channel_all(1, input[1], coeff);
+        let ([ic1_l, ic1_r], [ic2_l, ic2_r]) = (&mut self.ic1, &mut self.ic2);
+        let (l0, b0, h0) = Self::step_channel_all(ic1_l, ic2_l, input[0], coeff);
+        let (l1, b1, h1) = Self::step_channel_all(ic1_r, ic2_r, input[1], coeff);
         ([l0, l1], [b0, b1], [h0, h1])
     }
 
@@ -355,11 +368,10 @@ impl AcidLadder {
     }
 
     #[inline]
-    fn step_channel(&mut self, ch: usize, input: f64, coeff: AcidCoeffs) -> f64 {
+    fn step_channel(st: &mut [f64; 4], input: f64, coeff: AcidCoeffs) -> f64 {
         let x = sanitize_sample(input);
         let g = coeff.g_big;
         let om = 1.0 - g;
-        let st = &mut self.s[ch];
         let s_sum = om * (st[3] + g * (st[2] + g * (st[1] + g * st[0])));
         let raw_u = (x * coeff.bass_comp - coeff.k * s_sum) * coeff.inv_denom;
         let mut sig = 1.6 * (raw_u * 0.625).tanh();
@@ -374,14 +386,15 @@ impl AcidLadder {
 
     #[inline]
     pub fn process_mono(&mut self, input: f64, coeff: AcidCoeffs) -> f64 {
-        self.step_channel(0, input, coeff)
+        Self::step_channel(&mut self.s[0], input, coeff)
     }
 
     #[inline]
     pub fn process_stereo(&mut self, input: [f64; 2], coeff: AcidCoeffs) -> [f64; 2] {
+        let [s_l, s_r] = &mut self.s;
         [
-            self.step_channel(0, input[0], coeff),
-            self.step_channel(1, input[1], coeff),
+            Self::step_channel(s_l, input[0], coeff),
+            Self::step_channel(s_r, input[1], coeff),
         ]
     }
 
@@ -544,16 +557,6 @@ impl Topology {
         }
     }
 
-    /// Its place among the topologies.
-    #[inline]
-    const fn index(self) -> usize {
-        match self {
-            Self::StateVariable => 0,
-            Self::Ladder => 1,
-            Self::OnePole => 2,
-        }
-    }
-
     /// Its place in a set of topologies held as bits.
     #[inline]
     const fn bit(self) -> u8 {
@@ -706,7 +709,7 @@ pub struct FilterStage {
     acid_coeffs: AcidCoeffs,
     /// The mode the state-variable filter plays, or last played.
     svf_mode: FilterMode,
-    /// Where each topology is tuned, by [`Topology::index`].
+    /// Where each topology is tuned (`[StateVariable, Ladder, OnePole]`).
     tuned: [Tuned; 3],
     /// The drive the shape below was worked out for, as bits.
     shaped_by: u64,
@@ -847,12 +850,30 @@ impl FilterStage {
         matches!(self.path, Path::Out(_) | Path::OutShaped(_))
     }
 
+    #[inline]
+    fn tuned_for(&self, topology: Topology) -> Tuned {
+        match topology {
+            Topology::StateVariable => self.tuned[0],
+            Topology::Ladder => self.tuned[1],
+            Topology::OnePole => self.tuned[2],
+        }
+    }
+
+    #[inline]
+    fn set_tuned(&mut self, topology: Topology, tuned: Tuned) {
+        match topology {
+            Topology::StateVariable => self.tuned[0] = tuned,
+            Topology::Ladder => self.tuned[1] = tuned,
+            Topology::OnePole => self.tuned[2] = tuned,
+        }
+    }
+
     /// Tunes each filter topology's coefficients without touching end-stop state.
     #[inline]
     fn tune_filters(&mut self, base_hz: f64, tuning: impl Fn(FilterMode) -> Tuning) {
         for topology in Topology::ALL {
             let Tuning { octaves, resonance } = tuning(self.played_by(topology));
-            let was = self.tuned[topology.index()];
+            let was = self.tuned_for(topology);
             let resonance = resonance_within(resonance);
             let now = match self.reach(base_hz, octaves) {
                 Some(cutoff_hz) => Tuned {
@@ -864,7 +885,7 @@ impl FilterStage {
             if now.is(was) {
                 continue;
             }
-            self.tuned[topology.index()] = now;
+            self.set_tuned(topology, now);
             if self.in_path & topology.bit() != 0 {
                 self.retune(topology);
             }
@@ -930,7 +951,7 @@ impl FilterStage {
             cutoff_hz,
             resonance,
             ..
-        } = self.tuned[topology.index()];
+        } = self.tuned_for(topology);
         match topology {
             Topology::StateVariable => {
                 self.svf_coeffs = SvfCoeffs::new(sample_rate, cutoff_hz, resonance);

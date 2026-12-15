@@ -131,7 +131,12 @@ pub fn resonator_mode_descriptors(
     let golden = 0.5 * (1.0 + 5.0_f64.sqrt());
 
     let mut sum_sq = 0.0_f64;
-    for (i, slot) in out.iter_mut().enumerate() {
+    for (i, ((slot, membrane_ratio), plate_ratio)) in out
+        .iter_mut()
+        .zip(MEMBRANE_RATIOS)
+        .zip(PLATE_RATIOS)
+        .enumerate()
+    {
         let k = i as f64;
         let norm_k = k / (RESONATOR_MODES as f64 - 1.0);
         let (ratio, pos_w) = match mode {
@@ -152,14 +157,14 @@ pub fn resonator_mode_descriptors(
             }
             ResonatorMode::Membrane => {
                 let alpha = 0.72 + 0.56 * struc;
-                let r = MEMBRANE_RATIOS[i].powf(alpha);
+                let r = membrane_ratio.powf(alpha);
                 let w =
                     (1.0 - pos) * (-2.2 * norm_k).exp() + pos * (0.25 + 0.75 * norm_k.powf(0.7));
                 (r, w)
             }
             ResonatorMode::Plate => {
                 let alpha = 0.72 + 0.56 * struc;
-                let r = PLATE_RATIOS[i].powf(alpha);
+                let r = plate_ratio.powf(alpha);
                 let nodal =
                     0.55 + 0.45 * ((k * golden + 0.3) * PI * (0.35 + 0.9 * pos)).cos().abs();
                 let tilt_p = ((pos - 0.35) * 2.6 * (norm_k - 0.42))
@@ -276,16 +281,30 @@ impl ModalResonator {
             mode, base_hz, structure, decay_ms, brightness, position, sr,
         );
         let mut active_count = 0usize;
-        for (k, d) in desc.iter().enumerate() {
+        let ([re_l, re_r], [im_l, im_r]) = (&mut self.re, &mut self.im);
+        let coeffs = self
+            .cos_r
+            .iter_mut()
+            .zip(&mut self.sin_r)
+            .zip(&mut self.input_b)
+            .zip(&mut self.gain);
+        let states = re_l
+            .iter_mut()
+            .zip(im_l.iter_mut())
+            .zip(re_r.iter_mut())
+            .zip(im_r.iter_mut());
+        for (k, ((d, (((cos_r, sin_r), input_b), gain)), (((r0, i0), r1), i1))) in
+            desc.iter().zip(coeffs).zip(states).enumerate()
+        {
             if !d.active || d.gain <= 0.0 {
-                self.cos_r[k] = 0.0;
-                self.sin_r[k] = 0.0;
-                self.input_b[k] = 0.0;
-                self.gain[k] = 0.0;
-                self.re[0][k] = 0.0;
-                self.im[0][k] = 0.0;
-                self.re[1][k] = 0.0;
-                self.im[1][k] = 0.0;
+                *cos_r = 0.0;
+                *sin_r = 0.0;
+                *input_b = 0.0;
+                *gain = 0.0;
+                *r0 = 0.0;
+                *i0 = 0.0;
+                *r1 = 0.0;
+                *i1 = 0.0;
                 continue;
             }
             // Exact -60 dB pole radius: 10^(-3 / (decay_s * sr)) = exp(-ln(1000) / (decay_s * sr)).
@@ -294,17 +313,17 @@ impl ModalResonator {
                 .clamp(0.0, MAX_POLE_RADIUS);
             let w = TAU * d.freq_hz / sr;
             let (sin_w, cos_w) = w.sin_cos();
-            self.cos_r[k] = r * cos_w;
-            self.sin_r[k] = r * sin_w;
+            *cos_r = r * cos_w;
+            *sin_r = r * sin_w;
             // Energy-preserving, sample-rate-invariant coupling across decay times and rates:
             // `sqrt((1 - r^2) * (44_100 / sr))` keeps both constant-PSD noise excitation
             // (`Var ∝ b^2 * sr / (1 - r^2)`) and coherent/feedback resonant peak gain
             // (`|H(f_k)| = b / (1 - r)`) invariant across `24..192 kHz` and `15..8000 ms`.
-            self.input_b[k] = ((1.0 - r * r).max(MIN_POLE_ENERGY_FLOOR)
+            *input_b = ((1.0 - r * r).max(MIN_POLE_ENERGY_FLOOR)
                 * (RESONATOR_REF_SAMPLE_RATE / sr))
                 .sqrt()
                 * 2.4;
-            self.gain[k] = d.gain;
+            *gain = d.gain;
             active_count = k + 1;
         }
         self.active_count = active_count;
@@ -329,44 +348,50 @@ impl ModalResonator {
         let mut wet_l = 0.0_f64;
         let mut wet_r = 0.0_f64;
 
+        let ([re_l, re_r], [im_l, im_r]) = (&mut self.re, &mut self.im);
+        let coeffs = self
+            .cos_r
+            .iter()
+            .zip(&self.sin_r)
+            .zip(&self.input_b)
+            .zip(&self.gain);
+        let states = re_l
+            .iter_mut()
+            .zip(im_l.iter_mut())
+            .zip(re_r.iter_mut())
+            .zip(im_r.iter_mut());
+
         if mono_in && !self.stereo_diverged {
             // Fast mono path: step channel 0 and mirror cleanly to channel 1 (2x speedup on mono drums/synths).
-            for k in 0..n {
-                let c = self.cos_r[k];
-                let s = self.sin_r[k];
-                let re = self.re[0][k];
-                let im = self.im[0][k];
-                let nre = flush_denormal(re * c - im * s + x_l * self.input_b[k]);
+            for ((((&c, &s), &b), &g), (((r0, i0), r1), i1)) in coeffs.zip(states).take(n) {
+                let re = *r0;
+                let im = *i0;
+                let nre = flush_denormal(re * c - im * s + x_l * b);
                 let nim = flush_denormal(re * s + im * c);
-                self.re[0][k] = nre;
-                self.im[0][k] = nim;
-                self.re[1][k] = nre;
-                self.im[1][k] = nim;
-                wet_l += nim * self.gain[k];
+                *r0 = nre;
+                *i0 = nim;
+                *r1 = nre;
+                *i1 = nim;
+                wet_l += nim * g;
             }
             wet_r = wet_l;
         } else {
             let mut any_diff = !mono_in;
-            for k in 0..n {
-                let c = self.cos_r[k];
-                let s = self.sin_r[k];
-                let b = self.input_b[k];
-                let g = self.gain[k];
-
-                let re0 = self.re[0][k];
-                let im0 = self.im[0][k];
+            for ((((&c, &s), &b), &g), (((r0, i0), r1), i1)) in coeffs.zip(states).take(n) {
+                let re0 = *r0;
+                let im0 = *i0;
                 let nre0 = flush_denormal(re0 * c - im0 * s + x_l * b);
                 let nim0 = flush_denormal(re0 * s + im0 * c);
-                self.re[0][k] = nre0;
-                self.im[0][k] = nim0;
+                *r0 = nre0;
+                *i0 = nim0;
                 wet_l += nim0 * g;
 
-                let re1 = self.re[1][k];
-                let im1 = self.im[1][k];
+                let re1 = *r1;
+                let im1 = *i1;
                 let nre1 = flush_denormal(re1 * c - im1 * s + x_r * b);
                 let nim1 = flush_denormal(re1 * s + im1 * c);
-                self.re[1][k] = nre1;
-                self.im[1][k] = nim1;
+                *r1 = nre1;
+                *i1 = nim1;
                 wet_r += nim1 * g;
 
                 if !any_diff
@@ -387,15 +412,14 @@ impl ModalResonator {
     /// Whether every active mode on both channels has decayed below `-120 dB` (`1e-6`).
     #[inline]
     pub fn quiet(&self) -> bool {
-        let n = self.active_count;
-        for k in 0..n {
-            if self.re[0][k].abs() + self.im[0][k].abs() >= LIN_FLOOR
-                || self.re[1][k].abs() + self.im[1][k].abs() >= LIN_FLOOR
-            {
-                return false;
-            }
-        }
-        true
+        let ([re_l, re_r], [im_l, im_r]) = (&self.re, &self.im);
+        re_l.iter()
+            .zip(im_l)
+            .zip(re_r.iter().zip(im_r))
+            .take(self.active_count)
+            .all(|((&r0, &i0), (&r1, &i1))| {
+                r0.abs() + i0.abs() < LIN_FLOOR && r1.abs() + i1.abs() < LIN_FLOOR
+            })
     }
 }
 

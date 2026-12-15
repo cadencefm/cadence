@@ -178,15 +178,20 @@ impl PinkFilter {
     pub fn set_sample_rate(&mut self, sample_rate: f64) {
         let sr = sanitize_sample_rate(sample_rate);
         let nyq = sr * 0.5;
-        for (k, &(fp, fz)) in PINK_STAGE_HZ.iter().enumerate() {
+        for (((&(fp, fz), p_out), b0_out), b1_out) in PINK_STAGE_HZ
+            .iter()
+            .zip(&mut self.p)
+            .zip(&mut self.b0)
+            .zip(&mut self.b1)
+        {
             let p = (-TAU * fp / sr).exp();
             let g_nyq = ((1.0 + (nyq / fz).powi(2)) / (1.0 + (nyq / fp).powi(2))).sqrt();
             let r = g_nyq * (1.0 + p) / (1.0 - p).max(1e-12);
             let z = (r - 1.0) / (r + 1.0);
             let g = (1.0 - p) / (1.0 - z).max(1e-12);
-            self.p[k] = p;
-            self.b0[k] = g;
-            self.b1[k] = -g * z;
+            *p_out = p;
+            *b0_out = g;
+            *b1_out = -g * z;
         }
     }
 
@@ -199,9 +204,9 @@ impl PinkFilter {
     #[inline]
     pub fn process(&mut self, white: f64) -> f64 {
         let mut x = sanitize_sample(white);
-        for k in 0..PINK_STAGES {
-            let y = self.b0[k] * x + self.s[k];
-            self.s[k] = flush_denormal(self.b1[k] * x + self.p[k] * y);
+        for (((&b0, &b1), &p), s) in self.b0.iter().zip(&self.b1).zip(&self.p).zip(&mut self.s) {
+            let y = b0 * x + *s;
+            *s = flush_denormal(b1 * x + p * y);
             x = y;
         }
         x * PINK_OUTPUT_GAIN

@@ -440,10 +440,9 @@ impl Halfband2x {
 
     #[inline]
     fn cascade(state: &mut [f64; 2], coeffs: &[f64; 2], mut x: f64) -> f64 {
-        for i in 0..2 {
-            let a = coeffs[i];
-            let y = a * x + state[i];
-            state[i] = flush_denormal(x - a * y);
+        for (s, &a) in state.iter_mut().zip(coeffs) {
+            let y = a * x + *s;
+            *s = flush_denormal(x - a * y);
             x = y;
         }
         x
