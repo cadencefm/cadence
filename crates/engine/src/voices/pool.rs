@@ -18,13 +18,11 @@ use cadence_notation::note::MidiNote;
 use cadence_playback::samples::SampleBank;
 use cadence_playback::score::{Lock, Score, Sounded};
 use cadence_playback::sound::{Slot, Sound};
-use cadence_sound::instrument::{Common, Instrument, ModuleKind, VoiceMode, Zone};
+use cadence_sound::instrument::{Common, Instrument, ModuleKind, VoiceMode, Zone, MAX_ZONES};
 use cadence_sound::mixer::{MAX_INSTRUMENTS, MAX_RACKS};
 
 /// How many voices sound at once.
 pub const VOICES: usize = 256;
-/// The most zones of an instrument one note plays.
-const MOST_ZONES_A_NOTE_PLAYS: usize = 8;
 /// How many zones played one note at a time have the pitch they last reached
 /// remembered, for the next note to glide from.
 const MONO_MEMORY: usize = MAX_INSTRUMENTS * 4;
@@ -197,10 +195,11 @@ impl<'a, 'r> Layer<'a, 'r> {
     }
 }
 
-/// The zones of an instrument one note plays, by where they are among its zones.
+/// The zones of an instrument one note plays, by where they are among its zones: every
+/// zone that answers it, of the most an instrument holds.
 #[derive(Clone, Copy)]
 struct Matched {
-    zones: [usize; MOST_ZONES_A_NOTE_PLAYS],
+    zones: [usize; MAX_ZONES],
     count: usize,
     /// The choke groups of those zones, a bit for each group's number.
     chokes: u16,
@@ -216,14 +215,17 @@ impl Matched {
         takes: impl Fn(&Zone) -> bool,
     ) -> Self {
         let mut matched = Self {
-            zones: [0; MOST_ZONES_A_NOTE_PLAYS],
+            zones: [0; MAX_ZONES],
             count: 0,
             chokes: 0,
         };
         for (index, (_, zone)) in instrument.zones().iter().enumerate() {
-            let plays = takes(zone) && zone.matches(note.get(), velocity.get());
-            if plays && matched.count < MOST_ZONES_A_NOTE_PLAYS {
-                matched.zones[matched.count] = index;
+            if !takes(zone) || !zone.matches(note.get(), velocity.get()) {
+                continue;
+            }
+            // An instrument holds no more zones than there are places here.
+            if let Some(place) = matched.zones.get_mut(matched.count) {
+                *place = index;
                 matched.count += 1;
                 if let Some(group) = zone.choke_group() {
                     matched.chokes |= 1u16 << group.number();
@@ -741,7 +743,7 @@ impl Pool {
         matched: &Matched,
         layer: impl Fn(usize, &Zone) -> Request<'r>,
     ) {
-        let mut layers = [None; MOST_ZONES_A_NOTE_PLAYS];
+        let mut layers = [None; MAX_ZONES];
         let zones = matched.zones().iter().enumerate();
         for ((at, &index), prepared) in zones.zip(layers.iter_mut()) {
             *prepared = Layer::of(now, rack, index, |zone| layer(at, zone));
@@ -771,7 +773,7 @@ impl Pool {
         struck_again: &[usize],
         serial: &mut u32,
     ) {
-        let mut fall_back = [(0usize, key, Struck::NOT_AT_ALL); MOST_ZONES_A_NOTE_PLAYS];
+        let mut fall_back = [(0usize, key, Struck::NOT_AT_ALL); MAX_ZONES];
         let mut falling = 0usize;
         for at in 0..self.sounding_count {
             let voice = &mut self.voices[usize::from(self.sounding[at])];

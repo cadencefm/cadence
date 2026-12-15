@@ -23,7 +23,7 @@ use cadence_sound::control::{Control, InstrumentParam, MarkerRef};
 use cadence_sound::instrument::{
     ChokeGroup, InPort, Instrument, LfoModule, LfoShape, ModuleKind, ModuleParam, OutModule,
     PitchTracking, RackParam, SampleMarker, SamplerParams, VcaModule, VcoModule, VoiceMode, Zone,
-    ZoneParam,
+    ZoneParam, MAX_ZONES,
 };
 use cadence_sound::mixer::{LiveFlags, StripRef};
 use cadence_sound::sample::ModuleSampleKey;
@@ -116,6 +116,31 @@ fn a_note_on_a_rack_that_cannot_play_sounds_nothing() {
     pool.hit(&at, KIT, key(60), 1.0, 1);
     assert_eq!(pool.sounding(), 0);
     assert!(!pool.is_auditioning());
+}
+
+#[test]
+fn a_note_plays_every_zone_of_the_fullest_instrument_that_answers_it_without_the_heap() {
+    let layers = (0..MAX_ZONES).map(|_| short_zone());
+    let score = song_with(zones(layers));
+    let bank = SampleBank::default();
+    let chord = tones(&[60]);
+    let mut pool = pool();
+    let mut block = super::Block::new();
+    let mut loudest = 0.0_f32;
+    assert_no_heap_operations(|| {
+        let samples = crate::modular_voice::Samples {
+            bank: &bank,
+            preview: None,
+        };
+        pool.play(&now(&score, &bank), &played(&score, LEAD, &chord));
+        pool.render(score.sound(), samples, 64, &mut block, None);
+        let sound = block.sound(slot(&score, LEAD)).unwrap_or(&[]);
+        loudest = sound
+            .iter()
+            .fold(0.0, |most, frame| most.max(frame[0].abs()));
+    });
+    assert_eq!(pool.sounding(), MAX_ZONES);
+    assert!(loudest > 0.0);
 }
 
 #[test]
