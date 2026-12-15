@@ -201,9 +201,9 @@ impl Editor {
                 let points = self.points();
                 return match draw.map(|draw| draw.capture(&self.scene().display)) {
                     Some(Ok(image)) => (Reply::Drawn { image, points }, Flow::Continue),
-                    Some(Err(why)) => told(cadence_wire::Reply::Fault(Fault::Unpainted {
-                        reason: wire_unpainted(why),
-                    })),
+                    Some(Err(why)) => {
+                        told(cadence_wire::Reply::Fault(Fault::Unpainted { reason: why }))
+                    }
                     None => told(cadence_wire::Reply::Fault(Fault::Undrawn)),
                 };
             }
@@ -395,15 +395,6 @@ pub enum WindowEvent {
     Closed,
 }
 
-fn wire_unpainted(why: Unpainted) -> cadence_wire::fault::Unpainted {
-    match why {
-        Unpainted::Unavailable => cadence_wire::fault::Unpainted::Unavailable,
-        Unpainted::OutOfMemory => cadence_wire::fault::Unpainted::OutOfMemory,
-        Unpainted::Refused => cadence_wire::fault::Unpainted::Refused,
-        Unpainted::TimedOut => cadence_wire::fault::Unpainted::TimedOut,
-        Unpainted::TooLarge => cadence_wire::fault::Unpainted::TooLarge,
-    }
-}
 /// Whatever draws: onto a window's surface, or into images with no window at all.
 pub trait Draw {
     /// Whether a frame put on the screen now would be seen: there is a screen, and its

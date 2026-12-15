@@ -64,6 +64,17 @@ pub enum Unpainted {
     TooLarge,
 }
 
+impl Unpainted {
+    /// Every reason a frame may fail to paint, in the order defined.
+    pub const ALL: [Self; 5] = [
+        Self::Unavailable,
+        Self::OutOfMemory,
+        Self::Refused,
+        Self::TimedOut,
+        Self::TooLarge,
+    ];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

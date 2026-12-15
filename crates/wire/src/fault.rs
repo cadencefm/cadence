@@ -4,6 +4,7 @@
 //! request, and for a key in a sequence the field with the press counted from 0 in
 //! brackets, as `keys[2]`. Text for a person is the client's to write.
 
+pub use cadence_workspace::status::Unpainted;
 use serde::{Deserialize, Serialize};
 
 /// What was wrong with a line a client sent, or why what it asked could not be done.
@@ -50,7 +51,10 @@ pub enum Fault {
     /// Nothing is attached that can draw, so there is no screenshot to take.
     Undrawn,
     /// What draws could not.
-    Unpainted { reason: Unpainted },
+    Unpainted {
+        #[serde(with = "UnpaintedWire")]
+        reason: Unpainted,
+    },
     /// The picture drawn cannot be held by a PNG: it has no pixels, or not as many as
     /// its size says.
     Unencoded,
@@ -87,32 +91,15 @@ impl Fault {
     }
 }
 
-/// Why what draws could not.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Unpainted {
-    /// There is no device to draw with, or it was lost and none could be had in its
-    /// place.
+/// Wire encoding for [`Unpainted`], kept here so `serde` stays out of `cadence-workspace`.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Unpainted", rename_all = "snake_case")]
+enum UnpaintedWire {
     Unavailable,
-    /// The device ran out of memory.
     OutOfMemory,
-    /// The device refused the frame's work.
     Refused,
-    /// The device did not finish drawing in time.
     TimedOut,
-    /// The frame is larger than the device draws.
     TooLarge,
-}
-
-impl Unpainted {
-    /// Every reason a frame may fail to paint, in the order defined.
-    pub const ALL: [Self; 5] = [
-        Self::Unavailable,
-        Self::OutOfMemory,
-        Self::Refused,
-        Self::TimedOut,
-        Self::TooLarge,
-    ];
 }
 
 /// A kind of JSON value a field holds.

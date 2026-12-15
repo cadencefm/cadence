@@ -28,7 +28,7 @@ Product questions go to the owner: what the editor should do, what a thing is ca
 
 Crate boundaries are the table in [`ARCHITECTURE.md`](ARCHITECTURE.md#the-workspace). Adding a dependency outside it is an architectural change, not an edit. Beyond that table:
 
-- **Pure crates take values and return values.** No file, device, thread, clock or environment variable below `cadence-store`, `cadence-audio-io` and the program.
+- **Pure crates take values and return values.** No file, device, thread, clock or environment variable below `cadence-store`, `cadence-audio-io`, `cadence-gpu` and the program.
 - **What the audio thread runs is real-time code.** Zero heap allocation, zero locks, zero unbounded channels and zero `unwrap`, `expect`, `assert!` or `panic!` on any path it runs: in `cadence-engine`, and in whatever the engine calls in the crates below it. A function that refuses its arguments by stopping is a `const fn` called in a constant, where it stops the build instead, and a parameter table lends specifications made when the program was built. `cadence-engine` composes `cadence-dsp` and never re-implements signal math. Large engine structures are boxed so `cargo test -p cadence-engine --lib` does not overflow a debug stack.
 - **Unclipped 32-bit float.** No hidden soft clipping. Level is clamped once, where sound leaves for a device or a file.
 - **One specification per parameter**, in `cadence-notation` and the table of the crate that owns the parameter. Never format, parse, clamp or nudge a parameter anywhere else.

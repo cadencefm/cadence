@@ -244,7 +244,6 @@ mod unix {
     use cadence_store::Disk;
     use cadence_view::hit::{ScoreHit, Target};
     use cadence_view::input::{Modifiers, Phase, Point, PointerEvent};
-    use cadence_wire::fault::Unpainted as WireUnpainted;
     use cadence_wire::keys;
     use cadence_workspace::command::Command;
     use cadence_workspace::lens::LensKind;
@@ -622,17 +621,11 @@ mod unix {
         let (_, handle2) = start_socket(folder2.path(), Limits::DEFAULT, Some(draw));
 
         let mut client = Dialed::dial(folder2.path()).expect("dial");
-        for (driver_why, wire_why) in [
-            (Unpainted::Unavailable, WireUnpainted::Unavailable),
-            (Unpainted::OutOfMemory, WireUnpainted::OutOfMemory),
-            (Unpainted::Refused, WireUnpainted::Refused),
-            (Unpainted::TimedOut, WireUnpainted::TimedOut),
-            (Unpainted::TooLarge, WireUnpainted::TooLarge),
-        ] {
-            *scripted.lock().unwrap() = Err(driver_why);
+        for why in Unpainted::ALL {
+            *scripted.lock().unwrap() = Err(why);
             assert_eq!(
                 client.ask(&Request::Screenshot),
-                Ok(Reply::Fault(Fault::Unpainted { reason: wire_why }))
+                Ok(Reply::Fault(Fault::Unpainted { reason: why }))
             );
         }
 

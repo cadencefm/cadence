@@ -52,7 +52,7 @@ What the table rules out, and is meant to:
 - Nothing that draws can name a session or a workspace, so drawing cannot change the song.
 - The session cannot name a tile, a lens, a key or a sentence.
 - `serde` appears in `formats` and `wire` and nowhere else.
-- Only `store`, `audio-io` and the program touch the filesystem, a device or a thread. Every other crate takes values and returns values; `cadence-playback::link` holds no thread and no clock, only lock-free channel ends whose two halves are handed to two threads.
+- Only `store`, `audio-io`, `gpu` and the program touch the filesystem, a device or a thread. Every other crate takes values and returns values; `cadence-playback::link` holds no thread and no clock, only lock-free channel ends whose two halves are handed to two threads.
 
 ## Rules the structure carries
 

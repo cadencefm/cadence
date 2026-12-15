@@ -621,3 +621,56 @@ fn a_hidden_editor_skips_layout_and_resize_presents_only_when_viewport_changes()
     assert_eq!(glass.handed, 3);
     assert_eq!(glass.shown.last().map(DisplayList::viewport), Some(smaller));
 }
+
+#[test]
+fn lay_out_marks_screen_stale_and_presents_the_updated_tiles() {
+    let mut editor = score_editor();
+    let mut glass = Glass::default();
+
+    assert_eq!(drive(&mut editor, [], Some(&mut glass), None), Turn::Still);
+    assert_eq!(glass.handed, 1);
+
+    editor.lay_out(&[LensKind::Score, LensKind::Score]);
+    assert!(editor.screen.stale);
+    assert_eq!(drive(&mut editor, [], Some(&mut glass), None), Turn::Still);
+    assert_eq!(glass.handed, 2);
+}
+
+#[test]
+fn tick_keeps_screen_clean_at_rest_and_invalidates_when_telemetry_changes() {
+    let (near, mut far) = link::open();
+    let session = Session::new(arranged(), GrooveBank::empty(), near, Box::new(Nowhere));
+    let mut editor = Editor::new(
+        session,
+        Viewport {
+            width: 1440.0,
+            height: 900.0,
+        },
+    );
+    editor.lay_out(&[LensKind::Score]);
+    let mut glass = Glass::default();
+
+    assert_eq!(turn(&mut editor, [], Some(&mut glass), None), Turn::Still);
+    assert_eq!(glass.handed, 1);
+    assert!(!editor.screen.stale);
+
+    assert_eq!(turn(&mut editor, [], Some(&mut glass), None), Turn::Still);
+    assert_eq!(glass.handed, 1, "idle tick does not re-present");
+    assert!(!editor.screen.stale);
+
+    far.telemetry.publish(Telemetry {
+        transport: Transport {
+            playing: false,
+            step: 3,
+        },
+    });
+    assert_eq!(editor.tick(), Flow::Continue);
+    assert!(editor.screen.stale, "fresh telemetry invalidates the scene");
+    assert!(editor.moving(), "settling telemetry reports moving");
+
+    assert_eq!(editor.tick(), Flow::Continue);
+    assert!(
+        !editor.moving(),
+        "steady stopped telemetry returns to still"
+    );
+}
