@@ -15,12 +15,19 @@ pub fn log_to_norm(val: f32, lo: f32, hi: f32) -> f32 {
     ((clamped.ln() - lo.ln()) / (hi.ln() - lo.ln())).clamp(0.0, 1.0)
 }
 
-/// Map a normalized `[0.0, 1.0]` coordinate logarithmically onto `[lo, hi]`.
+/// Map a normalized `[0.0, 1.0]` coordinate logarithmically onto `[lo, hi]`, landing
+/// exactly on `lo` at `0.0` and on `hi` at `1.0`.
 #[inline]
 pub fn norm_to_log(norm: f32, lo: f32, hi: f32) -> f32 {
     let lo = lo.max(f32::MIN_POSITIVE);
     let hi = hi.max(lo);
     let n = sanitize_unit(norm);
+    if n <= 0.0 {
+        return lo;
+    }
+    if n >= 1.0 {
+        return hi;
+    }
     (lo.ln() + n * (hi.ln() - lo.ln())).exp().clamp(lo, hi)
 }
 
@@ -43,5 +50,34 @@ mod tests {
         assert_eq!(log_to_norm(f32::INFINITY, lo, hi), 1.0);
         assert_eq!(log_to_norm(hi * 2.0, lo, hi), 1.0);
         assert_eq!(norm_to_log(f32::NAN, lo, hi), lo);
+    }
+
+    #[test]
+    fn norm_to_log_lands_exactly_on_both_endpoints() {
+        for (lo, hi) in [
+            (20.0_f32, 20_000.0),
+            (30.0, 20_000.0),
+            (20.0, 18_000.0),
+            (500.0, 20_000.0),
+            (600.0, 18_000.0),
+            (20.0, 600.0),
+            (0.01, 40.0),
+            (0.1, 20_000.0),
+            (1.0, 20.0),
+            (0.3, 8.0),
+        ] {
+            assert_eq!(norm_to_log(0.0, lo, hi), lo, "lo={lo} hi={hi}");
+            assert_eq!(norm_to_log(-0.5, lo, hi), lo, "lo={lo} hi={hi}");
+            assert_eq!(
+                norm_to_log(f32::NEG_INFINITY, lo, hi),
+                lo,
+                "lo={lo} hi={hi}"
+            );
+            assert_eq!(norm_to_log(1.0, lo, hi), hi, "lo={lo} hi={hi}");
+            assert_eq!(norm_to_log(1.5, lo, hi), hi, "lo={lo} hi={hi}");
+            assert_eq!(norm_to_log(f32::INFINITY, lo, hi), hi, "lo={lo} hi={hi}");
+            assert_eq!(log_to_norm(lo, lo, hi), 0.0, "lo={lo} hi={hi}");
+            assert_eq!(log_to_norm(hi, lo, hi), 1.0, "lo={lo} hi={hi}");
+        }
     }
 }

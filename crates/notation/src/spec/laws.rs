@@ -213,7 +213,9 @@ fn rests(spec: &Spec<'_>) -> Result<(), Broken> {
 
 fn spans_the_dial(spec: &Spec<'_>) -> Result<(), Broken> {
     let Span { low, high } = spec.span();
-    if spec.normalize(low) == 0.0 && spec.normalize(high) == 1.0 {
+    let ends_return = spec.scale() != Scale::Logarithmic
+        || (spec.denormalize(0.0) == low && spec.denormalize(1.0) == high);
+    if spec.normalize(low) == 0.0 && spec.normalize(high) == 1.0 && ends_return {
         Ok(())
     } else {
         Err(Broken::Ends { low, high })

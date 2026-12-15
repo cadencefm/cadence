@@ -755,15 +755,8 @@ mod tests {
             let Span { low, high } = spec.span();
             assert_eq!(spec.normalize(low), 0.0, "{spec:?}");
             assert_eq!(spec.normalize(high), 1.0, "{spec:?}");
-            // The logarithmic law reaches its ends to within rounding.
-            assert!(
-                (spec.denormalize(0.0) - low).abs() <= low.abs() * 1e-6,
-                "{spec:?}"
-            );
-            assert!(
-                (spec.denormalize(1.0) - high).abs() <= high.abs() * 1e-6,
-                "{spec:?}"
-            );
+            assert_eq!(spec.denormalize(0.0), low, "{spec:?}");
+            assert_eq!(spec.denormalize(1.0), high, "{spec:?}");
         }
     }
 

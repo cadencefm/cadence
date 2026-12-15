@@ -180,6 +180,46 @@ mod tests {
     }
 
     #[test]
+    fn every_logarithmic_parameter_spec_reaches_both_endpoints_exactly() {
+        use cadence_notation::spec::{Param, Scale};
+
+        fn check_log_ends<P: Param + std::fmt::Debug>() -> usize {
+            let mut count = 0;
+            for &param in P::ALL {
+                let spec = param.spec();
+                if spec.scale() == Scale::Logarithmic {
+                    let span = spec.span();
+                    assert_eq!(
+                        spec.denormalize(0.0),
+                        span.low,
+                        "{param:?}: denormalize(0.0) did not reach low {}",
+                        span.low
+                    );
+                    assert_eq!(
+                        spec.denormalize(1.0),
+                        span.high,
+                        "{param:?}: denormalize(1.0) did not reach high {}",
+                        span.high
+                    );
+                    count += 1;
+                }
+            }
+            count
+        }
+
+        let total = check_log_ends::<RackParam>()
+            + check_log_ends::<ZoneParam>()
+            + check_log_ends::<ModuleParam>()
+            + check_log_ends::<StripParam>()
+            + check_log_ends::<EffectParam>()
+            + check_log_ends::<DuckParam>();
+        assert!(
+            total >= 15,
+            "expected logarithmic specs across tables, saw {total}"
+        );
+    }
+
+    #[test]
     fn a_parameter_keeps_the_rules_resting_where_each_kind_that_has_it_rests_it() {
         let grooves = GrooveBank::empty();
         for &kind in ModuleKindTag::ALL {
