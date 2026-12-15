@@ -418,8 +418,8 @@ impl<'a> Struck<'a> for Sounding<'a> {
             Transform::Arp { mode, .. } => {
                 // A tone is held while its gate lasts, so every step a gate could reach
                 // back from is read for what is still sounding, each where it was struck.
-                // None is before the song, or before whoever reads it first reads it,
-                // when the step after it is.
+                // Reading back stops at the first step before the song, or before the
+                // reader's first step, since every step before it is too.
                 let mut held: Vec<Held<'a>> = Vec::new();
                 for back in 0..ARP_REACH {
                     let Some(there) = walk.back(id, seat, step, back)? else {

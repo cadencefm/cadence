@@ -12,11 +12,11 @@
 //! What waits is bounded by what a score holds: a step has no more than [`MOST_LATE`]
 //! events that start after it begins (`Builder::play` refuses one more), and those of
 //! them it pushes into the next step are done when that step is. So what waits, the
-//! late events of the step playing and those the step before pushed into it, fits in
-//! [`MOST_WAITING`], and nothing is dropped for want of room. Putting a note in, and
-//! taking it out when it is due, each cost no more than the logarithm of what waits,
-//! so the most a step costs the clock is that for [`MOST_WAITING`] notes, besides
-//! handing over the notes that start with it.
+//! late events of the step playing and those the step before pushed into it, is no
+//! more than twice that, which is the room kept for it, and nothing is dropped for
+//! want of room. Putting a note in, and taking it out when it is due, each cost no
+//! more than the logarithm of what waits, so the most a step costs the clock is that
+//! for twice [`MOST_LATE`] notes, besides handing over the notes that start with it.
 //!
 //! [`MOST_LATE`]: cadence_playback::score::MOST_LATE
 
@@ -34,7 +34,7 @@ use std::num::NonZeroUsize;
 
 /// How many notes wait at most for their frames: the late events of the step playing,
 /// and those the step before pushed into it.
-pub const MOST_WAITING: usize = 2 * MOST_LATE;
+const MOST_WAITING: usize = 2 * MOST_LATE;
 
 // Where a waiting note is held is counted in a `u16`.
 const _: () = assert!(MOST_WAITING <= 1 << 16);
@@ -84,7 +84,7 @@ struct Waiting {
     step: u64,
     /// When it starts, past the start of the step it is written on, in steps.
     start: f32,
-    /// How far into the step it starts in it starts, in steps: past the start of its
+    /// How far it starts into the step it starts in, in steps: past the start of its
     /// own step, or of the next for one its step pushes into the next.
     within: f32,
     /// Which of its rack's notes in the step it is, in the order they are written.
