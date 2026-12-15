@@ -1474,10 +1474,15 @@ mod tests {
             smooth_attack: false,
             steps,
         };
+        // Synced to `position`, then again within the first step, where the clock has got
+        // to from the start: one that went on from the start goes on, where one sent
+        // elsewhere comes back and strikes the step again.
         let heard = |position: f64| {
             let mut env = RhythmicEnv::new(48_000.0);
             env.sync_song_pos(pattern, 240.0, position, Bpm::DEFAULT);
-            let frames: Vec<u64> = (0..4_800).map(|_| env.next_sample().to_bits()).collect();
+            let mut frames: Vec<u64> = (0..3_600).map(|_| env.next_sample().to_bits()).collect();
+            env.sync_song_pos(pattern, 240.0, 0.6, Bpm::DEFAULT);
+            frames.extend((0..7_200).map(|_| env.next_sample().to_bits()));
             let drawn = RhythmicEnv::eval_at(&pattern, position, Bpm::DEFAULT, 240.0);
             (frames, drawn)
         };

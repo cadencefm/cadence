@@ -560,6 +560,26 @@ mod tests {
     /// What a delay repeating a tone and nothing else gives for `frames`, set to each
     /// number of steps in `changes` before the frame given with it.
     fn repeated(changes: &[(usize, f32)], frames: usize) -> Vec<[f32; 2]> {
+        heard(changes, frames, |n| {
+            let x = (TAU * 330.0 * n as f64 / RATE).sin() as f32 * 0.5;
+            [x, -x]
+        })
+    }
+
+    /// What a delay repeating one frame of level, then silence, gives for `frames`.
+    fn clicked(changes: &[(usize, f32)], frames: usize) -> Vec<[f32; 2]> {
+        heard(
+            changes,
+            frames,
+            |n| if n == 0 { [0.5, -0.5] } else { [0.0; 2] },
+        )
+    }
+
+    fn heard(
+        changes: &[(usize, f32)],
+        frames: usize,
+        input: impl Fn(usize) -> [f32; 2],
+    ) -> Vec<[f32; 2]> {
         let bpm = Bpm::clamped(120.0);
         let mut delay = Delay::with_max_seconds(RATE, 1.0);
         let mut changes = changes.iter().peekable();
@@ -575,10 +595,46 @@ mod tests {
                     };
                     delay.set_parameters(patch, bpm);
                 }
-                let x = (TAU * 330.0 * n as f64 / RATE).sin() as f32 * 0.5;
-                delay.process([x, -x], false)
+                delay.process(input(n), false)
             })
             .collect()
+    }
+
+    /// The first frame something is heard in.
+    fn first_heard(heard: &[[f32; 2]]) -> usize {
+        heard
+            .iter()
+            .position(|f| *f != [0.0; 2])
+            .unwrap_or(heard.len())
+    }
+
+    #[test]
+    fn a_delay_keeps_what_a_reading_it_crosses_from_can_still_reach() {
+        // A step back, then half a step asked for 400 frames before the step's reading
+        // reaches the click: the crossing hears the click by the share still left of it.
+        let held = clicked(&[(0, 1.0)], 6_100);
+        let at = first_heard(&held);
+        assert!(at < held.len());
+        let changed = clicked(&[(0, 1.0), (at - 400, 0.5)], 6_100);
+        let share = 0.5 - 0.5 * (PI * 401.0 / 480.0).cos();
+        for ch in 0..2 {
+            let expected = f64::from(held[at][ch]) * (1.0 - share);
+            assert!(
+                (f64::from(changed[at][ch]) - expected).abs() < 1e-6,
+                "{changed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_delay_keeps_what_a_reading_waiting_to_be_crossed_to_can_still_reach() {
+        // From a step back to half a step, and two steps asked for while that crossing
+        // runs: once the crossings are over, the two steps' reading hears the click.
+        let held = clicked(&[(0, 2.0)], 12_100);
+        let at = first_heard(&held);
+        assert!(at < held.len());
+        let changed = clicked(&[(0, 1.0), (4_000, 0.5), (4_100, 2.0)], 12_100);
+        assert_eq!(changed[at], held[at]);
     }
 
     /// The most what is heard moves from one frame to the next across `frames`.

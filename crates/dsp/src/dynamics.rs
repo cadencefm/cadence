@@ -847,6 +847,12 @@ mod tests {
                 assert_eq!(soft_knee_gr_db(input, -20.0, 4.0, knee), hard, "{knee}");
             }
         }
+        // A knee of a millionth of a decibel or less is hard; one wider bends at the
+        // threshold, at either width.
+        assert_eq!(soft_knee_gr_db(-20.0_f64, -20.0, 4.0, 1e-6), 0.0);
+        assert_eq!(soft_knee_gr_db(-20.0_f32, -20.0, 4.0, 1e-6), 0.0);
+        assert!(soft_knee_gr_db(-20.0_f64, -20.0, 4.0, 2e-6) > 0.0);
+        assert!(soft_knee_gr_db(-20.0_f32, -20.0, 4.0, 2e-6) > 0.0);
     }
 
     #[test]

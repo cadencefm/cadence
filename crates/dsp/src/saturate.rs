@@ -1847,6 +1847,13 @@ mod tests {
                     "tape {tape} at {x}: {apart}"
                 );
             }
+            // At it, a soft clip is the curve.
+            if !tape {
+                assert_ne!(
+                    shape(tape, LINE_UNDER, 16.0),
+                    16.0 * shape(tape, LINE_UNDER, 1.0)
+                );
+            }
             // Well over it, the curve bends.
             let bent = LINE_UNDER * 1e3;
             assert!(shape(tape, bent, 16.0) < 16.0 * shape(tape, bent, 1.0) * (1.0 - 1e-6));
