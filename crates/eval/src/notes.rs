@@ -689,6 +689,60 @@ mod tests {
         );
     }
 
+    /// A song in which a modulation moves a setting of node 2 to `first` at song step 1
+    /// and to `second` at song step 2.
+    fn moved_between_steps(nodes: [(u64, Body); 2], param: NodeParam, values: [f32; 2]) -> Project {
+        use cadence_model::address::Address;
+        use cadence_model::modulation::{Edit as Modulate, Modulation};
+        use cadence_model::project::Edit;
+        let [first, second] = values.map(|value| param.spec().normalize(value));
+        let moving = curve(
+            ValueUnit::Normalized,
+            ValueMode::Hold,
+            4,
+            &[(1, first), (2, second)],
+        );
+        let modulation = Modulation {
+            id: cadence_id::id!(ModulationId(1)),
+            name: cadence_notation::name!("Moves"),
+            target: Address::Node { node: n(2), param }.into(),
+            node: n(3),
+        };
+        let edits = [
+            node(3, moving),
+            Edit::Modulations(Modulate::Add(modulation)),
+        ];
+        song(nodes).edited(edits).unwrap()
+    }
+
+    /// When each note of a node sounds at a song step, in hundredths of the step.
+    fn heard_at_song_step(project: &Project, node: u64, song_step: u64) -> Vec<u32> {
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.song_seat(song_step);
+        let read = walk.notes(n(node), song_step as i64, &seat).unwrap();
+        let hundredths = |note: &Sounding<'_>| (note.offset.get() * 100.0).round() as u32;
+        read.iter().map(hundredths).collect()
+    }
+
+    #[test]
+    fn what_a_swing_and_a_ratchet_carry_into_a_step_is_as_their_setting_is_at_the_step_before() {
+        // A late note on an odd step, swung by four tenths there and by a tenth at the
+        // step after: it is carried, as far as four tenths take it.
+        let late = notes(2, &[(1, at(degree(1), 0.8))]);
+        let swung = stage(Transform::Swing { amount: 0.0 }, 1, &[]);
+        let swing = NodeParam::SwingAmount;
+        let project = moved_between_steps([(1, late.clone()), (2, swung)], swing, [0.4, 0.1]);
+        assert_eq!(heard_at_song_step(&project, 2, 2), [20]);
+        // Struck twice at the step it is written on and once at the step after: its
+        // second strike is carried.
+        let early = notes(2, &[(1, at(degree(1), 0.6))]);
+        let ratchet = stage(Transform::Ratchet { count: 1 }, 1, &[]);
+        let count = NodeParam::RatchetCount;
+        let project = moved_between_steps([(1, early), (2, ratchet)], count, [2.0, 1.0]);
+        assert_eq!(heard_at_song_step(&project, 2, 2), [10]);
+    }
+
     #[test]
     fn a_ratchet_carries_the_strike_it_pushes_past_the_step_of_a_swung_note() {
         let base = notes(2, &[(1, held_for(5, 1.0))]);
@@ -821,6 +875,29 @@ mod tests {
                 (2, 0, C),
                 (2, 50, C + 4)
             ]
+        );
+    }
+
+    #[test]
+    fn an_arpeggio_lets_go_of_a_note_whose_gate_ends_where_a_step_begins() {
+        // Held for a step from a quarter in, and for three quarters of a step from a
+        // quarter in: the first is held a quarter into the next step, the second only
+        // to its very start.
+        let base = notes(
+            4,
+            &[
+                (0, at(held_for(1, 1.0), 0.25)),
+                (2, at(held_for(3, 0.75), 0.25)),
+            ],
+        );
+        let up = Transform::Arp {
+            mode: ArpMode::Up,
+            rate: 1,
+        };
+        let project = song([(1, base), (2, stage(up, 1, &[]))]);
+        assert_eq!(
+            heard(&project, 2, 0..4),
+            [(0, 0, C), (1, 0, C), (2, 0, C + 4)]
         );
     }
 

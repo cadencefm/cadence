@@ -167,6 +167,19 @@ mod tests {
     }
 
     #[test]
+    fn a_join_reads_each_curve_it_joins_as_far_into_a_step_as_it_is_read() {
+        let nodes = [
+            (1, stairs(ValueMode::Ramp)),
+            (2, stage(Transform::Concat, 1, &[1])),
+        ];
+        let project = song(nodes);
+        assert_eq!(
+            read(&project, 2, &[1.5, 2.25, 5.5, 6.25]),
+            [0.375, 0.625, 0.375, 0.625]
+        );
+    }
+
+    #[test]
     fn a_held_curve_reverses_step_by_step_and_a_moving_one_is_mirrored() {
         let reverse = |main| stage(Transform::Reverse, main, &[]);
         let nodes = [(1, stairs(ValueMode::Hold)), (2, stairs(ValueMode::Ramp))];

@@ -1844,6 +1844,68 @@ mod tests {
     }
 
     #[test]
+    fn a_step_read_at_two_places_of_the_song_is_remembered_for_each() {
+        use cadence_model::address::Address;
+        use cadence_model::material::transform::NodeParam;
+        use cadence_model::modulation::{Edit as Modulate, Modulation};
+        // A transposition a modulation lifts an octave from song step 4.
+        let lift = NodeParam::Transpose.spec().normalize(12.0);
+        let rest = NodeParam::Transpose.spec().normalize(0.0);
+        let rising = curve(
+            ValueUnit::Normalized,
+            ValueMode::Hold,
+            16,
+            &[(0, rest), (4, lift)],
+        );
+        let nodes = [
+            (1, notes(1, &[(0, degree(1))])),
+            (2, stage(Transform::Transpose { semitones: 0 }, 1, &[])),
+            (3, rising),
+            (4, notes(1, &[(0, degree(5))])),
+        ];
+        let modulation = Modulation {
+            id: id!(ModulationId(1)),
+            name: name!("Rise"),
+            target: Address::Node {
+                node: n(2),
+                param: NodeParam::Transpose,
+            }
+            .into(),
+            node: n(3),
+        };
+        let stand_in = Setting::StandIn {
+            node: n(1),
+            stand_in: Some(n(4)),
+        };
+        let edits = [
+            Edit::Modulations(Modulate::Add(modulation)),
+            section(1, 4),
+            instance(1, 1, 8),
+            in_instance(1, stand_in),
+        ];
+        let project = song(nodes).edited(edits).unwrap();
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        // The same step of the same node at song steps either side of the lift, then
+        // at one song step in the instance and apart from it. Each is read within a
+        // reading whose clock is not known, so the song step tells them apart.
+        let [before, after, in_instance] = [1, 5, 9].map(|step| walk.song_seat(step));
+        let beside = Seat {
+            place: Place {
+                scope: project.parts().song_scope(),
+                ..in_instance.place
+            },
+            ..in_instance
+        };
+        let mut pitches = Vec::new();
+        for seat in [before, after, in_instance, beside] {
+            let read: Vec<Sounding<'_>> = walk.read(n(2), 0, &seat, 1).unwrap();
+            pitches.push(read[0].sounded().lead().pitch.get());
+        }
+        assert_eq!(pitches, [60, 72, 79, 72]);
+    }
+
+    #[test]
     fn an_arpeggio_reads_as_far_back_as_a_gate_lasts_and_counts_it_in_its_pace() {
         use crate::fixture::held_for;
         use cadence_model::material::transform::ArpMode;
@@ -1947,6 +2009,46 @@ mod tests {
         assert_eq!(walk.mode(n(24), &place), Ok(ValueMode::Ramp));
         assert_eq!(walk.modes.len(), 24);
     }
+    #[test]
+    fn a_nodes_mode_and_pace_are_its_own_in_each_instance() {
+        // In the instance, a ramp stands in for the held curve, and three stretches
+        // of sixteen for the notes.
+        let held = curve(ValueUnit::Normalized, ValueMode::Hold, 4, &[(0, 0.0)]);
+        let ramp = curve(ValueUnit::Normalized, ValueMode::Ramp, 4, &[(0, 0.0)]);
+        let nodes = [
+            (1, held),
+            (2, ramp),
+            (3, stage(Transform::Concat, 1, &[1])),
+            (4, sparse()),
+            (5, sparse()),
+            (6, stage(stretch(16, 1), 5, &[])),
+            (7, stage(stretch(16, 1), 6, &[])),
+            (8, stage(stretch(16, 1), 4, &[])),
+            (9, stage(stretch(16, 1), 7, &[])),
+        ];
+        let stand_in = |node, stand_in| Setting::StandIn {
+            node: n(node),
+            stand_in: Some(n(stand_in)),
+        };
+        let edits = [
+            section(1, 4),
+            instance(1, 1, 8),
+            in_instance(1, stand_in(1, 2)),
+            in_instance(1, stand_in(4, 9)),
+        ];
+        let project = song(nodes).edited(edits).unwrap();
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let song_place = walk.seat(Whose::Song, 0).unwrap().unwrap().place;
+        let in_instance = walk.seat(Whose::Song, 8).unwrap().unwrap().place;
+        assert_eq!(walk.mode(n(3), &song_place), Ok(ValueMode::Hold));
+        assert_eq!(walk.mode(n(3), &in_instance), Ok(ValueMode::Ramp));
+        let paced = walk.pace(n(8), &song_place, Reading::Stream);
+        assert_eq!(paced, Ok(16));
+        let paced = walk.pace(n(8), &in_instance, Reading::Stream);
+        assert_eq!(paced, Err(Unread::TooFast(n(8))));
+    }
+
     #[test]
     fn a_round_longer_than_a_stream_counts_is_refused_where_it_is_read() {
         // Lengths of 32 and of each odd prime to 47 come round together only after
