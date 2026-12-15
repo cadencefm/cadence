@@ -14,7 +14,6 @@ use cadence_music::time::EndRule;
 use cadence_notation::note::MidiNote;
 use cadence_sound::control::{Control, Undrivable, MAX_NOTE_CONTROLS};
 use std::collections::{BTreeSet, HashMap};
-use std::fmt;
 
 /// The tones of an event as they sound: each pitch the note its key gave it.
 pub type Sounded = Tones<MidiNote>;
@@ -187,30 +186,6 @@ pub enum Refused {
     /// The racks are not the ones the score was made with, in their places.
     OtherRacks,
 }
-
-impl fmt::Display for Refused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Steps => write!(f, "a score has from 1 to {MAX_SONG_STEPS} steps"),
-            Self::Tempo => f.write_str("the tempo is written for a different number of steps"),
-            Self::Sound { score, sound } => {
-                write!(f, "the score has {score} steps and its sound {sound}")
-            }
-            Self::PastEnd { step } => write!(f, "the score has no step {step}"),
-            Self::NoRack(rack) => write!(f, "the sound has no rack {rack}"),
-            Self::Silent(rack) => write!(f, "rack {rack} has no instrument"),
-            Self::Lock(why) => write!(f, "the instrument takes no lock there: {why}"),
-            Self::LockedTwice => f.write_str("one control is locked twice by one event"),
-            Self::TooManyLocks => {
-                write!(f, "an event has at most {MAX_NOTE_CONTROLS} locks")
-            }
-            Self::TooMuch => f.write_str("more events or locks than a score addresses"),
-            Self::OtherRacks => f.write_str("the racks are not the ones the score was made with"),
-        }
-    }
-}
-
-impl std::error::Error for Refused {}
 
 fn fitted(steps: usize, tempo: &Tempo, sound: &Sound) -> Result<(), Refused> {
     if !(1..=MAX_SONG_STEPS).contains(&steps) {

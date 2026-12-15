@@ -8,7 +8,6 @@ use cadence_sound::control::{InstrumentParam, MarkerRef, Undrivable};
 use cadence_sound::filter_grooves::GrooveSlot;
 use cadence_sound::instrument::{FrameControls, FrameValue};
 use cadence_sound::mixer::{FilterEffect, Heard, LiveFlags, Mixer, MixerParam, Rack, StripRef};
-use std::fmt;
 use std::sync::Arc;
 
 /// A rack's place among the racks of a sound, counted from the first. A sound gives
@@ -66,22 +65,6 @@ pub enum Undriven {
     /// The lane is written over a different number of steps than the sound.
     Steps { lane: usize, sound: usize },
 }
-
-impl fmt::Display for Undriven {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoRack(rack) => write!(f, "the sound has no rack {rack}"),
-            Self::Control(why) => write!(f, "the instrument does not take it: {why}"),
-            Self::Mixer => f.write_str("nothing in the mixer takes it while the song plays"),
-            Self::Twice => f.write_str("it is driven already"),
-            Self::Steps { lane, sound } => {
-                write!(f, "the lane is {lane} steps long and the sound {sound}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for Undriven {}
 
 impl From<Undrivable> for Undriven {
     fn from(why: Undrivable) -> Self {
