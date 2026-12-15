@@ -10,10 +10,10 @@
 //! it runs on and calls in: the window's loop takes a turn each time it wakes, and
 //! with no window [`run`] takes them. A turn says what to wait for before the next.
 
-use cadence_playback::link::ControllerEvent;
+use cadence_playback::link::{ControllerEvent, Telemetry};
 use cadence_scene::{compose, DisplayList, Image, Scene, Viewport};
 use cadence_session::capability::{Audition, Read};
-use cadence_session::song::document::Change;
+use cadence_session::song::document::{Change, DocumentId, Revision};
 use cadence_session::Session;
 use cadence_view::input::{KeyPress, Pinch, PointerEvent, Scroll};
 use cadence_wire::{Request, State};
@@ -23,7 +23,11 @@ pub use cadence_workspace::status::Unpainted;
 use cadence_workspace::{Flow, Workspace};
 use std::time::Duration;
 
+#[cfg(test)]
+mod tests;
+
 /// One thing that happened, from any source.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Input {
     Key(KeyPress),
     Pointer(PointerEvent),
@@ -35,12 +39,20 @@ pub enum Input {
 }
 
 /// The session and the workspace, and the scene last laid out from them.
+///
+/// A frame reads the workspace's own state, the room there is to draw in, and the
+/// session as [`Read`] shows it. The workspace changes only when it is offered an input
+/// or told that a frame was not painted, and the room only when the window is resized;
+/// the session also changes by itself, as what plays it reports. So the scene is laid
+/// out again after each of those, and after a tick in which the song, whether it is
+/// saved or what plays it reported has changed, and at no other time. A scene laid out
+/// again that paints what the one before it painted is not put on the screen again.
 pub struct Editor {
     session: Session,
     workspace: Workspace,
     viewport: Viewport,
-    /// Laid out when asked for and dropped whenever anything may have changed.
-    scene: Option<Scene>,
+    screen: Screen,
+    watch: Watch,
 }
 
 /// What a control client is told.
@@ -60,13 +72,15 @@ impl Editor {
     pub fn new(session: Session, viewport: Viewport) -> Self {
         Self {
             workspace: Workspace::new(&session),
+            watch: Watch::new(Reading::of(&session)),
             session,
             viewport,
-            scene: None,
+            screen: Screen::default(),
         }
     }
 
-    /// Once each time round the loop, in every mode.
+    /// Once each time round the loop, in every mode: takes in what moved by itself and
+    /// what controllers sent.
     pub fn tick(&mut self) -> Flow {
         self.session.tick();
         let mut flow = Flow::Continue;
@@ -78,9 +92,12 @@ impl Editor {
         }
         if lost.any() {
             self.session.silence();
+            self.screen.stale();
         }
         self.workspace.tick(&self.session);
-        self.scene = None;
+        if self.watch.see(Reading::of(&self.session)) {
+            self.screen.stale();
+        }
         flow
     }
 
@@ -90,20 +107,20 @@ impl Editor {
         let flow = match &input {
             Input::Key(key) => self.workspace.offer(&Event::Key(key), session),
             Input::Pointer(pointer) => {
-                let scene =
-                    Self::laid_out(&mut self.scene, &mut self.workspace, session, self.viewport);
+                let (screen, workspace) = (&mut self.screen, &mut self.workspace);
+                let scene = Self::laid_out(screen, workspace, session, self.viewport);
                 let event = Event::Pointer(pointer, &scene.hits);
                 self.workspace.offer(&event, session)
             }
             Input::Scroll(scroll) => {
-                let scene =
-                    Self::laid_out(&mut self.scene, &mut self.workspace, session, self.viewport);
+                let (screen, workspace) = (&mut self.screen, &mut self.workspace);
+                let scene = Self::laid_out(screen, workspace, session, self.viewport);
                 self.workspace
                     .offer(&Event::Scroll(scroll, &scene.hits), session)
             }
             Input::Pinch(pinch) => {
-                let scene =
-                    Self::laid_out(&mut self.scene, &mut self.workspace, session, self.viewport);
+                let (screen, workspace) = (&mut self.screen, &mut self.workspace);
+                let scene = Self::laid_out(screen, workspace, session, self.viewport);
                 self.workspace
                     .offer(&Event::Pinch(pinch, &scene.hits), session)
             }
@@ -111,30 +128,47 @@ impl Editor {
             Input::Command(command) => self.workspace.offer(&Event::Command(*command), session),
             Input::Change(change) => self.workspace.offer(&Event::Change(change), session),
         };
-        self.scene = None;
+        self.screen.stale();
         flow
     }
 
-    /// The room there is to draw in changed.
+    /// The room there is to draw in, in points, is now `viewport`.
     pub fn resize(&mut self, viewport: Viewport) {
-        self.viewport = viewport;
-        self.scene = None;
+        if viewport != self.viewport {
+            self.viewport = viewport;
+            self.screen.stale();
+        }
     }
 
     /// Whether anything on the screen moves with nobody touching it, so that the next
-    /// frame differs from this one.
+    /// frame may differ from this one: the song is playing, the transport was asked to
+    /// start or stop and has not yet been heard to, or what plays the song reported
+    /// something new at the last tick and may again. What plays the song reports
+    /// nothing else today.
     pub fn moving(&self) -> bool {
-        todo!("what moves by itself: a song playing, a meter falling, a fade in flight")
+        let session = &self.session;
+        session.telemetry().transport.playing || session.awaiting() || self.watch.settling
     }
 
-    /// The scene as things stand.
+    /// The scene as things stand, laid out only where something it reads has changed
+    /// since it last was.
     pub fn scene(&mut self) -> &Scene {
         Self::laid_out(
-            &mut self.scene,
+            &mut self.screen,
             &mut self.workspace,
             &self.session,
             self.viewport,
         )
+    }
+
+    /// Puts the scene on the screen, unless the screen already holds it or cannot be
+    /// seen. Nothing is laid out for a screen that cannot be seen.
+    fn present(&mut self, draw: &mut dyn Draw) {
+        if !draw.showing() {
+            return;
+        }
+        self.scene();
+        self.screen.present(draw, &mut self.workspace);
     }
 
     /// Answers a control request. With nothing attached that draws, a screenshot is the
@@ -177,13 +211,16 @@ impl Editor {
         cadence_wire::state(&self.session, &self.workspace)
     }
 
+    /// The scene, laid out afresh where it may be stale, the workspace told what each
+    /// scroll found room for each time it is (rebuilding once if newly exposed room
+    /// requires lanes or items that were not built yet).
     fn laid_out<'a>(
-        scene: &'a mut Option<Scene>,
+        screen: &'a mut Screen,
         workspace: &mut Workspace,
         session: &Session,
         viewport: Viewport,
     ) -> &'a Scene {
-        scene.get_or_insert_with(|| {
+        screen.laid_out(|| {
             let built = compose(&workspace.frame(session), viewport);
             if workspace.fit(&built.scrolled) {
                 let rebuilt = compose(&workspace.frame(session), viewport);
@@ -196,16 +233,145 @@ impl Editor {
     }
 }
 
+/// The scene last laid out, and what became of it on the screen.
+#[derive(Default)]
+struct Screen {
+    scene: Option<Scene>,
+    /// Whether anything the scene was laid out from may have changed since.
+    stale: bool,
+    /// Whether the screen shows what the scene paints: it took the scene's display
+    /// list, or one that paints the same, and nothing has gone from it since.
+    current: bool,
+    /// Why the last display list handed to the screen was refused, until one is taken.
+    fault: Option<Unpainted>,
+}
+
+impl Screen {
+    /// Something the scene was laid out from may have changed.
+    fn stale(&mut self) {
+        self.stale = true;
+    }
+
+    /// What was on the screen is gone, or is to be drawn again.
+    fn exposed(&mut self) {
+        self.current = false;
+    }
+
+    /// The scene, laid out by `lay_out` where there is none or it may be stale. A
+    /// scene that paints anything other than the one before it is not on the screen.
+    fn laid_out(&mut self, lay_out: impl FnOnce() -> Scene) -> &Scene {
+        let scene = match self.scene.take() {
+            Some(scene) if !self.stale => scene,
+            before => {
+                let scene = lay_out();
+                if before.is_none_or(|before| before.display != scene.display) {
+                    self.current = false;
+                }
+                self.stale = false;
+                scene
+            }
+        };
+        self.scene.insert(scene)
+    }
+
+    /// Hands the scene laid out to the screen, unless the screen shows it already or
+    /// cannot be seen. A display list the screen refused is handed to it again the
+    /// next time, and what was on the screen stays there meanwhile. A refusal is told
+    /// the user in the status, once for each fault in a row of them, and the scene is
+    /// laid out again to show it.
+    fn present(&mut self, draw: &mut dyn Draw, workspace: &mut Workspace) {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        if self.current || !draw.showing() {
+            return;
+        }
+        match draw.present(&scene.display) {
+            Ok(()) => {
+                self.current = true;
+                self.fault = None;
+            }
+            Err(why) => {
+                if self.fault != Some(why) {
+                    workspace.unpainted(why);
+                    self.stale = true;
+                }
+                self.fault = Some(why);
+            }
+        }
+    }
+}
+
+/// What a frame reads of the session that can change with no input: the song, whether
+/// it is saved, and what plays it reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Reading {
+    document: DocumentId,
+    revision: Revision,
+    dirty: bool,
+    telemetry: Telemetry,
+}
+
+impl Reading {
+    fn of(session: &Session) -> Self {
+        let document = session.document();
+        Self {
+            document: document.id(),
+            revision: document.revision(),
+            dirty: session.dirty(),
+            telemetry: *session.telemetry(),
+        }
+    }
+}
+
+/// What the session read at the last tick.
+struct Watch {
+    reading: Reading,
+    /// Whether what plays the song reported something new at the last tick: while
+    /// that runs on, something on the screen moves.
+    settling: bool,
+}
+
+impl Watch {
+    fn new(reading: Reading) -> Self {
+        Self {
+            reading,
+            settling: false,
+        }
+    }
+
+    /// Takes in what the session reads now, and says whether a frame laid out before
+    /// may differ from one laid out now.
+    fn see(&mut self, now: Reading) -> bool {
+        self.settling = now.telemetry != self.reading.telemetry;
+        let changed = now != self.reading;
+        self.reading = now;
+        changed
+    }
+}
+
 /// What a window reports.
 pub enum WindowEvent {
     Input(Input),
+    /// The room there is to draw in is now this many points.
     Resized(Viewport),
+    /// What was on the screen is gone, or is to be drawn at another density: the
+    /// window was shown again, moved to another display, or asked by the system to be
+    /// drawn.
+    Exposed,
+    /// The user asked to close the window.
     Closed,
 }
 
 /// Whatever draws: onto a window's surface, or into images with no window at all.
 pub trait Draw {
-    /// Puts a display list on the screen, where there is one.
+    /// Whether a frame put on the screen now would be seen: there is a screen, and its
+    /// window is not hidden, minimised or without area.
+    fn showing(&self) -> bool {
+        true
+    }
+
+    /// Puts a display list on the screen.
     fn present(&mut self, display: &DisplayList) -> Result<(), Unpainted>;
 
     /// A display list as pixels.
@@ -251,21 +417,36 @@ pub enum Turn {
 
 /// One turn of the loop, with whatever is attached: what moved by itself is taken in,
 /// then each thing the window reported, then each control request, and the scene is
-/// drawn.
+/// put on the screen if it is not there already.
 pub fn turn(
     editor: &mut Editor,
     events: impl IntoIterator<Item = WindowEvent>,
-    mut draw: Option<&mut dyn Draw>,
+    draw: Option<&mut dyn Draw>,
     control: Option<&mut dyn Control>,
 ) -> Turn {
     if editor.tick() == Flow::Quit {
         return Turn::Quit;
     }
+    drive(editor, events, draw, control)
+}
+
+/// The part of a [`turn`] after the session ticks: window events, control requests,
+/// presenting what changed and deciding whether anything moves.
+fn drive(
+    editor: &mut Editor,
+    events: impl IntoIterator<Item = WindowEvent>,
+    mut draw: Option<&mut dyn Draw>,
+    control: Option<&mut dyn Control>,
+) -> Turn {
     for event in events {
         let flow = match event {
             WindowEvent::Input(input) => editor.offer(input),
             WindowEvent::Resized(viewport) => {
                 editor.resize(viewport);
+                Flow::Continue
+            }
+            WindowEvent::Exposed => {
+                editor.screen.exposed();
                 Flow::Continue
             }
             WindowEvent::Closed => editor.offer(Input::Command(Command::Quit)),
@@ -288,9 +469,7 @@ pub fn turn(
         }
     }
     if let Some(draw) = draw {
-        if let Err(why) = draw.present(&editor.scene().display) {
-            todo!("tell the user where they read it that the screen could not be drawn: {why:?}")
-        }
+        editor.present(draw);
     }
     if editor.moving() {
         Turn::Moving
@@ -328,75 +507,4 @@ pub fn run(
 }
 
 /// How long a frame is shown with no screen to say: a sixtieth of a second.
-const FRAME: Duration = Duration::from_nanos(16_666_667);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use cadence_model::arrangement::{
-        self,
-        lane::{Lane, LaneName},
-    };
-    use cadence_playback::link;
-    use cadence_sound::filter_grooves::GrooveBank;
-    use cadence_testkit::{arranged, Nowhere};
-    use cadence_view::hit::{ScoreHit, Target};
-    use cadence_workspace::lens::LensKind;
-
-    fn twenty_lanes() -> Session {
-        let base = arranged();
-        let template = base.arrangement().lanes()[0].clone();
-        let mut id = base.arrangement().lanes().last().expect("lane").id;
-        let edits: Vec<_> = (4..=20u64)
-            .map(|number| {
-                id = id.next().expect("next lane id");
-                arrangement::Edit::AddLane(Lane {
-                    id,
-                    name: LaneName::new(&format!("Lane {number}")).expect("unique lane name"),
-                    ..template.clone()
-                })
-                .into()
-            })
-            .collect();
-        let (near, _far) = link::open();
-        Session::new(
-            base.edited(edits).expect("valid arrangement"),
-            GrooveBank::empty(),
-            near,
-            Box::new(Nowhere),
-        )
-    }
-
-    #[test]
-    fn resizing_taller_rebuilds_newly_exposed_lanes_in_the_same_scene() {
-        let compact = Viewport {
-            width: 1000.0,
-            height: 360.0,
-        };
-        let tall = Viewport {
-            width: 1000.0,
-            height: 900.0,
-        };
-        let mut editor = Editor::new(twenty_lanes(), compact);
-        editor.workspace.lay_out(&[LensKind::Score]);
-
-        let initial_lanes = editor
-            .scene()
-            .hits
-            .entries()
-            .iter()
-            .filter(|entry| matches!(entry.target, Target::Score(_, ScoreHit::Lane { .. })))
-            .count();
-        assert!(initial_lanes < 20);
-
-        editor.resize(tall);
-        let after_grow = editor
-            .scene()
-            .hits
-            .entries()
-            .iter()
-            .filter(|entry| matches!(entry.target, Target::Score(_, ScoreHit::Lane { .. })))
-            .count();
-        assert_eq!(after_grow, 20);
-    }
-}
+pub(crate) const FRAME: Duration = Duration::from_nanos(16_666_667);

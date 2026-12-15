@@ -6,7 +6,13 @@ use cadence_gpu::{Fault, Renderer};
 use cadence_scene::{DisplayList, Image};
 use cadence_workspace::status::Unpainted;
 
+/// A renderer outside a window draws only into images when asked; a window's renderer
+/// draws through its own screen, which knows when the window can be seen.
 impl Draw for Renderer {
+    fn showing(&self) -> bool {
+        false
+    }
+
     fn present(&mut self, display: &DisplayList) -> Result<(), Unpainted> {
         Renderer::present(self, display).map_err(unpainted)
     }
