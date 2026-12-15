@@ -2,8 +2,9 @@
 //! specification keeps it in.
 
 use crate::place::{At, Placed};
-use cadence_model::store::Fault;
-use cadence_notation::spec::{Param, Refusal, Spec};
+use crate::shape;
+use cadence_model::store::{Fault, Kind};
+use cadence_notation::spec::{Param, Spec};
 use cadence_notation::unit::Kept;
 use cadence_sound::param::ParamError;
 use serde::de::{Deserialize, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -16,7 +17,8 @@ pub(crate) enum Value {
     Switch(bool),
     Number(f32),
     Name(String),
-    /// Something that is none of the three, which no parameter is kept as.
+    /// Something no parameter is kept as: nothing, a list, a structure, or a number
+    /// past the range of an `f32`.
     Other,
 }
 
@@ -30,15 +32,25 @@ impl Value {
         }
     }
 
-    /// The value this stands for under `spec`.
+    /// The value this stands for under `spec`. A value in another form than `spec`
+    /// keeps is not of the kind its place holds.
     pub(crate) fn read(&self, spec: &Spec<'_>, at: &At<'_>) -> Result<f32, Fault> {
-        let kept = match self {
-            Self::Number(number) => Kept::Number(*number),
-            Self::Name(name) => Kept::Name(name),
-            Self::Switch(on) => Kept::Switch(*on),
-            Self::Other => return Err(at.fault(ParamError::Refused(Refusal::Unreadable))),
+        let kept = match (self, spec.keep(spec.default())) {
+            (Self::Number(number), Kept::Number(_)) => Kept::Number(*number),
+            (Self::Name(name), Kept::Name(_)) => Kept::Name(name),
+            (Self::Switch(on), Kept::Switch(_)) => Kept::Switch(*on),
+            (_, form) => return Err(at.fault(written_as(form))),
         };
         spec.kept(kept).at(at)
+    }
+}
+
+/// The kind of value a parameter kept in `form` is written as.
+fn written_as(form: Kept<'_>) -> Kind {
+    match form {
+        Kept::Number(_) => Kind::Number,
+        Kept::Name(_) => Kind::Choice,
+        Kept::Switch(_) => Kind::Switch,
     }
 }
 
@@ -78,7 +90,7 @@ impl<'de> Deserialize<'de> for Value {
             }
 
             fn visit_f64<E: Error>(self, number: f64) -> Result<Value, E> {
-                Ok(Value::Number(number as f32))
+                Ok(shape::single(number).map_or(Value::Other, Value::Number))
             }
 
             fn visit_str<E: Error>(self, name: &str) -> Result<Value, E> {
@@ -250,13 +262,18 @@ mod tests {
             Why::Param(ParamError::Refused(_))
         ));
         let a_place_in_a_list = read("{\"filter_mode\": 2}");
-        assert_eq!(dotted(&a_place_in_a_list.at), "filter_mode");
-        let unreadable = Why::Param(ParamError::Refused(Refusal::Unreadable));
-        for other in ["null", "[1]", "{\"hz\": 440}"] {
+        assert_eq!(
+            (
+                dotted(&a_place_in_a_list.at).as_str(),
+                a_place_in_a_list.why
+            ),
+            ("filter_mode", Why::Not(Kind::Choice))
+        );
+        for other in ["null", "[1]", "{\"hz\": 440}", "true", "\"440 Hz\"", "1e39"] {
             let listed = read(&format!("{{\"cutoff\": {other}}}"));
             assert_eq!(
                 (dotted(&listed.at).as_str(), listed.why),
-                ("cutoff", unreadable.clone())
+                ("cutoff", Why::Not(Kind::Number))
             );
         }
         let twice = shape::read::<Params>(b"{\"cutoff\": 1, \"cutoff\": 2}").unwrap_err();
@@ -273,5 +290,9 @@ mod tests {
         assert_eq!(value(ZoneParam::Gain), -6.0);
         assert_eq!(value(ZoneParam::Legato), 1.0);
         assert_eq!(value(ZoneParam::PhaseReset), 1.0);
+
+        let numbered = written("{\"legato\": 1}").all::<ZoneParam>(&At::ROOT);
+        let numbered = numbered.err().map(|fault| (dotted(&fault.at), fault.why));
+        assert_eq!(numbered, Some(("legato".into(), Why::Not(Kind::Switch))));
     }
 }

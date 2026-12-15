@@ -674,10 +674,11 @@ fn a_parameter_at_fault_is_found_by_its_name() {
         file["mixer"]["racks"][0]["instrument"]["zones"][0]["modules"][0]["params"]["waveform"] =
             json!(2.0);
     });
-    let unreadable = Why::Param(ParamError::Refused(Refusal::Unreadable));
-    assert_eq!(numbered, (waveform.into(), unreadable.clone()));
+    assert_eq!(numbered, (waveform.into(), Why::Not(Kind::Choice)));
     let named = fault(|file| file["mixer"]["racks"][0]["strip"]["params"]["gain"] = json!("loud"));
-    assert_eq!(named, (at("gain"), unreadable));
+    assert_eq!(named, (at("gain"), Why::Not(Kind::Number)));
+    let nothing = fault(|file| file["mixer"]["racks"][0]["strip"]["params"]["gain"] = json!(null));
+    assert_eq!(nothing, (at("gain"), Why::Not(Kind::Number)));
 
     // A parameter left out rests where a new strip has it.
     let bytes = sketch_with(|file| {
@@ -757,8 +758,7 @@ fn a_held_parameter_is_read_against_the_project_it_is_in() {
         )
     );
     let named = pinned(json!([{"address": tempo, "value": "fast"}]));
-    let unreadable = Why::Param(ParamError::Refused(Refusal::Unreadable));
-    assert_eq!(named, (format!("{pins}[0].value"), unreadable));
+    assert_eq!(named, (format!("{pins}[0].value"), Why::Not(Kind::Number)));
     let twice = pinned(json!([
         {"address": tempo, "value": 100.0},
         {"address": tempo, "value": 120.0}
