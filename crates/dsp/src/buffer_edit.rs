@@ -1,66 +1,86 @@
 //! Offline edits of a sample's buffers: trimming, normalising, reversing and fading
-//! them, and taking a voice rendered offline as a sample.
+//! them, and taking a voice rendered offline as a sample. Each makes new buffers, or
+//! says which edit made none and what was wrong.
 
 use crate::fade::{hann_fade_in, hann_fade_out};
 use crate::finite::sanitize_sample;
 use crate::level::{db_to_lin, lin_to_db};
-use std::fmt;
 
 /// The offline edit a buffer was asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BufferEdit {
+    /// Keeping a range of its frames.
     Trim,
+    /// Bringing its peak to a level.
     Normalize,
+    /// Turning it back to front.
     Reverse,
+    /// Fading a range of it in or out.
     Fade,
+    /// Taking a voice rendered offline as a sample.
+    Render,
 }
 
-/// Why an offline buffer operation produced nothing.
+/// What was wrong with what an edit was handed.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum BufferError {
-    Empty(BufferEdit),
-    ChannelLengthMismatch,
-    NonFiniteTarget,
+pub enum BufferFault {
+    /// It holds no frames.
+    Empty,
+    /// Its two channels hold different numbers of frames.
+    ChannelLengths { left: usize, right: usize },
+    /// The level its peak was to be brought to is not a number.
+    TargetNotFinite,
+    /// Nothing in it is louder than silence.
     Silent,
-    VoiceSilent,
-    VoiceTrimmedToNothing,
-    VoiceNotFinite,
-    VoiceOverFullScale { peak: f32 },
+    /// A sample in it is not a number.
+    NotFinite,
+    /// Its peak is over full scale.
+    OverFullScale { peak: f32 },
 }
 
-impl fmt::Display for BufferError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Empty(edit) => {
-                let verb = match edit {
-                    BufferEdit::Trim => "trim",
-                    BufferEdit::Normalize => "normalize",
-                    BufferEdit::Reverse => "reverse",
-                    BufferEdit::Fade => "fade",
-                };
-                write!(f, "Cannot {verb} an empty sample")
-            }
-            Self::ChannelLengthMismatch => f.write_str("Stereo channel length mismatch"),
-            Self::NonFiniteTarget => f.write_str("Normalize target must be finite"),
-            Self::Silent => f.write_str("Sample is silent — cannot normalize"),
-            Self::VoiceSilent => f.write_str("Rendered voice produced silence"),
-            Self::VoiceTrimmedToNothing => {
-                f.write_str("Rendered voice produced an empty trimmed slice")
-            }
-            Self::VoiceNotFinite => f.write_str("Rendered voice produced non-finite samples"),
-            Self::VoiceOverFullScale { peak } => {
-                write!(f, "Rendered voice peak {peak:.4} exceeds 0 dBFS")
-            }
-        }
-    }
+/// Why an offline edit made nothing: which edit, and what was wrong. It carries the
+/// facts only; whatever shows it to a musician words it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BufferError {
+    pub edit: BufferEdit,
+    pub fault: BufferFault,
 }
-
-impl std::error::Error for BufferError {}
 
 /// Default peak normalization target (`-0.5 dBFS`, preserving inter-sample headroom).
 pub const DEFAULT_NORMALIZE_TARGET_DBFS: f32 = -0.5;
 pub const MIN_NORMALIZE_TARGET_DBFS: f32 = -24.0;
 pub const MAX_NORMALIZE_TARGET_DBFS: f32 = 0.0;
+
+/// How many frames a buffer `edit` is asked of holds: some, in channels of one length.
+fn frames_of(edit: BufferEdit, left: &[f32], right: Option<&[f32]>) -> Result<usize, BufferError> {
+    let total = left.len();
+    let fault = match right {
+        _ if total == 0 => BufferFault::Empty,
+        Some(r) if r.len() != total => BufferFault::ChannelLengths {
+            left: total,
+            right: r.len(),
+        },
+        _ => return Ok(total),
+    };
+    Err(BufferError { edit, fault })
+}
+
+/// Fades `samples` along a raised cosine over their whole length: in, from silence at
+/// the first up to where they are at the last, or out, from where they are at the first
+/// down to silence at the last. A fade one frame long is that frame silenced.
+fn fade_in_place(samples: &mut [f32], fade_in: bool) {
+    let frames = samples.len();
+    let last = frames.saturating_sub(1).max(1) as f32;
+    for (i, sample) in samples.iter_mut().enumerate() {
+        let gain = match (frames, fade_in) {
+            (1, _) => 0.0,
+            (_, true) => hann_fade_in(i as f32 / last),
+            (_, false) => hann_fade_out(i as f32 / last),
+        };
+        *sample = sanitize_sample(*sample) * gain;
+    }
+}
+
 /// Extract the cropped frame range `[start_frame, end_frame)` into new mono/stereo buffers.
 pub fn trim_sample_buffers(
     left: &[f32],
@@ -68,15 +88,7 @@ pub fn trim_sample_buffers(
     start_frame: usize,
     end_frame: usize,
 ) -> Result<(Vec<f32>, Option<Vec<f32>>), BufferError> {
-    let total = left.len();
-    if total == 0 {
-        return Err(BufferError::Empty(BufferEdit::Trim));
-    }
-    if let Some(r) = right {
-        if r.len() != total {
-            return Err(BufferError::ChannelLengthMismatch);
-        }
-    }
+    let total = frames_of(BufferEdit::Trim, left, right)?;
     let start = start_frame.min(total.saturating_sub(1));
     let end = end_frame.clamp(start + 1, total);
     let new_left = left[start..end].to_vec();
@@ -95,9 +107,10 @@ pub struct TrimmedVoiceBuffers {
 }
 
 /// Trim leading silence (`onset_threshold`), trailing silence (`tail_threshold_db`),
-/// verify sample finiteness and `<= 0 dBFS` peak ceiling, apply a smooth `tail_fade_ms`
-/// half-cosine (Hann) tail fade-out, and collapse near-identical stereo channels (`< mono_epsilon`)
-/// into mono.
+/// verify sample finiteness and `<= 0 dBFS` peak ceiling, fade the tail out along a
+/// raised cosine over `tail_fade_ms` (at least 16 frames) past the last frame above the
+/// tail threshold, and
+/// collapse near-identical stereo channels (`< mono_epsilon`) into mono.
 pub fn extract_trimmed_voice_buffers(
     frames: &[[f32; 2]],
     sample_rate: u32,
@@ -106,6 +119,10 @@ pub fn extract_trimmed_voice_buffers(
     tail_fade_ms: f64,
     mono_epsilon: f32,
 ) -> Result<TrimmedVoiceBuffers, BufferError> {
+    let fault = |fault| BufferError {
+        edit: BufferEdit::Render,
+        fault,
+    };
     let fade_frames =
         ((sample_rate.max(1) as f64 * tail_fade_ms / 1000.0).round() as usize).max(16);
     let tail_threshold = db_to_lin(tail_threshold_db);
@@ -113,16 +130,15 @@ pub fn extract_trimmed_voice_buffers(
         .iter()
         .position(|f| f[0].abs().max(f[1].abs()) > onset_threshold)
     else {
-        return Err(BufferError::VoiceSilent);
+        return Err(fault(BufferFault::Silent));
     };
+    // At or after the onset, so the voice is never empty: the onset is above a lower
+    // tail threshold, and a frame above a higher one is above the onset threshold.
     let last_audible = frames
         .iter()
         .rposition(|f| f[0].abs().max(f[1].abs()) > tail_threshold)
         .unwrap_or(onset);
     let end = (last_audible + 1 + fade_frames).min(frames.len());
-    if end <= onset {
-        return Err(BufferError::VoiceTrimmedToNothing);
-    }
 
     let slice = &frames[onset..end];
     let mut left: Vec<f32> = Vec::with_capacity(slice.len());
@@ -133,7 +149,7 @@ pub fn extract_trimmed_voice_buffers(
     let mut sum_r = 0.0_f64;
     for &frame in slice {
         if !(frame[0].is_finite() && frame[1].is_finite()) {
-            return Err(BufferError::VoiceNotFinite);
+            return Err(fault(BufferFault::NotFinite));
         }
         left.push(frame[0]);
         right.push(frame[1]);
@@ -143,21 +159,12 @@ pub fn extract_trimmed_voice_buffers(
         sum_r += f64::from(frame[1]);
     }
     if peak > 1.0 {
-        return Err(BufferError::VoiceOverFullScale { peak });
+        return Err(fault(BufferFault::OverFullScale { peak }));
     }
 
-    let actual_fade = fade_frames.min(left.len());
-    let fade_start = left.len() - actual_fade;
-    for i in 0..actual_fade {
-        let t = if actual_fade <= 1 {
-            1.0_f32
-        } else {
-            i as f32 / (actual_fade - 1) as f32
-        };
-        let gain = hann_fade_out(t);
-        left[fade_start + i] *= gain;
-        right[fade_start + i] *= gain;
-    }
+    let fade_start = left.len() - fade_frames.min(left.len());
+    fade_in_place(&mut left[fade_start..], false);
+    fade_in_place(&mut right[fade_start..], false);
 
     let dc_abs = (sum_l.abs().max(sum_r.abs()) / left.len().max(1) as f64) as f32;
     let is_mono = max_lr_diff < mono_epsilon;
@@ -184,47 +191,33 @@ pub fn normalize_sample_buffers(
     right: Option<&[f32]>,
     target_dbfs: f32,
 ) -> Result<Normalized, BufferError> {
-    let total = left.len();
-    if total == 0 {
-        return Err(BufferError::Empty(BufferEdit::Normalize));
-    }
-    if let Some(r) = right {
-        if r.len() != total {
-            return Err(BufferError::ChannelLengthMismatch);
-        }
-    }
+    frames_of(BufferEdit::Normalize, left, right)?;
+    let fault = |fault| BufferError {
+        edit: BufferEdit::Normalize,
+        fault,
+    };
     if !target_dbfs.is_finite() {
-        return Err(BufferError::NonFiniteTarget);
+        return Err(fault(BufferFault::TargetNotFinite));
     }
     let target_db = target_dbfs.clamp(MIN_NORMALIZE_TARGET_DBFS, MAX_NORMALIZE_TARGET_DBFS);
-    let mut peak = 0.0_f32;
-    for &s in left {
-        peak = peak.max(sanitize_sample(s).abs());
-    }
-    if let Some(r) = right {
-        for &s in r {
-            peak = peak.max(sanitize_sample(s).abs());
-        }
-    }
-    if peak < 1e-6 {
-        return Err(BufferError::Silent);
-    }
-    let target_lin = db_to_lin(target_db);
-    let gain = target_lin / peak;
-    let gain_db = lin_to_db(gain);
-    let new_left = left
+    let peak = left
         .iter()
-        .map(|&s| (sanitize_sample(s) * gain).clamp(-1.0, 1.0))
-        .collect();
-    let new_right = right.map(|r| {
-        r.iter()
+        .chain(right.unwrap_or_default())
+        .fold(0.0_f32, |peak, &s| peak.max(sanitize_sample(s).abs()));
+    if peak < 1e-6 {
+        return Err(fault(BufferFault::Silent));
+    }
+    let gain = db_to_lin(target_db) / peak;
+    let scaled = |samples: &[f32]| {
+        samples
+            .iter()
             .map(|&s| (sanitize_sample(s) * gain).clamp(-1.0, 1.0))
             .collect()
-    });
+    };
     Ok(Normalized {
-        left: new_left,
-        right: new_right,
-        gain_db,
+        left: scaled(left),
+        right: right.map(scaled),
+        gain_db: lin_to_db(gain),
     })
 }
 
@@ -233,23 +226,9 @@ pub fn reverse_sample_buffers(
     left: &[f32],
     right: Option<&[f32]>,
 ) -> Result<(Vec<f32>, Option<Vec<f32>>), BufferError> {
-    let total = left.len();
-    if total == 0 {
-        return Err(BufferError::Empty(BufferEdit::Reverse));
-    }
-    if let Some(r) = right {
-        if r.len() != total {
-            return Err(BufferError::ChannelLengthMismatch);
-        }
-    }
-    let mut new_left = left.to_vec();
-    new_left.reverse();
-    let new_right = right.map(|r| {
-        let mut nr = r.to_vec();
-        nr.reverse();
-        nr
-    });
-    Ok((new_left, new_right))
+    frames_of(BufferEdit::Reverse, left, right)?;
+    let reversed = |samples: &[f32]| samples.iter().rev().copied().collect();
+    Ok((reversed(left), right.map(reversed)))
 }
 
 /// Apply a smooth half-cosine (Hann) fade-in or fade-out inside `[start_frame, end_frame)`
@@ -262,50 +241,20 @@ pub fn fade_sample_buffers(
     fade_frames: usize,
     fade_in: bool,
 ) -> Result<(Vec<f32>, Option<Vec<f32>>), BufferError> {
-    let total = left.len();
-    if total == 0 {
-        return Err(BufferError::Empty(BufferEdit::Fade));
-    }
-    if let Some(r) = right {
-        if r.len() != total {
-            return Err(BufferError::ChannelLengthMismatch);
-        }
-    }
+    let total = frames_of(BufferEdit::Fade, left, right)?;
     let start = start_frame.min(total.saturating_sub(1));
     let end = end_frame.clamp(start + 1, total);
-    let span = end - start;
-    let fade = fade_frames.clamp(1, span);
+    let fade = fade_frames.clamp(1, end - start);
+    let faded = if fade_in {
+        start..start + fade
+    } else {
+        end - fade..end
+    };
     let mut new_left = left.to_vec();
     let mut new_right = right.map(<[f32]>::to_vec);
-    let denom = (fade.saturating_sub(1)).max(1) as f32;
-
-    if fade_in {
-        for i in 0..fade {
-            let g = if fade == 1 {
-                0.0
-            } else {
-                hann_fade_in(i as f32 / denom)
-            };
-            let idx = start + i;
-            new_left[idx] = sanitize_sample(new_left[idx]) * g;
-            if let Some(r) = new_right.as_mut() {
-                r[idx] = sanitize_sample(r[idx]) * g;
-            }
-        }
-    } else {
-        let fade_start = end - fade;
-        for i in 0..fade {
-            let g = if fade == 1 {
-                0.0
-            } else {
-                hann_fade_out(i as f32 / denom)
-            };
-            let idx = fade_start + i;
-            new_left[idx] = sanitize_sample(new_left[idx]) * g;
-            if let Some(r) = new_right.as_mut() {
-                r[idx] = sanitize_sample(r[idx]) * g;
-            }
-        }
+    fade_in_place(&mut new_left[faded.clone()], fade_in);
+    if let Some(r) = new_right.as_mut() {
+        fade_in_place(&mut r[faded], fade_in);
     }
     Ok((new_left, new_right))
 }
@@ -361,5 +310,51 @@ mod tests {
         assert!((fo[6] - 1.0).abs() < 1e-6);
         assert!(fo[9].abs() < 1e-6);
         assert_eq!(fo[10], 1.0);
+    }
+
+    #[test]
+    fn an_edit_that_makes_nothing_says_which_edit_and_what_was_wrong() {
+        use BufferEdit::*;
+        use BufferFault::*;
+        let error = |edit, fault| Some(BufferError { edit, fault });
+        let (three, two) = ([0.5_f32; 3], [0.5_f32; 2]);
+        let render = |frames: &[[f32; 2]]| {
+            extract_trimmed_voice_buffers(frames, 48_000, 1e-4, -90.0, 2.0, 1e-6).err()
+        };
+
+        let cases = [
+            (
+                trim_sample_buffers(&[], None, 0, 1).err(),
+                error(Trim, Empty),
+            ),
+            (
+                reverse_sample_buffers(&three, Some(&two)).err(),
+                error(Reverse, ChannelLengths { left: 3, right: 2 }),
+            ),
+            (
+                fade_sample_buffers(&two, Some(&three), 0, 2, 2, true).err(),
+                error(Fade, ChannelLengths { left: 2, right: 3 }),
+            ),
+            (
+                normalize_sample_buffers(&three, None, f32::NAN).err(),
+                error(Normalize, TargetNotFinite),
+            ),
+            (
+                normalize_sample_buffers(&[0.0; 4], Some(&[f32::NAN; 4]), -0.5).err(),
+                error(Normalize, Silent),
+            ),
+            (render(&[[0.0; 2]; 8]), error(Render, Silent)),
+            (
+                render(&[[0.5, 0.5], [f32::NAN, 0.0]]),
+                error(Render, NotFinite),
+            ),
+            (
+                render(&[[0.5, -1.5], [0.25, 0.0]]),
+                error(Render, OverFullScale { peak: 1.5 }),
+            ),
+        ];
+        for (made, expected) in cases {
+            assert_eq!(made, expected);
+        }
     }
 }
