@@ -114,23 +114,28 @@ use Spelling::{Over, Same, Times};
 /// Below this every whole number is an `f32`, and above it every `f32` is whole.
 const EVERY_WHOLE: f32 = (1_u32 << f32::MANTISSA_DIGITS) as f32;
 
-/// A number to so many decimals, a half rounded away from zero as a nudge and a
-/// whole number round it, in the same arithmetic, so a value off a step's grid is
-/// written on the side the step takes it to. One that rounds to zero has no sign; any
-/// other has its minus sign, and its plus sign too when `signed`.
+/// The size of `value` to so many decimals. It is counted in cells of its last decimal
+/// in `f32`, and a half cell is rounded away from zero, as a step of a power of ten
+/// cells to one ([`Step::quanta`](crate::spec::Step::quanta)) counts and rounds it, so
+/// a value off such a step's grid is written on the side the step takes it to.
+fn rounded(value: f32, decimals: usize) -> f64 {
+    let shift = 10_f32.powi(decimals as i32);
+    let cells = value.abs() * shift;
+    // So many cells that none is a half is the number it is.
+    if cells < EVERY_WHOLE {
+        f64::from(cells.round()) / f64::from(shift)
+    } else {
+        f64::from(value.abs())
+    }
+}
+
+/// A number to so many decimals, of the size [`rounded`] gives. One that rounds to zero
+/// has no sign; any other has its minus sign, and its plus sign too when `signed`.
 fn number(value: f32, decimals: usize, signed: bool) -> String {
     if value.is_nan() {
         return format!("{value}");
     }
-    let shift = 10_f32.powi(decimals as i32);
-    let cells = value.abs() * shift;
-    // So many cells that none is a half is written as the number it is.
-    let rounded = if cells < EVERY_WHOLE {
-        f64::from(cells.round()) / f64::from(shift)
-    } else {
-        f64::from(value.abs())
-    };
-    let size = format!("{rounded:.decimals$}");
+    let size = format!("{:.decimals$}", rounded(value, decimals));
     if size.bytes().all(|byte| matches!(byte, b'0' | b'.')) {
         size
     } else if value < 0.0 {
@@ -284,24 +289,28 @@ impl Unit for Gain {
     }
 }
 
-/// Hertz to three figures, rolling over to kilohertz: `0.0125 Hz`, `0.350 Hz`,
-/// `2.67 Hz`, `12.5 Hz`, `20 Hz`, `440 Hz`, `1.43 kHz`. Inside a dial, two figures:
-/// `0.013`, `0.35`, `2.7`, `440`, `1.4k`, `12k`.
+/// Hertz: kilohertz to the hundredth from a thousand (`1.43 kHz`, `12.50 kHz`), whole
+/// hertz from a hundred (`440 Hz`), a tenth from ten, bare when it is nought (`12.5 Hz`,
+/// `20 Hz`), a hundredth from one (`2.67 Hz`), a thousandth from a tenth (`0.350 Hz`)
+/// and a ten-thousandth below that (`0.0125 Hz`, `0.0050 Hz`). Inside a dial, whole
+/// from ten (`440`), a tenth from one (`2.7`), a hundredth from a tenth (`0.35`) and a
+/// thousandth below that (`0.013`), and kilohertz alike from a thousand (`1.4k`, `12k`).
+/// A value is written in the band its figure falls in once it is rounded, so what is
+/// written reads back as a value written the same way.
 #[derive(Debug)]
 pub struct Hertz;
 
 impl Unit for Hertz {
     fn write(&self, value: f32, _: Span) -> String {
-        let size = value.abs();
-        if size >= 999.5 {
+        if rounded(value, 0) >= 1_000.0 {
             format!("{} kHz", number(value / 1_000.0, 2, false))
-        } else if size >= 99.95 {
+        } else if rounded(value, 1) >= 100.0 {
             format!("{} Hz", number(value, 0, false))
-        } else if size >= 9.995 {
+        } else if rounded(value, 2) >= 10.0 {
             format!("{} Hz", tenths(value, false))
-        } else if size >= 0.9995 {
+        } else if rounded(value, 3) >= 1.0 {
             format!("{} Hz", number(value, 2, false))
-        } else if size >= 0.099_95 {
+        } else if rounded(value, 4) >= 0.1 {
             format!("{} Hz", number(value, 3, false))
         } else {
             format!("{} Hz", number(value, 4, false))
@@ -309,19 +318,18 @@ impl Unit for Hertz {
     }
 
     fn write_short(&self, value: f32, _: Span) -> String {
-        let size = value.abs();
-        let text = if size >= 999.5 {
+        let text = if rounded(value, 0) >= 1_000.0 {
             let kilohertz = value / 1_000.0;
-            if kilohertz.abs() >= 9.95 {
+            if rounded(kilohertz, 1) >= 10.0 {
                 format!("{}k", number(kilohertz, 0, false))
             } else {
                 format!("{}k", number(kilohertz, 1, false))
             }
-        } else if size >= 9.95 {
+        } else if rounded(value, 1) >= 10.0 {
             number(value, 0, false)
-        } else if size >= 0.995 {
+        } else if rounded(value, 2) >= 1.0 {
             number(value, 1, false)
-        } else if size >= 0.0995 {
+        } else if rounded(value, 3) >= 0.1 {
             number(value, 2, false)
         } else {
             number(value, 3, false)
@@ -352,9 +360,9 @@ impl Unit for Hertz {
 
 /// Seconds as they fit inside a dial, to three figures: `2.50s`, `12.5s`, `120s`.
 fn short_seconds(value: f32) -> String {
-    if value >= 99.95 {
+    if rounded(value, 1) >= 100.0 {
         format!("{}s", number(value, 0, false))
-    } else if value >= 9.995 {
+    } else if rounded(value, 2) >= 10.0 {
         format!("{}s", number(value, 1, false))
     } else {
         format!("{}s", number(value, 2, false))
@@ -364,17 +372,19 @@ fn short_seconds(value: f32) -> String {
 /// Milliseconds, to a hundredth below one and a tenth up to a second, rolling over to
 /// seconds to the millisecond and from ten seconds to the hundredth: `0.12 ms`,
 /// `25.0 ms`, `1.995 s`, `12.50 s`. Inside a dial: `0.12ms`, `2.5ms`, `25ms`,
-/// `1.95s`.
+/// `1.95s`. A value is written in the band its figure falls in once it is rounded, so
+/// what is written reads back as a value written the same way.
 #[derive(Debug)]
 pub struct Milliseconds;
 
 impl Unit for Milliseconds {
     fn write(&self, value: f32, _: Span) -> String {
-        if value >= 9_999.5 {
-            format!("{} s", number(value / 1_000.0, 2, false))
-        } else if value >= 999.95 {
-            format!("{} s", number(value / 1_000.0, 3, false))
-        } else if value >= 0.995 {
+        let seconds = value / 1_000.0;
+        if rounded(seconds, 3) >= 10.0 {
+            format!("{} s", number(seconds, 2, false))
+        } else if rounded(value, 1) >= 1_000.0 {
+            format!("{} s", number(seconds, 3, false))
+        } else if rounded(value, 2) >= 1.0 {
             format!("{} ms", number(value, 1, false))
         } else {
             format!("{} ms", number(value, 2, false))
@@ -382,11 +392,11 @@ impl Unit for Milliseconds {
     }
 
     fn write_short(&self, value: f32, _: Span) -> String {
-        if value >= 999.5 {
+        if rounded(value, 0) >= 1_000.0 {
             short_seconds(value / 1_000.0)
-        } else if value >= 9.95 {
+        } else if rounded(value, 1) >= 10.0 {
             format!("{}ms", number(value, 0, false))
-        } else if value >= 0.995 {
+        } else if rounded(value, 2) >= 1.0 {
             format!("{}ms", number(value, 1, false))
         } else {
             format!("{}ms", number(value, 2, false))
@@ -622,7 +632,10 @@ impl Unit for Angle {
     }
 }
 
-/// Octaves: `+2.00 oct`.
+/// Octaves: `+2.00 oct`, and inside a dial `+2.0`. One that is off at zero is written
+/// `Off` where it is written as nought, `0.00`, and read from `off` or `none`. Inside a
+/// dial it says `Off` only then: an amount nought to a tenth that is not off is shown to
+/// the hundredth, `+0.04`.
 #[derive(Debug)]
 pub struct Octaves {
     /// Whether zero is written `Off` and read from `off`.
@@ -649,9 +662,12 @@ impl Unit for Octaves {
     }
 
     fn write_short(&self, value: f32, _: Span) -> String {
+        if self.is_off(value) {
+            return "Off".into();
+        }
         let text = number(value, 1, true);
-        if self.is_off(value) || (self.off_at_zero && text == "0.0") {
-            "Off".into()
+        if self.off_at_zero && text == "0.0" {
+            number(value, 2, true)
         } else {
             text
         }
@@ -722,9 +738,9 @@ pub struct Steps;
 
 impl Unit for Steps {
     fn write(&self, value: f32, _: Span) -> String {
-        if value >= 9.995 {
+        if rounded(value, 2) >= 10.0 {
             format!("{} steps", number(value, 1, false))
-        } else if value >= 0.0995 {
+        } else if rounded(value, 3) >= 0.1 {
             format!("{} steps", number(value, 2, false))
         } else {
             format!("{} steps", number(value, 3, false))
@@ -732,9 +748,9 @@ impl Unit for Steps {
     }
 
     fn write_short(&self, value: f32, _: Span) -> String {
-        if value.abs() >= 9.95 {
+        if rounded(value, 1) >= 10.0 {
             tenths(value, false)
-        } else if value.abs() >= 0.995 {
+        } else if rounded(value, 2) >= 1.0 {
             number(value, 1, false)
         } else {
             number(value, 2, false)
@@ -1636,6 +1652,52 @@ mod tests {
         }
         assert_eq!(Seconds.write_short(11.5, UNIT), "11.5s");
         assert_eq!(Seconds.write_short(2.5, UNIT), "2.50s");
+        assert_eq!(Seconds.write(2.25, UNIT), "2.25 s");
+        assert_eq!(Seconds.write(0.05, UNIT), "0.05 s");
+        // A tenth of a millisecond short of a second, written as a second.
+        assert_eq!(Milliseconds.write(999.9, UNIT), "999.9 ms");
+        assert_eq!(Milliseconds.write(999.949_95, UNIT), "1.000 s");
+    }
+
+    #[test]
+    fn a_value_is_written_in_the_band_its_rounded_figure_falls_in() {
+        type Form = fn(&dyn Unit, f32, Span) -> String;
+        const FULL: Form = |unit, value, span| unit.write(value, span);
+        const SHORT: Form = |unit, value, span| unit.write_short(value, span);
+        // Each unit with bands, and the values its bands part at in full and inside a
+        // dial.
+        let bands: [(&dyn Unit, &[f32], &[f32]); 4] = [
+            (
+                &Hertz,
+                &[999.5, 99.95, 9.995, 0.9995, 0.099_95],
+                &[9_950.0, 999.5, 9.95, 0.995, 0.0995],
+            ),
+            (
+                &Milliseconds,
+                &[9_999.5, 999.95, 0.995],
+                &[99_950.0, 9_995.0, 999.5, 9.95, 0.995],
+            ),
+            (&Seconds, &[], &[99.95, 9.995]),
+            (&Steps, &[9.995, 0.0995], &[9.95, 0.995]),
+        ];
+        let span = Span::new(0.0, 100_000.0);
+        for (unit, full, short) in bands {
+            for (form, edges) in [(FULL, full), (SHORT, short)] {
+                for &edge in edges {
+                    let mut value = edge;
+                    for _ in 0..64 {
+                        value = value.next_down();
+                    }
+                    for _ in 0..128 {
+                        let text = form(unit, value, span);
+                        let read = unit.read(&text, span);
+                        let again = read.map(|read| form(unit, read, span));
+                        assert_eq!(again, Ok(text.clone()), "{unit:?} {value} {text}");
+                        value = value.next_up();
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1651,11 +1713,33 @@ mod tests {
             signed: false,
         };
         assert_eq!(wide.write(480_001.5, Span::new(0.0, 1e6)), "480001.50");
+        // A half is rounded away from zero however many cells there are below that.
+        let tenth = Plain {
+            decimals: 1,
+            signed: true,
+        };
+        assert_eq!(tenth.write(100.25, Span::new(-1e6, 1e6)), "+100.3");
+        assert_eq!(tenth.write(-100.25, Span::new(-1e6, 1e6)), "-100.3");
         // Whether a number is whole is read from the tenth it is written to.
         let trim = Spec::linear(-24.0, 12.0, &Decibels, Step::quanta(2.0, 1.0, 4.0));
         assert_eq!(trim.write_short(-10.95), "-11");
         assert_eq!(trim.write_short(-10.94), "-10.9");
         assert_eq!(trim.read(&trim.write_short(-10.95)), Ok(-11.0));
+        let span = Span::new(0.0, 300.0);
+        for (unit, value, whole, tenth) in [
+            (&Bits as &dyn Unit, 7.96, "8b", "7.9b"),
+            (&Tempo, 127.96, "128", "127.9"),
+            (&Ratio, 3.96, "4:1", "3.9:1"),
+        ] {
+            assert_eq!(unit.write_short(value, span), whole, "{unit:?}");
+            assert_eq!(unit.write_short(value - 0.02, span), tenth, "{unit:?}");
+            let read = unit.read(whole, span);
+            assert_eq!(
+                read.map(|read| unit.write_short(read, span)),
+                Ok(whole.into())
+            );
+        }
+        assert_eq!(Tempo.write(127.96, span), "128 BPM");
     }
 
     #[test]
@@ -1716,6 +1800,22 @@ mod tests {
         assert_eq!(Octaves::OR_OFF.write(0.004, span), "Off");
         assert_eq!(Octaves::OR_OFF.write(-0.006, span), "-0.01 oct");
         assert_eq!(Octaves::PLAIN.write(0.004, span), "0.00 oct");
+        // A dial says Off only for an amount that is off, and shows any other amount
+        // finely enough not to read as nought.
+        for (value, dial) in [
+            (0.004, "Off"),
+            (0.04, "+0.04"),
+            (-0.04, "-0.04"),
+            (0.006, "+0.01"),
+            (0.05, "+0.1"),
+            (-0.1, "-0.1"),
+        ] {
+            assert_eq!(Octaves::OR_OFF.write_short(value, span), dial, "{value}");
+            let read = Octaves::OR_OFF.read(dial, span);
+            let again = read.map(|read| Octaves::OR_OFF.write_short(read, span));
+            assert_eq!(again, Ok(dial.to_owned()), "{value}");
+        }
+        assert_eq!(Octaves::PLAIN.write_short(0.04, span), "0.0");
     }
 
     #[test]
