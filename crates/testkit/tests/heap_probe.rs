@@ -108,3 +108,16 @@ fn nested_probes_preserve_outer_counting() {
         drop(leaked_into_outer);
     });
 }
+
+#[test]
+#[should_panic(expected = "the heap was asked for")]
+fn nested_zero_heap_probe_preserves_prior_outer_operations() {
+    let allocated = assert_no_heap_operations(|| {
+        let allocated = black_box(Box::new(1_u32));
+        assert_no_heap_operations(|| {
+            let _ = black_box(2_u32 + 3);
+        });
+        allocated
+    });
+    drop(black_box(allocated));
+}

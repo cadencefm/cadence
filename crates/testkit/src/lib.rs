@@ -16,8 +16,10 @@ pub mod heap_probe;
 #[macro_export]
 macro_rules! install_heap_probe {
     () => {
-        #[global_allocator]
-        static ALLOCATOR: $crate::heap_probe::HeapProbe = $crate::heap_probe::HeapProbe;
+        const _: () = {
+            #[global_allocator]
+            static ALLOCATOR: $crate::heap_probe::HeapProbe = $crate::heap_probe::HeapProbe;
+        };
     };
 }
 

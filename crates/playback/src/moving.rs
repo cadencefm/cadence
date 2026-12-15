@@ -6,7 +6,7 @@ use cadence_sound::control::ramp_normalized;
 use cadence_sound::instrument::FrameValue;
 
 /// A kind of value a parameter takes while a score plays.
-pub trait Ramp: Copy + Default {
+pub trait Ramp: Copy {
     /// The value as a score may hold it: one that is not a number reads as the least.
     fn kept(self) -> Self;
 
@@ -46,6 +46,7 @@ impl Ramp for FrameValue {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moving<T = f32> {
     mode: ValueMode,
+    first: T,
     /// One for each step, and at least one.
     values: Vec<T>,
 }
@@ -54,7 +55,12 @@ impl<T: Ramp> Moving<T> {
     /// These values, one a step. Nothing moves over no steps.
     pub fn new(mode: ValueMode, values: impl IntoIterator<Item = T>) -> Option<Self> {
         let values: Vec<T> = values.into_iter().map(Ramp::kept).collect();
-        (!values.is_empty()).then_some(Self { mode, values })
+        let &first = values.first()?;
+        Some(Self {
+            mode,
+            first,
+            values,
+        })
     }
 
     pub const fn mode(&self) -> ValueMode {
@@ -73,16 +79,13 @@ impl<T: Ramp> Moving<T> {
     /// The value at a position in steps from the first, which may fall within a step.
     /// A position that is not a number reads as the first step.
     pub fn at(&self, position: f64) -> T {
-        let Some(&first) = self.values.first() else {
-            return T::default();
-        };
         let steps = self.values.len();
-        if !position.is_finite() || steps == 1 {
-            return first;
+        if !position.is_finite() || steps <= 1 {
+            return self.first;
         }
         let within = position.rem_euclid(steps as f64);
         let step = (within.floor() as usize) % steps;
-        let held = self.values.get(step).copied().unwrap_or(first);
+        let held = self.values.get(step).copied().unwrap_or(self.first);
         if self.mode == ValueMode::Hold {
             return held;
         }
@@ -91,7 +94,7 @@ impl<T: Ramp> Moving<T> {
             .values
             .get((step + 1) % steps)
             .copied()
-            .unwrap_or(first);
+            .unwrap_or(self.first);
         held.ramp(next, frac)
     }
 }
