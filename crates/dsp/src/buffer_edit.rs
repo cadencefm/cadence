@@ -4,7 +4,7 @@
 
 use crate::fade::{hann_fade_in, hann_fade_out};
 use crate::finite::sanitize_sample;
-use crate::level::{db_to_lin, lin_to_db};
+use crate::level::{db_to_lin, lin_to_db, LIN_FLOOR};
 
 /// The offline edit a buffer was asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,9 +108,10 @@ pub struct TrimmedVoiceBuffers {
 
 /// Trim leading silence (`onset_threshold`), trailing silence (`tail_threshold_db`),
 /// verify sample finiteness and `<= 0 dBFS` peak ceiling, fade the tail out along a
-/// raised cosine over `tail_fade_ms` (at least 16 frames) past the last frame above the
-/// tail threshold, and
-/// collapse near-identical stereo channels (`< mono_epsilon`) into mono.
+/// raised cosine over `tail_fade_ms` past the last frame above the tail threshold, and
+/// collapse near-identical stereo channels (`< mono_epsilon`) into mono. Nothing else
+/// changes what was rendered: asked for no fade, the tail is cut at its last frame above
+/// the tail threshold.
 pub fn extract_trimmed_voice_buffers(
     frames: &[[f32; 2]],
     sample_rate: u32,
@@ -123,8 +124,7 @@ pub fn extract_trimmed_voice_buffers(
         edit: BufferEdit::Render,
         fault,
     };
-    let fade_frames =
-        ((sample_rate.max(1) as f64 * tail_fade_ms / 1000.0).round() as usize).max(16);
+    let fade_frames = (sample_rate.max(1) as f64 * tail_fade_ms / 1000.0).round() as usize;
     let tail_threshold = db_to_lin(tail_threshold_db);
     let Some(onset) = frames
         .iter()
@@ -185,7 +185,7 @@ pub struct Normalized {
 }
 
 /// Linked stereo/mono peak normalization to `target_dbfs` (`-24.0..=0.0 dBFS`).
-/// Digital silence is rejected.
+/// A buffer whose peak is silence, at or below [`LIN_FLOOR`], is refused.
 pub fn normalize_sample_buffers(
     left: &[f32],
     right: Option<&[f32]>,
@@ -204,16 +204,11 @@ pub fn normalize_sample_buffers(
         .iter()
         .chain(right.unwrap_or_default())
         .fold(0.0_f32, |peak, &s| peak.max(sanitize_sample(s).abs()));
-    if peak < 1e-6 {
+    if f64::from(peak) <= LIN_FLOOR {
         return Err(fault(BufferFault::Silent));
     }
     let gain = db_to_lin(target_db) / peak;
-    let scaled = |samples: &[f32]| {
-        samples
-            .iter()
-            .map(|&s| (sanitize_sample(s) * gain).clamp(-1.0, 1.0))
-            .collect()
-    };
+    let scaled = |samples: &[f32]| samples.iter().map(|&s| sanitize_sample(s) * gain).collect();
     Ok(Normalized {
         left: scaled(left),
         right: right.map(scaled),
@@ -356,5 +351,48 @@ mod tests {
         for (made, expected) in cases {
             assert_eq!(made, expected);
         }
+    }
+
+    #[test]
+    fn a_buffer_whose_peak_is_at_the_floor_of_level_is_too_silent_to_normalize() {
+        let at = |peak: f64| normalize_sample_buffers(&[0.0, peak as f32, 0.0], None, 0.0);
+        assert_eq!(
+            at(LIN_FLOOR).err().map(|error| error.fault),
+            Some(BufferFault::Silent)
+        );
+        let normalized = at(LIN_FLOOR * 2.0).unwrap();
+        assert_eq!(normalized.left[1], 1.0);
+    }
+
+    #[test]
+    fn a_rendered_voice_is_faded_over_the_tail_it_asks_for_and_no_more() {
+        let rate = 48_000;
+        // Silence, a steady level for a hundred frames, then a tail below the tail
+        // threshold to the end.
+        let mut frames = vec![[0.0_f32; 2]; 400];
+        for frame in &mut frames[50..150] {
+            *frame = [0.5, 0.5];
+        }
+        for frame in &mut frames[150..] {
+            *frame = [1e-6, 1e-6];
+        }
+        let render = |fade_ms: f64| {
+            extract_trimmed_voice_buffers(&frames, rate, 1e-4, -90.0, fade_ms, 1e-6).unwrap()
+        };
+
+        // Asked for no fade, the voice is its audible frames, untouched.
+        let unfaded = render(0.0);
+        assert_eq!(unfaded.left, vec![0.5; 100]);
+        assert_eq!(unfaded.right, None);
+
+        // Asked for a millisecond, the tail is kept that long past the last audible
+        // frame and faded out over it, from where it is down to silence.
+        let fade_frames = 48;
+        let faded = render(1.0);
+        assert_eq!(faded.left.len(), 100 + fade_frames);
+        assert_eq!(faded.left[..100], vec![0.5; 100][..]);
+        assert_eq!(faded.left[100], 1e-6);
+        assert!(faded.left[100..].windows(2).all(|w| w[1] <= w[0]));
+        assert_eq!(faded.left.last(), Some(&0.0));
     }
 }
