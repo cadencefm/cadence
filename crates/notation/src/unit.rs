@@ -668,9 +668,10 @@ impl Unit for Note {
     }
 }
 
-/// Sixteenth-note steps: `0.75 steps`, and inside a dial, which is labelled with
-/// its unit, the bare number. A note fraction is read as steps, so `1/8` is two.
-/// `st` is semitones, and is refused here as another unit.
+/// Sixteenth-note steps: `0.75 steps`, and inside a dial the bare number. A dial
+/// shows its parameter's label below the value, and the unit only with the value in
+/// full, when a person dwells on it. A note fraction is read as steps, so `1/8` is
+/// two. `st` is semitones, and is refused here as another unit.
 #[derive(Debug)]
 pub struct Steps;
 
@@ -1510,7 +1511,7 @@ mod tests {
         }
         assert_eq!(Steps.read("1/0", span), Err(Refusal::Unreadable));
         assert_eq!(Steps.write(0.75, span), "0.75 steps");
-        // Inside a dial, which is labelled with its unit, a count of steps is bare.
+        // Inside a dial a count of steps is bare; its unit is shown with the value in full.
         for (steps, text) in [(0.5, "0.5"), (3.0, "3.0"), (12.0, "12"), (12.5, "12.5")] {
             assert_eq!(Steps.write_short(steps, span), text);
         }

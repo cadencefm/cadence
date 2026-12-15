@@ -61,13 +61,58 @@ const DEFAULT_IGNORABLE: [RangeInclusive<char>; 17] = [
 ];
 
 /// Characters that show nothing though Unicode does not mark them ignorable: the braille
-/// cell with no dot raised, the marks that anchor, part and end an interlinear
-/// annotation, and the notehead that is not drawn.
-const BLANK: [RangeInclusive<char>; 3] = [
+/// cell with no dot raised, the Khitan small script filler, the marks that anchor, part
+/// and end an interlinear annotation, and the notehead that is not drawn.
+const BLANK: [RangeInclusive<char>; 4] = [
     '\u{2800}'..='\u{2800}',
+    '\u{16FE4}'..='\u{16FE4}',
     '\u{FFF9}'..='\u{FFFB}',
     '\u{1D159}'..='\u{1D159}',
 ];
+
+/// The zero width joiner.
+const ZWJ: char = '\u{200D}';
+
+/// The viramas: the characters Unicode gives Indic_Syllabic_Category=Virama, as
+/// `IndicSyllabicCategory.txt` lists them in version 17.0, each of them of canonical
+/// combining class 9. A zero width joiner after one asks for the form the consonant
+/// before it takes with nothing after it: a half form, a chillu, a khanda ta.
+const VIRAMAS: [char; 27] = [
+    '\u{094D}',
+    '\u{09CD}',
+    '\u{0A4D}',
+    '\u{0ACD}',
+    '\u{0B4D}',
+    '\u{0BCD}',
+    '\u{0C4D}',
+    '\u{0CCD}',
+    '\u{0D4D}',
+    '\u{0DCA}',
+    '\u{1B44}',
+    '\u{A806}',
+    '\u{A8C4}',
+    '\u{A9C0}',
+    '\u{11046}',
+    '\u{110B9}',
+    '\u{111C0}',
+    '\u{11235}',
+    '\u{1134D}',
+    '\u{11442}',
+    '\u{114C2}',
+    '\u{115BF}',
+    '\u{1163F}',
+    '\u{116B6}',
+    '\u{11839}',
+    '\u{119E0}',
+    '\u{11C3F}',
+];
+
+/// The waving black flag, which a run of tags after it makes the flag of a place.
+const TAG_BASE: char = '\u{1F3F4}';
+
+/// The tags that spell out a place, and the one that ends the spelling.
+const TAGS: RangeInclusive<char> = '\u{E0020}'..='\u{E007E}';
+const CANCEL_TAG: char = '\u{E007F}';
 
 /// How a character shows in a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,14 +134,16 @@ enum Look {
 
 impl Look {
     /// How `ch` shows. Unicode marks the joiners and the variation selectors ignorable
-    /// too, and they are seen in what they act on.
+    /// too, and they are seen in what they act on. The Mongolian vowel separator joins
+    /// a letter to the vowel after it, and the Egyptian hieroglyph format controls join
+    /// two hieroglyphs, so each is a joiner.
     fn of(ch: char) -> Self {
         let within = |ranges: &[RangeInclusive<char>]| ranges.iter().any(|run| run.contains(&ch));
         match ch {
             '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
                 Self::Break
             }
-            '\u{200C}' | '\u{200D}' => Self::Joiner,
+            '\u{180E}' | '\u{200C}' | ZWJ | '\u{13430}'..='\u{1343F}' => Self::Joiner,
             '\u{180B}'..='\u{180D}'
             | '\u{180F}'
             | '\u{FE00}'..='\u{FE0F}'
@@ -108,29 +155,50 @@ impl Look {
     }
 }
 
+/// How many characters at the start of `text` are tags that spell out a place and the
+/// tag that ends them: none unless at least one spells and the one that ends follows.
+fn tag_run(text: &str) -> usize {
+    let spelled = text.chars().take_while(|ch| TAGS.contains(ch)).count();
+    let ended = text.chars().nth(spelled) == Some(CANCEL_TAG);
+    if spelled > 0 && ended {
+        spelled + 1
+    } else {
+        0
+    }
+}
+
 /// What a person sees of `text`: the characters that show, in order, with a break or a
-/// run of breaks as one space. A selector shows only right after a character that is
-/// seen, and a joiner only between two, the first of which may have its form picked;
-/// anywhere else either is left out.
+/// run of breaks as one space. This is the one rule of what is seen.
+///
+/// A selector shows only right after a character that is seen, and a joiner only between
+/// two, the first of which may have its form picked; anywhere else either is left out.
+/// A zero width joiner right after a virama shows whatever follows it, in the form it
+/// gives the consonant. A run of tags after the waving black flag shows as the flag of a
+/// place when it ends with the tag that ends a spelling, and is left out when it does not.
 fn seen(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
-    // How the character last kept shows, and a joiner kept back until a character that
-    // is seen follows it.
-    let mut last = None;
+    // The character last kept and how it shows, and a joiner kept back until a character
+    // that is seen follows it.
+    let mut last: Option<(char, Look)> = None;
     let mut joiner = None;
-    for ch in text.chars() {
+    let mut rest = text.chars();
+    while let Some(ch) = rest.next() {
         let look = Look::of(ch);
         let waiting = joiner.take();
+        let before = last.map(|(_, look)| look);
         let shown = match look {
             Look::Seen => {
                 kept.extend(waiting);
                 Some(ch)
             }
             Look::Space => Some(ch),
-            Look::Break => (last != Some(Look::Break)).then_some(' '),
-            Look::Selector => (last == Some(Look::Seen)).then_some(ch),
+            Look::Break => (before != Some(Look::Break)).then_some(' '),
+            Look::Selector => (before == Some(Look::Seen)).then_some(ch),
+            Look::Joiner if ch == ZWJ && last.is_some_and(|(at, _)| VIRAMAS.contains(&at)) => {
+                Some(ch)
+            }
             Look::Joiner => {
-                if matches!(last, Some(Look::Seen | Look::Selector)) {
+                if matches!(before, Some(Look::Seen | Look::Selector)) {
                     joiner = Some(ch);
                 }
                 None
@@ -139,18 +207,22 @@ fn seen(text: &str) -> String {
         };
         if let Some(shown) = shown {
             kept.push(shown);
-            last = Some(look);
+            last = Some((shown, look));
+            if shown == TAG_BASE {
+                let run = tag_run(rest.as_str());
+                kept.extend(rest.by_ref().take(run));
+            }
         }
     }
     kept
 }
 
-/// The first `most` characters of text a person sees all of, with no space left at the
-/// end, nor a joiner parted from the character it joined to.
-fn shortened(seen: &str, most: usize) -> String {
-    let cut: String = seen.chars().take(most).collect();
-    let joiner = |ch| Look::of(ch) == Look::Joiner;
-    cut.trim_end().trim_end_matches(joiner).to_owned()
+/// What is seen of the first `most` characters of text a person sees all of, with no
+/// space left at the end. Whatever the cut parted from what it acted on is left out by
+/// the rule that leaves it out anywhere.
+fn shortened(seen_text: &str, most: usize) -> String {
+    let cut: String = seen_text.chars().take(most).collect();
+    seen(&cut).trim_end().to_owned()
 }
 
 impl<const MAX: usize> Name<MAX> {
@@ -335,7 +407,6 @@ mod tests {
             '\u{1160}',
             '\u{17B4}',
             '\u{17B5}',
-            '\u{180E}',
             '\u{200B}',
             '\u{200F}',
             '\u{202A}',
@@ -359,6 +430,7 @@ mod tests {
             '\u{E01F0}',
             '\u{E0FFF}',
             '\u{2800}',
+            '\u{16FE4}',
             '\u{1D159}',
             '\u{FFF9}',
             '\u{FFFB}',
@@ -387,6 +459,11 @@ mod tests {
             "🏳\u{FE0F}\u{200D}🌈",
             "葛\u{E0100}城",
             "ᠭ\u{180B}ᠠ",
+            // The Mongolian vowel separator between a letter and the vowel it parts,
+            // and a format control between two hieroglyphs, join as a joiner does.
+            "ᠬᠠᠷ\u{180E}ᠠ",
+            "𓀀\u{13430}𓀁",
+            "𓀀\u{1343F}𓀁",
         ] {
             assert_eq!(Name::<16>::new(seen).unwrap().as_str(), seen);
         }
@@ -403,6 +480,12 @@ mod tests {
             "a \u{FE0F}",
             "a\u{FE0F}\u{FE0F}",
             "a\u{180B}\u{180B}",
+            "\u{180E}",
+            "ᠬᠠᠷ\u{180E}",
+            "\u{180E}ᠠ",
+            "\u{13430}",
+            "\u{13430}𓀁",
+            "𓀀\u{1343F}",
         ] {
             assert_eq!(
                 Name::<16>::new(unseen),
@@ -410,6 +493,54 @@ mod tests {
                 "{unseen:?}"
             );
         }
+    }
+
+    /// The flag of England: the waving black flag, the tags that spell `gbeng`, and the
+    /// tag that ends them.
+    const ENGLAND: &str = "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+
+    #[test]
+    fn a_zero_width_joiner_after_a_virama_is_seen_with_nothing_after_it() {
+        // A chillu written with a joiner, a khanda ta, and a half form at the end of a
+        // word, each a consonant, its virama and a zero width joiner.
+        for seen in ["ന്\u{200D}", "ত্\u{200D}", "क्\u{200D}", "अक्\u{200D} ब"]
+        {
+            assert_eq!(Name::<16>::new(seen).unwrap().as_str(), seen);
+        }
+        // A non-joiner after a virama, and a joiner after a consonant with no virama,
+        // still need something seen after them.
+        for unseen in ["ന്\u{200C}", "ന\u{200D}", "\u{0D4D}\u{200D}\u{200D}"] {
+            assert_eq!(
+                Name::<16>::new(unseen),
+                Err(NameError::Unseen),
+                "{unseen:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_of_tags_after_a_flag_is_seen_as_the_flag_of_a_place() {
+        assert_eq!(Name::<16>::new(ENGLAND).unwrap().as_str(), ENGLAND);
+        let either_side = format!("a{ENGLAND}\u{FE0F} b");
+        assert_eq!(Name::<16>::new(&either_side).unwrap().as_str(), either_side);
+        // Tags that do not end, that spell nothing, or that follow anything but the flag
+        // are not seen.
+        for unseen in [
+            "🏴\u{E0067}\u{E0062}",
+            "🏴\u{E007F}",
+            "a\u{E0067}\u{E007F}",
+            "🏳\u{E0067}\u{E007F}",
+            "\u{E0067}\u{E007F}",
+        ] {
+            assert_eq!(
+                Name::<16>::new(unseen),
+                Err(NameError::Unseen),
+                "{unseen:?}"
+            );
+        }
+        let salvaged = |text: &str| Name::<16>::salvaged(text).map(String::from);
+        assert_eq!(salvaged("🏴\u{E0067}\u{E0062}").as_deref(), Some("🏴"));
+        assert_eq!(salvaged("a\u{E0067}\u{E007F}b").as_deref(), Some("ab"));
     }
 
     #[test]
@@ -478,6 +609,16 @@ mod tests {
             Some("Hi hat")
         );
         assert_eq!(salvaged("Snare 1\u{200D}2").as_deref(), Some("Snare 1"));
+        // A cut keeps what is seen where it falls: a joiner after a virama stays, and a
+        // flag parted from the tag that ends its spelling is the flag alone.
+        assert_eq!(
+            salvaged("Bass ന്\u{200D}x").as_deref(),
+            Some("Bass ന്\u{200D}")
+        );
+        assert_eq!(
+            salvaged(&format!("Flag {ENGLAND}")).as_deref(),
+            Some("Flag 🏴")
+        );
         for text in [
             "Kick",
             " a\tb ",
@@ -488,6 +629,80 @@ mod tests {
         ] {
             let name = Name::<8>::salvaged(text).unwrap();
             assert_eq!(Name::<8>::new(&name), Ok(name));
+        }
+    }
+
+    /// Text made at random from a few characters of every kind a name can hold or
+    /// leave out, the same texts on every run.
+    fn texts(count: usize, longest: usize) -> impl Iterator<Item = String> {
+        const KINDS: [char; 30] = [
+            'a',
+            'ß',
+            '👩',
+            '🎤',
+            'ന',
+            '𓀀',
+            '\u{0301}',
+            '\u{0D4D}',
+            TAG_BASE,
+            '\u{E0067}',
+            '\u{E0062}',
+            CANCEL_TAG,
+            ZWJ,
+            '\u{200C}',
+            '\u{180E}',
+            '\u{13430}',
+            '\u{FE0F}',
+            '\u{180B}',
+            '\u{E0100}',
+            ' ',
+            '\u{3000}',
+            '\n',
+            '\t',
+            '\u{2028}',
+            '\u{0}',
+            '\u{AD}',
+            '\u{200B}',
+            '\u{2800}',
+            '\u{16FE4}',
+            '\u{E0020}',
+        ];
+        // A xorshift generator from a fixed seed.
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as usize
+        };
+        (0..count).map(move |_| {
+            let length = next(longest + 1);
+            (0..length).map(|_| KINDS[next(KINDS.len())]).collect()
+        })
+    }
+
+    #[test]
+    fn whatever_text_comes_from_outside_its_salvaged_name_is_a_name() {
+        for text in texts(40_000, 14) {
+            let salvaged = Name::<6>::salvaged(&text);
+            if let Some(name) = &salvaged {
+                assert!(!name.is_empty() && name.chars().count() <= 6, "{text:?}");
+                assert_eq!(Name::<6>::new(name).as_ref(), Ok(name), "{text:?}");
+                assert_eq!(Name::<6>::salvaged(name).as_ref(), Some(name), "{text:?}");
+            }
+            // Text that is a name already is the name it is salvaged as.
+            if let Ok(name) = Name::<6>::new(&text) {
+                assert_eq!(salvaged, Some(name), "{text:?}");
+            }
+        }
+        for text in texts(4_000, 40) {
+            let Some(name) = Name::<24>::salvaged(&text) else {
+                continue;
+            };
+            for number in [2, 1_000, usize::MAX] {
+                let numbered = name.numbered(number);
+                assert_eq!(Name::<24>::new(&numbered), Ok(numbered), "{text:?}");
+            }
         }
     }
 
@@ -506,6 +721,12 @@ mod tests {
         assert_eq!(joined.numbered(2).as_str(), "Twenty characters xy👩 2");
         let numbered = joined.numbered(2);
         assert_eq!(Name::<24>::new(&numbered), Ok(numbered));
+        // Nor does it take a joiner from the virama it follows.
+        let chillu = Name::<24>::new("Nineteen charactersന്\u{200D}xy").unwrap();
+        assert_eq!(
+            chillu.numbered(2).as_str(),
+            "Nineteen charactersന്\u{200D} 2"
+        );
     }
 
     #[test]

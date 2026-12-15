@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn points_that_are_no_curve_say_which_rule_they_break() {
         use NotACurve::{NoPoints, NoSteps, OutOfOrder, PastEnd, SharedStep};
-        let not_curves: [(u32, &[Point], NotACurve); 7] = [
+        let not_curves: [(u32, &[Point], NotACurve); 11] = [
             (0, &[point(0, 0.0)], NoSteps),
             (0, &[], NoSteps),
             (16, &[], NoPoints),
@@ -199,7 +199,8 @@ mod tests {
                 &[point(8, 0.0), point(4, 1.0)],
                 OutOfOrder { step: 4, after: 8 },
             ),
-            // The first point in the order given that breaks a rule is the one named.
+            // The first point in the order given that breaks a rule is the one named,
+            // whichever rule a later point breaks.
             (
                 16,
                 &[point(20, 0.0), point(4, 1.0), point(4, 0.5)],
@@ -207,6 +208,26 @@ mod tests {
                     step: 20,
                     period: 16,
                 },
+            ),
+            (
+                16,
+                &[point(8, 0.0), point(4, 1.0), point(20, 0.5)],
+                OutOfOrder { step: 4, after: 8 },
+            ),
+            (
+                16,
+                &[point(4, 0.0), point(4, 1.0), point(20, 0.5)],
+                SharedStep { step: 4 },
+            ),
+            (
+                16,
+                &[point(8, 0.0), point(4, 1.0), point(4, 0.5)],
+                OutOfOrder { step: 4, after: 8 },
+            ),
+            (
+                16,
+                &[point(4, 0.0), point(4, 1.0), point(2, 0.5)],
+                SharedStep { step: 4 },
             ),
         ];
         for (period, points, broken) in not_curves {

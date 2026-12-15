@@ -924,8 +924,8 @@ mod tests {
 
     #[test]
     fn notes_gathered_in_any_order_are_kept_in_the_order_they_start() {
-        // At each step one note starts at its start and two half way into it, each note
-        // its own degree. The step's notes are listed half way, start, half way.
+        // At each step two notes start at its start and two half way into it, each note
+        // its own degree. The step's notes are listed half way, start, half way, start.
         const STEPS: u32 = 32;
         let listed = |step: u32| {
             let degree = step as i16;
@@ -933,9 +933,10 @@ mod tests {
                 late(degree + 1, 0.5),
                 Note::degree(degree + 41),
                 late(degree + 81, 0.5),
+                Note::degree(-degree - 1),
             ]
         };
-        // The same one of the three notes from every step, the steps taken in an order of
+        // The same one of the four notes from every step, the steps taken in an order of
         // its own: an odd stride round the steps meets each of them once.
         let each = |which: usize, stride: u32| {
             (0..STEPS).map(move |at| {
@@ -946,18 +947,25 @@ mod tests {
 
         // A step's notes are in the order they start, and those that start together in
         // the order they were gathered.
-        let at_once: Written = each(0, 7).chain(each(1, 13)).chain(each(2, 23)).collect();
+        let at_once: Written = each(0, 7)
+            .chain(each(1, 13))
+            .chain(each(2, 23))
+            .chain(each(3, 5))
+            .collect();
         assert!(at_once.steps().map(|(step, _)| step).eq(0..STEPS));
         for step in 0..STEPS {
-            let [first, start, last] = listed(step);
-            assert_eq!(at_once.at(step), Some(&[start, first, last][..]), "{step}");
+            let [first, start, last, second_start] = listed(step);
+            let in_order = [start, second_start, first, last];
+            assert_eq!(at_once.at(step), Some(&in_order[..]), "{step}");
         }
 
         // Gathered in parts onto what is written, the notes added start after those
-        // written that start no later, and a rest where none is added stays a rest.
+        // written that start no later and before those written that start later, and a
+        // rest where none is added stays a rest. Each part has notes at a step's start
+        // and half way into it.
         let mut in_parts: Written = each(0, 7).chain(each(1, 13)).collect();
         in_parts.write(STEPS, Some(&[]));
-        in_parts.extend(each(2, 23));
+        in_parts.extend(each(2, 23).chain(each(3, 5)));
         assert_eq!(in_parts.at(STEPS), Some(&[][..]));
         assert_eq!(in_parts.window(0..STEPS), at_once);
     }
