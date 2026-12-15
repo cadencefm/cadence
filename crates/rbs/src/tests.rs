@@ -3,19 +3,22 @@
 //! feature, max-size songs, byte-by-byte truncation, fuzzing, and `cadence-eval` compilation.
 
 use crate::calibration::{
-    choice_value, delay_steps, drum_velocities, resolve_tb303_targets, tr909_flam_offset,
-    TB303_ACCENT_VEL, TB303_NORMAL_VEL,
+    choice_value, delay_steps, drum_velocities, find_drum_zone_id, find_zone_sampler,
+    resolve_tb303_targets, tb303_tune, tr909_flam_offset, TB303_ACCENT_VEL, TB303_NORMAL_VEL,
 };
 use crate::song::{DelayGrid, DelaySteps, Knob, POS_PER_BAR, TICKS_PER_BAR};
 use crate::{import, Chunk, Container, Fault, Version, MAX_BYTES};
 use cadence_eval::driven::Moment;
 use cadence_eval::walk::Walk;
-use cadence_model::address::Address;
+use cadence_id::{ModulationId, NodeId};
+use cadence_model::address::{Address, Target};
 use cadence_model::arrangement::SheetRef;
-use cadence_model::material::node::Body;
+use cadence_model::material::kind::ValueUnit;
+use cadence_model::material::node::{Body, Node};
+use cadence_model::material::nodes;
 use cadence_model::material::transform::Transform;
-use cadence_model::project::Project;
-use cadence_music::curve::ValueMode;
+use cadence_model::project::{Edit, Project};
+use cadence_music::curve::{Point, ValueMode};
 use cadence_music::time::EndRule;
 use cadence_notation::spec::Scale as SpecScale;
 use cadence_notation::unit::Kept;
@@ -659,9 +662,13 @@ impl SmfSongBuilder {
         for cc_list in &self.cc_tracks {
             let mut trk = Vec::new();
             let mut prev = 0u32;
+            let mut emitted_status = false;
             for &(pos, cc, val) in cc_list {
                 push_vlq_u32(&mut trk, pos.saturating_sub(prev));
-                trk.push(0xB0);
+                if !emitted_status {
+                    trk.push(0xB0);
+                    emitted_status = true;
+                }
                 trk.push(cc);
                 trk.push(val);
                 prev = pos;
@@ -919,9 +926,42 @@ fn version_specific_quirks_4_0_4_1_4_2_and_1x() {
     // 2. v4.1: channel enabled is always true even if MIXR byte is 0
     let mut b41 = IffSongBuilder::new();
     b41.version = (4, 1, 0);
+    b41.loop_end_bar = 4;
     b41.ch_enabled = [false, false, false, false];
+    b41.tr808_params[10] = 64; // pre-4.2 LT tune: (64/2)+32 = 64 -> 0 st
+    b41.tracks[3].push((32, 10, 127)); // pre-4.2 TRAK LT tune: (127/2)+32 = 95 -> +2 st (not +4 st!)
     let p41 = import(&b41.build()).expect("v4.1 import");
     assert!(find_rack(&p41, "TB-303 A").strip().gain() > 0.5);
+    let r808_41 = find_rack(&p41, "TR-808");
+    let inst808_41 = r808_41.instrument().unwrap();
+    let lt_zone_41 = find_drum_zone_id(inst808_41, drum_keys::LT).unwrap();
+    let lt_smp_41 = find_zone_sampler(inst808_41.zone(lt_zone_41).unwrap()).unwrap();
+    let lt_addr_41 = Address::Instrument {
+        rack: r808_41.id(),
+        param: InstrumentParam::Module {
+            zone: lt_zone_41,
+            module: lt_smp_41,
+            param: ModuleParam::CoarseTune,
+        },
+    };
+    let grooves = GrooveBank::empty();
+    let mut walk41 = Walk::new(p41.parts(), &grooves);
+    let lt_val_41 = walk41.value(lt_addr_41, Moment::Step(16)).unwrap().unwrap();
+    assert!(
+        (lt_val_41 - 2.0).abs() < 0.1,
+        "pre-4.2 IFF TRAK 808 LT tune 127 must map to +2 st, got {lt_val_41}"
+    );
+
+    // 2b. Invalid MIXR comp_target / pcf_target codes resolve to Off (never clamped to Drum909)
+    let mut bad_tgt = IffSongBuilder::new();
+    bad_tgt.comp = [1, 80, 50];
+    bad_tgt.comp_target = 99;
+    bad_tgt.pcf = [1, 60, 80, 90, 12, 75, 0];
+    bad_tgt.pcf_target = 99;
+    let p_bad_tgt = import(&bad_tgt.build()).expect("invalid MIXR targets resolve to Off");
+    let r909_bad = find_rack(&p_bad_tgt, "TR-909");
+    assert!(r909_bad.strip().chain().is_empty());
+    assert!(p_bad_tgt.mixer().master().chain().is_empty());
 
     // 3. ReBirth 1.x SMF: omits TR-909, auto-enables vintage, decodes signed tom tune & note>12
     let mut smf = SmfSongBuilder::new();
@@ -944,6 +984,17 @@ fn version_specific_quirks_4_0_4_1_4_2_and_1x() {
         .iter()
         .all(|r| r.name().as_str() != "TR-909"));
     assert!((decay_of(&p1x) - d42).abs() < 0.5);
+    let inst808_1x = find_rack(&p1x, "TR-808").instrument().unwrap();
+    let lt_zone_1x = find_drum_zone_id(inst808_1x, drum_keys::LT).unwrap();
+    let lt_smp_1x = find_zone_sampler(inst808_1x.zone(lt_zone_1x).unwrap()).unwrap();
+    assert_eq!(
+        inst808_1x.param(InstrumentParam::Module {
+            zone: lt_zone_1x,
+            module: lt_smp_1x,
+            param: ModuleParam::CoarseTune,
+        }),
+        Some(-2.0)
+    );
 
     // Verify SMF 303 note > 12 compiled to MIDI 50 (36 + 14) on step 0
     let score = eval_score!(&p1x);
@@ -1956,6 +2007,12 @@ fn tb303_tune_table_octave_down_and_swung_cross_bar_slide_exception() {
     assert!((s15.tones().lead().gate.as_f32() - 1.05).abs() < 1e-3);
     let expected_swing = (100.0 / 127.0) * 0.36;
     assert!((s15.start().steps() - expected_swing).abs() < 0.01);
+
+    // Verify exact TB-303 center tune deadzone edges (52..=75 -> 0 st, 51 -> -1 st, 76 -> +1 st)
+    assert_eq!(tb303_tune(Knob::clamped(51)), -1.0);
+    assert_eq!(tb303_tune(Knob::clamped(52)), 0.0);
+    assert_eq!(tb303_tune(Knob::clamped(75)), 0.0);
+    assert_eq!(tb303_tune(Knob::clamped(76)), 1.0);
 }
 
 #[test]
@@ -1984,11 +2041,12 @@ fn smf_1x_full_midi_cc_and_running_status_coverage() {
         (32, 21, 120), // 303A accent
         (32, 22, 1),   // 303A wave -> Pulse
     ]);
+    b.tr808_knobs[8] = (-64i8) as u8; // static LT tune: (-64/2)+64 = 32 -> -2.0 st
     b.cc_tracks[2].extend_from_slice(&[
-        (16, 16, 110),           // 808 accent
-        (16, 17, 70),            // 808 BD level
-        (16, 24, (-40i8) as u8), // 808 LT signed tom tune
-        (32, 25, 0),             // 808 LT -> LC selector switch
+        (16, 16, 110), // 808 accent (emits 0xB0 status)
+        (16, 17, 70),  // 808 BD level (running status)
+        (16, 24, 64),  // 808 LT signed tom tune (running status): (64/2)+64 = 96 -> +2.0 st
+        (32, 25, 0),   // 808 LT -> LC selector switch (running status)
     ]);
     b.cc_tracks[3].extend_from_slice(&[
         (16, 7, 60),   // Master level
@@ -2013,6 +2071,45 @@ fn smf_1x_full_midi_cc_and_running_status_coverage() {
     let project = import(&b.build()).expect("full SMF 1.x CC import");
     assert_eq!(project.arrangement().lanes().len(), 3);
     assert!(project.modulations().len() >= 15);
+
+    // Verify running-status CC 24 signed 808 LT tune (+2 st at step 8, not 0 st) and
+    // running-status 303A wave switch to Pulse at step 16 via cadence-eval Walk.
+    let r_808 = find_rack(&project, "TR-808");
+    let inst_808 = r_808.instrument().unwrap();
+    let lt_zone = find_drum_zone_id(inst_808, drum_keys::LT).unwrap();
+    let lt_smp = find_zone_sampler(inst_808.zone(lt_zone).unwrap()).unwrap();
+    let lt_addr = Address::Instrument {
+        rack: r_808.id(),
+        param: InstrumentParam::Module {
+            zone: lt_zone,
+            module: lt_smp,
+            param: ModuleParam::CoarseTune,
+        },
+    };
+    let r_303a = find_rack(&project, "TB-303 A");
+    let t_303a = resolve_tb303_targets(r_303a.instrument().unwrap()).unwrap();
+    let wave_addr = Address::Instrument {
+        rack: r_303a.id(),
+        param: InstrumentParam::Module {
+            zone: t_303a.zone,
+            module: t_303a.vco,
+            param: ModuleParam::Waveform,
+        },
+    };
+    let grooves = GrooveBank::empty();
+    let mut walk = Walk::new(project.parts(), &grooves);
+    let lt_step8 = walk.value(lt_addr, Moment::Step(8)).unwrap().unwrap();
+    assert!(
+        (lt_step8 - 2.0).abs() < 0.1,
+        "1.x running-status CC 24 signed tom tune 64 must map to +2 st, got {lt_step8}"
+    );
+    let pulse_val = choice_value(ModuleParam::Waveform.spec(), "pulse");
+    let wave_step16 = walk.value(wave_addr, Moment::Step(16)).unwrap().unwrap();
+    assert!(
+        (wave_step16 - pulse_val).abs() < 1e-3,
+        "running-status 303A CC 22 must switch waveform to Pulse at step 16, got {wave_step16}"
+    );
+
     let score = eval_score!(&project);
     let lane_808 = project.arrangement().lanes()[2].id;
     // Before step 16 (pos 32): LT (38); at step 16+: LC (47)!
@@ -2140,4 +2237,460 @@ fn dominant_bed_emits_section_silence_and_drum_kit_choke_groups_hold() {
         .pitch
         .get();
     assert_eq!(p4, p0 + 7);
+}
+
+#[test]
+fn v40_mixer_drops_unknown_controllers_and_honors_tick0_and_oob_turnoffs() {
+    // 1. Unknown v4.0 controllers (ctrl 2, sub == 7 on channels 0..=2 -> 11, 19, 27) must be
+    // dropped cleanly without colliding with v4.2 PcfTarget / 808 Pan / 909 Dist.
+    let mut b_unknown = IffSongBuilder::new();
+    b_unknown.version = (4, 0, 0);
+    b_unknown.loop_end_bar = 4;
+    b_unknown.pcf = [1, 60, 80, 90, 5, 75, 1];
+    b_unknown.dist = [1, 80, 64];
+    b_unknown.tracks[0].extend_from_slice(&[
+        (32, 2, 3),    // invalid in v4.0 (must not become v4.2 PcfTarget -> 808)
+        (32, 11, 1),   // ch0 sub == 7
+        (32, 19, 127), // ch1 sub == 7 (must not become v4.2 808 Pan)
+        (32, 27, 1),   // ch2 sub == 7 (must not become v4.2 909 Dist)
+    ]);
+    let p_unknown = import(&b_unknown.build()).expect("v4.0 unknown ctrl import");
+    assert!(find_rack(&p_unknown, "TR-808").strip().chain().is_empty());
+    assert!(find_rack(&p_unknown, "TR-909").strip().chain().is_empty());
+    assert!(
+        p_unknown.modulations().is_empty(),
+        "spurious v4.0 controllers must emit zero modulations"
+    );
+
+    // 2. Tick-0 turn-off (0, 1, 0) when MIXR Master Comp is ON must disable Master Comp,
+    // while simultaneous tick-0 turn-on (0, 10, 1) + turn-off (0, 1, 0) still honors turn-on.
+    let mut b_tick0_off = IffSongBuilder::new();
+    b_tick0_off.version = (4, 0, 0);
+    b_tick0_off.comp = [1, 80, 50];
+    b_tick0_off.comp_target = 1; // Master ON in MIXR
+    b_tick0_off.tracks[0].push((0, 1, 0)); // genuine tick-0 turn-off
+    let p_tick0_off = import(&b_tick0_off.build()).expect("v4.0 tick-0 turn-off import");
+    assert!(
+        p_tick0_off.mixer().master().chain().is_empty(),
+        "v4.0 tick-0 turn-off must disable Master Compressor"
+    );
+
+    let mut b_tick0_race = IffSongBuilder::new();
+    b_tick0_race.version = (4, 0, 0);
+    b_tick0_race.comp = [1, 80, 50];
+    b_tick0_race.comp_target = 1; // Master ON in MIXR
+    b_tick0_race.tracks[0].extend_from_slice(&[
+        (0, 10, 1), // ch0 (303A) Comp ON at tick 0
+        (0, 1, 0),  // Master Comp OFF at same tick 0 -> dropped by precedence
+    ]);
+    let p_tick0_race = import(&b_tick0_race.build()).expect("v4.0 tick-0 precedence import");
+    assert!(find_rack(&p_tick0_race, "TB-303 A")
+        .strip()
+        .chain()
+        .iter()
+        .any(|e| e.kind().tag() == EffectKindTag::Compressor));
+
+    // 3. Out-of-range v4.0 TRAK event (delta 40_000 >= 32_000) must be skipped without
+    // poisoning last_comp_pos, so a subsequent valid turn-off (delta 32 -> pos 32) takes effect.
+    let mut head = vec![0u8; 10];
+    head[0..4].copy_from_slice(b"[T[T");
+    head[4] = 0xBC;
+    head[5] = 4;
+    head[6] = 0;
+    head[7] = 0;
+    let mut glob = vec![0u8; 483];
+    glob[0] = 1; // song_mode
+    glob[1] = 1; // loop_on
+    glob[2..6].copy_from_slice(&120_000u32.to_be_bytes());
+    glob[10..14].copy_from_slice(&(4 * TICKS_PER_BAR).to_be_bytes());
+    let mut devl = Vec::new();
+    devl.extend_from_slice(b"DEVL");
+    let mut mixr = vec![0u8; 64];
+    mixr[0] = 100;
+    mixr[1] = 1; // v4.0 Master Comp ON
+    for c in 0..4 {
+        let base = 16 + 12 * c;
+        mixr[base + 1] = 100;
+        mixr[base + 2] = 64;
+    }
+    push_iff_chunk(&mut devl, b"MIXR", &mixr);
+    push_iff_chunk(&mut devl, b"COMP", &[1, 80, 50]);
+
+    // Raw TRAK 0 with exact deltas: (delta=40_000, ctrl=1, val=1), (delta=32, ctrl=1, val=0)
+    let mut trak0 = Vec::new();
+    trak0.extend_from_slice(&2u32.to_be_bytes());
+    push_vlq_u32(&mut trak0, 40_000);
+    trak0.extend_from_slice(&[1, 1]);
+    push_vlq_u32(&mut trak0, 32);
+    trak0.extend_from_slice(&[1, 0]);
+    let mut trkl = Vec::new();
+    trkl.extend_from_slice(b"TRKL");
+    push_iff_chunk(&mut trkl, b"TRAK", &trak0);
+
+    let mut rb40 = Vec::new();
+    rb40.extend_from_slice(b"RB40");
+    push_iff_chunk(&mut rb40, b"HEAD", &head);
+    push_iff_chunk(&mut rb40, b"GLOB", &glob);
+    push_iff_chunk(&mut rb40, b"CAT ", &devl);
+    push_iff_chunk(&mut rb40, b"CAT ", &trkl);
+    let mut wrapped = Vec::new();
+    wrapped.extend_from_slice(b"CAT ");
+    wrapped.extend_from_slice(&(rb40.len() as u32).to_be_bytes());
+    wrapped.extend_from_slice(&rb40);
+
+    let p_oob = import(&wrapped).expect("v4.0 OOB event skipped cleanly");
+    let comp_dev = p_oob
+        .mixer()
+        .master()
+        .chain()
+        .iter()
+        .find(|e| e.kind().tag() == EffectKindTag::Compressor)
+        .expect("Master Comp initially active before step 16");
+    let comp_on_target = Target::Param(Address::Mixer(MixerParam::Effect {
+        device: comp_dev.id(),
+        param: EffectParam::Mix,
+    }));
+    assert!(
+        p_oob.modulations().moving(comp_on_target).is_some(),
+        "valid turn-off at pos 32 after skipped OOB event must emit Master Comp bypass modulation"
+    );
+}
+
+#[test]
+fn smf_rejects_non_format1_overflowing_vlq_short_sysex_and_non_tiny_sysex() {
+    // 1. Non-format-1 SMF (format 0 and format 2) carrying a valid TinY SysEx -> NotASong
+    let valid_smf = SmfSongBuilder::new().build();
+    for fmt in [0u16, 2u16] {
+        let mut bad_fmt = valid_smf.clone();
+        bad_fmt[8..10].copy_from_slice(&fmt.to_be_bytes());
+        assert_eq!(import(&bad_fmt), Err(Fault::NotASong));
+    }
+
+    // 2. 5-byte SMF VLQ whose 32-bit value overflows (even though byte 5 has bit 7 == 0)
+    let mut overflow_vlq = Vec::new();
+    overflow_vlq.extend_from_slice(b"MThd\x00\x00\x00\x06\x00\x01\x00\x02\x00\x08");
+    push_smf_track(&mut overflow_vlq, &[0x00, 0xFF, 0x2F, 0x00]);
+    push_smf_track(
+        &mut overflow_vlq,
+        &[0x90, 0x80, 0x80, 0x80, 0x00, 0xFF, 0x2F, 0x00],
+    );
+    assert_eq!(
+        import(&overflow_vlq),
+        Err(Fault::Malformed {
+            container: Container::Smf,
+            chunk: Some(Chunk::MTrk),
+        })
+    );
+
+    // 3. ReBirth SysEx header (00 00 66 .. 01 00) truncated to < 9 unpacked bytes -> Truncated(SysEx)
+    let mut short_sysex_data = Vec::new();
+    short_sysex_data.extend_from_slice(b"\x00\x00\x66\x00\x01\x01\x00");
+    short_sysex_data.extend_from_slice(&pack_7bit_sysex(&[0xBC, 3, 0, 0, 0, b'T', b'i'])); // 7 unpacked bytes
+    let mut trk_short = vec![0x00, 0xF0];
+    push_vlq_u32(&mut trk_short, short_sysex_data.len() as u32);
+    trk_short.extend_from_slice(&short_sysex_data);
+    let mut smf_short = Vec::new();
+    smf_short.extend_from_slice(b"MThd\x00\x00\x00\x06\x00\x01\x00\x02\x00\x08");
+    push_smf_track(&mut smf_short, &[0x00, 0xFF, 0x2F, 0x00]);
+    push_smf_track(&mut smf_short, &trk_short);
+    assert_eq!(
+        import(&smf_short),
+        Err(Fault::Truncated {
+            container: Container::Smf,
+            chunk: Some(Chunk::SysEx),
+        })
+    );
+
+    // 4. Full-size ReBirth SysEx lacking the 'TinY' signature -> NotASong
+    let mut non_tiny = vec![0u8; 0x3300];
+    non_tiny[0] = 0xBC;
+    non_tiny[1] = 3;
+    non_tiny[5..9].copy_from_slice(b"XXXX");
+    let mut non_tiny_sysex = Vec::new();
+    non_tiny_sysex.extend_from_slice(b"\x00\x00\x66\x00\x01\x01\x00");
+    non_tiny_sysex.extend_from_slice(&pack_7bit_sysex(&non_tiny));
+    let mut trk_non_tiny = vec![0x00, 0xF0];
+    push_vlq_u32(&mut trk_non_tiny, non_tiny_sysex.len() as u32);
+    trk_non_tiny.extend_from_slice(&non_tiny_sysex);
+    let mut smf_non_tiny = Vec::new();
+    smf_non_tiny.extend_from_slice(b"MThd\x00\x00\x00\x06\x00\x01\x00\x02\x00\x08");
+    push_smf_track(&mut smf_non_tiny, &[0x00, 0xFF, 0x2F, 0x00]);
+    push_smf_track(&mut smf_non_tiny, &trk_non_tiny);
+    assert_eq!(import(&smf_non_tiny), Err(Fault::NotASong));
+}
+
+#[test]
+fn tr909_flam_offset_tracks_bpm_and_flam_knob_numerically() {
+    let measure_flam = |bpm_millis: u32, flam_knob: u8| -> f32 {
+        let mut b = IffSongBuilder::new();
+        b.bpm_millis = bpm_millis;
+        b.loop_end_bar = 1;
+        b.tr909_params[29] = flam_knob;
+        b.tr909_pats[0].steps[0][1] = 3; // BD flam hit (code 3)
+        let project = import(&b.build()).expect("909 flam import");
+        let score = eval_score!(&project);
+        let lane_909 = project.arrangement().lanes()[3].id;
+        let hits: Vec<f32> = score
+            .events_in(0)
+            .filter(|e| e.lane() == Some(lane_909) && e.tones().lead().pitch.get() == drum_keys::BD)
+            .map(|e| e.start().steps())
+            .collect();
+        assert_eq!(hits.len(), 2, "flam must emit grace + delayed main hit");
+        hits.into_iter().fold(0.0_f32, f32::max)
+    };
+
+    // Hardware TR-909 flam interval spans 10..=42 ms across knob 0..=127.
+    // 120 BPM (step = 125 ms): flam = 0 (10 ms) -> 0.080 steps; flam = 127 (42 ms) -> 0.336 steps.
+    let tight_120 = measure_flam(120_000, 0);
+    assert!(
+        (tight_120 - 0.080).abs() < 0.002,
+        "120 BPM tightest flam (10 ms) must be ~0.080 steps, got {tight_120}"
+    );
+    let wide_120 = measure_flam(120_000, 127);
+    assert!(
+        (wide_120 - 0.336).abs() < 0.002,
+        "120 BPM widest flam (42 ms) must be ~0.336 steps, got {wide_120}"
+    );
+    // 180 BPM (step = 83.333 ms): flam = 0 (10 ms) -> 0.120 steps; flam = 127 (42 ms -> 0.504 clamped to 0.48).
+    let tight_180 = measure_flam(180_000, 0);
+    assert!(
+        (tight_180 - 0.120).abs() < 0.002,
+        "180 BPM tightest flam (10 ms) must be ~0.120 steps, got {tight_180}"
+    );
+    let wide_180 = measure_flam(180_000, 127);
+    assert!(
+        (wide_180 - 0.48).abs() < 0.002,
+        "180 BPM widest flam must clamp to 0.48 steps, got {wide_180}"
+    );
+}
+
+#[test]
+fn mixer_mute_automation_creates_break_section_boundaries() {
+    let mut b = IffSongBuilder::new();
+    b.loop_end_bar = 16;
+    // Constant patterns on all 4 devices for all 16 bars (zero pattern switches!).
+    b.tb303_pats[0][0].steps[0].rest = false;
+    b.tb303_pats[1][0].steps[0].rest = false;
+    b.tr808_pats[0].steps[0][1] = 1;
+    b.tr909_pats[0].steps[0][1] = 1;
+    // Mute 303A (ctrl 5), 808 (ctrl 17), and 909 (ctrl 23) during bars 8..12, unmute at bar 12.
+    b.tracks[0].extend_from_slice(&[
+        (8 * POS_PER_BAR, 5, 0),
+        (8 * POS_PER_BAR, 17, 0),
+        (8 * POS_PER_BAR, 23, 0),
+        (12 * POS_PER_BAR, 5, 1),
+        (12 * POS_PER_BAR, 17, 1),
+        (12 * POS_PER_BAR, 23, 1),
+    ]);
+
+    let project = import(&b.build()).expect("mixer mute break import");
+    let starts: Vec<u32> = project
+        .arrangement()
+        .instances()
+        .iter()
+        .map(|inst| inst.start)
+        .collect();
+    assert!(
+        starts.contains(&128) && starts.contains(&192),
+        "mixer mute drop at bars 8..12 must place section boundaries at steps 128 and 192, got {starts:?}"
+    );
+}
+
+#[test]
+fn odd_length_pattern_preserves_restart_phase_across_mid_song_and_section_splits() {
+    let mut b = IffSongBuilder::new();
+    b.loop_end_bar = 16;
+
+    // 303A: 5-step pattern 0 runs bars 0..8, switches to 16-step pattern 1 at bar 8.
+    // Because 808 changes at bars 4, 8, 12, 303A is SectionOwned and its 5-step item is clipped
+    // across the bar-4 section boundary (step 64 -> Phase::Restart with offset 64 % 5 = 4).
+    b.tb303_pats[0][0].length = 5;
+    b.tb303_pats[0][0].steps[0] = Raw303Step {
+        note: 0,
+        rest: false,
+        ..Default::default()
+    };
+    b.tb303_pats[0][1].length = 16;
+    b.tb303_pats[0][1].steps[0] = Raw303Step {
+        note: 7,
+        rest: false,
+        ..Default::default()
+    };
+    b.tracks[1].push((8 * POS_PER_BAR, 1, 1));
+
+    // TR-808: 5-step pattern 0 (LT/LC on step 0) runs bars 0..4, with LT->LC selector switch
+    // mid-song at bar 1 (step 16) splitting the segment -> must keep Phase::Restart offset
+    // so LC fires on step 20 (5-step cadence: 0, 5, 10, 15, 20), NOT resetting to step 16!
+    b.tr808_pats[0].length = 5;
+    b.tr808_pats[0].steps[0][3] = 1; // LT / LC
+    b.tr808_pats[1].length = 16;
+    b.tr808_pats[1].steps[0][1] = 1; // BD
+    b.tracks[3].extend_from_slice(&[
+        (POS_PER_BAR, 11, 0),     // LT -> LC at bar 1 (step 16)
+        (4 * POS_PER_BAR, 1, 1),  // switch to pat 1 at bar 4 (creates section boundary)
+        (8 * POS_PER_BAR, 0, 0),  // break at bar 8
+        (12 * POS_PER_BAR, 0, 1), // return at bar 12
+    ]);
+
+    let project = import(&b.build()).expect("odd-length split phase import");
+    let score = eval_score!(&project);
+    let lane_303a = project.arrangement().lanes()[0].id;
+    let lane_808 = project.arrangement().lanes()[2].id;
+
+    // 303A across bar-4 section boundary (steps 60..75): exact 5-step grid (60, 65, 70, 75),
+    // NOT reset to step 64!
+    let hits_303a: Vec<usize> = (60..=75)
+        .filter(|&s| score.events_in(s).any(|e| e.lane() == Some(lane_303a)))
+        .collect();
+    assert_eq!(
+        hits_303a,
+        vec![60, 65, 70, 75],
+        "section-owned 5-step pattern must preserve Restart offset across bar-4 boundary"
+    );
+
+    // TR-808 across bar-1 selector switch (steps 15..25): LT at 15, NO reset at 16, LC at 20 & 25!
+    assert!(score
+        .events_in(15)
+        .any(|e| e.lane() == Some(lane_808) && e.tones().lead().pitch.get() == drum_keys::LT));
+    assert!(
+        !score.events_in(16).any(|e| e.lane() == Some(lane_808)),
+        "mid-song selector split must not reset 5-step pattern to step 16"
+    );
+    assert!(score
+        .events_in(20)
+        .any(|e| e.lane() == Some(lane_808) && e.tones().lead().pitch.get() == drum_keys::LC));
+    assert!(score
+        .events_in(25)
+        .any(|e| e.lane() == Some(lane_808) && e.tones().lead().pitch.get() == drum_keys::LC));
+}
+
+#[test]
+fn drum_zone_automation_does_not_splice_modules_when_budget_is_full() {
+    // Build a minimal song whose TR-808 BD and SD start with open Tone/Snappy (127) and full
+    // Decay (127) (so static build splices neither Filter nor Decay Env), then automate them.
+    let mut b = IffSongBuilder::new();
+    b.loop_end_bar = 4;
+    b.tr808_params[4] = 127; // BD tone fully open (no static filter)
+    b.tr808_params[5] = 127; // BD decay full sustain (no static decay env)
+    b.tr808_params[7] = 127; // SD tone fully open
+    b.tr808_params[8] = 127; // SD snappy fully open
+    b.tracks[3].extend_from_slice(&[
+        (16, 4, 20), // BD tone drop
+        (16, 5, 20), // BD decay drop
+        (16, 7, 20), // SD tone drop (SD pair path)
+    ]);
+    let raw = b.build();
+    let song = crate::parse_song(&raw).expect("parse synthetic song");
+
+    let mut clean_b = IffSongBuilder::new();
+    clean_b.tr808_params[4] = 127;
+    clean_b.tr808_params[5] = 127;
+    clean_b.tr808_params[7] = 127;
+    clean_b.tr808_params[8] = 127;
+    let base = import(&clean_b.build()).expect("clean base project");
+
+    let r_808_id = find_rack(&base, "TR-808").id();
+    let bd_zone_id =
+        find_drum_zone_id(base.mixer().instrument(r_808_id).unwrap(), drum_keys::BD).unwrap();
+    let sd_zone_id =
+        find_drum_zone_id(base.mixer().instrument(r_808_id).unwrap(), drum_keys::SD).unwrap();
+    for zid in [bd_zone_id, sd_zone_id] {
+        let z = base
+            .mixer()
+            .instrument(r_808_id)
+            .unwrap()
+            .zone(zid)
+            .unwrap();
+        assert!(z
+            .graph()
+            .modules()
+            .iter()
+            .all(|m| !matches!(m.kind.tag(), ModuleKindTag::Filter | ModuleKindTag::Env)));
+    }
+
+    let r_303a_id = find_rack(&base, "TB-303 A").id();
+    let r_303b_id = find_rack(&base, "TB-303 B").id();
+    let r_909_id = find_rack(&base, "TR-909").id();
+    let r_echo_id = find_rack(&base, "Echo").id();
+    let delay_id = find_rack(&base, "Echo").strip().chain()[0].id();
+
+    let mut draft = base.draft();
+    // Fill `nodes` to `MAX_NODES` so `ModSink::has_budget()` is false.
+    let mut next_node_id = NodeId::new(1000).unwrap();
+    while draft.parts().nodes.len() < cadence_model::material::nodes::MAX_NODES {
+        let nid = next_node_id;
+        next_node_id = nid.next().unwrap();
+        let node = Node::new(
+            nid,
+            None,
+            Body::Values {
+                period: 64,
+                mode: ValueMode::Hold,
+                unit: ValueUnit::Normalized,
+                points: vec![
+                    Point {
+                        step: 0,
+                        value: 0.0,
+                    },
+                    Point {
+                        step: 32,
+                        value: 1.0,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        draft.apply(Edit::Nodes(nodes::Edit::Add(node))).unwrap();
+    }
+
+    let fx = crate::convert::build_fx_timelines(&song, 64);
+    let routing = crate::automation::AutomationRouting {
+        channels: song.channels(),
+        rack_ids: &[r_303a_id, r_303b_id, r_808_id, r_909_id],
+        echo_id: r_echo_id,
+        delay_dev_id: delay_id,
+        drive_dev_ids: [None; 4],
+        pcf_dev_ids: [None; 4],
+        comp_dev_ids: [None; 4],
+        master_comp_id: None,
+    };
+    let mut used_names = std::collections::HashSet::new();
+    let mut mod_cursor = Some(ModulationId::new(1000).unwrap());
+    let mut node_cursor = Some(next_node_id);
+    let mut alloc_node = || {
+        let cur = node_cursor?;
+        node_cursor = cur.next();
+        Some(cur)
+    };
+    let mut alloc_mod = || {
+        let cur = mod_cursor?;
+        mod_cursor = cur.next();
+        Some(cur)
+    };
+    crate::automation::apply_song_automations(
+        &song,
+        &fx,
+        &routing,
+        &mut draft,
+        &mut used_names,
+        &mut alloc_node,
+        &mut alloc_mod,
+    );
+
+    let finished = draft.finish().expect("draft remains valid");
+    for zid in [bd_zone_id, sd_zone_id] {
+        let z = finished
+            .mixer()
+            .instrument(r_808_id)
+            .unwrap()
+            .zone(zid)
+            .unwrap();
+        assert!(
+            z.graph()
+                .modules()
+                .iter()
+                .all(|m| !matches!(m.kind.tag(), ModuleKindTag::Filter | ModuleKindTag::Env)),
+            "budget exhaustion must not leave un-driven Filter or Decay Env spliced into drum zone"
+        );
+    }
 }
