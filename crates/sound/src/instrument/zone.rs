@@ -211,21 +211,23 @@ impl Zone {
         self.playing.param(param)
     }
 
-    /// Whether one of the zone's parameters would take `value`: its specification
-    /// accepts it, and a root is one its samplers' roots can follow it to.
-    pub fn check(&self, param: ZoneParam, value: f32) -> Result<(), Refusal> {
-        param.spec().check(value)?;
+    /// The value one of the zone's parameters holds for `value`, or why it holds none:
+    /// the value its specification holds, where a root is one its samplers' roots can
+    /// follow it to.
+    pub fn check(&self, param: ZoneParam, value: f32) -> Result<f32, Refusal> {
+        let held = param.spec().check(value)?;
         let reach = self.root_reach();
-        if param == ZoneParam::RootMidi && !reach.contains(value) {
+        if param == ZoneParam::RootMidi && !reach.contains(held) {
             return Err(Refusal::OutOfRange(reach));
         }
-        Ok(())
+        Ok(held)
     }
 
-    /// Sets one of the zone's parameters to a value it [takes](Self::check).
+    /// Sets one of the zone's parameters to the value it [holds](Self::check) for
+    /// `value`.
     pub fn set_param(&mut self, param: ZoneParam, value: f32) -> Result<(), Refusal> {
-        self.check(param, value)?;
-        self.store(param, value);
+        let held = self.check(param, value)?;
+        self.store(param, held);
         Ok(())
     }
 

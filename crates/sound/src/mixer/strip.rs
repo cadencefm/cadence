@@ -203,7 +203,8 @@ impl Strip {
         };
         for &param in StripParam::ALL {
             let held = param.spec().check(strip.param(param));
-            held.map_err(|refusal| Refused::Strip(Unfit { param, refusal }))?;
+            let held = held.map_err(|refusal| Refused::Strip(Unfit { param, refusal }))?;
+            strip.store(param, held);
         }
         for effect in chain {
             strip.add_effect(effect, None)?;
@@ -284,10 +285,11 @@ impl Strip {
         self.name = name;
     }
 
-    /// Sets one of the strip's parameters to a value its specification accepts.
+    /// Sets one of the strip's parameters to the value its specification holds for
+    /// `value`.
     pub(super) fn set_param(&mut self, param: StripParam, value: f32) -> Result<(), Refusal> {
-        param.spec().check(value)?;
-        self.store(param, value);
+        let held = param.spec().check(value)?;
+        self.store(param, held);
         Ok(())
     }
 

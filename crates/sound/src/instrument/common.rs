@@ -70,10 +70,10 @@ impl Common {
         }
     }
 
-    /// Sets one of the parameters to a value its specification accepts.
+    /// Sets one of the parameters to the value its specification holds for `value`.
     pub fn set_param(&mut self, param: RackParam, value: f32) -> Result<(), Refusal> {
-        param.spec().check(value)?;
-        self.store(param, value);
+        let held = param.spec().check(value)?;
+        self.store(param, held);
         Ok(())
     }
 

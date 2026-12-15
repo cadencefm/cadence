@@ -20,7 +20,7 @@ impl RackSend {
     pub const LEVEL: Spec<'static> = Spec::SHARE;
 
     pub fn new(target: RackId, amount: f32) -> Result<Self, Refusal> {
-        Self::LEVEL.check(amount)?;
+        let amount = Self::LEVEL.check(amount)?;
         Ok(Self { target, amount })
     }
 
@@ -35,8 +35,7 @@ impl RackSend {
     }
 
     pub(super) fn set_amount(&mut self, amount: f32) -> Result<(), Refusal> {
-        Self::LEVEL.check(amount)?;
-        self.amount = amount;
+        self.amount = Self::LEVEL.check(amount)?;
         Ok(())
     }
 

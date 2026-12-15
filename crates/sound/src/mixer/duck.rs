@@ -71,7 +71,7 @@ impl Duck {
         depth: f32,
         recovery_ms: f32,
     ) -> Result<Self, Unfit<DuckParam>> {
-        let duck = Self {
+        let mut duck = Self {
             id,
             name,
             source_lane,
@@ -81,7 +81,8 @@ impl Duck {
         };
         for &param in DuckParam::ALL {
             let held = param.spec().check(duck.param(param));
-            held.map_err(|refusal| Unfit { param, refusal })?;
+            let held = held.map_err(|refusal| Unfit { param, refusal })?;
+            duck.store(param, held);
         }
         Ok(duck)
     }
@@ -136,13 +137,18 @@ impl Duck {
         }
     }
 
-    /// Sets one of the duck's parameters to a value its specification accepts.
+    /// Sets one of the duck's parameters to the value its specification holds for
+    /// `value`.
     pub fn set_param(&mut self, param: DuckParam, value: f32) -> Result<(), Refusal> {
-        param.spec().check(value)?;
+        let held = param.spec().check(value)?;
+        self.store(param, held);
+        Ok(())
+    }
+
+    fn store(&mut self, param: DuckParam, value: f32) {
         match param {
             DuckParam::Depth => self.depth = value,
             DuckParam::Recovery => self.recovery_ms = value,
         }
-        Ok(())
     }
 }

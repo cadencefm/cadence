@@ -501,16 +501,24 @@ impl Instrument {
     pub fn check(&self, target: InstrumentParam, value: f32) -> Result<(), ParamError> {
         if let InstrumentParam::Zone { zone, param } = target {
             let zone = self.zone(zone).ok_or(ParamError::Absent)?;
-            return Ok(zone.check(param, value)?);
+            zone.check(param, value)?;
+            return Ok(());
         }
         let range = self.range(target).ok_or(ParamError::Absent)?;
-        Ok(range.check(value)?)
+        range.check(value)?;
+        Ok(())
     }
 
-    /// Sets the parameter at an address to a value its specification accepts.
+    /// Sets the parameter at an address to the value its specification holds for
+    /// `value`. A zone's root is one its samplers can follow it to.
     pub fn set_param(&mut self, target: InstrumentParam, value: f32) -> Result<(), ParamError> {
-        self.check(target, value)?;
-        self.store(target, value);
+        if let InstrumentParam::Zone { zone, param } = target {
+            let zone = self.zone_mut(zone).ok_or(ParamError::Absent)?;
+            return Ok(zone.set_param(param, value)?);
+        }
+        let range = self.range(target).ok_or(ParamError::Absent)?;
+        let held = range.check(value)?;
+        self.store(target, held);
         Ok(())
     }
 

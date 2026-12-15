@@ -96,9 +96,12 @@ impl ModKind {
         self.settings_mut().set_position(kind, param, position);
     }
 
-    /// Whether every parameter holds a value its specification accepts.
-    pub fn check(&self) -> Result<(), Unfit<ModuleParam>> {
-        self.settings().check(self.params())
+    /// These settings with every parameter at the value its specification holds for
+    /// it, or the first parameter whose specification holds none.
+    pub fn check(mut self) -> Result<Self, Unfit<ModuleParam>> {
+        let params = self.params();
+        self.settings_mut().hold(params)?;
+        Ok(self)
     }
 }
 
@@ -121,7 +124,7 @@ impl Modulator {
         bypassed: bool,
         trigger_lane: Option<LaneId>,
     ) -> Result<Self, Unfit<ModuleParam>> {
-        kind.check()?;
+        let kind = kind.check()?;
         Ok(Self {
             id,
             name,
@@ -233,7 +236,7 @@ impl ModLink {
         target: ModTarget,
         amount: f32,
     ) -> Result<Self, Refusal> {
-        Self::DEPTH.check(amount)?;
+        let amount = Self::DEPTH.check(amount)?;
         Ok(Self {
             id,
             from_mod,
@@ -263,8 +266,7 @@ impl ModLink {
     }
 
     pub(super) fn set_amount(&mut self, amount: f32) -> Result<(), Refusal> {
-        Self::DEPTH.check(amount)?;
-        self.amount = amount;
+        self.amount = Self::DEPTH.check(amount)?;
         Ok(())
     }
 

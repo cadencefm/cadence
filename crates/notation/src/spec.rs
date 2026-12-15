@@ -120,7 +120,8 @@ pub trait Param: ChoiceEnum {
 
 /// An order of values that someone else keeps, such as a catalog.
 pub trait Sequence: fmt::Debug {
-    /// Its first and last entry: where a step down and a step up stop.
+    /// Its first and last entry: where a step down and a step up stop. The first is no
+    /// further up than the last.
     fn ends(&self) -> Span;
 
     /// The entry `by` places after `from`, stopping at the first or last entry. `by` is
@@ -402,7 +403,7 @@ impl<'a> Spec<'a> {
     ///
     /// When the parameter cannot hold `default`.
     pub const fn resting_at(mut self, default: f32) -> Self {
-        let rest = self.settled(default);
+        let rest = self.check(default);
         assert!(rest.is_ok(), "a parameter rests at a value it can hold");
         if let Ok(rest) = rest {
             self.default = rest;
@@ -413,7 +414,7 @@ impl<'a> Spec<'a> {
     /// The same parameter resting at `default`, when `default` is known only as the
     /// program runs, such as where a new module of some kind has the parameter.
     pub fn try_resting_at(mut self, default: f32) -> Result<Self, Refusal> {
-        self.default = self.settled(default)?;
+        self.default = self.check(default)?;
         Ok(self)
     }
 
@@ -507,18 +508,11 @@ impl<'a> Spec<'a> {
         }
     }
 
-    /// Whether `value` is one this parameter can hold.
-    pub const fn check(&self, value: f32) -> Result<(), Refusal> {
-        match self.settled(value) {
-            Ok(_) => Ok(()),
-            Err(refusal) => Err(refusal),
-        }
-    }
-
-    /// The value this parameter holds for `value`, or why it holds none: the whole
-    /// number of a whole one, the listed entry of a listed one, and zero without a
-    /// sign.
-    const fn settled(&self, value: f32) -> Result<f32, Refusal> {
+    /// The value this parameter holds for `value`, or why it holds none: in a range the
+    /// value itself, of a whole one (a choice, a toggle) the whole number, of a listed
+    /// one the entry, and zero without a sign. What is stored of a value is what this
+    /// gives back, never the value it was given.
+    pub const fn check(&self, value: f32) -> Result<f32, Refusal> {
         if !value.is_finite() {
             return Err(Refusal::NotFinite);
         }
@@ -558,7 +552,7 @@ impl<'a> Spec<'a> {
         if text.is_empty() {
             return Err(Refusal::Empty);
         }
-        self.settled(self.unit.read(text, self.span)?)
+        self.check(self.unit.read(text, self.span)?)
     }
 
     /// The value in the form it is kept in: see [`Kept`].
@@ -570,7 +564,7 @@ impl<'a> Spec<'a> {
     /// kept in another form than this parameter keeps is refused: a choice is not
     /// read from a number, nor a number from a name.
     pub fn kept(&self, kept: Kept<'_>) -> Result<f32, Refusal> {
-        self.settled(self.unit.kept(kept)?)
+        self.check(self.unit.kept(kept)?)
     }
 
     /// The value one nudge away, kept inside the range. A value that is not a
@@ -740,7 +734,7 @@ mod tests {
         let start = Spec::positions(length, 0, &Plain::COUNT, Step::add(8.0, 64.0));
         assert_eq!(start.span(), Span::new(0.0, 4_000.0));
         assert_eq!(start.default(), 0.0);
-        assert_eq!(start.check(4_000.0), Ok(()));
+        assert_eq!(start.check(4_000.0), Ok(4_000.0));
         assert_eq!(start.check(0.5), Err(Refusal::NotWhole));
         assert_eq!(start.check(4_001.0), Err(Refusal::OutOfRange(start.span())));
 
@@ -806,6 +800,7 @@ mod tests {
             assert_eq!(DIVISION.write_short(steps), text);
             assert_eq!(DIVISION.read(text), Ok(steps));
         }
+        assert_eq!(DIVISION.hint(), NoteValue.hint());
         const BANDS: Listed = Listed::new(&[100.0, 1_000.0], &Hertz);
         let band = Spec::listed(&BANDS);
         assert_eq!(band.write(1_000.0), "1.00 kHz");
@@ -824,8 +819,19 @@ mod tests {
         assert_eq!(TRIM.check(12.5), Err(Refusal::OutOfRange(TRIM.span())));
         assert_eq!(ROOT.check(60.5), Err(Refusal::NotWhole));
         assert_eq!(DIVISION.check(0.75), Err(Refusal::NotListed));
-        assert_eq!(TRIM.check(-6.0), Ok(()));
-        assert_eq!(DIVISION.check(0.5), Ok(()));
+        assert_eq!(TRIM.check(-6.0), Ok(-6.0));
+        assert_eq!(DIVISION.check(0.5), Ok(0.5));
+    }
+
+    #[test]
+    fn a_value_is_given_back_as_the_parameter_holds_it() {
+        assert_eq!(ROOT.check(60.000_04), Ok(60.0));
+        assert_eq!(ROOT.check(59.999_96), Ok(60.0));
+        assert_eq!(DIVISION.check(0.500_04), Ok(0.5));
+        assert_eq!(DIVISION.check(1.999_96), Ok(2.0));
+        assert_eq!(Spec::toggle().check(0.999_99), Ok(1.0));
+        assert_eq!(TRIM.check(-5.999_9), Ok(-5.999_9));
+        assert!(TRIM.check(-0.0).is_ok_and(|zero| zero.is_sign_positive()));
     }
 
     #[test]
@@ -922,9 +928,9 @@ mod tests {
 
     #[test]
     fn a_rest_and_the_ends_of_a_range_are_values_the_parameter_holds() {
-        assert_eq!(TRIM.check(TRIM.default()), Ok(()));
-        assert_eq!(ROOT.check(ROOT.default()), Ok(()));
-        assert_eq!(DIVISION.check(DIVISION.default()), Ok(()));
+        assert_eq!(TRIM.check(TRIM.default()), Ok(TRIM.default()));
+        assert_eq!(ROOT.check(ROOT.default()), Ok(ROOT.default()));
+        assert_eq!(DIVISION.check(DIVISION.default()), Ok(DIVISION.default()));
         let made = |low: f32, high: f32, rest: f32| {
             std::panic::catch_unwind(move || {
                 Spec::linear(low, high, &Decibels, Step::whole(1.0)).resting_at(rest)

@@ -152,6 +152,62 @@ fn the_envelopes_that_open_the_way_out_decide_when_a_voice_is_over() {
 }
 
 #[test]
+fn a_module_a_graph_takes_holds_each_value_as_its_parameter_holds_it() {
+    let mut tried = 0;
+    for tag in [
+        ModuleKindTag::Vco,
+        ModuleKindTag::Lfo,
+        ModuleKindTag::Filter,
+    ] {
+        for &param in tag.params() {
+            let value = tag.default_kind().param(param).unwrap();
+            let given = value.next_up();
+            if param.spec().check(given) != Ok(value) {
+                continue;
+            }
+            tried += 1;
+            let mut kind = tag.default_kind();
+            kind.settings_mut().store(param, given);
+            let mut rack = Instrument::default_synth();
+            let added = rack.change_zone(z!(1), |zone| {
+                zone.graph_mut()
+                    .add_module(Module::new(m!(7), name!("Added"), kind))
+            });
+            assert_eq!(added, Some(Ok(())), "{tag:?}.{param:?}");
+            let held = rack.first().1.graph().module_param(m!(7), param);
+            assert_eq!(held, Some(value), "{tag:?}.{param:?}");
+        }
+    }
+    assert!(tried > 0);
+}
+
+#[test]
+fn minus_nought_is_held_as_nought_wherever_an_instrument_holds_it() {
+    let mut common = Common::default();
+    assert_eq!(common.set_param(RackParam::Pan, -0.0), Ok(()));
+    assert!(common.param(RackParam::Pan).is_sign_positive());
+    let voice = VoiceSettings::default().with_glide_ms(-0.0);
+    assert!(voice.is_ok_and(|voice| voice.glide_ms().is_sign_positive()));
+    let centred = |param: ZoneParam| match param {
+        ZoneParam::Pan => -0.0,
+        _ => param.spec().default(),
+    };
+    let playing = Playing::with(centred);
+    assert!(playing.is_ok_and(|playing| playing.param(ZoneParam::Pan).is_sign_positive()));
+    let mut rack = Instrument::default_synth();
+    let fm = Cable::new(c!(12), m!(1), m!(1), InPort::FmIn, -0.0);
+    let patched = rack.change_zone(z!(1), |zone| zone.graph_mut().add_cable(fm));
+    assert_eq!(patched, Some(Ok(())));
+    let held = rack
+        .first()
+        .1
+        .graph()
+        .cable(c!(12))
+        .map(|cable| cable.amount);
+    assert!(held.is_some_and(f32::is_sign_positive));
+}
+
+#[test]
 fn a_cable_that_closes_a_loop_carries_the_sample_before() {
     let mut rack = Instrument::default_synth();
     // The filter through a drive and back, and the oscillator into its own FM.
@@ -567,7 +623,8 @@ fn a_nudged_module_parameter_is_still_one_its_module_accepts() {
             for direction in [Direction::Up, Direction::Down] {
                 let next = spec.nudge(held, direction, Stride::Fine);
                 assert_eq!(kind.set_param(param, next), Ok(()), "{tag:?}.{param:?}");
-                assert_eq!(kind.check(), Ok(()), "{tag:?}.{param:?} at {next}");
+                let held = kind.clone().check();
+                assert_eq!(held, Ok(kind.clone()), "{tag:?}.{param:?} at {next}");
             }
         }
     }
@@ -808,7 +865,7 @@ fn a_zone_holds_each_of_its_parameters_within_what_its_specification_accepts() {
     for &param in ZoneParam::ALL.iter() {
         let spec = param.spec();
         let held = zone.param(param);
-        assert_eq!(spec.check(held), Ok(()));
+        assert_eq!(spec.check(held), Ok(held));
         for position in [0.0, 1.0] {
             zone.set_position(param, position);
             assert_eq!(spec.normalize(zone.param(param)), position, "{param:?}");
@@ -983,9 +1040,9 @@ fn a_zones_root_goes_only_where_its_samplers_roots_can_follow() {
     assert_eq!((roots(&zone), zone.root_reach()), ((60, 100), reach));
 
     // A root past where the sampler can follow is refused.
-    let past = Err(Refusal::OutOfRange(reach));
-    assert_eq!(zone.check(ZoneParam::RootMidi, 100.0), past);
-    assert_eq!(zone.set_param(ZoneParam::RootMidi, 100.0), past);
+    let past = Refusal::OutOfRange(reach);
+    assert_eq!(zone.check(ZoneParam::RootMidi, 100.0), Err(past));
+    assert_eq!(zone.set_param(ZoneParam::RootMidi, 100.0), Err(past));
     assert_eq!(roots(&zone), (60, 100));
     // Moved there along its dial or by key, it stops where the sampler stops, and
     // comes back to where it was.
@@ -1007,6 +1064,23 @@ fn a_zones_root_goes_only_where_its_samplers_roots_can_follow() {
     let refused = Err(ParamError::Refused(Refusal::OutOfRange(reach)));
     assert_eq!(instrument.check(at, 100.0), refused);
     assert_eq!(instrument.set_param(at, 100.0), refused);
+    // A root a hair from a key is held as the key, and minus nought as nought.
+    assert_eq!(instrument.set_param(at, 60.0_f32.next_up()), Ok(()));
+    assert_eq!(instrument.param(at), Some(60.0));
+    let pans = [
+        InstrumentParam::Zone {
+            zone: z!(1),
+            param: ZoneParam::Pan,
+        },
+        InstrumentParam::Rack {
+            param: RackParam::Pan,
+        },
+    ];
+    for at in pans {
+        assert_eq!(instrument.set_param(at, -0.0), Ok(()));
+        let held = instrument.param(at);
+        assert!(held.is_some_and(f32::is_sign_positive), "{at:?}");
+    }
     instrument.set_position(at, 1.0);
     assert_eq!(instrument.param(at), Some(87.0));
     instrument.set_position(at, 60.0 / 127.0);

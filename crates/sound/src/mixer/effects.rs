@@ -267,13 +267,13 @@ impl EffectKind {
         crate::dispatch_effect_kind!(self, p => p.param(param))
     }
 
-    /// Sets a parameter to a value its specification accepts.
+    /// Sets a parameter to the value its specification holds for `value`.
     pub fn set_param(&mut self, param: EffectParam, value: f32) -> Result<(), ParamError> {
         if self.param(param).is_none() {
             return Err(ParamError::Absent);
         }
-        param.spec().check(value)?;
-        crate::dispatch_effect_kind!(self, p => p.store(param, value));
+        let held = param.spec().check(value)?;
+        crate::dispatch_effect_kind!(self, p => p.store(param, held));
         Ok(())
     }
 
@@ -287,17 +287,17 @@ impl EffectKind {
         }
     }
 
-    /// Whether every parameter holds a value its specification accepts.
-    pub fn check(&self) -> Result<(), Unfit<EffectParam>> {
+    /// These settings with every parameter at the value its specification holds for
+    /// it, or the first parameter whose specification holds none.
+    pub fn check(mut self) -> Result<Self, Unfit<EffectParam>> {
         for &param in self.params() {
             if let Some(value) = self.param(param) {
-                param
-                    .spec()
-                    .check(value)
-                    .map_err(|refusal| Unfit { param, refusal })?;
+                let held = param.spec().check(value);
+                let held = held.map_err(|refusal| Unfit { param, refusal })?;
+                crate::dispatch_effect_kind!(&mut self, p => p.store(param, held));
             }
         }
-        Ok(())
+        Ok(self)
     }
 }
 
@@ -319,7 +319,7 @@ impl EffectDevice {
         bypassed: bool,
         kind: EffectKind,
     ) -> Result<Self, Unfit<EffectParam>> {
-        kind.check()?;
+        let kind = kind.check()?;
         Ok(Self {
             id,
             name,
@@ -394,9 +394,9 @@ impl EffectDevice {
                 offered,
             });
         }
-        let fits = settings.check();
-        fits.map_err(|unfit| Refused::Settings(device, unfit))?;
-        Ok(std::mem::replace(&mut self.kind, settings))
+        let held = settings.check();
+        let held = held.map_err(|unfit| Refused::Settings(device, unfit))?;
+        Ok(std::mem::replace(&mut self.kind, held))
     }
 
     /// The node of the song whose material drives this effect, when one does: the node

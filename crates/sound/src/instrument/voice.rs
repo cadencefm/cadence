@@ -55,8 +55,7 @@ impl VoiceSettings {
 
     /// Sets how long a glide takes, to a time the Glide parameter accepts.
     pub fn set_glide_ms(&mut self, glide_ms: f32) -> Result<(), Refusal> {
-        ZoneParam::Glide.spec().check(glide_ms)?;
-        self.glide_ms = glide_ms;
+        self.glide_ms = ZoneParam::Glide.spec().check(glide_ms)?;
         Ok(())
     }
 
@@ -130,8 +129,8 @@ impl Playing {
         for param in ZoneParam::ALL {
             let value = at(param);
             let held = param.spec().check(value);
-            held.map_err(|refusal| Unfit { param, refusal })?;
-            playing.store(param, value);
+            let held = held.map_err(|refusal| Unfit { param, refusal })?;
+            playing.store(param, held);
         }
         Ok(playing)
     }

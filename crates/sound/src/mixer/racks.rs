@@ -471,7 +471,8 @@ impl Mixer {
     /// Whether the parameter at `param` would take `value`.
     pub fn check(&self, param: MixerParam, value: f32) -> Result<(), ParamError> {
         let range = self.range(param).ok_or(ParamError::Absent)?;
-        Ok(range.check(value)?)
+        range.check(value)?;
+        Ok(())
     }
 
     /// The value at `param`. A send that has never been raised is silent.

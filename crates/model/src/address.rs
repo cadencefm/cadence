@@ -129,7 +129,8 @@ impl<'a> Parts<'a> {
             Address::Song(param) => Some(*param.spec()),
             Address::Macro(slot) => self.macros.get(slot).map(|_| Macro::VALUE),
         };
-        Ok(fixed.ok_or(ParamError::Absent)?.check(value)?)
+        fixed.ok_or(ParamError::Absent)?.check(value)?;
+        Ok(())
     }
 
     /// Whether `target` names something here.

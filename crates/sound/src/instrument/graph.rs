@@ -139,12 +139,15 @@ impl Graph {
         if cables.len() > MAX_CABLES_PER_ZONE {
             return Err(Refused::Full(Limit::Cables));
         }
-        for (at, module) in modules.iter().enumerate() {
-            sound(module)?;
-            if modules[..at].iter().any(|earlier| earlier.id == module.id) {
+        let mut held: Vec<Module> = Vec::with_capacity(modules.len());
+        for module in modules {
+            let module = sound(module)?;
+            if held.iter().any(|earlier| earlier.id == module.id) {
                 return Err(Refused::ModuleTwice(module.id));
             }
+            held.push(module);
         }
+        let modules = held;
         let outputs = count(&modules, ModuleKindTag::Out);
         let out = modules
             .iter()
@@ -157,8 +160,8 @@ impl Graph {
         }
         let mut graph = Self::of(modules, Vec::new(), out);
         for cable in cables {
-            graph.fits(&cable)?;
-            graph.cables.push(cable);
+            let held = graph.fits(cable)?;
+            graph.cables.push(held);
         }
         graph.put_in_order();
         Ok(graph)
@@ -238,7 +241,7 @@ impl Graph {
 
     /// Adds a module after the others.
     pub fn add_module(&mut self, module: Module) -> Result<(), Refused> {
-        sound(&module)?;
+        let module = sound(module)?;
         if self.module(module.id).is_some() {
             return Err(Refused::ModuleTwice(module.id));
         }
@@ -309,10 +312,10 @@ impl Graph {
                 offered: settings.tag(),
             });
         }
-        settings
+        let held = settings
             .check()
             .map_err(|malformed| Refused::Malformed(id, malformed))?;
-        Ok(std::mem::replace(&mut self.modules[at].kind, settings))
+        Ok(std::mem::replace(&mut self.modules[at].kind, held))
     }
 
     /// Adds a cable after the others.
@@ -320,8 +323,8 @@ impl Graph {
         if self.cables.len() >= MAX_CABLES_PER_ZONE {
             return Err(Refused::Full(Limit::Cables));
         }
-        self.fits(&cable)?;
-        self.cables.push(cable);
+        let held = self.fits(cable)?;
+        self.cables.push(held);
         self.put_in_order();
         Ok(())
     }
@@ -338,10 +341,11 @@ impl Graph {
         Ok(removed)
     }
 
-    /// Whether `cable` could be added: it is not here already, nor is another between
-    /// its two ports, and it runs from an output into an input that is there and
-    /// accepts what it carries.
-    fn fits(&self, cable: &Cable) -> Result<(), Refused> {
+    /// `cable` as it could be added, carrying the amount its input holds for what it
+    /// carries, or why it could not: it is here already, or another is between its two
+    /// ports, or it does not run from an output into an input that is there and accepts
+    /// what it carries.
+    fn fits(&self, cable: Cable) -> Result<Cable, Refused> {
         let id = cable.id;
         if self.cable(id).is_some() {
             return Err(Refused::CableTwice(id));
@@ -365,15 +369,15 @@ impl Graph {
                 port: cable.to_port,
             });
         }
-        cable_amount_spec(to.kind.tag(), cable.to_port)
+        let amount = cable_amount_spec(to.kind.tag(), cable.to_port)
             .check(cable.amount)
             .map_err(|refusal| Refused::Amount { cable: id, refusal })?;
-        match self.cables.iter().find(|other| other.runs_with(cable)) {
+        match self.cables.iter().find(|other| other.runs_with(&cable)) {
             Some(other) => Err(Refused::SameRun {
                 cable: id,
                 with: other.id,
             }),
-            None => Ok(()),
+            None => Ok(Cable { amount, ..cable }),
         }
     }
 
@@ -450,16 +454,17 @@ impl Graph {
     }
 }
 
-/// Whether a module may be in a graph as it stands: its settings can go in a zone, and
-/// it is not bypassed unless the signal can pass it by.
-fn sound(module: &Module) -> Result<(), Refused> {
+/// A module as it may be in a graph, with its settings as they go in a zone, or why it
+/// may not: its settings cannot go in a zone, or it is bypassed and the signal cannot
+/// pass it by.
+fn sound(module: Module) -> Result<Module, Refused> {
     if module.bypassed && !module.kind.tag().is_bypassable() {
         return Err(Refused::NotBypassable(module.id));
     }
-    module
-        .kind
-        .check()
-        .map_err(|malformed| Refused::Malformed(module.id, malformed))
+    let id = module.id;
+    let kind = module.kind.check();
+    let kind = kind.map_err(|malformed| Refused::Malformed(id, malformed))?;
+    Ok(Module { kind, ..module })
 }
 
 fn count(modules: &[Module], kind: ModuleKindTag) -> usize {

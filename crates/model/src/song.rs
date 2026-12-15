@@ -110,7 +110,7 @@ impl Song {
     /// Makes one change, or refuses it and stays as it was.
     pub fn apply(&mut self, edit: Edit) -> Result<(), Refused> {
         let checked = |param: ConductorParam, value: f32| match param.spec().check(value) {
-            Ok(()) => Ok(value),
+            Ok(held) => Ok(held),
             Err(why) => Err(Refused { param, why }),
         };
         match edit {

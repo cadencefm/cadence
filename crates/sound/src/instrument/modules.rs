@@ -1067,11 +1067,14 @@ impl ModuleKind {
         self.tag().params()
     }
 
-    /// Whether these settings can go in a zone: every parameter holds a value its
-    /// specification accepts, and a sampler names its file sensibly and plays and
-    /// loops forwards.
-    pub fn check(&self) -> Result<(), Malformed> {
-        if let Self::Sampler(sampler) = self {
+    /// These settings as they go in a zone, with every parameter at the value its
+    /// specification holds for it, or why they cannot: a parameter whose specification
+    /// holds none, or a sampler that does not name its file sensibly or play and loop
+    /// forwards.
+    pub fn check(mut self) -> Result<Self, Malformed> {
+        let params = self.params();
+        self.settings_mut().hold(params).map_err(Malformed::Param)?;
+        if let Self::Sampler(sampler) = &self {
             if let Some(path) = &sampler.path {
                 let named = !path.trim().is_empty()
                     && path.len() <= MAX_PATH_BYTES
@@ -1089,9 +1092,7 @@ impl ModuleKind {
                 return Err(Malformed::Loop);
             }
         }
-        self.settings()
-            .check(self.params())
-            .map_err(Malformed::Param)
+        Ok(self)
     }
 }
 
@@ -1105,13 +1106,13 @@ pub(crate) trait Settings {
 }
 
 impl dyn Settings + '_ {
-    /// Sets a parameter to a value its specification accepts.
+    /// Sets a parameter to the value its specification holds for `value`.
     pub(crate) fn set_param(&mut self, param: ModuleParam, value: f32) -> Result<(), ParamError> {
         if self.param(param).is_none() {
             return Err(ParamError::Absent);
         }
-        param.spec().check(value)?;
-        self.store(param, value);
+        let held = param.spec().check(value)?;
+        self.store(param, held);
         Ok(())
     }
 
@@ -1125,15 +1126,14 @@ impl dyn Settings + '_ {
         }
     }
 
-    /// Whether each of `params` that these settings have holds a value its
-    /// specification accepts.
-    pub(crate) fn check(&self, params: &[ModuleParam]) -> Result<(), Unfit<ModuleParam>> {
+    /// Puts each of `params` that these settings have at the value its specification
+    /// holds for it, or gives the first whose specification holds none.
+    pub(crate) fn hold(&mut self, params: &[ModuleParam]) -> Result<(), Unfit<ModuleParam>> {
         for &param in params {
             if let Some(value) = self.param(param) {
-                param
-                    .spec()
-                    .check(value)
-                    .map_err(|refusal| Unfit { param, refusal })?;
+                let held = param.spec().check(value);
+                let held = held.map_err(|refusal| Unfit { param, refusal })?;
+                self.store(param, held);
             }
         }
         Ok(())
@@ -1788,10 +1788,34 @@ mod tests {
     }
 
     #[test]
+    fn a_module_holds_a_value_a_hair_from_a_whole_or_listed_one_as_that_one() {
+        let mut tried = 0;
+        for &tag in ModuleKindTag::ALL {
+            for &param in tag.params() {
+                let value = tag.default_kind().param(param).unwrap();
+                let beside = [value.next_up(), value.next_down()];
+                let held_as_value = |given: &f32| param.spec().check(*given) == Ok(value);
+                let Some(given) = beside.into_iter().find(held_as_value) else {
+                    continue;
+                };
+                tried += 1;
+                let mut kind = tag.default_kind();
+                assert_eq!(kind.set_param(param, given), Ok(()), "{tag:?}.{param:?}");
+                assert_eq!(kind.param(param), Some(value), "{tag:?}.{param:?}");
+                let mut made = tag.default_kind();
+                made.settings_mut().store(param, given);
+                let held = made.check().map(|kind| kind.param(param));
+                assert_eq!(held, Ok(Some(value)), "{tag:?}.{param:?}");
+            }
+        }
+        assert!(tried > 0);
+    }
+
+    #[test]
     fn every_kind_of_module_starts_with_values_its_parameters_accept() {
         for &tag in ModuleKindTag::ALL {
             let kind = tag.default_kind();
-            assert_eq!(kind.check(), Ok(()), "{}", tag.label());
+            assert_eq!(kind.clone().check(), Ok(kind.clone()), "{}", tag.label());
             for &param in tag.params() {
                 let spec = tag.spec(param).unwrap();
                 assert_eq!(Some(spec.default()), kind.param(param));

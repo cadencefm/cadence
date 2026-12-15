@@ -3,7 +3,7 @@ use crate::control::InstrumentParam;
 use crate::filter_grooves::GrooveBank;
 use crate::instrument::{self, Instrument, LfoModule, ModuleParam, RackParam};
 use crate::param::{ParamError, Unfit};
-use cadence_dsp::delay::DelayMode;
+use cadence_dsp::delay::{DelayMode, DelayPatch};
 use cadence_dsp::saturate::DriveMode;
 use cadence_id::{id, DuckId, EffectId, LaneId, LinkId, ModulatorId, RackId};
 use cadence_notation::choice::ChoiceEnum;
@@ -152,6 +152,14 @@ fn an_effect_stays_the_kind_it_was_made_and_takes_only_settings_that_fit() {
         refusal: Refusal::NotFinite,
     };
     assert_eq!(made, Err(unfit));
+    // A division a hair from one on its list is held as that one.
+    let near = LfoModule {
+        division_steps: 16.0_f32.next_up(),
+        ..LfoModule::default()
+    };
+    let made = Modulator::new(WOBBLE, named("Near"), ModKind::Lfo(near), false, None);
+    let division = made.map(|made| made.kind().param(ModuleParam::LfoDivision));
+    assert_eq!(division, Ok(Some(16.0)));
 }
 
 const KICK: RackId = id!(RackId(1));
@@ -638,6 +646,12 @@ fn a_mixer_answers_for_every_parameter_on_it_and_for_no_other() {
         }
         mixer.set_param(param, top).expect(&label);
         assert_eq!(mixer.param(param), Some(top), "{label}");
+        // What is held is what the specification gives back: nought for minus nought.
+        if spec.check(-0.0).is_ok() {
+            mixer.set_param(param, -0.0).expect(&label);
+            let held = mixer.param(param);
+            assert!(held.is_some_and(f32::is_sign_positive), "{label}");
+        }
         mixer.set_position(param, 0.0);
         assert_eq!(mixer.param(param), Some(spec.span().low), "{label}");
         assert_eq!(
@@ -878,6 +892,15 @@ fn a_change_that_would_leave_the_mixer_broken_is_not_made() {
     assert_eq!(mixer.add_rack(echoing), taken);
     // A duck on nothing, and a strip that is not there to name.
     let duck = Duck::new(PUMP, named("Pump"), HATS, nowhere, 0.5, 100.0).unwrap();
+    // A pan of minus nought is held as nought.
+    let strip = Strip::new(named("Lead"), Vec::new(), Vec::new(), Vec::new(), 1.0, -0.0);
+    assert!(strip.is_ok_and(|strip| strip.pan().is_sign_positive()));
+    // A depth of minus nought is held as nought, made so or set so.
+    let mut held = Duck::new(PUMP, named("Pump"), HATS, nowhere, -0.0, 100.0).unwrap();
+    assert!(held.param(DuckParam::Depth).is_sign_positive());
+    held.set_param(DuckParam::Depth, 0.5).unwrap();
+    held.set_param(DuckParam::Depth, -0.0).unwrap();
+    assert!(held.param(DuckParam::Depth).is_sign_positive());
     let on_nothing = Refused::DuckOnNothing {
         duck: PUMP,
         rack: NOWHERE,
@@ -1383,6 +1406,48 @@ fn effect_device_reports_exact_limiter_lookahead_latency() {
     ] {
         assert_eq!(device(ECHO, immediate).latency_frames(48_000), 0);
     }
+}
+
+#[test]
+fn an_effect_holds_a_value_a_hair_from_a_whole_or_listed_one_as_that_one() {
+    let mut tried = 0;
+    for &tag in EffectKindTag::ALL {
+        for &param in tag.params() {
+            let value = tag.default_kind().param(param).unwrap();
+            let beside = [value.next_up(), value.next_down()];
+            let held_as_value = |given: &f32| param.spec().check(*given) == Ok(value);
+            let Some(given) = beside.into_iter().find(held_as_value) else {
+                continue;
+            };
+            tried += 1;
+            let mut kind = tag.default_kind();
+            assert_eq!(kind.set_param(param, given), Ok(()), "{tag:?}.{param:?}");
+            assert_eq!(kind.param(param), Some(value), "{tag:?}.{param:?}");
+        }
+    }
+    assert!(tried > 0);
+}
+
+#[test]
+fn a_delay_holds_the_length_on_its_list_it_is_given_a_hair_from() {
+    let time = EffectParam::Time;
+    let triplet = 4.0_f32 / 3.0;
+    let held = |given: f32| {
+        let mut delay = EffectKind::Delay(DelayPatch::default());
+        delay.set_param(time, given).map(|()| delay.param(time))
+    };
+    for given in [1.3333, triplet.next_up(), triplet.next_down()] {
+        assert_eq!(held(given), Ok(Some(triplet)), "{given}");
+    }
+    assert_eq!(time.spec().write(triplet), "1/8t");
+    assert_eq!(held(31.999_95), Ok(Some(32.0)));
+    // Settings made at once are held the same way.
+    let settings = DelayPatch {
+        steps: 1.3333,
+        ..DelayPatch::default()
+    };
+    let made = EffectDevice::new(SPACE, named("Echo"), false, EffectKind::Delay(settings));
+    assert_eq!(made.map(|device| device.param(time)), Ok(Some(triplet)));
 }
 
 #[test]

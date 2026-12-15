@@ -8,25 +8,31 @@
 //!
 //! 1. It rests at a value it holds ([`Broken::Rest`]).
 //! 2. The ends of its range are the ends of its dial ([`Broken::Ends`]).
-//! 3. A nudge from a value it holds lands on a value it holds ([`Broken::NudgedOut`]).
+//! 3. An order it is nudged along has its first entry no further up than its last
+//!    ([`Broken::Reversed`]).
+//! 4. The number next above and next below each entry of a list is refused or held as
+//!    that entry, so what is held of it is written as the entry is
+//!    ([`Broken::Beside`]).
+//! 5. A nudge from a value it holds lands on a value it holds ([`Broken::NudgedOut`]).
 //!    A nudge from no number is one from the rest ([`Spec::nudge`]), which is tried.
-//! 4. A nudge from a value it holds never goes against the way it is given, so one
+//! 6. A nudge from a value it holds never goes against the way it is given, so one
 //!    given toward an end of the range the value is at leaves it there
 //!    ([`Broken::NudgedBack`]).
-//! 5. A nudge from a value it holds moves the value, unless it is given toward an end
+//! 7. A nudge from a value it holds moves the value, unless it is given toward an end
 //!    the value is at or past ([`Broken::Stuck`]).
-//! 6. What is written of a value it holds reads back as a value written the same way,
+//! 8. What is written of a value it holds reads back as a value written the same way,
 //!    and no further from the value than a nudge ([`Broken::ReadBack`]).
-//! 7. What is kept of a value it holds is given back as that value exactly
+//! 9. What is kept of a value it holds is given back as that value exactly
 //!    ([`Broken::Kept`]).
-//! 8. A nudge that moves a value changes what is written of it, unless the nudge comes
-//!    to rest at an end of the range ([`Broken::Unseen`]).
+//! 10. A nudge that moves a value changes what is written of it, unless the nudge comes
+//!     to rest at an end of the range ([`Broken::Unseen`]).
 //!
 //! The end a nudge goes no further than is an end of the range, or for a step along
 //! an order kept elsewhere ([`Step::Along`]), the order's first or last entry, as
-//! [`Sequence::ends`](super::Sequence::ends) gives them.
+//! [`Sequence::ends`](super::Sequence::ends) gives them, where it lies inside the
+//! range, and the end of the range where it does not.
 
-use super::{Direction, Param, Refusal, Span, Spec, Step, Stride};
+use super::{Direction, Param, Refusal, Scale, Span, Spec, Step, Stride};
 
 /// How many places along the dial a specification is tried at.
 const PLACES: u16 = 400;
@@ -50,6 +56,11 @@ pub enum Broken {
     Rest { rest: f32, refusal: Refusal },
     /// An end of its range is not an end of its dial.
     Ends { low: f32, high: f32 },
+    /// An order it is nudged along gives its first entry as further up than its last.
+    Reversed { low: f32, high: f32 },
+    /// The number next to an entry of its list is held as another value than that
+    /// entry.
+    Beside { entry: f32, beside: f32, held: f32 },
     /// A nudge left the values it holds.
     NudgedOut {
         from: f32,
@@ -126,9 +137,11 @@ fn short(spec: &Spec<'_>, value: f32) -> String {
 const FORMS: [(Form, Stride); 2] = [(full, Stride::Fine), (short, Stride::Coarse)];
 
 /// The rules in the order they are asked, each named by what it holds.
-const LAWS: [Law; 8] = [
+const LAWS: [Law; 10] = [
     rests,
     spans_the_dial,
+    orders_its_ends,
+    holds_each_entry_beside_it,
     lands_on_held_values,
     goes_the_way_given,
     moves_off_each_value,
@@ -169,12 +182,13 @@ fn tried<'a>(spec: &'a Spec<'_>) -> impl Iterator<Item = f32> + 'a {
 
 /// What the specification holds of each value it is tried at, where it holds one.
 fn held<'a>(spec: &'a Spec<'_>) -> impl Iterator<Item = f32> + 'a {
-    tried(spec).filter_map(|value| spec.settled(value).ok())
+    tried(spec).filter_map(|value| spec.check(value).ok())
 }
 
 /// Whether a value is at the end a nudge in this direction goes no further than, or
 /// past it. That end is the end of the range, or for a step along an order kept
-/// elsewhere, the order's own first or last entry, where the order says it ends.
+/// elsewhere, the order's own first or last entry, where the order says it ends, and
+/// the end of the range where the order ends beyond it.
 fn at_end(spec: &Spec<'_>, value: f32, direction: Direction) -> bool {
     let Span { low, high } = match spec.step {
         Step::Along { order, .. } => {
@@ -191,8 +205,10 @@ fn at_end(spec: &Spec<'_>, value: f32, direction: Direction) -> bool {
 
 fn rests(spec: &Spec<'_>) -> Result<(), Broken> {
     let rest = spec.default();
-    spec.check(rest)
-        .map_err(|refusal| Broken::Rest { rest, refusal })
+    match spec.check(rest) {
+        Ok(_) => Ok(()),
+        Err(refusal) => Err(Broken::Rest { rest, refusal }),
+    }
 }
 
 fn spans_the_dial(spec: &Spec<'_>) -> Result<(), Broken> {
@@ -202,6 +218,42 @@ fn spans_the_dial(spec: &Spec<'_>) -> Result<(), Broken> {
     } else {
         Err(Broken::Ends { low, high })
     }
+}
+
+fn orders_its_ends(spec: &Spec<'_>) -> Result<(), Broken> {
+    let Step::Along { order, .. } = spec.step else {
+        return Ok(());
+    };
+    let Span { low, high } = order.ends();
+    if low <= high {
+        Ok(())
+    } else {
+        Err(Broken::Reversed { low, high })
+    }
+}
+
+/// A number a hair from an entry, as arithmetic on the entry leaves one, is held as the
+/// entry or not at all: a listed parameter holds no value between its entries, and
+/// what it holds is written as the entry is.
+fn holds_each_entry_beside_it(spec: &Spec<'_>) -> Result<(), Broken> {
+    let Scale::Listed(entries) = spec.scale() else {
+        return Ok(());
+    };
+    for &entry in entries {
+        for beside in [entry.next_down(), entry.next_up()] {
+            match spec.check(beside) {
+                Ok(held) if held != entry => {
+                    return Err(Broken::Beside {
+                        entry,
+                        beside,
+                        held,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 fn lands_on_held_values(spec: &Spec<'_>) -> Result<(), Broken> {
@@ -323,7 +375,7 @@ fn shows_each_nudge(spec: &Spec<'_>) -> Result<(), Broken> {
 mod tests {
     use super::*;
     use crate::spec::{Scale, Sequence, Snap, Step};
-    use crate::unit::{Decibels, Gain, Hertz, Kept, Note, Plain, Unit};
+    use crate::unit::{Decibels, Gain, Hertz, Kept, Listed, Note, Plain, Unit};
 
     const CUTOFF: Spec<'static> =
         Spec::logarithmic(30.0, 20_000.0, &Hertz, Step::ratio(1.1, 1.4)).resting_at(20_000.0);
@@ -348,12 +400,14 @@ mod tests {
         match broken {
             Broken::Rest { .. } => 0,
             Broken::Ends { .. } => 1,
-            Broken::NudgedOut { .. } => 2,
-            Broken::NudgedBack { .. } => 3,
-            Broken::Stuck { .. } => 4,
-            Broken::ReadBack { .. } => 5,
-            Broken::Kept { .. } => 6,
-            Broken::Unseen { .. } => 7,
+            Broken::Reversed { .. } => 2,
+            Broken::Beside { .. } => 3,
+            Broken::NudgedOut { .. } => 4,
+            Broken::NudgedBack { .. } => 5,
+            Broken::Stuck { .. } => 6,
+            Broken::ReadBack { .. } => 7,
+            Broken::Kept { .. } => 8,
+            Broken::Unseen { .. } => 9,
         }
     }
 
@@ -436,6 +490,35 @@ mod tests {
 
         fn hint(&self) -> &'static str {
             "?"
+        }
+    }
+
+    /// Entries nought to eight, a place at a time.
+    #[derive(Debug)]
+    struct Counting;
+
+    impl Sequence for Counting {
+        fn ends(&self) -> Span {
+            Span::new(0.0, 8.0)
+        }
+
+        fn step(&self, from: f32, by: i32) -> f32 {
+            (from + by as f32).clamp(0.0, 8.0)
+        }
+    }
+
+    /// Entries nought to eight, a place at a time, though it gives its ends the wrong
+    /// way round.
+    #[derive(Debug)]
+    struct BackToFront;
+
+    impl Sequence for BackToFront {
+        fn ends(&self) -> Span {
+            Span::new(8.0, 0.0)
+        }
+
+        fn step(&self, from: f32, by: i32) -> f32 {
+            Counting.step(from, by)
         }
     }
 
@@ -643,6 +726,12 @@ mod tests {
         assert_eq!(inner.nudge(6.0, Direction::Up, Stride::Fine), 6.0);
         assert_eq!(inner.nudge(1.0, Direction::Down, Stride::Fine), 1.0);
         assert_eq!(inner.nudge(1.0, Direction::Up, Stride::Fine), 2.0);
+        // An order that ends past the range ends where the range does: from the top of
+        // the range a nudge up stays, and from the bottom a nudge down.
+        for (low, high) in [(0.0, 6.0), (2.0, 8.0), (2.0, 6.0)] {
+            let narrower = Spec::whole(low, high, &Plain::COUNT, along(&Counting));
+            assert_eq!(check(&narrower), Ok(()), "{low} to {high}");
+        }
         // An order that says it ends at eight and stops at six sticks inside itself.
         let stopping = Spec::whole(0.0, 8.0, &Plain::COUNT, along(&Stopping));
         breaks_only(
@@ -688,6 +777,40 @@ mod tests {
             high: 1.0,
         };
         breaks_only(&short_fader, ends);
+    }
+
+    #[test]
+    fn an_order_that_gives_its_ends_the_wrong_way_round_is_found() {
+        // Every value would be at an end, and a nudge that stuck anywhere would pass.
+        let back_to_front = Spec::whole(0.0, 8.0, &Plain::COUNT, along(&BackToFront));
+        breaks_only(
+            &back_to_front,
+            Broken::Reversed {
+                low: 8.0,
+                high: 0.0,
+            },
+        );
+    }
+
+    #[test]
+    fn a_number_beside_an_entry_that_is_held_as_another_is_found() {
+        // Two entries nearer each other than a number is to the entry it is held as:
+        // the number below the second is held as the first.
+        const PLACES: Plain = Plain {
+            decimals: 6,
+            signed: false,
+        };
+        const CROWDED: Listed = Listed::new(&[0.0, 1.0, 1.000_05, 2.0], &PLACES);
+        let crowded = Spec::listed(&CROWDED);
+        let entry = 1.000_05_f32;
+        breaks_only(
+            &crowded,
+            Broken::Beside {
+                entry,
+                beside: entry.next_down(),
+                held: 1.0,
+            },
+        );
     }
 
     #[test]
