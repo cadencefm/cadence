@@ -1386,6 +1386,61 @@ fn effect_device_reports_exact_limiter_lookahead_latency() {
 }
 
 #[test]
+fn a_delay_time_is_one_of_a_list_of_note_values_written_as_they_are_played() {
+    use cadence_dsp::bounds::TIME_STEPS;
+    use cadence_notation::spec::{laws, Scale, Span};
+    let time = EffectParam::Time.spec();
+    let Scale::Listed(lengths) = time.scale() else {
+        panic!("a delay's time is a list of lengths: {time:?}");
+    };
+    let written: Vec<String> = lengths.iter().map(|&steps| time.write(steps)).collect();
+    assert_eq!(
+        written,
+        [
+            "1/32", "1/16t", "1/32.", "1/16", "1/8t", "1/16.", "1/8", "1/4t", "1/8.", "1/4",
+            "5/16", "1/2t", "1/4.", "7/16", "1/2", "9/16", "5/8", "1/1t", "11/16", "1/2.", "13/16",
+            "7/8", "15/16", "1/1", "17/16", "9/8", "19/16", "5/4", "21/16", "2/1t", "11/8",
+            "23/16", "1/1.", "25/16", "13/8", "27/16", "7/4", "29/16", "15/8", "31/16", "2/1",
+        ]
+    );
+    for (&steps, text) in lengths.iter().zip(&written) {
+        assert_eq!(time.read(text), Ok(steps), "{text}");
+        assert_eq!(time.write_short(steps), *text);
+    }
+    let (low, high) = TIME_STEPS.into_inner();
+    assert_eq!(time.span(), Span::new(low, high));
+    assert_eq!(laws::check(time), Ok(()));
+
+    // Typed as a triplet, a dotted note, a fraction or steps, a length on the list is
+    // held as it is listed, and one off it is refused.
+    for (text, steps) in [
+        ("1/8T", 4.0 / 3.0),
+        ("1/12", 4.0 / 3.0),
+        ("1/8d", 3.0),
+        ("1/8D", 3.0),
+        ("3/16", 3.0),
+        ("3", 3.0),
+        ("12 steps", 12.0),
+    ] {
+        assert_eq!(time.read(text), Ok(steps), "{text}");
+    }
+    assert_eq!(time.read("1.1"), Err(Refusal::NotListed));
+    assert_eq!(time.read("5/64"), Err(Refusal::NotListed));
+    assert_eq!(time.read("1/32t"), Err(Refusal::OutOfRange(time.span())));
+    assert_eq!(time.read("+1/4"), Err(Refusal::Unreadable));
+    assert_eq!(time.read("1/+4"), Err(Refusal::Unreadable));
+
+    // A nudge of either stride moves one length along the list, and stops at its ends.
+    for stride in [Stride::Fine, Stride::Coarse] {
+        assert_eq!(time.nudge(4.0 / 3.0, Direction::Up, stride), 1.5);
+        assert_eq!(time.nudge(4.0 / 3.0, Direction::Down, stride), 1.0);
+        assert_eq!(time.nudge(10.0, Direction::Up, stride), 32.0 / 3.0);
+        assert_eq!(time.nudge(low, Direction::Down, stride), low);
+        assert_eq!(time.nudge(high, Direction::Up, stride), high);
+    }
+}
+
+#[test]
 fn delay_and_drive_modes_roundtrip_params_parsing_and_nudging() {
     for (i, &m) in DelayMode::ALL.iter().enumerate() {
         assert_eq!(m.to_index(), i);

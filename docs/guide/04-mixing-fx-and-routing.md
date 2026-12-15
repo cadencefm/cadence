@@ -45,7 +45,7 @@ To make a bass part move around the kick, choose **Add Sidechain Duck**. Pick th
 | **Limiter** | Catch short peaks. Check the gain-reduction meter and listen for flattening transients. |
 | **Drive** | Tape, hard clipping or folding for different harmonic colors. Asymmetry adds even harmonics and leaves a DC offset; turn on **DC Block** to remove it. |
 | **Chorus** | Stereo movement controlled by rate, depth, width, high cut and mix. |
-| **Delay** | Tempo-related repeats, stereo or ping-pong motion, feedback and a high cut on the repeats. Its time is a note value such as `3/16`. Type `1/8t` for a triplet eighth or `1/4.` for a dotted quarter. |
+| **Delay** | Tempo-related repeats, stereo or ping-pong motion, feedback and a high cut on the repeats. Its time is one of a list of note values from a thirty-second to two whole notes: every length of whole sixteenths (`1/16`, `1/8.`, `5/16`, `1/4`), a dotted thirty-second and sixteenth, and the triplets from a sixteenth (`1/16t`) to a double whole note (`2/1t`). Type a value as it is shown, with a `t` for a triplet or a `.` for a dotted note, or as a number of steps. |
 | **Reverb** | Size, decay and damping for a shared space. |
 
 Each rack can have up to four insert effects. Voice Racks and buses can each send to up to four distinct Returns. The project limit is 24 effect devices. Reuse a Return when several parts need the same space.

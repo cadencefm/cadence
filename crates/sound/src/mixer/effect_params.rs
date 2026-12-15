@@ -4,7 +4,7 @@
 use super::EffectKindTag;
 use crate::filter_grooves::GrooveSlot;
 use crate::steps::HALVES;
-use cadence_dsp::bounds::HIGH_CUT_HZ;
+use cadence_dsp::bounds::{HIGH_CUT_HZ, TIME_STEPS};
 use cadence_dsp::delay::DelayMode;
 use cadence_dsp::filter::FilterMode;
 use cadence_dsp::saturate::{
@@ -12,7 +12,7 @@ use cadence_dsp::saturate::{
 };
 use cadence_notation::choice::normalize_choice_token;
 use cadence_notation::spec::{Param, Snap, Spec, Step};
-use cadence_notation::unit;
+use cadence_notation::unit::{self, Listed};
 
 cadence_notation::define_choice_enum! {
     /// A parameter of an effect. Each kind of effect has some of these.
@@ -56,6 +56,57 @@ cadence_notation::define_choice_enum! {
         BlockDc => ("dc_block", "DC Block", ["dc", "block_dc", "dcblock"]),
     }
 }
+
+/// The note lengths a delay's time can be, in sixteenth-note steps, from the shortest
+/// its kernel holds to the longest: every whole count of steps, the thirty-second, the
+/// dotted thirty-second and sixteenth, and the triplets from a sixteenth to a double
+/// whole note.
+const DELAY_LENGTHS: &[f32] = &[
+    *TIME_STEPS.start(),
+    2.0 / 3.0,
+    0.75,
+    1.0,
+    4.0 / 3.0,
+    1.5,
+    2.0,
+    8.0 / 3.0,
+    3.0,
+    4.0,
+    5.0,
+    16.0 / 3.0,
+    6.0,
+    7.0,
+    8.0,
+    9.0,
+    10.0,
+    32.0 / 3.0,
+    11.0,
+    12.0,
+    13.0,
+    14.0,
+    15.0,
+    16.0,
+    17.0,
+    18.0,
+    19.0,
+    20.0,
+    21.0,
+    64.0 / 3.0,
+    22.0,
+    23.0,
+    24.0,
+    25.0,
+    26.0,
+    27.0,
+    28.0,
+    29.0,
+    30.0,
+    31.0,
+    *TIME_STEPS.end(),
+];
+
+/// A delay's time: one of [`DELAY_LENGTHS`], written as a note value.
+static DELAY_TIME: Listed = Listed::new(DELAY_LENGTHS, &unit::NoteValue);
 
 /// A time or an amount in tenths, five at a coarse step.
 const TENTHS: Step<'static> = Step::quanta(10.0, 1.0, 5.0);
@@ -152,7 +203,7 @@ impl EffectParam {
     /// where a new effect has it and names the pattern from a groove catalog.
     pub const fn spec(self) -> &'static Spec<'static> {
         match self {
-            Self::Time => const { &Spec::note_values(0.5, 32.0) },
+            Self::Time => const { &Spec::listed(&DELAY_TIME) },
             Self::Feedback => {
                 const { &Spec::linear(0.0, 0.88, &unit::Percent::PLAIN, Step::HUNDREDTHS) }
             }

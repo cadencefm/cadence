@@ -1,51 +1,8 @@
-//! Musical time: ticks and steps, meters, durations as text, and how a song ends.
+//! Musical time: meters in steps, and how a song ends.
 use std::fmt;
 use std::str::FromStr;
 
-/// Exact rational quarter-note pulse resolution (`960 PPQ`: divisible by 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32).
-pub const TICKS_PER_BEAT: u32 = 960;
-/// Exact rational ticks per 16th-note step (`TICKS_PER_BEAT / 4 = 240`).
-pub const TICKS_PER_STEP: u32 = TICKS_PER_BEAT / 4;
 pub const MAX_STEPS_PER_BAR: usize = 64;
-
-/// Format an exact `960 PPQ` tick duration as a concise musical note-value badge
-/// (e.g. `"1/4"`, `"3/16"`, `"1/12T"`, `"1/20Q"`, or `"{ticks}t"`).
-pub fn format_tick_duration(ticks: u32) -> String {
-    const WHOLE: u32 = TICKS_PER_BEAT * 4;
-    const DOTTED_HALF: u32 = TICKS_PER_BEAT * 3;
-    const HALF: u32 = TICKS_PER_BEAT * 2;
-    const DOTTED_QUARTER: u32 = (TICKS_PER_BEAT * 3) / 2;
-    const QUARTER: u32 = TICKS_PER_BEAT;
-    const DOTTED_EIGHTH: u32 = TICKS_PER_STEP * 3;
-    const QUARTER_TRIPLET: u32 = (TICKS_PER_BEAT * 2) / 3;
-    const EIGHTH: u32 = TICKS_PER_STEP * 2;
-    const DOTTED_SIXTEENTH: u32 = (TICKS_PER_STEP * 3) / 2;
-    const EIGHTH_TRIPLET: u32 = TICKS_PER_BEAT / 3;
-    const SIXTEENTH: u32 = TICKS_PER_STEP;
-    const QUINTUPLET_20: u32 = TICKS_PER_BEAT / 5;
-    const SIXTEENTH_TRIPLET: u32 = TICKS_PER_BEAT / 6;
-    const THIRTY_SECOND: u32 = TICKS_PER_STEP / 2;
-    const QUINTUPLET_40: u32 = TICKS_PER_BEAT / 10;
-
-    match ticks {
-        WHOLE => "1/1".to_string(),
-        DOTTED_HALF => "3/4".to_string(),
-        HALF => "1/2".to_string(),
-        DOTTED_QUARTER => "3/8".to_string(),
-        QUARTER => "1/4".to_string(),
-        DOTTED_EIGHTH => "3/16".to_string(),
-        QUARTER_TRIPLET => "1/6T".to_string(),
-        EIGHTH => "1/8".to_string(),
-        DOTTED_SIXTEENTH => "3/32".to_string(),
-        EIGHTH_TRIPLET => "1/12T".to_string(),
-        SIXTEENTH => "1/16".to_string(),
-        QUINTUPLET_20 => "1/20Q".to_string(),
-        SIXTEENTH_TRIPLET => "1/24T".to_string(),
-        THIRTY_SECOND => "1/32".to_string(),
-        QUINTUPLET_40 => "1/40Q".to_string(),
-        other => format!("{other}t"),
-    }
-}
 
 /// A meter: so many beats to the bar, each a half, quarter, eighth or sixteenth note.
 /// A bar is no longer than [`MAX_STEPS_PER_BAR`] sixteenth-note steps.
@@ -220,59 +177,6 @@ cadence_notation::define_choice_enum! {
     }
 }
 
-/// What a length written as a bare number counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DefaultUnit {
-    Bars,
-    Steps,
-}
-
-/// Why a text is no length of time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotADuration {
-    /// There is no whole number to read.
-    Count,
-    /// The number is followed by something that is not steps, beats or bars.
-    Unit,
-    /// More steps than can be counted.
-    TooLong,
-}
-
-impl fmt::Display for NotADuration {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Count => f.write_str("a length is a whole number of steps, beats or bars"),
-            Self::Unit => f.write_str("a length is counted in steps, beats or bars"),
-            Self::TooLong => f.write_str("a length that long cannot be counted"),
-        }
-    }
-}
-
-impl std::error::Error for NotADuration {}
-
-/// The steps a length written in steps, beats or bars lasts in a meter: `16s`,
-/// `16 steps`, `3 beats`, `2b`, `2 bars`. A bare number counts `bare`.
-pub fn parse_duration(
-    text: &str,
-    meter: TimeSignature,
-    bare: DefaultUnit,
-) -> Result<u64, NotADuration> {
-    let text = text.trim().to_ascii_lowercase();
-    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-    let (count, unit) = text.split_at(digits);
-    let count: u64 = count.parse().map_err(|_| match digits {
-        0 => NotADuration::Count,
-        _ => NotADuration::TooLong,
-    })?;
-    let steps = match (unit.trim(), bare) {
-        ("", DefaultUnit::Steps) | ("s" | "step" | "steps", _) => 1,
-        ("beat" | "beats", _) => meter.steps_per_beat(),
-        ("", DefaultUnit::Bars) | ("b" | "bar" | "bars", _) => meter.steps_per_bar(),
-        _ => return Err(NotADuration::Unit),
-    };
-    count.checked_mul(steps as u64).ok_or(NotADuration::TooLong)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,44 +240,6 @@ mod tests {
         // One that is not listed steps from the first listed that is as long.
         assert_eq!(meter(13, 16).cycle(1), meter(5, 4));
         assert_eq!(meter(32, 8).cycle(1), meter(3, 4));
-    }
-
-    #[test]
-    fn a_length_is_a_count_of_steps_beats_or_bars_in_a_meter() {
-        let six_eight = TimeSignature::new(6, 8).unwrap();
-        let read = |text, bare| parse_duration(text, six_eight, bare);
-        assert_eq!(read("4", DefaultUnit::Bars), Ok(48));
-        assert_eq!(read("4", DefaultUnit::Steps), Ok(4));
-        assert_eq!(read("2b", DefaultUnit::Steps), Ok(24));
-        assert_eq!(read(" 2 Bars ", DefaultUnit::Steps), Ok(24));
-        assert_eq!(read("8s", DefaultUnit::Bars), Ok(8));
-        assert_eq!(read("16 steps", DefaultUnit::Bars), Ok(16));
-        assert_eq!(read("3 beats", DefaultUnit::Bars), Ok(18));
-        assert_eq!(read("0", DefaultUnit::Bars), Ok(0));
-        let common = TimeSignature::COMMON;
-        assert_eq!(parse_duration("3 beats", common, DefaultUnit::Bars), Ok(12));
-
-        assert_eq!(read("", DefaultUnit::Bars), Err(NotADuration::Count));
-        assert_eq!(read("bars", DefaultUnit::Bars), Err(NotADuration::Count));
-        assert_eq!(read("-4", DefaultUnit::Bars), Err(NotADuration::Count));
-        assert_eq!(read("4widgets", DefaultUnit::Bars), Err(NotADuration::Unit));
-        assert_eq!(read("4.5 bars", DefaultUnit::Bars), Err(NotADuration::Unit));
-        let most = "18446744073709551615";
-        let (bars, tenfold) = (format!("{most}b"), format!("{most}0"));
-        assert_eq!(read(&bars, DefaultUnit::Bars), Err(NotADuration::TooLong));
-        assert_eq!(
-            read(&tenfold, DefaultUnit::Bars),
-            Err(NotADuration::TooLong)
-        );
-        assert_eq!(read(most, DefaultUnit::Steps), Ok(u64::MAX));
-    }
-
-    #[test]
-    fn a_tick_length_is_written_as_a_note_value() {
-        assert_eq!(format_tick_duration(TICKS_PER_STEP), "1/16");
-        assert_eq!(format_tick_duration(TICKS_PER_BEAT / 3), "1/12T");
-        assert_eq!(format_tick_duration(TICKS_PER_BEAT * 4), "1/1");
-        assert_eq!(format_tick_duration(7), "7t");
     }
 
     #[test]

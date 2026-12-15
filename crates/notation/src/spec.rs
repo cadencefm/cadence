@@ -5,7 +5,7 @@
 //! implemented here, so no parameter carries its own arithmetic or its own text.
 
 use crate::choice::ChoiceEnum;
-use crate::unit::{Choice, Kept, Listed, NoteValue, Toggle, Unit};
+use crate::unit::{Choice, Kept, Listed, Toggle, Unit};
 use cadence_dsp::gain::{
     channel_gain_to_norm, norm_to_channel_gain, nudge_channel_gain_db, MAX_CHANNEL_GAIN,
 };
@@ -60,8 +60,6 @@ pub enum Scale<'a> {
     Logarithmic,
     /// Evenly, and only on whole numbers.
     Whole,
-    /// Evenly, and only on a grid of `per_unit` places to one.
-    Grid { per_unit: f32 },
     /// Only these values, evenly spaced.
     Listed(&'a [f32]),
     /// By the channel fader law, from silence to the fader's ceiling.
@@ -249,8 +247,6 @@ pub enum Refusal {
     NotWhole,
     /// The value is not one of the listed values.
     NotListed,
-    /// The value lies between two places of the grid it is held on.
-    NotOnGrid,
 }
 
 impl fmt::Display for Refusal {
@@ -263,7 +259,6 @@ impl fmt::Display for Refusal {
             Self::OutOfRange(span) => write!(f, "outside {}..={}", span.low, span.high),
             Self::NotWhole => f.write_str("not a whole number"),
             Self::NotListed => f.write_str("not one of the listed values"),
-            Self::NotOnGrid => f.write_str("between two of the values it holds"),
         }
     }
 }
@@ -275,8 +270,7 @@ impl std::error::Error for Refusal {}
 /// A specification that cannot hold is refused where it is made: a range that does
 /// not run from a lower finite value to a higher one, so a choice of one member; a
 /// value spread by ratio that reaches zero; a whole range whose ends are not whole;
-/// a range on a grid whose ends are not on it; and a rest that is not a value the
-/// parameter can hold. The constructors are
+/// and a rest that is not a value the parameter can hold. The constructors are
 /// `const`, so a table written as a constant does not compile with such an entry,
 /// and one made while the program runs panics where it is made.
 ///
@@ -317,12 +311,6 @@ impl std::error::Error for Refusal {}
 ///
 /// ```compile_fail
 /// use cadence_notation::spec::Spec;
-/// const SYNCED: Spec<'static> = Spec::note_values(0.1, 32.0);
-/// assert_eq!(SYNCED.default(), 0.1);
-/// ```
-///
-/// ```compile_fail
-/// use cadence_notation::spec::Spec;
 /// use cadence_notation::unit::Listed;
 /// const FALLING: Listed = Listed::new(&[2.0, 1.0], &cadence_notation::unit::Plain::COUNT);
 /// const DIVISION: Spec<'static> = Spec::listed(&FALLING);
@@ -340,18 +328,6 @@ pub struct Spec<'a> {
 impl Spec<'static> {
     /// A share from nothing to all, read as a percentage.
     pub const SHARE: Self = Self::linear(0.0, 1.0, &crate::unit::Percent::PLAIN, Step::HUNDREDTHS);
-
-    /// A length locked to the tempo, from `low` to `high` steps: only the places of
-    /// [`NoteValue`]'s grid, every 64th note and every triplet down to a triplet 64th,
-    /// written as their note values. A fine nudge moves it a 64th note and a coarse one
-    /// a step, from wherever on the grid it is, triplets included.
-    pub const fn note_values(low: f32, high: f32) -> Self {
-        let places = NoteValue::PLACES_PER_STEP;
-        // A step is four 64th notes.
-        let step = Step::quanta(places, places / 4.0, places);
-        let grid = Scale::Grid { per_unit: places };
-        Self::new(Span::new(low, high), grid, &NoteValue, step)
-    }
 }
 
 impl<'a> Spec<'a> {
@@ -401,13 +377,6 @@ impl<'a> Spec<'a> {
             Scale::Whole => assert!(
                 is_whole(low) && is_whole(high),
                 "a range of whole numbers has whole ends"
-            ),
-            Scale::Grid { per_unit } => assert!(
-                per_unit.is_finite()
-                    && per_unit > 0.0
-                    && is_whole(low * per_unit)
-                    && is_whole(high * per_unit),
-                "a range on a grid has its ends on the grid"
             ),
             Scale::Linear | Scale::Listed(_) | Scale::Fader => {}
         }
@@ -492,10 +461,7 @@ impl<'a> Spec<'a> {
 
     /// Whether the value moves in steps instead of continuously.
     pub const fn is_discrete(&self) -> bool {
-        matches!(
-            self.scale,
-            Scale::Whole | Scale::Grid { .. } | Scale::Listed(_)
-        )
+        matches!(self.scale, Scale::Whole | Scale::Listed(_))
     }
 
     /// Whether the range extends to both sides of zero.
@@ -513,9 +479,7 @@ impl<'a> Spec<'a> {
         };
         let Span { low, high } = self.span;
         match self.scale {
-            Scale::Linear | Scale::Whole | Scale::Grid { .. } => {
-                ((value - low) / (high - low)).clamp(0.0, 1.0)
-            }
+            Scale::Linear | Scale::Whole => ((value - low) / (high - low)).clamp(0.0, 1.0),
             Scale::Logarithmic => log_to_norm(value, low, high),
             Scale::Listed(values) => entry_index(values, value) as f32 / (values.len() - 1) as f32,
             Scale::Fader => channel_gain_to_norm(value),
@@ -533,10 +497,6 @@ impl<'a> Spec<'a> {
         match self.scale {
             Scale::Linear => (low + n * (high - low)).clamp(low, high),
             Scale::Whole => (low + n * (high - low)).round().clamp(low, high),
-            Scale::Grid { per_unit } => {
-                let places = ((low + n * (high - low)) * per_unit).round();
-                (places / per_unit).clamp(low, high)
-            }
             Scale::Logarithmic => norm_to_log(n, low, high),
             Scale::Listed(values) => values[(n * (values.len() - 1) as f32).round() as usize],
             Scale::Fader => norm_to_channel_gain(n),
@@ -552,8 +512,8 @@ impl<'a> Spec<'a> {
     }
 
     /// The value this parameter holds for `value`, or why it holds none: the whole
-    /// number of a whole one, the place of one on a grid, the listed entry of a listed
-    /// one, and zero without a sign.
+    /// number of a whole one, the listed entry of a listed one, and zero without a
+    /// sign.
     const fn settled(&self, value: f32) -> Result<f32, Refusal> {
         if !value.is_finite() {
             return Err(Refusal::NotFinite);
@@ -564,10 +524,6 @@ impl<'a> Spec<'a> {
         let held = match self.scale {
             Scale::Whole if is_whole(value) => value.round(),
             Scale::Whole => return Err(Refusal::NotWhole),
-            Scale::Grid { per_unit } if is_whole(value * per_unit) => {
-                (value * per_unit).round() / per_unit
-            }
-            Scale::Grid { .. } => return Err(Refusal::NotOnGrid),
             Scale::Listed(values) => match listed_at(values, value) {
                 Some(at) => values[at],
                 None => return Err(Refusal::NotListed),
@@ -716,7 +672,7 @@ const fn positive_zero(value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unit::{Decibels, Gain, Hertz, Milliseconds, Note, Percent, Plain};
+    use crate::unit::{Decibels, Gain, Hertz, Milliseconds, Note, NoteValue, Percent, Plain};
     use Direction::{Down, Up};
     use Stride::{Coarse, Fine};
 

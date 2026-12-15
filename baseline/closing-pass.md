@@ -48,12 +48,10 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 ## `cadence-music`
 
 - `cadence-music::note`, the evaluator: A note left to chance is drawn by its index among the notes of its step, so writing an earlier note in the step re-rolls the later ones. Better: A draw keyed by something the note keeps, such as its lead pitch.
-- `cadence-music::time`: `TICKS_PER_BEAT`, `TICKS_PER_STEP` and `format_tick_duration` are the phrase-bloom editor's sub-step cursor grid and nothing else uses them. Better: With that editor in the workspace.
 - `cadence-music::note::Tones`: The first tone is the lead: the one a single-voice instrument plays and the one a chord is named from, by position. Better: A lead named by the type, or no lead at all.
 - `cadence-music::key::Key`: `root` and `scale` are public fields. Better: Nothing: each is a checked value and every pair of them is a key.
 - `cadence-music::note::StepCondition`: Writes itself as `3:4` through `Display`, while every other value is written by a notation unit. Better: A notation unit for it, with the reading side.
 - `cadence-music::bars::BarSpan`: Fields named `start_step` and `length_steps`, and `step_to_bar_beat_step` returning a one-based triple. Better: A position type with named parts.
-- `cadence-music::time::parse_duration`: A length it reads takes `s` as steps and `b` as bars, while the notation units `Seconds` and `Bits` read `s` as seconds and `b` as bits. Better: One meaning for each suffix across the workspace, with steps and bars spelt in a way no unit reads otherwise.
 
 ## `cadence-sound`
 
