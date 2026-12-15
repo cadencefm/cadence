@@ -159,6 +159,23 @@ pub fn sample_hermite_stereo_f64(
     ]
 }
 
+/// The region a voice plays of a sample of `frames` frames cropped from `start` to
+/// `end`: its first frame and the frame after its last. It holds at least one frame and
+/// lies inside the sample. Its end gives way to its start, and its start moves back only
+/// as far as the sample needs to hold it, as a loop's do in [`played_loop`]. An end at
+/// `0` is the sample's end. None when the sample has no frames.
+#[inline]
+pub fn played_region(start: usize, end: usize, frames: usize) -> Option<(usize, usize)> {
+    let last = frames.checked_sub(1)?;
+    let start = start.min(last);
+    let end = if end == 0 {
+        frames
+    } else {
+        end.max(start + 1).min(frames)
+    };
+    Some((start, end))
+}
+
 /// The loop a voice plays in a region from `start` to `end`: the one from `loop_start`
 /// to `loop_end`, kept inside the region and at least [`MIN_LOOP_FRAMES`] long. Its end
 /// gives way to its start, and its start moves back only as far as the region needs to
@@ -249,17 +266,17 @@ impl SamplerCursor {
         step_ratio: f64,
         sample_rate: f64,
     ) -> [f64; 2] {
-        if !self.playing || sample.frames() == 0 || !self.pos.is_finite() || step_ratio.is_nan() {
+        if !self.playing || !self.pos.is_finite() || step_ratio.is_nan() {
             self.playing = false;
             return [0.0, 0.0];
         }
         let step_ratio = sanitize_clamp(step_ratio, 0.0, f64::MAX, 0.0);
         let sr = sanitize_sample_rate(sample_rate);
-        let start = region.sample_start.min(sample.frames().saturating_sub(1));
-        let end = if region.sample_end == 0 {
-            sample.frames()
-        } else {
-            region.sample_end.min(sample.frames()).max(start + 1)
+        let Some((start, end)) =
+            played_region(region.sample_start, region.sample_end, sample.frames())
+        else {
+            self.playing = false;
+            return [0.0, 0.0];
         };
 
         let looped = played_loop(start, end, region.loop_start, region.loop_end);
@@ -501,6 +518,38 @@ mod tests {
             "expected faded tail, got {last}"
         );
         assert_eq!(cursor.step(&sample, region, 1.0, sr), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_region_played_lies_inside_its_sample_and_holds_a_frame() {
+        assert_eq!(played_region(100, 900, 1_000), Some((100, 900)));
+        // An end at 0, or past the sample's end, is the sample's end.
+        assert_eq!(played_region(100, 0, 1_000), Some((100, 1_000)));
+        assert_eq!(played_region(100, 5_000, 1_000), Some((100, 1_000)));
+        // An end at or before the start gives way to it.
+        assert_eq!(played_region(600, 300, 1_000), Some((600, 601)));
+        assert_eq!(played_region(600, 600, 1_000), Some((600, 601)));
+        // A start at or past the sample's end moves back to its last frame.
+        assert_eq!(played_region(1_000, 0, 1_000), Some((999, 1_000)));
+        assert_eq!(played_region(5_000, 6_000, 1_000), Some((999, 1_000)));
+        assert_eq!(played_region(usize::MAX, usize::MAX, 1), Some((0, 1)));
+        assert_eq!(played_region(0, 0, 0), None);
+
+        // A voice plays the region and stops at its end.
+        let sample = make_sample((0..64).map(|i| i as f32 / 64.0).collect(), None, 48_000);
+        let region = SamplerRegion {
+            sample_start: 40,
+            sample_end: 20,
+            ..SamplerRegion::default()
+        };
+        let mut cursor = SamplerCursor::new(region.sample_start, true);
+        let played = (0..64)
+            .take_while(|_| {
+                cursor.step(&sample, region, 1.0, 48_000.0);
+                cursor.is_playing()
+            })
+            .count();
+        assert_eq!(played, 1);
     }
 
     #[test]
