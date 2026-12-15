@@ -58,7 +58,7 @@ pub fn most_steps(num: u32, den: u32) -> u64 {
 }
 
 /// The greatest whole number both divide by: `one` where `other` is nought.
-pub fn gcd(mut one: u128, mut other: u128) -> u128 {
+pub(crate) fn gcd(mut one: u128, mut other: u128) -> u128 {
     while other != 0 {
         (one, other) = (other, one % other);
     }
