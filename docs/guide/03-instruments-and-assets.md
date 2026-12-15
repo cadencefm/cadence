@@ -32,7 +32,7 @@ The **Quick** panel gathers controls for performance. Select a module in the str
 | **Env** | Try an ADSR for sustained playing or Hold/Decay for percussion. |
 | **LFO** | Try free-running motion or sync a division to the song. |
 | **Filter** | Set a cutoff and resonance. Compare low-pass, high-pass, band-pass and acid responses. |
-| **Drive** | Compare tape, clipping and folding at matched output levels. |
+| **Drive** | Compare tape, clipping and folding at matched output levels. Asymmetry leaves a DC offset unless **DC Block** is on. |
 | **LoFi** | Reduce bit depth or clock rate for different kinds of grit. |
 | **Resonator** | Excite a string, bar, membrane or plate with a short noise burst. |
 | **VCA** | Control the amplitude of an audio path with a second signal. |

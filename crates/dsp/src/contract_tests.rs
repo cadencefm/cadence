@@ -342,6 +342,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                             tone_hz: 5_200.0,
                             output_db: -1.5,
                             mix: 0.75,
+                            block_dc: false,
                         }),
                         preset_b: EffectPreset::Drive(DrivePatch {
                             mode: other,
@@ -350,6 +351,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                             tone_hz: 11_500.0,
                             output_db: 2.0,
                             mix: 0.95,
+                            block_dc: false,
                         }),
                         max_drain_sec: 1.5,
                     });

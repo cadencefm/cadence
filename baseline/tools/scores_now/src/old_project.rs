@@ -1237,6 +1237,7 @@ impl Reader {
                 mode: kind.choice("mode")?,
                 drive: kind.f32("drive")?,
                 asymmetry: kind.f32("asymmetry")?,
+                block_dc: false,
                 tone_hz: kind.f32("tone_hz")?,
                 output_db: kind.f32("output_db")?,
                 mix: kind.f32("mix")?,
@@ -1405,6 +1406,8 @@ impl Reader {
                 steps: patch.f32("steps")?,
                 feedback: patch.f32("feedback")?,
                 mix: patch.f32("mix")?,
+                // The released format has no high cut; a delay read from it rests open.
+                ..DelayPatch::default()
             }),
             "reverb" => EffectKind::Reverb(ReverbPatch {
                 size: patch.f32("size")?,
@@ -1427,6 +1430,7 @@ impl Reader {
                 depth: patch.f32("depth")?,
                 width: patch.f32("width")?,
                 mix: patch.f32("mix")?,
+                ..ChorusPatch::default()
             }),
             "drive" => EffectKind::Drive(DrivePatch {
                 mode: patch.choice("mode")?,
@@ -1435,6 +1439,8 @@ impl Reader {
                 tone_hz: patch.f32("tone_hz")?,
                 output_db: patch.f32("output_db")?,
                 mix: patch.f32("mix")?,
+                // Nor a DC block: a drive read from it has none set.
+                block_dc: false,
             }),
             "filter" => {
                 let Some(env_pattern) = GrooveSlot::new(patch.int("env_pattern")?) else {

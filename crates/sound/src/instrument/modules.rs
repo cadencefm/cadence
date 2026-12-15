@@ -17,7 +17,7 @@ use cadence_dsp::noise::NoiseColor;
 use cadence_dsp::osc::Waveform;
 use cadence_dsp::resonator::ResonatorMode;
 use cadence_dsp::sampler_voice::SampleLoopMode;
-use cadence_dsp::saturate::{DriveMode, DrivePatch};
+use cadence_dsp::saturate::DriveMode;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::ModuleId;
 use cadence_notation::choice::ChoiceEnum;
@@ -226,6 +226,7 @@ impl ModuleKindTag {
                 ModuleParam::DriveMode,
                 ModuleParam::Drive,
                 ModuleParam::Asymmetry,
+                ModuleParam::BlockDc,
                 ModuleParam::ToneHz,
                 ModuleParam::OutputDb,
                 ModuleParam::Mix,
@@ -865,13 +866,16 @@ impl Default for VcaModule {
     }
 }
 
-/// Multi-mode waveshaper (`Tape`, `HardClip`, `Fold`) with bipolar asymmetry, tone LPF,
-/// output trim, and dry/wet mix, backed directly by `cadence_dsp::saturate`.
+/// A drive: a waveshaper of one of three circuits with an amount of asymmetry, a DC
+/// block for the offset asymmetry leaves, a tone, an output level and a mix with the
+/// sound that came in. A voice runs it as a `cadence_dsp::saturate::DriveStage`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DriveModule {
     pub mode: DriveMode,
     pub drive: f32,
     pub asymmetry: f32,
+    /// Whether the offset the shape leaves is taken out. It stays unless this is set.
+    pub block_dc: bool,
     pub tone_hz: f32,
     pub output_db: f32,
     pub mix: f32,
@@ -883,24 +887,10 @@ impl Default for DriveModule {
             mode: DriveMode::Tape,
             drive: 0.35,
             asymmetry: 0.0,
+            block_dc: false,
             tone_hz: 12_000.0,
             output_db: 0.0,
             mix: 1.0,
-        }
-    }
-}
-
-impl DriveModule {
-    /// Convert directly to [`DrivePatch`] for `dsp::saturate::drive_transfer_sample` and `Drive`.
-    #[inline]
-    pub fn to_drive_patch(&self) -> DrivePatch {
-        DrivePatch {
-            mode: self.mode,
-            drive: self.drive,
-            asymmetry: self.asymmetry,
-            tone_hz: self.tone_hz,
-            output_db: self.output_db,
-            mix: self.mix,
         }
     }
 }
@@ -962,7 +952,8 @@ pub const OUT_MIN_GAIN_DB: f32 = -36.0;
 /// Maximum `OutModule::gain_db` in decibels shared by parameter metadata and `OutNode`.
 pub const OUT_MAX_GAIN_DB: f32 = 12.0;
 
-/// Terminal zone output module (DC block + voice safety guard + stereo gain/pan/spread).
+/// Where a zone's sound leaves its graph: a level, a place between left and right, and
+/// a spread of the voices across them.
 /// A zone's [graph](super::Graph) has exactly one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OutModule {
@@ -1247,6 +1238,7 @@ impl_settings! {
         DriveMode => mode : choice(DriveMode),
         Drive     => drive : f32,
         Asymmetry => asymmetry : f32,
+        BlockDc   => block_dc : bool,
         ToneHz    => tone_hz : f32,
         OutputDb  => output_db : f32,
         Mix       => mix : f32,

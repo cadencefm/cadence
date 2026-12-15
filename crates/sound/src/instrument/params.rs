@@ -273,6 +273,7 @@ cadence_notation::define_choice_enum! {
         Asymmetry => ("asymmetry", "Asymmetry"),
         ToneHz => ("tone_hz", "Tone"),
         OutputDb => ("output_db", "Output"),
+        BlockDc => ("dc_block", "DC Block"),
         // Lo-fi
         Bits => ("bits", "Bits"),
         SampleRateHz => ("sample_rate_hz", "Clock"),
@@ -510,6 +511,7 @@ impl ModuleParam {
                     ))
                 }
             }
+            Self::BlockDc => const { &live(Spec::toggle()) },
             Self::ToneHz => const { &live(frequency(DRIVE_MIN_TONE_HZ, DRIVE_MAX_TONE_HZ)) },
             Self::OutputDb => {
                 const {
@@ -635,6 +637,7 @@ impl ModuleParam {
                 DriveMode: "mode" | "drive_mode" | "type",
                 Drive:     "drive" | "amount",
                 Asymmetry: "asym" | "asymmetry" | "bias",
+                BlockDc:   "dc" | "dc_block" | "block_dc",
                 ToneHz:    "tone" | "tone_hz",
                 OutputDb:  "out" | "output" | "output_db" | "gain",
                 Mix:       "mix" | "wet",

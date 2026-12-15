@@ -25,7 +25,7 @@ const RETUNE_HZ: f64 = 6_000.0;
 /// The low-pass always runs, so it has followed the sound by the time it is wanted, and
 /// it is in the path only as far as the setting says: going to or from the top fades it
 /// out or in. Nothing is allocated.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct HighCut {
     sample_rate: f64,
     low: f64,
@@ -85,11 +85,16 @@ impl HighCut {
         self.open.set_target(open);
     }
 
-    /// Ends a glide where it was going, and forgets the sound it held.
-    pub fn reset(&mut self) {
+    /// Ends a glide where it was going, and keeps the sound it holds.
+    pub fn settle(&mut self) {
         self.hz.snap_to_target();
         self.open.snap(self.open.target());
         self.retune();
+    }
+
+    /// Ends a glide where it was going, and forgets the sound it held.
+    pub fn reset(&mut self) {
+        self.settle();
         self.lpf.reset();
         self.tick = 0;
     }
@@ -219,7 +224,7 @@ mod tests {
     fn sleeping_moves_its_glides_as_far_as_hearing_silence_does() {
         for frames in [1, 7, 13, 64, 192, 1_000] {
             let mut awake = HighCut::new(48_000.0, RANGE, 2_000.0);
-            let mut asleep = awake.clone();
+            let mut asleep = awake;
             awake.set_target(12_000.0);
             asleep.set_target(12_000.0);
             for _ in 0..frames {

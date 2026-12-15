@@ -53,6 +53,7 @@ cadence_notation::define_choice_enum! {
         DriveMode => ("drive_mode", "Mode", ["drivemode"]),
         Asymmetry => ("asymmetry", "Asym", ["asym", "bias", "symmetry", "sym"]),
         HighCut => ("high_cut", "High Cut", ["highcut", "hicut", "hi_cut", "lpf"]),
+        BlockDc => ("dc_block", "DC Block", ["dc", "block_dc", "dcblock"]),
     }
 }
 
@@ -116,10 +117,11 @@ impl EffectParam {
         Self::HighCut,
         Self::Mix,
     ];
-    pub const DRIVE: [Self; 6] = [
+    pub const DRIVE: [Self; 7] = [
         Self::DriveMode,
         Self::Drive,
         Self::Asymmetry,
+        Self::BlockDc,
         Self::Tone,
         Self::Output,
         Self::Mix,
@@ -206,6 +208,7 @@ impl EffectParam {
             }
             // At its top there is no filter: see `cadence_dsp::high_cut`.
             Self::HighCut => const { &frequency(*HIGH_CUT_HZ.start(), *HIGH_CUT_HZ.end()) },
+            Self::BlockDc => const { &Spec::toggle() },
         }
     }
 

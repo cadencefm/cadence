@@ -153,10 +153,12 @@ macro_rules! impl_effect_patch {
         }
     };
     (@read f32, $field:expr) => { $field };
+    (@read bool, $field:expr) => { if $field { 1.0 } else { 0.0 } };
     (@read choice, $field:expr) => { $field.to_index() as f32 };
     (@read groove, $field:expr) => { $field.value() };
 
     (@write f32, $field:expr, $val:expr) => { $field = $val };
+    (@write bool, $field:expr, $val:expr) => { $field = $val >= 0.5 };
     (@write choice, $field:expr, $val:expr, $ty:ty) => {
         $field = <$ty>::from_index($val.round().max(0.0) as usize)
     };
@@ -194,6 +196,7 @@ impl_effect_patch!(DrivePatch, {
     choice DriveMode => mode: DriveMode,
     f32    Drive     => drive,
     f32    Asymmetry => asymmetry,
+    bool   BlockDc   => block_dc,
     f32    Tone      => tone_hz,
     f32    Output    => output_db,
     f32    Mix       => mix,

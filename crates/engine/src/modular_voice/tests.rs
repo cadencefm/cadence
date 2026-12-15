@@ -464,6 +464,7 @@ fn zone_around(tag: ModuleKindTag) -> Zone {
                         mode: DriveMode::Fold,
                         drive: 0.72,
                         asymmetry: 0.4,
+                        block_dc: false,
                         tone_hz: 6_500.0,
                         output_db: -2.0,
                         mix: 0.8,
