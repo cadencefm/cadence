@@ -454,27 +454,31 @@ impl Unit for GrooveBank {
         self.at(GrooveSlot::nearest(value)).written()
     }
 
-    /// A slot is read from its number, alone or before a name as a slot is written, and
-    /// otherwise from a groove's name: the groove called exactly that, or else the first
-    /// whose name has the text in it.
+    /// A slot is read as it is written, its number and then what it plays; or from the
+    /// name of a groove, the one called exactly that; or from its number alone; or else
+    /// from part of a name, the first groove that has the text in its name. A name may
+    /// begin with a number, so a number before other text is a slot only when that text
+    /// is what the slot plays.
     fn read(&self, text: &str, _span: Span) -> Result<f32, Refusal> {
         let text = text.trim();
-        let name = text.trim_start_matches(|c: char| c.is_ascii_digit());
-        let number = &text[..text.len() - name.len()];
-        if !number.is_empty() && (name.is_empty() || name.starts_with(' ')) {
-            let slot = number.parse::<u8>().map_err(|_| Refusal::Unreadable)?;
-            return Ok(f32::from(slot));
-        }
-        let sought = text.to_ascii_lowercase();
-        if sought.is_empty() {
+        if text.is_empty() {
             return Err(Refusal::Unreadable);
         }
-        let called = |groove: &&FilterGroove| groove.name().to_ascii_lowercase() == sought;
+        let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+        let number = &text[..text.len() - rest.len()];
+        let numbered = number.parse().ok().and_then(GrooveSlot::new);
+        let written =
+            numbered.filter(|&slot| self.at(slot).name().eq_ignore_ascii_case(rest.trim()));
+        let called = |groove: &&FilterGroove| groove.name().eq_ignore_ascii_case(text);
+        let alone = numbered.filter(|_| rest.is_empty());
+        let sought = text.to_ascii_lowercase();
         let like = |groove: &&FilterGroove| groove.name().to_ascii_lowercase().contains(&sought);
-        let found = self.grooves.iter().find(called);
-        found
-            .or_else(|| self.grooves.iter().find(like))
-            .map(|groove| groove.slot.value())
+        let named = |found: Option<&FilterGroove>| found.map(|groove| groove.slot);
+        written
+            .or_else(|| named(self.grooves.iter().find(called)))
+            .or(alone)
+            .or_else(|| named(self.grooves.iter().find(like)))
+            .map(GrooveSlot::value)
             .ok_or(Refusal::Unreadable)
     }
 
@@ -672,9 +676,10 @@ mod tests {
         assert!(spec.read("swell").is_err());
         // A slot no groove is in reads back as it is written, by its number.
         assert_eq!(spec.read("60 Neutral Pulse"), Ok(60.0));
-        // A number first is the slot, whatever follows it, and a name is never matched
-        // against another groove's number.
-        assert_eq!(spec.read("7 High"), Ok(7.0));
+        // A number before other text is the slot only when the text is what it plays.
+        assert_eq!(spec.read("7 custom"), Ok(7.0));
+        assert_eq!(spec.read(" 007  Custom "), Ok(7.0));
+        assert!(spec.read("7 High").is_err());
         assert!(spec.read("12").is_ok_and(|slot| slot == 12.0));
         assert!(spec.read("999").is_err());
         // The groove called exactly what was typed comes before one that only has it
@@ -683,6 +688,32 @@ mod tests {
         named.put(groove(3, "Higher", 8, &[127]));
         assert_eq!(named.pattern_spec().read("high"), Ok(120.0));
         assert_eq!(named.pattern_spec().read("highe"), Ok(3.0));
+    }
+
+    #[test]
+    fn a_groove_whose_name_begins_with_a_number_is_read_by_its_name() {
+        let bank = GrooveBank::new([
+            groove(3, "808 Pump", 16, &[127]),
+            groove(9, "4 On The Floor", 16, &[127]),
+            groove(20, "12 Velvet Arch", 16, &[127]),
+            groove(30, "9", 16, &[127]),
+        ])
+        .unwrap();
+        let spec = bank.pattern_spec();
+        assert_eq!(laws::check(&spec), Ok(()));
+        assert_eq!(spec.read("808 Pump"), Ok(3.0));
+        assert_eq!(spec.read("808"), Ok(3.0));
+        assert_eq!(spec.read("4 On The Floor"), Ok(9.0));
+        assert_eq!(spec.read("4 on the"), Ok(9.0));
+        assert_eq!(spec.read("12 Velvet Arch"), Ok(20.0));
+        // As each is written, and by number alone.
+        assert_eq!(spec.read("09 4 On The Floor"), Ok(9.0));
+        assert_eq!(spec.read("20 12 Velvet Arch"), Ok(20.0));
+        assert_eq!(spec.read("4"), Ok(4.0));
+        assert_eq!(spec.read("12"), Ok(12.0));
+        // A groove called by a number alone is that name before it is a slot.
+        assert_eq!(spec.read("9"), Ok(30.0));
+        assert_eq!(spec.read("09 4 on the floor"), Ok(9.0));
     }
 
     #[test]
