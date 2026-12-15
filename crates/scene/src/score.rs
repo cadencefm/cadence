@@ -15,11 +15,12 @@ use cadence_view::layout::{Axis, Space, TextSize};
 use cadence_view::score::{Bar, ItemView, LaneView, Ruler, Time, Timeline, Window};
 
 /// How the window lies across `rect`.
-fn axis(window: Window, rect: Rect) -> TimeAxis {
+fn axis(window: Window, rect: Rect, metrics: &Metrics) -> TimeAxis {
     TimeAxis {
         left: rect.x,
-        first_step: window.first_step,
-        points_per_step: rect.w / window.steps.get() as f32,
+        width: rect.w,
+        window,
+        zoom_travel: metrics.length(Length::ZoomTravel),
     }
 }
 
@@ -45,7 +46,7 @@ fn hatch(pen: &Pen<'_>) -> Hatch {
 /// which a mark has `room`.
 fn marked_every(time: &Time, axis: &TimeAxis, room: f32) -> u32 {
     let shortest = time.bars.iter().map(|bar| bar.steps).min().unwrap_or(1);
-    let bar = shortest as f32 * axis.points_per_step;
+    let bar = shortest as f32 * axis.points_per_step();
     let mut every = 1u32;
     while bar * (every as f32) < room && every < u32::MAX / 2 {
         every *= 2;
@@ -64,7 +65,7 @@ fn playhead(pen: &mut Pen<'_>, time: &Time, axis: &TimeAxis, rect: Rect) {
         return;
     };
     let width = pen.length(Stroke::Accent);
-    let x = axis.x(i64::from(step));
+    let x = axis.x(f64::from(step));
     if x + width < rect.x || x > rect.x + rect.w {
         return;
     }
@@ -77,7 +78,7 @@ fn playhead(pen: &mut Pen<'_>, time: &Time, axis: &TimeAxis, rect: Rect) {
 
 /// What lies past the song's end in `rect`, if any of it does.
 fn past_end(time: &Time, axis: &TimeAxis, rect: Rect) -> Option<Rect> {
-    let x = axis.x(i64::from(time.end)).max(rect.x);
+    let x = axis.x(f64::from(time.end)).max(rect.x);
     let right = rect.x + rect.w;
     (x < right).then_some(Rect {
         x,
@@ -98,7 +99,7 @@ impl Shown for Ruler {
     fn paint(&self, pen: &mut Pen<'_>, rect: Rect) {
         let Self(time) = self;
         let theme = pen.theme;
-        let axis = axis(time.window, rect);
+        let axis = axis(time.window, rect, pen.metrics);
         let hairline = pen.length(Stroke::Hairline);
         if let Some(past) = past_end(time, &axis, rect) {
             pen.draw(Quad::solid(past, theme.surface.recessed));
@@ -120,7 +121,7 @@ impl Shown for Ruler {
             ..rect
         };
         for bar in &time.bars {
-            let x = axis.x(i64::from(bar.start));
+            let x = axis.x(f64::from(bar.start));
             if marked(bar, every) {
                 pen.draw(upright(rect, x, hairline, theme.border.bar));
                 let room = Rect {
@@ -134,11 +135,11 @@ impl Shown for Ruler {
             } else {
                 pen.draw(upright(ticks, x, hairline, theme.border.bar));
             }
-            let beat = bar.beat as f32 * axis.points_per_step;
+            let beat = bar.beat as f32 * axis.points_per_step();
             if every == 1 && bar.beat > 0 && beat >= pen.length(Length::GridLeast) {
                 let beats = (bar.beat..bar.steps).step_by(bar.beat as usize);
                 for at in beats {
-                    let x = axis.x(i64::from(bar.start + at));
+                    let x = axis.x(f64::from(bar.start + at));
                     pen.draw(upright(ticks, x, hairline, theme.border.beat));
                 }
             }
@@ -160,32 +161,32 @@ impl Shown for Timeline {
     }
 
     fn pointed(&self) -> bool {
-        false
+        true
     }
 
     fn paint(&self, pen: &mut Pen<'_>, rect: Rect) {
         let Self(time) = self;
         let theme = pen.theme;
-        let axis = axis(time.window, rect);
+        let axis = axis(time.window, rect, pen.metrics);
         let hairline = pen.length(Stroke::Hairline);
         let least = pen.length(Length::GridLeast);
-        let room = |steps: u32| steps as f32 * axis.points_per_step >= least;
+        let room = |steps: u32| steps as f32 * axis.points_per_step() >= least;
         let every = marked_every(time, &axis, least);
         for bar in &time.bars {
             if room(1) {
                 for at in 1..bar.steps {
-                    let x = axis.x(i64::from(bar.start + at));
+                    let x = axis.x(f64::from(bar.start + at));
                     pen.draw(upright(rect, x, hairline, theme.border.step));
                 }
             }
             if bar.beat > 0 && room(bar.beat) {
                 for at in (bar.beat..bar.steps).step_by(bar.beat as usize) {
-                    let x = axis.x(i64::from(bar.start + at));
+                    let x = axis.x(f64::from(bar.start + at));
                     pen.draw(upright(rect, x, hairline, theme.border.beat));
                 }
             }
             if marked(bar, every) {
-                let x = axis.x(i64::from(bar.start));
+                let x = axis.x(f64::from(bar.start));
                 pen.draw(upright(rect, x, hairline, theme.border.bar));
             }
         }
@@ -199,6 +200,7 @@ impl Shown for Timeline {
             pen.draw(upright(rect, past.x, hairline, theme.border.bar));
         }
         playhead(pen, time, &axis, rect);
+        pen.hit(rect, |tile| Target::Score(tile, ScoreHit::Timeline(axis)));
     }
 }
 
@@ -212,7 +214,7 @@ impl Shown for LaneView {
     }
 
     fn paint(&self, pen: &mut Pen<'_>, rect: Rect) {
-        let axis = axis(self.window, rect);
+        let axis = axis(self.window, rect, pen.metrics);
         let hairline = pen.length(Stroke::Hairline);
         let edge = Rect {
             y: rect.y + rect.h - hairline,
@@ -237,11 +239,11 @@ impl Shown for LaneView {
 fn clip(pen: &mut Pen<'_>, item: &ItemView, lane: &LaneView, axis: &TimeAxis, rect: Rect) {
     let theme = pen.theme;
     let inset = pen.length(Space::Xs);
-    let left = axis.x(i64::from(item.from));
+    let left = axis.x(f64::from(item.from));
     let body = Rect {
         x: left,
         y: rect.y + inset,
-        w: axis.x(i64::from(item.until)) - left,
+        w: axis.x(f64::from(item.until)) - left,
         h: (rect.h - 2.0 * inset).max(0.0),
     };
     let hue = theme.lane(lane.hue.0);
@@ -321,7 +323,6 @@ mod tests {
     use cadence_view::layout::{column, lane, layers, ruler, timeline, Extent, Node};
     use cadence_view::leaf::Hue;
     use cadence_view::score::Bar;
-    use std::num::NonZeroU32;
 
     const LANE: LaneId = match LaneId::new(4) {
         Some(lane) => lane,
@@ -333,10 +334,7 @@ mod tests {
     }
 
     fn window() -> Window {
-        Window {
-            first_step: 16,
-            steps: NonZeroU32::new(64).expect("more than none"),
-        }
+        Window::new(16.0, 64.0).expect("a window in the song")
     }
 
     /// Steps 16 to 80 across 800 points: 12.5 points a step, the song ending at 72
@@ -392,8 +390,9 @@ mod tests {
     fn axis() -> TimeAxis {
         TimeAxis {
             left: 0.0,
-            first_step: 16,
-            points_per_step: 12.5,
+            width: 800.0,
+            window: window(),
+            zoom_travel: 120.0,
         }
     }
 
@@ -459,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pointer_on_an_item_touches_it_and_elsewhere_on_the_lane_touches_the_lane() {
+    fn a_pointer_on_an_item_touches_it_on_the_lane_the_lane_and_under_the_lanes_the_ground() {
         let item = ScoreHit::Item {
             item: id(2),
             axis: axis(),
@@ -468,9 +467,10 @@ mod tests {
             lane: LANE,
             axis: axis(),
         };
+        let ground = ScoreHit::Timeline(axis());
         assert_eq!(at(350.0, 40.0), Some(Target::Score(None, item)));
         assert_eq!(at(450.0, 40.0), Some(Target::Score(None, empty)));
-        assert_eq!(at(450.0, 300.0), None);
+        assert_eq!(at(450.0, 300.0), Some(Target::Score(None, ground)));
     }
 
     #[test]
@@ -480,7 +480,7 @@ mod tests {
         };
         assert_eq!(axis, self::axis());
         assert_eq!(axis.step(100.0), 24.0);
-        assert_eq!(axis.x(24), 100.0);
+        assert_eq!(axis.x(24.0), 100.0);
     }
 
     #[test]

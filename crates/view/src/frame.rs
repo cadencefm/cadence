@@ -55,4 +55,7 @@ pub struct Scrolled {
     pub whole: u32,
     /// How many children there are.
     pub total: u32,
+    /// The furthest child that can be shown first: from it on, the children fill the
+    /// room.
+    pub furthest: u32,
 }

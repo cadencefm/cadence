@@ -17,7 +17,7 @@ use crate::metrics::{Length, Metrics, Stroke};
 use cadence_view::frame::{Scrolled, TileId};
 use cadence_view::hit::Rect;
 use cadence_view::layout::{
-    Align, Axis, Content, Dock, Edge, Extent, Grid, Lift, Node, Place, Scroll, Size, Stack,
+    Align, Axis, Content, Dock, Edge, Extent, Grid, Lift, Node, Place, Scroll, Size, Space, Stack,
 };
 
 /// Lengths closer than this are one length: what adding lengths up in floating point
@@ -37,23 +37,50 @@ pub struct Placed<'a> {
     pub tile: Option<TileId>,
     pub layer: Layer,
     pub node: &'a Node,
+    /// For a scroll, what it found room for and where its bar lies.
+    pub scrolling: Option<Scrolling>,
 }
 
-/// A tree laid out: every node in painter's order, a container before what it holds,
-/// and what each scroll found room for.
+/// A scroll laid out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scrolling {
+    pub report: Scrolled,
+    /// How long the first child shown is along the scroll, with the gap after it.
+    pub child: f32,
+    /// Its thumb and the track the thumb lies in, where it holds more than it shows.
+    pub bar: Option<Bar>,
+}
+
+/// A scroll's bar, along the far side of what it shows: the thumb lies in its track
+/// as what is shown lies among all the scroll holds, and is never shorter than the
+/// table's least.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bar {
+    pub track: Rect,
+    pub thumb: Rect,
+    /// How far the thumb travels along the track from showing the first child first
+    /// to showing the furthest first.
+    pub travel: f32,
+}
+
+/// A tree laid out: every node in painter's order, a container before what it holds.
 pub struct Laid<'a> {
     pub placed: Vec<Placed<'a>>,
-    pub scrolled: Vec<Scrolled>,
+}
+
+impl Laid<'_> {
+    /// What each scroll found room for, in painter's order.
+    pub fn scrolled(&self) -> impl Iterator<Item = Scrolled> + '_ {
+        let scrolling = self.placed.iter().filter_map(|placed| placed.scrolling);
+        scrolling.map(|scrolling| scrolling.report)
+    }
 }
 
 /// Gives `node` the rectangle `within`, on `layer`, and places everything inside it.
 pub fn arrange<'a>(node: &'a Node, within: Rect, layer: Layer, metrics: &Metrics) -> Laid<'a> {
     let mut arranger = Arranger {
         metrics,
-        laid: Laid {
-            placed: Vec::new(),
-            scrolled: Vec::new(),
-        },
+        laid: Laid { placed: Vec::new() },
     };
     let around = Around {
         tile: None,
@@ -113,6 +140,14 @@ fn inset(rect: Rect, across: f32, down: f32) -> Rect {
         y: rect.y + down,
         w,
         h,
+    }
+}
+
+/// The axis across `axis`.
+fn other(axis: Axis) -> Axis {
+    match axis {
+        Axis::Across => Axis::Down,
+        Axis::Down => Axis::Across,
     }
 }
 
@@ -209,6 +244,7 @@ impl<'a> Arranger<'_, 'a> {
         let layer = lifted(around.layer, node.lift);
         let (across, down) = (node.pad.across, node.pad.down);
         let inner = inset(rect, self.metrics.length(across), self.metrics.length(down));
+        let at = self.laid.placed.len();
         self.laid.placed.push(Placed {
             rect,
             inner,
@@ -216,6 +252,7 @@ impl<'a> Arranger<'_, 'a> {
             tile: around.tile,
             layer,
             node,
+            scrolling: None,
         });
         let around = Around { layer, ..around };
         match &node.content {
@@ -223,7 +260,10 @@ impl<'a> Arranger<'_, 'a> {
             Content::Column(stack) => self.along(Axis::Down, stack, inner, around),
             Content::Dock(dock) => self.dock(dock, inner, around),
             Content::Grid(grid) => self.grid(grid, inner, around),
-            Content::Scroll(scroll) => self.scroll(scroll, inner, around),
+            Content::Scroll(scroll) => {
+                let scrolling = self.scroll(scroll, inner, around);
+                self.laid.placed[at].scrolling = Some(scrolling);
+            }
             Content::Layers(children) => {
                 for child in children {
                     self.place(child, inner, around);
@@ -341,7 +381,7 @@ impl<'a> Arranger<'_, 'a> {
             .collect()
     }
 
-    fn scroll(&mut self, scroll: &'a Scroll, inner: Rect, around: Around) {
+    fn scroll(&mut self, scroll: &'a Scroll, inner: Rect, around: Around) -> Scrolling {
         let axis = scroll.along;
         let (start, room) = span(inner, axis);
         let gap = self.metrics.length(scroll.stack.gap);
@@ -368,10 +408,10 @@ impl<'a> Arranger<'_, 'a> {
             last_page = at;
         }
         let total = children.len();
+        let furthest = last_page.min(total.saturating_sub(1));
         let first = usize::try_from(scroll.first)
             .unwrap_or(usize::MAX)
-            .min(last_page)
-            .min(total.saturating_sub(1));
+            .min(furthest);
 
         let around = Around {
             clip: around.clip.meet(inner),
@@ -390,13 +430,47 @@ impl<'a> Arranger<'_, 'a> {
             whole += u32::from(!cut);
             cursor += length + gap;
         }
-        self.laid.scrolled.push(Scrolled {
+        let count = |children: usize| u32::try_from(children).unwrap_or(u32::MAX);
+        let report = Scrolled {
             tile: around.tile,
             key: scroll.key,
-            first: u32::try_from(first).unwrap_or(u32::MAX),
+            first: count(first),
             whole,
-            total: u32::try_from(total).unwrap_or(u32::MAX),
-        });
+            total: count(total),
+            furthest: count(furthest),
+        };
+        let child = lengths.get(first).map_or(0.0, |length| length + gap);
+        let holds_more = report.first > 0 || report.whole < report.total;
+        Scrolling {
+            report,
+            child,
+            bar: holds_more.then(|| self.bar(axis, inner, &report)),
+        }
+    }
+
+    /// Where a scroll's bar lies in the room its children show in.
+    fn bar(&self, axis: Axis, inner: Rect, report: &Scrolled) -> Bar {
+        let breadth = self.metrics.length(Length::Thumb);
+        let inset = self.metrics.length(Space::Xs);
+        let (start, room) = span(inner, axis);
+        let (side, across) = span(inner, other(axis));
+        let length = (room - 2.0 * inset).max(0.0);
+        let track = with_span(inner, axis, start + inset, length);
+        let track = with_span(track, other(axis), side + across - inset - breadth, breadth);
+        let shown = report.whole as f32 / report.total.max(1) as f32;
+        let least = self.metrics.length(Length::ThumbLeast);
+        let thumb_length = (length * shown).max(least).min(length);
+        let travel = length - thumb_length;
+        let along = match report.furthest {
+            0 => 0.0,
+            furthest => travel * report.first as f32 / furthest as f32,
+        };
+        let thumb = with_span(track, axis, start + inset + along, thumb_length);
+        Bar {
+            track,
+            thumb,
+            travel,
+        }
     }
 
     fn align(&mut self, place: &'a Place, inner: Rect, around: Around) {
@@ -600,6 +674,7 @@ mod tests {
     fn laid(node: &Node, within: Rect, scale: f32) -> (Vec<(String, Placed<'_>)>, Vec<Scrolled>) {
         let metrics = Metrics::new(scale, Family::default());
         let laid = arrange(node, within, Layer::Base, &metrics);
+        let scrolled = laid.scrolled().collect();
         let named = laid
             .placed
             .into_iter()
@@ -615,7 +690,7 @@ mod tests {
                 }
                 _ => None,
             });
-        (named.collect(), laid.scrolled)
+        (named.collect(), scrolled)
     }
 
     /// Where each named leaf was put.
@@ -839,6 +914,7 @@ mod tests {
             first: 2,
             whole: 2,
             total: 10,
+            furthest: 8,
         };
         assert_eq!(scrolled, [report]);
     }

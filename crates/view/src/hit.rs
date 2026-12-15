@@ -7,6 +7,8 @@
 
 use crate::frame::TileId;
 use crate::input::Point;
+use crate::layout::{Axis, ScrollKey};
+use crate::score::Window;
 use cadence_id::{ItemId, LaneId};
 use cadence_model::address::Address;
 
@@ -47,13 +49,15 @@ pub enum Target {
     Score(Option<TileId>, ScoreHit),
     /// A control, in whichever lens or overlay drew it.
     Control(Option<TileId>, ControlHit),
+    /// A scroll, in whichever lens or overlay laid it out.
+    Scroll(Option<TileId>, ScrollHit),
 }
 
 impl Target {
     /// The tile it was drawn in, where it was drawn in one.
     pub fn tile(&self) -> Option<TileId> {
         match *self {
-            Self::Score(tile, _) | Self::Control(tile, _) => tile,
+            Self::Score(tile, _) | Self::Control(tile, _) | Self::Scroll(tile, _) => tile,
             Self::Chrome(ChromeHit::TileHeader(tile)) => Some(tile),
             Self::Chrome(ChromeHit::Play) => None,
         }
@@ -74,36 +78,94 @@ pub enum ScoreHit {
     Lane { lane: LaneId, axis: TimeAxis },
     /// The bar ruler above the lanes.
     Ruler(TimeAxis),
+    /// The ground under the lanes, where no lane lies.
+    Timeline(TimeAxis),
 }
 
 /// How a timeline lies across the screen: one owner for turning song steps into
 /// points and back.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TimeAxis {
-    /// Where the window's first step starts across the screen.
+    /// Where the timeline starts across the screen.
     pub left: f32,
-    pub first_step: u32,
-    pub points_per_step: f32,
+    /// How wide it is.
+    pub width: f32,
+    /// The stretch of the song it shows.
+    pub window: Window,
+    /// How far a wheel turns, with command held, to show half or twice as many steps.
+    pub zoom_travel: f32,
 }
 
 impl TimeAxis {
-    /// Where a song step starts across the screen. A step before the first lies left
-    /// of the timeline.
-    pub fn x(&self, step: i64) -> f32 {
-        let steps = step - i64::from(self.first_step);
-        self.left + steps as f32 * self.points_per_step
+    /// How wide a step is.
+    pub fn points_per_step(&self) -> f32 {
+        (f64::from(self.width) / self.window.steps()) as f32
     }
 
-    /// The song step a point across the screen lies over, with how far into it.
+    /// Where a song step, or a point within one, lies across the screen. A step
+    /// outside the window lies outside the timeline.
+    pub fn x(&self, step: f64) -> f32 {
+        let from_left = (step - self.window.first()) * f64::from(self.width) / self.window.steps();
+        self.left + from_left as f32
+    }
+
+    /// The song step a point across the screen lies over, with how far into it. A
+    /// timeline with no width lies over its first step alone.
     pub fn step(&self, x: f32) -> f64 {
-        let steps = f64::from((x - self.left) / self.points_per_step);
-        f64::from(self.first_step) + steps
+        self.window.first() + self.steps(x - self.left)
     }
 
-    /// How many steps a distance across the screen covers.
-    pub fn steps(&self, points: f32) -> f32 {
-        points / self.points_per_step
+    /// How many steps a distance across the screen covers: none on a timeline with no
+    /// width.
+    pub fn steps(&self, points: f32) -> f64 {
+        if self.width > 0.0 {
+            f64::from(points) * self.window.steps() / f64::from(self.width)
+        } else {
+            0.0
+        }
     }
+
+    /// The same timeline showing another stretch of the song.
+    #[must_use]
+    pub fn showing(self, window: Window) -> Self {
+        Self { window, ..self }
+    }
+}
+
+/// Part of a scroll: what it shows, where the wheel turns it, or its bar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollHit {
+    pub key: ScrollKey,
+    /// The way its children follow one another.
+    pub along: Axis,
+    pub part: ScrollPart,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScrollPart {
+    /// The room its children show in.
+    Room {
+        /// How long the first child shown is along the scroll, with the gap after it:
+        /// how far a wheel turns to bring one more child in.
+        child: f32,
+    },
+    /// The thumb, which shows how much of the scroll is shown and where.
+    Thumb {
+        /// How far the thumb travels from showing the first child first to showing
+        /// the furthest first.
+        travel: f32,
+    },
+    /// The track the thumb lies in, on one side of the thumb.
+    Track(Toward),
+}
+
+/// Which way along a scroll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toward {
+    /// Toward the first child.
+    Start,
+    /// Toward the last.
+    End,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -133,8 +195,13 @@ impl HitMap {
 
     /// The topmost shape at a point.
     pub fn at(&self, point: Point) -> Option<&Entry> {
-        let mut topmost = self.entries.iter().rev();
-        topmost.find(|entry| entry.shape.contains(point))
+        self.under(point).next()
+    }
+
+    /// Every shape at a point, the topmost first.
+    pub fn under(&self, point: Point) -> impl Iterator<Item = &Entry> {
+        let topmost = self.entries.iter().rev();
+        topmost.filter(move |entry| entry.shape.contains(point))
     }
 
     /// Every shape, in the order painted.

@@ -83,7 +83,7 @@ pub fn compose(frame: &Frame, viewport: Viewport) -> Scene {
     display.draw(Quad::solid(screen, theme.surface.recessed));
     let laid = arrange(&frame.root, screen, Layer::Base, &metrics);
     paint::paint(&laid.placed, &mut display, &mut hits, &studio);
-    let mut scrolled = laid.scrolled;
+    let mut scrolled: Vec<Scrolled> = laid.scrolled().collect();
     for overlay in &frame.overlays {
         if overlay.dims {
             let scrim = Quad::solid(screen, theme.surface.scrim);
@@ -92,7 +92,7 @@ pub fn compose(frame: &Frame, viewport: Viewport) -> Scene {
         }
         let laid = arrange(&overlay.root, screen, Layer::Overlay, &metrics);
         paint::paint(&laid.placed, &mut display, &mut hits, &studio);
-        scrolled.extend(laid.scrolled);
+        scrolled.extend(laid.scrolled());
     }
     Scene {
         display,

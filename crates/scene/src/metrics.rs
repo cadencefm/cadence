@@ -66,6 +66,13 @@ pub enum Length {
     /// How far the light of a glowing shape spreads: the standard deviation of its
     /// blur.
     Bloom,
+    /// How thick a scroll's thumb and its track are.
+    Thumb,
+    /// The shortest a scroll's thumb is, however little of the scroll it stands for.
+    ThumbLeast,
+    /// How far a wheel turns, with command held, to show half or twice as much of a
+    /// timeline. A wheel's travel is the system's, so it is the same at every scale.
+    ZoomTravel,
 }
 
 impl From<Space> for Length {
@@ -162,6 +169,9 @@ const fn figure(length: Length) -> Figure {
         Length::Hatch => Scaled(6.0),
         Length::HatchLine => Crisp(1.0),
         Length::Bloom => Scaled(2.3),
+        Length::Thumb => Scaled(4.0),
+        Length::ThumbLeast => Scaled(24.0),
+        Length::ZoomTravel => Crisp(120.0),
     }
 }
 

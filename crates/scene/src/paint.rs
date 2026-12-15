@@ -9,13 +9,13 @@
 //! be pointed at where it shows it, so that what is seen is what is pointed at.
 
 use crate::display::{Border, Color, Corners, DisplayList, Layer, Quad, Shape};
-use crate::layout::{Placed, TileParts};
+use crate::layout::{Bar, Placed, TileParts};
 use crate::leaf::shown;
 use crate::metrics::{Length, Metrics, Radius, Stroke};
 use crate::theme::Theme;
 use cadence_view::frame::TileId;
-use cadence_view::hit::{ChromeHit, Entry, HitMap, Rect, Target};
-use cadence_view::layout::{Content, Tone};
+use cadence_view::hit::{ChromeHit, Entry, HitMap, Rect, ScrollHit, ScrollPart, Target, Toward};
+use cadence_view::layout::{Axis, Content, ScrollKey, Tone};
 
 /// What a pointer touches, kept by layer so that whatever is painted higher is found
 /// first.
@@ -141,61 +141,153 @@ impl Pen<'_> {
     }
 }
 
-/// Paints a laid-out tree: each node, then the frames of its tiles over what they
-/// hold.
+/// Paints a laid-out tree: each node, then the frames of its tiles and the bars of its
+/// scrolls over what they hold.
 pub(crate) fn paint(
     placed: &[Placed<'_>],
     display: &mut DisplayList,
     hits: &mut Hits,
     studio: &Studio<'_>,
 ) {
-    let mut frames = Vec::new();
+    let mut over = Vec::new();
     for item in placed {
         let (layer, clip, tile) = (item.layer, item.clip, item.tile);
-        display.on(layer, |display| {
-            display.clipped(clip, |display| {
-                let mut pen = Pen {
-                    display,
-                    hits: &mut *hits,
-                    layer,
-                    clip,
-                    tile,
-                    theme: studio.theme,
-                    metrics: studio.metrics,
-                };
-                surface(item, &mut pen);
-                if let Content::Leaf(leaf) = &item.node.content {
-                    let rect = item.rect;
-                    pen.clipped(rect, |pen| shown(leaf).paint(pen, rect));
-                }
-            });
+        with_pen(display, hits, studio, (layer, clip, tile), |pen| {
+            surface(item, pen);
+            if let Content::Leaf(leaf) = &item.node.content {
+                let rect = item.rect;
+                pen.clipped(rect, |pen| shown(leaf).paint(pen, rect));
+            }
         });
         if let Content::Tile(tile) = &item.node.content {
-            frames.push((item.layer, item.clip, item.inner, tile.id == studio.focused));
+            over.push((item, Over::Frame(tile.id == studio.focused)));
+        }
+        if let Some(scrolling) = item.scrolling {
+            if let (Content::Scroll(scroll), Some(bar)) = (&item.node.content, scrolling.bar) {
+                over.push((item, Over::Bar(scroll.key, scroll.along, bar)));
+            }
         }
     }
-    for (layer, clip, rect, focused) in frames {
-        let theme = studio.theme;
-        let metrics = studio.metrics;
-        let border = if focused {
-            Border {
-                color: theme.border.focus,
-                width: metrics.length(Stroke::Focus),
+    for (item, what) in over {
+        let (layer, tile) = (item.layer, item.tile);
+        match what {
+            Over::Frame(focused) => {
+                let at = (layer, item.clip, tile);
+                with_pen(display, hits, studio, at, |pen| {
+                    frame(pen, item.inner, focused)
+                });
             }
-        } else {
-            Border {
-                color: theme.border.hairline,
-                width: metrics.length(Stroke::Hairline),
+            Over::Bar(key, along, bar) => {
+                let at = (layer, item.clip.meet(item.inner), tile);
+                with_pen(display, hits, studio, at, |pen| {
+                    scroll_bar(pen, key, along, &bar);
+                });
             }
-        };
-        let frame = Quad {
-            corners: Corners::all(metrics.length(Radius::Panel)),
-            border: Some(border),
-            ..Quad::solid(rect, Color::CLEAR)
-        };
-        display.on(layer, |display| {
-            display.clipped(clip, |display| display.draw(frame))
+        }
+    }
+}
+
+/// What is painted over everything a container holds.
+enum Over {
+    /// A tile's frame, lit where it has the focus.
+    Frame(bool),
+    /// A scroll's bar.
+    Bar(ScrollKey, Axis, Bar),
+}
+
+/// Paints on `layer`, clipped to `clip`, in `tile`.
+fn with_pen(
+    display: &mut DisplayList,
+    hits: &mut Hits,
+    studio: &Studio<'_>,
+    (layer, clip, tile): (Layer, Rect, Option<TileId>),
+    paint: impl FnOnce(&mut Pen<'_>),
+) {
+    display.on(layer, |display| {
+        display.clipped(clip, |display| {
+            let mut pen = Pen {
+                display,
+                hits,
+                layer,
+                clip,
+                tile,
+                theme: studio.theme,
+                metrics: studio.metrics,
+            };
+            paint(&mut pen);
         });
+    });
+}
+
+/// A tile's frame: a hairline, or the focus rim where the tile has the focus.
+fn frame(pen: &mut Pen<'_>, rect: Rect, focused: bool) {
+    let theme = pen.theme;
+    let border = if focused {
+        Border {
+            color: theme.border.focus,
+            width: pen.length(Stroke::Focus),
+        }
+    } else {
+        Border {
+            color: theme.border.hairline,
+            width: pen.length(Stroke::Hairline),
+        }
+    };
+    pen.draw(Quad {
+        corners: Corners::all(pen.length(Radius::Panel)),
+        border: Some(border),
+        ..Quad::solid(rect, Color::CLEAR)
+    });
+}
+
+/// A scroll's track and its thumb, and what pressing either does.
+fn scroll_bar(pen: &mut Pen<'_>, key: ScrollKey, along: Axis, bar: &Bar) {
+    let theme = pen.theme;
+    let pill = |rect: Rect| rect.w.min(rect.h) / 2.0;
+    pen.draw(Quad {
+        corners: Corners::all(pill(bar.track)),
+        ..Quad::solid(bar.track, theme.surface.recessed)
+    });
+    pen.draw(Quad {
+        corners: Corners::all(pill(bar.thumb)),
+        ..Quad::solid(bar.thumb, theme.ink.muted.faded(theme.alpha.thumb))
+    });
+    let hit = |part: ScrollPart| move |tile| Target::Scroll(tile, ScrollHit { key, along, part });
+    let (start, length) = along_of(bar.track, along);
+    let (thumb, thumb_length) = along_of(bar.thumb, along);
+    let before = with_along(bar.track, along, start, thumb - start);
+    let after_start = thumb + thumb_length;
+    let after = with_along(bar.track, along, after_start, start + length - after_start);
+    for (side, toward) in [(before, Toward::Start), (after, Toward::End)] {
+        if along_of(side, along).1 > 0.0 {
+            pen.hit(side, hit(ScrollPart::Track(toward)));
+        }
+    }
+    let travel = bar.travel;
+    pen.hit(bar.thumb, hit(ScrollPart::Thumb { travel }));
+}
+
+/// A rectangle's start and length along an axis.
+fn along_of(rect: Rect, axis: Axis) -> (f32, f32) {
+    match axis {
+        Axis::Across => (rect.x, rect.w),
+        Axis::Down => (rect.y, rect.h),
+    }
+}
+
+/// `rect` with its start and length along `axis` replaced.
+fn with_along(rect: Rect, axis: Axis, start: f32, length: f32) -> Rect {
+    match axis {
+        Axis::Across => Rect {
+            x: start,
+            w: length,
+            ..rect
+        },
+        Axis::Down => Rect {
+            y: start,
+            h: length,
+            ..rect
+        },
     }
 }
 
@@ -203,6 +295,13 @@ pub(crate) fn paint(
 fn surface(item: &Placed<'_>, pen: &mut Pen<'_>) {
     let surface = pen.theme.surface;
     let rect = item.rect;
+    if let (Content::Scroll(scroll), Some(scrolling)) = (&item.node.content, item.scrolling) {
+        let (key, along, child) = (scroll.key, scroll.along, scrolling.child);
+        pen.hit(item.inner, |tile| {
+            let part = ScrollPart::Room { child };
+            Target::Scroll(tile, ScrollHit { key, along, part })
+        });
+    }
     match (&item.node.content, item.node.tone) {
         (Content::Tile(tile), _) => {
             let rect = item.inner;

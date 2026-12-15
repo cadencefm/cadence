@@ -73,13 +73,13 @@ fn an_item_is_drawn_where_its_steps_lie_inside_its_lane_and_a_click_on_it_touche
         let (lane, axis) = bass(&scene);
         let inset = metrics.length(Space::Xs);
         let line = Rect {
-            x: axis.x(32),
+            x: axis.x(32.0),
             y: lane.y + inset,
-            w: axis.x(64) - axis.x(32),
+            w: axis.x(64.0) - axis.x(32.0),
             h: lane.h - 2.0 * inset,
         };
         assert_eq!(lane.h, metrics.length(Extent::Lane), "at {ui_scale}");
-        assert!((axis.points_per_step * 80.0 - lane.w).abs() < 1e-3);
+        assert!((axis.points_per_step() * 80.0 - lane.w).abs() < 1e-3);
 
         let body = quads(&scene)
             .into_iter()

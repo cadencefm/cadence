@@ -20,7 +20,7 @@ use cadence_view::layout::{
 };
 use cadence_view::leaf::{Hue, Ink, Label};
 use cadence_view::score::{Bar, ItemView, LaneView, Ruler, Time, Timeline, Window};
-use std::num::NonZeroU32;
+use std::num::NonZeroU64;
 
 crate::authority! {
     /// The Score edits the song, launches items, sounds them and moves the playhead.
@@ -33,10 +33,8 @@ const LANES: ScrollKey = ScrollKey(0);
 
 #[derive(Default)]
 pub struct ScoreLens {
-    /// The step of the song at the left edge.
-    first_step: u32,
-    /// How many steps there is room for across, or none to show the whole song.
-    zoom: Option<NonZeroU32>,
+    /// The stretch of the song shown across, or none to show the whole song.
+    shown: Option<Window>,
     /// The lane shown first.
     first_lane: u32,
     drag: Option<Drag>,
@@ -58,6 +56,7 @@ impl Drag {
     /// The change that has the item start where the pointer has carried it.
     fn moved(&self, pointer: &PointerEvent) -> Change {
         let travelled = self.axis.steps(pointer.at.x - self.pressed_x).round();
+        let travelled = travelled.clamp(f64::from(i32::MIN), f64::from(i32::MAX));
         let place = item::Edit::Place {
             lane: self.lane,
             start: self.origin_step.saturating_add(travelled as i32),
@@ -150,7 +149,7 @@ impl ScoreLens {
                 });
                 ui.hold();
             }
-            ScoreHit::Lane { .. } => ui.subject.item = None,
+            ScoreHit::Lane { .. } | ScoreHit::Timeline(_) => ui.subject.item = None,
             ScoreHit::Ruler(axis) => {
                 let step = axis.step(pointer.at.x).max(0.0).floor();
                 session.seek(step.min(f64::from(u32::MAX)) as u32);
@@ -212,16 +211,12 @@ impl ScoreLens {
 }
 
 impl ScoreLens {
-    /// The stretch of the song shown across: from the first step, as many steps as
-    /// the zoom has room for, or the whole song of `end` steps and its last bar again,
-    /// `bar` steps, beyond its end.
+    /// The stretch of the song shown across: the one the lens was moved to, or the
+    /// whole song of `end` steps and its last bar again, `bar` steps, beyond its end.
     fn window(&self, end: u32, bar: u32) -> Window {
-        let whole = end.saturating_add(bar);
-        let steps = self.zoom.map_or(whole, NonZeroU32::get);
-        Window {
-            first_step: self.first_step,
-            steps: NonZeroU32::new(steps).unwrap_or(NonZeroU32::MIN),
-        }
+        let whole = u64::from(end) + u64::from(bar.saturating_sub(1));
+        let fitted = || Window::from_start(NonZeroU64::MIN.saturating_add(whole));
+        self.shown.unwrap_or_else(fitted)
     }
 }
 
@@ -233,8 +228,7 @@ fn items(
     subject: &Subject,
 ) -> Vec<ItemView> {
     let inside = |shown: &&Shown<'_>| {
-        u64::from(shown.until) > u64::from(window.first_step)
-            && u64::from(shown.from) < window.until()
+        f64::from(shown.until) > window.first() && f64::from(shown.from) < window.until()
     };
     let view = |shown: &Shown<'_>| {
         let item = shown.laid.item();
@@ -288,8 +282,8 @@ impl Lens for ScoreLens {
         let end = u32::try_from(parts.steps()).unwrap_or(u32::MAX);
         let last = bar_map.bar_at_step(u64::from(end).saturating_sub(1));
         let window = self.window(end, last.length_steps);
-        let first = u64::from(window.first_step);
-        let spans = bar_map.spans_in_step_range(first, window.until());
+        let first = window.first().floor() as u64;
+        let spans = bar_map.spans_in_step_range(first, window.until().ceil() as u64);
         let bars = spans.into_iter().map_while(|span| {
             Some(Bar {
                 number: u32::try_from(span.bar).ok()?.checked_add(1)?,
@@ -432,7 +426,7 @@ mod tests {
             _ => None,
         });
         let time = time.expect("a ruler");
-        assert_eq!((time.window.first_step, time.window.steps.get()), (0, 80));
+        assert_eq!((time.window.first(), time.window.steps()), (0.0, 80.0));
         assert_eq!((time.end, time.playhead), (64, None));
         let bar = |number: u32| Bar {
             number,
@@ -447,8 +441,7 @@ mod tests {
     fn a_zoomed_score_shows_only_what_lies_in_its_window() {
         let session = session();
         let lens = ScoreLens {
-            first_step: 24,
-            zoom: NonZeroU32::new(16),
+            shown: Window::new(24.0, 16.0),
             ..ScoreLens::default()
         };
         let view = lens.view(&session, &Subject::default());
