@@ -265,11 +265,10 @@ pub fn apply_stereo_spread(value: f64, pan: f64, width: f64) -> [f64; 2] {
     [v * pl, v * pr]
 }
 
-/// Ballistic stereo RMS energy, phase correlation, and render-wide energy integrator.
-///
-/// Shared across real-time mixer channels and offline render reporting so ballistic
-/// RMS, stereo phase correlation (`[-1.0, +1.0]`), and silent-block decay share one
-/// denormal-free mathematical implementation.
+/// Ballistic stereo RMS energy, phase correlation, and render-wide energy integrator:
+/// the ballistic RMS, the stereo phase correlation (`[-1.0, +1.0]`) and the decay
+/// through silent blocks a level meter reads. A level under
+/// [`TAIL_SILENCE_FLOOR`] is silence to it, and one at or over it is shown.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StereoMeterBallistics {
     out_sq: [f64; 2],
@@ -337,24 +336,18 @@ impl StereoMeterBallistics {
         } else {
             0.0
         };
-        let next_sq_l = prev_sq_l * sq_decay + l64 * l64 * alpha;
-        let next_sq_r = prev_sq_r * sq_decay + r64 * r64 * alpha;
-        let next_lr = prev_lr * sq_decay + l64 * r64 * alpha;
-        self.out_sq[0] = if !next_sq_l.is_finite() || next_sq_l < sq_floor {
-            0.0
-        } else {
-            next_sq_l
+        // What it holds is silence once it is under the floor and so is what comes in;
+        // a level at or over the floor builds up from silence however slowly.
+        let held = |next: f64, incoming: f64| {
+            if !next.is_finite() || (next.abs() < sq_floor && incoming.abs() < sq_floor) {
+                0.0
+            } else {
+                next
+            }
         };
-        self.out_sq[1] = if !next_sq_r.is_finite() || next_sq_r < sq_floor {
-            0.0
-        } else {
-            next_sq_r
-        };
-        self.out_lr = if !next_lr.is_finite() || next_lr.abs() < sq_floor {
-            0.0
-        } else {
-            next_lr
-        };
+        self.out_sq[0] = held(prev_sq_l * sq_decay + l64 * l64 * alpha, l64 * l64);
+        self.out_sq[1] = held(prev_sq_r * sq_decay + r64 * r64 * alpha, r64 * r64);
+        self.out_lr = held(prev_lr * sq_decay + l64 * r64 * alpha, l64 * r64);
         let next_sum_l = self.render_sum_sq[0] + l64 * l64;
         let next_sum_r = self.render_sum_sq[1] + r64 * r64;
         let next_sum_lr = self.render_sum_lr + l64 * r64;
@@ -758,6 +751,23 @@ mod tests {
             stereo_ms_width_uncorrelated([0.6_f32, -0.2], 1.0),
             [0.6, -0.2]
         );
+    }
+
+    #[test]
+    fn a_meter_holds_a_level_from_minus_one_hundred_and_forty_db_up() {
+        let settled = |level: f32| {
+            let mut meter = StereoMeterBallistics::new();
+            for _ in 0..64 {
+                meter.observe([level, level], 0.5);
+            }
+            meter.is_settled_zero()
+        };
+        for heard in [1e-5, 1e-6, 1.01e-7] {
+            assert!(!settled(heard), "{heard}");
+        }
+        for silent in [0.99e-7, 1e-8, 0.0] {
+            assert!(settled(silent), "{silent}");
+        }
     }
 
     #[test]
