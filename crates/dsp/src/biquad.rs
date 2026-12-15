@@ -862,12 +862,18 @@ mod tests {
             };
             eq_stage_coeffs(&patch, 48_000.0)[0]
         };
-        let off = HIGH_PASS_OFF_HZ as f32;
-        for hpf_hz in [*bounds::HPF_HZ.start(), off, f32::NEG_INFINITY] {
+        // Off from the bottom of its range to half a hertz above it.
+        let bottom = *bounds::HPF_HZ.start();
+        for hpf_hz in [
+            bottom,
+            bottom + 0.5,
+            HIGH_PASS_OFF_HZ as f32,
+            f32::NEG_INFINITY,
+        ] {
             assert_eq!(at(hpf_hz), BiquadCoeffs::bypass(), "{hpf_hz}");
         }
         // Just above it there is a high-pass, which takes off what is below it.
-        let on = at(off + 0.01);
+        let on = at(bottom + 0.51);
         assert_ne!(on, BiquadCoeffs::bypass());
         assert!(on.magnitude(5.0, 48_000.0) < 0.1);
         assert!((on.magnitude(1_000.0, 48_000.0) - 1.0).abs() < 1e-3);
