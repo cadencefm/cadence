@@ -5,7 +5,7 @@
 //! it: lengths are points at the size the frame asked for, and whoever draws the list
 //! multiplies by the pixels its surface gives a point.
 
-use crate::text::Face;
+use crate::text::{Face, Family};
 use crate::Viewport;
 use cadence_view::hit::Rect;
 use cadence_view::input::Point;
@@ -182,17 +182,19 @@ pub struct Drawn {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DisplayList {
     viewport: Viewport,
+    family: Family,
     layers: [Vec<Drawn>; 3],
     layer: Layer,
     clip: Rect,
 }
 
 impl DisplayList {
-    /// An empty list for a viewport, painting on the base layer and clipped to the
-    /// viewport alone.
-    pub fn new(viewport: Viewport) -> Self {
+    /// An empty list for a viewport, its text set in `family`, painting on the base
+    /// layer and clipped to the viewport alone.
+    pub fn new(viewport: Viewport, family: Family) -> Self {
         Self {
             viewport,
+            family,
             layers: Default::default(),
             layer: Layer::Base,
             clip: viewport.rect(),
@@ -201,6 +203,11 @@ impl DisplayList {
 
     pub fn viewport(&self) -> Viewport {
         self.viewport
+    }
+
+    /// The family every line of text in the list is set in, each in its own face.
+    pub fn family(&self) -> Family {
+        self.family
     }
 
     /// Paints a shape over what its layer already holds.
@@ -262,7 +269,7 @@ mod tests {
 
     #[test]
     fn a_shape_is_clipped_to_every_clip_around_it_and_a_clip_ends_with_its_painting() {
-        let mut list = DisplayList::new(ROOM);
+        let mut list = DisplayList::new(ROOM, Family::IntelOne);
         list.draw(dot(0.0));
         list.clipped(rect(100.0, 50.0, 200.0, 200.0), |list| {
             list.draw(dot(1.0));
@@ -280,7 +287,7 @@ mod tests {
 
     #[test]
     fn clips_that_do_not_meet_leave_no_room() {
-        let mut list = DisplayList::new(ROOM);
+        let mut list = DisplayList::new(ROOM, Family::IntelOne);
         list.clipped(rect(0.0, 0.0, 10.0, 10.0), |list| {
             list.clipped(rect(20.0, 20.0, 10.0, 10.0), |list| list.draw(dot(0.0)));
         });
@@ -290,7 +297,7 @@ mod tests {
 
     #[test]
     fn each_layer_keeps_the_order_it_was_painted_in_and_painting_returns_to_the_layer_around() {
-        let mut list = DisplayList::new(ROOM);
+        let mut list = DisplayList::new(ROOM, Family::IntelOne);
         assert!(list.is_empty());
         list.draw(dot(0.0));
         list.on(Layer::Overlay, |list| {
@@ -313,6 +320,12 @@ mod tests {
         assert_eq!(xs(Layer::Float), [2.0]);
         assert_eq!(xs(Layer::Overlay), [1.0, 3.0]);
         assert_eq!(list.len(), 5);
+    }
+
+    #[test]
+    fn a_list_is_set_in_the_family_it_was_made_with() {
+        let list = DisplayList::new(ROOM, Family::JetBrains);
+        assert_eq!(list.family(), Family::JetBrains);
     }
 
     #[test]

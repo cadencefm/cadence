@@ -66,7 +66,8 @@ pub struct Scene {
 /// Lays a frame out in a viewport and paints it: the tiles on the base layer, then
 /// each overlay over everything, dimming what is beneath where it dims.
 pub fn compose(frame: &Frame, viewport: Viewport) -> Scene {
-    let metrics = Metrics::new(frame.appearance.ui_scale, Family::default());
+    let family = Family::default();
+    let metrics = Metrics::new(frame.appearance.ui_scale, family);
     let theme = Theme::of(frame.appearance.light);
     let studio = Studio {
         theme,
@@ -74,7 +75,7 @@ pub fn compose(frame: &Frame, viewport: Viewport) -> Scene {
         focused: frame.focused,
     };
     let screen = viewport.rect();
-    let mut display = DisplayList::new(viewport);
+    let mut display = DisplayList::new(viewport, family);
     let mut hits = Hits::default();
     display.draw(Quad::solid(screen, theme.surface.recessed));
     let laid = arrange(&frame.root, screen, Layer::Base, &metrics);

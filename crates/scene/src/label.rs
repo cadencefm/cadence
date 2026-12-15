@@ -128,7 +128,7 @@ mod tests {
             height: 100.0,
         };
         let laid = crate::layout::arrange(&node, room, Layer::Base, &metrics);
-        let mut display = DisplayList::new(viewport);
+        let mut display = DisplayList::new(viewport, Family::default());
         crate::paint::paint(&laid.placed, &mut display, &mut Hits::default(), &studio);
         match &display.layer(Layer::Base)[0].shape {
             Shape::Text(text) => text.clone(),
