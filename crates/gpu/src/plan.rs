@@ -547,7 +547,7 @@ impl Plan {
             }
         }
         // For an even-length closed ring, check antipodal pairs (distance n / 2).
-        if closed && n % 2 == 0 {
+        if closed && n.is_multiple_of(2) {
             let half_n = n / 2;
             if half_n <= NEIGHBOUR_MAX_WINDOW {
                 for s in 0..half_n {

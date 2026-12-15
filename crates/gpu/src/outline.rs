@@ -590,7 +590,7 @@ mod tests {
                 let _ = all.glyph_by_id(slot, GlyphId::new(id as u32));
             }
         }
-        let bytes = all.curves().len() * size_of::<Curve>() + all.bands().len() * size_of::<u32>();
+        let bytes = size_of_val(all.curves()) + size_of_val(all.bands());
         assert!(
             bytes < 16 * 1024 * 1024,
             "all {total_glyphs} glyphs across all faces took {bytes} bytes"

@@ -233,7 +233,7 @@ fn shapes_outside_their_scissor_are_culled_before_sending() {
     assert_eq!(cost.sent, 0, "culled shapes send nothing: {cost:?}");
     assert_eq!(cost.passes, 2, "culled glow triggers no bloom: {cost:?}");
     assert_eq!(cost.draws, 1, "only the output pass draws: {cost:?}");
-    assert!(image.rgba.chunks_exact(4).all(|px| px == BLACK));
+    assert!(image.rgba.as_chunks::<4>().0.iter().all(|px| *px == BLACK));
 
     // A partially clipped line sends only the glyphs near the clip, not the rest.
     let mut partial = list(80.0, 40.0);
