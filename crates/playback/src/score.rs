@@ -469,7 +469,8 @@ impl Builder {
 
     /// The score.
     pub fn finish(self) -> Result<Score, Refused> {
-        let mut events = Vec::new();
+        let written = self.steps.iter().map(|step| step.events.len()).sum();
+        let mut events = Vec::with_capacity(written);
         let mut steps = Vec::with_capacity(self.steps.len());
         for Written {
             events: mut step, ..
