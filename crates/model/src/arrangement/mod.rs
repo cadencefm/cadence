@@ -97,14 +97,6 @@ pub enum Limit {
     Launches,
     /// Launch slots on one lane.
     LaneLaunches,
-    /// Nodes one section or one instance stands in for others. What they reach is walked
-    /// again for each section and each instance when a project is made whole, so they are
-    /// kept to two for each lane a song may have.
-    StandIns,
-    /// Parameters one section or one instance holds. A pin is found by walking them each
-    /// time its parameter is read while its section plays, so they are kept to what holds
-    /// every macro and a couple of settings on each rack.
-    Pins,
 }
 
 impl Limit {
@@ -116,8 +108,6 @@ impl Limit {
             Self::Instances => 1024,
             Self::Items => 4096,
             Self::Launches => 512,
-            Self::StandIns => 2 * Self::Lanes.most(),
-            Self::Pins => 64,
         }
     }
 }
@@ -492,8 +482,7 @@ impl Contents {
                 }
             }
         }
-        let mut settings = self.settings();
-        settings.find_map(|(_, settings)| settings.full().map(Refused::Full))
+        None
     }
 }
 
@@ -683,7 +672,6 @@ impl Draft {
                 let settings = self.settings_of_mut(at);
                 let settings = settings.ok_or(Refused::Absent(at.into()))?;
                 settings.apply(setting).map_err(|why| match why {
-                    section::Refused::Full(limit) => Refused::Full(limit),
                     section::Refused::NotPinned(address) => Refused::NotPinned { at, address },
                     section::Refused::NotStoodIn(node) => Refused::NotStoodIn { at, node },
                 })?;

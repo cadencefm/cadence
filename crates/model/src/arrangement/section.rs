@@ -3,7 +3,7 @@
 
 use super::context::ConductorContext;
 use super::sheet::Sheet;
-use super::{Limit, Reader};
+use super::Reader;
 use crate::address::{Address, Target};
 use crate::material::nodes::Mistyped;
 use crate::material::replacements::Replacements;
@@ -62,19 +62,14 @@ impl StandIns {
 
     /// Stands `stand_in` in for a node, or with none has the node read as itself again.
     /// A node is no stand-in for itself: standing it in for itself has it read as itself,
-    /// as none does, and is refused as that is when nothing stands in for it. A stand-in
-    /// for a node none stands in for is refused when there are as many as one section
-    /// holds.
+    /// as none does, and is refused as that is when nothing stands in for it.
     fn set(&mut self, node: NodeId, stand_in: Option<NodeId>) -> Result<(), Refused> {
         match (
             self.position(node),
             stand_in.filter(|stand_in| *stand_in != node),
         ) {
             (Ok(at), Some(stand_in)) => self.pairs[at].1 = stand_in,
-            (Err(at), Some(stand_in)) if self.pairs.len() < Limit::StandIns.most() => {
-                self.pairs.insert(at, (node, stand_in));
-            }
-            (Err(_), Some(_)) => return Err(Refused::Full(Limit::StandIns)),
+            (Err(at), Some(stand_in)) => self.pairs.insert(at, (node, stand_in)),
             (Ok(at), None) => drop(self.pairs.remove(at)),
             (Err(_), None) => return Err(Refused::NotStoodIn(node)),
         }
@@ -134,20 +129,17 @@ impl Pins {
         self.held.iter().copied()
     }
 
-    /// The value a parameter is held at, when it is held.
+    /// The value a parameter is held at, when it is held: found by a search of them all.
     pub fn get(&self, address: Address) -> Option<f32> {
         let held = self.held.iter().find(|(pinned, _)| *pinned == address);
         held.map(|(_, value)| *value)
     }
 
-    /// Holds a parameter at a value, or with none lets it go. Holding one more than a
-    /// section holds is refused, and so is letting go of one that is not held.
+    /// Holds a parameter at a value, or with none lets it go. Letting go of one that is
+    /// not held is refused.
     fn set(&mut self, address: Address, value: Option<f32>) -> Result<(), Refused> {
         let at = self.held.iter().position(|(pinned, _)| *pinned == address);
         match (at, value) {
-            (None, Some(_)) if self.held.len() >= Limit::Pins.most() => {
-                Err(Refused::Full(Limit::Pins))
-            }
             (None, None) => Err(Refused::NotPinned(address)),
             (at, value) => {
                 if let Some(at) = at {
@@ -214,8 +206,6 @@ pub enum Setting {
 /// Why a change to what a section or an instance sets was not made.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Refused {
-    /// As many pins or stand-ins as one section or instance holds already.
-    Full(Limit),
     /// A parameter to let go of that is not held.
     NotPinned(Address),
     /// A node to have read as itself that is not stood in for.
@@ -243,12 +233,6 @@ impl Settings {
             Setting::StandIn { node, stand_in } => self.stand_ins.set(node, stand_in)?,
         }
         Ok(())
-    }
-
-    /// The first of these settings' pins and stand-ins past what one section holds.
-    pub(super) fn full(&self) -> Option<Limit> {
-        let over = |count: usize, limit: Limit| (count > limit.most()).then_some(limit);
-        over(self.stand_ins.len(), Limit::StandIns).or(over(self.pins.len(), Limit::Pins))
     }
 
     /// The nodes these settings read, with what reads each: the harmony, and every
@@ -415,52 +399,5 @@ mod tests {
         );
         assert_eq!(held.set(feel, None), Ok(()));
         assert_eq!(held.set(feel, None), Err(Refused::NotPinned(feel)));
-    }
-
-    #[test]
-    fn a_section_holds_so_many_stand_ins_and_pins() {
-        let node = |number: usize| NodeId::new(number as u64).unwrap();
-        let mut settings = Settings::default();
-        let most = Limit::StandIns.most();
-        for number in 1..=most {
-            let stand_in = Setting::StandIn {
-                node: node(number),
-                stand_in: Some(node(number + most)),
-            };
-            assert_eq!(settings.apply(stand_in), Ok(()));
-        }
-        let one_more = Setting::StandIn {
-            node: node(2 * most + 1),
-            stand_in: Some(node(1)),
-        };
-        assert_eq!(
-            settings.apply(one_more),
-            Err(Refused::Full(Limit::StandIns))
-        );
-        // One already stood in for may be stood in for by another.
-        let again = Setting::StandIn {
-            node: node(1),
-            stand_in: Some(node(3 * most)),
-        };
-        assert_eq!(settings.apply(again), Ok(()));
-        assert_eq!(settings.stand_ins.len(), most);
-
-        let pin = |number: usize| Setting::Pin {
-            address: Address::Macro(crate::macros::MacroSlot::ALL[0]),
-            value: Some(number as f32),
-        };
-        let node_pin = |number: usize| Setting::Pin {
-            address: Address::Node {
-                node: node(number),
-                param: crate::material::transform::NodeParam::Transpose,
-            },
-            value: Some(0.0),
-        };
-        for number in 1..=Limit::Pins.most() {
-            assert_eq!(settings.apply(node_pin(number)), Ok(()));
-        }
-        assert_eq!(settings.apply(pin(1)), Err(Refused::Full(Limit::Pins)));
-        assert_eq!(settings.apply(node_pin(1)), Ok(()));
-        assert_eq!(settings.full(), None);
     }
 }

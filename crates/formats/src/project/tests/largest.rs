@@ -93,19 +93,7 @@ fn items_by_the_hundred_thousand_are_more_than_an_arrangement_holds() {
 }
 
 #[test]
-fn stand_ins_by_the_hundred_thousand_are_more_than_a_section_holds() {
-    let bytes = largest(
-        |file| file["arrangement"]["sections"][0]["settings"]["stand_ins"] = json!(FILLED),
-        ("[", "]"),
-        |index| format!("{{\"node\":{},\"stand_in\":1}}", 1_000 + index),
-    );
-    let full = arrangement::Refused::Full(arrangement::Limit::StandIns);
-    let fault = decoded(&bytes).unwrap_err();
-    assert_eq!(fault, ("arrangement".into(), Why::Project(full.into())));
-}
-
-#[test]
-fn pins_by_the_hundred_thousand_are_more_than_a_section_holds() {
+fn pins_by_the_hundred_thousand_in_one_section_are_read() {
     // Racks whose instruments have as many zones and modules as an instrument may, each
     // module of the kind with the most parameters, so that one section can hold a
     // parameter of every one.
@@ -165,11 +153,11 @@ fn pins_by_the_hundred_thousand_are_more_than_a_section_holds() {
             )
         },
     );
-    // Each is read against the project, and one section holds no more than so many.
+    // Each is read against the project, which holds a parameter for every one.
     assert!(pins > 100_000);
-    let full = Refused::Arrangement(arrangement::Refused::Full(arrangement::Limit::Pins));
-    let fault = decoded(&bytes).unwrap_err();
-    assert_eq!(fault, ("arrangement".into(), Why::Project(full)));
+    let read = decoded(&bytes).unwrap();
+    let held = read.arrangement().sections()[0].settings.pins.len();
+    assert!(held > 100_000 && held <= pins, "{held}");
 }
 
 /// The identity of the first node, item, section and instance a shape adds.
@@ -226,6 +214,34 @@ fn every_item(file: &mut Value, node: impl Fn(u64) -> u64) {
         .unwrap()
         .max(steps.div_ceil(16));
     file["song"]["bars"] = json!(bars);
+}
+
+#[test]
+fn stand_ins_by_the_hundred_thousand_are_read() {
+    // Every section and instance stands half the nodes in for the other half, each
+    // paired otherwise than in any other, so that no two read alike.
+    const HELD: u64 = 256;
+    let bytes = sketch_with(|file| {
+        every_node(
+            file,
+            |index, id| json!({"id": id, "name": format!("R{index}"), "body": {"rhythm": {"steps": [true]}}}),
+        );
+        let half = (nodes::MAX_NODES as u64 - 32) / 2;
+        every_part(file, |index| {
+            let pair = |held: u64| {
+                let stand_in = ADDED + half + (held + index) % half;
+                json!({"node": ADDED + held, "stand_in": stand_in})
+            };
+            json!({"stand_ins": (0..HELD).map(pair).collect::<Vec<_>>()})
+        });
+    });
+    assert!(bytes.len() as u64 <= MAX_BYTES);
+    let read = decoded(&bytes).unwrap();
+    let held = read
+        .arrangement()
+        .settings()
+        .map(|(_, set)| set.stand_ins.len());
+    assert_eq!(held.sum::<usize>(), 1280 * HELD as usize);
 }
 
 #[test]
