@@ -135,18 +135,17 @@ fn a_root_many_read_stood_in_by_every_place_counts_each_reader_in_each() {
 
 #[test]
 fn a_song_reading_more_otherwise_than_the_limit_is_refused_having_counted_the_limit() {
-    let most = arrangement::Limit::Readings.most();
+    // A song may change 262,144 readings. Its 1,280 places each reading 204 nodes
+    // otherwise change 261,120; at 205 each they would change 262,400, and the count
+    // stops at the limit.
+    assert_eq!(arrangement::Limit::Readings.most(), 262_144);
     let places = Places::quartered(1024);
-    let count = places.count() as usize;
-    let within = most / count;
-    assert_eq!(
-        readings(every_place_otherwise(places, within as u64)),
-        count * within
-    );
-    let (project, tally) = every_place_otherwise(places, 1 + within as u64).counted();
+    assert_eq!(places.count(), 1280);
+    assert_eq!(readings(every_place_otherwise(places, 204)), 261_120);
+    let (project, tally) = every_place_otherwise(places, 205).counted();
     assert!(
         matches!(project, Err(Refused::Readings { .. })),
         "{project:?}"
     );
-    assert_eq!(tally.readings.counted(), most);
+    assert_eq!(tally.readings.counted(), 262_144);
 }
