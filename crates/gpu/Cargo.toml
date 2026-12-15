@@ -8,6 +8,14 @@ description = "A Cadence display list put on a surface or into an image"
 
 [dependencies]
 cadence-scene.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+skrifa.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+cadence-view.workspace = true
+png.workspace = true
 
 [lints]
 workspace = true
