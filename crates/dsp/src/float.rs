@@ -24,8 +24,6 @@ pub trait Float:
 {
     const ZERO: Self;
     const ONE: Self;
-    /// The largest finite value of this width.
-    const MAX: Self;
     /// A magnitude below this is taken for zero before it can become subnormal.
     const DENORMAL_FLOOR: Self;
     /// How near its target, as a share of the target, a smoothed value has arrived.
@@ -57,7 +55,6 @@ macro_rules! float {
         impl Float for $width {
             const ZERO: Self = 0.0;
             const ONE: Self = 1.0;
-            const MAX: Self = <$width>::MAX;
             const DENORMAL_FLOOR: Self = 1e-24;
             const SETTLED: Self = $settled;
 

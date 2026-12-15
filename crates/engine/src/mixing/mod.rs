@@ -17,7 +17,7 @@ mod tests;
 mod value;
 
 use crate::voices::Block;
-use cadence_dsp::finite::sanitize_level_frame;
+use cadence_dsp::finite::sanitize_frame;
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
 use cadence_dsp::smooth::{one_pole_coeff_ms, GLIDE_MS};
 use cadence_dsp::tempo::Bpm;
@@ -301,7 +301,7 @@ impl Mixing {
         }
         if let Some(tried) = voices.previewed().and_then(|tried| tried.get(..frames)) {
             for (out, tried) in out.iter_mut().zip(tried) {
-                let [left, right] = sanitize_level_frame(*tried);
+                let [left, right] = sanitize_frame(*tried);
                 out[0] += left;
                 out[1] += right;
             }

@@ -438,40 +438,19 @@ fn level_is_not_clamped_anywhere_on_the_way() {
 }
 
 #[test]
-fn sound_that_is_not_a_number_is_silence_and_a_level_with_no_end_is_the_most_there_is() {
+fn a_level_that_is_not_a_number_or_has_no_end_is_silence_where_a_strip_hands_it_on() {
+    // The most a level holds goes through a strip at unity as it came.
+    let most = [f32::MAX, -f32::MAX];
     let lead = playing(LEAD, unity(), MASTER, &[]);
     let mut desk = Desk::of(mixer(vec![lead]));
-    assert_heard(
-        desk.hear(&[(LEAD, [f32::NAN, f32::INFINITY])]),
-        [0.0, f32::MAX],
-    );
+    assert_heard(desk.hear(&[(LEAD, most)]), most);
+    assert_heard(desk.hear(&[(LEAD, [f32::NAN, f32::INFINITY])]), [0.0, 0.0]);
 
-    // The most a level holds, through a fader that doubles it, is still the most.
-    let most = [f32::MAX, -f32::MAX];
+    // A fader that doubles it lifts it past any level, and the strip hands on silence.
     let lead = playing(LEAD, strip(2.0, 0.0, Vec::new()), MASTER, &[]);
     let mut desk = Desk::of(mixer(vec![lead]));
-    assert_heard(desk.hear(&[(LEAD, most)]), most);
-
-    // Two racks at the most, added together where they meet, are the most there, and
-    // the effects of that strip are handed the most.
-    let into_room = |rack| playing(rack, unity(), StripRef::Rack(ROOM), &[]);
-    let level = vec![level_compressor(FIRST)];
-    let room = bus(ROOM, strip(1.0, 0.0, level), MASTER, &[]);
-    let mut desk = Desk::of(mixer(vec![into_room(LEAD), into_room(PAD), room]));
-    assert_heard(desk.hear(&[(LEAD, most), (PAD, most)]), most);
-
-    // What an effect lifts past the most is the most at the fader.
-    let lifted = CompressorPatch {
-        threshold_db: 0.0,
-        ratio: 1.0,
-        makeup_db: 6.0,
-        mix: 1.0,
-        ..CompressorPatch::default()
-    };
-    let lifted = effect(EffectKind::Compressor(lifted));
-    let lead = playing(LEAD, strip(1.0, 0.0, vec![lifted]), MASTER, &[]);
-    let mut desk = Desk::of(mixer(vec![lead]));
-    assert_heard(desk.hear(&[(LEAD, most)]), most);
+    assert_heard(desk.hear(&[(LEAD, most)]), [0.0, 0.0]);
+    assert_heard(desk.hear(&[(LEAD, [1.5, -0.25])]), [3.0, -0.5]);
 }
 
 #[test]
@@ -557,6 +536,26 @@ fn what_is_tried_out_apart_from_the_song_is_heard_beside_the_master_not_through_
         .fill([0.25, 0.25]);
 
     assert_heard(desk.mix()[0], [0.2 + 0.25, 0.25]);
+}
+
+#[test]
+fn what_is_tried_out_with_no_level_is_silence_beside_the_master() {
+    let lead = playing(LEAD, unity(), MASTER, &[]);
+    let mut desk = Desk::of(mixer(vec![lead]));
+    let slot = desk.score.sound().slot_of(LEAD).expect("the lead");
+
+    desk.voices.clear();
+    let (played, _) = desk.voices.rack(slot, false, AUDIO_SUB_BLOCK_FRAMES);
+    played.fill([0.4, 0.4]);
+    let tried = desk.voices.preview(AUDIO_SUB_BLOCK_FRAMES);
+    tried.fill([0.25, 0.25]);
+    tried[0] = [f32::NAN, f32::INFINITY];
+    tried[1] = [f32::NEG_INFINITY, 0.25];
+
+    let mixed = desk.mix();
+    assert_heard(mixed[0], [0.4, 0.4]);
+    assert_heard(mixed[1], [0.4, 0.4 + 0.25]);
+    assert_heard(mixed[2], [0.4 + 0.25, 0.4 + 0.25]);
 }
 
 #[test]

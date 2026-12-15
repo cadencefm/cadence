@@ -14,9 +14,7 @@ pub use struck::Struck;
 
 use cadence_dsp::env::HoldDecayEnv;
 use cadence_dsp::fade::{Weight, CHOKE_MS, FAST_RELEASE_MS};
-use cadence_dsp::finite::{
-    flush_tiny, sanitize_clamp, sanitize_level_frame, sanitize_sample, sanitize_unit,
-};
+use cadence_dsp::finite::{flush_tiny, sanitize_clamp, sanitize_sample};
 use cadence_dsp::gain::{mix_stereo, stereo_mid};
 use cadence_dsp::osc::fm_depth_from_amount;
 use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
@@ -896,6 +894,10 @@ impl ModularVoice {
             resonator_banks: &mut self.resonator_banks,
         };
 
+        // Whether every module has given a level so far: a loop that gains with nothing
+        // in it to hold it runs away, and the voice ends on the first frame a module gives
+        // what is not a number or has no end.
+        let mut finite = true;
         for (s, op) in ops.iter().enumerate() {
             let inputs = gather_node_inputs::<WATCHED>(
                 graph,
@@ -922,10 +924,9 @@ impl ModularVoice {
                 };
                 mix_stereo(wet, dry, passed_by)
             };
-            // What a module gives is held nowhere in the voice but where the voice gives
-            // it out: a loop that runs away gives the most a level holds until what it
-            // gives is not a number, and then the voice stops.
+            // What a module gives is held nowhere in the voice.
             let flushed = out.map(flush_tiny);
+            finite &= flushed[0].is_finite() & flushed[1].is_finite();
             if let Some(slot) = self.slots.get_mut(s) {
                 *slot = flushed;
             }
@@ -953,13 +954,13 @@ impl ModularVoice {
         self.age = self.age.saturating_add(1);
         self.update_voice_lifetime();
 
-        // What is not a number stops the voice; a level past the most a frame holds is
-        // that most.
-        if out[0].is_nan() || out[1].is_nan() {
+        // A module, or the frame the voice gives out, that is not a level ends the voice,
+        // and the frame is silence.
+        if !(finite && out[0].is_finite() && out[1].is_finite()) {
             self.active = false;
             return [0.0; 2];
         }
-        sanitize_level_frame(out)
+        out
     }
 
     /// Renders frames into `out` until it is full or the voice is over, and says how
@@ -1191,7 +1192,8 @@ fn gather_node_inputs<const WATCHED: bool>(
                 inputs.cv_stereo[0] += raw_src[0] * amt;
                 inputs.cv_stereo[1] += raw_src[1] * amt;
                 if op.kind == ModuleKindTag::Filter && source.kind == ModuleKindTag::Env {
-                    let env_lvl = sanitize_unit(stereo_mid(raw_src));
+                    // An envelope gives a level from nothing to all the way open.
+                    let env_lvl = stereo_mid(raw_src);
                     if env_lvl > inputs.filter_env_level {
                         inputs.filter_env_level = env_lvl;
                     }

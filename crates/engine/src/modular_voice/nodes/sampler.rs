@@ -258,20 +258,23 @@ impl VoiceModule for SamplerNode {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
+    use super::{SamplerNode, Source};
     use crate::modular_voice::fixture::{
-        build_zone, cable, dft_power, in_rack, module, of, sample_key, sampler, sounding, spec,
+        build_zone, cable, dft_power, in_rack, m, module, of, sample_key, sampler, sounding, spec,
         start, synthetic_sample,
     };
     use crate::modular_voice::ZoneTriggerSpec;
     use cadence_dsp::env::{EnvMode, TriggerMode};
     use cadence_dsp::filter::FilterMode;
-    use cadence_dsp::osc::Waveform;
+    use cadence_dsp::pitch::MOST_SEMITONES;
     use cadence_dsp::sampler_voice::SampleLoopMode;
+    use cadence_dsp::tempo::Bpm;
     use cadence_playback::samples::SampleBank;
     use cadence_sound::instrument::{
-        EnvModule, FilterModule, InPort, LfoModule, LfoShape, ModuleKind, OutModule, PitchTracking,
-        SamplerParams, VcaModule, VcoModule,
+        EnvModule, FilterModule, InPort, LfoModule, LfoShape, ModuleKind, OutModule, SamplerParams,
     };
+    use cadence_sound::sample::SampleData;
     use std::sync::Arc;
 
     #[test]
@@ -357,83 +360,90 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_pitch_cable_that_is_not_a_number_moves_a_sample_by_nothing() {
+    /// What a sampler that plays `tone` gives over `frames` frames, struck on C5 with its
+    /// root on C4, a cable bringing `pitch_cv` semitones to its pitch.
+    fn heard_moved_by(pitch_cv: f64, tone: &SampleData, frames: usize) -> Vec<[f64; 2]> {
         let sr = 48_000.0;
-        let rack = 7u64;
-        let key = sample_key(rack, 1, 4);
-        let bank = SampleBank::from([(key, synthetic_sample(48_000, 48_000, 480.0))]);
-        // Two loops that run away alike, a sine into a VCA of gain two that feeds itself
-        // twice over, into the sampler's pitch: the one raising it and the other lowering
-        // it as far, so the two take nothing from the pitch until each is a level with no
-        // end, when what they bring together is not a number.
-        let feeding = |id: u16, name: &'static str| {
-            module(
-                id,
-                name,
-                ModuleKind::Vca(VcaModule {
-                    gain: 2.0,
-                    bias: 0.0,
-                }),
-            )
+        let params = SamplerParams {
+            root_midi: 60,
+            loop_mode: SampleLoopMode::Forward,
+            ..SamplerParams::default()
         };
-        let zone = build_zone(
-            vec![
-                module(
-                    1,
-                    "Sine",
-                    ModuleKind::Vco(VcoModule {
-                        waveform: Waveform::Sine,
-                        pitch_tracking: PitchTracking::Fixed,
-                        fixed_hz: 220.0,
-                        level: 1.0,
-                        ..VcoModule::default()
-                    }),
-                ),
-                feeding(2, "Up"),
-                feeding(3, "Down"),
-                module(
-                    4,
-                    "Smp",
-                    sampler(
-                        Some("./tone.wav"),
-                        SamplerParams {
-                            root_midi: 60,
-                            loop_mode: SampleLoopMode::Forward,
-                            ..SamplerParams::default()
-                        },
-                    ),
-                ),
-                module(5, "Out", ModuleKind::Out(OutModule::default())),
-            ],
-            vec![
-                cable(1, 1, 2, InPort::In, 1.0),
-                cable(2, 2, 2, InPort::In, 2.0),
-                cable(3, 1, 3, InPort::In, 1.0),
-                cable(4, 3, 3, InPort::In, 2.0),
-                cable(5, 2, 4, InPort::PitchCv, 1.0),
-                cable(6, 3, 4, InPort::PitchCv, -1.0),
-                cable(7, 4, 5, InPort::In, 1.0),
-            ],
+        let mut node = SamplerNode::new(params, sr, Source::Preview);
+        let struck = TriggerCtx {
+            sample_rate: sr,
+            bpm: Bpm::DEFAULT,
+            module: m(1),
+            base_seed: 1,
+            clock: 0.0,
+            vel: 1.0,
+            target_note_pitch: 72.0,
+            target_rack_tune: 0.0,
+            phase_reset: true,
+            taking_over: false,
+            carrying_on: false,
+            has_fm_in: false,
+            has_trig_in: false,
+            has_cv: false,
+            acid_vel_amount: None,
+        };
+        let mut shared = TriggerState {
+            resonator_banks: &mut [],
+            next_res_bank: 0,
+        };
+        node.on_trigger(&struck, &mut shared);
+        let bank = SampleBank::default();
+        let inputs = NodeInputs {
+            pitch_cv,
+            ..NodeInputs::default()
+        };
+        (0..frames)
+            .map(|_| {
+                let mut ctx = ProcessCtx {
+                    sample_rate: sr,
+                    bpm: Bpm::DEFAULT,
+                    note_pitch: 72.0,
+                    rack_tune: 0.0,
+                    velocity: 1.0,
+                    zone_pan: 0.0,
+                    control_tick: false,
+                    use_fallback_gate: false,
+                    fallback_env: 1.0,
+                    bank: &bank,
+                    preview: Some(tone),
+                    resonator_banks: &mut [],
+                };
+                node.process(&inputs, &mut ctx)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_sampler_is_moved_by_no_more_than_the_most_semitones_and_by_none_when_not_a_number() {
+        let tone = synthetic_sample(48_000, 48_000, 480.0);
+        let still = heard_moved_by(0.0, &tone, 4_800);
+        // An octave over its root, a tone of 480 Hz is heard at 960.
+        let left: Vec<f64> = still.iter().map(|frame| frame[0]).collect();
+        let (at_note, at_root) = (
+            dft_power(&left, 960.0, 48_000.0),
+            dft_power(&left, 480.0, 48_000.0),
         );
-        let zone_spec = ZoneTriggerSpec {
-            samples: in_rack(rack),
-            ..spec(&zone, 120.0)
-        };
-        // An octave over the sample's root, so the tone of 480 Hz is heard at 960.
-        let mut voice = sounding(sr, &zone_spec, start(72, None));
-        let heard: Vec<f64> = (0..6_000)
-            .map(|_| f64::from(voice.next_frame(of(&bank))[0]))
-            .collect();
-        // Before the loops run away and long after.
-        for frames in [&heard[..480], &heard[1_200..]] {
-            let (at_note, at_root) = (dft_power(frames, 960.0, sr), dft_power(frames, 480.0, sr));
-            assert!(
-                at_note > 1e-2 && at_note > at_root * 100.0,
-                "{at_note} at 960 Hz, {at_root} at 480 Hz"
-            );
-        }
-        assert!(voice.is_active());
+        assert!(
+            at_note > 1e-2 && at_note > at_root * 100.0,
+            "{at_note}, {at_root}"
+        );
+        // A pitch that is not a number moves it by nothing: the note is heard.
+        assert_eq!(heard_moved_by(f64::NAN, &tone, 4_800), still);
+        // One past the most semitones moves it by the most and no further.
+        assert_eq!(
+            heard_moved_by(20_000.0, &tone, 4_800),
+            heard_moved_by(MOST_SEMITONES, &tone, 4_800)
+        );
+        assert_eq!(
+            heard_moved_by(-20_000.0, &tone, 4_800),
+            heard_moved_by(-MOST_SEMITONES, &tone, 4_800)
+        );
+        assert_ne!(heard_moved_by(-96.0, &tone, 4_800), still);
     }
 
     #[test]

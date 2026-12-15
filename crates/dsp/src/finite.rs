@@ -2,7 +2,8 @@
 
 use crate::float::Float;
 
-/// The value, or zero if it is not a number or has no end.
+/// The value, or zero if it is not a number or has no end: a level that is not one is
+/// silence. Every finite value is itself, to the bit.
 #[inline]
 pub fn sanitize_sample<F: Float>(x: F) -> F {
     if x.is_finite() {
@@ -42,19 +43,6 @@ pub fn sanitize_clamp<F: Float>(x: F, lo: F, hi: F, fallback: F) -> F {
     }
 }
 
-/// A level, which may be any finite value: one with no end is the largest finite value
-/// on its side, and one that is not a number is silence.
-#[inline]
-pub fn sanitize_level<F: Float>(x: F) -> F {
-    sanitize_clamp(x, -F::MAX, F::MAX, F::ZERO)
-}
-
-/// A stereo frame of levels, each held as [`sanitize_level`] holds one.
-#[inline]
-pub fn sanitize_level_frame<F: Float>(frame: [F; 2]) -> [F; 2] {
-    [sanitize_level(frame[0]), sanitize_level(frame[1])]
-}
-
 /// A value held to `lo` and above, for a setting with a bottom and no top, where a value
 /// with no end cannot be used: one under the bottom, one that is not a number, and one
 /// with no end are each the bottom, there being no top for one with no end to be at.
@@ -91,8 +79,8 @@ pub fn flush_denormal<F: Float>(x: F) -> F {
 /// [`flush_denormal`] takes it; a value with no end, or not a number, passes as it is,
 /// for whatever takes it next to judge.
 ///
-/// For a level a recursive path keeps from one frame to the next where what has no end
-/// is held, and what is not a number is acted on, further along.
+/// For a level a recursive path keeps from one frame to the next, where a value that is
+/// not finite is acted on further along: a voice ends on it.
 #[inline]
 pub fn flush_tiny<F: Float>(x: F) -> F {
     if x.abs() < F::DENORMAL_FLOOR {
@@ -146,16 +134,20 @@ mod tests {
         let mut subnormal = 0;
         for x in finite_f32() {
             subnormal += usize::from(x.is_subnormal());
-            assert_eq!(sanitize_level(x).to_bits(), x.to_bits(), "{x:e}");
-            let frame = sanitize_level_frame([x, -x]).map(f32::to_bits);
+            assert_eq!(sanitize_sample(x).to_bits(), x.to_bits(), "{x:e}");
+            let frame = sanitize_frame([x, -x]).map(f32::to_bits);
             assert_eq!(frame, [x.to_bits(), (-x).to_bits()], "{x:e}");
         }
         for x in finite_f64() {
             subnormal += usize::from(x.is_subnormal());
-            assert_eq!(sanitize_level(x).to_bits(), x.to_bits(), "{x:e}");
+            assert_eq!(sanitize_sample(x).to_bits(), x.to_bits(), "{x:e}");
+            let frame = sanitize_frame([x, -x]).map(f64::to_bits);
+            assert_eq!(frame, [x.to_bits(), (-x).to_bits()], "{x:e}");
         }
         assert!(subnormal > 100, "{subnormal} subnormals");
-        assert_eq!(sanitize_level(-0.0_f32).to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(sanitize_sample(-0.0_f32).to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(sanitize_sample(f64::MAX), f64::MAX);
+        assert_eq!(sanitize_sample(-f32::MAX), -f32::MAX);
     }
 
     #[test]
@@ -172,18 +164,16 @@ mod tests {
     }
 
     #[test]
-    fn a_level_with_no_end_is_the_largest_there_is_and_one_that_is_not_a_number_is_silence() {
-        assert_eq!(sanitize_level(f32::INFINITY), f32::MAX);
-        assert_eq!(sanitize_level(f32::NEG_INFINITY), -f32::MAX);
-        assert_eq!(sanitize_level(f64::INFINITY), f64::MAX);
-        assert_eq!(sanitize_level(f32::NAN), 0.0);
-        for level in [f32::MAX, -f32::MAX, 1e30, -0.25, 0.0, f32::MIN_POSITIVE] {
-            assert_eq!(sanitize_level(level), level);
+    fn a_level_with_no_end_or_that_is_not_a_number_is_silence() {
+        for level in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            assert_eq!(sanitize_sample(level).to_bits(), 0.0_f32.to_bits());
         }
         assert_eq!(
-            sanitize_level_frame([f32::INFINITY, f32::NAN]),
-            [f32::MAX, 0.0]
+            sanitize_sample(f64::NEG_INFINITY).to_bits(),
+            0.0_f64.to_bits()
         );
+        assert_eq!(sanitize_frame([f32::INFINITY, f32::NAN]), [0.0, 0.0]);
+        assert_eq!(sanitize_frame([f64::NAN, -0.25]), [0.0, -0.25]);
     }
 
     #[test]

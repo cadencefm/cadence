@@ -161,8 +161,9 @@ fn a_note_hit_by_hand_is_held_however_short_it_is_asked_to_be() {
 }
 
 #[test]
-fn a_voice_that_runs_away_is_heard_at_the_most_a_level_holds() {
-    // The zone lifts what its voice gives by 6 dB, past the most there is.
+fn a_voice_that_runs_away_ends_and_is_silence_from_the_frame_it_ends_on() {
+    // The zone lifts what its voice gives by 6 dB, and what goes round its loop is four
+    // times as loud each frame, so it passes the most a frame holds in under seventy.
     let mut zone = runaway_zone(0.0, 0.0);
     zone.set_param(ZoneParam::Gain, 6.0).unwrap();
     let score = song_with(zones([zone]));
@@ -170,8 +171,13 @@ fn a_voice_that_runs_away_is_heard_at_the_most_a_level_holds() {
     let mut pool = pool();
     pool.play(&now(&score, &bank), &played(&score, LEAD, &tones(&[60])));
     let heard = record(&mut pool, &score, &bank, 4_096, LEAD);
-    let last = heard.last().copied().unwrap_or_default();
-    assert_eq!(last.abs(), f64::from(f32::MAX));
+    let ended = heard
+        .iter()
+        .rposition(|x| *x != 0.0)
+        .map_or(0, |last| last + 1);
+    assert!((40..70).contains(&ended), "{ended}");
+    assert!(heard[ended - 1].abs() > 1e30, "{}", heard[ended - 1]);
+    assert_eq!(pool.sounding(), 0);
 }
 
 #[test]

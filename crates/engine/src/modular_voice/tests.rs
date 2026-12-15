@@ -2011,56 +2011,88 @@ fn raising_a_resonators_decay_after_the_tail_began_lets_it_ring_on() {
 }
 
 #[test]
-fn a_loop_that_runs_away_gives_the_most_a_level_holds_until_it_gives_what_is_not_a_number() {
+fn a_loop_that_runs_away_ends_its_voice_on_the_first_frame_it_is_not_a_level() {
     // Nothing bounds a cable that feeds back but what is patched into the loop. A loop
-    // that gains with nothing in it grows past any level, and its voice gives the most a
-    // frame holds from there on, until what it gives is not a number: the voice then
-    // stops, and gives nothing more.
+    // that gains with nothing in it grows past any level, and its voice ends on the first
+    // frame a module gives, or the voice gives out, what is not a number or has no end,
+    // which is silence; it gives nothing more.
     let bank = SampleBank::default();
     let full_vel = VoiceStart {
         velocity: Struck::new(1.0),
         ..start(60, None)
     };
-    // The frame each run first gives the most a level holds, and the frame it stops on.
+    // The frame each run ends on, having been heard until then.
     let run = |zone: &Zone, sr: f64| {
         let mut voice = sounding(sr, &spec(zone, 120.0), full_vel);
-        let (mut most_from, mut stopped) = (None, None);
+        let mut ended = None;
+        let mut loudest = 0.0_f32;
         assert_no_heap_operations(|| {
             for frame in 0..4_096 {
                 let f = voice.next_frame(of(&bank));
-                let loudest = f[0].abs().max(f[1].abs());
-                match (most_from, stopped) {
-                    (None, _) if loudest == f32::MAX => most_from = Some(frame),
-                    (None, _) => assert!(voice.is_active(), "sr={sr}: {frame}"),
-                    (Some(_), None) if !voice.is_active() => {
+                match ended {
+                    None if !voice.is_active() => {
                         assert_eq!(f, [0.0; 2], "sr={sr}: {frame}");
-                        stopped = Some(frame);
+                        ended = Some(frame);
                     }
-                    (Some(from), None) => assert_eq!(loudest, f32::MAX, "sr={sr}: {frame}, {from}"),
-                    (Some(_), Some(_)) => {
-                        assert_eq!(f, [0.0; 2], "sr={sr}: {frame}");
-                        assert!(!voice.is_active(), "sr={sr}: {frame}");
+                    None => {
+                        assert!(f[0].is_finite() && f[1].is_finite(), "sr={sr}: {frame}");
+                        loudest = f[0].abs().max(f[1].abs());
                     }
+                    Some(_) => assert_eq!(f, [0.0; 2], "sr={sr}: {frame}"),
                 }
             }
         });
-        (most_from, stopped)
+        (ended, loudest)
     };
+    // A sine into the output, and the loop beside it, heard or not.
+    let unheard = build_zone(
+        vec![
+            module(
+                1,
+                "Sine",
+                ModuleKind::Vco(VcoModule {
+                    waveform: Waveform::Sine,
+                    pitch_tracking: PitchTracking::Fixed,
+                    fixed_hz: 220.0,
+                    level: 1.0,
+                    ..VcoModule::default()
+                }),
+            ),
+            module(
+                2,
+                "Loop",
+                ModuleKind::Vca(VcaModule {
+                    gain: 2.0,
+                    bias: 0.0,
+                }),
+            ),
+            module(3, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            cable(1, 1, 2, InPort::In, 1.0),
+            cable(2, 2, 2, InPort::In, 2.0),
+            cable(3, 1, 3, InPort::In, 1.0),
+        ],
+    );
     for sr in [8_000.0_f64, 44_100.0, 48_000.0, 96_000.0] {
-        // What goes round the loop is four times as loud each frame, so in four thousand
-        // it has gone past the most any level holds, and past the most a number holds.
-        let middle = runaway_zone(0.0, 0.0);
-        assert!(middle.graph().compiled().has_feedback());
-        // Panned to the middle, a level with no end goes out on both sides, for as long
-        // as the note sounds.
-        let (most_from, stopped) = run(&middle, sr);
-        assert!(most_from.is_some(), "sr={sr}");
-        assert_eq!(stopped, None, "sr={sr}");
-        // Panned all the way to one side, the other side is a level with no end taken
-        // none of, which is not a number, and the voice stops there.
-        let (most_from, stopped) = run(&runaway_zone(12.0, -1.0), sr);
-        assert!(most_from.is_some(), "sr={sr}");
-        assert!(stopped > most_from, "sr={sr}: {most_from:?} {stopped:?}");
+        // What goes round the loop is four times as loud each frame from under a unit:
+        // heard, it passes the most a frame holds, 2^128, in under seventy frames.
+        let heard = runaway_zone(0.0, 0.0);
+        assert!(heard.graph().compiled().has_feedback());
+        let (ended, loudest) = run(&heard, sr);
+        assert!(
+            ended.is_some_and(|at| (40..70).contains(&at)),
+            "sr={sr}: {ended:?}"
+        );
+        assert!(loudest > 1e37, "sr={sr}: {loudest}");
+        // Unheard, it passes the most a module's level holds, 2^1024, in under five
+        // hundred and thirty, and the voice ends with it.
+        let (ended, loudest) = run(&unheard, sr);
+        assert!(
+            ended.is_some_and(|at| (480..530).contains(&at)),
+            "sr={sr}: {ended:?}"
+        );
+        assert!(loudest > 0.1 && loudest < 2.0, "sr={sr}: {loudest}");
     }
 }
 
