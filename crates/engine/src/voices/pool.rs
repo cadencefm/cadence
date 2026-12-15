@@ -18,33 +18,16 @@ use cadence_notation::note::MidiNote;
 use cadence_playback::samples::SampleBank;
 use cadence_playback::score::{Lock, Score, Sounded};
 use cadence_playback::sound::{Slot, Sound};
-use cadence_sound::instrument::{Common, Instrument, ModuleKind, VoiceMode, Zone, MAX_ZONES};
+use cadence_sound::instrument::{Common, Instrument, VoiceMode, Zone, MAX_ZONES};
 use cadence_sound::mixer::{MAX_INSTRUMENTS, MAX_RACKS};
+use cadence_sound::sample::SampleData;
+use std::sync::Arc;
 
 /// How many voices sound at once.
 pub const VOICES: usize = 256;
 /// How many zones played one note at a time have the pitch they last reached
 /// remembered, for the next note to glide from.
 const MONO_MEMORY: usize = MAX_INSTRUMENTS * 4;
-
-/// How long a hit played by hand is held, in seconds.
-const HIT_SECONDS: f64 = 0.22;
-
-/// How long a zone tried out is held, in seconds: long enough for the slowest of the
-/// envelopes that decide its length to open, and between half a second and three.
-fn audition_seconds(zone: &Zone) -> f64 {
-    let graph = zone.graph();
-    let opening = |&slot: &u8| {
-        let op = graph.compiled().ops().get(usize::from(slot))?;
-        match graph.modules().get(usize::from(op.module_index))?.kind {
-            ModuleKind::Env(env) => Some(env.delay_ms.max(0.0) + env.attack_ms.max(0.0)),
-            _ => None,
-        }
-    };
-    let envelopes = graph.compiled().lifetime_envs().iter();
-    let slowest_ms = envelopes.filter_map(opening).fold(4.0_f32, f32::max);
-    (f64::from(slowest_ms) * 0.001 + 0.3).clamp(0.5, 3.0)
-}
 
 /// What a note is struck against.
 #[derive(Clone, Copy)]
@@ -318,6 +301,64 @@ struct MonoPitch {
     pitch: f64,
 }
 
+/// The pitches the zones played one note at a time last reached, for the next note
+/// of each to glide from.
+struct MonoMemory {
+    pitches: Box<[Option<MonoPitch>]>,
+    /// Where the oldest is overwritten next when every place is taken.
+    cursor: usize,
+}
+
+impl MonoMemory {
+    fn new() -> Self {
+        Self {
+            pitches: vec![None; MONO_MEMORY].into_boxed_slice(),
+            cursor: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.pitches.fill(None);
+        self.cursor = 0;
+    }
+
+    /// Forgets the zones of the racks `gone` names.
+    fn forget(&mut self, gone: impl Fn(RackId) -> bool) {
+        for remembered in self.pitches.iter_mut() {
+            if remembered.is_some_and(|mono| gone(mono.seat.rack)) {
+                *remembered = None;
+            }
+        }
+    }
+
+    fn pitch(&self, seat: Seat) -> Option<f64> {
+        let remembered = self.pitches.iter().flatten();
+        remembered
+            .filter(|mono| mono.seat == seat)
+            .map(|mono| mono.pitch)
+            .next()
+    }
+
+    /// Remembers the pitch a zone reached: over what was remembered of it, else in a
+    /// free place, else over the oldest.
+    fn remember(&mut self, seat: Seat, pitch: f64) {
+        if !pitch.is_finite() {
+            return;
+        }
+        let of_seat = |mono: &Option<MonoPitch>| mono.is_some_and(|mono| mono.seat == seat);
+        let place = self.pitches.iter().position(of_seat);
+        let place = place.or_else(|| self.pitches.iter().position(Option::is_none));
+        let place = place.unwrap_or_else(|| {
+            let oldest = self.cursor % MONO_MEMORY;
+            self.cursor = self.cursor.wrapping_add(1);
+            oldest
+        });
+        if let Some(remembered) = self.pitches.get_mut(place) {
+            *remembered = Some(MonoPitch { seat, pitch });
+        }
+    }
+}
+
 /// The voices.
 ///
 /// Made once, with everything on the heap; nothing it does afterwards allocates.
@@ -337,10 +378,11 @@ pub struct Pool {
     /// A fade as it begins.
     fade: HoldDecayEnv,
     keys: Box<[KeysDown]>,
-    mono: Box<[Option<MonoPitch>]>,
-    mono_cursor: usize,
+    mono: MonoMemory,
     /// Whether the sound has been written anew since the voices last followed it.
     rewritten: bool,
+    /// The sample the preview plays, when one is held.
+    preview: Option<Arc<SampleData>>,
 }
 
 impl Pool {
@@ -357,15 +399,30 @@ impl Pool {
             previewed: Fade::default(),
             fade: HoldDecayEnv::new(rate, 0.0, FAST_RELEASE_MS as f32),
             keys: vec![KeysDown::NONE; MAX_INSTRUMENTS].into_boxed_slice(),
-            mono: vec![None; MONO_MEMORY].into_boxed_slice(),
-            mono_cursor: 0,
+            mono: MonoMemory::new(),
             rewritten: true,
+            preview: None,
         }
+    }
+
+    /// Holds `sample` as what the preview plays, or nothing, and gives back what it
+    /// held, to be let go of away from the audio thread. Every voice sounding
+    /// something not in the song, which may read the sample it held, fades out.
+    #[must_use = "what the preview held is let go of away from the audio thread"]
+    pub fn hold_preview(&mut self, sample: Option<Arc<SampleData>>) -> Option<Arc<SampleData>> {
+        self.stop_previews();
+        std::mem::replace(&mut self.preview, sample)
     }
 
     /// The rate every voice runs at, in hertz.
     pub fn rate(&self) -> f64 {
         self.rate
+    }
+
+    /// How many frames a note held for `seconds` is held: at least one.
+    fn frames_in(&self, seconds: f64) -> u32 {
+        let frames = (seconds.max(0.001) * self.rate).round();
+        frames.clamp(1.0, f64::from(u32::MAX)) as u32
     }
 
     /// Where whatever runs free of the notes is in its cycle, in seconds.
@@ -395,8 +452,7 @@ impl Pool {
         self.sounding_count = 0;
         self.fades = [None; MAX_RACKS];
         self.previewed = Fade::default();
-        self.mono.fill(None);
-        self.mono_cursor = 0;
+        self.mono.clear();
         self.keys.fill(KeysDown::NONE);
     }
 
@@ -465,41 +521,12 @@ impl Pool {
                 *keys = KeysDown::NONE;
             }
         }
-        for remembered in self.mono.iter_mut() {
-            if remembered.is_some_and(|mono| gone(mono.seat.rack)) {
-                *remembered = None;
-            }
-        }
+        self.mono.forget(gone);
         for fades in &mut self.fades {
             if fades.is_some_and(|fades| gone(fades.rack)) {
                 *fades = None;
             }
         }
-    }
-
-    fn mono_pitch(&self, seat: Seat) -> Option<f64> {
-        let remembered = self.mono.iter().flatten();
-        remembered
-            .filter(|mono| mono.seat == seat)
-            .map(|mono| mono.pitch)
-            .next()
-    }
-
-    /// Remembers the pitch a zone reached: over what was remembered of it, else in a
-    /// free place, else over the oldest.
-    fn remember_mono_pitch(&mut self, seat: Seat, pitch: f64) {
-        if !pitch.is_finite() {
-            return;
-        }
-        let of_seat = |mono: &Option<MonoPitch>| mono.is_some_and(|mono| mono.seat == seat);
-        let place = self.mono.iter().position(of_seat);
-        let place = place.or_else(|| self.mono.iter().position(Option::is_none));
-        let place = place.unwrap_or_else(|| {
-            let oldest = self.mono_cursor % MONO_MEMORY;
-            self.mono_cursor = self.mono_cursor.wrapping_add(1);
-            oldest
-        });
-        self.mono[place] = Some(MonoPitch { seat, pitch });
     }
 
     fn count_sounding(&mut self, index: usize) {
@@ -679,10 +706,7 @@ impl Pool {
         let sound = now.sound();
         let gate_frames = match note.hold {
             Hold::Key(_) => None,
-            Hold::For(seconds) => {
-                let frames = (seconds.max(0.001) * self.rate).round();
-                Some(frames.clamp(1.0, f64::from(u32::MAX)) as u32)
-            }
+            Hold::For(seconds) => Some(self.frames_in(seconds)),
         };
         let voices = given.playing().voice();
         let mono = layer.is_mono();
@@ -693,7 +717,7 @@ impl Pool {
             gate_frames,
             seed: note.seed,
             clock_seconds: self.clock_seconds(now),
-            glide_from_pitch: glides.then(|| self.mono_pitch(seat)).flatten(),
+            glide_from_pitch: glides.then(|| self.mono.pitch(seat)).flatten(),
         };
         let taken_over = mono.then(|| self.mono_voice(seat, voices.legato)).flatten();
         let (at, take_over) = match taken_over {
@@ -726,7 +750,7 @@ impl Pool {
         voice.strike(&strike, Some(&moved));
         let reached = voice.target_pitch();
         if mono {
-            self.remember_mono_pitch(seat, reached);
+            self.mono.remember(seat, reached);
         }
         self.count_sounding(at);
     }
@@ -909,14 +933,22 @@ impl Pool {
         self.retire_key(now, (rack, playable), key, keys, &[], serial);
     }
 
-    /// Plays a short note on a rack by hand, with no key to hold it.
-    pub fn hit(&mut self, now: &Now<'_>, rack: RackId, note: MidiNote, velocity: f32, seed: u32) {
+    /// Plays a note on a rack by hand, with no key to hold it, held for `seconds`.
+    pub fn hit(
+        &mut self,
+        now: &Now<'_>,
+        rack: RackId,
+        note: MidiNote,
+        velocity: f32,
+        seed: u32,
+        seconds: f64,
+    ) {
         let Some(rack) = Playable::of(now.sound(), rack) else {
             return;
         };
         let note = Request {
             origin: Origin::Live,
-            hold: Hold::For(HIT_SECONDS),
+            hold: Hold::For(seconds),
             note,
             velocity: Struck::new(velocity),
             seed,
@@ -927,7 +959,7 @@ impl Pool {
     }
 
     /// Tries a rack of the song out, in place of whatever was being tried out. Every
-    /// zone that answers plays, silenced or not, each held long enough to open.
+    /// zone that answers plays, silenced or not, held for `seconds`.
     pub fn audition(
         &mut self,
         now: &Now<'_>,
@@ -935,6 +967,7 @@ impl Pool {
         note: MidiNote,
         velocity: f32,
         seed: u32,
+        seconds: f64,
     ) {
         self.stop_auditions();
         let Some(rack) = Playable::of(now.sound(), rack) else {
@@ -942,9 +975,9 @@ impl Pool {
         };
         let velocity = Struck::new(velocity);
         let matched = Matched::by(rack.instrument, note, velocity, |_| true);
-        self.strike_layers(now, rack, &matched, |layer, zone| Request {
+        self.strike_layers(now, rack, &matched, |layer, _| Request {
             origin: Origin::Audition,
-            hold: Hold::For(audition_seconds(zone)),
+            hold: Hold::For(seconds),
             note,
             velocity,
             seed: mix_seed(seed, layer as u32),
@@ -971,18 +1004,11 @@ impl Pool {
     }
 
     /// Tries out a sample by itself, in place of whatever was being tried out: `zone`
-    /// plays the sample the preview holds, on `note`, until the sample ends.
-    pub fn audition_sample(
-        &mut self,
-        now: &Now<'_>,
-        zone: &Zone,
-        note: MidiNote,
-        velocity: f32,
-        seed: u32,
-    ) {
+    /// plays the sample the preview holds, on its own root, until the sample ends.
+    pub fn audition_sample(&mut self, now: &Now<'_>, zone: &Zone, velocity: f32, seed: u32) {
         self.stop_auditions();
         let start = VoiceStart {
-            note,
+            note: MidiNote::nearest(i32::from(zone.playing().root_midi())),
             velocity: Struck::new(velocity),
             gate_frames: None,
             seed,
@@ -993,8 +1019,8 @@ impl Pool {
     }
 
     /// Tries out an instrument that is not in the song, in place of whatever was
-    /// being tried out. Every zone that answers plays, and when none does the first
-    /// zone plays its own root.
+    /// being tried out, held for `seconds`. Every zone that answers plays, and when
+    /// none does the first zone plays its own root.
     pub fn audition_instrument(
         &mut self,
         now: &Now<'_>,
@@ -1002,6 +1028,7 @@ impl Pool {
         note: MidiNote,
         velocity: f32,
         seed: u32,
+        seconds: f64,
     ) {
         self.stop_auditions();
         let velocity = Struck::new(velocity);
@@ -1013,8 +1040,7 @@ impl Pool {
             let Some((_, zone)) = instrument.zones().get(index) else {
                 continue;
             };
-            let seconds = audition_seconds(zone) * self.rate;
-            let gate_frames = seconds.round().clamp(1.0, f64::from(u32::MAX)) as u32;
+            let gate_frames = self.frames_in(seconds);
             let root = MidiNote::nearest(i32::from(zone.playing().root_midi()));
             let start = VoiceStart {
                 note: if answered { note } else { root },
@@ -1067,7 +1093,7 @@ impl Pool {
     pub fn render(
         &mut self,
         sound: &Sound,
-        samples: Samples<'_>,
+        bank: &SampleBank,
         frames: usize,
         out: &mut Block,
         mut watch: Option<Watch<'_>>,
@@ -1077,6 +1103,10 @@ impl Pool {
         if frames == 0 {
             return;
         }
+        let samples = Samples {
+            bank,
+            preview: self.preview.as_deref(),
+        };
 
         let mut at = 0usize;
         while at < self.sounding_count {
@@ -1112,7 +1142,7 @@ impl Pool {
             // one ended.
             if let (Some(seat), true) = (origin.seat(), voice.is_mono()) {
                 let reached = voice.pitch();
-                self.remember_mono_pitch(seat, reached);
+                self.mono.remember(seat, reached);
             }
             self.sounding_count -= 1;
             self.sounding[at] = self.sounding[self.sounding_count];
@@ -1151,11 +1181,14 @@ mod tests {
         adjust, build_zone, cable, default_synth_zone, module, sample, sampler,
     };
     use crate::voices::fixture::{
-        key, listen, ms, now, rack, slot, song, sound, zone_gone_after, KIT, LEAD, RATE,
+        key, listen, ms, now, rack, record, slot, song, sound, zone_gone_after, HELD, KIT, LEAD,
+        RATE,
     };
     use cadence_dsp::sampler_voice::SampleLoopMode;
     use cadence_playback::score::Score;
-    use cadence_sound::instrument::{InPort, KeyRange, OutModule, SamplerParams, VelocityRange};
+    use cadence_sound::instrument::{
+        InPort, KeyRange, ModuleKind, OutModule, SamplerParams, VelocityRange,
+    };
     use cadence_sound::mixer::Rack;
     use cadence_sound::sample::ModuleSampleKey;
 
@@ -1201,7 +1234,7 @@ mod tests {
     fn with_every_voice_held_a_new_note_takes_the_oldest() {
         let (score, bank) = (two_synths(), SampleBank::default());
         let mut pool = full_but(&score, &bank, 0);
-        pool.hit(&now(&score, &bank), KIT, key(60), 1.0, 999);
+        pool.hit(&now(&score, &bank), KIT, key(60), 1.0, 999, HELD);
         assert_eq!(pool.sounding(), VOICES);
         assert!(!holds(&mut pool, &score, 0));
         assert!(holds(&mut pool, &score, 1));
@@ -1245,14 +1278,10 @@ mod tests {
         };
         let dc = sample(48_000, vec![0.8; 512].into(), Some(vec![0.2; 512].into()));
         let bank = SampleBank::from([(key_of_sample, dc)]);
-        let samples = Samples {
-            bank: &bank,
-            preview: None,
-        };
         let mut block = Block::new();
         // One frame of a rack: its sound and its scope.
         let mut frame = |pool: &mut Pool, score: &Score, rack: RackId| {
-            pool.render(score.sound(), samples, 1, &mut block, None);
+            pool.render(score.sound(), &bank, 1, &mut block, None);
             let slot = slot(score, rack);
             let sound = block.sound(slot).map_or([0.0; 2], |sound| sound[0]);
             (sound, block.scope(slot).map_or(0.0, |scope| scope[0]))
@@ -1265,7 +1294,7 @@ mod tests {
                 last = frame(pool, &score, LEAD);
             }
             for note in 0..VOICES {
-                pool.hit(&now(&score, &bank), KIT, key(60), 1.0, note as u32);
+                pool.hit(&now(&score, &bank), KIT, key(60), 1.0, note as u32, HELD);
             }
             last
         };
@@ -1319,25 +1348,6 @@ mod tests {
     }
 
     #[test]
-    fn a_zone_tried_out_is_held_while_its_slowest_envelope_opens_and_a_little_longer() {
-        let opening_in = |delay_ms: f32, attack_ms: f32| {
-            let mut zone = default_synth_zone();
-            adjust(&mut zone, 4, |kind| {
-                if let ModuleKind::Env(amp) = kind {
-                    amp.delay_ms = delay_ms;
-                    amp.attack_ms = attack_ms;
-                }
-            });
-            audition_seconds(&zone)
-        };
-        assert!((opening_in(0.0, 700.0) - 1.0).abs() < 1e-6);
-        assert!((opening_in(200.0, 500.0) - 1.0).abs() < 1e-6);
-        // Never less than half a second, and never more than three.
-        assert_eq!(opening_in(0.0, 1.0), 0.5);
-        assert_eq!(opening_in(500.0, 4_000.0), 3.0);
-    }
-
-    #[test]
     fn a_voice_in_its_release_is_taken_before_one_that_is_held() {
         let (score, bank) = (two_synths(), SampleBank::default());
         let mut pool = full_but(&score, &bank, 0);
@@ -1345,7 +1355,7 @@ mod tests {
         pool.key_up(&now(&score, &bank), KIT, key(50), &mut serial);
         listen(&mut pool, &score, 64);
 
-        pool.hit(&now(&score, &bank), KIT, key(60), 1.0, 999);
+        pool.hit(&now(&score, &bank), KIT, key(60), 1.0, 999, HELD);
         assert_eq!(pool.sounding(), VOICES);
         assert!(holds(&mut pool, &score, 0));
     }
@@ -1355,7 +1365,7 @@ mod tests {
         let (score, bank) = (two_synths(), SampleBank::default());
         let mut pool = Pool::new(RATE);
         // The oldest voice of all is the preview's.
-        pool.audition_sample(&now(&score, &bank), &default_synth_zone(), key(60), 1.0, 1);
+        pool.audition_sample(&now(&score, &bank), &default_synth_zone(), 1.0, 1);
         listen(&mut pool, &score, 64);
         for voice in 0..VOICES - 1 {
             let (on, note) = if voice < 128 {
@@ -1366,7 +1376,7 @@ mod tests {
             pool.key_down(&now(&score, &bank), on, key(note as u8), 1.0, voice as u32);
             listen(&mut pool, &score, 64);
         }
-        pool.hit(&now(&score, &bank), KIT, key(127), 1.0, 999);
+        pool.hit(&now(&score, &bank), KIT, key(127), 1.0, 999, HELD);
         assert!(pool.is_auditioning());
         assert!(!holds(&mut pool, &score, 0));
     }
@@ -1375,7 +1385,7 @@ mod tests {
     fn a_silent_voice_is_taken_before_any_that_sounds() {
         let (score, bank) = (two_synths(), SampleBank::default());
         let mut pool = full_but(&score, &bank, 1);
-        pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 999);
+        pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 999, HELD);
         assert_eq!(pool.sounding(), VOICES);
         assert!(holds(&mut pool, &score, 0));
     }
@@ -1458,41 +1468,59 @@ mod tests {
         let racks = vec![rack(LEAD, "Lead", Instrument::of(gliding))];
         let score = song(sound(racks, 4)).finish().unwrap();
         let bank = SampleBank::default();
-        let seat = Seat {
-            rack: LEAD,
-            zone: ZoneId::FIRST,
+        // How many cycles the lead goes through in the first 50 ms of what it plays.
+        let cycles = |pool: &mut Pool| {
+            let heard = record(pool, &score, &bank, 2_400, LEAD);
+            heard
+                .windows(2)
+                .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+                .count()
         };
+        let hit = |pool: &mut Pool, note: u8| {
+            pool.hit(&now(&score, &bank), LEAD, key(note), 1.0, 1, HELD);
+        };
+        let from_rest = |note: u8| {
+            let mut pool = Pool::new(RATE);
+            hit(&mut pool, note);
+            cycles(&mut pool)
+        };
+        let (low, high) = (from_rest(48), from_rest(60));
+        assert!(high >= low + 5, "{low} and {high}");
+        let near = |heard: usize, of: usize| heard.abs_diff(of) <= 1;
 
-        let pitches = |pool: &Pool| {
-            let mut sounding = pool.voices.iter().filter(|voice| voice.is_sounding());
-            let voice = sounding.next().unwrap();
-            (voice.pitch(), voice.target_pitch())
-        };
-        let mut pool = Pool::new(RATE);
-        assert_eq!(pool.mono_pitch(seat), None);
         // The first note has nowhere to glide from.
-        pool.hit(&now(&score, &bank), LEAD, key(48), 1.0, 1);
-        assert_eq!(pitches(&pool), (48.0, 48.0));
-        assert_eq!(pool.mono_pitch(seat), Some(48.0));
+        let mut pool = Pool::new(RATE);
+        hit(&mut pool, 48);
+        assert!(near(cycles(&mut pool), low));
         listen(&mut pool, &score, 48_000);
         assert_eq!(pool.sounding(), 0);
 
         // The next note starts from the pitch the last one ended on, on a voice from
-        // rest, and is remembered by the pitch it is going to.
-        pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 2);
-        assert_eq!(pitches(&pool), (48.0, 60.0));
-        assert_eq!(pool.mono_pitch(seat), Some(60.0));
+        // rest.
+        hit(&mut pool, 60);
+        let glided = cycles(&mut pool);
+        assert!(
+            glided > low + 1 && glided + 1 < high,
+            "{low}, {glided}, {high}"
+        );
+        listen(&mut pool, &score, 48_000);
 
         // Cleared, the voices remember no pitch, and a note starts on its own.
+        hit(&mut pool, 48);
+        listen(&mut pool, &score, 48_000);
         pool.clear();
-        assert_eq!(pool.mono_pitch(seat), None);
-        pool.hit(&now(&score, &bank), LEAD, key(48), 1.0, 3);
-        assert_eq!(pitches(&pool), (48.0, 48.0));
+        hit(&mut pool, 60);
+        assert!(near(cycles(&mut pool), high));
+        listen(&mut pool, &score, 48_000);
 
         // A sound without the rack forgets it.
+        hit(&mut pool, 48);
+        listen(&mut pool, &score, 48_000);
         let other = vec![rack(KIT, "Other", Instrument::of(zone_gone_after(20.0)))];
         let other = song(sound(other, 4)).finish().unwrap();
         pool.rewritten(other.sound());
-        assert_eq!(pool.mono_pitch(seat), None);
+        pool.rewritten(score.sound());
+        hit(&mut pool, 60);
+        assert!(near(cycles(&mut pool), high));
     }
 }

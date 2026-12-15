@@ -3,7 +3,6 @@
 
 use super::{Block, Now, Played, Pool};
 use crate::modular_voice::fixture::{adjust, default_synth_zone};
-use crate::modular_voice::Samples;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{id, RackId, ZoneId};
 use cadence_music::note::{NoteGate, Offset, Tone, Tones, Velocity};
@@ -243,16 +242,12 @@ fn render(
     frames: usize,
     mut rendered: impl FnMut(&Block),
 ) {
-    let samples = Samples {
-        bank,
-        preview: None,
-    };
     let mut block = Block::new();
     let mut left = frames;
     while left > 0 {
         let now = left.min(64);
         left -= now;
-        pool.render(score.sound(), samples, now, &mut block, None);
+        pool.render(score.sound(), bank, now, &mut block, None);
         rendered(&block);
     }
 }
@@ -289,6 +284,9 @@ impl Heard {
         }
     }
 }
+
+/// How long a note hit by hand or tried out is held, in seconds.
+pub(crate) const HELD: f64 = 0.22;
 
 /// How many frames so many milliseconds last.
 pub(crate) fn ms(milliseconds: f64) -> usize {

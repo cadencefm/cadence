@@ -3,15 +3,17 @@
 use super::fixture::{
     empty_song, key, kit, listen, lock, ms, now, on_key, played, rack, racks, racks_with, record,
     short_zone, slot, song, sound, sound_under, tones, zone_gone_after, zones, BPM, FIRST,
-    HAT_OPEN, HAT_SHUT, KICK, KIT, LEAD, ROOM,
+    HAT_OPEN, HAT_SHUT, HELD, KICK, KIT, LEAD, ROOM,
 };
 use super::{Played, Pool, Watch, VOICES};
 use crate::heap_probe::assert_no_heap_operations;
 use crate::modular_voice::fixture::{
     adjust, build_zone, cable, default_synth_zone, dft_power, m, module, sample, sampler,
+    synthetic_sample,
 };
 use crate::modular_voice::Watched;
 use cadence_dsp::osc::Waveform;
+use cadence_dsp::sampler_voice::SampleLoopMode;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{id, RackId, ZoneId};
 use cadence_music::curve::ValueMode;
@@ -27,6 +29,7 @@ use cadence_sound::instrument::{
 };
 use cadence_sound::mixer::{LiveFlags, StripRef};
 use cadence_sound::sample::ModuleSampleKey;
+use std::sync::Arc;
 
 const RATE: f64 = super::fixture::RATE;
 
@@ -110,10 +113,10 @@ fn a_note_on_a_rack_that_cannot_play_sounds_nothing() {
     let at = now(&score, &bank);
     pool.play(&at, &played(&score, ROOM, &tones(&[60])));
     pool.key_down(&at, ROOM, key(60), 1.0, 1);
-    pool.hit(&at, ROOM, key(60), 1.0, 1);
-    pool.audition(&at, ROOM, key(60), 1.0, 1);
+    pool.hit(&at, ROOM, key(60), 1.0, 1, HELD);
+    pool.audition(&at, ROOM, key(60), 1.0, 1, HELD);
     // No zone of the kit answers to middle C.
-    pool.hit(&at, KIT, key(60), 1.0, 1);
+    pool.hit(&at, KIT, key(60), 1.0, 1, HELD);
     assert_eq!(pool.sounding(), 0);
     assert!(!pool.is_auditioning());
 }
@@ -128,12 +131,8 @@ fn a_note_plays_every_zone_of_the_fullest_instrument_that_answers_it_without_the
     let mut block = super::Block::new();
     let mut loudest = 0.0_f32;
     assert_no_heap_operations(|| {
-        let samples = crate::modular_voice::Samples {
-            bank: &bank,
-            preview: None,
-        };
         pool.play(&now(&score, &bank), &played(&score, LEAD, &chord));
-        pool.render(score.sound(), samples, 64, &mut block, None);
+        pool.render(score.sound(), &bank, 64, &mut block, None);
         let sound = block.sound(slot(&score, LEAD)).unwrap_or(&[]);
         loudest = sound
             .iter()
@@ -144,6 +143,58 @@ fn a_note_plays_every_zone_of_the_fullest_instrument_that_answers_it_without_the
 }
 
 #[test]
+fn a_sample_tried_out_plays_what_the_preview_holds_on_its_zones_root_until_another_is_held() {
+    let score = song_with(zones([short_zone()]));
+    let bank = SampleBank::default();
+    let at = now(&score, &bank);
+    // A sampler on a zone whose root is moved to C5, which takes the sampler's with
+    // it, playing a 480 Hz tone at the rate the voices run at, looped.
+    let params = SamplerParams {
+        loop_mode: SampleLoopMode::Forward,
+        ..SamplerParams::default()
+    };
+    let mut zone = build_zone(
+        vec![
+            module(1, "Sampler", sampler(None, params)),
+            module(2, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![cable(1, 1, 2, InPort::In, 1.0)],
+    );
+    zone.set_param(ZoneParam::RootMidi, 72.0).unwrap();
+    let tone = synthetic_sample(48_000, 48_000, 480.0);
+    let mut pool = pool();
+    assert!(pool.hold_preview(Some(Arc::clone(&tone))).is_none());
+    pool.audition_sample(&at, &zone, 1.0, 1);
+    let mut block = super::Block::new();
+    let mut heard = Vec::new();
+    for _ in 0..75 {
+        pool.render(score.sound(), &bank, 64, &mut block, None);
+        let preview = block.previewed().unwrap_or(&[]);
+        heard.extend(preview.iter().map(|frame| frame[0]));
+    }
+    // A tenth of a second of it goes through 48 cycles.
+    let cycles = heard
+        .windows(2)
+        .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+        .count();
+    assert!((47..=49).contains(&cycles), "{cycles}");
+
+    // Holding another stops what read the one held, which is given back.
+    let given_back = pool.hold_preview(Some(synthetic_sample(4_800, 48_000, 960.0)));
+    assert!(given_back.is_some_and(|held| Arc::ptr_eq(&held, &tone)));
+    assert!(!pool.is_auditioning());
+    let mut last = 1.0_f32;
+    for _ in 0..ms(50.0) / 64 {
+        pool.render(score.sound(), &bank, 64, &mut block, None);
+        let preview = block.previewed().unwrap_or(&[]);
+        last = preview
+            .iter()
+            .fold(0.0, |most, frame| most.max(frame[0].abs()));
+    }
+    assert_eq!(last, 0.0);
+}
+
+#[test]
 fn a_note_plays_every_zone_that_answers_but_a_silenced_one() {
     let mut silenced = short_zone();
     silenced.set_muted(true);
@@ -151,12 +202,12 @@ fn a_note_plays_every_zone_that_answers_but_a_silenced_one() {
     let bank = SampleBank::default();
     let at = now(&score, &bank);
     let mut pool = pool();
-    pool.hit(&at, LEAD, key(60), 1.0, 1);
+    pool.hit(&at, LEAD, key(60), 1.0, 1, HELD);
     assert_eq!(pool.sounding(), 2);
 
     // Something tried out plays the silenced zone too.
     let mut pool = self::pool();
-    pool.audition(&at, LEAD, key(60), 1.0, 1);
+    pool.audition(&at, LEAD, key(60), 1.0, 1, HELD);
     assert_eq!(pool.sounding(), 3);
 
     // A soloed zone plays though it is silenced, and nothing beside it does.
@@ -165,7 +216,7 @@ fn a_note_plays_every_zone_that_answers_but_a_silenced_one() {
     soloed.set_solo(true);
     let score = song_with(zones([short_zone(), soloed]));
     let mut pool = self::pool();
-    pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 1);
+    pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 1, HELD);
     assert_eq!(pool.sounding(), 1);
 
     // Nor does anything beside a soloed zone that the key does not reach.
@@ -173,7 +224,7 @@ fn a_note_plays_every_zone_that_answers_but_a_silenced_one() {
     elsewhere.set_solo(true);
     let score = song_with(zones([short_zone(), elsewhere]));
     let mut pool = self::pool();
-    pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 1);
+    pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 1, HELD);
     assert_eq!(pool.sounding(), 0);
 }
 
@@ -186,8 +237,8 @@ fn a_zone_chokes_the_others_of_its_group_on_its_own_rack() {
     let at = now(&score, &bank);
 
     let open_hat_and_lead = |pool: &mut Pool| {
-        pool.hit(&at, KIT, key(HAT_OPEN), 1.0, 1);
-        pool.hit(&at, LEAD, key(HAT_OPEN), 1.0, 2);
+        pool.hit(&at, KIT, key(HAT_OPEN), 1.0, 1, HELD);
+        pool.hit(&at, LEAD, key(HAT_OPEN), 1.0, 2, HELD);
         listen(pool, &score, ms(50.0));
     };
 
@@ -198,14 +249,14 @@ fn a_zone_chokes_the_others_of_its_group_on_its_own_rack() {
     assert_eq!(pool.sounding(), 2);
 
     // The kick is in no group and chokes nothing.
-    pool.hit(&at, KIT, key(KICK), 1.0, 3);
+    pool.hit(&at, KIT, key(KICK), 1.0, 3, HELD);
     listen(&mut pool, &score, ms(600.0));
     assert_eq!(pool.sounding(), 2);
 
     // The shut hat cuts the open hat short, and leaves the lead.
     let mut pool = self::pool();
     open_hat_and_lead(&mut pool);
-    pool.hit(&at, KIT, key(HAT_SHUT), 1.0, 3);
+    pool.hit(&at, KIT, key(HAT_SHUT), 1.0, 3, HELD);
     listen(&mut pool, &score, ms(600.0));
     assert_eq!(pool.sounding(), 1);
     let left = listen(&mut pool, &score, ms(10.0));
@@ -223,14 +274,14 @@ fn with_every_voice_sounding_a_zone_takes_the_voice_it_chokes() {
     let lead_after = |shut: bool| {
         let mut pool = pool();
         for seed in 0..VOICES - 1 {
-            pool.hit(&at, LEAD, key(60), 1.0, seed as u32);
+            pool.hit(&at, LEAD, key(60), 1.0, seed as u32, HELD);
         }
         listen(&mut pool, &score, 64);
-        pool.hit(&at, KIT, key(HAT_OPEN), 1.0, 1);
+        pool.hit(&at, KIT, key(HAT_OPEN), 1.0, 1, HELD);
         listen(&mut pool, &score, 64);
         assert_eq!(pool.sounding(), VOICES);
         if shut {
-            pool.hit(&at, KIT, key(HAT_SHUT), 1.0, 2);
+            pool.hit(&at, KIT, key(HAT_SHUT), 1.0, 2, HELD);
         }
         record(&mut pool, &score, &bank, ms(20.0), LEAD)
     };
@@ -246,12 +297,12 @@ fn zones_struck_together_do_not_choke_each_other() {
     let score = song_with(zones(both));
     let bank = SampleBank::default();
     let mut pool = pool();
-    pool.hit(&now(&score, &bank), LEAD, key(HAT_OPEN), 1.0, 1);
+    pool.hit(&now(&score, &bank), LEAD, key(HAT_OPEN), 1.0, 1, HELD);
     listen(&mut pool, &score, ms(600.0));
     assert_eq!(pool.sounding(), 2);
 
     // The next note chokes both, and its own two ring.
-    pool.hit(&now(&score, &bank), LEAD, key(HAT_OPEN), 1.0, 2);
+    pool.hit(&now(&score, &bank), LEAD, key(HAT_OPEN), 1.0, 2, HELD);
     assert_eq!(pool.sounding(), 4);
     listen(&mut pool, &score, ms(600.0));
     assert_eq!(pool.sounding(), 2);
@@ -262,16 +313,16 @@ fn a_zone_played_one_note_at_a_time_keeps_one_voice() {
     let bank = SampleBank::default();
     let many = song_with(Instrument::of(short_zone()));
     let mut pool = pool();
-    pool.hit(&now(&many, &bank), LEAD, key(60), 1.0, 1);
-    pool.hit(&now(&many, &bank), LEAD, key(64), 1.0, 2);
+    pool.hit(&now(&many, &bank), LEAD, key(60), 1.0, 1, HELD);
+    pool.hit(&now(&many, &bank), LEAD, key(64), 1.0, 2, HELD);
     assert_eq!(pool.sounding(), 2);
 
     for legato in [false, true] {
         let one = song_with(Instrument::of(mono(short_zone(), legato)));
         let mut pool = self::pool();
-        pool.hit(&now(&one, &bank), LEAD, key(60), 1.0, 1);
+        pool.hit(&now(&one, &bank), LEAD, key(60), 1.0, 1, HELD);
         listen(&mut pool, &one, ms(20.0));
-        pool.hit(&now(&one, &bank), LEAD, key(64), 1.0, 2);
+        pool.hit(&now(&one, &bank), LEAD, key(64), 1.0, 2, HELD);
         assert_eq!(pool.sounding(), 1);
         // The note that took over is heard from the first frame, where a voice from
         // rest would only be starting to speak.
@@ -378,7 +429,7 @@ fn what_is_tried_out_on_a_silenced_rack_is_heard_on_the_preview_and_seen_on_the_
     let (score, bank) = (empty_song(), SampleBank::default());
     let at = now(&score, &bank);
     let mut pool = pool();
-    pool.audition(&at, LEAD, key(60), 1.0, 1);
+    pool.audition(&at, LEAD, key(60), 1.0, 1, HELD);
     assert!(pool.is_auditioning());
     let silenced = song(sound_under(racks(), muted(LEAD), 4)).finish();
     let silenced = silenced.expect("a score");
@@ -407,14 +458,14 @@ fn what_is_tried_out_on_a_silenced_rack_fades_on_the_preview_when_its_voice_is_t
     let (silenced, bank) = (silenced.finish().unwrap(), SampleBank::default());
     let at = now(&silenced, &bank);
     let mut pool = pool();
-    pool.audition(&at, LEAD, key(60), 1.0, 1);
+    pool.audition(&at, LEAD, key(60), 1.0, 1, HELD);
     let sounding = lead_and_preview(&mut pool, &silenced, ms(20.0));
     let [_, last] = sounding[sounding.len() - 1];
     assert!(last[0].abs() > 1e-3, "{last:?}");
 
     // The kit asks for every voice, and takes the one trying the lead out last.
     for seed in 0..VOICES as u32 {
-        pool.hit(&at, KIT, key(KICK), 1.0, seed);
+        pool.hit(&at, KIT, key(KICK), 1.0, seed, HELD);
     }
     assert!(!pool.is_auditioning());
     let taken = lead_and_preview(&mut pool, &silenced, ms(5.0));
@@ -428,9 +479,9 @@ fn trying_something_out_stops_what_was_being_tried() {
     let bank = SampleBank::default();
     let at = now(&score, &bank);
     let mut pool = pool();
-    pool.audition(&at, LEAD, key(60), 1.0, 1);
-    pool.hit(&at, LEAD, key(72), 1.0, 2);
-    pool.audition(&at, LEAD, key(64), 1.0, 3);
+    pool.audition(&at, LEAD, key(60), 1.0, 1, HELD);
+    pool.hit(&at, LEAD, key(72), 1.0, 2, HELD);
+    pool.audition(&at, LEAD, key(64), 1.0, 3, HELD);
     assert_eq!(pool.sounding(), 3);
 
     // Told to stop, it rings out and is no longer being tried; what a hand played
@@ -441,7 +492,7 @@ fn trying_something_out_stops_what_was_being_tried() {
 }
 
 #[test]
-fn something_tried_out_is_held_until_it_has_opened_and_is_being_tried_until_its_tail_is_over() {
+fn something_tried_out_is_held_as_long_as_asked_and_is_being_tried_until_its_tail_is_over() {
     // The lead takes 700 ms to open and 300 ms to go.
     let mut slow = default_synth_zone();
     adjust(&mut slow, 4, |kind| {
@@ -455,7 +506,8 @@ fn something_tried_out_is_held_until_it_has_opened_and_is_being_tried_until_its_
     let score = song_with(Instrument::of(slow));
     let bank = SampleBank::default();
     let mut pool = pool();
-    pool.audition(&now(&score, &bank), LEAD, key(60), 0.9, 1);
+    // Held for a second.
+    pool.audition(&now(&score, &bank), LEAD, key(60), 0.9, 1, 1.0);
     let loudest_of_next =
         |pool: &mut Pool, milliseconds| listen(pool, &score, ms(milliseconds)).rack(&score, LEAD);
 
@@ -485,7 +537,7 @@ fn notes_struck_by_hand_sound_together_beside_what_is_tried_out_and_are_not_it()
     let mut pool = pool();
     let chord = |pool: &mut Pool, seed: u32| {
         for (nth, note) in [60, 64, 67].into_iter().enumerate() {
-            pool.hit(&at, LEAD, key(note), 1.0, seed + nth as u32);
+            pool.hit(&at, LEAD, key(note), 1.0, seed + nth as u32, HELD);
         }
     };
     chord(&mut pool, 1);
@@ -493,7 +545,7 @@ fn notes_struck_by_hand_sound_together_beside_what_is_tried_out_and_are_not_it()
     assert!(!pool.is_auditioning());
 
     // Struck while something is tried out, they leave it sounding and being tried.
-    pool.audition(&at, LEAD, key(48), 1.0, 9);
+    pool.audition(&at, LEAD, key(48), 1.0, 9, HELD);
     chord(&mut pool, 10);
     assert_eq!(pool.sounding(), 7);
     assert!(pool.is_auditioning());
@@ -504,7 +556,7 @@ fn what_is_not_in_the_song_is_tried_out_on_the_preview_alone() {
     let (score, bank) = (empty_song(), SampleBank::default());
     let at = now(&score, &bank);
     let mut pool = pool();
-    pool.audition_instrument(&at, &kit(), key(KICK), 0.9, 1);
+    pool.audition_instrument(&at, &kit(), key(KICK), 0.9, 1, HELD);
     assert!(pool.is_auditioning());
     assert_eq!(pool.sounding(), 1);
     let heard = listen(&mut pool, &score, ms(20.0));
@@ -517,13 +569,13 @@ fn what_is_not_in_the_song_is_tried_out_on_the_preview_alone() {
     }
 
     // A key no zone answers to plays the first zone at its own root.
-    pool.audition_instrument(&at, &kit(), key(100), 0.9, 2);
+    pool.audition_instrument(&at, &kit(), key(100), 0.9, 2, HELD);
     assert_eq!(pool.sounding(), 1);
     assert!(listen(&mut pool, &score, ms(20.0)).preview > 0.01);
 
     // A zone by itself, and it stops when told to, fading out within a few tens of
     // milliseconds.
-    pool.audition_sample(&at, &default_synth_zone(), key(60), 1.0, 3);
+    pool.audition_sample(&at, &default_synth_zone(), 1.0, 3);
     assert_eq!(pool.sounding(), 1);
     assert!(listen(&mut pool, &score, ms(20.0)).preview > 0.01);
     pool.stop_auditions();
@@ -536,15 +588,11 @@ fn what_is_not_in_the_song_is_tried_out_on_the_preview_alone() {
 /// preview played, frame by frame.
 fn lead_and_preview(pool: &mut Pool, score: &Score, frames: usize) -> Vec<[[f32; 2]; 2]> {
     let bank = SampleBank::default();
-    let samples = crate::modular_voice::Samples {
-        bank: &bank,
-        preview: None,
-    };
     let mut block = super::Block::new();
     let mut heard = Vec::with_capacity(frames);
     while heard.len() < frames {
         let run = (frames - heard.len()).min(64);
-        pool.render(score.sound(), samples, run, &mut block, None);
+        pool.render(score.sound(), &bank, run, &mut block, None);
         let lead = block.sound(slot(score, LEAD));
         let previewed = block.previewed();
         for at in 0..run {
@@ -572,7 +620,7 @@ fn what_is_tried_out_apart_from_the_song_fades_from_its_last_frame_when_it_is_st
     let (score, bank) = (empty_song(), SampleBank::default());
     let ringing = Instrument::of(zone_gone_after(300.0));
     let mut pool = pool();
-    pool.audition_instrument(&now(&score, &bank), &ringing, key(60), 1.0, 1);
+    pool.audition_instrument(&now(&score, &bank), &ringing, key(60), 1.0, 1, HELD);
     let sounding = lead_and_preview(&mut pool, &score, ms(40.0));
     let [_, last] = sounding[sounding.len() - 1];
     assert!(last[0].abs() > 1e-3, "{last:?}");
@@ -602,7 +650,6 @@ fn what_is_tried_out_apart_from_the_song_fades_from_its_last_frame_when_it_is_st
 /// A zone that loops a sample of one level, 0.8 on the left and 0.2 on the right, for
 /// as long as its note lasts; and the sample.
 fn level_held() -> (Zone, SampleBank) {
-    use cadence_dsp::sampler_voice::SampleLoopMode;
     let looping = SamplerParams {
         root_midi: 60,
         sample_end: 512,
@@ -651,7 +698,7 @@ fn every_voice_taken_while_it_sounds_fades_on_its_own_however_many_are_taken_and
         for &(on, voices) in taking {
             heard.extend(record(&mut pool, &score, &bank, on - heard.len(), LEAD));
             for seed in 0..voices {
-                pool.hit(&at, KIT, key(KICK), 1.0, seed);
+                pool.hit(&at, KIT, key(KICK), 1.0, seed, HELD);
             }
         }
         let left = after - heard.len();
@@ -780,19 +827,19 @@ fn every_way_of_playing_by_hand_takes_a_velocity_past_its_range_as_the_end_it_is
     type Way<'a> = &'a dyn Fn(&mut Pool, f32);
     let ways: [(&str, Way<'_>); 5] = [
         ("a hit", &|pool, velocity| {
-            pool.hit(&at, LEAD, key(72), velocity, 1)
+            pool.hit(&at, LEAD, key(72), velocity, 1, HELD)
         }),
         ("a key", &|pool, velocity| {
             pool.key_down(&at, LEAD, key(72), velocity, 1);
         }),
         ("a rack tried out", &|pool, velocity| {
-            pool.audition(&at, LEAD, key(72), velocity, 1);
+            pool.audition(&at, LEAD, key(72), velocity, 1, HELD);
         }),
         ("an instrument tried out", &|pool, velocity| {
-            pool.audition_instrument(&at, &apart, key(72), velocity, 1);
+            pool.audition_instrument(&at, &apart, key(72), velocity, 1, HELD);
         }),
         ("a zone tried out", &|pool, velocity| {
-            pool.audition_sample(&at, &alone, key(72), velocity, 1);
+            pool.audition_sample(&at, &alone, velocity, 1);
         }),
     ];
     let heard = |way: Way<'_>, velocity: f32| {
@@ -858,7 +905,7 @@ fn a_voice_that_rings_on_sounds_as_long_as_it_rings_and_ends_once_it_is_quiet() 
     let score = song_with(Instrument::of(ringing_on(0.3)));
     let bank = SampleBank::default();
     let mut pool = pool();
-    pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 1);
+    pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 1, HELD);
     let rang = record(&mut pool, &score, &bank, ms(5_000.0), LEAD);
     assert_eq!(pool.sounding(), 1);
 
@@ -1029,10 +1076,6 @@ fn locks_on_a_samplers_edges_play_another_stretch_of_its_sample_for_one_note() {
     let mut block = super::Block::new();
     let mut peaks = [0.0_f32; 3];
     assert_no_heap_operations(|| {
-        let samples = crate::modular_voice::Samples {
-            bank: &bank,
-            preview: None,
-        };
         for (hit, peak) in peaks.iter_mut().enumerate() {
             let held: &[Lock] = if hit == 1 { &locks } else { &[] };
             let note = Played {
@@ -1041,7 +1084,7 @@ fn locks_on_a_samplers_edges_play_another_stretch_of_its_sample_for_one_note() {
             };
             pool.play(&now(&score, &bank), &note);
             for _ in 0..40 {
-                pool.render(score.sound(), samples, 64, &mut block, None);
+                pool.render(score.sound(), &bank, 64, &mut block, None);
                 let sound = block.sound(slot(&score, LEAD)).unwrap_or(&[]);
                 *peak = sound
                     .iter()
@@ -1224,7 +1267,7 @@ fn a_note_of_the_score_starts_where_the_lanes_are_and_a_hand_starts_as_written()
     assert!(low < at_rest * 0.1, "{low} against {at_rest}");
 
     let mut by_hand = pool();
-    by_hand.hit(&at, LEAD, key(60), 0.8, 7);
+    by_hand.hit(&at, LEAD, key(60), 0.8, 7, HELD);
     let written = loud(&mut by_hand);
     assert!(written > at_rest * 0.5, "{written} against {at_rest}");
 }
@@ -1325,10 +1368,6 @@ fn a_watched_zone_says_how_loud_its_modules_and_cables_are_and_no_other_does() {
     let mut pool = pool();
     pool.key_down(&at, LEAD, key(60), 1.0, 1);
     pool.key_down(&at, KIT, key(KICK), 1.0, 2);
-    let samples = crate::modular_voice::Samples {
-        bank: &bank,
-        preview: None,
-    };
     let mut block = super::Block::new();
     // The loudest each of the default synth's six modules and five cables was.
     let mut watched = |pool: &mut Pool, rack, zone| {
@@ -1350,7 +1389,7 @@ fn a_watched_zone_says_how_loud_its_modules_and_cables_are_and_no_other_does() {
                     zone,
                     heard: &mut heard,
                 };
-                pool.render(score.sound(), samples, 64, &mut block, Some(watch));
+                pool.render(score.sound(), &bank, 64, &mut block, Some(watch));
             }
         });
         (modules, cables)
@@ -1380,7 +1419,7 @@ fn no_more_voices_sound_than_there_are() {
     let at = now(&score, &bank);
     let mut pool = pool();
     for note in 0..VOICES + 40 {
-        pool.hit(&at, LEAD, key((note % 128) as u8), 1.0, note as u32);
+        pool.hit(&at, LEAD, key((note % 128) as u8), 1.0, note as u32, HELD);
         listen(&mut pool, &score, 8);
     }
     assert_eq!(pool.sounding(), VOICES);
@@ -1405,10 +1444,6 @@ fn the_voices_are_played_followed_and_rendered_without_the_heap() {
     let mut block = super::Block::new();
     assert_no_heap_operations(|| {
         let at = now(&score, &bank);
-        let samples = crate::modular_voice::Samples {
-            bank: &bank,
-            preview: None,
-        };
         let mut serial = 0;
         let note = Played {
             locks: &locks,
@@ -1417,8 +1452,8 @@ fn the_voices_are_played_followed_and_rendered_without_the_heap() {
         pool.play(&at, &note);
         pool.key_down(&at, LEAD, key(48), 0.7, 1);
         pool.key_down(&at, KIT, key(HAT_OPEN), 0.7, 2);
-        pool.hit(&at, KIT, key(HAT_SHUT), 0.9, 3);
-        pool.audition(&at, KIT, key(KICK), 0.9, 4);
+        pool.hit(&at, KIT, key(HAT_SHUT), 0.9, 3, HELD);
+        pool.audition(&at, KIT, key(KICK), 0.9, 4, HELD);
         for step in 0..8 {
             pool.follow(
                 &score,
@@ -1429,34 +1464,34 @@ fn the_voices_are_played_followed_and_rendered_without_the_heap() {
             // muted.
             let heard = if step % 2 == 0 { &score } else { &silenced };
             for _ in 0..12 {
-                pool.render(heard.sound(), samples, 64, &mut block, None);
+                pool.render(heard.sound(), &bank, 64, &mut block, None);
             }
         }
         pool.key_up(&at, LEAD, key(48), &mut serial);
-        pool.audition_instrument(&at, &trial, key(KICK), 0.9, 5);
-        pool.audition_sample(&at, &preview, key(60), 1.0, 6);
-        pool.render(score.sound(), samples, 64, &mut block, None);
+        pool.audition_instrument(&at, &trial, key(KICK), 0.9, 5, HELD);
+        pool.audition_sample(&at, &preview, 1.0, 6);
+        pool.render(score.sound(), &bank, 64, &mut block, None);
         pool.stop_auditions();
-        pool.render(score.sound(), samples, 64, &mut block, None);
+        pool.render(score.sound(), &bank, 64, &mut block, None);
         // More notes than there are voices, those taken fading out.
         for _ in 0..VOICES / chord.len() + 4 {
             pool.play(&at, &note);
         }
-        pool.render(score.sound(), samples, 64, &mut block, None);
+        pool.render(score.sound(), &bank, 64, &mut block, None);
         pool.rewritten(other.sound());
         pool.follow(&other, 0.0, BPM);
         let elsewhere = now(&other, &bank);
         pool.key_down(&elsewhere, LEAD, key(48), 0.7, 7);
-        pool.render(other.sound(), samples, 64, &mut block, None);
+        pool.render(other.sound(), &bank, 64, &mut block, None);
         pool.key_down(&elsewhere, LEAD, key(50), 0.7, 8);
-        pool.render(other.sound(), samples, 64, &mut block, None);
+        pool.render(other.sound(), &bank, 64, &mut block, None);
         pool.release_keys();
         pool.clear();
         // A voice that rings on long after its note.
         pool.rewritten(ringing.sound());
-        pool.hit(&now(&ringing, &bank), LEAD, key(60), 1.0, 9);
+        pool.hit(&now(&ringing, &bank), LEAD, key(60), 1.0, 9, HELD);
         for _ in 0..ms(2_400.0) / 64 {
-            pool.render(ringing.sound(), samples, 64, &mut block, None);
+            pool.render(ringing.sound(), &bank, 64, &mut block, None);
         }
         pool.clear();
     });
@@ -1486,10 +1521,10 @@ fn a_sampler_struck_again_plays_its_sample_from_the_start_and_one_carried_on_pla
         let score = song_with(zones([mono(zone.clone(), legato)]));
         let bank = SampleBank::from([(key_of, sample(48_000, ramp(), None))]);
         let mut pool = pool();
-        pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 1);
+        pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 1, 1.0);
         let before = record(&mut pool, &score, &bank, 4_800, LEAD);
         // Struck again a tenth of a second in, while the first is held.
-        pool.hit(&now(&score, &bank), LEAD, key(62), 1.0, 2);
+        pool.hit(&now(&score, &bank), LEAD, key(62), 1.0, 2, 1.0);
         let after = record(&mut pool, &score, &bank, 48, LEAD);
         let last = before[4_799];
         assert!(last > 0.05, "{last}");

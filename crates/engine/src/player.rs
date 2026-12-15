@@ -2,7 +2,6 @@
 //! together.
 
 use crate::mixing::{Mixing, Playhead};
-use crate::modular_voice::Samples;
 use crate::scheduler::Scheduler;
 use crate::voices::{Block, Now, Played, Pool};
 use cadence_dsp::rate::{control_stride_mask, AUDIO_SUB_BLOCK_FRAMES};
@@ -264,14 +263,10 @@ impl Player {
         } else {
             run
         };
-        let samples = Samples {
-            bank: &self.samples,
-            preview: None,
-        };
         let sound = self.score.sound();
         let frames = run.frames().get();
         self.voices
-            .render(sound, samples, frames, &mut self.played, None);
+            .render(sound, &self.samples, frames, &mut self.played, None);
         self.mixing
             .render(&self.score, at, run, &self.played, &mut self.mixed);
         self.ready = 0..frames;
