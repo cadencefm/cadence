@@ -25,6 +25,9 @@ pub enum StoreError<W = Fault> {
     Missing,
     /// The place could not be read or written.
     Io(io::ErrorKind),
+    /// What is kept there is marked to be read and not written, so it was left as it
+    /// was.
+    ReadOnly,
     /// More is kept there than a file of its kind holds, so none of it was read.
     TooLarge,
     /// What is kept there is not what was asked for.

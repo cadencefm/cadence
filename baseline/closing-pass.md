@@ -183,7 +183,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 ## `cadence-store`
 
 - `cadence-store::Disk::named`, `cadence-model::groove_bank::GrooveBankRef`, `cadence-sound::instrument::SamplerModule::path`: A song names its groove bank by a path that must be relative and a sampler names its file by any text at all, so `Disk` reads a sample named from the root as itself and has no such case for a bank. Better: One type for a file a song names, with one rule for where it is looked for; settle it with the content being rewritten, when what the examples name is seen whole.
-- `crates/store/src/file.rs:60-62`, `:42`: The partial file is made readable by all before it takes its target's mode; a dangling link is replaced, not followed; a bare relative path skips the folder's sync; a read-only file is overwritten without a word; a crash leaves partial files that are never cleared. Better: Made private, then given its mode; each of the others refused or done.
 
 ## `cadence-formats`
 

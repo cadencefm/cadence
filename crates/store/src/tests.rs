@@ -72,6 +72,116 @@ fn a_save_that_fails_leaves_what_was_there_and_nothing_beside_it() {
     );
 }
 
+#[test]
+fn a_file_marked_read_only_is_not_written() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("song.json");
+    fs::write(&path, b"kept").unwrap();
+    let mut read_only = fs::metadata(&path).unwrap().permissions();
+    read_only.set_readonly(true);
+    fs::set_permissions(&path, read_only).unwrap();
+    assert_eq!(
+        Disk::default().save(&path, &Project::sketch()),
+        Err(StoreError::ReadOnly)
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"kept");
+    assert_eq!(names(&directory), ["song.json"]);
+}
+
+#[test]
+fn what_a_write_that_stopped_left_is_cleared_by_the_next_write_of_its_target() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("song.json");
+    let left = file::partial_of(&path).unwrap();
+    fs::write(&left, b"half a so").unwrap();
+    assert_eq!(names(&directory), [".song.json.partial"]);
+    let project = Project::sketch();
+    assert_eq!(Disk::default().save(&path, &project), Ok(()));
+    assert_eq!(names(&directory), ["song.json"]);
+    assert_eq!(Disk::default().load(&path), Ok(project));
+}
+
+#[test]
+fn a_partial_file_another_write_holds_is_left_to_it() {
+    use std::io::Write;
+    let directory = TempDir::new().unwrap();
+    let partial = file::partial_of(&directory.path().join("song.json")).unwrap();
+    let mut held = file::claim(&partial, false).unwrap();
+    held.write_all(b"half").unwrap();
+    let refused = file::claim(&partial, false).map(drop);
+    assert_eq!(
+        refused.map_err(|error| error.kind()),
+        Err(ErrorKind::ResourceBusy)
+    );
+    assert_eq!(fs::read(&partial).unwrap(), b"half");
+
+    // Let go of without taking its target's name, as by a write that stopped, it is
+    // cleared by the next.
+    drop(held);
+    let next = file::claim(&partial, false).unwrap();
+    assert_eq!(fs::read(&partial).unwrap(), b"");
+    drop(next);
+}
+
+#[test]
+fn the_folder_of_a_name_with_none_is_the_current_one() {
+    assert_eq!(file::folder_of(Path::new("song.json")), Path::new("."));
+    assert_eq!(
+        file::folder_of(Path::new("songs/song.json")),
+        Path::new("songs")
+    );
+    assert_eq!(file::folder_of(Path::new("/song.json")), Path::new("/"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_partial_file_in_the_place_of_a_file_is_private_until_it_has_that_files_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("song.json");
+    let partial = file::partial_of(&path).unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+    let private = file::claim(&partial, true).unwrap();
+    assert_eq!(mode(&partial), 0o600);
+    drop(private);
+    fs::remove_file(&partial).unwrap();
+
+    // Written, it has the mode of the file it takes the place of.
+    fs::write(&path, b"kept").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    assert_eq!(Disk::default().save(&path, &Project::sketch()), Ok(()));
+    assert_eq!(mode(&path), 0o640);
+}
+
+#[cfg(unix)]
+#[test]
+fn saving_through_a_link_that_leads_nowhere_yet_writes_what_it_names() {
+    use std::os::unix::fs::symlink;
+    let directory = TempDir::new().unwrap();
+    let link = directory.path().join("link.json");
+    symlink("songs/kept.json", &link).unwrap();
+    let songs = directory.path().join("songs");
+    fs::create_dir(&songs).unwrap();
+
+    let project = Project::sketch();
+    assert_eq!(Disk::default().save(&link, &project), Ok(()));
+    let is_link = fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink();
+    assert!(is_link, "the link was replaced");
+    assert_eq!(Disk::default().load(&songs.join("kept.json")), Ok(project));
+
+    // Links that lead round in a circle lead nowhere to write.
+    let (one, other) = (directory.path().join("one"), directory.path().join("other"));
+    symlink(&other, &one).unwrap();
+    symlink(&one, &other).unwrap();
+    let circle = Disk::default().save(&one, &Project::sketch());
+    assert!(matches!(circle, Err(StoreError::Io(_))), "{circle:?}");
+    assert!(fs::symlink_metadata(&one).unwrap().file_type().is_symlink());
+}
+
 #[cfg(unix)]
 #[test]
 fn saving_through_a_link_replaces_what_it_points_to_and_keeps_who_may_read_it() {
