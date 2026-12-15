@@ -29,6 +29,15 @@ pub(crate) const fn blooms(layer: Layer) -> bool {
     }
 }
 
+/// The first pixel whose centre lies at or past `points` at `pixels_per_point`
+/// pixels to the point, or zero where that is not positive or not a number.
+///
+/// Used by both capture dimensions and [`Scissor::of`] so a frame's size and its
+/// clips agree at every fractional scale.
+pub(crate) fn pixels(points: f32, pixels_per_point: f32) -> u32 {
+    (points * pixels_per_point - 0.5).ceil().max(0.0) as u32
+}
+
 /// The pixels a clip holds: those whose centres lie inside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Scissor {
@@ -42,11 +51,7 @@ impl Scissor {
     /// A clip in points, its left, top, width and height, as the frame's pixels, or
     /// nothing where it holds none.
     fn of(clip: [f32; 4], pixels_per_point: f32, frame: Size) -> Option<Self> {
-        let edge = |at: f32, limit: u32| {
-            // The first pixel whose centre is at or past `at`.
-            let pixel = (at * pixels_per_point - 0.5).ceil();
-            pixel.clamp(0.0, limit as f32) as u32
-        };
+        let edge = |at: f32, limit: u32| pixels(at, pixels_per_point).min(limit);
         if !clip.iter().all(|figure| figure.is_finite()) {
             return None;
         }

@@ -126,6 +126,48 @@ fn a_solid_quad_paints_its_colour_inside_and_nothing_outside() {
 }
 
 #[test]
+fn fractional_viewports_and_scales_fill_every_captured_pixel() {
+    for (width, height, scale, expected_size) in [
+        (101.0f32, 101.0f32, 1.5f32, (151u32, 151u32)),
+        (18.0, 18.0, 1.25, (22, 22)),
+        (10.4, 10.6, 1.0, (10, 11)),
+    ] {
+        let Some(mut renderer) = renderer(scale) else {
+            return;
+        };
+        let mut display = list(width, height);
+        display.draw(Quad::solid(rect(0.0, 0.0, width, height), RED));
+        let image = capture(&mut renderer, &display);
+        assert_eq!(
+            (image.width, image.height),
+            expected_size,
+            "{width}x{height} at {scale}"
+        );
+        // Every pixel inside the capture, including the last column and row, is
+        // painted rather than clipped out by a disagreeing scissor rule.
+        for x in 0..image.width {
+            assert_ne!(
+                pixel(&image, x, image.height - 1),
+                BLACK,
+                "bottom edge x={x} at {width}x{height}@{scale}"
+            );
+        }
+        for y in 0..image.height {
+            assert_ne!(
+                pixel(&image, image.width - 1, y),
+                BLACK,
+                "right edge y={y} at {width}x{height}@{scale}"
+            );
+        }
+        // For exact half-pixel viewport extents, every pixel centre lies at least
+        // half a pixel inside the quad so the edge pixels are solid RED.
+        if expected_size == (151, 151) || expected_size == (22, 22) {
+            assert_eq!(pixel(&image, image.width - 1, image.height - 1), RED_BYTES);
+        }
+    }
+}
+
+#[test]
 fn a_clip_paints_nothing_outside_it_and_all_whose_centres_it_holds() {
     let Some(mut renderer) = renderer(1.0) else {
         return;
@@ -735,6 +777,86 @@ fn a_border_lies_inside_the_edge_over_a_fill_shaded_from_top_to_bottom() {
         assert!((light(red) - (1.0 - down)).abs() < 0.01, "{y}: {red}");
         assert!((light(blue) - down).abs() < 0.01, "{y}: {blue}");
     }
+}
+
+#[test]
+fn an_opaque_or_translucent_border_blends_cleanly_over_its_fill_at_subpixel_edges() {
+    let Some(mut renderer) = renderer(1.0) else {
+        return;
+    };
+
+    // Opaque blue border over opaque red fill, shifted half a pixel so the outer
+    // edge pixel (x = 10) has outer = 0.5 and band = 0.5: zero red fill may bleed.
+    let mut display = list(40.0, 20.0);
+    display.draw(Quad {
+        rect: rect(10.5, 2.0, 20.0, 16.0),
+        fill: Fill::Solid(Color::rgb(255, 0, 0)),
+        corners: Corners::NONE,
+        border: Some(Border {
+            color: Color::rgb(0, 0, 255),
+            width: 2.0,
+        }),
+        hatch: None,
+        glow: 0.0,
+    });
+    let image = capture(&mut renderer, &display);
+    let edge = pixel(&image, 10, 10);
+    assert_eq!(
+        edge[0], 0,
+        "opaque border hides fill at outer edge: {edge:?}"
+    );
+    assert!(
+        (light(edge[2]) - 0.5).abs() < 0.01,
+        "half-covered opaque border pixel: {edge:?}"
+    );
+
+    // Grey hairline over white fill at a sub-pixel edge carries no white bleed.
+    let mut display = list(40.0, 20.0);
+    let grey = Color::rgb(40, 40, 40);
+    display.draw(Quad {
+        rect: rect(10.5, 2.0, 20.0, 16.0),
+        fill: Fill::Solid(WHITE),
+        corners: Corners::NONE,
+        border: Some(Border {
+            color: grey,
+            width: 1.0,
+        }),
+        hatch: None,
+        glow: 0.0,
+    });
+    let image = capture(&mut renderer, &display);
+    let edge_l = light(pixel(&image, 10, 10)[0]);
+    let want_l = 0.5 * light(40);
+    assert!(
+        (edge_l - want_l).abs() < 0.01,
+        "hairline outer edge {edge_l} against {want_l}"
+    );
+
+    // Half-transparent blue border over opaque red fill: interior border pixel
+    // carries 0.5 red + 0.5 blue; half-covered outer pixel carries 0.25 each.
+    let mut display = list(40.0, 20.0);
+    display.draw(Quad {
+        rect: rect(10.5, 2.0, 20.0, 16.0),
+        fill: Fill::Solid(Color::rgb(255, 0, 0)),
+        corners: Corners::NONE,
+        border: Some(Border {
+            color: Color::rgb(0, 0, 255).faded(0.5),
+            width: 2.0,
+        }),
+        hatch: None,
+        glow: 0.0,
+    });
+    let image = capture(&mut renderer, &display);
+    let inside = pixel(&image, 11, 10);
+    assert!(
+        (light(inside[0]) - 0.5).abs() < 0.01 && (light(inside[2]) - 0.5).abs() < 0.01,
+        "interior translucent border: {inside:?}"
+    );
+    let outer = pixel(&image, 10, 10);
+    assert!(
+        (light(outer[0]) - 0.25).abs() < 0.01 && (light(outer[2]) - 0.25).abs() < 0.01,
+        "outer translucent border edge: {outer:?}"
+    );
 }
 
 #[test]

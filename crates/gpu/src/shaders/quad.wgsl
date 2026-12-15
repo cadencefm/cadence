@@ -98,9 +98,11 @@ fn shade(in: Fragment) -> vec4<f32> {
     }
     var light = fill * outer;
     if border > 0.0 {
-        // The border lies over the fill, as one shape painted over another.
+        // The border lies inside the outer edge, over the fill: within `band` it
+        // covers `in.border.a` of the fill and lets the rest through, while the
+        // inner region (`outer - band`) shows the fill whole.
         let band = max(outer - covered(local, size, in.corners, border), 0.0);
-        light = in.border * band + light * (1.0 - in.border.a * band);
+        light = in.border * band + fill * (outer - in.border.a * band);
     }
     return light;
 }

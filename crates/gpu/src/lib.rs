@@ -272,10 +272,9 @@ impl Renderer {
     /// renderer's scale: the picture a window of that size would show.
     pub fn capture(&mut self, display: &DisplayList) -> Result<Image, Fault> {
         let viewport = display.viewport();
-        let pixels = |points: f32| (points * self.scale.0).round().max(0.0) as u32;
         let size = Size {
-            width: pixels(viewport.width),
-            height: pixels(viewport.height),
+            width: plan::pixels(viewport.width, self.scale.0),
+            height: plan::pixels(viewport.height, self.scale.0),
         };
         if size.width == 0 || size.height == 0 {
             return Ok(Image {
