@@ -210,3 +210,89 @@ fn a_display_of_another_refresh_paces_the_turns_after_it() {
         Wait::Until(next + REFRESH * 2)
     );
 }
+
+#[test]
+fn a_turn_woken_slightly_past_due_stays_phase_locked_to_the_display_cadence() {
+    let start = Instant::now();
+    let mut gate = Gate::new(REFRESH);
+    let Wait::Until(due) = gate.after(Turn::Moving, start, start) else {
+        panic!("moving");
+    };
+    let jittered_began = due + ms(1);
+    let jittered_ended = due + ms(2);
+    assert_eq!(
+        gate.after(Turn::Moving, jittered_began, jittered_ended),
+        Wait::Until(due + REFRESH),
+        "phase-locked to due + refresh, not drifted to began + refresh"
+    );
+}
+
+#[test]
+fn cancelling_scrolls_and_pinches_drop_and_mismatched_or_overflowing_events_do_not_merge() {
+    let mut gate = Gate::new(REFRESH);
+    let now = Instant::now();
+    gate.push(scroll(10.0));
+    gate.push(scroll(-10.0));
+    assert!(!gate.ready(now), "cancelling scrolls leave nothing waiting");
+    assert_eq!(taken(&mut gate), Vec::<String>::new());
+
+    let spread = |at: Point, by: f32, modifiers: Modifiers| {
+        WindowEvent::Input(Input::Pinch(Pinch { at, by, modifiers }))
+    };
+    let origin = Point { x: 1.0, y: 1.0 };
+    let other = Point { x: 2.0, y: 1.0 };
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+
+    gate.push(spread(origin, 2.0, Modifiers::default()));
+    gate.push(spread(origin, 0.5, Modifiers::default()));
+    assert!(!gate.ready(now), "cancelling pinches leave nothing waiting");
+
+    // Pointer moves with different modifiers must not coalesce.
+    gate.push(pointer(Phase::Move, 1.0));
+    gate.push(WindowEvent::Input(Input::Pointer(PointerEvent {
+        phase: Phase::Move,
+        at: Point { x: 2.0, y: 0.0 },
+        modifiers: shift,
+    })));
+    assert_eq!(gate.take().count(), 2, "moves across modifiers");
+
+    // Scrolls with different position, different modifiers, or overflowing sum must not merge.
+    let scroll_at = |at: Point, y: f32, modifiers: Modifiers| {
+        WindowEvent::Input(Input::Scroll(Scroll {
+            at,
+            by: Offset { x: 0.0, y },
+            modifiers,
+        }))
+    };
+    gate.push(scroll_at(origin, 4.0, Modifiers::default()));
+    gate.push(scroll_at(other, 5.0, Modifiers::default()));
+    assert_eq!(gate.take().count(), 2, "scrolls across positions");
+
+    gate.push(scroll_at(origin, 4.0, Modifiers::default()));
+    gate.push(scroll_at(origin, 5.0, shift));
+    assert_eq!(gate.take().count(), 2, "scrolls across modifiers");
+
+    gate.push(scroll_at(origin, f32::MAX, shift));
+    gate.push(scroll_at(origin, f32::MAX, shift));
+    assert_eq!(gate.take().count(), 2, "scroll overflow does not merge");
+
+    // Pinches with different position, different modifiers, overflow, or underflow must not merge.
+    gate.push(spread(origin, 2.0, Modifiers::default()));
+    gate.push(spread(other, 2.0, Modifiers::default()));
+    assert_eq!(gate.take().count(), 2, "pinches across positions");
+
+    gate.push(spread(origin, 2.0, Modifiers::default()));
+    gate.push(spread(origin, 2.0, shift));
+    assert_eq!(gate.take().count(), 2, "pinches across modifiers");
+
+    gate.push(spread(origin, 1e25, shift));
+    gate.push(spread(origin, 1e25, shift));
+    assert_eq!(gate.take().count(), 2, "pinch overflow does not merge");
+
+    gate.push(spread(origin, 1e-25, shift));
+    gate.push(spread(origin, 1e-25, shift));
+    assert_eq!(gate.take().count(), 2, "pinch underflow does not merge");
+}

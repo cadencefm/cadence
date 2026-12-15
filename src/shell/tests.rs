@@ -29,33 +29,92 @@ fn each_fault_of_the_renderer_is_passed_on_as_the_fact_the_user_is_told() {
 #[test]
 fn a_display_that_does_not_say_its_refresh_shows_a_frame_a_sixtieth_of_a_second() {
     assert_eq!(refresh(None), FRAME);
+}
+
+#[test]
+fn invalid_or_extreme_densities_normalize_to_scale_one_for_renderer_viewport_and_opening() {
     assert_eq!(scale(2.0), Scale::new(2.0).unwrap_or(Scale::ONE));
-    assert_eq!(scale(1e300), Scale::ONE);
+    let invalid = [
+        0.0,
+        -0.0,
+        -1.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MIN_POSITIVE / 2.0,
+        f64::from(f32::MIN_POSITIVE / 2.0),
+        1e300,
+    ];
+    let physical = PhysicalSize::new(1600, 900);
+    for density in invalid {
+        let normalized = scale(density);
+        assert_eq!(normalized, Scale::ONE, "density {density:?}");
+        assert_eq!(
+            viewport_for(physical, normalized),
+            Viewport {
+                width: 1600.0,
+                height: 900.0,
+            },
+            "viewport for {density:?}"
+        );
+        assert_eq!(
+            opening_in(physical, density),
+            LogicalSize::new(1440.0, 900.0 * ROOM),
+            "opening for {density:?}"
+        );
+    }
+    assert_eq!(
+        viewport_for(PhysicalSize::new(2880, 1800), scale(2.0)),
+        Viewport {
+            width: 1440.0,
+            height: 900.0,
+        }
+    );
 }
 
 #[test]
 fn the_opening_window_fits_inside_its_display_without_falling_below_the_smallest_that_fits() {
+    let large = fit_opening(LogicalSize::new(2560.0, 1440.0));
+    assert_eq!(large, OPENING, "room to spare opens at the default size");
+    assert_eq!(smallest_for(large), SMALLEST);
+
+    let laptop = fit_opening(LogicalSize::new(1280.0, 800.0));
     assert_eq!(
-        fit_opening(LogicalSize::new(2560.0, 1440.0)),
-        OPENING,
-        "room to spare opens at the default size"
-    );
-    assert_eq!(
-        fit_opening(LogicalSize::new(1280.0, 800.0)),
+        laptop,
         LogicalSize::new(1280.0 * ROOM, 800.0 * ROOM),
         "a laptop display keeps system bar headroom"
     );
+    assert_eq!(smallest_for(laptop), SMALLEST);
+
+    let compact = fit_opening(LogicalSize::new(800.0, 600.0));
     assert_eq!(
-        fit_opening(LogicalSize::new(800.0, 600.0)),
+        compact,
         LogicalSize::new(SMALLEST.width, 600.0 * ROOM),
         "a compact display does not shrink below the smallest size that fits"
     );
+    assert_eq!(smallest_for(compact), SMALLEST);
+
+    let tiny = fit_opening(LogicalSize::new(640.0, 480.0));
     assert_eq!(
-        fit_opening(LogicalSize::new(640.0, 480.0)),
+        tiny,
         LogicalSize::new(640.0, 480.0),
         "a display smaller than the minimum is never exceeded"
     );
+    assert_eq!(
+        smallest_for(tiny),
+        LogicalSize::new(640.0, 480.0),
+        "minimum size does not override a tiny display"
+    );
     assert_eq!(fit_opening(LogicalSize::new(0.0, f64::NAN)), OPENING);
+}
+
+#[test]
+fn a_screen_shows_only_when_it_has_area_is_not_occluded_and_is_not_minimised() {
+    assert!(can_show(true, false, None));
+    assert!(can_show(true, false, Some(false)));
+    assert!(!can_show(false, false, None));
+    assert!(!can_show(true, true, None));
+    assert!(!can_show(true, false, Some(true)));
 }
 
 /// A fake control connection that invokes its registered wake callback when a request

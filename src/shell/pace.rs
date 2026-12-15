@@ -84,8 +84,12 @@ impl Gate {
             {
                 let (x, y) = (last.by.x + next.by.x, last.by.y + next.by.y);
                 if x.is_finite() && y.is_finite() {
-                    last.by.x = x;
-                    last.by.y = y;
+                    if x == 0.0 && y == 0.0 {
+                        self.waiting.pop();
+                    } else {
+                        last.by.x = x;
+                        last.by.y = y;
+                    }
                     true
                 } else {
                     false
@@ -96,7 +100,11 @@ impl Gate {
             {
                 let by = last.by * next.by;
                 if by.is_finite() && by > 0.0 {
-                    last.by = by;
+                    if by == 1.0 {
+                        self.waiting.pop();
+                    } else {
+                        last.by = by;
+                    }
                     true
                 } else {
                     false

@@ -25,10 +25,16 @@
 //! - **Scrolling.** A touchpad's movement is said as far as it went. A wheel's lines are
 //!   said as the system's line, or [`LINE`] where the system does not say; with shift
 //!   held, a wheel that turns only up and down scrolls across, where the system does not
-//!   turn it itself. Zero or non-finite deltas are ignored.
-//! - **Pinching** is said as the ratio the fingers spread by; zero-delta gesture
-//!   bookends and non-positive or non-finite ratios are ignored.
+//!   turn it itself. Zero or non-finite deltas are ignored. Unsayable modifiers
+//!   (Control on macOS, the system's key elsewhere) are stripped rather than dropping
+//!   the gesture so continuous viewport scrolling stays responsive, whereas discrete
+//!   keys and primary clicks drop them so macOS Control+Click or Control shortcuts are
+//!   never misread.
+//! - **Pinching** is said as the ratio the fingers spread by; zero-delta or identity
+//!   ratios (including sub-`f32` deltas that round to `1.0`) and non-positive or
+//!   non-finite ratios are ignored, and unsayable modifiers are stripped like scrolling.
 
+use cadence_gpu::Scale;
 use cadence_view::input::{
     Key, KeyPress, Modifiers, Offset, Phase, Pinch, Point, PointerEvent, Scroll,
 };
@@ -198,8 +204,8 @@ fn named_key(named: NamedKey) -> Option<Key> {
 pub(super) struct Reader {
     desktop: Desktop,
     held: ModifiersState,
-    /// Pixels to the point.
-    scale: f64,
+    /// Pixels to the point, normalized via [`super::scale`].
+    scale: Scale,
     /// Where the pointer is, in points, once the window has said.
     at: Option<Point>,
     /// Whether a press of the primary button is in progress.
@@ -211,7 +217,7 @@ impl Reader {
         Self {
             desktop,
             held: ModifiersState::empty(),
-            scale,
+            scale: super::scale(scale),
             at: None,
             pressed: false,
         }
@@ -224,7 +230,11 @@ impl Reader {
 
     /// The window is drawn at another density.
     pub(super) fn rescale(&mut self, scale: f64) {
-        self.scale = scale;
+        self.scale = super::scale(scale);
+    }
+
+    fn density(&self) -> f64 {
+        super::density_f64(self.scale)
     }
 
     /// The key press a key going down says, if it says one.
@@ -235,7 +245,7 @@ impl Reader {
 
     /// The pointer moved to a position in pixels.
     pub(super) fn moved(&mut self, position: PhysicalPosition<f64>) -> Option<Input> {
-        let logical = position.to_logical::<f64>(self.scale);
+        let logical = position.to_logical::<f64>(self.density());
         let at = Point {
             x: logical.x as f32,
             y: logical.y as f32,
@@ -297,7 +307,7 @@ impl Reader {
         let modifiers = self.desktop.said(self.held);
         let by = match delta {
             MouseScrollDelta::PixelDelta(moved) => {
-                let moved = moved.to_logical::<f64>(self.scale);
+                let moved = moved.to_logical::<f64>(self.density());
                 Offset {
                     x: moved.x as f32,
                     y: moved.y as f32,
@@ -323,7 +333,7 @@ impl Reader {
     pub(super) fn pinch(&self, delta: f64) -> Option<Input> {
         let at = self.at?;
         let by = (1.0 + delta) as f32;
-        (delta != 0.0 && by.is_finite() && by > 0.0).then(|| {
+        (by.is_finite() && by > 0.0 && by != 1.0).then(|| {
             let modifiers = self.desktop.said(self.held);
             Input::Pinch(Pinch { at, by, modifiers })
         })

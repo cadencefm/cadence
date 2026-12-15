@@ -393,8 +393,63 @@ fn a_pinch_is_the_ratio_the_fingers_spread_by_over_the_pointer() {
         _ => None,
     };
     assert_eq!(pinch(&reader, 0.0), None, "zero-delta gesture bookend");
+    assert_eq!(
+        pinch(&reader, 1e-10),
+        None,
+        "sub-f32 delta rounding to identity"
+    );
+    assert_eq!(
+        pinch(&reader, -1e-10),
+        None,
+        "negative sub-f32 delta rounding to identity"
+    );
     assert_eq!(pinch(&reader, 0.25), Some((at(20.0, 30.0), 1.25)));
     assert_eq!(pinch(&reader, -0.5), Some((at(20.0, 30.0), 0.5)));
     assert_eq!(pinch(&reader, -1.0), None, "closed to nothing");
+    assert_eq!(pinch(&reader, -1.5), None, "negative ratio");
     assert_eq!(pinch(&reader, f64::NAN), None);
+    assert_eq!(pinch(&reader, f64::INFINITY), None);
+    assert_eq!(pinch(&reader, f64::NEG_INFINITY), None);
+    assert_eq!(pinch(&reader, f64::MAX), None);
+}
+
+#[test]
+fn invalid_or_extreme_scales_in_reader_never_panic_and_fall_back_to_scale_one() {
+    let invalid = [
+        0.0,
+        -0.0,
+        -1.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MIN_POSITIVE / 2.0,
+        f64::from(f32::MIN_POSITIVE / 2.0),
+        1e300,
+    ];
+    for density in invalid {
+        let mut reader = Reader::new(MAC, density);
+        assert_eq!(
+            reader.moved(pixels(120.0, 60.0)),
+            Some(pointer(Phase::Move, at(120.0, 60.0))),
+            "new({density:?})"
+        );
+        assert_eq!(
+            scrolled(reader.wheel(MouseScrollDelta::PixelDelta(pixels(12.0, -8.0)))),
+            Some((Offset { x: 12.0, y: -8.0 }, NONE)),
+            "wheel at new({density:?})"
+        );
+
+        let mut rescaled = Reader::new(MAC, 2.0);
+        rescaled.rescale(density);
+        assert_eq!(
+            rescaled.moved(pixels(120.0, 60.0)),
+            Some(pointer(Phase::Move, at(120.0, 60.0))),
+            "rescale({density:?})"
+        );
+        assert_eq!(
+            scrolled(rescaled.wheel(MouseScrollDelta::PixelDelta(pixels(12.0, -8.0)))),
+            Some((Offset { x: 12.0, y: -8.0 }, NONE)),
+            "wheel at rescale({density:?})"
+        );
+    }
 }

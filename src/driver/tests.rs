@@ -455,6 +455,163 @@ fn what_plays_the_song_reporting_something_new_keeps_the_editor_moving_for_the_t
 
 #[test]
 fn an_editor_on_a_song_that_is_not_playing_is_still() {
-    let editor = score_editor();
+    let mut editor = score_editor();
     assert!(!editor.moving());
+
+    // A telemetry change puts the editor in settling motion until the next steady tick.
+    let playing = Reading {
+        telemetry: Telemetry {
+            transport: Transport {
+                playing: false,
+                step: 1,
+            },
+        },
+        ..editor.watch.reading
+    };
+    editor.watch.see(playing);
+    assert!(editor.moving());
+    editor.watch.see(playing);
+    assert!(!editor.moving());
+}
+
+#[test]
+fn moving_follows_transport_playing_awaited_change_and_settling_telemetry() {
+    use cadence_model::address::Address;
+    use cadence_model::store::Unread;
+    use cadence_notation::spec::Spec;
+    use cadence_session::song::document::Document;
+    use cadence_sound::mixer::LiveFlags;
+
+    struct FakeRead {
+        telemetry: Telemetry,
+        awaiting: bool,
+    }
+    impl Read for FakeRead {
+        fn document(&self) -> &Document {
+            unreachable!()
+        }
+        fn value(&self, _address: Address) -> f32 {
+            unreachable!()
+        }
+        fn spec(&self, _address: Address) -> Option<Spec<'_>> {
+            unreachable!()
+        }
+        fn dirty(&self) -> bool {
+            false
+        }
+        fn telemetry(&self) -> &Telemetry {
+            &self.telemetry
+        }
+        fn awaiting(&self) -> bool {
+            self.awaiting
+        }
+        fn playhead(&self) -> Option<u32> {
+            None
+        }
+        fn flags(&self) -> &LiveFlags {
+            unreachable!()
+        }
+        fn unread(&self) -> &[Unread] {
+            &[]
+        }
+    }
+
+    let still = FakeRead {
+        telemetry: Telemetry::default(),
+        awaiting: false,
+    };
+    assert!(!moving_for(&still, false));
+    assert!(moving_for(&still, true), "settling telemetry keeps moving");
+
+    let awaiting = FakeRead {
+        telemetry: Telemetry::default(),
+        awaiting: true,
+    };
+    assert!(
+        moving_for(&awaiting, false),
+        "unconfirmed play/stop keeps moving"
+    );
+
+    let playing = FakeRead {
+        telemetry: Telemetry {
+            transport: Transport {
+                playing: true,
+                step: 0,
+            },
+        },
+        awaiting: false,
+    };
+    assert!(moving_for(&playing, false), "playing song keeps moving");
+}
+
+#[test]
+fn a_hidden_editor_skips_layout_and_resize_presents_only_when_viewport_changes() {
+    let mut editor = score_editor();
+    let mut glass = Glass {
+        hidden: true,
+        ..Glass::default()
+    };
+
+    assert_eq!(drive(&mut editor, [], Some(&mut glass), None), Turn::Still);
+    assert_eq!(glass.handed, 0);
+    assert!(
+        editor.screen.scene.is_none(),
+        "nothing is laid out while the screen cannot be seen"
+    );
+
+    glass.hidden = false;
+    assert_eq!(drive(&mut editor, [], Some(&mut glass), None), Turn::Still);
+    assert_eq!(glass.handed, 1);
+    assert!(editor.screen.scene.is_some());
+
+    // While hidden again, input marks the scene stale without laying it out until shown.
+    glass.hidden = true;
+    assert_eq!(
+        drive(
+            &mut editor,
+            [WindowEvent::Input(Input::Command(Command::Undo))],
+            Some(&mut glass),
+            None,
+        ),
+        Turn::Still
+    );
+    assert_eq!(glass.handed, 1);
+    assert!(editor.screen.stale, "layout deferred while hidden");
+
+    glass.hidden = false;
+    assert_eq!(drive(&mut editor, [], Some(&mut glass), None), Turn::Still);
+    assert_eq!(glass.handed, 2);
+    assert!(!editor.screen.stale);
+
+    // Resizing to the same viewport does nothing; resizing to a new viewport marks stale
+    // and presents at the new size.
+    assert_eq!(
+        drive(
+            &mut editor,
+            [WindowEvent::Resized(Viewport {
+                width: 1440.0,
+                height: 900.0,
+            })],
+            Some(&mut glass),
+            None,
+        ),
+        Turn::Still
+    );
+    assert_eq!(glass.handed, 2, "unchanged viewport does not re-present");
+
+    let smaller = Viewport {
+        width: 1000.0,
+        height: 700.0,
+    };
+    assert_eq!(
+        drive(
+            &mut editor,
+            [WindowEvent::Resized(smaller)],
+            Some(&mut glass),
+            None,
+        ),
+        Turn::Still
+    );
+    assert_eq!(glass.handed, 3);
+    assert_eq!(glass.shown.last().map(DisplayList::viewport), Some(smaller));
 }

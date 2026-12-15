@@ -162,8 +162,8 @@ struct Open {
     window: Arc<Window>,
     /// The window's size in pixels, as last handed to the renderer.
     size: Size,
-    /// The display's density in pixels per point, as last reported.
-    scale: f64,
+    /// The display's density in pixels per point, normalized once for every consumer.
+    scale: Scale,
     reader: Reader,
     /// The display the window was last seen on.
     display: Option<MonitorHandle>,
@@ -171,22 +171,23 @@ struct Open {
 
 impl Open {
     fn new(desktop: &ActiveEventLoop) -> Result<Self, Unopened> {
+        let initial = opening(desktop.primary_monitor());
         let attributes = Window::default_attributes()
             .with_title(TITLE)
-            .with_inner_size(opening(desktop.primary_monitor()))
-            .with_min_inner_size(SMALLEST);
+            .with_inner_size(initial)
+            .with_min_inner_size(smallest_for(initial));
         let window = desktop
             .create_window(attributes)
             .map_err(Unopened::NoWindow)?;
         let window = Arc::new(window);
-        let density = window.scale_factor();
+        let density = scale(window.scale_factor());
         let inner = window.inner_size();
         let size = pixels(inner);
-        let renderer = Renderer::on_window(Arc::clone(&window), size, scale(density))
+        let renderer = Renderer::on_window(Arc::clone(&window), size, density)
             .map_err(Unopened::NoRenderer)?;
         Ok(Self {
             display: window.current_monitor(),
-            reader: Reader::new(this_desktop(desktop), density),
+            reader: Reader::new(this_desktop(desktop), density_f64(density)),
             screen: Screen {
                 renderer,
                 window: Arc::clone(&window),
@@ -202,11 +203,7 @@ impl Open {
 
     /// The window's size in points, at its current density.
     fn viewport(&self, size: PhysicalSize<u32>) -> Viewport {
-        let size = size.to_logical::<f64>(self.scale);
-        Viewport {
-            width: size.width as f32,
-            height: size.height as f32,
-        }
+        viewport_for(size, self.scale)
     }
 
     /// How long a frame is shown on the window's display, where that may have changed.
@@ -226,7 +223,12 @@ fn opening(display: Option<MonitorHandle>) -> LogicalSize<f64> {
     let Some(display) = display else {
         return OPENING;
     };
-    let room = display.size().to_logical::<f64>(display.scale_factor());
+    opening_in(display.size(), display.scale_factor())
+}
+
+/// The opening size for a display of `size` pixels at `reported_scale` pixels per point.
+fn opening_in(size: PhysicalSize<u32>, reported_scale: f64) -> LogicalSize<f64> {
+    let room = size.to_logical::<f64>(density_f64(scale(reported_scale)));
     fit_opening(room)
 }
 
@@ -242,6 +244,15 @@ fn fit_opening(room: LogicalSize<f64>) -> LogicalSize<f64> {
     LogicalSize::new(
         fit(OPENING.width, SMALLEST.width, room.width),
         fit(OPENING.height, SMALLEST.height, room.height),
+    )
+}
+
+/// The smallest the window may be shrunk to: [`SMALLEST`], held within `opening` so a
+/// compact display is never exceeded by its own minimum size.
+fn smallest_for(opening: LogicalSize<f64>) -> LogicalSize<f64> {
+    LogicalSize::new(
+        SMALLEST.width.min(opening.width),
+        SMALLEST.height.min(opening.height),
     )
 }
 
@@ -327,11 +338,37 @@ fn has_area(size: PhysicalSize<u32>) -> bool {
     size.width > 0 && size.height > 0
 }
 
-/// The renderer's scale for a density the desktop reports. The desktop holds a density
-/// to a positive normal number; one too large for an `f32` is drawn a pixel to the
-/// point.
+/// The renderer's scale for a density the desktop reports. Any non-finite,
+/// non-positive, subnormal or overflowed density falls back to one pixel per point so
+/// the renderer, viewport and pointer mapping always agree on one positive normal
+/// scale.
 fn scale(density: f64) -> Scale {
-    Scale::new(density as f32).unwrap_or(Scale::ONE)
+    let narrowed = density as f32;
+    if narrowed.is_normal() {
+        Scale::new(narrowed)
+    } else {
+        None
+    }
+    .unwrap_or(Scale::ONE)
+}
+
+/// A normalized [`Scale`] widened for `dpi` conversions (guaranteed positive normal).
+fn density_f64(scale: Scale) -> f64 {
+    f64::from(scale.pixels_per_point())
+}
+
+/// The logical viewport in points for a window of `size` pixels at `scale`.
+fn viewport_for(size: PhysicalSize<u32>, scale: Scale) -> Viewport {
+    let size = size.to_logical::<f64>(density_f64(scale));
+    Viewport {
+        width: size.width as f32,
+        height: size.height as f32,
+    }
+}
+
+/// Whether a window with these visibility facts can be drawn to.
+fn can_show(area: bool, occluded: bool, minimized: Option<bool>) -> bool {
+    area && !occluded && !minimized.unwrap_or(false)
 }
 
 impl Shell<'_, '_> {
@@ -371,7 +408,7 @@ impl Shell<'_, '_> {
 
 impl ApplicationHandler<Wake> for Shell<'_, '_> {
     fn resumed(&mut self, desktop: &ActiveEventLoop) {
-        if self.open.is_some() {
+        if self.open.is_some() || self.quit || self.unopened.is_some() {
             return;
         }
         match Open::new(desktop) {
@@ -419,8 +456,9 @@ impl ApplicationHandler<Wake> for Shell<'_, '_> {
                 self.turn(desktop);
             }
             Reported::ScaleFactorChanged { scale_factor, .. } => {
-                open.scale = scale_factor;
-                open.screen.renderer.set_scale(scale(scale_factor));
+                let density = scale(scale_factor);
+                open.scale = density;
+                open.screen.renderer.set_scale(density);
                 open.reader.rescale(scale_factor);
                 if let Some(refresh) = open.refresh() {
                     self.gate.refresh(refresh);
@@ -536,7 +574,7 @@ impl Screen {
 
 impl Draw for Screen {
     fn showing(&self) -> bool {
-        self.area && !self.occluded && !self.window.is_minimized().unwrap_or(false)
+        can_show(self.area, self.occluded, self.window.is_minimized())
     }
 
     fn present(&mut self, display: &DisplayList) -> Result<(), Unpainted> {
@@ -550,8 +588,7 @@ impl Draw for Screen {
     }
 
     fn capture(&mut self, display: &DisplayList) -> Result<Image, Unpainted> {
-        let captured = self.renderer.capture(display);
-        captured.map_err(|fault| self.unpainted(fault))
+        self.renderer.capture(display).map_err(report_fault)
     }
 }
 

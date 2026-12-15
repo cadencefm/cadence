@@ -146,8 +146,7 @@ impl Editor {
     /// something new at the last tick and may again. What plays the song reports
     /// nothing else today.
     pub fn moving(&self) -> bool {
-        let session = &self.session;
-        session.telemetry().transport.playing || session.awaiting() || self.watch.settling
+        moving_for(&self.session, self.watch.settling)
     }
 
     /// The scene as things stand, laid out only where something it reads has changed
@@ -300,6 +299,13 @@ impl Screen {
             }
         }
     }
+}
+
+/// Whether anything on the screen moves with nobody touching it: the transport is
+/// playing, was asked to start or stop and has not yet confirmed, or fresh telemetry
+/// arrived at the last tick.
+fn moving_for(session: &dyn Read, settling: bool) -> bool {
+    session.telemetry().transport.playing || session.awaiting() || settling
 }
 
 /// What a frame reads of the session that can change with no input: the song, whether
