@@ -59,7 +59,7 @@ impl Label {
 
 /// One of the colours lanes are told apart by, counted round as often as it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Hue(pub u32);
+pub struct Hue(pub u64);
 
 /// Something pressed to act at once.
 #[derive(Clone, Debug, PartialEq, Eq)]

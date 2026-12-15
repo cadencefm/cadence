@@ -361,6 +361,7 @@ dependencies = [
  "cadence-playback",
  "cadence-session",
  "cadence-sound",
+ "cadence-testkit",
  "cadence-view",
 ]
 

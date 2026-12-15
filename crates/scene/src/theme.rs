@@ -259,8 +259,8 @@ impl Theme {
 
     /// The colour of a lane counted `number` in turn, round the palette as often as
     /// it takes.
-    pub const fn lane(&self, number: u32) -> Color {
-        self.lanes[number as usize % self.lanes.len()]
+    pub const fn lane(&self, number: u64) -> Color {
+        self.lanes[(number % self.lanes.len() as u64) as usize]
     }
 }
 
@@ -305,7 +305,7 @@ mod tests {
         let theme = Theme::DARK;
         assert_eq!(theme.lane(1), theme.lanes[1]);
         assert_eq!(theme.lane(9), theme.lanes[1]);
-        assert_eq!(theme.lane(u32::MAX), theme.lanes[7]);
+        assert_eq!(theme.lane(u64::MAX), theme.lanes[7]);
     }
 
     #[test]
