@@ -67,6 +67,8 @@ pub(crate) struct Pen<'p> {
     hits: &'p mut Hits,
     layer: Layer,
     clip: Rect,
+    /// Nothing is pointed at outside this.
+    bound: Rect,
     tile: Option<TileId>,
     pub theme: &'p Theme,
     pub metrics: &'p Metrics,
@@ -84,6 +86,7 @@ impl Pen<'_> {
     /// Paints with nothing showing, nor pointed at, outside `rect`.
     pub fn clipped(&mut self, rect: Rect, paint: impl FnOnce(&mut Pen<'_>)) {
         let clip = self.clip.meet(rect);
+        let bound = self.bound.meet(rect);
         let (hits, layer, tile) = (&mut *self.hits, self.layer, self.tile);
         let (theme, metrics) = (self.theme, self.metrics);
         self.display.clipped(rect, |display| {
@@ -92,6 +95,7 @@ impl Pen<'_> {
                 hits,
                 layer,
                 clip,
+                bound,
                 tile,
                 theme,
                 metrics,
@@ -106,7 +110,7 @@ impl Pen<'_> {
             Layer::Base | Layer::Float => Layer::Float,
             Layer::Overlay => Layer::Overlay,
         };
-        let (hits, clip, tile) = (&mut *self.hits, self.clip, self.tile);
+        let (hits, clip, bound, tile) = (&mut *self.hits, self.clip, self.bound, self.tile);
         let (theme, metrics) = (self.theme, self.metrics);
         self.display.on(layer, |display| {
             let mut pen = Pen {
@@ -114,6 +118,7 @@ impl Pen<'_> {
                 hits,
                 layer,
                 clip,
+                bound,
                 tile,
                 theme,
                 metrics,
@@ -133,7 +138,7 @@ impl Pen<'_> {
         };
         let (x, w) = grown(shape.x, shape.w);
         let (y, h) = grown(shape.y, shape.h);
-        let shape = Rect { x, y, w, h }.meet(self.clip);
+        let shape = Rect { x, y, w, h }.meet(self.clip).meet(self.bound);
         if shape.w > 0.0 && shape.h > 0.0 {
             let target = target(self.tile);
             self.hits.on(self.layer).push(Entry { shape, target });
@@ -151,12 +156,11 @@ pub(crate) fn paint(
 ) {
     let mut over = Vec::new();
     for item in placed {
-        let (layer, clip, tile) = (item.layer, item.clip, item.tile);
-        with_pen(display, hits, studio, (layer, clip, tile), |pen| {
+        let at = (item.layer, item.clip, item.bound, item.tile);
+        with_pen(display, hits, studio, at, |pen| {
             surface(item, pen);
             if let Content::Leaf(leaf) = &item.node.content {
-                let rect = item.rect;
-                pen.clipped(rect, |pen| shown(leaf).paint(pen, rect));
+                shown(leaf).paint(pen, item.rect);
             }
         });
         if let Content::Tile(tile) = &item.node.content {
@@ -172,13 +176,14 @@ pub(crate) fn paint(
         let (layer, tile) = (item.layer, item.tile);
         match what {
             Over::Frame(focused) => {
-                let at = (layer, item.clip, tile);
+                let at = (layer, item.clip, item.bound, tile);
                 with_pen(display, hits, studio, at, |pen| {
                     frame(pen, item.inner, focused)
                 });
             }
             Over::Bar(key, along, bar) => {
-                let at = (layer, item.clip.meet(item.inner), tile);
+                let inside = item.clip.meet(item.inner);
+                let at = (layer, inside, item.bound.meet(inside), tile);
                 with_pen(display, hits, studio, at, |pen| {
                     scroll_bar(pen, key, along, &bar);
                 });
@@ -195,12 +200,12 @@ enum Over {
     Bar(ScrollKey, Axis, Bar),
 }
 
-/// Paints on `layer`, clipped to `clip`, in `tile`.
+/// Paints on `layer`, clipped to `clip` and pointed at within `bound`, in `tile`.
 fn with_pen(
     display: &mut DisplayList,
     hits: &mut Hits,
     studio: &Studio<'_>,
-    (layer, clip, tile): (Layer, Rect, Option<TileId>),
+    (layer, clip, bound, tile): (Layer, Rect, Rect, Option<TileId>),
     paint: impl FnOnce(&mut Pen<'_>),
 ) {
     display.on(layer, |display| {
@@ -210,6 +215,7 @@ fn with_pen(
                 hits,
                 layer,
                 clip,
+                bound,
                 tile,
                 theme: studio.theme,
                 metrics: studio.metrics,

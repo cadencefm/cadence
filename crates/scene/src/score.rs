@@ -42,6 +42,18 @@ fn hatch(pen: &Pen<'_>) -> Hatch {
     }
 }
 
+/// Draws a line straight down `rect` at `x`, where `x` lies across `rect`.
+fn rule(pen: &mut Pen<'_>, rect: Rect, x: f32, color: Color) {
+    let width = pen.length(Stroke::Hairline);
+    if x >= rect.x && x + width <= rect.x + rect.w {
+        pen.draw(upright(rect, x, width, color));
+    }
+}
+
+/// Where a step of a bar, counted from the bar's first, starts.
+fn step_of(bar: &Bar, at: u32) -> f64 {
+    f64::from(bar.start) + f64::from(at)
+}
 /// How many bars apart the bars that are marked lie: the fewest, a power of two, for
 /// which a mark has `room`.
 fn marked_every(time: &Time, axis: &TimeAxis, room: f32) -> u32 {
@@ -97,62 +109,67 @@ impl Shown for Ruler {
     }
 
     fn paint(&self, pen: &mut Pen<'_>, rect: Rect) {
-        let Self(time) = self;
-        let theme = pen.theme;
-        let axis = axis(time.window, rect, pen.metrics);
-        let hairline = pen.length(Stroke::Hairline);
-        if let Some(past) = past_end(time, &axis, rect) {
-            pen.draw(Quad::solid(past, theme.surface.recessed));
-        }
-
-        let size = TextSize::Caption;
-        let font = pen.metrics.font(false);
-        let digits = time
-            .bars
-            .last()
-            .map_or(1, |bar| bar.number.to_string().len());
-        let number = font.width(&"0".repeat(digits), pen.length(size));
-        let pad = pen.length(Space::Xs);
-        let every = marked_every(time, &axis, number + 2.0 * pad);
-        let tick = pen.length(Length::Tick).min(rect.h);
-        let ticks = Rect {
-            y: rect.y + rect.h - tick,
-            h: tick,
-            ..rect
-        };
-        for bar in &time.bars {
-            let x = axis.x(f64::from(bar.start));
-            if marked(bar, every) {
-                pen.draw(upright(rect, x, hairline, theme.border.bar));
-                let room = Rect {
-                    x: x + pad,
-                    w: number + pad,
-                    h: rect.h - tick,
-                    ..rect
-                };
-                let how = Set::of(size, theme.ink.secondary);
-                set(pen, &bar.number.to_string(), room, how);
-            } else {
-                pen.draw(upright(ticks, x, hairline, theme.border.bar));
-            }
-            let beat = bar.beat as f32 * axis.points_per_step();
-            if every == 1 && bar.beat > 0 && beat >= pen.length(Length::GridLeast) {
-                let beats = (bar.beat..bar.steps).step_by(bar.beat as usize);
-                for at in beats {
-                    let x = axis.x(f64::from(bar.start + at));
-                    pen.draw(upright(ticks, x, hairline, theme.border.beat));
-                }
-            }
-        }
-        let edge = Rect {
-            y: rect.y + rect.h - hairline,
-            h: hairline,
-            ..rect
-        };
-        pen.draw(Quad::solid(edge, theme.border.hairline));
-        playhead(pen, time, &axis, rect);
-        pen.hit(rect, |tile| Target::Score(tile, ScoreHit::Ruler(axis)));
+        pen.clipped(rect, |pen| ruler(pen, &self.0, rect));
     }
+}
+
+/// The bar ruler: bars numbered where there is room for their numbers, the rest
+/// ticked, and each beat ticked where every bar is numbered.
+fn ruler(pen: &mut Pen<'_>, time: &Time, rect: Rect) {
+    let theme = pen.theme;
+    let axis = axis(time.window, rect, pen.metrics);
+    let hairline = pen.length(Stroke::Hairline);
+    if let Some(past) = past_end(time, &axis, rect) {
+        pen.draw(Quad::solid(past, theme.surface.recessed));
+    }
+
+    let size = TextSize::Caption;
+    let font = pen.metrics.font(false);
+    let digits = time
+        .bars
+        .last()
+        .map_or(1, |bar| bar.number.to_string().len());
+    let number = font.width(&"0".repeat(digits), pen.length(size));
+    let pad = pen.length(Space::Xs);
+    let every = marked_every(time, &axis, number + 2.0 * pad);
+    let tick = pen.length(Length::Tick).min(rect.h);
+    let ticks = Rect {
+        y: rect.y + rect.h - tick,
+        h: tick,
+        ..rect
+    };
+    for bar in &time.bars {
+        let x = axis.x(f64::from(bar.start));
+        if marked(bar, every) {
+            rule(pen, rect, x, theme.border.bar);
+            let room = Rect {
+                x: x + pad,
+                w: number + pad,
+                h: rect.h - tick,
+                ..rect
+            };
+            let how = Set::of(size, theme.ink.secondary);
+            set(pen, &bar.number.to_string(), room, how);
+        } else {
+            rule(pen, ticks, x, theme.border.bar);
+        }
+        let beat = bar.beat as f32 * axis.points_per_step();
+        if every == 1 && bar.beat > 0 && beat >= pen.length(Length::GridLeast) {
+            let beats = (bar.beat..bar.steps).step_by(bar.beat as usize);
+            for at in beats {
+                let x = axis.x(step_of(bar, at));
+                rule(pen, ticks, x, theme.border.beat);
+            }
+        }
+    }
+    let edge = Rect {
+        y: rect.y + rect.h - hairline,
+        h: hairline,
+        ..rect
+    };
+    pen.draw(Quad::solid(edge, theme.border.hairline));
+    playhead(pen, time, &axis, rect);
+    pen.hit(rect, |tile| Target::Score(tile, ScoreHit::Ruler(axis)));
 }
 
 impl Shown for Timeline {
@@ -165,43 +182,44 @@ impl Shown for Timeline {
     }
 
     fn paint(&self, pen: &mut Pen<'_>, rect: Rect) {
-        let Self(time) = self;
-        let theme = pen.theme;
-        let axis = axis(time.window, rect, pen.metrics);
-        let hairline = pen.length(Stroke::Hairline);
-        let least = pen.length(Length::GridLeast);
-        let room = |steps: u32| steps as f32 * axis.points_per_step() >= least;
-        let every = marked_every(time, &axis, least);
-        for bar in &time.bars {
-            if room(1) {
-                for at in 1..bar.steps {
-                    let x = axis.x(f64::from(bar.start + at));
-                    pen.draw(upright(rect, x, hairline, theme.border.step));
-                }
-            }
-            if bar.beat > 0 && room(bar.beat) {
-                for at in (bar.beat..bar.steps).step_by(bar.beat as usize) {
-                    let x = axis.x(f64::from(bar.start + at));
-                    pen.draw(upright(rect, x, hairline, theme.border.beat));
-                }
-            }
-            if marked(bar, every) {
-                let x = axis.x(f64::from(bar.start));
-                pen.draw(upright(rect, x, hairline, theme.border.bar));
-            }
-        }
-        if let Some(past) = past_end(time, &axis, rect) {
-            let hatch = Quad {
-                hatch: Some(hatch(pen)),
-                ..Quad::solid(past, theme.border.subtle.faded(theme.alpha.hatch))
-            };
-            pen.draw(Quad::solid(past, theme.surface.recessed));
-            pen.draw(hatch);
-            pen.draw(upright(rect, past.x, hairline, theme.border.bar));
-        }
-        playhead(pen, time, &axis, rect);
-        pen.hit(rect, |tile| Target::Score(tile, ScoreHit::Timeline(axis)));
+        pen.clipped(rect, |pen| ground(pen, &self.0, rect));
     }
+}
+
+/// The ground under the lanes: its step, beat and bar lines as close as the table
+/// lets them lie, and the time past the song's end hatched.
+fn ground(pen: &mut Pen<'_>, time: &Time, rect: Rect) {
+    let theme = pen.theme;
+    let axis = axis(time.window, rect, pen.metrics);
+    let least = pen.length(Length::GridLeast);
+    let room = |steps: u32| steps as f32 * axis.points_per_step() >= least;
+    let every = marked_every(time, &axis, least);
+    for bar in &time.bars {
+        if room(1) {
+            for at in 1..bar.steps {
+                rule(pen, rect, axis.x(step_of(bar, at)), theme.border.step);
+            }
+        }
+        if bar.beat > 0 && room(bar.beat) {
+            for at in (bar.beat..bar.steps).step_by(bar.beat as usize) {
+                rule(pen, rect, axis.x(step_of(bar, at)), theme.border.beat);
+            }
+        }
+        if marked(bar, every) {
+            rule(pen, rect, axis.x(f64::from(bar.start)), theme.border.bar);
+        }
+    }
+    if let Some(past) = past_end(time, &axis, rect) {
+        let hatch = Quad {
+            hatch: Some(hatch(pen)),
+            ..Quad::solid(past, theme.border.subtle.faded(theme.alpha.hatch))
+        };
+        pen.draw(Quad::solid(past, theme.surface.recessed));
+        pen.draw(hatch);
+        rule(pen, rect, past.x, theme.border.bar);
+    }
+    playhead(pen, time, &axis, rect);
+    pen.hit(rect, |tile| Target::Score(tile, ScoreHit::Timeline(axis)));
 }
 
 impl Shown for LaneView {
@@ -314,7 +332,7 @@ fn clip(pen: &mut Pen<'_>, item: &ItemView, lane: &LaneView, axis: &TimeAxis, re
 mod tests {
     use super::*;
     use crate::compose;
-    use crate::display::{Fill, Layer};
+    use crate::display::{Fill, Layer, Shape};
     use crate::testing::{frame, quads, texts, SCREEN};
     use crate::theme::Theme;
     use cadence_id::{ItemId, LaneId};
@@ -531,5 +549,65 @@ mod tests {
             .into_iter()
             .any(|(quad, _)| quad.rect == past && quad.hatch.is_some());
         assert!(hatched);
+    }
+
+    #[test]
+    fn nothing_a_score_painter_draws_shows_outside_its_room() {
+        // The window starts at step 8, so the first bar's line and number lie left of
+        // the timeline, over the gutter, as does the start of an item from step 0.
+        let window = Window::new(8.0, 64.0).expect("a window in the song");
+        let bar = |number: u32| Bar {
+            number,
+            start: (number - 1) * 16,
+            steps: 16,
+            beat: 4,
+        };
+        let time = Time {
+            window,
+            bars: (1..=5).map(bar).collect(),
+            end: 72,
+            playhead: Some(8),
+        };
+        let view = LaneView {
+            lane: LANE,
+            hue: Hue(1),
+            window,
+            items: vec![item(1, 0, 16, false), item(2, 60, 90, true)],
+        };
+        let rows = column(
+            cadence_view::layout::Space::None,
+            vec![
+                ruler(Ruler(time.clone())).fixed(Extent::Ruler),
+                lane(view).fixed(Extent::Lane),
+            ],
+        );
+        let gutter = cadence_view::layout::label("Lanes").fixed(Extent::Strip);
+        let score = layers(vec![timeline(Timeline(time)), rows]);
+        let root =
+            cadence_view::layout::row(cadence_view::layout::Space::None, vec![gutter, score]);
+        let scene = compose(&frame(root, 1.0), SCREEN);
+        // Beside the gutter, what the backdrop covers.
+        let left = 64.0;
+        for layer in Layer::ALL {
+            for drawn in scene.display.layer(layer) {
+                match &drawn.shape {
+                    Shape::Quad(quad) if quad.rect == SCREEN.rect() => {}
+                    Shape::Quad(quad) => {
+                        let shown = quad.rect.meet(drawn.clip);
+                        let empty = shown.w <= 0.0 || shown.h <= 0.0;
+                        assert!(empty || shown.x >= left, "{quad:?} shows at {shown:?}");
+                    }
+                    Shape::Text(text) if text.text == "Lanes" => {}
+                    Shape::Text(text) => {
+                        assert!(
+                            drawn.clip.x >= left,
+                            "{text:?} is clipped to {:?}",
+                            drawn.clip
+                        );
+                    }
+                    Shape::Stroke(stroke) => panic!("{stroke:?}"),
+                }
+            }
+        }
     }
 }

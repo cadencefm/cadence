@@ -7,9 +7,27 @@
 //!
 //! Room is shared along an axis by one rule: what is fixed, hugs or takes a named
 //! share is given that, held within the node's bounds; what is left goes to the nodes
-//! that fill, by weight, each held within its own bounds. When even the least of that
-//! does not fit, nodes leave in their shedding order. Across the axis a node is given
-//! all the room there is.
+//! that fill, by weight. A filling node its share would take outside its bounds is
+//! held at the bound and the rest shared again among the others, as a browser
+//! resolves the flexible lengths of a row: in each round, if the bounds hold back more
+//! than they add, only those held to their least are fixed, and otherwise only those
+//! held to their most. When even the least of that does not fit, nodes leave in their
+//! shedding order. Across the axis a node is given all the room there is.
+//!
+//! A leaf that can be pointed at is never smaller than a pointer's target either way,
+//! in any container: a row or a column gives it at least the target along, and where
+//! any room is smaller than the target either way, the leaf leaves if it may be shed
+//! and otherwise lies over the target, centred on its room. What lies past its room
+//! is still drawn, and is pointed at only within the room.
+//!
+//! Padding is held to half the room it pads, so what a node holds never lies outside
+//! it.
+//!
+//! Each node lies in the room its container gave it, met with the rooms of every
+//! container around it: nothing is pointed at outside them. Painting is clipped only
+//! where a node says so: a tile clips what it holds to inside its rim, and a scroll to
+//! the room it shows its children in. Nothing else is clipped, since each clip costs
+//! the renderer a batch, and so nothing leaves its tile.
 
 use crate::display::Layer;
 use crate::leaf::shown;
@@ -19,6 +37,8 @@ use cadence_view::hit::Rect;
 use cadence_view::layout::{
     Align, Axis, Content, Dock, Edge, Extent, Grid, Lift, Node, Place, Scroll, Size, Space, Stack,
 };
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// Lengths closer than this are one length: what adding lengths up in floating point
 /// can get wrong.
@@ -26,13 +46,17 @@ const SAME: f32 = 1e-3;
 
 /// A node and where it was put.
 pub struct Placed<'a> {
-    /// The room it was given.
+    /// Where it lies: the room it was given, or for a leaf that can be pointed at, at
+    /// least a pointer's target either way.
     pub rect: Rect,
     /// That room less its padding: where what it holds lies, and where a tile's rim
     /// is drawn.
     pub inner: Rect,
     /// Nothing of it shows outside this.
     pub clip: Rect,
+    /// The room it was given, met with the room of every container around it: nothing
+    /// of it is pointed at outside this.
+    pub bound: Rect,
     /// The tile it lies in, where it lies in one.
     pub tile: Option<TileId>,
     pub layer: Layer,
@@ -81,10 +105,12 @@ pub fn arrange<'a>(node: &'a Node, within: Rect, layer: Layer, metrics: &Metrics
     let mut arranger = Arranger {
         metrics,
         laid: Laid { placed: Vec::new() },
+        measured: RefCell::default(),
     };
     let around = Around {
         tile: None,
         clip: within,
+        bound: within,
         layer,
     };
     arranger.place(node, within, around);
@@ -119,6 +145,8 @@ impl TileParts {
 struct Around {
     tile: Option<TileId>,
     clip: Rect,
+    /// The rooms of every container around it, met.
+    bound: Rect,
     layer: Layer,
 }
 
@@ -131,16 +159,27 @@ fn lifted(layer: Layer, lift: Lift) -> Layer {
 }
 
 /// `rect` with `across` taken off its left and right and `down` off its top and
-/// bottom, never less than nothing.
+/// bottom, each held to half of the rectangle, so what is left lies inside it.
 fn inset(rect: Rect, across: f32, down: f32) -> Rect {
-    let w = (rect.w - 2.0 * across).max(0.0);
-    let h = (rect.h - 2.0 * down).max(0.0);
+    let across = across.clamp(0.0, rect.w.max(0.0) / 2.0);
+    let down = down.clamp(0.0, rect.h.max(0.0) / 2.0);
     Rect {
         x: rect.x + across,
         y: rect.y + down,
-        w,
-        h,
+        w: (rect.w - 2.0 * across).max(0.0),
+        h: (rect.h - 2.0 * down).max(0.0),
     }
+}
+
+/// `rect` grown about its centre to at least `least` either way.
+fn at_least(rect: Rect, least: f32) -> Rect {
+    let grown = |start: f32, length: f32| {
+        let more = (least - length).max(0.0);
+        (start - more / 2.0, length + more)
+    };
+    let (x, w) = grown(rect.x, rect.w);
+    let (y, h) = grown(rect.y, rect.h);
+    Rect { x, y, w, h }
 }
 
 /// The axis across `axis`.
@@ -187,74 +226,94 @@ struct Ask {
 }
 
 /// Shares `room` along an axis among nodes that ask for it, `gap` apart: each is given
-/// what it asks, and what is left goes to those that fill, by weight, each held within
-/// its bounds and what one cannot take going to the rest.
+/// what it asks, and what is left goes to those that fill, by weight. In each round
+/// the open fills take their shares held within their bounds; where the bounds add
+/// more than they hold back, those held to their least keep it, where they hold back
+/// more, those held to their most keep it, and where neither, every one keeps what it
+/// was held to. The rest share again what those leave.
 fn share_out(asks: &[Ask], room: f32, gap: f32) -> Vec<f32> {
     let mut lengths: Vec<f32> = asks.iter().map(|ask| ask.length).collect();
     let gaps = gap * asks.len().saturating_sub(1) as f32;
-    let taken: f32 = asks
+    let fixed: f32 = asks
         .iter()
         .filter(|ask| ask.weight.is_none())
         .map(|ask| ask.length)
         .sum();
-    let mut free = room - gaps - taken;
+    let weight = |at: usize| asks[at].weight.map_or(0, u32::from);
     let mut open: Vec<usize> = (0..asks.len())
         .filter(|&at| asks[at].weight.is_some())
         .collect();
-    loop {
-        let weights: u32 = open
+    let mut kept = 0.0;
+    while !open.is_empty() {
+        let free = (room - gaps - fixed - kept).max(0.0);
+        let weights: u32 = open.iter().map(|&at| weight(at)).sum();
+        let held: Vec<(usize, f32, f32)> = open
             .iter()
-            .map(|&at| u32::from(asks[at].weight.unwrap_or(0)))
-            .sum();
-        if weights == 0 {
-            for &at in &open {
-                lengths[at] = asks[at].least;
-            }
-            return lengths;
-        }
-        let spare = free.max(0.0);
-        let each = |at: usize| spare * f32::from(asks[at].weight.unwrap_or(0)) / weights as f32;
-        let held: Vec<(usize, f32)> = open
-            .iter()
-            .map(|&at| (at, each(at)))
-            .filter(|&(at, length)| length < asks[at].least || length > asks[at].most)
-            .map(|(at, length)| (at, length.clamp(asks[at].least, asks[at].most)))
+            .map(|&at| {
+                let share = match weights {
+                    0 => 0.0,
+                    weights => free * weight(at) as f32 / weights as f32,
+                };
+                let length = share.clamp(asks[at].least, asks[at].most);
+                (at, length, length - share)
+            })
             .collect();
-        if held.is_empty() {
-            for &at in &open {
-                lengths[at] = each(at);
+        let added: f32 = held.iter().map(|&(_, _, by)| by).sum();
+        let keeps = |by: f32| {
+            if added > SAME {
+                by > 0.0
+            } else if added < -SAME {
+                by < 0.0
+            } else {
+                true
             }
-            return lengths;
+        };
+        for &(at, length, by) in &held {
+            if keeps(by) {
+                lengths[at] = length;
+                kept += length;
+            }
         }
-        for &(at, length) in &held {
-            lengths[at] = length;
-            free -= length;
-        }
-        open.retain(|at| held.iter().all(|&(frozen, _)| frozen != *at));
+        open.retain(|&at| !held.iter().any(|&(held, _, by)| held == at && keeps(by)));
     }
+    lengths
 }
 
 struct Arranger<'m, 'a> {
     metrics: &'m Metrics,
     laid: Laid<'a>,
+    /// How large what each node holds is, by node and axis, once measured.
+    measured: RefCell<HashMap<(*const Node, bool), f32>>,
 }
 
 impl<'a> Arranger<'_, 'a> {
-    fn place(&mut self, node: &'a Node, rect: Rect, around: Around) {
+    fn place(&mut self, node: &'a Node, room: Rect, around: Around) {
+        let least = self.target(node);
+        let small = room.w + SAME < least || room.h + SAME < least;
+        if small && node.shed.is_some() {
+            return;
+        }
+        let rect = at_least(room, least);
         let layer = lifted(around.layer, node.lift);
         let (across, down) = (node.pad.across, node.pad.down);
         let inner = inset(rect, self.metrics.length(across), self.metrics.length(down));
+        let bound = around.bound.meet(room);
         let at = self.laid.placed.len();
         self.laid.placed.push(Placed {
             rect,
             inner,
             clip: around.clip,
+            bound,
             tile: around.tile,
             layer,
             node,
             scrolling: None,
         });
-        let around = Around { layer, ..around };
+        let around = Around {
+            layer,
+            bound,
+            ..around
+        };
         match &node.content {
             Content::Row(stack) => self.along(Axis::Across, stack, inner, around),
             Content::Column(stack) => self.along(Axis::Down, stack, inner, around),
@@ -288,8 +347,11 @@ impl<'a> Arranger<'_, 'a> {
         let (start, room) = span(inner, axis);
         let gap = self.metrics.length(stack.gap);
 
-        // When what cannot flex does not fit, nodes leave in shedding order.
-        let mut kept: Vec<&Node> = stack.children.iter().collect();
+        // What has not the least it needs across leaves if it may; when what cannot
+        // flex does not fit along, nodes leave in shedding order.
+        let (_, across) = span(inner, other(axis));
+        let fits = |node: &&Node| node.shed.is_none() || self.target(node) <= across + SAME;
+        let mut kept: Vec<&Node> = stack.children.iter().filter(fits).collect();
         loop {
             let asks: Vec<Ask> = kept.iter().map(|node| self.ask(node, axis, room)).collect();
             let gaps = gap * kept.len().saturating_sub(1) as f32;
@@ -492,15 +554,11 @@ impl<'a> Arranger<'_, 'a> {
 
     /// What a node asks along `axis` of a container with `room` there.
     fn ask(&self, node: &Node, axis: Axis, room: f32) -> Ask {
-        let mut least = node
+        let least = node
             .bounds
             .least
-            .map_or(0.0, |least| self.metrics.length(least));
-        if let Content::Leaf(leaf) = &node.content {
-            if shown(leaf).pointed() {
-                least = least.max(self.metrics.length(Length::Target));
-            }
-        }
+            .map_or(0.0, |least| self.metrics.length(least))
+            .max(self.target(node));
         let most = node
             .bounds
             .most
@@ -549,9 +607,28 @@ impl<'a> Arranger<'_, 'a> {
         }
     }
 
+    /// The least a node is either way: a pointer's target for a leaf that can be
+    /// pointed at, and nothing for anything else.
+    fn target(&self, node: &Node) -> f32 {
+        match &node.content {
+            Content::Leaf(leaf) if shown(leaf).pointed() => self.metrics.length(Length::Target),
+            _ => 0.0,
+        }
+    }
+
     /// How large what a node holds is along `axis`, its padding included, whatever its
-    /// size asks for.
+    /// size asks for. Each node is measured once each way.
     fn content(&self, node: &Node, axis: Axis) -> f32 {
+        let key = (std::ptr::from_ref(node), axis == Axis::Across);
+        if let Some(&known) = self.measured.borrow().get(&key) {
+            return known;
+        }
+        let measured = self.measure(node, axis);
+        self.measured.borrow_mut().insert(key, measured);
+        measured
+    }
+
+    fn measure(&self, node: &Node, axis: Axis) -> f32 {
         let pad = match axis {
             Axis::Across => 2.0 * self.metrics.length(node.pad.across),
             Axis::Down => 2.0 * self.metrics.length(node.pad.down),
@@ -644,8 +721,8 @@ mod tests {
     use cadence_model::address::Address;
     use cadence_model::arrangement::context::ConductorParam;
     use cadence_view::layout::{
-        blank, cell, column, control, dock, docked, grid, label, layers, meter, place, row, scroll,
-        tile, ScrollKey, Share, Space,
+        blank, cell, column, control, dock, docked, grid, label, layers, meter, place, row, ruler,
+        scroll, tile, timeline, ScrollKey, Share, Space,
     };
     use cadence_view::leaf::ControlView;
 
@@ -687,6 +764,12 @@ mod tests {
                 }
                 Content::Leaf(cadence_view::layout::Leaf::Meter(_)) => {
                     Some(("meter".to_owned(), placed))
+                }
+                Content::Leaf(cadence_view::layout::Leaf::Timeline(_)) => {
+                    Some(("timeline".to_owned(), placed))
+                }
+                Content::Leaf(cadence_view::layout::Leaf::Ruler(_)) => {
+                    Some(("ruler".to_owned(), placed))
                 }
                 _ => None,
             });
@@ -1026,5 +1109,182 @@ mod tests {
                 ("body".to_owned(), body, Some(id), inside),
             ]
         );
+    }
+
+    fn time() -> cadence_view::score::Time {
+        cadence_view::score::Time {
+            window: cadence_view::score::Window::from_start(std::num::NonZeroU64::MIN),
+            bars: Vec::new(),
+            end: 0,
+            playhead: None,
+        }
+    }
+
+    #[test]
+    fn fills_held_by_their_bounds_are_resolved_in_rounds_as_a_browser_resolves_a_row() {
+        // Shared evenly, `a` would be held to its most and `b` to its least. The least
+        // adds more than the most holds back, so only `b` keeps its bound, and `a`
+        // takes what is left: nothing.
+        let held = row(
+            Space::None,
+            vec![
+                label("a").fill(1).at_most(Extent::Meter),
+                label("b").fill(1).at_least(Extent::RailLeast),
+            ],
+        );
+        assert_eq!(
+            rects(&held, rect(0.0, 0.0, 124.0, 20.0), 1.0),
+            [
+                ("a".to_owned(), rect(0.0, 0.0, 0.0, 20.0)),
+                ("b".to_owned(), rect(0.0, 0.0, 124.0, 20.0)),
+            ]
+        );
+
+        // Both are held to their most, a crisp three points, 6.8 points apart at 0.85.
+        let thin = column(
+            Space::Md,
+            vec![
+                label("t").fill(1).at_most(Extent::Stripe),
+                label("r").fill(3).at_most(Extent::Stripe),
+            ],
+        );
+        let room = rect(0.0, 0.0, 100.0, 25.24);
+        let laid: Vec<(String, f32, f32)> = rects(&thin, room, 0.85)
+            .into_iter()
+            .map(|(name, rect)| (name, rect.y, rect.h))
+            .collect();
+        assert_eq!(
+            laid,
+            [("t".to_owned(), 0.0, 3.0), ("r".to_owned(), 9.8, 3.0)]
+        );
+
+        // A leaf pointed at is held to no less than the target, 17 points at 0.85, so
+        // the most it is given is never less than that.
+        let pointed = column(
+            Space::Md,
+            vec![
+                timeline(cadence_view::score::Timeline(time()))
+                    .fill(1)
+                    .at_most(Extent::Stripe),
+                ruler(cadence_view::score::Ruler(time()))
+                    .fill(3)
+                    .at_most(Extent::Stripe),
+            ],
+        );
+        let laid: Vec<(String, f32, f32)> = rects(&pointed, room, 0.85)
+            .into_iter()
+            .map(|(name, rect)| (name, rect.y, rect.h))
+            .collect();
+        assert_eq!(
+            laid,
+            [
+                ("timeline".to_owned(), 0.0, 17.0),
+                ("ruler".to_owned(), 23.8, 17.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn padding_is_held_to_half_the_room_it_pads() {
+        let padded = column(Space::None, vec![label("in").fill(1)]).padded(Space::Lg);
+        assert_eq!(
+            rects(&padded, rect(0.0, 0.0, 10.0, 16.0), 1.0),
+            [("in".to_owned(), rect(5.0, 8.0, 0.0, 0.0))]
+        );
+    }
+
+    /// Where the dial lies, and where it can be pointed at.
+    fn dial_in(node: &Node, within: Rect) -> Option<(Rect, Rect)> {
+        let (named, _) = laid(node, within, 1.0);
+        let mut dials = named.into_iter().filter(|(name, _)| name == "dial");
+        dials.next().map(|(_, placed)| (placed.rect, placed.bound))
+    }
+
+    #[test]
+    fn a_leaf_pointed_at_is_never_smaller_than_the_target_either_way_in_any_container() {
+        let within = rect(0.0, 0.0, 400.0, 12.0);
+
+        // In a row twelve points high, the dial lies over twenty, centred, and is
+        // pointed at only within the row.
+        let in_row = row(Space::None, vec![dial()]);
+        let room = rect(0.0, 0.0, 36.0, 12.0);
+        assert_eq!(
+            dial_in(&in_row, within),
+            Some((rect(0.0, -4.0, 36.0, 20.0), room))
+        );
+
+        // Where it may be shed, it leaves instead.
+        let shed = row(Space::None, vec![label("name").hug(), dial().shed(0)]);
+        assert_eq!(dial_in(&shed, within), None);
+
+        // A column, a dock, a grid and a placed node hold it to the target the same way.
+        let narrow = rect(0.0, 0.0, 10.0, 100.0);
+        let in_column = column(Space::None, vec![dial()]);
+        assert_eq!(
+            dial_in(&in_column, narrow),
+            Some((rect(-5.0, 0.0, 20.0, 36.0), rect(0.0, 0.0, 10.0, 36.0)))
+        );
+        let low = rect(0.0, 0.0, 400.0, 10.0);
+        let in_dock = dock(vec![docked(Edge::Top, dial())], blank());
+        assert_eq!(
+            dial_in(&in_dock, low),
+            Some((rect(0.0, -5.0, 400.0, 20.0), rect(0.0, 0.0, 400.0, 10.0)))
+        );
+        let tracks = vec![Size::Fixed(Extent::Meter)];
+        let in_grid = grid(
+            tracks.clone(),
+            tracks,
+            Space::None,
+            vec![cell(0, 0, dial())],
+        );
+        let square = rect(0.0, 0.0, 100.0, 100.0);
+        assert_eq!(
+            dial_in(&in_grid, square),
+            Some((rect(-6.0, -6.0, 20.0, 20.0), rect(0.0, 0.0, 8.0, 8.0)))
+        );
+        let in_place = place(Align::Start, Align::Start, dial());
+        assert_eq!(
+            dial_in(&in_place, rect(0.0, 0.0, 10.0, 10.0)),
+            Some((rect(-5.0, -5.0, 20.0, 20.0), rect(0.0, 0.0, 10.0, 10.0)))
+        );
+    }
+
+    #[test]
+    fn a_node_is_pointed_at_only_within_every_room_around_it_and_painted_where_a_tile_clips() {
+        // A dial too large for its column runs into the label beside it, but is pointed
+        // at only within the column, inside the tile.
+        let id = TileId::new(1);
+        let body = row(
+            Space::None,
+            vec![
+                column(Space::None, vec![dial()]).fixed(Extent::Meter),
+                label("beside").fill(1),
+            ],
+        );
+        let tiled = tile(id, blank(), body);
+        let within = rect(0.0, 0.0, 400.0, 300.0);
+        let parts = TileParts::of(within, &Metrics::new(1.0, Family::default()));
+        let (named, _) = laid(&tiled, within, 1.0);
+        let found = |name: &str| {
+            let placed = named.iter().find(|(named, _)| named == name);
+            placed.map(|(_, placed)| (placed.rect, placed.bound, placed.clip))
+        };
+        let column = Rect {
+            w: 8.0,
+            h: 36.0,
+            ..parts.body
+        };
+        let dial = Rect {
+            x: column.x - 6.0,
+            w: 20.0,
+            ..column
+        };
+        assert_eq!(found("dial"), Some((dial, column, parts.inside)));
+        let beside = Rect {
+            x: column.x + 8.0,
+            w: parts.body.w - 8.0,
+            ..parts.body
+        };
+        assert_eq!(found("beside"), Some((beside, beside, parts.inside)));
     }
 }
