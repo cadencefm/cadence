@@ -8,13 +8,13 @@
 //! be pointed at where it shows it, so that what is seen is what is pointed at.
 
 use crate::display::{Border, Color, DisplayList, Layer, Quad, Shape};
-use crate::layout::Placed;
+use crate::layout::{Placed, TileParts};
 use crate::leaf::shown;
 use crate::metrics::{Length, Metrics, Radius, Stroke};
 use crate::theme::Theme;
 use cadence_view::frame::TileId;
 use cadence_view::hit::{Entry, HitMap, Rect, Target};
-use cadence_view::layout::{Content, Extent, Tone};
+use cadence_view::layout::{Content, Tone};
 
 /// What a pointer touches, kept by layer so that whatever is painted higher is found
 /// first.
@@ -205,10 +205,10 @@ fn surface(item: &Placed<'_>, pen: &mut Pen<'_>) {
     match (&item.node.content, item.node.tone) {
         (Content::Tile(_), _) => {
             let radius = pen.length(Radius::Panel);
-            let header = pen.length(Extent::TileHeader).min(rect.h);
+            let parts = TileParts::of(rect, pen.metrics);
             let body = Rect {
-                y: rect.y + header,
-                h: rect.h - header,
+                y: parts.body.y,
+                h: rect.y + rect.h - parts.body.y,
                 ..rect
             };
             pen.draw(Quad {
@@ -304,13 +304,14 @@ mod tests {
                     h: 600.0,
                 }
         });
+        // The body starts under the header, inside the rim the focus lights.
         let body = quads.iter().find(|(quad, _)| {
             quad.rect
                 == Rect {
                     x: 0.0,
-                    y: 26.0,
+                    y: 27.5,
                     w: 400.0,
-                    h: 574.0,
+                    h: 572.5,
                 }
         });
         assert_eq!(

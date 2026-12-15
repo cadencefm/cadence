@@ -13,7 +13,7 @@
 
 use crate::display::Layer;
 use crate::leaf::shown;
-use crate::metrics::{Length, Metrics};
+use crate::metrics::{Length, Metrics, Stroke};
 use cadence_view::frame::{Scrolled, TileId};
 use cadence_view::hit::Rect;
 use cadence_view::layout::{
@@ -61,6 +61,29 @@ pub fn arrange<'a>(node: &'a Node, within: Rect, layer: Layer, metrics: &Metrics
     };
     arranger.place(node, within, around);
     arranger.laid
+}
+
+/// Where the parts of a tile lie in the room it is given: its rim along the edge,
+/// wide enough for the focus to light it, and inside the rim its header above its
+/// body.
+pub(crate) struct TileParts {
+    /// Inside the rim.
+    pub inside: Rect,
+    pub header: Rect,
+    pub body: Rect,
+}
+
+impl TileParts {
+    pub fn of(rect: Rect, metrics: &Metrics) -> Self {
+        let rim = metrics.length(Stroke::Focus);
+        let inside = inset(rect, rim, rim);
+        let header = metrics.length(Extent::TileHeader).min(inside.h);
+        Self {
+            inside,
+            header: with_span(inside, Axis::Down, inside.y, header),
+            body: with_span(inside, Axis::Down, inside.y + header, inside.h - header),
+        }
+    }
 }
 
 /// What a node inherits from what holds it.
@@ -207,16 +230,14 @@ impl<'a> Arranger<'_, 'a> {
             }
             Content::Place(place) => self.align(place, inner, around),
             Content::Tile(tile) => {
-                let header = self.metrics.length(Extent::TileHeader).min(inner.h);
+                let parts = TileParts::of(inner, self.metrics);
                 let around = Around {
                     tile: Some(tile.id),
-                    clip: around.clip.meet(inner),
+                    clip: around.clip.meet(parts.inside),
                     ..around
                 };
-                let top = with_span(inner, Axis::Down, inner.y, header);
-                let body = with_span(inner, Axis::Down, inner.y + header, inner.h - header);
-                self.place(&tile.header, top, around);
-                self.place(&tile.body, body, around);
+                self.place(&tile.header, parts.header, around);
+                self.place(&tile.body, parts.body, around);
             }
             Content::Leaf(_) => {}
         }
@@ -486,16 +507,20 @@ impl<'a> Arranger<'_, 'a> {
             }
             Content::Layers(children) => self.largest(children, axis),
             Content::Place(place) => self.content(&place.child, axis),
-            Content::Tile(tile) => match axis {
-                Axis::Down => {
-                    let header = self.metrics.length(Extent::TileHeader);
-                    header + self.content(&tile.body, axis)
-                }
-                Axis::Across => {
-                    let header = self.content(&tile.header, axis);
-                    header.max(self.content(&tile.body, axis))
-                }
-            },
+            Content::Tile(tile) => {
+                let rims = 2.0 * self.metrics.length(Stroke::Focus);
+                let inside = match axis {
+                    Axis::Down => {
+                        let header = self.metrics.length(Extent::TileHeader);
+                        header + self.content(&tile.body, axis)
+                    }
+                    Axis::Across => {
+                        let header = self.content(&tile.header, axis);
+                        header.max(self.content(&tile.body, axis))
+                    }
+                };
+                inside + rims
+            }
             Content::Leaf(leaf) => shown(leaf).content(axis, self.metrics),
         };
         inside + pad
@@ -905,7 +930,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tile_puts_its_header_above_its_body_and_holds_both_inside_it() {
+    fn a_tile_puts_its_header_above_its_body_inside_its_rim_and_holds_both_there() {
         let id = TileId::new(3);
         let shown = tile(id, named("header", Extent::Row), named("body", Extent::Row));
         let within = rect(6.0, 60.0, 400.0, 300.0);
@@ -914,21 +939,14 @@ mod tests {
             .into_iter()
             .map(|(name, placed)| (name, placed.rect, placed.tile, placed.clip))
             .collect();
+        let inside = rect(7.5, 61.5, 397.0, 297.0);
+        let header = rect(7.5, 61.5, 397.0, 26.0);
+        let body = rect(7.5, 87.5, 397.0, 271.0);
         assert_eq!(
             found,
             [
-                (
-                    "header".to_owned(),
-                    rect(6.0, 60.0, 400.0, 26.0),
-                    Some(id),
-                    within
-                ),
-                (
-                    "body".to_owned(),
-                    rect(6.0, 86.0, 400.0, 274.0),
-                    Some(id),
-                    within
-                ),
+                ("header".to_owned(), header, Some(id), inside),
+                ("body".to_owned(), body, Some(id), inside),
             ]
         );
     }

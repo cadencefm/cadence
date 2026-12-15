@@ -104,12 +104,16 @@ fn an_item_is_drawn_where_its_steps_lie_inside_its_lane_and_a_click_on_it_touche
 }
 
 #[test]
-fn a_lanes_name_starts_in_the_gutter_past_its_stripe_and_the_tables_gap() {
+fn a_lanes_stripe_spans_its_items_height_and_its_name_starts_past_it_by_the_tables_gap() {
     let scene = drawn(1.0);
     let metrics = Metrics::new(1.0, Family::default());
     let (lane, _) = bass(&scene);
+    let inset = metrics.length(Space::Xs);
     let stripe = quads(&scene).into_iter().find(|(quad, _)| {
-        quad.top == Theme::DARK.lane(1) && quad.rect.y == lane.y && quad.rect.h == lane.h
+        let rect = quad.rect;
+        quad.top == Theme::DARK.lane(1)
+            && rect.y == lane.y + inset
+            && rect.h == lane.h - 2.0 * inset
     });
     let (stripe, _) = stripe.expect("the bass lane's stripe");
     let gutter = metrics.length(Extent::RailMost);

@@ -495,4 +495,10 @@ impl Node {
         self.pad.across = pad;
         self
     }
+
+    /// Sets the room the node leaves inside its top and bottom edges.
+    pub fn padded_down(mut self, pad: Space) -> Self {
+        self.pad.down = pad;
+        self
+    }
 }

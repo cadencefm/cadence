@@ -260,7 +260,7 @@ fn header(lane: &Lane, project: &Project, hue: Hue) -> Node {
         ],
     );
     let names = place(Align::Start, Align::Centre, names);
-    gutter(row(Space::Sm, vec![stripe(hue), names]))
+    gutter(row(Space::Sm, vec![stripe(hue), names]).padded_down(Space::Xs))
 }
 
 /// The rail beside the timeline that lanes are named in.

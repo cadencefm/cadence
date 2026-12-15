@@ -58,7 +58,7 @@ fn transport(session: &dyn Read) -> Node {
     shown.push(readout(song.time_signature.to_string()).shed(1));
     shown.push(readout(song.key.name()).shed(0));
     shown.push(blank());
-    row(Space::Md, shown)
+    row(Space::Lg, shown)
 }
 
 /// The footer: the one line of feedback.
