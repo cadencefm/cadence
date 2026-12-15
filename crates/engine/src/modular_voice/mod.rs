@@ -27,7 +27,7 @@ use cadence_playback::samples::SampleBank;
 use cadence_sound::control::MAX_NOTE_CONTROLS;
 use cadence_sound::instrument::{
     cable_amount_spec, cable_signal_level, Common, CompiledCable, CompiledGraph, FrameControls,
-    InPort, ModuleKindTag, ModuleParam, PitchTracking, Playing, UpdatePolicy, VoiceMode,
+    InPort, ModuleKindTag, ModuleParam, PitchTracking, Playing, SlotSet, UpdatePolicy, VoiceMode,
     VoiceSettings, Zone, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE, MAX_RESONATORS_PER_ZONE,
 };
 use cadence_sound::sample::{ModuleSampleKey, SampleData};
@@ -151,6 +151,15 @@ impl Locks {
     }
 }
 
+/// How a voice was told to end early, so any endless sound that opens while it is
+/// releasing closes in that time too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Forced {
+    None,
+    Release,
+    Choke,
+}
+
 /// One voice of a zone.
 ///
 /// Not `Copy`: its nodes take some twelve kilobytes, and a voice is made once on the
@@ -180,11 +189,10 @@ pub struct ModularVoice {
     control_counter: u32,
     control_mask: u32,
 
-    /// The gate a zone with no envelope that decides its length is closed by.
+    /// The output gate that closes endless sound over `FAST_RELEASE_MS` (or `CHOKE_MS`)
+    /// once the key is up and the voice's envelopes have finished.
     gate: Closing,
-    sampler_only: bool,
-    sampler_only_one_shot: bool,
-    any_sampler_has_trig_in: bool,
+    forced: Forced,
 
     /// The graph of the zone last played. None until a zone is.
     graph: Option<CompiledGraph>,
@@ -296,9 +304,7 @@ impl ModularVoice {
             control_counter: 0,
             control_mask: control_stride_mask(sr, VOICE_CONTROL_RATE_HZ),
             gate: Closing::OPEN,
-            sampler_only: false,
-            sampler_only_one_shot: false,
-            any_sampler_has_trig_in: false,
+            forced: Forced::None,
             graph: None,
             cable_current: [0.0; MAX_CABLES_PER_ZONE],
             cable_target: [0.0; MAX_CABLES_PER_ZONE],
@@ -337,35 +343,41 @@ impl ModularVoice {
             .map_or(&[], CompiledGraph::lifetime_envs)
     }
 
-    /// The samplers, which decide it where no envelope does.
-    #[inline]
-    fn sampler_slots(&self) -> &[u8] {
-        self.graph
-            .as_ref()
-            .map_or(&[], CompiledGraph::sampler_slots)
-    }
-
     #[inline]
     pub fn is_releasing(&self) -> bool {
-        if !self.active || self.released {
+        if !self.active || self.gate.is_closing() {
             return true;
         }
-        let (envs, samplers) = (self.lifetime_envs(), self.sampler_slots());
+        let Some(graph) = self.graph.as_ref() else {
+            return true;
+        };
+        let envs = graph.lifetime_envs();
         if !envs.is_empty() {
-            return envs.iter().all(|&s| match self.node_at(usize::from(s)) {
-                Some(ModuleNode::Env(node)) => node.is_releasing(),
-                _ => true,
+            let envs_releasing = envs.iter().all(|&s| {
+                let idx = usize::from(s);
+                self.passed_by(idx)
+                    || match self.node_at(idx) {
+                        Some(ModuleNode::Env(node)) => node.is_releasing(),
+                        _ => true,
+                    }
+            });
+            if !envs_releasing {
+                return false;
+            }
+            return self.released || !self.has_endless_after_envs(graph, true);
+        }
+        let samplers = graph.sampler_slots();
+        if !samplers.is_empty() && !self.has_endless_after_envs(graph, false) {
+            return samplers.iter().all(|&s| {
+                let idx = usize::from(s);
+                self.passed_by(idx)
+                    || match self.node_at(idx) {
+                        Some(ModuleNode::Sampler(node)) => node.is_releasing(),
+                        _ => true,
+                    }
             });
         }
-        if self.sampler_only && !samplers.is_empty() {
-            return samplers
-                .iter()
-                .all(|&s| match self.node_at(usize::from(s)) {
-                    Some(ModuleNode::Sampler(node)) => node.is_releasing(),
-                    _ => true,
-                });
-        }
-        self.gate.is_closing()
+        false
     }
 
     #[inline]
@@ -373,7 +385,13 @@ impl ModularVoice {
         if !self.active {
             return 0.0;
         }
-        let (envs, samplers) = (self.lifetime_envs(), self.sampler_slots());
+        if self.gate.is_closing() {
+            return (self.gate.level() * self.velocity) as f32;
+        }
+        let Some(graph) = self.graph.as_ref() else {
+            return 0.0;
+        };
+        let envs = graph.lifetime_envs();
         if !envs.is_empty() {
             let mut max_env = 0.0_f64;
             for &s in envs {
@@ -381,9 +399,13 @@ impl ModularVoice {
                     max_env = max_env.max(node.level());
                 }
             }
+            if max_env == 0.0 && self.has_endless_after_envs(graph, true) {
+                return (self.gate.level() * self.velocity) as f32;
+            }
             return (max_env * self.velocity) as f32;
         }
-        if self.sampler_only && !samplers.is_empty() {
+        let samplers = graph.sampler_slots();
+        if !samplers.is_empty() && !self.has_endless_after_envs(graph, false) {
             let mut max_s = 0.0_f64;
             for &s in samplers {
                 if let Some(ModuleNode::Sampler(node)) = self.node_at(usize::from(s)) {
@@ -560,38 +582,16 @@ impl ModularVoice {
             });
         }
 
-        // What the zone makes its sound from decides how its voice ends.
         let Some(graph) = self.graph.as_ref() else {
             return;
         };
         let (ops, cables) = (graph.ops(), graph.cables());
         let (op_count, cable_count) = (ops.len(), cables.len());
-        let has_samplers = !graph.sampler_slots().is_empty();
-        let mut has_non_sampler_source = false;
-        let mut all_samplers_one_shot = has_samplers;
-        let mut any_sampler_trig = false;
-        for (s, node) in self.nodes.iter().enumerate() {
-            match node {
-                ModuleNode::Vco(_) | ModuleNode::Noise(_) => has_non_sampler_source = true,
-                ModuleNode::Sampler(smp) => {
-                    if arrives_at(graph, s, InPort::TrigIn) {
-                        any_sampler_trig = true;
-                    }
-                    if !smp.plays_once() {
-                        all_samplers_one_shot = false;
-                    }
-                }
-                _ => {}
-            }
-        }
-        self.sampler_only = has_samplers && !has_non_sampler_source;
-        self.sampler_only_one_shot =
-            self.sampler_only && all_samplers_one_shot && !any_sampler_trig;
-        self.any_sampler_has_trig_in = any_sampler_trig;
 
         self.active = true;
         self.faulted = false;
         self.released = false;
+        self.forced = Forced::None;
         self.age = 0;
         self.gate_frames = start.gate_frames;
         self.control_counter = 0;
@@ -746,21 +746,35 @@ impl ModularVoice {
     }
 
     /// Lets the note go. An envelope that runs through once whatever the key does, and
-    /// a sampler that plays its sample through once, carry on to their end.
+    /// a sampler that plays its sample through once, carry on to their end; any endless
+    /// sound that reaches the output closes over `FAST_RELEASE_MS` once the envelopes
+    /// have ended.
     pub fn note_off(&mut self) {
-        if !self.active || self.sampler_only_one_shot {
-            return;
-        }
-        let has_lifetime_envs = !self.lifetime_envs().is_empty();
-        if has_lifetime_envs && self.all_lifetime_envs_one_shot(false) {
+        if !self.active {
             return;
         }
         self.released = true;
-        if !has_lifetime_envs && !self.gate.is_closing() {
-            self.gate.close(self.fall(FAST_RELEASE_MS));
-        }
         for node in &mut self.nodes {
-            node.on_note_off(has_lifetime_envs);
+            node.on_note_off();
+        }
+        let Some(graph) = self.graph.as_ref() else {
+            return;
+        };
+        if graph.lifetime_envs().is_empty()
+            && !self.gate.is_closing()
+            && !self.has_endless_after_envs(graph, false)
+        {
+            for node in &mut self.nodes {
+                if let ModuleNode::Sampler(sampler) = node {
+                    sampler.close_on_note_off();
+                }
+            }
+        }
+        if self.lifetime_envs_done()
+            && !self.gate.is_closing()
+            && self.has_endless_after_envs(graph, true)
+        {
+            self.gate.close(self.fall(FAST_RELEASE_MS));
         }
     }
 
@@ -771,11 +785,16 @@ impl ModularVoice {
             return;
         }
         self.released = true;
+        self.forced = Forced::Release;
         let fall = self.fall(FAST_RELEASE_MS);
-        self.gate.close(fall);
         let sr = self.sample_rate;
         for node in &mut self.nodes {
             node.on_force_release(sr, fall);
+        }
+        if let Some(graph) = self.graph.as_ref() {
+            if !self.gate.is_closing() && self.has_endless_after_envs(graph, true) {
+                self.gate.close(fall);
+            }
         }
     }
 
@@ -786,11 +805,16 @@ impl ModularVoice {
             return;
         }
         self.released = true;
+        self.forced = Forced::Choke;
         let fall = self.fall(CHOKE_MS);
-        self.gate.close(fall);
         let sr = self.sample_rate;
         for node in &mut self.nodes {
             node.on_choke(sr, fall);
+        }
+        if let Some(graph) = self.graph.as_ref() {
+            if self.has_endless_after_envs(graph, true) {
+                self.gate.close(fall);
+            }
         }
     }
 
@@ -891,8 +915,6 @@ impl ModularVoice {
         if op_count == 0 {
             return [0.0; 2];
         }
-        let use_fallback_gate = (graph.lifetime_envs().is_empty() && !self.sampler_only)
-            || (self.gate.is_closing() && !self.all_env_gates_closed());
         let mut pctx = ProcessCtx {
             sample_rate: self.sample_rate,
             bpm: self.bpm,
@@ -901,8 +923,7 @@ impl ModularVoice {
             velocity: self.velocity,
             zone_pan: self.zone_pan,
             control_tick,
-            use_fallback_gate,
-            fallback_env: self.gate.level(),
+            output_gate: self.gate.level(),
             bank: samples.bank,
             preview: samples.preview,
             resonator_banks: &mut self.resonator_banks,
@@ -1026,34 +1047,6 @@ impl ModularVoice {
         }
     }
 
-    /// Whether every amplifier that only the voice's envelopes open has closed, so
-    /// nothing behind one is heard. False where there is none and the output is not
-    /// itself opened by them.
-    #[inline]
-    fn all_env_gates_closed(&self) -> bool {
-        let Some(graph) = self.graph.as_ref() else {
-            return false;
-        };
-        let vcas = graph.env_gated_vcas();
-        if !graph.out_env_gated() && vcas.is_empty() {
-            return false;
-        }
-        vcas.iter().all(|&s| {
-            let idx = usize::from(s);
-            if self
-                .bypass
-                .get(idx)
-                .is_some_and(|bypass| bypass.target() > 0.0)
-            {
-                return false;
-            }
-            match self.node_at(idx) {
-                Some(ModuleNode::Vca(node)) => node.is_bias_closed(),
-                _ => true,
-            }
-        })
-    }
-
     /// Whether a slot is passed by and has finished fading out.
     #[inline]
     fn passed_by(&self, slot: usize) -> bool {
@@ -1061,13 +1054,26 @@ impl ModularVoice {
         bypass.is_some_and(|bypass| bypass.is_settled() && bypass.current() >= 1.0)
     }
 
-    /// Ends the voice once what decides its length is over and nothing that rings
-    /// on in it is heard.
+    /// Whether a slot is aimed at being passed by.
     #[inline]
-    fn update_voice_lifetime(&mut self) {
-        let (envs, samplers) = (self.lifetime_envs(), self.sampler_slots());
-        let has_lifetime_envs = !envs.is_empty();
-        let envs_done = envs.iter().all(|&s| {
+    fn bypassing(&self, slot: usize) -> bool {
+        self.bypass
+            .get(slot)
+            .is_some_and(|bypass| bypass.target() >= 1.0)
+    }
+
+    /// Whether a slot is active and neither passed by nor mid-crossfade.
+    #[inline]
+    fn unbypassed(&self, slot: usize) -> bool {
+        self.bypass
+            .get(slot)
+            .is_some_and(|bypass| bypass.current() == 0.0 && bypass.target() == 0.0)
+    }
+
+    /// Whether every envelope that decides the voice's length has finished or is passed by.
+    #[inline]
+    fn lifetime_envs_done(&self) -> bool {
+        self.lifetime_envs().iter().all(|&s| {
             let idx = usize::from(s);
             if self.passed_by(idx) {
                 return true;
@@ -1076,60 +1082,168 @@ impl ModularVoice {
                 Some(ModuleNode::Env(node)) => node.is_done(),
                 _ => true,
             }
-        });
-        let samplers_done = samplers.iter().all(|&s| {
-            let idx = usize::from(s);
-            if self.passed_by(idx) {
-                return true;
-            }
-            match self.node_at(idx) {
-                Some(ModuleNode::Sampler(node)) => !node.is_playing(),
-                _ => true,
-            }
-        });
-
-        let forced_fallback_closed =
-            self.gate.is_closing() && !self.all_env_gates_closed() && self.gate.is_shut();
-
-        let sources_done = if forced_fallback_closed {
-            true
-        } else if has_lifetime_envs {
-            let auto_finish_on_samplers = self.sampler_only && !self.any_sampler_has_trig_in;
-            envs_done || (auto_finish_on_samplers && samplers_done)
-        } else if self.sampler_only {
-            if self.any_sampler_has_trig_in {
-                samplers_done && self.released && self.gate.is_shut()
-            } else {
-                samplers_done
-            }
-        } else {
-            self.gate.is_closing() && self.gate.is_shut()
-        };
-
-        if sources_done && self.tails_quiet(envs_done) {
-            self.active = false;
-        }
+        })
     }
 
-    #[inline]
-    fn tails_quiet(&self, envs_done: bool) -> bool {
-        let Some(graph) = self.graph.as_ref() else {
-            return true;
-        };
-        let quiet = |slot: usize| {
-            let node = self.node_at(slot);
-            node.is_none_or(|node| node.is_tail_quiet(&self.resonator_banks))
-        };
-        if (graph.lifetime_envs().is_empty() && !self.sampler_only)
-            || (self.gate.is_closing() && !self.all_env_gates_closed() && self.gate.is_shut())
-        {
-            return quiet(graph.out_slot().min(graph.ops().len().saturating_sub(1)));
+    /// Gates that currently seal their signal input to exact silence.
+    fn sealed_now(&self, graph: &CompiledGraph) -> SlotSet {
+        if self.gate.is_shut() {
+            return SlotSet::singleton(graph.out_slot());
         }
-        if envs_done && self.all_env_gates_closed() {
-            let heard_past_gate = graph.post_gate_tail_slots();
-            heard_past_gate.iter().all(|&s| quiet(usize::from(s)))
-        } else {
-            (0..graph.ops().len()).all(quiet)
+        let mut silent_cv = SlotSet::EMPTY;
+        let mut open_vcas = SlotSet::EMPTY;
+        for (slot, node) in self.nodes.iter().enumerate() {
+            match node {
+                ModuleNode::Env(env) => {
+                    if self.passed_by(slot)
+                        || (env.is_done() && (!env.has_trig_in() || env.is_stopped()))
+                    {
+                        silent_cv.insert(slot);
+                    }
+                }
+                ModuleNode::Vca(vca) => {
+                    if !self.unbypassed(slot) || !vca.bias_is_zero() {
+                        open_vcas.insert(slot);
+                    }
+                }
+                _ if !node.tag().is_audio_processor() && self.passed_by(slot) => {
+                    silent_cv.insert(slot);
+                }
+                _ => {}
+            }
+        }
+        graph.sealed_gates(silent_cv, open_vcas)
+    }
+
+    /// Gates that will seal their signal input once the lifetime envelopes finish and
+    /// any pending bias or bypass glides settle.
+    fn sealed_after_envs(&self, graph: &CompiledGraph) -> SlotSet {
+        let mut silent_cv = graph.lifetime_env_set();
+        let mut open_vcas = SlotSet::EMPTY;
+        for (slot, node) in self.nodes.iter().enumerate() {
+            match node {
+                ModuleNode::Env(env) => {
+                    if self.bypassing(slot)
+                        || (env.is_done() && (!env.has_trig_in() || env.is_stopped()))
+                    {
+                        silent_cv.insert(slot);
+                    }
+                }
+                ModuleNode::Vca(vca) => {
+                    if self.bypassing(slot) || !vca.target_bias_is_zero() {
+                        open_vcas.insert(slot);
+                    }
+                }
+                _ if !node.tag().is_audio_processor() && self.bypassing(slot) => {
+                    silent_cv.insert(slot);
+                }
+                _ => {}
+            }
+        }
+        graph.sealed_gates(silent_cv, open_vcas)
+    }
+
+    /// Whether any source that would sound without end can still reach the output once
+    /// the lifetime envelopes finish and pending bias or bypass glides settle.
+    ///
+    /// With `include_samplers == false`, ignores non-triggered samplers (used on note-off
+    /// so key-held samplers without another endless source fade themselves out and let
+    /// downstream tails ring out).
+    fn has_endless_after_envs(&self, graph: &CompiledGraph, include_samplers: bool) -> bool {
+        let reachable = graph.audible_without(self.sealed_after_envs(graph));
+        for slot in reachable {
+            if self.bypassing(slot) {
+                continue;
+            }
+            match self.node_at(slot) {
+                Some(ModuleNode::Vco(_) | ModuleNode::Noise(_) | ModuleNode::Lfo(_)) => {
+                    return true;
+                }
+                Some(ModuleNode::Sampler(smp)) => {
+                    if smp.has_trig_in() && !smp.is_stopped() {
+                        return true;
+                    }
+                    if include_samplers
+                        && smp.is_playing()
+                        && !smp.plays_once()
+                        && !smp.is_closing()
+                    {
+                        return true;
+                    }
+                }
+                Some(ModuleNode::Env(env)) if env.has_trig_in() && !env.is_stopped() => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether anything that can reach the output right now is still sounding or ringing.
+    fn still_audible(&self, graph: &CompiledGraph) -> bool {
+        let reachable = graph.audible_without(self.sealed_now(graph));
+        for slot in reachable {
+            match self.node_at(slot) {
+                Some(ModuleNode::Vco(_) | ModuleNode::Noise(_) | ModuleNode::Lfo(_))
+                    if !self.passed_by(slot) || !self.released =>
+                {
+                    return true;
+                }
+                Some(ModuleNode::Sampler(smp))
+                    if !self.passed_by(slot)
+                        && (smp.is_playing() || (smp.has_trig_in() && !smp.is_stopped())) =>
+                {
+                    return true;
+                }
+                Some(ModuleNode::Env(env))
+                    if !self.passed_by(slot)
+                        && (!env.is_done() || (env.has_trig_in() && !env.is_stopped())) =>
+                {
+                    return true;
+                }
+                Some(
+                    node @ (ModuleNode::Filter(_)
+                    | ModuleNode::Drive(_)
+                    | ModuleNode::LoFi(_)
+                    | ModuleNode::Resonator(_)),
+                ) if !self.passed_by(slot) && !node.is_tail_quiet(&self.resonator_banks) => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Closes endless sound over `FAST_RELEASE_MS` (or `CHOKE_MS`) once the key is up and
+    /// the voice's envelopes have finished, and ends the voice once nothing it makes or
+    /// rings on can reach the output.
+    #[inline]
+    fn update_voice_lifetime(&mut self) {
+        let Some(graph) = self.graph.as_ref() else {
+            self.active = false;
+            return;
+        };
+        if self.gate.is_shut() {
+            self.active = false;
+            return;
+        }
+        let envs_done = self.lifetime_envs_done();
+        if self.released
+            && !self.gate.is_closing()
+            && (envs_done || self.forced != Forced::None)
+            && self.has_endless_after_envs(graph, true)
+        {
+            let ms = match self.forced {
+                Forced::Choke => CHOKE_MS,
+                Forced::None | Forced::Release => FAST_RELEASE_MS,
+            };
+            self.gate.close(self.fall(ms));
+            return;
+        }
+        if !self.still_audible(graph) {
+            self.active = false;
         }
     }
 }

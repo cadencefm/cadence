@@ -187,8 +187,7 @@ pub(super) struct ProcessCtx<'a> {
     pub velocity: f64,
     pub zone_pan: f32,
     pub control_tick: bool,
-    pub use_fallback_gate: bool,
-    pub fallback_env: f64,
+    pub output_gate: f64,
     pub bank: &'a SampleBank,
     pub preview: Option<&'a SampleData>,
     pub resonator_banks: &'a mut [ModalResonator],
@@ -217,7 +216,7 @@ pub(super) trait VoiceModule {
     fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2];
 
     #[inline]
-    fn on_note_off(&mut self, _has_lifetime_envs: bool) {}
+    fn on_note_off(&mut self) {}
 
     #[inline]
     fn on_force_release(&mut self, _sample_rate: f64, _fall: HoldDecayEnv) {}
@@ -384,8 +383,8 @@ impl ModuleNode {
     }
 
     #[inline]
-    pub(super) fn on_note_off(&mut self, has_lifetime_envs: bool) {
-        dispatch_module_node!(self, |n| n.on_note_off(has_lifetime_envs))
+    pub(super) fn on_note_off(&mut self) {
+        dispatch_module_node!(self, |n| n.on_note_off())
     }
 
     #[inline]

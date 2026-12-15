@@ -1131,10 +1131,11 @@ fn what_runs_before_a_closed_vca_does_not_keep_a_voice_alive() {
     //    VCO keeps driving upstream modules forever, yet voice must retire promptly after Env ends.
     let upstream_zone = gated_chain_zone();
     let g_up = upstream_zone.graph().compiled();
-    assert_eq!(g_up.env_gated_vcas().len(), 1);
+    let sealed = g_up.sealed_gates(g_up.lifetime_env_set(), SlotSet::EMPTY);
+    assert_eq!(sealed.len(), 1);
     assert_eq!(
-        g_up.post_gate_tail_slots(),
-        &[g_up.out_slot() as u8],
+        g_up.audible_without(sealed),
+        SlotSet::singleton(g_up.out_slot()),
         "only Out sits downstream of the closed AmpVca"
     );
 
@@ -1173,10 +1174,11 @@ fn a_resonator_after_the_vca_rings_on_when_the_envelope_is_done() {
     let sr = 48_000.0;
     let post_res_zone = struck_plate(1200.0, 0.75);
     let g_post = post_res_zone.graph().compiled();
-    let plate_slot = g_post.slot_for_module(m(4)).unwrap() as u8;
+    let plate_slot = g_post.slot_for_module(m(4)).unwrap();
+    let post_sealed = g_post.sealed_gates(g_post.lifetime_env_set(), SlotSet::EMPTY);
     assert!(
-        g_post.post_gate_tail_slots().contains(&plate_slot),
-        "downstream Plate resonator must remain in post_gate_tail_slots"
+        g_post.audible_without(post_sealed).contains(plate_slot),
+        "downstream Plate resonator must remain audible past the closed VCA"
     );
     let mut ring_voice = sounding(sr, &spec(&post_res_zone, 120.0), start(60, Some(480)));
     let mut late_peak = 0.0_f32;
@@ -1194,30 +1196,68 @@ fn a_resonator_after_the_vca_rings_on_when_the_envelope_is_done() {
 }
 
 #[test]
-fn a_vca_with_bias_keeps_its_voice_sounding_after_the_envelope() {
+fn a_vca_with_bias_keeps_its_voice_sounding_while_held_and_fades_out_once_let_go() {
     let bank = SampleBank::default();
     let sr = 48_000.0;
-    let upstream_zone = gated_chain_zone();
-    // Env-gated VCA with non-zero DC bias bleeds audible audio and must NOT retire prematurely.
-    let mut biased_zone = upstream_zone.clone();
+    let mut biased_zone = gated_chain_zone();
     adjust(&mut biased_zone, 5, |kind| {
         if let ModuleKind::Vca(v) = kind {
             v.bias = 0.25;
         }
     });
+    adjust(&mut biased_zone, 6, |kind| {
+        if let ModuleKind::Env(env) = kind {
+            env.sustain = 0.0;
+            env.trigger_mode = TriggerMode::OneShot;
+        }
+    });
 
-    let mut biased_voice = sounding(sr, &spec(&biased_zone, 120.0), start(69, Some(1440)));
+    // While the key stays held after the envelope ends, the bias bleed keeps sounding.
+    let mut biased_voice = sounding(sr, &spec(&biased_zone, 120.0), start(69, None));
     let mut bleed_peak = 0.0_f32;
+    let mut steady_step = 0.0_f32;
+    let mut prev = 0.0_f32;
     for i in 0..(sr * 0.4) as usize {
         let f = biased_voice.next_frame(of(&bank));
         if i >= (sr * 0.3) as usize {
             bleed_peak = bleed_peak.max(f[0].abs()).max(f[1].abs());
+            if i > (sr * 0.3) as usize {
+                steady_step = steady_step.max((f[0] - prev).abs());
+            }
         }
+        prev = f[0];
     }
     assert!(
         biased_voice.is_active() && bleed_peak > 1e-2,
-        "non-zero VCA bias bleed must not be prematurely cut off (active={}, bleed_peak={bleed_peak})",
+        "non-zero VCA bias bleed must sound while key is held (active={}, bleed_peak={bleed_peak})",
         biased_voice.is_active()
+    );
+
+    // Once let go, the endless bleed fades over 10 ms with no click and retires cleanly.
+    biased_voice.note_off();
+    let mut fade_step = 0.0_f32;
+    let mut fade_frames = 0usize;
+    let mut last_nonzero = 0.0_f32;
+    while biased_voice.is_active() && fade_frames < (sr * 0.2) as usize {
+        let f = biased_voice.next_frame(of(&bank));
+        fade_step = fade_step.max((f[0] - prev).abs());
+        if f[0] != 0.0 {
+            last_nonzero = f[0].abs();
+        }
+        prev = f[0];
+        fade_frames += 1;
+    }
+    assert!(
+        !biased_voice.is_active(),
+        "biased VCA voice must retire after note_off"
+    );
+    assert!(
+        fade_step <= steady_step * 1.25,
+        "fade-out must not click: fade_step={fade_step}, steady_step={steady_step}"
+    );
+    assert!(
+        last_nonzero < 1e-4,
+        "fade-out must decay to silence before ending, last={last_nonzero}"
     );
 }
 
@@ -2459,13 +2499,14 @@ fn a_forced_release_fades_out_a_voice_whose_vca_an_lfo_also_opens() {
     for (label, zone) in &zones {
         let g = zone.graph().compiled();
         assert!(
-            !g.out_env_gated() && g.env_gated_vcas().is_empty(),
+            g.sealed_gates(g.lifetime_env_set(), SlotSet::EMPTY)
+                .is_empty(),
             "{label}: expected non-strict VCA graph"
         );
         let mut voice = sounding(sr, &spec(zone, 120.0), start(60, None));
         assert!(
-            !voice.all_env_gates_closed(),
-            "{label}: all_env_gates_closed must be false when !out_env_gated && env_gated_vcas is empty"
+            voice.has_endless_after_envs(g, true),
+            "{label}: LFO-opened VCA must keep source endless past the envelope"
         );
         for _ in 0..1_200 {
             let _ = voice.next_frame(of(&bank));
@@ -2974,8 +3015,11 @@ fn falling(
 
 #[test]
 fn a_note_ended_falls_sixty_decibels_in_its_own_time_from_its_next_frame() {
-    // A choke in 3.5 ms, and a note let go or forced to end in 10 ms, at 48 kHz.
+    // A choke in 3.5 ms, and a note let go or forced to end in 10 ms, at 48 kHz:
+    // both through the voice's gate and through a sampler's own release, once and not
+    // twice.
     let bank = SampleBank::default();
+    let (sample, sample_bank) = held_sample();
     type End = fn(&mut ModularVoice);
     let ends: [(&str, End, usize); 3] = [
         ("choked", ModularVoice::choke, 168),
@@ -2988,13 +3032,37 @@ fn a_note_ended_falls_sixty_decibels_in_its_own_time_from_its_next_frame() {
                 end(voice);
             }
         };
+        let step = 10f64.powf(-3.0 / frames as f64);
+
         let (heard, _) = falling(&held_level(), &bank, once, frames);
         // The frame after it ends is the first step down, and the last of its time is
         // 60 dB down.
-        let step = 10f64.powf(-3.0 / frames as f64);
-        assert!((heard[0] / step - 1.0).abs() < 1e-3, "{how}: {}", heard[0]);
+        assert!(
+            (heard[0] / step - 1.0).abs() < 1e-3,
+            "gate {how}: {}",
+            heard[0]
+        );
         let down = heard[frames - 1];
-        assert!((down / 1e-3 - 1.0).abs() < 0.05, "{how}: {down}");
+        assert!((down / 1e-3 - 1.0).abs() < 0.05, "gate {how}: {down}");
+
+        // A sampler zone falls along its own release once (60 dB down in its time, not
+        // squared by a second output fade).
+        let (heard_smp, _) = falling(&sample, &sample_bank, once, frames + 1);
+        assert!(
+            (heard_smp[0] - 1.0).abs() < 1e-3,
+            "sampler {how} [0]: {}",
+            heard_smp[0]
+        );
+        assert!(
+            (heard_smp[1] / step - 1.0).abs() < 1e-3,
+            "sampler {how} [1]: {}",
+            heard_smp[1]
+        );
+        let down_smp = heard_smp[frames];
+        assert!(
+            (down_smp / 1e-3 - 1.0).abs() < 0.05,
+            "sampler {how} [{frames}]: {down_smp}"
+        );
     }
 }
 
@@ -3249,4 +3317,635 @@ fn reusing_a_larger_voice_for_a_one_shot_sampler_zone_ignores_note_off() {
         frames >= 4_700,
         "one-shot sampler must ignore note_off at frame 100 and play through (got {frames} frames)"
     );
+}
+
+/// A 220 Hz sine through an amplifier opened by an envelope, at `bias` and `release_ms`.
+fn biased_vca_zone(bias: f32, env: EnvModule) -> Zone {
+    build_zone(
+        vec![
+            module(1, "VCO", sine_of(220.0, 0.8)),
+            module(2, "VCA", ModuleKind::Vca(VcaModule { gain: 1.0, bias })),
+            module(3, "Env", ModuleKind::Env(env)),
+            module(4, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            cable(1, 1, 2, InPort::In, 1.0),
+            cable(2, 3, 2, InPort::Cv, 1.0),
+            cable(3, 2, 4, InPort::In, 1.0),
+        ],
+    )
+}
+
+/// A 220 Hz sine through an enveloped zero-bias VCA alongside a second 330 Hz sine
+/// cabled straight to the output.
+fn parallel_ungated_vco_zone(env: EnvModule) -> Zone {
+    build_zone(
+        vec![
+            module(1, "Gated", sine_of(220.0, 0.8)),
+            module(2, "VCA", ModuleKind::Vca(VcaModule::default())),
+            module(3, "Env", ModuleKind::Env(env)),
+            module(4, "Direct", sine_of(330.0, 0.8)),
+            module(5, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            cable(1, 1, 2, InPort::In, 1.0),
+            cable(2, 3, 2, InPort::Cv, 1.0),
+            cable(3, 2, 5, InPort::In, 1.0),
+            cable(4, 4, 5, InPort::In, 1.0),
+        ],
+    )
+}
+
+/// Maximum frame-to-frame step across a mono sample slice.
+fn max_step(samples: &[f32]) -> f32 {
+    samples
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0_f32, f32::max)
+}
+
+#[test]
+fn a_biased_vca_fades_out_smoothly_over_ten_milliseconds_after_release_and_envelope_end() {
+    let sr = 48_000.0;
+    let bank = SampleBank::default();
+    let gate_env = EnvModule {
+        mode: EnvMode::Adsr,
+        attack_ms: 1.0,
+        decay_ms: 10.0,
+        sustain: 0.5,
+        release_ms: 25.0,
+        trigger_mode: TriggerMode::Gate,
+        ..EnvModule::default()
+    };
+    // Release at 100 ms, envelope ends at 125 ms: output at 125 ms is ~0.23 and fades
+    // cleanly over 10 ms to -60 dB instead of hard-cutting.
+    let zone = biased_vca_zone(0.5, gate_env);
+    let mut voice = sounding(sr, &spec(&zone, 120.0), start(60, Some(4_800)));
+    let mut out = Vec::with_capacity(9_600);
+    while voice.is_active() && out.len() < 9_600 {
+        out.push(voice.next_frame(of(&bank))[0]);
+    }
+    assert!(!voice.is_active(), "voice must retire cleanly");
+    // Must not cut at 125 ms (frame 6_000): 10 ms to -60 dB takes ~1_120 frames to -140 dB.
+    assert!(
+        out.len() > 6_900 && out.len() < 7_400,
+        "expected ~23 ms fade after 125 ms envelope end, retired at frame {}",
+        out.len()
+    );
+    let steady = max_step(&out[2_000..4_000]);
+    let at_env_end = out[5_950..6_050]
+        .iter()
+        .map(|s| s.abs())
+        .fold(0.0_f32, f32::max);
+    let after_10ms = out[6_480..6_600]
+        .iter()
+        .map(|s| s.abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        at_env_end > 0.15,
+        "bias bleed must be audible at env end: {at_env_end}"
+    );
+    assert!(
+        after_10ms < at_env_end * 5e-3,
+        "bias bleed must fall ~60 dB in 10 ms: at_env_end={at_env_end}, after_10ms={after_10ms}"
+    );
+    let fade_step = max_step(&out[5_900..]);
+    assert!(
+        fade_step <= steady * 1.15,
+        "biased VCA fade-out must not click: fade_step={fade_step}, steady={steady}"
+    );
+    let last_nonzero = out
+        .iter()
+        .rev()
+        .find(|&&s| s != 0.0)
+        .copied()
+        .unwrap_or(0.0);
+    assert!(
+        last_nonzero.abs() < 1e-5,
+        "voice must fade to silence before retiring: last_nonzero={last_nonzero}"
+    );
+
+    // Opposite ordering: short one-shot envelope finishes at ~20 ms while key stays held
+    // until 150 ms; bias bleed sounds until key-up and then fades smoothly over 10 ms.
+    let short_env = EnvModule {
+        mode: EnvMode::Adsr,
+        attack_ms: 1.0,
+        decay_ms: 20.0,
+        sustain: 0.0,
+        release_ms: 10.0,
+        trigger_mode: TriggerMode::OneShot,
+        ..EnvModule::default()
+    };
+    let held_zone = biased_vca_zone(0.5, short_env);
+    let mut held_voice = sounding(sr, &spec(&held_zone, 120.0), start(60, Some(7_200)));
+    let mut held_out = Vec::with_capacity(10_000);
+    while held_voice.is_active() && held_out.len() < 10_000 {
+        held_out.push(held_voice.next_frame(of(&bank))[0]);
+    }
+    assert!(
+        !held_voice.is_active(),
+        "held biased voice must retire after key-up"
+    );
+    assert!(
+        held_out.len() > 8_100 && held_out.len() < 8_600,
+        "expected ~23 ms fade after 150 ms key-up, retired at frame {}",
+        held_out.len()
+    );
+    let held_peak = held_out[4_800..7_000]
+        .iter()
+        .map(|s| s.abs())
+        .fold(0.0_f32, f32::max);
+    let held_steady = max_step(&held_out[4_800..7_000]);
+    let held_fade_step = max_step(&held_out[7_100..]);
+    assert!(
+        held_peak > 0.15,
+        "bias bleed must continue while key is held: {held_peak}"
+    );
+    assert!(
+        held_fade_step <= held_steady * 1.15,
+        "key-up fade after env end must not click: fade_step={held_fade_step}, steady={held_steady}"
+    );
+}
+
+#[test]
+fn a_parallel_ungated_oscillator_beside_an_enveloped_vca_fades_out_smoothly() {
+    let sr = 48_000.0;
+    let bank = SampleBank::default();
+    let gate_env = EnvModule {
+        mode: EnvMode::Adsr,
+        attack_ms: 1.0,
+        decay_ms: 10.0,
+        sustain: 0.5,
+        release_ms: 25.0,
+        trigger_mode: TriggerMode::Gate,
+        ..EnvModule::default()
+    };
+    let zone = parallel_ungated_vco_zone(gate_env);
+    let mut voice = sounding(sr, &spec(&zone, 120.0), start(60, Some(4_800)));
+    let mut out = Vec::with_capacity(9_600);
+    while voice.is_active() && out.len() < 9_600 {
+        out.push(voice.next_frame(of(&bank))[0]);
+    }
+    assert!(
+        !voice.is_active(),
+        "parallel ungated voice must retire cleanly"
+    );
+    assert!(
+        out.len() > 6_900 && out.len() < 7_400,
+        "expected smooth ~23 ms fade past 125 ms env end, got frame {}",
+        out.len()
+    );
+    let steady = max_step(&out[2_000..4_000]);
+    let at_env_end = out[5_950..6_050]
+        .iter()
+        .map(|s| s.abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        at_env_end > 0.3,
+        "direct oscillator must still sound at env end: {at_env_end}"
+    );
+    let fade_step = max_step(&out[5_900..]);
+    assert!(
+        fade_step <= steady * 1.15,
+        "parallel ungated fade must not click: fade_step={fade_step}, steady={steady}"
+    );
+}
+
+#[test]
+fn live_vca_bias_modulation_and_live_vca_bypass_end_smoothly_without_cutting() {
+    let sr = 48_000.0;
+    let bank = SampleBank::default();
+    let gate_env = EnvModule {
+        mode: EnvMode::Adsr,
+        attack_ms: 1.0,
+        decay_ms: 10.0,
+        sustain: 0.6,
+        release_ms: 25.0,
+        trigger_mode: TriggerMode::Gate,
+        ..EnvModule::default()
+    };
+
+    // 1. Bias starts at 0.0 and is raised to 0.5 mid-note: must fade smoothly over 10 ms
+    //    after release and envelope end instead of hard-cutting.
+    let zero_bias = biased_vca_zone(0.0, gate_env);
+    let mut raised = sounding(sr, &spec(&zero_bias, 120.0), start(60, Some(4_800)));
+    let mut raised_out = Vec::with_capacity(9_600);
+    let pos_half = ModuleParam::VcaBias.spec().normalize(0.5);
+    while raised.is_active() && raised_out.len() < 9_600 {
+        if raised_out.len() == 2_400 {
+            raised.dial(m(2), ModuleParam::VcaBias, pos_half);
+        }
+        raised_out.push(raised.next_frame(of(&bank))[0]);
+    }
+    assert!(!raised.is_active());
+    assert!(
+        raised_out.len() > 6_900 && raised_out.len() < 7_400,
+        "raised bias must fade over ~23 ms past 125 ms env end, got {}",
+        raised_out.len()
+    );
+    let raised_steady = max_step(&raised_out[3_600..4_800]);
+    assert!(
+        max_step(&raised_out[5_900..]) <= raised_steady * 1.15,
+        "raised bias fade must not click"
+    );
+
+    // 2. Bias starts at 0.5 and is dropped to 0.0 early enough to settle before env ends:
+    //    VCA seals cleanly and voice ends right when the envelope ends.
+    let half_bias = biased_vca_zone(0.5, gate_env);
+    let mut dropped_early = sounding(sr, &spec(&half_bias, 120.0), start(60, Some(4_800)));
+    let mut early_out = Vec::with_capacity(9_600);
+    let pos_zero = ModuleParam::VcaBias.spec().normalize(0.0);
+    while dropped_early.is_active() && early_out.len() < 9_600 {
+        if early_out.len() == 1_200 {
+            dropped_early.dial(m(2), ModuleParam::VcaBias, pos_zero);
+        }
+        early_out.push(dropped_early.next_frame(of(&bank))[0]);
+    }
+    assert!(!dropped_early.is_active());
+    assert!(
+        (5_980..=6_050).contains(&early_out.len()),
+        "bias settled to zero before env end must retire with the envelope at ~6000, got {}",
+        early_out.len()
+    );
+
+    // 3. Bias dropped to 0.0 just 1 ms before env ends (still gliding when env finishes):
+    //    must not hard-cut while bias is still non-zero; glides smoothly to exact zero.
+    let mut dropped_late = sounding(sr, &spec(&half_bias, 120.0), start(60, Some(4_800)));
+    let mut late_out = Vec::with_capacity(12_000);
+    while dropped_late.is_active() && late_out.len() < 12_000 {
+        if late_out.len() == 5_952 {
+            dropped_late.dial(m(2), ModuleParam::VcaBias, pos_zero);
+        }
+        late_out.push(dropped_late.next_frame(of(&bank))[0]);
+    }
+    assert!(!dropped_late.is_active());
+    assert!(
+        late_out.len() > 6_200,
+        "late bias drop must keep voice alive until bias finishes gliding to 0, got {}",
+        late_out.len()
+    );
+    let late_steady = max_step(&late_out[2_000..4_000]);
+    assert!(
+        max_step(&late_out[5_900..]) <= late_steady * 1.15,
+        "late bias drop glide must not click"
+    );
+
+    // 4. Gating VCA bypassed while sounding: once key is up and env ends, fades over 10 ms.
+    let mut bypassed = zero_bias.clone();
+    bypassed.graph_mut().set_bypass(m(2), true).unwrap();
+    let mut byp_voice = sounding(sr, &spec(&zero_bias, 120.0), start(60, Some(4_800)));
+    let mut byp_out = Vec::with_capacity(9_600);
+    while byp_voice.is_active() && byp_out.len() < 9_600 {
+        if byp_out.len() == 2_400 {
+            byp_voice.follow_zone(&bypassed, bypassed.playing(), Common::default());
+        }
+        byp_out.push(byp_voice.next_frame(of(&bank))[0]);
+    }
+    assert!(!byp_voice.is_active());
+    assert!(
+        byp_out.len() > 6_900 && byp_out.len() < 7_400,
+        "live-bypassed gating VCA must fade smoothly past 125 ms env end, got {}",
+        byp_out.len()
+    );
+    let byp_steady = max_step(&byp_out[3_600..4_800]);
+    assert!(
+        max_step(&byp_out[5_900..]) <= byp_steady * 1.15,
+        "live-bypassed VCA fade must not click"
+    );
+}
+
+#[test]
+fn a_finite_tail_behind_a_biased_vca_rings_out_naturally_after_the_envelopes() {
+    let sr = 48_000.0;
+    let empty_bank = SampleBank::default();
+    let strike_env = EnvModule {
+        mode: EnvMode::HoldDecay,
+        attack_ms: 0.5,
+        hold_ms: 0.0,
+        decay_ms: 10.0,
+        trigger_mode: TriggerMode::OneShot,
+        ..EnvModule::default()
+    };
+    let amp_env = EnvModule {
+        mode: EnvMode::Adsr,
+        attack_ms: 1.0,
+        decay_ms: 15.0,
+        sustain: 0.5,
+        release_ms: 20.0,
+        trigger_mode: TriggerMode::Gate,
+        ..EnvModule::default()
+    };
+
+    // 1. Series VCAs: Noise -> StrikeVca(bias=0) -> Plate(1200ms) -> AmpVca(bias=0.25) -> Out.
+    //    No continuous source reaches Out once StrikeVca seals, so Plate rings out through
+    //    the biased outer VCA without 10 ms truncation.
+    let series_zone = build_zone(
+        vec![
+            module(1, "Noise", ModuleKind::Noise(NoiseModule::default())),
+            module(2, "StrikeVca", ModuleKind::Vca(VcaModule::default())),
+            module(3, "StrikeEnv", ModuleKind::Env(strike_env)),
+            module(
+                4,
+                "Plate",
+                ModuleKind::Resonator(ResonatorModule {
+                    mode: ResonatorMode::Plate,
+                    decay_ms: 1_200.0,
+                    brightness: 0.75,
+                    mix: 1.0,
+                    ..ResonatorModule::default()
+                }),
+            ),
+            module(
+                5,
+                "AmpVca",
+                ModuleKind::Vca(VcaModule {
+                    gain: 1.0,
+                    bias: 0.25,
+                }),
+            ),
+            module(6, "AmpEnv", ModuleKind::Env(amp_env)),
+            module(7, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            cable(1, 1, 2, InPort::In, 1.0),
+            cable(2, 3, 2, InPort::Cv, 1.0),
+            cable(3, 2, 4, InPort::In, 1.0),
+            cable(4, 4, 5, InPort::In, 1.0),
+            cable(5, 6, 5, InPort::Cv, 1.0),
+            cable(6, 5, 7, InPort::In, 1.0),
+        ],
+    );
+    let mut series_voice = sounding(sr, &spec(&series_zone, 120.0), start(60, Some(1_440)));
+    let mut late_peak = 0.0_f32;
+    for i in 0..(sr * 0.45) as usize {
+        let f = series_voice.next_frame(of(&empty_bank));
+        if i >= (sr * 0.25) as usize {
+            late_peak = late_peak.max(f[0].abs()).max(f[1].abs());
+        }
+    }
+    assert!(
+        series_voice.is_active() && late_peak > 1e-3,
+        "resonator behind biased outer VCA with sealed exciter must ring past 450 ms (active={}, late_peak={late_peak})",
+        series_voice.is_active()
+    );
+    for _ in 0..(sr * 6.0) as usize {
+        if !series_voice.is_active() {
+            break;
+        }
+        let _ = series_voice.next_frame(of(&empty_bank));
+    }
+    assert!(
+        !series_voice.is_active(),
+        "resonator behind biased outer VCA must retire once quiet"
+    );
+
+    // 2. One-shot sampler -> Plate(1200ms) -> AmpVca(bias=0.25) -> Out: finite sample ends,
+    //    then Plate rings out naturally through the biased VCA without 10 ms truncation.
+    let short_hit = synthetic_sample(480, sr as u32, 440.0);
+    let bank = SampleBank::from([(sample_key(1, 1, 1), short_hit)]);
+    let smp_tail_zone = build_zone(
+        vec![
+            module(
+                1,
+                "Hit",
+                sampler(
+                    None,
+                    SamplerParams {
+                        one_shot: true,
+                        ..SamplerParams::default()
+                    },
+                ),
+            ),
+            module(
+                2,
+                "Plate",
+                ModuleKind::Resonator(ResonatorModule {
+                    mode: ResonatorMode::Plate,
+                    decay_ms: 1_200.0,
+                    brightness: 0.75,
+                    mix: 1.0,
+                    ..ResonatorModule::default()
+                }),
+            ),
+            module(
+                3,
+                "AmpVca",
+                ModuleKind::Vca(VcaModule {
+                    gain: 1.0,
+                    bias: 0.25,
+                }),
+            ),
+            module(4, "AmpEnv", ModuleKind::Env(amp_env)),
+            module(5, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            cable(1, 1, 2, InPort::In, 1.0),
+            cable(2, 2, 3, InPort::In, 1.0),
+            cable(3, 4, 3, InPort::Cv, 1.0),
+            cable(4, 3, 5, InPort::In, 1.0),
+        ],
+    );
+    let mut smp_voice = sounding(sr, &spec(&smp_tail_zone, 120.0), start(60, Some(1_440)));
+    let mut smp_late_peak = 0.0_f32;
+    for i in 0..(sr * 0.45) as usize {
+        let f = smp_voice.next_frame(of(&bank));
+        if i >= (sr * 0.25) as usize {
+            smp_late_peak = smp_late_peak.max(f[0].abs()).max(f[1].abs());
+        }
+    }
+    assert!(
+        smp_voice.is_active() && smp_late_peak > 1e-3,
+        "one-shot sample tail behind biased VCA must ring past 450 ms (active={}, peak={smp_late_peak})",
+        smp_voice.is_active()
+    );
+
+    // 3. Key-held looping sampler -> Plate(1200ms) -> Out (no env): on note-off the sampler
+    //    fades itself out over 10 ms and lets the downstream resonator ring out naturally.
+    let loop_tone = synthetic_sample(4_800, sr as u32, 330.0);
+    let loop_bank = SampleBank::from([(sample_key(1, 1, 1), loop_tone)]);
+    let loop_tail_zone = build_zone(
+        vec![
+            module(
+                1,
+                "Loop",
+                sampler(
+                    None,
+                    SamplerParams {
+                        one_shot: false,
+                        loop_mode: SampleLoopMode::Forward,
+                        loop_start: 0,
+                        loop_end: 4_800,
+                        ..SamplerParams::default()
+                    },
+                ),
+            ),
+            module(
+                2,
+                "Plate",
+                ModuleKind::Resonator(ResonatorModule {
+                    mode: ResonatorMode::Plate,
+                    decay_ms: 1_200.0,
+                    brightness: 0.75,
+                    mix: 1.0,
+                    ..ResonatorModule::default()
+                }),
+            ),
+            module(3, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            cable(1, 1, 2, InPort::In, 1.0),
+            cable(2, 2, 3, InPort::In, 1.0),
+        ],
+    );
+    let mut loop_voice = sounding(sr, &spec(&loop_tail_zone, 120.0), start(60, Some(2_400)));
+    let mut loop_late_peak = 0.0_f32;
+    for i in 0..(sr * 0.45) as usize {
+        let f = loop_voice.next_frame(of(&loop_bank));
+        if i >= (sr * 0.25) as usize {
+            loop_late_peak = loop_late_peak.max(f[0].abs()).max(f[1].abs());
+        }
+    }
+    assert!(
+        loop_voice.is_active() && loop_late_peak > 1e-3,
+        "looping sampler feeding resonator must let resonator ring past 450 ms after note-off (active={}, peak={loop_late_peak})",
+        loop_voice.is_active()
+    );
+}
+
+#[test]
+fn a_looping_sampler_behind_a_biased_vca_fades_out_smoothly_and_retires() {
+    let sr = 48_000.0;
+    let loop_tone = synthetic_sample(4_800, sr as u32, 220.0);
+    let bank = SampleBank::from([(sample_key(1, 1, 1), loop_tone)]);
+    let gate_env = EnvModule {
+        mode: EnvMode::Adsr,
+        attack_ms: 1.0,
+        decay_ms: 10.0,
+        sustain: 0.5,
+        release_ms: 25.0,
+        trigger_mode: TriggerMode::Gate,
+        ..EnvModule::default()
+    };
+    let zone = build_zone(
+        vec![
+            module(
+                1,
+                "Loop",
+                sampler(
+                    None,
+                    SamplerParams {
+                        one_shot: false,
+                        loop_mode: SampleLoopMode::Forward,
+                        loop_start: 0,
+                        loop_end: 4_800,
+                        ..SamplerParams::default()
+                    },
+                ),
+            ),
+            module(
+                2,
+                "VCA",
+                ModuleKind::Vca(VcaModule {
+                    gain: 1.0,
+                    bias: 0.5,
+                }),
+            ),
+            module(3, "Env", ModuleKind::Env(gate_env)),
+            module(4, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            cable(1, 1, 2, InPort::In, 1.0),
+            cable(2, 3, 2, InPort::Cv, 1.0),
+            cable(3, 2, 4, InPort::In, 1.0),
+        ],
+    );
+    let mut voice = sounding(sr, &spec(&zone, 120.0), start(60, Some(4_800)));
+    let mut out = Vec::with_capacity(9_600);
+    while voice.is_active() && out.len() < 9_600 {
+        out.push(voice.next_frame(of(&bank))[0]);
+    }
+    assert!(!voice.is_active());
+    assert!(
+        out.len() > 6_900 && out.len() < 7_400,
+        "looping sampler behind biased VCA must fade over ~23 ms past 125 ms env end, got {}",
+        out.len()
+    );
+    let steady = max_step(&out[2_000..4_000]);
+    assert!(
+        max_step(&out[5_900..]) <= steady * 1.15,
+        "looping sampler behind biased VCA fade must not click"
+    );
+}
+
+#[test]
+fn endless_voice_end_fades_and_live_bias_or_bypass_transitions_allocate_nothing() {
+    let sr = 48_000.0;
+    let bank = SampleBank::default();
+    let gate_env = EnvModule {
+        mode: EnvMode::Adsr,
+        attack_ms: 1.0,
+        decay_ms: 10.0,
+        sustain: 0.5,
+        release_ms: 20.0,
+        trigger_mode: TriggerMode::Gate,
+        ..EnvModule::default()
+    };
+    let biased = biased_vca_zone(0.5, gate_env);
+    let parallel = parallel_ungated_vco_zone(gate_env);
+    let zero_bias = biased_vca_zone(0.0, gate_env);
+    let mut bypassed = zero_bias.clone();
+    bypassed.graph_mut().set_bypass(m(2), true).unwrap();
+    let pos_half = ModuleParam::VcaBias.spec().normalize(0.5);
+    let pos_zero = ModuleParam::VcaBias.spec().normalize(0.0);
+
+    let mut voice = ModularVoice::idle(sr);
+    let mut blk = [[0.0_f32; 2]; 64];
+
+    assert_no_heap_operations(|| {
+        // Biased VCA fade-out.
+        voice
+            .stage(&spec(&biased, 120.0))
+            .start(start(60, Some(960)));
+        while voice.is_active() {
+            voice.render_block(of(&bank), &mut blk);
+        }
+
+        // Parallel ungated VCO fade-out.
+        voice
+            .stage(&spec(&parallel, 120.0))
+            .start(start(60, Some(960)));
+        while voice.is_active() {
+            voice.render_block(of(&bank), &mut blk);
+        }
+
+        // Live bias 0.0 -> 0.5 -> fade-out.
+        voice
+            .stage(&spec(&zero_bias, 120.0))
+            .start(start(60, Some(960)));
+        voice.render_block(of(&bank), &mut blk);
+        voice.dial(m(2), ModuleParam::VcaBias, pos_half);
+        while voice.is_active() {
+            voice.render_block(of(&bank), &mut blk);
+        }
+
+        // Live bias 0.5 -> 0.0 -> clean seal.
+        voice
+            .stage(&spec(&biased, 120.0))
+            .start(start(60, Some(2_400)));
+        voice.render_block(of(&bank), &mut blk);
+        voice.dial(m(2), ModuleParam::VcaBias, pos_zero);
+        while voice.is_active() {
+            voice.render_block(of(&bank), &mut blk);
+        }
+
+        // Live VCA bypass -> fade-out.
+        voice
+            .stage(&spec(&zero_bias, 120.0))
+            .start(start(60, Some(960)));
+        voice.render_block(of(&bank), &mut blk);
+        voice.follow_zone(&bypassed, bypassed.playing(), Common::default());
+        while voice.is_active() {
+            voice.render_block(of(&bank), &mut blk);
+        }
+    });
 }

@@ -101,16 +101,38 @@ impl SamplerNode {
         self.target.apply_frame_controls(controls, frames);
     }
 
-    /// Whether the note about to start plays its sample through once whatever the
-    /// key does.
+    /// Whether the sounding note plays its sample through once whatever the key does.
     #[inline]
     pub(in crate::modular_voice) fn plays_once(&self) -> bool {
-        self.target.plays_once()
+        self.current.plays_once()
     }
 
     #[inline]
     pub(in crate::modular_voice) fn is_playing(&self) -> bool {
         self.cursor.is_playing()
+    }
+
+    #[inline]
+    pub(in crate::modular_voice) fn is_closing(&self) -> bool {
+        self.release.is_closing()
+    }
+
+    #[inline]
+    pub(in crate::modular_voice) fn has_trig_in(&self) -> bool {
+        self.has_trig_in
+    }
+
+    #[inline]
+    pub(in crate::modular_voice) fn is_stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// Fades a key-held, non-triggered sampler out over `FAST_RELEASE_MS` on note-off.
+    #[inline]
+    pub(in crate::modular_voice) fn close_on_note_off(&mut self) {
+        if !self.current.plays_once() && !self.has_trig_in && !self.release.is_closing() {
+            self.release.close(self.let_go);
+        }
     }
 
     #[inline]
@@ -234,13 +256,6 @@ impl VoiceModule for SamplerNode {
             self.cursor.stop();
         }
         [raw[0] * gain, raw[1] * gain]
-    }
-
-    #[inline]
-    fn on_note_off(&mut self, has_lifetime_envs: bool) {
-        if !has_lifetime_envs && !self.current.plays_once() && !self.release.is_closing() {
-            self.release.close(self.let_go);
-        }
     }
 
     #[inline]
@@ -408,8 +423,7 @@ mod tests {
                     velocity: 1.0,
                     zone_pan: 0.0,
                     control_tick: false,
-                    use_fallback_gate: false,
-                    fallback_env: 1.0,
+                    output_gate: 1.0,
                     bank: &bank,
                     preview: Some(tone),
                     resonator_banks: &mut [],

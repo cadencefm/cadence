@@ -51,6 +51,16 @@ impl EnvNode {
     pub(in crate::modular_voice) fn level(&self) -> f64 {
         self.env.level()
     }
+
+    #[inline]
+    pub(in crate::modular_voice) fn has_trig_in(&self) -> bool {
+        self.has_trig_in
+    }
+
+    #[inline]
+    pub(in crate::modular_voice) fn is_stopped(&self) -> bool {
+        self.stopped
+    }
 }
 
 impl VoiceModule for EnvNode {
@@ -137,8 +147,8 @@ impl VoiceModule for EnvNode {
     }
 
     #[inline]
-    fn on_note_off(&mut self, has_lifetime_envs: bool) {
-        if has_lifetime_envs && !self.has_trig_in {
+    fn on_note_off(&mut self) {
+        if !self.has_trig_in {
             self.env.release();
         }
     }
@@ -409,12 +419,21 @@ mod tests {
         let mut voice = sounding(sr, &spec(&env_trig_zone, 120.0), start(60, None));
 
         // Advance through 2 full LFO cycles (~80 ms = 1920 frames) confirming normal TrigIn bursts.
-        let mut pre_peak = 0.0_f32;
-        for _ in 0..1_920 {
+        let mut first_cycle_peak = 0.0_f32;
+        let mut second_cycle_peak = 0.0_f32;
+        for i in 0..1_920 {
             let f = voice.next_frame(of(&bank));
-            pre_peak = pre_peak.max(f[0].abs());
+            if i < 960 {
+                first_cycle_peak = first_cycle_peak.max(f[0].abs());
+            } else {
+                second_cycle_peak = second_cycle_peak.max(f[0].abs());
+            }
         }
-        assert!(pre_peak > 0.2, "LFO TrigIn must trigger Env before stop");
+        assert!(
+            voice.is_active() && first_cycle_peak > 0.2 && second_cycle_peak > 0.2,
+            "LFO TrigIn must keep triggering Env across cycles while held (active={}, first={first_cycle_peak}, second={second_cycle_peak})",
+            voice.is_active()
+        );
 
         // force_release() must latch EnvNode::stopped so subsequent LFO rising edges never retrigger.
         voice.force_release();

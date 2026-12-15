@@ -1030,17 +1030,17 @@ fn every_way_of_playing_by_hand_takes_a_velocity_past_its_range_as_the_end_it_is
     }
 }
 
-/// A zone whose filter is fed a second tone at `drone` that no envelope opens, so that
-/// it rings on after its note has ended for as long as that tone sounds.
-fn ringing_on(drone: f32) -> Zone {
-    use cadence_sound::instrument::{EnvModule, FilterModule};
-    let tone = |level| {
-        ModuleKind::Vco(VcoModule {
-            waveform: Waveform::Sine,
-            level,
-            ..VcoModule::default()
-        })
-    };
+/// A zone whose filter and drive feed back into one another past a closed amplifier,
+/// ringing on after its note has ended for as long as the feedback holds it.
+fn ringing_on(feedback: f32) -> Zone {
+    use cadence_dsp::filter::FilterMode;
+    use cadence_dsp::saturate::DriveMode;
+    use cadence_sound::instrument::{DriveModule, EnvModule, FilterModule};
+    let tone = ModuleKind::Vco(VcoModule {
+        waveform: Waveform::Sine,
+        level: 0.8,
+        ..VcoModule::default()
+    });
     let shape = EnvModule {
         attack_ms: 1.0,
         decay_ms: 10.0,
@@ -1048,21 +1048,34 @@ fn ringing_on(drone: f32) -> Zone {
         release_ms: 10.0,
         ..EnvModule::default()
     };
+    let filter = FilterModule {
+        mode: FilterMode::BandPass,
+        cutoff_hz: 440.0,
+        resonance: 0.85,
+        ..FilterModule::default()
+    };
+    let drive = DriveModule {
+        mode: DriveMode::Tape,
+        drive: 0.65,
+        output_db: 6.0,
+        ..DriveModule::default()
+    };
     build_zone(
         vec![
-            module(1, "Tone", tone(0.8)),
+            module(1, "Tone", tone),
             module(2, "Shape", ModuleKind::Env(shape)),
             module(3, "Amp", ModuleKind::Vca(VcaModule::default())),
-            module(4, "Filter", ModuleKind::Filter(FilterModule::default())),
-            module(5, "Drone", tone(drone)),
+            module(4, "Filter", ModuleKind::Filter(filter)),
+            module(5, "Drive", ModuleKind::Drive(drive)),
             module(6, "Out", ModuleKind::Out(OutModule::default())),
         ],
         vec![
             cable(1, 1, 3, InPort::In, 1.0),
             cable(2, 2, 3, InPort::Cv, 1.0),
             cable(3, 3, 4, InPort::In, 1.0),
-            cable(4, 5, 4, InPort::In, 1.0),
-            cable(5, 4, 6, InPort::In, 1.0),
+            cable(4, 4, 5, InPort::In, 1.0),
+            cable(5, 5, 4, InPort::In, feedback),
+            cable(6, 5, 6, InPort::In, 1.0),
         ],
     )
 }
@@ -1074,7 +1087,7 @@ fn peak(heard: &[f64]) -> f64 {
 
 #[test]
 fn a_voice_that_rings_on_sounds_as_long_as_it_rings_and_ends_once_it_is_quiet() {
-    let score = song_with(Instrument::of(ringing_on(0.3)));
+    let score = song_with(Instrument::of(ringing_on(1.5)));
     let bank = SampleBank::default();
     let mut pool = pool();
     pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 1, HELD);
@@ -1608,7 +1621,7 @@ fn the_voices_are_played_followed_and_rendered_without_the_heap() {
     let other = song_with(Instrument::of(mono(short_zone(), true)));
     let silenced = song(sound_under(racks(), muted(KIT), 4)).finish().unwrap();
     let preview = default_synth_zone();
-    let ringing = song_with(Instrument::of(ringing_on(0.3)));
+    let ringing = song_with(Instrument::of(ringing_on(1.5)));
     let trial = kit();
     let chord = tones(&[60, 64, 67]);
     let locks = [lock(RackParam::Gain, -6.0), lock(RackParam::Cutoff, 900.0)];

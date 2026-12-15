@@ -261,9 +261,6 @@ pub struct CompiledGraph {
     /// Non-bypassed `Vca` and `Out` places on the signal chain whose `Cv` input is
     /// driven by at least one of `lifetime_envs`.
     env_gates: SlotSet,
-    out_env_gated: bool,
-    env_gated_vcas: Slots,
-    post_gate_tail_slots: Slots,
     sampler_slots: Slots,
 }
 
@@ -369,25 +366,6 @@ impl CompiledGraph {
             }
         }
         reached
-    }
-
-    /// Whether the output itself is opened by those envelopes and nothing else.
-    pub fn out_env_gated(&self) -> bool {
-        self.out_env_gated
-    }
-
-    /// The amplifiers nearest the output that those envelopes and nothing else open:
-    /// once the envelopes have finished, nothing behind one of these is heard. None
-    /// when the output itself is.
-    pub fn env_gated_vcas(&self) -> &[u8] {
-        self.env_gated_vcas.as_slice()
-    }
-
-    /// The modules that ring on after their input stops and are heard without passing
-    /// one of [`Self::env_gated_vcas`]: filters, drives, lo-fi, resonators and the
-    /// output. Only the output when it is itself opened by the envelopes.
-    pub fn post_gate_tail_slots(&self) -> &[u8] {
-        self.post_gate_tail_slots.as_slice()
     }
 
     /// The samplers, whose samples decide when a voice is over where no envelope does.
@@ -533,11 +511,6 @@ pub(super) fn compile(modules: &[Module], cables: &[Cable], out: usize) -> Compi
         });
     }
 
-    let arriving = |slot: usize| {
-        let (start, len) = ops[slot].arriving;
-        &compiled_cables[usize::from(start)..usize::from(start) + usize::from(len)]
-    };
-
     let mut audio_in = [SlotSet::EMPTY; MAX_MODULES_PER_ZONE];
     let mut cv_in = [SlotSet::EMPTY; MAX_MODULES_PER_ZONE];
     let mut has_trig_in = SlotSet::EMPTY;
@@ -602,77 +575,6 @@ pub(super) fn compile(modules: &[Module], cables: &[Cable], out: usize) -> Compi
         }
     }
 
-    // Whether a module's level is opened by those envelopes and nothing else. Once they
-    // have finished, what is behind such a module is not heard and must not keep the
-    // voice alive.
-    let slot_cv_strictly_lifetime = |slot: usize| -> bool {
-        if !env_gates.contains(slot) {
-            return false;
-        }
-        let mut saw_cv = false;
-        for c in arriving(slot) {
-            if c.to_port == InPort::Cv {
-                if slot_bypassed(usize::from(c.from_slot)) {
-                    continue;
-                }
-                saw_cv = true;
-                if !lifetime_env_set.contains(usize::from(c.from_slot)) {
-                    return false;
-                }
-            }
-        }
-        saw_cv
-    };
-
-    let mut is_env_gated_vca = vec![false; n];
-    for slot in 0..n {
-        if on_audio_chain.contains(slot)
-            && !slot_bypassed(slot)
-            && ops[slot].kind == ModuleKindTag::Vca
-            && slot_cv_strictly_lifetime(slot)
-        {
-            is_env_gated_vca[slot] = true;
-        }
-    }
-
-    let out_env_gated = slot_cv_strictly_lifetime(usize::from(out_slot));
-    let mut env_gated_vcas: Vec<u8> = Vec::new();
-    let mut post_gate_tail_slots: Vec<u8> = Vec::new();
-    if out_env_gated {
-        post_gate_tail_slots.push(out_slot);
-    } else {
-        let mut visited = vec![false; n];
-        visited[usize::from(out_slot)] = true;
-        let mut tail_queue = vec![out_slot];
-        while let Some(dst) = tail_queue.pop() {
-            let dst_idx = usize::from(dst);
-            if !slot_bypassed(dst_idx)
-                && matches!(
-                    ops[dst_idx].kind,
-                    ModuleKindTag::Filter
-                        | ModuleKindTag::Drive
-                        | ModuleKindTag::LoFi
-                        | ModuleKindTag::Resonator
-                        | ModuleKindTag::Out
-                )
-            {
-                post_gate_tail_slots.push(dst);
-            }
-            if is_env_gated_vca[dst_idx] {
-                env_gated_vcas.push(dst);
-                continue;
-            }
-            for c in arriving(dst_idx) {
-                if c.to_port == InPort::In && !visited[usize::from(c.from_slot)] {
-                    visited[usize::from(c.from_slot)] = true;
-                    tail_queue.push(c.from_slot);
-                }
-            }
-        }
-        env_gated_vcas.sort_unstable();
-        post_gate_tail_slots.sort_unstable();
-    }
-
     let mut slot_of: Vec<(ModuleId, u8)> = ops
         .iter()
         .enumerate()
@@ -716,9 +618,6 @@ pub(super) fn compile(modules: &[Module], cables: &[Cable], out: usize) -> Compi
         lifetime_envs: Inline::of(0, lifetime_envs),
         lifetime_env_set,
         env_gates,
-        out_env_gated,
-        env_gated_vcas: Inline::of(0, env_gated_vcas),
-        post_gate_tail_slots: Inline::of(0, post_gate_tail_slots),
         sampler_slots: Inline::of(0, sampler_slots),
     }
 }

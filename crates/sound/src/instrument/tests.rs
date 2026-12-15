@@ -844,8 +844,8 @@ fn what_sounds_after_the_gate_closes_is_what_lies_past_the_gated_amplifiers() {
         Graph::new(modules, cables).unwrap().compiled().clone()
     };
 
-    // An envelope on the output itself: nothing upstream is past the gate, though an
-    // amplifier sits in series.
+    // An envelope on the output itself: nothing upstream reaches the output once sealed,
+    // though an amplifier sits in series.
     let out_gated = compiled(
         &[(m!(1), Vco), (m!(2), Vca), (m!(3), Env), (m!(4), Out)],
         vec![
@@ -855,14 +855,12 @@ fn what_sounds_after_the_gate_closes_is_what_lies_past_the_gated_amplifiers() {
             Cable::new(c!(4), m!(3), m!(4), InPort::Cv, 1.0),
         ],
     );
-    assert!(out_gated.out_env_gated());
-    assert!(out_gated.env_gated_vcas().is_empty());
-    assert_eq!(
-        out_gated.post_gate_tail_slots(),
-        &[out_gated.out_slot() as u8]
-    );
+    let out_sealed = out_gated.sealed_gates(out_gated.lifetime_env_set(), SlotSet::EMPTY);
+    assert!(out_sealed.contains(out_gated.out_slot()));
+    assert!(out_gated.audible_without(out_sealed).is_empty());
 
-    // Two amplifiers in a row: the one nearest the output is the gate.
+    // Two amplifiers in a row: both are envelope gates, so if the outer is held open
+    // the inner still blocks what feeds it.
     let chain = compiled(
         &[
             (m!(1), Vco),
@@ -879,12 +877,16 @@ fn what_sounds_after_the_gate_closes_is_what_lies_past_the_gated_amplifiers() {
             Cable::new(c!(5), m!(3), m!(5), InPort::In, 1.0),
         ],
     );
-    let last = chain.slot_for_module(m!(3)).unwrap() as u8;
-    assert!(!chain.out_env_gated());
-    assert_eq!(chain.env_gated_vcas(), &[last]);
-    assert_eq!(chain.post_gate_tail_slots(), &[chain.out_slot() as u8]);
+    let first = chain.slot_for_module(m!(2)).unwrap();
+    let last = chain.slot_for_module(m!(3)).unwrap();
+    let chain_sealed = chain.sealed_gates(chain.lifetime_env_set(), SlotSet::EMPTY);
+    assert!(chain_sealed.contains(first) && chain_sealed.contains(last));
+    assert_eq!(
+        chain.audible_without(chain_sealed),
+        SlotSet::singleton(chain.out_slot())
+    );
 
-    // A second way to the output that no amplifier gates keeps what feeds it sounding.
+    // A second way to the output that no amplifier gates keeps what feeds it audible.
     let diamond = compiled(
         &[
             (m!(1), Vco),
@@ -903,10 +905,12 @@ fn what_sounds_after_the_gate_closes_is_what_lies_past_the_gated_amplifiers() {
             Cable::new(c!(6), m!(4), m!(6), InPort::In, 1.0),
         ],
     );
-    assert!(!diamond.out_env_gated());
-    for through in [m!(2), m!(4)] {
-        let slot = diamond.slot_for_module(through).unwrap() as u8;
-        assert!(diamond.post_gate_tail_slots().contains(&slot));
+    let diamond_sealed = diamond.sealed_gates(diamond.lifetime_env_set(), SlotSet::EMPTY);
+    assert!(!diamond_sealed.contains(diamond.out_slot()));
+    let diamond_audible = diamond.audible_without(diamond_sealed);
+    for through in [m!(1), m!(2), m!(4)] {
+        let slot = diamond.slot_for_module(through).unwrap();
+        assert!(diamond_audible.contains(slot));
     }
 
     // An amplifier an LFO also opens is not closed by the envelope alone.
@@ -927,12 +931,12 @@ fn what_sounds_after_the_gate_closes_is_what_lies_past_the_gated_amplifiers() {
             Cable::new(c!(5), m!(3), m!(6), InPort::In, 1.0),
         ],
     );
-    let resonator = mixed.slot_for_module(m!(2)).unwrap() as u8;
-    assert!(mixed.env_gated_vcas().is_empty());
-    assert!(!mixed.out_env_gated());
-    assert!(mixed.post_gate_tail_slots().contains(&resonator));
+    let resonator = mixed.slot_for_module(m!(2)).unwrap();
+    let mixed_sealed = mixed.sealed_gates(mixed.lifetime_env_set(), SlotSet::EMPTY);
+    assert!(mixed_sealed.is_empty());
+    assert!(mixed.audible_without(mixed_sealed).contains(resonator));
 
-    // What comes after the gated amplifier still has a tail to settle.
+    // What comes after the gated amplifier still reaches the output to settle.
     let crushed = compiled(
         &[
             (m!(1), Vco),
@@ -948,8 +952,9 @@ fn what_sounds_after_the_gate_closes_is_what_lies_past_the_gated_amplifiers() {
             Cable::new(c!(4), m!(4), m!(5), InPort::In, 1.0),
         ],
     );
-    let lofi = crushed.slot_for_module(m!(4)).unwrap() as u8;
-    assert!(crushed.post_gate_tail_slots().contains(&lofi));
+    let lofi = crushed.slot_for_module(m!(4)).unwrap();
+    let crushed_sealed = crushed.sealed_gates(crushed.lifetime_env_set(), SlotSet::EMPTY);
+    assert!(crushed.audible_without(crushed_sealed).contains(lofi));
 }
 
 #[test]
@@ -1224,14 +1229,14 @@ fn a_bypassed_module_gates_nothing_and_a_solo_silences_the_rest() {
 
     let before = rack.first().1.graph().compiled().clone();
     assert_eq!(before.lifetime_envs().len(), 1);
-    assert_eq!(before.env_gated_vcas().len(), 1);
+    assert_eq!(before.env_gates().len(), 1);
     // With its amplifier passed by, the envelope no longer decides when a voice is over.
     assert_eq!(
         rack.change_zone(z!(1), |zone| zone.graph_mut().set_bypass(m!(3), true)),
         Some(Ok(()))
     );
     let after = rack.first().1.graph().compiled();
-    assert!(after.env_gated_vcas().is_empty());
+    assert!(after.env_gates().is_empty());
     assert!(after.lifetime_envs().is_empty());
 
     let mut kit = Instrument::default_synth_kit();

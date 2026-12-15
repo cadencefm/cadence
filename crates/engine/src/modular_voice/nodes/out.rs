@@ -72,8 +72,8 @@ impl VoiceModule for OutNode {
         if self.has_cv {
             sig = [sig[0] * inputs.cv_stereo[0], sig[1] * inputs.cv_stereo[1]];
         }
-        if ctx.use_fallback_gate {
-            sig = [sig[0] * ctx.fallback_env, sig[1] * ctx.fallback_env];
+        if ctx.output_gate < 1.0 {
+            sig = [sig[0] * ctx.output_gate, sig[1] * ctx.output_gate];
         }
         let spread = f64::from(out_p.spread);
         if spread > 0.0 {
