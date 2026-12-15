@@ -9,6 +9,12 @@ use crate::pitch::semitones_to_ratio;
 use crate::rate::{sanitize_sample_rate, NYQUIST_SAFE_RATIO};
 use crate::saturate::Halfband2x;
 use std::f64::consts::{SQRT_2, TAU};
+use std::ops::RangeInclusive;
+
+/// How narrow and how wide a pulse can be, as the share of a cycle it is high. A pulse
+/// width is held to it, so a pulse never thins to nothing or fills its cycle, where it
+/// would be silence; one that is not a number is the narrowest.
+pub const PULSE_WIDTH: RangeInclusive<f64> = 0.02..=0.98;
 
 modes! {
     /// The shape an oscillator draws.
@@ -131,7 +137,8 @@ pub fn ideal_waveform<F: Float>(waveform: Waveform, phase: F, pulse_width: F) ->
         }
         Waveform::Saw => two * phase - F::ONE,
         Waveform::Pulse => {
-            let width = sanitize_clamp(pulse_width, F::of(0.02), F::of(0.98), F::ZERO);
+            let (narrowest, widest) = (F::of(*PULSE_WIDTH.start()), F::of(*PULSE_WIDTH.end()));
+            let width = sanitize_clamp(pulse_width, narrowest, widest, narrowest);
             let bipolar = if phase < width { F::ONE } else { -F::ONE };
             bipolar - (two * width - F::ONE)
         }
@@ -147,7 +154,8 @@ pub fn oscillator_sample(waveform: Waveform, phase: f64, dt: f64, pulse_width: f
         Waveform::Sine => (TAU * phase).sin(),
         Waveform::Saw => 2.0 * phase - 1.0 - poly_blep(phase, dt),
         Waveform::Pulse => {
-            let pw = sanitize_clamp(pulse_width, 0.02, 0.98, 0.0);
+            let (narrowest, widest) = PULSE_WIDTH.into_inner();
+            let pw = sanitize_clamp(pulse_width, narrowest, widest, narrowest);
             (if phase < pw { 1.0 } else { -1.0 }) - (2.0 * pw - 1.0) + poly_blep(phase, dt)
                 - poly_blep(phase_wrap(phase - pw), dt)
         }
@@ -755,10 +763,13 @@ mod tests {
     #[test]
     fn a_pulse_width_past_its_range_is_the_end_of_it() {
         for phase in [0.01, 0.3, 0.6, 0.99] {
+            let (narrowest, widest) = PULSE_WIDTH.into_inner();
             for (given, held) in [
-                (f64::INFINITY, 0.98),
-                (f64::NEG_INFINITY, 0.02),
-                (f64::NAN, 0.02),
+                (f64::INFINITY, widest),
+                (1.0, widest),
+                (f64::NEG_INFINITY, narrowest),
+                (0.0, narrowest),
+                (f64::NAN, narrowest),
             ] {
                 assert_eq!(
                     ideal_waveform(Waveform::Pulse, phase, given),
@@ -773,8 +784,8 @@ mod tests {
             }
         }
         assert_ne!(
-            ideal_waveform(Waveform::Pulse, 0.5, 0.98),
-            ideal_waveform(Waveform::Pulse, 0.5, 0.02)
+            ideal_waveform(Waveform::Pulse, 0.5, *PULSE_WIDTH.end()),
+            ideal_waveform(Waveform::Pulse, 0.5, *PULSE_WIDTH.start())
         );
     }
 
