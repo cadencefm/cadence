@@ -111,13 +111,26 @@ fn measured(text: &str, spellings: &[Spelling]) -> Result<f32, Refusal> {
 
 use Spelling::{Over, Same, Times};
 
-/// A number to so many decimals. One that rounds to zero has no sign; any other
-/// has its minus sign, and its plus sign too when `signed`.
+/// Below this every whole number is an `f32`, and above it every `f32` is whole.
+const EVERY_WHOLE: f32 = (1_u32 << f32::MANTISSA_DIGITS) as f32;
+
+/// A number to so many decimals, a half rounded away from zero as a nudge and a
+/// whole number round it, in the same arithmetic, so a value off a step's grid is
+/// written on the side the step takes it to. One that rounds to zero has no sign; any
+/// other has its minus sign, and its plus sign too when `signed`.
 fn number(value: f32, decimals: usize, signed: bool) -> String {
     if value.is_nan() {
         return format!("{value}");
     }
-    let size = format!("{:.decimals$}", value.abs());
+    let shift = 10_f32.powi(decimals as i32);
+    let cells = value.abs() * shift;
+    // So many cells that none is a half is written as the number it is.
+    let rounded = if cells < EVERY_WHOLE {
+        f64::from(cells.round()) / f64::from(shift)
+    } else {
+        f64::from(value.abs())
+    };
+    let size = format!("{rounded:.decimals$}");
     if size.bytes().all(|byte| matches!(byte, b'0' | b'.')) {
         size
     } else if value < 0.0 {
@@ -132,6 +145,16 @@ fn number(value: f32, decimals: usize, signed: bool) -> String {
 /// The whole number nearest `value`, as text with its sign.
 fn signed_whole(value: f32) -> String {
     number(value, 0, true)
+}
+
+/// A number to a tenth, and bare when its tenth is nought: `2.5`, `3`. Whether it is
+/// whole is read from the tenth it is written to, so the two never disagree.
+fn tenths(value: f32, signed: bool) -> String {
+    let text = number(value, 1, signed);
+    match text.strip_suffix(".0") {
+        Some(whole) => whole.to_owned(),
+        None => text,
+    }
 }
 
 /// A share typed for a dial, by the rule the module states.
@@ -176,13 +199,11 @@ fn bracketed(
 pub struct Decibels;
 
 impl Decibels {
+    /// To a tenth, bare when whole, and `0.0` at nought: `-6`, `+3.5`, `0.0`.
     fn short(value: f32) -> String {
-        if value.abs() < 0.05 {
-            "0.0".into()
-        } else if (value - value.round()).abs() < 0.05 {
-            number(value, 0, true)
-        } else {
-            number(value, 1, true)
+        match tenths(value, true) {
+            zero if zero == "0" => "0.0".into(),
+            text => text,
         }
     }
 }
@@ -263,7 +284,9 @@ impl Unit for Gain {
     }
 }
 
-/// Hertz, rolling over to kilohertz: `440 Hz`, `1.43 kHz`.
+/// Hertz to three figures, rolling over to kilohertz: `0.0125 Hz`, `0.350 Hz`,
+/// `2.67 Hz`, `12.5 Hz`, `20 Hz`, `440 Hz`, `1.43 kHz`. Inside a dial, two figures:
+/// `0.013`, `0.35`, `2.7`, `440`, `1.4k`, `12k`.
 #[derive(Debug)]
 pub struct Hertz;
 
@@ -272,18 +295,22 @@ impl Unit for Hertz {
         let size = value.abs();
         if size >= 999.5 {
             format!("{} kHz", number(value / 1_000.0, 2, false))
-        } else if size < 9.995 {
-            format!("{} Hz", number(value, 2, false))
-        } else if size < 99.95 && (value - value.round()).abs() >= 0.05 {
-            format!("{} Hz", number(value, 1, false))
-        } else {
+        } else if size >= 99.95 {
             format!("{} Hz", number(value, 0, false))
+        } else if size >= 9.995 {
+            format!("{} Hz", tenths(value, false))
+        } else if size >= 0.9995 {
+            format!("{} Hz", number(value, 2, false))
+        } else if size >= 0.099_95 {
+            format!("{} Hz", number(value, 3, false))
+        } else {
+            format!("{} Hz", number(value, 4, false))
         }
     }
 
     fn write_short(&self, value: f32, _: Span) -> String {
         let size = value.abs();
-        if size >= 999.5 {
+        let text = if size >= 999.5 {
             let kilohertz = value / 1_000.0;
             if kilohertz.abs() >= 9.95 {
                 format!("{}k", number(kilohertz, 0, false))
@@ -294,13 +321,15 @@ impl Unit for Hertz {
             number(value, 0, false)
         } else if size >= 0.995 {
             number(value, 1, false)
+        } else if size >= 0.0995 {
+            number(value, 2, false)
         } else {
-            let text = number(value, 2, false);
-            if text == "0.00" {
-                "0".into()
-            } else {
-                text
-            }
+            number(value, 3, false)
+        };
+        if text.bytes().all(|byte| matches!(byte, b'0' | b'.')) {
+            "0".into()
+        } else {
+            text
         }
     }
 
@@ -321,25 +350,34 @@ impl Unit for Hertz {
     }
 }
 
-/// Seconds as they fit inside a dial: `2.5s`, `12s`.
+/// Seconds as they fit inside a dial, to three figures: `2.50s`, `12.5s`, `120s`.
 fn short_seconds(value: f32) -> String {
-    if value >= 9.95 {
+    if value >= 99.95 {
         format!("{}s", number(value, 0, false))
-    } else {
+    } else if value >= 9.995 {
         format!("{}s", number(value, 1, false))
+    } else {
+        format!("{}s", number(value, 2, false))
     }
 }
 
-/// Milliseconds, rolling over to seconds: `25.0 ms`, `1.50 s`.
+/// Milliseconds, to a hundredth below one and a tenth up to a second, rolling over to
+/// seconds to the millisecond and from ten seconds to the hundredth: `0.12 ms`,
+/// `25.0 ms`, `1.995 s`, `12.50 s`. Inside a dial: `0.12ms`, `2.5ms`, `25ms`,
+/// `1.95s`.
 #[derive(Debug)]
 pub struct Milliseconds;
 
 impl Unit for Milliseconds {
     fn write(&self, value: f32, _: Span) -> String {
-        if value >= 999.95 {
+        if value >= 9_999.5 {
             format!("{} s", number(value / 1_000.0, 2, false))
-        } else {
+        } else if value >= 999.95 {
+            format!("{} s", number(value / 1_000.0, 3, false))
+        } else if value >= 0.995 {
             format!("{} ms", number(value, 1, false))
+        } else {
+            format!("{} ms", number(value, 2, false))
         }
     }
 
@@ -348,8 +386,10 @@ impl Unit for Milliseconds {
             short_seconds(value / 1_000.0)
         } else if value >= 9.95 {
             format!("{}ms", number(value, 0, false))
-        } else {
+        } else if value >= 0.995 {
             format!("{}ms", number(value, 1, false))
+        } else {
+            format!("{}ms", number(value, 2, false))
         }
     }
 
@@ -362,7 +402,7 @@ impl Unit for Milliseconds {
     }
 }
 
-/// Seconds: `2.50 s`.
+/// Seconds: `2.50 s`, and inside a dial `2.50s`, `12.5s`.
 #[derive(Debug)]
 pub struct Seconds;
 
@@ -453,9 +493,10 @@ impl Pan {
         Ok(amount)
     }
 
-    /// Whether a position is written as the centre.
+    /// Whether a position is written as the centre: whether its share of a side is
+    /// written as nought.
     fn is_centre(value: f32) -> bool {
-        value.abs() < 0.02
+        number(value * 100.0, 0, false) == "0"
     }
 }
 
@@ -521,10 +562,11 @@ impl Unit for Semitones {
         } else {
             value.round()
         };
-        if (value - value.round()).abs() < 0.05 {
-            format!("{}st", signed_whole(value))
+        let text = tenths(value, true);
+        if text.contains('.') {
+            text
         } else {
-            number(value, 1, true)
+            format!("{text}st")
         }
     }
 
@@ -591,8 +633,9 @@ impl Octaves {
     pub const PLAIN: Self = Self { off_at_zero: false };
     pub const OR_OFF: Self = Self { off_at_zero: true };
 
+    /// Whether the value is written `Off`: whether it is written as nought.
     fn is_off(&self, value: f32) -> bool {
-        self.off_at_zero && value.abs() < 0.02
+        self.off_at_zero && number(value, 2, true) == "0.00"
     }
 }
 
@@ -668,7 +711,8 @@ impl Unit for Note {
     }
 }
 
-/// Sixteenth-note steps: `0.75 steps`, and inside a dial the bare number. A dial
+/// Sixteenth-note steps, to two figures below one: `0.056 steps`, `0.75 steps`,
+/// `3.00 steps`, `12.5 steps`, and inside a dial the bare number: `0.75`, `3.0`. A dial
 /// shows its parameter's label below the value, and the unit only with the value in
 /// full, when a person dwells on it. A note fraction is read as steps, so `1/8` is
 /// two. `st` is semitones, and is refused here as another unit.
@@ -679,16 +723,20 @@ impl Unit for Steps {
     fn write(&self, value: f32, _: Span) -> String {
         if value >= 9.995 {
             format!("{} steps", number(value, 1, false))
-        } else {
+        } else if value >= 0.0995 {
             format!("{} steps", number(value, 2, false))
+        } else {
+            format!("{} steps", number(value, 3, false))
         }
     }
 
     fn write_short(&self, value: f32, _: Span) -> String {
-        if value.abs() >= 9.95 && (value - value.round()).abs() < 0.05 {
-            number(value, 0, false)
-        } else {
+        if value.abs() >= 9.95 {
+            tenths(value, false)
+        } else if value.abs() >= 0.995 {
             number(value, 1, false)
+        } else {
+            number(value, 2, false)
         }
     }
 
@@ -786,11 +834,7 @@ pub struct Tempo;
 
 impl Tempo {
     fn number(value: f32) -> String {
-        if (value - value.round()).abs() < 0.05 {
-            number(value, 0, false)
-        } else {
-            number(value, 1, false)
-        }
+        tenths(value, false)
     }
 }
 
@@ -829,10 +873,8 @@ impl Unit for Bits {
     fn write_short(&self, value: f32, _: Span) -> String {
         if value >= LOFI_BYPASS_BITS {
             "Off".into()
-        } else if (value - value.round()).abs() < 0.05 {
-            format!("{}b", number(value, 0, false))
         } else {
-            format!("{}b", number(value, 1, false))
+            format!("{}b", tenths(value, false))
         }
     }
 
@@ -860,11 +902,7 @@ impl Unit for Ratio {
     }
 
     fn write_short(&self, value: f32, _: Span) -> String {
-        if (value - value.round()).abs() < 0.05 {
-            format!("{}:1", number(value, 0, false))
-        } else {
-            format!("{}:1", number(value, 1, false))
-        }
+        format!("{}:1", tenths(value, false))
     }
 
     fn read(&self, text: &str, _: Span) -> Result<f32, Refusal> {
@@ -1200,7 +1238,7 @@ mod tests {
             Spec::fader(&Gain, Step::decibels(1.0, 3.0)),
             Spec::logarithmic(30.0, 20_000.0, &Hertz, Step::ratio(1.1, 1.4)),
             Spec::logarithmic(0.01, 40.0, &Hertz, Step::ratio(1.1, 1.4)),
-            Spec::linear(0.0, 2_000.0, &Milliseconds, fine),
+            Spec::linear(0.0, 2_000.0, &Milliseconds, Step::quanta(1.0, 5.0, 50.0)),
             Spec::logarithmic(0.1, 20_000.0, &Milliseconds, Step::ratio(1.1, 1.4)),
             Spec::linear(0.0, 30.0, &Seconds, fine),
             Spec::linear(0.0, 0.92, &Percent::PLAIN, Step::HUNDREDTHS),
@@ -1231,7 +1269,7 @@ mod tests {
                     length: 48_000,
                     names_end: true,
                 },
-                fine,
+                Step::add(192.0, 1_920.0),
             ),
             Spec::whole(
                 0.0,
@@ -1240,40 +1278,21 @@ mod tests {
                     length: 240_000,
                     names_end: false,
                 },
-                fine,
+                Step::add(1_000.0, 10_000.0),
             ),
             Spec::listed(&DIVISIONS),
         ]
     }
 
     #[test]
-    fn every_written_form_reads_back_as_a_value_written_the_same_way() {
+    fn every_unit_keeps_the_rules_of_a_specification() {
         let others = [
             Spec::SHARE,
             Spec::toggle(),
             Spec::choice::<cadence_dsp::filter::FilterMode>(),
         ];
-        let forms: [fn(&Spec<'static>, f32) -> String; 2] = [Spec::write, Spec::write_short];
         for spec in every_unit().into_iter().chain(others) {
-            let Span { low, high } = spec.span();
-            let along = (0..=400).map(|at| spec.denormalize(at as f32 / 400.0));
-            let swept = (0..=4_001).map(|at| low + (high - low) * at as f32 / 4_001.0);
-            let held = swept.filter(|&value| spec.check(value).is_ok());
-            for value in along.chain(held) {
-                for form in forms {
-                    let text = form(&spec, value);
-                    let read = spec.read(&text);
-                    assert!(
-                        read.is_ok_and(|read| form(&spec, read) == text),
-                        "{spec:?} writes {value} as {text:?}, which reads {read:?}"
-                    );
-                }
-                let kept = spec.kept(spec.keep(value));
-                assert!(
-                    kept.is_ok_and(|kept| spec.write(kept) == spec.write(value)),
-                    "{spec:?} keeps {value} as {kept:?}"
-                );
-            }
+            assert_eq!(crate::spec::laws::check(&spec), Ok(()), "{spec:?}");
         }
     }
 
@@ -1317,8 +1336,8 @@ mod tests {
             (
                 Spec::linear(0.0, 500.0, &Milliseconds, Step::whole(1.0)),
                 -0.0,
-                "0.0 ms",
-                "0.0ms",
+                "0.00 ms",
+                "0.00ms",
             ),
             (
                 Spec::whole(-64.0, 64.0, &Shift, Step::whole(1.0)),
@@ -1389,18 +1408,70 @@ mod tests {
     }
 
     #[test]
-    fn hertz_keeps_three_figures() {
+    fn hertz_keeps_three_figures_and_two_inside_a_dial() {
         let cases = [
-            (0.35, "0.35 Hz"),
-            (2.6667, "2.67 Hz"),
-            (12.5, "12.5 Hz"),
-            (20.0, "20 Hz"),
-            (840.0, "840 Hz"),
-            (1_430.0, "1.43 kHz"),
+            (0.0125, "0.0125 Hz", "0.013"),
+            (0.054_37, "0.0544 Hz", "0.054"),
+            (0.35, "0.350 Hz", "0.35"),
+            (2.6667, "2.67 Hz", "2.7"),
+            (12.5, "12.5 Hz", "13"),
+            (20.0, "20 Hz", "20"),
+            (840.0, "840 Hz", "840"),
+            (1_430.0, "1.43 kHz", "1.4k"),
+            (12_400.0, "12.40 kHz", "12k"),
         ];
-        for (value, text) in cases {
-            assert_eq!(Hertz.write(value, UNIT), text);
+        for (value, full, short) in cases {
+            let written = (Hertz.write(value, UNIT), Hertz.write_short(value, UNIT));
+            assert_eq!(written, (full.to_owned(), short.to_owned()), "{value}");
         }
+    }
+
+    #[test]
+    fn a_time_keeps_a_millisecond_below_ten_seconds_and_a_hundredth_below_one() {
+        let cases = [
+            (0.1122, "0.11 ms", "0.11ms"),
+            (2.5, "2.5 ms", "2.5ms"),
+            (25.0, "25.0 ms", "25ms"),
+            (1_995.0, "1.995 s", "2.00s"),
+            (1_950.0, "1.950 s", "1.95s"),
+            (12_500.0, "12.50 s", "12.5s"),
+        ];
+        for (value, full, short) in cases {
+            let written = (
+                Milliseconds.write(value, UNIT),
+                Milliseconds.write_short(value, UNIT),
+            );
+            assert_eq!(written, (full.to_owned(), short.to_owned()), "{value}");
+        }
+        assert_eq!(Seconds.write_short(11.5, UNIT), "11.5s");
+        assert_eq!(Seconds.write_short(2.5, UNIT), "2.50s");
+    }
+
+    #[test]
+    fn a_half_is_written_on_the_side_a_nudge_takes_it_to() {
+        // A share of 2.5% is between two hundredths; a nudge snaps it up to 3% first.
+        let share = Spec::SHARE;
+        assert_eq!(share.write(0.025), "3%");
+        assert_eq!(
+            share.nudge(
+                0.025,
+                crate::spec::Direction::Down,
+                crate::spec::Stride::Fine
+            ),
+            0.02
+        );
+        assert_eq!(share.write(0.015), "2%");
+        // A number too large for a half of its last place is written as it is.
+        let wide = Plain {
+            decimals: 2,
+            signed: false,
+        };
+        assert_eq!(wide.write(480_001.5, Span::new(0.0, 1e6)), "480001.50");
+        // Whether a number is whole is read from the tenth it is written to.
+        let trim = Spec::linear(-24.0, 12.0, &Decibels, Step::quanta(2.0, 1.0, 4.0));
+        assert_eq!(trim.write_short(-10.95), "-11");
+        assert_eq!(trim.write_short(-10.94), "-10.9");
+        assert_eq!(trim.read(&trim.write_short(-10.95)), Ok(-11.0));
     }
 
     #[test]
@@ -1449,6 +1520,18 @@ mod tests {
         assert_eq!(Pan.write(-0.5, EITHER), "L50");
         assert_eq!(Pan.write(0.0, EITHER), "Center");
         assert_eq!(Pan.write_short(0.0, EITHER), "C");
+        // The centre is what is written as no share of either side, and no wider.
+        assert_eq!(Pan.write(0.004, EITHER), "Center");
+        assert_eq!(Pan.write(-0.006, EITHER), "L1");
+        assert_eq!(Pan.write_short(0.006, EITHER), "R1");
+    }
+
+    #[test]
+    fn octaves_are_off_where_they_are_written_as_nought() {
+        let span = Span::new(-4.0, 4.0);
+        assert_eq!(Octaves::OR_OFF.write(0.004, span), "Off");
+        assert_eq!(Octaves::OR_OFF.write(-0.006, span), "-0.01 oct");
+        assert_eq!(Octaves::PLAIN.write(0.004, span), "0.00 oct");
     }
 
     #[test]
@@ -1510,9 +1593,21 @@ mod tests {
             assert_eq!(Steps.read(text, span), Ok(steps), "{text}");
         }
         assert_eq!(Steps.read("1/0", span), Err(Refusal::Unreadable));
-        assert_eq!(Steps.write(0.75, span), "0.75 steps");
+        for (steps, text) in [
+            (0.0557, "0.056 steps"),
+            (0.75, "0.75 steps"),
+            (12.5, "12.5 steps"),
+        ] {
+            assert_eq!(Steps.write(steps, span), text);
+        }
         // Inside a dial a count of steps is bare; its unit is shown with the value in full.
-        for (steps, text) in [(0.5, "0.5"), (3.0, "3.0"), (12.0, "12"), (12.5, "12.5")] {
+        for (steps, text) in [
+            (0.05, "0.05"),
+            (0.5, "0.50"),
+            (3.0, "3.0"),
+            (12.0, "12"),
+            (12.5, "12.5"),
+        ] {
             assert_eq!(Steps.write_short(steps, span), text);
         }
     }

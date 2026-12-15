@@ -42,6 +42,8 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-notation::spec::Param`: Each parameter table implements it by calling its own inherent `spec`, so there are two ways to ask a parameter for its specification. Better: The trait's alone, once nothing asks in a `const`.
 - `cadence-notation::unit::Kept`: A parameter counted in whole numbers, a key or a number of voices, is kept as a number like any other, so a file writes `60.0`. Better: A whole number kept as one.
 - `cadence-notation::spec`: A position in frames past 2^24 loses precision as an `f32`, and the sample cap admits about 67 million frames. Better: Frame positions kept as whole numbers.
+- `cadence-notation::unit`, `deg`: `Angle` reads `deg` as degrees of a circle and `ScaleDegrees` writes and reads it as degrees of a scale. Better: One meaning for a suffix, and another word for the other (`°` alone for an angle, or `deg` for scale degrees alone).
+- `cadence-notation::spec::laws`: The laws hold one specification at a time, so nothing holds two units to reading a suffix alike, and a suffix one unit writes can mean another thing to another. Better: A law over every unit there is, that a suffix any of them reads means one quantity wherever it is read, as the test that `st` is semitones holds for that one suffix.
 
 ## `cadence-music`
 
@@ -51,6 +53,7 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-music::key::Key`: `root` and `scale` are public fields. Better: Nothing: each is a checked value and every pair of them is a key.
 - `cadence-music::note::StepCondition`: Writes itself as `3:4` through `Display`, while every other value is written by a notation unit. Better: A notation unit for it, with the reading side.
 - `cadence-music::bars::BarSpan`: Fields named `start_step` and `length_steps`, and `step_to_bar_beat_step` returning a one-based triple. Better: A position type with named parts.
+- `cadence-music::time::parse_duration`: A length it reads takes `s` as steps and `b` as bars, while the notation units `Seconds` and `Bits` read `s` as seconds and `b` as bits. Better: One meaning for each suffix across the workspace, with steps and bars spelt in a way no unit reads otherwise.
 
 ## `cadence-sound`
 

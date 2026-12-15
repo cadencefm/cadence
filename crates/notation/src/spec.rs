@@ -505,30 +505,28 @@ impl<'a> Spec<'a> {
 
     /// Whether `value` is one this parameter can hold.
     pub const fn check(&self, value: f32) -> Result<(), Refusal> {
+        match self.settled(value) {
+            Ok(_) => Ok(()),
+            Err(refusal) => Err(refusal),
+        }
+    }
+
+    /// The value this parameter holds for `value`, or why it holds none: the whole
+    /// number of a whole one, the listed entry of a listed one, and zero without a
+    /// sign.
+    const fn settled(&self, value: f32) -> Result<f32, Refusal> {
         if !value.is_finite() {
             return Err(Refusal::NotFinite);
         }
         if !(self.span.low <= value && value <= self.span.high) {
             return Err(Refusal::OutOfRange(self.span));
         }
-        match self.scale {
-            Scale::Whole if !is_whole(value) => Err(Refusal::NotWhole),
-            Scale::Listed(values) if listed_at(values, value).is_none() => Err(Refusal::NotListed),
-            _ => Ok(()),
-        }
-    }
-
-    /// The value this parameter holds for one it can hold: the whole number of a
-    /// whole one, the listed entry of a listed one, and zero without a sign.
-    const fn settled(&self, value: f32) -> Result<f32, Refusal> {
-        if let Err(refusal) = self.check(value) {
-            return Err(refusal);
-        }
         let held = match self.scale {
-            Scale::Whole => value.round(),
+            Scale::Whole if is_whole(value) => value.round(),
+            Scale::Whole => return Err(Refusal::NotWhole),
             Scale::Listed(values) => match listed_at(values, value) {
                 Some(at) => values[at],
-                None => value,
+                None => return Err(Refusal::NotListed),
             },
             Scale::Linear | Scale::Logarithmic | Scale::Fader => value,
         };
