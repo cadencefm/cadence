@@ -45,19 +45,6 @@ impl From<score::Refused> for Uncompiled {
     }
 }
 
-impl std::fmt::Display for Uncompiled {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unread(why) => why.fmt(f),
-            Self::Undriven(why) => why.fmt(f),
-            Self::Refused(why) => why.fmt(f),
-            Self::Elsewhere => f.write_str("the score covers another stretch of the transport"),
-        }
-    }
-}
-
-impl std::error::Error for Uncompiled {}
-
 /// Where a note of the song is struck.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spot<'a> {
@@ -145,13 +132,14 @@ impl<'a> Walk<'a> {
     }
 
     /// The tempo each step of the song is played at, and the sound it is played with.
-    fn tempo_and_sound(&mut self, flags: &LiveFlags) -> Result<(Tempo, Sound), Undriven> {
+    fn tempo_and_sound(&mut self, flags: &LiveFlags) -> Result<(Tempo, Sound), Uncompiled> {
         let parts = self.parts;
         let steps = parts.steps().max(1) as usize;
         let every = |slot| (0, Moment::Step(slot as u64));
         let sound = sound(&mut Readers::one(self), flags, steps, every)?;
         let tempo = (0..steps).map(|step| self.tempo(step as u64));
-        Ok((Tempo::stepped(parts.song.tempo, tempo.collect()), sound))
+        let tempo = tempo.collect::<Result<_, _>>()?;
+        Ok((Tempo::stepped(parts.song.tempo, tempo), sound))
     }
 
     /// A score of the song at the tempo and with the sound the song has now, its notes
@@ -190,7 +178,8 @@ impl<'a> Walk<'a> {
 mod tests {
     use super::*;
     use crate::fixture::{
-        band, band_on, curve, degree, held_for, item, item_id, n, notes, rhythm, stage, LANE, RACK,
+        band, band_on, curve, degree, held_for, item, item_id, n, notes, rhythm, stage, unfinished,
+        LANE, RACK,
     };
     use cadence_id::{id, SectionId};
     use cadence_model::address::{Address, Target};
@@ -617,5 +606,49 @@ mod tests {
             };
             assert_eq!(event.locks(), nearest, "step {slot}");
         }
+    }
+    #[test]
+    fn a_song_whose_modulation_reads_what_it_moves_does_not_compile() {
+        // The rack's pan follows a shifted curve, and the shift's steps follow the same
+        // shifted curve.
+        use cadence_model::modulation::{Edit as Modulate, Modulation};
+        use cadence_sound::mixer::{MixerParam, StripParam, StripRef};
+        let pan = Address::Mixer(MixerParam::Strip {
+            strip: StripRef::Rack(RACK),
+            param: StripParam::Pan,
+        });
+        let steps = Address::Node {
+            node: n(2),
+            param: NodeParam::ShiftSteps,
+        };
+        let nodes = [
+            (
+                1,
+                curve(ValueUnit::Normalized, ValueMode::Hold, 4, &[(0, 0.5)]),
+            ),
+            (2, stage(Transform::Shift { steps: 0 }, 1, &[])),
+        ];
+        let modulation = |id, name, target: Address| {
+            let node = n(2);
+            let target = target.into();
+            Edit::Modulations(Modulate::Add(Modulation {
+                id,
+                name,
+                target,
+                node,
+            }))
+        };
+        let edits = [
+            modulation(id!(ModulationId(1)), name!("Sway"), pan),
+            modulation(id!(ModulationId(2)), name!("Loop"), steps),
+        ];
+        let draft = unfinished(&band(nodes), edits);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(draft.parts(), &grooves);
+        let circular = Unread::Circular(Target::Param(steps));
+        assert_eq!(
+            walk.song(&LiveFlags::default()),
+            Err(Uncompiled::Unread(circular))
+        );
     }
 }

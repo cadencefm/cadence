@@ -5,10 +5,11 @@
 //! pinning it, and a macro turning it. That order is stated here once, and everything
 //! that needs a parameter's value while the song plays asks here.
 
-use crate::walk::{Place, Seat, Walk, Whose};
+use crate::walk::{Place, Unread, Walk};
 use cadence_dsp::gain::MAX_CHANNEL_GAIN;
 use cadence_model::address::{Address, Target};
-use cadence_model::material::nodes::MAX_DEPTH;
+use cadence_model::material::nodes::{Mistyped, MAX_DEPTH};
+use cadence_notation::spec::Spec;
 use cadence_sound::instrument::FrameValue;
 use cadence_sound::mixer::{MixerParam, StripParam, StripRef};
 
@@ -86,12 +87,21 @@ impl<'a> Walk<'a> {
     }
 
     /// Where a modulation has a target at a moment.
-    fn modulated(&mut self, target: Target, moment: Moment, depth: usize) -> Option<f32> {
-        let time = moment.time()?;
-        let curve = self.parts.modulations.moving(target)?.node;
-        let seat = self.seat(Whose::Song, moment.step()?)?;
-        let along: f32 = self.read(curve, time, &seat, depth + 1).ok()?;
-        along.is_finite().then(|| along.clamp(0.0, 1.0))
+    fn modulated(
+        &mut self,
+        target: Target,
+        moment: Moment,
+        depth: usize,
+    ) -> Result<Option<f32>, Unread> {
+        let (Some(time), Some(step)) = (moment.time(), moment.step()) else {
+            return Ok(None);
+        };
+        let Some(modulation) = self.parts.modulations.moving(target) else {
+            return Ok(None);
+        };
+        let seat = self.song_seat(step);
+        let along: f32 = self.read(modulation.node, time, &seat, depth + 1)?;
+        Ok(along.is_finite().then(|| along.clamp(0.0, 1.0)))
     }
 
     /// The value the section or instance a moment falls in pins a parameter at.
@@ -103,43 +113,74 @@ impl<'a> Walk<'a> {
     }
 
     /// Where the macro that turns a target has it at a moment.
-    fn turned(&mut self, target: Target, moment: Moment, depth: usize) -> Option<f32> {
-        let slot = self.parts.macros.turning(target)?;
-        let held = self.parts.macros.get(slot)?;
-        let binding = held.binding(target)?;
+    fn turned(
+        &mut self,
+        target: Target,
+        moment: Moment,
+        depth: usize,
+    ) -> Result<Option<f32>, Unread> {
+        let Some(slot) = self.parts.macros.turning(target) else {
+            return Ok(None);
+        };
+        let Some(held) = self.parts.macros.get(slot) else {
+            return Ok(None);
+        };
+        let Some(binding) = held.binding(target) else {
+            return Ok(None);
+        };
         let dial = Target::Param(Address::Macro(slot));
-        let turned = match self.moved(dial, moment, Gain::Heard, depth + 1) {
+        let turned = match self.moved(dial, moment, Gain::Heard, depth + 1)? {
             Some(Moved::Position(along) | Moved::Value(along)) => along,
             None => held.value(),
         };
-        Some(binding.at(turned))
+        Ok(Some(binding.at(turned)))
     }
 
     /// What holds a target away from what is written for it at a moment: nothing when
-    /// only what is written does.
+    /// only what is written does. A target asked for again while its own place is
+    /// being worked out is refused: what moves it reads it.
     pub(crate) fn moved(
         &mut self,
         target: Target,
         moment: Moment,
         gain: Gain,
         depth: usize,
-    ) -> Option<Moved> {
+    ) -> Result<Option<Moved>, Unread> {
+        self.working_out(target, depth, |walk| {
+            if let Some(strip) = walk.scaled(target) {
+                return walk.strip_gain(strip, target, moment, gain, depth);
+            }
+            if let Some(along) = walk.hand(target) {
+                return Ok(Some(Moved::Position(along)));
+            }
+            if let Some(along) = walk.modulated(target, moment, depth)? {
+                return Ok(Some(Moved::Position(along)));
+            }
+            if let Some(value) = walk.pinned(target, moment) {
+                return Ok(Some(Moved::Value(value)));
+            }
+            Ok(walk.turned(target, moment, depth)?.map(Moved::Position))
+        })
+    }
+
+    /// Works out where something has a target, refusing a target asked for again
+    /// before its place is known.
+    fn working_out<T>(
+        &mut self,
+        target: Target,
+        depth: usize,
+        work: impl FnOnce(&mut Self) -> Result<T, Unread>,
+    ) -> Result<T, Unread> {
         if depth >= MAX_DEPTH {
-            return None;
+            return Err(Mistyped::TooDeep.into());
         }
-        if let Some(strip) = self.scaled(target) {
-            return self.strip_gain(strip, target, moment, gain, depth);
+        if self.moving.contains(&target) {
+            return Err(Unread::Circular(target));
         }
-        if let Some(along) = self.hand(target) {
-            return Some(Moved::Position(along));
-        }
-        if let Some(along) = self.modulated(target, moment, depth) {
-            return Some(Moved::Position(along));
-        }
-        if let Some(value) = self.pinned(target, moment) {
-            return Some(Moved::Value(value));
-        }
-        self.turned(target, moment, depth).map(Moved::Position)
+        self.moving.push(target);
+        let worked = work(self);
+        self.moving.pop();
+        worked
     }
 
     /// The strip a target is the gain of, where a modulation moves that gain. Such a
@@ -151,22 +192,33 @@ impl<'a> Walk<'a> {
     }
 
     /// How much of what a fader lets through a hand or a modulation leaves.
-    fn scale(&mut self, target: Target, moment: Moment, depth: usize) -> Option<f32> {
+    fn scale(
+        &mut self,
+        target: Target,
+        moment: Moment,
+        depth: usize,
+    ) -> Result<Option<f32>, Unread> {
         match self.hand(target) {
-            Some(scale) => Some(scale),
+            Some(scale) => Ok(Some(scale)),
             None => self.modulated(target, moment, depth),
         }
     }
 
-    /// How much of what a strip's fader lets through is heard at a moment, where a
-    /// modulation moves the strip's gain: all of it when nothing holds it then.
-    pub(crate) fn gain_scale(&mut self, strip: StripRef, moment: Moment) -> f32 {
+    /// How much of what a strip's fader lets through is heard at a moment: all of it
+    /// where no modulation moves the strip's gain, and where one does, what a hand or
+    /// the modulation leaves of it. A hand on a gain no modulation moves holds the
+    /// fader, and leaves all of what it lets through.
+    pub(crate) fn gain_scale(&mut self, strip: StripRef, moment: Moment) -> Result<f32, Unread> {
         let gain = MixerParam::Strip {
             strip,
             param: StripParam::Gain,
         };
-        let scale = self.scale(Target::Param(gain.into()), moment, 0);
-        scale.unwrap_or(1.0)
+        let target = Target::Param(gain.into());
+        if self.scaled(target).is_none() {
+            return Ok(1.0);
+        }
+        let scale = self.working_out(target, 0, |walk| walk.scale(target, moment, 0))?;
+        Ok(scale.unwrap_or(1.0))
     }
 
     /// Whether a target can be somewhere at one step of the song and elsewhere at
@@ -205,82 +257,124 @@ impl<'a> Walk<'a> {
         moment: Moment,
         gain: Gain,
         depth: usize,
-    ) -> Option<Moved> {
+    ) -> Result<Option<Moved>, Unread> {
         let within = |gain: f32| gain.clamp(0.0, MAX_CHANNEL_GAIN);
         let pinned = self
             .pinned(target, moment)
             .map(|gain| Moved::Value(within(gain)));
         let fader = match pinned {
             Some(pinned) => Some(pinned),
-            None => self.turned(target, moment, depth).map(Moved::Position),
+            None => self.turned(target, moment, depth)?.map(Moved::Position),
         };
         if gain == Gain::Fader {
-            return fader;
+            return Ok(fader);
         }
-        let scale = self.scale(target, moment, depth);
+        let scale = self.scale(target, moment, depth)?;
         if scale.is_none() && fader.is_none() {
-            return None;
+            return Ok(None);
         }
         let spec = StripParam::Gain.spec();
         let fader = match fader {
             Some(Moved::Value(gain)) => gain,
             Some(Moved::Position(along)) => spec.denormalize(along),
-            None => within(self.parts.mixer.strip(strip)?.gain()),
+            None => match self.parts.mixer.strip(strip) {
+                Some(strip) => within(strip.gain()),
+                None => return Ok(None),
+            },
         };
-        Some(Moved::Value(within(fader * scale.unwrap_or(1.0))))
+        Ok(Some(Moved::Value(within(fader * scale.unwrap_or(1.0)))))
     }
 
     /// The value of a parameter at a moment, in its own measure: where something holds
     /// it, or what is written. Nothing when it is unset and nothing holds it, and
     /// nothing when it is not there.
-    pub fn value(&mut self, address: Address, moment: Moment) -> Option<f32> {
-        let driven = self.driven(address, moment);
-        driven.or_else(|| self.parts.written(address))
+    pub fn value(&mut self, address: Address, moment: Moment) -> Result<Option<f32>, Unread> {
+        self.value_in(address, moment, 0)
+    }
+
+    /// The value of a parameter at a moment, asked for `depth` readings in.
+    pub(crate) fn value_in(
+        &mut self,
+        address: Address,
+        moment: Moment,
+        depth: usize,
+    ) -> Result<Option<f32>, Unread> {
+        let driven = self.driven_in(address, moment, depth)?;
+        Ok(driven.or_else(|| self.parts.written(address)))
     }
 
     /// The value something holds a parameter at at a moment, in its own measure:
     /// nothing when only what is written says what it is.
-    pub(crate) fn driven(&mut self, address: Address, moment: Moment) -> Option<f32> {
-        match self.moved(Target::Param(address), moment, Gain::Heard, 0)? {
-            Moved::Value(value) => Some(value),
-            Moved::Position(along) => {
-                let spec = self.parts.spec(address, self.grooves)?;
-                Some(spec.denormalize(along))
-            }
-        }
+    pub(crate) fn driven(
+        &mut self,
+        address: Address,
+        moment: Moment,
+    ) -> Result<Option<f32>, Unread> {
+        self.driven_in(address, moment, 0)
+    }
+
+    fn driven_in(
+        &mut self,
+        address: Address,
+        moment: Moment,
+        depth: usize,
+    ) -> Result<Option<f32>, Unread> {
+        Ok(
+            match self.moved(Target::Param(address), moment, Gain::Heard, depth)? {
+                Some(Moved::Value(value)) => Some(value),
+                Some(Moved::Position(along)) => {
+                    let spec = self.parts.spec(address, self.grooves);
+                    spec.map(|spec| spec.denormalize(along))
+                }
+                None => None,
+            },
+        )
     }
 
     /// Where along its dial a parameter is at a moment: where something holds it, or
-    /// where what is written puts it.
-    pub fn position(&mut self, address: Address, moment: Moment, gain: Gain) -> Option<f32> {
-        let spec = self.parts.spec(address, self.grooves)?;
-        let along = match self.moved(Target::Param(address), moment, gain, 0) {
+    /// where what is written puts it, and an unset one where it rests. Nothing for a
+    /// parameter that is not there.
+    pub fn position(
+        &mut self,
+        address: Address,
+        moment: Moment,
+        gain: Gain,
+    ) -> Result<Option<f32>, Unread> {
+        match self.parts.spec(address, self.grooves) {
+            Some(spec) => self.along(address, &spec, moment, gain).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Where along its dial, as `spec` has it, a parameter is at a moment.
+    pub(crate) fn along(
+        &mut self,
+        address: Address,
+        spec: &Spec<'_>,
+        moment: Moment,
+        gain: Gain,
+    ) -> Result<f32, Unread> {
+        let along = match self.moved(Target::Param(address), moment, gain, 0)? {
             Some(Moved::Position(along)) => along,
             Some(Moved::Value(value)) => spec.normalize(value),
-            None => spec.normalize(self.parts.written(address)?),
+            None => spec.normalize(self.parts.written(address).unwrap_or(spec.default())),
         };
-        Some(along.clamp(0.0, 1.0))
+        Ok(along.clamp(0.0, 1.0))
     }
 
     /// Where a marker of a sampler is at a moment. A marker is measured against a
     /// sample the project only names, so what holds it is left along its dial for
     /// whoever has the sample.
-    pub fn marker(&mut self, target: Target, moment: Moment) -> FrameValue {
-        match self.moved(target, moment, Gain::Heard, 0) {
+    pub fn marker(&mut self, target: Target, moment: Moment) -> Result<FrameValue, Unread> {
+        Ok(match self.moved(target, moment, Gain::Heard, 0)? {
             Some(Moved::Position(along)) => FrameValue::Normalized(along.clamp(0.0, 1.0)),
             Some(Moved::Value(frame)) => FrameValue::Native(frame.max(0.0).round() as usize),
             None => FrameValue::Written,
-        }
-    }
-
-    /// The seat everything sounding at a song step is read in.
-    pub fn song_seat(&mut self, song_step: u64) -> Seat<'a> {
-        let seat = self.seat(Whose::Song, song_step);
-        seat.unwrap_or_else(|| self.alone())
+        })
     }
 
     /// The place everything sounding at a song step is read in.
-    pub fn song_place(&mut self, song_step: u64) -> Place<'a> {
+    pub fn song_place(&self, song_step: u64) -> Place<'a> {
         self.song_seat(song_step).place
     }
 }
@@ -371,7 +465,7 @@ mod tests {
     fn values(project: &Project, held: &[(Target, f32)], moments: [Moment; 3]) -> [Option<f32>; 3] {
         let grooves = GrooveBank::empty();
         let mut walk = Walk::holding(project.parts(), &grooves, held);
-        moments.map(|moment| walk.value(TRANSPOSE, moment))
+        moments.map(|moment| walk.value(TRANSPOSE, moment).unwrap())
     }
 
     const MOMENTS: [Moment; 3] = [Moment::Still, Moment::Step(0), Moment::Step(4)];
@@ -444,11 +538,14 @@ mod tests {
             .unwrap();
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
-        assert_eq!(walk.value(gain, Moment::Step(0)), Some(written * 0.5));
-        assert_eq!(walk.value(gain, Moment::Still), Some(written));
-        let fader = walk.position(gain, Moment::Step(0), Gain::Fader);
+        assert_eq!(
+            walk.value(gain, Moment::Step(0)).unwrap(),
+            Some(written * 0.5)
+        );
+        assert_eq!(walk.value(gain, Moment::Still).unwrap(), Some(written));
+        let fader = walk.position(gain, Moment::Step(0), Gain::Fader).unwrap();
         assert_eq!(fader, Some(StripParam::Gain.spec().normalize(written)));
-        let heard = walk.position(gain, Moment::Step(0), Gain::Heard);
+        let heard = walk.position(gain, Moment::Step(0), Gain::Heard).unwrap();
         assert_eq!(
             heard,
             Some(StripParam::Gain.spec().normalize(written * 0.5))
@@ -479,7 +576,7 @@ mod tests {
         let mut walk = Walk::new(project.parts(), &grooves);
         let steps = [Moment::Step(0), Moment::Step(8)];
         assert_eq!(
-            steps.map(|step| walk.value(gain, step)),
+            steps.map(|step| walk.value(gain, step).unwrap()),
             [Some(0.5), Some(0.125)]
         );
 
@@ -489,12 +586,12 @@ mod tests {
         let held = [(gain.into(), 0.8)];
         let mut walk = Walk::holding(project.parts(), &grooves, &held);
         assert_eq!(
-            steps.map(|step| walk.value(gain, step)),
+            steps.map(|step| walk.value(gain, step).unwrap()),
             [Some(0.4), Some(0.4)]
         );
         let along = |value| Some(StripParam::Gain.spec().normalize(value));
-        let fader = walk.position(gain, Moment::Step(8), Gain::Fader);
-        let heard = walk.position(gain, Moment::Step(8), Gain::Heard);
+        let fader = walk.position(gain, Moment::Step(8), Gain::Fader).unwrap();
+        let heard = walk.position(gain, Moment::Step(8), Gain::Heard).unwrap();
         assert_eq!((fader, heard), (along(0.5), along(0.4)));
     }
 
@@ -529,7 +626,7 @@ mod tests {
         let read = |project: &Project| {
             let grooves = GrooveBank::empty();
             let mut walk = Walk::new(project.parts(), &grooves);
-            let value = walk.value(dynamics, Moment::Step(0));
+            let value = walk.value(dynamics, Moment::Step(0)).unwrap();
             let played = heard(&mut walk, 0);
             (value, played[0].tones.lead().velocity.as_f32())
         };
@@ -564,7 +661,7 @@ mod tests {
         let at_step_four = |held: &[(Target, f32)]| {
             let grooves = GrooveBank::empty();
             let mut walk = Walk::holding(project.parts(), &grooves, held);
-            walk.position(pan, Moment::Step(4), Gain::Heard)
+            walk.position(pan, Moment::Step(4), Gain::Heard).unwrap()
         };
         assert_eq!(at_step_four(&[]), Some(0.9));
         // Four steps on, the curve is at step 4 where it was at its first step.

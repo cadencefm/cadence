@@ -70,6 +70,7 @@ impl<'a> Yield<'a> for f32 {
 
     fn stretched(
         walk: &mut Walk<'a>,
+        _stage: NodeId,
         main: NodeId,
         (num, den): (u16, u16),
         when: f64,
@@ -87,7 +88,7 @@ impl<'a> Yield<'a> for f32 {
         seat: &Seat<'a>,
         depth: usize,
     ) -> Result<Self, Unread> {
-        let moving = walk.mode(main, &seat.place, depth) == ValueMode::Ramp;
+        let moving = walk.mode(main, &seat.place, depth)? == ValueMode::Ramp;
         walk.read(main, clock::reversed(when, period, moving), seat, depth)
     }
 

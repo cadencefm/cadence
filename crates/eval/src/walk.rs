@@ -8,6 +8,7 @@
 
 use crate::clock;
 use crate::notes::Sounding;
+use crate::stream::Hit;
 use crate::trail::{Seen, Trail};
 use cadence_id::{InstanceId, ItemId, NodeId, RackId};
 use cadence_model::address::Target;
@@ -22,6 +23,16 @@ use cadence_sound::control::Control;
 use cadence_sound::filter_grooves::GrooveBank;
 use std::collections::HashMap;
 
+/// The most a node may strike in one step, notes or hits. It is far past any chord
+/// or roll heard as one, and it keeps a step of stacks upon stacks from growing
+/// without end.
+pub const MOST_STRUCK: usize = 256;
+
+/// The most steps of what a stream is made from that one of its own steps may read:
+/// two stretches to the fastest a stretch goes, one inside the other. Read faster,
+/// one step of the stream would read a song's worth of what it is made from.
+pub const FASTEST: u32 = 256;
+
 /// Why a node could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unread {
@@ -29,6 +40,13 @@ pub enum Unread {
     Mistyped(Mistyped),
     /// A node was asked for something its kind does not yield.
     Kind(NodeId),
+    /// What moves a target reads the target, through a curve that a setting of the
+    /// target moves in turn, so it has no one value.
+    Circular(Target),
+    /// A node strikes more than [`MOST_STRUCK`] in one step.
+    Crowded(NodeId),
+    /// A stretch reads what it is made from faster than [`FASTEST`].
+    TooFast(NodeId),
 }
 
 impl From<Mistyped> for Unread {
@@ -36,17 +54,6 @@ impl From<Mistyped> for Unread {
         Self::Mistyped(why)
     }
 }
-
-impl std::fmt::Display for Unread {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Mistyped(why) => write!(f, "the graph does not hold together: {why:?}"),
-            Self::Kind(node) => write!(f, "node {node} does not yield what was asked of it"),
-        }
-    }
-}
-
-impl std::error::Error for Unread {}
 
 /// Whose settings a reading takes as the song goes by.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,6 +166,12 @@ pub(crate) trait Yield<'a>: Sized {
     /// What a trail of readings shows of this one.
     fn seen(&self) -> Seen<'a>;
 
+    /// Whether it is more than one reading may be: more struck in a step than
+    /// [`MOST_STRUCK`].
+    fn crowded(&self) -> bool {
+        false
+    }
+
     /// What was read here before, when that is kept.
     fn recalled(_walk: &Walk<'a>, _key: (NodeId, Self::When), _seat: &Seat<'a>) -> Option<Self> {
         None
@@ -177,9 +190,10 @@ pub(crate) trait Yield<'a>: Sized {
         depth: usize,
     ) -> Result<Self, Unread>;
 
-    /// Its input stretched by `num / den`.
+    /// The input of the stretch `stage`, stretched by `num / den`.
     fn stretched(
         walk: &mut Walk<'a>,
+        stage: NodeId,
         main: NodeId,
         by: (u16, u16),
         when: Self::When,
@@ -232,10 +246,17 @@ pub struct Walk<'a> {
     pub(crate) held: &'a [(Target, f32)],
     resolved: HashMap<(NodeId, Option<InstanceId>), Resolved>,
     taken: HashMap<(NodeId, Option<InstanceId>), Taken>,
+    modes: HashMap<(NodeId, Option<InstanceId>), ValueMode>,
+    paces: HashMap<(NodeId, Option<InstanceId>), u32>,
     /// The control of a rack each control stage has been found to name, or that it
     /// names none.
     pub(crate) named: HashMap<(RackId, NodeId), Option<Control>>,
     pub(crate) notes: HashMap<Remembered, Vec<Sounding<'a>>>,
+    pub(crate) hits: HashMap<Remembered, Vec<Hit>>,
+    /// Each setting of a stage read at a song step, or apart from the song.
+    pub(crate) settings: HashMap<(NodeId, NodeParam, Option<u64>), f32>,
+    /// The targets whose place is being worked out, the outermost first.
+    pub(crate) moving: Vec<Target>,
     /// Every reading of a node made, while they are being noted.
     pub(crate) trail: Option<Trail<'a>>,
 }
@@ -287,8 +308,13 @@ impl<'a> Walk<'a> {
             held,
             resolved: HashMap::new(),
             taken: HashMap::new(),
+            modes: HashMap::new(),
+            paces: HashMap::new(),
             named: HashMap::new(),
             notes: HashMap::new(),
+            hits: HashMap::new(),
+            settings: HashMap::new(),
+            moving: Vec::new(),
             trail: None,
         }
     }
@@ -299,16 +325,16 @@ impl<'a> Walk<'a> {
 
     /// The seat a reading takes at a song step. Nothing where `whose` has none: an
     /// item before the first step it shows at.
-    pub fn seat(&mut self, whose: Whose<'a>, song_step: u64) -> Option<Seat<'a>> {
+    pub fn seat(&mut self, whose: Whose<'a>, song_step: u64) -> Result<Option<Seat<'a>>, Unread> {
         let place = |scope, harmony| Place {
             scope,
             song_step: Some(song_step),
             harmony,
         };
         let (scope, played) = match whose {
-            Whose::Alone => return Some(self.alone()),
-            Whose::Song => (self.parts.scope_at(song_step), None),
-            Whose::Item { from, .. } if song_step < u64::from(from) => return None,
+            Whose::Alone => return Ok(Some(self.alone())),
+            Whose::Song => return Ok(Some(self.song_seat(song_step))),
+            Whose::Item { from, .. } if song_step < u64::from(from) => return Ok(None),
             Whose::Item { laid, .. } => {
                 let played = laid.item().play().map(|play| play.node);
                 (self.parts.scope_of(&laid, song_step), played)
@@ -317,17 +343,32 @@ impl<'a> Walk<'a> {
         };
         let follows = played.is_some_and(|node| self.takes(node, &scope).harmony);
         let followed = scope.harmony().filter(|_| follows);
-        let moved = followed.and_then(|(curve, origin)| {
-            let seat = Seat {
-                whose: Whose::Song,
-                place: place(scope, 0),
-            };
-            let time = song_step.saturating_sub(u64::from(origin)) as f64;
-            self.read::<f32>(curve, time, &seat, 0).ok()
-        });
-        let harmony = moved.map_or(0, |degrees| degrees.round() as i32);
+        let harmony = match followed {
+            Some((curve, origin)) => {
+                let seat = Seat {
+                    whose: Whose::Song,
+                    place: place(scope, 0),
+                };
+                let time = song_step.saturating_sub(u64::from(origin)) as f64;
+                let degrees: f32 = self.read(curve, time, &seat, 0)?;
+                degrees.round() as i32
+            }
+            None => 0,
+        };
         let place = place(scope, harmony);
-        Some(Seat { whose, place })
+        Ok(Some(Seat { whose, place }))
+    }
+
+    /// The seat everything sounding at a song step is read in.
+    pub fn song_seat(&self, song_step: u64) -> Seat<'a> {
+        Seat {
+            whose: Whose::Song,
+            place: Place {
+                scope: self.parts.scope_at(song_step),
+                song_step: Some(song_step),
+                harmony: 0,
+            },
+        }
     }
 
     /// What the notes a node sounds where a scope holds take from the song around them.
@@ -385,10 +426,11 @@ impl<'a> Walk<'a> {
 
     /// The seat a step before. A node read for itself is read in the same place at
     /// every step.
-    pub(crate) fn before(&mut self, seat: &Seat<'a>) -> Option<Seat<'a>> {
-        match seat.place.song_step {
-            None => Some(*seat),
-            Some(step) => self.seat(seat.whose, step.checked_sub(1)?),
+    pub(crate) fn before(&mut self, seat: &Seat<'a>) -> Result<Option<Seat<'a>>, Unread> {
+        match seat.place.song_step.map(|step| step.checked_sub(1)) {
+            None => Ok(Some(*seat)),
+            Some(None) => Ok(None),
+            Some(Some(step)) => self.seat(seat.whose, step),
         }
     }
 
@@ -418,58 +460,135 @@ impl<'a> Walk<'a> {
         Ok(resolved)
     }
 
+    /// The body of the node read wherever `id` is named in a place, `depth` readings
+    /// in.
+    fn body_in(&self, id: NodeId, place: &Place<'a>, depth: usize) -> Result<&'a Body, Unread> {
+        if depth >= MAX_DEPTH {
+            return Err(Mistyped::TooDeep.into());
+        }
+        let read = self.stood_in(id, &place.scope)?;
+        let node = self.parts.nodes.get(read).ok_or(Mistyped::Missing(read))?;
+        Ok(node.body())
+    }
+
     /// Whether a curve moves between its points in a place, or holds each until the
     /// next. A stage that changes time keeps what its input does, and one that plays
     /// several inputs moves if any of them does.
-    pub(crate) fn mode(&self, id: NodeId, place: &Place<'a>, depth: usize) -> ValueMode {
-        let scope = &place.scope;
-        let read = self.stood_in(id, scope).ok().filter(|_| depth < MAX_DEPTH);
-        let body = read.and_then(|read| Some(self.parts.nodes.get(read)?.body()));
-        match body {
-            Some(Body::Values { mode, .. }) => *mode,
-            Some(body @ Body::Apply { .. }) => {
-                let mut carried = body.carried();
-                let moving =
-                    carried.any(|input| self.mode(input, place, depth + 1) == ValueMode::Ramp);
-                if moving {
-                    ValueMode::Ramp
-                } else {
-                    ValueMode::Hold
+    pub(crate) fn mode(
+        &mut self,
+        id: NodeId,
+        place: &Place<'a>,
+        depth: usize,
+    ) -> Result<ValueMode, Unread> {
+        let key = (id, place.instance());
+        if let Some(&mode) = self.modes.get(&key) {
+            return Ok(mode);
+        }
+        let mode = match self.body_in(id, place, depth)? {
+            Body::Values { mode, .. } => *mode,
+            body @ Body::Apply { .. } => {
+                let mut mode = ValueMode::Hold;
+                for input in body.carried() {
+                    if self.mode(input, place, depth + 1)? == ValueMode::Ramp {
+                        mode = ValueMode::Ramp;
+                    }
                 }
+                mode
             }
             _ => ValueMode::Hold,
-        }
+        };
+        self.modes.insert(key, mode);
+        Ok(mode)
     }
 
     /// How many steps of what a node is made from pass in one of its own, in a place:
     /// the stretches along its main input, one after another. A stage switched off
     /// stretches nothing. Nothing when they come to more than a [`Rate`] holds.
-    pub(crate) fn rate(&self, id: NodeId, place: &Place<'a>, depth: usize) -> Option<Rate> {
-        let read = self.stood_in(id, &place.scope).ok();
-        let read = read.filter(|_| depth < MAX_DEPTH);
-        let body = read.and_then(|read| Some(self.parts.nodes.get(read)?.body()));
-        let Some(Body::Apply {
+    pub(crate) fn rate(
+        &self,
+        id: NodeId,
+        place: &Place<'a>,
+        depth: usize,
+    ) -> Result<Option<Rate>, Unread> {
+        let Body::Apply {
             transform,
             bypassed,
             main,
             ..
-        }) = body
+        } = self.body_in(id, place, depth)?
         else {
-            return Some(Rate::UNITY);
+            return Ok(Some(Rate::UNITY));
         };
-        let rate = self.rate(*main, place, depth + 1)?;
-        match transform {
+        let Some(rate) = self.rate(*main, place, depth + 1)? else {
+            return Ok(None);
+        };
+        Ok(match transform {
             Transform::TimeScale { num: by, den: over } if !bypassed => rate.then(*by, *over),
             _ => Some(rate),
+        })
+    }
+
+    /// The most steps of what a node is made from that one of its own steps reads, in
+    /// a place: the stretches along each of its inputs, one after another, each
+    /// reading a whole number of steps of its input for one of its own, and at least
+    /// one. Refused past [`FASTEST`].
+    pub(crate) fn pace(
+        &mut self,
+        id: NodeId,
+        place: &Place<'a>,
+        depth: usize,
+    ) -> Result<u32, Unread> {
+        let key = (id, place.instance());
+        if let Some(&pace) = self.paces.get(&key) {
+            return Ok(pace);
         }
+        let body = self.body_in(id, place, depth)?;
+        let mut pace = 1;
+        for input in body.carried() {
+            pace = pace.max(self.pace(input, place, depth + 1)?);
+        }
+        if let Body::Apply {
+            transform: Transform::TimeScale { num, den },
+            bypassed: false,
+            ..
+        } = body
+        {
+            // No more than `FASTEST` times the fastest stretch: far from the end of the
+            // numbers.
+            let reads = u32::from(*num).div_ceil(u32::from((*den).max(1))).max(1);
+            pace *= reads;
+            if pace > FASTEST {
+                return Err(Unread::TooFast(id));
+            }
+        }
+        self.paces.insert(key, pace);
+        Ok(pace)
     }
 
     /// One of a stage's settings in a place: what moves it there, or what is written.
-    pub(crate) fn setting(&mut self, id: NodeId, param: NodeParam, seat: &Seat<'a>) -> f32 {
+    /// `depth` is how many readings in it is asked for.
+    pub(crate) fn setting(
+        &mut self,
+        id: NodeId,
+        param: NodeParam,
+        seat: &Seat<'a>,
+        depth: usize,
+    ) -> Result<f32, Unread> {
+        let song_step = seat.place.song_step;
+        let recalled = self
+            .moving
+            .is_empty()
+            .then(|| self.settings.get(&(id, param, song_step)).copied())
+            .flatten();
+        if let Some(value) = recalled {
+            return Ok(value);
+        }
         let address = cadence_model::address::Address::Node { node: id, param };
-        let value = self.value(address, seat.place.song_step.into());
+        let value = self.value_in(address, song_step.into(), depth)?;
         let spec = param.spec();
-        spec.span().clamp(value.unwrap_or(spec.default()))
+        let value = spec.span().clamp(value.unwrap_or(spec.default()));
+        self.settings.insert((id, param, song_step), value);
+        Ok(value)
     }
 
     /// Reads a node. Every reading of every node is made here, which is what lets a
@@ -494,6 +613,10 @@ impl<'a> Walk<'a> {
             Some(read) => Ok(read),
             None => self.made(id, when, seat, depth),
         };
+        let read = read.and_then(|read| match read.crowded() {
+            true => Err(Unread::Crowded(id)),
+            false => Ok(read),
+        });
         if let (Some(trail), Some(noted)) = (self.trail.as_mut(), noted) {
             trail.end(noted, read.as_ref().map(Y::seen).map_err(|why| *why), again);
         }
@@ -523,7 +646,8 @@ impl<'a> Walk<'a> {
                 ..
             } => match transform {
                 Transform::Shift { .. } => {
-                    let steps = self.setting(id, NodeParam::ShiftSteps, seat).round() as i64;
+                    let steps = self.setting(id, NodeParam::ShiftSteps, seat, deeper)?;
+                    let steps = steps.round() as i64;
                     self.read(*main, Y::moved(when, -steps), seat, deeper)?
                 }
                 Transform::Every { interval } => {
@@ -549,7 +673,7 @@ impl<'a> Walk<'a> {
                     self.read(input, Y::moved(when, -began), seat, deeper)?
                 }
                 Transform::TimeScale { num, den } => {
-                    Y::stretched(self, *main, (*num, *den), when, seat, deeper)?
+                    Y::stretched(self, id, *main, (*num, *den), when, seat, deeper)?
                 }
                 Transform::Reverse => {
                     let period = self.resolved(*main, &seat.place)?.period;
@@ -607,6 +731,7 @@ mod tests {
     use super::*;
     use crate::fixture::{
         curve, degree, degrees, in_section, instance, key, n, notes, rhythm, section, song, stage,
+        unfinished,
     };
     use crate::stream::Hit;
     use cadence_id::id;
@@ -644,13 +769,13 @@ mod tests {
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
         let mut sounded = |song_step: u64| {
-            let seat = walk.seat(Whose::Song, song_step).unwrap();
+            let seat = walk.seat(Whose::Song, song_step).unwrap().unwrap();
             let read = walk.notes(n(3), song_step as i64, &seat).unwrap();
             read[0].sounded().lead().pitch.get()
         };
         assert_eq!((sounded(7), sounded(8), sounded(12)), (72, 79, 72));
         // A trail says both which node was asked for and which was read in its place.
-        let seat = walk.seat(Whose::Song, 8).unwrap();
+        let seat = walk.seat(Whose::Song, 8).unwrap().unwrap();
         let (_, trail) = walk.traced(|walk| walk.notes(n(3), 8, &seat));
         let read: Vec<_> = trail.iter().map(|read| (read.asked, read.node)).collect();
         assert_eq!(read, [(n(3), n(3)), (n(1), n(2))]);
@@ -683,7 +808,7 @@ mod tests {
             let project = song(nodes).edited(edits.map(Edit::Arrangement)).unwrap();
             let grooves = GrooveBank::empty();
             let mut walk = Walk::new(project.parts(), &grooves);
-            let seat = walk.seat(Whose::Song, 8).unwrap();
+            let seat = walk.seat(Whose::Song, 8).unwrap().unwrap();
             let read = walk.notes(n(1), 8, &seat).unwrap();
             assert_eq!(read[0].sounded().lead().pitch.get(), 67, "{links}");
         }
@@ -727,11 +852,11 @@ mod tests {
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
         let alone = walk.alone();
-        assert_eq!(walk.before(&alone), Some(alone));
-        let first = walk.seat(Whose::Song, 0).unwrap();
-        let second = walk.seat(Whose::Song, 1).unwrap();
-        assert_eq!(walk.before(&first), None);
-        assert_eq!(walk.before(&second), Some(first));
+        assert_eq!(walk.before(&alone), Ok(Some(alone)));
+        let first = walk.seat(Whose::Song, 0).unwrap().unwrap();
+        let second = walk.seat(Whose::Song, 1).unwrap().unwrap();
+        assert_eq!(walk.before(&first), Ok(None));
+        assert_eq!(walk.before(&second), Ok(Some(first)));
     }
 
     #[test]
@@ -830,7 +955,7 @@ mod tests {
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
         let mut written = |whose| {
-            let seat = walk.seat(whose, 16).unwrap();
+            let seat = walk.seat(whose, 16).unwrap().unwrap();
             let read = walk.notes(n(1), 16, &seat).unwrap();
             (seat.place.harmony, read[0].tones.lead().pitch)
         };
@@ -861,7 +986,7 @@ mod tests {
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
         let mut sounded = |whose| {
-            let seat = walk.seat(whose, 16).unwrap();
+            let seat = walk.seat(whose, 16).unwrap().unwrap();
             let read = walk.notes(n(1), 16, &seat).unwrap();
             read[0].sounded().lead().pitch.get()
         };
@@ -870,5 +995,263 @@ mod tests {
         // follows the section's harmony as well.
         let launched = Whose::Launch { node: n(1) };
         assert_eq!((sounded(Whose::Song), sounded(launched)), (67, 74));
+    }
+    fn moving(target: cadence_model::address::Address, by: u64) -> Edit {
+        use cadence_model::modulation::{Edit as Modulate, Modulation};
+        Edit::Modulations(Modulate::Add(Modulation {
+            id: id!(ModulationId(1)),
+            name: name!("Sway"),
+            target: target.into(),
+            node: n(by),
+        }))
+    }
+
+    fn shift_steps(node: u64) -> cadence_model::address::Address {
+        cadence_model::address::Address::Node {
+            node: n(node),
+            param: NodeParam::ShiftSteps,
+        }
+    }
+
+    #[test]
+    fn a_setting_moved_by_a_curve_that_reads_the_setting_is_refused() {
+        // The shift's steps are moved by the shift itself.
+        let nodes = [
+            (
+                1,
+                curve(ValueUnit::Normalized, ValueMode::Hold, 4, &[(0, 0.5)]),
+            ),
+            (2, stage(Transform::Shift { steps: 0 }, 1, &[])),
+        ];
+        let draft = unfinished(&song(nodes), [moving(shift_steps(2), 2)]);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(draft.parts(), &grooves);
+        let seat = walk.song_seat(0);
+        let circular = Err(Unread::Circular(shift_steps(2).into()));
+        assert_eq!(walk.curve(n(2), 0.0, &seat), circular);
+        let moment = crate::driven::Moment::Step(0);
+        assert_eq!(walk.value(shift_steps(2), moment), circular.map(Some));
+        // Read for itself, apart from the song, nothing moves it.
+        let alone = walk.alone();
+        assert_eq!(walk.curve(n(2), 0.0, &alone), Ok(0.5));
+    }
+
+    #[test]
+    fn a_remembered_setting_does_not_hide_a_modulation_that_reads_what_it_moves() {
+        // A join of a flat curve and a shift, read at twice its speed: at the start of
+        // step 0 it reads the flat curve, and halfway through step 0 it reads the shift.
+        // Reading the shift first remembers its setting at step 0, yet reading the
+        // modulation or the macro dial halfway through step 0 still reads round to it.
+        use cadence_model::macros::{Binding, Edit as Turn, Macro, MacroSlot};
+        let flat = curve(ValueUnit::Normalized, ValueMode::Hold, 1, &[(0, 0.5)]);
+        let nodes = [
+            (1, flat),
+            (2, stage(Transform::Shift { steps: 0 }, 1, &[])),
+            (3, stage(Transform::Concat, 1, &[2])),
+            (4, stage(Transform::TimeScale { num: 2, den: 1 }, 3, &[])),
+        ];
+        let half = crate::driven::Moment::Time(0.5);
+        let grooves = GrooveBank::empty();
+
+        let direct = unfinished(&song(nodes.clone()), [moving(shift_steps(2), 4)]);
+        let circular = Err(Unread::Circular(shift_steps(2).into()));
+        let mut cold = Walk::new(direct.parts(), &grooves);
+        assert_eq!(cold.value(shift_steps(2), half), circular.map(Some));
+        let mut warm = Walk::new(direct.parts(), &grooves);
+        let seat = warm.song_seat(0);
+        assert_eq!(warm.curve(n(2), 0.0, &seat), Ok(0.5));
+        assert_eq!(warm.value(shift_steps(2), half), circular.map(Some));
+
+        let slot = MacroSlot::new(1).unwrap();
+        let dial = cadence_model::address::Address::Macro(slot);
+        let binding = Binding::new(shift_steps(2).into(), 0.0, 1.0).unwrap();
+        let edits = [
+            Edit::Macros(Turn::Add {
+                slot,
+                held: Macro::new(name!("Turn")),
+            }),
+            Edit::Macros(Turn::Bind { slot, binding }),
+            moving(dial, 4),
+        ];
+        let turned = unfinished(&song(nodes), edits);
+        let circular = Err(Unread::Circular(dial.into()));
+        let mut cold = Walk::new(turned.parts(), &grooves);
+        assert_eq!(cold.value(dial, half), circular.map(Some));
+        let mut warm = Walk::new(turned.parts(), &grooves);
+        let seat = warm.song_seat(0);
+        assert_eq!(warm.curve(n(2), 0.0, &seat), Ok(0.5));
+        assert_eq!(warm.value(dial, half), circular.map(Some));
+    }
+
+    #[test]
+    fn a_reading_through_settings_is_no_deeper_than_one_through_inputs() {
+        // Each shift's steps follow the next shift, sixteen deep.
+        use cadence_model::modulation::{Edit as Modulate, Modulation};
+        let flat = curve(ValueUnit::Normalized, ValueMode::Hold, 4, &[(0, 0.5)]);
+        let mut nodes = vec![(1, flat)];
+        let mut edits = Vec::new();
+        for node in 2..=17 {
+            nodes.push((node, stage(Transform::Shift { steps: 0 }, 1, &[])));
+            edits.push(Edit::Modulations(Modulate::Add(Modulation {
+                id: cadence_id::ModulationId::new(node).unwrap(),
+                name: name!("Chain"),
+                target: shift_steps(node).into(),
+                node: n(node + 1),
+            })));
+        }
+        nodes.push((18, stage(Transform::Shift { steps: 0 }, 1, &[])));
+        let project = song(nodes).edited(edits).unwrap();
+        let grooves = GrooveBank::empty();
+        let read = |node| {
+            let mut walk = Walk::new(project.parts(), &grooves);
+            let seat = walk.song_seat(0);
+            walk.curve(n(node), 0.0, &seat)
+        };
+        assert_eq!(read(10), Ok(0.5));
+        assert_eq!(read(2), Err(Unread::Mistyped(Mistyped::TooDeep)));
+    }
+
+    #[test]
+    fn a_harmony_that_cannot_be_read_refuses_the_seats_that_follow_it() {
+        // The harmony is shifted by a curve whose own shift moves itself.
+        use cadence_model::modulation::{Edit as Modulate, Modulation};
+        let flat = curve(ValueUnit::Normalized, ValueMode::Hold, 4, &[(0, 0.5)]);
+        let nodes = [
+            (1, notes(1, &[(0, degree(1))])),
+            (2, degrees(4, &[(0, 2.0)])),
+            (3, stage(Transform::Shift { steps: 0 }, 2, &[])),
+            (4, flat),
+            (5, stage(Transform::Shift { steps: 0 }, 4, &[])),
+        ];
+        let modulation = |id, target: cadence_model::address::Address| {
+            Edit::Modulations(Modulate::Add(Modulation {
+                id,
+                name: name!("Loop"),
+                target: target.into(),
+                node: n(5),
+            }))
+        };
+        let edits = [
+            Edit::Song(Song::Harmony(Some(n(3)))),
+            modulation(id!(ModulationId(1)), shift_steps(3)),
+            modulation(id!(ModulationId(2)), shift_steps(5)),
+        ];
+        let draft = unfinished(&song(nodes), edits);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(draft.parts(), &grooves);
+        let circular = Unread::Circular(shift_steps(5).into());
+        let launched = Whose::Launch { node: n(1) };
+        assert_eq!(walk.seat(launched, 0), Err(circular));
+        // The song's own seat follows no harmony.
+        assert!(walk.seat(Whose::Song, 0).is_ok());
+    }
+
+    #[test]
+    fn a_setting_is_worked_out_once_for_each_song_step() {
+        // The notes shifted by a curve, stacked on themselves a step later.
+        let nodes = [
+            (1, notes(4, &[(0, degree(1))])),
+            (
+                2,
+                curve(ValueUnit::Normalized, ValueMode::Hold, 4, &[(0, 0.5)]),
+            ),
+            (3, stage(Transform::Shift { steps: 0 }, 1, &[])),
+            (4, stage(Transform::Shift { steps: 1 }, 3, &[])),
+            (5, stage(Transform::Stack, 3, &[4])),
+        ];
+        let project = song(nodes).edited([moving(shift_steps(3), 2)]).unwrap();
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.song_seat(0);
+        // The shift is read at two of its steps, and the curve that moves its steps
+        // once.
+        let (read, trail) = walk.traced(|walk| walk.notes(n(5), 0, &seat));
+        assert!(read.is_ok());
+        let shifted = trail.iter().filter(|read| read.node == n(3)).count();
+        let moving = trail.iter().filter(|read| read.node == n(2)).count();
+        assert_eq!((shifted, moving), (2, 1));
+    }
+
+    #[test]
+    fn hits_read_twice_at_one_step_are_read_once() {
+        let nodes = [(1, rhythm("x...")), (2, stage(Transform::Stack, 1, &[1]))];
+        let project = song(nodes);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        let (read, trail) = walk.traced(|walk| walk.hits(n(2), 0, &seat));
+        assert_eq!(read.map(|hits| hits.len()), Ok(2));
+        let rhythm = trail.iter().filter(|read| read.node == n(1));
+        let recalled: Vec<bool> = rhythm.map(|read| read.recalled).collect();
+        assert_eq!(recalled, [false, true]);
+    }
+
+    #[test]
+    fn a_node_that_strikes_more_than_a_step_holds_is_refused() {
+        // Each stack plays the one before it twice: the tenth strikes 512 notes.
+        let mut nodes = vec![(1, notes(1, &[(0, degree(1))]))];
+        for node in 2..=10 {
+            nodes.push((node, stage(Transform::Stack, node - 1, &[node - 1])));
+        }
+        // Sixteen steps of the sixth, 32 notes each, in one.
+        nodes.push((11, stage(Transform::TimeScale { num: 16, den: 1 }, 6, &[])));
+        // A stack that is past the most before it comes to its last input.
+        nodes.push((12, notes(1, &[(0, degree(3))])));
+        nodes.push((13, stage(Transform::Stack, 9, &[9, 12])));
+        let project = song(nodes);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        let struck = walk.notes(n(9), 0, &seat).map(|notes| notes.len());
+        assert_eq!(struck, Ok(MOST_STRUCK));
+        assert_eq!(walk.notes(n(10), 0, &seat), Err(Unread::Crowded(n(10))));
+        assert_eq!(walk.hits(n(10), 0, &seat), Err(Unread::Crowded(n(10))));
+        assert_eq!(walk.notes(n(11), 0, &seat), Err(Unread::Crowded(n(11))));
+        let (read, trail) = walk.traced(|walk| walk.notes(n(13), 0, &seat));
+        assert_eq!(read, Err(Unread::Crowded(n(13))));
+        assert!(trail.iter().all(|read| read.node != n(12)));
+    }
+
+    #[test]
+    fn a_stretch_that_reads_faster_than_the_fastest_is_refused() {
+        let fastest = Transform::TimeScale { num: 16, den: 1 };
+        let nodes = [
+            (1, notes(1, &[(0, degree(1))])),
+            (2, stage(fastest.clone(), 1, &[])),
+            (3, stage(fastest, 2, &[])),
+            (4, stage(Transform::TimeScale { num: 2, den: 1 }, 3, &[])),
+            (5, stage(Transform::TimeScale { num: 1, den: 16 }, 3, &[])),
+            (6, stage(Transform::TimeScale { num: 16, den: 1 }, 5, &[])),
+        ];
+        let project = song(nodes);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        // Two stretches of sixteen read 256 steps for one, and a third reads more.
+        let struck = walk.notes(n(3), 0, &seat).map(|notes| notes.len());
+        assert_eq!(struck, Ok(MOST_STRUCK));
+        assert_eq!(walk.notes(n(4), 0, &seat), Err(Unread::TooFast(n(4))));
+        // Slowed back down, a step of it still reads 256 steps of what it is made
+        // from, and one more stretch of sixteen is past the fastest.
+        assert_eq!(walk.notes(n(5), 0, &seat).map(|notes| notes.len()), Ok(16));
+        assert_eq!(walk.notes(n(6), 0, &seat), Err(Unread::TooFast(n(6))));
+        // A curve is read at a point, however fast.
+        assert!(walk.read::<f32>(n(4), 0.0, &seat, 0).is_err());
+    }
+
+    #[test]
+    fn a_nodes_mode_is_worked_out_once_in_a_place() {
+        // Each join plays the one before it twice over.
+        let ramp = curve(ValueUnit::Normalized, ValueMode::Ramp, 4, &[(0, 0.0)]);
+        let mut nodes = vec![(1, ramp)];
+        for node in 2..=24 {
+            nodes.push((node, stage(Transform::Concat, node - 1, &[node - 1])));
+        }
+        let project = song(nodes);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let place = walk.alone().place;
+        assert_eq!(walk.mode(n(24), &place, 0), Ok(ValueMode::Ramp));
+        assert_eq!(walk.modes.len(), 24);
     }
 }

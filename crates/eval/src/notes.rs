@@ -279,13 +279,13 @@ impl<'a> Struck<'a> for Sounding<'a> {
                 input(walk, step, seat)
             }
             Transform::Transpose { .. } => {
-                let semitones = walk.setting(id, NodeParam::Transpose, seat).round() as i32;
+                let semitones = walk.setting(id, NodeParam::Transpose, seat, depth)?.round() as i32;
                 let notes = input(walk, step, seat)?;
                 let moved = notes.into_iter().map(|note| note.transposed(semitones));
                 Ok(moved.collect())
             }
             Transform::Velocity { .. } => {
-                let scale = walk.setting(id, NodeParam::Velocity, seat);
+                let scale = walk.setting(id, NodeParam::Velocity, seat, depth)?;
                 let notes = input(walk, step, seat)?;
                 let scaled = notes.into_iter().map(|note| note.played_at(scale));
                 Ok(scaled.collect())
@@ -325,9 +325,13 @@ impl<'a> Struck<'a> for Sounding<'a> {
             }
             Transform::NotesFromValues { .. } => {
                 let hits: Vec<Hit> = walk.read(stage.side(0)?, step, seat, depth)?;
-                let up = walk.setting(id, NodeParam::DegreeOffset, seat).round() as i32;
-                let velocity = Velocity::clamped(walk.setting(id, NodeParam::NotesVel, seat));
-                let gate = NoteGate::clamped(walk.setting(id, NodeParam::NotesGate, seat));
+                let up = walk
+                    .setting(id, NodeParam::DegreeOffset, seat, depth)?
+                    .round() as i32;
+                let velocity =
+                    Velocity::clamped(walk.setting(id, NodeParam::NotesVel, seat, depth)?);
+                let gate =
+                    NoteGate::clamped(walk.setting(id, NodeParam::NotesGate, seat, depth)?);
                 let place = seat.place;
                 let mut notes = Vec::with_capacity(hits.len());
                 for hit in hits {
@@ -348,11 +352,15 @@ impl<'a> Struck<'a> for Sounding<'a> {
             Transform::Swing { .. } => {
                 let odd = step.rem_euclid(2) == 1;
                 let now = input(walk, step, seat)?;
-                let by = f64::from(walk.setting(id, NodeParam::SwingAmount, seat));
-                let before = match walk.before(seat).filter(|_| !odd) {
+                let by = f64::from(walk.setting(id, NodeParam::SwingAmount, seat, depth)?);
+                let before = match odd {
+                    true => None,
+                    false => walk.before(seat)?,
+                };
+                let before = match before {
                     Some(before) => {
-                        let by = f64::from(walk.setting(id, NodeParam::SwingAmount, &before));
-                        Some((input(walk, step - 1, &before)?, by))
+                        let by = walk.setting(id, NodeParam::SwingAmount, &before, depth)?;
+                        Some((input(walk, step - 1, &before)?, f64::from(by)))
                     }
                     None => None,
                 };
@@ -360,11 +368,12 @@ impl<'a> Struck<'a> for Sounding<'a> {
             }
             Transform::Ratchet { .. } => {
                 let count = |walk: &mut Walk<'a>, seat: &Seat<'a>| {
-                    walk.setting(id, NodeParam::RatchetCount, seat).round() as u8
+                    let count = walk.setting(id, NodeParam::RatchetCount, seat, depth)?;
+                    Ok::<u8, Unread>(count.round() as u8)
                 };
                 let mut notes = Vec::new();
-                if let Some(before) = walk.before(seat) {
-                    let count = count(walk, &before);
+                if let Some(before) = walk.before(seat)? {
+                    let count = count(walk, &before)?;
                     let carried = input(walk, step - 1, &before)?;
                     for note in carried.iter().filter(|_| count > 1) {
                         notes.extend(ratcheted(note, count).filter_map(|struck| match struck {
@@ -373,7 +382,7 @@ impl<'a> Struck<'a> for Sounding<'a> {
                         }));
                     }
                 }
-                let count = count(walk, seat);
+                let count = count(walk, seat)?;
                 let now = input(walk, step, seat)?;
                 if count <= 1 {
                     notes.extend(now);
@@ -413,7 +422,10 @@ impl<'a> Struck<'a> for Sounding<'a> {
                 }
                 held.sort_by_key(|held| held.sounds);
                 held.dedup_by_key(|held| held.sounds);
-                let rate = walk.setting(id, NodeParam::ArpRate, seat).round().max(1.0) as u8;
+                let rate = walk
+                    .setting(id, NodeParam::ArpRate, seat, depth)?
+                    .round()
+                    .max(1.0) as u8;
                 let tick_length = 1.0 / f32::from(rate);
                 let (share, shortest, longest) = ARP_GATE;
                 let gate = NoteGate::clamped((share * tick_length).clamp(shortest, longest));
@@ -430,8 +442,8 @@ impl<'a> Struck<'a> for Sounding<'a> {
                 Ok(notes.collect())
             }
             Transform::RangeFold { .. } => {
-                let low = walk.setting(id, NodeParam::RangeLow, seat).round() as i32;
-                let high = walk.setting(id, NodeParam::RangeHigh, seat).round() as i32;
+                let low = walk.setting(id, NodeParam::RangeLow, seat, depth)?.round() as i32;
+                let high = walk.setting(id, NodeParam::RangeHigh, seat, depth)?.round() as i32;
                 let (low, high) = (low.min(high), low.max(high));
                 let fold = |note: MidiNote| {
                     let mut number = i32::from(note.get());
@@ -482,6 +494,8 @@ impl<'a> Walk<'a> {
     /// under everything that decides it.
     pub fn forget(&mut self) {
         self.notes.clear();
+        self.hits.clear();
+        self.settings.clear();
     }
 }
 

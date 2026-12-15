@@ -9,7 +9,7 @@ use crate::clock::{late, Landed, Mirror, Stretch};
 use crate::draw::draw;
 use crate::notes::Sounding;
 use crate::trail::Seen;
-use crate::walk::{Seat, Stage, Unread, Walk, Yield};
+use crate::walk::{remembered, Seat, Stage, Unread, Walk, Yield, MOST_STRUCK};
 use cadence_id::NodeId;
 use cadence_model::material::node::Body;
 use cadence_model::material::transform::{NodeParam, Transform};
@@ -79,6 +79,10 @@ impl<'a, S: Struck<'a>> Yield<'a> for Vec<S> {
         S::seen(self)
     }
 
+    fn crowded(&self) -> bool {
+        self.len() > MOST_STRUCK
+    }
+
     fn recalled(walk: &Walk<'a>, (id, step): (NodeId, i64), seat: &Seat<'a>) -> Option<Self> {
         S::recalled(walk, id, step, seat)
     }
@@ -100,12 +104,14 @@ impl<'a, S: Struck<'a>> Yield<'a> for Vec<S> {
 
     fn stretched(
         walk: &mut Walk<'a>,
+        stage: NodeId,
         main: NodeId,
         (num, den): (u16, u16),
         step: i64,
         seat: &Seat<'a>,
         depth: usize,
     ) -> Result<Self, Unread> {
+        walk.pace(stage, &seat.place, depth)?;
         let stretch = Stretch::of(step, num, den);
         let mut struck = Vec::new();
         for input in stretch.steps() {
@@ -150,7 +156,7 @@ impl<'a, S: Struck<'a>> Yield<'a> for Vec<S> {
     ) -> Result<Self, Unread> {
         match stage.transform {
             Transform::Chance { seed, .. } => {
-                let share = walk.setting(stage.id, NodeParam::ChanceProb, seat);
+                let share = walk.setting(stage.id, NodeParam::ChanceProb, seat, depth)?;
                 let mut struck: Vec<S> = walk.read(stage.main, step, seat, depth)?;
                 struck.sort_by(|a, b| a.offset().get().total_cmp(&b.offset().get()));
                 let mut place = 0_u32;
@@ -166,6 +172,9 @@ impl<'a, S: Struck<'a>> Yield<'a> for Vec<S> {
                 for &input in std::iter::once(&stage.main).chain(stage.sides) {
                     let read: Vec<S> = walk.read(input, step, seat, depth)?;
                     struck.extend(read);
+                    if struck.crowded() {
+                        return Err(Unread::Crowded(stage.id));
+                    }
                 }
                 Ok(struck)
             }
@@ -257,6 +266,14 @@ impl Timed for Hit {
 impl<'a> Struck<'a> for Hit {
     fn squeezed(self, _rate: f32) -> Self {
         self
+    }
+
+    fn recalled(walk: &Walk<'a>, id: NodeId, step: i64, seat: &Seat<'a>) -> Option<Vec<Self>> {
+        walk.hits.get(&remembered(id, step, seat)).cloned()
+    }
+
+    fn kept(read: &[Self], walk: &mut Walk<'a>, id: NodeId, step: i64, seat: &Seat<'a>) {
+        walk.hits.insert(remembered(id, step, seat), read.to_vec());
     }
 
     fn seen(read: &[Self]) -> Seen<'a> {

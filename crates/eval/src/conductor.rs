@@ -5,7 +5,7 @@
 //! to set it or to hold it has the say.
 
 use crate::driven::Moment;
-use crate::walk::Walk;
+use crate::walk::{Unread, Walk};
 use cadence_dsp::tempo::Bpm;
 use cadence_model::address::Address;
 use cadence_model::arrangement::context::{ConductorContext, ConductorParam};
@@ -32,29 +32,33 @@ fn set_at(at: SettingsRef, param: ConductorParam) -> Address {
 impl<'a> Walk<'a> {
     /// The tempo at a song step. It goes by where the step is in the song, whatever
     /// plays there.
-    pub fn tempo(&mut self, song_step: u64) -> Bpm {
+    pub fn tempo(&mut self, song_step: u64) -> Result<Bpm, Unread> {
         let moment = Moment::Step(song_step);
         let held = |bpm: f32| Bpm::clamped(f64::from(bpm));
         for (at, set) in levels(&self.parts.scope_at(song_step)) {
-            let driven = self.driven(set_at(at, ConductorParam::Tempo), moment);
+            let driven = self.driven(set_at(at, ConductorParam::Tempo), moment)?;
             if let Some(tempo) = driven.map(held).or(set.tempo()) {
-                return tempo;
+                return Ok(tempo);
             }
         }
-        let driven = self.driven(Address::Song(ConductorParam::Tempo), moment);
-        driven.map_or(self.parts.song.tempo, held)
+        let driven = self.driven(Address::Song(ConductorParam::Tempo), moment)?;
+        Ok(driven.map_or(self.parts.song.tempo, held))
     }
 
     /// How late the conductor has every second step played where a scope holds, as a
     /// share of a step: on time when nothing sets a feel.
-    pub(crate) fn conducted_feel(&mut self, scope: &Scope<'a>, moment: Moment) -> f32 {
+    pub(crate) fn conducted_feel(
+        &mut self,
+        scope: &Scope<'a>,
+        moment: Moment,
+    ) -> Result<f32, Unread> {
         for (at, _) in levels(scope) {
-            if let Some(feel) = self.value(set_at(at, ConductorParam::Feel), moment) {
-                return feel;
+            if let Some(feel) = self.value(set_at(at, ConductorParam::Feel), moment)? {
+                return Ok(feel);
             }
         }
-        let song = self.value(Address::Song(ConductorParam::Feel), moment);
-        song.unwrap_or(0.0)
+        let song = self.value(Address::Song(ConductorParam::Feel), moment)?;
+        Ok(song.unwrap_or(0.0))
     }
 }
 
@@ -91,7 +95,7 @@ mod tests {
     fn tempos(project: &Project) -> [f64; 2] {
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
-        [0, 4].map(|step| walk.tempo(step).as_f64())
+        [0, 4].map(|step| walk.tempo(step).unwrap().as_f64())
     }
 
     #[test]
@@ -132,7 +136,7 @@ mod tests {
             let mut walk = Walk::new(project.parts(), &grooves);
             [0, 4].map(|step| {
                 let scope = walk.parts.scope_at(step);
-                let feel = walk.conducted_feel(&scope, Moment::Step(step));
+                let feel = walk.conducted_feel(&scope, Moment::Step(step)).unwrap();
                 (feel * 100.0).round() as i32
             })
         };
@@ -224,10 +228,10 @@ mod tests {
         let grooves = GrooveBank::empty();
         let mut walk = Walk::holding(project.parts(), &grooves, held);
         let bars = [0, 16, 32, 48];
-        let tempos = bars.map(|step| (walk.tempo(step).as_f64() * 10.0).round() / 10.0);
+        let tempos = bars.map(|step| (walk.tempo(step).unwrap().as_f64() * 10.0).round() / 10.0);
         let feels = bars.map(|step| {
             let scope = walk.parts.scope_at(step);
-            let feel = walk.conducted_feel(&scope, Moment::Step(step));
+            let feel = walk.conducted_feel(&scope, Moment::Step(step)).unwrap();
             (feel * 1000.0).round() as i32
         });
         (tempos, feels)

@@ -54,6 +54,7 @@ impl<'a> Yield<'a> for Clocked {
 
     fn stretched(
         walk: &mut Walk<'a>,
+        _stage: NodeId,
         main: NodeId,
         (num, den): (u16, u16),
         when: f64,
@@ -75,7 +76,7 @@ impl<'a> Yield<'a> for Clocked {
         // forwards. Everything else is mirrored: notes and hits are played backwards
         // within a step as well.
         let curve = matches!(walk.resolved(main, &seat.place)?.kind, Kind::Values(_));
-        let held = curve && walk.mode(main, &seat.place, depth) == ValueMode::Hold;
+        let held = curve && walk.mode(main, &seat.place, depth)? == ValueMode::Hold;
         walk.read(main, clock::reversed(when, period, !held), seat, depth)
     }
 

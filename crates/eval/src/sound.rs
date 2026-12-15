@@ -7,15 +7,16 @@
 //! and is given a second lane, which scales what the fader lets through.
 
 use crate::driven::{Gain, Moment, Moved};
+use crate::song::Uncompiled;
 use crate::stream::Hit;
-use crate::walk::{Rate, Walk};
+use crate::walk::{Rate, Unread, Walk};
 use cadence_dsp::env::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use cadence_id::{NodeId, RackId};
 use cadence_model::address::{Address, Target};
 use cadence_model::material::kind::{Kind, ValueUnit};
 use cadence_music::curve::ValueMode;
 use cadence_playback::moving::Moving;
-use cadence_playback::sound::{MixerTarget, Sound, Undriven};
+use cadence_playback::sound::{MixerTarget, Sound};
 use cadence_sound::control::{InstrumentParam, MarkerRef};
 use cadence_sound::instrument::FrameValue;
 use cadence_sound::mixer::{LiveFlags, MixerParam, StripRef};
@@ -37,7 +38,7 @@ fn level(share: f32) -> u8 {
 
 /// Something of the sound that can be held away from what is written for it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Part {
+pub(crate) enum Part {
     Instrument {
         rack: RackId,
         param: InstrumentParam,
@@ -147,7 +148,7 @@ pub(crate) fn sound<'a>(
     flags: &LiveFlags,
     steps: usize,
     reading: impl Fn(usize) -> (usize, Moment),
-) -> Result<Sound, Undriven> {
+) -> Result<Sound, Uncompiled> {
     let source = readers.first.parts.mixer;
     let grooves = readers.first.grooves;
     let mut parts: Vec<Part> = Vec::new();
@@ -165,11 +166,12 @@ pub(crate) fn sound<'a>(
     for part in parts {
         let target = part.target();
         let scaled = readers.all().find_map(|walk| walk.scaled(target));
-        let glides = |walk: &Walk<'a>| walk.lane_mode(target) == ValueMode::Ramp;
-        let mode = match readers.all().any(glides) {
-            true => ValueMode::Ramp,
-            false => ValueMode::Hold,
-        };
+        let mut mode = ValueMode::Hold;
+        for walk in readers.each() {
+            if walk.lane_mode(target)? == ValueMode::Ramp {
+                mode = ValueMode::Ramp;
+            }
+        }
         let mut part = Held {
             part,
             scaled,
@@ -180,7 +182,7 @@ pub(crate) fn sound<'a>(
         let rests = readers
             .each()
             .map(|walk| walk.moved(target, Moment::Still, Gain::Fader, 0));
-        let rests: Vec<Option<Moved>> = rests.collect();
+        let rests: Vec<Option<Moved>> = rests.collect::<Result<_, _>>()?;
         let moved = readers.all().any(|walk| walk.moves(target, gain, 0));
         part.moves = moved || rests.windows(2).any(|pair| pair[0] != pair[1]);
         if let (false, Some(Some(Moved::Position(along)))) = (part.moves, rests.first()) {
@@ -214,7 +216,7 @@ pub(crate) fn sound<'a>(
             let walk = readers.of(passage);
             walk.gain_scale(strip, moment)
         });
-        let scale: Vec<f32> = scale.collect();
+        let scale: Vec<f32> = scale.collect::<Result<_, _>>()?;
         if let Some(moving) = Moving::new(part.mode, scale) {
             sound.drive_mixer(MixerTarget::GainScale(strip), moving)?;
         }
@@ -222,21 +224,26 @@ pub(crate) fn sound<'a>(
 
     for part in held.iter().filter(|part| part.moves) {
         let (mode, gain) = (part.mode, part.gain());
+        let parts = readers.first.parts;
+        // A part held is one the mixer has, and so one with a specification.
         let mut along = |address: Address| {
-            let along = read.iter().map(|&(passage, moment)| {
-                let along = readers.of(passage).position(address, moment, gain);
-                along.unwrap_or(0.0)
-            });
-            Moving::new(mode, along.collect::<Vec<f32>>())
+            let Some(spec) = parts.spec(address, grooves) else {
+                return Ok(None);
+            };
+            let along = read
+                .iter()
+                .map(|&(passage, moment)| readers.of(passage).along(address, &spec, moment, gain));
+            let along: Vec<f32> = along.collect::<Result<_, _>>()?;
+            Ok::<_, Unread>(Moving::new(mode, along))
         };
         match part.part {
             Part::Instrument { rack, param } => {
-                if let Some(moving) = along(Address::Instrument { rack, param }) {
+                if let Some(moving) = along(Address::Instrument { rack, param })? {
                     sound.drive(rack, param, moving)?;
                 }
             }
             Part::Mixer(param) => {
-                if let Some(moving) = along(Address::Mixer(param)) {
+                if let Some(moving) = along(Address::Mixer(param))? {
                     sound.drive_mixer(param, moving)?;
                 }
             }
@@ -246,7 +253,7 @@ pub(crate) fn sound<'a>(
                     let walk = readers.of(passage);
                     walk.marker(target, moment)
                 });
-                let frames: Vec<FrameValue> = frames.collect();
+                let frames: Vec<FrameValue> = frames.collect::<Result<_, _>>()?;
                 if let Some(moving) = Moving::new(mode, frames) {
                     sound.drive_marker(rack, at, moving)?;
                 }
@@ -262,24 +269,26 @@ pub(crate) fn sound<'a>(
     }
 
     for (effect, node) in source.followed() {
-        if let Some(pattern) = readers.first.pattern(node) {
-            sound.follow(effect, pattern)?;
-        }
+        let pattern = readers.first.pattern(node)?;
+        sound.follow(effect, pattern)?;
     }
     Ok(sound)
 }
 
 impl<'a> Walk<'a> {
     /// Every part of the sound that something in the project or a hand can hold away
-    /// from what is written for it, each once. A hand on what cannot be driven holds
-    /// nothing.
-    fn held_sound(&self) -> Vec<Part> {
+    /// from what is written for it, each once. What cannot be driven, in the mixer
+    /// the walk reads, is held by nothing: a hand on it, or a later passage of a window
+    /// moving what the window's mixer lacks.
+    pub(crate) fn held_sound(&self) -> Vec<Part> {
         let parts = self.parts;
         let driven = parts.driven().map(|(_, target)| target);
         let hands = self.held.iter().map(|(target, _)| *target);
-        let hands = hands.filter(|target| parts.drivable(*target).is_ok());
+        let drivable = driven
+            .chain(hands)
+            .filter(|target| parts.drivable(*target).is_ok());
         let mut held: Vec<Part> = Vec::new();
-        for part in driven.chain(hands).filter_map(Part::of) {
+        for part in drivable.filter_map(Part::of) {
             if !held.contains(&part) {
                 held.push(part);
             }
@@ -289,7 +298,7 @@ impl<'a> Walk<'a> {
 
     /// Whether what moves a target moves it smoothly from step to step: the curve of
     /// its modulation, or of the modulation of the macro that turns it.
-    fn lane_mode(&self, target: Target) -> ValueMode {
+    fn lane_mode(&mut self, target: Target) -> Result<ValueMode, Unread> {
         let modulations = self.parts.modulations;
         let own = modulations.moving(target);
         let moving = own.or_else(|| {
@@ -297,7 +306,10 @@ impl<'a> Walk<'a> {
             modulations.moving(Target::Param(Address::Macro(slot)))
         });
         let place = self.alone().place;
-        moving.map_or(ValueMode::Hold, |held| self.mode(held.node, &place, 0))
+        match moving {
+            Some(held) => self.mode(held.node, &place, 0),
+            None => Ok(ValueMode::Hold),
+        }
     }
 
     /// The pattern a filter is triggered by when it follows a node, over one round of
@@ -308,9 +320,10 @@ impl<'a> Walk<'a> {
     /// to twice or half its pace is a pattern of thirty-two or eight steps to the bar.
     /// Notes and rhythms trigger where they are struck, as hard as they are struck, and
     /// a hit well into its step makes the pattern one of thirty-two steps to the bar.
-    pub fn pattern(&mut self, node: NodeId) -> Option<CompiledFilterPattern> {
+    /// A curve of degrees triggers nothing, and is refused.
+    pub fn pattern(&mut self, node: NodeId) -> Result<CompiledFilterPattern, Unread> {
         let seat = self.alone();
-        let resolved = self.resolved(node, &seat.place).ok()?;
+        let resolved = self.resolved(node, &seat.place)?;
         let most = MAX_FILTER_ENV_STEPS;
         let period = resolved.period.clamp(1, most as u64) as usize;
         let mut steps = [0_u8; MAX_FILTER_ENV_STEPS];
@@ -321,9 +334,9 @@ impl<'a> Walk<'a> {
             steps,
         };
         match resolved.kind {
-            Kind::Values(ValueUnit::Degrees) => None,
+            Kind::Values(ValueUnit::Degrees) => Err(Unread::Kind(node)),
             Kind::Values(ValueUnit::Normalized) => {
-                let (num, den) = match self.rate(node, &seat.place, 0) {
+                let (num, den) = match self.rate(node, &seat.place, 0)? {
                     Some(Rate::DOUBLE) => (2, 1),
                     Some(Rate::HALF) => (1, 2),
                     _ => (1, 1),
@@ -332,20 +345,17 @@ impl<'a> Walk<'a> {
                 let length = (resolved.period * num / den).clamp(1, most as u64) as usize;
                 for (slot, step) in steps[..length].iter_mut().enumerate() {
                     let time = (slot as u64 * den) as f64 / num as f64;
-                    let share = self.curve(node, time, &seat).unwrap_or(0.0).clamp(0.0, 1.0);
+                    let share = self.curve(node, time, &seat)?.clamp(0.0, 1.0);
                     if share > FAINTEST {
                         *step = level(share);
                     }
                 }
-                let smooth = self.mode(node, &seat.place, 0) == ValueMode::Ramp;
-                Some(pattern(resolution, length, smooth, steps))
+                let smooth = self.mode(node, &seat.place, 0)? == ValueMode::Ramp;
+                Ok(pattern(resolution, length, smooth, steps))
             }
             Kind::Notes | Kind::Rhythm => {
-                let hits = (0..period).map(|step| {
-                    let hits = self.hits(node, step as i64, &seat);
-                    hits.unwrap_or_default()
-                });
-                let hits: Vec<_> = hits.collect();
+                let hits = (0..period).map(|step| self.hits(node, step as i64, &seat));
+                let hits: Vec<_> = hits.collect::<Result<_, _>>()?;
                 let late = |hit: &Hit| hit.offset.get() >= LATE_HIT;
                 let halved = hits.iter().flatten().any(late) && period <= most / 2;
                 let length = if halved { period * 2 } else { period };
@@ -360,7 +370,7 @@ impl<'a> Walk<'a> {
                     }
                 }
                 let resolution = if halved { 32 } else { 16 };
-                Some(pattern(resolution, length, false, steps))
+                Ok(pattern(resolution, length, false, steps))
             }
         }
     }
@@ -722,7 +732,7 @@ mod tests {
         // Degrees are not a share of anything.
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
-        assert_eq!(walk.pattern(n(5)), None);
+        assert_eq!(walk.pattern(n(5)), Err(Unread::Kind(n(5))));
     }
 
     #[test]
@@ -752,5 +762,18 @@ mod tests {
             compiled.flags().muted_racks.iter().collect::<Vec<_>>(),
             [&RACK]
         );
+    }
+    #[test]
+    fn a_pattern_that_cannot_be_read_is_refused() {
+        // Each stack plays the rhythm before it twice: the tenth strikes 512 times.
+        let mut nodes = vec![(1, rhythm("x..."))];
+        for node in 2..=10 {
+            nodes.push((node, stage(Transform::Stack, node - 1, &[node - 1])));
+        }
+        let project = song(nodes);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        assert!(walk.pattern(n(9)).is_ok());
+        assert_eq!(walk.pattern(n(10)), Err(Unread::Crowded(n(10))));
     }
 }

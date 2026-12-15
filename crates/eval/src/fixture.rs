@@ -7,12 +7,12 @@ use cadence_id::{id, InstanceId, ItemId, LaneId, NodeId, RackId, SectionId};
 use cadence_model::arrangement::item::{Item, Play, What};
 use cadence_model::arrangement::lane::Lane;
 use cadence_model::arrangement::section::{Instance, Section, SectionName, Setting, SettingsRef};
-use cadence_model::arrangement::{self, SheetRef};
+use cadence_model::arrangement::{self, Arrangement, SheetRef};
 use cadence_model::material::kind::ValueUnit;
 use cadence_model::material::node::{Body, Node, NodeName};
 use cadence_model::material::nodes;
 use cadence_model::material::transform::Transform;
-use cadence_model::project::{Edit, Project};
+use cadence_model::project::{Draft, Edit, Parts, Project};
 use cadence_model::song;
 use cadence_music::curve::{Point, ValueMode};
 use cadence_music::key::Key;
@@ -210,4 +210,42 @@ pub fn section_item(section: u64, number: u64, play: Play, start: i32, length: u
     let item = item.expect("an item a song could hold");
     let at = SheetRef::Section(section_id(section));
     arrangement::Edit::AddItem { at, item }.into()
+}
+
+/// A draft whose arrangement is whole, so a walk can read parts that would not finish as
+/// a project (a cyclic graph, a chain past `MAX_DEPTH`, or a modulation that reads what
+/// it moves).
+pub struct Unfinished {
+    draft: Draft,
+    arrangement: Arrangement,
+}
+
+impl Unfinished {
+    pub fn parts(&self) -> Parts<'_> {
+        let parts = self.draft.parts();
+        Parts {
+            song: parts.song,
+            nodes: parts.nodes,
+            mixer: parts.mixer,
+            arrangement: &self.arrangement,
+            modulations: parts.modulations,
+            macros: parts.macros,
+        }
+    }
+}
+
+/// Applies `edits` to a draft of `project` without finishing it as a project, keeping
+/// its arrangement whole so a walk can read its parts.
+pub fn unfinished(project: &Project, edits: impl IntoIterator<Item = Edit>) -> Unfinished {
+    let mut draft = project.draft();
+    for edit in edits {
+        draft.apply(edit).expect("each edit applies to the draft");
+    }
+    let arrangement = draft
+        .parts()
+        .arrangement
+        .clone()
+        .finish()
+        .expect("the arrangement of a test is whole");
+    Unfinished { draft, arrangement }
 }

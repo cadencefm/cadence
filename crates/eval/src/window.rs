@@ -27,7 +27,7 @@ use cadence_model::address::Target;
 use cadence_model::arrangement::lane::Launch;
 use cadence_model::project::Parts;
 use cadence_playback::score::{Builder, Score, Span, Tempo};
-use cadence_playback::sound::{Sound, Undriven};
+use cadence_playback::sound::Sound;
 use cadence_playback::timeline::Segment;
 use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::mixer::LiveFlags;
@@ -428,7 +428,7 @@ impl<'a> Window<'a> {
 
     /// The tempo each step of the window is played at, and the sound it is played
     /// with.
-    fn tempo_and_sound(&self, readers: &mut Readers<'_, 'a>) -> Result<(Tempo, Sound), Undriven> {
+    fn tempo_and_sound(&self, readers: &mut Readers<'_, 'a>) -> Result<(Tempo, Sound), Uncompiled> {
         let alone = self.alone();
         let lengths: Vec<u64> = self
             .passages()
@@ -460,7 +460,7 @@ impl<'a> Window<'a> {
         let tempo = read
             .iter()
             .map(|&(passage, held)| readers.of(passage).tempo(held));
-        let tempo: Vec<Bpm> = tempo.collect();
+        let tempo: Vec<Bpm> = tempo.collect::<Result<_, _>>()?;
         Ok((Tempo::stepped(self.now.song.song.tempo, tempo), sound))
     }
 
@@ -832,6 +832,91 @@ mod tests {
             panic!("one lane, for the cutoff");
         };
         assert_eq!(lane.moving.values(), [[0.25; 4], [0.75; 4]].concat());
+    }
+
+    #[test]
+    fn a_hand_on_a_strip_gain_is_heard_once_in_a_passage_its_modulation_is_not_in() {
+        use cadence_model::modulation::{Edit as Modulate, Modulation};
+        use cadence_playback::sound::MixerTarget;
+        use cadence_sound::mixer::{MixerParam, StripParam, StripRef};
+        let strip = StripRef::Rack(RACK);
+        let gain = Address::Mixer(MixerParam::Strip {
+            strip,
+            param: StripParam::Gain,
+        });
+        // A modulation that leaves half of what the fader lets through, and then the
+        // same song without it.
+        let half = curve(ValueUnit::Normalized, ValueMode::Hold, 4, &[(0, 0.5)]);
+        let modulation = Modulation {
+            id: id!(ModulationId(1)),
+            name: name!("Duck"),
+            target: gain.into(),
+            node: n(3),
+        };
+        let edits = [node(3, half), Edit::Modulations(Modulate::Add(modulation))];
+        let plain = round();
+        let ducked = plain.edited(edits).unwrap();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let hand = [(gain.into(), 0.75)];
+        let then = Passage {
+            held: &hand,
+            ..playing(&plain, &flags)
+        };
+        let later = [(4, then)];
+        let live = Window {
+            later: &later,
+            ..window(0, playing(&ducked, &flags), &grooves)
+        };
+        let score = live.compile().unwrap();
+        let sound = score.sound();
+        // Where the modulation is, it scales the fader; where it is not, the hand
+        // holds the fader and scales nothing.
+        let scale = sound.moving(MixerTarget::GainScale(strip)).unwrap();
+        assert_eq!(scale.values(), [[0.5; 4], [1.0; 4]].concat());
+        let fader = sound.moving(MixerParam::Strip {
+            strip,
+            param: StripParam::Gain,
+        });
+        let written = plain.parts().written(gain).unwrap();
+        let written = StripParam::Gain.spec().normalize(written);
+        assert_eq!(fader.unwrap().values(), [[written; 4], [0.75; 4]].concat());
+    }
+
+    #[test]
+    fn a_later_passage_moving_what_the_windows_mixer_lacks_moves_nothing() {
+        use cadence_model::modulation::{Edit as Modulate, Modulation};
+        use cadence_sound::mixer::{MixerParam, StripParam, StripRef};
+        // The later song has a second rack, whose pan a modulation moves.
+        let second = id!(RackId(2));
+        let pan = Address::Mixer(MixerParam::Strip {
+            strip: StripRef::Rack(second),
+            param: StripParam::Pan,
+        });
+        let sway = curve(ValueUnit::Normalized, ValueMode::Hold, 4, &[(0, 0.25)]);
+        let modulation = Modulation {
+            id: id!(ModulationId(1)),
+            name: name!("Sway"),
+            target: pan.into(),
+            node: n(3),
+        };
+        let rack = Rack::empty(second, mixer::MixerName::new("Room").unwrap());
+        let edits = [
+            node(3, sway),
+            Edit::Mixer(mixer::Edit::AddRack(rack)),
+            Edit::Modulations(Modulate::Add(modulation)),
+        ];
+        let before = round();
+        let after = before.edited(edits).unwrap();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let later = [(4, playing(&after, &flags))];
+        let live = Window {
+            later: &later,
+            ..window(0, playing(&before, &flags), &grooves)
+        };
+        let score = live.compile().unwrap();
+        assert!(score.sound().mixed().is_empty());
+        let (_, later) = live.walks();
+        assert_eq!(later[0].held_sound(), []);
     }
 
     #[test]

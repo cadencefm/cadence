@@ -145,14 +145,14 @@ impl<'a> Walk<'a> {
     }
 
     /// How late a lane plays a reading, were its step one that is played late.
-    fn feel(&mut self, lane: &Lane, reading: &Reading<'a>) -> f64 {
+    fn feel(&mut self, lane: &Lane, reading: &Reading<'a>) -> Result<f64, Unread> {
         let At { song_step, .. } = reading.at;
-        let Some(seat) = self.seat(reading.whose, song_step) else {
-            return 0.0;
+        let Some(seat) = self.seat(reading.whose, song_step)? else {
+            return Ok(0.0);
         };
         let scope = seat.place.scope;
         if !self.takes(reading.node, &scope).feel {
-            return 0.0;
+            return Ok(0.0);
         }
         let moment = Moment::Step(song_step);
         let param = VoiceParam::Feel;
@@ -161,42 +161,65 @@ impl<'a> Walk<'a> {
             lane: lane.id,
             param,
         };
-        let mut own = of_item.into_iter().chain([of_lane]);
-        let feel = own.find_map(|at| self.value(at.into(), moment));
-        let feel = feel.unwrap_or_else(|| self.conducted_feel(&scope, moment));
-        f64::from(measures::SWING.span().clamp(feel))
+        let mut feel = None;
+        for at in of_item.into_iter().chain([of_lane]) {
+            feel = self.value(at.into(), moment)?;
+            if feel.is_some() {
+                break;
+            }
+        }
+        let feel = match feel {
+            Some(feel) => feel,
+            None => self.conducted_feel(&scope, moment)?,
+        };
+        Ok(f64::from(measures::SWING.span().clamp(feel)))
     }
 
     /// What the lane and then the item set of a voice at a reading, each that sets it.
-    fn voice(&mut self, lane: &Lane, reading: &Reading<'a>, param: VoiceParam) -> Vec<f32> {
+    fn voice(
+        &mut self,
+        lane: &Lane,
+        reading: &Reading<'a>,
+        param: VoiceParam,
+    ) -> Result<Vec<f32>, Unread> {
         let moment = Moment::Step(reading.at.song_step);
         let of_lane = ContextParam::Lane {
             lane: lane.id,
             param,
         };
         let of_item = reading.item.map(|item| ContextParam::Item { item, param });
-        let set = [Some(of_lane), of_item].into_iter().flatten();
-        set.filter_map(|at| self.value(at.into(), moment)).collect()
+        let mut set = Vec::new();
+        for at in [Some(of_lane), of_item].into_iter().flatten() {
+            set.extend(self.value(at.into(), moment)?);
+        }
+        Ok(set)
     }
 
     /// How many semitones the lane's and the item's voice move the notes of a reading.
-    fn transposition(&mut self, lane: &Lane, reading: &Reading<'a>) -> i32 {
-        let moved = self.voice(lane, reading, VoiceParam::Transpose);
-        moved.iter().map(|by| by.round() as i32).sum()
+    fn transposition(&mut self, lane: &Lane, reading: &Reading<'a>) -> Result<i32, Unread> {
+        let moved = self.voice(lane, reading, VoiceParam::Transpose)?;
+        Ok(moved.iter().map(|by| by.round() as i32).sum())
     }
 
     /// The degree to write for a reading to sound `note`: the reading run backwards
     /// through the voice and then the harmony. None where nothing is read, and where
     /// no degree written there sounds the note.
-    fn spelled(&mut self, lane: &Lane, reading: &Reading<'a>, note: MidiNote) -> Option<Pitch> {
-        let seat = self.seat(reading.whose, reading.at.song_step)?;
+    fn spelled(
+        &mut self,
+        lane: &Lane,
+        reading: &Reading<'a>,
+        note: MidiNote,
+    ) -> Result<Option<Pitch>, Unread> {
+        let Some(seat) = self.seat(reading.whose, reading.at.song_step)? else {
+            return Ok(None);
+        };
         let (key, harmony) = (seat.place.scope.key(), seat.place.harmony);
-        let transpose = self.transposition(lane, reading);
+        let transpose = self.transposition(lane, reading)?;
         let heard = Pitch::Degree(key.spell_under(note, transpose));
         let written = heard.shifted(harmony.saturating_neg());
         // Played again it has to come out as the note: a degree stops at either end.
         let played = key.transposed(written.shifted(harmony), transpose);
-        (key.note(played) == note).then_some(written)
+        Ok((key.note(played) == note).then_some(written))
     }
 
     /// The notes of a reading with the lane's and the item's voice, before any feel.
@@ -205,15 +228,15 @@ impl<'a> Walk<'a> {
             node_step,
             song_step,
         } = reading.at;
-        let Some(seat) = self.seat(reading.whose, song_step) else {
+        let Some(seat) = self.seat(reading.whose, song_step)? else {
             return Ok(Vec::new());
         };
         let notes = match reading.own {
             Some(notes) => struck(notes, reading.node, node_step, None, &seat.place),
             None => self.notes(reading.node, node_step, &seat)?,
         };
-        let transpose = self.transposition(lane, reading);
-        let dynamics = self.voice(lane, reading, VoiceParam::Dynamics);
+        let transpose = self.transposition(lane, reading)?;
+        let dynamics = self.voice(lane, reading, VoiceParam::Dynamics)?;
         let dynamics: f32 = dynamics.iter().product();
         let voiced = notes.into_iter().map(|note| {
             let note = note.transposed(transpose);
@@ -239,12 +262,12 @@ impl<'a> Walk<'a> {
         let late = |reading: &Reading<'a>| reading.at.song_step % 2 == 1;
         let notes = self.voiced(lane, &now)?;
         let (by, before) = if late(&now) {
-            (self.feel(lane, &now), None)
+            (self.feel(lane, &now)?, None)
         } else {
-            let before = before.filter(late).map(|before| {
-                let by = self.feel(lane, &before);
-                (before, by)
-            });
+            let before = match before.filter(late) {
+                Some(before) => Some((before, self.feel(lane, &before)?)),
+                None => None,
+            };
             let pushed = match before.filter(|(_, by)| *by > 0.0) {
                 Some((before, by)) => Some((self.voiced(lane, &before)?, by)),
                 None => None,
@@ -290,8 +313,10 @@ impl<'a> Walk<'a> {
         shown: &Shown<'a>,
         song_step: u32,
         note: MidiNote,
-    ) -> Option<Pitch> {
-        let reading = Reading::of_item(shown, song_step)?;
+    ) -> Result<Option<Pitch>, Unread> {
+        let Some(reading) = Reading::of_item(shown, song_step) else {
+            return Ok(None);
+        };
         self.spelled(lane, &reading, note)
     }
 
@@ -439,7 +464,7 @@ mod tests {
         let lay = parts.lay();
         let shown = &lay.lane(LANE)[0];
         let midi = |number| MidiNote::new(number).unwrap();
-        let mut written = |step, note| walk.written(lane, shown, step, midi(note));
+        let mut written = |step, note| walk.written(lane, shown, step, midi(note)).unwrap();
 
         // What the item sounds at a step is written as the degree its node has there.
         for (step, degree) in [(0, 1), (1, 2), (2, 3), (3, 4)] {
@@ -922,7 +947,7 @@ mod tests {
         // The tempo goes by where the step is, which is the verse.
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
-        assert_eq!(walk.tempo(33).as_f64(), 124.0);
+        assert_eq!(walk.tempo(33).unwrap().as_f64(), 124.0);
     }
 
     #[test]
