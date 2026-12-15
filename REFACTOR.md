@@ -19,8 +19,8 @@ Cadence is being rebuilt on a scaffold: every crate of the [target workspace](AR
 
 ## Order of work
 
-1. **Closing pass on the built crates.** Work through [`baseline/closing-pass.md`](baseline/closing-pass.md) crate by crate, lowest first, before building on each. It includes the mixer's rule for what is heard under mute and solo, which the voices will read from the compiled sound.
-2. **The sound path, end to end and thin.** A project file read by `formats`, loaded by `store`, compiled by `eval` when the session's song changes, sent over the `playback` link, played by the engine's mixer, and rendered offline to a file by the program. First one project and one rack, then every module, effect and transform. Checked by listening against the reference renders ([`baseline/README.md`](baseline/README.md)).
+1. **Closing pass on the built crates.** Work through [`baseline/closing-pass.md`](baseline/closing-pass.md) crate by crate, lowest first, before building on each.
+2. **The sound path, end to end and thin.** A project file read by `formats`, loaded by `store`, compiled by `eval` when the session's song changes, sent over the `playback` link, played by the engine's mixer, and rendered offline to a file by the program. First one project and one rack, then every module, effect and transform. The compiled sound carries what the mixer says is heard under mute and solo, and the voices and the mixing read it from there. Checked by listening against the reference renders ([`baseline/README.md`](baseline/README.md)).
 3. **The screen path, end to end and thin.** The Score lens drawn by `scene` painters, put in an image by `gpu`, with the program's window and the control protocol's text. Checked by driving the editor and looking.
 4. **Widen.** Each lens, overlay and command in the inventory, built through the layout engine and the shared widgets from the start; then devices, MIDI, recording and takes.
 5. **After the sound path is whole:** plain audio as a kind of material, and one family each of processor and modulator.

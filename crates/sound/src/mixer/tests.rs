@@ -1051,6 +1051,182 @@ fn an_effect_driven_by_a_node_follows_the_node_put_in_its_place() {
     whole(&mixer);
 }
 
+/// What is heard of the song with these racks muted and these soloed.
+fn heard(muted: &[RackId], soloed: &[RackId]) -> Heard {
+    let mut flags = LiveFlags::default();
+    for &rack in muted {
+        flags.set_strip_muted(StripRef::Rack(rack), true);
+    }
+    for &rack in soloed {
+        flags.set_rack_solo(rack, true);
+    }
+    song().heard(&flags)
+}
+
+/// The instruments that sound, and each place sound passes from a rack into what it
+/// feeds, out of everything the song routes.
+fn sounding(heard: &Heard) -> (Vec<RackId>, Vec<(RackId, StripRef)>) {
+    let mixer = song();
+    let instruments = mixer
+        .racks()
+        .iter()
+        .filter(|rack| rack.instrument().is_some());
+    let plays = instruments.map(Rack::id).filter(|&id| heard.plays(id));
+    let mut carried = Vec::new();
+    for rack in mixer.racks() {
+        let sends = rack
+            .sends()
+            .iter()
+            .map(|send| StripRef::Rack(send.target()));
+        for to in std::iter::once(rack.output()).chain(sends) {
+            if heard.carries(rack.id(), to) {
+                carried.push((rack.id(), to));
+            }
+        }
+    }
+    (plays.collect(), carried)
+}
+
+const OUT: StripRef = StripRef::Master;
+
+fn into(rack: RackId) -> StripRef {
+    StripRef::Rack(rack)
+}
+
+#[test]
+fn with_nothing_muted_or_soloed_everything_is_heard() {
+    let heard = heard(&[], &[]);
+    let everything = vec![
+        (KICK, into(DRUMS)),
+        (SNARE, into(DRUMS)),
+        (SNARE, into(VERB)),
+        (BASS, OUT),
+        (BASS, into(VERB)),
+        (DRUMS, OUT),
+        (VERB, OUT),
+    ];
+    assert_eq!(sounding(&heard), (vec![KICK, SNARE, BASS], everything));
+    assert!(heard.master());
+}
+
+#[test]
+fn a_muted_rack_passes_nothing_on_and_neither_do_the_racks_that_output_into_it() {
+    let rest = vec![(BASS, OUT), (BASS, into(VERB)), (VERB, OUT)];
+    assert_eq!(sounding(&heard(&[DRUMS], &[])), (vec![BASS], rest));
+    let without_the_snare = vec![
+        (KICK, into(DRUMS)),
+        (BASS, OUT),
+        (BASS, into(VERB)),
+        (DRUMS, OUT),
+        (VERB, OUT),
+    ];
+    assert_eq!(
+        sounding(&heard(&[SNARE], &[])),
+        (vec![KICK, BASS], without_the_snare)
+    );
+}
+
+#[test]
+fn a_soloed_rack_is_heard_through_everything_it_feeds_and_nothing_else_gets_in() {
+    let snare_alone = vec![
+        (SNARE, into(DRUMS)),
+        (SNARE, into(VERB)),
+        (DRUMS, OUT),
+        (VERB, OUT),
+    ];
+    assert_eq!(sounding(&heard(&[], &[SNARE])), (vec![SNARE], snare_alone));
+}
+
+#[test]
+fn a_soloed_rack_is_fed_by_everything_that_leads_to_it_and_by_no_other_way_out() {
+    let only_the_shares = vec![(SNARE, into(VERB)), (BASS, into(VERB)), (VERB, OUT)];
+    assert_eq!(
+        sounding(&heard(&[], &[VERB])),
+        (vec![SNARE, BASS], only_the_shares)
+    );
+}
+
+#[test]
+fn soloing_a_rack_solos_the_racks_that_output_into_it() {
+    let drums_and_their_sends = vec![
+        (KICK, into(DRUMS)),
+        (SNARE, into(DRUMS)),
+        (SNARE, into(VERB)),
+        (DRUMS, OUT),
+        (VERB, OUT),
+    ];
+    assert_eq!(
+        sounding(&heard(&[], &[DRUMS])),
+        (vec![KICK, SNARE], drums_and_their_sends)
+    );
+}
+
+#[test]
+fn two_solos_add() {
+    let both = vec![
+        (SNARE, into(DRUMS)),
+        (SNARE, into(VERB)),
+        (BASS, into(VERB)),
+        (DRUMS, OUT),
+        (VERB, OUT),
+    ];
+    assert_eq!(
+        sounding(&heard(&[], &[SNARE, VERB])),
+        (vec![SNARE, BASS], both)
+    );
+}
+
+#[test]
+fn mute_is_asked_before_solo() {
+    assert_eq!(sounding(&heard(&[VERB], &[VERB])), (vec![], vec![]));
+    let kick_alone = vec![(KICK, into(DRUMS)), (DRUMS, OUT)];
+    assert_eq!(
+        sounding(&heard(&[SNARE], &[DRUMS])),
+        (vec![KICK], kick_alone)
+    );
+}
+
+#[test]
+fn a_solo_is_reached_only_through_racks_that_pass_sound_on() {
+    let (lead, middle, end) = (rack(1), rack(2), rack(3));
+    let racks = vec![
+        playing(lead, "Lead"),
+        empty(middle, "Middle"),
+        empty(end, "End"),
+    ];
+    let mut chain = Mixer::new(Strip::master(), racks, Vec::new()).unwrap();
+    chain.set_param(send(lead, middle), 0.5).unwrap();
+    chain.set_param(send(middle, end), 0.5).unwrap();
+    let under = |muted: bool, soloed: RackId| {
+        let mut flags = LiveFlags::default();
+        flags.set_strip_muted(StripRef::Rack(middle), muted);
+        flags.set_rack_solo(soloed, true);
+        chain.heard(&flags)
+    };
+    let fed = under(false, end);
+    assert!(fed.plays(lead) && fed.carries(lead, into(middle)));
+    let cut_off = under(true, end);
+    assert!(!cut_off.plays(lead) && !cut_off.carries(lead, into(middle)));
+    let ringing = under(false, lead);
+    assert!(ringing.carries(end, OUT));
+    let tail_gone = under(true, lead);
+    assert!(tail_gone.plays(lead) && !tail_gone.carries(end, OUT));
+}
+
+#[test]
+fn a_flag_for_a_rack_that_is_gone_mutes_nothing_and_solos_nothing() {
+    assert_eq!(heard(&[NOWHERE], &[NOWHERE]), heard(&[], &[]));
+}
+
+#[test]
+fn a_muted_master_lets_nothing_out_whatever_plays() {
+    let mut flags = LiveFlags::default();
+    flags.set_strip_muted(StripRef::Master, true);
+    let heard = song().heard(&flags);
+    assert!(!heard.master());
+    assert_eq!(sounding(&heard).0, vec![KICK, SNARE, BASS]);
+}
+
 #[test]
 fn the_master_is_muted_as_a_rack_is_and_only_a_rack_is_soloed() {
     let mut flags = LiveFlags::default();

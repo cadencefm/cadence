@@ -110,10 +110,4 @@ impl LiveFlags {
             self.solo_racks.remove(&rack);
         }
     }
-
-    pub fn mixer_compatible(&self, other: &Self) -> bool {
-        self.muted_racks == other.muted_racks
-            && self.solo_racks == other.solo_racks
-            && self.master_muted == other.master_muted
-    }
 }
