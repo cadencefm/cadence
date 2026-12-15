@@ -17,8 +17,15 @@ modes! {
     }
 }
 
-/// The fewest frames a loop holds: a stretch of one frame goes nowhere. A region with
+/// The fewest frames a loop holds: a stretch of one frame goes nowhere, and a region with
 /// room for fewer plays through once.
+///
+/// A voice plays a forward loop of N frames with a crossfade of X frames through once,
+/// then from X frames past its start, so it repeats every N - X frames, its last X frames
+/// blended toward its first. The crossfade is never so long that fewer than this many
+/// frames repeat. A ping-pong loop turns on its first frame and on its last, and blends
+/// the frames nearest each turn with their mirror over no more than half the frames
+/// between the turns, so a loop of this many frames alternates its two.
 pub const MIN_LOOP_FRAMES: usize = 2;
 
 /// Decoded audio as a sampler voice reads it: one or two channels of equal
@@ -152,11 +159,13 @@ pub fn sample_hermite_stereo_f64(
     ]
 }
 
-/// The loop a region from `start` to `end` plays: the one asked for, moved inside the
-/// region and made at least [`MIN_LOOP_FRAMES`] long. None when the region has no room
-/// for a loop. A loop that ends at `0` runs to the end of the region.
+/// The loop a voice plays in a region from `start` to `end`: the one from `loop_start`
+/// to `loop_end`, kept inside the region and at least [`MIN_LOOP_FRAMES`] long. Its end
+/// gives way to its start, and its start moves back only as far as the region needs to
+/// hold it. A loop that ends at `0` runs to the end of the region. None when the region
+/// has no room for a loop.
 #[inline]
-fn resolve_loop_bounds(
+pub fn played_loop(
     start: usize,
     end: usize,
     loop_start: usize,
@@ -253,13 +262,14 @@ impl SamplerCursor {
             region.sample_end.min(sample.frames()).max(start + 1)
         };
 
-        let looped = resolve_loop_bounds(start, end, region.loop_start, region.loop_end);
+        let looped = played_loop(start, end, region.loop_start, region.loop_end);
         match (region.loop_mode, looped) {
             (SampleLoopMode::Forward, Some((l_start, l_end))) => {
                 let xfade_ms = f64::from(sanitize_sample(region.loop_xfade_ms).max(0.0));
                 let xfade_frames = ((xfade_ms * 0.001) * f64::from(sample.sample_rate())) as usize;
-                let xf = xfade_frames.min((l_end - l_start) / 2);
-                let loop_period = (l_end - l_start - xf).max(1) as f64;
+                let frames = l_end - l_start;
+                let xf = xfade_frames.min(frames / 2).min(frames - MIN_LOOP_FRAMES);
+                let loop_period = (frames - xf) as f64;
                 if self.pos >= l_end as f64 {
                     self.pos = (l_start + xf) as f64 + (self.pos - l_end as f64) % loop_period;
                 }
@@ -280,7 +290,7 @@ impl SamplerCursor {
                 let mut out = sample_hermite_stereo_f64(sample, self.pos, start, l_end);
                 let xfade_ms = f64::from(sanitize_sample(region.loop_xfade_ms).max(0.0));
                 let xfade_frames = ((xfade_ms * 0.001) * f64::from(sample.sample_rate())) as usize;
-                let xf = xfade_frames.min((l_end - l_start) / 2);
+                let xf = xfade_frames.min((l_end - l_start - 1) / 2);
                 if xf > 0 {
                     let xf_f = xf as f64;
                     let d_hi = (hi - self.pos).max(0.0);
@@ -404,36 +414,24 @@ mod tests {
 
     #[test]
     fn a_loop_with_no_end_written_runs_to_the_end_of_what_is_played() {
-        assert_eq!(resolve_loop_bounds(0, 2400, 0, 0), Some((0, 2400)));
-        assert_eq!(resolve_loop_bounds(100, 2400, 0, 0), Some((100, 2400)));
+        assert_eq!(played_loop(0, 2400, 0, 0), Some((0, 2400)));
+        assert_eq!(played_loop(100, 2400, 0, 0), Some((100, 2400)));
         // An end that is written stays inside what is played and after the loop's start.
-        assert_eq!(resolve_loop_bounds(0, 2400, 600, 1200), Some((600, 1200)));
-        assert_eq!(resolve_loop_bounds(0, 2400, 600, 5000), Some((600, 2400)));
+        assert_eq!(played_loop(0, 2400, 600, 1200), Some((600, 1200)));
+        assert_eq!(played_loop(0, 2400, 600, 5000), Some((600, 2400)));
     }
 
     #[test]
     fn a_loop_played_holds_the_fewest_frames_a_loop_holds_or_is_not_played() {
         let gap = MIN_LOOP_FRAMES;
-        assert_eq!(
-            resolve_loop_bounds(0, 2400, 600, 300),
-            Some((600, 600 + gap))
-        );
-        assert_eq!(
-            resolve_loop_bounds(0, 2400, 600, 601),
-            Some((600, 600 + gap))
-        );
-        assert_eq!(
-            resolve_loop_bounds(0, 2400, 2399, 0),
-            Some((2400 - gap, 2400))
-        );
-        assert_eq!(
-            resolve_loop_bounds(10, 10 + gap, 50, 0),
-            Some((10, 10 + gap))
-        );
-        assert_eq!(resolve_loop_bounds(10, 10 + gap - 1, 10, 0), None);
+        assert_eq!(played_loop(0, 2400, 600, 300), Some((600, 600 + gap)));
+        assert_eq!(played_loop(0, 2400, 600, 601), Some((600, 600 + gap)));
+        assert_eq!(played_loop(0, 2400, 2399, 0), Some((2400 - gap, 2400)));
+        assert_eq!(played_loop(10, 10 + gap, 50, 0), Some((10, 10 + gap)));
+        assert_eq!(played_loop(10, 10 + gap - 1, 10, 0), None);
         for (start, end) in [(0, 0), (0, 1), (5, 5), (7, 3), (usize::MAX - 1, usize::MAX)] {
             for (loop_start, loop_end) in [(0, 0), (0, 1), (start, end), (usize::MAX, 0)] {
-                let looped = resolve_loop_bounds(start, end, loop_start, loop_end);
+                let looped = played_loop(start, end, loop_start, loop_end);
                 assert!(
                     looped.is_none_or(|(l_start, l_end)| {
                         start <= l_start && l_start + gap <= l_end && l_end <= end
@@ -464,6 +462,312 @@ mod tests {
                 })
                 .count();
             assert!(played < 8, "{mode:?} played {played} steps");
+        }
+    }
+
+    /// What a voice plays of `sample`, one frame a step, at the sample's own rate.
+    fn played(sample: &SampleFrames, region: SamplerRegion, steps: usize) -> Vec<f64> {
+        let rate = f64::from(sample.sample_rate());
+        let mut cursor = SamplerCursor::new(region.sample_start, true);
+        (0..steps)
+            .map(|_| cursor.step(sample, region, 1.0, rate)[0])
+            .collect()
+    }
+
+    /// One frame of a sample heard, or two blended, so much of the second as the weight.
+    #[derive(Clone, Copy, Debug)]
+    enum Heard {
+        At(usize),
+        Blend(usize, usize, f64),
+    }
+
+    /// The values of `heard` in `sample`.
+    fn heard(sample: &SampleFrames, heard: &[Heard]) -> Vec<f64> {
+        let at = |frame: usize| f64::from(sample.left()[frame]);
+        let value = |heard: &Heard| match *heard {
+            Heard::At(frame) => at(frame),
+            Heard::Blend(frame, other, weight) => at(frame) * (1.0 - weight) + at(other) * weight,
+        };
+        heard.iter().map(value).collect()
+    }
+
+    /// `frames` frames at `rate`, each a different multiple of a 16th, so a blend of two is
+    /// exact.
+    fn sixteenths(rate: u32, frames: usize) -> SampleFrames {
+        make_sample((1..=frames).map(|n| n as f32 / 16.0).collect(), None, rate)
+    }
+
+    #[test]
+    fn a_loop_of_two_to_four_frames_plays_its_frames_in_turn_through_every_pass() {
+        use Heard::{At, Blend};
+        let sample = sixteenths(48_000, 10);
+        // Four milliseconds is 192 frames at 48 kHz: more than any of these loops holds.
+        let region = |loop_mode, frames, loop_xfade_ms| SamplerRegion {
+            loop_mode,
+            loop_start: 3,
+            loop_end: 3 + frames,
+            loop_xfade_ms,
+            ..SamplerRegion::default()
+        };
+        let half = 0.5;
+        let (forward, pingpong) = (SampleLoopMode::Forward, SampleLoopMode::PingPong);
+        let cases: [(SampleLoopMode, usize, f32, &[Heard]); 12] = [
+            (forward, 2, 0.0, &[At(3), At(4), At(3), At(4), At(3), At(4)]),
+            (forward, 2, 4.0, &[At(3), At(4), At(3), At(4), At(3), At(4)]),
+            (
+                forward,
+                3,
+                0.0,
+                &[
+                    At(3),
+                    At(4),
+                    At(5),
+                    At(3),
+                    At(4),
+                    At(5),
+                    At(3),
+                    At(4),
+                    At(5),
+                ],
+            ),
+            // A crossfade of one frame: each pass after the first starts a frame on.
+            (
+                forward,
+                3,
+                4.0,
+                &[At(3), At(4), At(5), At(4), At(5), At(4), At(5)],
+            ),
+            (
+                forward,
+                4,
+                0.0,
+                &[At(3), At(4), At(5), At(6), At(3), At(4), At(5), At(6)],
+            ),
+            // A crossfade of two frames: the last is blended halfway toward the second.
+            (
+                forward,
+                4,
+                4.0,
+                &[
+                    At(3),
+                    At(4),
+                    At(5),
+                    Blend(6, 4, half),
+                    At(5),
+                    Blend(6, 4, half),
+                    At(5),
+                    Blend(6, 4, half),
+                ],
+            ),
+            // Each turn is on the loop's first frame or its last.
+            (
+                pingpong,
+                2,
+                0.0,
+                &[At(3), At(4), At(3), At(4), At(3), At(4)],
+            ),
+            (
+                pingpong,
+                2,
+                4.0,
+                &[At(3), At(4), At(3), At(4), At(3), At(4)],
+            ),
+            (
+                pingpong,
+                3,
+                0.0,
+                &[
+                    At(3),
+                    At(4),
+                    At(5),
+                    At(4),
+                    At(3),
+                    At(4),
+                    At(5),
+                    At(4),
+                    At(3),
+                ],
+            ),
+            // A blend of one frame at each turn, with the frame inside it; none on the
+            // first frame of the first pass, which is no turn.
+            (
+                pingpong,
+                3,
+                4.0,
+                &[
+                    At(3),
+                    At(4),
+                    Blend(5, 4, half),
+                    At(4),
+                    Blend(3, 4, half),
+                    At(4),
+                    Blend(5, 4, half),
+                    At(4),
+                    Blend(3, 4, half),
+                ],
+            ),
+            (
+                pingpong,
+                4,
+                0.0,
+                &[
+                    At(3),
+                    At(4),
+                    At(5),
+                    At(6),
+                    At(5),
+                    At(4),
+                    At(3),
+                    At(4),
+                    At(5),
+                    At(6),
+                    At(5),
+                    At(4),
+                    At(3),
+                ],
+            ),
+            (
+                pingpong,
+                4,
+                4.0,
+                &[
+                    At(3),
+                    At(4),
+                    At(5),
+                    Blend(6, 5, half),
+                    At(5),
+                    At(4),
+                    Blend(3, 4, half),
+                    At(4),
+                    At(5),
+                    Blend(6, 5, half),
+                    At(5),
+                    At(4),
+                    Blend(3, 4, half),
+                ],
+            ),
+        ];
+        for (mode, frames, xfade_ms, looped) in cases {
+            // Frames 0 to 2 lead into the loop.
+            let expected: Vec<Heard> = [At(0), At(1), At(2)]
+                .iter()
+                .chain(looped)
+                .copied()
+                .collect();
+            let region = region(mode, frames, xfade_ms);
+            assert_eq!(
+                played(&sample, region, expected.len()),
+                heard(&sample, &expected),
+                "{mode:?} of {frames} frames, crossfade {xfade_ms} ms"
+            );
+        }
+    }
+
+    #[test]
+    fn a_loop_end_written_before_the_fewest_frames_a_loop_holds_ends_that_many_on() {
+        use Heard::At;
+        assert_eq!(played_loop(0, 10, 0, 1), Some((0, MIN_LOOP_FRAMES)));
+        assert_eq!(played_loop(0, 10, 3, 1), Some((3, 3 + MIN_LOOP_FRAMES)));
+        let sample = sixteenths(48_000, 10);
+        for (mode, looped) in [
+            (
+                SampleLoopMode::Forward,
+                [At(0), At(1), At(0), At(1), At(0), At(1)],
+            ),
+            (
+                SampleLoopMode::PingPong,
+                [At(0), At(1), At(0), At(1), At(0), At(1)],
+            ),
+        ] {
+            let region = SamplerRegion {
+                loop_mode: mode,
+                loop_start: 0,
+                loop_end: 1,
+                ..SamplerRegion::default()
+            };
+            assert_eq!(
+                played(&sample, region, looped.len()),
+                heard(&sample, &looped),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_crossfade_of_one_frame_starts_a_forward_pass_a_frame_on_and_blends_a_ping_pong_turn() {
+        use Heard::{At, Blend};
+        // One millisecond is one frame at 1 kHz. The loop is frames 3 to 8.
+        let sample = sixteenths(1_000, 12);
+        let region = |loop_mode| SamplerRegion {
+            loop_mode,
+            loop_start: 3,
+            loop_end: 9,
+            loop_xfade_ms: 1.0,
+            ..SamplerRegion::default()
+        };
+        let lead = (0..=8).map(At);
+        // Forwards, every pass after the first runs from frame 4: the loop repeats every
+        // five frames, and its last frame's blend toward frame 3 has no weight.
+        let forward: Vec<Heard> = lead
+            .clone()
+            .chain((4..=8).map(At))
+            .chain((4..=8).map(At))
+            .collect();
+        assert_eq!(
+            played(&sample, region(SampleLoopMode::Forward), forward.len()),
+            heard(&sample, &forward)
+        );
+        // Ping-pong, the frame at each turn is blended halfway with the frame beside it in
+        // the loop.
+        let mut pingpong: Vec<Heard> = lead.take(8).collect();
+        pingpong.extend([
+            Blend(8, 7, 0.5),
+            At(7),
+            At(6),
+            At(5),
+            At(4),
+            Blend(3, 4, 0.5),
+        ]);
+        pingpong.extend([At(4), At(5), At(6), At(7), Blend(8, 7, 0.5)]);
+        assert_eq!(
+            played(&sample, region(SampleLoopMode::PingPong), pingpong.len()),
+            heard(&sample, &pingpong)
+        );
+    }
+
+    #[test]
+    fn a_voice_plays_any_region_and_crossfade_of_any_sample() {
+        let ends = [0, 1, 2, 3, 4, 5, usize::MAX - 1, usize::MAX];
+        let fades = [0.0, 1.0, 4.0, 1e30, f32::INFINITY, f32::NAN, -1.0];
+        for frames in 1..=5 {
+            let sample = sixteenths(1_000, frames);
+            for mode in [
+                SampleLoopMode::Off,
+                SampleLoopMode::Forward,
+                SampleLoopMode::PingPong,
+            ] {
+                for (sample_start, sample_end) in ends.iter().flat_map(|a| ends.map(|b| (*a, b))) {
+                    for (loop_start, loop_end) in ends.iter().flat_map(|a| ends.map(|b| (*a, b))) {
+                        for loop_xfade_ms in fades {
+                            let region = SamplerRegion {
+                                sample_start,
+                                sample_end,
+                                loop_mode: mode,
+                                loop_start,
+                                loop_end,
+                                loop_xfade_ms,
+                            };
+                            let mut cursor = SamplerCursor::new(sample_start, true);
+                            for ratio in [1.0, 0.5, 3.0] {
+                                for _ in 0..8 {
+                                    let out = cursor.step(&sample, region, ratio, 1_000.0);
+                                    assert!(out.iter().all(|x| x.is_finite()), "{region:?}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

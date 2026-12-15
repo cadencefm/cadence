@@ -16,7 +16,7 @@ use cadence_dsp::filter::FilterMode;
 use cadence_dsp::noise::NoiseColor;
 use cadence_dsp::osc::Waveform;
 use cadence_dsp::resonator::ResonatorMode;
-use cadence_dsp::sampler_voice::SampleLoopMode;
+use cadence_dsp::sampler_voice::{played_loop, SampleLoopMode};
 use cadence_dsp::saturate::DriveMode;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::ModuleId;
@@ -390,15 +390,6 @@ impl Marker {
     }
 }
 
-/// The fewest frames between a marker and its partner: a loop holds at least
-/// [`Loop::MIN_FRAMES`], and what plays at least one.
-const fn fewest(marker: SampleMarker) -> usize {
-    match marker {
-        SampleMarker::LoopStart | SampleMarker::LoopEnd => Loop::MIN_FRAMES,
-        SampleMarker::Start | SampleMarker::End => 1,
-    }
-}
-
 /// A position along `scale` frames, resting at `rest`. A nudge moves it a 250th of
 /// the way, or a 25th at a coarse step, and never fewer than 8 or 64 frames.
 fn dial(scale: NonZeroUsize, rest: usize, unit: &Frames) -> Spec<'_> {
@@ -428,32 +419,43 @@ impl SamplerParams {
         frames.saturating_add(past.saturating_sub(frames.get()))
     }
 
-    fn stored(&mut self, marker: SampleMarker) -> &mut usize {
-        match marker {
-            SampleMarker::Start => &mut self.sample_start,
-            SampleMarker::End => &mut self.sample_end,
-            SampleMarker::LoopStart => &mut self.loop_start,
-            SampleMarker::LoopEnd => &mut self.loop_end,
-        }
+    /// The loop as a voice plays it on the whole of a sample of `frames` frames: its first
+    /// frame and the frame after its last. From the first frame to the end on a sample
+    /// with no room for a loop.
+    fn looped(self, frames: usize) -> (usize, usize) {
+        played_loop(0, frames, self.loop_start, self.loop_end).unwrap_or((0, frames))
+    }
+
+    /// Stores the loop from `start` to `end` as a voice plays it on the whole of a sample
+    /// of `frames` frames, an end at `0` left open. On a sample with no room for a loop it
+    /// is left open from the first frame.
+    fn hold_loop(&mut self, start: usize, end: usize, frames: usize) {
+        let (start, played_end) = played_loop(0, frames, start, end).unwrap_or((0, 0));
+        self.loop_start = start;
+        self.loop_end = if end == 0 { 0 } else { played_end };
     }
 
     /// A marker measured against a sample of `frames` frames, or nothing when
-    /// no sample is loaded.
+    /// no sample is loaded. The loop's markers sit where a voice plays the loop on the
+    /// whole sample, and the loop's end reaches no further than the sample's.
     pub fn marker(self, marker: SampleMarker, frames: usize) -> Option<Marker> {
         let scale = self.scale(NonZeroUsize::new(frames)?);
-        let open = |end: usize| if end == 0 { frames } else { end };
-        let (start, end) = match marker {
-            SampleMarker::Start | SampleMarker::End => (self.sample_start, open(self.sample_end)),
-            SampleMarker::LoopStart | SampleMarker::LoopEnd => {
-                (self.loop_start, open(self.loop_end))
-            }
-        };
-        let gap = fewest(marker);
-        let (frame, least, most, rest) = if marker.is_end() {
-            let least = start.saturating_add(gap);
-            (end, least, frames.max(least), frames)
+        let end = if self.sample_end == 0 {
+            frames
         } else {
-            (start, 0, end.saturating_sub(gap), 0)
+            self.sample_end
+        };
+        let (loop_start, loop_end) = self.looped(frames);
+        let gap = Loop::MIN_FRAMES;
+        // What plays holds at least one frame, and a loop its fewest.
+        let (frame, least, most, rest) = match marker {
+            SampleMarker::Start => (self.sample_start, 0, end.saturating_sub(1), 0),
+            SampleMarker::End => {
+                let least = self.sample_start.saturating_add(1);
+                (end, least, frames.max(least), frames)
+            }
+            SampleMarker::LoopStart => (loop_start, 0, loop_end.saturating_sub(gap), 0),
+            SampleMarker::LoopEnd => (loop_end, (loop_start + gap).min(frames), frames, frames),
         };
         Some(Marker {
             frame,
@@ -470,7 +472,8 @@ impl SamplerParams {
 
     /// Moves a marker to `frame` in a sample of `frames` frames, stopping
     /// short of the marker opposite. Gives the frame it comes to rest at, or
-    /// nothing when no sample is loaded.
+    /// nothing when no sample is loaded. Moving one of the loop's markers stores the
+    /// loop as a voice plays it on the whole sample, an end left open kept open.
     pub fn move_marker(
         &mut self,
         marker: SampleMarker,
@@ -479,13 +482,22 @@ impl SamplerParams {
     ) -> Option<usize> {
         let (least, most) = self.marker(marker, frames)?.reach();
         let frame = frame.clamp(least, most);
-        *self.stored(marker) = frame;
+        let (loop_start, loop_end) = self.looped(frames);
+        let open = if self.loop_end == 0 { 0 } else { loop_end };
+        match marker {
+            SampleMarker::Start => self.sample_start = frame,
+            SampleMarker::End => self.sample_end = frame,
+            SampleMarker::LoopStart => self.hold_loop(frame, open, frames),
+            SampleMarker::LoopEnd => self.hold_loop(loop_start, frame, frames),
+        }
         Some(frame)
     }
 
     /// Apply simultaneous marker changes to a decoded sample. A native pin
     /// never travels through a normalized float. Unassigned modules keep their
-    /// original window, including the zero end-of-sample sentinel.
+    /// original window, including the zero end-of-sample sentinel. A loop with either
+    /// marker assigned is stored as a voice plays it on the whole sample: its end gives
+    /// way to its start, and an end pinned at `0` is left open.
     pub fn apply_frame_controls(&mut self, controls: FrameControls, frames: usize) {
         let Some(length) = NonZeroUsize::new(frames) else {
             return;
@@ -500,42 +512,32 @@ impl SamplerParams {
             FrameValue::Native(n) => Some(n),
             FrameValue::Normalized(position) => Some(along.denormalize(position) as usize),
         };
-        let pair = |start: &mut usize, end: &mut usize, left: SampleMarker, right| {
-            let gap = fewest(left);
-            let first = frame(left);
-            let last = frame(right).map(|n| {
-                if n == 0 && controls.get(right) == FrameValue::Native(0) {
-                    frames
-                } else {
-                    n.max(gap).min(frames)
-                }
-            });
-            if let Some(n) = first {
-                let limit = last.unwrap_or_else(|| {
-                    if *end == 0 {
-                        frames
-                    } else {
-                        (*end).min(frames)
-                    }
-                });
-                *start = n.min(limit.saturating_sub(gap));
-            }
-            if let Some(n) = last {
-                *end = n.max((*start).saturating_add(gap)).min(frames);
-            }
+        // An end pinned at 0 is open; one denormalised to 0 is as early as an end can
+        // be, which frame 1 is too, as what plays holds a frame.
+        let end = |marker: SampleMarker| {
+            let open = controls.get(marker) == FrameValue::Native(0);
+            frame(marker).map(|n| if open { 0 } else { n.max(1) })
         };
-        pair(
-            &mut self.sample_start,
-            &mut self.sample_end,
-            SampleMarker::Start,
-            SampleMarker::End,
-        );
-        pair(
-            &mut self.loop_start,
-            &mut self.loop_end,
-            SampleMarker::LoopStart,
-            SampleMarker::LoopEnd,
-        );
+        let (first, last) = (frame(SampleMarker::Start), end(SampleMarker::End));
+        if let Some(n) = first {
+            let limit = match last {
+                Some(0) => frames,
+                Some(n) => n.min(frames),
+                None if self.sample_end == 0 => frames,
+                None => self.sample_end.min(frames),
+            };
+            self.sample_start = n.min(limit.saturating_sub(1));
+        }
+        if let Some(n) = last {
+            let n = if n == 0 { frames } else { n };
+            self.sample_end = n.max(self.sample_start.saturating_add(1)).min(frames);
+        }
+        let (first, last) = (frame(SampleMarker::LoopStart), end(SampleMarker::LoopEnd));
+        if first.is_some() || last.is_some() {
+            let (loop_start, loop_end) = self.looped(frames);
+            let kept = if self.loop_end == 0 { 0 } else { loop_end };
+            self.hold_loop(first.unwrap_or(loop_start), last.unwrap_or(kept), frames);
+        }
     }
 
     /// Whether a note plays the sampler through once whatever the key does: it is
@@ -652,21 +654,19 @@ impl SamplerModule {
         self.slices = stated.slices.clone();
     }
 
-    /// What this sampler would have the file of its sample say: its root, its tuning,
-    /// its loop and its slices, with the keys and velocities the file states already.
+    /// What this sampler would have the file of its sample say: its root and fine tune
+    /// as the key nearest their pitch; the loop a voice plays on the whole sample, an end
+    /// at `0` the sample's end, and none when it does not loop or the sample has no room
+    /// for one; and its slices, with the keys and velocities the file states already.
     pub fn restated(&self, sample: &SampleData) -> SampleMetadata {
-        let frames = sample.frames();
-        // A loop that ends at 0 runs to the end of the sample.
-        let end = match self.params.loop_end {
-            0 => frames,
-            end => end,
-        };
+        let (frames, params) = (sample.frames(), self.params);
+        let looped = played_loop(0, frames, params.loop_start, params.loop_end);
         let stated = SampleMetadata {
             tuning: Tuning::nearest(
-                MidiNote::new(self.params.root_midi.min(super::TOP_KEY)),
-                self.params.fine_cents,
+                MidiNote::new(params.root_midi.min(super::TOP_KEY)),
+                params.fine_cents,
             ),
-            looped: Loop::new(self.params.loop_mode, self.params.loop_start, end),
+            looped: looped.and_then(|(start, end)| Loop::new(params.loop_mode, start, end)),
             slices: self.slices.clone(),
             ..sample.stated().clone()
         };
@@ -999,8 +999,6 @@ pub enum Malformed {
     Path,
     /// A sampler plays from at or past where it stops.
     Crop,
-    /// A sampler loops over fewer than [`Loop::MIN_FRAMES`] frames.
-    Loop,
 }
 
 /// One module in a zone: which it is, what it is called, what kind it is and how that
@@ -1083,8 +1081,10 @@ impl ModuleKind {
 
     /// These settings as they go in a zone, with every parameter at the value its
     /// specification holds for it, or why they cannot: a parameter whose specification
-    /// holds none, or a sampler that does not name its file sensibly or play and loop
-    /// forwards.
+    /// holds none, or a sampler that does not name its file sensibly or play forwards.
+    /// A sampler's loop mode is held as [`SamplerParams::set_loop_mode`] holds it, so a
+    /// loop written shorter than [`Loop::MIN_FRAMES`], where no sample's length is known,
+    /// is opened to the end of the sample.
     pub fn check(mut self) -> Result<Self, Malformed> {
         let params = self.params();
         self.settings_mut().hold(params).map_err(Malformed::Param)?;
@@ -1100,11 +1100,6 @@ impl ModuleKind {
             let params = &sampler.params;
             if params.sample_end > 0 && params.sample_start >= params.sample_end {
                 return Err(Malformed::Crop);
-            }
-            let looping = params.loop_mode != SampleLoopMode::Off && params.loop_end > 0;
-            let short = params.loop_end < params.loop_start.saturating_add(Loop::MIN_FRAMES);
-            if looping && short {
-                return Err(Malformed::Loop);
             }
         }
         Ok(self)
@@ -1731,31 +1726,27 @@ mod tests {
             state.move_marker(SampleMarker::Start, wanted, 100),
             Some(99)
         );
+        // The loop's markers sit where a voice plays the loop on this sample: its end, at
+        // the sample's end, which a loop's end reaches no further than.
+        let gap = Loop::MIN_FRAMES;
+        let loop_end = state.marker(SampleMarker::LoopEnd, 100).unwrap();
+        assert_eq!((loop_end.frame(), loop_end.reach()), (100, (30 + gap, 100)));
         assert_eq!(
             state.move_marker(SampleMarker::LoopStart, 150, 100),
-            Some(150)
+            Some(100 - gap)
         );
-
-        let loop_start = state.marker(SampleMarker::LoopStart, 100).unwrap();
-        let nudged = loop_start
-            .spec()
-            .nudge(150.0, Direction::Up, Stride::Coarse) as usize;
-        assert_eq!(nudged, 200);
-        assert_eq!(
-            state.move_marker(SampleMarker::LoopStart, nudged, 100),
-            Some(200 - Loop::MIN_FRAMES)
-        );
+        assert_eq!((state.loop_start, state.loop_end), (100 - gap, 100));
 
         let loop_end = state.marker(SampleMarker::LoopEnd, 100).unwrap();
         let nudged = loop_end
             .spec()
-            .nudge(200.0, Direction::Down, Stride::Coarse) as usize;
-        assert_eq!(nudged, 136);
+            .nudge(100.0, Direction::Down, Stride::Coarse) as usize;
+        assert_eq!(nudged, 36);
         assert_eq!(
             state.move_marker(SampleMarker::LoopEnd, nudged, 100),
-            Some(200)
+            Some(100)
         );
-        assert!(state.loop_end > state.loop_start);
+        assert_eq!((state.loop_start, state.loop_end), (100 - gap, 100));
     }
 
     #[test]
@@ -1784,7 +1775,8 @@ mod tests {
             Some(300)
         );
 
-        // Markers set together keep the same distance, the start giving way to the end.
+        // A loop's markers set together are stored as a voice plays them: the end gives
+        // way to the start, and the start moves back only as far as the sample needs.
         let set = |pairs: [(SampleMarker, usize); 2]| {
             let mut set = state;
             let native = pairs.map(|(marker, frame)| (marker, FrameValue::Native(frame)));
@@ -1792,9 +1784,9 @@ mod tests {
             set
         };
         let looped = set([(SampleMarker::LoopStart, 400), (SampleMarker::LoopEnd, 401)]);
-        assert_eq!((looped.loop_start, looped.loop_end), (401 - gap, 401));
+        assert_eq!((looped.loop_start, looped.loop_end), (400, 400 + gap));
         let looped = set([(SampleMarker::LoopStart, 999), (SampleMarker::LoopEnd, 1)]);
-        assert_eq!((looped.loop_start, looped.loop_end), (0, gap));
+        assert_eq!((looped.loop_start, looped.loop_end), (1_000 - gap, 1_000));
         let cropped = set([(SampleMarker::Start, 400), (SampleMarker::End, 401)]);
         assert_eq!((cropped.sample_start, cropped.sample_end), (400, 401));
 
@@ -1829,6 +1821,257 @@ mod tests {
         let mut long_enough = long_enough;
         long_enough.set_loop_mode(SampleLoopMode::PingPong);
         assert_eq!(long_enough.loop_end, 300 + gap);
+    }
+
+    /// What a voice plays of each edit to a loop: a marker moved, or set alone or with its
+    /// partner, natively or along its dial.
+    #[derive(Clone, Copy, Debug)]
+    enum LoopEdit {
+        Move(SampleMarker, usize),
+        Set(Option<FrameValue>, Option<FrameValue>),
+    }
+
+    #[test]
+    fn a_loop_edited_on_a_sample_is_stored_as_a_voice_plays_it_on_the_whole_sample() {
+        let gap = Loop::MIN_FRAMES;
+        let places_along = [0.0, 0.25, 0.5, 1.0, f32::NAN];
+        for frames in [1, 2, 3, 4, 10, 1_000] {
+            let places = [
+                0,
+                1,
+                2,
+                3,
+                frames / 2,
+                frames - 1,
+                frames,
+                frames + 1,
+                5_000,
+                usize::MAX,
+            ];
+            let natives = places.map(FrameValue::Native);
+            let alongs = places_along.map(FrameValue::Normalized);
+            let values: Vec<FrameValue> = natives.iter().chain(&alongs).copied().collect();
+            let mut edits = Vec::new();
+            for place in places {
+                edits.push(LoopEdit::Move(SampleMarker::LoopStart, place));
+                edits.push(LoopEdit::Move(SampleMarker::LoopEnd, place));
+            }
+            edits.push(LoopEdit::Set(None, None));
+            for &value in &values {
+                edits.push(LoopEdit::Set(Some(value), None));
+                edits.push(LoopEdit::Set(None, Some(value)));
+                for &end in &values {
+                    edits.push(LoopEdit::Set(Some(value), Some(end)));
+                }
+            }
+            for (loop_start, loop_end) in places.iter().flat_map(|a| places.map(|b| (*a, b))) {
+                let stored = SamplerParams {
+                    loop_mode: SampleLoopMode::Forward,
+                    loop_start,
+                    loop_end,
+                    ..SamplerParams::default()
+                };
+                // The loop a voice plays as it is stored, an end left open kept open.
+                let (start, end) =
+                    played_loop(0, frames, loop_start, loop_end).unwrap_or((0, frames));
+                let kept = if loop_end == 0 { 0 } else { end };
+                // The loop's markers sit where a voice plays the loop, and neither reaches
+                // past the sample's end.
+                for (marker, frame) in [
+                    (SampleMarker::LoopStart, start),
+                    (SampleMarker::LoopEnd, end),
+                ] {
+                    let shown = stored.marker(marker, frames).unwrap();
+                    let (least, most) = shown.reach();
+                    assert_eq!(
+                        shown.frame(),
+                        frame,
+                        "{marker:?} of {loop_start}..{loop_end}"
+                    );
+                    assert!(
+                        least <= most && most <= frames,
+                        "{marker:?} reaches {least}..{most}"
+                    );
+                }
+                // The frame a control asks for: along the dial a marker shows, the first
+                // frame for a place that is no number.
+                let asked = |value: FrameValue| match value {
+                    FrameValue::Native(frame) => frame,
+                    FrameValue::Normalized(place) if !place.is_finite() => 0,
+                    FrameValue::Normalized(place) => {
+                        let dial = stored.marker(SampleMarker::LoopStart, frames).unwrap();
+                        dial.spec().denormalize(place) as usize
+                    }
+                    FrameValue::Written => usize::MAX,
+                };
+                // Whether a pair is one a voice plays as it is, an end at 0 open.
+                let fits = |(first, last): (usize, usize)| {
+                    let last = if last == 0 { frames } else { last };
+                    frames >= gap && first.saturating_add(gap) <= last && last <= frames
+                };
+                for edit in &edits {
+                    let mut edited = stored;
+                    // A loop with neither marker set stays as it is stored.
+                    if let LoopEdit::Set(None, None) = edit {
+                        edited.apply_frame_controls(FrameControls::default(), frames);
+                        assert_eq!(edited, stored, "{frames} frames");
+                        continue;
+                    }
+                    // The pair asked for, when a voice plays it as it is, and whether an
+                    // end is asked for at the first frame, and not left open.
+                    let (asked, early) = match *edit {
+                        LoopEdit::Move(marker, frame) => {
+                            let rested = edited.move_marker(marker, frame, frames);
+                            assert!(rested.is_some_and(|rested| rested <= frames), "{edit:?}");
+                            let asked = match marker {
+                                SampleMarker::LoopStart => (frame, kept),
+                                _ => (start, frame),
+                            };
+                            // A marker moved to frame 0 is no end left open.
+                            let asked = Some(asked).filter(|asked| fits(*asked) && frame > 0);
+                            if asked.is_some() {
+                                assert_eq!(rested, Some(frame), "{edit:?}");
+                            }
+                            (asked, false)
+                        }
+                        LoopEdit::Set(first, last) => {
+                            let controls = [
+                                (SampleMarker::LoopStart, first),
+                                (SampleMarker::LoopEnd, last),
+                            ];
+                            let controls = controls
+                                .into_iter()
+                                .filter_map(|(marker, value)| Some((marker, value?)))
+                                .collect();
+                            edited.apply_frame_controls(controls, frames);
+                            // Only an end pinned at 0 is left open.
+                            let open = last == Some(FrameValue::Native(0));
+                            let early = last.is_some_and(|last| asked(last) == 0) && !open;
+                            let asked = (first.map_or(start, asked), last.map_or(kept, asked));
+                            (Some(asked).filter(|asked| fits(*asked) && !early), early)
+                        }
+                    };
+                    let after = (edited.loop_start, edited.loop_end);
+                    let context = format!("{frames} frames, {loop_start}..{loop_end}, {edit:?}");
+                    // Stored as a voice plays it on the whole sample, or open.
+                    if frames < gap {
+                        assert_eq!(after, (0, 0), "{context}");
+                    } else {
+                        let played_end = if after.1 == 0 { frames } else { after.1 };
+                        assert_eq!(
+                            played_loop(0, frames, after.0, after.1),
+                            Some((after.0, played_end)),
+                            "{context}"
+                        );
+                    }
+                    // An edit the rule did not need to change is stored as asked.
+                    if let Some(asked) = asked {
+                        assert_eq!(after, asked, "{context}");
+                    }
+                    // An end asked for at the first frame is as early as an end can be.
+                    if early && frames >= gap {
+                        assert_eq!(after.1, after.0 + gap, "{context}");
+                    }
+                    // Holding the module's settings leaves the loop as it is stored.
+                    let module = ModuleKind::Sampler(SamplerModule {
+                        params: edited,
+                        ..SamplerModule::default()
+                    });
+                    let ModuleKind::Sampler(held) = module.check().unwrap() else {
+                        unreachable!()
+                    };
+                    assert_eq!(held.params, edited, "{context}");
+                }
+            }
+        }
+    }
+
+    /// A sample of so many frames of silence, stating `stated`.
+    fn sample_stating(frames: usize, stated: SampleMetadata) -> SampleData {
+        let silence = vec![0.0; frames].into_boxed_slice();
+        let audio = cadence_dsp::sampler_voice::SampleFrames::new(48_000, silence, None);
+        SampleData::new(audio.unwrap(), stated).unwrap()
+    }
+
+    #[test]
+    fn a_sampler_restates_the_loop_a_voice_plays_on_the_whole_sample() {
+        // A sample has a frame at least.
+        for frames in [1, 2, 3, 4, 10, 1_000] {
+            let sample = sample_stating(frames, SampleMetadata::default());
+            let places = [
+                0,
+                1,
+                2,
+                3,
+                frames - 1,
+                frames,
+                frames + 1,
+                5_000,
+                usize::MAX,
+            ];
+            for (loop_start, loop_end) in places.iter().flat_map(|a| places.map(|b| (*a, b))) {
+                for mode in [
+                    SampleLoopMode::Off,
+                    SampleLoopMode::Forward,
+                    SampleLoopMode::PingPong,
+                ] {
+                    let sampler = SamplerModule {
+                        params: SamplerParams {
+                            loop_mode: mode,
+                            loop_start,
+                            loop_end,
+                            ..SamplerParams::default()
+                        },
+                        ..SamplerModule::default()
+                    };
+                    let looped = sampler.restated(&sample).looped;
+                    let played = played_loop(0, frames, loop_start, loop_end);
+                    let played = played.filter(|_| mode != SampleLoopMode::Off);
+                    let restated =
+                        looped.map(|looped| (looped.mode(), looped.start(), looped.end()));
+                    assert_eq!(
+                        restated,
+                        played.map(|(start, end)| (mode, start, end)),
+                        "{frames} frames, {mode:?} {loop_start}..{loop_end}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sampler_takes_the_tuning_its_file_states_off_its_key() {
+        let stated = SampleMetadata {
+            tuning: Tuning::nearest(MidiNote::new(57), 31.5),
+            ..SampleMetadata::default()
+        };
+        let sample = sample_stating(1_000, stated);
+        let mut sampler = SamplerModule::default();
+        sampler.load("sample.wav".to_owned(), &sample, 57);
+        assert_eq!(
+            (sampler.params.root_midi, sampler.params.fine_cents),
+            (57, 31.5)
+        );
+        let tuning = sampler.restated(&sample).tuning;
+        assert_eq!((tuning.key(), tuning.cents()), (MidiNote::new(57), 31.5));
+    }
+
+    #[test]
+    fn a_sampler_restates_the_keys_and_velocities_its_file_states() {
+        use crate::instrument::{KeyRange, MidiVelocities};
+        let stated = SampleMetadata {
+            keys: KeyRange::new(36, 48),
+            velocities: MidiVelocities::new(20, 100),
+            ..SampleMetadata::default()
+        };
+        let sample = sample_stating(1_000, stated);
+        let mut sampler = SamplerModule::default();
+        sampler.load("sample.wav".to_owned(), &sample, 60);
+        let restated = sampler.restated(&sample);
+        assert_eq!(
+            (restated.keys, restated.velocities),
+            (KeyRange::new(36, 48), MidiVelocities::new(20, 100))
+        );
     }
 
     #[test]

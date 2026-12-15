@@ -3,7 +3,7 @@
 
 use crate::instrument::{KeyRange, MidiVelocities};
 use cadence_dsp::finite::sanitize_clamp;
-use cadence_dsp::sampler_voice::{SampleFrames, SampleLoopMode, MIN_LOOP_FRAMES};
+use cadence_dsp::sampler_voice::{played_loop, SampleFrames, SampleLoopMode, MIN_LOOP_FRAMES};
 use cadence_dsp::slice::{compute_waveform_peaks_window, MAX_SAMPLE_SLICES};
 use cadence_id::{ModuleId, RackId, ZoneId};
 use cadence_notation::name::Name;
@@ -131,7 +131,10 @@ pub struct Loop {
 }
 
 impl Loop {
-    /// The fewest frames a loop holds, as a sampler voice plays one.
+    /// The fewest frames a loop holds, as a sampler voice plays one: a voice plays a
+    /// stretch with room for fewer through once. A loop this short plays its frames in
+    /// turn, as [`MIN_LOOP_FRAMES`] tells: a crossfade never leaves fewer repeating, a
+    /// forward loop of N frames with a crossfade of X repeating every N - X of them.
     pub const MIN_FRAMES: usize = MIN_LOOP_FRAMES;
 
     /// The loop from `start` up to `end`. Refused when it would hold fewer than
@@ -157,12 +160,12 @@ impl Loop {
         self.end
     }
 
-    /// This loop kept to a sample of so many frames: one that runs past the end stops
-    /// there, and one that starts too near the end to hold a loop's fewest frames starts
-    /// that many before it. None of a sample shorter than a loop may be.
+    /// This loop kept to a sample of so many frames, as a voice plays it on the whole
+    /// sample ([`played_loop`]): one that runs past the end stops there, and one that
+    /// starts too near the end to hold a loop's fewest frames starts that many before it.
+    /// None of a sample shorter than a loop may be.
     pub fn within(self, frames: usize) -> Option<Self> {
-        let end = self.end.min(frames);
-        let start = self.start.min(end.checked_sub(Self::MIN_FRAMES)?);
+        let (start, end) = played_loop(0, frames, self.start, self.end)?;
         Self::new(self.mode, start, end)
     }
 }
@@ -552,6 +555,17 @@ mod tests {
             looped.within(50).map(Loop::mode),
             Some(SampleLoopMode::PingPong)
         );
+        // A loop kept to a sample is the one a voice plays on the whole of it.
+        for (start, end) in [(0, 2), (5, 9), (100, 900), (998, 1_000)] {
+            let looped = Loop::new(forward, start, end).unwrap();
+            for frames in [0, 1, 2, 3, 4, 8, 9, 10, 500, 999, 1_000, 2_000] {
+                assert_eq!(
+                    ends(looped.within(frames)),
+                    played_loop(0, frames, start, end),
+                    "{start}..{end} of {frames}"
+                );
+            }
+        }
         // What a loop is kept to is a loop.
         for frames in 0..1_000 {
             let kept = looped.within(frames);
