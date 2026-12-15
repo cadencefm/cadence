@@ -6,7 +6,7 @@
 
 mod fault;
 
-pub use fault::{Fault, Kind, Place, Step, Why};
+pub use fault::{Fault, Kind, Place, Step, Unparsed, Why};
 
 use crate::groove_bank::GrooveBankRef;
 use crate::project::Project;
@@ -31,7 +31,9 @@ pub enum StoreError<W = Fault> {
     /// What is kept there is marked to be read and not written, so it was left as it
     /// was.
     ReadOnly,
-    /// More is kept there than a file of its kind holds, so none of it was read.
+    /// More is kept there than a file of its kind holds, so none of it was read; or
+    /// what a save would keep there is more than a load of its kind reads, so nothing
+    /// was written.
     TooLarge,
     /// What is kept there is not what was asked for.
     Malformed(W),
@@ -77,7 +79,8 @@ pub trait SongStore {
     fn load(&self, path: &Path) -> Result<Project, StoreError>;
 
     /// Keeps `project` at `path` in the place of anything already there, wholly or not
-    /// at all.
+    /// at all. A project whose file would be more than a load reads is refused with
+    /// [`StoreError::TooLarge`], and what was there is left as it was.
     fn save(&self, path: &Path, project: &Project) -> Result<(), StoreError>;
 
     /// The groove bank a song names. `song` is where the song is kept, once it has

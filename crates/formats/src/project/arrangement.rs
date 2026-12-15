@@ -13,7 +13,7 @@ use cadence_model::arrangement::context::{
 };
 use cadence_model::arrangement::item::{ContextMode, Item, Phase, Play, What};
 use cadence_model::arrangement::lane::{Lane, Launch};
-use cadence_model::arrangement::section::{Instance, Section, Settings};
+use cadence_model::arrangement::section::{Instance, Section, Settings, StandIn};
 use cadence_model::arrangement::sheet::Sheet;
 use cadence_model::arrangement::Arrangement;
 use cadence_model::project::Parts;
@@ -453,10 +453,7 @@ impl SettingsDto {
                 return Err(at.fault(Why::Twice));
             }
             let stand_in = written.stand_in.read(&at.key("stand_in"))?;
-            if stand_in == node {
-                return Err(at.fault(Why::Unknown));
-            }
-            Ok((node, stand_in))
+            StandIn::new(node, stand_in).at(at)
         })?;
 
         let pins = match parts {

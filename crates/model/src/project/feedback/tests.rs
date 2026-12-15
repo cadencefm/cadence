@@ -3,7 +3,7 @@
 //! walk of the graph, and by the search for a modulation that comes round.
 
 use super::*;
-use crate::arrangement::section::{Instance, Section, SectionName, Settings};
+use crate::arrangement::section::{Instance, Section, SectionName, Settings, StandIn};
 use crate::arrangement::sheet::Sheet;
 use crate::arrangement::Arrangement;
 use crate::macros::Macros;
@@ -113,7 +113,7 @@ impl Chained {
 
         let chain = || {
             let link = |at: u64| NodeId::new(self.link(at)).unwrap();
-            let pairs = (0..self.chain).map(|at| (link(at), link(at + 1)));
+            let pairs = (0..self.chain).map(|at| StandIn::new(link(at), link(at + 1)).unwrap());
             Settings {
                 stand_ins: pairs.collect(),
                 ..Settings::default()

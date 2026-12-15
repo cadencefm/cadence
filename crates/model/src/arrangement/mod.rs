@@ -162,6 +162,8 @@ pub enum Refused {
     NotPinned { at: SettingsRef, address: Address },
     /// A node to have read as itself that a section or an instance does not stand in for.
     NotStoodIn { at: SettingsRef, node: NodeId },
+    /// A node a section or an instance is to stand in for itself.
+    StandInForItself { at: SettingsRef, node: NodeId },
     /// No such parameter, or a value it refuses.
     Param {
         param: ContextParam,
@@ -674,6 +676,9 @@ impl Draft {
                 settings.apply(setting).map_err(|why| match why {
                     section::Refused::NotPinned(address) => Refused::NotPinned { at, address },
                     section::Refused::NotStoodIn(node) => Refused::NotStoodIn { at, node },
+                    section::Refused::StandInForItself(node) => {
+                        Refused::StandInForItself { at, node }
+                    }
                 })?;
             }
             Edit::Set { param, value } => {

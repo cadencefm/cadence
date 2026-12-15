@@ -21,8 +21,9 @@
 //!   with no words: a key written twice, a key the format has no place for, one it
 //!   needs that is not written, a value of another kind than its place holds. What
 //!   the JSON reader refuses as it reads the text is found instead by the line and
-//!   column where it stopped, in its own words: text that is not JSON, and a number
-//!   or text no value holds (`1e400`, `"\ud800"`).
+//!   column where it stopped, and whether the text ended before a value was whole or
+//!   holds what JSON does not, a number or text no value holds (`1e400`, `"\ud800"`)
+//!   among it.
 //! - **A value that is right or wrong on its own is checked as it is read from its
 //!   place.** A structure holds an identity, a name and a choice as they are written,
 //!   and each is read into the model's own value at its path.

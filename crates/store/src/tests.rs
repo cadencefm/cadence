@@ -117,14 +117,16 @@ fn a_project_written_longer_than_a_project_is_read_is_not_saved() {
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("song.json");
     // Curves written over the longest song, with no room between their values, fit in
-    // a project's file; written as a project is written, they do not.
+    // a project's file; written as a project is written, they do not. Each is named, so
+    // that it is kept though nothing reads it.
     let period = Kind::Values(ValueUnit::Normalized).longest();
     let curve = |id: u32| {
         let point = |step: u32| format!(r#"{{"step":{step},"value":0.5}}"#);
         let points: Vec<_> = (0..period).map(point).collect();
         let points = points.join(",");
         let values = format!(r#""unit":"normalized","period":{period},"mode":"hold""#);
-        format!(r#"{{"id":{id},"body":{{"values":{{{values},"points":[{points}]}}}}}},"#)
+        let body = format!(r#"{{"values":{{{values},"points":[{points}]}}}}"#);
+        format!(r#"{{"id":{id},"name":"C{id}","body":{body}}},"#)
     };
     let mut file = project::encode(&Project::sketch());
     let at = b"\"nodes\": [";

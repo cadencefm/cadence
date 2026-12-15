@@ -1,6 +1,7 @@
 //! What is wrong with a file that was not read as what it should hold, and where in it.
 
 use crate::arrangement::item::Misplaced;
+use crate::arrangement::section;
 use crate::groove_bank::Unreferable;
 use crate::macros::Unbindable;
 use crate::material::node::Malformed;
@@ -50,12 +51,13 @@ impl FromIterator<Step> for Place {
 /// What is wrong at a place in a file.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Why {
-    /// Text that is not JSON at all. `line` and `column` count from one, and `detail`
-    /// is what the JSON reader made of it.
+    /// Text that is not JSON at all: the line and the column where the JSON reader
+    /// stopped, and why it stopped. Both count from one, and a column counts the bytes
+    /// of its line up to where the reader stopped, not its characters.
     NotJson {
         line: usize,
         column: usize,
-        detail: String,
+        stopped: Unparsed,
     },
     /// A file in another version of its format than the one that is read.
     Version(u32),
@@ -87,9 +89,22 @@ pub enum Why {
     Grooves(filter_grooves::Refused),
     /// A macro bound to something a macro may not turn.
     Binding(Unbindable),
+    /// Something a section or an instance may not set: a node stood in for by itself.
+    Settings(section::Refused),
     /// Parts that are each well formed and do not make a project together: what the
     /// project, or the part of it that owns them, refused.
     Project(Refused),
+}
+
+/// Why the JSON reader stopped reading text that is not JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unparsed {
+    /// The text ended before the value it began was whole.
+    Ended,
+    /// The text holds what JSON does not: a character no value starts with or goes on
+    /// with, a number past the range of an `f64` (`1e400`), or text that escapes half of
+    /// a character (`"\ud800"`).
+    Invalid,
 }
 
 /// The kind of value a place in a file holds, where what is written there is not one.
@@ -170,6 +185,7 @@ why_from! {
     Unreferable => |unreferable| Self::GrooveBank(unreferable),
     filter_grooves::Refused => |refused| Self::Grooves(refused),
     Unbindable => |unbindable| Self::Binding(unbindable),
+    section::Refused => |refused| Self::Settings(refused),
     Refused => |refused| Self::Project(refused),
     song::Refused => |refused| Self::Project(refused.into()),
     nodes::Refused => |refused| Self::Project(refused.into()),

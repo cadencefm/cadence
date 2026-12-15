@@ -1149,11 +1149,22 @@ fn lifting_what_is_not_held_is_refused_as_unbinding_what_is_not_bound_is() {
     };
     let refusal = Some(Refused::Arrangement(not_stood_in));
     assert_eq!(refused([read_as_itself.clone()]), refusal);
-    // A node standing in for itself is the node read as itself.
-    assert_eq!(refused([in_first(stand_in(NOTES, NOTES))]), refusal);
     assert_eq!(
         refused([in_first(stand_in(NOTES, OTHER_NOTES)), read_as_itself]),
         None
+    );
+    // A node stands in for no node but another, whether or not one stands in for it:
+    // having it read as itself is the edit that lifts its stand-in.
+    let for_itself = arrangement::Refused::StandInForItself {
+        at: IN_FIRST,
+        node: NOTES,
+    };
+    let for_itself = Some(Refused::Arrangement(for_itself));
+    assert_eq!(refused([in_first(stand_in(NOTES, NOTES))]), for_itself);
+    let stood_in = in_first(stand_in(NOTES, OTHER_NOTES));
+    assert_eq!(
+        refused([stood_in, in_first(stand_in(NOTES, NOTES))]),
+        for_itself
     );
     let slot = MacroSlot::ALL[0];
     let unbind = macros::Edit::Unbind {

@@ -10,7 +10,7 @@ use cadence_model::arrangement::context::VoiceParam;
 use cadence_model::arrangement::item::{Item, Play, What};
 use cadence_model::arrangement::lane::Lane;
 use cadence_model::arrangement::param::ContextParam;
-use cadence_model::arrangement::section::{Instance, Section, SectionName, Settings};
+use cadence_model::arrangement::section::{Instance, Section, SectionName, Settings, StandIn};
 use cadence_model::arrangement::sheet::Sheet;
 use cadence_model::arrangement::Arrangement;
 use cadence_model::macros::Macros;
@@ -204,7 +204,7 @@ fn standing(pairs: impl IntoIterator<Item = (u64, u64)>) -> Settings {
     let id = |id: u64| NodeId::new(id).unwrap();
     let pairs = pairs
         .into_iter()
-        .map(|(node, stand_in)| (id(node), id(stand_in)));
+        .map(|(node, stand_in)| StandIn::new(id(node), id(stand_in)).unwrap());
     Settings {
         stand_ins: pairs.collect(),
         ..Settings::default()

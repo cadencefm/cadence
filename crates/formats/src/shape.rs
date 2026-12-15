@@ -11,12 +11,12 @@
 //! place.
 //!
 //! What the JSON reader refuses as it reads the text is found by the line and column
-//! where it stopped, with what it says of it: text that is not JSON, and a number past
-//! the range of an `f64` (`1e400`) or text that escapes half of a character
-//! (`"\ud800"`), which no value holds.
+//! where it stopped, and why: the text ended before a value was whole, or it holds what
+//! JSON does not, a number past the range of an `f64` (`1e400`) or text that escapes
+//! half of a character (`"\ud800"`) among it.
 
 use crate::place::At;
-use cadence_model::store::{Fault, Kind, Why};
+use cadence_model::store::{Fault, Kind, Unparsed, Why};
 use serde::de::{
     self, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor,
 };
@@ -45,19 +45,21 @@ pub(crate) fn read<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, Faul
     })
 }
 
-/// What the JSON reader refused as it read the text: where it stopped, and what it
-/// made of it. The reader counts a column as the bytes of its line up to the one it
-/// stopped at, which is none where the text ends at the start of a line: there it
-/// stopped at the line's first column.
+/// What the JSON reader refused as it read the text: where it stopped, and why. The
+/// reader counts a column as the bytes of its line up to the one it stopped at, which is
+/// none where the text ends at the start of a line: there it stopped at the line's first
+/// column. A slice is read with no input or output to fail, and every refusal of what a
+/// value holds is found at its place, so what stops the reader here is the text itself.
 fn not_json(error: &serde_json::Error) -> Fault {
-    let (line, column) = (error.line(), error.column());
-    let said = error.to_string();
-    let detail = said.strip_suffix(&format!(" at line {line} column {column}"));
-    let detail = detail.unwrap_or(&said).to_owned();
+    use serde_json::error::Category;
+    let stopped = match error.classify() {
+        Category::Eof => Unparsed::Ended,
+        Category::Syntax | Category::Data | Category::Io => Unparsed::Invalid,
+    };
     At::ROOT.fault(Why::NotJson {
-        line,
-        column: column.max(1),
-        detail,
+        line: error.line(),
+        column: error.column().max(1),
+        stopped,
     })
 }
 

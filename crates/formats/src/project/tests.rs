@@ -8,7 +8,7 @@ use cadence_model::arrangement::context::{ConductorParam, VoiceContext, VoicePar
 use cadence_model::arrangement::item::{ContextMode, Item, Phase, Play, What};
 use cadence_model::arrangement::lane::{Lane, Launch};
 use cadence_model::arrangement::param::ContextParam;
-use cadence_model::arrangement::section::{Setting, SettingsRef};
+use cadence_model::arrangement::section::{self, Setting, SettingsRef};
 use cadence_model::arrangement::{self, SheetRef};
 use cadence_model::groove_bank::GrooveBankRef;
 use cadence_model::macros::{self, Binding, Macro, MacroSlot};
@@ -18,7 +18,7 @@ use cadence_model::material::transform::{NodeParam, Transform};
 use cadence_model::modulation::{self, Modulation};
 use cadence_model::project::{Edit, Refused};
 use cadence_model::song;
-use cadence_model::store::{Kind, Place, Why};
+use cadence_model::store::{Kind, Place, Unparsed, Why};
 use cadence_model::timing::{Boundary, EditTiming, LiveTiming};
 use cadence_music::key::Key;
 use cadence_music::note::{
@@ -474,12 +474,17 @@ fn stopped(bytes: &[u8]) -> (usize, usize) {
 #[test]
 fn text_that_is_not_json_is_found_by_its_line_and_column() {
     assert_eq!(stopped(b"{\"format\": 4,\n  \"song\": [1 2]}"), (2, 14));
-    let (_, why) = fault_in(b"{\"format\": 4,\n  \"song\": [1 2]}");
-    let Why::NotJson { detail, .. } = why else {
-        panic!("text that is not JSON is said to be, not {why:?}");
+    let why = |bytes: &[u8]| match fault_in(bytes) {
+        (_, Why::NotJson { stopped, .. }) => stopped,
+        fault => panic!("text that is not JSON is said to be, not {fault:?}"),
     };
-    assert!(!detail.contains("line"), "{detail}");
+    assert_eq!(
+        why(b"{\"format\": 4,\n  \"song\": [1 2]}"),
+        Unparsed::Invalid
+    );
     assert_eq!(stopped(b"{\"format\": 4,"), (1, 13));
+    assert_eq!(why(b"{\"format\": 4,"), Unparsed::Ended);
+    assert_eq!(why(b"{\"format\": 1e400}"), Unparsed::Invalid);
     // A file ends with a break, and what follows it is refused where it starts.
     let more = [encode(&Project::sketch()), b"{}".to_vec()].concat();
     let last = more.split(|&byte| byte == b'\n').count();
@@ -849,13 +854,15 @@ fn slices_are_written_in_order_of_frame_each_at_a_frame_of_its_own() {
 
 #[test]
 fn what_a_file_writes_one_way_is_refused_written_another() {
-    // A node read as itself is written as no stand-in.
+    // A node read as itself is written as no stand-in, and one standing in for itself
+    // is refused as the model refuses it.
     let stand_in = "arrangement.sections[0].settings.stand_ins[0]";
     let itself = fault_in_everything(|file| {
         let settings = &mut file["arrangement"]["sections"][0]["settings"];
         settings["stand_ins"][0]["stand_in"] = json!(MOTIF.number());
     });
-    assert_eq!(itself, (stand_in.into(), Why::Unknown));
+    let refused = section::Refused::StandInForItself(MOTIF);
+    assert_eq!(itself, (stand_in.into(), Why::Settings(refused)));
 
     // A name is written as itself, with no space around it.
     let padded = fault(|file| file["nodes"][0]["name"] = json!("Motif "));

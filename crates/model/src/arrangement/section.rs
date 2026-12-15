@@ -61,15 +61,13 @@ impl StandIns {
     }
 
     /// Stands `stand_in` in for a node, or with none has the node read as itself again.
-    /// A node is no stand-in for itself: standing it in for itself has it read as itself,
-    /// as none does, and is refused as that is when nothing stands in for it.
+    /// A node is no stand-in for itself, and standing it in for itself is refused;
+    /// having a node read as itself that nothing stands in for is refused too.
     fn set(&mut self, node: NodeId, stand_in: Option<NodeId>) -> Result<(), Refused> {
-        match (
-            self.position(node),
-            stand_in.filter(|stand_in| *stand_in != node),
-        ) {
-            (Ok(at), Some(stand_in)) => self.pairs[at].1 = stand_in,
-            (Err(at), Some(stand_in)) => self.pairs.insert(at, (node, stand_in)),
+        let stand_in = stand_in.map(|stand_in| StandIn::new(node, stand_in));
+        match (self.position(node), stand_in.transpose()?) {
+            (Ok(at), Some(pair)) => self.pairs[at].1 = pair.stand_in,
+            (Err(at), Some(pair)) => self.pairs.insert(at, (node, pair.stand_in)),
             (Ok(at), None) => drop(self.pairs.remove(at)),
             (Err(_), None) => return Err(Refused::NotStoodIn(node)),
         }
@@ -92,18 +90,42 @@ impl StandIns {
     }
 }
 
-impl FromIterator<(NodeId, NodeId)> for StandIns {
+impl FromIterator<StandIn> for StandIns {
     /// The last pair given for a node is the one kept, as setting each in turn keeps it.
-    /// A pair of a node with itself is no stand-in, and has the node read as itself: it
-    /// is not kept, and neither is any given for the node before it.
-    fn from_iter<T: IntoIterator<Item = (NodeId, NodeId)>>(pairs: T) -> Self {
-        let pairs = last_given(pairs);
-        let pairs = pairs
-            .into_iter()
-            .filter(|(node, stand_in)| node != stand_in);
-        let mut pairs: Vec<_> = pairs.collect();
+    fn from_iter<T: IntoIterator<Item = StandIn>>(pairs: T) -> Self {
+        let pairs = pairs.into_iter().map(|pair| (pair.node, pair.stand_in));
+        let mut pairs = last_given(pairs);
         pairs.sort_unstable_by_key(|(node, _)| *node);
         Self { pairs }
+    }
+}
+
+/// One node stood in for by another: wherever the first is read, the second is read in
+/// its place. A node never stands in for itself; one nothing stands in for is read as
+/// itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StandIn {
+    node: NodeId,
+    stand_in: NodeId,
+}
+
+impl StandIn {
+    /// `stand_in` read in the place of `node`, unless it is `node` itself.
+    pub fn new(node: NodeId, stand_in: NodeId) -> Result<Self, Refused> {
+        if node == stand_in {
+            return Err(Refused::StandInForItself(node));
+        }
+        Ok(Self { node, stand_in })
+    }
+
+    /// The node stood in for.
+    pub fn node(self) -> NodeId {
+        self.node
+    }
+
+    /// The node read in its place.
+    pub fn stand_in(self) -> NodeId {
+        self.stand_in
     }
 }
 
@@ -206,6 +228,8 @@ pub enum Setting {
 /// Why a change to what a section or an instance sets was not made.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Refused {
+    /// A node to stand in for itself.
+    StandInForItself(NodeId),
     /// A parameter to let go of that is not held.
     NotPinned(Address),
     /// A node to have read as itself that is not stood in for.
@@ -360,29 +384,36 @@ mod tests {
         assert_eq!(stand_ins.set(a, Some(c)), Ok(()));
         assert_eq!(stand_ins.get(a), Some(c));
         assert_eq!(stand_ins.iter().count(), 1);
-        assert_eq!(stand_ins.set(a, Some(a)), Ok(()));
-        assert!(stand_ins.is_empty());
+        // A node stands in for no node but another, whether or not one stands in for it.
+        assert_eq!(stand_ins.set(a, Some(a)), Err(Refused::StandInForItself(a)));
+        assert_eq!(stand_ins.set(b, Some(b)), Err(Refused::StandInForItself(b)));
+        assert_eq!(StandIn::new(a, a), Err(Refused::StandInForItself(a)));
+        assert_eq!(stand_ins.get(a), Some(c));
         assert_eq!(stand_ins.set(b, Some(c)), Ok(()));
         assert_eq!(stand_ins.set(b, None), Ok(()));
         assert_eq!(stand_ins.get(b), None);
         // A node is read as itself again only when something stood in for it.
         assert_eq!(stand_ins.set(b, None), Err(Refused::NotStoodIn(b)));
-        assert_eq!(stand_ins.set(b, Some(b)), Err(Refused::NotStoodIn(b)));
-        let collected: StandIns = [(a, b), (b, c), (a, c)].into_iter().collect();
+        let pair = |node, stand_in| StandIn::new(node, stand_in).unwrap();
+        let collected: StandIns = [pair(a, b), pair(b, c), pair(a, c)].into_iter().collect();
         assert_eq!((collected.get(a), collected.get(b)), (Some(c), Some(c)));
     }
 
     #[test]
     fn what_is_collected_is_what_setting_each_in_turn_leaves() {
         let (a, b, c) = (id!(NodeId(1)), id!(NodeId(2)), id!(NodeId(3)));
-        let given = [(a, b), (b, c), (c, a), (a, c), (b, b), (c, b)];
+        let given = [(a, b), (b, c), (c, a), (a, c), (c, b)];
         let mut set = StandIns::default();
         for (node, stand_in) in given {
             set.set(node, Some(stand_in)).unwrap();
         }
-        let collected: StandIns = given.into_iter().collect();
+        let pairs = given.map(|(node, stand_in)| StandIn::new(node, stand_in).unwrap());
+        let collected: StandIns = pairs.into_iter().collect();
         assert_eq!(collected, set);
-        assert_eq!(collected.iter().collect::<Vec<_>>(), [(a, c), (c, b)]);
+        assert_eq!(
+            collected.iter().collect::<Vec<_>>(),
+            [(a, c), (b, c), (c, b)]
+        );
 
         let tempo = Address::Song(crate::arrangement::context::ConductorParam::Tempo);
         let feel = Address::Song(crate::arrangement::context::ConductorParam::Feel);
