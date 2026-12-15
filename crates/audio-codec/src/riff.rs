@@ -251,13 +251,6 @@ impl Pieces {
     }
 }
 
-/// How long a RIFF WAVE file of some chunks is, when that is a length such a file can
-/// state.
-pub(crate) fn wave_length(chunks: usize) -> Option<usize> {
-    let length = chunks.checked_add(HEADER)?;
-    u32::try_from(length - 8).ok().map(|_| length)
-}
-
 /// Begins a RIFF WAVE file that is to be `length` bytes long.
 pub(crate) fn begin_wave(length: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(length);
@@ -379,7 +372,7 @@ mod tests {
 
     #[test]
     fn a_wave_file_is_known_by_its_header() {
-        let mut file = begin_wave(wave_length(12).unwrap());
+        let mut file = begin_wave(HEADER + 12);
         write(&mut file, b"data", b"abcd");
         assert_eq!(file.len(), 24);
         assert_eq!(le_u32(&file, 4), Some(16));
@@ -390,12 +383,6 @@ mod tests {
         assert_eq!(chunks, [(*b"data", 20)]);
         assert!(wave(b"RIFF\x04\x00\x00\x00AVI ").is_none());
         assert!(wave(b"RIFF").is_none());
-        assert_eq!(wave_length(usize::MAX), None);
-        assert_eq!(wave_length(u32::MAX as usize), None);
-        assert_eq!(
-            wave_length(u32::MAX as usize - 4),
-            Some(u32::MAX as usize + 8)
-        );
     }
 
     #[test]

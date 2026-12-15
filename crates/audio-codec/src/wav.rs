@@ -54,11 +54,12 @@ pub enum Unrestated {
     NotWave,
     /// The file is this many bytes long, or would be once restated, which is more than
     /// [`MAX_SAMPLE_FILE_BYTES`].
-    TooLarge { bytes: usize },
+    TooLarge { bytes: u64 },
     /// The WAV does not decode to a sample, for this reason.
     Undecoded(Undecoded),
     /// Its audio is coded, and only decoding it says how many frames it holds. The tag is
-    /// the one its `fmt ` chunk gives, 0 when it has none.
+    /// the one its first `fmt ` chunk names that coding by, the one it gives after the
+    /// rest where it says it does, and 0 when it has no `fmt ` chunk.
     Coded(u16),
 }
 
@@ -145,15 +146,18 @@ fn written(
 /// not decoded. A file that states this already is given back as it is, byte for byte.
 ///
 /// Otherwise the chunks that state what is changed are written anew, each in its place,
-/// and every other chunk as it was. A chunk the file has none of follows the file's
-/// chunks, when it says anything, and whatever follows them stays at the end. What is stated is written as [`encode`] writes it, and the sample's
-/// `smpl` and `inst` keep what they hold besides; the cue points and loops of the file's
-/// that stay keep their bytes. A slice keeps the identity of its cue point unless another
-/// cue point the file holds has it, and a slice or a loop that is new is given one that
-/// nothing in the file has: no cue point, no loop and nothing a note is about.
+/// and every other chunk as it was, but that a chunk cut off before its end is closed
+/// at the bytes it has, and the file's header gives the length it then has. A chunk the
+/// file has none of follows the file's chunks, when it says anything, and whatever
+/// follows them stays at the end. What is stated is written as [`encode`] writes it, and
+/// the sample's `smpl` and `inst` keep what they hold besides; the cue points and loops
+/// of the file's that stay keep their bytes. A slice keeps the identity of its cue point
+/// unless another cue point the file holds has it, and a slice or a loop that is new is
+/// given one that nothing in the file has: no cue point, no loop and nothing a note is
+/// about.
 ///
-/// The file restated reads back as stating this, except where a WAV cannot hold it; then
-/// what it reads back as is what is given back as what it states:
+/// The file restated reads back as stating this, except where a WAV cannot hold it, and
+/// what is given back as what it states is what the file restated reads back as:
 /// - a tuning with no key is held by `inst` alone, in whole cents;
 /// - a pitch below the lowest key is held by `inst` alone, in whole cents, as `smpl`
 ///   gives none below its key;
@@ -168,7 +172,8 @@ fn written(
 /// - a cue point of the file's that would be read inside the audio and would be read as a
 ///   slice, or give its label to a slice that has none;
 /// - what is noted of an identity that only cue points that go have;
-/// - a `labl` of a slice's cue point that the slice's label is written in place of;
+/// - every `labl` of a slice's cue point under the identity it keeps from the file,
+///   whether or not the slice has a label to be written in its place;
 /// - with no loop stated, the sample's loop, and each loop after it in the sample's
 ///   `smpl` that would then be read as the sample's;
 /// - a `smpl` or an `inst` that says anything, when the sample's of its kind says nothing
@@ -187,13 +192,13 @@ pub fn restate(wave: &[u8], stated: &SampleMetadata) -> Result<Restated, Unresta
 fn restated(wave: &[u8], stated: &SampleMetadata, most: usize) -> Result<Restated, Unrestated> {
     let chunks = riff::wave(wave).ok_or(Unrestated::NotWave)?;
     if wave.len() > most {
-        return Err(Unrestated::TooLarge { bytes: wave.len() });
+        let bytes = wave.len() as u64;
+        return Err(Unrestated::TooLarge { bytes });
     }
     let audio = pcm::audio(chunks.clone(), MOST_SAMPLES).map_err(Unrestated::Undecoded)?;
     let (frames, rate) = match audio {
         Audio::Plain(plain) => (plain.frames(), plain.rate()),
-        Audio::Ogg(_) => return Err(Unrestated::Coded(tag(chunks))),
-        Audio::Coded(tag) => return Err(Unrestated::Coded(tag)),
+        Audio::Ogg { tag, .. } | Audio::Coded(tag) => return Err(Unrestated::Coded(tag)),
     };
     let stated = stated::held(frames, rate, &stated.clone().within(frames));
     let was = stated::read(chunks.clone()).within(frames);
@@ -204,26 +209,18 @@ fn restated(wave: &[u8], stated: &SampleMetadata, most: usize) -> Result<Restate
         });
     }
     let pieces = stated::restate(chunks, frames, rate, &stated);
-    let length = riff::wave_length(pieces.len());
-    let bytes = length.unwrap_or(usize::MAX);
-    if bytes > most {
-        return Err(Unrestated::TooLarge { bytes });
-    }
-    let mut restated = riff::begin_wave(bytes);
+    // Its chunks are those kept of a file of no more than `most` bytes and those made of
+    // what a sample states, so 64 bits hold their length with the header's.
+    let bytes = riff::HEADER as u64 + pieces.len() as u64;
+    let length = usize::try_from(bytes).ok().filter(|length| *length <= most);
+    let length = length.ok_or(Unrestated::TooLarge { bytes })?;
+    let mut restated = riff::begin_wave(length);
     pieces.write_into(wave, &mut restated);
     let read = riff::wave(&restated).map(stated::read).unwrap_or_default();
     Ok(Restated {
         stated: read.within(frames),
         wave: restated,
     })
-}
-
-/// The tag a WAV's first `fmt ` chunk gives, 0 when it gives none.
-fn tag(mut chunks: riff::Chunks<'_>) -> u16 {
-    let format = chunks.find(|chunk| &chunk.id == b"fmt ");
-    format
-        .and_then(|format| riff::le_u16(format.body, 0))
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

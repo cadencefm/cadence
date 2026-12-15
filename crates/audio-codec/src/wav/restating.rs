@@ -1298,6 +1298,70 @@ fn a_slice_taken_out_goes_with_its_cue_point_and_what_is_noted_of_it() {
 }
 
 #[test]
+fn a_slice_taken_out_goes_with_its_cue_point_where_that_would_not_be_read_as_one() {
+    // Sixty-five cue points, ten frames apart: the first sixty-four are the slices. The
+    // last slice is taken out and one put in before it, so the slices are as many as a
+    // sample holds, and the point the last was read from would not be read as one.
+    let points: Vec<(u32, u32)> = (0..65).map(|n| (n + 1, n * 10)).collect();
+    let file = silent(1_000, &[(b"cue ", &cues(65, &points, &[]))]);
+    let was = states(&file);
+    assert_eq!(was.slices.len(), 64);
+    let full = with(&was, |stated| {
+        let mut frames: Vec<usize> = (0..63).map(|n| n * 10).collect();
+        frames.push(5);
+        frames.sort_unstable();
+        stated.slices = frames.iter().map(|frame| slice(*frame, "")).collect();
+    });
+    let restated = restating(&file, &full);
+    assert_eq!(states(&restated), full);
+    let ids = cue_ids(&restated);
+    assert!(!ids.contains(&64) && ids.contains(&65), "{ids:?}");
+
+    // A slice's cue point last among the most that are read, after many past the audio.
+    // Once a slice is put in, the points before it are as many as are read.
+    let mut points = vec![(1, 100)];
+    points.extend((2..MOST_CUES as u32).map(|n| (n, 1_000 + n)));
+    points.push((MOST_CUES as u32, 200));
+    let file = silent(1_000, &[(b"cue ", &cues(MOST_CUES as u32, &points, &[]))]);
+    assert_eq!(states(&file).slices, sliced(&[(100, ""), (200, "")]));
+    let moved = SampleMetadata {
+        slices: sliced(&[(100, ""), (300, "")]),
+        ..SampleMetadata::default()
+    };
+    let restated = restating(&file, &moved);
+    assert_eq!(states(&restated), moved);
+    let ids = cue_ids(&restated);
+    assert!(!ids.contains(&(MOST_CUES as u32)), "{}", ids.len());
+}
+
+#[test]
+fn a_cue_chunk_with_nothing_to_change_is_copied_as_it_was_whatever_its_count_says() {
+    // The first declares three cue points and holds one, past the audio. The second holds
+    // the slice's.
+    let first = cues(3, &[(7, 5_000)], &[]);
+    let second = cues(1, &[(1, 100)], &[]);
+    let file = silent(1_000, &[(b"cue ", &first), (b"cue ", &second)]);
+    assert_eq!(states(&file).slices, sliced(&[(100, "")]));
+    let restated = restating(&file, &SampleMetadata::default());
+    assert_eq!(states(&restated), SampleMetadata::default());
+    assert_eq!(bodies(&restated, b"cue "), [first, cues(0, &[], &[])]);
+}
+
+#[test]
+fn another_programs_later_smpl_stays_while_the_samples_says_something_by_its_loop_alone() {
+    let sample = smpl(60, &[[1, 0, 10, 499, 0, 0]], &[]);
+    let theirs = smpl(72, &[], &[]);
+    let file = silent(1_000, &[(b"smpl", &sample), (b"smpl", &theirs)]);
+    let was = states(&file);
+    let looped = Loop::new(SampleLoopMode::Forward, 10, 500);
+    assert_eq!((was.tuning, was.looped), (tuned(60, 0.0), looped));
+    let unkeyed = with(&was, |stated| stated.tuning = Tuning::default());
+    let restated = restating(&file, &unkeyed);
+    assert_eq!(states(&restated), unkeyed);
+    assert_eq!(bodies(&restated, b"smpl").get(1), Some(&theirs));
+}
+
+#[test]
 fn a_cue_chunk_and_an_adtl_list_left_with_nothing_stay() {
     let file = silent(
         1_000,
@@ -1533,7 +1597,12 @@ fn a_file_longer_than_a_samples_may_be_is_not_restated() {
     let mut long = silent(8, &[]);
     long.resize(most + 1, 0);
     let refused = restate(&long, &SampleMetadata::default());
-    assert_eq!(refused, Err(Unrestated::TooLarge { bytes: most + 1 }));
+    assert_eq!(
+        refused,
+        Err(Unrestated::TooLarge {
+            bytes: most as u64 + 1
+        })
+    );
     drop(long);
 
     // A file of as much audio as a sample may hold, and of one chunk more that takes it
@@ -1559,7 +1628,9 @@ fn a_file_longer_than_a_samples_may_be_is_not_restated() {
     let grown = most - 10 + 8 + 4 + 24;
     assert_eq!(
         restate(&near, &sliced),
-        Err(Unrestated::TooLarge { bytes: grown })
+        Err(Unrestated::TooLarge {
+            bytes: grown as u64
+        })
     );
     drop(near);
 
@@ -1569,14 +1640,19 @@ fn a_file_longer_than_a_samples_may_be_is_not_restated() {
     let most = longest.len();
     assert_eq!(restated(&file, &sliced, most).map(|r| r.wave), Ok(longest));
     let refused = restated(&file, &sliced, most - 1);
-    assert_eq!(refused, Err(Unrestated::TooLarge { bytes: most }));
+    assert_eq!(refused, Err(Unrestated::TooLarge { bytes: most as u64 }));
     let was = states(&file);
     assert_eq!(
         restated(&file, &was, file.len()).map(|r| r.wave),
         Ok(file.clone())
     );
     let refused = restated(&file, &was, file.len() - 1);
-    assert_eq!(refused, Err(Unrestated::TooLarge { bytes: file.len() }));
+    assert_eq!(
+        refused,
+        Err(Unrestated::TooLarge {
+            bytes: file.len() as u64
+        })
+    );
 }
 
 #[test]
@@ -1603,6 +1679,14 @@ fn what_is_not_a_wav_of_a_sample_with_plain_numbers_is_not_restated() {
         (b"data", b"OggS"),
     ]);
     assert_eq!(restate(&ogg, &nothing), Err(Unrestated::Coded(0x674f)));
+    // A format that gives its tag after the rest, of A-law.
+    let mut extensible = format(0xFFFE, 1, 8_000, 8);
+    extensible.extend_from_slice(&22_u16.to_le_bytes());
+    extensible.extend_from_slice(&[8, 0, 0, 0, 0, 0]);
+    extensible.extend_from_slice(&6_u16.to_le_bytes());
+    extensible.extend_from_slice(&[0; 14]);
+    let law = wave_of(&[(b"fmt ", &extensible), (b"data", &[0; 8])]);
+    assert_eq!(restate(&law, &nothing), Err(Unrestated::Coded(6)));
     // Plain numbers of any width are restated.
     for (form, bits) in [(1, 8), (1, 24), (1, 32), (3, 32), (3, 64)] {
         let data = vec![0; usize::from(bits / 8) * 100];

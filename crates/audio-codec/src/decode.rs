@@ -6,13 +6,14 @@
 //! plain numbers is read here, measured as a restate measures it; any other is handed to
 //! a decoder. FLAC, Ogg and MP3 are found where their first frame or page is, which may
 //! come after a tag. Audio is read at the level the file holds it, past full scale or
-//! not; only what is no number is made silence.
+//! not, by the one range rule: a level past what 32 bits hold, as a 64-bit float or an
+//! endless one may be, is the most they hold of its sign, and only what is no number is
+//! made silence. How a WAV's audio is held is what its `fmt ` chunk says.
 
-use crate::pcm::{self, Audio};
+use crate::pcm::{self, held_level, Audio};
 use crate::riff::{self, be_u16, le_u32, Chunks};
 use crate::wav::{MOST_SAMPLES, RATES};
 use crate::{aiff, stated};
-use cadence_dsp::finite::sanitize_sample;
 use cadence_dsp::sampler_voice::SampleFrames;
 use cadence_sound::sample::{Cause, SampleData, SampleMetadata, Undecoded};
 use std::io::Cursor;
@@ -50,7 +51,7 @@ pub fn decode(bytes: Vec<u8>, extension: Option<&str>) -> Result<SampleData, Und
         let stated = stated::read(chunks.clone());
         let audio = match pcm::audio(chunks, MOST_SAMPLES)? {
             Audio::Plain(plain) => plain.read()?,
-            Audio::Ogg(data) => ogg(bytes, data)?,
+            Audio::Ogg { data, .. } => ogg(bytes, data)?,
             Audio::Coded(_) => stream(bytes, Reader::Wave, MOST_SAMPLES)?,
         };
         (audio, stated)
@@ -199,13 +200,17 @@ fn stream(bytes: Vec<u8>, reader: Reader<'_>, most: usize) -> Result<SampleFrame
         interleaved.clear();
         decoded.copy_to_vec_interleaved(&mut interleaved);
         if channels == 1 {
-            left.extend(interleaved.iter().copied().map(sanitize_sample));
+            left.extend(
+                interleaved
+                    .iter()
+                    .map(|level| held_level(f64::from(*level))),
+            );
         } else {
             // The first two channels of however many there are.
             let right = right.get_or_insert_with(Vec::new);
             for frame in interleaved.chunks_exact(channels) {
-                left.push(sanitize_sample(frame[0]));
-                right.push(sanitize_sample(frame[1]));
+                left.push(held_level(f64::from(frame[0])));
+                right.push(held_level(f64::from(frame[1])));
             }
         }
     }
@@ -275,7 +280,7 @@ fn wavpack(bytes: &[u8]) -> Result<(SampleFrames, SampleMetadata), Undecoded> {
     }
     let full_scale = (1_u64 << (decoded.bits_per_sample.clamp(8, 32) - 1)) as f32;
     let sample = |raw: i32| match decoded.is_float {
-        true => sanitize_sample(f32::from_bits(raw as u32)),
+        true => held_level(f64::from(f32::from_bits(raw as u32))),
         false => raw as f32 / full_scale,
     };
     let channel = |which: usize| -> Box<[f32]> {
@@ -323,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn floats_are_read_at_their_level_and_what_is_no_number_is_silence() {
+    fn floats_are_read_at_their_level_an_endless_one_at_the_most_32_bits_hold() {
         let samples = [
             0.25,
             -0.25,
@@ -335,8 +340,9 @@ mod tests {
             0.5,
         ];
         let read = decode(float_wave(48_000, 2, &samples), None).unwrap();
-        assert_eq!(read.audio().left(), [0.25, 0.0, 0.0, -3.0]);
-        assert_eq!(read.audio().right().unwrap(), [-0.25, 0.0, 2.5, 0.5]);
+        // What is no number is silence.
+        assert_eq!(read.audio().left(), [0.25, 0.0, -f32::MAX, -3.0]);
+        assert_eq!(read.audio().right().unwrap(), [-0.25, f32::MAX, 2.5, 0.5]);
 
         // As a WavPack stream of floats.
         let packed = wavicle::encode_float(2, 48_000, &[0.25, -0.25, 8.0, -1.5]).unwrap();
@@ -581,7 +587,7 @@ mod tests {
         tagged.truncate(12 + 8 + 16);
         assert_eq!(decode(tagged, None).err(), Some(Undecoded::NoAudio));
         let mut not_ogg = float_wave(48_000, 1, &[0.5; 8]);
-        not_ogg[44..48].copy_from_slice(b"OggS");
+        not_ogg[20..22].copy_from_slice(&0x674f_u16.to_le_bytes());
         let read = decode(not_ogg, None);
         assert!(
             matches!(
@@ -590,6 +596,11 @@ mod tests {
             ),
             "{read:?}"
         );
+        // Floats that begin as an Ogg stream does are floats, as the format says.
+        let mut begun = float_wave(48_000, 1, &[0.5; 8]);
+        begun[44..48].copy_from_slice(b"OggS");
+        let read = decode(begun, None).map(|sample| sample.audio().left()[1]);
+        assert_eq!(read, Ok(0.5));
     }
 
     #[test]

@@ -114,7 +114,7 @@ pub(crate) fn wave_of(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     for (id, chunk) in chunks {
         riff::write(&mut body, id, chunk);
     }
-    let mut wave = riff::begin_wave(riff::wave_length(body.len()).unwrap());
+    let mut wave = riff::begin_wave(riff::HEADER + body.len());
     wave.extend_from_slice(&body);
     wave
 }

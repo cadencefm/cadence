@@ -1,14 +1,14 @@
 //! The audio of a WAV held as plain numbers, a frame of every channel after another:
-//! whole numbers of 8, 16, 24 or 32 bits, or floats of 32 or 64. How it is laid out is
-//! read from the file's first `fmt ` chunk and how many frames it holds from its first
-//! `data` chunk, without reading the audio, so a restate measures a WAV as a decode does.
-//! A WAV whose audio is held any other way is coded, and only decoding it says how long
-//! it is.
+//! whole numbers of 8, 16, 24 or 32 bits, or floats of 32 or 64. How its audio is held is
+//! what the file's first `fmt ` chunk says, and how many frames it holds is read from its
+//! first `data` chunk, without reading the audio, so a restate measures a WAV as a
+//! decode does. A WAV whose audio is held any other way is coded, and only decoding it
+//! says how long it is.
 
 use crate::decode::{held_with, kept, said_channels};
 use crate::riff::{le_u16, le_u32, Chunks};
 use crate::wav::RATES;
-use cadence_dsp::finite::sanitize_sample;
+use cadence_dsp::finite::sanitize_clamp;
 use cadence_dsp::sampler_voice::SampleFrames;
 use cadence_sound::sample::Undecoded;
 use std::ops::Range;
@@ -28,10 +28,17 @@ const FORMAT_EXTENSIBLE: usize = 40;
 pub(crate) enum Audio<'a> {
     /// As plain numbers.
     Plain(Plain<'a>),
-    /// As Ogg Vorbis, in this part of the file's bytes.
-    Ogg(Range<usize>),
+    /// As Ogg Vorbis, under this tag, in this part of the file's bytes.
+    Ogg { tag: u16, data: Range<usize> },
     /// Coded some other way, under this tag, or under none when there is no `fmt ` chunk.
     Coded(u16),
+}
+
+/// A level as a sample holds it, by the one range rule: one past what 32 bits hold is
+/// the most they hold of its sign, and what is no number is silence.
+pub(crate) fn held_level(level: f64) -> f32 {
+    let most = f64::from(f32::MAX);
+    sanitize_clamp(level, -most, most, 0.0) as f32
 }
 
 /// How each number is held.
@@ -55,7 +62,7 @@ impl Number {
         }
     }
 
-    /// A number at its level, where full scale is 1. What is no number is silence.
+    /// A number at its level, where full scale is 1, held as [`held_level`] holds it.
     fn level(self, bytes: &[u8]) -> f32 {
         let word = |bytes: &[u8]| {
             let mut word = [0; 8];
@@ -75,9 +82,9 @@ impl Number {
             }
             Self::Float => {
                 let [a, b, c, d, ..] = word;
-                sanitize_sample(f32::from_le_bytes([a, b, c, d]))
+                held_level(f64::from(f32::from_le_bytes([a, b, c, d])))
             }
-            Self::Double => sanitize_sample(f64::from_le_bytes(word) as f32),
+            Self::Double => held_level(f64::from_le_bytes(word)),
         }
     }
 }
@@ -113,24 +120,25 @@ impl Plain<'_> {
     }
 }
 
-/// How a WAV's chunks hold its audio, and when that is plain numbers, how many frames
-/// there are of it, which is no more than `most` samples counting the channels a sample
-/// keeps. Refused where decoding it would be: when a `fmt ` chunk says it has too many
-/// channels or too few, and of plain numbers, when they are at a rate no sample is at,
-/// are more than `most`, are no frame at all, or are in no `data` chunk.
+/// How a WAV's chunks hold its audio, as its first `fmt ` chunk says, and when that is
+/// plain numbers, how many frames there are of it, which is no more than `most` samples
+/// counting the channels a sample keeps. Refused where decoding it would be: when a
+/// `fmt ` chunk says it has too many channels or too few, and of plain numbers, when they
+/// are at a rate no sample is at, are more than `most`, are no frame at all, or are in no
+/// `data` chunk.
 pub(crate) fn audio<'a>(chunks: Chunks<'a>, most: usize) -> Result<Audio<'a>, Undecoded> {
     let formats = chunks.clone().filter(|chunk| &chunk.id == b"fmt ");
     said_channels(formats.clone().map(|format| le_u16(format.body, 2)))?;
     let format = formats.map(|format| format.body).next();
     let data = chunks.clone().find(|chunk| &chunk.id == b"data");
-    let tag = format.and_then(|format| le_u16(format, 0));
-    let ogg = data.is_some_and(|data| data.body.starts_with(b"OggS"));
-    if ogg || tag.is_some_and(|tag| OGG.contains(&tag)) {
+    let tag = format.and_then(tag).unwrap_or(0);
+    if OGG.contains(&tag) {
         let data = data.ok_or(Undecoded::NoAudio)?;
-        return Ok(Audio::Ogg(data.at..data.at + data.body.len()));
+        let data = data.at..data.at + data.body.len();
+        return Ok(Audio::Ogg { tag, data });
     }
     let Some((number, channels, rate)) = format.and_then(plain) else {
-        return Ok(Audio::Coded(tag.unwrap_or(0)));
+        return Ok(Audio::Coded(tag));
     };
     if !RATES.contains(&rate) {
         return Err(Undecoded::Rate(rate));
@@ -150,15 +158,22 @@ pub(crate) fn audio<'a>(chunks: Chunks<'a>, most: usize) -> Result<Audio<'a>, Un
     }))
 }
 
+/// The tag a `fmt ` chunk names how its audio is held by: the one it gives after the
+/// rest when it says that it does, and otherwise its first.
+fn tag(format: &[u8]) -> Option<u16> {
+    match le_u16(format, 0)? {
+        EXTENSIBLE if format.len() >= FORMAT_EXTENSIBLE => le_u16(format, 24),
+        tag => Some(tag),
+    }
+}
+
 /// How a `fmt ` chunk lays out plain numbers: how each is held, how many channels there
 /// are and at what rate. None when it lays out anything else, or says it oddly.
 fn plain(format: &[u8]) -> Option<(Number, usize, u32)> {
-    let tag = le_u16(format, 0)?;
-    let tag = match tag {
-        EXTENSIBLE if format.len() >= FORMAT_EXTENSIBLE => le_u16(format, 24)?,
-        _ if format.len() >= FORMAT => tag,
-        _ => return None,
-    };
+    if format.len() < FORMAT {
+        return None;
+    }
+    let tag = tag(format)?;
     let channels = usize::from(le_u16(format, 2)?);
     let rate = le_u32(format, 4)?;
     let (block, bits) = (usize::from(le_u16(format, 12)?), le_u16(format, 14)?);
@@ -189,7 +204,7 @@ mod tests {
         let audio = audio(riff::wave(wave).unwrap(), most)?;
         Ok(match audio {
             Audio::Plain(plain) => Some(plain.frames()),
-            Audio::Ogg(_) | Audio::Coded(_) => None,
+            Audio::Ogg { .. } | Audio::Coded(_) => None,
         })
     }
 
@@ -217,7 +232,10 @@ mod tests {
             .map(f64::to_le_bytes)
             .concat();
         let (left, right) = read(&format(3, 2, 48_000, 64), &data);
-        assert_eq!((left, right), (vec![2.5, -0.125], Some(vec![0.0, 0.0])));
+        assert_eq!(
+            (left, right),
+            (vec![2.5, -0.125], Some(vec![0.0, f32::MAX]))
+        );
 
         // A format that gives its tag after the rest.
         let mut extensible = format(EXTENSIBLE, 1, 48_000, 16);
@@ -275,12 +293,54 @@ mod tests {
             audio(riff::wave(&silent).unwrap(), 100),
             Ok(Audio::Coded(0))
         ));
-        // Ogg Vorbis, by its tag or by how its data begins.
-        let ogg = plain_wave(&format(1, 1, 48_000, 16), b"OggS....");
+        // Ogg Vorbis, by its tag.
+        let ogg = plain_wave(&format(0x674f, 1, 48_000, 16), b"OggS....");
         assert!(matches!(
             audio(riff::wave(&ogg).unwrap(), 100),
-            Ok(Audio::Ogg(_))
+            Ok(Audio::Ogg { tag: 0x674f, .. })
         ));
-        assert_eq!(coded(&format(0x674f, 1, 48_000, 16)), Ok(None));
+    }
+
+    #[test]
+    fn how_audio_is_held_is_what_its_format_says() {
+        // Plain numbers that begin as an Ogg stream does are plain numbers.
+        let begun = plain_wave(&format(1, 1, 48_000, 16), b"OggS....");
+        assert_eq!(measured(&begun, 100), Ok(Some(4)));
+        // A format that gives its tag after the rest is coded under that tag, and under
+        // its own when it is too short to give one.
+        let mut extensible = format(EXTENSIBLE, 1, 8_000, 8);
+        extensible.extend_from_slice(&22_u16.to_le_bytes());
+        extensible.extend_from_slice(&[8, 0, 0, 0, 0, 0]);
+        extensible.extend_from_slice(&6_u16.to_le_bytes());
+        extensible.extend_from_slice(&[0; 14]);
+        let tag =
+            |format: &[u8]| match audio(riff::wave(&plain_wave(format, &[0; 8])).unwrap(), 100) {
+                Ok(Audio::Coded(tag)) => Some(tag),
+                _ => None,
+            };
+        assert_eq!(tag(&extensible), Some(6));
+        assert_eq!(tag(&extensible[..30]), Some(EXTENSIBLE));
+    }
+
+    #[test]
+    fn a_float_past_what_32_bits_hold_is_the_most_they_hold_and_no_number_is_silence() {
+        let read = |data: &[u8], bits: u16| {
+            let sample = decode(plain_wave(&format(3, 1, 48_000, bits), data), None).unwrap();
+            sample.audio().left().to_vec()
+        };
+        let doubles = [
+            1e39,
+            -1e39,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        let data = doubles.map(f64::to_le_bytes).concat();
+        let most = f32::MAX;
+        assert_eq!(read(&data, 64), [most, -most, most, most, -most, 0.0]);
+        let floats = [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -0.5];
+        let data = floats.map(f32::to_le_bytes).concat();
+        assert_eq!(read(&data, 32), [most, -most, 0.0, -0.5]);
     }
 }
