@@ -368,7 +368,7 @@ impl<'a> Walk<'a> {
         match resolved.kind {
             Kind::Values(ValueUnit::Degrees) => Err(Unread::Kind(node)),
             Kind::Values(ValueUnit::Normalized) => {
-                let (num, den) = match self.rate(node, &seat.place, 0)? {
+                let (num, den) = match self.rate(node, &seat.place)? {
                     Some(Rate::DOUBLE) => (2, 1),
                     Some(Rate::HALF) => (1, 2),
                     _ => (1, 1),

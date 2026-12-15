@@ -5,9 +5,8 @@
 //! pinning it, and a macro turning it. That order is stated here once, and everything
 //! that needs a parameter's value while the song plays asks here.
 
-use crate::walk::{Unread, Walk};
+use crate::walk::{within, Unread, Walk};
 use cadence_model::address::{Address, Target};
-use cadence_model::material::nodes::{Mistyped, MAX_DEPTH};
 use cadence_notation::spec::Spec;
 use cadence_playback::moving::Ramp;
 use cadence_sound::instrument::FrameValue;
@@ -171,9 +170,7 @@ impl<'a> Walk<'a> {
     ) -> Result<T, Unread> {
         self.budgeted(|walk| {
             walk.reached(depth);
-            if depth >= MAX_DEPTH {
-                return Err(Mistyped::TooDeep.into());
-            }
+            within(depth)?;
             if walk.moving.contains(&target) {
                 return Err(Unread::Circular(target));
             }

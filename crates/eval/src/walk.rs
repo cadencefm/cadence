@@ -56,6 +56,19 @@ use std::collections::HashMap;
 /// without end.
 pub const MOST_STRUCK: usize = 256;
 
+/// Refuses what lies `depth` nodes into a reading past the deepest a chain of them may
+/// be. It is the one bound on how deep a reading goes, asked wherever one goes a node
+/// deeper: to read an input, to work out a setting that something moves, to recall what
+/// was remembered, and to look through a node's inputs for how it moves and how fast.
+/// A walk can be handed parts assembled without finishing a project, whose nodes may
+/// read each other round, and this is what brings it to an end there.
+pub(crate) fn within(depth: usize) -> Result<(), Unread> {
+    match depth < MAX_DEPTH {
+        true => Ok(()),
+        false => Err(Mistyped::TooDeep.into()),
+    }
+}
+
 /// The most one reading may cost, in units of the count. A reading is what a lane or an
 /// audition plays at a step, with everything read for it; a step of a node, or a curve
 /// at a point, read for itself; where a stream's clocks are at a time; and the tempo,
@@ -420,7 +433,9 @@ pub struct Walk<'a> {
     pub(crate) held: &'a [(Target, f32)],
     resolved: HashMap<(NodeId, Option<InstanceId>), Resolved>,
     taken: HashMap<(NodeId, Option<InstanceId>), Taken>,
-    modes: HashMap<(NodeId, Option<InstanceId>), ValueMode>,
+    /// How each node's curve moves in each instance, and how many nodes past it the
+    /// deepest that was looked through lies.
+    modes: HashMap<(NodeId, Option<InstanceId>), (ValueMode, usize)>,
     /// The control of a rack each control stage has been found to name, or that it
     /// names none.
     pub(crate) named: HashMap<(RackId, NodeId), Option<Control>>,
@@ -707,12 +722,10 @@ impl<'a> Walk<'a> {
         i64::try_from(period).map_err(|_| Unread::TooLong(id))
     }
 
-    /// The body of the node read wherever `id` is named in a place, `depth` readings
-    /// in.
+    /// The body of the node read wherever `id` is named in a place, `depth` nodes into
+    /// what asks for it.
     fn body_in(&self, id: NodeId, place: &Place<'a>, depth: usize) -> Result<&'a Body, Unread> {
-        if depth >= MAX_DEPTH {
-            return Err(Mistyped::TooDeep.into());
-        }
+        within(depth)?;
         let read = self.stood_in(id, &place.scope)?;
         let node = self.parts.nodes.get(read).ok_or(Mistyped::Missing(read))?;
         Ok(node.body())
@@ -723,41 +736,52 @@ impl<'a> Walk<'a> {
     /// several inputs moves if any of them does. It is the node's own, worked out from
     /// the node however deep the reading that asks.
     pub(crate) fn mode(&mut self, id: NodeId, place: &Place<'a>) -> Result<ValueMode, Unread> {
-        self.mode_within(id, place, 0)
+        self.mode_within(id, place, 0).map(|(mode, _)| mode)
     }
 
-    /// [`Walk::mode`], `depth` nodes into the node it is worked out for.
+    /// [`Walk::mode`] of a node `depth` nodes into the one it is worked out for, and
+    /// how many nodes past it the deepest it looks through lies. What was worked out
+    /// before is refused where working it out again would go too deep, so it is the
+    /// same whichever node asked first.
     fn mode_within(
         &mut self,
         id: NodeId,
         place: &Place<'a>,
         depth: usize,
-    ) -> Result<ValueMode, Unread> {
+    ) -> Result<(ValueMode, usize), Unread> {
         let key = (id, place.instance());
-        if let Some(&mode) = self.modes.get(&key) {
-            return Ok(mode);
+        if let Some(&(mode, reach)) = self.modes.get(&key) {
+            within(depth.saturating_add(reach))?;
+            return Ok((mode, reach));
         }
-        let mode = match self.body_in(id, place, depth)? {
-            Body::Values { mode, .. } => *mode,
+        let worked = match self.body_in(id, place, depth)? {
+            Body::Values { mode, .. } => (*mode, 0),
             body @ Body::Apply { .. } => {
-                let mut mode = ValueMode::Hold;
+                let (mut mode, mut reach) = (ValueMode::Hold, 0);
                 for input in body.carried() {
-                    if self.mode_within(input, place, depth + 1)? == ValueMode::Ramp {
+                    let (theirs, below) = self.mode_within(input, place, depth + 1)?;
+                    if theirs == ValueMode::Ramp {
                         mode = ValueMode::Ramp;
                     }
+                    reach = reach.max(below + 1);
                 }
-                mode
+                (mode, reach)
             }
-            _ => ValueMode::Hold,
+            _ => (ValueMode::Hold, 0),
         };
-        self.modes.insert(key, mode);
-        Ok(mode)
+        self.modes.insert(key, worked);
+        Ok(worked)
     }
 
     /// How many steps of what a node is made from pass in one of its own, in a place:
     /// the stretches along its main input, one after another. A stage switched off
     /// stretches nothing. Nothing when they come to more than a [`Rate`] holds.
-    pub(crate) fn rate(
+    pub(crate) fn rate(&self, id: NodeId, place: &Place<'a>) -> Result<Option<Rate>, Unread> {
+        self.rate_within(id, place, 0)
+    }
+
+    /// [`Walk::rate`], `depth` nodes into the node it is worked out for.
+    fn rate_within(
         &self,
         id: NodeId,
         place: &Place<'a>,
@@ -772,7 +796,7 @@ impl<'a> Walk<'a> {
         else {
             return Ok(Some(Rate::UNITY));
         };
-        let Some(rate) = self.rate(*main, place, depth + 1)? else {
+        let Some(rate) = self.rate_within(*main, place, depth + 1)? else {
             return Ok(None);
         };
         Ok(match transform {
@@ -862,7 +886,7 @@ impl<'a> Walk<'a> {
     /// would reach no deeper than a reading may, and its cost would fit.
     fn recallable<T>(&self, kept: &Kept<T>, depth: usize) -> bool {
         let fits = self.spent().saturating_add(kept.cost) <= self.most_work;
-        fits && depth.saturating_add(kept.reach) < MAX_DEPTH
+        fits && within(depth.saturating_add(kept.reach)).is_ok()
     }
 
     /// Does some work `depth` readings deep, and says what it cost and how much deeper
@@ -931,9 +955,7 @@ impl<'a> Walk<'a> {
         if self.spent.is_none() {
             return self.budgeted(|walk| walk.read(id, when, seat, depth));
         }
-        if depth >= MAX_DEPTH {
-            return Err(Mistyped::TooDeep.into());
-        }
+        within(depth)?;
         let asked = id;
         let id = self.stood_in(id, &seat.place.scope)?;
         let rooted;
@@ -1141,12 +1163,14 @@ pub(crate) fn remembered(node: NodeId, step: i64, seat: &Seat<'_>) -> Remembered
 mod tests {
     use super::*;
     use crate::fixture::{
-        curve, degree, degrees, in_instance, in_section, instance, key, n, notes, rhythm, section,
-        song, stage, unfinished,
+        band, curve, degree, degrees, in_instance, in_section, instance, item, key, n, node, notes,
+        rhythm, section, song, stage, unfinished, LANE,
     };
     use crate::notes::Sounding;
+    use crate::song::{Player, Uncompiled, Unplayed};
     use crate::stream::Hit;
     use cadence_id::id;
+    use cadence_model::arrangement::item::Play;
     use cadence_model::arrangement::section::Setting;
     use cadence_model::material::kind::ValueUnit;
     use cadence_model::project::{Edit, Project};
@@ -1156,6 +1180,7 @@ mod tests {
     use cadence_music::pitch::Pitch;
     use cadence_music::scale::Scale;
     use cadence_notation::name;
+    use cadence_sound::mixer::LiveFlags;
 
     #[test]
     fn a_node_is_read_as_what_stands_in_for_it_where_an_instance_says_so() {
@@ -2040,6 +2065,75 @@ mod tests {
         assert_eq!(curve_at(0.0), too_deep);
         assert_eq!(notes_at(0), Ok(1));
         assert_eq!(notes_at(2), too_deep.map(|_: f32| 0));
+    }
+
+    #[test]
+    fn a_draft_whose_stages_read_each_other_round_is_read_as_too_deep() {
+        // Stretches 2 and 3 read each other, and an item plays 2 over the song.
+        let unstretched = Transform::TimeScale { num: 1, den: 1 };
+        let edits = [
+            node(2, stage(unstretched.clone(), 3, &[])),
+            node(3, stage(unstretched, 2, &[])),
+            item(1, Play::of(n(2)), 0, 4),
+        ];
+        let draft = unfinished(&band([]), edits);
+        let grooves = GrooveBank::empty();
+        let too_deep = Unread::Mistyped(Mistyped::TooDeep);
+        let mut walk = Walk::new(draft.parts(), &grooves);
+        let place = walk.alone().place;
+        assert_eq!(walk.mode(n(2), &place), Err(too_deep));
+        assert_eq!(walk.rate(n(2), &place), Err(too_deep));
+        let through = walk.stretch_through(n(3), (1, 1), &place, 0);
+        assert_eq!(through.map(|through| through.read), Err(too_deep));
+        let unplayed = Unplayed {
+            by: Player::Lane(LANE),
+            step: 0,
+            why: too_deep,
+        };
+        let song = walk.song(&LiveFlags::default()).map(|_| ());
+        assert_eq!(song, Err(Uncompiled::Unplayed(unplayed)));
+    }
+
+    #[test]
+    fn how_a_node_moves_and_how_fast_are_worked_out_as_deep_as_a_chain_may_be_and_no_deeper() {
+        // A draft's chain of stretches over a ramp, one node longer than a project's
+        // chains may be: node `k` reads `k - 1`, so the chain from it is `k` nodes.
+        let ramp = curve(ValueUnit::Normalized, ValueMode::Ramp, 4, &[(0, 0.0)]);
+        let unstretched = Transform::TimeScale { num: 1, den: 1 };
+        let longest = MAX_DEPTH as u64;
+        let edits = (2..=longest + 1).map(|id| node(id, stage(unstretched.clone(), id - 1, &[])));
+        let draft = unfinished(&song([(1, ramp)]), edits);
+        let grooves = GrooveBank::empty();
+        let too_deep = Unread::Mistyped(Mistyped::TooDeep);
+        let mut walk = Walk::new(draft.parts(), &grooves);
+        let place = walk.alone().place;
+        // What a node part way down was worked out as is not taken where working it out
+        // again would go too deep.
+        assert_eq!(walk.mode(n(longest / 2), &place), Ok(ValueMode::Ramp));
+        assert_eq!(walk.mode(n(longest), &place), Ok(ValueMode::Ramp));
+        assert_eq!(walk.mode(n(longest + 1), &place), Err(too_deep));
+        assert_eq!(walk.rate(n(longest), &place), Ok(Some(Rate::UNITY)));
+        assert_eq!(walk.rate(n(longest + 1), &place), Err(too_deep));
+        let through = |main| walk.stretch_through(n(main), (1, 1), &place, 0);
+        assert_eq!(through(longest).map(|through| through.read), Ok(n(1)));
+        assert_eq!(
+            through(longest + 1).map(|through| through.read),
+            Err(too_deep)
+        );
+    }
+
+    #[test]
+    fn a_reading_goes_as_deep_as_the_deepest_a_chain_may_be_and_no_deeper() {
+        let project = song([(1, notes(1, &[(0, degree(1))]))]);
+        let grooves = GrooveBank::empty();
+        let read = |depth| {
+            let mut walk = Walk::new(project.parts(), &grooves);
+            let seat = walk.song_seat(0);
+            let read = walk.read::<Vec<Sounding<'_>>>(n(1), 0, &seat, depth);
+            read.map(|struck| struck.len())
+        };
+        assert_eq!(read(MAX_DEPTH - 1), Ok(1));
+        assert_eq!(read(MAX_DEPTH), Err(Unread::Mistyped(Mistyped::TooDeep)));
     }
 
     #[test]
