@@ -27,9 +27,6 @@ use cadence_notation::note::MidiNote;
 use cadence_playback::score::{Lock, Sounded};
 use cadence_sound::control::Control;
 
-/// A dynamic this near to one leaves notes as hard as they were written.
-const EVEN: f32 = 1e-6;
-
 /// A note as a lane sounds it at a step of the song.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Played {
@@ -197,9 +194,11 @@ impl<'a> Walk<'a> {
     }
 
     /// How many semitones the lane's and the item's voice move the notes of a reading.
+    /// Each is a whole number of semitones, as its measure holds it, wherever it comes
+    /// from.
     fn transposition(&mut self, lane: &Lane, reading: &Reading<'a>) -> Result<i32, Unread> {
         let moved = self.voice(lane, reading, VoiceParam::Transpose)?;
-        Ok(moved.iter().map(|by| by.round() as i32).sum())
+        Ok(moved.iter().map(|&by| by as i32).sum())
     }
 
     /// The degree to write for a reading to sound `note`: the reading run backwards
@@ -239,14 +238,10 @@ impl<'a> Walk<'a> {
         let transpose = self.transposition(lane, reading)?;
         let dynamics = self.voice(lane, reading, VoiceParam::Dynamics)?;
         let dynamics: f32 = dynamics.iter().product();
-        let voiced = notes.into_iter().map(|note| {
-            let note = note.transposed(transpose);
-            let even = (dynamics - 1.0).abs() <= EVEN;
-            Voiced {
-                note: if even { note } else { note.played_at(dynamics) },
-                node_step,
-                exception: reading.own.is_some(),
-            }
+        let voiced = notes.into_iter().map(|note| Voiced {
+            note: note.transposed(transpose).played_at(dynamics),
+            node_step,
+            exception: reading.own.is_some(),
         });
         Ok(voiced.collect())
     }
@@ -456,10 +451,21 @@ mod tests {
         let project = band([rising()]).edited(edits).unwrap();
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
-        let heard = heard(&mut walk, 0);
-        assert_eq!(pitch(&heard[0]), 65);
-        let velocity = heard[0].tones.lead().velocity;
+        let played = heard(&mut walk, 0);
+        assert_eq!(pitch(&played[0]), 65);
+        let velocity = played[0].tones.lead().velocity;
         assert_eq!(velocity, Velocity::DEFAULT.scaled(0.25));
+        // A dynamic however near one plays the notes that much softer or harder.
+        let near = 1.0 - f32::EPSILON;
+        let edits = [
+            item(1, Play::of(n(1)), 0, 4),
+            voice(true, VoiceParam::Dynamics, near),
+        ];
+        let project = band([rising()]).edited(edits).unwrap();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let velocity = heard(&mut walk, 0)[0].tones.lead().velocity;
+        assert_eq!(velocity, Velocity::DEFAULT.scaled(near));
+        assert_ne!(velocity, Velocity::DEFAULT);
     }
 
     #[test]

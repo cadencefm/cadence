@@ -442,8 +442,9 @@ impl<'a> Struck<'a> for Sounding<'a> {
                 Ok(notes.collect())
             }
             Transform::RangeFold { .. } => {
-                let low = walk.setting(id, NodeParam::RangeLow, seat, depth)?.round() as i32;
-                let high = walk.setting(id, NodeParam::RangeHigh, seat, depth)?.round() as i32;
+                // Each end is a whole note number, as its measure holds it.
+                let low = walk.setting(id, NodeParam::RangeLow, seat, depth)? as i32;
+                let high = walk.setting(id, NodeParam::RangeHigh, seat, depth)? as i32;
                 let (low, high) = (low.min(high), low.max(high));
                 let fold = |note: MidiNote| {
                     let mut number = i32::from(note.get());

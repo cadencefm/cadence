@@ -139,8 +139,7 @@ impl Tempo {
     /// The song's own tempo with the tempo of each step. Steps that all keep the
     /// song's tempo are a steady tempo, so that a new one takes hold at once.
     pub fn stepped(base: Bpm, steps: Vec<Bpm>) -> Self {
-        let near = |step: &Bpm| (step.as_f64() - base.as_f64()).abs() < 1e-9;
-        if steps.iter().all(near) {
+        if steps.iter().all(|step| *step == base) {
             Self::steady(base)
         } else {
             Self { base, steps }
@@ -697,6 +696,9 @@ mod tests {
         let level = Tempo::stepped(base, vec![base; 3]);
         assert!(level.is_steady());
         assert_eq!(make(4, level, sound(4)), Ok(()));
+        // A step off the song's tempo by however little is a tempo of its own.
+        let nudged = bpm(120.0 + 1e-10);
+        assert!(!Tempo::stepped(base, vec![base, nudged, base]).is_steady());
     }
 
     #[test]

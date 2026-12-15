@@ -578,8 +578,9 @@ impl<'a> Walk<'a> {
         Ok(pace)
     }
 
-    /// One of a stage's settings in a place: what moves it there, or what is written.
-    /// `depth` is how many readings in it is asked for.
+    /// One of a stage's settings in a place: what moves it there, or what is written, or
+    /// where it rests, each a value its measure holds. `depth` is how many readings in
+    /// it is asked for.
     pub(crate) fn setting(
         &mut self,
         id: NodeId,
@@ -598,8 +599,7 @@ impl<'a> Walk<'a> {
         }
         let address = cadence_model::address::Address::Node { node: id, param };
         let value = self.value_in(address, song_step.into(), depth)?;
-        let spec = param.spec();
-        let value = spec.span().clamp(value.unwrap_or(spec.default()));
+        let value = value.unwrap_or(param.spec().default());
         self.settings.insert((id, param, song_step), value);
         Ok(value)
     }
