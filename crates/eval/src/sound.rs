@@ -7,6 +7,7 @@
 //! and is given a second lane, which scales what the fader lets through.
 
 use crate::driven::{Gain, Moment, Moved};
+use crate::memory::Memory;
 use crate::song::Uncompiled;
 use crate::stream::Hit;
 use crate::walk::{Rate, Unread, Walk};
@@ -79,18 +80,44 @@ impl Part {
 }
 
 /// The walks a score is read by: one, or one for each passage of a window. All of them
-/// read one mixer.
+/// read one mixer, and share one memory: the first's, lent to the walk that reads.
 pub(crate) struct Readers<'w, 'a> {
     pub first: &'w mut Walk<'a>,
     pub later: &'w mut [Walk<'a>],
+    /// The passage whose walk holds the memory.
+    lent: usize,
 }
 
 impl<'w, 'a> Readers<'w, 'a> {
-    /// One walk that reads every step.
+    /// One walk that reads every step, with its own memory.
     pub fn one(walk: &'w mut Walk<'a>) -> Self {
         Self {
             first: walk,
             later: &mut [],
+            lent: 0,
+        }
+    }
+
+    /// The walks of a window's passages, the first passage's first, sharing one memory
+    /// that remembers no more than `most` for all of them. It is lent to the walk that
+    /// reads, and while a walk is not lent the memory it remembers nothing.
+    pub fn sharing(first: &'w mut Walk<'a>, later: &'w mut [Walk<'a>], most: usize) -> Self {
+        first.memory = Memory::holding(most);
+        for walk in later.iter_mut() {
+            walk.memory = Memory::holding(0);
+        }
+        Self {
+            first,
+            later,
+            lent: 0,
+        }
+    }
+
+    fn walk(&mut self, passage: usize) -> &mut Walk<'a> {
+        let later = passage.checked_sub(1);
+        match later.and_then(|later| self.later.get_mut(later)) {
+            Some(walk) => walk,
+            None => self.first,
         }
     }
 
@@ -102,14 +129,22 @@ impl<'w, 'a> Readers<'w, 'a> {
         std::iter::once(&mut *self.first).chain(self.later.iter_mut())
     }
 
-    /// The walk that reads a passage, the first being passage 0. A passage there is no
-    /// walk for is read by the first.
+    /// The walk that reads a passage, the first being passage 0, lent the memory. A
+    /// passage there is no walk for is read by the first.
     pub fn of(&mut self, passage: usize) -> &mut Walk<'a> {
-        let later = passage.checked_sub(1);
-        match later.and_then(|later| self.later.get_mut(later)) {
-            Some(walk) => walk,
-            None => self.first,
+        let passage = match passage.checked_sub(1) {
+            Some(later) if later < self.later.len() => passage,
+            _ => 0,
+        };
+        if passage != self.lent {
+            let lent = self.walk(self.lent);
+            let memory = std::mem::replace(&mut lent.memory, Memory::holding(0));
+            self.lent = passage;
+            let walk = self.walk(passage);
+            walk.memory = memory;
+            walk.memory.lend(passage);
         }
+        self.walk(passage)
     }
 }
 
@@ -380,12 +415,15 @@ mod tests {
     use crate::fixture::{
         at, band, band_on, curve, degree, n, node, notes, rhythm, song, stage, RACK,
     };
+    use crate::memory::MOST_HELD;
     use cadence_id::{id, ModulationId, ZoneId};
     use cadence_model::arrangement::section::Setting;
     use cadence_model::macros::{Binding, Edit as Turn, Macro, MacroSlot};
-    use cadence_model::material::transform::Transform;
+    use cadence_model::material::kind::ValueUnit;
+    use cadence_model::material::transform::{NodeParam, Transform};
     use cadence_model::modulation::{Edit as Modulate, Modulation};
     use cadence_model::project::{Edit, Project};
+    use cadence_music::curve::ValueMode;
     use cadence_music::note::{Note, Tone, Velocity};
     use cadence_notation::name;
     use cadence_sound::control::InstrumentParam;
@@ -442,6 +480,32 @@ mod tests {
 
     fn sound(project: &Project, held: &[(Target, f32)]) -> Sound {
         flagged(project, held, &LiveFlags::default())
+    }
+
+    #[test]
+    fn walks_that_share_a_memory_remember_only_while_it_is_lent_to_them() {
+        // A shift reads how far it shifts as a setting, which a walk remembers.
+        let ramp = curve(ValueUnit::Normalized, ValueMode::Ramp, 4, &[(0, 0.0)]);
+        let project = song([(1, ramp), (2, stage(Transform::Shift { steps: 1 }, 1, &[]))]);
+        let grooves = GrooveBank::empty();
+        let walk = || Walk::new(project.parts(), &grooves);
+        let (mut first, mut later) = (walk(), vec![walk(), walk()]);
+        let mut readers = Readers::sharing(&mut first, &mut later, MOST_HELD);
+        let shift = |walk: &mut Walk<'_>| {
+            let seat = walk.alone();
+            walk.setting(n(2), NodeParam::ShiftSteps, &seat, 0)
+        };
+        for walk in readers.each() {
+            assert_eq!(shift(walk), Ok(1.0));
+        }
+        let held = |readers: &Readers<'_, '_>| -> Vec<usize> {
+            readers.all().map(|walk| walk.memory.held()).collect()
+        };
+        assert_eq!(held(&readers), [2, 0, 0]);
+        // Lent to the last, the memory goes with it, and keeps what the last reads
+        // apart from what the first did.
+        assert_eq!(shift(readers.of(2)), Ok(1.0));
+        assert_eq!(held(&readers), [0, 0, 4]);
     }
 
     #[test]

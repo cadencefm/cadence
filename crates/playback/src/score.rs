@@ -180,7 +180,7 @@ impl Tempo {
     }
 }
 
-/// Why a score is not made, or does not take an event.
+/// Why a score is not made, or not played with a new tempo and sound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
     /// A score has at least one step and no more than a song may.
@@ -189,24 +189,35 @@ pub enum Refused {
     Tempo,
     /// The sound is written for a different number of steps.
     Sound { score: usize, sound: usize },
-    /// No such step.
-    PastEnd { step: usize },
+    /// A rack an event plays has no instrument to play it.
+    Silent(RackId),
+    /// A rack's instrument does not take a lock an event has on that control.
+    Lock(Undrivable),
+    /// More events than a score addresses.
+    TooMuch,
+    /// The racks are not the ones the score was made with, in their places.
+    OtherRacks,
+}
+
+/// Why a score being written does not take an event at the slot it is written at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Untaken {
+    /// The score has no such slot.
+    PastEnd,
     /// The sound has no such rack.
     NoRack(RackId),
     /// The rack has no instrument to play it.
     Silent(RackId),
     /// The rack's instrument does not take a lock on that control.
     Lock(Undrivable),
-    /// One control is locked twice by one event.
+    /// One control is locked twice by the event.
     LockedTwice,
-    /// An event has more locks than a voice holds.
+    /// The event has more locks than a voice holds.
     TooManyLocks,
-    /// More events or locks than a score addresses.
+    /// More locks than a score addresses.
     TooMuch,
-    /// More than [`MOST_LATE`] events of one step start after it begins.
-    TooManyLate { step: usize },
-    /// The racks are not the ones the score was made with, in their places.
-    OtherRacks,
+    /// The slot already has [`MOST_LATE`] events that start after its step begins.
+    TooManyLate,
 }
 
 fn fitted(steps: usize, tempo: &Tempo, sound: &Sound) -> Result<(), Refused> {
@@ -425,32 +436,32 @@ impl Builder {
         start: Start,
         tones: Sounded,
         locks: &[Lock],
-    ) -> Result<(), Refused> {
+    ) -> Result<(), Untaken> {
         let Some(written) = self.steps.get(slot) else {
-            return Err(Refused::PastEnd { step: slot });
+            return Err(Untaken::PastEnd);
         };
         let late = start.0 > 0.0;
         if late && written.late >= MOST_LATE {
-            return Err(Refused::TooManyLate { step: slot });
+            return Err(Untaken::TooManyLate);
         }
-        let at = self.sound.slot_of(rack).ok_or(Refused::NoRack(rack))?;
-        let held = self.sound.rack(at).ok_or(Refused::NoRack(rack))?;
+        let at = self.sound.slot_of(rack).ok_or(Untaken::NoRack(rack))?;
+        let held = self.sound.rack(at).ok_or(Untaken::NoRack(rack))?;
         if held.instrument().is_none() {
-            return Err(Refused::Silent(rack));
+            return Err(Untaken::Silent(rack));
         }
         if locks.len() > MAX_NOTE_CONTROLS {
-            return Err(Refused::TooManyLocks);
+            return Err(Untaken::TooManyLocks);
         }
         for (index, lock) in locks.iter().enumerate() {
-            held.drivable(lock.control).map_err(Refused::Lock)?;
+            held.drivable(lock.control).map_err(Untaken::Lock)?;
             if locks[..index]
                 .iter()
                 .any(|other| other.control == lock.control)
             {
-                return Err(Refused::LockedTwice);
+                return Err(Untaken::LockedTwice);
             }
         }
-        let first = u32::try_from(self.locks.len()).map_err(|_| Refused::TooMuch)?;
+        let first = u32::try_from(self.locks.len()).map_err(|_| Untaken::TooMuch)?;
         let order = lane.and_then(|lane| self.lanes.get(&lane).copied());
         let event = Entry {
             rack: at,
@@ -625,9 +636,9 @@ mod tests {
                 &[],
             )
         };
-        assert_eq!(play(4, LEAD), Err(Refused::PastEnd { step: 4 }));
-        assert_eq!(play(0, NOWHERE), Err(Refused::NoRack(NOWHERE)));
-        assert_eq!(play(0, ROOM), Err(Refused::Silent(ROOM)));
+        assert_eq!(play(4, LEAD), Err(Untaken::PastEnd));
+        assert_eq!(play(0, NOWHERE), Err(Untaken::NoRack(NOWHERE)));
+        assert_eq!(play(0, ROOM), Err(Untaken::Silent(ROOM)));
         assert_eq!(play(3, LEAD), Ok(()));
     }
 
@@ -639,8 +650,8 @@ mod tests {
             assert_eq!(play(1, 0.5), Ok(()));
             assert_eq!(play(1, 1.25), Ok(()));
         }
-        assert_eq!(play(1, 0.25), Err(Refused::TooManyLate { step: 1 }));
-        assert_eq!(play(1, 1.0), Err(Refused::TooManyLate { step: 1 }));
+        assert_eq!(play(1, 0.25), Err(Untaken::TooManyLate));
+        assert_eq!(play(1, 1.0), Err(Untaken::TooManyLate));
         assert_eq!(play(1, 0.0), Ok(()));
         assert_eq!(play(2, 0.25), Ok(()));
         let score = score.finish().unwrap();
@@ -667,12 +678,12 @@ mod tests {
         };
         assert_eq!(
             play(&[Lock::new(structural.into(), 0.0)]),
-            Err(Refused::Lock(Undrivable::Structural))
+            Err(Untaken::Lock(Undrivable::Structural))
         );
-        assert_eq!(play(&[gain(0.2), gain(0.4)]), Err(Refused::LockedTwice));
+        assert_eq!(play(&[gain(0.2), gain(0.4)]), Err(Untaken::LockedTwice));
         assert_eq!(
             play(&[gain(0.5); MAX_NOTE_CONTROLS + 1]),
-            Err(Refused::TooManyLocks)
+            Err(Untaken::TooManyLocks)
         );
         assert_eq!(play(&[]), Ok(()));
         assert_eq!(play(&[gain(1.5)]), Ok(()));

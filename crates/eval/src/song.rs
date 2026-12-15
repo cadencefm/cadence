@@ -41,11 +41,22 @@ pub enum Uncompiled {
     Unread(Unread),
     /// Something that moves could not be given to the sound.
     Undriven(Undriven),
-    /// The score did not take what it was given.
+    /// The score is not made, or not played with a new tempo and sound.
     Refused(score::Refused),
+    /// The score does not take a note played at a step: a song step, or a transport
+    /// step of a window.
+    Untaken { step: u64, why: score::Untaken },
     /// A score given a new sound covers another stretch of the transport than the one
     /// the sound was made for.
     Elsewhere,
+}
+
+impl Uncompiled {
+    /// What a score refuses of a note played at a step, the song's or the transport's,
+    /// said of that step.
+    pub(crate) fn played_at(step: u64) -> impl Fn(score::Untaken) -> Self {
+        move |why| Self::Untaken { step, why }
+    }
 }
 
 impl From<Unread> for Uncompiled {
@@ -199,11 +210,11 @@ impl<'a> Walk<'a> {
         let lanes = parts.arrangement.lanes().iter().map(|lane| lane.id);
         let mut builder = Builder::new(span, steps, tempo, sound, lanes)?;
         self.sung(&flags, |spot, played: Played| {
-            let lane = spot.lane;
+            let (lane, step) = (spot.lane, u64::from(spot.song_step));
             let (slot, lane_id) = (spot.song_step as usize, Some(lane.id));
             let Played { start, tones, .. } = played;
-            builder.play(slot, lane.rack, lane_id, start, tones, &played.locks)?;
-            Ok::<(), Uncompiled>(())
+            let played = builder.play(slot, lane.rack, lane_id, start, tones, &played.locks);
+            played.map_err(Uncompiled::played_at(step))
         })?;
         Ok(builder.finish()?)
     }
@@ -816,6 +827,9 @@ pub(crate) mod tests {
             walk.memory = Memory::holding(most);
             assert_eq!(walk.song(&flags), Ok(song.clone()), "{most}");
             assert!(walk.memory.peak() <= most);
+            if most == step {
+                assert!(walk.memory.peak() > 0);
+            }
         }
     }
 

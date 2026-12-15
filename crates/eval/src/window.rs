@@ -21,13 +21,13 @@
 //! reading of it would be.
 
 use crate::driven::Moment;
-use crate::memory::{Memory, MOST_HELD};
+use crate::memory::MOST_HELD;
 use crate::played::{At, Played};
 use crate::song::{Player, Uncompiled, Unplayed};
 use crate::sound::{sound, Readers};
 use crate::walk::{Unread, Walk};
 use cadence_dsp::tempo::Bpm;
-use cadence_id::{ItemId, LaneId, NodeId, RackId};
+use cadence_id::{LaneId, NodeId, RackId};
 use cadence_model::address::Target;
 use cadence_model::arrangement::lane::Launch;
 use cadence_model::material::kind::Kind;
@@ -38,6 +38,7 @@ use cadence_playback::timeline::Segment;
 use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::mixer::LiveFlags;
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::ops::Range;
 
 /// Whether a node can be launched over a lane or auditioned on a rack in a song: it is
 /// there, and it yields notes. Refused as a reading of it would be.
@@ -91,16 +92,13 @@ pub struct Passage<'a> {
 
 /// Where a note a window sounds came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Origin {
+struct Origin {
     /// The transport step it is written on. The feel may play it so late that it
     /// starts in the step after.
-    pub step: u64,
-    pub rack: RackId,
+    step: u64,
+    rack: RackId,
     /// None for a node auditioned.
-    pub lane: Option<LaneId>,
-    /// None for a node launched or auditioned.
-    pub item: Option<ItemId>,
-    pub node: NodeId,
+    lane: Option<LaneId>,
 }
 
 /// A stretch of a live transport and what is heard over it.
@@ -113,8 +111,11 @@ pub struct Window<'a> {
     pub steps: usize,
     /// What is heard from its first step.
     pub now: Passage<'a>,
-    /// Each passage that begins later, with the transport step it begins at. At a step
-    /// the last of those begun by it is heard.
+    /// Each passage that begins after its first step, with the transport step it begins
+    /// at, in the order they begin. At each step the last of those begun by it is
+    /// heard, so one that another beginning at the same step replaces is never heard,
+    /// nor is one beginning at the window's end or after, and neither is read. One
+    /// given as beginning sooner than a passage before it begins with that one.
     pub later: &'a [(u64, Passage<'a>)],
     pub audition: Option<Audition>,
     pub grooves: &'a GrooveBank,
@@ -130,7 +131,7 @@ pub struct Run<'a> {
     /// What is heard from its first step.
     pub now: Passage<'a>,
     /// Each passage that begins later, with the transport step it begins at, in the
-    /// order they begin.
+    /// order they begin, heard as a window's later passages are.
     pub later: &'a [(u64, Passage<'a>)],
     pub grooves: &'a GrooveBank,
 }
@@ -143,33 +144,74 @@ impl<'a> Run<'a> {
     pub fn windows(&self, most: NonZeroUsize) -> Vec<Window<'a>> {
         let end = self.from.saturating_add(self.steps);
         let most = u64::try_from(most.get()).unwrap_or(u64::MAX);
-        let (mut from, mut now, mut later) = (self.from, self.now, self.later);
+        let mut heard = heard_later(self.from, end, self.later).peekable();
+        // The passage heard at a window's first step, and where those after it begin
+        // in `later`.
+        let (mut now, mut after) = (&self.now, 0);
+        let mut from = self.from;
         let mut windows = Vec::new();
         while from < end {
-            // What is heard at the window's first step is the last passage begun by it.
-            let begun = later.partition_point(|(at, _)| *at <= from);
-            now = later[..begun].last().map_or(now, |(_, passage)| *passage);
-            later = &later[begun..];
+            if let Some((_, index, passage)) = heard.next_if(|(steps, ..)| steps.start <= from) {
+                (now, after) = (passage, index + 1);
+            }
             let full = from.saturating_add(most).min(end);
-            let within = later.partition_point(|(at, _)| *at < full);
-            let mut apart = later[..within].iter();
-            let apart = apart.position(|(_, next)| !now.holds(next, self.grooves));
-            let until = apart.map_or(full, |apart| later[apart].0);
-            // A passage that begins where the window ends is the next window's.
-            let held = later[..within].partition_point(|(at, _)| *at < until);
+            // Every passage heard before the window is full is in it, up to the first
+            // that brings another mixer or other racks, which begins the next window.
+            let (mut until, mut last, mut next) = (full, after, None);
+            while let Some((steps, index, passage)) =
+                heard.next_if(|(steps, ..)| steps.start < full)
+            {
+                if !now.holds(passage, self.grooves) {
+                    until = steps.start;
+                    next = Some((passage, index + 1));
+                    break;
+                }
+                last = index + 1;
+            }
             windows.push(Window {
                 from,
                 // No longer than `most`, which is a `usize`.
                 steps: usize::try_from(until - from).unwrap_or(usize::MAX),
-                now,
-                later: &later[..held],
+                now: *now,
+                later: self.later.get(after..last).unwrap_or_default(),
                 audition: None,
                 grooves: self.grooves,
             });
             from = until;
+            // What is heard where the next window begins: the passage that ends this
+            // one, or else the last of this one, which goes on into it.
+            (now, after) = match (next, last.checked_sub(1).and_then(|at| self.later.get(at))) {
+                (Some(next), _) => next,
+                (None, Some((_, passage))) if last > after => (passage, last),
+                (None, _) => (now, after),
+            };
         }
         windows
     }
+}
+
+/// The passages of `later` heard after `from`, the first step of the passage they
+/// follow, and before `end`, each with the steps it is heard over and where it is in
+/// `later`. Each begins where it is given as beginning, but no sooner than the step
+/// after `from` or the passage before it, and is heard until the next begins: one that
+/// the next replaces at the step it begins is never heard, nor is one that begins at
+/// `end` or after.
+fn heard_later<'p, 'a>(
+    from: u64,
+    end: u64,
+    later: &'p [(u64, Passage<'a>)],
+) -> impl Iterator<Item = (Range<u64>, usize, &'p Passage<'a>)> + Clone {
+    let first = from.saturating_add(1).min(end);
+    let begins = later.iter().scan(first, move |begun, (at, _)| {
+        *begun = (*at).max(*begun).min(end);
+        Some(*begun)
+    });
+    let until = begins.clone().skip(1).chain(std::iter::once(end));
+    let passages = later.iter().map(|(_, passage)| passage);
+    let heard = begins.zip(until).zip(passages).enumerate();
+    heard.filter_map(|(index, ((begins, until), passage))| {
+        (begins < until).then_some((begins..until, index, passage))
+    })
 }
 
 /// Where the song is at a transport step of a passage.
@@ -268,21 +310,18 @@ impl<'a> Window<'a> {
         (step % (self.steps.max(1) as u64)) as usize
     }
 
-    /// Its passages in order, each with the transport step it begins at.
-    fn passages(&self) -> impl Iterator<Item = (u64, &Passage<'a>)> {
-        let later = self.later.iter().map(|(from, passage)| (*from, passage));
-        std::iter::once((self.from, &self.now)).chain(later)
-    }
-
-    /// Which of its passages is heard at a transport step, the first being 0.
-    fn heard(&self, step: u64) -> usize {
-        let begun = self.later.iter().rposition(|(from, _)| *from <= step);
-        begun.map_or(0, |later| later + 1)
-    }
-
-    fn passage(&self, index: usize) -> &Passage<'a> {
-        let later = index.checked_sub(1).and_then(|later| self.later.get(later));
-        later.map_or(&self.now, |(_, passage)| passage)
+    /// The passages it is heard as, in order, each with the transport steps it is
+    /// heard over: what is heard from its first step, then each later one that is
+    /// heard. They begin at different steps of it, so there are no more of them than
+    /// it has steps, or one where it has none.
+    fn passages(&self) -> impl Iterator<Item = (Range<u64>, &Passage<'a>)> {
+        let later = heard_later(self.from, self.end(), self.later);
+        let first = later
+            .clone()
+            .next()
+            .map_or(self.end(), |(steps, ..)| steps.start);
+        let later = later.map(|(steps, _, passage)| (steps, passage));
+        std::iter::once((self.from..first, &self.now)).chain(later)
     }
 
     /// Whether only its audition is heard.
@@ -290,41 +329,38 @@ impl<'a> Window<'a> {
         self.audition.is_some_and(|audition| audition.alone)
     }
 
-    /// A walk for each passage, all reading the mixer of the first, each remembering
-    /// no more than `most`.
-    fn walks(&self, most: usize) -> (Walk<'a>, Vec<Walk<'a>>) {
+    /// A walk for each passage, in order, all reading the mixer of the first.
+    fn walks(&self) -> (Walk<'a>, Vec<Walk<'a>>) {
         let mixer = self.now.song.mixer;
         let walk = |passage: &Passage<'a>| {
             let song = Parts {
                 mixer,
                 ..passage.song
             };
-            let mut walk = Walk::holding(song, self.grooves, passage.held);
-            walk.memory = Memory::holding(most);
-            walk
+            Walk::holding(song, self.grooves, passage.held)
         };
-        let later = self.later.iter().map(|(_, passage)| walk(passage));
+        let later = self.passages().skip(1).map(|(_, passage)| walk(passage));
         (walk(&self.now), later.collect())
     }
 
     /// The transport step playback stops at by itself: where the song of a passage
-    /// that ends by stopping runs out while that passage is still the one heard.
-    fn stop_at(&self, lengths: &[u64]) -> Option<u64> {
-        let passages = self.passages().zip(lengths).enumerate();
-        passages
-            .into_iter()
-            .find_map(|(index, ((begins, passage), length))| {
-                let stop = passage.timeline?.stop_at(*length)?;
-                let stop = stop.max(begins).max(self.from);
-                (stop <= self.end() && self.heard(stop) == index).then_some(stop)
-            })
+    /// that ends by stopping runs out while that passage is still the one heard, or at
+    /// the window's end for the last.
+    fn stop_at(&self) -> Option<u64> {
+        self.passages().find_map(|(steps, passage)| {
+            let stop = passage.timeline?.stop_at(passage.song.steps())?;
+            let stop = stop.max(steps.start);
+            let heard = stop < steps.end || stop == steps.end && stop == self.end();
+            heard.then_some(stop)
+        })
     }
 
     /// Whether everything launched in each passage, and the audition in every passage,
     /// can be read as notes there. One that cannot is refused at the passage's first
     /// step.
     fn playable(&self) -> Result<(), Unplayed> {
-        for (step, passage) in self.passages() {
+        for (steps, passage) in self.passages() {
+            let step = steps.start;
             let unplayed = |by| move |why| Unplayed { by, step, why };
             for launched in passage.launched {
                 let by = Player::Lane(launched.lane);
@@ -345,138 +381,129 @@ impl<'a> Window<'a> {
     /// A lane sounds nothing where it is muted or silenced by another's solo, where the
     /// audition has its rack, and where the window's mixer has no instrument for it. A
     /// window with a launch or an audition that cannot be read as notes is refused.
-    fn notes<E: From<Unplayed>>(
+    fn notes(
         &self,
         readers: &mut Readers<'_, 'a>,
-        mut each: impl FnMut(Origin, Played) -> Result<(), E>,
-    ) -> Result<(), E> {
+        mut each: impl FnMut(Origin, Played) -> Result<(), Uncompiled>,
+    ) -> Result<(), Uncompiled> {
         self.playable()?;
         let mixer = self.now.song.mixer;
         let audition = self
             .audition
             .filter(|audition| mixer.instrument(audition.rack).is_some());
-        for step in self.from..self.end() {
-            let index = self.heard(step);
-            let passage = self.passage(index);
-            let walk = readers.of(index);
-            let length = walk.steps();
-            let reached = passage.reached(step, length);
-            let auditioned = audition.filter(|audition| step >= audition.since);
-            let lanes = match self.alone() {
-                true => &[][..],
-                false => passage.song.arrangement.lanes(),
-            };
-            for lane in lanes {
-                let unplayed = |why| Unplayed {
-                    by: Player::Lane(lane.id),
-                    step,
-                    why,
-                };
-                let taken = auditioned.is_some_and(|audition| audition.rack == lane.rack);
-                let silent = !passage.flags.lane_enabled(lane.id);
-                if taken || silent || mixer.instrument(lane.rack).is_none() {
-                    continue;
-                }
-                let launched = passage
-                    .launched
-                    .iter()
-                    .find(|launched| launched.lane == lane.id);
-                let origin = |item, node| Origin {
-                    step,
-                    rack: lane.rack,
-                    lane: Some(lane.id),
-                    item,
-                    node,
-                };
-                match launched {
-                    Some(launched) => {
-                        let node = launched.launch.node;
-                        let Some(now) = launched.at(passage.song, reached, step) else {
-                            continue;
-                        };
-                        let played = walk.launched(lane, node, now).map_err(unplayed)?;
-                        for played in played {
-                            each(origin(None, node), played)?;
-                        }
-                    }
-                    None => {
-                        let Some(song_step) = reached.heard else {
-                            continue;
-                        };
-                        // A song step is within a song, whose steps a `u32` counts.
-                        let Ok(song_step) = u32::try_from(song_step) else {
-                            continue;
-                        };
-                        let played = walk.played(lane, song_step).map_err(unplayed)?;
-                        for played in played {
-                            let item = Some(played.shown.laid.item().id());
-                            each(origin(item, played.node), played.played)?;
-                        }
-                    }
-                }
-            }
-            if let Some(audition) = auditioned {
-                let round = u64::from(audition.length.get());
-                let node_step = ((step - audition.since) % round) as i64;
-                let seat = walk.alone();
-                let notes = walk.notes(audition.node, node_step, &seat);
-                let notes = notes.map_err(|why| Unplayed {
-                    by: Player::Audition(audition.rack),
-                    step,
-                    why,
-                })?;
-                for note in notes {
-                    let origin = Origin {
-                        step,
-                        rack: audition.rack,
-                        lane: None,
-                        item: None,
-                        node: audition.node,
-                    };
-                    let played = Played {
-                        start: Start::on_time(note.offset),
-                        tones: note.sounded(),
-                        locks: walk.locks(audition.rack, &note),
-                        node_step,
-                        exception: false,
-                    };
-                    each(origin, played)?;
-                }
+        for (index, (steps, passage)) in self.passages().enumerate() {
+            for step in steps {
+                self.notes_at(step, (index, passage), audition, readers, &mut each)?;
             }
         }
         Ok(())
     }
 
-    /// Every note the window sounds and where each came from, a transport step at a
-    /// time.
-    pub fn sounded<E: From<Unplayed>>(
+    /// Every note a passage of the window, the `index`th, sounds at a transport step.
+    fn notes_at(
         &self,
-        each: impl FnMut(Origin, Played) -> Result<(), E>,
-    ) -> Result<(), E> {
-        let (mut first, mut later) = self.walks(MOST_HELD);
-        let mut readers = Readers {
-            first: &mut first,
-            later: &mut later,
+        step: u64,
+        (index, passage): (usize, &Passage<'a>),
+        audition: Option<Audition>,
+        readers: &mut Readers<'_, 'a>,
+        each: &mut impl FnMut(Origin, Played) -> Result<(), Uncompiled>,
+    ) -> Result<(), Uncompiled> {
+        let mixer = self.now.song.mixer;
+        let walk = readers.of(index);
+        let length = walk.steps();
+        let reached = passage.reached(step, length);
+        let auditioned = audition.filter(|audition| step >= audition.since);
+        let lanes = match self.alone() {
+            true => &[][..],
+            false => passage.song.arrangement.lanes(),
         };
-        self.notes(&mut readers, each)
+        for lane in lanes {
+            let unplayed = |why| Unplayed {
+                by: Player::Lane(lane.id),
+                step,
+                why,
+            };
+            let taken = auditioned.is_some_and(|audition| audition.rack == lane.rack);
+            let silent = !passage.flags.lane_enabled(lane.id);
+            if taken || silent || mixer.instrument(lane.rack).is_none() {
+                continue;
+            }
+            let launched = passage
+                .launched
+                .iter()
+                .find(|launched| launched.lane == lane.id);
+            let origin = Origin {
+                step,
+                rack: lane.rack,
+                lane: Some(lane.id),
+            };
+            match launched {
+                Some(launched) => {
+                    let node = launched.launch.node;
+                    let Some(now) = launched.at(passage.song, reached, step) else {
+                        continue;
+                    };
+                    let played = walk.launched(lane, node, now).map_err(unplayed)?;
+                    for played in played {
+                        each(origin, played)?;
+                    }
+                }
+                None => {
+                    let Some(song_step) = reached.heard else {
+                        continue;
+                    };
+                    // A song step is within a song, whose steps a `u32` counts.
+                    let Ok(song_step) = u32::try_from(song_step) else {
+                        continue;
+                    };
+                    let played = walk.played(lane, song_step).map_err(unplayed)?;
+                    for played in played {
+                        each(origin, played.played)?;
+                    }
+                }
+            }
+        }
+        if let Some(audition) = auditioned {
+            let round = u64::from(audition.length.get());
+            let node_step = ((step - audition.since) % round) as i64;
+            let seat = walk.alone();
+            let notes = walk.notes(audition.node, node_step, &seat);
+            let notes = notes.map_err(|why| Unplayed {
+                by: Player::Audition(audition.rack),
+                step,
+                why,
+            })?;
+            for note in notes {
+                let origin = Origin {
+                    step,
+                    rack: audition.rack,
+                    lane: None,
+                };
+                let played = Played {
+                    start: Start::on_time(note.offset),
+                    tones: note.sounded(),
+                    locks: walk.locks(audition.rack, &note),
+                    node_step,
+                    exception: false,
+                };
+                each(origin, played)?;
+            }
+        }
+        Ok(())
     }
 
     /// The tempo each step of the window is played at, and the sound it is played
     /// with.
     fn tempo_and_sound(&self, readers: &mut Readers<'_, 'a>) -> Result<(Tempo, Sound), Uncompiled> {
         let alone = self.alone();
-        let lengths: Vec<u64> = self
-            .passages()
-            .map(|(_, passage)| passage.song.steps())
-            .collect();
-
         // The passage each slot is read in, and the song step its settings are read at.
         let mut read = vec![(0, 0); self.steps];
-        for step in self.from..self.end() {
-            let index = self.heard(step);
-            let length = lengths.get(index).copied().unwrap_or(0);
-            if let Some(slot) = read.get_mut(self.slot(step)) {
-                *slot = (index, self.passage(index).reached(step, length).held);
+        for (index, (steps, passage)) in self.passages().enumerate() {
+            let length = passage.song.steps();
+            for step in steps {
+                if let Some(slot) = read.get_mut(self.slot(step)) {
+                    *slot = (index, passage.reached(step, length).held);
+                }
             }
         }
 
@@ -510,11 +537,8 @@ impl<'a> Window<'a> {
         if from != Some(self.from) {
             return Err(Uncompiled::Elsewhere);
         }
-        let (mut first, mut later) = self.walks(MOST_HELD);
-        let mut readers = Readers {
-            first: &mut first,
-            later: &mut later,
-        };
+        let (mut first, mut later) = self.walks();
+        let mut readers = Readers::sharing(&mut first, &mut later, MOST_HELD);
         let (tempo, sound) = self.tempo_and_sound(&mut readers)?;
         Ok(score.played_with(tempo, sound)?)
     }
@@ -524,19 +548,19 @@ impl<'a> Window<'a> {
         self.compiled(MOST_HELD)
     }
 
-    /// The window as a score, read remembering no more than `most` for each passage.
+    /// The window as a score, read remembering no more than `most` in all.
     fn compiled(&self, most: usize) -> Result<Score, Uncompiled> {
-        let (mut first, mut later) = self.walks(most);
-        let mut readers = Readers {
-            first: &mut first,
-            later: &mut later,
-        };
-        let (tempo, sound) = self.tempo_and_sound(&mut readers)?;
-        let lengths = self.passages().map(|(_, passage)| passage.song.steps());
-        let lengths: Vec<u64> = lengths.collect();
+        let (mut first, mut later) = self.walks();
+        let mut readers = Readers::sharing(&mut first, &mut later, most);
+        self.compiled_by(&mut readers)
+    }
+
+    /// The window as a score, read by these.
+    fn compiled_by(&self, readers: &mut Readers<'_, 'a>) -> Result<Score, Uncompiled> {
+        let (tempo, sound) = self.tempo_and_sound(readers)?;
         let span = Span::Live {
             from: self.from,
-            stop_at: self.stop_at(&lengths).filter(|_| !self.alone()),
+            stop_at: self.stop_at().filter(|_| !self.alone()),
         };
         let mut lanes: Vec<LaneId> = Vec::new();
         for (_, passage) in self.passages() {
@@ -547,18 +571,12 @@ impl<'a> Window<'a> {
             }
         }
         let mut builder = Builder::new(span, self.steps, tempo, sound, lanes)?;
-        self.notes(&mut readers, |origin, played: Played| {
-            let Origin { rack, lane, .. } = origin;
+        self.notes(readers, |origin, played: Played| {
+            let Origin { rack, lane, step } = origin;
             let Played { start, tones, .. } = played;
-            builder.play(
-                self.slot(origin.step),
-                rack,
-                lane,
-                start,
-                tones,
-                &played.locks,
-            )?;
-            Ok::<(), Uncompiled>(())
+            let slot = self.slot(step);
+            let played = builder.play(slot, rack, lane, start, tones, &played.locks);
+            played.map_err(Uncompiled::played_at(step))
         })?;
         Ok(builder.finish()?)
     }
@@ -961,7 +979,7 @@ mod tests {
         };
         let score = live.compile().unwrap();
         assert!(score.sound().mixed().is_empty());
-        let (_, later) = live.walks(MOST_HELD);
+        let (_, later) = live.walks();
         assert_eq!(later[0].held_sound(), []);
     }
 
@@ -1164,32 +1182,28 @@ mod tests {
             Edit::set(Address::Song(ConductorParam::Feel), 0.4),
         ];
         let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        // The step each note is written on, where it starts in hundredths of a step
+        // from there, and which it is, over the second and third steps.
         let from_the_second_step = |project: &Project| {
             let live = window(0, playing(project, &flags), &grooves);
-            let mut origins = Vec::new();
-            let each = |origin: Origin, played: Played| {
-                if (1..3).contains(&origin.step) {
-                    let pitch = played.tones.lead().pitch.get();
-                    let start = (played.start.steps() * 100.0).round() as i32;
-                    origins.push((origin.step, origin.item, origin.node, start, pitch));
-                }
-                Ok::<(), Uncompiled>(())
-            };
-            live.sounded(each).unwrap();
-            origins
+            let score = live.compile().expect("the window compiles");
+            let struck = (1..3).flat_map(|slot| {
+                score.events_in(slot).map(move |event| {
+                    let start = (event.start().steps() * 100.0).round() as i32;
+                    (slot, start, event.tones().lead().pitch.get())
+                })
+            });
+            struck.collect::<Vec<_>>()
         };
+        // Written on the second step and played into the third, a note stays with the
+        // second and with the item that strikes it, whatever the third plays.
         let project = band([late.clone(), other]).edited(edits).unwrap();
-        let struck = [
-            (1, Some(item_id(1)), n(1), 120, 60),
-            (2, Some(item_id(2)), n(2), 0, 64),
-        ];
-        assert_eq!(from_the_second_step(&project), struck);
+        assert_eq!(from_the_second_step(&project), [(1, 120, 60), (2, 0, 64)]);
         let feel = Edit::set(Address::Song(ConductorParam::Feel), 0.4);
         let alone = band([late])
             .edited([item(1, Play::of(n(1)), 0, 2), feel])
             .unwrap();
-        let struck = [(1, Some(item_id(1)), n(1), 120, 60)];
-        assert_eq!(from_the_second_step(&alone), struck);
+        assert_eq!(from_the_second_step(&alone), [(1, 120, 60)]);
     }
 
     #[test]
@@ -1274,20 +1288,24 @@ mod tests {
         let stopping = ending(&round(), EndRule::Stop);
         let looping = ending(&round(), EndRule::Loop);
         let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
-        let stop_at = |later: &[(u64, Passage<'_>)]| {
+        let stop_at_from = |from, later: &[(u64, Passage<'_>)]| {
             let live = Window {
                 later,
-                ..window(252, playing(&stopping, &flags), &grooves)
+                ..window(from, playing(&stopping, &flags), &grooves)
             };
             match live.compile().unwrap().span() {
                 Span::Live { stop_at, .. } => stop_at,
                 Span::Song { .. } => panic!("a window is live"),
             }
         };
+        let stop_at = |later: &[(u64, Passage<'_>)]| stop_at_from(252, later);
         assert_eq!(stop_at(&[]), Some(256));
-        // A song that loops takes over before the end, or only after it.
+        // A song that loops takes over before the end, where it is, or only after it.
         assert_eq!(stop_at(&[(255, playing(&looping, &flags))]), None);
+        assert_eq!(stop_at(&[(256, playing(&looping, &flags))]), None);
         assert_eq!(stop_at(&[(257, playing(&looping, &flags))]), Some(256));
+        // A window that ends where the song does stops there.
+        assert_eq!(stop_at_from(248, &[]), Some(256));
         // Before the window reaches it, the end is out of sight.
         let early = window(0, playing(&stopping, &flags), &grooves);
         let from = 0;
@@ -1505,6 +1523,198 @@ mod tests {
                 assert_eq!(live.compiled(most), Ok(score.clone()), "{most}");
             }
         }
+    }
+
+    /// A band whose lane plays a degree on every step of the song.
+    fn every_step(degree: i16) -> Project {
+        let nodes = [(1, notes(1, &[(0, self::degree(degree))]))];
+        band(nodes)
+            .edited([item(1, Play::of(n(1)), 0, 32)])
+            .unwrap()
+    }
+
+    #[test]
+    fn a_window_is_heard_as_the_passages_heard_in_it() {
+        let songs = [every_step(1), every_step(2), every_step(3), every_step(4)];
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let [first, second, third, fourth] = songs.each_ref().map(|song| playing(song, &flags));
+        // Three passages begin at the second of two steps, and one where the window
+        // ends: the last of the three is heard there.
+        let later = [(1, second), (1, third), (1, fourth), (2, second)];
+        let live = Window {
+            steps: 2,
+            later: &later,
+            ..window(0, first, &grooves)
+        };
+        let heard = Window {
+            later: &later[2..3],
+            ..live
+        };
+        let score = live.compile().unwrap();
+        assert_eq!(Ok(score.clone()), heard.compile());
+        assert_eq!(live.resounded(&score), heard.resounded(&score));
+        let pitch = |slot| heard_in(&score, slot)[0].3.lead().pitch.get();
+        assert_eq!([pitch(0), pitch(1)], [60, 65]);
+        // Passages that begin together, in a run, begin one window, which is heard as
+        // the last of them; one never heard begins no window, though its mixer differs.
+        let room = Rack::empty(id!(RackId(2)), mixer::MixerName::new("Room").unwrap());
+        let elsewhere = songs[1].edited([Edit::Mixer(mixer::Edit::AddRack(room))]);
+        let elsewhere = elsewhere.unwrap();
+        let unheard = playing(&elsewhere, &flags);
+        let later = [(1, unheard), (1, third), (1, fourth)];
+        let run = Run {
+            from: 0,
+            steps: 2,
+            now: first,
+            later: &later,
+            grooves: &grooves,
+        };
+        let windows = run.windows(NonZeroUsize::new(16).unwrap());
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].compile(), heard.compile());
+        // A later passage begins after the first step, and with the one before it if it
+        // is given as beginning sooner.
+        let at_once: &[(u64, Passage<'_>)] = &[(0, second), (2, fourth)];
+        let sooner: &[(u64, Passage<'_>)] = &[(2, second), (1, fourth)];
+        let after_the_first: &[(u64, Passage<'_>)] = &[(1, second), (2, fourth)];
+        let together: &[(u64, Passage<'_>)] = &[(2, fourth)];
+        for (given, heard) in [(at_once, after_the_first), (sooner, together)] {
+            let window = |later| Window {
+                steps: 3,
+                later,
+                ..live
+            };
+            assert_eq!(window(given).compile(), window(heard).compile());
+            let run = Run {
+                steps: 3,
+                later: given,
+                ..run
+            };
+            let windows = run.windows(NonZeroUsize::new(16).unwrap());
+            assert_eq!(windows.len(), 1);
+            assert_eq!(windows[0].compile(), window(heard).compile());
+        }
+        // One that begins where a window is full begins the next.
+        let later = [(2, fourth)];
+        let run = Run {
+            steps: 4,
+            later: &later,
+            ..run
+        };
+        let windows = run.windows(NonZeroUsize::new(2).unwrap());
+        let pitches = windows.iter().flat_map(|window| {
+            let score = window.compile().unwrap();
+            (0..2).map(move |slot| heard_in(&score, slot)[0].3.lead().pitch.get())
+        });
+        assert_eq!(pitches.collect::<Vec<_>>(), [60, 60, 65, 65]);
+    }
+
+    #[test]
+    fn the_passages_of_a_window_each_hear_their_own_song_at_one_song_step() {
+        // Two songs, each from its first step: one at each step of the window.
+        let songs = [every_step(1), every_step(2)];
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let end = songs[1].parts().song.end;
+        let again = Passage {
+            timeline: Some(Segment::new(1, 0, None, end)),
+            ..playing(&songs[1], &flags)
+        };
+        let later = [(1, again)];
+        let live = Window {
+            steps: 2,
+            later: &later,
+            ..window(0, playing(&songs[0], &flags), &grooves)
+        };
+        let score = live.compile().unwrap();
+        let pitch = |slot| heard_in(&score, slot)[0].3.lead().pitch.get();
+        assert_eq!([pitch(0), pitch(1)], [60, 62]);
+    }
+
+    #[test]
+    fn the_passages_of_a_window_remember_no_more_than_one_walk_does_in_all() {
+        // A reading near the limit at each of two bars' steps, of a node with nothing
+        // in it four stretches deep, and a passage beginning at each step.
+        let faster = |num| Transform::TimeScale { num, den: 1 };
+        let nodes = [
+            (1, notes(1024, &[])),
+            (2, stage(faster(13), 1, &[])),
+            (3, stage(Transform::Transpose { semitones: 1 }, 2, &[])),
+            (4, stage(faster(16), 3, &[])),
+            (5, stage(faster(16), 4, &[])),
+            (6, stage(faster(16), 5, &[])),
+        ];
+        let bars = Edit::Song(song::Edit::Bars(
+            cadence_music::tempo::BarCount::new(2).unwrap(),
+        ));
+        let project = band(nodes)
+            .edited([bars, item(1, Play::of(n(6)), 0, 32)])
+            .unwrap();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let passage = playing(&project, &flags);
+        let later: Vec<(u64, Passage<'_>)> = (1..32).map(|at| (at, passage)).collect();
+        let live = Window {
+            steps: 32,
+            later: &later,
+            ..window(0, passage, &grooves)
+        };
+        for most in [MOST_HELD / 4, MOST_HELD] {
+            let (mut first, mut later) = live.walks();
+            let mut readers = Readers::sharing(&mut first, &mut later, most);
+            assert!(live.compiled_by(&mut readers).is_ok());
+            // The passages fill what they may, and all of them hold no more than one
+            // walk may.
+            let walks = std::iter::once(&first).chain(&later);
+            let peak: usize = walks.map(|walk| walk.memory.peak()).sum();
+            assert!(
+                (most - most / 64..=most).contains(&peak),
+                "{peak} of {most}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_with_too_many_notes_played_late_is_refused_at_the_step_of_the_song_or_the_transport()
+    {
+        use cadence_model::material::node::Body;
+        use cadence_playback::score::{Untaken, MOST_LATE};
+        // Five lanes each playing on every step a fifth of the most notes a step may
+        // start late, and one more for one of them.
+        let late = |count: usize| {
+            let written: Vec<(u32, cadence_music::note::Note)> =
+                (0..count).map(|_| (0, at(degree(1), 0.5))).collect();
+            notes(1, &written)
+        };
+        let share = MOST_LATE / 5;
+        let nodes: [(u64, Body); 2] = [(1, late(share)), (2, late(MOST_LATE - 4 * share + 1))];
+        let mut edits = vec![item(1, Play::of(n(2)), 0, 256)];
+        let names = [name!("Two"), name!("Three"), name!("Four"), name!("Five")];
+        for (number, name) in (2..).zip(names) {
+            let lane = cadence_id::LaneId::new(number).unwrap();
+            let item = Item::new(item_id(number), lane, 0, 256, What::Play(Play::of(n(1))));
+            edits.push(Arrange::AddLane(Lane::new(lane, name, RACK)).into());
+            edits.push(
+                Arrange::AddItem {
+                    at: SheetRef::Song,
+                    item: item.unwrap(),
+                }
+                .into(),
+            );
+        }
+        let project = band(nodes).edited(edits).unwrap();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let song = Walk::new(project.parts(), &grooves).song(&flags);
+        let crowded = |step| Uncompiled::Untaken {
+            step,
+            why: Untaken::TooManyLate,
+        };
+        assert_eq!(song, Err(crowded(0)));
+        // A window from the fifth transport step holds it in its second slot.
+        let live = Window {
+            steps: 4,
+            ..window(5, playing(&project, &flags), &grooves)
+        };
+        assert_eq!(live.slot(5), 1);
+        assert_eq!(live.compile(), Err(crowded(5)));
     }
 }
 

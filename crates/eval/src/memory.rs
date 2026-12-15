@@ -5,6 +5,9 @@
 //! where reading it again would reach too deep or cost too much (`Walk::read`). So the
 //! memory only saves work, and it holds no more than a stated amount: past that it
 //! forgets the song steps it began to remember first.
+//!
+//! The walks of a window's passages share one memory, lent to whichever reads, and
+//! what each keeps is kept apart from what the others do.
 
 use crate::notes::Sounding;
 use crate::stream::Hit;
@@ -28,6 +31,10 @@ pub(crate) struct Kept<T> {
     pub(crate) reach: usize,
 }
 
+/// Which of the walks that share a memory something was kept by, and its song step:
+/// none for what is read apart from the song.
+type Whose = (usize, Option<u64>);
+
 /// What is remembered of one song step, or of no step for what is read apart from the
 /// song.
 #[derive(Default)]
@@ -41,9 +48,11 @@ struct Step<'a> {
 
 /// What the walk remembers.
 pub(crate) struct Memory<'a> {
-    steps: BTreeMap<Option<u64>, Step<'a>>,
+    steps: BTreeMap<Whose, Step<'a>>,
     /// The song steps remembered, by when each was begun.
-    begun: BTreeMap<u64, Option<u64>>,
+    begun: BTreeMap<u64, Whose>,
+    /// The walk it is lent to, of those that share it.
+    lent: usize,
     /// How many song steps have been begun, counted round past the most a `u64`
     /// holds.
     count: u64,
@@ -74,6 +83,7 @@ impl<'a> Memory<'a> {
         Self {
             steps: BTreeMap::new(),
             begun: BTreeMap::new(),
+            lent: 0,
             count: 0,
             held: 0,
             most,
@@ -94,6 +104,12 @@ impl<'a> Memory<'a> {
         self.peak
     }
 
+    /// Lends it to another of the walks that share it, which recalls only what it kept
+    /// itself.
+    pub(crate) fn lend(&mut self, walk: usize) {
+        self.lent = walk;
+    }
+
     /// Forgets everything.
     pub(crate) fn forget(&mut self) {
         self.steps.clear();
@@ -102,11 +118,14 @@ impl<'a> Memory<'a> {
     }
 
     pub(crate) fn notes(&self, key: &Remembered) -> Option<&Kept<Box<[Sounding<'a>]>>> {
-        self.steps.get(&key.song_step())?.notes.get(key)
+        self.steps
+            .get(&(self.lent, key.song_step()))?
+            .notes
+            .get(key)
     }
 
     pub(crate) fn hits(&self, key: &Remembered) -> Option<&Kept<Box<[Hit]>>> {
-        self.steps.get(&key.song_step())?.hits.get(key)
+        self.steps.get(&(self.lent, key.song_step()))?.hits.get(key)
     }
 
     pub(crate) fn setting(
@@ -115,7 +134,10 @@ impl<'a> Memory<'a> {
         param: NodeParam,
         song_step: Option<u64>,
     ) -> Option<&Kept<f32>> {
-        self.steps.get(&song_step)?.settings.get(&(node, param))
+        self.steps
+            .get(&(self.lent, song_step))?
+            .settings
+            .get(&(node, param))
     }
 
     pub(crate) fn keep_notes(&mut self, key: Remembered, kept: Kept<Box<[Sounding<'a>]>>) {
@@ -148,14 +170,19 @@ impl<'a> Memory<'a> {
 
     /// Keeps something that holds `held` at a song step, forgetting the song steps
     /// begun first until there is room for it. `put` keeps it, and says how much what
-    /// it replaced held. Nothing is kept that could not fit were everything else
-    /// forgotten.
+    /// it replaced held. Nothing is kept, and nothing forgotten for it, that could not
+    /// fit were everything else forgotten.
     fn keep(
         &mut self,
         song_step: Option<u64>,
         held: usize,
         put: impl FnOnce(&mut Step<'a>) -> usize,
     ) {
+        // Alone, it holds itself and its song step.
+        if held >= self.most {
+            return;
+        }
+        let song_step = (self.lent, song_step);
         loop {
             let begun = self.steps.contains_key(&song_step);
             let needed = held + usize::from(!begun);
@@ -254,10 +281,62 @@ mod tests {
     }
 
     #[test]
-    fn what_could_not_fit_were_everything_else_forgotten_is_not_kept() {
+    fn what_could_not_fit_were_everything_else_forgotten_is_not_kept_and_forgets_nothing() {
         let mut memory = Memory::holding(1);
         keep(&mut memory, 1, Some(0));
         assert_eq!((memory.held(), kept(&memory, 1, Some(0))), (0, false));
+        // Two settings at a song step hold three, which fit.
+        use crate::fixture::{degree, key, n, notes, song};
+        use crate::walk::{remembered, Walk};
+        use cadence_music::scale::Scale;
+        use cadence_sound::filter_grooves::GrooveBank;
+        let project = song([(1, notes(1, &[(0, degree(1))]))]);
+        let grooves = GrooveBank::empty();
+        let walk = Walk::new(project.parts(), &grooves);
+        let (seat, key) = (walk.alone(), key(60, Scale::MAJOR));
+        let note = Sounding {
+            offset: cadence_music::note::Offset::START,
+            tones: degree(1).tones,
+            key: &key,
+            locks: Vec::new(),
+        };
+        let reading = |count: usize| Kept {
+            read: vec![note.clone(); count].into_boxed_slice(),
+            cost: 1,
+            reach: 0,
+        };
+        let mut memory = Memory::holding(3);
+        keep(&mut memory, 1, Some(0));
+        keep(&mut memory, 2, Some(0));
+        assert_eq!(memory.held(), 3);
+        // A reading of two notes holds three, and four with its step apart from the
+        // song: it is not kept, and the settings stay.
+        memory.keep_notes(remembered(n(1), 0, &seat), reading(2));
+        assert_eq!(memory.held(), 3);
+        assert!(kept(&memory, 1, Some(0)) && kept(&memory, 2, Some(0)));
+        assert!(memory.notes(&remembered(n(1), 0, &seat)).is_none());
+        // A reading of one note fits once the song step begun first is forgotten.
+        memory.keep_notes(remembered(n(1), 0, &seat), reading(1));
+        assert_eq!(memory.held(), 3);
+        assert!(!kept(&memory, 1, Some(0)));
+        assert!(memory.notes(&remembered(n(1), 0, &seat)).is_some());
+    }
+
+    #[test]
+    fn the_walks_that_share_a_memory_each_recall_only_what_they_kept() {
+        let mut memory = Memory::holding(4);
+        keep(&mut memory, 1, Some(0));
+        memory.lend(1);
+        assert!(!kept(&memory, 1, Some(0)));
+        keep(&mut memory, 2, Some(0));
+        // Both are held, each step apart: the whole memory holds no more than its most.
+        assert_eq!(memory.held(), 4);
+        keep(&mut memory, 3, Some(0));
+        assert_eq!(memory.held(), 3);
+        memory.lend(0);
+        assert!(!kept(&memory, 1, Some(0)) && !kept(&memory, 2, Some(0)));
+        memory.lend(1);
+        assert!(kept(&memory, 2, Some(0)) && kept(&memory, 3, Some(0)));
     }
 
     #[test]
@@ -299,7 +378,7 @@ mod tests {
             slot::<Remembered, Kept<Box<[Sounding<'_>]>>>(),
             slot::<Remembered, Kept<Box<[Hit]>>>(),
             slot::<(NodeId, NodeParam), Kept<f32>>(),
-            ordered::<Option<u64>, Step<'_>>() + ordered::<u64, Option<u64>>(),
+            ordered::<Whose, Step<'_>>() + ordered::<u64, Whose>(),
         ];
         for bytes in most {
             assert!(bytes <= HELD_BYTES, "{most:?}");
