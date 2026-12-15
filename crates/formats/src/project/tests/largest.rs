@@ -93,6 +93,18 @@ fn items_by_the_hundred_thousand_are_more_than_an_arrangement_holds() {
 }
 
 #[test]
+fn stand_ins_by_the_hundred_thousand_for_nodes_not_there_are_refused_at_the_first() {
+    let bytes = largest(
+        |file| file["arrangement"]["sections"][0]["settings"]["stand_ins"] = json!(FILLED),
+        ("[", "]"),
+        |index| format!("{{\"node\":{},\"stand_in\":1}}", 1_000 + index),
+    );
+    let absent = Refused::NoNode(NodeId::new(1_000).unwrap());
+    let fault = decoded(&bytes).unwrap_err();
+    assert_eq!(fault, (String::new(), Why::Project(absent)));
+}
+
+#[test]
 fn pins_by_the_hundred_thousand_in_one_section_are_read() {
     // Racks whose instruments have as many zones and modules as an instrument may, each
     // module of the kind with the most parameters, so that one section can hold a

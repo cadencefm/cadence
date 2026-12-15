@@ -1,34 +1,47 @@
-//! What checking a song reads otherwise than the song, as the song grows: a song four
-//! times as large, in every way it grows at once, counts at most twelve times as many
-//! readings, four times over with one more than the logarithm of four; and a song that
-//! reads more otherwise than the limit is refused having counted the limit and no more.
+//! What checking a song's sections and instances spends, as the song grows: a song
+//! four times as large, in every way it grows at once, spends at most twelve times as
+//! many readings, four times over with one more than the logarithm of four; a song that
+//! would spend more than the limit is refused having spent no more than it; and a
+//! stand-in that names a node the song does not hold is refused before anything is
+//! worked out from any.
 
 use super::shapes::*;
 use super::*;
 
-/// How many times as many readings checking a song four times as large may count:
+/// How many times as many readings checking a song four times as large may spend:
 /// `4 × (1 + log₂ 4)`.
 const FOUR_TIMES: usize = 12;
 
-/// The readings checking a song counts, which is whole.
-fn readings(shape: Shape) -> usize {
+/// The readings checking a song spends, which is whole.
+fn readings(shape: Shape) -> Readings {
     let (project, tally) = shape.counted();
     assert_eq!(project.err(), None);
-    tally.readings.counted()
+    tally.readings
 }
 
-/// The readings counted for a song and for one four times as large, the second at most
-/// [`FOUR_TIMES`] the first.
-fn grown(small: Shape, large: Shape) -> (usize, usize) {
+/// The readings spent on a song and on one four times as large, the second at most
+/// [`FOUR_TIMES`] the first, each in all and of nodes resolved again.
+fn grown(small: Shape, large: Shape) -> [(usize, usize); 2] {
     let (small, large) = (readings(small), readings(large));
-    assert!(large <= FOUR_TIMES * small, "{large} against {small}");
-    (small, large)
+    assert!(
+        large.spent() <= FOUR_TIMES * small.spent(),
+        "{large:?} against {small:?}"
+    );
+    let nodes = |readings: Readings| readings.of(Reading::Node);
+    [(small.spent(), large.spent()), (nodes(small), nodes(large))]
 }
 
 #[test]
-fn a_stand_in_of_its_own_in_each_place_that_nothing_reads_counts_nothing() {
+fn a_stand_in_of_its_own_in_each_place_that_nothing_reads_costs_its_stand_ins_alone() {
+    // A section looks at its stand-in, marks the node it stands in for, asks twice to
+    // follow it, and looks through what it reads in place of the node twice, once to tell
+    // it from what each place before it reads and once to change it: six. An instance
+    // does so with its own stand-in and, following and looking through, its section's
+    // too: ten.
     let each = |instances| stand_in_each(Places::quartered(instances));
-    assert_eq!(grown(each(64), each(256)), (0, 0));
+    let [spent, nodes] = grown(each(64), each(256));
+    assert_eq!(spent, (16 * 6 + 64 * 10, 64 * 6 + 256 * 10));
+    assert_eq!(nodes, (0, 0));
 }
 
 #[test]
@@ -37,15 +50,17 @@ fn chains_stood_in_count_each_link_above_once_where_places_read_alike() {
     // four ways and then sixteen, and the thirty transpositions above each root read
     // otherwise for each.
     let chains = |instances, chains| deep_chains_stood_in(Places::quartered(instances), chains, 2);
-    assert_eq!(grown(chains(32, 8), chains(128, 32)), (240, 960));
+    let [spent, nodes] = grown(chains(32, 8), chains(128, 32));
+    assert_eq!(spent, (848, 4 * 848));
+    assert_eq!(nodes, (240, 960));
 }
 
 #[test]
 fn many_stood_in_for_count_each_stack_above_once_for_each_way_they_are_read() {
-    let many = |instances, each| many_stood_in(Places::quartered(instances), each);
-    let (small, large) = grown(many(16, 64), many(64, 256));
-    assert!(small > 0, "a stack reads what is stood in for otherwise");
-    assert_eq!(large, 4 * small);
+    let many = |each| many_stood_in(Places::quartered(16), each);
+    let [spent, nodes] = grown(many(64), many(256));
+    assert_eq!(spent, (8_704, 33_856));
+    assert_eq!(nodes, (192, 4 * 192));
 }
 
 #[test]
@@ -53,16 +68,21 @@ fn one_stood_in_everywhere_counts_its_readers_once_for_each_way_it_is_read() {
     // Sixteen ways, whatever the places, and each reversal above read otherwise in each.
     let everywhere =
         |nodes, instances| one_stood_in_everywhere(nodes, Places::quartered(instances));
-    let (small, large) = grown(everywhere(256, 16), everywhere(1024, 64));
-    assert_eq!((small, large), (16 * (256 - 17), 16 * (1024 - 17)));
+    let [spent, nodes] = grown(everywhere(256, 16), everywhere(1024, 64));
+    assert_eq!(spent, (4_199, 17_615));
+    assert_eq!(nodes, (16 * (256 - 17), 16 * (1024 - 17)));
 }
 
 #[test]
 fn stand_ins_of_the_same_shape_cost_their_readers_nothing_however_they_combine() {
+    // What they cost is marking, once, every node built from what any place stands in
+    // for, which here is every join; and their stand-ins.
     let alike = |instances, readers, alternatives| {
         alike(Places::quartered(instances), readers, alternatives)
     };
-    assert_eq!(grown(alike(64, 256, 4), alike(256, 1024, 8)), (0, 0));
+    let [spent, nodes] = grown(alike(64, 256, 4), alike(256, 1024, 8));
+    assert_eq!(spent, (9_357, 37_465));
+    assert_eq!(nodes, (0, 0));
 }
 
 #[test]
@@ -82,10 +102,16 @@ fn a_chain_of_its_own_in_each_place_counts_what_reads_it_once_for_each_way_it_is
         }
         .shape()
     };
-    for moved in [Moved::Nothing, Moved::Apart, Moved::Through] {
-        let (small, _) = grown(chained(32, 64, moved), chained(128, 256, moved));
-        assert!(small > 0, "{moved:?}");
-    }
+    let grown = |moved| grown(chained(32, 64, moved), chained(128, 256, moved));
+    let moved = [Moved::Nothing, Moved::Apart, Moved::Through];
+    assert_eq!(
+        moved.map(grown),
+        [
+            [(1_112, 4_466), (258, 1_050)],
+            [(1_224, 4_914), (258, 1_050)],
+            [(1_517, 6_101), (66, 282)],
+        ]
+    );
 }
 
 #[test]
@@ -104,10 +130,22 @@ fn what_each_place_follows_round_a_modulation_is_counted() {
         };
         let (project, tally) = shape.shape().counted();
         assert_eq!(project.err(), None);
-        tally.readings.followed()
+        tally.readings.of(Reading::Followed)
     };
     let moved = [Moved::Nothing, Moved::Apart, Moved::Through];
     assert_eq!(moved.map(followed), [0, 0, 66]);
+}
+
+#[test]
+fn following_round_a_modulation_goes_no_further_than_what_may_read_otherwise() {
+    // The section is followed from what stands in, which an instance stands a curve in
+    // for, so it may read otherwise; nothing it reads can, however deep, and is not
+    // followed.
+    for below in [0, 20] {
+        let (project, tally) = stood_on_apart(below).counted();
+        assert_eq!(project.err(), None);
+        assert_eq!(tally.readings.of(Reading::Followed), 1);
+    }
 }
 
 #[test]
@@ -124,7 +162,9 @@ fn places_holding_one_chain_count_its_readers_once() {
         }
         .shape()
     };
-    assert_eq!(grown(one(32, 64), one(128, 256)), (64, 256));
+    let [spent, nodes] = grown(one(32, 64), one(128, 256));
+    assert_eq!(spent, (961, 3_841));
+    assert_eq!(nodes, (64, 256));
 }
 
 #[test]
@@ -134,14 +174,16 @@ fn places_that_read_alike_are_checked_once() {
     // once, however many places stand it in. The last place, an instance, stands in what
     // its section does as well, and walks the reversal once more over its own rhythm.
     let alike = |instances| alike_over_what_is_stood_in(Places::quartered(instances), 64);
-    assert_eq!(grown(alike(16), alike(64)), (2 + 64 + 1, 2 + 64 + 1));
+    let [spent, nodes] = grown(alike(16), alike(64));
+    assert_eq!(spent, (322, 682));
+    assert_eq!(nodes, (2 + 64 + 1, 2 + 64 + 1));
 }
 
 #[test]
 fn a_song_as_one_is_written_counts_what_its_variations_change() {
-    let (small, large) = grown(written(4), written(16));
-    assert!(small > 0);
-    assert!(large <= 4 * small);
+    let [spent, nodes] = grown(written(4), written(16));
+    assert_eq!(spent, (237, 805));
+    assert_eq!(nodes, (48, 72));
 }
 
 #[test]
@@ -152,22 +194,78 @@ fn a_root_many_read_stood_in_by_every_place_counts_each_reader_in_each() {
         sections: 16,
         instances: 48,
     };
-    assert_eq!(readings(shared_root(places, 500)), 64 * 500);
+    let spent = readings(shared_root(places, 500));
+    assert_eq!(spent.of(Reading::Node), 64 * 500);
+    assert_eq!(spent.spent(), 32_948);
 }
 
 #[test]
-fn a_song_reading_more_otherwise_than_the_limit_is_refused_having_counted_the_limit() {
-    // A song may change 262,144 readings. Its 1,280 places each reading 204 nodes
-    // otherwise change 261,120; at 205 each they would change 262,400, and the count
-    // stops at the limit.
+fn a_song_spending_more_than_the_limit_is_refused_having_spent_no_more_than_it() {
+    // A song may spend 262,144 readings. Its 1,280 places each reading 195 joins
+    // otherwise spend 261,680, of them 249,600 on the joins; at 196 each they would spend
+    // 262,976, and the check stops having spent the limit.
     assert_eq!(arrangement::Limit::Readings.most(), 262_144);
     let places = Places::quartered(1024);
     assert_eq!(places.count(), 1280);
-    assert_eq!(readings(every_place_otherwise(places, 204)), 261_120);
-    let (project, tally) = every_place_otherwise(places, 205).counted();
+    let spent = readings(every_place_otherwise(places, 195));
+    assert_eq!(
+        (spent.spent(), spent.of(Reading::Node)),
+        (261_680, 1280 * 195)
+    );
+    let (project, tally) = every_place_otherwise(places, 196).counted();
     assert!(
         matches!(project, Err(Refused::Readings { .. })),
         "{project:?}"
     );
-    assert_eq!(tally.readings.counted(), 262_144);
+    assert_eq!(tally.readings.spent(), 262_144);
+}
+
+#[test]
+fn a_stand_in_naming_a_node_not_there_is_refused_before_anything_is_worked_out() {
+    // A section standing forty thousand nodes the song does not hold in for as many
+    // others is refused at the first, having looked at that one.
+    let absent_node = Refused::NoNode(NodeId::new(1_000_000).unwrap());
+    let (project, tally) = absent(40_000, 1024).counted();
+    assert_eq!(project.err(), Some(absent_node.clone()));
+    assert_eq!(tally.readings.spent(), 1);
+    // The last of 256 instances names one, under a section standing a thousand in: each
+    // place's own stand-ins are looked at once and what they stand in for marked, and
+    // nothing is followed or resolved.
+    let (project, tally) = wide_then_absent(1000, 256).counted();
+    assert_eq!(project.err(), Some(absent_node));
+    let spent = |reading| tally.readings.of(reading);
+    let kinds = [
+        Reading::StandIn,
+        Reading::Marked,
+        Reading::Node,
+        Reading::Followed,
+    ];
+    assert_eq!(kinds.map(spent), [1000 + 256, 1000 + 255, 0, 0]);
+}
+
+#[test]
+fn instances_that_each_follow_their_sections_stand_ins_again_spend_no_more_than_the_limit() {
+    // Each instance stands one of its own in over its section's: it follows the
+    // section's stand-ins again, and is refused once that is more than may be spent.
+    let most = arrangement::Limit::Readings.most();
+    let refused = |instance| {
+        Err(Refused::Readings {
+            at: SettingsRef::Instance(InstanceId::new(instance).unwrap()),
+        })
+    };
+    let shapes = [
+        (wide(250, 64), Ok(49_507)),
+        (wide(1000, 256), refused(86)),
+        (wide(4000, 1024), refused(21)),
+        (wide_kept(250, 64), Ok(66_151)),
+        (wide_kept(750, 256), refused(86)),
+        (wide_kept(1500, 512), refused(42)),
+        (wide_kept(3000, 1024), refused(21)),
+    ];
+    for (shape, expected) in shapes {
+        let (project, tally) = shape.counted();
+        let spent = tally.readings.spent();
+        assert!(spent <= most, "{spent}");
+        assert_eq!(project.map(|_| spent), expected);
+    }
 }

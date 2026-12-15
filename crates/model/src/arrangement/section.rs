@@ -5,7 +5,7 @@ use super::context::ConductorContext;
 use super::sheet::Sheet;
 use super::Reader;
 use crate::address::{Address, Target};
-use crate::material::nodes::Mistyped;
+use crate::material::nodes::{Halt, Readings};
 use crate::material::replacements::Replacements;
 use cadence_id::{InstanceId, NodeId, SectionId};
 use cadence_music::key::Key;
@@ -52,12 +52,12 @@ impl StandIns {
     }
 
     /// What is read in place of each node stood in for, where these are all the
-    /// stand-ins there are, each chain of them followed once: in proportion to how many
-    /// there are. Refused where a chain comes back to a node on it, or is longer than
-    /// [`MAX_CHAIN`](crate::material::nodes::MAX_CHAIN).
-    pub(crate) fn replacements(&self) -> Result<Replacements, Mistyped> {
+    /// stand-ins there are, each chain of them followed once and each stand-in asked
+    /// for spent from `readings`. Refused where a chain comes back to a node on it, or is
+    /// longer than [`MAX_CHAIN`](crate::material::nodes::MAX_CHAIN).
+    pub(crate) fn replacements(&self, readings: &mut Readings) -> Result<Replacements, Halt> {
         let stood_in = self.pairs.iter().map(|(node, _)| *node);
-        Replacements::follow(stood_in, |node| self.get(node))
+        Replacements::follow(stood_in, |node| self.get(node), readings)
     }
 
     /// Stands `stand_in` in for a node, or with none has the node read as itself again.
@@ -464,5 +464,18 @@ mod tests {
             set.set(address(node), Some(node as f32)).unwrap();
         }
         assert_eq!(set, collected);
+    }
+
+    #[test]
+    fn stand_ins_are_kept_in_the_order_of_their_nodes_and_each_is_found_by_its_own() {
+        let node = |number: u64| NodeId::new(number).unwrap();
+        let mut set = StandIns::default();
+        for number in (1..=64).rev() {
+            set.set(node(number), Some(node(100 + number))).unwrap();
+        }
+        let held: Vec<NodeId> = set.iter().map(|(node, _)| node).collect();
+        assert_eq!(held, (1..=64).map(node).collect::<Vec<_>>());
+        assert!((1..=64).all(|number| set.get(node(number)) == Some(node(100 + number))));
+        assert_eq!(set.get(node(65)), None);
     }
 }

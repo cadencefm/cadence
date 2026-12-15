@@ -5,7 +5,7 @@ use super::context::ConductorContext;
 use super::section::{Instance, Section, Settings};
 use super::{Arrangement, Contents};
 use crate::address::Address;
-use crate::material::nodes::Mistyped;
+use crate::material::nodes::{Halt, Readings};
 use crate::material::replacements::Replacements;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{InstanceId, NodeId, SectionId};
@@ -83,14 +83,14 @@ impl<'a> Placed<'a> {
     }
 
     /// What is read here in place of each node the instance or its section stands
-    /// another in for, each chain of stand-ins followed once: in proportion to the
-    /// stand-ins of both. Refused where a chain comes back to a node on it, or is longer
-    /// than [`MAX_CHAIN`](crate::material::nodes::MAX_CHAIN).
-    pub(crate) fn replacements(&self) -> Result<Replacements, Mistyped> {
+    /// another in for, each chain of stand-ins followed once and each stand-in asked for
+    /// spent from `readings`: the stand-ins of both. Refused where a chain comes back to
+    /// a node on it, or is longer than [`MAX_CHAIN`](crate::material::nodes::MAX_CHAIN).
+    pub(crate) fn replacements(&self, readings: &mut Readings) -> Result<Replacements, Halt> {
         let (own, shared) = self.settings();
         let stood_in = own.stand_ins.iter().chain(shared.stand_ins.iter());
         let stood_in = stood_in.map(|(node, _)| node);
-        Replacements::follow(stood_in, |node| self.stand_in(node))
+        Replacements::follow(stood_in, |node| self.stand_in(node), readings)
     }
 
     /// Whether any node is read for another here.

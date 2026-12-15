@@ -184,8 +184,8 @@ impl Memo for Vec<Option<Mark>> {
 /// knows what the song reads already. What it comes to is kept in `room`, stamped with
 /// the walk. A node built from nothing that any section or instance stands in for reads
 /// as the song reads it; below a stand-in, any other is walked, and above what is stood
-/// in for, only what the walk has come to reads otherwise. Each node walked is counted
-/// in `readings`.
+/// in for, only what the walk has come to reads otherwise. Each node walked below a
+/// stand-in is spent from `readings` before it is resolved.
 struct Placed<'r> {
     known: &'r [Known],
     room: &'r mut Room,
@@ -214,7 +214,7 @@ impl Memo for Placed<'_> {
     }
 
     fn define(&mut self, _at: usize) -> Result<(), Halt> {
-        Ok(self.readings.resolve()?)
+        Ok(self.readings.spend(Reading::Node, 1)?)
     }
 }
 
@@ -429,7 +429,7 @@ impl Graph {
         id: NodeId,
         replaced: impl Fn(NodeId) -> Option<NodeId>,
     ) -> Result<Resolved, Mistyped> {
-        let mut chains = Chains::new(replaced);
+        let mut chains = Chains::new(|node| Ok::<_, Mistyped>(replaced(node)));
         let mut walk = self.walk(|id| chains.end(id), HashMap::new());
         walk.resolve(id, 0).map(|known| known.resolved)
     }
@@ -530,60 +530,62 @@ impl From<Spent> for Halt {
     }
 }
 
-/// The node readings a song's sections and instances change between them, counted as
-/// each is read, against the most there may be: a node resolved where it reads
-/// otherwise than the song, or followed for a modulation that may come round there.
+/// What one reading is: a piece of the work of checking a song's sections and
+/// instances, each no larger however large the song is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// A stand-in a section or an instance holds, looked at, followed, compared, kept or
+    /// looked through once.
+    StandIn,
+    /// A node come to in a walk up from what some section or instance stands in for,
+    /// marking what may read otherwise anywhere.
+    Marked,
+    /// A node resolved below a stand-in, or taken up again above what is stood in for,
+    /// where a section or an instance may read it otherwise than the song does.
+    Node,
+    /// A node followed, and looked round, for a modulation that may come round where a
+    /// section or an instance stands something in.
+    Followed,
+}
+
+/// The readings checking a song's sections and instances does, against the most there
+/// may be. Every piece of that work is a reading, spent here before it is done, so the
+/// check does no more than the most there may be, and stops where it would.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Readings {
     most: usize,
-    resolved: usize,
-    followed: usize,
+    spent: usize,
+    /// Of those spent, how many of each kind.
+    of: [usize; 4],
 }
 
 impl Readings {
     pub(crate) fn new(most: usize) -> Self {
         Self {
             most,
-            resolved: 0,
-            followed: 0,
+            spent: 0,
+            of: [0; 4],
         }
     }
 
-    /// How many there have been.
-    pub(crate) fn counted(&self) -> usize {
-        self.resolved + self.followed
-    }
-
-    /// Of those, the nodes resolved.
+    /// How many have been spent.
     #[cfg(test)]
-    pub(crate) fn resolved(&self) -> usize {
-        self.resolved
+    pub(crate) fn spent(&self) -> usize {
+        self.spent
     }
 
-    /// Of those, the nodes followed for a modulation.
+    /// How many of one kind have been spent.
     #[cfg(test)]
-    pub(crate) fn followed(&self) -> usize {
-        self.followed
+    pub(crate) fn of(&self, reading: Reading) -> usize {
+        self.of[reading as usize]
     }
 
-    fn spend(&self) -> Result<(), Spent> {
-        if self.counted() >= self.most {
-            return Err(Spent);
-        }
-        Ok(())
-    }
-
-    /// Counts a node resolved, or stops when there would be too many.
-    pub(crate) fn resolve(&mut self) -> Result<(), Spent> {
-        self.spend()?;
-        self.resolved += 1;
-        Ok(())
-    }
-
-    /// Counts a node followed, or stops when there would be too many.
-    pub(crate) fn follow(&mut self) -> Result<(), Spent> {
-        self.spend()?;
-        self.followed += 1;
+    /// Spends `count` readings of one kind, before they are done; or stops, spending
+    /// none of them, where they would be more than there may be.
+    pub(crate) fn spend(&mut self, reading: Reading, count: usize) -> Result<(), Spent> {
+        let spent = self.spent.checked_add(count);
+        self.spent = spent.filter(|spent| *spent <= self.most).ok_or(Spent)?;
+        self.of[reading as usize] += count;
         Ok(())
     }
 }
@@ -614,25 +616,36 @@ impl Resolutions<'_> {
         Some(self.known[at].resolved)
     }
 
-    /// Room to read the graph in where `stood_in` holds every node that some section or
-    /// instance stands in for. Made in one walk up from those nodes.
-    pub(crate) fn room(&self, stood_in: impl IntoIterator<Item = NodeId>) -> Room {
+    /// Room to read the graph in, with nothing in it marked as stood in for yet.
+    pub(crate) fn room(&self) -> Room {
         let count = self.known.len();
-        let mut touched = vec![false; count];
-        let places = stood_in.into_iter().filter_map(|id| self.graph.place(id));
-        let mut pending: Vec<usize> = places.collect();
-        while let Some(at) = pending.pop() {
-            if !std::mem::replace(&mut touched[at], true) {
-                pending.extend(&self.readers[at]);
-            }
-        }
         Room {
-            touched,
+            touched: vec![false; count],
             marks: vec![(0, Mark::Walking); count],
             queued: vec![0; count],
             stamp: 0,
             changes: HashSet::new(),
         }
+    }
+
+    /// Marks in `room` each of `stood_in`, which some section or instance stands in for,
+    /// and every node built from one, in a walk up from them that comes to no node it
+    /// has marked already. Each node come to is spent from `readings` first.
+    pub(crate) fn touch(
+        &self,
+        room: &mut Room,
+        stood_in: impl IntoIterator<Item = NodeId>,
+        readings: &mut Readings,
+    ) -> Result<(), Spent> {
+        let places = stood_in.into_iter().filter_map(|id| self.graph.place(id));
+        let mut pending: Vec<usize> = places.collect();
+        while let Some(at) = pending.pop() {
+            readings.spend(Reading::Marked, 1)?;
+            if !std::mem::replace(&mut room.touched[at], true) {
+                pending.extend(&self.readers[at]);
+            }
+        }
+        Ok(())
     }
 
     /// Whether every node read where `replacements` gives what is read in place of some
@@ -645,8 +658,10 @@ impl Resolutions<'_> {
     /// period, and no taller, changes nothing above it. A node stood in for is read
     /// nowhere there, and is not resolved there at all. A set of changes followed up
     /// already, for another section or instance that leaves the same nodes unread where
-    /// a change could come up to them, is not followed again. Each node resolved is
-    /// counted in `readings`, and the walk stops when they are spent.
+    /// a change could come up to them, is not followed again. Each stand-in looked
+    /// through, each change kept, each node resolved below a stand-in and each taken up
+    /// above what is stood in for is spent from `readings` before it is, and the walk
+    /// stops where they would be too many.
     pub(crate) fn stood_in(
         &self,
         room: &mut Room,
@@ -654,6 +669,7 @@ impl Resolutions<'_> {
         readings: &mut Readings,
     ) -> Result<(), Halt> {
         let graph = self.graph;
+        readings.spend(Reading::StandIn, replacements.len())?;
         room.stamp += 1;
         let stamp = room.stamp;
         let read = |id| Ok(replacements.get(id).unwrap_or(id));
@@ -676,7 +692,11 @@ impl Resolutions<'_> {
                 changes.push((node, None));
             }
         }
-        if changed.is_empty() || !walk.memo.room.changes.insert(changes) {
+        if changed.is_empty() {
+            return Ok(());
+        }
+        walk.memo.readings.spend(Reading::StandIn, changes.len())?;
+        if !walk.memo.room.changes.insert(changes) {
             return Ok(());
         }
 
@@ -689,6 +709,7 @@ impl Resolutions<'_> {
         }
         for height in 0..=MAX_DEPTH {
             while let Some(at) = queue[height].pop() {
+                walk.memo.readings.spend(Reading::Node, 1)?;
                 let id = graph.nodes[at].id();
                 if replacements.get(id).is_some() {
                     continue;
@@ -697,7 +718,6 @@ impl Resolutions<'_> {
                 let read = match mark {
                     Mark::Done(read) if walked == stamp => read,
                     _ => {
-                        walk.memo.define(at)?;
                         let read = walk.define(at, 0)?;
                         if read.height > MAX_DEPTH {
                             return Err(Mistyped::TooDeep.into());
@@ -1538,19 +1558,24 @@ mod tests {
         nodes: &Nodes,
         places: &[&[(NodeId, NodeId)]],
     ) -> Vec<(Result<(), Halt>, usize)> {
-        let replacements = |pairs: &[(NodeId, NodeId)]| {
+        let mut readings = Readings::new(usize::MAX);
+        let mut replacements = |pairs: &[(NodeId, NodeId)]| {
             let stand_in = |node| pairs.iter().find(|(of, _)| *of == node).map(|(_, by)| *by);
-            Replacements::follow(pairs.iter().map(|(of, _)| *of), stand_in).unwrap()
+            let stood_in = pairs.iter().map(|(of, _)| *of);
+            Replacements::follow(stood_in, stand_in, &mut readings).unwrap()
         };
         let replacements: Vec<_> = places.iter().map(|pairs| replacements(pairs)).collect();
         let resolutions = nodes.resolutions().unwrap();
-        let mut room = resolutions.room(replacements.iter().flat_map(Replacements::nodes));
-        let mut readings = Readings::new(usize::MAX);
+        let mut room = resolutions.room();
+        let stood_in = replacements.iter().flat_map(Replacements::nodes);
+        resolutions
+            .touch(&mut room, stood_in, &mut readings)
+            .unwrap();
         let mut read = Vec::new();
         for replacements in &replacements {
-            let before = readings.resolved();
+            let before = readings.of(Reading::Node);
             let whole = resolutions.stood_in(&mut room, replacements, &mut readings);
-            read.push((whole, readings.resolved() - before));
+            read.push((whole, readings.of(Reading::Node) - before));
         }
         read
     }
@@ -1614,6 +1639,65 @@ mod tests {
         );
         let nodes = nodes.unwrap();
         assert_eq!(read_where(&nodes, &[(node(10), twice)]), (Ok(()), 20));
+    }
+
+    /// A rhythm of `length` steps.
+    fn beats(length: usize) -> Body {
+        Body::Rhythm {
+            steps: vec![true; length],
+        }
+    }
+
+    #[test]
+    fn what_reads_a_stand_in_is_read_again_only_up_to_where_it_comes_out_as_in_the_song() {
+        // A rhythm of one step stood in for by one of two, under a stack with a rhythm of
+        // four: the stack comes round every four steps either way, so the ten reversals
+        // above it read as in the song and none is read again.
+        let (one, two, four, stack) = (node(1), node(2), node(3), node(4));
+        let mut held = vec![
+            made(one, beats(1)),
+            made(two, beats(2)),
+            made(four, beats(4)),
+            made(stack, apply(Transform::Stack, one, &[four])),
+        ];
+        for number in 5..15 {
+            let under = node(number - 1);
+            held.push(made(node(number), apply(Transform::Reverse, under, &[])));
+        }
+        let nodes = Nodes::new(held).unwrap();
+        assert_eq!(read_where(&nodes, &[(one, two)]), (Ok(()), 1));
+        // A rhythm of three makes the stack come round every twelve, and each reversal
+        // above it is read again.
+        let three = node(15);
+        let nodes = changed(&nodes, [Edit::Add(made(three, beats(3)))]).unwrap();
+        assert_eq!(read_where(&nodes, &[(one, three)]), (Ok(()), 11));
+    }
+
+    #[test]
+    fn a_node_stood_in_for_only_elsewhere_is_read_as_in_the_song() {
+        // One place stands a rhythm in for the root of ten reversals, and another a
+        // rhythm in for one beside them under a stack: where the second is checked, the
+        // reversals are read as in the song, and only the stack is read again.
+        let (root, other, one, two, stack) = (node(1), node(2), node(20), node(21), node(22));
+        let mut held = vec![
+            made(root, beats(4)),
+            made(other, beats(8)),
+            made(one, beats(1)),
+            made(two, beats(2)),
+        ];
+        for number in 3..13 {
+            let under = match number {
+                3 => root,
+                _ => node(number - 1),
+            };
+            held.push(made(node(number), apply(Transform::Reverse, under, &[])));
+        }
+        held.push(made(stack, apply(Transform::Stack, one, &[node(12)])));
+        let nodes = Nodes::new(held).unwrap();
+        let first: &[_] = &[(root, other)];
+        let second: &[_] = &[(one, two)];
+        let read = read_in_turn(&nodes, &[first, second]);
+        assert_eq!(read, [(Ok(()), 11), (Ok(()), 1)]);
     }
 
     #[test]

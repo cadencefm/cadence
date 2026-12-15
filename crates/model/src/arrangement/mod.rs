@@ -96,15 +96,28 @@ pub enum Limit {
     Launches,
     /// Launch slots on one lane.
     LaneLaunches,
-    /// Node readings that sections and instances change between them. Where one stands
-    /// a node in for another, what is read there in place of the node is resolved as it
-    /// is read there, with what it is built from that anything is stood in for under;
-    /// each node that reads what is stood in for is resolved again while what it reads
-    /// comes out otherwise than in the song; and where a modulation's curve reads what is
-    /// stood in for, what is read from the stand-in on is followed to see whether it
-    /// comes round. Each of those is one reading. Sections and instances that read alike
-    /// count once, and a stand-in of the same kind, length and period as what it stands
-    /// in for, and built no taller, costs what reads it nothing.
+    /// Readings checking the sections and instances spends, between them all. Every
+    /// piece of that work is a reading, spent before it is done, and the check stops
+    /// where one more would pass the limit; besides them it reads the graph and the
+    /// modulations once for the whole song.
+    ///
+    /// Every stand-in each section and instance holds is looked at first, one reading
+    /// each, and refused there where it names a node the song does not hold or one of
+    /// another kind, before anything is worked out from any; each node come to in a walk
+    /// up from what is stood in for, marking what may read otherwise, is one. Then what
+    /// each section, and each instance with stand-ins of its own, reads in place of a node
+    /// is followed, one reading for each stand-in asked for, an instance's own and its
+    /// section's; looked through once to tell it from what each before it reads, and
+    /// again for each that looks the same at a glance; and, where it reads otherwise than
+    /// every one before it, looked through once more and each change kept. Below a
+    /// stand-in, each node resolved is one; above what is stood in for, each node taken
+    /// up again while what it reads comes out otherwise than in the song is one. Where a
+    /// modulation moves a node, what each reads in place of a node is looked through
+    /// again for a stand-in in for one that a modulation's curve reads; where there is
+    /// one, every node built from what any place stands in for is marked, once for the
+    /// song, what it reads is looked through once more, and each node followed round from
+    /// the stand-in on is one. A stand-in of the same kind, length and period as what it
+    /// stands in for, and built no taller, costs what reads it nothing.
     ///
     /// As many as sixty-four sections and instances each reading every node of a graph
     /// as large as one may be otherwise than the song does.

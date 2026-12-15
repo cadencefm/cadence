@@ -916,6 +916,29 @@ fn the_instance_a_step_is_in_is_found_looking_at_one_more_for_each_doubling_of_t
 }
 
 #[test]
+fn instances_that_start_together_in_a_draft_are_in_the_form_in_the_order_of_their_identities() {
+    // A draft may hold instances over each other until it is finished.
+    let start = |instance, at| Edit::Instance {
+        instance,
+        edit: InstanceEdit::Start(at),
+    };
+    let mut draft = song().draft();
+    draft.apply(start(FIRST, 64)).unwrap();
+    let form = draft.form().into_iter();
+    let form: Vec<_> = form
+        .map(|placed| (placed.start(), placed.instance.id))
+        .collect();
+    assert_eq!(form, [(64, FIRST), (64, SECOND)]);
+    draft.apply(start(FIRST, 0)).unwrap();
+    draft.apply(start(SECOND, 0)).unwrap();
+    let form = draft.form().into_iter();
+    let form: Vec<_> = form
+        .map(|placed| (placed.start(), placed.instance.id))
+        .collect();
+    assert_eq!(form, [(0, FIRST), (0, SECOND)]);
+}
+
+#[test]
 fn what_is_found_by_its_place_its_sheet_or_its_start_is_kept_through_every_change() {
     let sub = id!(LaneId(3));
     let fourth = id!(InstanceId(4));

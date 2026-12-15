@@ -8,7 +8,7 @@ use crate::arrangement::Arrangement;
 use crate::macros::{self, Binding, Macro, MacroSlot, Macros};
 use crate::material::kind::ValueUnit;
 use crate::material::node::{Body, Node, NodeName};
-use crate::material::nodes::{Mistyped, Nodes};
+use crate::material::nodes::{Halt, Mistyped, Nodes, Reading, Readings};
 use crate::material::transform::{NodeParam, Transform};
 use crate::modulation::{self, Modulation, Modulations};
 use crate::project::{Project, Refused, Tally};
@@ -208,7 +208,8 @@ fn each_section_and_instance_costs_what_it_reads_otherwise() {
     // beneath it is stood in for anywhere; and sections and instances that read alike
     // are checked once.
     let counted = SHAPE.counted().readings;
-    assert_eq!((counted.resolved(), counted.followed()), (100, 0));
+    let read = |counted: Readings| (counted.of(Reading::Node), counted.of(Reading::Followed));
+    assert_eq!(read(counted), (100, 0));
     let deeper = Chained { below: 16, ..SHAPE };
     let more = Chained {
         scopes: 16,
@@ -217,7 +218,7 @@ fn each_section_and_instance_costs_what_it_reads_otherwise() {
     let longer = Chained { chain: 16, ..SHAPE };
     let wider = Chained { inputs: 8, ..SHAPE };
     for shape in [deeper, more, longer, wider] {
-        assert_eq!(shape.counted().readings, counted);
+        assert_eq!(read(shape.counted().readings), read(counted));
     }
 }
 
@@ -622,9 +623,9 @@ fn outcome(project_parts: &Parts<'_>, sections: &[Section], instances: &[Instanc
         let hop = Box::new(move |node| own.get(node).or(shared.get(node)));
         scopes.push((at, own, hop));
     }
+    // Every place's own pairs are looked at before anything is worked out from any.
     let kind = |node: NodeId| graph.resolve(node).ok().map(|resolved| resolved.kind);
-    let mut read_in = Vec::new();
-    for (at, own, hop) in &scopes {
+    for (at, own, _) in &scopes {
         for (node, stand_in) in own.iter() {
             match (kind(node), kind(stand_in)) {
                 (None, _) => return Outcome::NoNode(node),
@@ -633,6 +634,9 @@ fn outcome(project_parts: &Parts<'_>, sections: &[Section], instances: &[Instanc
                 _ => {}
             }
         }
+    }
+    let mut read_in = Vec::new();
+    for (at, _, hop) in &scopes {
         let Some(read) = followed(&nodes, hop) else {
             return Outcome::Chain(*at);
         };
@@ -700,7 +704,7 @@ fn what_is_stood_in_and_what_comes_round_are_what_brute_force_finds() {
         // What each section and instance reads in place of each node it names: every
         // node of the song, and every node it stands in for, there or not.
         let ids: Vec<NodeId> = nodes.iter().map(|node| node.id()).collect();
-        let agrees = |replacements: Result<Replacements, Mistyped>,
+        let agrees = |replacements: Result<Replacements, Halt>,
                       stood_in: &mut dyn Iterator<Item = NodeId>,
                       hop: &dyn Fn(_) -> _| {
             let mut named = ids.clone();
@@ -715,13 +719,13 @@ fn what_is_stood_in_and_what_comes_round_are_what_brute_force_finds() {
         };
         for section in arrangement.sections() {
             let stand_ins = &section.settings.stand_ins;
-            let replacements = stand_ins.replacements();
+            let replacements = stand_ins.replacements(&mut Readings::new(usize::MAX));
             let stood_in = &mut stand_ins.iter().map(|(node, _)| node);
             let hop = |node| stand_ins.get(node);
             assert!(agrees(replacements, stood_in, &hop), "{section:?}");
         }
         for placed in arrangement.form() {
-            let replacements = placed.replacements();
+            let replacements = placed.replacements(&mut Readings::new(usize::MAX));
             let own = placed.instance.settings.stand_ins.iter();
             let shared = placed.section.settings.stand_ins.iter();
             let stood_in = &mut own.chain(shared).map(|(node, _)| node);

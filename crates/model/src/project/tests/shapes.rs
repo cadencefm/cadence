@@ -252,6 +252,115 @@ pub(super) fn alike_over_what_is_stood_in(places: Places, readers: u64) -> Shape
     }
 }
 
+/// One section standing `pairs` nodes the song does not hold in for as many others it
+/// does not hold either, and `instances` instances of it, each standing one phrase in for
+/// another.
+pub(super) fn absent(pairs: u64, instances: u64) -> Shape {
+    Shape {
+        nodes: vec![phrase(1, 16), phrase(2, 16)],
+        places: Places {
+            sections: 1,
+            instances,
+        },
+        settings: Box::new(move |place| match place {
+            0 => standing((0..pairs).map(|at| (1_000_000 + at, 3_000_000 + at))),
+            _ => standing([(1, 2)]),
+        }),
+        ..Shape::default()
+    }
+}
+
+/// One section standing one phrase in for each of `stood_in` others, and `instances`
+/// instances of it, each standing another phrase in for one of those, the next in turn:
+/// every instance reads otherwise than its section.
+pub(super) fn wide(stood_in: u64, instances: u64) -> Shape {
+    Shape {
+        nodes: (1..=stood_in + 2).map(|id| phrase(id, 16)).collect(),
+        places: Places {
+            sections: 1,
+            instances,
+        },
+        settings: Box::new(move |place| match place {
+            0 => standing((1..=stood_in).map(|node| (node, stood_in + 1))),
+            _ => standing([(1 + (place - 1) % stood_in, stood_in + 2)]),
+        }),
+        ..Shape::default()
+    }
+}
+
+/// [`wide`], where the last instance stands a node the song does not hold in.
+pub(super) fn wide_then_absent(stood_in: u64, instances: u64) -> Shape {
+    let shape = wide(stood_in, instances);
+    let settings = shape.settings;
+    Shape {
+        settings: Box::new(move |place| match place == instances {
+            true => standing([(1, 1_000_000)]),
+            false => settings(place),
+        }),
+        ..shape
+    }
+}
+
+/// One section standing a reversal in for each of `stood_in` others of the same phrase,
+/// which the first instance stands another in for, so that what each reads is kept with
+/// what the section changes; and `instances` instances of it, each standing a shorter
+/// phrase of its own in for one that a reversal reads, so that every instance reads
+/// otherwise than every other.
+pub(super) fn wide_kept(stood_in: u64, instances: u64) -> Shape {
+    let (read, under, other, reversed) = (stood_in + 2, stood_in + 3, stood_in + 4, stood_in + 5);
+    let own = move |instance: u64| stood_in + 6 + instance;
+    let made = |id: u64| match id {
+        _ if id <= stood_in + 1 => applied(id, Transform::Reverse, read, &[]),
+        _ if id == reversed => applied(id, Transform::Reverse, other, &[]),
+        _ if id <= reversed => phrase(id, 16),
+        _ => phrase(id, 8),
+    };
+    Shape {
+        nodes: (1..=own(instances - 1)).map(made).collect(),
+        places: Places {
+            sections: 1,
+            instances,
+        },
+        settings: Box::new(move |place| match place {
+            0 => standing((1..=stood_in).map(|node| (node, stood_in + 1))),
+            1 => standing([(read, under), (other, own(0))]),
+            _ => standing([(other, own(place - 1))]),
+        }),
+        ..Shape::default()
+    }
+}
+
+/// A curve that a modulation's curve reads, which a section stands in for with a
+/// reversal of `below` reversals more of another curve; an instance of the section
+/// stands a curve in for that reversal, so that it may read otherwise, and nothing it
+/// stands on does.
+pub(super) fn stood_on_apart(below: u64) -> Shape {
+    let (read, under) = (1, 2);
+    let stand_in = 3 + below;
+    let (instead, reading, beat, shifted) =
+        (stand_in + 1, stand_in + 2, stand_in + 3, stand_in + 4);
+    let made = |id: u64| match id {
+        _ if id == read || id == under || id == instead => curve(id, 16),
+        _ if id <= stand_in => applied(id, Transform::Reverse, id - 1, &[]),
+        _ if id == reading => applied(id, Transform::Reverse, read, &[]),
+        _ if id == beat => rhythm(id, 4),
+        _ => applied(id, Transform::Shift { steps: 0 }, beat, &[]),
+    };
+    Shape {
+        nodes: (1..=shifted).map(made).collect(),
+        places: Places {
+            sections: 1,
+            instances: 1,
+        },
+        settings: Box::new(move |place| match place {
+            0 => standing([(read, stand_in)]),
+            _ => standing([(stand_in, instead)]),
+        }),
+        modulations: vec![moving(shifted, reading)],
+        ..Shape::default()
+    }
+}
+
 /// What a modulation moves in a song of [`StoodIn`]'s shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Moved {

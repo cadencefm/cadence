@@ -7,14 +7,16 @@
 //! alone and once in each instance that stands a node in for another, which may put
 //! other stages in the chain.
 
+use crate::arrangement::Limit;
 use crate::material::node::Body;
-use crate::material::nodes::{Graph, MAX_DEPTH};
+use crate::material::nodes::{Graph, Readings, MAX_DEPTH};
 use crate::material::replacements::Replacements;
 use crate::material::transform::Transform;
 use crate::project::Parts;
 use cadence_id::{LaneId, NodeId, RackId};
 use cadence_sound::control::{Control, ControlResolveError, MAX_NOTE_CONTROLS};
 use cadence_sound::instrument::Instrument;
+use std::collections::HashSet;
 
 /// A control stage, the lane that plays it and the rack the lane plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,15 +147,26 @@ impl Parts<'_> {
     /// and of its launch slots.
     pub fn note_controls(&self) -> NoteControls {
         let mut found = NoteControls::default();
-        // An instance that stands nothing in is played as the song alone is. One whose
-        // stand-ins come round to themselves, which no project holds, reads nothing.
-        let instances = self.arrangement.instances().iter();
-        let within = instances.filter_map(|instance| self.arrangement.placed(instance.id));
-        let within = within.filter(|placed| placed.stands_in());
-        let within = within.filter_map(|placed| placed.replacements().ok());
-        let scopes: Vec<_> = std::iter::once(Replacements::default())
-            .chain(within)
-            .collect();
+        // An instance that stands nothing in is played as the song alone is, and one
+        // with no stand-ins of its own as its section is, which is followed once for all
+        // of them. Stand-ins that come round to themselves, which no project holds, read
+        // nothing. A project followed what each reads within the readings it may spend
+        // when it was made whole, so following it again spends no more.
+        let mut readings = Readings::new(Limit::Readings.most());
+        let mut scopes = vec![Replacements::default()];
+        let mut sections = HashSet::new();
+        for instance in self.arrangement.instances() {
+            let Some(placed) = self.arrangement.placed(instance.id) else {
+                continue;
+            };
+            let shared = &placed.section.settings.stand_ins;
+            let read = match instance.settings.stand_ins.is_empty() {
+                false => placed.replacements(&mut readings),
+                true if shared.is_empty() || !sections.insert(placed.section.id) => continue,
+                true => shared.replacements(&mut readings),
+            };
+            scopes.extend(read.ok());
+        }
         for lane in self.arrangement.lanes() {
             let Some(instrument) = self.mixer.instrument(lane.rack) else {
                 continue;

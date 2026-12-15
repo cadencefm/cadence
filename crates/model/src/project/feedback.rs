@@ -9,7 +9,7 @@
 use super::{Parts, Refused};
 use crate::address::{Address, Target};
 use crate::arrangement::section::SettingsRef;
-use crate::material::nodes::{Readings, Spent};
+use crate::material::nodes::{Reading, Readings, Spent};
 use crate::material::replacements::Replacements;
 use cadence_id::{ModulationId, NodeId};
 use std::collections::{HashMap, HashSet};
@@ -23,8 +23,10 @@ use std::collections::{HashMap, HashSet};
 /// one is read, at any remove, by the curve of a modulation on the way round; so only one
 /// that stands in for a node some curve reads is followed. There, what is read in place
 /// of each node is followed through what it reads as it is read there, as far as
-/// anything stood in for anywhere is read beneath it, each node followed counted in
-/// `readings`; one that stands in for no node a curve reads costs its stand-ins.
+/// anything stood in for anywhere is read beneath it. Each stand-in a section or an
+/// instance is looked through for that, each node come to up from what is stood in for,
+/// and each node followed, is spent from `readings` before it is; one that stands in for
+/// no node a curve reads costs its stand-ins, looked through once.
 pub(super) fn feedback(
     parts: &Parts<'_>,
     scoped: &[(SettingsRef, Replacements)],
@@ -39,17 +41,28 @@ pub(super) fn feedback(
         return Err(Refused::Feedback { modulation, at });
     }
     let curved = reads.curved();
-    let stood_in = scoped
-        .iter()
-        .flat_map(|(_, replacements)| replacements.nodes());
-    let touched = reads.touched(stood_in);
+    let mut touched = None;
     for (at, replacements) in scoped {
+        let spent = |Spent| Refused::Readings { at: *at };
+        let count = replacements.len();
+        readings.spend(Reading::StandIn, count).map_err(spent)?;
         if !replacements.nodes().any(|node| curved.contains(&node)) {
             continue;
         }
-        let around = reads.around_in(replacements, &touched, readings);
-        let around = around.map_err(|Spent| Refused::Readings { at: *at })?;
-        if let Some(modulation) = around {
+        // Everything any section or instance stands in for is marked once, up from
+        // each node stood in for.
+        let touched = match &mut touched {
+            Some(touched) => touched,
+            None => {
+                let stood_in = parts.arrangement.settings();
+                let stood_in = stood_in.flat_map(|(_, settings)| settings.stand_ins.iter());
+                let marked = reads.touched(stood_in.map(|(node, _)| node), readings);
+                touched.insert(marked.map_err(spent)?)
+            }
+        };
+        readings.spend(Reading::StandIn, count).map_err(spent)?;
+        let around = reads.around_in(replacements, touched, readings);
+        if let Some(modulation) = around.map_err(spent)? {
             let at = Some(*at);
             return Err(Refused::Feedback { modulation, at });
         }
@@ -157,23 +170,29 @@ impl<'p> Reads<'p> {
     }
 
     /// Every node that reads one of `stood_in`, at any remove, either way, those
-    /// included: only one of these can read otherwise anywhere. In one walk up from them.
-    fn touched(&self, stood_in: impl IntoIterator<Item = NodeId>) -> HashSet<NodeId> {
+    /// included: only one of these can read otherwise anywhere. In one walk up from them,
+    /// each node come to spent from `readings` first.
+    fn touched(
+        &self,
+        stood_in: impl IntoIterator<Item = NodeId>,
+        readings: &mut Readings,
+    ) -> Result<HashSet<NodeId>, Spent> {
         let mut touched = HashSet::new();
         let mut pending: Vec<NodeId> = stood_in.into_iter().collect();
         while let Some(node) = pending.pop() {
+            readings.spend(Reading::Marked, 1)?;
             if touched.insert(node) {
                 pending.extend(self.readers.get(&node).into_iter().flatten());
             }
         }
-        touched
+        Ok(touched)
     }
 
     /// A modulation whose curve comes round to a node it moves where `replacements` gives
     /// what is read in place of some nodes. Round there passes through what is read in
     /// place of one, and every node on it reads, at any remove, something `touched`
     /// holds; so only those are followed, from what is read in place of each node, each
-    /// counted in `readings`.
+    /// spent from `readings` before it is followed and then looked round.
     fn around_in(
         &self,
         replacements: &Replacements,
@@ -188,7 +207,7 @@ impl<'p> Reads<'p> {
             if !followed.insert(node) {
                 continue;
             }
-            readings.follow()?;
+            readings.spend(Reading::Followed, 1)?;
             let read = self.read_by(node, &read).into_iter().map(|(read, _)| read);
             pending.extend(read.filter(|read| touched.contains(read) && !followed.contains(read)));
         }
