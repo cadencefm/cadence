@@ -11,6 +11,12 @@ cadence-playback.workspace = true
 cadence-session.workspace = true
 cadence-view.workspace = true
 cadence-workspace.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+cadence-sound.workspace = true
+cadence-testkit.workspace = true
 
 [lints]
 workspace = true

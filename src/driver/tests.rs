@@ -322,7 +322,8 @@ fn a_turn_carries_on_after_a_refused_frame_tells_a_control_client_and_retries_ne
         drive(&mut editor, [], Some(&mut glass), Some(&mut wire)),
         Turn::Still
     );
-    let Some((Client(1), Reply::State(state))) = wire.replies.pop() else {
+    let Some((Client(1), Reply::Told(cadence_wire::Reply::State(state)))) = wire.replies.pop()
+    else {
         panic!("expected a state reply");
     };
     assert_eq!(state.status.as_deref(), Some(refused));
@@ -388,7 +389,7 @@ fn expose_presents_the_cached_scene_and_hidden_screens_still_answer_screenshots(
     assert_eq!(glass.captures, 1, "capture still runs when hidden");
     assert!(matches!(
         wire.replies.pop(),
-        Some((Client(2), Reply::Image(_)))
+        Some((Client(2), Reply::Drawn { .. }))
     ));
 }
 
@@ -416,7 +417,7 @@ fn closing_the_window_or_quitting_by_control_ends_the_turn() {
     );
     assert!(matches!(
         wire.replies.pop(),
-        Some((Client(7), Reply::State(_)))
+        Some((Client(7), Reply::Told(cadence_wire::Reply::State(_))))
     ));
 }
 

@@ -487,8 +487,12 @@ version = "0.3.1"
 dependencies = [
  "cadence-playback",
  "cadence-session",
+ "cadence-sound",
+ "cadence-testkit",
  "cadence-view",
  "cadence-workspace",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

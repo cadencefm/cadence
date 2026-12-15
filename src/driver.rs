@@ -16,6 +16,8 @@ use cadence_session::capability::{Audition, Read};
 use cadence_session::song::document::{Change, DocumentId, Revision};
 use cadence_session::Session;
 use cadence_view::input::{KeyPress, Pinch, PointerEvent, Scroll};
+use cadence_wire::fault::Fault;
+use cadence_wire::reply::Size;
 use cadence_wire::{Request, State};
 use cadence_workspace::command::Command;
 use cadence_workspace::event::Event;
@@ -57,15 +59,12 @@ pub struct Editor {
 
 /// What a control client is told.
 pub enum Reply {
-    /// Every request that does something is answered with the state after it.
-    State(State),
-    Image(Image),
-    /// The version the client named is not the recorded one.
-    Stale(State),
-    /// Nothing is attached that can draw.
-    Undrawn,
-    /// What draws could not.
-    Unpainted(Unpainted),
+    /// Told as it is: the state after a request that was done, the state as it is for
+    /// a change that was stale, or why a screenshot could not be taken.
+    Told(cadence_wire::Reply),
+    /// The editor as it is drawn, in the room it is drawn in. The connection makes the
+    /// picture a client is sent, away from the loop.
+    Drawn { image: Image, points: Size },
 }
 
 impl Editor {
@@ -170,12 +169,23 @@ impl Editor {
         self.screen.present(draw, &mut self.workspace);
     }
 
-    /// Answers a control request. With nothing attached that draws, a screenshot is the
-    /// only thing that cannot be done.
+    /// Answers a control request. It is input, offered where a key from the window is
+    /// offered, so a client is answered as the user would be. With nothing attached
+    /// that draws, a screenshot is the only thing that cannot be done.
     pub fn handle(&mut self, request: Request, draw: Option<&mut dyn Draw>) -> (Reply, Flow) {
+        let told = |reply| (Reply::Told(reply), Flow::Continue);
         let inputs = match request {
             Request::State => Vec::new(),
-            Request::Keys(keys) => keys.into_iter().map(Input::Key).collect(),
+            Request::Keys(chords) => chords
+                .into_iter()
+                .map(|chord| {
+                    Input::Key(KeyPress {
+                        key: chord.key,
+                        modifiers: chord.modifiers,
+                        repeat: false,
+                    })
+                })
+                .collect(),
             Request::Pointer(event) => vec![Input::Pointer(event)],
             Request::Scroll(scroll) => vec![Input::Scroll(scroll)],
             Request::Pinch(pinch) => vec![Input::Pinch(pinch)],
@@ -183,17 +193,19 @@ impl Editor {
             Request::Run(command) => vec![Input::Command(command)],
             Request::Change { expecting, change } => {
                 if self.session.document().version() != expecting {
-                    return (Reply::Stale(self.state()), Flow::Continue);
+                    return told(cadence_wire::Reply::Stale(self.state()));
                 }
                 vec![Input::Change(change)]
             }
             Request::Screenshot => {
-                let reply = match draw.map(|draw| draw.capture(&self.scene().display)) {
-                    Some(Ok(image)) => Reply::Image(image),
-                    Some(Err(why)) => Reply::Unpainted(why),
-                    None => Reply::Undrawn,
+                let points = self.points();
+                return match draw.map(|draw| draw.capture(&self.scene().display)) {
+                    Some(Ok(image)) => (Reply::Drawn { image, points }, Flow::Continue),
+                    Some(Err(why)) => told(cadence_wire::Reply::Fault(Fault::Unpainted {
+                        reason: wire_unpainted(why),
+                    })),
+                    None => told(cadence_wire::Reply::Fault(Fault::Undrawn)),
                 };
-                return (reply, Flow::Continue);
             }
         };
         let mut flow = Flow::Continue;
@@ -203,11 +215,25 @@ impl Editor {
                 break;
             }
         }
-        (Reply::State(self.state()), flow)
+        (Reply::Told(cadence_wire::Reply::State(self.state())), flow)
+    }
+
+    /// Shows these lenses in place of the current tiles.
+    pub fn lay_out(&mut self, kinds: &[cadence_workspace::lens::LensKind]) {
+        self.workspace.lay_out(kinds);
+        self.screen.stale();
     }
 
     fn state(&self) -> State {
-        cadence_wire::state(&self.session, &self.workspace)
+        cadence_wire::reply::state(&self.session, &self.workspace, self.points())
+    }
+
+    /// The room the editor is drawn in, as the protocol says a size.
+    fn points(&self) -> Size {
+        Size {
+            width: self.viewport.width,
+            height: self.viewport.height,
+        }
     }
 
     /// The scene, laid out afresh where it may be stale, the workspace told what each
@@ -369,6 +395,15 @@ pub enum WindowEvent {
     Closed,
 }
 
+fn wire_unpainted(why: Unpainted) -> cadence_wire::fault::Unpainted {
+    match why {
+        Unpainted::Unavailable => cadence_wire::fault::Unpainted::Unavailable,
+        Unpainted::OutOfMemory => cadence_wire::fault::Unpainted::OutOfMemory,
+        Unpainted::Refused => cadence_wire::fault::Unpainted::Refused,
+        Unpainted::TimedOut => cadence_wire::fault::Unpainted::TimedOut,
+        Unpainted::TooLarge => cadence_wire::fault::Unpainted::TooLarge,
+    }
+}
 /// Whatever draws: onto a window's surface, or into images with no window at all.
 pub trait Draw {
     /// Whether a frame put on the screen now would be seen: there is a screen, and its
@@ -389,7 +424,8 @@ pub trait Draw {
 pub struct Client(pub u64);
 
 /// A connection to control clients. What a client sent that is not a request never
-/// arrives here: the connection answers that itself.
+/// arrives here: the connection answers that itself, in its place among the client's
+/// replies.
 pub trait Control {
     /// Every request received since the last call, in the order received, each with
     /// the client that asked.
