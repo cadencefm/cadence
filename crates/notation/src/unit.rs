@@ -668,8 +668,9 @@ impl Unit for Note {
     }
 }
 
-/// Sixteenth-note steps: `0.75 steps`. A note fraction is read as steps, so
-/// `1/8` is two.
+/// Sixteenth-note steps: `0.75 steps`, and inside a dial, which is labelled with
+/// its unit, the bare number. A note fraction is read as steps, so `1/8` is two.
+/// `st` is semitones, and is refused here as another unit.
 #[derive(Debug)]
 pub struct Steps;
 
@@ -683,10 +684,8 @@ impl Unit for Steps {
     }
 
     fn write_short(&self, value: f32, _: Span) -> String {
-        if value.abs() < 9.95 {
-            format!("{}st", number(value, 1, false))
-        } else if (value - value.round()).abs() < 0.05 {
-            format!("{}st", number(value, 0, false))
+        if value.abs() >= 9.95 && (value - value.round()).abs() < 0.05 {
+            number(value, 0, false)
         } else {
             number(value, 1, false)
         }
@@ -705,16 +704,7 @@ impl Unit for Steps {
             // A fraction is a note value, and a whole note holds sixteen steps.
             return Ok(numerator as f32 * 16.0 / denominator as f32);
         }
-        measured(
-            text,
-            &[
-                Same(""),
-                Same("steps"),
-                Same("step"),
-                Same("stp"),
-                Same("st"),
-            ],
-        )
+        measured(text, &[Same(""), Same("steps"), Same("step")])
     }
 
     fn hint(&self) -> &'static str {
@@ -1506,11 +1496,39 @@ mod tests {
     }
 
     #[test]
-    fn steps_read_note_fractions() {
-        assert_eq!(Steps.read("3/16", WIDE), Ok(3.0));
-        assert_eq!(Steps.read("1/8", WIDE), Ok(2.0));
-        assert_eq!(Steps.read("0.75 steps", WIDE), Ok(0.75));
-        assert_eq!(Steps.read("1/0", WIDE), Err(Refusal::Unreadable));
+    fn steps_are_read_bare_by_name_or_as_a_note_fraction() {
+        let span = Span::new(0.5, 32.0);
+        for (text, steps) in [
+            ("3", 3.0),
+            ("1.5", 1.5),
+            ("1 step", 1.0),
+            ("0.75 steps", 0.75),
+            ("3/16", 3.0),
+            ("1/8", 2.0),
+        ] {
+            assert_eq!(Steps.read(text, span), Ok(steps), "{text}");
+        }
+        assert_eq!(Steps.read("1/0", span), Err(Refusal::Unreadable));
+        assert_eq!(Steps.write(0.75, span), "0.75 steps");
+        // Inside a dial, which is labelled with its unit, a count of steps is bare.
+        for (steps, text) in [(0.5, "0.5"), (3.0, "3.0"), (12.0, "12"), (12.5, "12.5")] {
+            assert_eq!(Steps.write_short(steps, span), text);
+        }
+    }
+
+    #[test]
+    fn st_is_semitones_and_no_other_unit() {
+        assert_eq!(
+            Semitones::WHOLE.read("2st", Span::new(-24.0, 24.0)),
+            Ok(2.0)
+        );
+        assert_eq!(Steps.read("2st", WIDE), Err(Refusal::WrongUnit));
+        // Every dial that reads `st` reads it as semitones.
+        for spec in every_unit() {
+            if let Ok(value) = spec.read("2st") {
+                assert_eq!(spec.read("2 semitones"), Ok(value), "{spec:?}");
+            }
+        }
     }
 
     #[test]
