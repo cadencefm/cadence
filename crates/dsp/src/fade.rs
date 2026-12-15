@@ -274,8 +274,9 @@ pub enum BypassStep {
     Active(f64),
 }
 
-/// Shared click-free bypass crossfader, gliding in [`BYPASS_FADE_MS`], and idle state
-/// machine composed by all 8 native [`crate::effect::StereoEffect`] processors.
+/// Shared click-free bypass crossfader, gliding in the bypass's fade time
+/// (`smooth::BYPASS_FADE_MS`), and idle state machine composed by all 8 native
+/// [`crate::effect::StereoEffect`] processors.
 #[derive(Clone, Copy, Debug)]
 pub struct BypassFader {
     wet: Weight,

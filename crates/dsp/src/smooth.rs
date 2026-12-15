@@ -19,13 +19,13 @@ pub const GLIDE_MS: f32 = 4.0;
 /// changed: the time constant, in milliseconds, of the glide of its share of what is
 /// heard. A bypass is a switch, so it is quicker than a setting's glide, what it leaves
 /// being 60 dB down in about ten milliseconds, and still long enough not to click.
-pub const BYPASS_FADE_MS: f32 = 1.5;
+pub(crate) const BYPASS_FADE_MS: f32 = 1.5;
 
 /// How long one thing takes to give way to another, in milliseconds, where both are
-/// heard for a while along a raised cosine: a filter's mode, a delay's time, a reverb's
-/// size. Long enough that the change does not click, and short enough to be heard as
-/// made at once.
-pub const CROSS_MS: f64 = 10.0;
+/// heard for a while along a raised cosine: a filter's mode, a drive's mode, a delay's
+/// time, a reverb's size. Long enough that the change does not click, and short enough
+/// to be heard as made at once.
+pub(crate) const CROSS_MS: f64 = 10.0;
 
 /// One-pole exponential step weight `alpha = 1 - exp(-1 / (tau * sr))` for time constant `ms` ms.
 ///
