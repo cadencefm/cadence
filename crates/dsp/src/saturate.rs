@@ -66,6 +66,14 @@ pub const DRIVE_MIN_OUTPUT_DB: f32 = -12.0;
 /// Maximum post-shaper output trim in dB shared by `Drive` and `DriveModule`.
 pub const DRIVE_MAX_OUTPUT_DB: f32 = 6.0;
 
+/// How little a `tanh` stage is driven, as the gain `k` it multiplies a sample by before
+/// its `tanh`, below which it is taken for the straight line it then is.
+///
+/// Below it, `tanh(k x) / tanh(k)` parts from `x` by less than `k² / 3` of full scale for
+/// a sample within it, and by less than a millionth of the sample up to `+24 dBFS`: less
+/// than an `f32` sample can hold, while dividing by `tanh(k)` there would lose digits.
+const STRAIGHT_LINE_GAIN: f64 = 1e-4;
+
 /// A symmetric soft clip for a voice or a filter's drive, worked out once for where
 /// its `drive` is, from `0.0` to `1.0`, and then applied to each sample. With no drive it
 /// passes a sample as it is; it shapes the two halves of a wave alike, and what it gives
@@ -94,7 +102,7 @@ impl SoftClipCoeffs {
         }
         let k = d * 5.0;
         let comp = (1.0 + k).powf(-0.22);
-        if k < 1e-4 {
+        if k < STRAIGHT_LINE_GAIN {
             return Self {
                 k,
                 scale: comp,
@@ -247,7 +255,7 @@ impl DriveShaperCoeffs {
                 let k = d * 1.5 + d2 * 12.5;
                 let bias = 0.70 * a * env_a;
                 let comp = (1.0 + k).powf(-0.18);
-                if k < 1e-4 {
+                if k < STRAIGHT_LINE_GAIN {
                     Self {
                         mode,
                         bypass: false,
@@ -1810,6 +1818,37 @@ mod tests {
     }
 
     #[test]
+    fn a_drive_too_slight_to_bend_a_wave_is_a_straight_line_that_meets_the_curve() {
+        // A soft clip or a tape stage, driven so its gain into the `tanh` is `gain`.
+        let shape = |tape: bool, gain: f64, x: f64| {
+            if tape {
+                let drive = (-1.5 + (2.25 + 50.0 * gain).sqrt()) / 25.0;
+                DriveShaperCoeffs::new(Amounts::new(drive, 0.0), DriveMode::Tape).shape(x)
+            } else {
+                SoftClipCoeffs::new(gain / 5.0).shape(x)
+            }
+        };
+        let (under, over) = (STRAIGHT_LINE_GAIN * 0.999, STRAIGHT_LINE_GAIN * 1.001);
+        for tape in [false, true] {
+            let slope = shape(tape, under, 1.0);
+            assert!(slope > 0.99 && slope < 1.0, "tape {tape}: {slope}");
+            for x in [-16.0, -1.0, -0.3, 0.0, 0.25, 1.0, 16.0] {
+                // Under the figure it is a line through nothing, at any level.
+                assert_eq!(shape(tape, under, x), x * slope, "tape {tape} at {x}");
+                // Over it, the curve leaves that line by less than a sample can hold.
+                let apart = (shape(tape, over, x) - x * slope).abs();
+                assert!(
+                    apart <= 1e-6 * x.abs().max(1.0),
+                    "tape {tape} at {x}: {apart}"
+                );
+            }
+            // Well over it, the curve bends.
+            let bent = STRAIGHT_LINE_GAIN * 1e3;
+            assert!(shape(tape, bent, 16.0) < 16.0 * shape(tape, bent, 1.0) * (1.0 - 1e-6));
+        }
+    }
+
+    #[test]
     fn precomputed_shaper_coeffs_match_closed_form_reference_across_all_modes() {
         let ref_soft_clip = |x: f64, drive: f64| -> f64 {
             let x = sanitize_sample(x);
@@ -1819,7 +1858,7 @@ mod tests {
             }
             let k = d * 5.0;
             let comp = (1.0 + k).powf(-0.22);
-            if k < 1e-4 {
+            if k < STRAIGHT_LINE_GAIN {
                 x * comp
             } else {
                 (k * x).tanh() / k.tanh() * comp
@@ -1839,7 +1878,7 @@ mod tests {
                     let k = d * 1.5 + d2 * 12.5;
                     let bias = 0.70 * a * env_a;
                     let comp = (1.0 + k).powf(-0.18);
-                    if k < 1e-4 {
+                    if k < STRAIGHT_LINE_GAIN {
                         x * comp
                     } else {
                         ((k * x + bias).tanh() - bias.tanh()) / k.tanh() * comp
