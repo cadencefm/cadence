@@ -40,7 +40,7 @@ mod tests;
 
 pub use cable::{Cable, InPort, OutPort};
 pub use common::Common;
-pub use compile::{Column, CompiledCable, CompiledGraph, CompiledOp};
+pub use compile::{Column, CompiledCable, CompiledGraph, CompiledOp, SlotIter, SlotSet};
 pub use edit::{Edit, GraphEdit, ZoneEdit};
 pub use graph::{Graph, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE, MAX_RESONATORS_PER_ZONE};
 pub use modules::{

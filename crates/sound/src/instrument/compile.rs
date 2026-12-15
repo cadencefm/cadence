@@ -123,6 +123,125 @@ pub struct CompiledCable {
 /// Places in the order a graph runs in: `0` runs first.
 type Slots = Inline<u8, MAX_MODULES_PER_ZONE>;
 
+/// A set of places in a [`CompiledGraph`], up to [`MAX_MODULES_PER_ZONE`].
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct SlotSet(u32);
+
+const _: () = assert!(MAX_MODULES_PER_ZONE <= u32::BITS as usize);
+
+impl SlotSet {
+    /// No places.
+    pub const EMPTY: Self = Self(0);
+
+    #[inline]
+    const fn bit(slot: usize) -> u32 {
+        if slot < MAX_MODULES_PER_ZONE {
+            1u32 << slot
+        } else {
+            0
+        }
+    }
+
+    /// A set holding one place, or empty when `slot` is past [`MAX_MODULES_PER_ZONE`].
+    #[inline]
+    pub const fn singleton(slot: usize) -> Self {
+        Self(Self::bit(slot))
+    }
+
+    #[inline]
+    pub fn insert(&mut self, slot: usize) {
+        self.0 |= Self::bit(slot);
+    }
+
+    #[inline]
+    pub fn remove(&mut self, slot: usize) {
+        self.0 &= !Self::bit(slot);
+    }
+
+    #[inline]
+    pub const fn contains(self, slot: usize) -> bool {
+        (self.0 & Self::bit(slot)) != 0
+    }
+
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    #[inline]
+    pub const fn len(self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    #[inline]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[inline]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    #[inline]
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    #[inline]
+    pub const fn intersects(self, other: Self) -> bool {
+        (self.0 & other.0) != 0
+    }
+
+    /// Every place in the set, from lowest to highest.
+    #[inline]
+    pub const fn iter(self) -> SlotIter {
+        SlotIter(self.0)
+    }
+}
+
+impl IntoIterator for SlotSet {
+    type Item = usize;
+    type IntoIter = SlotIter;
+
+    #[inline]
+    fn into_iter(self) -> SlotIter {
+        self.iter()
+    }
+}
+
+impl fmt::Debug for SlotSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+/// The places held in a [`SlotSet`], from lowest to highest.
+#[derive(Clone, Copy, Debug)]
+pub struct SlotIter(u32);
+
+impl Iterator for SlotIter {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<usize> {
+        if self.0 == 0 {
+            return None;
+        }
+        let slot = self.0.trailing_zeros() as usize;
+        self.0 &= self.0 - 1;
+        Some(slot)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.0.count_ones() as usize;
+        (remaining, Some(remaining))
+    }
+}
+
+impl ExactSizeIterator for SlotIter {}
+
 /// A [`Graph`](super::graph::Graph) in the order it runs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompiledGraph {
@@ -132,8 +251,16 @@ pub struct CompiledGraph {
     slot_of: Inline<(ModuleId, u8), MAX_MODULES_PER_ZONE>,
     /// Each cable with its place among `cables`, in order of identity.
     index_of: Inline<(CableId, u8), MAX_CABLES_PER_ZONE>,
+    /// For each place, the places whose cables arrive on [`InPort::In`].
+    audio_in: [SlotSet; MAX_MODULES_PER_ZONE],
+    /// For each place, the places whose cables arrive on [`InPort::Cv`].
+    cv_in: [SlotSet; MAX_MODULES_PER_ZONE],
     out_slot: u8,
     lifetime_envs: Slots,
+    lifetime_env_set: SlotSet,
+    /// Non-bypassed `Vca` and `Out` places on the signal chain whose `Cv` input is
+    /// driven by at least one of `lifetime_envs`.
+    env_gates: SlotSet,
     out_env_gated: bool,
     env_gated_vcas: Slots,
     post_gate_tail_slots: Slots,
@@ -178,10 +305,70 @@ impl CompiledGraph {
         usize::from(self.out_slot)
     }
 
-    /// The envelopes that decide when a voice is over: each one that is not passed by
-    /// and opens an amplifier, or the output, that the sound goes through.
+    /// The envelopes that decide when a voice is over: each note-triggered one that is
+    /// not passed by and opens an amplifier, or the output, that the sound goes through.
     pub fn lifetime_envs(&self) -> &[u8] {
         self.lifetime_envs.as_slice()
+    }
+
+    /// [`Self::lifetime_envs`] as a [`SlotSet`].
+    #[inline]
+    pub fn lifetime_env_set(&self) -> SlotSet {
+        self.lifetime_env_set
+    }
+
+    /// Every `Vca` or `Out` on the signal chain (not passed by in the graph) whose `Cv`
+    /// input is driven by at least one of [`Self::lifetime_envs`].
+    #[inline]
+    pub fn env_gates(&self) -> SlotSet {
+        self.env_gates
+    }
+
+    /// Which of [`Self::env_gates`] seal their signal input to silence given which slots
+    /// carry no control signal (`silent_cv`, such as finished envelopes and bypassed
+    /// modulators) and which amplifiers are held open (`open_vcas`, by a non-zero bias
+    /// or by being passed by).
+    ///
+    /// A gate seals only when it is not held open and every module cabled to its `Cv`
+    /// input is in `silent_cv`.
+    #[inline]
+    pub fn sealed_gates(&self, silent_cv: SlotSet, open_vcas: SlotSet) -> SlotSet {
+        let mut sealed = SlotSet::EMPTY;
+        for slot in self.env_gates.without(open_vcas) {
+            if let Some(&cv) = self.cv_in.get(slot) {
+                if !cv.is_empty() && cv.without(silent_cv).is_empty() {
+                    sealed.insert(slot);
+                }
+            }
+        }
+        sealed
+    }
+
+    /// Every place whose output can reach [`Self::out_slot`] along signal cables
+    /// (`InPort::In`) without crossing a place in `sealed`.
+    ///
+    /// A place in `sealed` blocks its signal input and is not itself included. When the
+    /// output itself is in `sealed`, nothing can reach it and the returned set is empty.
+    #[inline]
+    pub fn audible_without(&self, sealed: SlotSet) -> SlotSet {
+        let out = usize::from(self.out_slot);
+        if sealed.contains(out) {
+            return SlotSet::EMPTY;
+        }
+        let mut reached = SlotSet::EMPTY;
+        let mut frontier = SlotSet::singleton(out);
+        while !frontier.is_empty() {
+            let slot = frontier.0.trailing_zeros() as usize;
+            frontier.remove(slot);
+            if reached.contains(slot) || sealed.contains(slot) {
+                continue;
+            }
+            reached.insert(slot);
+            if let Some(&inputs) = self.audio_in.get(slot) {
+                frontier = frontier.union(inputs.without(reached).without(sealed));
+            }
+        }
+        reached
     }
 
     /// Whether the output itself is opened by those envelopes and nothing else.
@@ -351,18 +538,32 @@ pub(super) fn compile(modules: &[Module], cables: &[Cable], out: usize) -> Compi
         &compiled_cables[usize::from(start)..usize::from(start) + usize::from(len)]
     };
 
+    let mut audio_in = [SlotSet::EMPTY; MAX_MODULES_PER_ZONE];
+    let mut cv_in = [SlotSet::EMPTY; MAX_MODULES_PER_ZONE];
+    let mut has_trig_in = SlotSet::EMPTY;
+    for c in &compiled_cables {
+        let src = usize::from(c.from_slot);
+        let dst = usize::from(c.to_slot);
+        match c.to_port {
+            InPort::In => audio_in[dst].insert(src),
+            InPort::Cv => cv_in[dst].insert(src),
+            InPort::TrigIn => has_trig_in.insert(dst),
+            InPort::PitchCv | InPort::FmIn | InPort::PwCv => {}
+        }
+    }
+
     // What the sound goes through: back from the output along the cables into a signal
     // input.
-    let mut on_audio_chain = vec![false; n];
-    on_audio_chain[usize::from(out_slot)] = true;
-    let mut queue = vec![out_slot];
-    while let Some(dst) = queue.pop() {
-        for c in arriving(usize::from(dst)) {
-            if c.to_port == InPort::In && !on_audio_chain[usize::from(c.from_slot)] {
-                on_audio_chain[usize::from(c.from_slot)] = true;
-                queue.push(c.from_slot);
-            }
+    let mut on_audio_chain = SlotSet::EMPTY;
+    let mut frontier = SlotSet::singleton(usize::from(out_slot));
+    while !frontier.is_empty() {
+        let dst = frontier.0.trailing_zeros() as usize;
+        frontier.remove(dst);
+        if on_audio_chain.contains(dst) {
+            continue;
         }
+        on_audio_chain.insert(dst);
+        frontier = frontier.union(audio_in[dst].without(on_audio_chain));
     }
 
     let slot_bypassed = |slot: usize| -> bool {
@@ -371,30 +572,41 @@ pub(super) fn compile(modules: &[Module], cables: &[Cable], out: usize) -> Compi
             .is_some_and(|m| m.bypassed)
     };
 
-    // The envelopes that decide when a voice is over: each one not passed by that opens
-    // an amplifier or the output the sound goes through, itself not passed by.
-    let mut lifetime_envs: Vec<u8> = Vec::new();
+    // The envelopes that decide when a voice is over: each note-triggered one (no
+    // external trigger cable) not passed by that opens an amplifier or the output the
+    // sound goes through, itself not passed by.
+    let mut lifetime_env_set = SlotSet::EMPTY;
     for c in &compiled_cables {
         let dst = usize::from(c.to_slot);
         let src = usize::from(c.from_slot);
         if c.to_port == InPort::Cv
-            && on_audio_chain[dst]
+            && on_audio_chain.contains(dst)
             && !slot_bypassed(dst)
             && !slot_bypassed(src)
+            && !has_trig_in.contains(src)
             && matches!(ops[dst].kind, ModuleKindTag::Vca | ModuleKindTag::Out)
             && ops[src].kind == ModuleKindTag::Env
-            && !lifetime_envs.contains(&c.from_slot)
         {
-            lifetime_envs.push(c.from_slot);
+            lifetime_env_set.insert(src);
         }
     }
-    lifetime_envs.sort_unstable();
+    let lifetime_envs: Vec<u8> = lifetime_env_set.iter().map(|slot| slot as u8).collect();
+
+    let mut env_gates = SlotSet::EMPTY;
+    for slot in on_audio_chain {
+        if !slot_bypassed(slot)
+            && matches!(ops[slot].kind, ModuleKindTag::Vca | ModuleKindTag::Out)
+            && cv_in[slot].intersects(lifetime_env_set)
+        {
+            env_gates.insert(slot);
+        }
+    }
 
     // Whether a module's level is opened by those envelopes and nothing else. Once they
     // have finished, what is behind such a module is not heard and must not keep the
     // voice alive.
     let slot_cv_strictly_lifetime = |slot: usize| -> bool {
-        if slot_bypassed(slot) {
+        if !env_gates.contains(slot) {
             return false;
         }
         let mut saw_cv = false;
@@ -404,7 +616,7 @@ pub(super) fn compile(modules: &[Module], cables: &[Cable], out: usize) -> Compi
                     continue;
                 }
                 saw_cv = true;
-                if !lifetime_envs.contains(&c.from_slot) {
+                if !lifetime_env_set.contains(usize::from(c.from_slot)) {
                     return false;
                 }
             }
@@ -414,7 +626,7 @@ pub(super) fn compile(modules: &[Module], cables: &[Cable], out: usize) -> Compi
 
     let mut is_env_gated_vca = vec![false; n];
     for slot in 0..n {
-        if on_audio_chain[slot]
+        if on_audio_chain.contains(slot)
             && !slot_bypassed(slot)
             && ops[slot].kind == ModuleKindTag::Vca
             && slot_cv_strictly_lifetime(slot)
@@ -498,8 +710,12 @@ pub(super) fn compile(modules: &[Module], cables: &[Cable], out: usize) -> Compi
         cables: Inline::of(spare_cable, compiled_cables),
         slot_of: Inline::of((module, 0), slot_of),
         index_of: Inline::of((cable, 0), index_of),
+        audio_in,
+        cv_in,
         out_slot,
         lifetime_envs: Inline::of(0, lifetime_envs),
+        lifetime_env_set,
+        env_gates,
         out_env_gated,
         env_gated_vcas: Inline::of(0, env_gated_vcas),
         post_gate_tail_slots: Inline::of(0, post_gate_tail_slots),
@@ -509,9 +725,22 @@ pub(super) fn compile(modules: &[Module], cables: &[Cable], out: usize) -> Compi
 
 #[cfg(test)]
 mod tests {
+    use super::{CompiledGraph, SlotSet};
     use crate::control::InstrumentParam;
-    use crate::instrument::{Cable, InPort, Instrument, LoFiModule, Module, ModuleKind};
+    use crate::instrument::{
+        Cable, Graph, InPort, Instrument, LoFiModule, Module, ModuleKind, ModuleKindTag,
+        MAX_MODULES_PER_ZONE,
+    };
+    use cadence_id::ModuleId;
     use cadence_notation::name;
+
+    fn compiled(modules: &[(ModuleId, ModuleKindTag)], cables: Vec<Cable>) -> CompiledGraph {
+        let modules = modules
+            .iter()
+            .map(|&(id, tag)| Module::new(id, name!("Part"), tag.default_kind()))
+            .collect();
+        Graph::new(modules, cables).unwrap().compiled().clone()
+    }
 
     #[test]
     fn a_compiled_cable_carries_the_amount_its_cable_was_last_given() {
@@ -543,5 +772,163 @@ mod tests {
         let amount = InstrumentParam::Cable { zone: z!(1), cable };
         assert_eq!(rack.set_param(amount, 1.25), Ok(()));
         assert_eq!(compiled(&rack), 1.25);
+    }
+
+    #[test]
+    fn a_slot_set_tracks_places_in_order_and_ignores_places_past_the_limit() {
+        let mut set = SlotSet::EMPTY;
+        assert!(set.is_empty());
+        set.insert(5);
+        set.insert(2);
+        set.insert(MAX_MODULES_PER_ZONE - 1);
+        set.insert(MAX_MODULES_PER_ZONE);
+        set.insert(99);
+        assert_eq!(set.len(), 3);
+        assert!(set.contains(2) && set.contains(5) && !set.contains(MAX_MODULES_PER_ZONE));
+        assert_eq!(
+            set.iter().collect::<Vec<_>>(),
+            [2, 5, MAX_MODULES_PER_ZONE - 1]
+        );
+        set.remove(5);
+        assert_eq!(
+            set.iter().collect::<Vec<_>>(),
+            [2, MAX_MODULES_PER_ZONE - 1]
+        );
+    }
+
+    #[test]
+    fn sealed_gates_and_reachability_follow_live_open_amplifiers_and_parallel_paths() {
+        use ModuleKindTag::{Env, Lfo, Out, Resonator, Vca, Vco};
+
+        // Two amplifiers in series around a resonator: Vco -> Vca1(Env1) -> Res -> Vca2(Env2) -> Out.
+        let series = compiled(
+            &[
+                (m!(1), Vco),
+                (m!(2), Vca),
+                (m!(3), Env),
+                (m!(4), Resonator),
+                (m!(5), Vca),
+                (m!(6), Env),
+                (m!(7), Out),
+            ],
+            vec![
+                Cable::new(c!(1), m!(1), m!(2), InPort::In, 1.0),
+                Cable::new(c!(2), m!(3), m!(2), InPort::Cv, 1.0),
+                Cable::new(c!(3), m!(2), m!(4), InPort::In, 1.0),
+                Cable::new(c!(4), m!(4), m!(5), InPort::In, 1.0),
+                Cable::new(c!(5), m!(6), m!(5), InPort::Cv, 1.0),
+                Cable::new(c!(6), m!(5), m!(7), InPort::In, 1.0),
+            ],
+        );
+        let slot = |id| series.slot_for_module(id).unwrap();
+        let (vco, vca1, res, vca2, out) = (
+            slot(m!(1)),
+            slot(m!(2)),
+            slot(m!(4)),
+            slot(m!(5)),
+            slot(m!(7)),
+        );
+        assert!(series.env_gates().contains(vca1) && series.env_gates().contains(vca2));
+
+        // When both amplifiers seal, only Out is reachable.
+        let sealed_both = series.sealed_gates(series.lifetime_env_set(), SlotSet::EMPTY);
+        assert!(sealed_both.contains(vca1) && sealed_both.contains(vca2));
+        let reached = series.audible_without(sealed_both);
+        assert_eq!(reached, SlotSet::singleton(out));
+
+        // When the outer amplifier is held open (non-zero bias or live bypass), the resonator
+        // still reaches Out while the sealed inner amplifier still blocks the oscillator.
+        let sealed_inner = series.sealed_gates(series.lifetime_env_set(), SlotSet::singleton(vca2));
+        assert!(sealed_inner.contains(vca1) && !sealed_inner.contains(vca2));
+        let reached = series.audible_without(sealed_inner);
+        assert!(reached.contains(out) && reached.contains(vca2) && reached.contains(res));
+        assert!(!reached.contains(vca1) && !reached.contains(vco));
+
+        // When both amplifiers are held open, the oscillator reaches Out.
+        let sealed_none = series.sealed_gates(
+            series.lifetime_env_set(),
+            SlotSet::singleton(vca1).union(SlotSet::singleton(vca2)),
+        );
+        assert!(sealed_none.is_empty());
+        assert!(series.audible_without(sealed_none).contains(vco));
+
+        // A parallel un-gated oscillator beside a sealed VCA still reaches Out.
+        let parallel = compiled(
+            &[
+                (m!(1), Vco),
+                (m!(2), Vca),
+                (m!(3), Env),
+                (m!(4), Vco),
+                (m!(5), Out),
+            ],
+            vec![
+                Cable::new(c!(1), m!(1), m!(2), InPort::In, 1.0),
+                Cable::new(c!(2), m!(3), m!(2), InPort::Cv, 1.0),
+                Cable::new(c!(3), m!(2), m!(5), InPort::In, 1.0),
+                Cable::new(c!(4), m!(4), m!(5), InPort::In, 1.0),
+            ],
+        );
+        let p_sealed = parallel.sealed_gates(parallel.lifetime_env_set(), SlotSet::EMPTY);
+        let p_reached = parallel.audible_without(p_sealed);
+        assert!(!p_reached.contains(parallel.slot_for_module(m!(1)).unwrap()));
+        assert!(p_reached.contains(parallel.slot_for_module(m!(4)).unwrap()));
+
+        // An envelope driven by an external trigger input does not decide voice lifetime.
+        let clocked = compiled(
+            &[
+                (m!(1), Vco),
+                (m!(2), Lfo),
+                (m!(3), Env),
+                (m!(4), Vca),
+                (m!(5), Out),
+            ],
+            vec![
+                Cable::new(c!(1), m!(2), m!(3), InPort::TrigIn, 1.0),
+                Cable::new(c!(2), m!(1), m!(4), InPort::In, 1.0),
+                Cable::new(c!(3), m!(3), m!(4), InPort::Cv, 1.0),
+                Cable::new(c!(4), m!(4), m!(5), InPort::In, 1.0),
+            ],
+        );
+        assert!(clocked.lifetime_envs().is_empty());
+        assert!(clocked.env_gates().is_empty());
+
+        // An LFO also opening a VCA prevents it from sealing unless that LFO is silent.
+        let mixed = compiled(
+            &[
+                (m!(1), Vco),
+                (m!(2), Vca),
+                (m!(3), Env),
+                (m!(4), Lfo),
+                (m!(5), Out),
+            ],
+            vec![
+                Cable::new(c!(1), m!(1), m!(2), InPort::In, 1.0),
+                Cable::new(c!(2), m!(3), m!(2), InPort::Cv, 1.0),
+                Cable::new(c!(3), m!(4), m!(2), InPort::Cv, 0.5),
+                Cable::new(c!(4), m!(2), m!(5), InPort::In, 1.0),
+            ],
+        );
+        let lfo_slot = mixed.slot_for_module(m!(4)).unwrap();
+        let vca_slot = mixed.slot_for_module(m!(2)).unwrap();
+        assert!(mixed
+            .sealed_gates(mixed.lifetime_env_set(), SlotSet::EMPTY)
+            .is_empty());
+        let with_silent_lfo = mixed.sealed_gates(
+            mixed.lifetime_env_set().union(SlotSet::singleton(lfo_slot)),
+            SlotSet::EMPTY,
+        );
+        assert_eq!(with_silent_lfo, SlotSet::singleton(vca_slot));
+
+        // When Out itself is sealed, nothing can reach it.
+        let out_gated = compiled(
+            &[(m!(1), Vco), (m!(2), Env), (m!(3), Out)],
+            vec![
+                Cable::new(c!(1), m!(1), m!(3), InPort::In, 1.0),
+                Cable::new(c!(2), m!(2), m!(3), InPort::Cv, 1.0),
+            ],
+        );
+        let out_sealed = out_gated.sealed_gates(out_gated.lifetime_env_set(), SlotSet::EMPTY);
+        assert_eq!(out_sealed, SlotSet::singleton(out_gated.out_slot()));
+        assert!(out_gated.audible_without(out_sealed).is_empty());
     }
 }
