@@ -1,9 +1,10 @@
 //! The window and the graphics device: the only part of the program that is absent
 //! from a build without `gui`.
 
-use crate::driver::{Control, Draw, Editor, Unpainted};
+use crate::driver::{Control, Draw, Editor};
 use cadence_gpu::{Fault, Renderer};
 use cadence_scene::{DisplayList, Image};
+use cadence_workspace::status::Unpainted;
 
 impl Draw for Renderer {
     fn present(&mut self, display: &DisplayList) -> Result<(), Unpainted> {

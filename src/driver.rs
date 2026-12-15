@@ -19,6 +19,7 @@ use cadence_view::input::{KeyPress, Pinch, PointerEvent, Scroll};
 use cadence_wire::{Request, State};
 use cadence_workspace::command::Command;
 use cadence_workspace::event::Event;
+pub use cadence_workspace::status::Unpainted;
 use cadence_workspace::{Flow, Workspace};
 use std::time::Duration;
 
@@ -200,23 +201,6 @@ pub enum WindowEvent {
     Input(Input),
     Resized(Viewport),
     Closed,
-}
-
-/// Why a frame was not painted. What the device said of it in its own words stays
-/// with whatever draws: this is the fact a client or the screen is told.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Unpainted {
-    /// There is no device to draw with, or the device or its surface was lost and none
-    /// could be had in its place.
-    Unavailable,
-    /// The device ran out of memory.
-    OutOfMemory,
-    /// The device refused the frame's work.
-    Refused,
-    /// The device did not finish drawing in time.
-    TimedOut,
-    /// The frame is larger than the device draws.
-    TooLarge,
 }
 
 /// Whatever draws: onto a window's surface, or into images with no window at all.

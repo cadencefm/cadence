@@ -29,7 +29,54 @@ impl Status {
         }
     }
 
+    /// Says that the screen could not be drawn, and why.
+    pub fn unpainted(&mut self, why: Unpainted) {
+        let why = match why {
+            Unpainted::Unavailable => "the graphics device was lost and no other could be opened",
+            Unpainted::OutOfMemory => "the graphics device ran out of memory",
+            Unpainted::Refused => "the graphics device refused it",
+            Unpainted::TimedOut => "the graphics device did not finish it in time",
+            Unpainted::TooLarge => "the window is larger than the graphics device draws",
+        };
+        self.say(format!("The screen could not be drawn: {why}"));
+    }
+
     pub fn line(&self) -> Option<&str> {
         self.line.as_deref()
+    }
+}
+
+/// Why a frame was not painted, as whatever draws reports it: the fact a client or the
+/// screen is told. What the device said of it in its own words stays with whatever
+/// draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Unpainted {
+    /// There is no device to draw with, or the device or its surface was lost and none
+    /// could be had in its place.
+    Unavailable,
+    /// The device ran out of memory.
+    OutOfMemory,
+    /// The device refused the frame's work.
+    Refused,
+    /// The device did not finish drawing in time.
+    TimedOut,
+    /// The frame is larger than the device draws.
+    TooLarge,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_that_was_not_painted_is_said_with_its_reason() {
+        let mut status = Status::default();
+        status.unpainted(Unpainted::TimedOut);
+        let said = "The screen could not be drawn: the graphics device did not finish it in time";
+        assert_eq!(status.line(), Some(said));
+        status.unpainted(Unpainted::TooLarge);
+        let said = "The screen could not be drawn: the window is larger than the graphics device \
+                    draws";
+        assert_eq!(status.line(), Some(said));
     }
 }

@@ -6,7 +6,7 @@ use crate::lens::{self, LensKind, Subject, Tile};
 use crate::overlay::Open;
 use crate::overlays::presets::PresetBrowser;
 use crate::responder::Ui;
-use crate::status::Status;
+use crate::status::{Status, Unpainted};
 use cadence_model::address::Address;
 use cadence_playback::link::ControllerEvent;
 use cadence_session::capability::{
@@ -184,6 +184,11 @@ impl Workspace {
 
     pub fn status(&self) -> Option<&str> {
         self.status.line()
+    }
+
+    /// Tells the user that the screen could not be drawn, and why.
+    pub fn unpainted(&mut self, why: Unpainted) {
+        self.status.unpainted(why);
     }
 
     /// The kind of lens each tile shows, in the order of the tiles.
