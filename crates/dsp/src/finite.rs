@@ -26,15 +26,19 @@ pub fn sanitize_unit<F: Float>(x: F) -> F {
 }
 
 /// A value held to `lo..=hi`: one past either end is that end, however far past it, and
-/// one that is not a number reads as `fallback`, held to the same range. A range given
-/// with its ends the wrong way round is its lower end alone.
+/// one that is not a number reads as `fallback`, held to the same range, where a fallback
+/// that is not a number is the lower end. A range given with its ends the wrong way round
+/// is its lower end alone. It never stops, whatever it is given.
 #[inline]
 pub fn sanitize_clamp<F: Float>(x: F, lo: F, hi: F, fallback: F) -> F {
     let hi = hi.max(lo);
-    if x.is_nan() {
-        fallback.clamp(lo, hi)
+    // One comparison holds a number: what fails both is not one.
+    if x >= lo {
+        x.min(hi)
+    } else if x < lo {
+        lo
     } else {
-        x.clamp(lo, hi)
+        fallback.max(lo).min(hi)
     }
 }
 
@@ -122,6 +126,25 @@ mod tests {
         assert_eq!(sanitize_clamp(f64::NAN, 0.0, 1.0, -5.0), 0.0);
         for value in [-1.0, 5.0, 20.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(sanitize_clamp(value, 10.0, 0.0, 3.0), 10.0, "{value}");
+        }
+        // A fallback that is not a number is the lower end, at either width.
+        assert_eq!(sanitize_clamp(f64::NAN, 2.0, 4.0, f64::NAN), 2.0);
+        assert_eq!(sanitize_clamp(f32::NAN, 2.0, 4.0, f32::NAN), 2.0);
+        // A value at either end, or one with no sign of its nothing, is itself.
+        assert_eq!(sanitize_clamp(2.0_f32, 2.0, 4.0, 3.0), 2.0);
+        assert_eq!(sanitize_clamp(4.0_f64, 2.0, 4.0, 3.0), 4.0);
+        assert_eq!(
+            sanitize_clamp(-0.0_f64, 0.0, 1.0, 0.5).to_bits(),
+            (-0.0_f64).to_bits()
+        );
+    }
+
+    #[test]
+    fn a_range_whose_ends_are_not_numbers_never_stops() {
+        for x in [0.5, f64::NAN, f64::INFINITY] {
+            assert!(!sanitize_clamp(x, f64::NAN, 1.0, 0.5).is_infinite());
+            assert!(!sanitize_clamp(x, f64::NAN, f64::NAN, 0.5).is_infinite());
+            let _ = sanitize_clamp(x as f32, f32::NAN, f32::NAN, f32::NAN);
         }
     }
 
