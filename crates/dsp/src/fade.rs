@@ -1,6 +1,7 @@
 //! Fades, the bypass every insert effect shares, and when a tail has gone quiet.
 
 use crate::finite::sanitize_unit;
+use crate::float::Float;
 use crate::level::LIN_FLOOR;
 use crate::rate::sanitize_sample_rate;
 use crate::smooth::{Smoother, BYPASS_FADE_MS, CROSS_MS};
@@ -223,8 +224,9 @@ impl<M: Copy + PartialEq> Crossover<M> {
 /// A raised cosine: from `0.0` at `0.0` to `1.0` at `1.0`, level at both ends, and as
 /// far above a half past the middle as it is below it before.
 #[inline]
-fn raised_cosine(progress: f64) -> f64 {
-    0.5 - 0.5 * (std::f64::consts::PI * progress).cos()
+fn raised_cosine<F: Float>(progress: F) -> F {
+    let half = F::of(0.5);
+    half - half * (F::of(std::f64::consts::PI) * progress).cos()
 }
 
 /// Smooth half-cosine (Hann) fade-in gain for normalized `progress ∈ [0.0, 1.0]`.
@@ -232,11 +234,11 @@ fn raised_cosine(progress: f64) -> f64 {
 /// Maps `0.0 -> 0.0`, `0.5 -> 0.5`, and `1.0 -> 1.0` with zero slope at both endpoints.
 /// Non-finite inputs return `0.0`.
 #[inline]
-pub fn hann_fade_in(progress: f32) -> f32 {
+pub fn hann_fade_in<F: Float>(progress: F) -> F {
     if !progress.is_finite() {
-        return 0.0;
+        return F::ZERO;
     }
-    raised_cosine(f64::from(progress.clamp(0.0, 1.0))) as f32
+    raised_cosine(progress.clamp(F::ZERO, F::ONE))
 }
 
 /// Smooth half-cosine (Hann) fade-out gain for normalized `progress ∈ [0.0, 1.0]`.
@@ -244,11 +246,11 @@ pub fn hann_fade_in(progress: f32) -> f32 {
 /// Maps `0.0 -> 1.0`, `0.5 -> 0.5`, and `1.0 -> 0.0` with zero slope at both endpoints.
 /// Non-finite inputs return `0.0`.
 #[inline]
-pub fn hann_fade_out(progress: f32) -> f32 {
+pub fn hann_fade_out<F: Float>(progress: F) -> F {
     if !progress.is_finite() {
-        return 0.0;
+        return F::ZERO;
     }
-    (1.0 - raised_cosine(f64::from(progress.clamp(0.0, 1.0)))) as f32
+    F::ONE - raised_cosine(progress.clamp(F::ZERO, F::ONE))
 }
 
 /// Per-frame state returned by [`BypassFader::step`] for unified click-free effect bypass.
@@ -671,6 +673,23 @@ mod tests {
             assert!((hann_fade_out(t) + hann_fade_out(1.0 - t) - 1.0).abs() < 1e-6);
             assert!((hann_fade_in(t) + hann_fade_out(t) - 1.0).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn a_fade_is_the_same_curve_at_either_width() {
+        for i in -4..=36 {
+            let t = f64::from(i) / 32.0;
+            let (wide_in, narrow_in) = (hann_fade_in(t), hann_fade_in(t as f32));
+            let (wide_out, narrow_out) = (hann_fade_out(t), hann_fade_out(t as f32));
+            assert!((wide_in - f64::from(narrow_in)).abs() < 1e-7, "{t}");
+            assert!((wide_out - f64::from(narrow_out)).abs() < 1e-7, "{t}");
+        }
+        for ends in [0.0_f32, 1.0] {
+            assert_eq!(hann_fade_in(ends), ends);
+            assert_eq!(hann_fade_out(ends), 1.0 - ends);
+        }
+        assert_eq!(hann_fade_in(f64::INFINITY), 0.0);
+        assert_eq!(hann_fade_out(f64::NAN), 0.0);
     }
 
     #[test]
