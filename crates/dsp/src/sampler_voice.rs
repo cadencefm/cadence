@@ -521,6 +521,20 @@ mod tests {
     }
 
     #[test]
+    fn a_voice_on_a_sample_with_no_frames_stops_at_once() {
+        let empty = make_sample(Vec::new(), None, 48_000);
+        for loop_mode in [SampleLoopMode::Off, SampleLoopMode::Forward] {
+            let region = SamplerRegion {
+                loop_mode,
+                ..SamplerRegion::default()
+            };
+            let mut cursor = SamplerCursor::new(0, true);
+            assert_eq!(cursor.step(&empty, region, 1.0, 48_000.0), [0.0, 0.0]);
+            assert!(!cursor.is_playing(), "{loop_mode:?}");
+        }
+    }
+
+    #[test]
     fn a_region_played_lies_inside_its_sample_and_holds_a_frame() {
         assert_eq!(played_region(100, 900, 1_000), Some((100, 900)));
         // An end at 0, or past the sample's end, is the sample's end.

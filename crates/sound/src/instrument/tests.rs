@@ -446,6 +446,49 @@ fn an_instrument_is_a_kit_when_its_zones_are_pads() {
     assert_eq!(piano.samplers().count(), 2);
 }
 
+/// A zone as a test writes it out: its name, the lowest and the highest key it answers
+/// to, its root, and the group it chokes in.
+type WrittenOut = (String, (u8, u8), f32, Option<ChokeGroup>);
+
+#[test]
+fn each_built_in_zone_answers_to_its_keys_from_its_root_choking_as_written() {
+    let hats = ChokeGroup::new(1);
+    let zones = |rack: Instrument| -> Vec<WrittenOut> {
+        let zones = rack.zones().iter().map(|(_, zone)| {
+            let keys = (zone.keys().low(), zone.keys().high());
+            let root = zone.param(ZoneParam::RootMidi);
+            (zone.name().to_string(), keys, root, zone.choke_group())
+        });
+        zones.collect()
+    };
+    let zone = |name: &str, keys, root, choke| (name.to_string(), keys, root, choke);
+    // The drums of the synth kit, each on its key and rooted there, the hats choking
+    // one another.
+    assert_eq!(
+        zones(Instrument::default_synth_kit()),
+        [
+            zone("BD", (36, 36), 36.0, None),
+            zone("SD", (37, 37), 37.0, None),
+            zone("CH", (42, 42), 42.0, hats),
+            zone("OH", (46, 46), 46.0, hats),
+        ]
+    );
+    // The demo's kick, on every key and rooted at the A below its C.
+    assert_eq!(
+        zones(Instrument::demo_kick()),
+        [zone("Kick", (0, 127), 33.0, None)]
+    );
+    // Every other built-in: one zone on every key, rooted at middle C, choking nothing.
+    let at_middle_c = |name| [zone(name, (0, 127), 60.0, None)];
+    assert_eq!(zones(Instrument::default_synth()), at_middle_c("Synth"));
+    assert_eq!(zones(Instrument::default_sampler()), at_middle_c("Sampler"));
+    assert_eq!(zones(Instrument::default_kit()), at_middle_c("Zone 1"));
+    assert_eq!(zones(Instrument::blank_modular()), at_middle_c("Main"));
+    assert_eq!(zones(Instrument::acid_303()), at_middle_c("Acid 303"));
+    assert_eq!(zones(Instrument::demo_lead()), at_middle_c("Lead"));
+    assert_eq!(zones(Instrument::demo_bass()), at_middle_c("Bass"));
+}
+
 #[test]
 fn an_instrument_contains_what_each_kind_of_control_names_where_it_is() {
     // One zone: a sampler, a filter, an amplifier, its envelope and the output.

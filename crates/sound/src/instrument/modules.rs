@@ -374,13 +374,6 @@ impl SamplerParams {
         }
     }
 
-    /// A relinked sample can be shorter than the stored region. A marker's
-    /// dial must still reach both authored ends.
-    fn scale(self, frames: NonZeroUsize) -> NonZeroUsize {
-        let past = self.sample_end.max(self.loop_end);
-        frames.saturating_add(past.saturating_sub(frames.get()))
-    }
-
     /// The region a voice plays of a sample of `frames` frames, as [`played_region`] has
     /// it. Nothing of a sample with no frames.
     fn played(self, frames: usize) -> (usize, usize) {
@@ -413,10 +406,10 @@ impl SamplerParams {
 
     /// A marker measured against a sample of `frames` frames, or nothing when
     /// no sample is loaded. Each marker sits where a voice plays it: the region's
-    /// markers on the sample, and the loop's on the whole sample. Neither end reaches
-    /// further than the sample's.
+    /// markers on the sample, and the loop's on the whole sample. Its dial runs along
+    /// the sample, and neither end reaches further than the sample's, whatever is stored.
     pub fn marker(self, marker: SampleMarker, frames: usize) -> Option<Marker> {
-        let scale = self.scale(NonZeroUsize::new(frames)?);
+        let scale = NonZeroUsize::new(frames)?;
         let (start, end) = self.played(frames);
         let (loop_start, loop_end) = self.looped(frames);
         let gap = Loop::MIN_FRAMES;
@@ -444,7 +437,10 @@ impl SamplerParams {
     /// short of the marker opposite. Gives the frame it comes to rest at, or
     /// nothing when no sample is loaded. Moving one of a pair stores the pair as a voice
     /// plays it, the region on the sample and the loop on the whole sample, an end left
-    /// open kept open.
+    /// open kept open. A sampler holds its markers to its sample: on a sample shorter
+    /// than a stored end, moving either marker of the pair stores the end at the
+    /// sample's end, so a region stored from 0 to 10 on a sample of 4 frames is stored
+    /// from 2 to 4 once its start is moved to 2.
     pub fn move_marker(
         &mut self,
         marker: SampleMarker,
@@ -478,7 +474,7 @@ impl SamplerParams {
             length: frames,
             names_end: false,
         };
-        let along = dial(self.scale(length), 0, &unit);
+        let along = dial(length, 0, &unit);
         let frame = |marker: SampleMarker| match controls.get(marker) {
             FrameValue::Written => None,
             FrameValue::Native(n) => Some(n),
@@ -1803,16 +1799,18 @@ mod tests {
         assert_eq!(state.marker(SampleMarker::End, 0), None);
         assert_eq!(state.move_marker(SampleMarker::End, 50, 0), None);
 
-        // The dial reaches the stored loop end, which lies beyond this sample.
+        // The dial runs along this sample, though the stored loop end lies beyond it.
         let end = state.marker(SampleMarker::End, 100).unwrap();
         assert_eq!((end.frame(), end.reach()), (100, (21, 100)));
-        assert_eq!(end.spec().normalize(end.frame() as f32), 0.5);
+        assert_eq!(end.spec().normalize(end.frame() as f32), 1.0);
+        assert_eq!(end.spec().denormalize(0.5), 50.0);
         assert_eq!(end.spec().write(100.0), "End");
         assert_eq!(end.spec().write(50.0), "50 (50%)");
         assert_eq!(end.spec().read("end"), Ok(100.0));
 
         let start = state.marker(SampleMarker::Start, 100).unwrap();
-        let wanted = start.spec().denormalize(0.9) as usize;
+        let wanted = start.spec().denormalize(1.0) as usize;
+        assert_eq!(wanted, 100);
         assert_eq!(
             state.move_marker(SampleMarker::Start, wanted, 100),
             Some(99)
@@ -2554,6 +2552,84 @@ mod tests {
         });
         assert!(!backwards.is_held());
         assert_eq!(backwards.check(), Err(Malformed::Crop));
+    }
+
+    #[test]
+    fn a_sampler_holds_its_markers_to_its_sample() {
+        // A region and a loop stored past the end of a sample of 4 frames.
+        let stored = SamplerParams {
+            sample_start: 0,
+            sample_end: 10,
+            loop_start: 0,
+            loop_end: 10,
+            ..SamplerParams::default()
+        };
+        let mut moved = stored;
+        assert_eq!(moved.move_marker(SampleMarker::Start, 2, 4), Some(2));
+        assert_eq!((moved.sample_start, moved.sample_end), (2, 4));
+        let mut moved = stored;
+        assert_eq!(moved.move_marker(SampleMarker::End, 3, 4), Some(3));
+        assert_eq!((moved.sample_start, moved.sample_end), (0, 3));
+        let mut moved = stored;
+        assert_eq!(moved.move_marker(SampleMarker::LoopStart, 0, 4), Some(0));
+        assert_eq!((moved.loop_start, moved.loop_end), (0, 4));
+        // Each marker's dial runs along the 4 frames, its top at the sample's end.
+        for marker in SampleMarker::ALL {
+            let shown = stored.marker(marker, 4).unwrap();
+            assert_eq!(shown.spec().denormalize(1.0), 4.0, "{marker:?}");
+            assert_eq!(shown.spec().denormalize(0.5), 2.0, "{marker:?}");
+        }
+        // A position along the dial lands where the dial shows it.
+        let mut set = stored;
+        set.apply_frame_controls(
+            [(SampleMarker::End, FrameValue::Normalized(0.75))]
+                .into_iter()
+                .collect(),
+            4,
+        );
+        assert_eq!((set.sample_start, set.sample_end), (0, 3));
+    }
+
+    #[test]
+    fn a_start_rests_at_the_first_frame_and_an_end_at_the_sample_end() {
+        let cropped = SamplerParams {
+            sample_start: 100,
+            sample_end: 300,
+            loop_start: 120,
+            loop_end: 280,
+            ..SamplerParams::default()
+        };
+        let stored_past = SamplerParams {
+            sample_end: 5_000,
+            loop_end: 5_000,
+            ..SamplerParams::default()
+        };
+        for params in [SamplerParams::default(), cropped, stored_past] {
+            let rest = |marker: SampleMarker| {
+                let shown = params.marker(marker, 1_000).unwrap();
+                shown.spec().default()
+            };
+            assert_eq!(rest(SampleMarker::Start), 0.0);
+            assert_eq!(rest(SampleMarker::End), 1_000.0);
+            assert_eq!(rest(SampleMarker::LoopStart), 0.0);
+            assert_eq!(rest(SampleMarker::LoopEnd), 1_000.0);
+        }
+    }
+
+    #[test]
+    fn a_sampler_on_a_sample_with_no_frames_plays_nothing_and_is_not_cropped() {
+        let module = SamplerModule {
+            params: SamplerParams {
+                sample_start: 5,
+                sample_end: 9,
+                ..SamplerParams::default()
+            },
+            ..SamplerModule::default()
+        };
+        assert_eq!(module.crop_bounds(0), (0, 0));
+        assert!(!module.is_cropped(0));
+        assert_eq!(SamplerModule::default().crop_bounds(0), (0, 0));
+        assert!(!SamplerModule::default().is_cropped(0));
     }
 
     #[test]
