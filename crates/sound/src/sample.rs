@@ -223,6 +223,8 @@ pub enum Undecoded {
     TooLong,
     /// It is at this sample rate, which is outside what a sample may be at.
     Rate(u32),
+    /// It says it has this many channels, which is outside what a sample's file may have.
+    Channels(u16),
     /// It decodes to no frames.
     NoFrames,
 }

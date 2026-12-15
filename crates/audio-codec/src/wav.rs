@@ -10,8 +10,12 @@ use std::ops::RangeInclusive;
 /// The sample rates a sample's file may be at.
 pub const RATES: RangeInclusive<u32> = 4_000..=384_000;
 
-/// The longest a sample's file may be.
+/// The longest a sample's file may be. A file of a sample is written no longer, and
+/// one is read only so long; how much audio it may decode to follows from it.
 pub const MAX_SAMPLE_FILE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// How many bytes a sample is written in.
+pub(crate) const WRITTEN_SAMPLE_BYTES: usize = size_of::<i16>();
 
 /// Why a sample was not written as a WAV.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,13 +52,13 @@ impl fmt::Display for Unwritten {
 
 impl std::error::Error for Unwritten {}
 
-/// The length of a WAV of some chunks, when a sample's file may be that long.
 /// A sample as 16-bit PCM: what is not a number is silence, and what is past full scale
 /// stops there. This is where level is held as sound leaves for a file.
 pub(crate) fn quantize_pcm_i16(sample: f32) -> i16 {
     (sanitize_sample(sample).clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
 }
 
+/// The length of a WAV of some chunks, when a sample's file may be that long.
 fn length(chunks: Option<usize>) -> Result<usize, Unwritten> {
     let length = chunks.and_then(riff::wave_length);
     let length = length.filter(|length| *length as u64 <= MAX_SAMPLE_FILE_BYTES);
@@ -72,19 +76,19 @@ pub fn encode(audio: &SampleFrames, stated: &SampleMetadata) -> Result<Vec<u8>, 
         return Err(Unwritten::Empty);
     }
     let channels: u16 = if audio.right().is_some() { 2 } else { 1 };
-    let data = frames.checked_mul(usize::from(channels) * 2);
-    let stated = stated::chunks(rate, &stated.clone().within(frames));
+    let block = channels * WRITTEN_SAMPLE_BYTES as u16;
+    let data = frames.checked_mul(usize::from(block));
+    let stated = stated::restate(&[], rate, &stated.clone().within(frames));
     let chunks = data.and_then(|data| (8 + 16 + 8 + stated.len()).checked_add(data));
     let mut out = riff::begin_wave(length(chunks)?);
 
-    let block = channels * 2;
     let mut format = Vec::with_capacity(16);
     format.extend_from_slice(&1_u16.to_le_bytes());
     format.extend_from_slice(&channels.to_le_bytes());
     format.extend_from_slice(&rate.to_le_bytes());
     format.extend_from_slice(&(rate * u32::from(block)).to_le_bytes());
     format.extend_from_slice(&block.to_le_bytes());
-    format.extend_from_slice(&16_u16.to_le_bytes());
+    format.extend_from_slice(&(WRITTEN_SAMPLE_BYTES as u16 * 8).to_le_bytes());
     riff::write(&mut out, b"fmt ", &format);
 
     // Two bytes to a sample, so the chunk needs no padding.
@@ -107,26 +111,19 @@ pub fn encode(audio: &SampleFrames, stated: &SampleMetadata) -> Result<Vec<u8>, 
 }
 
 /// The bytes of a WAV with what it states of its sample replaced by this, and all else
-/// in it as it was: its audio, in whatever form, and every chunk that says something
-/// other. `sample` is what the file decodes to.
+/// in it as it was: its audio, in whatever form, every chunk that says something other,
+/// and what the chunks that state something say beyond it. `sample` is what the file
+/// decodes to.
 pub fn restate(
     wave: &[u8],
     sample: &SampleData,
     stated: &SampleMetadata,
 ) -> Result<Vec<u8>, Unwritten> {
-    let chunks = riff::wave(wave).ok_or(Unwritten::NotWave)?;
-    let mut kept = Vec::with_capacity(wave.len());
-    for chunk in chunks {
-        let labels = &chunk.id == b"LIST" && chunk.body.starts_with(b"adtl");
-        if !labels && !matches!(&chunk.id, b"inst" | b"smpl" | b"cue ") {
-            riff::write(&mut kept, &chunk.id, chunk.body);
-        }
-    }
+    let chunks: Vec<_> = riff::wave(wave).ok_or(Unwritten::NotWave)?.collect();
     let stated = stated.clone().within(sample.frames());
-    let stated = stated::chunks(sample.audio().sample_rate(), &stated);
-    let mut out = riff::begin_wave(length(kept.len().checked_add(stated.len()))?);
-    out.extend_from_slice(&kept);
-    out.extend_from_slice(&stated);
+    let chunks = stated::restate(&chunks, sample.audio().sample_rate(), &stated);
+    let mut out = riff::begin_wave(length(Some(chunks.len()))?);
+    out.extend_from_slice(&chunks);
     Ok(out)
 }
 
@@ -134,7 +131,7 @@ pub fn restate(
 mod tests {
     use super::*;
     use crate::decode;
-    use crate::fixture::{appended, at_rate, stereo, tone};
+    use crate::fixture::{appended, at_rate, format, stereo, tone, wave_of};
     use cadence_dsp::sampler_voice::SampleLoopMode;
     use cadence_notation::note::MidiNote;
     use cadence_sound::instrument::{KeyRange, MidiVelocities};
@@ -249,6 +246,164 @@ mod tests {
                 Err(Unwritten::NotWave)
             );
         }
+    }
+
+    /// Numbers as little-endian bytes, one after another.
+    fn words(numbers: &[u32]) -> Vec<u8> {
+        numbers.iter().flat_map(|n| n.to_le_bytes()).collect()
+    }
+
+    /// A note in an `adtl` list about the cue point with this identity.
+    fn noted(list: &mut Vec<u8>, id: &[u8; 4], cue: u32, text: &[u8]) {
+        riff::write(list, id, &[&cue.to_le_bytes()[..], text].concat());
+    }
+
+    /// A WAV whose `smpl`, `inst` and `adtl` say more than a sample's metadata holds: a
+    /// maker, a timecode, a cue point and a play count for its loop, a second loop that
+    /// goes backward, what its sampler keeps, a gain, and notes and texts about its cue
+    /// points.
+    fn said_more() -> Vec<u8> {
+        let header = [0x0100_0047, 0x1234, 20_833, 60, 0, 25, 0x0102_0304, 2, 4];
+        let loops = [7, 0, 10, 499, 0, 3, 8, 2, 600, 899, 0, 0];
+        let smpl = [words(&header), words(&loops), b"DATA".to_vec()].concat();
+        let inst = [60, 0, (-6_i8) as u8, 0, 127, 1, 127];
+        let cue = |id: u32, frame: u32| {
+            [words(&[id, frame]), b"data".to_vec(), words(&[0, 0, frame])].concat()
+        };
+        let cues = [words(&[2]), cue(1, 100), cue(2, 200)].concat();
+        let mut adtl = b"adtl".to_vec();
+        noted(&mut adtl, b"note", 1, b"a note\0");
+        noted(&mut adtl, b"labl", 1, b"Kick\0");
+        noted(&mut adtl, b"ltxt", 2, &[0; 16]);
+        noted(&mut adtl, b"labl", 2, b"Snare\0");
+        let mut info = b"INFO".to_vec();
+        riff::write(&mut info, b"INAM", b"Name\0");
+        let data: Vec<u8> = [1_000_i16; 2_000]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        wave_of(&[
+            (b"fmt ", &format(1, 1, 48_000, 16)),
+            (b"smpl", &smpl),
+            (b"data", &data),
+            (b"inst", &inst),
+            (b"cue ", &cues),
+            (b"LIST", &adtl),
+            (b"LIST", &info),
+            (b"acid", &[1; 24]),
+        ])
+    }
+
+    #[test]
+    fn a_wav_is_restated_keeping_what_its_chunks_say_beyond_what_a_sample_states() {
+        let wave = said_more();
+        let sample = decode(wave.clone(), None).unwrap();
+        let first = SampleMetadata {
+            root: MidiNote::new(60),
+            velocities: MidiVelocities::new(1, 127),
+            looped: Loop::new(SampleLoopMode::Forward, 10, 500),
+            slices: [slice(100, "Kick"), slice(200, "Snare")]
+                .into_iter()
+                .collect(),
+            ..SampleMetadata::default()
+        };
+        assert_eq!(sample.stated(), &first);
+
+        let second = SampleMetadata {
+            root: MidiNote::new(48),
+            looped: Loop::new(SampleLoopMode::PingPong, 20, 400),
+            slices: [slice(100, "Kick!"), slice(300, "New")]
+                .into_iter()
+                .collect(),
+            ..SampleMetadata::default()
+        };
+        let restated = restate(&wave, &sample, &second).unwrap();
+        assert_eq!(decode(restated.clone(), None).unwrap().stated(), &second);
+        let chunks = |wave: &[u8]| -> Vec<([u8; 4], Vec<u8>)> {
+            let chunks = riff::wave(wave).unwrap();
+            chunks
+                .map(|chunk| (chunk.id, chunk.body.to_vec()))
+                .collect()
+        };
+        let (was, now) = (chunks(&wave), chunks(&restated));
+        let ids =
+            |chunks: &[([u8; 4], Vec<u8>)]| chunks.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        assert_eq!(ids(&now), ids(&was));
+        for kept in [0, 2, 6, 7] {
+            assert_eq!(now[kept], was[kept]);
+        }
+        // `smpl` changes its key and the loop a sampler here plays, and keeps the rest.
+        let header = [0x0100_0047, 0x1234, 20_833, 48, 0, 25, 0x0102_0304, 2, 4];
+        let loops = [7, 1, 20, 399, 0, 3, 8, 2, 600, 899, 0, 0];
+        let smpl = [words(&header), words(&loops), b"DATA".to_vec()].concat();
+        assert_eq!(now[1].1, smpl);
+        assert_eq!(now[3].1, [48, 0, (-6_i8) as u8, 0, 127, 0, 127]);
+        // The cue point at a slice's frame is kept; the other goes, with its text.
+        let new = [words(&[2, 300]), b"data".to_vec(), words(&[0, 0, 300])].concat();
+        assert_eq!(
+            now[4].1,
+            [&words(&[2]), &was[4].1[4..28], &new[..]].concat()
+        );
+        let mut adtl = b"adtl".to_vec();
+        noted(&mut adtl, b"labl", 1, b"Kick!\0");
+        noted(&mut adtl, b"labl", 2, b"New\0");
+        noted(&mut adtl, b"note", 1, b"a note\0");
+        assert_eq!(now[5].1, adtl);
+
+        // Restated as stating nothing, what is the file's stays and the rest goes.
+        let nothing = restate(&wave, &sample, &SampleMetadata::default()).unwrap();
+        assert_eq!(
+            decode(nothing.clone(), None).unwrap().stated(),
+            &SampleMetadata::default()
+        );
+        let now = chunks(&nothing);
+        assert_eq!(
+            ids(&now),
+            [*b"fmt ", *b"smpl", *b"data", *b"inst", *b"LIST", *b"acid"]
+        );
+        let header = [
+            0x0100_0047,
+            0x1234,
+            20_833,
+            u32::MAX,
+            0,
+            25,
+            0x0102_0304,
+            1,
+            4,
+        ];
+        let smpl = [words(&header), words(&loops[6..]), b"DATA".to_vec()].concat();
+        assert_eq!(now[1].1, smpl);
+        assert_eq!(now[3].1, [0xFF, 0, (-6_i8) as u8, 0, 127, 0, 127]);
+        assert_eq!(now[4], was[6]);
+    }
+
+    #[test]
+    fn a_loop_stated_comes_before_one_a_sampler_here_does_not_play() {
+        let header = [0, 0, 20_833, 60, 0, 0, 0, 1, 0];
+        let backward = [3, 2, 100, 799, 0, 0];
+        let smpl = [words(&header), words(&backward)].concat();
+        let data = [0; 2_000];
+        let wave = wave_of(&[
+            (b"fmt ", &format(1, 1, 48_000, 16)),
+            (b"data", &data),
+            (b"smpl", &smpl),
+        ]);
+        let sample = decode(wave.clone(), None).unwrap();
+        assert_eq!(sample.stated().looped, None);
+        let looped = SampleMetadata {
+            looped: Loop::new(SampleLoopMode::Forward, 10, 500),
+            ..sample.stated().clone()
+        };
+        let restated = restate(&wave, &sample, &looped).unwrap();
+        assert_eq!(decode(restated.clone(), None).unwrap().stated(), &looped);
+        let smpl = riff::wave(&restated)
+            .unwrap()
+            .find(|chunk| &chunk.id == b"smpl");
+        let header = [0, 0, 20_833, 60, 0, 0, 0, 2, 0];
+        let ours = [0, 0, 10, 499, 0, 0];
+        let loops = [words(&header), words(&ours), words(&backward)].concat();
+        assert_eq!(smpl.unwrap().body, loops);
     }
 
     #[test]

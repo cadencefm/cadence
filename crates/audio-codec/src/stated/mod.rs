@@ -2,134 +2,175 @@
 //! chunks: the key it was recorded at and how far off it (`smpl`, `inst`), the keys and
 //! velocities it plays on (`inst`), its loop (`smpl`), and its slices (`cue `, with their
 //! labels in `LIST`/`adtl`).
+//!
+//! A file is restated by changing, in each of those chunks, what the metadata owns, and
+//! keeping the rest of it where it was: in `smpl` the maker's and the timecode's fields,
+//! every loop after the sample's, and what the sampler keeps; in `inst` the gain; in
+//! `adtl` what is noted of each cue point that is still there. Every cue point is a
+//! slice, so the cue points are wholly the metadata's.
 
-use crate::riff::{self, le_u32, Chunk, Chunks};
-use cadence_dsp::sampler_voice::SampleLoopMode;
+pub(crate) mod cues;
+pub(crate) mod inst;
+mod smpl;
+
+use crate::riff::{self, Chunk};
 use cadence_notation::note::MidiNote;
-use cadence_sound::instrument::{KeyRange, MidiVelocities};
 use cadence_sound::sample::{FineTune, Loop, SampleMetadata, SampleSlice, SliceLabel};
+use inst::Instrument;
+use smpl::Smpl;
 use std::collections::HashMap;
-
-/// The most cue points read from one chunk.
-const MOST_CUES: usize = 4_096;
 
 /// A semitone as `smpl` counts it: how far above its key a sample is, is a part of this.
 const SEMITONE: f64 = 4_294_967_296.0;
 
-/// The key `smpl` and `inst` give for a sample that states none.
-const NO_KEY: u8 = 0xFF;
-
-/// What `inst` says of the key a sample was recorded at. Either may be there without
-/// the other.
-#[derive(Clone, Copy, Default)]
-struct Instrument {
-    root: Option<u8>,
-    fine: Option<i8>,
+/// What a file's chunks state about its sample, gathered as they are read.
+#[derive(Default)]
+pub(crate) struct Gathered {
+    /// The key `smpl` gives, and how far above it the sample is.
+    unity: Option<(u8, u32)>,
+    instrument: Instrument,
+    looped: Option<Loop>,
+    /// Each cue point's identity and frame, in the order given.
+    cues: Vec<(u32, usize)>,
+    labels: HashMap<u32, SliceLabel>,
 }
 
-/// What a file's chunks state about its sample.
-///
-/// A range of every key, or of every velocity, states nothing: `inst` has no way to
-/// leave either out, so a file that gives its key gives them too.
+impl Gathered {
+    /// What an instrument chunk says, over what an earlier one did.
+    pub(crate) fn instrument(&mut self, said: Instrument) {
+        self.instrument = self.instrument.then(said);
+    }
+
+    pub(crate) fn looped(&mut self, looped: Loop) {
+        self.looped = Some(looped);
+    }
+
+    /// A slice: a cue point, or a marker, at a frame.
+    pub(crate) fn cue(&mut self, id: u32, frame: usize) {
+        self.cues.push((id, frame));
+    }
+
+    /// A label for the cue point with this identity. The first given is kept.
+    pub(crate) fn label(&mut self, id: u32, text: &[u8]) {
+        if let Some(label) = SliceLabel::salvaged(&String::from_utf8_lossy(text)) {
+            self.labels.entry(id).or_insert(label);
+        }
+    }
+
+    /// What has been gathered, as what a sample's file states.
+    ///
+    /// A range of every key, or of every velocity, states nothing: `inst` has no way to
+    /// leave either out, so a file that gives its key gives them too.
+    pub(crate) fn finish(self) -> SampleMetadata {
+        let Self {
+            unity,
+            instrument,
+            looped,
+            cues,
+            labels,
+        } = self;
+        let (root, fine) = tuning(unity, instrument);
+        let slice = |(id, frame): (u32, usize)| SampleSlice {
+            frame,
+            label: labels.get(&id).cloned(),
+        };
+        SampleMetadata {
+            root,
+            fine,
+            keys: instrument.keys(),
+            velocities: instrument.velocities(),
+            looped,
+            slices: cues.into_iter().map(slice).collect(),
+        }
+    }
+}
+
+/// What a WAV's chunks state about its sample.
 pub(crate) fn read<'a>(chunks: impl Iterator<Item = Chunk<'a>>) -> SampleMetadata {
-    let mut stated = SampleMetadata::default();
-    let mut unity: Option<(u8, u32)> = None;
-    let mut instrument = Instrument::default();
-    let mut cues: Vec<(u32, usize)> = Vec::new();
-    let mut labels: HashMap<u32, SliceLabel> = HashMap::new();
+    let mut gathered = Gathered::default();
     for chunk in chunks {
         let body = chunk.body;
         match &chunk.id {
-            b"smpl" if body.len() >= 36 => {
-                let key = le_u32(body, 12).and_then(|key| u8::try_from(key).ok());
-                if let Some(key) = key.filter(|key| *key <= MidiNote::HIGHEST.get()) {
-                    unity = le_u32(body, 16).map(|above| (key, above));
+            b"smpl" => {
+                let Some(smpl) = Smpl::parse(body) else {
+                    continue;
+                };
+                if let Some(unity) = smpl.unity() {
+                    gathered.unity = Some(unity);
                 }
-                if let Some(looped) = first_loop(body) {
-                    stated.looped = Some(looped);
-                }
-            }
-            b"inst" if body.len() >= 2 => {
-                let (key, fine) = (body[0], body[1] as i8);
-                let keyed = key <= MidiNote::HIGHEST.get();
-                if keyed {
-                    instrument.root = Some(key);
-                }
-                if keyed || fine != 0 {
-                    instrument.fine = Some(fine);
-                }
-                if let Some(&[low, high, soft, hard]) = body.get(3..7).and_then(<[u8]>::first_chunk)
-                {
-                    let root = instrument.root.unwrap_or(MidiNote::MIDDLE_C.get());
-                    // Nothing but the bottom key, for a sample recorded elsewhere, is a
-                    // chunk left at zero.
-                    let unset = low == 0 && high == 0 && root > 0;
-                    if let Some(keys) = KeyRange::new(low, high).filter(|_| !unset) {
-                        stated.keys = Some(keys).filter(|keys| *keys != KeyRange::ALL);
-                    }
-                    if let Some(velocities) = MidiVelocities::new(soft, hard) {
-                        let all = (velocities.low(), velocities.high()) == (0, 127);
-                        stated.velocities = (!all).then_some(velocities);
-                    }
+                if let Some(looped) = smpl.looped() {
+                    gathered.looped(looped);
                 }
             }
-            b"cue " if body.len() >= 4 => {
-                let declared = le_u32(body, 0).unwrap_or(0) as usize;
-                let fit = (body.len() - 4) / 24;
-                for cue in 0..declared.min(fit).min(MOST_CUES) {
-                    let at = 4 + cue * 24;
-                    let read = (
-                        le_u32(body, at),
-                        le_u32(body, at + 4),
-                        le_u32(body, at + 20),
-                    );
-                    if let (Some(id), Some(position), Some(offset)) = read {
-                        // Where it is in the data, or else where it is in the play order.
-                        let frame = if offset > 0 || position == 0 {
-                            offset
-                        } else {
-                            position
-                        };
-                        cues.push((id, frame as usize));
-                    }
+            b"inst" => {
+                if let Some(said) = Instrument::riff(body) {
+                    gathered.instrument(said);
                 }
             }
-            b"LIST" if body.starts_with(b"adtl") => {
-                for note in Chunks::after(body, 4) {
-                    let Some(id) = le_u32(note.body, 0).filter(|_| &note.id == b"labl") else {
-                        continue;
-                    };
-                    let text = &note.body[4..];
-                    let text = text.split(|byte| *byte == 0).next().unwrap_or(text);
-                    if let Some(label) = SliceLabel::salvaged(&String::from_utf8_lossy(text)) {
-                        labels.entry(id).or_insert(label);
-                    }
+            b"cue " => {
+                for cue in cues::read(body) {
+                    gathered.cue(cue.id, cue.frame);
+                }
+            }
+            b"LIST" if cues::is_adtl(body) => {
+                for (id, text) in cues::labels(body) {
+                    gathered.label(id, text);
                 }
             }
             _ => {}
         }
     }
-    (stated.root, stated.fine) = tuning(unity, instrument);
-    let slice = |(id, frame): (u32, usize)| SampleSlice {
-        frame,
-        label: labels.get(&id).cloned(),
-    };
-    stated.slices = cues.into_iter().map(slice).collect();
-    stated
+    gathered.finish()
 }
 
-/// The first loop a `smpl` chunk gives, when it gives one that holds more than a frame.
-fn first_loop(smpl: &[u8]) -> Option<Loop> {
-    if le_u32(smpl, 28)? == 0 || smpl.len() < 60 {
-        return None;
+/// The chunks of a WAV with what they state of its sample, at `rate`, replaced by this.
+///
+/// Every chunk is written in its place. Of `smpl`, `inst` and `cue `, the first is
+/// restated and any other is dropped; each `adtl` list keeps what it notes of the cue
+/// points still there, and the first gains the labels. One left saying nothing is not
+/// written, and one that is needed and was not there follows the rest. A WAV of no
+/// chunks so restated is the chunks that state this and nothing else.
+pub(crate) fn restate(file: &[Chunk<'_>], rate: u32, stated: &SampleMetadata) -> Vec<u8> {
+    let first = |id: &[u8; 4]| file.iter().find(|chunk| &chunk.id == id);
+    let smpl = Smpl::restated(first(b"smpl").map(|chunk| chunk.body), rate, stated);
+    let inst = inst::restated(first(b"inst").map(|chunk| chunk.body), stated);
+    let given = file.iter().filter(|chunk| &chunk.id == b"cue ");
+    let cues = cues::Restated::new(given.flat_map(|chunk| cues::read(chunk.body)), stated);
+
+    let mut out = Vec::with_capacity(file.iter().map(|chunk| 9 + chunk.body.len()).sum());
+    let (mut smpl, mut inst, mut cue) = (Some(smpl), Some(inst), Some(cues.chunk()));
+    let mut labels = Some(cues.labels());
+    for chunk in file {
+        let restated = match &chunk.id {
+            b"smpl" => smpl.take().flatten(),
+            b"inst" => inst.take().flatten(),
+            b"cue " => cue.take().flatten(),
+            b"LIST" if cues::is_adtl(chunk.body) => {
+                let labels = labels.take().unwrap_or_default();
+                cues.list(chunk.body, &labels)
+            }
+            _ => {
+                riff::write(&mut out, &chunk.id, chunk.body);
+                continue;
+            }
+        };
+        if let Some(body) = restated {
+            riff::write(&mut out, &chunk.id, &body);
+        }
     }
-    let mode = match le_u32(smpl, 40)? {
-        1 => SampleLoopMode::PingPong,
-        _ => SampleLoopMode::Forward,
-    };
-    // The chunk gives the last frame of the loop.
-    let (start, last) = (le_u32(smpl, 44)? as usize, le_u32(smpl, 48)? as usize);
-    Loop::new(mode, start, last.saturating_add(1)).filter(|_| last > start)
+    let labels = labels.and_then(|labels| cues.list(b"adtl", &labels));
+    let needed = [
+        (b"inst", inst.flatten()),
+        (b"smpl", smpl.flatten()),
+        (b"cue ", cue.flatten()),
+        (b"LIST", labels),
+    ];
+    for (id, body) in needed {
+        if let Some(body) = body {
+            riff::write(&mut out, id, &body);
+        }
+    }
+    out
 }
 
 /// The key a sample was recorded at and how far off it, from what `smpl` and `inst` say.
@@ -139,22 +180,19 @@ fn first_loop(smpl: &[u8]) -> Option<Loop> {
 /// says the sample is on its key, `inst` may still say how far off it is, if it is the
 /// same key that `inst` gives.
 fn tuning(unity: Option<(u8, u32)>, instrument: Instrument) -> (Option<MidiNote>, FineTune) {
+    let (root, fine) = (instrument.root(), instrument.fine());
     let cents = |fine: Option<i8>| fine.map_or(FineTune::default(), |fine| tuned(f32::from(fine)));
     let Some((key, above)) = unity else {
-        return (
-            instrument.root.and_then(MidiNote::new),
-            cents(instrument.fine),
-        );
+        return (root.and_then(MidiNote::new), cents(fine));
     };
     if above == 0 {
-        let same = instrument.root.is_none_or(|root| root == key);
-        return (MidiNote::new(key), cents(instrument.fine.filter(|_| same)));
+        let same = root.is_none_or(|root| root == key);
+        return (MidiNote::new(key), cents(fine.filter(|_| same)));
     }
     let above = (f64::from(above) / SEMITONE * 100.0) as f32;
     // At half a semitone either key is as near, and `inst` may say which was meant.
-    let halfway = above >= 49.999
-        && instrument.root == Some(key.saturating_add(1))
-        && instrument.fine.is_some_and(|fine| fine < 0);
+    let halfway =
+        above >= 49.999 && root == Some(key.saturating_add(1)) && fine.is_some_and(|fine| fine < 0);
     if (above > 50.0 || halfway) && key < MidiNote::HIGHEST.get() {
         (MidiNote::new(key + 1), tuned(above - 100.0))
     } else {
@@ -166,118 +204,14 @@ fn tuned(cents: f32) -> FineTune {
     FineTune::nearest(cents)
 }
 
-/// The chunks that state this of a sample at a sample rate. Nothing is written of what
-/// is not stated, and a sample that states nothing has no chunks.
-pub(crate) fn chunks(sample_rate: u32, stated: &SampleMetadata) -> Vec<u8> {
-    let mut out = Vec::new();
-    let root = stated.root.map(MidiNote::get);
-    let fine = stated.fine.cents();
-
-    let instrument = root.is_some() || fine != 0.0 || stated.keys.is_some();
-    if instrument || stated.velocities.is_some() {
-        let (key, cents) = nearest_key(root, fine);
-        let keys = stated.keys.unwrap_or(KeyRange::ALL);
-        let velocities = stated.velocities.map_or((0, 127), |v| (v.low(), v.high()));
-        let body = [
-            key.unwrap_or(NO_KEY),
-            cents as u8,
-            0,
-            keys.low(),
-            keys.high(),
-            velocities.0,
-            velocities.1,
-        ];
-        riff::write(&mut out, b"inst", &body);
-    }
-
-    if root.is_some() || stated.looped.is_some() {
-        let mut body = vec![0u8; if stated.looped.is_some() { 60 } else { 36 }];
-        let period = (1_000_000_000_u64 / u64::from(sample_rate.max(1))) as u32;
-        let (key, above) = root.map_or((u32::MAX, 0), |root| unity(root, fine));
-        body[8..12].copy_from_slice(&period.to_le_bytes());
-        body[12..16].copy_from_slice(&key.to_le_bytes());
-        body[16..20].copy_from_slice(&above.to_le_bytes());
-        if let Some(looped) = stated.looped {
-            let kind: u32 = match looped.mode() {
-                SampleLoopMode::PingPong => 1,
-                _ => 0,
-            };
-            body[28..32].copy_from_slice(&1_u32.to_le_bytes());
-            body[40..44].copy_from_slice(&kind.to_le_bytes());
-            body[44..48].copy_from_slice(&(looped.start() as u32).to_le_bytes());
-            body[48..52].copy_from_slice(&((looped.end() - 1) as u32).to_le_bytes());
-        }
-        riff::write(&mut out, b"smpl", &body);
-    }
-
-    if !stated.slices.is_empty() {
-        let mut cues = Vec::with_capacity(4 + stated.slices.len() * 24);
-        let mut labels = b"adtl".to_vec();
-        cues.extend_from_slice(&(stated.slices.len() as u32).to_le_bytes());
-        for (id, slice) in (1_u32..).zip(stated.slices.iter()) {
-            let frame = slice.frame.min(u32::MAX as usize) as u32;
-            cues.extend_from_slice(&id.to_le_bytes());
-            cues.extend_from_slice(&frame.to_le_bytes());
-            cues.extend_from_slice(b"data");
-            cues.extend_from_slice(&[0; 8]);
-            cues.extend_from_slice(&frame.to_le_bytes());
-            if let Some(label) = &slice.label {
-                let mut text = id.to_le_bytes().to_vec();
-                text.extend_from_slice(label.as_str().as_bytes());
-                text.push(0);
-                riff::write(&mut labels, b"labl", &text);
-            }
-        }
-        riff::write(&mut out, b"cue ", &cues);
-        if labels.len() > 4 {
-            riff::write(&mut out, b"LIST", &labels);
-        }
-    }
-    out
-}
-
-/// A key and how far off it, as `inst` gives them: the key it is nearest, and whole
-/// cents no further than half a semitone either way. With no key there are only the
-/// cents.
-fn nearest_key(root: Option<u8>, fine: f32) -> (Option<u8>, i8) {
-    let nearest = match root {
-        Some(root) if fine > 50.0 && root < MidiNote::HIGHEST.get() => (root + 1, fine - 100.0),
-        Some(root) if fine < -50.0 && root > 0 => (root - 1, fine + 100.0),
-        _ => (root.unwrap_or(NO_KEY), fine),
-    };
-    let cents = nearest.1.round().clamp(-50.0, 50.0) as i8;
-    (root.map(|_| nearest.0), cents)
-}
-
-/// A key and how far off it, as `smpl` gives them: a key and how far above it.
-fn unity(root: u8, fine: f32) -> (u32, u32) {
-    let top = MidiNote::HIGHEST.get();
-    let (key, above) = if fine < 0.0 {
-        match root.checked_sub(1) {
-            Some(below) => (below, fine + 100.0),
-            None => (0, 0.0),
-        }
-    } else if fine >= 100.0 {
-        match root < top {
-            true => (root + 1, 0.0),
-            false => (top, 100.0),
-        }
-    } else {
-        (root, fine)
-    };
-    let parts = (f64::from(above) / 100.0 * SEMITONE).round();
-    match (parts >= SEMITONE, key < top) {
-        (true, true) => (u32::from(key + 1), 0),
-        (true, false) => (u32::from(key), u32::MAX),
-        (false, _) => (u32::from(key), parts.max(0.0) as u32),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::inst::NO_KEY;
     use super::*;
     use crate::fixture::{appended, has, tone};
     use crate::{decode, encode};
+    use cadence_dsp::sampler_voice::SampleLoopMode;
+    use cadence_sound::instrument::{KeyRange, MidiVelocities};
 
     fn slice(frame: usize, label: &str) -> SampleSlice {
         let label = SliceLabel::salvaged(label);

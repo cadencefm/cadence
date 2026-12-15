@@ -1,24 +1,44 @@
 //! A sample decoded from the bytes of its file: WAV (PCM, floats, or Ogg Vorbis in its
 //! data chunk), WavPack, FLAC, Ogg Vorbis, MP3 and AIFF.
+//!
+//! A WAV, an AIFF and a WavPack stream are known by the header they begin with, and what
+//! that header says of their channels is checked before a reader is handed them. FLAC,
+//! Ogg and MP3 are found where their first frame or page is, which may come after a tag.
+//! Audio is read at the level the file holds it, past full scale or not; only what is no
+//! number is made silence.
 
-use crate::riff::{self, le_u32, Chunks};
-use crate::stated;
-use crate::wav::RATES;
+use crate::riff::{self, be_u16, le_u16, le_u32, Chunks};
+use crate::wav::{MAX_SAMPLE_FILE_BYTES, RATES, WRITTEN_SAMPLE_BYTES};
+use crate::{aiff, stated};
 use cadence_dsp::finite::sanitize_sample;
 use cadence_dsp::sampler_voice::SampleFrames;
 use cadence_sound::sample::{Cause, SampleData, SampleMetadata, Undecoded};
 use std::io::Cursor;
+use std::ops::RangeInclusive;
 use symphonia::core::{
     codecs::{audio::AudioDecoderOptions, CodecParameters},
     errors::Error as StreamError,
-    formats::{probe::Hint, FormatOptions, TrackType},
+    formats::{
+        probe::{Hint, Probe},
+        FormatOptions, FormatReader, TrackType,
+    },
     io::{MediaSourceStream, MediaSourceStreamOptions},
     meta::MetadataOptions,
 };
+use symphonia::default::formats::{AiffReader, FlacReader, MpaReader, OggReader, WavReader};
 
-/// The most samples a file may decode to, over all its channels.
-const MOST_SAMPLES: usize = MOST_DECODED_BYTES / size_of::<f32>();
-const MOST_DECODED_BYTES: usize = 128 * 1024 * 1024;
+/// The most samples a file may decode to, counting the channels a sample keeps: as many
+/// as the longest file a sample may have holds as `encode` writes them, so that what is
+/// written is read.
+const MOST_SAMPLES: usize = MAX_SAMPLE_FILE_BYTES as usize / WRITTEN_SAMPLE_BYTES;
+
+/// How many channels a file may say it has. A sample keeps the first two.
+const CHANNELS: RangeInclusive<u16> = 1..=32;
+
+/// How many of a file's channels a sample keeps.
+fn kept(channels: usize) -> usize {
+    channels.min(2)
+}
 
 /// The sample that the bytes of a file decode to, with what the file states of it.
 /// `extension` is the file's, for a kind of file that is not known by how it begins.
@@ -31,9 +51,15 @@ pub fn decode(bytes: Vec<u8>, extension: Option<&str>) -> Result<SampleData, Und
         wavpack(&bytes)?
     } else if let Some(stated) = riff::wave(&bytes).map(stated::read) {
         (wave(bytes)?, stated)
+    } else if let Some(chunks) = riff::aiff(&bytes) {
+        let common = chunks.clone().filter(|chunk| &chunk.id == b"COMM");
+        said_channels(common.map(|chunk| be_u16(chunk.body, 0)))?;
+        let stated = aiff::read(chunks);
+        (stream(bytes, Reader::Aiff, MOST_SAMPLES)?, stated)
     } else {
         let extension = extension.map(str::to_ascii_lowercase);
-        let audio = stream(bytes, extension.as_deref(), MOST_SAMPLES)?;
+        let reader = Reader::Found(extension.as_deref());
+        let audio = stream(bytes, reader, MOST_SAMPLES)?;
         (audio, SampleMetadata::default())
     };
     if !RATES.contains(&audio.sample_rate()) {
@@ -42,9 +68,14 @@ pub fn decode(bytes: Vec<u8>, extension: Option<&str>) -> Result<SampleData, Und
     SampleData::new(audio, stated).ok_or(Undecoded::NoFrames)
 }
 
-/// A sample as a voice reads it: no sample that is no number, none past full scale.
-fn kept(sample: f32) -> f32 {
-    sanitize_sample(sample).clamp(-1.0, 1.0)
+/// Refuses a file that says it has a number of channels outside what a sample's file
+/// may have. A header that says none is left to its reader.
+fn said_channels(said: impl IntoIterator<Item = Option<u16>>) -> Result<(), Undecoded> {
+    let mut said = said.into_iter().flatten();
+    match said.find(|channels| !CHANNELS.contains(channels)) {
+        Some(channels) => Err(Undecoded::Channels(channels)),
+        None => Ok(()),
+    }
 }
 
 /// How many samples there are once `frames` more of `channels` are added to `held`,
@@ -58,45 +89,76 @@ fn held_with(held: usize, frames: usize, channels: usize, most: usize) -> Result
 /// The audio of a RIFF WAVE file, which may be Ogg Vorbis in its data chunk.
 fn wave(mut bytes: Vec<u8>) -> Result<SampleFrames, Undecoded> {
     let (mut format, mut data) = (None, None);
+    let mut channels = Vec::new();
     for chunk in riff::wave(&bytes).into_iter().flatten() {
-        match (&chunk.id, chunk.body) {
-            (b"fmt ", [low, high, ..]) => format = Some(u16::from_le_bytes([*low, *high])),
-            (b"data", body) => data = Some(chunk.at..chunk.at + body.len()),
+        match &chunk.id {
+            b"fmt " => {
+                format = le_u16(chunk.body, 0);
+                channels.push(le_u16(chunk.body, 2));
+            }
+            b"data" => data = Some(chunk.at..chunk.at + chunk.body.len()),
             _ => {}
         }
     }
+    said_channels(channels)?;
     let begins = |with: &[u8]| {
         data.clone()
             .is_some_and(|data| bytes[data].starts_with(with))
     };
     if !matches!(format, Some(0x674f | 0x6750 | 0x6771)) && !begins(b"OggS") {
-        return stream(bytes, Some("wav"), MOST_SAMPLES);
+        return stream(bytes, Reader::Wave, MOST_SAMPLES);
     }
     let data = data.ok_or(Undecoded::NoAudio)?;
     let length = data.len();
     bytes.copy_within(data, 0);
     bytes.truncate(length);
-    stream(bytes, Some("ogg"), MOST_SAMPLES)
+    stream(bytes, Reader::Found(Some("ogg")), MOST_SAMPLES)
 }
 
-/// The audio of a file in any form the stream decoders read, of no more than `most`
-/// samples.
-fn stream(bytes: Vec<u8>, extension: Option<&str>, most: usize) -> Result<SampleFrames, Undecoded> {
+/// Which reader a file's audio is read by.
+#[derive(Clone, Copy)]
+enum Reader<'a> {
+    /// A WAV's, for bytes that begin as one.
+    Wave,
+    /// An AIFF's, for bytes that begin as one.
+    Aiff,
+    /// That of FLAC, Ogg or MP3, whichever is found first. The extension is the file's.
+    Found(Option<&'a str>),
+}
+
+impl Reader<'_> {
+    fn open<'s>(
+        self,
+        source: MediaSourceStream<'s>,
+    ) -> symphonia::core::errors::Result<Box<dyn FormatReader + 's>> {
+        let options = FormatOptions::default();
+        match self {
+            Self::Wave => Ok(Box::new(WavReader::try_new(source, options)?)),
+            Self::Aiff => Ok(Box::new(AiffReader::try_new(source, options)?)),
+            Self::Found(extension) => {
+                let mut probe = Probe::new();
+                probe.register_format::<FlacReader<'_>>();
+                probe.register_format::<MpaReader<'_>>();
+                probe.register_format::<OggReader<'_>>();
+                let mut hint = Hint::new();
+                if let Some(extension) = extension {
+                    hint.with_extension(extension);
+                }
+                probe.probe(&hint, source, options, MetadataOptions::default())
+            }
+        }
+    }
+}
+
+/// The audio of a file read by a reader of its kind, of no more than `most` samples in
+/// the channels kept.
+fn stream(bytes: Vec<u8>, reader: Reader<'_>, most: usize) -> Result<SampleFrames, Undecoded> {
     let source = MediaSourceStream::new(
         Box::new(Cursor::new(bytes)),
         MediaSourceStreamOptions::default(),
     );
-    let mut hint = Hint::new();
-    if let Some(extension) = extension {
-        hint.with_extension(extension);
-    }
-    let mut format = symphonia::default::get_probe()
-        .probe(
-            &hint,
-            source,
-            FormatOptions::default(),
-            MetadataOptions::default(),
-        )
+    let mut format = reader
+        .open(source)
         .map_err(|refused| Undecoded::Unrecognised(Cause::new(&refused.to_string())))?;
     let track = format
         .default_track(TrackType::Audio)
@@ -105,6 +167,8 @@ fn stream(bytes: Vec<u8>, extension: Option<&str>, most: usize) -> Result<Sample
     let Some(CodecParameters::Audio(parameters)) = track.codec_params.clone() else {
         return Err(Undecoded::NoAudio);
     };
+    let count = |channels: usize| u16::try_from(channels).unwrap_or(u16::MAX);
+    said_channels([parameters.channels.as_ref().map(|said| count(said.count()))])?;
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(&parameters, &AudioDecoderOptions::default())
         .map_err(|refused| Undecoded::Unsupported(Cause::new(&refused.to_string())))?;
@@ -135,26 +199,23 @@ fn stream(bytes: Vec<u8>, extension: Option<&str>, most: usize) -> Result<Sample
         let spec = decoded.spec().clone();
         rate = spec.rate();
         let channels = spec.channels().count().max(1);
+        said_channels([Some(count(channels))])?;
         if layout.is_some_and(|first| first != (rate, channels)) {
             return Err(Undecoded::Uneven);
         }
         layout = Some((rate, channels));
-        held_with(
-            left.len().saturating_mul(channels),
-            decoded.frames(),
-            channels,
-            most,
-        )?;
+        let keeps = kept(channels);
+        held_with(left.len() * keeps, decoded.frames(), keeps, most)?;
         interleaved.clear();
         decoded.copy_to_vec_interleaved(&mut interleaved);
         if channels == 1 {
-            left.extend(interleaved.iter().copied().map(kept));
+            left.extend(interleaved.iter().copied().map(sanitize_sample));
         } else {
             // The first two channels of however many there are.
             let right = right.get_or_insert_with(Vec::new);
             for frame in interleaved.chunks_exact(channels) {
-                left.push(kept(frame[0]));
-                right.push(kept(frame[1]));
+                left.push(sanitize_sample(frame[0]));
+                right.push(sanitize_sample(frame[1]));
             }
         }
     }
@@ -184,7 +245,8 @@ fn wavpack(bytes: &[u8]) -> Result<(SampleFrames, SampleMetadata), Undecoded> {
         }
         if let Ok(header) = wavicle::BlockHeader::parse(&bytes[end..block_end]) {
             // The whole stream is decoded at once, so what its blocks say they hold is
-            // counted before any of it is.
+            // counted before any of it is. It has one channel or two, and a sample keeps
+            // both.
             let channels = header.flags.output_channels() as usize;
             samples = held_with(
                 samples,
@@ -223,8 +285,8 @@ fn wavpack(bytes: &[u8]) -> Result<(SampleFrames, SampleMetadata), Undecoded> {
     }
     let full_scale = (1_u64 << (decoded.bits_per_sample.clamp(8, 32) - 1)) as f32;
     let sample = |raw: i32| match decoded.is_float {
-        true => kept(f32::from_bits(raw as u32)),
-        false => (raw as f32 / full_scale).clamp(-1.0, 1.0),
+        true => sanitize_sample(f32::from_bits(raw as u32)),
+        false => raw as f32 / full_scale,
     };
     let channel = |which: usize| -> Box<[f32]> {
         let frames = decoded.samples.chunks_exact(channels);
@@ -245,10 +307,11 @@ fn wavpack(bytes: &[u8]) -> Result<(SampleFrames, SampleMetadata), Undecoded> {
 mod tests {
     use super::*;
     use crate::encode;
-    use crate::fixture::{float_wave, stereo, tone};
+    use crate::fixture::{aiff, float_wave, pcm_wave, stereo, tone};
     use cadence_dsp::sampler_voice::SampleLoopMode;
     use cadence_notation::note::MidiNote;
-    use cadence_sound::sample::{Loop, SampleSlice, SliceLabel};
+    use cadence_sound::instrument::{KeyRange, MidiVelocities};
+    use cadence_sound::sample::{FineTune, Loop, SampleSlice, SliceLabel};
 
     /// A sample committed with the demo song.
     const HAT: &[u8] = include_bytes!("../../../examples/demo/samples/cyber-hat.wav");
@@ -269,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn floats_are_decoded_as_a_voice_reads_them() {
+    fn floats_are_read_at_their_level_and_what_is_no_number_is_silence() {
         let samples = [
             0.25,
             -0.25,
@@ -281,8 +344,127 @@ mod tests {
             0.5,
         ];
         let read = decode(float_wave(48_000, 2, &samples), None).unwrap();
-        assert_eq!(read.audio().left(), [0.25, 0.0, 0.0, -1.0]);
-        assert_eq!(read.audio().right().unwrap(), [-0.25, 0.0, 1.0, 0.5]);
+        assert_eq!(read.audio().left(), [0.25, 0.0, 0.0, -3.0]);
+        assert_eq!(read.audio().right().unwrap(), [-0.25, 0.0, 2.5, 0.5]);
+
+        // As a WavPack stream of floats.
+        let packed = wavicle::encode_float(2, 48_000, &[0.25, -0.25, 8.0, -1.5]).unwrap();
+        let read = decode(packed, Some("wv")).unwrap();
+        assert_eq!(read.audio().left(), [0.25, 8.0]);
+        assert_eq!(read.audio().right().unwrap(), [-0.25, -1.5]);
+    }
+
+    #[test]
+    fn a_file_that_says_it_has_no_channels_or_more_than_thirty_two_is_refused() {
+        // Two frames of six channels, of which the first two are kept.
+        let six = [100, 200, 1, 2, 3, 4, 300, 400, 5, 6, 7, 8];
+        let read = decode(pcm_wave(48_000, 6, &six), None).unwrap();
+        let level = |sample: i16| f32::from(sample) / 32_768.0;
+        assert_eq!(read.audio().left(), [level(100), level(300)]);
+        assert_eq!(read.audio().right().unwrap(), [level(200), level(400)]);
+
+        for channels in [0, 33, 32_768, 65_535] {
+            let wave = pcm_wave(48_000, channels, &[1_000; 96]);
+            let read = decode(wave, None);
+            assert_eq!(read.err(), Some(Undecoded::Channels(channels)));
+            let read = decode(aiff(channels, &[1_000; 96], &[]), Some("aif"));
+            assert_eq!(read.err(), Some(Undecoded::Channels(channels)));
+        }
+        let most = decode(aiff(32, &[1_000; 96], &[]), None).unwrap();
+        assert_eq!((most.frames(), most.audio().right().is_some()), (3, true));
+        // A WAV is read only from its header, so one after other bytes is not.
+        let after = [&b"junk"[..], &pcm_wave(48_000, 32_768, &[1_000; 96])].concat();
+        let read = decode(after, Some("wav"));
+        assert!(matches!(read, Err(Undecoded::Unrecognised(_))), "{read:?}");
+    }
+
+    #[test]
+    fn only_the_channels_a_sample_keeps_count_towards_how_long_it_may_be() {
+        let six = pcm_wave(48_000, 6, &[1_000; 6 * 100]);
+        assert!(stream(six.clone(), Reader::Wave, 200).is_ok());
+        assert_eq!(stream(six, Reader::Wave, 199), Err(Undecoded::TooLong));
+        let mono = pcm_wave(48_000, 1, &[1_000; 100]);
+        assert!(stream(mono.clone(), Reader::Wave, 100).is_ok());
+        assert_eq!(stream(mono, Reader::Wave, 99), Err(Undecoded::TooLong));
+    }
+
+    /// The body of an `INST` chunk: a key, how far off it, the keys and velocities it
+    /// plays on, a gain, and how its two loops go between which markers.
+    fn instrument(said: [u8; 6], sustain: [u16; 3], release: [u16; 3]) -> Vec<u8> {
+        let mut body = said.to_vec();
+        body.extend_from_slice(&(-3_i16).to_be_bytes());
+        body.extend(sustain.iter().chain(&release).flat_map(|n| n.to_be_bytes()));
+        body
+    }
+
+    /// The body of a `MARK` chunk of markers, each with its identity, where it is and its
+    /// name.
+    fn markers(marks: &[(u16, u32, &str)]) -> Vec<u8> {
+        let mut body = (marks.len() as u16).to_be_bytes().to_vec();
+        for (id, position, name) in marks {
+            body.extend_from_slice(&id.to_be_bytes());
+            body.extend_from_slice(&position.to_be_bytes());
+            body.push(name.len() as u8);
+            body.extend_from_slice(name.as_bytes());
+            body.extend((name.len() % 2 == 0).then_some(0));
+        }
+        body
+    }
+
+    #[test]
+    fn an_aiff_states_its_key_its_range_its_loop_and_its_slices() {
+        let sound = [1_000; 1_000];
+        let fine = (-12_i8) as u8;
+        let marks = markers(&[
+            (1, 100, "Loop start"),
+            (2, 600, "Loop end"),
+            (3, 300, "Snare"),
+            (4, 50, "Kick"),
+            (5, 0, ""),
+        ]);
+        let inst = instrument([48, fine, 36, 60, 1, 127], [1, 1, 2], [0, 0, 0]);
+        let file = aiff(1, &sound, &[(b"INST", &inst), (b"MARK", &marks)]);
+        let read = decode(file, Some("aif")).unwrap();
+        assert_eq!(read.frames(), 1_000);
+        let slice = |frame, label| SampleSlice {
+            frame,
+            label: SliceLabel::salvaged(label),
+        };
+        let stated = SampleMetadata {
+            root: MidiNote::new(48),
+            fine: FineTune::nearest(-12.0),
+            keys: KeyRange::new(36, 60),
+            velocities: MidiVelocities::new(1, 127),
+            looped: Loop::new(SampleLoopMode::Forward, 100, 600),
+            slices: [slice(0, ""), slice(50, "Kick"), slice(300, "Snare")]
+                .into_iter()
+                .collect(),
+        };
+        assert_eq!(read.stated(), &stated);
+
+        // Forward and back; and a loop whose ends are not markers, or are the wrong way
+        // round, or that does not go, is none.
+        let looped = |sustain| {
+            let inst = instrument([60, 0, 0, 127, 0, 127], sustain, [0, 0, 0]);
+            let file = aiff(1, &sound, &[(b"MARK", &marks), (b"INST", &inst)]);
+            decode(file, None).unwrap().stated().looped
+        };
+        assert_eq!(
+            looped([2, 1, 2]),
+            Loop::new(SampleLoopMode::PingPong, 100, 600)
+        );
+        assert_eq!(looped([1, 2, 1]), None);
+        assert_eq!(looped([1, 1, 9]), None);
+        assert_eq!(looped([0, 1, 2]), None);
+        // The release loop's markers are not slices either.
+        let inst = instrument([60, 0, 0, 127, 0, 127], [0, 0, 0], [1, 3, 4]);
+        let file = aiff(1, &sound, &[(b"INST", &inst), (b"MARK", &marks)]);
+        let read = decode(file, None).unwrap();
+        let frames: Vec<_> = read.stated().slices.iter().map(|s| s.frame).collect();
+        assert_eq!(frames, [0, 100, 600]);
+        // An AIFF of nothing but its audio states nothing.
+        let plain = decode(aiff(1, &sound, &[]), None).unwrap();
+        assert_eq!(plain.stated(), &SampleMetadata::default());
     }
 
     #[test]
@@ -326,10 +508,10 @@ mod tests {
     #[test]
     fn more_audio_than_a_sample_may_hold_is_refused_as_it_is_read() {
         assert_eq!(
-            stream(HAT.to_vec(), Some("wav"), 8),
+            stream(HAT.to_vec(), Reader::Wave, 8),
             Err(Undecoded::TooLong)
         );
-        assert!(stream(HAT.to_vec(), Some("wav"), MOST_SAMPLES).is_ok());
+        assert!(stream(HAT.to_vec(), Reader::Wave, MOST_SAMPLES).is_ok());
         // A WavPack block of 32 bytes may say it holds any amount.
         let mut block = [0u8; 32];
         block[..4].copy_from_slice(b"wvpk");

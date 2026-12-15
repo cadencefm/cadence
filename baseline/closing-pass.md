@@ -129,11 +129,9 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-audio-codec::wav`, sixteen bits: A sample is written as the nearest of 32,767 steps to full scale and every decoder reads 32,768, so one written and read back is quieter by a part in 32,768. A WAV is written as 16-bit PCM whatever the sample was decoded from. Better: 24-bit or float for what was not 16-bit to begin with.
 - `cadence-audio-codec::decode`, more than two channels: The first two channels of a file with more are taken as left and right. Better: Refusing it, or mixing down.
 - `cadence-audio-codec::decode`, a packet that does not decode: Passed over, and the sample is what the rest decodes to. Better: Saying so to whoever asked.
-- `crates/audio-codec/src/decode.rs:86-121`: A 236-byte WAV stating 32,768 channels, or an AIFF stating 65,535, panics inside the decoder in a debug build and wraps in release. Better: Refuse a channel count outside 1 to 32 before handing the file on.
-- `crates/audio-codec/src/wav.rs:14`, `crates/audio-codec/src/decode.rs:20-21`: Two caps for one thing, so a stereo render of about 6 to 11 minutes that may be written cannot be read back as a sample; the decoded cap counts every channel though two are kept. Better: One cap, counting what is kept.
-- `crates/audio-codec/src/decode.rs:46-47`, `:227`: A float file is clamped to full scale as it is read. Better: Only what is not a number is replaced; level is clamped where sound leaves.
-- `crates/audio-codec/src/wav.rs:209-217`, `crates/audio-codec/src/stated.rs:121-133`: Restating a file rewrites `smpl`, `inst` and `adtl` whole and loses a second loop, the manufacturer's fields, a gain and notes; a backward loop reads as forward. Better: Change the fields the metadata owns and keep the rest.
-- `crates/audio-codec/src/decode.rs:36-39`: An AIFF's root key and loop are not read, nor any other stream format's; only RIFF states anything. Better: Read `INST` and `MARK`, or say so.
+- `crates/audio-codec/src/decode.rs:45`, `:145`: `decode`'s `extension` is handed to symphonia's probe as a hint, and symphonia 0.6 does not read it; a file is known by its bytes alone. Better: No parameter, or one that chooses the reader when the bytes do not say.
+- `crates/audio-codec/src/wav.rs:122` (`restate`): Only a WAV is restated, though an AIFF's key, loop and slices are read; what a musician changes of a sample from an AIFF cannot be kept in it. Better: An AIFF restated through `INST` and `MARK` as a WAV is through its chunks, or saying that such a sample is kept as a WAV.
+- `crates/audio-codec/src/stated/smpl.rs:85`: A sample with a loop and no key is written with a `smpl` key of 4,294,967,295, where the chunk allows 0 to 127, so that it reads back with none. Better: A way to say "no key" that other programs read as one, or a key always written with the loop.
 
 ## `cadence-model`
 

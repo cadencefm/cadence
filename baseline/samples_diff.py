@@ -91,6 +91,14 @@ DECLARED = [
         and "fine=0.0" in new
         and ("fine=50.0" in old or "fine=-50.0" in old),
     ),
+    (
+        "a file is restated with each chunk where it was, so a `smpl` before the audio stays there (it was moved after it)",
+        lambda about, kind, old, new, case: kind in ("restated", "restated-as")
+        and about.startswith("file:")
+        and old is not None
+        and new is not None
+        and old[2] == new[2],
+    ),
 ]
 
 
