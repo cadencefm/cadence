@@ -372,7 +372,7 @@ mod tests {
     use crate::voices::fixture::{
         kit, lock, rack, racks, short_zone, slot, song, sound, tones, write, KICK, KIT, LEAD, RATE,
     };
-    use cadence_music::note::Offset;
+    use cadence_music::note::{Lateness, Offset};
     use cadence_playback::score::Start;
     use cadence_sound::instrument::{Instrument, RackParam};
 
@@ -515,11 +515,11 @@ mod tests {
     #[test]
     fn a_note_as_late_as_a_note_is_put_still_starts_before_the_next_step() {
         let mut written = song(sound(racks(), 4));
-        let latest = Start::from(Offset::LATEST);
+        let latest = Start::on_time(Offset::LATEST);
         let late = written.play(0, LEAD, None, latest, tones(&[60]), &[]);
         late.unwrap();
         // So early that its frame would be the step's own, it starts a frame after.
-        let soonest = Start::from(Offset::new(0.00011).unwrap());
+        let soonest = Start::on_time(Offset::new(0.00011).unwrap());
         let soon = written.play(0, KIT, None, soonest, tones(&[KICK]), &[]);
         soon.unwrap();
         let score = written.finish().unwrap();
@@ -552,7 +552,7 @@ mod tests {
         let mut written = song(sound(racks(), 4));
         let played = |within: f32| {
             let offset = Offset::new(within).unwrap();
-            Start::played(offset, 0.4)
+            Start::played(offset, Lateness::clamped(0.4))
         };
         for (start, note) in [(played(0.85), 64), (played(0.6), 60)] {
             let late = written.play(0, LEAD, None, start, tones(&[note]), &[]);
@@ -638,7 +638,7 @@ mod tests {
     fn a_waiting_note_keeps_its_locks_and_moving_the_transport_drops_it() {
         let locks = [lock(RackParam::Gain, -6.0), lock(RackParam::Cutoff, 800.0)];
         let mut written = song(sound(racks(), 4));
-        let half = Start::from(Offset::new(0.5).unwrap());
+        let half = Start::on_time(Offset::new(0.5).unwrap());
         let locked = written.play(0, LEAD, None, half, tones(&[60]), &locks);
         locked.unwrap();
         let score = written.finish().unwrap();
@@ -687,7 +687,7 @@ mod tests {
     #[test]
     fn the_clock_runs_without_the_heap() {
         let mut written = song(sound(racks(), 4));
-        let pushed = Start::played(Offset::new(0.75).unwrap(), 0.25);
+        let pushed = Start::played(Offset::new(0.75).unwrap(), Lateness::clamped(0.25));
         for slot in 0..4 {
             write(&mut written, slot, LEAD, 0.0, &[60, 64]);
             write(&mut written, slot, LEAD, 0.5, &[67]);

@@ -3,6 +3,7 @@
 //! A transposition is one thing whether a transform, a lane or a placement holds it, and
 //! so is a dynamic and a swing. Each is specified here once.
 
+use cadence_music::note::Lateness;
 use cadence_notation::spec::{Spec, Step};
 use cadence_notation::unit;
 
@@ -27,8 +28,13 @@ pub const DYNAMICS: Spec<'static> = Spec::linear(
 .resting_at(1.0);
 
 /// How late every second sixteenth falls, as a share of a step.
-pub const SWING: Spec<'static> =
-    Spec::linear(0.0, 0.45, &SWING_UNIT, Step::HUNDREDTHS).resting_at(0.0);
+pub const SWING: Spec<'static> = Spec::linear(
+    Lateness::ON_TIME.get(),
+    Lateness::MOST.get(),
+    &SWING_UNIT,
+    Step::HUNDREDTHS,
+)
+.resting_at(Lateness::ON_TIME.get());
 
 /// The tempo a new song has, and the one a tempo setting rests at.
 pub const SONG_TEMPO: f32 = 128.0;

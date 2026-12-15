@@ -19,14 +19,11 @@ use cadence_model::arrangement::param::ContextParam;
 use cadence_model::controls::hold;
 use cadence_model::material::node::Body;
 use cadence_model::material::transform::Transform;
-use cadence_music::note::Note;
+use cadence_music::note::{Lateness, Note};
 use cadence_music::pitch::Pitch;
 use cadence_notation::note::MidiNote;
 use cadence_playback::score::{Lock, Sounded, Start};
 use cadence_sound::control::Control;
-
-// A feel plays a step late by less than a whole step, as an event's start holds it.
-const _: () = assert!(cadence_model::measures::SWING.span().high < 1.0);
 
 /// A note as a lane sounds it at a step of the song.
 #[derive(Clone, Debug, PartialEq)]
@@ -144,19 +141,19 @@ impl<'a> Walk<'a> {
         locks
     }
 
-    /// How late a lane plays a reading, as a share of its step: none for a step of the
-    /// song that is played on time.
-    fn feel(&mut self, lane: &Lane, reading: &Reading<'a>) -> Result<f32, Unread> {
+    /// How late a lane plays a reading: on time for a step of the song that is played
+    /// on time.
+    fn feel(&mut self, lane: &Lane, reading: &Reading<'a>) -> Result<Lateness, Unread> {
         let At { song_step, .. } = reading.at;
         if song_step % 2 == 0 {
-            return Ok(0.0);
+            return Ok(Lateness::ON_TIME);
         }
         let Some(seat) = self.seat(reading.whose, song_step)? else {
-            return Ok(0.0);
+            return Ok(Lateness::ON_TIME);
         };
         let scope = seat.place.scope;
         if !self.takes(reading.node, &scope).feel {
-            return Ok(0.0);
+            return Ok(Lateness::ON_TIME);
         }
         let moment = Moment::Step(song_step);
         let param = VoiceParam::Feel;
@@ -172,10 +169,11 @@ impl<'a> Walk<'a> {
                 break;
             }
         }
-        match feel {
-            Some(feel) => Ok(feel),
-            None => self.conducted_feel(&scope, moment),
-        }
+        let feel = match feel {
+            Some(feel) => feel,
+            None => self.conducted_feel(&scope, moment)?,
+        };
+        Ok(Lateness::clamped(feel))
     }
 
     /// What the lane and then the item set of a voice at a reading, each that sets it.

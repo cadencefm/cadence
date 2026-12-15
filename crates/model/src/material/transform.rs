@@ -236,7 +236,17 @@ impl NodeParam {
                     .resting_at(0.0)
                 }
             }
-            Self::NotesVel => const { &share(Velocity::DEFAULT.as_f32()) },
+            Self::NotesVel => {
+                const {
+                    &Spec::linear(
+                        Velocity::MIN.as_f32(),
+                        Velocity::MAX.as_f32(),
+                        &unit::Percent::PLAIN,
+                        Step::quanta(100.0, 5.0, 15.0),
+                    )
+                    .resting_at(Velocity::DEFAULT.as_f32())
+                }
+            }
             Self::NotesGate => {
                 const {
                     &Spec::logarithmic(

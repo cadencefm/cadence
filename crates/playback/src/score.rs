@@ -5,10 +5,10 @@
 //! lock is one that instrument takes, and every lane is as long as the score.
 
 use crate::sound::{Slot, Sound};
-use cadence_dsp::finite::{sanitize_clamp, sanitize_unit};
+use cadence_dsp::finite::sanitize_unit;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{LaneId, RackId};
-use cadence_music::note::{Offset, Tones};
+use cadence_music::note::{Lateness, Offset, Tones};
 use cadence_music::tempo::MAX_SONG_STEPS;
 use cadence_music::time::EndRule;
 use cadence_notation::note::MidiNote;
@@ -48,37 +48,31 @@ impl Lock {
 /// steps.
 ///
 /// A note is written somewhere in its step, short of the next ([`Offset`]), and a feel
-/// plays every second step late by a share of a step short of a whole one. So an
-/// event starts from nought up to short of two steps: in the step it is written on, or
-/// in the one played after it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+/// plays every second step late by up to [`Lateness::MOST`]. So an event starts in the
+/// step it is written on, or early in the one played after it.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Start(f32);
 
 impl Start {
-    /// With the start of its step.
-    pub const ON_THE_STEP: Self = Self(0.0);
-    /// The latest an event starts: the last number short of two steps.
-    pub const LATEST: Self = Self(2.0 - f32::EPSILON);
+    /// The latest an event starts: written at the latest place in its step, in a step
+    /// played as late as a step is played.
+    pub const LATEST: Self = Self(Offset::LATEST.get() + Lateness::MOST.get());
+
+    /// Where a note written at `offset` of its step starts when the step is played on
+    /// time.
+    pub const fn on_time(offset: Offset) -> Self {
+        Self(offset.get())
+    }
 
     /// Where a note written at `offset` of its step starts when the step is played
-    /// `late` of a step late. A step is played late by a share of it from nought,
-    /// short of a whole step: a share outside that is brought to the nearer end, and
-    /// one that is not a number is none.
-    pub fn played(offset: Offset, late: f32) -> Self {
-        let latest = Offset::LATEST.get();
-        Self(offset.get() + sanitize_clamp(late, 0.0, latest, 0.0))
+    /// `late`.
+    pub const fn played(offset: Offset, late: Lateness) -> Self {
+        Self(offset.get() + late.get())
     }
 
     /// How far past the start of its step, in steps.
     pub const fn steps(self) -> f32 {
         self.0
-    }
-}
-
-impl From<Offset> for Start {
-    /// Where it is written, played on time.
-    fn from(offset: Offset) -> Self {
-        Self(offset.get())
     }
 }
 
@@ -531,27 +525,28 @@ mod tests {
         Lock::new(gain.into(), position)
     }
 
-    /// Where an event starts, past the start of its step.
+    /// Where an event starts, past the start of its step: on time within it, and
+    /// in a step played as late as a step is played past it.
     fn start(steps: f32) -> Start {
         match Offset::new(steps) {
-            Some(offset) => Start::from(offset),
-            None => Start::played(Offset::LATEST, steps - Offset::LATEST.get()),
+            Some(offset) => Start::on_time(offset),
+            None => {
+                let written = Offset::new(steps - Lateness::MOST.get()).unwrap();
+                Start::played(written, Lateness::MOST)
+            }
         }
     }
 
     #[test]
-    fn an_event_starts_in_its_own_step_or_as_late_as_a_feel_plays_it_into_the_next() {
+    fn an_event_starts_where_it_is_written_and_later_by_as_late_as_its_step_is_played() {
         let half = Offset::new(0.5).unwrap();
-        assert_eq!(Start::from(half).steps(), 0.5);
-        assert_eq!(Start::played(half, 0.25).steps(), 0.75);
-        assert_eq!(Start::played(half, 0.75).steps(), 1.25);
-        // A step is played late by less than a whole step, and never early.
-        let latest = Start::played(Offset::LATEST, 1.0);
+        assert_eq!(Start::on_time(half).steps(), 0.5);
+        assert_eq!(Start::played(half, Lateness::ON_TIME), Start::on_time(half));
+        assert_eq!(Start::played(half, Lateness::clamped(0.25)).steps(), 0.75);
+        assert_eq!(Start::played(half, Lateness::MOST).steps(), 0.95);
+        let latest = Start::played(Offset::LATEST, Lateness::MOST);
         assert_eq!(latest, Start::LATEST);
-        assert!(latest.steps() < 2.0 && latest.steps() > 1.999_999);
-        assert_eq!(Start::played(Offset::LATEST, 7.0), latest);
-        assert_eq!(Start::played(half, -0.25).steps(), 0.5);
-        assert_eq!(Start::played(half, f32::NAN).steps(), 0.5);
+        assert!(latest.steps() > 1.449_999 && latest.steps() < 1.45);
     }
 
     #[test]
@@ -581,7 +576,7 @@ mod tests {
         let first = score.events_in(1).next().unwrap();
         assert_eq!(
             (first.lane(), first.start()),
-            (Some(FIRST), Start::ON_THE_STEP)
+            (Some(FIRST), Start::on_time(Offset::START))
         );
         let last = score.events_in(1).last().unwrap();
         assert_eq!(last.start(), start(1.25));
@@ -593,7 +588,16 @@ mod tests {
     #[test]
     fn an_event_plays_a_rack_with_an_instrument_at_a_step_of_the_score() {
         let mut score = looping(4);
-        let mut play = |slot, rack| score.play(slot, rack, None, Start::ON_THE_STEP, note(60), &[]);
+        let mut play = |slot, rack| {
+            score.play(
+                slot,
+                rack,
+                None,
+                Start::on_time(Offset::START),
+                note(60),
+                &[],
+            )
+        };
         assert_eq!(play(4, LEAD), Err(Refused::PastEnd { step: 4 }));
         assert_eq!(play(0, NOWHERE), Err(Refused::NoRack(NOWHERE)));
         assert_eq!(play(0, ROOM), Err(Refused::Silent(ROOM)));
@@ -603,8 +607,16 @@ mod tests {
     #[test]
     fn an_event_locks_controls_its_instrument_takes_each_once() {
         let mut score = looping(4);
-        let mut play =
-            |locks: &[Lock]| score.play(0, LEAD, None, Start::ON_THE_STEP, note(60), locks);
+        let mut play = |locks: &[Lock]| {
+            score.play(
+                0,
+                LEAD,
+                None,
+                Start::on_time(Offset::START),
+                note(60),
+                locks,
+            )
+        };
         let zone = sound(4).mixer().instrument(LEAD).unwrap().zones()[0].0;
         let structural = InstrumentParam::Zone {
             zone,
@@ -632,7 +644,14 @@ mod tests {
         let over = |span| {
             let mut score = Builder::new(span, 4, tempo(), sound(4), []).unwrap();
             for slot in [0, 1] {
-                let once = score.play(slot, LEAD, None, Start::ON_THE_STEP, note(60), &[]);
+                let once = score.play(
+                    slot,
+                    LEAD,
+                    None,
+                    Start::on_time(Offset::START),
+                    note(60),
+                    &[],
+                );
                 once.unwrap();
             }
             score.finish().unwrap()

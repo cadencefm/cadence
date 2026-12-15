@@ -235,6 +235,30 @@ impl Ord for Offset {
     }
 }
 
+/// How late a step is played, as a share of a step: from on time to
+/// [`Lateness::MOST`]. A note written in a late step keeps its [`Offset`] in it, so
+/// it starts that much later.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lateness(f32);
+
+impl Lateness {
+    pub const ON_TIME: Self = Self(0.0);
+    /// The latest a step is played: short of half a step, so that a note written
+    /// anywhere in a late step starts before the half of the step after it.
+    pub const MOST: Self = Self(0.45);
+
+    /// The lateness nearest a share of a step: one before on time is on time, one
+    /// past the most is the most, and one that is no number is on time.
+    pub fn clamped(share: f32) -> Self {
+        let (on_time, most) = (Self::ON_TIME.0, Self::MOST.0);
+        Self(sanitize_clamp(share, on_time, most, on_time) + 0.0)
+    }
+
+    pub const fn get(self) -> f32 {
+        self.0
+    }
+}
+
 /// How likely a note is to sound each time its turn comes, from 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub struct Probability(f32);
@@ -737,6 +761,16 @@ mod tests {
         offsets.sort();
         assert_eq!(offsets.map(Offset::get), [0.0, 0.25, 0.5, latest]);
         assert!(Offset::START < Offset::LATEST);
+
+        assert_eq!(Lateness::clamped(0.2).get(), 0.2);
+        assert_eq!(Lateness::clamped(0.45), Lateness::MOST);
+        assert_eq!(Lateness::clamped(0.9), Lateness::MOST);
+        assert_eq!(Lateness::clamped(-0.2), Lateness::ON_TIME);
+        assert_eq!(Lateness::clamped(f32::NAN), Lateness::ON_TIME);
+        assert!(Lateness::clamped(-0.0).get().is_sign_positive());
+        // A note at the latest place in the latest step starts before half the step
+        // after it.
+        assert!(Offset::LATEST.get() + Lateness::MOST.get() < 1.5);
 
         assert_eq!(Probability::new(1.0), Some(Probability::CERTAIN));
         assert_eq!(

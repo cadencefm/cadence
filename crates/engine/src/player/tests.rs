@@ -11,7 +11,7 @@ use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{id, LaneId};
 use cadence_music::curve::ValueMode;
-use cadence_music::note::Offset;
+use cadence_music::note::{Lateness, Offset};
 use cadence_music::time::EndRule;
 use cadence_playback::moving::Moving;
 use cadence_playback::samples::SampleBank;
@@ -102,9 +102,12 @@ fn song_of_late_notes(end: EndRule, steps: usize, notes: &[(usize, f32)]) -> Sco
     let mut score = Builder::new(span, steps, Tempo::steady(BPM), sound, []).expect("a score");
     for &(slot, start) in notes {
         let start = match Offset::new(start) {
-            Some(offset) => Start::from(offset),
+            Some(offset) => Start::on_time(offset),
             // Played late by a feel, past the end of its step.
-            None => Start::played(Offset::new(start - 0.4).expect("a place"), 0.4),
+            None => {
+                let late = Lateness::clamped(0.4);
+                Start::played(Offset::new(start - 0.4).expect("a place"), late)
+            }
         };
         let note = score.play(slot, LEAD, None, start, tones(&[60]), &[]);
         note.expect("a note the score takes");
@@ -638,7 +641,14 @@ fn lead_after_a_kick(lane: Option<LaneId>) -> f32 {
     let span = Span::Song { end: EndRule::Loop };
     let mut score = Builder::new(span, 4, Tempo::steady(BPM), sound, [KICKS]).expect("a score");
     write(&mut score, 0, LEAD, 0.0, &[60]);
-    let kick = score.play(2, KIT, lane, Start::ON_THE_STEP, tones(&[KICK]), &[]);
+    let kick = score.play(
+        2,
+        KIT,
+        lane,
+        Start::on_time(Offset::START),
+        tones(&[KICK]),
+        &[],
+    );
     kick.expect("a note the score takes");
     let mut player = player(score.finish().expect("a score"));
     player.play(0, None);
@@ -697,7 +707,7 @@ fn lead_through_a_master_moved_by_a_kick(lane: Option<LaneId>) -> Vec<[f32; 2]> 
     let mut score = Builder::new(span, 4, Tempo::steady(BPM), sound, [KICKS]).expect("a score");
     write(&mut score, 0, LEAD, 0.0, &[60]);
     let within = Offset::new(KICK_WITHIN).expect("a place within a step");
-    let kick = score.play(2, KIT, lane, within.into(), tones(&[KICK]), &[]);
+    let kick = score.play(2, KIT, lane, Start::on_time(within), tones(&[KICK]), &[]);
     kick.expect("a note the score takes");
     let mut player = player(score.finish().expect("a score"));
     player.play(0, None);

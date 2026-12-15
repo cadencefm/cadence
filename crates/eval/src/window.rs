@@ -31,7 +31,7 @@ use cadence_model::address::Target;
 use cadence_model::arrangement::lane::Launch;
 use cadence_model::material::kind::Kind;
 use cadence_model::project::Parts;
-use cadence_playback::score::{Builder, Score, Span, Tempo};
+use cadence_playback::score::{Builder, Score, Span, Start, Tempo};
 use cadence_playback::sound::Sound;
 use cadence_playback::timeline::Segment;
 use cadence_sound::filter_grooves::GrooveBank;
@@ -413,7 +413,7 @@ impl<'a> Window<'a> {
                         node: audition.node,
                     };
                     let played = Played {
-                        start: note.offset.into(),
+                        start: Start::on_time(note.offset),
                         tones: note.sounded(),
                         locks: walk.locks(audition.rack, &note),
                         node_step,

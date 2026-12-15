@@ -10,7 +10,7 @@ use cadence_music::note::{NoteGate, Offset, Tone, Tones, Velocity};
 use cadence_music::time::EndRule;
 use cadence_notation::note::MidiNote;
 use cadence_playback::samples::SampleBank;
-use cadence_playback::score::{Builder, Lock, Score, Sounded, Span, Tempo};
+use cadence_playback::score::{Builder, Lock, Score, Sounded, Span, Start, Tempo};
 use cadence_playback::sound::{Slot, Sound};
 use cadence_sound::control::InstrumentParam;
 use cadence_sound::instrument::{ChokeGroup, Instrument, KeyRange, ModuleKind, RackParam, Zone};
@@ -153,7 +153,7 @@ pub(crate) fn first_heard(frames: &[[f32; 2]]) -> Option<usize> {
 /// A note written at a slot of a score being made.
 pub(crate) fn write(score: &mut Builder, slot: usize, rack: RackId, within: f32, notes: &[u8]) {
     let offset = Offset::new(within).expect("a place within a step");
-    let written = score.play(slot, rack, None, offset.into(), tones(notes), &[]);
+    let written = score.play(slot, rack, None, Start::on_time(offset), tones(notes), &[]);
     written.expect("a note the score takes");
 }
 
