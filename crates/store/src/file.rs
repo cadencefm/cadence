@@ -86,15 +86,16 @@ fn look<W>(path: &Path) -> Result<Metadata, StoreError<W>> {
 /// end would wait, and without making a terminal the program's own; once it is known
 /// to be a file, it is read waiting as any file is read.
 fn open_file<W>(path: &Path) -> Result<(File, Metadata), StoreError<W>> {
+    let mut reading = OpenOptions::new();
+    reading.read(true);
     #[cfg(unix)]
-    let file = {
-        use rustix::fs::{open, Mode, OFlags};
-        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
-        let opened = open(path, flags, Mode::empty());
-        File::from(opened.map_err(|errno| failed(&errno.into()))?)
-    };
-    #[cfg(not(unix))]
-    let file = File::open(path).map_err(|error| failed(&error))?;
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        let without_waiting = OFlags::NONBLOCK | OFlags::NOCTTY;
+        reading.custom_flags(without_waiting.bits().cast_signed());
+    }
+    let file = reading.open(path).map_err(|error| failed(&error))?;
     let found = file.metadata().map_err(|error| failed(&error))?;
     if !found.is_file() {
         return Err(StoreError::NotAFile);

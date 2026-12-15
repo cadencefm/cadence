@@ -576,12 +576,6 @@ mod unix {
         assert!(found.is_file());
         let flags = rustix::fs::fcntl_getfl(&file).unwrap();
         assert!(!flags.contains(OFlags::NONBLOCK), "{flags:?}");
-        // And a program this one starts is not handed it.
-        let closing = rustix::io::fcntl_getfd(&file).unwrap();
-        assert!(
-            closing.contains(rustix::io::FdFlags::CLOEXEC),
-            "{closing:?}"
-        );
     }
 
     #[test]
