@@ -77,7 +77,95 @@ mod tests {
     use crate::mixer::{
         DuckParam, EffectKindTag, EffectParam, ModKindTag, ModLink, RackSend, StripParam,
     };
-    use cadence_notation::spec::laws;
+    use cadence_notation::spec::{laws, Direction, Spec, Stride};
+
+    /// Where a parameter's range runs from and to.
+    fn ends(spec: &Spec<'_>) -> (f32, f32) {
+        (spec.span().low, spec.span().high)
+    }
+
+    #[test]
+    fn each_range_a_table_reads_from_the_signal_crate_runs_between_its_figures() {
+        // Every range an effect's table reads from the signal crate's bounds.
+        let effect = [
+            (EffectParam::Time, 0.5, 32.0),
+            (EffectParam::Feedback, 0.0, 0.88),
+            (EffectParam::Mix, 0.0, 1.0),
+            (EffectParam::Size, 0.0, 1.0),
+            (EffectParam::Width, 0.0, 1.0),
+            (EffectParam::Depth, 0.0, 1.0),
+            (EffectParam::Drive, 0.0, 1.0),
+            (EffectParam::Decay, 0.2, 12.0),
+            (EffectParam::Damping, 500.0, 18_000.0),
+            (EffectParam::Predelay, 0.0, 120.0),
+            (EffectParam::Hpf, 20.0, 600.0),
+            (EffectParam::Low, -12.0, 12.0),
+            (EffectParam::Mid, -12.0, 12.0),
+            (EffectParam::High, -12.0, 12.0),
+            (EffectParam::Rate, 0.05, 6.0),
+            (EffectParam::Tone, 600.0, 18_000.0),
+            (EffectParam::Output, -12.0, 6.0),
+            (EffectParam::Cutoff, 20.0, 18_000.0),
+            (EffectParam::Resonance, 0.0, 0.95),
+            (EffectParam::Threshold, -48.0, 0.0),
+            (EffectParam::Ratio, 1.0, 20.0),
+            (EffectParam::Attack, 0.5, 100.0),
+            (EffectParam::Release, 10.0, 1_000.0),
+            (EffectParam::Makeup, -6.0, 24.0),
+            (EffectParam::EnvAmount, -4.0, 4.0),
+            (EffectParam::EnvDecay, 15.0, 1_500.0),
+            (EffectParam::MidFreq, 160.0, 6_000.0),
+            (EffectParam::MidQ, 0.3, 8.0),
+            (EffectParam::Ceiling, -18.0, -0.1),
+            (EffectParam::InputDrive, 0.0, 24.0),
+            (EffectParam::Asymmetry, -1.0, 1.0),
+            (EffectParam::HighCut, 500.0, 20_000.0),
+        ];
+        for (param, low, high) in effect {
+            assert_eq!(ends(param.spec()), (low, high), "{param:?}");
+        }
+        // Every range a module's table reads from the signal crate: from its bounds, and
+        // from what its filter, its drive, its lo-fi, its resonator and its oscillator
+        // hold.
+        let module = [
+            (ModuleParam::Cutoff, 20.0, 20_000.0),
+            (ModuleParam::Resonance, 0.0, 0.95),
+            (ModuleParam::Drive, 0.0, 1.0),
+            (ModuleParam::Mix, 0.0, 1.0),
+            (ModuleParam::VelAmount, 0.0, 4.0),
+            (ModuleParam::Asymmetry, -1.0, 1.0),
+            (ModuleParam::ToneHz, 600.0, 18_000.0),
+            (ModuleParam::OutputDb, -12.0, 6.0),
+            (ModuleParam::Bits, 2.0, 24.0),
+            (ModuleParam::SampleRateHz, 500.0, 48_000.0),
+            (ModuleParam::ResonatorDecay, 15.0, 8_000.0),
+            (ModuleParam::UnisonVoices, 1.0, 7.0),
+            (ModuleParam::HighpassHz, 20.0, 18_000.0),
+        ];
+        for (param, low, high) in module {
+            assert_eq!(ends(param.spec()), (low, high), "{param:?}");
+        }
+        // An instrument's own filter.
+        assert_eq!(ends(RackParam::Resonance.spec()), (0.0, 0.95));
+        // The keys a zone's root and a sampler's lie on.
+        assert_eq!(ends(ZoneParam::RootMidi.spec()), (0.0, 127.0));
+        assert_eq!(ends(ModuleParam::RootMidi.spec()), (0.0, 127.0));
+    }
+
+    #[test]
+    fn a_parameter_is_nudged_by_the_figures_of_its_step() {
+        let nudged = |spec: &Spec<'_>, from: f32| {
+            let to = |stride| spec.nudge(from, Direction::Up, stride);
+            (to(Stride::Fine), to(Stride::Coarse))
+        };
+        // A module's fine tune by a cent, or ten.
+        assert_eq!(nudged(ModuleParam::Fine.spec(), 0.0), (1.0, 10.0));
+        // A strip's pan by a hundredth, or a tenth.
+        assert_eq!(nudged(StripParam::Pan.spec(), 0.0), (0.01, 0.1));
+        // A share by a hundredth, or a twentieth.
+        assert_eq!(nudged(ModuleParam::Resonance.spec(), 0.5), (0.51, 0.55));
+        assert_eq!(nudged(EffectParam::Feedback.spec(), 0.5), (0.51, 0.55));
+    }
 
     #[test]
     fn every_parameter_of_every_table_keeps_the_rules_of_a_specification() {
