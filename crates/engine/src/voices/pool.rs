@@ -8,6 +8,7 @@ use super::voice::{Following, Moved, Origin, Seat, Strike, Voice};
 use crate::modular_voice::{SampleSource, Samples, Struck, VoiceStart, Watched};
 use cadence_dsp::env::HoldDecayEnv;
 use cadence_dsp::fade::{FAST_RELEASE_MS, TAIL_SILENCE_FLOOR};
+use cadence_dsp::finite::sanitize_clamp;
 use cadence_dsp::float::Float;
 use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::noise::{mix_seed, SECONDARY_WEYL_SALT_32};
@@ -419,10 +420,11 @@ impl Pool {
         self.rate
     }
 
-    /// How many frames a note held for `seconds` is held: at least one.
+    /// How many frames a note held for `seconds` is held: at least one, and one for a
+    /// length that is not a number.
     fn frames_in(&self, seconds: f64) -> u32 {
-        let frames = (seconds.max(0.001) * self.rate).round();
-        frames.clamp(1.0, f64::from(u32::MAX)) as u32
+        let frames = (seconds * self.rate).round();
+        sanitize_clamp(frames, 1.0, f64::from(u32::MAX), 1.0) as u32
     }
 
     /// Where whatever runs free of the notes is in its cycle, in seconds.

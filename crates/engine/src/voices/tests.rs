@@ -143,6 +143,24 @@ fn a_note_plays_every_zone_of_the_fullest_instrument_that_answers_it_without_the
 }
 
 #[test]
+fn a_note_hit_by_hand_is_held_however_short_it_is_asked_to_be() {
+    // A note held a quarter of a millisecond is let go a quarter of the way up its
+    // 1 ms attack, and is heard far quieter than one held through it.
+    let score = song_with(zones([short_zone()]));
+    let bank = SampleBank::default();
+    let loudest = |seconds: f64| {
+        let mut pool = pool();
+        pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 1, seconds);
+        let heard = record(&mut pool, &score, &bank, ms(30.0), LEAD);
+        heard.iter().map(|level| level.abs()).fold(0.0, f64::max)
+    };
+    let (brief, held) = (loudest(0.000_25), loudest(0.02));
+    assert!(brief < 0.5 * held, "{brief} against {held}");
+    // A length that is not a number holds it one frame, and is heard as briefly.
+    assert!(loudest(f64::NAN) < brief);
+}
+
+#[test]
 fn a_voice_that_runs_away_is_heard_at_the_most_a_level_holds() {
     // The zone lifts what its voice gives by 6 dB, past the most there is.
     let mut zone = runaway_zone(0.0, 0.0);
