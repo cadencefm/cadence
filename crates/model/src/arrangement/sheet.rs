@@ -15,7 +15,7 @@ pub enum Clash {
 }
 
 /// Items of which no two lie over each other on a lane, kept in the order of their
-/// identities so each is found without a search.
+/// identities so each is found by a binary search of them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sheet {
     items: Vec<Item>,

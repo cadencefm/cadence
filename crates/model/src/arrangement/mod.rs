@@ -85,9 +85,11 @@ pub enum Limit {
     /// made whole, and so is each instance with stand-ins of its own: what it reads in
     /// place of each node is worked out once, following each chain of stand-ins once,
     /// and then the nodes that read what it stands in for are walked again, each with
-    /// its inputs, at most every node there is. A section or instance costs its pairs and
-    /// those nodes; nothing is multiplied by the length of a chain, and one that reads as
-    /// another already checked does is not walked again.
+    /// its inputs, at most every node there is. A section's or an instance's check costs
+    /// its pairs plus the nodes that read what it stands in for, each with its inputs,
+    /// each input looked up by a binary search of its pairs; nothing is multiplied by
+    /// the length of a chain, and one that reads as another already checked does is not
+    /// walked again.
     Sections,
     /// Instances, each checked as a section is where it stands nodes in of its own.
     Instances,
