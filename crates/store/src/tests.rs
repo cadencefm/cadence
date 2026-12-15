@@ -439,3 +439,22 @@ fn a_groove_bank_a_song_names_is_read_as_a_groove_banks_file() {
     let gone = disk.groove_bank(None, &named("gone.json"));
     assert_eq!(gone, Err(StoreError::Missing));
 }
+
+#[test]
+fn a_picture_is_kept_whole_and_bytes_that_are_not_a_png_are_not_kept() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("shot.png");
+    fs::write(&path, b"what was there").unwrap();
+    let png = [PNG_SIGNATURE.as_slice(), b"and the rest"].concat();
+
+    assert_eq!(Disk::default().save_png(&path, &png), Ok(()));
+    assert_eq!(fs::read(&path).unwrap(), png);
+
+    let text = b"plain text, not a picture";
+    assert_eq!(
+        Disk::default().save_png(&path, text),
+        Err(StoreError::Malformed(NotPng))
+    );
+    assert_eq!(fs::read(&path).unwrap(), png);
+    assert_eq!(names(directory.path()), ["shot.png"]);
+}

@@ -22,6 +22,18 @@ use cadence_sound::sample::{SampleData, SampleMetadata, Undecoded};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The most a picture kept by [`Disk::save_png`] may be: 64 MiB, more than a screen
+/// of 5120 by 2880 pixels takes at four bytes a pixel with no compression at all.
+pub const MAX_PNG_BYTES: u64 = 64 << 20;
+
+/// What every PNG begins with.
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+
+/// Why bytes handed over to be kept as a PNG were not: they do not begin as a PNG
+/// does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotPng;
+
 /// Songs, and the groove banks and samples they name, kept as files.
 #[derive(Clone, Debug, Default)]
 pub struct Disk {
@@ -66,6 +78,16 @@ impl Disk {
         let wav = cadence_audio_codec::encode(audio, &SampleMetadata::default());
         let wav = wav.map_err(StoreError::Malformed)?;
         file::replace(path, &wav, MAX_SAMPLE_FILE_BYTES)
+    }
+
+    /// Keeps a picture the program made as a PNG at `path`, in the place of anything
+    /// already there, wholly or not at all. Bytes that do not begin as a PNG does are
+    /// not written.
+    pub fn save_png(&self, path: &Path, png: &[u8]) -> Result<(), StoreError<NotPng>> {
+        if !png.starts_with(&PNG_SIGNATURE) {
+            return Err(StoreError::Malformed(NotPng));
+        }
+        file::replace(path, png, MAX_PNG_BYTES)
     }
 }
 
