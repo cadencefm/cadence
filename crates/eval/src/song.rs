@@ -9,7 +9,7 @@ use crate::window::Unplayable;
 use cadence_model::arrangement::laid::Shown;
 use cadence_model::arrangement::lane::Lane;
 use cadence_music::note::NoteGate;
-use cadence_playback::score::{self, Builder, Score, Span, Tempo};
+use cadence_playback::score::{self, Builder, Score, Span, Start, Tempo};
 use cadence_playback::sound::{Sound, Undriven};
 use cadence_sound::mixer::LiveFlags;
 use std::ops::Range;
@@ -60,8 +60,8 @@ pub struct Spot<'a> {
     pub lane: &'a Lane,
     /// The stretch of the lane the item that plays it shows over.
     pub shown: Shown<'a>,
-    /// The step it sounds in, which is the step after the one it was struck in when
-    /// the feel pushed it past the end of that.
+    /// The step it is written on. The feel may play it so late that it starts in
+    /// whatever is played after.
     pub song_step: u32,
     /// Which of the notes the stretch sounds in that step it is, the first being 0. It
     /// names the note for as long as the song is not changed.
@@ -132,8 +132,9 @@ impl<'a> Walk<'a> {
         steps: Range<u32>,
         mut each: impl FnMut(Spot<'a>, Played) -> Result<(), E>,
     ) -> Result<(), E> {
-        // Nothing struck further back than the longest gate is still held.
-        let reach = NoteGate::MAX.as_f32().ceil() as u32;
+        // Nothing struck further back than the latest start and the longest gate is
+        // still held.
+        let reach = (Start::LATEST.steps() + NoteGate::MAX.as_f32()).ceil() as u32;
         let begins = steps.start;
         self.over(
             lanes,
@@ -141,7 +142,7 @@ impl<'a> Walk<'a> {
             |spot, played| {
                 let gates = played.tones.iter().map(|tone| tone.gate.as_f32());
                 let held = f64::from(gates.fold(0.0, f32::max));
-                let struck = f64::from(spot.song_step) + f64::from(played.offset.get());
+                let struck = f64::from(spot.song_step) + f64::from(played.start.steps());
                 if spot.song_step >= begins || struck + held > f64::from(begins) {
                     each(spot, played)?;
                 }
@@ -185,8 +186,8 @@ impl<'a> Walk<'a> {
         self.sung(&flags, |spot, played: Played| {
             let lane = spot.lane;
             let (slot, lane_id) = (spot.song_step as usize, Some(lane.id));
-            let Played { offset, tones, .. } = played;
-            builder.play(slot, lane.rack, lane_id, offset, tones, &played.locks)?;
+            let Played { start, tones, .. } = played;
+            builder.play(slot, lane.rack, lane_id, start, tones, &played.locks)?;
             Ok::<(), Uncompiled>(())
         })?;
         Ok(builder.finish()?)
@@ -278,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn a_note_pushed_into_another_item_is_spotted_where_it_sounds_as_the_item_that_struck_it() {
+    fn a_note_the_feel_plays_past_its_step_is_spotted_on_the_step_and_item_that_strike_it() {
         let late = (1, notes(2, &[(1, at(degree(1), 0.8))]));
         let other = (2, notes(1, &[(0, degree(3))]));
         let edits = [
@@ -291,13 +292,13 @@ mod tests {
             let mut walk = Walk::new(project.parts(), &grooves);
             let mut spots = Vec::new();
             let each = |spot: Spot<'_>, played: Played| {
-                let at = (played.offset.get() * 100.0).round() as u32;
+                let at = (played.start.steps() * 100.0).round() as u32;
                 let pitch = played.tones.lead().pitch.get();
                 let item = spot.shown.laid.item().id();
                 spots.push((item, spot.song_step, spot.nth, at, pitch));
                 Ok::<(), Unread>(())
             };
-            walk.over(project.arrangement().lanes(), 2..3, each)
+            walk.over(project.arrangement().lanes(), 1..3, each)
                 .unwrap();
             spots
         };
@@ -305,15 +306,15 @@ mod tests {
         let read = spotted(&project);
         assert_eq!(
             read,
-            [(item_id(1), 2, 0, 20, 60), (item_id(2), 2, 0, 0, 64)]
+            [(item_id(1), 1, 0, 120, 60), (item_id(2), 2, 0, 0, 64)]
         );
-        // Where nothing shows, it sounds all the same.
+        // Where nothing shows after it, it is spotted all the same.
         let edits = [
             item(1, Play::of(n(1)), 0, 2),
             Edit::set(Address::Song(ConductorParam::Feel), 0.4),
         ];
         let alone = band([late]).edited(edits).unwrap();
-        assert_eq!(spotted(&alone), [(item_id(1), 2, 0, 20, 60)]);
+        assert_eq!(spotted(&alone), [(item_id(1), 1, 0, 120, 60)]);
     }
 
     #[test]
@@ -364,6 +365,32 @@ mod tests {
         };
         walk.sounding(lanes, 4..8, each).unwrap();
         assert_eq!(read(&spots), [(0, 0, 60), (5, 0, 64)]);
+    }
+
+    #[test]
+    fn a_note_the_feel_plays_late_is_held_from_where_it_starts() {
+        // Held for the longest a note is, from a fifth of the way into the step after
+        // the one it is written on: still held a little into step 66.
+        let late = at(held_for(1, NoteGate::MAX.as_f32()), 0.8);
+        let edits = [
+            item(1, Play::of(n(1)), 0, 80),
+            Edit::set(Address::Song(ConductorParam::Feel), 0.4),
+        ];
+        let project = band([(1, notes(80, &[(1, late)]))]).edited(edits).unwrap();
+        let grooves = GrooveBank::empty();
+        let held = |from: u32| {
+            let mut walk = Walk::new(project.parts(), &grooves);
+            let lanes = project.arrangement().lanes();
+            let mut spots = Vec::new();
+            let each = |spot, played| {
+                spots.push((spot, played));
+                Ok::<(), Unread>(())
+            };
+            walk.sounding(lanes, from..from + 2, each).unwrap();
+            read(&spots)
+        };
+        assert_eq!(held(66), [(1, 0, 60)]);
+        assert_eq!(held(67), []);
     }
 
     #[test]
@@ -521,7 +548,7 @@ mod tests {
         let note = (
             lead.pitch.get(),
             thousandths(lead.velocity.as_f32()),
-            thousandths(event.offset().get()),
+            thousandths(event.start().steps()),
         );
         let tempo = |slot| (score.tempo().at(slot).as_f64() * 10.0).round() as u32;
         (note, [tempo(0), tempo(16)])

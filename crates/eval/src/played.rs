@@ -5,11 +5,11 @@
 //! play those notes with their voice: a transposition, which adds, and a dynamic, which
 //! multiplies. Last comes the feel, which plays every second step of the song late: the
 //! item's, else the lane's, else the conductor's, and none for a chain that swings
-//! itself.
+//! itself. A note stays with the step it is written on however late the feel plays it,
+//! past the end of that step too: whatever is played next is where it sounds.
 
 use crate::driven::Moment;
 use crate::notes::{struck, Sounding};
-use crate::stream::{kept_late, pushed_late, Timed};
 use crate::walk::{Unread, Walk, Whose};
 use cadence_id::{ItemId, NodeId, RackId};
 use cadence_model::arrangement::context::VoiceParam;
@@ -19,17 +19,21 @@ use cadence_model::arrangement::param::ContextParam;
 use cadence_model::controls::hold;
 use cadence_model::material::node::Body;
 use cadence_model::material::transform::Transform;
-use cadence_music::note::{Note, Offset};
+use cadence_music::note::Note;
 use cadence_music::pitch::Pitch;
-use cadence_music::time::EndRule;
 use cadence_notation::note::MidiNote;
-use cadence_playback::score::{Lock, Sounded};
+use cadence_playback::score::{Lock, Sounded, Start};
 use cadence_sound::control::Control;
+
+// A feel plays a step late by less than a whole step, as an event's start holds it.
+const _: () = assert!(cadence_model::measures::SWING.span().high < 1.0);
 
 /// A note as a lane sounds it at a step of the song.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Played {
-    pub offset: Offset,
+    /// When it starts, past the start of the step: where it is written, later by the
+    /// feel.
+    pub start: Start,
     pub tones: Sounded,
     /// What it holds its rack's controls at, the innermost stage's first.
     pub locks: Vec<Lock>,
@@ -100,17 +104,6 @@ struct Voiced<'a> {
     exception: bool,
 }
 
-impl Timed for Voiced<'_> {
-    fn offset(&self) -> Offset {
-        self.note.offset
-    }
-
-    fn at(self, offset: Offset) -> Self {
-        let note = self.note.at(offset);
-        Self { note, ..self }
-    }
-}
-
 impl<'a> Walk<'a> {
     /// The control of a rack a control stage names. None for a rack that plays no notes,
     /// and for a name that is no one control of the rack.
@@ -151,9 +144,13 @@ impl<'a> Walk<'a> {
         locks
     }
 
-    /// How late a lane plays a reading, were its step one that is played late.
-    fn feel(&mut self, lane: &Lane, reading: &Reading<'a>) -> Result<f64, Unread> {
+    /// How late a lane plays a reading, as a share of its step: none for a step of the
+    /// song that is played on time.
+    fn feel(&mut self, lane: &Lane, reading: &Reading<'a>) -> Result<f32, Unread> {
         let At { song_step, .. } = reading.at;
+        if song_step % 2 == 0 {
+            return Ok(0.0);
+        }
         let Some(seat) = self.seat(reading.whose, song_step)? else {
             return Ok(0.0);
         };
@@ -175,11 +172,10 @@ impl<'a> Walk<'a> {
                 break;
             }
         }
-        let feel = match feel {
-            Some(feel) => feel,
-            None => self.conducted_feel(&scope, moment)?,
-        };
-        Ok(f64::from(feel))
+        match feel {
+            Some(feel) => Ok(feel),
+            None => self.conducted_feel(&scope, moment),
+        }
     }
 
     /// What the lane and then the item set of a voice at a reading, each that sets it.
@@ -255,90 +251,37 @@ impl<'a> Walk<'a> {
         Ok(voiced.collect())
     }
 
-    /// What a lane sounds at a step of two readings: what `before`, the reading at the
-    /// step played before it, pushed past the end of its step, and what `now`, the
-    /// reading at the step, keeps in it. Every second step of the song is played late
-    /// by the feel.
-    fn heard(
-        &mut self,
-        lane: &Lane,
-        now: Option<Reading<'a>>,
-        before: Option<Reading<'a>>,
-    ) -> Result<(Vec<Played>, Vec<Played>), Unread> {
-        let late = |reading: &Reading<'a>| reading.at.song_step % 2 == 1;
-        let pushed = match before.filter(late) {
-            Some(before) => match self.feel(lane, &before)? {
-                by if by > 0.0 => pushed_late(self.voiced(lane, &before)?, by),
-                _ => Vec::new(),
-            },
-            None => Vec::new(),
-        };
-        let kept = match now {
-            Some(now) if late(&now) => {
-                let by = self.feel(lane, &now)?;
-                kept_late(self.voiced(lane, &now)?, by)
-            }
-            Some(now) => self.voiced(lane, &now)?,
-            None => Vec::new(),
-        };
-        Ok((self.sounded(lane, pushed), self.sounded(lane, kept)))
-    }
-
-    /// Notes with a lane's voice as the lane's rack plays them.
-    fn sounded(&mut self, lane: &Lane, voiced: Vec<Voiced<'a>>) -> Vec<Played> {
+    /// What a lane sounds of a reading, with its voice and its feel.
+    fn heard(&mut self, lane: &Lane, reading: &Reading<'a>) -> Result<Vec<Played>, Unread> {
+        let late = self.feel(lane, reading)?;
+        let voiced = self.voiced(lane, reading)?;
         let played = voiced.into_iter().map(|voiced| Played {
-            offset: voiced.note.offset,
+            start: Start::played(voiced.note.offset, late),
             tones: voiced.note.sounded(),
             locks: self.locks(lane.rack, &voiced.note),
             node_step: voiced.node_step,
             exception: voiced.exception,
         });
-        played.collect()
+        Ok(played.collect())
     }
 
-    /// What the items of a lane sound at a song step: first what the item at the step
-    /// played before pushed past its end, then what the item at the step keeps in it.
-    /// What the feel pushes past the end of a step sounds in the next step of the song,
-    /// whatever shows there: in a song that loops, past the last step is the first, and
-    /// past the last step of a song that ends is nowhere.
+    /// What the item at a song step of a lane sounds there, each note with when it
+    /// starts past the start of the step.
     pub fn played(&mut self, lane: &Lane, song_step: u32) -> Result<Vec<ItemPlayed<'a>>, Unread> {
-        let lay = &self.lay;
-        let reading = |step: u32| {
-            let shown = lay.at(lane.id, step.into())?;
-            Some((*shown, Reading::of_item(shown, step)?))
+        let Some(shown) = self.lay.at(lane.id, song_step.into()).copied() else {
+            return Ok(Vec::new());
         };
-        let now = reading(song_step);
-        let before = self.step_before(song_step).and_then(reading);
-        let read = |(_, reading): (Shown<'a>, Reading<'a>)| reading;
-        let (pushed, kept) = self.heard(lane, now.map(read), before.map(read))?;
-        let mut played = Vec::with_capacity(pushed.len() + kept.len());
-        let mut add = |(shown, reading): (Shown<'a>, Reading<'a>), notes: Vec<Played>| {
-            let node = reading.node;
-            played.extend(notes.into_iter().map(|played| ItemPlayed {
-                shown,
-                node,
-                played,
-            }));
+        let Some(reading) = Reading::of_item(&shown, song_step) else {
+            return Ok(Vec::new());
         };
-        if let Some(before) = before {
-            add(before, pushed);
-        }
-        if let Some(now) = now {
-            add(now, kept);
-        }
-        Ok(played)
-    }
-
-    /// The song step played before another: none before the first of a song that
-    /// ends, and the last before the first of a song that loops.
-    fn step_before(&self, song_step: u32) -> Option<u32> {
-        match song_step.checked_sub(1) {
-            Some(before) => Some(before),
-            None if self.parts.song.end == EndRule::Loop => {
-                u32::try_from(self.steps.checked_sub(1)?).ok()
-            }
-            None => None,
-        }
+        let node = reading.node;
+        let heard = self.heard(lane, &reading)?.into_iter();
+        let played = heard.map(|played| ItemPlayed {
+            shown,
+            node,
+            played,
+        });
+        Ok(played.collect())
     }
 
     /// The degree to write at a song step of an item's node for the item to sound
@@ -360,25 +303,16 @@ impl<'a> Walk<'a> {
     }
 
     /// What a node launched on a lane sounds, read at `now`. It is played where the
-    /// song is, in whatever holds there, with the lane's voice and no item's. `before`
-    /// is where the launch was a step earlier, when it was already playing.
-    pub fn launched(
-        &mut self,
-        lane: &Lane,
-        node: NodeId,
-        now: At,
-        before: Option<At>,
-    ) -> Result<Vec<Played>, Unread> {
-        let reading = |at| Reading {
+    /// song is, in whatever holds there, with the lane's voice and feel and no item's.
+    pub fn launched(&mut self, lane: &Lane, node: NodeId, now: At) -> Result<Vec<Played>, Unread> {
+        let reading = Reading {
             whose: Whose::Launch { node },
             node,
-            at,
+            at: now,
             item: None,
             own: None,
         };
-        let (mut played, kept) = self.heard(lane, Some(reading(now)), before.map(reading))?;
-        played.extend(kept);
-        Ok(played)
+        self.heard(lane, &reading)
     }
 }
 
@@ -406,6 +340,7 @@ mod tests {
     use cadence_music::note::Velocity;
     use cadence_music::scale::Scale;
     use cadence_music::tempo::BarCount;
+    use cadence_music::time::EndRule;
     use cadence_notation::name;
     use cadence_sound::filter_grooves::GrooveBank;
 
@@ -582,7 +517,7 @@ mod tests {
         let late = heard(&mut walk, 1);
         let most = cadence_model::measures::SWING.span().high;
         assert_eq!(late.len(), 1);
-        assert_eq!(late[0].offset.get(), most);
+        assert_eq!(late[0].start.steps(), most);
     }
 
     #[test]
@@ -618,72 +553,63 @@ mod tests {
     }
 
     #[test]
-    fn what_the_feel_pushes_past_its_step_sounds_in_the_next_whatever_shows_there() {
+    fn a_note_the_feel_plays_past_its_step_stays_with_the_item_and_the_step_it_is_written_on() {
         let late = (1, notes(2, &[(1, at(degree(1), 0.8))]));
         let other = (2, notes(1, &[(0, fixed(72))]));
         let whole = band([late.clone(), other.clone()])
             .edited([item(1, Play::of(n(1)), 0, 4), song_feel(0.4)])
             .unwrap();
-        assert_eq!(offsets(&whole, 1), [] as [i32; 0]);
-        assert_eq!(offsets(&whole, 2), [20]);
+        assert_eq!(offsets(&whole, 1), [120]);
+        assert_eq!(offsets(&whole, 2), [] as [i32; 0]);
 
-        // Where another item begins, or none, what the one before pushed past its end
-        // sounds all the same, as the item that struck it.
-        let cut = band([late.clone(), other])
+        // Where another item begins, the one before keeps what it plays past its end,
+        // and the next plays only its own.
+        let cut = band([late, other])
             .edited([
                 item(1, Play::of(n(1)), 0, 2),
                 item(2, Play::of(n(2)), 2, 2),
                 song_feel(0.4),
             ])
             .unwrap();
-        assert_eq!(offsets(&cut, 2), [20, 0]);
+        assert_eq!((offsets(&cut, 1), offsets(&cut, 2)), (vec![120], vec![0]));
         let grooves = GrooveBank::empty();
         let parts = cut.parts();
         let mut walk = Walk::new(parts, &grooves);
         let lane = parts.arrangement.lane(LANE).unwrap();
-        let played = walk.played(lane, 2).unwrap();
-        let by = played
-            .iter()
-            .map(|played| (played.shown.laid.item().id(), played.node));
-        assert_eq!(
-            by.collect::<Vec<_>>(),
-            [(item_id(1), n(1)), (item_id(2), n(2))]
-        );
-        let alone = band([late])
-            .edited([item(1, Play::of(n(1)), 0, 2), song_feel(0.4)])
-            .unwrap();
-        assert_eq!(offsets(&alone, 2), [20]);
+        let by = |played: Vec<ItemPlayed<'_>>| {
+            let by = played.iter();
+            let by = by.map(|played| (played.shown.laid.item().id(), played.node));
+            by.collect::<Vec<_>>()
+        };
+        assert_eq!(by(walk.played(lane, 1).unwrap()), [(item_id(1), n(1))]);
+        assert_eq!(by(walk.played(lane, 2).unwrap()), [(item_id(2), n(2))]);
     }
 
     #[test]
-    fn what_the_feel_pushes_past_the_end_of_a_song_that_loops_sounds_as_it_comes_round() {
+    fn the_last_step_keeps_what_the_feel_plays_past_it_and_the_first_has_nothing_of_it() {
         let late = (1, notes(2, &[(1, at(degree(1), 0.8))]));
-        let whole = |end| {
+        for end in [EndRule::Loop, EndRule::Stop, EndRule::Continue] {
             let project = band([late.clone()]).edited([song_feel(0.4)]).unwrap();
             let steps = project.parts().steps() as u32;
             let edits = [
                 item(1, Play::of(n(1)), 0, steps),
                 Edit::Song(Song::End(end)),
             ];
-            (project.edited(edits).unwrap(), steps)
-        };
-        let (looping, steps) = whole(EndRule::Loop);
-        assert_eq!(steps % 2, 0, "the last step is one played late");
-        assert_eq!(offsets(&looping, steps - 1), [] as [i32; 0]);
-        assert_eq!(offsets(&looping, 0), [20]);
-        // A song that stops has no pass after its last step.
-        let (stopping, _) = whole(EndRule::Stop);
-        assert_eq!(offsets(&stopping, 0), [] as [i32; 0]);
-        // Another item at the first step plays with it.
-        let other = (2, notes(1, &[(0, fixed(72))]));
-        let edits = [
-            item(2, Play::of(n(2)), 0, 2),
-            item(1, Play::of(n(1)), 2, steps - 2),
-            Edit::Song(Song::End(EndRule::Loop)),
-            song_feel(0.4),
-        ];
-        let project = band([late, other]).edited(edits).unwrap();
-        assert_eq!(offsets(&project, 0), [20, 0]);
+            let project = project.edited(edits).unwrap();
+            assert_eq!(steps % 2, 0, "the last step is one played late");
+            assert_eq!(offsets(&project, steps - 1), [120], "{end:?}");
+            assert_eq!(offsets(&project, 0), [] as [i32; 0], "{end:?}");
+        }
+    }
+
+    #[test]
+    fn a_note_on_a_step_played_on_time_sounds_once_where_it_is_written() {
+        let on_time = (1, notes(2, &[(0, at(degree(1), 0.8))]));
+        let project = band([on_time])
+            .edited([item(1, Play::of(n(1)), 0, 4), song_feel(0.4)])
+            .unwrap();
+        let heard: Vec<_> = (0..4).map(|step| offsets(&project, step)).collect();
+        assert_eq!(heard, [vec![80], vec![], vec![80], vec![]]);
     }
 
     #[test]
@@ -843,7 +769,7 @@ mod tests {
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
         let heard = heard(&mut walk, song_step);
-        let hundredths = |played: &Played| (played.offset.get() * 100.0).round() as i32;
+        let hundredths = |played: &Played| (played.start.steps() * 100.0).round() as i32;
         let sounds = heard
             .iter()
             .map(|played| (hundredths(played), pitch(played)));
@@ -963,9 +889,7 @@ mod tests {
             let grooves = GrooveBank::empty();
             let mut walk = Walk::new(project.parts(), &grooves);
             let heard = heard(&mut walk, step);
-            let sounded = heard
-                .into_iter()
-                .map(|played| (played.offset, played.tones));
+            let sounded = heard.into_iter().map(|played| (played.start, played.tones));
             sounded.collect::<Vec<_>>()
         };
         for step in 0..32 {

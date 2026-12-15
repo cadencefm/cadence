@@ -153,7 +153,7 @@ pub(crate) fn first_heard(frames: &[[f32; 2]]) -> Option<usize> {
 /// A note written at a slot of a score being made.
 pub(crate) fn write(score: &mut Builder, slot: usize, rack: RackId, within: f32, notes: &[u8]) {
     let offset = Offset::new(within).expect("a place within a step");
-    let written = score.play(slot, rack, None, offset, tones(notes), &[]);
+    let written = score.play(slot, rack, None, offset.into(), tones(notes), &[]);
     written.expect("a note the score takes");
 }
 

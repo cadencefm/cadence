@@ -108,7 +108,8 @@ pub struct Passage<'a> {
 /// Where a note a window sounds came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Origin {
-    /// The transport step it sounds in.
+    /// The transport step it is written on. The feel may play it so late that it
+    /// starts in the step after.
     pub step: u64,
     pub rack: RackId,
     /// None for a node auditioned.
@@ -397,11 +398,7 @@ impl<'a> Window<'a> {
                         let Some(now) = launched.at(passage.song, reached, step) else {
                             continue;
                         };
-                        let before = step.checked_sub(1).and_then(|before| {
-                            let reached = passage.reached(before, length);
-                            launched.at(passage.song, reached, before)
-                        });
-                        for played in walk.launched(lane, node, now, before)? {
+                        for played in walk.launched(lane, node, now)? {
                             each(origin(None, node), played)?;
                         }
                     }
@@ -433,7 +430,7 @@ impl<'a> Window<'a> {
                         node: audition.node,
                     };
                     let played = Played {
-                        offset: note.offset,
+                        start: note.offset.into(),
                         tones: note.sounded(),
                         locks: walk.locks(audition.rack, &note),
                         node_step,
@@ -543,12 +540,12 @@ impl<'a> Window<'a> {
         let mut builder = Builder::new(span, self.steps, tempo, sound, lanes)?;
         self.notes(&mut readers, |origin, played: Played| {
             let Origin { rack, lane, .. } = origin;
-            let Played { offset, tones, .. } = played;
+            let Played { start, tones, .. } = played;
             builder.play(
                 self.slot(origin.step),
                 rack,
                 lane,
-                offset,
+                start,
                 tones,
                 &played.locks,
             )?;
@@ -622,6 +619,25 @@ mod tests {
     }
 
     /// The note sounded in each slot of a window of eight steps, where one is.
+    /// Everything of each event of a slot: its rack, its lane, when it starts, its
+    /// tones and its locks.
+    fn heard_in(score: &Score, slot: usize) -> Vec<Heard> {
+        let events = score.events_in(slot).map(|event| {
+            let (rack, lane) = (event.rack(), event.lane());
+            let locks = event.locks().to_vec();
+            (rack, lane, event.start(), *event.tones(), locks)
+        });
+        events.collect()
+    }
+
+    type Heard = (
+        cadence_playback::sound::Slot,
+        Option<LaneId>,
+        cadence_playback::score::Start,
+        cadence_playback::score::Sounded,
+        Vec<cadence_playback::score::Lock>,
+    );
+
     fn sounded(window: &Window<'_>) -> [Option<u8>; 8] {
         let score = window.compile().expect("the window compiles");
         std::array::from_fn(|slot| {
@@ -700,7 +716,7 @@ mod tests {
         let project = arranged();
         let song = Walk::new(project.parts(), &grooves).song(&flags).unwrap();
         assert!(!song.tempo().is_steady());
-        assert!(song.events_in(1).next().unwrap().offset().get() > 0.0);
+        assert!(song.events_in(1).next().unwrap().start().steps() > 0.0);
         assert_eq!(song.events_in(22).len(), 0);
     }
 
@@ -713,16 +729,8 @@ mod tests {
         };
         let live = live.compile().unwrap();
         // The same notes with the same locks, in whatever order each wrote them.
-        let events = |score: &Score, slot| {
-            let events = score.events_in(slot).map(|event| {
-                let (rack, lane) = (event.rack(), event.lane());
-                let locks = event.locks().to_vec();
-                (rack, lane, event.offset(), *event.tones(), locks)
-            });
-            events.collect::<Vec<_>>()
-        };
         for slot in 0..song.steps() {
-            assert_eq!(events(&live, slot), events(&song, slot), "step {slot}");
+            assert_eq!(heard_in(&live, slot), heard_in(&song, slot), "step {slot}");
         }
         assert_eq!(live.tempo(), song.tempo());
         assert_eq!(live.sound(), song.sound());
@@ -1075,7 +1083,7 @@ mod tests {
     }
 
     #[test]
-    fn a_note_pushed_into_another_item_comes_from_the_item_that_struck_it() {
+    fn a_note_the_feel_plays_past_its_step_comes_from_the_step_and_the_item_that_strike_it() {
         let late = (1, notes(2, &[(1, at(degree(1), 0.8))]));
         let other = (2, notes(1, &[(0, degree(3))]));
         let edits = [
@@ -1084,12 +1092,14 @@ mod tests {
             Edit::set(Address::Song(ConductorParam::Feel), 0.4),
         ];
         let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
-        let at_the_third_step = |project: &Project| {
+        let from_the_second_step = |project: &Project| {
             let live = window(0, playing(project, &flags), &grooves);
             let mut origins = Vec::new();
             let each = |origin: Origin, played: Played| {
-                if origin.step == 2 {
-                    origins.push((origin.item, origin.node, played.tones.lead().pitch.get()));
+                if (1..3).contains(&origin.step) {
+                    let pitch = played.tones.lead().pitch.get();
+                    let start = (played.start.steps() * 100.0).round() as i32;
+                    origins.push((origin.step, origin.item, origin.node, start, pitch));
                 }
                 Ok::<(), Uncompiled>(())
             };
@@ -1097,14 +1107,94 @@ mod tests {
             origins
         };
         let project = band([late.clone(), other]).edited(edits).unwrap();
-        let struck = [(Some(item_id(1)), n(1), 60), (Some(item_id(2)), n(2), 64)];
-        assert_eq!(at_the_third_step(&project), struck);
-        // Where nothing shows, it sounds all the same.
+        let struck = [
+            (1, Some(item_id(1)), n(1), 120, 60),
+            (2, Some(item_id(2)), n(2), 0, 64),
+        ];
+        assert_eq!(from_the_second_step(&project), struck);
         let feel = Edit::set(Address::Song(ConductorParam::Feel), 0.4);
         let alone = band([late])
             .edited([item(1, Play::of(n(1)), 0, 2), feel])
             .unwrap();
-        assert_eq!(at_the_third_step(&alone), [(Some(item_id(1)), n(1), 60)]);
+        let struck = [(1, Some(item_id(1)), n(1), 120, 60)];
+        assert_eq!(from_the_second_step(&alone), struck);
+    }
+
+    #[test]
+    fn an_item_and_a_launch_keep_what_the_feel_plays_past_a_songs_last_step_on_that_step() {
+        let late = (1, notes(2, &[(1, at(degree(1), 0.8))]));
+        let feel = Edit::set(Address::Song(ConductorParam::Feel), 0.4);
+        let bare = band([late]).edited([feel]).unwrap();
+        let steps = bare.parts().steps();
+        let looping = |project: &Project| ending(project, EndRule::Loop);
+        let written = looping(&bare)
+            .edited([item(1, Play::of(n(1)), 0, steps as u32)])
+            .unwrap();
+        let bare = looping(&bare);
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let launched = launched(Phase::Song, 0, 0);
+        let launch = Passage {
+            launched: &launched,
+            ..playing(&bare, &flags)
+        };
+        // Over the last two steps of the song and the first two as it comes round.
+        let from = steps - 2;
+        for now in [playing(&written, &flags), launch] {
+            let score = window(from, now, &grooves).compile().unwrap();
+            let starts: Vec<Vec<i32>> = (from..from + 4)
+                .map(|step| {
+                    let events = score.events_at(step);
+                    let starts = events.map(|event| (event.start().steps() * 100.0).round());
+                    starts.map(|start| start as i32).collect()
+                })
+                .collect();
+            assert_eq!(starts, [vec![], vec![120], vec![], vec![120]]);
+        }
+    }
+
+    #[test]
+    fn a_region_played_round_keeps_each_note_the_feel_plays_past_a_step_on_the_step_that_struck_it()
+    {
+        let late = notes(4, &[(1, at(degree(1), 0.8)), (3, at(degree(5), 0.8))]);
+        let project = band([(1, late)])
+            .edited([
+                item(1, Play::of(n(1)), 0, 8),
+                Edit::set(Address::Song(ConductorParam::Feel), 0.4),
+            ])
+            .unwrap();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let round = cadence_playback::timeline::Region::new(2, 2);
+        let passage = Passage {
+            timeline: Some(Segment::new(0, 0, round, EndRule::Loop)),
+            ..playing(&project, &flags)
+        };
+        let score = window(0, passage, &grooves).compile().unwrap();
+        // The song plays steps 0, 1, 2, 3, 2, 3, 2, 3: what each struck, and when it
+        // starts past the start of the step.
+        let struck: Vec<Vec<(i32, u8)>> = (0..8)
+            .map(|slot| {
+                let events = score.events_in(slot).map(|event| {
+                    let start = (event.start().steps() * 100.0).round() as i32;
+                    (start, event.tones().lead().pitch.get())
+                });
+                events.collect()
+            })
+            .collect();
+        let fifth = vec![(120, 67)];
+        let nothing = Vec::new();
+        assert_eq!(
+            struck,
+            [
+                nothing.clone(),
+                vec![(120, 60)],
+                nothing.clone(),
+                fifth.clone(),
+                nothing.clone(),
+                fifth.clone(),
+                nothing,
+                fifth,
+            ]
+        );
     }
 
     #[test]
@@ -1246,7 +1336,7 @@ mod tests {
         let live = live.compile().unwrap();
         let sounded = |score: &Score, slot| {
             let events = score.events_in(slot);
-            let sounded = events.map(|event| (event.offset(), *event.tones()));
+            let sounded = events.map(|event| (event.start(), *event.tones()));
             sounded.collect::<Vec<_>>()
         };
         for slot in 0..32 {
@@ -1254,10 +1344,10 @@ mod tests {
         }
         // When each of four steps is struck, in hundredths of the step, and the note.
         let heard = [0, 1, 16, 17].map(|slot| {
-            let [(offset, tones)] = sounded(&live, slot)[..] else {
+            let [(start, tones)] = sounded(&live, slot)[..] else {
                 panic!("one note at step {slot}");
             };
-            let hundredths = (offset.get() * 100.0).round() as i32;
+            let hundredths = (start.steps() * 100.0).round() as i32;
             (hundredths, tones.lead().pitch.get())
         });
         assert_eq!(heard, [(0, 60), (20, 60), (0, 64), (20, 64)]);
@@ -1296,8 +1386,7 @@ mod tests {
             let live = live.compile().unwrap();
             assert_eq!(song.events_in(16).len(), 1, "carried by {early:?} alone");
             for slot in 0..32 {
-                let (live, song) = (live.events_in(slot), song.events_in(slot));
-                assert!(live.eq(song), "step {slot}");
+                assert_eq!(heard_in(&live, slot), heard_in(&song, slot), "step {slot}");
             }
         }
     }

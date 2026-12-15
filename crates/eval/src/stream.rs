@@ -236,7 +236,7 @@ pub(crate) fn swung<T: Timed>(
 
 /// What a step played `by` of a step late keeps: what still falls before its end, that
 /// much later.
-pub(crate) fn kept_late<T: Timed>(now: Vec<T>, by: f64) -> Vec<T> {
+fn kept_late<T: Timed>(now: Vec<T>, by: f64) -> Vec<T> {
     if by <= 0.0 {
         return now;
     }
@@ -251,7 +251,7 @@ pub(crate) fn kept_late<T: Timed>(now: Vec<T>, by: f64) -> Vec<T> {
 
 /// What a step played `by` of a step late pushes past its end, where it lands in the
 /// next step.
-pub(crate) fn pushed_late<T: Timed>(before: Vec<T>, by: f64) -> Vec<T> {
+fn pushed_late<T: Timed>(before: Vec<T>, by: f64) -> Vec<T> {
     let before = before.into_iter().filter(|_| by > 0.0);
     let pushed = before.filter_map(|one| match late(one.offset(), by) {
         Landed::Here(_) => None,

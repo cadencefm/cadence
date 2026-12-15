@@ -5,7 +5,7 @@
 //! lock is one that instrument takes, and every lane is as long as the score.
 
 use crate::sound::{Slot, Sound};
-use cadence_dsp::finite::sanitize_unit;
+use cadence_dsp::finite::{sanitize_clamp, sanitize_unit};
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{LaneId, RackId};
 use cadence_music::note::{Offset, Tones};
@@ -44,12 +44,50 @@ impl Lock {
     }
 }
 
+/// When an event starts: how far past the start of the step it is written on, in
+/// steps.
+///
+/// A note is written somewhere in its step, short of the next ([`Offset`]), and a feel
+/// plays every second step late by a share of a step short of a whole one. So an
+/// event starts from nought up to short of two steps: in the step it is written on, or
+/// in the one played after it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+pub struct Start(f32);
+
+impl Start {
+    /// With the start of its step.
+    pub const ON_THE_STEP: Self = Self(0.0);
+    /// The latest an event starts: the last number short of two steps.
+    pub const LATEST: Self = Self(2.0 - f32::EPSILON);
+
+    /// Where a note written at `offset` of its step starts when the step is played
+    /// `late` of a step late. A step is played late by a share of it from nought,
+    /// short of a whole step: a share outside that is brought to the nearer end, and
+    /// one that is not a number is none.
+    pub fn played(offset: Offset, late: f32) -> Self {
+        let latest = Offset::LATEST.get();
+        Self(offset.get() + sanitize_clamp(late, 0.0, latest, 0.0))
+    }
+
+    /// How far past the start of its step, in steps.
+    pub const fn steps(self) -> f32 {
+        self.0
+    }
+}
+
+impl From<Offset> for Start {
+    /// Where it is written, played on time.
+    fn from(offset: Offset) -> Self {
+        Self(offset.get())
+    }
+}
+
 /// Something sounding on a rack at a step, as a score keeps it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Entry {
     rack: Slot,
     lane: Option<LaneId>,
-    offset: Offset,
+    start: Start,
     tones: Sounded,
     /// Where its locks start among the score's, and how many they are.
     locks: (u32, u16),
@@ -74,11 +112,12 @@ impl<'s> Event<'s> {
         self.entry.lane
     }
 
-    /// Where in its step it starts.
-    pub const fn offset(&self) -> Offset {
-        self.entry.offset
+    /// When it starts, past the start of the step it is written on.
+    pub const fn start(&self) -> Start {
+        self.entry.start
     }
 
+    /// The tones it sounds, each with the note its key gave it.
     pub const fn tones(&self) -> &'s Sounded {
         &self.entry.tones
     }
@@ -86,24 +125,6 @@ impl<'s> Event<'s> {
     /// What it holds its rack's controls at, for itself alone.
     pub const fn locks(&self) -> &'s [Lock] {
         self.locks
-    }
-}
-
-impl PartialEq for Event<'_> {
-    /// Two events are one when they sound the same, wherever their scores keep them.
-    fn eq(&self, other: &Self) -> bool {
-        let Entry {
-            rack,
-            lane,
-            offset,
-            tones,
-            locks: _,
-        } = *self.entry;
-        rack == other.rack()
-            && lane == other.lane()
-            && offset == other.offset()
-            && tones == *other.tones()
-            && self.locks == other.locks
     }
 }
 
@@ -383,14 +404,14 @@ impl Builder {
         self.steps.len()
     }
 
-    /// Sounds these tones on a rack at a slot of the score, with these controls of the
-    /// rack locked for them.
+    /// Sounds these tones on a rack at a slot of the score, starting `start` past the
+    /// start of the slot's step, with these controls of the rack locked for them.
     pub fn play(
         &mut self,
         slot: usize,
         rack: RackId,
         lane: Option<LaneId>,
-        offset: Offset,
+        start: Start,
         tones: Sounded,
         locks: &[Lock],
     ) -> Result<(), Refused> {
@@ -414,15 +435,15 @@ impl Builder {
                 return Err(Refused::LockedTwice);
             }
         }
-        let start = u32::try_from(self.locks.len()).map_err(|_| Refused::TooMuch)?;
+        let first = u32::try_from(self.locks.len()).map_err(|_| Refused::TooMuch)?;
         let order = lane.and_then(|lane| self.lanes.get(&lane).copied());
         let event = Entry {
             rack: at,
             lane,
-            offset,
+            start,
             tones,
             // No more than `MAX_NOTE_CONTROLS`.
-            locks: (start, locks.len() as u16),
+            locks: (first, locks.len() as u16),
         };
         self.locks.extend_from_slice(locks);
         self.steps[slot].push((order.unwrap_or(usize::MAX), event));
@@ -436,8 +457,7 @@ impl Builder {
         let mut steps = Vec::with_capacity(self.steps.len());
         for mut step in self.steps {
             step.sort_by(|(lane_a, a), (lane_b, b)| {
-                let (a_starts, b_starts) = (a.offset.get(), b.offset.get());
-                let starts = a_starts.total_cmp(&b_starts);
+                let starts = a.start.0.total_cmp(&b.start.0);
                 starts.then(a.rack.cmp(&b.rack)).then(lane_a.cmp(lane_b))
             });
             let start = u32::try_from(events.len()).map_err(|_| Refused::TooMuch)?;
@@ -511,20 +531,43 @@ mod tests {
         Lock::new(gain.into(), position)
     }
 
+    /// Where an event starts, past the start of its step.
+    fn start(steps: f32) -> Start {
+        match Offset::new(steps) {
+            Some(offset) => Start::from(offset),
+            None => Start::played(Offset::LATEST, steps - Offset::LATEST.get()),
+        }
+    }
+
+    #[test]
+    fn an_event_starts_in_its_own_step_or_as_late_as_a_feel_plays_it_into_the_next() {
+        let half = Offset::new(0.5).unwrap();
+        assert_eq!(Start::from(half).steps(), 0.5);
+        assert_eq!(Start::played(half, 0.25).steps(), 0.75);
+        assert_eq!(Start::played(half, 0.75).steps(), 1.25);
+        // A step is played late by less than a whole step, and never early.
+        let latest = Start::played(Offset::LATEST, 1.0);
+        assert_eq!(latest, Start::LATEST);
+        assert!(latest.steps() < 2.0 && latest.steps() > 1.999_999);
+        assert_eq!(Start::played(Offset::LATEST, 7.0), latest);
+        assert_eq!(Start::played(half, -0.25).steps(), 0.5);
+        assert_eq!(Start::played(half, f32::NAN).steps(), 0.5);
+    }
+
     #[test]
     fn events_sound_in_the_order_they_start_then_by_rack_then_by_lane() {
         let mut score = looping(4);
-        let late = Offset::new(0.5).unwrap();
-        let mut play = |rack, lane, offset, number| {
+        let mut play = |rack, lane, steps, number| {
             score
-                .play(1, rack, lane, offset, note(number), &[])
+                .play(1, rack, lane, start(steps), note(number), &[])
                 .unwrap();
         };
-        play(BASS, Some(FIRST), Offset::START, 36);
-        play(LEAD, None, Offset::START, 60);
-        play(LEAD, Some(SECOND), Offset::START, 62);
-        play(LEAD, Some(FIRST), late, 67);
-        play(LEAD, Some(FIRST), Offset::START, 64);
+        play(BASS, Some(FIRST), 0.0, 36);
+        play(LEAD, None, 0.0, 60);
+        play(LEAD, Some(SECOND), 0.0, 62);
+        play(LEAD, Some(FIRST), 1.25, 69);
+        play(LEAD, Some(FIRST), 0.5, 67);
+        play(LEAD, Some(FIRST), 0.0, 64);
         let score = score.finish().unwrap();
         let heard = |slot| {
             let events = score.events_in(slot);
@@ -532,11 +575,16 @@ mod tests {
                 .map(|event| event.tones().lead().pitch.get())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(heard(1), [64, 62, 60, 36, 67]);
+        assert_eq!(heard(1), [64, 62, 60, 36, 67, 69]);
         assert_eq!(heard(0), []);
         assert_eq!(heard(9), []);
         let first = score.events_in(1).next().unwrap();
-        assert_eq!((first.lane(), first.offset()), (Some(FIRST), Offset::START));
+        assert_eq!(
+            (first.lane(), first.start()),
+            (Some(FIRST), Start::ON_THE_STEP)
+        );
+        let last = score.events_in(1).last().unwrap();
+        assert_eq!(last.start(), start(1.25));
         assert_eq!(score.sound().rack(first.rack()).map(Rack::id), Some(LEAD));
         assert_eq!(score.sounding(), [LEAD, BASS]);
         assert_eq!(score.steps(), 4);
@@ -545,7 +593,7 @@ mod tests {
     #[test]
     fn an_event_plays_a_rack_with_an_instrument_at_a_step_of_the_score() {
         let mut score = looping(4);
-        let mut play = |slot, rack| score.play(slot, rack, None, Offset::START, note(60), &[]);
+        let mut play = |slot, rack| score.play(slot, rack, None, Start::ON_THE_STEP, note(60), &[]);
         assert_eq!(play(4, LEAD), Err(Refused::PastEnd { step: 4 }));
         assert_eq!(play(0, NOWHERE), Err(Refused::NoRack(NOWHERE)));
         assert_eq!(play(0, ROOM), Err(Refused::Silent(ROOM)));
@@ -555,7 +603,8 @@ mod tests {
     #[test]
     fn an_event_locks_controls_its_instrument_takes_each_once() {
         let mut score = looping(4);
-        let mut play = |locks: &[Lock]| score.play(0, LEAD, None, Offset::START, note(60), locks);
+        let mut play =
+            |locks: &[Lock]| score.play(0, LEAD, None, Start::ON_THE_STEP, note(60), locks);
         let zone = sound(4).mixer().instrument(LEAD).unwrap().zones()[0].0;
         let structural = InstrumentParam::Zone {
             zone,
@@ -582,19 +631,30 @@ mod tests {
     fn a_score_covers_a_song_or_a_window_of_the_transport() {
         let over = |span| {
             let mut score = Builder::new(span, 4, tempo(), sound(4), []).unwrap();
-            let once = score.play(1, LEAD, None, Offset::START, note(60), &[]);
-            once.unwrap();
+            for slot in [0, 1] {
+                let once = score.play(slot, LEAD, None, Start::ON_THE_STEP, note(60), &[]);
+                once.unwrap();
+            }
             score.finish().unwrap()
         };
         let looping = over(Span::Song { end: EndRule::Loop });
         assert_eq!((looping.slot(1), looping.slot(5)), (Some(1), Some(1)));
-        assert_eq!(looping.events_at(5).len(), 1);
+        assert_eq!(
+            (looping.events_at(4).len(), looping.events_at(5).len()),
+            (1, 1)
+        );
+        // Past the end of a song that ends, no step plays anything: not even what the
+        // first step has, where it would come round.
         for end in [EndRule::Stop, EndRule::Continue] {
             let ending = over(Span::Song { end });
             assert_eq!((ending.slot(3), ending.slot(4)), (Some(3), None));
             assert_eq!(
-                (ending.events_at(1).len(), ending.events_at(5).len()),
-                (1, 0)
+                (ending.events_at(0).len(), ending.events_at(1).len()),
+                (1, 1)
+            );
+            assert_eq!(
+                (ending.events_at(4).len(), ending.events_at(5).len()),
+                (0, 0)
             );
             assert_eq!(ending.span(), Span::Song { end });
         }
@@ -610,6 +670,7 @@ mod tests {
         );
         assert_eq!(live.slot(10), None);
         assert_eq!((live.events_at(9).len(), live.events_at(6).len()), (1, 0));
+        assert_eq!((live.events_at(8).len(), live.events_at(12).len()), (1, 0));
 
         // Playing stops on reaching the end of a song that ends by stopping, and goes
         // back to the start; a live window stops where it is told to, and stays.
@@ -680,19 +741,31 @@ mod tests {
     #[test]
     fn the_same_events_are_played_with_another_sound_of_the_same_racks() {
         let mut score = looping(4);
-        let locked = score.play(0, BASS, Some(FIRST), Offset::START, note(36), &[gain(0.5)]);
+        let locked = score.play(0, BASS, Some(FIRST), start(1.25), note(36), &[gain(0.5)]);
         locked.unwrap();
         let score = score.finish().unwrap();
         let faster = Tempo::steady(Bpm::new(140.0).unwrap());
 
         let again = score.played_with(faster.clone(), sound(4)).unwrap();
         assert_eq!(again.tempo(), &faster);
-        assert!(again.events_in(0).eq(score.events_in(0)));
+        let events = |score: &Score| {
+            let events = score.events_in(0).map(|event| {
+                let sound = score.sound().rack(event.rack()).map(Rack::id);
+                (sound, event.lane(), event.start(), *event.tones())
+            });
+            events.collect::<Vec<_>>()
+        };
+        assert_eq!(events(&again), events(&score));
         let locks = again.events_in(0).map(|event| event.locks());
         assert_eq!(locks.collect::<Vec<_>>(), [[gain(0.5)]]);
 
+        let refused = |sound| score.played_with(faster.clone(), sound).err();
+        assert_eq!(
+            score.played_with(score.tempo().clone(), sound(4)),
+            Ok(score.clone())
+        );
         let mismatch = Refused::Sound { score: 4, sound: 8 };
-        assert_eq!(score.played_with(faster.clone(), sound(8)), Err(mismatch));
+        assert_eq!(refused(sound(8)), Some(mismatch));
         let named = |text| MixerName::new(text).unwrap();
         let with = |racks: Vec<Rack>| {
             let mixer = Mixer::new(Strip::master(), racks, Vec::new()).unwrap();
@@ -704,18 +777,12 @@ mod tests {
             named("Lead"),
             Instrument::default(),
         )]);
-        assert_eq!(
-            score.played_with(faster.clone(), fewer),
-            Err(Refused::OtherRacks)
-        );
+        assert_eq!(refused(fewer), Some(Refused::OtherRacks));
         let silenced = with(vec![
             Rack::playing(LEAD, named("Lead"), Instrument::default()),
             Rack::empty(ROOM, named("Room")),
             Rack::empty(BASS, named("Bass")),
         ]);
-        assert_eq!(
-            score.played_with(faster, silenced),
-            Err(Refused::Silent(BASS))
-        );
+        assert_eq!(refused(silenced), Some(Refused::Silent(BASS)));
     }
 }

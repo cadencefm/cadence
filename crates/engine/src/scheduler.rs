@@ -1,4 +1,5 @@
-//! The step clock of a playing score, and the notes that start partway into a step.
+//! The step clock of a playing score, and the notes that start partway into a step or
+//! in the step after their own.
 
 use crate::voices::Played;
 use cadence_dsp::noise::{fold_seed, mix_seed, SECONDARY_WEYL_SALT_32};
@@ -9,7 +10,9 @@ use cadence_sound::control::MAX_NOTE_CONTROLS;
 use cadence_sound::mixer::MAX_RACKS;
 use std::num::NonZeroUsize;
 
-/// How many notes can wait at once for their place in a step.
+/// How many notes can wait at once for their place in a step. A note starts no later
+/// than the step after its own, so those that wait are the notes of the step playing
+/// and of the step before it that start in this one, the second of every two at most.
 pub const MOST_WAITING: usize = 256;
 /// The latest in a step, as a part of it, that a note still starts with the step.
 const WITH_THE_STEP: f32 = 1e-4;
@@ -41,14 +44,16 @@ impl Kept {
     }
 }
 
-/// A note that starts partway into its step, waiting for its frame.
+/// A note that starts partway into its step, or in the step after it, waiting for its
+/// frame.
 #[derive(Clone, Copy)]
 struct Waiting {
-    /// The frame it starts on.
-    due: u64,
+    /// The frame it starts on, once the step it starts in has begun: none while it
+    /// waits for the step after its own.
+    due: Option<u64>,
     step: u64,
-    /// Where in its step it starts, as a part of the step.
-    within: f32,
+    /// When it starts, past the start of its step, in steps.
+    start: f32,
     /// Which of its rack's notes in the step it is, in the order they are written.
     turn: u32,
     seed: u32,
@@ -66,6 +71,19 @@ impl Waiting {
             .as_ref()
             .map_or(&[], |kept| &kept.locks[..kept.len])
     }
+
+    /// Where on the transport it starts, in steps.
+    fn position(&self) -> f64 {
+        self.step as f64 + f64::from(self.start)
+    }
+}
+
+/// How many frames into a step something a part of the way through it starts: not on
+/// the step's own frame, which is the step's, and before the next step.
+fn frames_into(within: f32, step_frames: f64) -> u64 {
+    let latest = (step_frames.floor() as u64).saturating_sub(1).max(1);
+    let after = (f64::from(within) * step_frames).round() as u64;
+    after.clamp(1, latest)
 }
 
 /// The clock that says when each step of a score is due, and the notes of the step
@@ -121,7 +139,8 @@ impl Scheduler {
     }
 
     /// Moves to a transport step, which is due at once, and drops every note that
-    /// waits. The frames counted stay as they are.
+    /// waits, including what the step played last pushed into the step after it. The
+    /// frames counted stay as they are.
     pub fn seek(&mut self, step: u64) {
         self.step = step;
         self.phase = 1.0;
@@ -187,9 +206,10 @@ impl Scheduler {
         }
     }
 
-    /// Plays a transport step of a score: the notes that start with the step are
-    /// handed to `play` at once, and the others wait for their frames, each kept
-    /// within its own step. Says how many notes were lost because too many waited.
+    /// Plays a transport step of a score: what the step played before pushed into
+    /// this one starts here, the notes that start with the step are handed to `play`
+    /// at once, and the others wait for their frames, in this step or the next. Says
+    /// how many notes were lost because too many waited.
     pub fn play_step(
         &mut self,
         score: &Score,
@@ -200,9 +220,8 @@ impl Scheduler {
     ) -> u32 {
         self.step = step;
         let step_frames = step_frames(step_seconds, sample_rate);
-        // A note as late in its step as a note is put still starts before the next
-        // step.
-        let latest = (step_frames.floor() as u64).saturating_sub(1).max(1);
+        self.carry(step_frames);
+        self.play_due(score.sound(), &mut play);
         let mut turns = [0_u32; MAX_RACKS];
         let mut lost = 0_u32;
         for event in score.events_at(step) {
@@ -217,8 +236,8 @@ impl Scheduler {
                 ^ fold_seed(rack.id().get())
                 ^ turn.wrapping_mul(SECONDARY_WEYL_SALT_32);
             let locks = event.locks();
-            let within = event.offset().get();
-            if within <= WITH_THE_STEP {
+            let start = event.start().steps();
+            if start <= WITH_THE_STEP {
                 play(Played {
                     rack: slot,
                     lane: event.lane(),
@@ -233,12 +252,16 @@ impl Scheduler {
                 lost = lost.saturating_add(1);
                 continue;
             };
-            let after = (f64::from(within) * step_frames).round() as u64;
-            let due = self.frame.saturating_add(after.clamp(1, latest));
+            // One that starts in the next step waits for it to begin.
+            let due = (start < 1.0).then(|| {
+                let due = self.frame.saturating_add(frames_into(start, step_frames));
+                self.earliest = self.earliest.min(due);
+                due
+            });
             *free = Some(Waiting {
                 due,
                 step,
-                within,
+                start,
                 turn,
                 seed,
                 rack: rack.id(),
@@ -247,14 +270,38 @@ impl Scheduler {
                 locks: Kept::of(locks),
             });
             self.waiting_count += 1;
-            self.earliest = self.earliest.min(due);
         }
         lost
     }
 
+    /// Gives what waits for the step after its own the frame it starts on, now that
+    /// this step has begun. One that starts with the step is due at once.
+    fn carry(&mut self, step_frames: f64) {
+        if self.waiting_count == 0 {
+            return;
+        }
+        let mut seen = 0;
+        for waiting in self.waiting.iter_mut().flatten() {
+            seen += 1;
+            if waiting.due.is_none() {
+                let within = waiting.start - 1.0;
+                let after = match within <= WITH_THE_STEP {
+                    true => 0,
+                    false => frames_into(within, step_frames),
+                };
+                let due = self.frame.saturating_add(after);
+                waiting.due = Some(due);
+                self.earliest = self.earliest.min(due);
+            }
+            if seen == self.waiting_count {
+                break;
+            }
+        }
+    }
+
     /// Hands to `play` every waiting note whose frame has come, in the order they
-    /// start: by frame, then by place in the step, then by the place of the rack in
-    /// `sound`, then in the order they are written. A note whose rack `sound` no
+    /// start: by frame, then by place on the transport, then by the place of the rack
+    /// in `sound`, then in the order they are written. A note whose rack `sound` no
     /// longer has is dropped.
     pub fn play_due(&mut self, sound: &Sound, mut play: impl FnMut(Played<'_>)) {
         if self.waiting_count == 0 || self.frame < self.earliest {
@@ -269,11 +316,13 @@ impl Scheduler {
                 continue;
             };
             seen += 1;
-            if waiting.due <= self.frame {
-                due[due_count] = index;
-                due_count += 1;
-            } else {
-                next = next.min(waiting.due);
+            match waiting.due {
+                Some(due_at) if due_at <= self.frame => {
+                    due[due_count] = index;
+                    due_count += 1;
+                }
+                Some(due_at) => next = next.min(due_at),
+                None => {}
             }
             if seen == self.waiting_count {
                 break;
@@ -282,11 +331,14 @@ impl Scheduler {
         let due = &mut due[..due_count];
         let place = |rack: RackId| sound.slot_of(rack).map_or(usize::MAX, |slot| slot.index());
         let waiting = &self.waiting;
-        due.sort_unstable_by_key(|&index| {
-            waiting[index].as_ref().map(|waiting| {
-                let within = waiting.within.to_bits();
-                (waiting.due, within, place(waiting.rack), waiting.turn)
-            })
+        due.sort_unstable_by(|&a, &b| {
+            let (Some(a), Some(b)) = (&waiting[a], &waiting[b]) else {
+                return std::cmp::Ordering::Equal;
+            };
+            let frames = a.due.cmp(&b.due);
+            let places = a.position().total_cmp(&b.position());
+            let racks = place(a.rack).cmp(&place(b.rack));
+            frames.then(places).then(racks).then(a.turn.cmp(&b.turn))
         });
         for &index in due.iter() {
             let Some(waiting) = self.waiting[index].take() else {
@@ -302,7 +354,7 @@ impl Scheduler {
                 tones: &waiting.tones,
                 locks: waiting.locks(),
                 seed: waiting.seed,
-                position: waiting.step as f64 + f64::from(waiting.within),
+                position: waiting.position(),
             });
         }
         self.earliest = if self.waiting_count == 0 {
@@ -321,6 +373,7 @@ mod tests {
         kit, lock, rack, racks, short_zone, slot, song, sound, tones, write, KICK, KIT, LEAD, RATE,
     };
     use cadence_music::note::Offset;
+    use cadence_playback::score::Start;
     use cadence_sound::instrument::{Instrument, RackParam};
 
     /// A step at 120 beats a minute, which at 48 kHz is 6000 frames.
@@ -462,11 +515,11 @@ mod tests {
     #[test]
     fn a_note_as_late_as_a_note_is_put_still_starts_before_the_next_step() {
         let mut written = song(sound(racks(), 4));
-        let latest = Offset::LATEST;
+        let latest = Start::from(Offset::LATEST);
         let late = written.play(0, LEAD, None, latest, tones(&[60]), &[]);
         late.unwrap();
         // So early that its frame would be the step's own, it starts a frame after.
-        let soonest = Offset::new(0.00011).unwrap();
+        let soonest = Start::from(Offset::new(0.00011).unwrap());
         let soon = written.play(0, KIT, None, soonest, tones(&[KICK]), &[]);
         soon.unwrap();
         let score = written.finish().unwrap();
@@ -492,6 +545,50 @@ mod tests {
         }
         assert_eq!(frame, step_frames);
         assert_eq!(starts, [(1, KICK), (step_frames - 1, 60)]);
+    }
+
+    #[test]
+    fn a_note_pushed_past_its_step_starts_in_the_next_as_far_in_as_that_step_lasts() {
+        let mut written = song(sound(racks(), 4));
+        let played = |within: f32| {
+            let offset = Offset::new(within).unwrap();
+            Start::played(offset, 0.4)
+        };
+        for (start, note) in [(played(0.85), 64), (played(0.6), 60)] {
+            let late = written.play(0, LEAD, None, start, tones(&[note]), &[]);
+            late.unwrap();
+        }
+        let score = written.finish().unwrap();
+        let mut clock = Scheduler::new();
+        clock.reset(0);
+        clock.begin_step();
+        clock.play_step(&score, 0, STEP, RATE, |_| unreachable!());
+        // Neither starts in the step it is written on.
+        assert_eq!(clock.frames_before_waiting(frames(64)).get(), 64);
+        while !clock.is_step_due() {
+            clock.advance(NonZeroUsize::MIN, STEP, RATE);
+            clock.play_due(score.sound(), |_| unreachable!());
+        }
+
+        // The next step lasts twice as long. What the feel pushed to its very start
+        // starts with it, and the other a quarter of the way into it.
+        clock.begin_step();
+        let mut at_once = Vec::new();
+        let slower = 2.0 * STEP;
+        clock.play_step(&score, 1, slower, RATE, |played| {
+            at_once.push(handed(played))
+        });
+        let at_once: Vec<_> = at_once.iter().map(|note| (note.1, note.3)).collect();
+        assert_eq!(at_once, [(1.0, 60)]);
+        let quarter = 2 * STEP_FRAMES / 4;
+        let mut due = Vec::new();
+        for _ in 0..quarter {
+            clock.advance(NonZeroUsize::MIN, slower, RATE);
+            clock.play_due(score.sound(), |played| due.push(handed(played)));
+        }
+        let due: Vec<_> = due.iter().map(|note| (note.1, note.3)).collect();
+        assert_eq!(due, [(1.25, 64)]);
+        assert!(clock.frame >= quarter as u64);
     }
 
     #[test]
@@ -541,7 +638,7 @@ mod tests {
     fn a_waiting_note_keeps_its_locks_and_moving_the_transport_drops_it() {
         let locks = [lock(RackParam::Gain, -6.0), lock(RackParam::Cutoff, 800.0)];
         let mut written = song(sound(racks(), 4));
-        let half = Offset::new(0.5).unwrap();
+        let half = Start::from(Offset::new(0.5).unwrap());
         let locked = written.play(0, LEAD, None, half, tones(&[60]), &locks);
         locked.unwrap();
         let score = written.finish().unwrap();
@@ -590,10 +687,13 @@ mod tests {
     #[test]
     fn the_clock_runs_without_the_heap() {
         let mut written = song(sound(racks(), 4));
+        let pushed = Start::played(Offset::new(0.75).unwrap(), 0.25);
         for slot in 0..4 {
             write(&mut written, slot, LEAD, 0.0, &[60, 64]);
             write(&mut written, slot, LEAD, 0.5, &[67]);
             write(&mut written, slot, KIT, 0.75, &[KICK]);
+            let late = written.play(slot, KIT, None, pushed, tones(&[KICK]), &[]);
+            late.unwrap();
         }
         let score = written.finish().unwrap();
         let mut clock = Scheduler::new();
@@ -612,6 +712,7 @@ mod tests {
             clock.seek(0);
             clock.drop_waiting();
         });
-        assert_eq!(played, 8 * 3);
+        // What the last step pushes past its end waits for a step that is not played.
+        assert_eq!(played, 8 * 4 - 1);
     }
 }

@@ -7,6 +7,7 @@ use crate::voices::fixture::{
 use cadence_dsp::dynamics::{limiter_lookahead_frames, LimiterPatch};
 use cadence_dsp::env::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use cadence_dsp::filter::FilterPatch;
+use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{id, LaneId};
 use cadence_music::curve::ValueMode;
@@ -14,7 +15,7 @@ use cadence_music::note::Offset;
 use cadence_music::time::EndRule;
 use cadence_playback::moving::Moving;
 use cadence_playback::samples::SampleBank;
-use cadence_playback::score::{Builder, Score, Span, Tempo};
+use cadence_playback::score::{Builder, Score, Span, Start, Tempo};
 use cadence_playback::sound::Sound;
 use cadence_sound::control::InstrumentParam;
 use cadence_sound::instrument::{EnvModule, Instrument, LfoModule, RackParam};
@@ -91,6 +92,118 @@ fn a_note_written_partway_into_a_step_starts_on_its_frame() {
     player.play(0, None);
 
     assert_starts_at(&hear(&mut player, steps(4.0), 64), steps(1.5));
+}
+
+/// A song of so many steps that ends as `end` says, with a note of the lead written on
+/// each of some steps, starting so far past the start of its step.
+fn song_of_late_notes(end: EndRule, steps: usize, notes: &[(usize, f32)]) -> Score {
+    let span = Span::Song { end };
+    let sound = sound(racks(), steps);
+    let mut score = Builder::new(span, steps, Tempo::steady(BPM), sound, []).expect("a score");
+    for &(slot, start) in notes {
+        let start = match Offset::new(start) {
+            Some(offset) => Start::from(offset),
+            // Played late by a feel, past the end of its step.
+            None => Start::played(Offset::new(start - 0.4).expect("a place"), 0.4),
+        };
+        let note = score.play(slot, LEAD, None, start, tones(&[60]), &[]);
+        note.expect("a note the score takes");
+    }
+    score.finish().expect("a score")
+}
+
+/// Each frame a note is heard from after a stretch of silence.
+fn starts(heard: &[[f32; 2]]) -> Vec<usize> {
+    // Longer than a tone is ever quiet within itself, and shorter than between notes.
+    const QUIET: usize = 200;
+    let mut starts = Vec::new();
+    let mut quiet = QUIET;
+    for (at, frame) in heard.iter().enumerate() {
+        if frame[0].abs().max(frame[1].abs()) > 1e-5 {
+            if quiet >= QUIET {
+                starts.push(at);
+            }
+            quiet = 0;
+        } else {
+            quiet += 1;
+        }
+    }
+    starts
+}
+
+/// Whether notes start where they should, each within a few frames.
+#[track_caller]
+fn assert_notes_start_at(heard: &[[f32; 2]], at: &[f64]) {
+    let started = starts(heard);
+    let near = started.len() == at.len()
+        && started
+            .iter()
+            .zip(at)
+            .all(|(&started, &at)| (steps(at)..steps(at) + 4).contains(&started));
+    let at: Vec<usize> = at.iter().map(|&at| steps(at)).collect();
+    assert!(near, "notes started at {started:?}, not at {at:?}");
+}
+
+#[test]
+fn a_note_played_past_the_end_of_a_rounds_last_step_starts_each_round_after_the_first() {
+    // A round of two steps, the second of which a feel plays so late that its note
+    // falls into whatever comes next.
+    let mut player = player(song_of_late_notes(EndRule::Loop, 2, &[(1, 1.2)]));
+    player.play(0, None);
+
+    assert_notes_start_at(&hear(&mut player, steps(6.5), 64), &[2.2, 4.2, 6.2]);
+}
+
+#[test]
+fn a_note_written_late_in_a_step_played_on_time_starts_once_each_time_round() {
+    let mut player = player(song_of_late_notes(EndRule::Loop, 2, &[(0, 0.8)]));
+    player.play(0, None);
+
+    assert_notes_start_at(&hear(&mut player, steps(6.0), 64), &[0.8, 2.8, 4.8]);
+}
+
+#[test]
+fn a_song_that_plays_on_has_its_last_steps_late_note_after_its_end_and_none_at_its_start() {
+    let mut player = player(song_of_late_notes(EndRule::Continue, 4, &[(3, 1.2)]));
+    player.play(0, None);
+
+    assert_notes_start_at(&hear(&mut player, steps(6.0), 64), &[4.2]);
+}
+
+#[test]
+fn a_song_that_stops_drops_the_note_its_last_step_plays_past_its_end() {
+    let notes = [(0, 0.0), (3, 1.2)];
+    let mut player = player(song_of_late_notes(EndRule::Stop, 4, &notes));
+    player.play(0, None);
+
+    assert_notes_start_at(&hear(&mut player, steps(6.0), 64), &[0.0]);
+    assert!(!player.is_playing());
+}
+
+#[test]
+fn moving_or_stopping_the_transport_drops_a_note_waiting_in_the_next_step() {
+    let song = song_of_late_notes(EndRule::Loop, 4, &[(1, 1.3)]);
+    // Before the step it starts in begins, and once it has.
+    for waited in [1.9, 2.25] {
+        let mut moved = player(song.clone());
+        moved.play(0, None);
+        hear(&mut moved, steps(waited), 64);
+        moved.play(0, None);
+        // Moving takes hold with the next run of frames, a block's worth at most
+        // after those already given: from there only the note of the new pass starts.
+        let started = starts(&hear(&mut moved, steps(3.0), 64));
+        let new_pass = steps(2.3)..steps(2.3) + AUDIO_SUB_BLOCK_FRAMES + 4;
+        assert!(
+            started.len() == 1 && new_pass.contains(&started[0]),
+            "{started:?}"
+        );
+
+        let mut stopped = player(song.clone());
+        stopped.play(0, None);
+        hear(&mut stopped, steps(waited), 64);
+        stopped.stop();
+        assert_notes_start_at(&hear(&mut stopped, steps(2.0), 64), &[]);
+    }
 }
 
 #[test]
@@ -525,8 +638,7 @@ fn lead_after_a_kick(lane: Option<LaneId>) -> f32 {
     let span = Span::Song { end: EndRule::Loop };
     let mut score = Builder::new(span, 4, Tempo::steady(BPM), sound, [KICKS]).expect("a score");
     write(&mut score, 0, LEAD, 0.0, &[60]);
-    let at_once = Offset::new(0.0).expect("the start of a step");
-    let kick = score.play(2, KIT, lane, at_once, tones(&[KICK]), &[]);
+    let kick = score.play(2, KIT, lane, Start::ON_THE_STEP, tones(&[KICK]), &[]);
     kick.expect("a note the score takes");
     let mut player = player(score.finish().expect("a score"));
     player.play(0, None);
@@ -585,7 +697,7 @@ fn lead_through_a_master_moved_by_a_kick(lane: Option<LaneId>) -> Vec<[f32; 2]> 
     let mut score = Builder::new(span, 4, Tempo::steady(BPM), sound, [KICKS]).expect("a score");
     write(&mut score, 0, LEAD, 0.0, &[60]);
     let within = Offset::new(KICK_WITHIN).expect("a place within a step");
-    let kick = score.play(2, KIT, lane, within, tones(&[KICK]), &[]);
+    let kick = score.play(2, KIT, lane, within.into(), tones(&[KICK]), &[]);
     kick.expect("a note the score takes");
     let mut player = player(score.finish().expect("a score"));
     player.play(0, None);
