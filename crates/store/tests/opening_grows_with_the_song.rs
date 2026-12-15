@@ -27,6 +27,7 @@ use cadence_sound::instrument::Instrument;
 use cadence_sound::mixer::{self, Mixer, Rack};
 use cadence_store::Disk;
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -71,9 +72,14 @@ impl Kept {
     }
 }
 
+/// Held while a song is opened against the clock, so that no two shapes are measured
+/// at once.
+static MEASURING: Mutex<()> = Mutex::new(());
+
 /// That a song of a shape at twice the size `n` opens in less than three times as long.
 fn grows_in_proportion(n: u64, shape: impl Fn(u64) -> Project) {
     let (half, whole) = (Kept::new(shape(n)), Kept::new(shape(2 * n)));
+    let _measuring = MEASURING.lock().unwrap_or_else(PoisonError::into_inner);
     let once = half.opening(1);
     let times = (MEASURED.as_secs_f64() / once.as_secs_f64()).ceil() as u32;
     let (half, whole) = (half.opening(times), whole.opening(times));
