@@ -3,13 +3,13 @@
 //!
 //! Nothing here changes the sound but those: there is no filter and no ceiling, so what
 //! comes in goes out scaled by its gain, its velocity and its place, sample for sample,
-//! at any level. It is placed by [`pan_mono_equal_power_f64`], the constant-power law of
+//! at any level. It is placed by [`pan_mono_equal_power`], the constant-power law of
 //! a mixing console's pan pot: each side 3 dB down at the centre, all of it on one side
 //! at an end, and the same power wherever it sits.
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::finite::sanitize_clamp;
-use cadence_dsp::gain::{pan_mono_equal_power_f64, stereo_ms_decode_f64, stereo_ms_encode_f64};
+use cadence_dsp::gain::{pan_mono_equal_power, stereo_ms_decode, stereo_ms_encode};
 use cadence_dsp::level::db_to_lin;
 use cadence_dsp::smooth::smooth_step;
 use cadence_sound::instrument::{OutModule, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
@@ -43,7 +43,7 @@ impl OutNode {
             cached_gain_db_bits: gain_db.to_bits(),
             cached_gain_lin: db_to_lin(f64::from(gain_db)),
             cached_pan_bits: pan.to_bits(),
-            cached_pan: pan_mono_equal_power_f64(pan),
+            cached_pan: pan_mono_equal_power(pan),
         }
     }
 }
@@ -84,8 +84,8 @@ impl VoiceModule for OutNode {
         }
         let spread = sanitize_clamp(f64::from(out_p.spread), 0.0, 1.0, 0.0);
         if spread > 0.0 {
-            let [mid, side] = stereo_ms_encode_f64(sig);
-            sig = stereo_ms_decode_f64(mid, side * (1.0 + spread));
+            let [mid, side] = stereo_ms_encode(sig);
+            sig = stereo_ms_decode(mid, side * (1.0 + spread));
         }
         let gain_db = sanitize_clamp(out_p.gain_db, OUT_MIN_GAIN_DB, OUT_MAX_GAIN_DB, 0.0);
         let gain_db_bits = gain_db.to_bits();
@@ -103,7 +103,7 @@ impl VoiceModule for OutNode {
         let pan_bits = eff_pan.to_bits();
         if pan_bits != self.cached_pan_bits {
             self.cached_pan_bits = pan_bits;
-            self.cached_pan = pan_mono_equal_power_f64(eff_pan);
+            self.cached_pan = pan_mono_equal_power(eff_pan);
         }
         let [pl, pr] = self.cached_pan;
         [sig[0] * gain * pl, sig[1] * gain * pr]
@@ -118,7 +118,7 @@ mod tests {
     };
     use crate::modular_voice::nodes::ModuleNode;
     use crate::modular_voice::{ModularVoice, Struck, VoiceStart};
-    use cadence_dsp::gain::{pan_mono_equal_power_f64, stereo_ms_encode_f64};
+    use cadence_dsp::gain::{pan_mono_equal_power, stereo_ms_encode};
     use cadence_dsp::level::db_to_lin;
     use cadence_dsp::osc::Waveform;
     use cadence_dsp::sampler_voice::SampleLoopMode;
@@ -186,7 +186,7 @@ mod tests {
                 let r = f64::from(f[1]);
                 l_sq += l * l;
                 r_sq += r * r;
-                let [m, s] = stereo_ms_encode_f64([l, r]);
+                let [m, s] = stereo_ms_encode([l, r]);
                 mid_sq += m * m;
                 side_sq += s * s;
             }
@@ -438,7 +438,7 @@ mod tests {
                 pan,
                 ..OutModule::default()
             };
-            let [left, right] = pan_mono_equal_power_f64(f64::from(pan));
+            let [left, right] = pan_mono_equal_power(f64::from(pan));
             let out = steady(0.5, placed, 1.0);
             let last = out[out.len() - 1];
             let (l, r) = (f64::from(last[0]), f64::from(last[1]));
@@ -460,7 +460,7 @@ mod tests {
         let (_, centre_l, centre_r, _, _) = measure_stereo(0.0, 0.0);
         for pan in [-1.0_f32, -0.5, 0.5, 1.0] {
             let (_, l, r, _, _) = measure_stereo(pan, 0.0);
-            let [left, right] = pan_mono_equal_power_f64(f64::from(pan));
+            let [left, right] = pan_mono_equal_power(f64::from(pan));
             // At the centre each side has half its power.
             assert!(
                 (l - centre_l * 2.0 * left * left).abs() < 1e-6
@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn full_spread_keeps_the_mid_and_doubles_the_side() {
         let (_, _, _, mid_0, side_0) = measure_stereo(0.0, 0.0);
-        // Out.spread = 1.0 preserves Mid and doubles Side via stereo_ms_encode/decode_f64.
+        // Out.spread = 1.0 preserves Mid and doubles Side via stereo_ms_encode/decode.
         let (_, _, _, mid_1, side_1) = measure_stereo(0.0, 1.0);
         assert!(
             (mid_1 / mid_0 - 1.0).abs() < 1e-3,

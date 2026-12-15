@@ -781,10 +781,10 @@ impl LfoModule {
     pub fn eval_sample(&self, phase: f64, hold: f64) -> f64 {
         let p = cadence_dsp::osc::phase_wrap(phase);
         let bipolar = match self.shape {
-            LfoShape::Sine => cadence_dsp::osc::ideal_waveform_f64(Waveform::Sine, p, 0.5),
-            LfoShape::Triangle => cadence_dsp::osc::ideal_waveform_f64(Waveform::Triangle, p, 0.5),
-            LfoShape::Saw => cadence_dsp::osc::ideal_waveform_f64(Waveform::Saw, p, 0.5),
-            LfoShape::Square => cadence_dsp::osc::ideal_waveform_f64(Waveform::Pulse, p, 0.5),
+            LfoShape::Sine => cadence_dsp::osc::ideal_waveform(Waveform::Sine, p, 0.5),
+            LfoShape::Triangle => cadence_dsp::osc::ideal_waveform(Waveform::Triangle, p, 0.5),
+            LfoShape::Saw => cadence_dsp::osc::ideal_waveform(Waveform::Saw, p, 0.5),
+            LfoShape::Square => cadence_dsp::osc::ideal_waveform(Waveform::Pulse, p, 0.5),
             LfoShape::SampleHold => hold.clamp(-1.0, 1.0),
         };
         if self.bipolar {

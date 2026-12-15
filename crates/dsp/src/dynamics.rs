@@ -78,57 +78,42 @@ pub fn limiter_lookahead_frames(sample_rate: f64) -> usize {
     ((sr * LIMITER_LOOKAHEAD_SEC).round() as usize).clamp(4, 1024)
 }
 
-/// Pure quadratic soft-knee gain reduction in dB (`>= 0.0`) in `f64`.
+/// Pure quadratic soft-knee gain reduction in dB (`>= 0.0`).
 ///
 /// Single source of truth for `Compressor` (`knee_db = 6.0`, `ratio = 1..20`),
-/// `Limiter` (`knee_db = 2.0`, `ratio = f64::INFINITY`), and UI transfer plots.
+/// `Limiter` (`knee_db = 2.0`, `ratio = f64::INFINITY`), and UI transfer plots. A ratio
+/// with no end limits; one that is not a number, or is below unity, compresses nothing.
 #[inline]
-pub fn soft_knee_gr_db_f64(input_db: f64, threshold_db: f64, ratio: f64, knee_db: f64) -> f64 {
+pub fn soft_knee_gr_db<F: Float>(input_db: F, threshold_db: F, ratio: F, knee_db: F) -> F {
     if !input_db.is_finite() || !threshold_db.is_finite() {
-        return 0.0;
+        return F::ZERO;
     }
-    let slope = if ratio.is_infinite() && ratio.is_sign_positive() {
-        1.0
-    } else if ratio.is_finite() {
-        1.0 - 1.0 / ratio.max(1.0)
+    let slope = if ratio.is_finite() {
+        F::ONE - F::ONE / ratio.max(F::ONE)
+    } else if ratio > F::ZERO {
+        F::ONE
     } else {
-        0.0
+        F::ZERO
     };
-    let knee = sanitize_sample(knee_db).max(0.0);
+    let knee = sanitize_sample(knee_db).max(F::ZERO);
     let over = input_db - threshold_db;
-    if knee <= 1e-6 {
-        if over <= 0.0 {
-            0.0
+    if knee <= F::of(1e-6) {
+        if over <= F::ZERO {
+            F::ZERO
         } else {
             slope * over
         }
     } else {
-        let half_knee = knee * 0.5;
+        let half_knee = knee * F::of(0.5);
         if over <= -half_knee {
-            0.0
+            F::ZERO
         } else if over >= half_knee {
             slope * over
         } else {
             let x = over + half_knee;
-            slope * x * x / (2.0 * knee)
+            slope * x * x / (F::of(2.0) * knee)
         }
     }
-}
-
-/// Pure quadratic soft-knee gain reduction in dB (`>= 0.0`, `f32` wrapper).
-#[inline]
-pub fn soft_knee_gr_db(input_db: f32, threshold_db: f32, ratio: f32, knee_db: f32) -> f32 {
-    let r = if ratio.is_infinite() && ratio.is_sign_positive() {
-        f64::INFINITY
-    } else {
-        f64::from(ratio)
-    };
-    soft_knee_gr_db_f64(
-        f64::from(input_db),
-        f64::from(threshold_db),
-        r,
-        f64::from(knee_db),
-    ) as f32
 }
 
 /// Stereo-linked feed-forward soft-knee compressor smoothing **`gr_db` after the
@@ -284,7 +269,7 @@ impl Compressor {
 
         let peak = f64::from(dry[0].abs().max(dry[1].abs()));
         let level_db = lin_to_db(peak);
-        let target_gr_db = soft_knee_gr_db_f64(
+        let target_gr_db = soft_knee_gr_db(
             level_db,
             self.threshold_db,
             self.ratio,
@@ -666,7 +651,7 @@ impl Limiter {
         };
         let window_peak = self.push_window_peak(in_peak);
         let window_db = lin_to_db(window_peak);
-        let target_gr_db = soft_knee_gr_db_f64(
+        let target_gr_db = soft_knee_gr_db(
             window_db,
             ceiling_db,
             f64::INFINITY,
@@ -791,6 +776,31 @@ impl crate::effect::StereoEffect for Limiter {
 mod tests {
     use super::*;
     use std::f64::consts::TAU;
+
+    #[test]
+    fn a_soft_knee_reduces_by_the_same_law_at_either_width() {
+        for ratio in [1.0_f32, 2.0, 8.0, 20.0, f32::INFINITY] {
+            for knee in [0.0_f32, LIMITER_KNEE_DB, COMPRESSOR_KNEE_DB] {
+                for i in -40..=40 {
+                    let input = -20.0 + i as f32 * 0.25;
+                    let narrow = soft_knee_gr_db(input, -20.0, ratio, knee);
+                    let wide =
+                        soft_knee_gr_db(f64::from(input), -20.0, f64::from(ratio), f64::from(knee));
+                    assert!(
+                        (f64::from(narrow) - wide).abs() <= 1e-5,
+                        "{ratio}:1, {knee} dB knee, {input} dB: {narrow} against {wide}"
+                    );
+                }
+            }
+        }
+        // A ratio with no end limits, and one that is not a number compresses nothing.
+        assert_eq!(soft_knee_gr_db(-10.0_f32, -20.0, f32::INFINITY, 0.0), 10.0);
+        assert_eq!(soft_knee_gr_db(-10.0_f32, -20.0, f32::NAN, 0.0), 0.0);
+        assert_eq!(
+            soft_knee_gr_db(-10.0_f64, -20.0, f64::NEG_INFINITY, 0.0),
+            0.0
+        );
+    }
 
     #[test]
     fn compressor_ac_sine_matches_soft_knee_without_startup_delay() {

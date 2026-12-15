@@ -36,6 +36,14 @@ pub trait Float:
     fn abs(self) -> Self;
     fn powf(self, exponent: Self) -> Self;
     fn log10(self) -> Self;
+    fn sqrt(self) -> Self;
+    fn sin(self) -> Self;
+    fn cos(self) -> Self;
+    fn tan(self) -> Self;
+    fn round(self) -> Self;
+    /// What is left of the value after taking out as many whole `divisor`s as fit, so
+    /// that it lies from zero up to `divisor`.
+    fn rem_euclid(self, divisor: Self) -> Self;
     fn max(self, other: Self) -> Self;
     fn min(self, other: Self) -> Self;
     fn clamp(self, low: Self, high: Self) -> Self;
@@ -72,6 +80,30 @@ macro_rules! float {
             #[inline]
             fn log10(self) -> Self {
                 <$width>::log10(self)
+            }
+            #[inline]
+            fn sqrt(self) -> Self {
+                <$width>::sqrt(self)
+            }
+            #[inline]
+            fn sin(self) -> Self {
+                <$width>::sin(self)
+            }
+            #[inline]
+            fn cos(self) -> Self {
+                <$width>::cos(self)
+            }
+            #[inline]
+            fn tan(self) -> Self {
+                <$width>::tan(self)
+            }
+            #[inline]
+            fn round(self) -> Self {
+                <$width>::round(self)
+            }
+            #[inline]
+            fn rem_euclid(self, divisor: Self) -> Self {
+                <$width>::rem_euclid(self, divisor)
             }
             #[inline]
             fn max(self, other: Self) -> Self {

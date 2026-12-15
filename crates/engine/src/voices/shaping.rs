@@ -6,7 +6,7 @@ use cadence_dsp::filter::{
     FilterMode, Svf, SvfCoeffs, SVF_BYPASS_CUTOFF_HZ, SVF_BYPASS_RESONANCE_EPS,
 };
 use cadence_dsp::finite::{flush_denormal, sanitize_sample};
-use cadence_dsp::gain::{pan_stereo_balance_f64, stereo_mid};
+use cadence_dsp::gain::{pan_stereo_balance, stereo_mid};
 use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
 use cadence_dsp::smooth::{one_pole_coeff_ms, LogSmoother, Smoother, GLIDE_MS};
 use cadence_sound::instrument::RackParam;
@@ -95,7 +95,7 @@ impl Shaping {
         if pan == 0.0 {
             [1.0, 1.0]
         } else {
-            pan_stereo_balance_f64(pan)
+            pan_stereo_balance(pan)
         }
     }
 
@@ -393,7 +393,7 @@ mod tests {
 
         let (out, _) = shaped(&mut shaping, &raw, false);
         let level = f64::from(db_to_lin(-12.0_f32));
-        let [left, right] = pan_stereo_balance_f64(0.5);
+        let [left, right] = pan_stereo_balance(0.5);
         assert!((0.0..1.0).contains(&left) && right == 1.0);
         for frame in &out {
             assert!((f64::from(frame[0]) - 0.5 * left * level).abs() < 1e-6);

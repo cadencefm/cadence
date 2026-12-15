@@ -2,7 +2,7 @@
 //! headroom/taper, dB nudging, dB formatting, and channel strip gain staging.
 //!
 //! There are two ways to place sound, as a mixing console has, and one use of each:
-//! - **A voice is panned** ([`pan_mono_equal_power_f64`]) at constant power: each side is
+//! - **A voice is panned** ([`pan_mono_equal_power`]) at constant power: each side is
 //!   3 dB down at the centre and the voice is all on one side at an end, so it is as loud
 //!   wherever it sits. A zone's output pans with it. The unison voices inside an
 //!   oscillator ([`crate::osc::unison_offsets`]) use the same law times `SQRT_2`, so that
@@ -13,7 +13,7 @@
 //!   another do not each take 3 dB at their centres.
 //!
 //! Voltage-average Mid/Side and mono downmix helpers ([`stereo_mid`],
-//! [`stereo_ms_encode_f64`], [`stereo_ms_decode_f64`]) preserve exact
+//! [`stereo_ms_encode`], [`stereo_ms_decode`]) preserve exact
 //! unity (`[x, x] -> x`) for mono CV/FM modulation, oscilloscope display, and mono DAC
 //! downmixes paired with unity-centered stereo buses.
 
@@ -109,50 +109,43 @@ pub fn nudge_channel_gain_db(gain: f32, delta_db: f32) -> f32 {
 ///
 /// `pan = -1.0` -> `[1.0, 0.0]`, `pan = 0.0` -> `[0.7071, 0.7071]`, `pan = +1.0` -> `[0.0, 1.0]`.
 #[inline]
-pub fn pan_mono_equal_power_f64(pan: f64) -> [f64; 2] {
-    let p = sanitize_clamp(pan, -1.0, 1.0, 0.0);
-    if p <= -1.0 {
-        return [1.0, 0.0];
+pub fn pan_mono_equal_power<F: Float>(pan: F) -> [F; 2] {
+    let p = sanitize_clamp(pan, -F::ONE, F::ONE, F::ZERO);
+    if p <= -F::ONE {
+        return [F::ONE, F::ZERO];
     }
-    if p >= 1.0 {
-        return [0.0, 1.0];
+    if p >= F::ONE {
+        return [F::ZERO, F::ONE];
     }
-    let theta = (p + 1.0) * FRAC_PI_4;
+    let theta = (p + F::ONE) * F::of(FRAC_PI_4);
     [theta.cos(), theta.sin()]
 }
 
 /// Unity-normalized equal-power stereo balance panner preserving centered stereo buses at `[1.0, 1.0]`.
 ///
 /// - `pan = 0.0`: `[1.0, 1.0]` (exact unity pass-through for centered stereo buses).
-/// - `pan > 0.0`: `[tan((1 - pan) * pi/4), 1.0]` (matches `cos(theta) / sin(theta)` of [`pan_mono_equal_power_f64`]).
-/// - `pan < 0.0`: `[1.0, tan((1 + pan) * pi/4)]` (matches `sin(theta) / cos(theta)` of [`pan_mono_equal_power_f64`]).
+/// - `pan > 0.0`: `[tan((1 - pan) * pi/4), 1.0]` (matches `cos(theta) / sin(theta)` of [`pan_mono_equal_power`]).
+/// - `pan < 0.0`: `[1.0, tan((1 + pan) * pi/4)]` (matches `sin(theta) / cos(theta)` of [`pan_mono_equal_power`]).
 /// - `pan <= -1.0`: `[1.0, 0.0]`, `pan >= +1.0`: `[0.0, 1.0]`.
 ///
 /// Strictly bounded in `[0.0, 1.0]` (never boosts an already-full-scale stereo bus) while
 /// delivering crisp, analog-console stereo positioning (`-3.5 dB` at `p = 0.25`, `-6.0 dB`
 /// at `p = 0.41`, `-7.66 dB` at `p = 0.50`).
 #[inline]
-pub fn pan_stereo_balance(pan: f32) -> [f32; 2] {
-    let [l, r] = pan_stereo_balance_f64(f64::from(pan));
-    [l as f32, r as f32]
-}
-
-/// Unity-normalized equal-power stereo balance panner in `f64`.
-#[inline]
-pub fn pan_stereo_balance_f64(pan: f64) -> [f64; 2] {
-    let p = sanitize_clamp(pan, -1.0, 1.0, 0.0);
-    if p <= -1.0 {
-        return [1.0, 0.0];
+pub fn pan_stereo_balance<F: Float>(pan: F) -> [F; 2] {
+    let p = sanitize_clamp(pan, -F::ONE, F::ONE, F::ZERO);
+    if p <= -F::ONE {
+        return [F::ONE, F::ZERO];
     }
-    if p >= 1.0 {
-        return [0.0, 1.0];
+    if p >= F::ONE {
+        return [F::ZERO, F::ONE];
     }
-    if p > 0.0 {
-        [((1.0 - p) * FRAC_PI_4).tan(), 1.0]
-    } else if p < 0.0 {
-        [1.0, ((1.0 + p) * FRAC_PI_4).tan()]
+    if p > F::ZERO {
+        [((F::ONE - p) * F::of(FRAC_PI_4)).tan(), F::ONE]
+    } else if p < F::ZERO {
+        [F::ONE, ((F::ONE + p) * F::of(FRAC_PI_4)).tan()]
     } else {
-        [1.0, 1.0]
+        [F::ONE, F::ONE]
     }
 }
 
@@ -203,27 +196,28 @@ pub fn mix_stereo<F: Float>(dry: [F; 2], wet: [F; 2], mix: F) -> [F; 2] {
     }
 }
 
-/// Encode stereo `[L, R]` into voltage-average Mid/Side `[mid, side]` (`f64`).
+/// Encode stereo `[L, R]` into voltage-average Mid/Side `[mid, side]`.
 ///
-/// Exact inverse of [`stereo_ms_decode_f64`]: `mid = 0.5 * (L + R)`, `side = 0.5 * (L - R)`.
+/// Exact inverse of [`stereo_ms_decode`]: `mid = 0.5 * (L + R)`, `side = 0.5 * (L - R)`.
 #[inline]
-pub fn stereo_ms_encode_f64(stereo: [f64; 2]) -> [f64; 2] {
+pub fn stereo_ms_encode<F: Float>(stereo: [F; 2]) -> [F; 2] {
     let l = sanitize_sample(stereo[0]);
     let r = sanitize_sample(stereo[1]);
-    [0.5 * (l + r), 0.5 * (l - r)]
+    let half = F::of(0.5);
+    [half * (l + r), half * (l - r)]
 }
 
-/// Decode Mid/Side `(mid, side)` back into stereo `[mid + side, mid - side]` (`f64`).
+/// Decode Mid/Side `(mid, side)` back into stereo `[mid + side, mid - side]`.
 ///
-/// Exact inverse of [`stereo_ms_encode_f64`].
+/// Exact inverse of [`stereo_ms_encode`].
 #[inline]
-pub fn stereo_ms_decode_f64(mid: f64, side: f64) -> [f64; 2] {
+pub fn stereo_ms_decode<F: Float>(mid: F, side: F) -> [F; 2] {
     let m = sanitize_sample(mid);
     let s = sanitize_sample(side);
     [m + s, m - s]
 }
 
-/// Equal-power Mid/Side stereo width control for uncorrelated stereo fields (`f64`).
+/// Equal-power Mid/Side stereo width control for uncorrelated stereo fields.
 ///
 /// Scales the Side channel by `width ∈ [0.0, 2.0]` and applies the exact uncorrelated
 /// RMS normalization `sqrt(2 / (1 + width²))`:
@@ -232,27 +226,17 @@ pub fn stereo_ms_decode_f64(mid: f64, side: f64) -> [f64; 2] {
 /// - All `width ∈ [0.0, 2.0]` preserve `Var(out_L) == Var(out_R) == σ²` for uncorrelated
 ///   stereo sources such as FDN reverb outputs.
 #[inline]
-pub fn stereo_ms_width_uncorrelated_f64(stereo: [f64; 2], width: f64) -> [f64; 2] {
+pub fn stereo_ms_width_uncorrelated<F: Float>(stereo: [F; 2], width: F) -> [F; 2] {
     let l = sanitize_sample(stereo[0]);
     let r = sanitize_sample(stereo[1]);
-    let w = sanitize_clamp(width, 0.0, 2.0, 1.0);
-    if (w - 1.0).abs() <= f64::SETTLED {
+    let w = sanitize_clamp(width, F::ZERO, F::of(2.0), F::ONE);
+    if (w - F::ONE).abs() <= F::SETTLED {
         return [l, r];
     }
-    let [mid, raw_side] = stereo_ms_encode_f64([l, r]);
-    let norm = (2.0 / (1.0 + w * w)).sqrt();
-    let [out_l, out_r] = stereo_ms_decode_f64(mid, raw_side * w);
+    let [mid, raw_side] = stereo_ms_encode([l, r]);
+    let norm = (F::of(2.0) / (F::ONE + w * w)).sqrt();
+    let [out_l, out_r] = stereo_ms_decode(mid, raw_side * w);
     [out_l * norm, out_r * norm]
-}
-
-/// Equal-power Mid/Side stereo width control for uncorrelated stereo fields (`f32`).
-#[inline]
-pub fn stereo_ms_width_uncorrelated(stereo: [f32; 2], width: f32) -> [f32; 2] {
-    let [l, r] = stereo_ms_width_uncorrelated_f64(
-        [f64::from(stereo[0]), f64::from(stereo[1])],
-        f64::from(width),
-    );
-    [l as f32, r as f32]
 }
 
 /// Quadratic sidechain-ducking target gain (`1 - depth * (1 - clamp(elapsed / recovery, 0, 1))²`).
@@ -281,7 +265,7 @@ pub fn apply_stereo_spread(value: f64, pan: f64, width: f64) -> [f64; 2] {
     let v = sanitize_sample(value);
     let p = sanitize_clamp(pan, -1.0, 1.0, 0.0);
     let w = sanitize_clamp(width, 0.0, 1.0, 0.0);
-    let [pl, pr] = pan_stereo_balance_f64(p * w);
+    let [pl, pr] = pan_stereo_balance(p * w);
     [v * pl, v * pr]
 }
 
@@ -500,7 +484,7 @@ mod tests {
     fn mono_equal_power_preserves_unit_power_everywhere() {
         for i in -100..=100 {
             let pan = f64::from(i) / 100.0;
-            let [l, r] = pan_mono_equal_power_f64(pan);
+            let [l, r] = pan_mono_equal_power(pan);
             let power = l * l + r * r;
             assert!(
                 (power - 1.0).abs() < 1e-12,
@@ -508,15 +492,12 @@ mod tests {
             );
             assert!((0.0..=1.0).contains(&l) && (0.0..=1.0).contains(&r));
         }
-        assert_eq!(pan_mono_equal_power_f64(-1.0), [1.0, 0.0]);
-        assert_eq!(pan_mono_equal_power_f64(1.0), [0.0, 1.0]);
-        let [cl, cr] = pan_mono_equal_power_f64(0.0);
+        assert_eq!(pan_mono_equal_power(-1.0), [1.0, 0.0]);
+        assert_eq!(pan_mono_equal_power(1.0), [0.0, 1.0]);
+        let [cl, cr] = pan_mono_equal_power(0.0);
         assert!((cl - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
         assert!((cr - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
-        assert_eq!(
-            pan_mono_equal_power_f64(f64::NAN),
-            pan_mono_equal_power_f64(0.0)
-        );
+        assert_eq!(pan_mono_equal_power(f64::NAN), pan_mono_equal_power(0.0));
     }
 
     #[test]
@@ -530,11 +511,11 @@ mod tests {
         assert_eq!(pan_stereo_balance(f32::INFINITY), [0.0, 1.0]);
         assert_eq!(pan_stereo_balance(f32::NEG_INFINITY), [1.0, 0.0]);
 
-        // Exact L/R ratio parity with pan_mono_equal_power_f64 across (-1.0, 1.0).
+        // Exact L/R ratio parity with pan_mono_equal_power across (-1.0, 1.0).
         for i in -99..=99 {
             let p = i as f64 / 100.0;
-            let [sl, sr] = pan_stereo_balance_f64(p);
-            let [ml, mr] = pan_mono_equal_power_f64(p);
+            let [sl, sr] = pan_stereo_balance(p);
+            let [ml, mr] = pan_mono_equal_power(p);
             assert!((0.0..=1.0).contains(&sl) && (0.0..=1.0).contains(&sr));
             assert!(
                 (sl / sr - ml / mr).abs() < 1e-12,
@@ -650,15 +631,12 @@ mod tests {
     #[test]
     fn stereo_ms_width_uncorrelated_preserves_rms_across_width_sweep() {
         // Exact identity at width = 1.0, exact constant-power mono at width = 0.0.
-        assert_eq!(
-            stereo_ms_width_uncorrelated_f64([0.6, -0.2], 1.0),
-            [0.6, -0.2]
-        );
-        let mono = stereo_ms_width_uncorrelated_f64([1.0, 0.0], 0.0);
+        assert_eq!(stereo_ms_width_uncorrelated([0.6, -0.2], 1.0), [0.6, -0.2]);
+        let mono = stereo_ms_width_uncorrelated([1.0, 0.0], 0.0);
         assert!((mono[0] - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
         assert!((mono[1] - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
         assert_eq!(
-            stereo_ms_width_uncorrelated_f64([0.4, -0.3], f64::NAN),
+            stereo_ms_width_uncorrelated([0.4, -0.3], f64::NAN),
             [0.4, -0.3]
         );
 
@@ -670,7 +648,7 @@ mod tests {
             for i in 0..n {
                 let l = (std::f64::consts::TAU * 13.0 * i as f64 / n as f64).sin();
                 let r = (std::f64::consts::TAU * 29.0 * i as f64 / n as f64).cos();
-                let y = stereo_ms_width_uncorrelated_f64([l, r], w);
+                let y = stereo_ms_width_uncorrelated([l, r], w);
                 in_e[0] += l * l;
                 in_e[1] += r * r;
                 out_e[0] += y[0] * y[0];
@@ -692,10 +670,10 @@ mod tests {
         for &v in &[-2.5_f64, -1.0, -0.25, 0.0, 0.5, 1.0, 3.5] {
             assert_eq!(stereo_mid([v, v]), v);
             assert_eq!(stereo_mid([v as f32, v as f32]), v as f32);
-            assert_eq!(stereo_ms_encode_f64([v, v]), [v, 0.0]);
-            assert_eq!(stereo_ms_decode_f64(v, 0.0), [v, v]);
-            assert_eq!(stereo_ms_encode_f64([v, -v]), [0.0, v]);
-            assert_eq!(stereo_ms_decode_f64(0.0, v), [v, -v]);
+            assert_eq!(stereo_ms_encode([v, v]), [v, 0.0]);
+            assert_eq!(stereo_ms_decode(v, 0.0), [v, v]);
+            assert_eq!(stereo_ms_encode([v, -v]), [0.0, v]);
+            assert_eq!(stereo_ms_decode(0.0, v), [v, -v]);
         }
 
         // Asymmetric stereo voltage-average mid sum.
@@ -710,9 +688,9 @@ mod tests {
         let vals = [-3.25_f64, -1.0, -0.3, 0.0, 0.4, 1.0, 2.75];
         for &l in &vals {
             for &r in &vals {
-                let [m, s] = stereo_ms_encode_f64([l, r]);
+                let [m, s] = stereo_ms_encode([l, r]);
                 assert!((m - stereo_mid([l, r])).abs() < 1e-12);
-                let [rl, rr] = stereo_ms_decode_f64(m, s);
+                let [rl, rr] = stereo_ms_decode(m, s);
                 assert!(
                     (rl - l).abs() < 1e-12 && (rr - r).abs() < 1e-12,
                     "M/S roundtrip failed for [{l}, {r}] -> [{m}, {s}] -> [{rl}, {rr}]"
@@ -727,18 +705,12 @@ mod tests {
         assert!((stereo_mid([f32::NAN, 0.8]) - 0.4).abs() < 1e-6);
         assert!((stereo_mid([0.8, f32::INFINITY]) - 0.4).abs() < 1e-6);
         assert_eq!(stereo_mid([f32::NEG_INFINITY, f32::NAN]), 0.0);
-        assert_eq!(stereo_ms_encode_f64([f64::NAN, 0.6]), [0.3, -0.3]);
-        assert_eq!(stereo_ms_encode_f64([0.6, f64::INFINITY]), [0.3, 0.3]);
-        assert_eq!(
-            stereo_ms_encode_f64([f64::NAN, f64::NEG_INFINITY]),
-            [0.0, 0.0]
-        );
-        assert_eq!(stereo_ms_decode_f64(f64::NAN, 0.5), [0.5, -0.5]);
-        assert_eq!(stereo_ms_decode_f64(0.5, f64::INFINITY), [0.5, 0.5]);
-        assert_eq!(
-            stereo_ms_decode_f64(f64::NEG_INFINITY, f64::NAN),
-            [0.0, 0.0]
-        );
+        assert_eq!(stereo_ms_encode([f64::NAN, 0.6]), [0.3, -0.3]);
+        assert_eq!(stereo_ms_encode([0.6, f64::INFINITY]), [0.3, 0.3]);
+        assert_eq!(stereo_ms_encode([f64::NAN, f64::NEG_INFINITY]), [0.0, 0.0]);
+        assert_eq!(stereo_ms_decode(f64::NAN, 0.5), [0.5, -0.5]);
+        assert_eq!(stereo_ms_decode(0.5, f64::INFINITY), [0.5, 0.5]);
+        assert_eq!(stereo_ms_decode(f64::NEG_INFINITY, f64::NAN), [0.0, 0.0]);
     }
 
     #[test]
@@ -758,8 +730,43 @@ mod tests {
     }
 
     #[test]
+    fn a_pan_or_a_width_is_the_same_law_at_either_width() {
+        let near = |narrow: [f32; 2], wide: [f64; 2]| {
+            narrow
+                .iter()
+                .zip(wide)
+                .all(|(&n, w)| (f64::from(n) - w).abs() <= 4.0 * f64::from(f32::EPSILON))
+        };
+        for i in -40..=40 {
+            let pan = f64::from(i) / 40.0;
+            let narrow = pan as f32;
+            assert!(near(
+                pan_mono_equal_power(narrow),
+                pan_mono_equal_power(f64::from(narrow))
+            ));
+            assert!(near(
+                pan_stereo_balance(narrow),
+                pan_stereo_balance(f64::from(narrow))
+            ));
+            let width = narrow + 1.0;
+            let frame = [0.6_f32, -0.25];
+            assert!(near(
+                stereo_ms_width_uncorrelated(frame, width),
+                stereo_ms_width_uncorrelated(frame.map(f64::from), f64::from(width))
+            ));
+        }
+        // The ends and the centre are exact at both.
+        assert_eq!(pan_stereo_balance(0.0_f32), [1.0, 1.0]);
+        assert_eq!(pan_mono_equal_power(-1.0_f32), [1.0, 0.0]);
+        assert_eq!(
+            stereo_ms_width_uncorrelated([0.6_f32, -0.2], 1.0),
+            [0.6, -0.2]
+        );
+    }
+
+    #[test]
     fn a_pan_or_a_gain_past_its_range_is_the_end_of_it() {
-        for pan in [pan_mono_equal_power_f64, pan_stereo_balance_f64] {
+        for pan in [pan_mono_equal_power::<f64>, pan_stereo_balance::<f64>] {
             assert_eq!(pan(f64::INFINITY), pan(1.0));
             assert_eq!(pan(f64::NEG_INFINITY), pan(-1.0));
             assert_eq!(pan(f64::NAN), pan(0.0));

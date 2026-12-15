@@ -3,7 +3,8 @@
 //! and 2× polyphase-halfband oversampled through-zero linear FM.
 
 use crate::finite::{sanitize_clamp, sanitize_sample};
-use crate::gain::pan_mono_equal_power_f64;
+use crate::float::Float;
+use crate::gain::pan_mono_equal_power;
 use crate::pitch::semitones_to_ratio;
 use crate::rate::{sanitize_sample_rate, NYQUIST_SAFE_RATIO};
 use crate::saturate::Halfband2x;
@@ -26,11 +27,10 @@ pub const MAX_UNISON: usize = 7;
 
 /// Wrap phase into `[0.0, 1.0)`.
 #[inline]
-pub fn phase_wrap(phase: f64) -> f64 {
-    let p = sanitize_sample(phase);
-    let wrapped = p.rem_euclid(1.0);
-    if wrapped >= 1.0 {
-        0.0
+pub fn phase_wrap<F: Float>(phase: F) -> F {
+    let wrapped = sanitize_sample(phase).rem_euclid(F::ONE);
+    if wrapped >= F::ONE {
+        F::ZERO
     } else {
         wrapped
     }
@@ -113,34 +113,29 @@ pub fn poly_blamp(t: f64, dt: f64) -> f64 {
     }
 }
 
-/// Ideal (non-bandlimited) single-cycle oscillator sample in `f64` — single point
-/// of truth shared by UI waveform plots ([`ideal_waveform`]) and LFO evaluation.
+/// Ideal (non-bandlimited) single-cycle oscillator sample — single point of truth
+/// shared by waveform plots and LFO evaluation.
 ///
 /// `Sine`, `Triangle`, and `Pulse` (`pw = 0.5`) share `sin(2πφ)` fundamental phase:
 /// `Triangle` starts click-free at `0.0` (`phase = 0.0`), peaks at `+1.0` (`0.25`),
 /// crosses `0.0` (`0.5`), and troughs at `-1.0` (`0.75`).
 #[inline]
-pub fn ideal_waveform_f64(waveform: Waveform, phase: f64, pulse_width: f64) -> f64 {
+pub fn ideal_waveform<F: Float>(waveform: Waveform, phase: F, pulse_width: F) -> F {
     let phase = phase_wrap(phase);
+    let two = F::of(2.0);
     match waveform {
-        Waveform::Sine => (TAU * phase).sin(),
+        Waveform::Sine => (F::of(TAU) * phase).sin(),
         Waveform::Triangle => {
-            let t = phase_wrap(phase + 0.25);
-            1.0 - 4.0 * (t - 0.5).abs()
+            let t = phase_wrap(phase + F::of(0.25));
+            F::ONE - F::of(4.0) * (t - F::of(0.5)).abs()
         }
-        Waveform::Saw => 2.0 * phase - 1.0,
+        Waveform::Saw => two * phase - F::ONE,
         Waveform::Pulse => {
-            let width = sanitize_clamp(pulse_width, 0.02, 0.98, 0.0);
-            let bipolar = if phase < width { 1.0 } else { -1.0 };
-            bipolar - (2.0 * width - 1.0)
+            let width = sanitize_clamp(pulse_width, F::of(0.02), F::of(0.98), F::ZERO);
+            let bipolar = if phase < width { F::ONE } else { -F::ONE };
+            bipolar - (two * width - F::ONE)
         }
     }
-}
-
-/// Ideal (non-bandlimited) single-cycle oscillator sample, for drawing a waveform.
-#[inline]
-pub fn ideal_waveform(waveform: Waveform, phase: f32, pulse_width: f32) -> f32 {
-    ideal_waveform_f64(waveform, f64::from(phase), f64::from(pulse_width)) as f32
 }
 
 /// Bandlimited oscillator sample with PolyBLEP/PolyBLAMP alias suppression and
@@ -225,7 +220,7 @@ pub fn unison_offsets(
         let pan = if pan_pos == 0.0 {
             [1.0, 1.0]
         } else {
-            let [pl, pr] = pan_mono_equal_power_f64(f64::from(pan_pos));
+            let [pl, pr] = pan_mono_equal_power(f64::from(pan_pos));
             [pl * SQRT_2, pr * SQRT_2]
         };
         *slot = UnisonVoiceOffset {
@@ -438,10 +433,10 @@ mod tests {
     fn triangle_aligns_with_sine_zero_crossing_phase_and_rounds_corners() {
         let dt = 0.01;
         // Ideal Triangle matches sin(2πφ) phase: 0°→0, 90°→+1, 180°→0, 270°→-1.
-        assert!(ideal_waveform_f64(Waveform::Triangle, 0.0, 0.5).abs() < 1e-12);
-        assert!((ideal_waveform_f64(Waveform::Triangle, 0.25, 0.5) - 1.0).abs() < 1e-12);
-        assert!(ideal_waveform_f64(Waveform::Triangle, 0.5, 0.5).abs() < 1e-12);
-        assert!((ideal_waveform_f64(Waveform::Triangle, 0.75, 0.5) + 1.0).abs() < 1e-12);
+        assert!(ideal_waveform(Waveform::Triangle, 0.0, 0.5).abs() < 1e-12);
+        assert!((ideal_waveform(Waveform::Triangle, 0.25, 0.5) - 1.0).abs() < 1e-12);
+        assert!(ideal_waveform(Waveform::Triangle, 0.5, 0.5).abs() < 1e-12);
+        assert!((ideal_waveform(Waveform::Triangle, 0.75, 0.5) + 1.0).abs() < 1e-12);
 
         // Bandlimited Triangle is click-free at zero crossings and PolyBLAMP-rounded at peaks/troughs.
         assert!(oscillator_sample(Waveform::Triangle, 0.0, dt, 0.5).abs() < 1e-12);
@@ -734,6 +729,30 @@ mod tests {
     }
 
     #[test]
+    fn a_waveform_is_the_same_shape_at_either_width() {
+        for waveform in Waveform::ALL {
+            for i in -8..=72 {
+                let phase = i as f32 / 64.0;
+                for width in [0.02_f32, 0.3, 0.5, 0.98] {
+                    let narrow = ideal_waveform(waveform, phase, width);
+                    let wide = ideal_waveform(waveform, f64::from(phase), f64::from(width));
+                    assert!(
+                        (f64::from(narrow) - wide).abs() <= 8.0 * f64::from(f32::EPSILON),
+                        "{waveform:?} at {phase}: {narrow} against {wide}"
+                    );
+                }
+            }
+        }
+        for phase in [-2.75_f32, -0.25, 0.0, 0.5, 1.0, 3.5] {
+            assert_eq!(
+                f64::from(phase_wrap(phase)),
+                phase_wrap(f64::from(phase)),
+                "{phase}"
+            );
+        }
+    }
+
+    #[test]
     fn a_pulse_width_past_its_range_is_the_end_of_it() {
         for phase in [0.01, 0.3, 0.6, 0.99] {
             for (given, held) in [
@@ -742,8 +761,8 @@ mod tests {
                 (f64::NAN, 0.02),
             ] {
                 assert_eq!(
-                    ideal_waveform_f64(Waveform::Pulse, phase, given),
-                    ideal_waveform_f64(Waveform::Pulse, phase, held),
+                    ideal_waveform(Waveform::Pulse, phase, given),
+                    ideal_waveform(Waveform::Pulse, phase, held),
                     "{phase} {given}"
                 );
                 assert_eq!(
@@ -754,8 +773,8 @@ mod tests {
             }
         }
         assert_ne!(
-            ideal_waveform_f64(Waveform::Pulse, 0.5, 0.98),
-            ideal_waveform_f64(Waveform::Pulse, 0.5, 0.02)
+            ideal_waveform(Waveform::Pulse, 0.5, 0.98),
+            ideal_waveform(Waveform::Pulse, 0.5, 0.02)
         );
     }
 

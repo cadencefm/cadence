@@ -4,6 +4,7 @@
 
 use crate::fade::TAIL_SILENCE_FLOOR;
 use crate::finite::sanitize_sample;
+use crate::float::Float;
 use crate::gain::mix_stereo;
 use crate::rate::sanitize_sample_rate;
 
@@ -18,34 +19,29 @@ pub const LOFI_MIN_RATE_HZ: f32 = 500.0;
 /// Maximum sample-rate hold clock frequency (Hz).
 pub const LOFI_MAX_RATE_HZ: f32 = 48_000.0;
 
-const LOFI_BYPASS_BITS_F64: f64 = 23.95;
-
-/// Continuous mid-tread bit quantizer in `f64`.
+/// Continuous mid-tread bit quantizer.
 ///
-/// - Transparently bypassed when `bits >= 23.95` (or non-finite).
+/// - Transparently bypassed when `bits >= LOFI_BYPASS_BITS` (or non-finite).
 /// - Strictly odd-symmetric (`q(-x) == -q(x)`) and zero-centered (`q(0.0) == 0.0`),
 ///   preventing DC offset on silent passages.
 /// - Supports continuous fractional bit depths (`2.0..=24.0`) without zipper clicks.
 #[inline]
-pub fn lofi_quantize_f64(x: f64, bits: f64) -> f64 {
+pub fn lofi_quantize<F: Float>(x: F, bits: F) -> F {
     let x = sanitize_sample(x);
-    if !bits.is_finite() || bits >= LOFI_BYPASS_BITS_F64 {
+    if !bits.is_finite() || bits >= F::of(f64::from(LOFI_BYPASS_BITS)) {
         return x;
     }
-    let b = bits.clamp(f64::from(LOFI_MIN_BITS), f64::from(LOFI_MAX_BITS));
-    let half_levels = 2.0_f64.powf(b - 1.0);
+    let b = bits.clamp(
+        F::of(f64::from(LOFI_MIN_BITS)),
+        F::of(f64::from(LOFI_MAX_BITS)),
+    );
+    let half_levels = F::of(2.0).powf(b - F::ONE);
     let q = (x * half_levels).round() / half_levels;
-    if q == 0.0 {
-        0.0
+    if q == F::ZERO {
+        F::ZERO
     } else {
         q
     }
-}
-
-/// Continuous mid-tread bit quantizer (`f32` wrapper over [`lofi_quantize_f64`]).
-#[inline]
-pub fn lofi_quantize(x: f32, bits: f32) -> f32 {
-    lofi_quantize_f64(f64::from(x), f64::from(bits)) as f32
 }
 
 /// Pure transfer-curve sample for UI visualizers matching [`LoFiProcessor`] bit
@@ -167,8 +163,8 @@ impl LoFiProcessor {
             f64::from(LOFI_MAX_BITS)
         };
         let wet = [
-            lofi_quantize_f64(decimated[0], b),
-            lofi_quantize_f64(decimated[1], b),
+            lofi_quantize(decimated[0], b),
+            lofi_quantize(decimated[1], b),
         ];
         mix_stereo(dry, wet, m)
     }
@@ -185,17 +181,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_bit_depth_quantizes_to_the_same_steps_at_either_width() {
+        for bits in [2.0_f32, 3.0, 4.0, 8.0, 12.0, 16.0, LOFI_BYPASS_BITS, 24.0] {
+            for i in -32..=32 {
+                let x = i as f32 / 29.0;
+                assert_eq!(
+                    f64::from(lofi_quantize(x, bits)),
+                    lofi_quantize(f64::from(x), f64::from(bits)),
+                    "{bits} bits, {x}"
+                );
+            }
+        }
+        // Just under the bypass a bit depth still quantizes, at either width.
+        let under = LOFI_BYPASS_BITS - 0.5;
+        assert_ne!(lofi_quantize(0.1_f32, under), 0.1);
+        assert_ne!(lofi_quantize(0.1_f64, f64::from(under)), 0.1);
+    }
+
+    #[test]
     fn bit_quantizer_is_bypassed_at_high_bits_odd_symmetric_and_zero_dc() {
         for &x in &[-1.0, -0.73, -0.123, 0.0, 0.123, 0.73, 1.0] {
             // Bypassed at >= 23.95 bits.
-            assert_eq!(lofi_quantize_f64(x, 23.95), x);
-            assert_eq!(lofi_quantize_f64(x, 24.0), x);
-            assert_eq!(lofi_quantize_f64(x, f64::NAN), x);
+            assert_eq!(lofi_quantize(x, f64::from(LOFI_BYPASS_BITS)), x);
+            assert_eq!(lofi_quantize(x, 24.0), x);
+            assert_eq!(lofi_quantize(x, f64::NAN), x);
 
             // Strictly odd-symmetric at every bit depth.
             for &bits in &[2.0, 3.5, 4.0, 8.0, 12.0, 16.0] {
-                let pos = lofi_quantize_f64(x, bits);
-                let neg = lofi_quantize_f64(-x, bits);
+                let pos = lofi_quantize(x, bits);
+                let neg = lofi_quantize(-x, bits);
                 assert!(
                     (pos + neg).abs() < 1e-12,
                     "bits={bits} x={x}: pos={pos} neg={neg}"
@@ -205,18 +219,18 @@ mod tests {
 
         // Zero static DC offset at silence.
         for b in 2..=24 {
-            assert_eq!(lofi_quantize_f64(0.0, f64::from(b)), 0.0);
+            assert_eq!(lofi_quantize(0.0, f64::from(b)), 0.0);
         }
 
         // 2-bit mid-tread quantizer has exact 0.5 step spacing.
-        assert_eq!(lofi_quantize_f64(0.10, 2.0), 0.0);
-        assert_eq!(lofi_quantize_f64(0.35, 2.0), 0.5);
-        assert_eq!(lofi_quantize_f64(0.85, 2.0), 1.0);
-        assert_eq!(lofi_quantize_f64(-0.35, 2.0), -0.5);
+        assert_eq!(lofi_quantize(0.10, 2.0), 0.0);
+        assert_eq!(lofi_quantize(0.35, 2.0), 0.5);
+        assert_eq!(lofi_quantize(0.85, 2.0), 1.0);
+        assert_eq!(lofi_quantize(-0.35, 2.0), -0.5);
 
         // NaN/Inf input sanitized to 0.0.
-        assert_eq!(lofi_quantize_f64(f64::NAN, 8.0), 0.0);
-        assert_eq!(lofi_quantize_f64(f64::INFINITY, 8.0), 0.0);
+        assert_eq!(lofi_quantize(f64::NAN, 8.0), 0.0);
+        assert_eq!(lofi_quantize(f64::INFINITY, 8.0), 0.0);
     }
 
     #[test]
