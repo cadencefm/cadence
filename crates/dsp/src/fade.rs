@@ -1,5 +1,6 @@
 //! Fades, the bypass every insert effect shares, and when a tail has gone quiet.
 
+use crate::level::LIN_FLOOR;
 use crate::smooth::Smoother;
 
 /// Drum-kit choke exponential fade-out duration (`3.5 ms` to `-60 dB`).
@@ -18,6 +19,75 @@ pub const TAIL_SILENCE_FLOOR_F64: f64 = 1e-7;
 /// Bypass crossfade settle cutoff (`-80 dB`, `1e-4`), snapping `bypass_wet` cleanly to `0.0`.
 const BYPASS_SETTLE_EPS: f64 = 1e-4;
 
+/// A share of something, from `0.0` to `1.0`, that glides to where it is set and is
+/// there once what is left of the way is silence.
+#[derive(Clone, Copy, Debug)]
+pub struct Weight(Smoother);
+
+impl Weight {
+    /// Resting at `at`, and gliding with a time constant of `time_ms`.
+    pub fn new(at: f64, time_ms: f32, sample_rate: f64) -> Self {
+        Self(Smoother::new(at, time_ms, sample_rate))
+    }
+
+    /// Where it is.
+    #[inline]
+    pub fn current(&self) -> f64 {
+        self.0.current()
+    }
+
+    /// Where it is going.
+    #[inline]
+    pub fn target(&self) -> f64 {
+        self.0.target()
+    }
+
+    /// Whether it is where it is going.
+    #[inline]
+    pub fn is_settled(&self) -> bool {
+        self.0.current() == self.0.target()
+    }
+
+    /// Glides to `to` from where it is.
+    #[inline]
+    pub fn set_target(&mut self, to: f64) {
+        self.0.set_target(to);
+    }
+
+    /// Is at once at `at`, and going nowhere.
+    #[inline]
+    pub fn snap(&mut self, at: f64) {
+        self.0.snap(at);
+    }
+
+    /// Is at once where it was going.
+    #[inline]
+    pub fn settle(&mut self) {
+        self.0.snap(self.0.target());
+    }
+
+    /// Where it is for the next frame.
+    #[inline]
+    pub fn step(&mut self) -> f64 {
+        let to = self.0.target();
+        if (to - self.0.next()).abs() <= LIN_FLOOR {
+            self.0.snap(to);
+        }
+        self.0.current()
+    }
+
+    /// Moves on by `frames` in which nothing is heard.
+    #[inline]
+    pub fn advance_silent(&mut self, frames: usize) {
+        for _ in 0..frames {
+            if self.is_settled() {
+                break;
+            }
+            self.step();
+        }
+    }
+}
+
 /// Which of a set of things is in the path, and how one gives way to another without a
 /// click: for a moment both are heard, the one arrived at rising as the one left falls.
 ///
@@ -30,7 +100,7 @@ pub struct Crossover<M> {
     reached: M,
     waiting: Option<M>,
     /// How much of `reached` is heard: all of it once the change has ended.
-    share: Smoother,
+    share: Weight,
 }
 
 /// What is in the path for one frame of a [`Crossover`].
@@ -49,7 +119,7 @@ impl<M: Copy + PartialEq> Crossover<M> {
             left: at,
             reached: at,
             waiting: None,
-            share: Smoother::new(1.0, time_ms, sample_rate),
+            share: Weight::new(1.0, time_ms, sample_rate),
         }
     }
 
@@ -102,7 +172,7 @@ impl<M: Copy + PartialEq> Crossover<M> {
                 None => return Crossing::One(self.reached),
             }
         }
-        let share = self.share.next();
+        let share = self.share.step();
         if self.share.is_settled() && self.waiting.is_none() {
             return Crossing::One(self.reached);
         }
@@ -267,6 +337,50 @@ impl BypassFader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_weight_is_where_it_is_going_once_what_is_left_of_the_way_is_silence() {
+        let mut weight = Weight::new(0.0, 4.0, 48_000.0);
+        assert!(weight.is_settled());
+        weight.set_target(1.0);
+        let (mut last, mut frames) = (0.0, 0_u32);
+        while !weight.is_settled() {
+            let at = weight.step();
+            assert!(at > last && at <= 1.0, "{at} after {last}");
+            // Until it is there, what is left can still be heard.
+            assert!(at == 1.0 || 1.0 - at > LIN_FLOOR);
+            last = at;
+            frames += 1;
+            assert!(frames < 48_000);
+        }
+        assert_eq!((weight.current(), weight.step()), (1.0, 1.0));
+        // A glide that falls by a fixed share each frame is silence after fourteen of
+        // its time constants, and takes twice that to run out of digits.
+        let constant = 0.004 * 48_000.0;
+        assert!(
+            (f64::from(frames) / constant - 13.8).abs() < 0.5,
+            "{frames}"
+        );
+
+        // Back the other way it takes as long, and in silence it moves as it does heard.
+        weight.set_target(0.0);
+        let mut silent = weight;
+        silent.advance_silent(frames as usize - 1);
+        assert!(!silent.is_settled());
+        silent.advance_silent(1);
+        assert_eq!((silent.is_settled(), silent.current()), (true, 0.0));
+        for _ in 0..frames {
+            weight.step();
+        }
+        assert_eq!(weight.current(), 0.0);
+
+        weight.set_target(1.0);
+        weight.step();
+        weight.settle();
+        assert_eq!((weight.is_settled(), weight.current()), (true, 1.0));
+        weight.snap(0.25);
+        assert_eq!((weight.target(), weight.current()), (0.25, 0.25));
+    }
 
     /// How much of each of three things is heard in a frame.
     fn heard(crossing: Crossing<usize>) -> [f64; 3] {

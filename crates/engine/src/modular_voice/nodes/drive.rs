@@ -112,8 +112,8 @@ impl VoiceModule for DriveNode {
     #[inline]
     fn process(&mut self, inputs: &NodeInputs, _ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
         let at = self.reached;
-        let drive = sanitize_clamp(f64::from(at.drive) + inputs.cv_mono(), 0.0, 1.0, 0.0);
-        let asymmetry = sanitize_clamp(f64::from(at.asymmetry), -1.0, 1.0, 0.0);
+        let drive = f64::from(at.drive) + inputs.cv_mono();
+        let asymmetry = f64::from(at.asymmetry);
         let db = output_db(at.output_db);
         if db.to_bits() != self.gain_of {
             self.gain_of = db.to_bits();
@@ -140,7 +140,7 @@ mod tests {
     use cadence_dsp::saturate::DriveMode;
     use cadence_playback::samples::SampleBank;
     use cadence_sound::instrument::{
-        DriveModule, InPort, ModuleKind, OutModule, PitchTracking, VcoModule,
+        DriveModule, InPort, ModuleKind, OutModule, PitchTracking, VcoModule, VoiceMode,
     };
 
     #[test]
@@ -293,6 +293,78 @@ mod tests {
             change_db.abs() < 0.05,
             "a 15 kHz tone changed by {change_db} dB through a drive that is doing nothing"
         );
+    }
+
+    #[test]
+    fn a_note_that_carries_on_from_the_last_crosses_over_to_another_circuit() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        // A slow tone, driven hard, on a zone whose notes carry on from one another.
+        let zone = |mode| {
+            let mut zone = build_zone(
+                vec![
+                    module(
+                        1,
+                        "VCO",
+                        ModuleKind::Vco(VcoModule {
+                            waveform: Waveform::Sine,
+                            pitch_tracking: PitchTracking::Fixed,
+                            fixed_hz: 20.0,
+                            level: 0.6,
+                            ..VcoModule::default()
+                        }),
+                    ),
+                    module(
+                        2,
+                        "Drive",
+                        ModuleKind::Drive(DriveModule {
+                            mode,
+                            drive: 0.9,
+                            tone_hz: 18_000.0,
+                            mix: 1.0,
+                            ..DriveModule::default()
+                        }),
+                    ),
+                    module(3, "Out", ModuleKind::Out(OutModule::default())),
+                ],
+                vec![
+                    cable(1, 1, 2, InPort::In, 1.0),
+                    cable(2, 2, 3, InPort::In, 1.0),
+                ],
+            );
+            let voice = zone.playing().voice();
+            zone.set_voice(voice.with_voice_mode(VoiceMode::Mono).with_legato(true));
+            zone
+        };
+        let (tape, fold) = (zone(DriveMode::Tape), zone(DriveMode::Fold));
+        // The note is taken over where the tone is at its height, and the two circuits
+        // are furthest apart.
+        let until = 5_400;
+        let run = |zone: &_, frames| {
+            let mut voice = sounding(&spec(zone, sr, 120.0), start(60, None));
+            let mut last = 0.0;
+            for _ in 0..frames {
+                last = voice.next_frame(of(&bank))[0];
+            }
+            (voice, last)
+        };
+        let apart = (run(&tape, until).1 - run(&fold, until).1).abs();
+        assert!(apart > 0.1, "{apart}");
+
+        let (mut voice, mut last) = run(&tape, until);
+        voice
+            .stage(&spec(&fold, sr, 120.0))
+            .take_over(start(60, None), true);
+        let mut largest = 0.0_f32;
+        for _ in 0..2_400 {
+            let next = voice.next_frame(of(&bank))[0];
+            largest = largest.max((next - last).abs());
+            last = next;
+        }
+        assert!(largest < apart * 0.2, "{largest} of {apart}");
+        // And it has arrived: it sounds as a voice that was on that circuit all along.
+        let all_along = run(&fold, until + 2_400).1;
+        assert!((last - all_along).abs() < 1e-4, "{last} {all_along}");
     }
 
     #[test]

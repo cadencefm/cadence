@@ -13,7 +13,6 @@ Each of these was produced by the released editor. The script or tool that produ
 
 - `reference/audio-manifest.tsv`: hashes of 405 rendered files, written by `audio.sh <checkout> <outdir>`: every example in full, two stem exports, each factory kit twice, both example takes and the listening-review passages. Renders are byte-identical run to run on one machine. A rebuilt render is compared by ear first; a hash that matches is a bonus.
 - `reference/*.transcript.jsonl`: what the editor showed after each step of the recorded sessions in `sessions/`, written by `replay.py <binary> <checkout> <session> <outdir>`. A session holds only user input, so the same file can drive the rebuilt editor once it has a control protocol; only `expand` in the script knows the protocol.
-- What a parameter does is no longer compared with the released editor's. `cadence_notation::spec::laws` states what every specification keeps, and each parameter table is held to it by a test in the crate that owns the table.
 - `reference/scores/`, written by `tools/golden_scores.rs`: what every committed project and take compiles to. `tools/scores_now` compiles the same files with the built crates and `scores_diff.py` compares. `scores_now` carries its own reader for the released file format; that reader is comparison tooling and goes when `formats` is built.
 - `reference/samples.tsv`, written by `tools/golden_samples.rs`: what every committed audio file and every made-up sample decodes to. `tools/samples_now` and `samples_diff.py` compare.
 

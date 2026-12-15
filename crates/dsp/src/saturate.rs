@@ -8,7 +8,7 @@
 
 use crate::biquad::DcBlocker;
 use crate::bounds;
-use crate::fade::{BypassFader, BypassStep, Crossing, Crossover};
+use crate::fade::{BypassFader, BypassStep, Crossing, Crossover, Weight};
 use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame, sanitize_sample};
 use crate::gain::mix_stereo;
 use crate::high_cut::HighCut;
@@ -63,8 +63,10 @@ pub const DRIVE_MIN_OUTPUT_DB: f32 = -12.0;
 /// Maximum post-shaper output trim in dB shared by `Drive` and `DriveModule`.
 pub const DRIVE_MAX_OUTPUT_DB: f32 = 6.0;
 
-/// Precomputed parameter-only coefficients for [`soft_clip_drive_f64`], avoiding
-/// redundant per-sample `powf` and `tanh(k)` calls across stereo channels and steady-state frames.
+/// A symmetric soft clip for a voice or a filter's drive, worked out once for where
+/// its `drive` is, from `0.0` to `1.0`, and then applied to each sample. With no drive it
+/// passes a sample as it is; it shapes the two halves of a wave alike, and what it gives
+/// is bounded.
 #[derive(Clone, Copy, Debug)]
 pub struct SoftClipCoeffs {
     k: f64,
@@ -118,29 +120,22 @@ impl SoftClipCoeffs {
     }
 }
 
-/// Symmetric soft-clipping saturator in `f64` for synth voices and filter pre-drive.
+/// The shape a drive gives a sample, worked out once for where its amounts are and
+/// then applied to each sample: `drive` from `0.0` to `1.0`, and `asymmetry` from
+/// `-1.0` to `1.0`, each held to its range.
 ///
-/// Satisfies `soft_clip_drive_f64(x, 0.0) == x` exactly, is `C^∞` smooth across
-/// `drive ∈ [0.0, 1.0]`, odd-symmetric (zero DC offset), and strictly bounded.
-#[inline]
-pub fn soft_clip_drive_f64(x: f64, drive: f64) -> f64 {
-    SoftClipCoeffs::new(drive).shape(x)
-}
-
-/// Symmetric soft-clipping saturator (`f32` wrapper over [`soft_clip_drive_f64`]).
-#[inline]
-pub fn soft_clip_drive(x: f32, drive: f32) -> f32 {
-    soft_clip_drive_f64(f64::from(x), f64::from(drive)) as f32
-}
-
-/// Precomputed parameter-only waveshaper coefficients shared by [`drive_shape_mode_asym_f64`],
-/// [`shape_drive_oversampled_2x_coeffs`] and [`DriveStage`].
+/// - [`DriveMode::Tape`]: tube and tape saturation (`0 -> 14×` overdrive); `asymmetry`
+///   shifts the bias, for 2nd and 4th harmonics.
+/// - [`DriveMode::HardClip`]: an op-amp and diode clipper (`1× -> 64.5×`, `+36 dB` of
+///   overdrive) with a knee at `0.96` and `k^(-0.15)` output compensation;
+///   `asymmetry` curves the signal before the clip and sets the two rails apart.
+/// - [`DriveMode::Fold`]: a sine wavefolder (`k = 1 + 2.5 d + 14 d^2`); `asymmetry`
+///   offsets where it folds, for even harmonics.
 ///
-/// Computing `exp`, `powf`, `tanh(k)`, `tanh(bias)`, and `sin(bias)` once per parameter update
-/// eliminates 4× redundant transcendental work per oversampled stereo frame while keeping the
-/// waveshaper transfer function strictly identical.
+/// With no drive every circuit passes a sample as it is, each gives `0.0` for `0.0`,
+/// and with no asymmetry each shapes the two halves of a wave alike.
 #[derive(Clone, Copy, Debug)]
-pub struct DriveShaperCoeffs {
+struct DriveShaperCoeffs {
     mode: DriveMode,
     bypass: bool,
     linear_only: bool,
@@ -314,46 +309,6 @@ impl DriveShaperCoeffs {
     }
 }
 
-/// Single-point-of-truth waveshaper in `f64` for all [`DriveMode`] circuits with
-/// continuous bipolar `asymmetry ∈ [-1.0, 1.0]`, shared by both real-time
-/// [`Drive::process`] and UI transfer plots ([`drive_transfer_sample`]).
-///
-/// - [`DriveMode::Tape`]: Warm asymmetric tube/tape saturation (`0 -> 14×` overdrive);
-///   `asymmetry` shifts cathode/tape bias for controllable 2nd + 4th even harmonics.
-/// - [`DriveMode::HardClip`]: Aggressive op-amp/diode hard clipper (`1× -> 64.5×` = `+36 dB`
-///   overdrive) with a tight `C²` `tanh` knee at `0.96`, smooth zero-pop onset from linear `x`,
-///   and `k^(-0.15)` output compensation; `asymmetry` introduces smooth pre-clip diode curvature
-///   and asymmetric `+/-` clip rails (like 1 vs 2 anti-parallel diodes).
-/// - [`DriveMode::Fold`]: West-Coast sine wavefolder (`k = 1 + 2.5 d + 14 d^2`);
-///   `asymmetry` adds wavefolder symmetry offset for rich even-harmonic folding.
-///
-/// Every mode satisfies exact `drive_shape_mode_asym_f64(x, 0.0, asym, mode) == x`,
-/// `drive_shape_mode_asym_f64(0.0, d, asym, mode) == 0.0`, and bit-identical output to
-/// symmetric operation when `asymmetry == 0.0`.
-#[inline]
-pub fn drive_shape_mode_asym_f64(x: f64, drive: f64, asymmetry: f64, mode: DriveMode) -> f64 {
-    DriveShaperCoeffs::new(drive, asymmetry, mode).shape(x)
-}
-
-/// Multi-mode saturation waveshaper with asymmetry (`f32` wrapper over [`drive_shape_mode_asym_f64`]).
-#[inline]
-pub fn drive_shape_mode_asym(x: f32, drive: f32, asymmetry: f32, mode: DriveMode) -> f32 {
-    drive_shape_mode_asym_f64(f64::from(x), f64::from(drive), f64::from(asymmetry), mode) as f32
-}
-
-/// Single-point-of-truth symmetric waveshaper in `f64` (`asymmetry = 0.0`), delegating
-/// directly to [`drive_shape_mode_asym_f64`].
-#[inline]
-pub fn drive_shape_mode_f64(x: f64, drive: f64, mode: DriveMode) -> f64 {
-    drive_shape_mode_asym_f64(x, drive, 0.0, mode)
-}
-
-/// Multi-mode saturation waveshaper (`f32` wrapper over [`drive_shape_mode_f64`]).
-#[inline]
-pub fn drive_shape_mode(x: f32, drive: f32, mode: DriveMode) -> f32 {
-    drive_shape_mode_f64(f64::from(x), f64::from(drive), mode) as f32
-}
-
 /// The knee of the hard clip's rail.
 ///
 /// Passes inputs with `|x| <= knee` bit-identically untouched, then compresses
@@ -371,26 +326,6 @@ fn soft_knee(x: f64, knee: f64, headroom: f64) -> f64 {
         return x.signum() * knee;
     }
     x.signum() * (knee + headroom * ((a - knee) / headroom).tanh())
-}
-
-/// What a drive set as `patch` makes of one sample, for drawing its curve: the shape,
-/// the output level and the mix, without what depends on the sound before it (the
-/// tone and the DC block).
-#[inline]
-pub fn drive_transfer_sample(x: f32, patch: &DrivePatch) -> f32 {
-    let x = sanitize_sample(x);
-    let def = DrivePatch::default();
-    let (out_lo, out_hi) = bounds::OUTPUT_DB.into_inner();
-    let (mix_lo, mix_hi) = bounds::MIX.into_inner();
-    let shaped = drive_shape_mode_asym(x, patch.drive, patch.asymmetry, patch.mode);
-    let out_gain = db_to_lin(crate::finite::sanitize_clamp(
-        patch.output_db,
-        out_lo,
-        out_hi,
-        def.output_db,
-    ));
-    let mix = crate::finite::sanitize_clamp(patch.mix, mix_lo, mix_hi, def.mix);
-    x * (1.0 - mix) + shaped * out_gain * mix
 }
 
 /// 9th-order elliptic polyphase allpass halfband 2× oversampler coefficients (`65 dB` stopband).
@@ -509,11 +444,10 @@ impl Halfband2x {
 /// Zero-allocation stereo phase-alignment allpass matching the passband phase of
 /// [`Halfband2x`] (`A0(z)²`) with exact unity magnitude (`0.000 dB`) at every frequency.
 ///
-/// Running parallel dry signals through `Halfband2xDryAlign` eliminates comb notches
-/// when blending un-shaped dry audio with 2× oversampled wet audio in [`Drive`] and
-/// voice-level `DriveNode` processing.
+/// Running the dry sound through one keeps it in phase with the 2× oversampled shaped
+/// sound it is mixed with in a [`DriveStage`], so the two do not comb.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Halfband2xDryAlign {
+struct Halfband2xDryAlign {
     stage1: [[f64; 2]; 2],
     stage2: [[f64; 2]; 2],
 }
@@ -552,9 +486,9 @@ impl Halfband2xDryAlign {
     }
 }
 
-/// Zero-alloc 2× oversampled stereo drive shaper using precomputed [`DriveShaperCoeffs`].
+/// A stereo frame shaped at twice the rate.
 #[inline]
-pub fn shape_drive_oversampled_2x_coeffs(
+fn shape_drive_oversampled_2x_coeffs(
     os: &mut Halfband2x,
     input: [f64; 2],
     coeffs: DriveShaperCoeffs,
@@ -593,7 +527,7 @@ pub struct DriveStage {
     dc_blocker: DcBlocker,
     /// How far the DC blocker is in the path. The blocker holds nothing while it is
     /// out of it.
-    dc_block: Smoother,
+    dc_block: Weight,
     tone: HighCut,
     shaper_key: (u64, u64, DriveMode),
     shaper: DriveShaperCoeffs,
@@ -609,7 +543,7 @@ impl DriveStage {
             os: Halfband2x::new(),
             dry_align: Halfband2xDryAlign::new(),
             dc_blocker: DcBlocker::new(sample_rate),
-            dc_block: Smoother::new(Self::weight(block_dc), GLIDE_MS, sample_rate),
+            dc_block: Weight::new(Self::weight(block_dc), GLIDE_MS, sample_rate),
             tone: HighCut::new(sample_rate, bounds::TONE_HZ, tone_hz),
             shaper_key: (0.0_f64.to_bits(), 0.0_f64.to_bits(), mode),
             shaper: DriveShaperCoeffs::BYPASS,
@@ -651,7 +585,7 @@ impl DriveStage {
     pub fn settle(&mut self) {
         self.circuit.settle();
         self.tone.settle();
-        self.dc_block.snap(self.dc_block.target());
+        self.dc_block.settle();
         self.rest_blocker(true);
     }
 
@@ -685,7 +619,7 @@ impl DriveStage {
     #[inline]
     fn level(&mut self, shaped: [f64; 2]) -> [f64; 2] {
         let was_in = self.dc_block.current() > 0.0;
-        let weight = self.dc_block.next();
+        let weight = self.dc_block.step();
         if weight > 0.0 {
             let blocked = self.dc_blocker.process_stereo(shaped);
             return mix_stereo(shaped, blocked, weight);
@@ -942,6 +876,26 @@ impl crate::effect::StereoEffect for Drive {
 mod tests {
     use super::*;
     use std::f64::consts::TAU;
+
+    fn soft_clip_drive(x: f32, drive: f32) -> f32 {
+        SoftClipCoeffs::new(f64::from(drive)).shape(f64::from(x)) as f32
+    }
+
+    fn drive_shape_mode_asym_f64(x: f64, drive: f64, asymmetry: f64, mode: DriveMode) -> f64 {
+        DriveShaperCoeffs::new(drive, asymmetry, mode).shape(x)
+    }
+
+    fn drive_shape_mode_asym(x: f32, drive: f32, asymmetry: f32, mode: DriveMode) -> f32 {
+        drive_shape_mode_asym_f64(f64::from(x), f64::from(drive), f64::from(asymmetry), mode) as f32
+    }
+
+    fn drive_shape_mode_f64(x: f64, drive: f64, mode: DriveMode) -> f64 {
+        drive_shape_mode_asym_f64(x, drive, 0.0, mode)
+    }
+
+    fn drive_shape_mode(x: f32, drive: f32, mode: DriveMode) -> f32 {
+        drive_shape_mode_f64(f64::from(x), f64::from(drive), mode) as f32
+    }
 
     fn dft_mag(samples: &[f32], freq_hz: f64, sr: f64) -> f64 {
         let n = samples.len() as f64;
@@ -1374,6 +1328,74 @@ mod tests {
             }
         }
         largest
+    }
+
+    #[test]
+    fn a_dc_block_that_is_cleared_leaves_the_path_once_its_share_is_silence() {
+        // Frames of silence until a stage that was given an offset holds nothing.
+        let until_quiet = |blocked: bool| {
+            let mut stage = DriveStage::new(48_000.0, DriveMode::Tape, 20_000.0, blocked);
+            for _ in 0..4_800 {
+                stage.process([0.5; 2], 0.0, 0.0, 1.0, 1.0);
+            }
+            stage.set(DriveMode::Tape, 20_000.0, false);
+            let mut frames = 0;
+            while !stage.quiet() {
+                stage.process([0.0; 2], 0.0, 0.0, 1.0, 1.0);
+                frames += 1;
+                assert!(frames < 48_000);
+            }
+            frames
+        };
+        let (plain, cleared) = (until_quiet(false), until_quiet(true));
+        // The blocker fades out over fourteen time constants of its glide, and then
+        // holds nothing: the stage is quiet no later than that after one without it.
+        let fade = (14.0 * f64::from(GLIDE_MS) / 1_000.0 * 48_000.0) as i32;
+        assert!(cleared > plain, "{cleared} {plain}");
+        assert!(
+            cleared <= plain + fade,
+            "{cleared} against {plain} and {fade}"
+        );
+    }
+
+    #[test]
+    fn amounts_past_their_ranges_are_held_to_them_and_what_is_not_a_number_is_none() {
+        let through = |mode, drive: f64, asymmetry: f64| {
+            let mut stage = DriveStage::new(48_000.0, mode, 20_000.0, false);
+            (0..400)
+                .map(|i| {
+                    let x = (f64::from(i) * 0.05).sin() * 0.8;
+                    stage.process([x; 2], drive, asymmetry, 1.0, 1.0)[0]
+                })
+                .collect::<Vec<_>>()
+        };
+        for mode in [DriveMode::Tape, DriveMode::HardClip, DriveMode::Fold] {
+            assert_eq!(through(mode, 3.0, 0.4), through(mode, 1.0, 0.4), "{mode:?}");
+            assert_eq!(
+                through(mode, -2.0, 0.4),
+                through(mode, 0.0, 0.4),
+                "{mode:?}"
+            );
+            assert_eq!(
+                through(mode, f64::NAN, 0.4),
+                through(mode, 0.0, 0.4),
+                "{mode:?}"
+            );
+            assert_eq!(through(mode, 0.6, 4.0), through(mode, 0.6, 1.0), "{mode:?}");
+            assert_eq!(
+                through(mode, 0.6, -4.0),
+                through(mode, 0.6, -1.0),
+                "{mode:?}"
+            );
+            assert_eq!(
+                through(mode, 0.6, f64::NAN),
+                through(mode, 0.6, 0.0),
+                "{mode:?}"
+            );
+            // The ranges are not narrower than that.
+            assert_ne!(through(mode, 1.0, 0.4), through(mode, 0.9, 0.4), "{mode:?}");
+            assert_ne!(through(mode, 0.6, 1.0), through(mode, 0.6, 0.9), "{mode:?}");
+        }
     }
 
     #[test]
@@ -1865,20 +1887,6 @@ mod tests {
             drv.set_parameters(nan_patch);
             let y = drv.process([0.5, -0.5], false);
             assert!(y[0].is_finite() && y[1].is_finite());
-
-            // drive_transfer_sample defaults NaN mix to DrivePatch::default().mix (1.0).
-            let mut wet_ref = DrivePatch {
-                mode: DriveMode::Tape,
-                drive: 0.75,
-                asymmetry: 0.0,
-                tone_hz: 12_000.0,
-                output_db: 0.0,
-                mix: 1.0,
-                block_dc: false,
-            };
-            let ref_y = drive_transfer_sample(0.6, &wet_ref);
-            wet_ref.mix = f32::NAN;
-            assert_eq!(drive_transfer_sample(0.6, &wet_ref), ref_y);
         }
     }
 }
