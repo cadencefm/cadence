@@ -13,6 +13,8 @@ use cadence_dsp::taper::{log_to_norm, norm_to_log};
 use std::fmt;
 use std::num::NonZeroUsize;
 
+pub mod laws;
+
 /// How close to a whole number a value on a [`Scale::Whole`] must be.
 const WHOLE_TOLERANCE: f32 = 1e-4;
 
@@ -396,19 +398,18 @@ impl<'a> Spec<'a> {
     ///
     /// When the parameter cannot hold `default`.
     pub const fn resting_at(mut self, default: f32) -> Self {
-        assert!(
-            self.check(default).is_ok(),
-            "a parameter rests at a value it can hold"
-        );
-        self.default = default;
+        let rest = self.settled(default);
+        assert!(rest.is_ok(), "a parameter rests at a value it can hold");
+        if let Ok(rest) = rest {
+            self.default = rest;
+        }
         self
     }
 
     /// The same parameter resting at `default`, when `default` is known only as the
     /// program runs, such as where a new module of some kind has the parameter.
     pub fn try_resting_at(mut self, default: f32) -> Result<Self, Refusal> {
-        self.check(default)?;
-        self.default = default;
+        self.default = self.settled(default)?;
         Ok(self)
     }
 
@@ -519,13 +520,19 @@ impl<'a> Spec<'a> {
 
     /// The value this parameter holds for one it can hold: the whole number of a
     /// whole one, the listed entry of a listed one, and zero without a sign.
-    fn settled(&self, value: f32) -> Result<f32, Refusal> {
-        self.check(value)?;
-        Ok(positive_zero(match self.scale {
+    const fn settled(&self, value: f32) -> Result<f32, Refusal> {
+        if let Err(refusal) = self.check(value) {
+            return Err(refusal);
+        }
+        let held = match self.scale {
             Scale::Whole => value.round(),
-            Scale::Listed(values) => values[entry_index(values, value)],
+            Scale::Listed(values) => match listed_at(values, value) {
+                Some(at) => values[at],
+                None => value,
+            },
             Scale::Linear | Scale::Logarithmic | Scale::Fader => value,
-        }))
+        };
+        Ok(positive_zero(held))
     }
 
     /// The value in full.
@@ -656,7 +663,7 @@ pub(crate) fn entry_index(values: &[f32], value: f32) -> usize {
 }
 
 /// Zero without a sign, so a value that reads `-0` is never stored or shown.
-fn positive_zero(value: f32) -> f32 {
+const fn positive_zero(value: f32) -> f32 {
     if value == 0.0 {
         0.0
     } else {
@@ -701,6 +708,17 @@ mod tests {
                 .map(|division| division.default()),
             Err(Refusal::NotListed)
         );
+    }
+
+    #[test]
+    fn a_resting_value_is_settled_as_a_read_one_is() {
+        const NEARLY: Spec<'static> = ROOT.resting_at(60.000_04);
+        assert_eq!(NEARLY.default(), 60.0);
+        let nearly =
+            |spec: Spec<'static>, rest| spec.try_resting_at(rest).map(|spec| spec.default());
+        assert_eq!(nearly(ROOT, 59.999_96), Ok(60.0));
+        assert_eq!(nearly(DIVISION, 0.500_04), Ok(0.5));
+        assert!(nearly(TRIM, -0.0).is_ok_and(|rest| rest.is_sign_positive()));
     }
 
     #[test]

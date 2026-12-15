@@ -1,10 +1,12 @@
 use super::*;
+use crate::arrangement::context::ConductorParam;
 use crate::arrangement::context::VoiceParam;
 use crate::arrangement::param::ContextParam;
 use crate::macros::{Binding, Macro};
 use crate::material::transform::NodeParam;
+use crate::measures;
 use cadence_id::{ModuleId, ZoneId};
-use cadence_notation::spec::Refusal;
+use cadence_notation::spec::{laws, Refusal};
 use cadence_sound::control::{InstrumentParam, MarkerRef};
 use cadence_sound::filter_grooves::GrooveBank;
 use cadence_sound::instrument::{RackParam, SampleMarker, ZoneParam};
@@ -616,4 +618,19 @@ fn everything_that_reads_a_node_is_in_one_list() {
         .filter(|(reader, _)| !matches!(reader, Reader::Node(_)));
     let outside: Vec<_> = outside.map(|(_, node)| node).collect();
     assert_eq!(parts.reads().collect::<Vec<_>>(), outside);
+}
+
+#[test]
+fn every_parameter_of_a_node_a_voice_and_a_conductor_keeps_the_rules_of_a_specification() {
+    assert_eq!(laws::check_table::<NodeParam>(), Ok(()));
+    assert_eq!(laws::check_table::<VoiceParam>(), Ok(()));
+    assert_eq!(laws::check_table::<ConductorParam>(), Ok(()));
+    for spec in [
+        Macro::VALUE,
+        measures::TRANSPOSE,
+        measures::DYNAMICS,
+        measures::SWING,
+    ] {
+        assert_eq!(laws::check(&spec), Ok(()), "{spec:?}");
+    }
 }

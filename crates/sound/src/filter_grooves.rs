@@ -454,17 +454,26 @@ impl Unit for GrooveBank {
         self.at(GrooveSlot::nearest(value)).written()
     }
 
+    /// A slot is read from its number, alone or before a name as a slot is written, and
+    /// otherwise from a groove's name: the groove called exactly that, or else the first
+    /// whose name has the text in it.
     fn read(&self, text: &str, _span: Span) -> Result<f32, Refusal> {
-        if let Ok(number) = text.parse::<u8>() {
-            return Ok(f32::from(number));
+        let text = text.trim();
+        let name = text.trim_start_matches(|c: char| c.is_ascii_digit());
+        let number = &text[..text.len() - name.len()];
+        if !number.is_empty() && (name.is_empty() || name.starts_with(' ')) {
+            let slot = number.parse::<u8>().map_err(|_| Refusal::Unreadable)?;
+            return Ok(f32::from(slot));
         }
-        let sought = text.trim().to_ascii_lowercase();
+        let sought = text.to_ascii_lowercase();
         if sought.is_empty() {
             return Err(Refusal::Unreadable);
         }
-        self.grooves
-            .iter()
-            .find(|groove| groove.written().to_ascii_lowercase().contains(&sought))
+        let called = |groove: &&FilterGroove| groove.name().to_ascii_lowercase() == sought;
+        let like = |groove: &&FilterGroove| groove.name().to_ascii_lowercase().contains(&sought);
+        let found = self.grooves.iter().find(called);
+        found
+            .or_else(|| self.grooves.iter().find(like))
             .map(|groove| groove.slot.value())
             .ok_or(Refusal::Unreadable)
     }
@@ -483,6 +492,7 @@ impl Sequence for GrooveBank {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cadence_notation::spec::laws;
     use cadence_notation::spec::{Direction, Stride};
 
     fn slot(number: u8) -> GrooveSlot {
@@ -639,6 +649,17 @@ mod tests {
     }
 
     #[test]
+    fn a_pattern_parameter_keeps_the_rules_of_a_specification_whatever_the_bank_holds() {
+        let gapped = GrooveBank::new([
+            groove(10, "Low", 16, &[127]),
+            groove(20, "High", 16, &[127]),
+        ]);
+        for bank in [GrooveBank::empty(), sparse(), gapped.unwrap()] {
+            assert_eq!(laws::check(&bank.pattern_spec()), Ok(()), "{bank:?}");
+        }
+    }
+
+    #[test]
     fn a_pattern_parameter_is_written_with_the_groove_it_names() {
         let bank = sparse();
         let spec = bank.pattern_spec();
@@ -649,6 +670,19 @@ mod tests {
         assert_eq!(spec.read("high"), Ok(120.0));
         assert_eq!(spec.read("7"), Ok(7.0));
         assert!(spec.read("swell").is_err());
+        // A slot no groove is in reads back as it is written, by its number.
+        assert_eq!(spec.read("60 Neutral Pulse"), Ok(60.0));
+        // A number first is the slot, whatever follows it, and a name is never matched
+        // against another groove's number.
+        assert_eq!(spec.read("7 High"), Ok(7.0));
+        assert!(spec.read("12").is_ok_and(|slot| slot == 12.0));
+        assert!(spec.read("999").is_err());
+        // The groove called exactly what was typed comes before one that only has it
+        // in its name.
+        let mut named = sparse();
+        named.put(groove(3, "Higher", 8, &[127]));
+        assert_eq!(named.pattern_spec().read("high"), Ok(120.0));
+        assert_eq!(named.pattern_spec().read("highe"), Ok(3.0));
     }
 
     #[test]

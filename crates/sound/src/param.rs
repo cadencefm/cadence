@@ -45,3 +45,82 @@ impl<P: ChoiceEnum> fmt::Display for Unfit<P> {
 }
 
 impl<P: ChoiceEnum + fmt::Debug> std::error::Error for Unfit<P> {}
+
+#[cfg(test)]
+mod tests {
+    use crate::filter_grooves::GrooveBank;
+    use crate::instrument::{
+        cable_amount_spec, InPort, ModuleKindTag, ModuleParam, RackParam, SampleMarker,
+        SamplerParams, ZoneParam,
+    };
+    use crate::mixer::{
+        DuckParam, EffectKindTag, EffectParam, ModKindTag, ModLink, RackSend, StripParam,
+    };
+    use cadence_notation::spec::laws;
+
+    #[test]
+    fn every_parameter_of_every_table_keeps_the_rules_of_a_specification() {
+        assert_eq!(laws::check_table::<RackParam>(), Ok(()));
+        assert_eq!(laws::check_table::<ZoneParam>(), Ok(()));
+        assert_eq!(laws::check_table::<ModuleParam>(), Ok(()));
+        assert_eq!(laws::check_table::<StripParam>(), Ok(()));
+        assert_eq!(laws::check_table::<EffectParam>(), Ok(()));
+        assert_eq!(laws::check_table::<DuckParam>(), Ok(()));
+        assert_eq!(laws::check(&RackSend::LEVEL), Ok(()));
+        assert_eq!(laws::check(&ModLink::DEPTH), Ok(()));
+    }
+
+    #[test]
+    fn a_parameter_keeps_the_rules_resting_where_each_kind_that_has_it_rests_it() {
+        let grooves = GrooveBank::empty();
+        for &kind in ModuleKindTag::ALL {
+            for &param in kind.params() {
+                let kept = kind.spec(param).map(|spec| laws::check(&spec));
+                assert_eq!(kept, Some(Ok(())), "{kind:?} {param:?}");
+            }
+        }
+        for &kind in EffectKindTag::ALL {
+            for &param in kind.params() {
+                let kept = kind.spec(param, &grooves).map(|spec| laws::check(&spec));
+                assert_eq!(kept, Some(Ok(())), "{kind:?} {param:?}");
+            }
+        }
+        for &kind in ModKindTag::ALL {
+            let new = kind.default_kind();
+            for &param in new.params() {
+                let kept = new.spec(param).map(|spec| laws::check(&spec));
+                assert_eq!(kept, Some(Ok(())), "{kind:?} {param:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cable_into_any_input_of_any_kind_of_module_keeps_the_rules() {
+        for &kind in ModuleKindTag::ALL {
+            for &port in InPort::ALL {
+                let amount = cable_amount_spec(kind, port);
+                assert_eq!(laws::check(amount), Ok(()), "{kind:?} {port:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_marker_keeps_the_rules_along_a_sample_of_any_length() {
+        let window = SamplerParams {
+            sample_start: 10,
+            sample_end: 60,
+            loop_start: 20,
+            loop_end: 0,
+            ..SamplerParams::default()
+        };
+        for frames in [1, 2, 100, 4_000, 480_000] {
+            for marker in SampleMarker::ALL {
+                for sampler in [SamplerParams::default(), window] {
+                    let kept = sampler.marker(marker, frames);
+                    let kept = kept.map(|marker| laws::check(&marker.spec()));
+                    assert_eq!(kept, Some(Ok(())), "{marker:?} of {frames}");
+                }
+            }
+        }
+    }
+}
