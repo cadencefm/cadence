@@ -1639,11 +1639,11 @@ mod tests {
             };
             let mut mixer = RhythmicFilter::new(sr);
             mixer.set_parameters(patch(200.0));
-            // A stage tuned to a cutoff that glides to where it is set in octaves, with a
-            // time constant of four milliseconds.
+            // A stage tuned to a cutoff that glides to where it is set in octaves, in the
+            // one glide time every setting glides in.
             let mut stage = FilterStage::new(sr, FilterMode::LowPass, 200.0, 0.5);
             let mut cutoff = LogSmoother::new(200.0, LOWEST_CUTOFF_HZ);
-            let glide = one_pole_coeff_ms(4.0, sr);
+            let glide = one_pole_coeff_ms(GLIDE_MS, sr);
             let rest = every * 64;
             for n in 0..rest + (sr * 0.05) as usize {
                 if n == rest {
@@ -1701,20 +1701,20 @@ mod tests {
         let mut mixer = RhythmicFilter::new(SR);
         // By hand: a stage tuned eight frames apart to the cutoff, swept by an envelope
         // that keeps time with the song whatever the amount, times the amount gliding
-        // with a time constant of four milliseconds.
+        // in the one glide time.
         let mut stage = FilterStage::new(SR, FilterMode::LowPass, 900.0, 0.5);
         let mut env = RhythmicEnv::new(SR);
         env.set_pattern(
             CompiledFilterPattern::neutral(),
             RhythmicEnv::DEFAULT_DECAY_MS,
         );
-        let mut octaves = Smoother::new(0.0, 4.0, SR);
+        let mut octaves = Smoother::new(0.0, GLIDE_MS, SR);
         let mut cutoff = LogSmoother::new(
             f64::from(FilterPatch::default().cutoff_hz),
             LOWEST_CUTOFF_HZ,
         );
         cutoff.snap(900.0);
-        let glide = one_pole_coeff_ms(4.0, SR);
+        let glide = one_pole_coeff_ms(GLIDE_MS, SR);
         for n in 0..40_000 {
             if n % 64 == 0 {
                 let at = n as f64 * 120.0 / (15.0 * SR);

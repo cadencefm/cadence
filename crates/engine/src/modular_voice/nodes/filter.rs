@@ -2,6 +2,7 @@
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::filter::{filter_velocity_mod, FilterMode, FilterStage, Tuning, LOWEST_CUTOFF_HZ};
+use cadence_dsp::pitch::semitones_to_octaves;
 use cadence_dsp::rate::control_stride_mask;
 use cadence_dsp::resonator::ModalResonator;
 use cadence_dsp::smooth::{smooth_step, LogSmoother};
@@ -145,7 +146,7 @@ impl VoiceModule for FilterNode {
         };
         if need_update {
             self.last_cv_octaves = cv_octaves;
-            let key_oct = (ctx.note_pitch - 60.0) / 12.0 * f64::from(at.key_tracking);
+            let key_oct = semitones_to_octaves(ctx.note_pitch - 60.0) * f64::from(at.key_tracking);
             let (velocity, env_level) = (ctx.velocity, inputs.filter_env_level);
             self.stage.tune(self.cutoff.current(), |mode| {
                 let by_velocity =

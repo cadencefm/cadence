@@ -17,7 +17,9 @@ use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::osc::fm_depth_from_amount;
 use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
 use cadence_dsp::resonator::ModalResonator;
-use cadence_dsp::smooth::{decay_coeff_60db_ms, glide_coeff_ms, one_pole_coeff_ms, smooth_step};
+use cadence_dsp::smooth::{
+    decay_coeff_60db_ms, glide_coeff_ms, one_pole_coeff_ms, smooth_step, GLIDE_MS,
+};
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{CableId, ModuleId, RackId, ZoneId};
 use cadence_notation::note::MidiNote;
@@ -284,7 +286,7 @@ impl ModularVoice {
             target_zone_pan: 0.0,
             rack_tune: 0.0,
             target_rack_tune: 0.0,
-            smoothing: one_pole_coeff_ms(5.0, sr),
+            smoothing: one_pole_coeff_ms(GLIDE_MS, sr),
             control_counter: 0,
             control_mask: control_stride_mask(sr, VOICE_CONTROL_RATE_HZ),
             fallback_env: 0.0,
@@ -436,7 +438,7 @@ impl ModularVoice {
         self.sample_rate = sr;
         self.control_mask = control_stride_mask(sr, VOICE_CONTROL_RATE_HZ);
         self.bpm = bpm;
-        self.smoothing = one_pole_coeff_ms(5.0, sr);
+        self.smoothing = one_pole_coeff_ms(GLIDE_MS, sr);
         self.voice_settings = playing.voice();
         self.sync_glide_coeff();
         self.zone_root_midi = playing.root_midi();

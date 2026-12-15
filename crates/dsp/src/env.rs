@@ -3,7 +3,7 @@
 
 use crate::bounds;
 use crate::fade::{CHOKE_MS, TAIL_SILENCE_FLOOR};
-use crate::finite::{sanitize_clamp, sanitize_sample};
+use crate::finite::{sanitize_at_least, sanitize_clamp};
 use crate::rate::sanitize_sample_rate;
 use crate::smooth::{
     self, decay_coeff_60db_ms, one_pole_coeff_ms, one_pole_decay_ms, DECAY_LN_60DB,
@@ -1252,7 +1252,7 @@ impl RhythmicEnv {
     ) {
         self.set_pattern(compiled, env_decay_ms);
         self.steps_per_sample = 1.0 / (bpm.step_seconds() * self.sample_rate);
-        let pos = sanitize_sample(song_pos).max(0.0);
+        let pos = sanitize_at_least(song_pos, 0.0);
 
         if !self.clock_synced {
             self.song_pos = pos;
@@ -1384,7 +1384,7 @@ impl RhythmicEnv {
         env_decay_ms: f32,
     ) -> (usize, f32) {
         let len = usize::from(compiled.length).clamp(1, MAX_FILTER_ENV_STEPS);
-        let pat_pos_f = sanitize_sample(song_step_16th).max(0.0) * compiled.steps_per_sixteenth();
+        let pat_pos_f = sanitize_at_least(song_step_16th, 0.0) * compiled.steps_per_sixteenth();
         let abs_step = pat_pos_f.floor() as u64;
         let frac = (pat_pos_f - pat_pos_f.floor()).clamp(0.0, 1.0);
         let cur_slot = (abs_step % len as u64) as usize;
@@ -1466,6 +1466,51 @@ impl RhythmicEnv {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_song_position_before_the_start_with_no_number_or_no_end_is_the_start() {
+        let mut steps = [0_u8; MAX_FILTER_ENV_STEPS];
+        steps[0] = 127;
+        steps[5] = 90;
+        let pattern = CompiledFilterPattern {
+            resolution: 16,
+            length: 16,
+            smooth_attack: false,
+            steps,
+        };
+        let heard = |position: f64| {
+            let mut env = RhythmicEnv::new(48_000.0);
+            env.sync_song_pos(pattern, 240.0, position, Bpm::DEFAULT);
+            let frames: Vec<u64> = (0..4_800).map(|_| env.next_sample().to_bits()).collect();
+            let drawn = RhythmicEnv::eval_at(&pattern, position, Bpm::DEFAULT, 240.0);
+            (frames, drawn)
+        };
+        let start = heard(0.0);
+        for before in [-0.0, -1e-300, -0.25, -3.0, f64::MIN, f64::NEG_INFINITY] {
+            assert!(heard(before) == start, "{before}");
+        }
+        for unreadable in [f64::NAN, f64::INFINITY] {
+            assert!(heard(unreadable) == start, "{unreadable}");
+        }
+        // A position after the start is that position, however small.
+        assert!(heard(1.25) != start);
+        assert_eq!(
+            heard(1.25).1,
+            RhythmicEnv::eval_at(&pattern, 1.25, Bpm::DEFAULT, 240.0)
+        );
+        // The position is held bit for bit: itself after the start, the start's own
+        // zero otherwise.
+        for (position, held) in [
+            (1.25_f64, 1.25_f64),
+            (1e-300, 1e-300),
+            (-0.0, 0.0),
+            (-2.0, 0.0),
+            (f64::NAN, 0.0),
+            (f64::INFINITY, 0.0),
+        ] {
+            assert_eq!(sanitize_at_least(position, 0.0).to_bits(), held.to_bits());
+        }
+    }
 
     #[test]
     fn adsr_retrigger_is_click_free_and_one_shot_terminates() {
