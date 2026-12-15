@@ -7,7 +7,7 @@
 //! never drift from heard audio.
 
 use crate::bounds;
-use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR_F64};
+use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR};
 use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame, sanitize_sample};
 use crate::float::Float;
 use crate::gain::mix_stereo;
@@ -304,7 +304,7 @@ impl StereoBiquad {
         self.z1
             .iter()
             .chain(self.z2.iter())
-            .all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
+            .all(|v| v.abs() < TAIL_SILENCE_FLOOR)
     }
 
     /// Snap coefficients immediately (for initialization or reset). Non-finite
@@ -451,7 +451,7 @@ impl TptOnePoleLpf {
     /// Whether both channel integrator states have decayed below silence (`1e-7`).
     #[inline]
     pub fn quiet(&self) -> bool {
-        self.s.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
+        self.s.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR)
     }
 
     #[inline]
@@ -630,8 +630,8 @@ impl DcBlocker {
     /// Whether both channels have settled below silence (`1e-7`).
     #[inline]
     pub fn quiet(&self) -> bool {
-        self.x1.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
-            && self.y1.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
+        self.x1.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR)
+            && self.y1.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR)
     }
 }
 

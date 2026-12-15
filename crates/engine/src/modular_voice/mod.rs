@@ -11,7 +11,7 @@ mod struck;
 
 pub use struck::Struck;
 
-use cadence_dsp::fade::{CHOKE_MS, FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64};
+use cadence_dsp::fade::{CHOKE_MS, FAST_RELEASE_MS, TAIL_SILENCE_FLOOR};
 use cadence_dsp::finite::{flush_denormal, sanitize_sample};
 use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::osc::fm_depth_from_amount;
@@ -860,7 +860,7 @@ impl ModularVoice {
 
         if self.fallback_releasing {
             self.fallback_env *= self.fallback_release_coeff;
-            if self.fallback_env < TAIL_SILENCE_FLOOR_F64 {
+            if self.fallback_env < TAIL_SILENCE_FLOOR {
                 self.fallback_env = 0.0;
             }
         }
@@ -1054,7 +1054,7 @@ impl ModularVoice {
 
         let forced_fallback_closed = self.fallback_releasing
             && !self.all_env_gates_closed()
-            && self.fallback_env <= TAIL_SILENCE_FLOOR_F64;
+            && self.fallback_env <= TAIL_SILENCE_FLOOR;
 
         let sources_done = if forced_fallback_closed {
             true
@@ -1063,12 +1063,12 @@ impl ModularVoice {
             envs_done || (auto_finish_on_samplers && samplers_done)
         } else if self.sampler_only {
             if self.any_sampler_has_trig_in {
-                samplers_done && self.released && self.fallback_env <= TAIL_SILENCE_FLOOR_F64
+                samplers_done && self.released && self.fallback_env <= TAIL_SILENCE_FLOOR
             } else {
                 samplers_done
             }
         } else {
-            self.fallback_releasing && self.fallback_env <= TAIL_SILENCE_FLOOR_F64
+            self.fallback_releasing && self.fallback_env <= TAIL_SILENCE_FLOOR
         };
 
         if sources_done && self.tails_quiet(envs_done) {
@@ -1088,7 +1088,7 @@ impl ModularVoice {
         if (graph.lifetime_envs().is_empty() && !self.sampler_only)
             || (self.fallback_releasing
                 && !self.all_env_gates_closed()
-                && self.fallback_env <= TAIL_SILENCE_FLOOR_F64)
+                && self.fallback_env <= TAIL_SILENCE_FLOOR)
         {
             return quiet(graph.out_slot().min(graph.ops().len().saturating_sub(1)));
         }

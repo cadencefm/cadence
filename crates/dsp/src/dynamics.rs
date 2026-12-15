@@ -6,8 +6,9 @@
 //! plugin delay compensation stays constant without stale bursts.
 
 use crate::bounds;
-use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR_F32};
+use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR};
 use crate::finite::{sanitize_clamp, sanitize_frame, sanitize_sample};
+use crate::float::Float;
 use crate::gain::mix_stereo;
 use crate::level::{db_to_lin, lin_to_db};
 use crate::rate::sanitize_sample_rate;
@@ -475,7 +476,8 @@ impl Limiter {
 
     #[inline]
     fn observe_tail_silence(&mut self, dry_in: [f32; 2]) {
-        if dry_in[0].abs() >= TAIL_SILENCE_FLOOR_F32 || dry_in[1].abs() >= TAIL_SILENCE_FLOOR_F32 {
+        let floor = f32::of(TAIL_SILENCE_FLOOR);
+        if dry_in[0].abs() >= floor || dry_in[1].abs() >= floor {
             self.tail_quiet = false;
             self.tail_silent_frames = 0;
         } else if !self.tail_quiet && self.gr_db == 0.0 && self.current_gr_db == 0.0 {

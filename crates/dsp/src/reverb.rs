@@ -10,8 +10,9 @@
 use crate::biquad::TptOnePoleLpf;
 use crate::bounds;
 use crate::delay::MonoDelayLine;
-use crate::fade::{hann_fade_in, BypassFader, BypassStep, TAIL_SILENCE_FLOOR_F32};
+use crate::fade::{hann_fade_in, BypassFader, BypassStep, TAIL_SILENCE_FLOOR};
 use crate::finite::{sanitize_clamp, sanitize_frame};
+use crate::float::Float;
 use crate::gain::mix_stereo;
 use crate::gain::stereo_ms_width_uncorrelated;
 use crate::rate::{
@@ -482,8 +483,8 @@ impl Reverb {
 
         // Age reverb tails naturally when bypassed by feeding silence into the network.
         let feed = if bypassed { [0.0; 2] } else { dry };
-        let feed_silent =
-            feed[0].abs() < TAIL_SILENCE_FLOOR_F32 && feed[1].abs() < TAIL_SILENCE_FLOOR_F32;
+        let floor = f32::of(TAIL_SILENCE_FLOOR);
+        let feed_silent = feed[0].abs() < floor && feed[1].abs() < floor;
         if !feed_silent {
             self.tail_quiet = false;
             self.tail_silent_frames = 0;
@@ -560,9 +561,7 @@ impl Reverb {
         }
 
         if !self.tail_quiet && feed_silent {
-            if max_tail_abs < TAIL_SILENCE_FLOOR_F32
-                && self.damping_lpf.iter().all(TptOnePoleLpf::quiet)
-            {
+            if max_tail_abs < floor && self.damping_lpf.iter().all(TptOnePoleLpf::quiet) {
                 self.tail_silent_frames = self.tail_silent_frames.saturating_add(1);
                 let max_predelay = predelay_frames.max(self.predelay_frames.target());
                 let max_diff = (self.diffuser_lengths[0] + self.diffuser_lengths[1])

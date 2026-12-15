@@ -7,8 +7,9 @@
 
 use crate::bounds;
 use crate::delay::DelayLine;
-use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64};
+use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR};
 use crate::finite::{sanitize_clamp, sanitize_frame, sanitize_sample, sanitize_unit};
+use crate::float::Float;
 use crate::gain::mix_stereo;
 use crate::high_cut::HighCut;
 use crate::osc::phase_wrap;
@@ -269,8 +270,8 @@ impl Chorus {
             BypassStep::Active(w) => w,
         };
 
-        let dry_silent =
-            dry[0].abs() < TAIL_SILENCE_FLOOR_F32 && dry[1].abs() < TAIL_SILENCE_FLOOR_F32;
+        let floor = f32::of(TAIL_SILENCE_FLOOR);
+        let dry_silent = dry[0].abs() < floor && dry[1].abs() < floor;
         if !dry_silent {
             self.tail_quiet = false;
             self.tail_silent_frames = 0;
@@ -301,8 +302,8 @@ impl Chorus {
             );
         let toned = self.high_cut.process_stereo([wet_l, wet_r]);
         if !self.tail_quiet && dry_silent {
-            if toned[0].abs() < TAIL_SILENCE_FLOOR_F64
-                && toned[1].abs() < TAIL_SILENCE_FLOOR_F64
+            if toned[0].abs() < TAIL_SILENCE_FLOOR
+                && toned[1].abs() < TAIL_SILENCE_FLOOR
                 && self.high_cut.quiet()
             {
                 self.tail_silent_frames = self.tail_silent_frames.saturating_add(1);

@@ -1,7 +1,7 @@
 //! Modular stereo sample-player voice node backed by [`SamplerParams`] and [`SamplerCursor`].
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule, TRIG_THRESHOLD};
-use cadence_dsp::fade::{FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64};
+use cadence_dsp::fade::{FAST_RELEASE_MS, TAIL_SILENCE_FLOOR};
 use cadence_dsp::pitch::semitones_to_ratio;
 use cadence_dsp::sampler_voice::SamplerCursor;
 use cadence_dsp::smooth::{decay_coeff_60db_ms, smooth_step};
@@ -224,7 +224,7 @@ impl VoiceModule for SamplerNode {
         if self.releasing {
             gain *= self.release_gain;
             self.release_gain *= self.release_coeff;
-            if self.release_gain < TAIL_SILENCE_FLOOR_F64 {
+            if self.release_gain < TAIL_SILENCE_FLOOR {
                 self.release_gain = 0.0;
                 self.cursor.stop();
             }

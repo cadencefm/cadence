@@ -2,7 +2,7 @@
 //! decimator (`LoFiProcessor`) plus transfer-curve evaluation (`lofi_transfer_sample`)
 //! shared by audio processing and anything that draws the transfer curve.
 
-use crate::fade::TAIL_SILENCE_FLOOR_F64;
+use crate::fade::TAIL_SILENCE_FLOOR;
 use crate::finite::sanitize_sample;
 use crate::gain::mix_stereo;
 use crate::rate::sanitize_sample_rate;
@@ -107,7 +107,7 @@ impl LoFiProcessor {
     /// Whether the held zero-order-hold registers have settled below silence (`1e-7`).
     #[inline]
     pub fn quiet(&self) -> bool {
-        self.held.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
+        self.held.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR)
     }
 
     /// Process one stereo frame at `f64` precision.

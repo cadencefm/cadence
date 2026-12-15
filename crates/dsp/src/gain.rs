@@ -17,6 +17,7 @@
 //! unity (`[x, x] -> x`) for mono CV/FM modulation, oscilloscope display, and mono DAC
 //! downmixes paired with unity-centered stereo buses.
 
+use crate::fade::TAIL_SILENCE_FLOOR;
 use crate::finite::{sanitize_clamp, sanitize_sample};
 use crate::float::Float;
 use crate::level::{db_to_lin, lin_to_db, LIN_FLOOR};
@@ -340,8 +341,7 @@ impl StereoMeterBallistics {
         };
         let sq_decay = decay64 * decay64;
         let alpha = (1.0 - sq_decay).clamp(0.0, 1.0);
-        let sq_floor = f64::from(crate::fade::TAIL_SILENCE_FLOOR_F32)
-            * f64::from(crate::fade::TAIL_SILENCE_FLOOR_F32);
+        let sq_floor = TAIL_SILENCE_FLOOR * TAIL_SILENCE_FLOOR;
         let prev_sq_l = if self.out_sq[0].is_finite() {
             self.out_sq[0].max(0.0)
         } else {
@@ -394,8 +394,7 @@ impl StereoMeterBallistics {
             0.0
         };
         let sq_decay = decay64 * decay64;
-        let sq_floor = f64::from(crate::fade::TAIL_SILENCE_FLOOR_F32)
-            * f64::from(crate::fade::TAIL_SILENCE_FLOOR_F32);
+        let sq_floor = TAIL_SILENCE_FLOOR * TAIL_SILENCE_FLOOR;
         for sq in &mut self.out_sq {
             let next = *sq * sq_decay;
             *sq = if !next.is_finite() || next < sq_floor {

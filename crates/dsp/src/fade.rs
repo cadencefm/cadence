@@ -12,11 +12,13 @@ pub const FAST_RELEASE_MS: f64 = 10.0;
 /// Click-free insert effect bypass crossfade time constant (`1.5 ms`).
 const BYPASS_FADE_MS: f32 = 1.5;
 
-/// Tail silence floor (`-140 dB`, `1e-7`) for idling bypassed time-based effects and
-/// quiet filter/resonator tail detectors.
-pub const TAIL_SILENCE_FLOOR_F32: f32 = 1e-7;
-/// Double-precision tail silence floor (`-140 dB`, `1e-7`).
-pub const TAIL_SILENCE_FLOOR_F64: f64 = 1e-7;
+/// The level below which what is left of a tail is silence (`1e-7`, `-140 dB`): a
+/// time-based effect, a filter or a voice holding no more than this has stopped
+/// sounding. It is read at either width with [`Float::of`](crate::float::Float::of).
+pub const TAIL_SILENCE_FLOOR: f64 = 1e-7;
+
+/// [`TAIL_SILENCE_FLOOR`] under the name `env` and `filter` read it by.
+pub(crate) const TAIL_SILENCE_FLOOR_F64: f64 = TAIL_SILENCE_FLOOR;
 
 /// A share of something, from `0.0` to `1.0`, that glides to where it is set and is
 /// there once what is left of the way is silence.
@@ -365,6 +367,16 @@ impl BypassFader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tail_is_silent_below_minus_140_db_at_either_width() {
+        use crate::float::Float;
+        assert!((20.0 * TAIL_SILENCE_FLOOR.log10() + 140.0).abs() < 1e-9);
+        assert!((20.0 * f32::of(TAIL_SILENCE_FLOOR).log10() + 140.0).abs() < 1e-4);
+        // The narrow floor is the nearest narrow number to the wide one.
+        let narrow = f64::from(f32::of(TAIL_SILENCE_FLOOR));
+        assert!((narrow - TAIL_SILENCE_FLOOR).abs() <= narrow * f64::from(f32::EPSILON));
+    }
 
     #[test]
     fn a_weight_is_where_it_is_going_once_what_is_left_of_the_way_is_silence() {

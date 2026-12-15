@@ -1,7 +1,7 @@
 //! Voltage-controlled amplifier and 4-quadrant audio-rate ring modulator voice node.
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
-use cadence_dsp::fade::TAIL_SILENCE_FLOOR_F64;
+use cadence_dsp::fade::TAIL_SILENCE_FLOOR;
 use cadence_dsp::smooth::smooth_step;
 use cadence_sound::instrument::VcaModule;
 
@@ -22,12 +22,12 @@ impl VcaNode {
         }
     }
 
-    /// True when both the smoothed and target DC bias sit within [`TAIL_SILENCE_FLOOR_F64`],
+    /// True when both the smoothed and target DC bias sit within [`TAIL_SILENCE_FLOOR`],
     /// guaranteeing an envelope-gated VCA passes exact silence once its CV reaches zero.
     #[inline]
     pub(in crate::modular_voice) fn is_bias_closed(&self) -> bool {
-        f64::from(self.current.bias).abs() <= TAIL_SILENCE_FLOOR_F64
-            && f64::from(self.target.bias).abs() <= TAIL_SILENCE_FLOOR_F64
+        f64::from(self.current.bias).abs() <= TAIL_SILENCE_FLOOR
+            && f64::from(self.target.bias).abs() <= TAIL_SILENCE_FLOOR
     }
 }
 

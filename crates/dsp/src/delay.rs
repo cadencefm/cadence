@@ -7,8 +7,9 @@
 //! none unless it is set, and click-free bypass crossfade.
 
 use crate::bounds;
-use crate::fade::{hann_fade_in, BypassFader, BypassStep, TAIL_SILENCE_FLOOR_F32};
+use crate::fade::{hann_fade_in, BypassFader, BypassStep, TAIL_SILENCE_FLOOR};
 use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame};
+use crate::float::Float;
 use crate::gain::mix_stereo;
 use crate::gain::stereo_mid;
 use crate::high_cut::HighCut;
@@ -476,8 +477,8 @@ impl Delay {
 
         // Feed [0, 0] while bypassed so the delay tail ages out cleanly and never resurfaces.
         let feed = if bypassed { [0.0; 2] } else { dry };
-        let feed_silent =
-            feed[0].abs() < TAIL_SILENCE_FLOOR_F32 && feed[1].abs() < TAIL_SILENCE_FLOOR_F32;
+        let floor = f32::of(TAIL_SILENCE_FLOOR);
+        let feed_silent = feed[0].abs() < floor && feed[1].abs() < floor;
         if !feed_silent {
             self.tail_quiet = false;
             self.tail_silent_frames = 0;
@@ -504,7 +505,7 @@ impl Delay {
                 .max(delayed[1].abs())
                 .max(next_l.abs())
                 .max(next_r.abs());
-            if tail_peak < TAIL_SILENCE_FLOOR_F32 && self.high_cut.quiet() {
+            if tail_peak < floor && self.high_cut.quiet() {
                 self.tail_silent_frames = self.tail_silent_frames.saturating_add(1);
                 let active_delay = if self.xfade < 1.0 {
                     self.time_a.max(self.time_b).max(self.target_time)

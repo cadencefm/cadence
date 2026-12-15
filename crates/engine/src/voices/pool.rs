@@ -7,7 +7,8 @@ use super::keys::KeysDown;
 use super::voice::{Following, Moved, Origin, Seat, Strike, Voice};
 use crate::modular_voice::{SampleSource, Samples, Struck, VoiceStart, Watched};
 use cadence_dsp::env::HoldDecayEnv;
-use cadence_dsp::fade::{FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F32};
+use cadence_dsp::fade::{FAST_RELEASE_MS, TAIL_SILENCE_FLOOR};
+use cadence_dsp::float::Float;
 use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::noise::{mix_seed, SECONDARY_WEYL_SALT_32};
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
@@ -309,7 +310,8 @@ impl RackFades {
 
 /// Whether a frame is loud enough to fade out rather than let go.
 fn heard(frame: [f32; 2]) -> bool {
-    frame[0].abs() > TAIL_SILENCE_FLOOR_F32 || frame[1].abs() > TAIL_SILENCE_FLOOR_F32
+    let floor = f32::of(TAIL_SILENCE_FLOOR);
+    frame[0].abs() > floor || frame[1].abs() > floor
 }
 
 /// The pitch a zone played one note at a time last reached.
