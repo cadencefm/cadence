@@ -53,10 +53,7 @@ fn loudest(frames: &[f32]) -> f32 {
 fn a_song_is_rendered_whole_to_a_wav_of_what_was_played() {
     let kept = kept(Instrument::demo_bass());
     let rendered = kept.render().unwrap();
-    assert_eq!(
-        (rendered.frames, rendered.rate, rendered.lost),
-        (BAR_FRAMES, RATE, 0)
-    );
+    assert_eq!((rendered.frames, rendered.rate), (BAR_FRAMES, RATE));
     assert!(rendered.peak > 0.01, "{rendered:?}");
 
     let (left, right) = kept.written();
@@ -121,7 +118,6 @@ fn a_render_is_said_in_a_line_with_what_of_it_is_not_as_written() {
         frames: BAR_FRAMES,
         rate: RATE,
         peak: 0.5,
-        lost: 0,
     };
     assert_eq!(
         rendered.to_string(),
@@ -129,11 +125,10 @@ fn a_render_is_said_in_a_line_with_what_of_it_is_not_as_written() {
     );
     let over = Rendered {
         peak: 2.0,
-        lost: 3,
         ..rendered
     };
     assert_eq!(
         over.to_string(),
-        "90000 frames, 1.88 s at 48000 Hz, peak +6.0 dBFS, held to full scale, 3 notes not played"
+        "90000 frames, 1.88 s at 48000 Hz, peak +6.0 dBFS, held to full scale"
     );
 }

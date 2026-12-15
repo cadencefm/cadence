@@ -746,5 +746,56 @@ fn playing_asks_the_heap_for_nothing() {
         player.play(2, Some(3));
         while player.render_run().is_some() {}
     });
-    assert_eq!(player.lost(), 0);
+}
+
+#[test]
+fn the_transport_plays_the_last_step_it_counts_and_comes_to_rest_there() {
+    // A note on every step: each of the last two steps the transport counts plays its own.
+    let mut score = song(sound(racks(), 4));
+    for slot in 0..4 {
+        write(&mut score, slot, LEAD, 0.0, &[60]);
+    }
+    let score = score.finish().expect("a score");
+    let mut player = player(score.clone());
+    player.play(u64::MAX - 1, None);
+    let heard = hear(&mut player, steps(1.0), 64);
+    assert_starts_at(&heard, 0);
+    assert!(player.is_playing());
+    let heard = hear(&mut player, steps(1.0), 64);
+    assert_starts_at(&heard, 0);
+    assert!(player.is_playing());
+    hear(&mut player, 64, 64);
+    assert!(!player.is_playing());
+    assert_eq!(player.position(), u64::MAX as f64);
+
+    // Started there, it plays that one step.
+    let mut player = self::player(score.clone());
+    player.play(u64::MAX, None);
+    let mut runs = 0;
+    while player.render_run().is_some() {
+        runs += 1;
+    }
+    assert!(runs > 0 && !player.is_playing());
+    assert_eq!(player.position(), u64::MAX as f64);
+
+    // Told to stop at it, it plays nothing.
+    let mut player = self::player(score);
+    player.play(u64::MAX, Some(u64::MAX));
+    assert_eq!(player.render_run(), None);
+}
+
+#[test]
+fn a_step_of_a_frame_begins_on_each_frame() {
+    // At this rate a step is less than a frame, so it lasts one.
+    let mut score = song(sound(racks(), 4));
+    write(&mut score, 1, LEAD, 0.5, &[60]);
+    let score = score.finish().expect("a score");
+    let mut player = Player::new(score, SampleBank::default(), 4.0);
+    player.play(u64::MAX - 8, None);
+    let mut frames = 0;
+    while let Some(run) = player.render_run() {
+        frames += run.len();
+    }
+    assert_eq!(frames, 9);
+    assert_eq!(player.position(), u64::MAX as f64);
 }

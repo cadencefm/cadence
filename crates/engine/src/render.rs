@@ -10,9 +10,6 @@ use cadence_playback::score::Score;
 pub struct Rendered {
     /// How many frames the stretch lasted.
     pub frames: u64,
-    /// How many notes were not played because too many were waiting for their frame
-    /// at once.
-    pub lost: u32,
 }
 
 /// Renders the transport steps of a score from `from` until `until` at a sample
@@ -54,10 +51,7 @@ pub fn render(
         late -= run.len();
         hear(run);
     }
-    Rendered {
-        frames,
-        lost: player.lost(),
-    }
+    Rendered { frames }
 }
 
 #[cfg(test)]
@@ -128,7 +122,6 @@ mod tests {
             "{} frames",
             heard.len()
         );
-        assert_eq!(rendered.lost, 0);
         // The note of the third step, and again the next time round.
         let first = first_heard(&heard).unwrap();
         assert!(first.abs_diff(steps(1.0)) < 4, "first heard at {first}");

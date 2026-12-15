@@ -93,7 +93,6 @@ fn sample(path: &Path) -> Result<SampleData, String> {
 struct Heard {
     mono: Mono,
     frames: usize,
-    lost: u32,
     peak: f32,
     rms: f64,
 }
@@ -127,7 +126,7 @@ impl Example {
 
         let (mut left, mut right) = (Vec::new(), Vec::new());
         let stretch = (0, score.steps() as u64);
-        let rendered = render(score, self.bank.clone(), f64::from(RATE), stretch, |run| {
+        render(score, self.bank.clone(), f64::from(RATE), stretch, |run| {
             left.extend(run.iter().map(|frame| frame[0]));
             right.extend(run.iter().map(|frame| frame[1]));
         });
@@ -152,7 +151,6 @@ impl Example {
         Ok(Heard {
             mono,
             frames,
-            lost: rendered.lost,
             peak,
             rms,
         })
@@ -191,11 +189,10 @@ impl Said<'_> {
         let seconds = heard.frames as f64 / f64::from(RATE);
         let db = |level: f64| 20.0 * level.max(1e-9).log10();
         println!(
-            "{name}\t{} frames\t{seconds:.2} s\tpeak {:.1} dBFS\trms {:.1} dBFS\t{} notes lost",
+            "{name}\t{} frames\t{seconds:.2} s\tpeak {:.1} dBFS\trms {:.1} dBFS",
             heard.frames,
             db(f64::from(heard.peak)),
             db(heard.rms),
-            heard.lost
         );
         let Some(against) = self.against else {
             return;

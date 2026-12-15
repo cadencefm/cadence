@@ -18,6 +18,11 @@ use std::collections::{BTreeSet, HashMap};
 /// The tones of an event as they sound: each pitch the note its key gave it.
 pub type Sounded = Tones<MidiNote>;
 
+/// The most events of one step a score holds that start after the step begins. Whoever
+/// plays a score keeps those waiting for their frames, with those the step before
+/// pushed into the step, so twice this is all that ever waits.
+pub const MOST_LATE: usize = 1024;
+
 /// A control of the rack an event plays, set for that event alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lock {
@@ -198,6 +203,8 @@ pub enum Refused {
     TooManyLocks,
     /// More events or locks than a score addresses.
     TooMuch,
+    /// More than [`MOST_LATE`] events of one step start after it begins.
+    TooManyLate { step: usize },
     /// The racks are not the ones the score was made with, in their places.
     OtherRacks,
 }
@@ -347,6 +354,15 @@ impl Score {
     }
 }
 
+/// The events written at a step of a score being made.
+#[derive(Clone, Debug, Default)]
+struct Written {
+    /// Each with where its lane lies among the lanes.
+    events: Vec<(usize, Entry)>,
+    /// How many of them start after the step begins.
+    late: usize,
+}
+
 /// Makes a score, event by event.
 #[derive(Clone, Debug)]
 pub struct Builder {
@@ -356,7 +372,7 @@ pub struct Builder {
     /// Where each lane of the song lies in its order.
     lanes: HashMap<LaneId, usize>,
     /// The events of each step, each with where its lane lies among the lanes.
-    steps: Vec<Vec<(usize, Entry)>>,
+    steps: Vec<Written>,
     locks: Vec<Lock>,
     sounding: BTreeSet<RackId>,
 }
@@ -382,7 +398,7 @@ impl Builder {
             tempo,
             sound,
             lanes: order,
-            steps: vec![Vec::new(); steps],
+            steps: vec![Written::default(); steps],
             locks: Vec::new(),
             sounding: BTreeSet::new(),
         })
@@ -409,8 +425,12 @@ impl Builder {
         tones: Sounded,
         locks: &[Lock],
     ) -> Result<(), Refused> {
-        if slot >= self.steps.len() {
+        let Some(written) = self.steps.get(slot) else {
             return Err(Refused::PastEnd { step: slot });
+        };
+        let late = start.0 > 0.0;
+        if late && written.late >= MOST_LATE {
+            return Err(Refused::TooManyLate { step: slot });
         }
         let at = self.sound.slot_of(rack).ok_or(Refused::NoRack(rack))?;
         let held = self.sound.rack(at).ok_or(Refused::NoRack(rack))?;
@@ -440,7 +460,9 @@ impl Builder {
             locks: (first, locks.len() as u16),
         };
         self.locks.extend_from_slice(locks);
-        self.steps[slot].push((order.unwrap_or(usize::MAX), event));
+        let written = &mut self.steps[slot];
+        written.events.push((order.unwrap_or(usize::MAX), event));
+        written.late += usize::from(late);
         self.sounding.insert(rack);
         Ok(())
     }
@@ -449,7 +471,10 @@ impl Builder {
     pub fn finish(self) -> Result<Score, Refused> {
         let mut events = Vec::new();
         let mut steps = Vec::with_capacity(self.steps.len());
-        for mut step in self.steps {
+        for Written {
+            events: mut step, ..
+        } in self.steps
+        {
             step.sort_by(|(lane_a, a), (lane_b, b)| {
                 let starts = a.start.0.total_cmp(&b.start.0);
                 starts.then(a.rack.cmp(&b.rack)).then(lane_a.cmp(lane_b))
@@ -602,6 +627,22 @@ mod tests {
         assert_eq!(play(0, NOWHERE), Err(Refused::NoRack(NOWHERE)));
         assert_eq!(play(0, ROOM), Err(Refused::Silent(ROOM)));
         assert_eq!(play(3, LEAD), Ok(()));
+    }
+
+    #[test]
+    fn a_step_holds_so_many_events_that_start_after_it_begins_and_any_on_it() {
+        let mut score = looping(4);
+        let mut play = |slot, steps| score.play(slot, LEAD, None, start(steps), note(60), &[]);
+        for _ in 0..MOST_LATE / 2 {
+            assert_eq!(play(1, 0.5), Ok(()));
+            assert_eq!(play(1, 1.25), Ok(()));
+        }
+        assert_eq!(play(1, 0.25), Err(Refused::TooManyLate { step: 1 }));
+        assert_eq!(play(1, 1.0), Err(Refused::TooManyLate { step: 1 }));
+        assert_eq!(play(1, 0.0), Ok(()));
+        assert_eq!(play(2, 0.25), Ok(()));
+        let score = score.finish().unwrap();
+        assert_eq!(score.events_in(1).len(), MOST_LATE + 1);
     }
 
     #[test]

@@ -42,8 +42,9 @@ pub struct Player {
     /// The frames of `mixed` not yet given out.
     ready: Range<usize>,
     playing: bool,
-    /// The transport step played next.
-    next: u64,
+    /// The transport step played next: none past the last step the transport counts,
+    /// where it comes to rest.
+    next: Option<u64>,
     /// The step the transport stops at by itself, when it was started with one.
     until: Option<u64>,
     /// The tempo of the step being played.
@@ -55,9 +56,9 @@ pub struct Player {
     follow_in: Option<NonZeroUsize>,
     /// Where the transport was when it was last read.
     read: Playhead,
-    /// How many frames have been rendered.
+    /// How many frames have been rendered, counted round past the most a `u64`
+    /// holds.
     frames: u64,
-    lost: u32,
 }
 
 impl Player {
@@ -76,14 +77,13 @@ impl Player {
             mixed: Box::new([[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]),
             ready: 0..0,
             playing: false,
-            next: 0,
+            next: Some(0),
             until: None,
             follow_every: NonZeroUsize::MIN
                 .saturating_add(control_stride_mask(sample_rate, FOLLOW_HZ) as usize),
             follow_in: None,
             read: Playhead::reading(0.0, bpm),
             frames: 0,
-            lost: 0,
         }
     }
 
@@ -99,7 +99,7 @@ impl Player {
     /// renders, which is less than a block's worth after the frames already given.
     pub fn play(&mut self, from: u64, until: Option<u64>) {
         self.clock.seek(from);
-        self.next = from;
+        self.next = Some(from);
         self.until = until;
         self.bpm = tempo_at(&self.score, from);
         self.playing = true;
@@ -127,12 +127,6 @@ impl Player {
         self.mixing.latency()
     }
 
-    /// How many notes were not played because too many were waiting for their frame
-    /// at once.
-    pub const fn lost(&self) -> u32 {
-        self.lost
-    }
-
     /// Renders the next frames, as many as `out` holds, whether or not the transport
     /// runs.
     pub fn render(&mut self, out: &mut [[f32; 2]]) {
@@ -142,10 +136,12 @@ impl Player {
                 self.begin();
                 self.run();
             }
+            // No more than are ready, which a run holds, and than `out` has room for.
             let frames = self.ready.len().min(out.len());
             let from = self.ready.start;
-            if let Some(run) = self.mixed.get(from..from + frames) {
-                out[..frames].copy_from_slice(run);
+            let run = self.mixed.get(from..from + frames);
+            if let Some((out, run)) = out.get_mut(..frames).zip(run) {
+                out.copy_from_slice(run);
             }
             self.ready.start += frames;
             given += frames;
@@ -175,7 +171,7 @@ impl Player {
         self.playing = false;
         self.until = None;
         self.clock.seek(step);
-        self.next = step;
+        self.next = Some(step);
         self.bpm = tempo_at(&self.score, step);
     }
 
@@ -190,8 +186,10 @@ impl Player {
         if !self.clock.is_step_due() {
             return;
         }
-        self.clock.begin_step();
-        let step = self.next;
+        let Some(step) = self.next else {
+            self.rest_at(self.clock.step());
+            return;
+        };
         if let Some(until) = self.until.filter(|&until| step >= until) {
             self.rest_at(until);
             return;
@@ -202,7 +200,7 @@ impl Player {
         }
         self.bpm = tempo_at(&self.score, step);
         self.strike_step(step);
-        self.next = step + 1;
+        self.next = step.checked_add(1);
         self.follow_in = None;
     }
 
@@ -225,8 +223,7 @@ impl Player {
         };
         let step_seconds = self.bpm.step_seconds();
         let strike = |played: Played<'_>| strike(voices, mixing, &now, &played);
-        let lost = clock.play_step(score, step, step_seconds, self.sample_rate, strike);
-        self.lost = self.lost.saturating_add(lost);
+        clock.play_step(score, step, step_seconds, self.sample_rate, strike);
     }
 
     /// Strikes the waiting notes whose frame has come.
@@ -265,8 +262,7 @@ impl Player {
         let run = self.mixing.run().at_most(follow_in);
         let run = if self.playing {
             let most = self.clock.frames_before_waiting(run.frames());
-            let step_seconds = self.bpm.step_seconds();
-            run.at_most(self.clock.advance(most, step_seconds, self.sample_rate))
+            run.at_most(self.clock.advance(most))
         } else {
             run
         };
