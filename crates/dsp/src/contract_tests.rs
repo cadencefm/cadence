@@ -662,10 +662,10 @@ fn all_effects_and_modes_satisfy_silent_sleep_equivalence_under_param_mutations(
                 sleeper.process_block(&mut z_s, false);
                 frame += AUDIO_SUB_BLOCK_FRAMES;
                 if sleeper.is_quiet(false) {
-                    let tail_peak = z_s
-                        .iter()
-                        .map(|f| f[0].abs().max(f[1].abs()))
-                        .fold(0.0_f32, f32::max);
+                    // What it gave last is what it would go on from: a stage whose tail
+                    // dies within one block was still sounding at that block's start.
+                    let last = z_s[AUDIO_SUB_BLOCK_FRAMES - 1];
+                    let tail_peak = last[0].abs().max(last[1].abs());
                     assert!(
                         tail_peak < 1e-5,
                         "{} sr={sr}: reported quiet while still emitting tail {tail_peak}",

@@ -59,8 +59,10 @@ impl LiveFlags {
         !self.solo_lanes.is_empty()
     }
 
+    /// Whether a lane is heard. A soloed lane is, though it is muted, as a rack soloed
+    /// by hand is; any other lane is unless it is muted or another lane is soloed.
     pub fn lane_enabled(&self, lane: LaneId) -> bool {
-        !self.lane_muted(lane) && (!self.any_lane_solo() || self.lane_solo(lane))
+        self.lane_solo(lane) || (!self.lane_muted(lane) && !self.any_lane_solo())
     }
 
     pub fn set_lane_muted(&mut self, lane: LaneId, muted: bool) {
@@ -109,5 +111,25 @@ impl LiveFlags {
         } else {
             self.solo_racks.remove(&rack);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_id::id;
+
+    #[test]
+    fn a_soloed_lane_is_heard_though_muted_and_silences_the_lanes_that_are_not() {
+        let (one, two, three) = (id!(LaneId(1)), id!(LaneId(2)), id!(LaneId(3)));
+        let mut flags = LiveFlags::default();
+        flags.set_lane_muted(two, true);
+        let heard = |flags: &LiveFlags| [one, two, three].map(|lane| flags.lane_enabled(lane));
+        assert_eq!(heard(&flags), [true, false, true]);
+        flags.set_lane_solo(two, true);
+        assert_eq!(heard(&flags), [false, true, false]);
+        flags.set_lane_solo(two, false);
+        flags.set_lane_solo(three, true);
+        assert_eq!(heard(&flags), [false, false, true]);
     }
 }

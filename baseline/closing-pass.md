@@ -12,9 +12,7 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-dsp::slice::BufferError`: The sentences a musician reads are still produced by the error's `Display`. Better: The error carries facts; the workspace owns the wording.
 - `cadence-dsp::gain`: `pan_stereo_balance` and `stereo_ms_width_uncorrelated` each have an `_f64` form and a narrow form that widens, calls it and narrows. Better: One function over `Float`, once `Float` has the trigonometry they need.
 - `cadence-dsp::fade`: `TAIL_SILENCE_FLOOR_F32` and `TAIL_SILENCE_FLOOR_F64` are one number written twice. Better: One constant, read at either width.
-- `cadence-dsp::drive` (the Drive kernel, as a module and as an insert): Always runs a DC blocker and its tone low-pass, so with no drive and the tone fully open it is not transparent (about 1.4 dB down at 15 kHz). Better: A stage that passes its input as it came at its neutral settings, and blocks DC only in the modes that make it.
-- `cadence-dsp`, the rhythmic filter insert: Blocks DC in every mode, the linear ones included. Better: Only where its drive makes DC.
-- `cadence-dsp`, delay feedback and chorus wet: A fixed 8.5 kHz one-pole low-pass nobody set. Better: A damping parameter when processors become one family, or nothing.
+- `crates/dsp/src/delay.rs` (`DAMP_HZ`), `crates/dsp/src/chorus.rs` (`BBD_TONE_HZ`): A fixed 8.5 kHz one-pole low-pass on a delay's repeats and on a chorus's wet voices, which nobody set. Better: A high cut that is a parameter of each, open at the top of its range, in `sound`'s tables and the engine's inserts; the songs that have a delay or a chorus state 8.5 kHz when they are converted.
 - `cadence-dsp::lofi` (`LOFI_MAX_RATE_HZ`): At an engine rate above 48 kHz the rate reduction cannot be turned off. Better: Its top setting is the engine's rate.
 - `crates/dsp/src/saturate.rs:328-330` (Tape): Biased to one side at an asymmetry of 0, which its doc says it is not. Better: Symmetric at 0.
 - `cadence-dsp`, envelopes: A voice envelope's release snaps to nothing at -60 dB while a hold-decay runs to -140 dB; a decay in milliseconds is the time to -60 dB in one and a time constant in the rhythmic envelope; a hold tops out at 500 ms in one and 5,000 ms in another. Better: One meaning of a time and one floor.
@@ -130,7 +128,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `crates/sound/src/instrument/modules.rs:1129-1131`, `crates/sound/src/mixer/effects.rs:269-272`, `crates/sound/src/instrument/mod.rs:513-517`: A position that is not a number rests a rack's, zone's or strip's parameter and sends a module's or an effect's to the bottom of its range. Better: Place every value by the kind's own spec.
 - `crates/sound/src/mixer/strip.rs:77`, `:85-86`: The master's gain rests at 1.0 by its spec and a new master holds `MASTER_HEADROOM`, 0.72. Better: One of the two.
 - `crates/sound/src/filter_grooves.rs:413-428`: Nudging a filter's pattern from an empty slot outside the grooves goes the wrong way. Better: The nearest groove in the direction asked.
-- `crates/sound/src/mixer/heard.rs:14-15`: The doc and `with_members` disagree on a bus that is both muted and soloed. Better: The owner's answer, stated once.
 - `cadence-sound::instrument::modules`: Setting a sampler's loop mode clears `one_shot` without saying so. Better: One setting that has both, or a refusal.
 - `crates/sound/src/mixer/flags.rs:9`: Says the flags are saved with the project, and the project's file has no place for them. Better: True once step 4 gives them one.
 
@@ -292,3 +289,4 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `crates/engine/src/voices/pool.rs` (`KEY_SECONDS`): Never read, and its doc says a held key ends. Better: Gone, or applied.
 - `crates/engine/src/voices/pool.rs` (`stop_previews`): A preview is cut in one frame. Better: The stolen voice's fade.
 - `crates/engine/src/voices/shaping.rs:16`, `crates/engine/src/modular_voice/nodes/filter.rs:17`: A filter's coefficients are recomputed at 6 kHz in one place and 12 kHz in the other. Better: One rate.
+- `crates/dsp/src/saturate.rs` (`Drive`), `crates/engine/src/modular_voice/nodes/drive.rs` (`DriveNode`) `twice`: The drive stage is put together twice, shaper, blocker, tone and level, each with its own smoothing. Better: One stage both use, with processors as one family.

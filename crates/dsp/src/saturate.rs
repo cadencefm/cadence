@@ -272,6 +272,13 @@ impl DriveShaperCoeffs {
         self.bypass
     }
 
+    /// Whether the two halves of a wave are shaped differently, which leaves behind an
+    /// offset the wave did not come with.
+    #[inline]
+    pub fn lopsided(self) -> bool {
+        !self.bypass && !self.linear_only && (self.has_asym || self.bias != 0.0)
+    }
+
     #[inline]
     pub fn shape(self, x: f64) -> f64 {
         let x = sanitize_sample(x);
@@ -602,6 +609,11 @@ pub fn shape_drive_oversampled_2x(
 /// zero-alloc polyphase halfband 2× oversampling ([`Halfband2x`] / [`shape_drive_oversampled_2x`])
 /// across `Tape`, `HardClip`, and `Fold`, click-free `DriveMode` crossfading, [`DcBlocker`],
 /// [`TptOnePoleLpf`], smoothed parameters, and click-free bypass crossfade. Zero heap allocations.
+///
+/// Nothing is in the path that the settings do not ask for. The DC blocker is there only
+/// while the shape is lopsided, which is when it leaves an offset behind, and the tone
+/// low-pass is out at the top of its range; each fades in and out. With no drive and the
+/// tone open, what comes in goes out late by the oversampler and otherwise as it came.
 pub struct Drive {
     sample_rate: f64,
     mode: DriveMode,
@@ -617,7 +629,11 @@ pub struct Drive {
     os: Halfband2x,
     dry_align: Halfband2xDryAlign,
     tone_lpf: TptOnePoleLpf,
+    /// How far the tone low-pass is out of the path: 1 at the top of the tone's range.
+    tone_open: Smoother,
     dc_blocker: DcBlocker,
+    /// How far the DC blocker is in the path: 1 while the shape is lopsided.
+    dc_block: Smoother,
     last_patch: DrivePatch,
     has_processed: bool,
     ctrl_count: u32,
@@ -658,7 +674,9 @@ impl Drive {
             os: Halfband2x::new(),
             dry_align: Halfband2xDryAlign::new(),
             tone_lpf: TptOnePoleLpf::new(sr, init_tone),
+            tone_open: Smoother::new(0.0, 4.0, sr),
             dc_blocker: DcBlocker::new(sr),
+            dc_block: Smoother::new(0.0, 4.0, sr),
             last_patch: default,
             has_processed: false,
             ctrl_count: 0,
@@ -736,13 +754,14 @@ impl Drive {
             f64::from(mix_hi),
             f64::from(def.mix),
         );
+        let tone_asked = sanitize_clamp(
+            f64::from(patch.tone_hz),
+            f64::from(tone_lo),
+            f64::from(tone_hi),
+            f64::from(def.tone_hz),
+        );
         let tone = clamp_freq_hz(
-            sanitize_clamp(
-                f64::from(patch.tone_hz),
-                f64::from(tone_lo),
-                f64::from(tone_hi),
-                f64::from(def.tone_hz),
-            ),
+            tone_asked,
             f64::from(tone_lo),
             self.sample_rate,
             f64::from(def.tone_hz),
@@ -760,7 +779,12 @@ impl Drive {
         }
         self.last_patch = sanitized;
         let out_gain = db_to_lin(out_db);
+        let weight = |on: bool| if on { 1.0 } else { 0.0 };
+        let open = weight(tone_asked >= f64::from(tone_hi));
+        let block = weight(DriveShaperCoeffs::new(drive, asym, patch.mode).lopsided());
         if !self.has_processed {
+            self.tone_open.snap(open);
+            self.dc_block.snap(block);
             self.mode = patch.mode;
             self.prev_mode = patch.mode;
             self.mode_xfade.snap(1.0);
@@ -785,6 +809,8 @@ impl Drive {
             self.output_gain.set_target(out_gain);
             self.mix.set_target(mix);
             self.tone_hz.set_target(tone);
+            self.tone_open.set_target(open);
+            self.dc_block.set_target(block);
         }
     }
 
@@ -800,6 +826,8 @@ impl Drive {
         self.output_gain.advance_silent(frames);
         self.mix.advance_silent(frames);
         self.mode_xfade.advance_silent(frames);
+        self.tone_open.advance_silent(frames);
+        self.dc_block.advance_silent(frames);
         if let Some(last_tick) = control_stride_last_tick(self.ctrl_count, self.ctrl_mask, frames) {
             self.tone_hz.advance_silent(self.tone_coeff, last_tick + 1);
             let tone = self.tone_hz.current();
@@ -882,8 +910,12 @@ impl Drive {
             })
         };
 
+        // The blocker and the low-pass always run, so each has followed the sound by the
+        // time it is wanted, and each is in the path only as far as its weight says.
         let dc_free = self.dc_blocker.process_stereo(shaped);
-        let toned = self.tone_lpf.process_stereo(dc_free);
+        let level = mix_stereo(shaped, dc_free, self.dc_block.next());
+        let filtered = self.tone_lpf.process_stereo(level);
+        let toned = mix_stereo(filtered, level, self.tone_open.next());
         let wet = [toned[0] * out_g, toned[1] * out_g];
         let active_out = mix_stereo(dry_aligned, wet, mix);
         let out = mix_stereo(dry64, active_out, bypass_w);
@@ -1261,6 +1293,86 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The last frame a drive stage gives after `frames` of a steady level.
+    fn held(patch: DrivePatch, level: f32, frames: usize) -> [f32; 2] {
+        let mut drive = Drive::new(48_000.0);
+        drive.set_parameters(patch);
+        let mut last = [0.0; 2];
+        for _ in 0..frames {
+            last = drive.process([level, level], false);
+        }
+        last
+    }
+
+    #[test]
+    fn with_no_drive_and_the_tone_open_what_comes_in_goes_out_as_it_came() {
+        for mode in DriveMode::ALL {
+            let open = DrivePatch {
+                mode,
+                drive: 0.0,
+                asymmetry: 0.0,
+                tone_hz: DRIVE_MAX_TONE_HZ,
+                output_db: 0.0,
+                mix: 1.0,
+            };
+            // A steady level, which a blocker would let fall away.
+            let level = held(open, 0.5, 48_000);
+            assert!(
+                (level[0] - 0.5).abs() < 1e-4 && level[0] == level[1],
+                "{mode:?}: a half was held as {level:?}"
+            );
+            // A tone near the top of hearing, which a low-pass would turn down. Sixteen
+            // frames are one turn of it, so the sums are over whole turns.
+            let mut drive = Drive::new(48_000.0);
+            drive.set_parameters(open);
+            let (mut sent, mut got) = (0.0_f64, 0.0_f64);
+            for n in 0..9_600 {
+                let turn = std::f64::consts::TAU * 15_000.0 * f64::from(n) / 48_000.0;
+                let x = (turn.sin() * 0.5) as f32;
+                let y = drive.process([x, x], false);
+                if n >= 4_800 {
+                    sent += f64::from(x) * f64::from(x);
+                    got += f64::from(y[0]) * f64::from(y[0]);
+                }
+            }
+            let change_db = 10.0 * (got / sent).log10();
+            assert!(
+                change_db.abs() < 0.05,
+                "{mode:?}: a 15 kHz tone changed by {change_db} dB"
+            );
+        }
+    }
+
+    #[test]
+    fn the_blocker_is_in_the_path_only_while_the_shape_is_lopsided() {
+        let even = DrivePatch {
+            mode: DriveMode::HardClip,
+            drive: 0.3,
+            asymmetry: 0.0,
+            tone_hz: DRIVE_MAX_TONE_HZ,
+            output_db: 0.0,
+            mix: 1.0,
+        };
+        // An even shape makes no offset, so one that came in is the sound's own and
+        // stays.
+        let kept = held(even, 0.1, 96_000);
+        assert!(kept[0] > 0.05, "an offset through an even shape: {kept:?}");
+        // A lopsided shape makes one, and the blocker takes whatever is there.
+        for lopsided in [
+            DrivePatch {
+                asymmetry: 0.5,
+                ..even
+            },
+            DrivePatch {
+                mode: DriveMode::Tape,
+                ..even
+            },
+        ] {
+            let gone = held(lopsided, 0.1, 96_000);
+            assert!(gone[0].abs() < 1e-3, "{lopsided:?} left {gone:?}");
         }
     }
 

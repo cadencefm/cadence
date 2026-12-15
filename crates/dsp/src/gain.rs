@@ -1,15 +1,16 @@
 //! Single-source-of-truth pan laws, Mid/Side & mono summation helpers, channel fader
 //! headroom/taper, dB nudging, dB formatting, and channel strip gain staging.
 //!
-//! There are two pan laws, each used for one thing:
-//! - **A unison voice inside an oscillator** ([`crate::osc::unison_offsets`]) is placed at
-//!   equal power about a centre of `[1.0, 1.0]` (`pan_mono_equal_power_f64(p) * SQRT_2`),
-//!   so one voice and several are as loud as each other.
-//! - **Whatever a musician pans**, which is a zone's output, an instrument and a strip, is
-//!   placed by the balance law ([`pan_stereo_balance`]): at the centre both sides pass as
-//!   they came, and moving to one side turns the other down by the ratio a constant-power
-//!   pan pot has. Nothing is turned down at the centre, so panned stages one after
-//!   another change nothing while they sit there.
+//! There are two ways to place sound, as a mixing console has, and one use of each:
+//! - **A voice is panned** ([`pan_mono_equal_power_f64`]) at constant power: each side is
+//!   3 dB down at the centre and the voice is all on one side at an end, so it is as loud
+//!   wherever it sits. A zone's output pans with it. The unison voices inside an
+//!   oscillator ([`crate::osc::unison_offsets`]) use the same law times `SQRT_2`, so that
+//!   one voice and several leave the oscillator as loud as each other.
+//! - **A stereo signal is balanced** ([`pan_stereo_balance`]): at the centre both sides
+//!   pass as they came, and moving to one side turns the other down by the ratio the pan
+//!   law has there. An instrument and every strip balance with it, so stages one after
+//!   another do not each take 3 dB at their centres.
 //!
 //! Voltage-average Mid/Side and mono downmix helpers ([`stereo_mid`],
 //! [`stereo_ms_encode_f64`], [`stereo_ms_decode_f64`]) preserve exact

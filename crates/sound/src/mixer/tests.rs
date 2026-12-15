@@ -1249,8 +1249,14 @@ fn two_solos_add() {
 }
 
 #[test]
-fn mute_is_asked_before_solo() {
-    assert_eq!(sounding(&heard(&[VERB], &[VERB])), (vec![], vec![]));
+fn a_rack_soloed_by_hand_is_heard_though_muted_and_one_soloed_with_its_bus_stays_muted() {
+    for rack in [VERB, DRUMS, KICK] {
+        assert_eq!(
+            sounding(&heard(&[rack], &[rack])),
+            sounding(&heard(&[], &[rack])),
+            "{rack:?}"
+        );
+    }
     let kick_alone = vec![(KICK, into(DRUMS)), (DRUMS, OUT)];
     assert_eq!(
         sounding(&heard(&[SNARE], &[DRUMS])),

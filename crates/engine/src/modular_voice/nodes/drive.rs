@@ -14,6 +14,22 @@ use cadence_dsp::saturate::{
 use cadence_dsp::smooth::{smooth_step, LogSmoother};
 use cadence_sound::instrument::DriveModule;
 
+/// A weight that is all or nothing.
+#[inline]
+fn weight(on: bool) -> f64 {
+    if on {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+/// Whether a tone setting is the top of its range, where the low-pass is out.
+#[inline]
+fn open(tone_hz: f32) -> bool {
+    tone_hz >= DRIVE_MAX_TONE_HZ
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct DriveNode {
     current: DriveModule,
@@ -21,7 +37,14 @@ pub(in crate::modular_voice) struct DriveNode {
     os: Halfband2x,
     dry_align: Halfband2xDryAlign,
     tone_lpf: TptOnePoleLpf,
+    /// How far the tone low-pass is out of the path: all the way at the top of the
+    /// tone's range.
+    tone_open: f64,
     dc_blocker: DcBlocker,
+    /// How far the DC blocker is in the path, and where that is going: all the way
+    /// while the shape is lopsided, which is when it leaves an offset behind.
+    dc_block: f64,
+    dc_block_target: f64,
     tone: LogSmoother,
     cached_shaper_key: (u64, u64, DriveMode),
     cached_shaper: DriveShaperCoeffs,
@@ -46,6 +69,7 @@ impl DriveNode {
             f64::from(DRIVE_MIN_TONE_HZ),
             f64::from(DRIVE_MAX_TONE_HZ),
         );
+        let shaper = DriveShaperCoeffs::new(init_drive, init_asym, params.mode);
         let tone_hz = tone.current();
         Self {
             current: params,
@@ -57,7 +81,10 @@ impl DriveNode {
             cached_tone_key: (tone_hz.to_bits(), sample_rate.to_bits()),
             tone,
             cached_shaper_key: (init_drive.to_bits(), init_asym.to_bits(), params.mode),
-            cached_shaper: DriveShaperCoeffs::new(init_drive, init_asym, params.mode),
+            cached_shaper: shaper,
+            tone_open: weight(open(params.tone_hz)),
+            dc_block: weight(shaper.lopsided()),
+            dc_block_target: weight(shaper.lopsided()),
             cached_out_db_bits: clamped_db.to_bits(),
             cached_out_gain: db_to_lin(f64::from(clamped_db)),
         }
@@ -109,6 +136,11 @@ impl VoiceModule for DriveNode {
         self.tone_lpf = TptOnePoleLpf::new(ctx.sample_rate, hz);
         self.cached_tone_key = (hz.to_bits(), ctx.sample_rate.to_bits());
         self.dc_blocker = DcBlocker::new(ctx.sample_rate);
+        let shaper =
+            DriveShaperCoeffs::new(f64::from(drv.drive), f64::from(drv.asymmetry), drv.mode);
+        self.dc_block_target = weight(shaper.lopsided());
+        self.dc_block = self.dc_block_target;
+        self.tone_open = weight(open(drv.tone_hz));
     }
 
     #[inline]
@@ -119,6 +151,8 @@ impl VoiceModule for DriveNode {
         smooth_step(&mut self.current.output_db, self.target.output_db, s32);
         smooth_step(&mut self.current.mix, self.target.mix, s32);
         self.current.tone_hz = self.tone.step(s64) as f32;
+        smooth_step(&mut self.dc_block, self.dc_block_target, s64);
+        smooth_step(&mut self.tone_open, weight(open(self.target.tone_hz)), s64);
     }
 
     #[inline]
@@ -145,8 +179,13 @@ impl VoiceModule for DriveNode {
         let dry_aligned = self.dry_align.process_stereo(inputs.in_audio);
         let shaped =
             shape_drive_oversampled_2x_coeffs(&mut self.os, inputs.in_audio, self.cached_shaper);
+        // As in the insert: the blocker and the low-pass always run, and each is in the
+        // path only as far as its weight says.
+        self.dc_block_target = weight(self.cached_shaper.lopsided());
         let dc_free = self.dc_blocker.process_stereo(shaped);
-        let toned = self.tone_lpf.process_stereo(dc_free);
+        let level = mix_stereo(shaped, dc_free, self.dc_block);
+        let filtered = self.tone_lpf.process_stereo(level);
+        let toned = mix_stereo(filtered, level, self.tone_open);
         let clamped_db =
             sanitize_clamp(drv.output_db, DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB, 0.0);
         let out_db_bits = clamped_db.to_bits();
@@ -251,7 +290,69 @@ mod tests {
         );
         assert!(
             (dc / 4800.0).abs() < 2e-3,
-            "Drive + Out DcBlocker must remove DC: {dc}"
+            "a lopsided drive leaves no offset behind: {dc}"
+        );
+    }
+
+    #[test]
+    fn with_no_drive_and_the_tone_open_a_high_tone_passes_as_it_does_with_no_drive_module() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        let tone = module(
+            1,
+            "VCO",
+            ModuleKind::Vco(VcoModule {
+                waveform: Waveform::Sine,
+                pitch_tracking: PitchTracking::Fixed,
+                fixed_hz: 15_000.0,
+                level: 0.5,
+                ..VcoModule::default()
+            }),
+        );
+        let through = build_zone(
+            vec![
+                tone.clone(),
+                module(
+                    2,
+                    "Drive",
+                    ModuleKind::Drive(DriveModule {
+                        mode: DriveMode::HardClip,
+                        drive: 0.0,
+                        asymmetry: 0.0,
+                        tone_hz: cadence_dsp::saturate::DRIVE_MAX_TONE_HZ,
+                        output_db: 0.0,
+                        mix: 1.0,
+                    }),
+                ),
+                module(3, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![
+                cable(1, 1, 2, InPort::In, 1.0),
+                cable(2, 2, 3, InPort::In, 1.0),
+            ],
+        );
+        let straight = build_zone(
+            vec![
+                tone,
+                module(3, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![cable(1, 1, 3, InPort::In, 1.0)],
+        );
+        let power = |zone| {
+            let mut voice = sounding(&spec(zone, sr, 120.0), start(60, None));
+            let mut sum = 0.0;
+            for i in 0..9_600 {
+                let frame = voice.next_frame(of(&bank));
+                if i >= 4_800 {
+                    sum += f64::from(frame[0]) * f64::from(frame[0]);
+                }
+            }
+            sum
+        };
+        let change_db = lin_to_db(power(&through) / power(&straight)) / 2.0;
+        assert!(
+            change_db.abs() < 0.05,
+            "a 15 kHz tone changed by {change_db} dB through a drive that is doing nothing"
         );
     }
 

@@ -1,14 +1,15 @@
 //! Where a zone's sound leaves its voice: a level, the note's velocity, a place between
 //! left and right, and a width.
 //!
-//! Nothing here changes the sound but those. At a gain of 0 dB, a full velocity, the
-//! centre and no spread, what comes in is what goes out, sample for sample, at any
-//! level: there is no filter, no ceiling and no trim. It pans with
-//! [`pan_stereo_balance_f64`], the one law everything in the engine pans with.
+//! Nothing here changes the sound but those: there is no filter and no ceiling, so what
+//! comes in goes out scaled by its gain, its velocity and its place, sample for sample,
+//! at any level. It is placed by [`pan_mono_equal_power_f64`], the constant-power law of
+//! a mixing console's pan pot: each side 3 dB down at the centre, all of it on one side
+//! at an end, and the same power wherever it sits.
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::finite::sanitize_clamp;
-use cadence_dsp::gain::{pan_stereo_balance_f64, stereo_ms_decode_f64, stereo_ms_encode_f64};
+use cadence_dsp::gain::{pan_mono_equal_power_f64, stereo_ms_decode_f64, stereo_ms_encode_f64};
 use cadence_dsp::level::db_to_lin;
 use cadence_dsp::smooth::smooth_step;
 use cadence_sound::instrument::{OutModule, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
@@ -42,7 +43,7 @@ impl OutNode {
             cached_gain_db_bits: gain_db.to_bits(),
             cached_gain_lin: db_to_lin(f64::from(gain_db)),
             cached_pan_bits: pan.to_bits(),
-            cached_pan: pan_stereo_balance_f64(pan),
+            cached_pan: pan_mono_equal_power_f64(pan),
         }
     }
 }
@@ -102,7 +103,7 @@ impl VoiceModule for OutNode {
         let pan_bits = eff_pan.to_bits();
         if pan_bits != self.cached_pan_bits {
             self.cached_pan_bits = pan_bits;
-            self.cached_pan = pan_stereo_balance_f64(eff_pan);
+            self.cached_pan = pan_mono_equal_power_f64(eff_pan);
         }
         let [pl, pr] = self.cached_pan;
         [sig[0] * gain * pl, sig[1] * gain * pr]
@@ -117,7 +118,7 @@ mod tests {
     };
     use crate::modular_voice::nodes::ModuleNode;
     use crate::modular_voice::{ModularVoice, VoiceStart};
-    use cadence_dsp::gain::{pan_stereo_balance_f64, stereo_ms_encode_f64};
+    use cadence_dsp::gain::{pan_mono_equal_power_f64, stereo_ms_encode_f64};
     use cadence_dsp::level::db_to_lin;
     use cadence_dsp::osc::Waveform;
     use cadence_dsp::sampler_voice::SampleLoopMode;
@@ -307,7 +308,7 @@ mod tests {
         let (_, _, rms_0, _) = run_case(0.0, 0.0);
         let (peak_12_l, peak_12_r, rms_12, buf_12) = run_case(12.0, 0.0);
         let expected_gain = db_to_lin(12.0);
-        let expected_center_peak = expected_gain;
+        let expected_center_peak = expected_gain * std::f64::consts::FRAC_1_SQRT_2;
 
         assert!(
             peak_12_l > 2.5 && peak_12_r > 2.5,
@@ -381,83 +382,89 @@ mod tests {
         (0..9_600).map(|_| voice.next_frame(of(&bank))).collect()
     }
 
+    /// An output set hard to the left, where the law passes the left side whole.
+    fn hard_left() -> OutModule {
+        OutModule {
+            pan: -1.0,
+            ..OutModule::default()
+        }
+    }
+
     #[test]
-    fn at_no_gain_the_centre_and_a_full_velocity_what_comes_in_goes_out() {
+    fn at_no_gain_and_a_full_velocity_what_comes_in_goes_out_scaled_by_its_place_alone() {
         // A level that never moves is the hardest thing to pass: a filter would let it
         // fall away, and a ceiling would hold a loud one down.
         for level in [0.25_f32, 1.0, 6.0, -6.0] {
-            let out = steady(level, OutModule::default(), 1.0);
+            let out = steady(level, hard_left(), 1.0);
             assert!(
-                out.iter().all(|&frame| frame == [level, level]),
+                out.iter().all(|&frame| frame == [level, 0.0]),
                 "a level of {level} left as {:?} and then {:?}",
                 out[0],
                 out[out.len() - 1]
+            );
+
+            let centred = steady(level, OutModule::default(), 1.0);
+            let each = (f64::from(level) * std::f64::consts::FRAC_1_SQRT_2) as f32;
+            assert!(
+                centred.iter().all(|&frame| frame == centred[0])
+                    && (centred[0][0] - each).abs() <= 1e-6 * level.abs()
+                    && centred[0][0] == centred[0][1],
+                "a level of {level} left the centre as {:?}, not {each} a side",
+                centred[0]
             );
         }
     }
 
     #[test]
     fn the_velocity_of_a_note_and_the_gain_scale_what_goes_out_and_nothing_else_does() {
-        let half = steady(0.5, OutModule::default(), 0.5);
-        assert!(half.iter().all(|&frame| frame == [0.25, 0.25]));
+        let half = steady(0.5, hard_left(), 0.5);
+        assert!(half.iter().all(|&frame| frame == [0.25, 0.0]));
 
         let lifted = OutModule {
             gain_db: 12.0,
-            ..OutModule::default()
+            ..hard_left()
         };
         let by = db_to_lin(12.0_f64) as f32;
         let loud = steady(2.0, lifted, 1.0);
         assert!(loud.iter().all(|frame| (frame[0] - 2.0 * by).abs() < 1e-5));
-        assert!(loud.iter().all(|frame| frame[0] == frame[1]));
+        assert!(loud.iter().all(|frame| frame[1] == 0.0));
     }
 
     #[test]
-    fn panning_turns_the_far_side_down_and_leaves_the_near_side_as_it_was() {
+    fn panning_a_mono_source_keeps_its_power() {
         let pans = [-1.0_f32, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0];
         for &pan in &pans {
             let placed = OutModule {
                 pan,
                 ..OutModule::default()
             };
-            let [left, right] = pan_stereo_balance_f64(f64::from(pan));
+            let [left, right] = pan_mono_equal_power_f64(f64::from(pan));
             let out = steady(0.5, placed, 1.0);
             let last = out[out.len() - 1];
+            let (l, r) = (f64::from(last[0]), f64::from(last[1]));
             assert!(
-                (f64::from(last[0]) - 0.5 * left).abs() < 1e-6
-                    && (f64::from(last[1]) - 0.5 * right).abs() < 1e-6,
+                (l - 0.5 * left).abs() < 1e-6 && (r - 0.5 * right).abs() < 1e-6,
                 "pan={pan}: {last:?} is not the law's [{left}, {right}] of a half"
             );
-            let (near, far) = if pan <= 0.0 {
-                (last[0], last[1])
-            } else {
-                (last[1], last[0])
-            };
-            assert_eq!(near, 0.5, "pan={pan}: the near side moved");
-            assert!(far <= 0.5, "pan={pan}: the far side rose");
+            assert!(
+                (l * l + r * r - 0.25).abs() < 1e-6,
+                "pan={pan}: the power of {last:?} is not that of a half"
+            );
         }
-        let hard_left = steady(
-            0.5,
-            OutModule {
-                pan: -1.0,
-                ..OutModule::default()
-            },
-            1.0,
-        );
-        assert!(hard_left.iter().all(|&frame| frame == [0.5, 0.0]));
     }
 
     #[test]
-    fn panning_a_stereo_source_turns_down_its_far_channel_only() {
-        // Two different tones, one to a side: a pan to the left leaves the left one as it
-        // was and turns the right one down by the law, and it does not fold one into the
-        // other.
+    fn panning_a_stereo_source_scales_each_channel_by_the_law_and_folds_nothing() {
+        // Two different tones, one to a side: each is scaled by its own side of the
+        // law, and neither is folded into the other.
         let (_, centre_l, centre_r, _, _) = measure_stereo(0.0, 0.0);
         for pan in [-1.0_f32, -0.5, 0.5, 1.0] {
             let (_, l, r, _, _) = measure_stereo(pan, 0.0);
-            let [left, right] = pan_stereo_balance_f64(f64::from(pan));
+            let [left, right] = pan_mono_equal_power_f64(f64::from(pan));
+            // At the centre each side has half its power.
             assert!(
-                (l - centre_l * left * left).abs() < 1e-6
-                    && (r - centre_r * right * right).abs() < 1e-6,
+                (l - centre_l * 2.0 * left * left).abs() < 1e-6
+                    && (r - centre_r * 2.0 * right * right).abs() < 1e-6,
                 "pan={pan}: powers {l}, {r} from {centre_l}, {centre_r}"
             );
         }

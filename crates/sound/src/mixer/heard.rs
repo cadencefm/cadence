@@ -11,8 +11,9 @@ use std::collections::BTreeSet;
 /// the racks that output into it. While anything is soloed, an instrument sounds only
 /// on a rack that leads to a soloed one, and sound passes from a rack into what it
 /// feeds only on the way to a soloed rack or on the way out of one, so two solos add.
-/// Mute is asked first: a muted rack that is soloed is silent, and so is everything
-/// else.
+/// A rack soloed by hand is heard though it is muted, as a muted track is when its solo
+/// is pressed. A rack that is in a solo only because it outputs into a soloed one stays
+/// muted if it is muted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Heard {
     master: bool,
@@ -73,8 +74,10 @@ impl Mixer {
             let racks = self.racks().iter().map(Rack::id);
             racks.filter(|&id| flag(id)).collect()
         };
+        let by_hand = flagged(&|id| flags.rack_solo(id));
         let muted = flagged(&|id| flags.strip_muted(StripRef::Rack(id)));
-        let soloed = self.with_members(flagged(&|id| flags.rack_solo(id)));
+        let muted: BTreeSet<RackId> = muted.difference(&by_hand).copied().collect();
+        let soloed = self.with_members(by_hand);
         let solo = (!soloed.is_empty()).then(|| {
             let sounding: BTreeSet<RackId> = soloed.difference(&muted).copied().collect();
             Solo {

@@ -3,7 +3,7 @@
 //! exact complex frequency responses (including parallel dry/wet mix), and
 //! Cadence's rhythmic stereo `RhythmicFilter` insert processor.
 
-use crate::biquad::{prewarped_freq_ratio, DcBlocker, TptOnePoleLpf};
+use crate::biquad::{prewarped_freq_ratio, TptOnePoleLpf};
 use crate::bounds;
 use crate::env::{CompiledFilterPattern, RhythmicEnv};
 use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR_F64};
@@ -500,7 +500,7 @@ pub fn filter_mix_magnitude_db(
 }
 
 /// Stereo resonant multi-mode rhythmic filter insert processor composing
-/// [`Svf`], [`AcidLadder`], [`RhythmicEnv`], [`SoftClipCoeffs`], [`DcBlocker`],
+/// [`Svf`], [`AcidLadder`], [`RhythmicEnv`], [`SoftClipCoeffs`],
 /// smooth parameter slewing, and click-free mode & bypass crossfades. Zero heap allocations.
 pub struct RhythmicFilter {
     sample_rate: f64,
@@ -518,7 +518,6 @@ pub struct RhythmicFilter {
     svf: Svf,
     acid: AcidLadder,
     one_pole: TptOnePoleLpf,
-    dc_blocker: DcBlocker,
     svf_coeffs: SvfCoeffs,
     acid_coeffs: AcidCoeffs,
     cached_drive_bits: u64,
@@ -554,7 +553,6 @@ impl RhythmicFilter {
             svf: Svf::default(),
             acid: AcidLadder::default(),
             one_pole: TptOnePoleLpf::new(sr, init_fc),
-            dc_blocker: DcBlocker::new(sr),
             svf_coeffs: SvfCoeffs::new(sr, init_fc, default.resonance),
             acid_coeffs: AcidCoeffs::new(sr, init_fc, default.resonance),
             cached_drive_bits: init_drive.to_bits(),
@@ -597,7 +595,6 @@ impl RhythmicFilter {
         self.svf.reset();
         self.acid.reset();
         self.one_pole.reset();
-        self.dc_blocker.reset();
         self.env.reset();
         self.cutoff.snap_to_target();
         self.resonance.snap(self.resonance.target());
@@ -840,7 +837,6 @@ impl RhythmicFilter {
                 self.svf.reset();
                 self.acid.reset();
                 self.one_pole.reset();
-                self.dc_blocker.reset();
                 self.bypass.mark_idle();
                 self.advance_silent_frames(1, true);
                 return dry;
@@ -914,8 +910,7 @@ impl RhythmicFilter {
             ]
         };
 
-        let dc_free = self.dc_blocker.process_stereo(filtered);
-        let wet = [sanitize_sample(dc_free[0]), sanitize_sample(dc_free[1])];
+        let wet = [sanitize_sample(filtered[0]), sanitize_sample(filtered[1])];
         let out = mix_stereo(dry64, wet, mix * bypass_w);
         [
             sanitize_sample(out[0] as f32),
@@ -944,11 +939,7 @@ impl crate::effect::StereoEffect for RhythmicFilter {
     #[inline]
     fn is_quiet(&self, bypassed: bool) -> bool {
         self.bypass.is_settled_for(bypassed)
-            && (bypassed
-                || (self.svf.quiet()
-                    && self.acid.quiet()
-                    && self.one_pole.quiet()
-                    && self.dc_blocker.quiet()))
+            && (bypassed || (self.svf.quiet() && self.acid.quiet() && self.one_pole.quiet()))
     }
 
     #[inline]
