@@ -123,13 +123,14 @@ impl LoFiProcessor {
         );
         let rate = f64::from(rate_hz);
 
-        let decimated = if rate_hz >= LOFI_MAX_RATE_HZ || rate >= self.sample_rate - 1e-6 {
+        let decimated = if rate_hz >= LOFI_MAX_RATE_HZ || rate >= self.sample_rate {
             self.held = dry;
             self.phase = 0.0;
             self.primed = true;
             dry
         } else {
-            let inc = (rate / self.sample_rate).clamp(1e-6, 1.0);
+            // A clock below the engine's rate moves on by less than a frame each frame.
+            let inc = rate / self.sample_rate;
             if !self.primed {
                 self.held = dry;
                 self.phase = 0.0;
