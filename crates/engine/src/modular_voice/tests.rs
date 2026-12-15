@@ -2655,3 +2655,65 @@ fn a_module_passed_by_under_a_note_crosses_over_with_no_step() {
         );
     }
 }
+
+#[test]
+fn every_module_that_draws_on_a_notes_seed_sounds_at_seed_zero_and_apart_from_seed_one() {
+    let sr = 48_000.0;
+    let bank = SampleBank::default();
+    let free = |vco: VcoModule| {
+        let mut zone = build_zone(
+            vec![
+                module(1, "Osc", ModuleKind::Vco(vco)),
+                module(2, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![cable(1, 1, 2, InPort::In, 1.0)],
+        );
+        let voice = zone.playing().voice();
+        zone.set_voice(voice.with_phase_reset(false));
+        zone
+    };
+    let into_out = |kind: ModuleKind| {
+        build_zone(
+            vec![
+                module(1, "Source", kind),
+                module(2, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![cable(1, 1, 2, InPort::In, 1.0)],
+        )
+    };
+    let users = [
+        ("noise", into_out(ModuleKind::Noise(NoiseModule::default()))),
+        (
+            "a random LFO",
+            into_out(ModuleKind::Lfo(LfoModule {
+                shape: LfoShape::SampleHold,
+                rate_hz: 40.0,
+                ..LfoModule::default()
+            })),
+        ),
+        ("a free-running oscillator", free(VcoModule::default())),
+        (
+            "a free-running oscillator's copies",
+            free(VcoModule {
+                unison_voices: 5,
+                ..VcoModule::default()
+            }),
+        ),
+    ];
+    for (user, zone) in users {
+        let heard = |seed| {
+            let note = VoiceStart {
+                seed,
+                ..start(60, None)
+            };
+            let mut voice = sounding(sr, &spec(&zone, 120.0), note);
+            (0..2_400)
+                .map(|_| voice.next_frame(of(&bank))[0])
+                .collect::<Vec<_>>()
+        };
+        let (zero, one) = (heard(0), heard(1));
+        let loudest = zero.iter().fold(0.0_f32, |most, x| most.max(x.abs()));
+        assert!(loudest > 0.05, "{user}: {loudest} at seed 0");
+        assert!(zero != one, "{user}");
+    }
+}

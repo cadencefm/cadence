@@ -101,11 +101,13 @@ impl Default for XorShift32 {
 }
 
 impl XorShift32 {
-    /// Construct a new PRNG from `seed`, clamping `0` to `1` so the xorshift state never stalls.
+    /// A generator from `seed`. A xorshift cannot start from 0, so seed 0 starts where
+    /// seed `u32::MAX` does, its complement: of the four billion seeds a 32-bit state
+    /// holds, those two give the same numbers, and no two others do.
     #[inline]
     pub const fn new(seed: u32) -> Self {
         Self {
-            state: if seed == 0 { 1 } else { seed },
+            state: if seed == 0 { u32::MAX } else { seed },
         }
     }
 
@@ -337,12 +339,23 @@ mod tests {
     }
 
     #[test]
-    fn xorshift32_clamps_zero_seed_is_deterministic_and_unbiased() {
-        let mut from_zero = XorShift32::new(0);
-        let mut from_one = XorShift32::new(1);
-        assert_eq!(from_zero.state(), 1);
-        assert_eq!(from_zero.next_u32(), from_one.next_u32());
+    fn a_generator_seeded_zero_gives_numbers_apart_from_one_seeded_one() {
+        let run = |seed| {
+            let mut rng = XorShift32::new(seed);
+            (0..64).map(|_| rng.next_bipolar_f64()).collect::<Vec<_>>()
+        };
+        let (zero, one) = (run(0), run(1));
+        assert!(zero.iter().any(|&v| v.abs() > 0.5), "{zero:?}");
+        assert!(zero.iter().zip(&one).all(|(a, b)| a != b));
+        assert_eq!(zero, run(u32::MAX));
+        let (mut white_zero, mut white_one) =
+            (NoiseGen::new(0, 48_000.0), NoiseGen::new(1, 48_000.0));
+        let apart = (0..64).filter(|_| white_zero.next_white() != white_one.next_white());
+        assert_eq!(apart.count(), 64);
+    }
 
+    #[test]
+    fn xorshift32_is_deterministic_and_unbiased() {
         let mut rng = XorShift32::new(0x1234_5678);
         let mut sum = 0.0_f64;
         let mut min_v = f64::INFINITY;
