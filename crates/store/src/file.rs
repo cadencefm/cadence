@@ -27,21 +27,30 @@ const CHUNK: usize = 64 * 1024;
 #[cfg(unix)]
 const GROUP: u32 = 0o2070;
 
+/// The bit of a Unix mode that runs a file as its owner.
+#[cfg(unix)]
+const AS_OWNER: u32 = 0o4000;
+
 /// The count the store's own new files are numbered by in this process.
 static NUMBERED: AtomicU64 = AtomicU64::new(0);
 
 /// Why a name could not be asked about or opened. What the system refuses to open as
-/// it would a file is not one: a folder opened to be written, and on Unix a pipe with
-/// nothing at its other end opened to be written, a device with nothing behind it, or
-/// a socket (`ENXIO` on Linux, `EOPNOTSUPP` on macOS).
+/// it would a file is not one: on Unix a device with nothing behind it, or a socket
+/// (`ENXIO` on Linux, `EOPNOTSUPP` on macOS).
 fn failed<W>(error: &io::Error) -> StoreError<W> {
     #[cfg(unix)]
-    if matches!(error.raw_os_error(), Some(libc::ENXIO | libc::EOPNOTSUPP)) {
-        return StoreError::NotAFile;
+    {
+        use rustix::io::Errno;
+        let refused = [Errno::NXIO, Errno::OPNOTSUPP].map(Errno::raw_os_error);
+        if error
+            .raw_os_error()
+            .is_some_and(|raw| refused.contains(&raw))
+        {
+            return StoreError::NotAFile;
+        }
     }
     match error.kind() {
         io::ErrorKind::NotFound => StoreError::Missing,
-        io::ErrorKind::IsADirectory => StoreError::NotAFile,
         kind => StoreError::Io(kind),
     }
 }
@@ -51,44 +60,51 @@ fn failed<W>(error: &io::Error) -> StoreError<W> {
 /// Only a file is read. What is kept there is asked about by its name first, and a
 /// folder, a pipe, a socket or a device is refused as [`StoreError::NotAFile`] without
 /// being opened. What is then opened is asked again, and refused the same way when
-/// something that is not a file was put there in between. On Unix the opening never
-/// waits, as it would on a pipe with nothing at its other end. On Windows, asking what
-/// is kept at a name opens it.
+/// something that is not a file was put there in between. On Windows, asking what is
+/// kept at a name opens it.
 pub(crate) fn read<W>(path: &Path, cap: u64) -> Result<Vec<u8>, StoreError<W>> {
     look(path)?;
-    let mut reading = OpenOptions::new();
-    reading.read(true);
-    let (file, found) = open_file(path, &mut reading)?;
+    let (file, found) = open_file(path)?;
     bounded(file, found.len(), cap)
 }
 
-/// Whether what is kept at `path`, through every link, is a file, asked of its name
+/// What is kept at `path`, through every link, when it is a file, asked of its name
 /// without opening it.
-fn look<W>(path: &Path) -> Result<(), StoreError<W>> {
+fn look<W>(path: &Path) -> Result<Metadata, StoreError<W>> {
     let found = fs::metadata(path).map_err(|error| failed(&error))?;
     if found.is_file() {
-        Ok(())
+        Ok(found)
     } else {
         Err(StoreError::NotAFile)
     }
 }
 
-/// The file at `path`, opened as `options` say, and what the opened file says it is.
-/// What was opened and is not a file is refused.
+/// The file at `path`, opened to be read, and what the opened file says it is. What
+/// was opened and is not a file is refused.
 ///
-/// On Unix nothing is waited on as it is opened, and no terminal becomes the program's
-/// own; the opened file keeps the first, which Linux and macOS do not heed in reading
-/// or writing a file.
-fn open_file<W>(path: &Path, options: &mut OpenOptions) -> Result<(File, Metadata), StoreError<W>> {
+/// On Unix it is opened without waiting, as opening a pipe with nothing at its other
+/// end would wait, and without making a terminal the program's own; once it is known
+/// to be a file, it is read waiting as any file is read.
+fn open_file<W>(path: &Path) -> Result<(File, Metadata), StoreError<W>> {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
-    }
-    let file = options.open(path).map_err(|error| failed(&error))?;
+    let file = {
+        use rustix::fs::{open, Mode, OFlags};
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+        let opened = open(path, flags, Mode::empty());
+        File::from(opened.map_err(|errno| failed(&errno.into()))?)
+    };
+    #[cfg(not(unix))]
+    let file = File::open(path).map_err(|error| failed(&error))?;
     let found = file.metadata().map_err(|error| failed(&error))?;
     if !found.is_file() {
         return Err(StoreError::NotAFile);
+    }
+    #[cfg(unix)]
+    {
+        use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
+        let flags = fcntl_getfl(&file).map_err(|errno| failed(&errno.into()))?;
+        let waiting = fcntl_setfl(&file, flags - OFlags::NONBLOCK);
+        waiting.map_err(|errno| failed(&errno.into()))?;
     }
     Ok((file, found))
 }
@@ -149,15 +165,19 @@ fn bounded<W>(source: impl Read, stated: u64, cap: u64) -> Result<Vec<u8>, Store
 ///   there yet: what it names is written, in the folder that holds it, and the link
 ///   stays a link.
 /// - What is kept at the target and is not a file is refused as
-///   [`StoreError::NotAFile`] and left as it is, without being opened.
+///   [`StoreError::NotAFile`] and left as it is, without being opened. That is asked
+///   once, before anything is written: what is put in the target's place between then
+///   and the rename is replaced like any other file, since the rename is the one act.
 /// - A file this user may not write is refused as read-only, as the system answers
-///   when asked to open it for writing.
-/// - A file is never readable by more after a save than before it. The new file is
-///   private until it has what may be done with the file it takes the place of. On
-///   Unix it takes that file's group and then its mode, and where the group cannot be
-///   given, as when this user is not in it, the new file keeps the group it was made
-///   with and that group is given nothing. As a new file, it has the permissions a new
-///   file has.
+///   when asked whether it may be written, which opens nothing: on Unix by the
+///   effective user and group, on Windows by the file's read-only attribute.
+/// - A file is never readable by more after a save than before it, and never runs as
+///   anyone it did not. The new file is private until it has what may be done with the
+///   file it takes the place of. On Unix it takes that file's group and then its mode;
+///   where the group cannot be given, as when this user is not in it, the new file
+///   keeps the group it was made with and that group is given nothing, and where the
+///   file was another user's, the new file does not run as its owner. As a new file,
+///   it has the permissions a new file has.
 /// - The new file has a name of the store's own, taken only where nothing has it, so
 ///   nothing else beside the target is opened, changed or removed. A write that fails
 ///   removes its own new file and nothing else, and leaves the target as it was. Two
@@ -170,7 +190,7 @@ fn bounded<W>(source: impl Read, stated: u64, cap: u64) -> Result<Vec<u8>, Store
 ///   behind.
 /// - What takes the target's place is a new file, owned by whoever saves it. The
 ///   target's other hard links keep what was there. Only its permissions are carried:
-///   on Unix its mode, the setuid, setgid and sticky bits with it, and its group as
+///   on Unix its mode, the setuid, setgid and sticky bits with it, and its group, as
 ///   above; on Windows its attributes (read-only, hidden, system, archive) as one word.
 ///   Nothing else is: not its owner; on macOS not its access control list, its file
 ///   flags (hidden, locked and the rest), its extended attributes or its creation
@@ -221,23 +241,39 @@ fn replace_by<W>(
 /// What is kept at a target, when anything is: a file this user may write.
 fn kept_at<W>(target: &Path) -> Result<Option<Metadata>, StoreError<W>> {
     match look(target) {
-        Ok(()) => probed(target),
+        Ok(kept) => writable(target, kept),
         Err(StoreError::Missing) => Ok(None),
         Err(refused) => Err(refused),
     }
 }
 
-/// What the file at a target is, as the system answers when asked to open it for
-/// writing. A file this user may not write is refused as read-only, what is not a file
-/// is refused as one, and a target gone by the time it is opened is not there.
-fn probed<W>(target: &Path) -> Result<Option<Metadata>, StoreError<W>> {
-    let mut writing = OpenOptions::new();
-    writing.write(true);
-    match open_file(target, &mut writing) {
-        Ok((_, kept)) => Ok(Some(kept)),
-        Err(StoreError::Missing) => Ok(None),
-        Err(StoreError::Io(kind)) if refuses_writing(kind) => Err(StoreError::ReadOnly),
-        Err(refused) => Err(refused),
+/// The file `kept` at a target, when the system says it may be written. A file this
+/// user may not write is refused as read-only, and a target gone by the time it is
+/// asked about is not there.
+fn writable<W>(target: &Path, kept: Metadata) -> Result<Option<Metadata>, StoreError<W>> {
+    match may_write(target, &kept) {
+        Ok(()) => Ok(Some(kept)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) if refuses_writing(error.kind()) => Err(StoreError::ReadOnly),
+        Err(error) => Err(StoreError::Io(error.kind())),
+    }
+}
+
+/// Whether this user may write the file at `target`, asked of the system by the
+/// effective user and group, without opening it.
+#[cfg(unix)]
+fn may_write(target: &Path, _: &Metadata) -> io::Result<()> {
+    use rustix::fs::{accessat, Access, AtFlags, CWD};
+    accessat(CWD, target, Access::WRITE_OK, AtFlags::EACCESS).map_err(io::Error::from)
+}
+
+/// Whether the file `kept` may be written, as its read-only attribute says.
+#[cfg(not(unix))]
+fn may_write(_: &Path, kept: &Metadata) -> io::Result<()> {
+    if kept.permissions().readonly() {
+        Err(io::ErrorKind::PermissionDenied.into())
+    } else {
+        Ok(())
     }
 }
 
@@ -327,7 +363,7 @@ fn write(file: &mut File, bytes: &[u8], kept: Option<&Metadata>) -> io::Result<(
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            give(file, kept.mode(), kept.gid())?;
+            give(file, kept.mode(), kept.uid(), kept.gid())?;
         }
         #[cfg(not(unix))]
         file.set_permissions(kept.permissions())?;
@@ -341,14 +377,22 @@ fn fill(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
     out.write_all(bytes)
 }
 
-/// Gives a file `group`, and then `mode`. Where the group cannot be given, the file
-/// keeps the group it has and that group is given nothing.
+/// Gives a file the `group` and then the `mode` of the file it takes the place of,
+/// whose owner was `owner`. Where the group cannot be given, the file keeps the group
+/// it has and that group is given nothing. Where its own owner is not `owner`, as when
+/// whoever saves wrote someone else's file through its group, it does not run as its
+/// owner, since that is now whoever saved it.
 #[cfg(unix)]
-fn give(file: &File, mode: u32, group: u32) -> io::Result<()> {
-    use std::os::unix::fs::{fchown, PermissionsExt};
+fn give(file: &File, mode: u32, owner: u32, group: u32) -> io::Result<()> {
+    use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
     let mode = match fchown(file, None, Some(group)) {
         Ok(()) => mode,
         Err(_) => mode & !GROUP,
+    };
+    let mode = if file.metadata()?.uid() == owner {
+        mode
+    } else {
+        mode & !AS_OWNER
     };
     file.set_permissions(fs::Permissions::from_mode(mode & 0o7777))
 }

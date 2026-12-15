@@ -207,7 +207,7 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 
 - `crates/store/src/file.rs` (`led_to`): Links are followed by hand up to `MOST_LINKS`, and past that by `fs::canonicalize`, which has a limit of its own (32 on macOS, 40 on Linux) and needs everything the chain leads to to be there: two resolutions with two limits. Better: One resolution, the system's for the folder and the store's for the last name only, or every step taken from a folder held open.
 
-- `crates/store/src/file.rs` (`probed`): A save asks whether a file may be written by opening it for writing, which fetches a file kept in a cloud folder that is not on the disk, and on Linux breaks another program's lease on it and is refused while it does. Better: Asking without opening (`faccessat` with `AT_EACCESS` on Unix, the file's and the folder's attributes on Windows), or letting the write and the rename answer.
+- `crates/store/src/file.rs` (`open_file`): A file is opened without waiting and then read waiting, which has not been tried on a file a cloud folder keeps off the disk (iCloud Drive, a file provider): whether the open fetches it, waits for it or is refused. Better: That trial on macOS, and if the open itself is refused there, a rule for such a file that says what a load does with it.
 
 - `crates/store/src/file.rs` (`replace`), for the owner: A file this user may write, in a folder this user may not write, is refused as `Io(PermissionDenied)`, since the new file cannot be made beside it; writing the file in place would succeed, but not wholly or not at all. Better: The owner's decision between refusing it and writing it in place.
 

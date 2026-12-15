@@ -1,21 +1,12 @@
 use super::*;
+use crate::tests::names;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::io::ErrorKind;
 use tempfile::TempDir;
 
-/// The names in a folder, in order.
-fn names(folder: &Path) -> Vec<String> {
-    let entries = fs::read_dir(folder).unwrap();
-    let mut names: Vec<_> = entries
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    names
-}
-
-// The heap, watched for the most it is asked for at once on one thread.
-
+/// The heap of this crate's whole test binary, which every test asks through. It
+/// records the most it is asked for at once only on a thread inside [`most_asked`].
 struct Watched;
 
 #[global_allocator]
@@ -379,7 +370,7 @@ fn the_folder_of_a_name_with_none_is_the_current_one() {
 }
 
 #[test]
-fn the_system_refusing_to_open_a_file_for_writing_is_all_that_is_read_only() {
+fn the_system_refusing_to_write_a_file_is_all_that_is_read_only() {
     assert!(refuses_writing(ErrorKind::PermissionDenied));
     assert!(refuses_writing(ErrorKind::ReadOnlyFilesystem));
     let others = [
@@ -395,21 +386,14 @@ fn the_system_refusing_to_open_a_file_for_writing_is_all_that_is_read_only() {
     }
 }
 
-#[test]
-fn a_target_gone_by_the_time_it_is_opened_is_not_there() {
-    let folder = TempDir::new().unwrap();
-    let gone = probed::<()>(&folder.path().join("gone.json"));
-    assert_eq!(gone.map(|kept| kept.is_some()), Ok(false));
-}
-
 #[cfg(unix)]
 mod unix {
     use super::*;
+    use rustix::fd::OwnedFd;
+    use rustix::fs::OFlags;
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::{
-        chown, symlink, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
-    };
+    use std::os::unix::fs::{chown, symlink, FileTypeExt, MetadataExt, PermissionsExt};
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc;
     use std::thread;
@@ -426,12 +410,10 @@ mod unix {
 
     /// Both ends of `pipe`, opened without waiting, so that whatever waits to open it
     /// opens it and stops waiting.
-    fn both_ends(pipe: &Path) -> [io::Result<File>; 2] {
-        let mut reading = OpenOptions::new();
-        reading.read(true).custom_flags(libc::O_NONBLOCK);
-        let mut writing = OpenOptions::new();
-        writing.write(true).custom_flags(libc::O_NONBLOCK);
-        [reading.open(pipe), writing.open(pipe)]
+    fn both_ends(pipe: &Path) -> [rustix::io::Result<OwnedFd>; 2] {
+        let without_waiting = OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let open = |end| rustix::fs::open(pipe, end | without_waiting, rustix::fs::Mode::empty());
+        [open(OFlags::RDONLY), open(OFlags::WRONLY)]
     }
 
     /// What `run` gives on a thread of its own. When it has not finished within ten
@@ -467,14 +449,12 @@ mod unix {
     }
 
     /// The groups this user is in.
-    fn groups() -> Vec<libc::gid_t> {
-        // SAFETY: a count of zero asks how many there are and writes nothing.
-        let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
-        let mut groups = vec![0; usize::try_from(count).unwrap()];
-        // SAFETY: `groups` has room for `count` of them.
-        let count = unsafe { libc::getgroups(count, groups.as_mut_ptr()) };
-        groups.truncate(usize::try_from(count).unwrap());
+    fn groups() -> Vec<u32> {
+        let groups = rustix::process::getgroups().unwrap();
         groups
+            .into_iter()
+            .map(rustix::process::Gid::as_raw)
+            .collect()
     }
 
     fn mode(path: &Path) -> u32 {
@@ -554,15 +534,54 @@ mod unix {
     }
 
     #[test]
-    fn a_pipe_opened_for_writing_is_refused_as_not_a_file_without_waiting() {
+    fn whether_a_file_may_be_written_is_asked_without_opening_it() {
         let folder = TempDir::new().unwrap();
         let pipe = folder.path().join("song.json");
         make_pipe(&pipe);
-        let target = pipe.clone();
-        let kept = promptly(&pipe, move || {
-            probed::<()>(&target).map(|kept| kept.is_some())
+        let found = fs::metadata(&pipe).unwrap();
+        let reader = waiting_to_open(&pipe, false);
+        let asked = pipe.clone();
+        let writable = promptly(&pipe, move || {
+            may_write(&asked, &found).map_err(|error| error.kind())
         });
-        assert_eq!(kept, Err(StoreError::NotAFile));
+        assert_eq!(writable, Ok(()));
+        let opened = reader.recv_timeout(Duration::from_millis(300));
+        assert!(opened.is_err(), "the pipe was opened to be written");
+        let ends = both_ends(&pipe);
+        reader.recv_timeout(Duration::from_secs(10)).unwrap();
+        drop(ends);
+    }
+
+    #[test]
+    fn a_target_gone_by_the_time_it_is_asked_about_is_not_there_and_any_other_answer_is_kept() {
+        let folder = TempDir::new().unwrap();
+        let target = folder.path().join("song.json");
+        fs::write(&target, b"kept").unwrap();
+        let found = || fs::metadata(&target).unwrap();
+        let under = writable::<()>(&target.join("song.json"), found());
+        let under = under.map(|kept| kept.is_some());
+        assert_eq!(under, Err(StoreError::Io(ErrorKind::NotADirectory)));
+        let kept = found();
+        fs::remove_file(&target).unwrap();
+        let gone = writable::<()>(&target, kept);
+        assert_eq!(gone.map(|kept| kept.is_some()), Ok(false));
+    }
+
+    #[test]
+    fn a_file_once_known_to_be_one_is_read_as_any_file_is() {
+        let folder = TempDir::new().unwrap();
+        let path = folder.path().join("song.json");
+        fs::write(&path, b"kept").unwrap();
+        let (file, found) = open_file::<()>(&path).unwrap();
+        assert!(found.is_file());
+        let flags = rustix::fs::fcntl_getfl(&file).unwrap();
+        assert!(!flags.contains(OFlags::NONBLOCK), "{flags:?}");
+        // And a program this one starts is not handed it.
+        let closing = rustix::io::fcntl_getfd(&file).unwrap();
+        assert!(
+            closing.contains(rustix::io::FdFlags::CLOEXEC),
+            "{closing:?}"
+        );
     }
 
     #[test]
@@ -574,19 +593,9 @@ mod unix {
         fs::create_dir(at("folder.json")).unwrap();
         let _socket = UnixListener::bind(at("socket.json")).unwrap();
         for name in ["pipe.json", "folder.json", "socket.json"] {
-            for writing in [false, true] {
-                let path = at(name);
-                let mut options = OpenOptions::new();
-                options.read(!writing).write(writing);
-                let opened = promptly(&pipe, move || {
-                    open_file::<()>(&path, &mut options).map(drop)
-                });
-                assert_eq!(
-                    opened,
-                    Err(StoreError::NotAFile),
-                    "{name}, writing {writing}"
-                );
-            }
+            let path = at(name);
+            let opened = promptly(&pipe, move || open_file::<()>(&path).map(drop));
+            assert_eq!(opened, Err(StoreError::NotAFile), "{name}");
         }
     }
 
@@ -717,7 +726,7 @@ mod unix {
             .find(|group| *group != made.gid() && !groups.contains(group))
             .unwrap();
         assert_eq!(
-            give(&file, 0o2664, theirs).map_err(|error| error.kind()),
+            give(&file, 0o2664, made.uid(), theirs).map_err(|error| error.kind()),
             Ok(())
         );
         let given = file.metadata().unwrap();
@@ -728,5 +737,19 @@ mod unix {
         } else {
             assert_eq!(given, (made.gid(), 0o0604));
         }
+    }
+
+    #[test]
+    fn a_file_that_was_another_users_does_not_run_as_whoever_saves_it() {
+        let folder = TempDir::new().unwrap();
+        let file = File::create(folder.path().join("new")).unwrap();
+        let made = file.metadata().unwrap();
+        let as_given = |file: &File| file.metadata().unwrap().mode() & 0o7777;
+        give(&file, 0o4755, made.uid(), made.gid()).unwrap();
+        assert_eq!(as_given(&file), 0o4755);
+        // Any user but the one who saves.
+        let theirs = made.uid().wrapping_add(1);
+        give(&file, 0o4755, theirs, made.gid()).unwrap();
+        assert_eq!(as_given(&file), 0o0755);
     }
 }

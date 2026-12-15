@@ -5,8 +5,9 @@ use std::fs;
 use std::io::ErrorKind;
 use tempfile::TempDir;
 
-fn names(directory: &TempDir) -> Vec<String> {
-    let entries = fs::read_dir(directory.path()).unwrap();
+/// The names in a folder, in order.
+pub(crate) fn names(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).unwrap();
     let mut names: Vec<_> = entries
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
@@ -22,7 +23,7 @@ fn a_project_saved_is_the_project_loaded() {
     assert_eq!(Disk::default().save(&path, &project), Ok(()));
     assert_eq!(Disk::default().load(&path), Ok(project));
     // Nothing is left beside it of how it was written.
-    assert_eq!(names(&directory), ["song.json"]);
+    assert_eq!(names(directory.path()), ["song.json"]);
 }
 
 #[test]
@@ -62,7 +63,7 @@ fn a_save_that_fails_leaves_what_was_there_and_nothing_beside_it() {
         Err(StoreError::NotAFile)
     );
     assert_eq!(Disk::default().load(&path), Err(StoreError::NotAFile));
-    assert_eq!(names(&directory), ["song.json"]);
+    assert_eq!(names(directory.path()), ["song.json"]);
     assert_eq!(fs::read(path.join("kept")).unwrap(), b"kept");
 
     // And there is nowhere to write beside a name in a directory that is not there.
@@ -86,7 +87,7 @@ fn a_file_this_user_may_not_write_is_not_written() {
         Err(StoreError::ReadOnly)
     );
     assert_eq!(fs::read(&path).unwrap(), b"kept");
-    assert_eq!(names(&directory), ["song.json"]);
+    assert_eq!(names(directory.path()), ["song.json"]);
 }
 
 #[cfg(unix)]
@@ -107,7 +108,7 @@ fn a_file_its_owner_may_not_write_is_not_written_whoever_else_may() {
         Err(StoreError::ReadOnly)
     );
     assert_eq!(fs::read(&path).unwrap(), b"kept");
-    assert_eq!(names(&directory), ["song.json"]);
+    assert_eq!(names(directory.path()), ["song.json"]);
 }
 
 #[test]
@@ -147,7 +148,7 @@ fn a_project_written_longer_than_a_project_is_read_is_not_saved() {
         fs::read(&path).unwrap() == file,
         "what was there was written over"
     );
-    assert_eq!(names(&directory), ["song.json"]);
+    assert_eq!(names(directory.path()), ["song.json"]);
 }
 
 #[test]
@@ -159,7 +160,7 @@ fn a_name_as_long_as_a_name_may_be_is_saved() {
     assert_eq!(Disk::default().save(&path, &project), Ok(()));
     assert_eq!(Disk::default().save(&path, &project), Ok(()));
     assert_eq!(Disk::default().load(&path), Ok(project));
-    assert_eq!(names(&directory), [name]);
+    assert_eq!(names(directory.path()), [name]);
 }
 
 #[test]
@@ -186,7 +187,7 @@ fn saves_of_one_target_at_once_each_leave_it_whole() {
         });
     });
     assert!(projects.contains(&Disk::default().load(&path).unwrap()));
-    assert_eq!(names(&directory), ["song.json"]);
+    assert_eq!(names(directory.path()), ["song.json"]);
 }
 
 #[cfg(unix)]
