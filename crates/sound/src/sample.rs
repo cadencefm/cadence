@@ -1,9 +1,9 @@
 //! A sample as a rack plays it: decoded audio, the slices marked in it, and what its file
 //! says about playing it.
 
-use crate::instrument::{KeyRange, MidiVelocities, ModuleParam};
+use crate::instrument::{KeyRange, MidiVelocities};
 use cadence_dsp::finite::sanitize_clamp;
-use cadence_dsp::sampler_voice::{SampleFrames, SampleLoopMode};
+use cadence_dsp::sampler_voice::{SampleFrames, SampleLoopMode, MIN_LOOP_FRAMES};
 use cadence_dsp::slice::{compute_waveform_peaks_window, MAX_SAMPLE_SLICES};
 use cadence_id::{ModuleId, RackId, ZoneId};
 use cadence_notation::name::Name;
@@ -131,8 +131,8 @@ pub struct Loop {
 }
 
 impl Loop {
-    /// The fewest frames a loop holds: a stretch of one frame goes nowhere.
-    pub const MIN_FRAMES: usize = 2;
+    /// The fewest frames a loop holds, as a sampler voice plays one.
+    pub const MIN_FRAMES: usize = MIN_LOOP_FRAMES;
 
     /// The loop from `start` up to `end`. Refused when it would hold fewer than
     /// [`Self::MIN_FRAMES`] frames, or when `mode` is not to loop.
@@ -167,30 +167,69 @@ impl Loop {
     }
 }
 
-/// How far off its key a sample is, in cents: within what a sampler's fine tune may be.
+/// Where a sample's pitch is, as its file states it: the key nearest the pitch, and how
+/// far off that key it is in cents, more than half a semitone below it and up to half a
+/// semitone above it. So each pitch has one form. The lowest key is the one exception: a
+/// pitch half a semitone below it is that key and -50 cents, as no key is beneath it. A
+/// file may give the cents and no key.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct FineTune(f32);
+pub struct Tuning {
+    key: Option<MidiNote>,
+    cents: f32,
+}
 
-impl FineTune {
-    /// The tuning nearest an amount: one past either end stops there, and one that is
-    /// no number is none.
-    pub fn nearest(cents: f32) -> Self {
-        let span = ModuleParam::Fine.spec().span();
-        Self(sanitize_clamp(cents, span.low, span.high, 0.0))
+impl Tuning {
+    /// The most cents a tuning is off its key: half a semitone.
+    pub const MOST_CENTS: f32 = 50.0;
+
+    /// A pitch `cents` off `key`, as the key nearest it and what is left over. A pitch
+    /// halfway between two keys is the lower key and half a semitone above it. One past
+    /// the highest key or below the lowest is the key at that end and half a semitone off
+    /// it at most, and with no key the cents are kept to half a semitone either way.
+    /// Cents that are no number are none, and cents with no end are as far as there is.
+    pub fn nearest(key: Option<MidiNote>, cents: impl Into<f64>) -> Self {
+        let cents = cents.into();
+        let most = f64::from(Self::MOST_CENTS);
+        let Some(key) = key else {
+            return Self {
+                key: None,
+                cents: sanitize_clamp(cents, -most, most, 0.0) as f32,
+            };
+        };
+        // How many keys up lies the one whose stretch, from half a semitone below it to
+        // half above, holds the pitch, the bottom of the stretch left to the key beneath.
+        let (from, top) = (f64::from(key.get()), f64::from(MidiNote::HIGHEST.get()));
+        let cents = sanitize_clamp(
+            cents,
+            -from * 100.0 - most,
+            (top - from) * 100.0 + most,
+            0.0,
+        );
+        let keys = ((cents - most) / 100.0).ceil();
+        let nearest = (from + keys).clamp(0.0, top);
+        let left = (cents - (nearest - from) * 100.0).clamp(-most, most);
+        Self {
+            key: MidiNote::new(nearest as u8),
+            cents: left as f32,
+        }
     }
 
+    /// The key nearest the pitch, when the file gives one.
+    pub fn key(self) -> Option<MidiNote> {
+        self.key
+    }
+
+    /// How far off its key the pitch is, in cents.
     pub fn cents(self) -> f32 {
-        self.0
+        self.cents
     }
 }
 
 /// What a sample's file says about playing it. A file may say none of it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SampleMetadata {
-    /// The key it was recorded at.
-    pub root: Option<MidiNote>,
-    /// How far off that key it is.
-    pub fine: FineTune,
+    /// The key it was recorded at, and how far off that key it is.
+    pub tuning: Tuning,
     /// The keys it plays on.
     pub keys: Option<KeyRange>,
     /// The velocities it answers to.
@@ -512,23 +551,79 @@ mod tests {
     }
 
     #[test]
-    fn a_fine_tune_is_within_what_a_sampler_may_be_tuned_by() {
-        let cents = |cents| FineTune::nearest(cents).cents();
+    fn a_tuning_is_the_key_nearest_its_pitch_and_no_more_than_half_a_semitone_off_it() {
+        let tuned = |key: u8, cents: f32| {
+            let tuning = Tuning::nearest(MidiNote::new(key), cents);
+            (tuning.key().map(MidiNote::get), tuning.cents())
+        };
+        assert_eq!(tuned(60, 75.0), (Some(61), -25.0));
+        assert_eq!(tuned(60, -75.0), (Some(59), 25.0));
+        assert_eq!(tuned(60, 150.0), (Some(61), 50.0));
+        assert_eq!(tuned(60, -250.5), (Some(57), 49.5));
+        assert_eq!(tuned(60, 12.345), (Some(60), 12.345));
+        // Halfway between two keys is the lower key and half a semitone above it.
         assert_eq!(
-            [cents(25.5), cents(-100.0), cents(100.0)],
-            [25.5, -100.0, 100.0]
+            [tuned(60, 50.0), tuned(60, -50.0)],
+            [(Some(60), 50.0), (Some(59), 50.0)]
         );
-        assert_eq!([cents(250.0), cents(-250.0)], [100.0, -100.0]);
+        assert_eq!(tuned(60, -49.99), (Some(60), -49.99));
+        // Nothing is past either end, and the lowest key alone is half a semitone above
+        // what is beneath it.
+        assert_eq!(
+            [tuned(127, 75.0), tuned(0, -75.0)],
+            [(Some(127), 50.0), (Some(0), -50.0)]
+        );
+        assert_eq!(tuned(0, -50.0), (Some(0), -50.0));
         // What is not a number is no tuning, and one with no end is the furthest there is.
         assert_eq!(
             [
-                cents(f32::NAN),
-                cents(f32::INFINITY),
-                cents(f32::NEG_INFINITY)
+                tuned(60, f32::NAN),
+                tuned(60, f32::INFINITY),
+                tuned(60, f32::NEG_INFINITY)
             ],
-            [0.0, 100.0, -100.0]
+            [(Some(60), 0.0), (Some(127), 50.0), (Some(0), -50.0)]
         );
-        assert_eq!(FineTune::default().cents(), 0.0);
+        // With no key, the cents stay within half a semitone.
+        let unkeyed = |cents: f32| Tuning::nearest(None, cents).cents();
+        assert_eq!(
+            [unkeyed(12.5), unkeyed(80.0), unkeyed(-80.0)],
+            [12.5, 50.0, -50.0]
+        );
+        assert_eq!(
+            [
+                unkeyed(f32::NAN),
+                unkeyed(f32::INFINITY),
+                unkeyed(f32::NEG_INFINITY)
+            ],
+            [0.0, 50.0, -50.0]
+        );
+        // Every pitch has one form, and a form is the pitch it says.
+        for key in [0, 1, 64, 126, 127] {
+            for cents in (-4_000..=4_000).map(|tenths| tenths as f32 / 10.0) {
+                let tuning = Tuning::nearest(MidiNote::new(key), cents);
+                let off = tuning.cents();
+                let lowest = tuning.key() == MidiNote::new(0);
+                assert!(off <= Tuning::MOST_CENTS, "{key} {cents}");
+                assert!(
+                    off > -Tuning::MOST_CENTS || lowest && off == -50.0,
+                    "{key} {cents}"
+                );
+                assert_eq!(Tuning::nearest(tuning.key(), off), tuning, "{key} {cents}");
+                let pitch = |tuning: Tuning| {
+                    let key = tuning.key().map_or(0.0, |key| f64::from(key.get()));
+                    key * 100.0 + f64::from(tuning.cents())
+                };
+                let asked = f64::from(key) * 100.0 + f64::from(cents);
+                if (-50.0..=12_750.0).contains(&asked) {
+                    assert!((pitch(tuning) - asked).abs() < 1e-3, "{key} {cents}");
+                }
+            }
+        }
+        // What is finer than a millionth of a cent is kept, given finely enough.
+        let fine = Tuning::nearest(MidiNote::new(60), 100.0 - 1e-7_f64);
+        assert_eq!(fine.key(), MidiNote::new(61));
+        assert!((f64::from(fine.cents()) + 1e-7).abs() < 1e-12, "{fine:?}");
+        assert_eq!(Tuning::default(), Tuning::nearest(None, 0.0));
     }
 
     #[test]

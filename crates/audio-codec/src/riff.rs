@@ -2,6 +2,8 @@
 //! a byte of padding after a body of odd length. RIFF, which a WAV is, gives its numbers
 //! little-endian; IFF, which an AIFF is, gives them big-endian.
 
+use std::ops::Range;
+
 /// The little-endian number at a place in some bytes, if all four of its bytes are there.
 pub(crate) fn le_u32(bytes: &[u8], at: usize) -> Option<u32> {
     let raw: [u8; 4] = bytes.get(at..at.checked_add(4)?)?.try_into().ok()?;
@@ -26,15 +28,33 @@ pub(crate) fn be_u16(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(raw))
 }
 
-/// One chunk: its name, its body, and where its body starts in the bytes it was found in.
+/// One chunk: its name, its body, and where its body starts among the bytes of the file
+/// it was found in.
 #[derive(Clone, Copy)]
 pub(crate) struct Chunk<'a> {
     pub id: [u8; 4],
     pub body: &'a [u8],
     pub at: usize,
-    /// The chunk as it is in the bytes, from its name to its padding, when all of that
-    /// is there.
-    pub whole: Option<&'a [u8]>,
+    /// Whether all of it is there, its padding too.
+    pub whole: bool,
+}
+
+impl<'a> Chunk<'a> {
+    /// Where its body is among the bytes of the file.
+    pub fn body_range(&self) -> Range<usize> {
+        self.at..self.at + self.body.len()
+    }
+
+    /// The RIFF chunks in its body after the first `skip` bytes of it, each placed where
+    /// it is among the bytes of the file.
+    pub fn inner(&self, skip: usize) -> Chunks<'a> {
+        Chunks {
+            bytes: self.body,
+            at: skip,
+            base: self.at,
+            length: le_u32,
+        }
+    }
 }
 
 /// The chunks in some bytes, in order. A chunk whose length runs past the end has what
@@ -43,6 +63,8 @@ pub(crate) struct Chunk<'a> {
 pub(crate) struct Chunks<'a> {
     bytes: &'a [u8],
     at: usize,
+    /// Where the bytes begin among those of the file they are in.
+    base: usize,
     length: fn(&[u8], usize) -> Option<u32>,
 }
 
@@ -52,14 +74,17 @@ impl<'a> Chunks<'a> {
         Self {
             bytes,
             at: skip,
+            base: 0,
             length: le_u32,
         }
     }
 
-    /// The bytes after the chunks walked so far. Once the walk is over, these are the
-    /// bytes at the end that are too few to be a chunk.
-    pub fn rest(&self) -> &'a [u8] {
-        self.bytes.get(self.at..).unwrap_or_default()
+    /// Where the bytes after the chunks walked so far are among the bytes of the file.
+    /// Once the walk is over, these are the bytes at the end that are too few to be a
+    /// chunk.
+    pub fn rest(&self) -> Range<usize> {
+        let at = self.at.min(self.bytes.len());
+        self.base + at..self.base + self.bytes.len()
     }
 }
 
@@ -77,13 +102,11 @@ impl<'a> Iterator for Chunks<'a> {
         let at = begins + 8;
         let end = at.saturating_add(length).min(self.bytes.len());
         self.at = at.saturating_add(length).saturating_add(length & 1);
-        let body = &self.bytes[at..end];
-        let whole = self.bytes.get(begins..self.at);
         Some(Chunk {
             id,
-            body,
-            at,
-            whole,
+            body: self.bytes.get(at..end).unwrap_or_default(),
+            at: self.base + at,
+            whole: self.at <= self.bytes.len(),
         })
     }
 }
@@ -111,6 +134,7 @@ pub(crate) fn aiff(bytes: &[u8]) -> Option<Chunks<'_>> {
     aiff.then_some(Chunks {
         bytes,
         at: HEADER,
+        base: 0,
         length: be_u32,
     })
 }
@@ -130,13 +154,100 @@ pub(crate) fn write(out: &mut Vec<u8>, id: &[u8; 4], body: &[u8]) {
     }
 }
 
-/// Writes a chunk as it was found, byte for byte. One cut off before its end is written
-/// with the body it has and the length of that, so that what follows is not read as
-/// part of it.
-pub(crate) fn copy(out: &mut Vec<u8>, chunk: &Chunk<'_>) {
-    match chunk.whole {
-        Some(whole) => out.extend_from_slice(whole),
-        None => write(out, &chunk.id, chunk.body),
+/// Bytes to be written, in order: some kept from the file they are made from, by where
+/// they are in it, and some made.
+#[derive(Default)]
+pub(crate) struct Pieces {
+    pieces: Vec<Piece>,
+    length: usize,
+}
+
+enum Piece {
+    Kept(Range<usize>),
+    Made(Vec<u8>),
+}
+
+impl Pieces {
+    /// How many bytes they are.
+    pub fn len(&self) -> usize {
+        self.length
+    }
+
+    /// Bytes of the file, by where they are in it.
+    pub fn keep(&mut self, kept: Range<usize>) {
+        if kept.is_empty() {
+            return;
+        }
+        self.length += kept.len();
+        match self.pieces.last_mut() {
+            Some(Piece::Kept(last)) if last.end == kept.start => last.end = kept.end,
+            _ => self.pieces.push(Piece::Kept(kept)),
+        }
+    }
+
+    /// Bytes made.
+    pub fn make(&mut self, made: &[u8]) {
+        if made.is_empty() {
+            return;
+        }
+        self.length += made.len();
+        match self.pieces.last_mut() {
+            Some(Piece::Made(last)) => last.extend_from_slice(made),
+            _ => self.pieces.push(Piece::Made(made.to_vec())),
+        }
+    }
+
+    /// Others after these.
+    pub fn append(&mut self, others: Self) {
+        for piece in others.pieces {
+            match piece {
+                Piece::Kept(kept) => self.keep(kept),
+                Piece::Made(made) => self.make(&made),
+            }
+        }
+    }
+
+    /// A chunk of this name whose body is these, with the padding an odd length needs.
+    pub fn chunk(&mut self, id: &[u8; 4], body: Self) {
+        let length = body.len();
+        self.make(id);
+        self.make(&(length as u32).to_le_bytes());
+        self.append(body);
+        if length % 2 == 1 {
+            self.make(&[0]);
+        }
+    }
+
+    /// A chunk as it was found, byte for byte. One cut off before its end is written with
+    /// the body it has and the length of that, so that what follows is not read as part
+    /// of it.
+    pub fn copy(&mut self, chunk: &Chunk<'_>) {
+        let padded = chunk.body.len() + chunk.body.len() % 2;
+        match chunk.whole {
+            true => self.keep(chunk.at - 8..chunk.at + padded),
+            false => {
+                let mut body = Self::default();
+                body.keep(chunk.body_range());
+                self.chunk(&chunk.id, body);
+            }
+        }
+    }
+
+    /// The bytes, those kept taken from `file`.
+    pub fn assemble(self, file: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.length);
+        self.write_into(file, &mut out);
+        out
+    }
+
+    /// The bytes after those already in `out`, those kept taken from `file`.
+    pub fn write_into(self, file: &[u8], out: &mut Vec<u8>) {
+        for piece in self.pieces {
+            match piece {
+                Piece::Kept(kept) => out.extend_from_slice(file.get(kept).unwrap_or_default()),
+                Piece::Made(made) => out.extend_from_slice(&made),
+            }
+        }
     }
 }
 
@@ -208,25 +319,62 @@ mod tests {
         write(&mut bytes, b"even", b"abcd");
         bytes.extend_from_slice(b"tail");
         let mut chunks = Chunks::after(&bytes, 0);
-        let mut copied = Vec::new();
+        let mut copied = Pieces::default();
         for chunk in chunks.by_ref() {
-            copy(&mut copied, &chunk);
+            assert!(chunk.whole);
+            copied.copy(&chunk);
         }
-        assert_eq!(chunks.rest(), b"tail");
-        copied.extend_from_slice(chunks.rest());
-        assert_eq!(copied, bytes);
+        assert_eq!(&bytes[chunks.rest()], b"tail");
+        copied.keep(chunks.rest());
+        assert_eq!(copied.len(), bytes.len());
+        assert_eq!(copied.assemble(&bytes), bytes);
 
         // One that runs past the end, or whose padding is not there, is written with
         // what it has.
         for cut in [&b"long\x09\x00\x00\x00abcd"[..], b"odd \x03\x00\x00\x00abc"] {
             let chunk = Chunks::after(cut, 0).next().unwrap();
-            assert!(chunk.whole.is_none());
-            let mut closed = Vec::new();
-            copy(&mut closed, &chunk);
+            assert!(!chunk.whole);
+            let mut closed = Pieces::default();
+            closed.copy(&chunk);
+            let closed = closed.assemble(cut);
             let read: Vec<_> = Chunks::after(&closed, 0).map(|c| c.body.to_vec()).collect();
             assert_eq!(read, [chunk.body.to_vec()]);
             assert_eq!(closed.len(), chunk_bytes(chunk.body.len()));
         }
+    }
+
+    #[test]
+    fn the_chunks_inside_one_are_placed_where_they_are_in_the_file() {
+        let mut list = b"adtl".to_vec();
+        write(&mut list, b"labl", b"\x01\x00\x00\x00A\x00");
+        list.extend_from_slice(b"xy");
+        let mut file = b"head".to_vec();
+        write(&mut file, b"LIST", &list);
+        let outer = Chunks::after(&file, 4).next().unwrap();
+        assert_eq!(outer.body_range(), 12..12 + list.len());
+        let mut inner = outer.inner(4);
+        let note = inner.next().unwrap();
+        assert_eq!(&file[note.body_range()], b"\x01\x00\x00\x00A\x00");
+        assert!(inner.next().is_none());
+        assert_eq!(&file[inner.rest()], b"xy");
+
+        // Pieces made and kept, joined where they meet.
+        let mut pieces = Pieces::default();
+        pieces.keep(0..2);
+        pieces.keep(2..4);
+        pieces.make(b"-");
+        pieces.keep(4..4);
+        pieces.make(b"-");
+        let mut body = Pieces::default();
+        body.keep(note.body_range());
+        pieces.chunk(b"labl", body);
+        assert_eq!(pieces.len(), 4 + 2 + 8 + 6);
+        let made = pieces.assemble(&file);
+        assert_eq!(made[..6], *b"head--");
+        assert_eq!(
+            Chunks::after(&made, 6).next().map(|c| c.body),
+            Some(note.body)
+        );
     }
 
     #[test]

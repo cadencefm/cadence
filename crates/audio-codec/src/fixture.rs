@@ -2,12 +2,18 @@
 
 use crate::riff;
 use cadence_dsp::sampler_voice::SampleFrames;
-use cadence_sound::sample::{SampleSlice, SliceLabel};
+use cadence_notation::note::MidiNote;
+use cadence_sound::sample::{SampleSlice, SliceLabel, Tuning};
 
 /// A slice at a frame, labelled with what this text makes a label of.
 pub(crate) fn slice(frame: usize, label: &str) -> SampleSlice {
     let label = SliceLabel::salvaged(label);
     SampleSlice { frame, label }
+}
+
+/// A pitch `cents` off `key`, as a tuning holds it.
+pub(crate) fn tuned(key: u8, cents: f64) -> Tuning {
+    Tuning::nearest(MidiNote::new(key), cents)
 }
 
 /// Numbers as little-endian bytes, one after another.
@@ -18,6 +24,46 @@ pub(crate) fn words(numbers: &[u32]) -> Vec<u8> {
 /// A note in an `adtl` list about the cue point with this identity.
 pub(crate) fn noted(list: &mut Vec<u8>, id: &[u8; 4], cue: u32, text: &[u8]) {
     riff::write(list, id, &[&cue.to_le_bytes()[..], text].concat());
+}
+
+/// The body of an `adtl` list of these notes: each its kind, the identity it is about,
+/// and its text.
+pub(crate) fn adtl(notes: &[(&[u8; 4], u32, &[u8])]) -> Vec<u8> {
+    let mut list = b"adtl".to_vec();
+    for (kind, id, text) in notes {
+        noted(&mut list, kind, *id, text);
+    }
+    list
+}
+
+/// One cue point, at a frame of the data.
+pub(crate) fn cue(id: u32, frame: u32) -> Vec<u8> {
+    [words(&[id, frame]), b"data".to_vec(), words(&[0, 0, frame])].concat()
+}
+
+/// The body of a `cue ` chunk that declares `declared` cue points and holds these, each
+/// an identity and a frame, then these bytes.
+pub(crate) fn cues(declared: u32, points: &[(u32, u32)], after: &[u8]) -> Vec<u8> {
+    let points = points.iter().flat_map(|(id, frame)| cue(*id, *frame));
+    [words(&[declared]), points.collect(), after.to_vec()].concat()
+}
+
+/// The body of a `smpl` chunk of a sample at 48 kHz recorded at `key`, with these loops,
+/// each its identity, its kind, its first and last frames, its fraction and its play
+/// count, then these bytes.
+pub(crate) fn smpl(key: u32, loops: &[[u32; 6]], after: &[u8]) -> Vec<u8> {
+    let header = [0, 0, 20_833, key, 0, 0, 0, loops.len() as u32, 0];
+    let loops: Vec<u8> = loops.iter().flat_map(|looped| words(looped)).collect();
+    [words(&header), loops, after.to_vec()].concat()
+}
+
+/// A WAV of `frames` frames of silence in one channel at 48 kHz, 16 bits to a sample,
+/// with these chunks after its audio.
+pub(crate) fn silent(frames: usize, chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let (format, data) = (format(1, 1, 48_000, 16), vec![0; frames * 2]);
+    let mut all: Vec<(&[u8; 4], &[u8])> = vec![(b"fmt ", &format), (b"data", &data)];
+    all.extend_from_slice(chunks);
+    wave_of(&all)
 }
 
 /// A channel of made-up audio that repeats every 200 frames.

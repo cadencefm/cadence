@@ -33,7 +33,7 @@ impl Sample<'_> {
     /// The key the sample was recorded at: the one its file states, or else one that
     /// its name or the name of its file spells (`Piano C3`). Nothing when neither says.
     pub fn pitch(&self) -> Option<u8> {
-        let stated = self.data.stated().root.map(MidiNote::get);
+        let stated = self.data.stated().tuning.key().map(MidiNote::get);
         let named = || parse_filename_midi(self.name).or_else(|| parse_filename_midi(self.path));
         stated.or_else(named)
     }
@@ -363,7 +363,7 @@ mod tests {
     use super::*;
     use crate::instrument::modules::Malformed;
     use crate::instrument::{Module, VoiceSettings};
-    use crate::sample::{SampleMetadata, SampleSlice};
+    use crate::sample::{SampleMetadata, SampleSlice, Tuning};
     use cadence_dsp::sampler_voice::SampleFrames;
     use cadence_id::id;
 
@@ -377,7 +377,7 @@ mod tests {
     /// A sample whose file states the key it was recorded at.
     fn stated(root: u8) -> SampleData {
         decoded(SampleMetadata {
-            root: MidiNote::new(root),
+            tuning: Tuning::nearest(MidiNote::new(root), 0.0),
             ..SampleMetadata::default()
         })
     }
@@ -414,7 +414,7 @@ mod tests {
     #[test]
     fn a_zone_follows_the_sample_in_its_first_sampler() {
         let meta = decoded(SampleMetadata {
-            root: MidiNote::new(48),
+            tuning: Tuning::nearest(MidiNote::new(48), 0.0),
             keys: KeyRange::new(40, 52),
             velocities: MidiVelocities::new(1, 64),
             ..SampleMetadata::default()
@@ -601,7 +601,7 @@ mod tests {
     fn pitched_samples_split_the_keys_between_their_roots() {
         let silent = silent();
         let keyed = decoded(SampleMetadata {
-            root: MidiNote::new(105),
+            tuning: Tuning::nearest(MidiNote::new(105), 0.0),
             keys: KeyRange::new(100, 110),
             ..SampleMetadata::default()
         });

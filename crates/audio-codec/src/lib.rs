@@ -14,17 +14,19 @@
 //! is written with whatever is stated of it, and whatever is written is read back.
 //! [`restate`] writes what is stated of a sample into its WAV, keeping the file's audio in
 //! the form it has and everything else it holds wherever that is not read as the
-//! sample's, and gives back as it is a file that states it already. It refuses a file it
-//! would make longer than a sample's may be, which it never makes of a WAV that `encode`
-//! wrote.
+//! sample's, gives back as it is a file that states it already, and says what the file it
+//! gives back states. It refuses a file whose audio only decoding would measure, and one
+//! it would make longer than a sample's may be, which it never makes of a WAV that
+//! `encode` wrote.
 
 mod aiff;
 mod decode;
 #[cfg(test)]
 mod fixture;
+mod pcm;
 mod riff;
 mod stated;
 mod wav;
 
 pub use decode::decode;
-pub use wav::{encode, restate, Unwritten, MAX_SAMPLE_FILE_BYTES, RATES};
+pub use wav::{encode, restate, Restated, Unrestated, Unwritten, MAX_SAMPLE_FILE_BYTES, RATES};

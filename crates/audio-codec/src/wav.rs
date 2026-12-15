@@ -1,10 +1,10 @@
 //! A sample as the bytes of a WAV file: 16-bit PCM, with what is stated of it.
 
-use crate::{decode, riff, stated};
+use crate::pcm::{self, Audio};
+use crate::{riff, stated};
 use cadence_dsp::finite::sanitize_sample;
 use cadence_dsp::sampler_voice::SampleFrames;
 use cadence_sound::sample::{SampleMetadata, Undecoded};
-use std::fmt;
 use std::ops::RangeInclusive;
 
 /// The sample rates a sample's file may be at.
@@ -35,54 +35,41 @@ const fn most_samples(file: usize) -> usize {
     file.saturating_sub(FRAMING + stated::MOST_BYTES) / WRITTEN_SAMPLE_BYTES
 }
 
-/// Why audio was not written as a WAV, or a WAV was not restated.
+/// Why audio was not written as a WAV.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unwritten {
     /// The audio has no frames.
     Empty,
-    /// The audio is at a sample rate outside [`RATES`].
+    /// The audio is at this sample rate, outside [`RATES`].
     Rate(u32),
-    /// The audio is more than a file of [`MAX_SAMPLE_FILE_BYTES`] holds beside the most
-    /// a sample may state.
-    TooLong,
-    /// The file to restate, or the file restated, is longer than
-    /// [`MAX_SAMPLE_FILE_BYTES`].
-    TooLarge,
-    /// The bytes to restate are not a RIFF WAVE file.
+    /// The audio has more frames than `most`, the most a WAV of [`MAX_SAMPLE_FILE_BYTES`]
+    /// holds of audio with as many channels beside the most a sample may state.
+    TooLong { most: usize },
+}
+
+/// Why a WAV was not restated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unrestated {
+    /// The bytes are not a RIFF WAVE file.
     NotWave,
-    /// The WAV to restate does not decode to a sample, for this reason.
+    /// The file is this many bytes long, or would be once restated, which is more than
+    /// [`MAX_SAMPLE_FILE_BYTES`].
+    TooLarge { bytes: usize },
+    /// The WAV does not decode to a sample, for this reason.
     Undecoded(Undecoded),
+    /// Its audio is coded, and only decoding it says how many frames it holds. The tag is
+    /// the one its `fmt ` chunk gives, 0 when it has none.
+    Coded(u16),
 }
 
-impl fmt::Display for Unwritten {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Empty => write!(out, "audio with no frames has no file"),
-            Self::Rate(rate) => {
-                let (low, high) = (RATES.start(), RATES.end());
-                write!(
-                    out,
-                    "a sample rate of {rate} Hz is outside {low} to {high} Hz"
-                )
-            }
-            Self::TooLong => {
-                let (mono, stereo) = (MOST_SAMPLES, MOST_SAMPLES / 2);
-                write!(
-                    out,
-                    "a WAV holds at most {mono} frames in one channel and {stereo} in two"
-                )
-            }
-            Self::TooLarge => {
-                let most = MAX_SAMPLE_FILE_BYTES / (1024 * 1024);
-                write!(out, "the file would be longer than {most} MiB")
-            }
-            Self::NotWave => write!(out, "the file is not a WAV"),
-            Self::Undecoded(_) => write!(out, "the WAV does not decode to a sample"),
-        }
-    }
+/// A WAV restated, and what it states.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Restated {
+    /// The bytes of the file.
+    pub wave: Vec<u8>,
+    /// What the file states of its sample, as [`crate::decode`] reads it.
+    pub stated: SampleMetadata,
 }
-
-impl std::error::Error for Unwritten {}
 
 /// A sample as 16-bit PCM: what is not a number is silence, and what is past full scale
 /// stops there. This is where level is held as sound leaves for a file.
@@ -91,7 +78,8 @@ pub(crate) fn quantize_pcm_i16(sample: f32) -> i16 {
 }
 
 /// The bytes of a WAV of some audio, 16 bits to a sample, stating this of it. A loop or
-/// a slice past the end of the audio is kept to it.
+/// a slice past the end of the audio is kept to it, and what a WAV cannot hold exactly is
+/// held as [`restate`] says.
 pub fn encode(audio: &SampleFrames, stated: &SampleMetadata) -> Result<Vec<u8>, Unwritten> {
     written(audio, stated, MOST_SAMPLES)
 }
@@ -113,7 +101,10 @@ fn written(
     let channels: u16 = if audio.right().is_some() { 2 } else { 1 };
     let samples = frames.checked_mul(usize::from(channels));
     let samples = samples.filter(|samples| *samples <= most);
-    let data = samples.ok_or(Unwritten::TooLong)? * WRITTEN_SAMPLE_BYTES;
+    let too_long = Unwritten::TooLong {
+        most: most / usize::from(channels),
+    };
+    let data = samples.ok_or(too_long)? * WRITTEN_SAMPLE_BYTES;
     let block = channels * WRITTEN_SAMPLE_BYTES as u16;
     let stated = stated::written(frames, rate, &stated.clone().within(frames));
     let mut out = riff::begin_wave(FRAMING + data + stated.len());
@@ -146,63 +137,93 @@ fn written(
     Ok(out)
 }
 
-/// The bytes of a WAV that states this of its sample, kept inside the sample, with all
-/// else in it as it was wherever that is not read as the sample's.
+/// A WAV that states this of its sample, kept inside the sample, with everything else
+/// in it as it was wherever that would not be read as the sample's; and what it states.
 ///
-/// What the file states is worked out from its bytes, which are decoded for it. A file
-/// that states this already is given back as it is, byte for byte, and so is one that
-/// states what a file stating this is read back as, so a file restated once is restated
-/// again to itself. Otherwise the file restated reads back as stating this, except that
-/// a key, tuning, keys or velocities that are changed read back as a file holds them: a
-/// tuning as the key it is nearest, one with no key in whole cents no more than half a
-/// semitone either way, and keys or velocities that cover every one as none.
+/// What the file states is worked out from its chunks, and how many frames its audio
+/// holds from its `fmt ` and `data` chunks, as [`crate::decode`] reads them; its audio is
+/// not decoded. A file that states this already is given back as it is, byte for byte.
 ///
-/// Only the chunks that state what is changed are written anew, each in its place; a
-/// chunk the file lacks follows the rest. The file's audio, in whatever form, its other
-/// chunks, a second `smpl` or `inst`, what a chunk holds past what it declares, cue
-/// points that are not slices, what is noted of them, and notes about cue points the
-/// file does not have, are kept as they were. Where the slices are changed, their labels
-/// are written first in the first `adtl` list, and a slice at a frame no cue point read
-/// is at is a new cue point in the first `cue ` chunk.
+/// Otherwise the chunks that state what is changed are written anew, each in its place,
+/// and every other chunk as it was. A chunk the file has none of follows the file's
+/// chunks, when it says anything, and whatever follows them stays at the end. What is stated is written as [`encode`] writes it, and the sample's
+/// `smpl` and `inst` keep what they hold besides; the cue points and loops of the file's
+/// that stay keep their bytes. A slice keeps the identity of its cue point unless another
+/// cue point the file holds has it, and a slice or a loop that is new is given one that
+/// nothing in the file has: no cue point, no loop and nothing a note is about.
 ///
-/// What is dropped is this, and only this:
-/// - a slice taken out: each cue point read at its frame, with what is noted of it;
-/// - the sample's `smpl` or `inst` once it says nothing, unless another of its kind
-///   would then be read as the sample's, and a `cue ` or `adtl` chunk left with nothing;
-/// - with no loop stated, the file's other loops in the sample's `smpl`, all of them,
-///   when the first would be read as the sample's loop;
-/// - the file's own cue points, all of them with what is noted of them, when one would
-///   be read as a slice or give its label to a slice that has none.
+/// The file restated reads back as stating this, except where a WAV cannot hold it; then
+/// what it reads back as is what is given back as what it states:
+/// - a tuning with no key is held by `inst` alone, in whole cents;
+/// - a pitch below the lowest key is held by `inst` alone, in whole cents, as `smpl`
+///   gives none below its key;
+/// - any other tuning is held as finely as `smpl` holds it, a 4,294,967,296th of a
+///   semitone, which is the tuning itself unless it is within a quarter of a cent of its
+///   key;
+/// - keys that are every key, and velocities that are every velocity, read back as none.
 ///
-/// Where the slices are changed, each is written under an identity no other cue point
-/// written has, and a slice or a loop that is new under one the file gives nothing: no
-/// cue point, whether kept or not, no loop, and nothing a note is about. A `cue ` chunk
-/// that is not written anew keeps the identities it had.
+/// What else the file holds is dropped only where keeping it would make the file read
+/// back as stating something else, and a slice taken out goes with its cue point:
+/// - the cue point a slice taken out was read from;
+/// - a cue point of the file's that would be read inside the audio and would be read as a
+///   slice, or give its label to a slice that has none;
+/// - what is noted of an identity that only cue points that go have;
+/// - a `labl` of a slice's cue point that the slice's label is written in place of;
+/// - with no loop stated, the sample's loop, and each loop after it in the sample's
+///   `smpl` that would then be read as the sample's;
+/// - a `smpl` or an `inst` that says anything, when the sample's of its kind says nothing
+///   once restated, as it would be read as the sample's;
+/// - the sample's `smpl` or `inst` when, restated, it says nothing and holds nothing that
+///   a new one would not.
 ///
-/// Refused when the bytes are not a WAV that decodes to a sample, or when the file, or
-/// the file restated, would be longer than a sample's may be.
-pub fn restate(wave: &[u8], stated: &SampleMetadata) -> Result<Vec<u8>, Unwritten> {
+/// Refused when the bytes are not a WAV that decodes to a sample, when its audio is coded
+/// so that only decoding it says how long it is, or when the file, or the file restated,
+/// would be longer than [`MAX_SAMPLE_FILE_BYTES`].
+pub fn restate(wave: &[u8], stated: &SampleMetadata) -> Result<Restated, Unrestated> {
     restated(wave, stated, MAX_SAMPLE_FILE_BYTES as usize)
 }
 
 /// A WAV restated as [`restate`] restates it, where a file is at most `most` bytes long.
-fn restated(wave: &[u8], stated: &SampleMetadata, most: usize) -> Result<Vec<u8>, Unwritten> {
-    let chunks = riff::wave(wave).ok_or(Unwritten::NotWave)?;
+fn restated(wave: &[u8], stated: &SampleMetadata, most: usize) -> Result<Restated, Unrestated> {
+    let chunks = riff::wave(wave).ok_or(Unrestated::NotWave)?;
     if wave.len() > most {
-        return Err(Unwritten::TooLarge);
+        return Err(Unrestated::TooLarge { bytes: wave.len() });
     }
-    let sample = decode(wave.to_vec(), None).map_err(Unwritten::Undecoded)?;
-    let (frames, rate) = (sample.frames(), sample.audio().sample_rate());
-    let stated = stated.clone().within(frames);
-    let was = sample.stated();
-    if *was == stated || *was == stated::held(frames, rate, &stated) {
-        return Ok(wave.to_vec());
+    let audio = pcm::audio(chunks.clone(), MOST_SAMPLES).map_err(Unrestated::Undecoded)?;
+    let (frames, rate) = match audio {
+        Audio::Plain(plain) => (plain.frames(), plain.rate()),
+        Audio::Ogg(_) => return Err(Unrestated::Coded(tag(chunks))),
+        Audio::Coded(tag) => return Err(Unrestated::Coded(tag)),
+    };
+    let stated = stated::held(frames, rate, &stated.clone().within(frames));
+    let was = stated::read(chunks.clone()).within(frames);
+    if was == stated {
+        return Ok(Restated {
+            wave: wave.to_vec(),
+            stated: was,
+        });
     }
-    let chunks = stated::restate(chunks, frames, rate, was, &stated);
-    let length = riff::wave_length(chunks.len()).filter(|length| *length <= most);
-    let mut out = riff::begin_wave(length.ok_or(Unwritten::TooLarge)?);
-    out.extend_from_slice(&chunks);
-    Ok(out)
+    let pieces = stated::restate(chunks, frames, rate, &stated);
+    let length = riff::wave_length(pieces.len());
+    let bytes = length.unwrap_or(usize::MAX);
+    if bytes > most {
+        return Err(Unrestated::TooLarge { bytes });
+    }
+    let mut restated = riff::begin_wave(bytes);
+    pieces.write_into(wave, &mut restated);
+    let read = riff::wave(&restated).map(stated::read).unwrap_or_default();
+    Ok(Restated {
+        stated: read.within(frames),
+        wave: restated,
+    })
+}
+
+/// The tag a WAV's first `fmt ` chunk gives, 0 when it gives none.
+fn tag(mut chunks: riff::Chunks<'_>) -> u16 {
+    let format = chunks.find(|chunk| &chunk.id == b"fmt ");
+    format
+        .and_then(|format| riff::le_u16(format.body, 0))
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -217,13 +238,13 @@ mod tests {
     use cadence_dsp::slice::MAX_SAMPLE_SLICES;
     use cadence_notation::note::MidiNote;
     use cadence_sound::instrument::{KeyRange, MidiVelocities};
-    use cadence_sound::sample::{FineTune, Loop, SampleSlice, SliceLabel, MAX_SLICE_LABEL_CHARS};
+    use cadence_sound::sample::{Loop, SampleSlice, SliceLabel, Tuning, MAX_SLICE_LABEL_CHARS};
 
     #[test]
     fn a_sample_written_is_read_back_with_what_was_stated_of_it() {
         let audio = stereo(1_024);
         let stated = SampleMetadata {
-            root: MidiNote::new(36),
+            tuning: Tuning::nearest(MidiNote::new(36), 12.5),
             keys: KeyRange::only(36),
             velocities: MidiVelocities::new(10, 120),
             looped: Loop::new(SampleLoopMode::Forward, 120, 820),
@@ -231,7 +252,6 @@ mod tests {
                 .map(|(frame, label)| slice(frame, label))
                 .into_iter()
                 .collect(),
-            ..SampleMetadata::default()
         };
         let wave = encode(&audio, &stated).unwrap();
         let read = decode(wave, None).unwrap();
@@ -303,8 +323,7 @@ mod tests {
             label: Some(longest.clone()),
         };
         SampleMetadata {
-            root: MidiNote::new(60),
-            fine: FineTune::nearest(-25.0),
+            tuning: Tuning::nearest(MidiNote::new(60), -25.0),
             keys: KeyRange::new(36, 72),
             velocities: MidiVelocities::new(1, 127),
             looped: Loop::new(SampleLoopMode::PingPong, 8, 40),
@@ -324,7 +343,7 @@ mod tests {
             assert_eq!(most_samples(file - 1), samples - 1);
             // And a WAV of that audio is that long once restated to state the most.
             let plain = encode(&audio, &SampleMetadata::default()).unwrap();
-            let restated = restate(&plain, &most).map(|wave| wave.len());
+            let restated = restate(&plain, &most).map(|restated| restated.wave.len());
             assert_eq!(restated, Ok(file));
         }
         // So as many samples as a sample may hold are written with the most it may state
@@ -342,9 +361,11 @@ mod tests {
     fn no_more_audio_is_written_than_a_sample_may_hold() {
         let nothing = SampleMetadata::default();
         assert!(written(&tone(100), &nothing, 100).is_ok());
-        assert_eq!(written(&tone(101), &nothing, 100), Err(Unwritten::TooLong));
+        let mono = Err(Unwritten::TooLong { most: 100 });
+        assert_eq!(written(&tone(101), &nothing, 100), mono);
         assert!(written(&stereo(50), &nothing, 100).is_ok());
-        assert_eq!(written(&stereo(51), &nothing, 100), Err(Unwritten::TooLong));
+        let stereo_most = Err(Unwritten::TooLong { most: 50 });
+        assert_eq!(written(&stereo(51), &nothing, 100), stereo_most);
     }
 
     #[test]

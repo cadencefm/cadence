@@ -4,7 +4,6 @@
 //! markers, labelled with their names.
 
 use crate::riff::{be_u16, be_u32, Chunk};
-use crate::stated::cues::MOST_CUES;
 use crate::stated::inst::Instrument;
 use crate::stated::Gathered;
 use cadence_dsp::sampler_voice::SampleLoopMode;
@@ -24,70 +23,94 @@ struct Looping {
     ends: u16,
 }
 
-/// What an AIFF's chunks state about its sample. The first `INST` long enough to give a
-/// key is the sample's, as in a WAV, and the first [`MOST_CUES`] markers the file gives
-/// are read.
-pub(crate) fn read<'a>(chunks: impl Iterator<Item = Chunk<'a>>) -> SampleMetadata {
-    let mut instrument = None;
-    let mut markers = Vec::new();
-    for chunk in chunks {
-        match &chunk.id {
-            b"INST" if instrument.is_none() && chunk.body.len() >= 2 => {
-                instrument = Some(chunk.body);
-            }
-            b"MARK" => {
-                let room = MOST_CUES.saturating_sub(markers.len());
-                markers.extend(marks(chunk.body).take(room));
-            }
-            _ => {}
+impl Looping {
+    /// How a sampler here plays it, when it plays it at all.
+    fn mode(&self) -> Option<SampleLoopMode> {
+        match self.mode {
+            1 => Some(SampleLoopMode::Forward),
+            2 => Some(SampleLoopMode::PingPong),
+            _ => None,
         }
     }
-    let mut gathered = Gathered::default();
-    let body = instrument.unwrap_or_default();
-    if let [key, fine, ..] = *body {
+}
+
+/// What an `INST` chunk says: what an instrument chunk says, and its two loops.
+struct Inst {
+    said: Instrument,
+    sustain: Option<Looping>,
+    release: Option<Looping>,
+}
+
+impl Inst {
+    /// What a chunk's body says, when it is long enough to give a key.
+    fn parse(body: &[u8]) -> Option<Self> {
+        let [key, fine, ..] = *body else {
+            return None;
+        };
         let ranges = body.get(2..6).and_then(|ranges| ranges.try_into().ok());
-        gathered.instrument(Instrument::new(key, fine as i8, ranges));
+        Some(Self {
+            said: Instrument::new(key, fine as i8, ranges),
+            sustain: looping(body, 8),
+            release: looping(body, 14),
+        })
     }
-    let (sustain, release) = (looping(body, 8), looping(body, 14));
-    let position = |id: u16| {
-        let marker = markers.iter().find(|marker| marker.id == id);
-        marker.map(|marker| marker.position as usize)
+
+    /// Whether it says anything of the sample: what an instrument chunk says, or a loop
+    /// that goes a way a sampler here plays.
+    fn says(&self) -> bool {
+        self.said.says() || self.sustain.as_ref().and_then(Looping::mode).is_some()
+    }
+}
+
+/// What an AIFF's chunks state about its sample. The first `INST` that says anything is
+/// the sample's, as in a WAV. Its loops' markers are not slices, and of the other
+/// markers the first [`crate::stated::cues::MOST_CUES`] the file gives are read, as cue
+/// points are of a WAV.
+pub(crate) fn read<'a>(chunks: impl Iterator<Item = Chunk<'a>> + Clone) -> SampleMetadata {
+    let inst = chunks.clone().filter(|chunk| &chunk.id == b"INST");
+    let inst = inst
+        .filter_map(|chunk| Inst::parse(chunk.body))
+        .find(Inst::says);
+    let markers = || {
+        let marks = chunks.clone().filter(|chunk| &chunk.id == b"MARK");
+        marks.flat_map(|chunk| marks_of(chunk.body))
     };
-    let mode = |looping: &Looping| match looping.mode {
-        1 => Some(SampleLoopMode::Forward),
-        2 => Some(SampleLoopMode::PingPong),
-        _ => None,
-    };
-    if let Some(looping) = &sustain {
-        let ends = (
-            mode(looping),
-            position(looping.begins),
-            position(looping.ends),
-        );
-        if let (Some(mode), Some(start), Some(end)) = ends {
-            if let Some(looped) = Loop::new(mode, start, end) {
-                gathered.looped(looped);
+    let mut gathered = Gathered::default();
+    let mut at_loops = Vec::new();
+    if let Some(inst) = &inst {
+        gathered.instrument(inst.said);
+        let position = |id: u16| {
+            let marker = markers().find(|marker| marker.id == id);
+            marker.map(|marker| marker.position as usize)
+        };
+        if let Some(sustain) = &inst.sustain {
+            let ends = (
+                sustain.mode(),
+                position(sustain.begins),
+                position(sustain.ends),
+            );
+            if let (Some(mode), Some(start), Some(end)) = ends {
+                if let Some(looped) = Loop::new(mode, start, end) {
+                    gathered.looped(looped);
+                }
             }
         }
+        // A marker a loop begins or ends at is not a slice.
+        let loops = [&inst.sustain, &inst.release].into_iter().flatten();
+        at_loops.extend(loops.flat_map(|looping| [looping.begins, looping.ends]));
     }
-    // A marker a loop begins or ends at is not a slice.
-    let loops = [&sustain, &release].into_iter().flatten();
-    let at_loops: Vec<u16> = loops
-        .flat_map(|looping| [looping.begins, looping.ends])
-        .collect();
-    for marker in markers
-        .iter()
-        .filter(|marker| !at_loops.contains(&marker.id))
-    {
+    for marker in markers().filter(|marker| !at_loops.contains(&marker.id)) {
         let id = u32::from(marker.id);
-        gathered.cue(id, marker.position as usize);
+        if !gathered.cue(id, marker.position as usize) {
+            break;
+        }
         gathered.label(id, marker.name);
     }
     gathered.finish()
 }
 
 /// The markers a `MARK` chunk gives, as many as it declares and holds.
-fn marks(body: &[u8]) -> impl Iterator<Item = Marker<'_>> {
+fn marks_of(body: &[u8]) -> impl Iterator<Item = Marker<'_>> {
     let declared = usize::from(be_u16(body, 0).unwrap_or(0));
     let mut at = 2;
     (0..declared).map_while(move |_| {

@@ -9,7 +9,7 @@ use super::compile::Column;
 use super::voice::PitchTracking;
 use crate::instrument::params::{ModuleParam, SampleMarker, UpdatePolicy};
 use crate::param::{ParamError, Unfit};
-use crate::sample::{FineTune, Loop, SampleData, SampleMetadata, SliceMarker, Slices};
+use crate::sample::{Loop, SampleData, SampleMetadata, SliceMarker, Slices, Tuning};
 use cadence_dsp::env::TriggerMode;
 use cadence_dsp::env::{EnvMode, ModularEnvParams};
 use cadence_dsp::filter::FilterMode;
@@ -390,6 +390,15 @@ impl Marker {
     }
 }
 
+/// The fewest frames between a marker and its partner: a loop holds at least
+/// [`Loop::MIN_FRAMES`], and what plays at least one.
+const fn fewest(marker: SampleMarker) -> usize {
+    match marker {
+        SampleMarker::LoopStart | SampleMarker::LoopEnd => Loop::MIN_FRAMES,
+        SampleMarker::Start | SampleMarker::End => 1,
+    }
+}
+
 /// A position along `scale` frames, resting at `rest`. A nudge moves it a 250th of
 /// the way, or a 25th at a coarse step, and never fewer than 8 or 64 frames.
 fn dial(scale: NonZeroUsize, rest: usize, unit: &Frames) -> Spec<'_> {
@@ -439,11 +448,12 @@ impl SamplerParams {
                 (self.loop_start, open(self.loop_end))
             }
         };
+        let gap = fewest(marker);
         let (frame, least, most, rest) = if marker.is_end() {
-            let least = start.saturating_add(1);
+            let least = start.saturating_add(gap);
             (end, least, frames.max(least), frames)
         } else {
-            (start, 0, end.saturating_sub(1), 0)
+            (start, 0, end.saturating_sub(gap), 0)
         };
         Some(Marker {
             frame,
@@ -490,13 +500,14 @@ impl SamplerParams {
             FrameValue::Native(n) => Some(n),
             FrameValue::Normalized(position) => Some(along.denormalize(position) as usize),
         };
-        let pair = |start: &mut usize, end: &mut usize, left, right| {
+        let pair = |start: &mut usize, end: &mut usize, left: SampleMarker, right| {
+            let gap = fewest(left);
             let first = frame(left);
             let last = frame(right).map(|n| {
                 if n == 0 && controls.get(right) == FrameValue::Native(0) {
                     frames
                 } else {
-                    n.clamp(1, frames)
+                    n.max(gap).min(frames)
                 }
             });
             if let Some(n) = first {
@@ -507,10 +518,10 @@ impl SamplerParams {
                         (*end).min(frames)
                     }
                 });
-                *start = n.min(limit.saturating_sub(1));
+                *start = n.min(limit.saturating_sub(gap));
             }
             if let Some(n) = last {
-                *end = n.max((*start).saturating_add(1)).min(frames);
+                *end = n.max((*start).saturating_add(gap)).min(frames);
             }
         };
         pair(
@@ -535,12 +546,13 @@ impl SamplerParams {
     }
 
     /// Chooses how the sampler loops. Looping needs a loop it can play, so a loop
-    /// that ends at or before its start is opened to the end of the sample.
+    /// shorter than [`Loop::MIN_FRAMES`] is opened to the end of the sample.
     /// Whether it is one-shot stays as it was, and counts again when looping is
     /// turned off.
     pub fn set_loop_mode(&mut self, mode: SampleLoopMode) {
         self.loop_mode = mode;
-        let empty = self.loop_end != 0 && self.loop_end <= self.loop_start;
+        let empty =
+            self.loop_end != 0 && self.loop_end < self.loop_start.saturating_add(Loop::MIN_FRAMES);
         if mode != SampleLoopMode::Off && empty {
             self.loop_end = 0;
         }
@@ -619,7 +631,7 @@ impl SamplerModule {
         let (stated, frames) = (sample.stated(), sample.frames());
         self.path = Some(path);
         self.params.root_midi = root.min(super::TOP_KEY);
-        self.params.fine_cents = stated.fine.cents();
+        self.params.fine_cents = stated.tuning.cents();
         self.params.sample_start = 0;
         self.params.sample_end = frames;
         match stated.looped {
@@ -650,8 +662,10 @@ impl SamplerModule {
             end => end,
         };
         let stated = SampleMetadata {
-            root: MidiNote::new(self.params.root_midi.min(super::TOP_KEY)),
-            fine: FineTune::nearest(self.params.fine_cents),
+            tuning: Tuning::nearest(
+                MidiNote::new(self.params.root_midi.min(super::TOP_KEY)),
+                self.params.fine_cents,
+            ),
             looped: Loop::new(self.params.loop_mode, self.params.loop_start, end),
             slices: self.slices.clone(),
             ..sample.stated().clone()
@@ -985,7 +999,7 @@ pub enum Malformed {
     Path,
     /// A sampler plays from at or past where it stops.
     Crop,
-    /// A sampler loops from at or past where its loop ends.
+    /// A sampler loops over fewer than [`Loop::MIN_FRAMES`] frames.
     Loop,
 }
 
@@ -1088,7 +1102,8 @@ impl ModuleKind {
                 return Err(Malformed::Crop);
             }
             let looping = params.loop_mode != SampleLoopMode::Off && params.loop_end > 0;
-            if looping && params.loop_start >= params.loop_end {
+            let short = params.loop_end < params.loop_start.saturating_add(Loop::MIN_FRAMES);
+            if looping && short {
                 return Err(Malformed::Loop);
             }
         }
@@ -1728,7 +1743,7 @@ mod tests {
         assert_eq!(nudged, 200);
         assert_eq!(
             state.move_marker(SampleMarker::LoopStart, nudged, 100),
-            Some(199)
+            Some(200 - Loop::MIN_FRAMES)
         );
 
         let loop_end = state.marker(SampleMarker::LoopEnd, 100).unwrap();
@@ -1741,6 +1756,94 @@ mod tests {
             Some(200)
         );
         assert!(state.loop_end > state.loop_start);
+    }
+
+    #[test]
+    fn a_sampler_loop_holds_the_fewest_frames_a_loop_holds() {
+        let gap = Loop::MIN_FRAMES;
+        let state = SamplerParams {
+            sample_start: 100,
+            sample_end: 900,
+            loop_start: 300,
+            loop_end: 600,
+            ..SamplerParams::default()
+        };
+        // A loop marker stops that far short of its partner; what plays, one frame.
+        let reach = |marker| state.marker(marker, 1_000).unwrap().reach();
+        assert_eq!(reach(SampleMarker::LoopEnd).0, 300 + gap);
+        assert_eq!(reach(SampleMarker::LoopStart).1, 600 - gap);
+        assert_eq!(reach(SampleMarker::End).0, 101);
+        assert_eq!(reach(SampleMarker::Start).1, 899);
+        let mut moved = state;
+        assert_eq!(
+            moved.move_marker(SampleMarker::LoopEnd, 301, 1_000),
+            Some(300 + gap)
+        );
+        assert_eq!(
+            moved.move_marker(SampleMarker::LoopStart, 599, 1_000),
+            Some(300)
+        );
+
+        // Markers set together keep the same distance, the start giving way to the end.
+        let set = |pairs: [(SampleMarker, usize); 2]| {
+            let mut set = state;
+            let native = pairs.map(|(marker, frame)| (marker, FrameValue::Native(frame)));
+            set.apply_frame_controls(native.into_iter().collect(), 1_000);
+            set
+        };
+        let looped = set([(SampleMarker::LoopStart, 400), (SampleMarker::LoopEnd, 401)]);
+        assert_eq!((looped.loop_start, looped.loop_end), (401 - gap, 401));
+        let looped = set([(SampleMarker::LoopStart, 999), (SampleMarker::LoopEnd, 1)]);
+        assert_eq!((looped.loop_start, looped.loop_end), (0, gap));
+        let cropped = set([(SampleMarker::Start, 400), (SampleMarker::End, 401)]);
+        assert_eq!((cropped.sample_start, cropped.sample_end), (400, 401));
+
+        // Looping opens a loop too short to play, and so does holding a module's settings.
+        let mut short = SamplerParams {
+            loop_start: 300,
+            loop_end: 300 + gap - 1,
+            ..SamplerParams::default()
+        };
+        let sampler = |params| {
+            ModuleKind::Sampler(SamplerModule {
+                params,
+                ..SamplerModule::default()
+            })
+        };
+        let looping = SamplerParams {
+            loop_mode: SampleLoopMode::Forward,
+            ..short
+        };
+        let loop_end = |kind: ModuleKind| match kind {
+            ModuleKind::Sampler(sampler) => sampler.params.loop_end,
+            _ => usize::MAX,
+        };
+        assert_eq!(sampler(looping).check().map(loop_end), Ok(0));
+        let long_enough = SamplerParams {
+            loop_end: 300 + gap,
+            ..looping
+        };
+        assert_eq!(sampler(long_enough).check().map(loop_end), Ok(300 + gap));
+        short.set_loop_mode(SampleLoopMode::PingPong);
+        assert_eq!(short.loop_end, 0);
+        let mut long_enough = long_enough;
+        long_enough.set_loop_mode(SampleLoopMode::PingPong);
+        assert_eq!(long_enough.loop_end, 300 + gap);
+    }
+
+    #[test]
+    fn a_sampler_restates_its_root_and_fine_tune_as_the_key_nearest_their_pitch() {
+        let silence = vec![0.0; 1_000].into_boxed_slice();
+        let audio = cadence_dsp::sampler_voice::SampleFrames::new(48_000, silence, None);
+        let sample = SampleData::new(audio.unwrap(), SampleMetadata::default()).unwrap();
+        let mut sampler = SamplerModule::default();
+        sampler.load("sample.wav".to_owned(), &sample, 60);
+        sampler.params.fine_cents = 75.0;
+        let tuning = sampler.restated(&sample).tuning;
+        assert_eq!((tuning.key(), tuning.cents()), (MidiNote::new(61), -25.0));
+        sampler.params.fine_cents = -20.0;
+        let tuning = sampler.restated(&sample).tuning;
+        assert_eq!((tuning.key(), tuning.cents()), (MidiNote::new(60), -20.0));
     }
 
     #[test]

@@ -17,6 +17,10 @@ modes! {
     }
 }
 
+/// The fewest frames a loop holds: a stretch of one frame goes nowhere. A region with
+/// room for fewer plays through once.
+pub const MIN_LOOP_FRAMES: usize = 2;
+
 /// Decoded audio as a sampler voice reads it: one or two channels of equal
 /// length at one sample rate.
 #[derive(Clone, Debug, PartialEq)]
@@ -148,20 +152,26 @@ pub fn sample_hermite_stereo_f64(
     ]
 }
 
+/// The loop a region from `start` to `end` plays: the one asked for, moved inside the
+/// region and made at least [`MIN_LOOP_FRAMES`] long. None when the region has no room
+/// for a loop. A loop that ends at `0` runs to the end of the region.
 #[inline]
 fn resolve_loop_bounds(
     start: usize,
     end: usize,
     loop_start: usize,
     loop_end: usize,
-) -> (usize, usize) {
-    let l_start = loop_start.clamp(start, end.saturating_sub(1));
+) -> Option<(usize, usize)> {
+    let latest = end
+        .checked_sub(MIN_LOOP_FRAMES)
+        .filter(|latest| *latest >= start)?;
+    let l_start = loop_start.max(start).min(latest);
     let l_end = if loop_end == 0 {
         end
     } else {
-        loop_end.clamp(l_start + 1, end)
+        loop_end.max(l_start + MIN_LOOP_FRAMES).min(end)
     };
-    (l_start, l_end)
+    Some((l_start, l_end))
 }
 
 /// Zero-allocation sample playback cursor supporting One-Shot (`Off`) with
@@ -243,22 +253,9 @@ impl SamplerCursor {
             region.sample_end.min(sample.frames()).max(start + 1)
         };
 
-        match region.loop_mode {
-            SampleLoopMode::Off => {
-                if self.pos >= end as f64 {
-                    self.playing = false;
-                    return [0.0, 0.0];
-                }
-                let raw = sample_hermite_stereo_f64(sample, self.pos, start, end);
-                let remain_out = (end as f64 - self.pos).max(0.0) / step_ratio.max(1e-6);
-                let fade_out = (0.0015 * sr).max(8.0);
-                let tail = (remain_out / fade_out).clamp(0.0, 1.0);
-                self.pos += step_ratio;
-                [raw[0] * tail, raw[1] * tail]
-            }
-            SampleLoopMode::Forward => {
-                let (l_start, l_end) =
-                    resolve_loop_bounds(start, end, region.loop_start, region.loop_end);
+        let looped = resolve_loop_bounds(start, end, region.loop_start, region.loop_end);
+        match (region.loop_mode, looped) {
+            (SampleLoopMode::Forward, Some((l_start, l_end))) => {
                 let xfade_ms = f64::from(sanitize_sample(region.loop_xfade_ms).max(0.0));
                 let xfade_frames = ((xfade_ms * 0.001) * f64::from(sample.sample_rate())) as usize;
                 let xf = xfade_frames.min((l_end - l_start) / 2);
@@ -277,16 +274,14 @@ impl SamplerCursor {
                 self.pos += step_ratio;
                 out
             }
-            SampleLoopMode::PingPong => {
-                let (l_start, l_end) =
-                    resolve_loop_bounds(start, end, region.loop_start, region.loop_end);
+            (SampleLoopMode::PingPong, Some((l_start, l_end))) => {
                 let lo = l_start as f64;
-                let hi = (l_end - 1).max(l_start) as f64;
+                let hi = (l_end - 1) as f64;
                 let mut out = sample_hermite_stereo_f64(sample, self.pos, start, l_end);
                 let xfade_ms = f64::from(sanitize_sample(region.loop_xfade_ms).max(0.0));
                 let xfade_frames = ((xfade_ms * 0.001) * f64::from(sample.sample_rate())) as usize;
                 let xf = xfade_frames.min((l_end - l_start) / 2);
-                if xf > 0 && hi > lo {
+                if xf > 0 {
                     let xf_f = xf as f64;
                     let d_hi = (hi - self.pos).max(0.0);
                     if d_hi < xf_f {
@@ -308,9 +303,7 @@ impl SamplerCursor {
                     }
                 }
                 self.pos += step_ratio * self.pingpong_dir;
-                if hi <= lo {
-                    self.pos = lo;
-                } else if self.pos > hi || (self.pos < lo && self.pingpong_dir < 0.0) {
+                if self.pos > hi || (self.pos < lo && self.pingpong_dir < 0.0) {
                     let span = hi - lo;
                     let two_span = 2.0 * span;
                     let offset = if self.pingpong_dir > 0.0 {
@@ -329,6 +322,19 @@ impl SamplerCursor {
                     self.pingpong_entered = true;
                 }
                 out
+            }
+            // Not looping, or no room for a loop.
+            _ => {
+                if self.pos >= end as f64 {
+                    self.playing = false;
+                    return [0.0, 0.0];
+                }
+                let raw = sample_hermite_stereo_f64(sample, self.pos, start, end);
+                let remain_out = (end as f64 - self.pos).max(0.0) / step_ratio.max(1e-6);
+                let fade_out = (0.0015 * sr).max(8.0);
+                let tail = (remain_out / fade_out).clamp(0.0, 1.0);
+                self.pos += step_ratio;
+                [raw[0] * tail, raw[1] * tail]
             }
         }
     }
@@ -398,12 +404,67 @@ mod tests {
 
     #[test]
     fn a_loop_with_no_end_written_runs_to_the_end_of_what_is_played() {
-        assert_eq!(resolve_loop_bounds(0, 2400, 0, 0), (0, 2400));
-        assert_eq!(resolve_loop_bounds(100, 2400, 0, 0), (100, 2400));
+        assert_eq!(resolve_loop_bounds(0, 2400, 0, 0), Some((0, 2400)));
+        assert_eq!(resolve_loop_bounds(100, 2400, 0, 0), Some((100, 2400)));
         // An end that is written stays inside what is played and after the loop's start.
-        assert_eq!(resolve_loop_bounds(0, 2400, 600, 1200), (600, 1200));
-        assert_eq!(resolve_loop_bounds(0, 2400, 600, 5000), (600, 2400));
-        assert_eq!(resolve_loop_bounds(0, 2400, 600, 300), (600, 601));
+        assert_eq!(resolve_loop_bounds(0, 2400, 600, 1200), Some((600, 1200)));
+        assert_eq!(resolve_loop_bounds(0, 2400, 600, 5000), Some((600, 2400)));
+    }
+
+    #[test]
+    fn a_loop_played_holds_the_fewest_frames_a_loop_holds_or_is_not_played() {
+        let gap = MIN_LOOP_FRAMES;
+        assert_eq!(
+            resolve_loop_bounds(0, 2400, 600, 300),
+            Some((600, 600 + gap))
+        );
+        assert_eq!(
+            resolve_loop_bounds(0, 2400, 600, 601),
+            Some((600, 600 + gap))
+        );
+        assert_eq!(
+            resolve_loop_bounds(0, 2400, 2399, 0),
+            Some((2400 - gap, 2400))
+        );
+        assert_eq!(
+            resolve_loop_bounds(10, 10 + gap, 50, 0),
+            Some((10, 10 + gap))
+        );
+        assert_eq!(resolve_loop_bounds(10, 10 + gap - 1, 10, 0), None);
+        for (start, end) in [(0, 0), (0, 1), (5, 5), (7, 3), (usize::MAX - 1, usize::MAX)] {
+            for (loop_start, loop_end) in [(0, 0), (0, 1), (start, end), (usize::MAX, 0)] {
+                let looped = resolve_loop_bounds(start, end, loop_start, loop_end);
+                assert!(
+                    looped.is_none_or(|(l_start, l_end)| {
+                        start <= l_start && l_start + gap <= l_end && l_end <= end
+                    }),
+                    "{start}..{end} {loop_start}..{loop_end}: {looped:?}"
+                );
+            }
+        }
+
+        // A voice asked to loop a region with no room for a loop plays it through once.
+        let sample = make_sample(vec![0.5; 64], None, 48_000);
+        let region = SamplerRegion {
+            sample_start: 10,
+            sample_end: 10 + gap - 1,
+            loop_mode: SampleLoopMode::Forward,
+            ..SamplerRegion::default()
+        };
+        for mode in [SampleLoopMode::Forward, SampleLoopMode::PingPong] {
+            let region = SamplerRegion {
+                loop_mode: mode,
+                ..region
+            };
+            let mut cursor = SamplerCursor::new(region.sample_start, true);
+            let played = (0..64)
+                .take_while(|_| {
+                    cursor.step(&sample, region, 1.0, 48_000.0);
+                    cursor.is_playing()
+                })
+                .count();
+            assert!(played < 8, "{mode:?} played {played} steps");
+        }
     }
 
     #[test]
