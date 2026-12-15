@@ -5,6 +5,7 @@ use cadence_dsp::finite::sanitize_unit;
 use cadence_dsp::smooth::smooth_step;
 use cadence_notation::spec::Spec;
 use cadence_playback::sound::{MixerTarget, Sound};
+use std::num::NonZeroUsize;
 
 /// A sound and the place its lanes are read at.
 #[derive(Clone, Copy)]
@@ -113,54 +114,82 @@ impl Glide {
     }
 }
 
-/// What is to happen some frames from now: a few at once, the oldest giving way to
-/// one more.
+/// What is to happen a fixed number of frames after it is put: a few at once, each in
+/// the order it was put, the first giving way to one more.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Awaited<T: Copy, const N: usize> {
+    /// How many frames after it is put each happens.
+    after: u32,
+    /// In the order they were put, from the first: what is to happen, and how many
+    /// frames are left before it does.
     due: [Option<(u32, T)>; N],
 }
 
 impl<T: Copy, const N: usize> Awaited<T, N> {
-    pub const fn new() -> Self {
-        Self { due: [None; N] }
+    /// Nothing waiting, and each thing put to happen `after` frames on.
+    pub const fn new(after: u32) -> Self {
+        Self {
+            after,
+            due: [None; N],
+        }
+    }
+
+    /// How many frames after it is put each happens.
+    pub const fn after(&self) -> u32 {
+        self.after
     }
 
     pub fn is_empty(&self) -> bool {
         self.due.iter().all(Option::is_none)
     }
 
-    /// Has `what` happen `after` frames from now.
-    pub fn put(&mut self, after: u32, what: T) {
-        let free = self.due.iter().position(Option::is_none);
-        let soonest = || {
-            let frames = |held: &Option<(u32, T)>| held.map_or(0, |(after, _)| after);
-            (0..N).min_by_key(|&at| frames(&self.due[at]))
-        };
-        if let Some(at) = free.or_else(soonest) {
-            self.due[at] = Some((after, what));
+    /// Has `what` happen as many frames from now as each waits, after everything
+    /// already waiting. When as many wait as it holds, the first put gives way.
+    pub fn put(&mut self, what: T) {
+        if self.due.iter().all(Option::is_some) {
+            self.shift(1);
+        }
+        if let Some(free) = self.due.iter_mut().find(|held| held.is_none()) {
+            *free = Some((self.after, what));
+        }
+    }
+
+    /// Lets go of the first `by` waiting, and moves the rest up.
+    fn shift(&mut self, by: usize) {
+        let was = self.due;
+        for (at, held) in self.due.iter_mut().enumerate() {
+            *held = at
+                .checked_add(by)
+                .and_then(|from| was.get(from))
+                .copied()
+                .flatten();
         }
     }
 
     /// How many frames can pass, `most` at most, before something falls due within
     /// them: what falls due now is not within them.
-    pub fn frames_before_due(&self, most: u32) -> u32 {
-        let due = self.due.iter().flatten().map(|&(after, _)| after);
-        due.filter(|&after| after > 0).fold(most, u32::min)
+    pub fn frames_before_due(&self, most: NonZeroUsize) -> NonZeroUsize {
+        let left = self.due.iter().flatten().map(|&(left, _)| left);
+        let left = left.filter_map(|left| NonZeroUsize::new(usize::try_from(left).ok()?));
+        left.fold(most, NonZeroUsize::min)
     }
 
-    /// Lets `frames` frames pass, and hands to `happen` whatever falls due within
-    /// them with the frame it falls on.
+    /// Lets `frames` frames pass, and hands to `happen`, in the order they were put,
+    /// whatever falls due within them with the frame it falls on. As each waits as
+    /// long, what falls due is what was put first.
     pub fn pass(&mut self, frames: u32, mut happen: impl FnMut(u32, T)) {
-        for held in &mut self.due {
-            let Some((after, what)) = *held else {
-                continue;
+        let mut happened = 0;
+        for (at, held) in self.due.iter_mut().enumerate() {
+            let Some((left, what)) = *held else {
+                break;
             };
-            if after < frames {
-                *held = None;
-                happen(after, what);
+            if left < frames && at == happened {
+                happen(left, what);
+                happened += 1;
             } else {
-                *held = Some((after - frames, what));
+                *held = Some((left.saturating_sub(frames), what));
             }
         }
+        self.shift(happened);
     }
 }

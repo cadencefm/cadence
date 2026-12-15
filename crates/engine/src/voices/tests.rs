@@ -376,6 +376,28 @@ fn what_is_tried_out_on_a_silenced_rack_is_heard_on_the_preview_and_seen_on_the_
 }
 
 #[test]
+fn what_is_tried_out_on_a_silenced_rack_fades_on_the_preview_when_its_voice_is_taken() {
+    let lead = Instrument::of(zone_gone_after(2_000.0));
+    let silenced = song(sound_under(racks_with(lead), muted(LEAD), 4));
+    let (silenced, bank) = (silenced.finish().unwrap(), SampleBank::default());
+    let at = now(&silenced, &bank);
+    let mut pool = pool();
+    pool.audition(&at, LEAD, key(60), 1.0, 1);
+    let sounding = lead_and_preview(&mut pool, &silenced, ms(20.0));
+    let [_, last] = sounding[sounding.len() - 1];
+    assert!(last[0].abs() > 1e-3, "{last:?}");
+
+    // The kit asks for every voice, and takes the one trying the lead out last.
+    for seed in 0..VOICES as u32 {
+        pool.hit(&at, KIT, key(KICK), 1.0, seed);
+    }
+    assert!(!pool.is_auditioning());
+    let taken = lead_and_preview(&mut pool, &silenced, ms(5.0));
+    assert_eq!(taken[0][1], last);
+    assert!(taken.iter().all(|[lead, _]| *lead == [0.0; 2]));
+}
+
+#[test]
 fn trying_something_out_stops_what_was_being_tried() {
     let score = song_with(Instrument::of(zone_gone_after(2_000.0)));
     let bank = SampleBank::default();
@@ -640,12 +662,15 @@ fn every_voice_taken_while_it_sounds_fades_on_its_own_however_many_are_taken_and
         .iter()
         .all(|&gone| near(gone, taken_away)));
 
-    // Voices taken a millisecond apart each go as they would were they the only ones
-    // taken.
-    let (first, then) = (missing(&[(0, 24)]), missing(&[(ms(1.0), 24)]));
-    let both = missing(&[(0, 24), (ms(1.0), 24)]);
-    let apart = (0..after).find(|&at| !near(both[at], first[at] + then[at]));
-    assert_eq!(apart, None);
+    // Voices taken a millisecond after others, or when the others have all but
+    // faded, each go as they would were they the only ones taken.
+    let first = missing(&[(0, 24)]);
+    for later in [ms(1.0), ms(20.0)] {
+        let then = missing(&[(later, 24)]);
+        let both = missing(&[(0, 24), (later, 24)]);
+        let apart = (0..after).find(|&at| !near(both[at], first[at] + then[at]));
+        assert_eq!(apart, None, "taken {later} frames later");
+    }
 }
 
 #[test]
@@ -761,9 +786,9 @@ fn every_way_of_playing_by_hand_takes_a_velocity_past_its_range_as_the_end_it_is
     }
 }
 
-/// A zone whose filter is fed a second tone that no envelope opens, so that it rings
-/// on after its note has ended and never goes quiet.
-fn ringing_on() -> Zone {
+/// A zone whose filter is fed a second tone at `drone` that no envelope opens, so that
+/// it rings on after its note has ended for as long as that tone sounds.
+fn ringing_on(drone: f32) -> Zone {
     use cadence_sound::instrument::{EnvModule, FilterModule};
     let tone = |level| {
         ModuleKind::Vco(VcoModule {
@@ -785,7 +810,7 @@ fn ringing_on() -> Zone {
             module(2, "Shape", ModuleKind::Env(shape)),
             module(3, "Amp", ModuleKind::Vca(VcaModule::default())),
             module(4, "Filter", ModuleKind::Filter(FilterModule::default())),
-            module(5, "Drone", tone(0.3)),
+            module(5, "Drone", tone(drone)),
             module(6, "Out", ModuleKind::Out(OutModule::default())),
         ],
         vec![
@@ -804,57 +829,36 @@ fn peak(heard: &[f64]) -> f64 {
 }
 
 #[test]
-fn a_voice_that_rings_on_past_its_wait_fades_out() {
-    let score = song_with(Instrument::of(ringing_on()));
+fn a_voice_that_rings_on_sounds_as_long_as_it_rings_and_ends_once_it_is_quiet() {
+    let score = song_with(Instrument::of(ringing_on(0.3)));
     let bank = SampleBank::default();
     let mut pool = pool();
     pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 1);
-    let heard = record(&mut pool, &score, &bank, ms(2_600.0), LEAD);
-    assert_eq!(pool.sounding(), 0);
+    let rang = record(&mut pool, &score, &bank, ms(5_000.0), LEAD);
+    assert_eq!(pool.sounding(), 1);
 
-    // It rings on long after its note, and then goes over some milliseconds, with no
-    // step much larger than the tone itself makes.
-    let ended = heard.iter().rposition(|&level| level != 0.0).unwrap();
-    assert!(ended > ms(2_200.0), "ended at {ended}");
-    let ringing = &heard[ms(1_000.0)..ms(1_100.0)];
-    let (steady, loud) = (largest_step(ringing), peak(ringing));
-    let going = largest_step(&heard[ended - ms(50.0)..]);
+    // Seconds after its note it rings as loudly as it did one second in.
+    let early = &rang[ms(1_000.0)..ms(1_100.0)];
+    let (steady, loud) = (largest_step(early), peak(early));
+    let late = peak(&rang[ms(4_900.0)..]);
     assert!(
-        steady > 1e-3 && going <= steady * 1.5,
-        "{going} going, against {steady}"
+        loud > 1e-2 && (late / loud - 1.0).abs() < 1e-2,
+        "{late} late, against {loud}"
     );
-    let last = peak(&heard[ended - ms(2.0)..]);
-    assert!(last < loud * 1e-3, "{last} at the last, against {loud}");
-}
 
-#[test]
-fn a_note_struck_while_the_tail_of_its_zone_fades_out_leaves_the_tail_to_fade() {
-    // The zone rings on, is played one note at a time, and opens slowly.
-    let mut zone = mono(ringing_on(), false);
-    adjust(&mut zone, 2, |kind| {
-        if let ModuleKind::Env(shape) = kind {
-            shape.attack_ms = 50.0;
-        }
-    });
-    let score = song_with(Instrument::of(zone));
-    let bank = SampleBank::default();
-    let mut pool = pool();
-    pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 1);
-    let rang = record(&mut pool, &score, &bank, ms(2_600.0), LEAD);
-    let ended = rang.iter().rposition(|&level| level != 0.0).unwrap();
-
-    // The same key again, a few milliseconds before the tail would have ended.
-    let mut pool = self::pool();
-    pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 1);
-    let before = record(&mut pool, &score, &bank, ended - ms(5.0), LEAD);
-    pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 2);
-    let after = record(&mut pool, &score, &bank, 8, LEAD);
-    let steady = largest_step(&rang[ms(1_000.0)..ms(1_100.0)]);
-    let last = before[before.len() - 1];
-    let across = largest_step(&[&[last][..], &after].concat());
+    // What keeps it ringing is taken away: it dies away by itself, and the voice ends
+    // once it is quiet, with no step larger than the tone itself makes.
+    let quiet = song_with(Instrument::of(ringing_on(0.0)));
+    pool.rewritten(quiet.sound());
+    pool.follow(&quiet, 0.0, BPM);
+    let dying = record(&mut pool, &quiet, &bank, ms(500.0), LEAD);
+    assert_eq!(pool.sounding(), 0);
+    let ended = dying.iter().rposition(|&level| level != 0.0).unwrap_or(0);
+    let last = dying.get(ended).map_or(0.0, |level| level.abs());
+    let going = largest_step(&[&rang[rang.len() - 1..], &dying[..]].concat());
     assert!(
-        last.abs() < steady && across <= steady * 1.5,
-        "{across} across from {last}, against {steady}"
+        last < loud * 1e-3 && going <= steady * 1.5,
+        "{last} last and {going} going, against {loud} and {steady}"
     );
 }
 
@@ -1368,7 +1372,7 @@ fn the_voices_are_played_followed_and_rendered_without_the_heap() {
     let other = song_with(Instrument::of(mono(short_zone(), true)));
     let silenced = song(sound_under(racks(), muted(KIT), 4)).finish().unwrap();
     let preview = default_synth_zone();
-    let ringing = song_with(Instrument::of(ringing_on()));
+    let ringing = song_with(Instrument::of(ringing_on(0.3)));
     let trial = kit();
     let chord = tones(&[60, 64, 67]);
     let locks = [lock(RackParam::Gain, -6.0), lock(RackParam::Cutoff, 900.0)];
@@ -1423,7 +1427,7 @@ fn the_voices_are_played_followed_and_rendered_without_the_heap() {
         pool.render(other.sound(), samples, 64, &mut block, None);
         pool.release_keys();
         pool.clear();
-        // A voice that rings on past its wait.
+        // A voice that rings on long after its note.
         pool.rewritten(ringing.sound());
         pool.hit(&now(&ringing, &bank), LEAD, key(60), 1.0, 9);
         for _ in 0..ms(2_400.0) / 64 {

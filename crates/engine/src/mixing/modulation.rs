@@ -6,6 +6,10 @@
 //! note. It hears it when the note's sound reaches what the modulator moves. A
 //! modulator that moves things the sound reaches at different times runs once for
 //! each.
+//!
+//! What a modulator gives is read on the frames the lanes are read on, which the
+//! transport's steps alone set, and on the frame it hears a note; so where a note
+//! falls moves nothing a modulator gives but that modulator's own.
 
 use super::value::{Awaited, Driven, Reading};
 use cadence_dsp::env::ModularEnv;
@@ -17,6 +21,7 @@ use cadence_id::{LaneId, ModulatorId};
 use cadence_playback::sound::Sound;
 use cadence_sound::instrument::ModuleParam;
 use cadence_sound::mixer::{MixerParam, ModKind, ModLink, ModTarget, Modulator, Strip, StripRef};
+use std::num::NonZeroUsize;
 
 /// A note as a strip's modulators hear it.
 #[derive(Clone, Copy, Debug)]
@@ -41,10 +46,8 @@ const COMING: usize = 4;
 /// One modulator, running for what it moves at one place in its strip.
 struct Running {
     id: ModulatorId,
-    /// How many frames after a note is struck its sound reaches what this moves, and
-    /// this hears it.
-    after: u32,
-    /// The notes still to be heard.
+    /// The notes still to be heard, each as many frames after it is struck as its
+    /// sound takes to reach what this moves.
     coming: Awaited<Strike, COMING>,
     /// Its settings as written, and as its lanes have them now.
     rest: ModKind,
@@ -64,6 +67,8 @@ struct Running {
     level: f32,
     /// What it gives now: an LFO from -1 to 1 or from 0 to 1, an envelope from 0 to 1.
     out: f32,
+    /// What it gave when it was last read.
+    read: f32,
 }
 
 impl Running {
@@ -94,8 +99,7 @@ impl Running {
         };
         let mut running = Self {
             id,
-            after,
-            coming: Awaited::new(),
+            coming: Awaited::new(after),
             rest,
             kind: rest,
             moved: rest.params().iter().copied().filter_map(driven).collect(),
@@ -108,8 +112,10 @@ impl Running {
             gate_left: 0,
             level: 0.0,
             out: 0.0,
+            read: 0.0,
         };
         running.sound();
+        running.read = running.out;
         running
     }
 
@@ -168,6 +174,7 @@ impl Running {
             ModKind::Lfo(_) => {}
         }
         self.sound();
+        self.read = self.out;
     }
 
     fn run(&mut self, frames: usize, sample_rate: f64, bpm: Bpm) {
@@ -236,7 +243,7 @@ impl Modulation {
             };
             let after = u32::try_from(after(link.target())).unwrap_or(u32::MAX);
             let id = modulator.id();
-            let same = |run: &Running| run.id == id && run.after == after;
+            let same = |run: &Running| run.id == id && run.coming.after() == after;
             let from = running.iter().position(same);
             let from = from.unwrap_or_else(|| {
                 running.push(Running::new(sound, at, modulator, after, sample_rate));
@@ -275,12 +282,20 @@ impl Modulation {
         }
     }
 
-    /// How far `target` is pushed along its dial now.
+    /// Reads what every modulator gives now.
+    pub fn read(&mut self) {
+        for running in &mut self.running {
+            running.read = running.out;
+        }
+    }
+
+    /// How far `target` is pushed along its dial by what the modulators gave when
+    /// they were last read.
     pub fn pushed(&self, target: ModTarget) -> f32 {
         let mut pushed = 0.0_f32;
         for link in self.links.iter().filter(|link| link.target == target) {
             if let Some(running) = self.running.get(link.from) {
-                let by = running.out * link.amount;
+                let by = running.read * link.amount;
                 if by.is_finite() {
                     pushed += by;
                 }
@@ -296,36 +311,34 @@ impl Modulation {
             if !running.hears(strike) {
                 continue;
             }
-            match running.after {
+            match running.coming.after() {
                 0 => running.strike(strike, self.sample_rate),
-                after => running.coming.put(after, *strike),
+                _ => running.coming.put(*strike),
             }
         }
     }
 
     /// How many frames can pass, `most` at most, before a note waiting to be heard
     /// falls due within them.
-    pub fn frames_before_due(&self, most: u32) -> u32 {
+    pub fn frames_before_due(&self, most: NonZeroUsize) -> NonZeroUsize {
         let running = self.running.iter();
         running.fold(most, |most, running| running.coming.frames_before_due(most))
     }
 
     /// Lets `frames` frames pass for the notes waiting to be heard: those that fall
-    /// due within them are heard now, in the order they fall due.
+    /// due within them are heard now, in the order they were struck.
     pub fn pass(&mut self, frames: usize) {
         let frames = u32::try_from(frames).unwrap_or(u32::MAX);
         for running in &mut self.running {
             let mut due = [None; COMING];
             let mut count = 0;
-            running.coming.pass(frames, |frame, strike| {
+            running.coming.pass(frames, |_, strike| {
                 if let Some(place) = due.get_mut(count) {
-                    *place = Some((frame, count, strike));
+                    *place = Some(strike);
                     count += 1;
                 }
             });
-            let due = &mut due[..count];
-            due.sort_unstable_by_key(|held| held.map(|(frame, order, _)| (frame, order)));
-            for (_, _, strike) in due.iter().flatten() {
+            for strike in due.iter().flatten() {
                 running.strike(strike, self.sample_rate);
             }
         }

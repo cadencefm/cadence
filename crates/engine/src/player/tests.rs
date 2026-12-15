@@ -1,7 +1,7 @@
 use super::Player;
 use crate::heap_probe::assert_no_heap_operations;
 use crate::voices::fixture::{
-    first_heard, racks, racks_with, short_zone, song, sound, sound_under, step_frames, tones,
+    first_heard, kit, racks, racks_with, short_zone, song, sound, sound_under, step_frames, tones,
     write, zone_gone_after, BPM, KICK, KIT, LEAD, RATE,
 };
 use cadence_dsp::dynamics::{limiter_lookahead_frames, LimiterPatch};
@@ -17,7 +17,7 @@ use cadence_playback::samples::SampleBank;
 use cadence_playback::score::{Builder, Score, Span, Tempo};
 use cadence_playback::sound::Sound;
 use cadence_sound::control::InstrumentParam;
-use cadence_sound::instrument::{EnvModule, Instrument, RackParam};
+use cadence_sound::instrument::{EnvModule, Instrument, LfoModule, RackParam};
 use cadence_sound::mixer::{
     Duck, EffectDevice, EffectKind, FilterEffect, LiveFlags, Mixer, MixerName, MixerParam, ModKind,
     ModLink, ModTarget, Modulator, Rack, Strip, StripParam, StripRef,
@@ -335,6 +335,78 @@ fn what_moves_is_read_at_the_same_frames_whatever_notes_fall_between() {
     assert!(first_heard(&plain).is_some());
     for within in [0.003, 0.31, 0.77] {
         assert!(heard_with(within) == plain, "a note {within} into the step");
+    }
+}
+
+/// A song in which the lead holds a chord under a fader that an LFO running free of
+/// the notes moves, beside the kit, which is muted, looks ahead, and has its fader
+/// moved by an envelope with every note through it. The kit plays a note `within`
+/// each step when there is one.
+fn freely_moved_lead_beside_a_muted_kit(within: Option<f32>) -> Score {
+    let name = |name| MixerName::new(name).expect("a short name");
+    let moved = |kind, chain| {
+        let by = id!(ModulatorId(1));
+        let modulator = Modulator::new(by, name("Mod"), kind, false, None);
+        let fader = ModTarget::Strip {
+            param: StripParam::Gain,
+        };
+        let link = ModLink::new(id!(LinkId(1)), by, fader, -0.5).expect("a link");
+        let modulators = vec![modulator.expect("a modulator")];
+        Strip::new(name("Strip"), chain, modulators, vec![link], 1.0, 0.0).expect("a strip")
+    };
+    let free = ModKind::Lfo(LfoModule {
+        rate_hz: 10.0,
+        retrigger: false,
+        ..LfoModule::default()
+    });
+    let lead = Instrument::of(zone_gone_after(2_000.0));
+    let lead = Rack::new(
+        LEAD,
+        moved(free, Vec::new()),
+        Some(lead),
+        StripRef::Master,
+        vec![],
+    );
+    let limiter = EffectKind::Limiter(LimiterPatch::default());
+    let limiter = EffectDevice::new(id!(EffectId(1)), name("Limiter"), false, limiter);
+    let opening = ModKind::Env(EnvModule {
+        attack_ms: 0.1,
+        sustain: 0.5,
+        release_ms: 20.0,
+        ..EnvModule::default()
+    });
+    let kit_strip = moved(opening, vec![limiter.expect("settings of the kind")]);
+    let kit = Rack::new(KIT, kit_strip, Some(kit()), StripRef::Master, vec![]);
+    let racks = vec![lead.expect("a rack"), kit.expect("a rack")];
+    let mixer = Mixer::new(Strip::master(), racks, Vec::new()).expect("a mixer");
+    let mut flags = LiveFlags::default();
+    flags.set_strip_muted(StripRef::Rack(KIT), true);
+    let mut score = song(Sound::new(mixer, flags, Arc::from([]), 4));
+    write(&mut score, 0, LEAD, 0.0, &[60, 64]);
+    for slot in 0..4 {
+        if let Some(within) = within {
+            write(&mut score, slot, KIT, within, &[KICK]);
+        }
+    }
+    score.finish().expect("a score")
+}
+
+#[test]
+fn what_a_modulator_gives_is_read_at_the_same_frames_whatever_notes_fall_beside_it() {
+    let heard_with = |within| {
+        let mut player = player(freely_moved_lead_beside_a_muted_kit(within));
+        player.play(0, None);
+        hear(&mut player, steps(3.0), 64)
+    };
+
+    let alone = heard_with(None);
+
+    assert!(first_heard(&alone).is_some());
+    for within in [0.0, 0.003, 0.31, 0.77] {
+        assert!(
+            heard_with(Some(within)) == alone,
+            "a note {within} into each step"
+        );
     }
 }
 

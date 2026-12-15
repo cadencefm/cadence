@@ -9,12 +9,13 @@ use cadence_dsp::rate::{control_stride_mask, AUDIO_SUB_BLOCK_FRAMES};
 use cadence_dsp::tempo::Bpm;
 use cadence_playback::samples::SampleBank;
 use cadence_playback::score::Score;
+use std::num::NonZeroUsize;
 use std::ops::Range;
 
 #[cfg(test)]
 mod tests;
 
-/// How often what a lane moves is read where the transport is, counted from the
+/// How often what moves by itself is read where the transport is, counted from the
 /// start of each step.
 const FOLLOW_HZ: f64 = 750.0;
 
@@ -24,8 +25,9 @@ const FOLLOW_HZ: f64 = 750.0;
 /// afterwards asks the heap for anything. It renders in runs of its own, each cut
 /// only where a step or a note falls due, or a note's sound reaches something the
 /// mixing moves with it, so what is heard does not depend on how many frames at a
-/// time it is asked for. What a lane moves is read at frames set by the step
-/// alone, so it does not depend on which notes fall between either.
+/// time it is asked for. What moves by itself, the lanes and the mixing's
+/// modulators, is read at frames set by the step alone, so it does not depend on
+/// which notes fall between either.
 pub struct Player {
     score: Score,
     samples: SampleBank,
@@ -46,10 +48,11 @@ pub struct Player {
     until: Option<u64>,
     /// The tempo of the step being played.
     bpm: Bpm,
-    /// How many frames apart what a lane moves is read.
-    follow_every: usize,
-    /// How many frames are left before it is read again.
-    follow_in: usize,
+    /// How many frames apart what moves by itself is read.
+    follow_every: NonZeroUsize,
+    /// How many frames are left before it is read again: none when it is read on
+    /// the next frame.
+    follow_in: Option<NonZeroUsize>,
     /// Where the transport was when it was last read.
     read: Playhead,
     /// How many frames have been rendered.
@@ -75,8 +78,9 @@ impl Player {
             playing: false,
             next: 0,
             until: None,
-            follow_every: control_stride_mask(sample_rate, FOLLOW_HZ) as usize + 1,
-            follow_in: 0,
+            follow_every: NonZeroUsize::MIN
+                .saturating_add(control_stride_mask(sample_rate, FOLLOW_HZ) as usize),
+            follow_in: None,
             read: Playhead::reading(0.0, bpm),
             frames: 0,
             lost: 0,
@@ -199,7 +203,7 @@ impl Player {
         self.bpm = tempo_at(&self.score, step);
         self.strike_step(step);
         self.next = step + 1;
-        self.follow_in = 0;
+        self.follow_in = None;
     }
 
     /// Strikes the notes that start with a step and has the others wait.
@@ -250,13 +254,15 @@ impl Player {
     /// Renders and mixes the next run of frames, and runs the clock over them while
     /// the transport runs.
     fn run(&mut self) {
-        if self.follow_in == 0 {
-            self.read = Playhead::reading(self.position(), self.bpm);
-            self.follow_in = self.follow_every;
-            self.voices.follow(&self.score, self.read.lanes(), self.bpm);
-        }
-        let at = self.read.moved(self.position(), self.bpm);
-        let run = self.mixing.run().at_most(self.follow_in);
+        let (at, follow_in) = match self.follow_in {
+            Some(follow_in) => (self.read.moved(self.position(), self.bpm), follow_in),
+            None => {
+                self.read = Playhead::reading(self.position(), self.bpm);
+                self.voices.follow(&self.score, self.read.lanes(), self.bpm);
+                (self.read, self.follow_every)
+            }
+        };
+        let run = self.mixing.run().at_most(follow_in);
         let run = if self.playing {
             let most = self.clock.frames_before_waiting(run.frames());
             let step_seconds = self.bpm.step_seconds();
@@ -269,13 +275,13 @@ impl Player {
             preview: None,
         };
         let sound = self.score.sound();
-        let frames = run.frames();
+        let frames = run.frames().get();
         self.voices
             .render(sound, samples, frames, &mut self.played, None);
         self.mixing
             .render(&self.score, at, run, &self.played, &mut self.mixed);
         self.ready = 0..frames;
-        self.follow_in = self.follow_in.saturating_sub(frames);
+        self.follow_in = NonZeroUsize::new(follow_in.get().saturating_sub(frames));
         self.frames = self.frames.wrapping_add(frames as u64);
     }
 }

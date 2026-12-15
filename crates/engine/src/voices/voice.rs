@@ -218,11 +218,6 @@ impl Voice {
         !self.is_sounding() || self.kernel.is_releasing()
     }
 
-    /// Whether its tail has outlasted its wait and is fading out.
-    pub(super) fn is_closing(&self) -> bool {
-        self.is_sounding() && self.kernel.is_closing()
-    }
-
     /// How loud it is, as its envelopes and its instrument have it.
     pub(super) fn level(&self) -> f32 {
         self.kernel.current_level() * self.shaping.level()

@@ -14,6 +14,7 @@ use cadence_playback::sound::{MixerTarget, Slot, Sound};
 use cadence_sound::mixer::{
     Heard, MixerParam, ModTarget, Rack, RackSend, Strip, StripParam, StripRef,
 };
+use std::num::NonZeroUsize;
 
 /// One block of stereo sound.
 pub(super) type Frames = [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
@@ -62,6 +63,8 @@ pub(super) struct Pass<'a> {
     /// Whether nothing has been mixed yet, so that every level starts where it is
     /// sent.
     pub fresh: bool,
+    /// Whether what moves by itself is read on the block's first frame.
+    pub reads: bool,
 }
 
 /// The sound of everything that feeds a strip, for one block.
@@ -175,26 +178,25 @@ impl Channel {
         // has also waited for what reaches the strip it outputs into later, and a send
         // once it has waited for what reaches the rack it is sent to; the master pans
         // what it lets out as it leaves.
+        let through: usize = chain.iter().map(Insert::latency).sum();
         let after = |target: ModTarget| {
-            let before = |insert: &&Insert| match target {
-                ModTarget::Effect { device, .. } => insert.id() != device,
-                ModTarget::Strip { .. } | ModTarget::Send { .. } => true,
-            };
-            let through: usize = chain.iter().take_while(before).map(Insert::latency).sum();
-            let waits = match target {
-                ModTarget::Effect { .. }
-                | ModTarget::Strip {
+            let reached = match target {
+                ModTarget::Effect { device, .. } => {
+                    let before = chain.iter().take_while(|insert| insert.id() != device);
+                    before.map(Insert::latency).sum()
+                }
+                ModTarget::Strip {
                     param: StripParam::Gain,
-                } => 0,
+                } => through,
                 ModTarget::Strip {
                     param: StripParam::Pan,
-                } => output.as_ref().map_or(0, |way| way.wait),
+                } => through + output.as_ref().map_or(0, |way| way.wait),
                 ModTarget::Send { target } => {
                     let sent = sends.iter().find(|sent| sent.target == target);
-                    sent.map_or(0, |sent| sent.way.wait)
+                    through + sent.map_or(0, |sent| sent.way.wait)
                 }
             };
-            arrives + through + waits
+            arrives + reached
         };
         let modulation = Modulation::new(sound, at, strip, sample_rate, after);
         let ways = output.iter().chain(sends.iter().map(|sent| &sent.way));
@@ -301,7 +303,7 @@ impl Channel {
 
     /// How many frames can pass, `most` at most, before a note its modulators are
     /// waiting for falls due within them.
-    pub fn frames_before_due(&self, most: u32) -> u32 {
+    pub fn frames_before_due(&self, most: NonZeroUsize) -> NonZeroUsize {
         self.modulation.frames_before_due(most)
     }
 
@@ -391,6 +393,9 @@ impl Channel {
         let frames = pass.frames;
         self.modulation.pass(frames);
         self.modulation.follow(&pass.moment.reading);
+        if pass.reads {
+            self.modulation.read();
+        }
         self.aim(pass);
         for insert in self.chain.iter_mut() {
             let device = insert.id();

@@ -6,11 +6,11 @@ use super::given::Given;
 use super::keys::KeysDown;
 use super::voice::{Following, Moved, Origin, Seat, Strike, Voice};
 use crate::modular_voice::{SampleSource, Samples, Struck, VoiceStart, Watched};
-use cadence_dsp::fade::{FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64};
+use cadence_dsp::env::HoldDecayEnv;
+use cadence_dsp::fade::{FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F32};
 use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::noise::{mix_seed, SECONDARY_WEYL_SALT_32};
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
-use cadence_dsp::smooth::decay_coeff_60db_ms;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{LaneId, RackId, ZoneId};
 use cadence_notation::note::MidiNote;
@@ -245,44 +245,48 @@ impl Matched {
 /// The last frames of voices taken or stopped while they sounded, fading out
 /// together. Each is heard once more on the frame after its voice's last, and from
 /// there goes down as a voice let go at once does, 60 dB in [`FAST_RELEASE_MS`],
-/// whenever it was added and however many fade beside it. Below the floor of
-/// silence the fade is over.
+/// whenever it was added and however many fade beside it: what already fades when
+/// one more frame is added goes down on from where it is, together with it. Once
+/// the fade is below the floor of silence it is over.
 #[derive(Clone, Copy, Debug, Default)]
 struct Fade {
-    level: [f64; 2],
+    /// What fades, as it stood when its fade last began, and the fade since.
+    going: Option<([f64; 2], HoldDecayEnv)>,
 }
 
 impl Fade {
     fn is_over(&self) -> bool {
-        self.level == [0.0; 2]
+        self.going.is_none()
     }
 
-    /// Adds the last frame of one more voice.
-    fn add(&mut self, frame: [f32; 2]) {
-        self.level[0] += f64::from(frame[0]);
-        self.level[1] += f64::from(frame[1]);
+    /// Adds the last frame of one more voice, when it is heard. `begun` is a fade
+    /// as it begins.
+    fn add(&mut self, frame: [f32; 2], begun: HoldDecayEnv) {
+        if !heard(frame) {
+            return;
+        }
+        let now = |(from, down): ([f64; 2], HoldDecayEnv)| from.map(|side| side * down.level());
+        let [left, right] = self.going.map_or([0.0; 2], now);
+        let from = [left + f64::from(frame[0]), right + f64::from(frame[1])];
+        self.going = Some((from, begun));
     }
 
-    /// Adds what is left of it to `into`, and as one channel to `scope`, leaving
-    /// `coeff` of it from each frame to the next.
-    fn render(&mut self, into: &mut [[f32; 2]], mut scope: Option<&mut [f32]>, coeff: f64) {
+    /// Adds what is left of it to `into`, and as one channel to `scope`.
+    fn render(&mut self, into: &mut [[f32; 2]], mut scope: Option<&mut [f32]>) {
+        let Some((from, down)) = self.going.as_mut() else {
+            return;
+        };
         for (at, frame) in into.iter_mut().enumerate() {
-            if self.is_over() {
-                break;
-            }
-            let [left, right] = self.level.map(|side| side as f32);
+            let level = down.next_sample();
+            let [left, right] = from.map(|side| (side * level) as f32);
             frame[0] += left;
             frame[1] += right;
             if let Some(shown) = scope.as_deref_mut().and_then(|scope| scope.get_mut(at)) {
                 *shown += stereo_mid([left, right]);
             }
-            self.level = self.level.map(|side| side * coeff);
-            if self
-                .level
-                .iter()
-                .all(|side| side.abs() <= TAIL_SILENCE_FLOOR_F64)
-            {
-                self.level = [0.0; 2];
+            if down.level() == 0.0 {
+                self.going = None;
+                return;
             }
         }
     }
@@ -329,8 +333,8 @@ pub struct Pool {
     /// that has any, and on the preview.
     fades: [Option<RackFades>; MAX_RACKS],
     previewed: Fade,
-    /// How much of what fades is left from one frame to the next.
-    fade: f64,
+    /// A fade as it begins.
+    fade: HoldDecayEnv,
     keys: Box<[KeysDown]>,
     mono: Box<[Option<MonoPitch>]>,
     mono_cursor: usize,
@@ -347,7 +351,7 @@ impl Pool {
             cursor: 0,
             fades: [None; MAX_RACKS],
             previewed: Fade::default(),
-            fade: decay_coeff_60db_ms(FAST_RELEASE_MS, sample_rate),
+            fade: HoldDecayEnv::new(sample_rate, 0.0, FAST_RELEASE_MS as f32),
             keys: vec![KeysDown::NONE; MAX_INSTRUMENTS].into_boxed_slice(),
             mono: vec![None; MONO_MEMORY].into_boxed_slice(),
             mono_cursor: 0,
@@ -390,10 +394,7 @@ impl Pool {
             let index = usize::from(self.sounding[at]);
             let voice = &mut self.voices[index];
             if voice.origin() == Some(Origin::Preview) {
-                let last = voice.last_output();
-                if heard(last) {
-                    self.previewed.add(last);
-                }
+                self.previewed.add(voice.last_output(), self.fade);
                 voice.stop();
                 self.sounding_count -= 1;
                 self.sounding[at] = self.sounding[self.sounding_count];
@@ -534,9 +535,7 @@ impl Pool {
         let (Some(origin), last) = (voice.origin(), voice.last_output()) else {
             return;
         };
-        if !heard(last) {
-            return;
-        }
+        let begun = self.fade;
         let fade = match origin.seat() {
             None => Some(&mut self.previewed),
             Some(seat) => {
@@ -552,7 +551,7 @@ impl Pool {
             }
         };
         if let Some(fade) = fade {
-            fade.add(last);
+            fade.add(last, begun);
         }
     }
 
@@ -630,12 +629,11 @@ impl Pool {
     }
 
     /// The voice a zone played one note at a time is sounding, for its next note to
-    /// take over: one not yet in its release before one that is, and never one whose
-    /// tail has outlasted its wait and is fading out, which fades on to its end. Any
-    /// other voice of the zone is let go. With it, whether the next note carries the
-    /// envelopes on: the zone plays legato, and the voice's note is still held.
+    /// take over: one not yet in its release before one that is. Any other voice of
+    /// the zone is let go. With it, whether the next note carries the envelopes on:
+    /// the zone plays legato, and the voice's note is still held.
     fn mono_voice(&mut self, seat: Seat, legato: bool) -> Option<(usize, bool)> {
-        let of_zone = |voice: &Voice| voice.sounds(seat) && !voice.is_closing();
+        let of_zone = |voice: &Voice| voice.sounds(seat);
         let held = |voice: &Voice| of_zone(voice) && !voice.is_releasing();
         let first = |is: &dyn Fn(&Voice) -> bool| {
             let mut sounding = self.each_sounding();
@@ -1109,7 +1107,6 @@ impl Pool {
             self.sounding[at] = self.sounding[self.sounding_count];
         }
 
-        let coeff = self.fade;
         for held in &mut self.fades {
             let Some(fades) = held.as_mut() else {
                 continue;
@@ -1123,7 +1120,7 @@ impl Pool {
             for (fade, cued) in [(&mut fades.played, false), (&mut fades.tried, cued)] {
                 if !fade.is_over() {
                     let (into, scope) = out.rack(slot, cued, frames);
-                    fade.render(into, scope, coeff);
+                    fade.render(into, scope);
                 }
             }
             if fades.is_over() {
@@ -1131,7 +1128,7 @@ impl Pool {
             }
         }
         if !self.previewed.is_over() {
-            self.previewed.render(out.preview(frames), None, coeff);
+            self.previewed.render(out.preview(frames), None);
         }
     }
 }

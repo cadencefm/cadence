@@ -67,13 +67,6 @@ impl ResonatorNode {
             applied: None,
         }
     }
-
-    /// The longer of the decay it rings with now and the decay it is moving to, in
-    /// milliseconds: how long its tail may need.
-    #[inline]
-    pub(in crate::modular_voice) fn max_tail_decay_ms(&self) -> f64 {
-        self.decay.current().max(self.decay.target())
-    }
 }
 
 impl VoiceModule for ResonatorNode {

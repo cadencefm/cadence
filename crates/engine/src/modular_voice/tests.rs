@@ -1180,7 +1180,7 @@ fn what_runs_before_a_closed_vca_does_not_keep_a_voice_alive() {
             start(69, Some(gate_frames)),
         );
         // Gate (30 ms) + release (25 ms to -60 dB => ~55 ms to -120 dB) + Out DcBlocker settle.
-        // Must retire well under 250 ms — never waiting for the 2 s / 12 s timeout!
+        // It ends well within 250 ms.
         let max_frames = (sr * 0.25) as usize;
         let mut active_frames = 0usize;
         let mut peak = 0.0_f32;
@@ -1453,11 +1453,12 @@ fn a_quiet_resonator_is_not_cut_off_while_it_rings() {
 }
 
 #[test]
-fn a_legato_take_over_onto_a_longer_resonator_outlives_the_default_tail() {
+fn a_legato_take_over_onto_a_longer_resonator_rings_as_long_as_it_does() {
     let sr = 48_000.0_f64;
     let empty_bank = SampleBank::default();
     let z_quiet = quiet_struck_plate();
-    // A legato take-over raising post-VCA resonator decay from 50 ms to 4000 ms must extend tail_frames.
+    // A legato take-over raising the decay of a resonator after the amp from 50 ms to
+    // 4000 ms keeps the voice for as long as the resonator rings.
     let mut z_legato = z_quiet.clone();
     adjust(&mut z_legato, 4, |kind| {
         if let ModuleKind::Resonator(r) = kind {
@@ -1490,7 +1491,7 @@ fn a_legato_take_over_onto_a_longer_resonator_outlives_the_default_tail() {
     }
     assert!(
         v_leg.is_active(),
-        "legato take-over increasing post-VCA resonator decay to 4000 ms must outlive 2.0 s default tail cap"
+        "a legato take-over onto a 4000 ms resonator ended the voice while it rang"
     );
 }
 
@@ -1555,94 +1556,38 @@ fn the_control_stride_follows_the_sample_rate() {
 }
 
 #[test]
-fn a_voice_played_again_sizes_its_tail_for_the_resonator_it_now_has() {
-    let bank = SampleBank::default();
-    let long_zone = struck_plate(8_000.0, 1.0);
-    let short_zone = struck_plate(50.0, 0.5);
-
-    for sr in [44_100.0_f64, 48_000.0, 96_000.0, 192_000.0] {
-        let mut voice = ModularVoice::idle(sr);
-        let default_tail = (sr * DEFAULT_TAIL_TIMEOUT_SEC) as u32;
-        let max_tail = (sr * MAX_RESONATOR_TAIL_SEC) as u32;
-
-        assert_no_heap_operations(|| {
-            // Trigger 8000 ms bright Plate resonator: tail_frames must cover bright RT60 (> 20 s).
-            voice
-                .stage(&spec(&long_zone, sr, 120.0))
-                .start(start(60, Some(480)));
-            assert!(
-                voice.tail_frames > (sr * 20.0) as u32 && voice.tail_frames <= max_tail,
-                "sr={sr}: 8000 ms resonator expected > 20 s tail budget, got {}",
-                voice.tail_frames
-            );
-            for _ in 0..256 {
-                let f = voice.next_frame(of(&bank));
-                assert!(f[0].is_finite() && f[1].is_finite());
-            }
-
-            // Play the silent voice again with a 50 ms resonator: it must not keep the 8000 ms tail.
-            voice.deactivate();
-            voice
-                .stage(&spec(&short_zone, sr, 120.0))
-                .start(start(60, Some(480)));
-            assert_eq!(
-                voice.tail_frames, default_tail,
-                "sr={sr}: a voice played again at 50 ms kept the long tail_frames"
-            );
-
-            // Start at 8000 ms again, then take over without legato at 50 ms: the tail must snap.
-            voice
-                .stage(&spec(&long_zone, sr, 120.0))
-                .start(start(60, Some(480)));
-            assert!(voice.tail_frames > (sr * 20.0) as u32);
-            voice
-                .stage(&spec(&short_zone, sr, 120.0))
-                .take_over(start(62, Some(480)), false);
-            assert_eq!(
-                voice.tail_frames, default_tail,
-                "sr={sr}: a take-over without legato to 50 ms kept the long tail_frames"
-            );
-        });
-    }
-}
-
-#[test]
-fn raising_a_resonators_decay_under_a_note_lengthens_the_tail() {
+fn raising_a_resonators_decay_under_a_note_lets_it_ring_on() {
     let bank = SampleBank::default();
     let short_zone = struck_plate(50.0, 0.85);
     let norm_4000 = ModuleParam::ResonatorDecay.spec().normalize(4_000.0);
 
-    // Across 44.1 / 48 / 96 / 192 kHz, raising ResonatorDecay post-trigger extends tail_frames
-    //    when entering tail countdown, with zero heap allocations.
     for sr in [44_100.0_f64, 48_000.0, 96_000.0, 192_000.0] {
-        let mut voice = sounding(&spec(&short_zone, sr, 120.0), start(60, Some(480)));
-        let default_tail = (sr * DEFAULT_TAIL_TIMEOUT_SEC) as u32;
-        assert_eq!(voice.tail_frames, default_tail);
-
-        assert_no_heap_operations(|| {
-            // Run 2 ms (StrikeEnv still active), then raise ResonatorDecay to 4000 ms.
-            let pre_frames = (sr * 0.002) as usize;
-            for _ in 0..pre_frames {
-                let f = voice.next_frame(of(&bank));
-                assert!(f[0].is_finite() && f[1].is_finite());
-            }
-            voice.dial(m(4), ModuleParam::ResonatorDecay, norm_4000);
-
-            // Run 50 ms so StrikeEnv completes and enters tail countdown.
-            let enter_frames = (sr * 0.050) as usize;
-            for _ in 0..enter_frames {
-                let f = voice.next_frame(of(&bank));
-                assert!(f[0].is_finite() && f[1].is_finite());
-            }
-        });
-        assert!(
-            voice.is_active(),
-            "sr={sr}: voice should remain active during modulated 4000 ms tail"
+        let ring = |raised: bool| {
+            let mut voice = sounding(&spec(&short_zone, sr, 120.0), start(60, Some(480)));
+            let mut late_peak = 0.0_f32;
+            assert_no_heap_operations(|| {
+                for frame in 0..sr as usize {
+                    if raised && frame == (sr * 0.002) as usize {
+                        voice.dial(m(4), ModuleParam::ResonatorDecay, norm_4000);
+                    }
+                    let f = voice.next_frame(of(&bank));
+                    assert!(f[0].is_finite() && f[1].is_finite());
+                    if frame >= (sr * 0.9) as usize {
+                        late_peak = late_peak.max(f[0].abs()).max(f[1].abs());
+                    }
+                }
+            });
+            (voice.is_active(), late_peak)
+        };
+        assert_eq!(
+            ring(false),
+            (false, 0.0),
+            "sr={sr}: a 50 ms resonator rang a second on"
         );
+        let (active, late_peak) = ring(true);
         assert!(
-            voice.tail_frames > (sr * 10.0) as u32,
-            "sr={sr}: tail_frames did not extend for post-trigger 4000 ms decay (got {})",
-            voice.tail_frames
+            active && late_peak > 1e-4,
+            "sr={sr}: a resonator raised to 4000 ms under its note stopped ringing (active={active}, late_peak={late_peak})"
         );
     }
 }
@@ -1651,8 +1596,7 @@ fn raising_a_resonators_decay_under_a_note_lengthens_the_tail() {
 fn raising_a_resonators_decay_after_the_tail_began_lets_it_ring_on() {
     let bank = SampleBank::default();
     let short_zone = struck_plate(50.0, 0.85);
-    // End-to-end ringout check past 2.3 s (exceeding 2.0 s default cap) when decay is raised
-    //    BOTH before and AFTER StrikeEnv finishes!
+    // The strike's envelope is over 10 ms in, and the resonator rings on alone.
     let sr = 48_000.0_f64;
     let mut long_zone = short_zone.clone();
     adjust(&mut long_zone, 4, |kind| {
@@ -1664,15 +1608,10 @@ fn raising_a_resonators_decay_after_the_tail_began_lets_it_ring_on() {
     let mut voice_after_tail = sounding(&spec(&short_zone, sr, 120.0), start(60, Some(480)));
     let mut late_peak = 0.0_f32;
     assert_no_heap_operations(|| {
-        // Run 25 ms so StrikeEnv (10 ms) is already Done and tail countdown has begun.
         for _ in 0..(sr * 0.025) as usize {
             let f = voice_after_tail.next_frame(of(&bank));
             assert!(f[0].is_finite() && f[1].is_finite());
         }
-        assert!(
-            voice_after_tail.tail_elapsed_frames > 0,
-            "expected voice to have entered tail countdown before modulation"
-        );
         voice_after_tail.follow_zone(&long_zone, long_zone.playing(), Common::default());
 
         let total = (sr * 2.3) as usize;
@@ -1687,78 +1626,8 @@ fn raising_a_resonators_decay_after_the_tail_began_lets_it_ring_on() {
     });
     assert!(
         voice_after_tail.is_active() && late_peak > 1e-4,
-        "post-tail upward ResonatorDecay modulation must outlive 2.0 s cap (active={}, late_peak={late_peak})",
+        "a resonator raised to 5000 ms in its tail stopped ringing (active={}, late_peak={late_peak})",
         voice_after_tail.is_active()
-    );
-}
-
-#[test]
-fn a_resonator_feeding_itself_ends_by_the_longest_tail_however_its_decay_moves() {
-    let bank = SampleBank::default();
-    // Even if continuous modulation repeatedly wiggles ResonatorDecay on a stuck feedback loop,
-    //    tail_elapsed_frames caps total tail duration cleanly at MAX_RESONATOR_TAIL_SEC.
-    let stuck_sr = 8_000.0_f64;
-    let stuck_zone = build_zone(
-        vec![
-            module(1, "Strike", ModuleKind::Noise(NoiseModule::default())),
-            module(2, "StrikeVca", ModuleKind::Vca(VcaModule::default())),
-            module(
-                3,
-                "StrikeEnv",
-                ModuleKind::Env(EnvModule {
-                    mode: EnvMode::HoldDecay,
-                    attack_ms: 0.5,
-                    hold_ms: 0.0,
-                    decay_ms: 10.0,
-                    sustain: 0.0,
-                    release_ms: 10.0,
-                    trigger_mode: TriggerMode::OneShot,
-                    ..EnvModule::default()
-                }),
-            ),
-            module(
-                4,
-                "Plate",
-                ModuleKind::Resonator(ResonatorModule {
-                    mode: ResonatorMode::Plate,
-                    decay_ms: 8_000.0,
-                    brightness: 1.0,
-                    mix: 1.0,
-                    ..ResonatorModule::default()
-                }),
-            ),
-            module(5, "Out", ModuleKind::Out(OutModule::default())),
-        ],
-        vec![
-            cable(1, 1, 2, InPort::In, 1.0),
-            cable(2, 3, 2, InPort::Cv, 1.0),
-            cable(3, 2, 4, InPort::In, 1.0),
-            cable(4, 4, 4, InPort::In, 2.0), // Ungated self-oscillating feedback!
-            cable(5, 4, 5, InPort::In, 1.0),
-        ],
-    );
-    let mut v_stuck = sounding(&spec(&stuck_zone, stuck_sr, 120.0), start(60, Some(80)));
-    let norm_8000 = ModuleParam::ResonatorDecay.spec().normalize(8_000.0);
-    let norm_7500 = ModuleParam::ResonatorDecay.spec().normalize(7_500.0);
-    let max_frames = (stuck_sr * (MAX_RESONATOR_TAIL_SEC + 0.5)) as usize;
-    for i in 0..max_frames {
-        if !v_stuck.is_active() {
-            break;
-        }
-        if i % 256 == 0 {
-            let norm = if (i / 256) % 2 == 0 {
-                norm_8000
-            } else {
-                norm_7500
-            };
-            v_stuck.dial(m(4), ModuleParam::ResonatorDecay, norm);
-        }
-        let f = v_stuck.next_frame(of(&bank));
-        assert!(f[0].is_finite() && f[1].is_finite());
-    }
-    assert!(
-        !v_stuck.is_active(),
-        "ungated feedback resonator with continuous decay modulation must terminate by MAX_RESONATOR_TAIL_SEC"
     );
 }
 

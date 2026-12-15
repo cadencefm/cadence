@@ -32,15 +32,6 @@ use cadence_sound::sample::{ModuleSampleKey, SampleData};
 use nodes::{ModuleNode, NodeInputs, ProcessCtx, Source, TriggerCtx, TriggerState};
 
 const VOICE_CONTROL_RATE_HZ: f64 = 3_000.0;
-/// How long a voice waits, once what decides its length is over, for what rings on
-/// in it to go quiet. A tail that outlasts the wait is faded out ([`Closing`]).
-const DEFAULT_TAIL_TIMEOUT_SEC: f64 = 2.0;
-/// The longest a voice waits for a resonator to ring out: a bright mode of twelve
-/// seconds falls below -120 dB within it. A tail that goes quiet ends the voice sooner.
-const MAX_RESONATOR_TAIL_SEC: f64 = 28.0;
-/// How many times a resonator's decay time a voice waits for it: the most brightness
-/// stretches a decay, twice over for -120 dB, with room to spare.
-const RESONATOR_TAIL_SAFETY_MULT: f64 = 3.2;
 
 /// The most settings one note holds of its voice: as many as a note carries locks,
 /// each of which holds one.
@@ -146,14 +137,6 @@ impl Locks {
     }
 }
 
-/// A voice whose tail has outlasted its wait, going ever more quietly: 60 dB down in
-/// [`FAST_RELEASE_MS`], as a voice let go at once is, and over once it is silent.
-#[derive(Clone, Copy, Debug)]
-struct Closing {
-    level: f64,
-    coeff: f64,
-}
-
 /// One voice of a zone.
 ///
 /// Not `Copy`: its nodes take some twelve kilobytes, and a voice is made once on the
@@ -181,10 +164,6 @@ pub struct ModularVoice {
     smoothing: f64,
     control_counter: u32,
     control_mask: u32,
-    tail_frames: u32,
-    tail_elapsed_frames: u32,
-    has_resonator: bool,
-    closing: Option<Closing>,
 
     // The gate a zone with no envelope that decides its length is closed by.
     fallback_env: f64,
@@ -308,10 +287,6 @@ impl ModularVoice {
             smoothing: one_pole_coeff_ms(5.0, sr),
             control_counter: 0,
             control_mask: control_stride_mask(sr, VOICE_CONTROL_RATE_HZ),
-            tail_frames: (sr * DEFAULT_TAIL_TIMEOUT_SEC) as u32,
-            tail_elapsed_frames: 0,
-            has_resonator: false,
-            closing: None,
             fallback_env: 0.0,
             fallback_releasing: false,
             fallback_release_coeff: decay_coeff_60db_ms(FAST_RELEASE_MS, sr),
@@ -366,7 +341,7 @@ impl ModularVoice {
     }
 
     /// The nodes the graph runs, in the order it runs them.
-    #[inline]
+    #[cfg(test)]
     fn running(&self) -> &[ModuleNode] {
         let count = self.graph.as_ref().map_or(0, |graph| graph.ops().len());
         self.nodes.get(..count).unwrap_or(&[])
@@ -399,12 +374,6 @@ impl ModularVoice {
                 });
         }
         self.fallback_releasing
-    }
-
-    /// Whether its tail has outlasted its wait and is fading out.
-    #[inline]
-    pub const fn is_closing(&self) -> bool {
-        self.active && self.closing.is_some()
     }
 
     #[inline]
@@ -622,8 +591,6 @@ impl ModularVoice {
         self.released = false;
         self.age = 0;
         self.gate_frames = start.gate_frames;
-        self.tail_elapsed_frames = 0;
-        self.closing = None;
         self.control_counter = 0;
         self.fallback_env = 1.0;
         self.fallback_releasing = false;
@@ -680,16 +647,6 @@ impl ModularVoice {
             };
             self.nodes[s].on_trigger(&tctx, &mut tstate);
         }
-        self.has_resonator = tstate.next_res_bank > 0;
-        let max_tail_res_decay_ms = if self.has_resonator {
-            let use_post_gate_only = !graph.lifetime_envs().is_empty()
-                && !(self.sampler_only && !self.any_sampler_has_trig_in)
-                && self.all_env_gates_closed();
-            self.max_tail_resonator_decay_ms(use_post_gate_only)
-        } else {
-            0.0
-        };
-        self.tail_frames = self.compute_tail_frames(max_tail_res_decay_ms);
     }
 
     /// Sets the tempo that whatever keeps time with the song follows.
@@ -988,15 +945,11 @@ impl ModularVoice {
         self.prev_slots[..op_count].copy_from_slice(&self.slots[..op_count]);
 
         let out_idx = graph.out_slot().min(op_count - 1);
-        let mut raw_out = self.slots[out_idx];
-        if let Some(closing) = self.closing.as_mut() {
-            closing.level *= closing.coeff;
-            raw_out = [raw_out[0] * closing.level, raw_out[1] * closing.level];
-        }
+        let raw_out = self.slots[out_idx];
         let out = [raw_out[0] as f32, raw_out[1] as f32];
 
         self.age = self.age.saturating_add(1);
-        self.update_voice_lifetime(control_tick);
+        self.update_voice_lifetime();
 
         if !out[0].is_finite() || !out[1].is_finite() {
             self.active = false;
@@ -1072,58 +1025,16 @@ impl ModularVoice {
         })
     }
 
-    /// The longest any resonator still heard rings, in milliseconds: with
-    /// `use_post_gate_only`, any that is heard without passing a closed amplifier.
-    #[inline]
-    fn max_tail_resonator_decay_ms(&self, use_post_gate_only: bool) -> f64 {
-        if self.lifetime_envs().is_empty() && !self.sampler_only {
-            // The gate that closes such a zone closes its output: nothing rings past it.
-            return 0.0;
-        }
-        let heard_past_gate = self.graph.as_ref().map(CompiledGraph::post_gate_tail_slots);
-        let mut best = 0.0_f64;
-        if use_post_gate_only {
-            for &slot in heard_past_gate.unwrap_or(&[]) {
-                if let Some(ModuleNode::Resonator(res)) = self.nodes.get(usize::from(slot)) {
-                    best = best.max(res.max_tail_decay_ms());
-                }
-            }
-        } else {
-            for node in self.running() {
-                if let ModuleNode::Resonator(res) = node {
-                    best = best.max(res.max_tail_decay_ms());
-                }
-            }
-        }
-        best
-    }
-
-    #[inline]
-    fn compute_tail_frames(&self, max_res_decay_ms: f64) -> u32 {
-        let tail_sec = if max_res_decay_ms > 0.0 {
-            (max_res_decay_ms * 0.001 * RESONATOR_TAIL_SAFETY_MULT)
-                .clamp(DEFAULT_TAIL_TIMEOUT_SEC, MAX_RESONATOR_TAIL_SEC)
-        } else {
-            DEFAULT_TAIL_TIMEOUT_SEC
-        };
-        (self.sample_rate * tail_sec) as u32
-    }
-
     /// Whether a slot is passed by and has finished fading out.
     #[inline]
     fn passed_by(&self, slot: usize) -> bool {
         self.bypass_target[slot] >= 0.5 && self.bypass_mix[slot] >= 0.999
     }
 
+    /// Ends the voice once what decides its length is over and nothing that rings
+    /// on in it is heard.
     #[inline]
-    fn update_voice_lifetime(&mut self, control_tick: bool) {
-        if self
-            .closing
-            .is_some_and(|closing| closing.level <= TAIL_SILENCE_FLOOR_F64)
-        {
-            self.active = false;
-            return;
-        }
+    fn update_voice_lifetime(&mut self) {
         let (envs, samplers) = (self.lifetime_envs(), self.sampler_slots());
         let has_lifetime_envs = !envs.is_empty();
         let envs_done = envs.iter().all(|&s| {
@@ -1166,31 +1077,8 @@ impl ModularVoice {
             self.fallback_releasing && self.fallback_env <= TAIL_SILENCE_FLOOR_F64
         };
 
-        if !sources_done {
-            return;
-        }
-
-        if self.has_resonator
-            && (self.tail_elapsed_frames == 0 || control_tick || self.tail_frames <= 1)
-        {
-            let use_post_gate_only = envs_done && self.all_env_gates_closed();
-            let budget =
-                self.compute_tail_frames(self.max_tail_resonator_decay_ms(use_post_gate_only));
-            let needed = budget.saturating_sub(self.tail_elapsed_frames);
-            if needed > self.tail_frames {
-                self.tail_frames = needed;
-            }
-        }
-
-        self.tail_elapsed_frames = self.tail_elapsed_frames.saturating_add(1);
-        self.tail_frames = self.tail_frames.saturating_sub(1);
-        if self.tails_quiet(envs_done) {
+        if sources_done && self.tails_quiet(envs_done) {
             self.active = false;
-        } else if self.tail_frames == 0 && self.closing.is_none() {
-            self.closing = Some(Closing {
-                level: 1.0,
-                coeff: decay_coeff_60db_ms(FAST_RELEASE_MS, self.sample_rate),
-            });
         }
     }
 

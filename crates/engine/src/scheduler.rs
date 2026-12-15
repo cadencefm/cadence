@@ -7,6 +7,7 @@ use cadence_playback::score::{Lock, Score, Sounded};
 use cadence_playback::sound::Sound;
 use cadence_sound::control::MAX_NOTE_CONTROLS;
 use cadence_sound::mixer::MAX_RACKS;
+use std::num::NonZeroUsize;
 
 /// How many notes can wait at once for their place in a step.
 pub const MOST_WAITING: usize = 256;
@@ -156,29 +157,34 @@ impl Scheduler {
 
     /// How many of the next `most` frames can be rendered before a waiting note
     /// starts: at least one.
-    pub fn frames_before_waiting(&self, most: usize) -> usize {
+    pub fn frames_before_waiting(&self, most: NonZeroUsize) -> NonZeroUsize {
         if self.waiting_count == 0 || self.earliest == u64::MAX {
             return most;
         }
         let frames = self.earliest.saturating_sub(self.frame);
-        frames.clamp(1, most as u64) as usize
+        let frames = usize::try_from(frames).unwrap_or(usize::MAX);
+        NonZeroUsize::new(frames).map_or(NonZeroUsize::MIN, |frames| frames.min(most))
     }
 
     /// Runs the clock for up to `most` frames, stopping on the frame the next step
     /// falls due, and says how many it ran. Counting frame by frame keeps each step
     /// on the same frame however the frames are divided into blocks.
-    pub fn advance(&mut self, most: usize, step_seconds: f64, sample_rate: f64) -> usize {
+    pub fn advance(
+        &mut self,
+        most: NonZeroUsize,
+        step_seconds: f64,
+        sample_rate: f64,
+    ) -> NonZeroUsize {
         let per_frame = 1.0 / step_frames(step_seconds, sample_rate);
-        let mut ran = 0usize;
-        while ran < most {
+        let mut ran = NonZeroUsize::MIN;
+        loop {
             self.frame += 1;
             self.phase += per_frame;
-            ran += 1;
-            if self.is_step_due() {
-                break;
+            if ran >= most || self.is_step_due() {
+                return ran;
             }
+            ran = ran.saturating_add(1);
         }
-        ran
     }
 
     /// Plays a transport step of a score: the notes that start with the step are
@@ -321,6 +327,11 @@ mod tests {
     const STEP: f64 = 0.125;
     const STEP_FRAMES: usize = 6_000;
 
+    /// So many frames, which are more than none.
+    fn frames(frames: usize) -> NonZeroUsize {
+        NonZeroUsize::new(frames).expect("more than no frames")
+    }
+
     /// A note as the clock handed it over: the place of its rack, where on the
     /// transport it starts, its seed, its first pitch and how many locks it has.
     type Handed = (usize, f64, u32, u8, usize);
@@ -339,7 +350,7 @@ mod tests {
     fn to_next_step(clock: &mut Scheduler, at_most: usize) -> usize {
         let mut frames = 0;
         while !clock.is_step_due() {
-            frames += clock.advance(at_most, STEP, RATE);
+            frames += clock.advance(self::frames(at_most), STEP, RATE).get();
         }
         frames
     }
@@ -348,7 +359,7 @@ mod tests {
     fn run(clock: &mut Scheduler, score: &Score, frames: usize) -> Vec<Handed> {
         let mut due = Vec::new();
         for _ in 0..frames {
-            clock.advance(1, STEP, RATE);
+            clock.advance(NonZeroUsize::MIN, STEP, RATE);
             clock.play_due(score.sound(), |played| due.push(handed(played)));
         }
         due
@@ -374,7 +385,7 @@ mod tests {
         let mut clock = Scheduler::new();
         clock.reset(0);
         clock.begin_step();
-        clock.advance(STEP_FRAMES / 4, STEP, RATE);
+        clock.advance(frames(STEP_FRAMES / 4), STEP, RATE);
         let (step, within) = clock.position(true);
         assert_eq!(step, 0);
         assert!((within - 0.25).abs() < 1e-9);
@@ -398,22 +409,22 @@ mod tests {
         assert_eq!(lost, 0);
         assert_eq!(at_once.len(), 1);
         assert_eq!((at_once[0].0, at_once[0].1, at_once[0].3), (lead, 1.0, 60));
-        assert_eq!(clock.frames_before_waiting(64), 64);
+        assert_eq!(clock.frames_before_waiting(frames(64)).get(), 64);
 
         // A quarter of the way in, the kick; halfway, the lead's second note.
         let quarter = STEP_FRAMES / 4;
         assert_eq!(run(&mut clock, &score, quarter - 1), []);
-        assert_eq!(clock.frames_before_waiting(64), 1);
+        assert_eq!(clock.frames_before_waiting(frames(64)).get(), 1);
         let kicked = run(&mut clock, &score, 1);
         assert_eq!(kicked.len(), 1);
         assert_eq!((kicked[0].0, kicked[0].1, kicked[0].3), (kit, 1.25, KICK));
 
         assert_eq!(run(&mut clock, &score, quarter - 10), []);
-        assert_eq!(clock.frames_before_waiting(64), 10);
-        assert_eq!(clock.frames_before_waiting(4), 4);
+        assert_eq!(clock.frames_before_waiting(frames(64)).get(), 10);
+        assert_eq!(clock.frames_before_waiting(frames(4)).get(), 4);
         let second = run(&mut clock, &score, 10);
         assert_eq!((second[0].0, second[0].1, second[0].3), (lead, 1.5, 64));
-        assert_eq!(clock.frames_before_waiting(64), 64);
+        assert_eq!(clock.frames_before_waiting(frames(64)).get(), 64);
 
         // A step the score has nothing at, or does not cover, plays nothing.
         assert_eq!(
@@ -474,7 +485,7 @@ mod tests {
         let mut frame = 0;
         while !clock.is_step_due() {
             frame += 1;
-            clock.advance(1, STEP, rate);
+            clock.advance(NonZeroUsize::MIN, STEP, rate);
             clock.play_due(score.sound(), |played| {
                 starts.push((frame, handed(played).3))
             });
@@ -523,7 +534,7 @@ mod tests {
         let mut clock = waiting();
         let all = run(&mut clock, &kit_alone, STEP_FRAMES / 2);
         assert_eq!(pitches(all), [KICK, KICK]);
-        assert_eq!(clock.frames_before_waiting(64), 64);
+        assert_eq!(clock.frames_before_waiting(frames(64)).get(), 64);
     }
 
     #[test]
@@ -539,7 +550,7 @@ mod tests {
         clock.reset(0);
         clock.begin_step();
         clock.play_step(&score, 0, STEP, RATE, |_| unreachable!());
-        clock.advance(STEP_FRAMES / 2, STEP, RATE);
+        clock.advance(frames(STEP_FRAMES / 2), STEP, RATE);
         let mut kept = Vec::new();
         clock.play_due(score.sound(), |played| kept.extend_from_slice(played.locks));
         assert_eq!(kept, locks);
@@ -547,7 +558,10 @@ mod tests {
         clock.play_step(&score, 0, STEP, RATE, |_| unreachable!());
         clock.seek(2);
         assert!(clock.is_step_due());
-        assert_eq!((clock.step(), clock.frames_before_waiting(64)), (2, 64));
+        assert_eq!(
+            (clock.step(), clock.frames_before_waiting(frames(64)).get()),
+            (2, 64)
+        );
         assert_eq!(run(&mut clock, &score, STEP_FRAMES), []);
     }
 
@@ -590,7 +604,7 @@ mod tests {
                 clock.begin_step();
                 clock.play_step(&score, step, STEP, RATE, |_| played += 1);
                 while !clock.is_step_due() {
-                    let most = clock.frames_before_waiting(64);
+                    let most = clock.frames_before_waiting(frames(64));
                     clock.advance(most, STEP, RATE);
                     clock.play_due(score.sound(), |_| played += 1);
                 }

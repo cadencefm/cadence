@@ -53,10 +53,8 @@ struct Running {
     strip: usize,
     depth: f32,
     recovery: f64,
-    /// How many frames after a note its press takes hold, which is how late the
-    /// note's sound reaches the strip's fader.
-    late: u32,
-    /// The notes whose press is still to take hold.
+    /// The notes whose press is still to take hold, each as many frames after the
+    /// note as its sound takes to reach the strip's fader.
     coming: Awaited<(), 4>,
     /// How many frames ago the last press took hold.
     since: f64,
@@ -93,8 +91,7 @@ impl Ducking {
                 strip,
                 depth: duck.depth(),
                 recovery: (f64::from(duck.recovery_ms()) * 0.001 * sample_rate).max(1.0),
-                late,
-                coming: Awaited::new(),
+                coming: Awaited::new(late),
                 since: f64::INFINITY,
                 level: 1.0,
             })
@@ -115,9 +112,9 @@ impl Ducking {
     /// A note on `lane` presses what ducks under it.
     pub fn strike(&mut self, lane: LaneId) {
         for duck in self.ducks.iter_mut().filter(|duck| duck.lane == lane) {
-            match duck.late {
+            match duck.coming.after() {
                 0 => duck.since = 0.0,
-                late => duck.coming.put(late, ()),
+                _ => duck.coming.put(()),
             }
         }
     }

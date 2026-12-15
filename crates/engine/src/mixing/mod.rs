@@ -29,6 +29,7 @@ use channel::{feeds, Channel, Frames, Pass, Placed};
 use ducking::Ducking;
 use insert::{Insert, Moment};
 use modulation::Strike;
+use std::num::NonZeroUsize;
 use value::Reading;
 
 /// The time over which a fader, a pan or a send closes most of the way to where it is
@@ -37,7 +38,8 @@ const GLIDE_MS: f32 = 10.0;
 
 /// Where a run being mixed stands on the transport: where the transport is at the
 /// run's first frame, which whatever keeps time follows, and where it was when what
-/// the lanes move was last read, which is where the run reads them.
+/// moves by itself was last read, which is where the run reads the lanes. What moves
+/// by itself is the lanes and the modulators.
 #[derive(Clone, Copy, Debug)]
 pub struct Playhead {
     /// In steps.
@@ -45,26 +47,30 @@ pub struct Playhead {
     /// In steps.
     lanes: f64,
     bpm: Bpm,
+    /// Whether what moves by itself is read on the run's first frame.
+    reads: bool,
 }
 
 impl Playhead {
-    /// The transport at `position`, in steps, and at `bpm`, with what the lanes move
+    /// The transport at `position`, in steps, and at `bpm`, with what moves by itself
     /// read there.
     pub const fn reading(position: f64, bpm: Bpm) -> Self {
         Self {
             position,
             lanes: position,
             bpm,
+            reads: true,
         }
     }
 
-    /// The transport since moved to `position` and `bpm`, with what the lanes move
+    /// The transport since moved to `position` and `bpm`, with what moves by itself
     /// still read where it was.
     #[must_use]
     pub const fn moved(self, position: f64, bpm: Bpm) -> Self {
         Self {
             position,
             bpm,
+            reads: false,
             ..self
         }
     }
@@ -77,19 +83,25 @@ impl Playhead {
 
 /// A run of frames mixed at once: a block's worth at most, and cut where a note a
 /// modulator waits for falls due, so that the modulator hears the note on its frame.
-/// A run can be cut shorter and never made longer.
+/// A run lasts at least a frame, and can be cut shorter and never made longer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Run(usize);
+pub struct Run(NonZeroUsize);
 
 impl Run {
+    /// A block's worth.
+    const WHOLE: Self = match NonZeroUsize::new(AUDIO_SUB_BLOCK_FRAMES) {
+        Some(frames) => Self(frames),
+        None => panic!("a block holds frames"),
+    };
+
     /// How many frames it lasts.
-    pub const fn frames(self) -> usize {
+    pub const fn frames(self) -> NonZeroUsize {
         self.0
     }
 
     /// The run cut to `frames` frames, when it is longer.
     #[must_use]
-    pub fn at_most(self, frames: usize) -> Self {
+    pub fn at_most(self, frames: NonZeroUsize) -> Self {
         Self(self.0.min(frames))
     }
 }
@@ -230,10 +242,10 @@ impl Mixing {
     /// The longest run that can be mixed next: a block's worth, cut where a note a
     /// modulator is waiting for falls due.
     pub fn run(&self) -> Run {
-        let most = AUDIO_SUB_BLOCK_FRAMES as u32;
         let channels = self.channels.iter();
-        let due = channels.fold(most, |most, channel| channel.frames_before_due(most));
-        Run(due as usize)
+        Run(channels.fold(Run::WHOLE.0, |most, channel| {
+            channel.frames_before_due(most)
+        }))
     }
 
     /// Mixes a run into the first of the frames of `out`: what `voices` played over
@@ -250,8 +262,8 @@ impl Mixing {
         voices: &Block,
         out: &mut Frames,
     ) {
-        let frames = run.frames();
-        let Some(out) = out.get_mut(..frames).filter(|out| !out.is_empty()) else {
+        let frames = run.frames().get();
+        let Some(out) = out.get_mut(..frames) else {
             return;
         };
         let pass = Pass {
@@ -267,6 +279,7 @@ impl Mixing {
             frames,
             glide: self.glide,
             fresh: std::mem::take(&mut self.fresh),
+            reads: at.reads,
         };
         let pressed = self.ducking.run(frames);
         for at in 0..self.channels.len() {
