@@ -1,10 +1,10 @@
 //! The renderer drawing display lists, judged by the pixels it gives.
 //!
-//! Each test states a rule in figures. They need a graphics device: where there is
-//! no adapter, a test says so and draws nothing.
+//! Each test states a rule in figures. They need a graphics device and fail when none
+//! is present.
 
 use crate::color::text_weight;
-use crate::{Renderer, Scale, Unavailable};
+use crate::{Renderer, Scale};
 use cadence_scene::display::{
     Bloom, Border, Color, Corners, DisplayList, Fill, Hatch, Layer, Point, Quad, Rect, Shape,
     Stroke, Text, Under,
@@ -13,18 +13,13 @@ use cadence_scene::text::{font, Face, Family};
 use cadence_scene::theme::Theme;
 use cadence_scene::{Image, Viewport};
 
-/// A renderer at `pixels_per_point` on whatever adapter there is, or nothing, said
-/// aloud, where there is none.
-fn renderer(pixels_per_point: f32) -> Option<Renderer> {
+/// A renderer at `pixels_per_point` on whatever adapter there is.
+fn renderer(pixels_per_point: f32) -> Renderer {
     let Some(scale) = Scale::new(pixels_per_point) else {
         panic!("{pixels_per_point} is a scale");
     };
     match Renderer::offscreen(scale) {
-        Ok(renderer) => Some(renderer),
-        Err(Unavailable::NoAdapter(why)) => {
-            eprintln!("skipped: there is no graphics adapter to draw with ({why})");
-            None
-        }
+        Ok(renderer) => renderer,
         Err(why) => panic!("the renderer is made: {why}"),
     }
 }
@@ -76,9 +71,7 @@ const WHITE: Color = Color::rgb(255, 255, 255);
 
 #[test]
 fn a_flat_colour_comes_out_as_the_bytes_it_was_written_with() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     // Rows enough that every byte meets the dither's whole range.
     let rows = 32;
     let mut display = list(256.0, rows as f32);
@@ -106,9 +99,7 @@ fn a_flat_colour_comes_out_as_the_bytes_it_was_written_with() {
 #[test]
 fn a_solid_quad_paints_its_colour_inside_and_nothing_outside() {
     for scale in [1.0, 2.0] {
-        let Some(mut renderer) = renderer(scale) else {
-            return;
-        };
+        let mut renderer = renderer(scale);
         let mut display = list(40.0, 30.0);
         display.draw(Quad::solid(rect(10.0, 5.0, 20.0, 15.0), RED));
         let image = capture(&mut renderer, &display);
@@ -134,9 +125,7 @@ fn fractional_viewports_and_scales_fill_every_captured_pixel() {
         (18.0, 18.0, 1.25, (22, 22)),
         (10.4, 10.6, 1.0, (10, 11)),
     ] {
-        let Some(mut renderer) = renderer(scale) else {
-            return;
-        };
+        let mut renderer = renderer(scale);
         let mut display = list(width, height);
         display.draw(Quad::solid(rect(0.0, 0.0, width, height), RED));
         let image = capture(&mut renderer, &display);
@@ -171,9 +160,7 @@ fn fractional_viewports_and_scales_fill_every_captured_pixel() {
 
 #[test]
 fn a_clip_paints_nothing_outside_it_and_all_whose_centres_it_holds() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let mut display = list(40.0, 40.0);
     display.clipped(rect(5.4, 6.6, 20.0, 10.0), |display| {
         display.draw(Quad::solid(rect(0.0, 0.0, 40.0, 40.0), RED));
@@ -202,9 +189,7 @@ fn a_clip_paints_nothing_outside_it_and_all_whose_centres_it_holds() {
 
 #[test]
 fn shapes_outside_their_scissor_are_culled_before_sending() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let mut display = list(80.0, 40.0);
     // Warm up the outline cache with 'A' so outlines uploaded does not skew `sent`.
     display.draw(text("A", 12.0, 5.0, 20.0, WHITE));
@@ -266,9 +251,7 @@ fn shapes_outside_their_scissor_are_culled_before_sending() {
 
 #[test]
 fn a_later_shape_covers_an_earlier_one_of_any_kind() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let mut display = list(60.0, 40.0);
     display.draw(Quad::solid(rect(0.0, 0.0, 40.0, 40.0), RED));
     display.draw(text("MW", 30.0, 5.0, 30.0, WHITE));
@@ -290,9 +273,7 @@ fn a_later_shape_covers_an_earlier_one_of_any_kind() {
 
 #[test]
 fn layers_stack_the_base_then_the_float_then_the_overlay_whatever_order_they_are_drawn_in() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let mut display = list(30.0, 10.0);
     display.on(Layer::Overlay, |display| {
         display.draw(Quad::solid(rect(20.0, 0.0, 10.0, 10.0), WHITE))
@@ -331,9 +312,7 @@ fn rounded_share(x: u32, y: u32, rect: [f32; 4], radius: f32) -> f32 {
 
 #[test]
 fn a_rounded_corner_covers_within_a_twentieth_of_each_pixels_share() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let mut display = list(40.0, 40.0);
     let (bounds, radius) = ([4.0, 4.0, 32.0, 32.0], 12.0);
     display.draw(Quad {
@@ -608,9 +587,7 @@ fn text_covers_the_pixels_its_outline_covers() {
     let subpixels = [0.0f32, 1.0 / 3.0, 2.0 / 3.0];
 
     for scale in [1.0f32, 1.5, 2.0] {
-        let Some(mut renderer) = renderer(scale) else {
-            return;
-        };
+        let mut renderer = renderer(scale);
         for (family, face) in [
             (Family::IntelOne, Face::Regular),
             (Family::IntelOne, Face::Bold),
@@ -713,9 +690,7 @@ fn text_covers_the_pixels_its_outline_covers() {
     }
 
     // Large display text above MULTI_RAY_TEXELS exercises the single-ray path.
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let Ok(font_ref) = skrifa::FontRef::new(font(Family::IntelOne, Face::Regular)) else {
         panic!("the embedded font is read");
     };
@@ -760,9 +735,7 @@ fn light_on_dark_and_dark_on_light_stems_match_in_perceived_width() {
     };
 
     for scale in [1.0f32, 1.5, 2.0] {
-        let Some(mut renderer) = renderer(scale) else {
-            return;
-        };
+        let mut renderer = renderer(scale);
         for size in [9.0f32, 11.0, 13.0] {
             for (label, dark_fg, dark_bg, light_fg, light_bg, tolerance) in [
                 (
@@ -812,9 +785,7 @@ fn light_on_dark_and_dark_on_light_stems_match_in_perceived_width() {
 
 #[test]
 fn a_glow_on_the_overlay_changes_nothing_and_on_the_base_spreads_past_its_shape() {
-    let Some(mut renderer) = renderer(2.0) else {
-        return;
-    };
+    let mut renderer = renderer(2.0);
     let glowing = |layer: Layer, glow: f32| {
         let mut display = list(40.0, 40.0);
         display.draw(Quad::solid(
@@ -914,9 +885,7 @@ fn everything() -> DisplayList {
 
 #[test]
 fn a_capture_is_the_same_every_time() {
-    let Some(mut renderer) = renderer(2.0) else {
-        return;
-    };
+    let mut renderer = renderer(2.0);
     let display = everything();
     let first = capture(&mut renderer, &display);
     for _ in 0..3 {
@@ -926,9 +895,7 @@ fn a_capture_is_the_same_every_time() {
 
 #[test]
 fn one_and_two_pixels_to_the_point_agree_once_the_larger_is_brought_down() {
-    let (Some(mut one), Some(mut two)) = (renderer(1.0), renderer(2.0)) else {
-        return;
-    };
+    let (mut one, mut two) = (renderer(1.0), renderer(2.0));
     let display = everything();
     let small = capture(&mut one, &display);
     let large = capture(&mut two, &display);
@@ -954,9 +921,7 @@ fn one_and_two_pixels_to_the_point_agree_once_the_larger_is_brought_down() {
 
 #[test]
 fn a_second_frame_makes_nothing_and_reads_no_outline_again() {
-    let Some(mut renderer) = renderer(2.0) else {
-        return;
-    };
+    let mut renderer = renderer(2.0);
     let display = everything();
     capture(&mut renderer, &display);
     let first = renderer.cost();
@@ -972,9 +937,7 @@ fn a_second_frame_makes_nothing_and_reads_no_outline_again() {
 
 #[test]
 fn a_lost_device_is_opened_again_and_draws_the_same_picture() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let display = everything();
     let before = capture(&mut renderer, &display);
     renderer.lose_device();
@@ -984,9 +947,7 @@ fn a_lost_device_is_opened_again_and_draws_the_same_picture() {
 
 #[test]
 fn a_shape_with_a_figure_that_is_not_a_number_is_not_drawn() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let empty = capture(&mut renderer, &list(20.0, 20.0));
     let mut display = list(20.0, 20.0);
     display.draw(Quad::solid(rect(2.0, 2.0, f32::NAN, 10.0), RED));
@@ -1013,9 +974,7 @@ fn a_shape_with_a_figure_that_is_not_a_number_is_not_drawn() {
 
 #[test]
 fn a_stroke_covers_its_width_rounds_its_ends_and_joins_without_double_painting() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let mut display = list(60.0, 40.0);
     let half = WHITE.faded(0.5);
     display.draw(Stroke {
@@ -1048,9 +1007,7 @@ fn a_stroke_covers_its_width_rounds_its_ends_and_joins_without_double_painting()
 
 #[test]
 fn the_room_under_a_line_is_filled_down_to_its_floor() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let mut display = list(40.0, 40.0);
     display.draw(Stroke {
         points: vec![Point { x: 5.0, y: 10.0 }, Point { x: 35.0, y: 10.0 }],
@@ -1080,9 +1037,7 @@ fn the_room_under_a_line_is_filled_down_to_its_floor() {
 
 #[test]
 fn a_border_lies_inside_the_edge_over_a_fill_shaded_from_top_to_bottom() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let mut display = list(40.0, 40.0);
     display.draw(Quad {
         rect: rect(0.0, 0.0, 40.0, 40.0),
@@ -1117,9 +1072,7 @@ fn a_border_lies_inside_the_edge_over_a_fill_shaded_from_top_to_bottom() {
 
 #[test]
 fn an_opaque_or_translucent_border_blends_cleanly_over_its_fill_at_subpixel_edges() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
 
     // Opaque blue border over opaque red fill, shifted half a pixel so the outer
     // edge pixel (x = 10) has outer = 0.5 and band = 0.5: zero red fill may bleed.
@@ -1197,9 +1150,7 @@ fn an_opaque_or_translucent_border_blends_cleanly_over_its_fill_at_subpixel_edge
 
 #[test]
 fn a_hatch_shows_its_fill_only_on_its_lines() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let mut display = list(64.0, 64.0);
     display.draw(Quad {
         hatch: Some(Hatch {
@@ -1225,9 +1176,7 @@ fn a_hatch_shows_its_fill_only_on_its_lines() {
 
 #[test]
 fn a_hatch_covers_as_much_more_as_its_lines_are_wider() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let spacing = 12.0;
     let mut shares = Vec::new();
     for width in [1.0, 3.0] {
@@ -1251,9 +1200,7 @@ fn a_hatch_covers_as_much_more_as_its_lines_are_wider() {
 
 #[test]
 fn lines_as_wide_as_their_spacing_fill_a_hatch_whole() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let mut display = list(32.0, 32.0);
     display.draw(Quad {
         hatch: Some(Hatch {
@@ -1270,9 +1217,7 @@ fn lines_as_wide_as_their_spacing_fill_a_hatch_whole() {
 
 #[test]
 fn a_fill_across_runs_from_its_left_colour_to_its_right_one_in_light() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let mut display = list(100.0, 10.0);
     display.draw(Quad {
         fill: Fill::Across {
@@ -1293,9 +1238,7 @@ fn a_fill_across_runs_from_its_left_colour_to_its_right_one_in_light() {
 
 #[test]
 fn a_quad_rounded_at_the_top_alone_has_square_corners_at_the_bottom() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let mut display = list(40.0, 40.0);
     let (bounds, radius) = ([4.0, 4.0, 32.0, 32.0], 12.0);
     display.draw(Quad {
@@ -1341,9 +1284,7 @@ fn spread_beside(x: f32, left: f32, right: f32, reach: f32) -> f32 {
 
 #[test]
 fn a_glow_spreads_as_a_gaussian_of_the_lists_reach() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     let (left, right) = (80.0, 120.0);
     for reach in [2.0, 5.0] {
         let viewport = Viewport {
@@ -1405,9 +1346,7 @@ fn a_line_paints_its_width_without_double_painting_joins_folds_or_closed_seams()
         })
         .collect();
     for scale in [1.0, 1.5, 2.0] {
-        let Some(mut renderer) = renderer(scale) else {
-            return;
-        };
+        let mut renderer = renderer(scale);
         for points in [&eight, &wave] {
             let mut display = list(130.0, 60.0);
             let width = 5.0;
@@ -1445,9 +1384,7 @@ fn a_line_paints_its_width_without_double_painting_joins_folds_or_closed_seams()
 
 #[test]
 fn closed_translucent_rings_of_any_length_paint_each_pixel_once_including_the_seam() {
-    let Some(mut renderer) = renderer(1.0) else {
-        return;
-    };
+    let mut renderer = renderer(1.0);
     for segments in [8usize, 18, 64, 512] {
         let mut points: Vec<Point> = (0..segments)
             .map(|step| {
