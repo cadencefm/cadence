@@ -217,7 +217,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `crates/eval/src/driven.rs` (`Walk::moves`): Whether a target is pinned is asked of every section and instance, a binary search of the pins each holds, each time a target is asked whether it moves, and again for the macro that turns it. Better: The targets any section or instance pins, gathered once for the score as `cadence-model` gathers what drives what, and asked by a lookup.
 - `crates/eval/src/{walk,conductor,window}.rs` (tests): Tests written before the fixture had `section`, `instance` and `in_section` build sections and instances by hand. Better: With the next change to those tests.
 - `cadence-eval::notes`, an arpeggio: It looks back over earlier steps in the place of the step being played, not in each earlier step's own place, and no further than the longest gate. Better: Each earlier step read where it was played, so a held chord keeps the stand-ins and harmony it had.
-- `cadence-eval::stream`, a reversal: What starts a step and what falls later in it are told apart by a tolerance, and what falls later wraps round within the same pass. Better: One mirror with no tolerance, once offsets are exact fractions of a step.
 - `cadence-eval`, time: A curve is read at an `f64`, a stream at an `i64` step with `f32` offsets, and each stretch converts between them. Better: One exact measure of time within a step.
 - `cadence-eval::walk`, what is remembered: Notes read are kept by node, step and place for as long as the `Walk` lives, and `forget` drops them all. Better: A memory that reaches back only as far as a carry and an arpeggio can.
 - `cadence-eval::stream::Hit`: A hit of notes is as hard as its lead tone; a hit of a rhythm is as hard as can be. Better: A rhythm with a level of its own, if a filter is to follow one with dynamics.
@@ -241,9 +240,7 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-eval::song`, `Walk::sounding`: Reads back from a stretch by the longest gate a note may have (64 steps) on every lane, to find what is still held. Better: Knowing the longest gate the song actually holds.
 - `cadence-eval::window::Run::windows`: Each later passage is compared with the window's first, mixer against mixer, unless both are readings of one song as it stands. Better: The session saying which of its changes touched the mixer.
 - `cadence-eval::window`, order within a step: The lanes of a step are read in their order, launched or not. The old compile read the launched lanes first. Better: Nothing.
-- `crates/eval/src/clock.rs:18`, `:32`, `:36`, `:136`, `crates/eval/src/notes.rs:233`, `:394`: A period is cast with `as`, so a polymeter past `i64::MAX`, or `u32::MAX` under a variation, plays the wrong notes. Better: The clock counts in the width the model allows, or the model caps a period at what the clock counts.
 - `cadence-eval::walk::{MOST_STRUCK, FASTEST}`: The model accepts a graph that strikes millions of notes in a step (81 nodes of nested stacks) or reads millions of steps for one (nested stretches of sixteen); the walk refuses it as it reads (`Unread::Crowded`, `Unread::TooFast`), so the song is accepted and then does not compile. Better: Limits the model states and refuses an edit past, with the walk reading them from there.
-- `crates/eval/src/clock.rs:76-84`: A neutral time-scale drops a note in the last millionth of its step. Better: The edge belongs to the next step.
 
 ## `cadence-engine`
 

@@ -47,6 +47,9 @@ pub enum Unread {
     Crowded(NodeId),
     /// A stretch reads what it is made from faster than [`FASTEST`].
     TooFast(NodeId),
+    /// A node comes round less often than the steps of a stream count to: once in
+    /// more than `i64::MAX` steps.
+    TooLong(NodeId),
 }
 
 impl From<Mistyped> for Unread {
@@ -160,6 +163,9 @@ pub(crate) trait Yield<'a>: Sized {
     /// The same reading so many steps on.
     fn moved(when: Self::When, steps: i64) -> Self::When;
 
+    /// The same reading at another step, as far into it.
+    fn moved_to(when: Self::When, step: i64) -> Self::When;
+
     /// A reading's place on the clock of what is read, in steps.
     fn time(when: Self::When) -> f64;
 
@@ -205,7 +211,7 @@ pub(crate) trait Yield<'a>: Sized {
     fn reversed(
         walk: &mut Walk<'a>,
         main: NodeId,
-        period: u64,
+        period: i64,
         when: Self::When,
         seat: &Seat<'a>,
         depth: usize,
@@ -460,6 +466,13 @@ impl<'a> Walk<'a> {
         Ok(resolved)
     }
 
+    /// How many steps a node takes to come round in a place, counted as the steps of a
+    /// stream are.
+    pub(crate) fn period(&mut self, id: NodeId, place: &Place<'a>) -> Result<i64, Unread> {
+        let period = self.resolved(id, place)?.period.max(1);
+        i64::try_from(period).map_err(|_| Unread::TooLong(id))
+    }
+
     /// The body of the node read wherever `id` is named in a place, `depth` readings
     /// in.
     fn body_in(&self, id: NodeId, place: &Place<'a>, depth: usize) -> Result<&'a Body, Unread> {
@@ -651,7 +664,7 @@ impl<'a> Walk<'a> {
                     self.read(*main, Y::moved(when, -steps), seat, deeper)?
                 }
                 Transform::Every { interval } => {
-                    let period = self.resolved(*main, &seat.place)?.period;
+                    let period = self.period(*main, &seat.place)?;
                     let other = clock::alternates(Y::step(when), period, *interval);
                     let stage = Stage {
                         id,
@@ -666,17 +679,18 @@ impl<'a> Walk<'a> {
                     let inputs = std::iter::once(main).chain(sides);
                     let mut lengths = Vec::with_capacity(sides.len() + 1);
                     for &input in inputs.clone() {
-                        lengths.push(self.resolved(input, &seat.place)?.period);
+                        lengths.push(self.period(input, &seat.place)?);
                     }
-                    let (index, began) = clock::joined(Y::step(when), &lengths);
+                    let joined = clock::joined(Y::step(when), &lengths);
+                    let (index, into) = joined.ok_or(Unread::TooLong(id))?;
                     let input = inputs.copied().nth(index).unwrap_or(*main);
-                    self.read(input, Y::moved(when, -began), seat, deeper)?
+                    self.read(input, Y::moved_to(when, into), seat, deeper)?
                 }
                 Transform::TimeScale { num, den } => {
                     Y::stretched(self, id, *main, (*num, *den), when, seat, deeper)?
                 }
                 Transform::Reverse => {
-                    let period = self.resolved(*main, &seat.place)?.period;
+                    let period = self.period(*main, &seat.place)?;
                     Y::reversed(self, *main, period, when, seat, deeper)?
                 }
                 Transform::Follow
@@ -1253,5 +1267,30 @@ mod tests {
         let place = walk.alone().place;
         assert_eq!(walk.mode(n(24), &place, 0), Ok(ValueMode::Ramp));
         assert_eq!(walk.modes.len(), 24);
+    }
+    #[test]
+    fn a_round_longer_than_a_stream_counts_is_refused_where_it_is_read() {
+        // Lengths of 32 and of each odd prime to 47 come round together only after
+        // more steps than an `i64` counts, and fewer than a `u64` does.
+        let lengths = [32, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47];
+        let mut nodes: Vec<_> = (1..)
+            .zip(lengths)
+            .map(|(node, length)| (node, notes(length, &[(0, degree(1))])))
+            .collect();
+        let sides: Vec<u64> = (2..=15).collect();
+        nodes.push((16, stage(Transform::Stack, 1, &sides)));
+        nodes.push((17, stage(Transform::Reverse, 16, &[])));
+        nodes.push((18, stage(Transform::Concat, 1, &[16])));
+        let project = song(nodes);
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        let place = seat.place;
+        let period = walk.resolved(n(16), &place).map(|resolved| resolved.period);
+        assert!(period.is_ok_and(|period| period > i64::MAX as u64));
+        assert_eq!(walk.notes(n(16), 0, &seat).map(|notes| notes.len()), Ok(15));
+        for stage in [17, 18] {
+            assert_eq!(walk.notes(n(stage), 0, &seat), Err(Unread::TooLong(n(16))));
+        }
     }
 }

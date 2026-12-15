@@ -20,6 +20,10 @@ impl<'a> Yield<'a> for f32 {
         when + steps as f64
     }
 
+    fn moved_to(when: f64, step: i64) -> f64 {
+        step as f64 + (when - when.floor())
+    }
+
     fn time(when: f64) -> f64 {
         when
     }
@@ -83,7 +87,7 @@ impl<'a> Yield<'a> for f32 {
     fn reversed(
         walk: &mut Walk<'a>,
         main: NodeId,
-        period: u64,
+        period: i64,
         when: f64,
         seat: &Seat<'a>,
         depth: usize,

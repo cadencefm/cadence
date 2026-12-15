@@ -342,7 +342,8 @@ impl<'a> Walk<'a> {
                     _ => (1, 1),
                 };
                 let resolution = (16 * num / den) as u8;
-                let length = (resolved.period * num / den).clamp(1, most as u64) as usize;
+                let length = (resolved.period.saturating_mul(num) / den).clamp(1, most as u64);
+                let length = length as usize;
                 for (slot, step) in steps[..length].iter_mut().enumerate() {
                     let time = (slot as u64 * den) as f64 / num as f64;
                     let share = self.curve(node, time, &seat)?.clamp(0.0, 1.0);

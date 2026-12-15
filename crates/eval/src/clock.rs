@@ -9,37 +9,35 @@
 use cadence_music::note::Offset;
 use std::ops::RangeInclusive;
 
-/// How near the edge of a step a time may fall and still be counted on the far side:
-/// what two stretches that should meet exactly may miss by.
-pub const EDGE: f64 = 1e-6;
-
 /// How many times a node of `period` steps has come round by `step`.
-pub fn pass(step: i64, period: u64) -> i64 {
-    step.div_euclid(period.max(1) as i64)
+pub fn pass(step: i64, period: i64) -> i64 {
+    step.div_euclid(period.max(1))
 }
 
 /// Whether an alternation plays its other input at `step`: the last of every
 /// `interval` passes of its main input.
-pub fn alternates(step: i64, period: u64, interval: u16) -> bool {
+pub fn alternates(step: i64, period: i64, interval: u16) -> bool {
     let interval = i64::from(interval.max(1));
     pass(step, period).rem_euclid(interval) == interval - 1
 }
 
-/// Which of the inputs joined end to end is playing at `step`, and the step of the
-/// join that input began at. `lengths` are the inputs' periods in order.
-pub fn joined(step: i64, lengths: &[u64]) -> (usize, i64) {
-    let total: u64 = lengths.iter().sum();
-    let total = total.max(1) as i64;
-    let within = step.rem_euclid(total);
+/// Which of the inputs joined end to end is playing at `step`, and how far into the
+/// input `step` falls. `lengths` are the inputs' periods in order. Nothing when the
+/// join is longer than a step counts.
+pub fn joined(step: i64, lengths: &[i64]) -> Option<(usize, i64)> {
+    let total = lengths
+        .iter()
+        .try_fold(0_i64, |total, &length| total.checked_add(length.max(0)))?;
+    let within = step.rem_euclid(total.max(1));
     let mut began = 0_i64;
     for (index, &length) in lengths.iter().enumerate() {
-        let ends = began + length as i64;
+        let ends = began + length.max(0);
         if within < ends || index + 1 == lengths.len() {
-            return (index, step - within + began);
+            return Some((index, within - began));
         }
         began = ends;
     }
-    (0, step - within)
+    Some((0, within))
 }
 
 /// The time a stretched input is read at when its output is at `time`.
@@ -47,49 +45,62 @@ pub fn stretched(time: f64, num: u16, den: u16) -> f64 {
     time * f64::from(num.max(1)) / f64::from(den.max(1))
 }
 
-/// The stretch of its input that one step of a stretched stream draws on.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The stretch of its input that one step of a stretched stream draws on: output step
+/// `step` reads its input from `step * num / den` up to `(step + 1) * num / den`, and
+/// what falls on the end belongs to the next step. It is counted exactly, in `den`ths
+/// of an input step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stretch {
-    rate: f64,
-    from: f64,
-    until: f64,
+    num: u16,
+    den: u16,
+    /// Where the output step begins, in `den`ths of an input step.
+    from: i128,
 }
 
 impl Stretch {
     pub fn of(step: i64, num: u16, den: u16) -> Self {
-        let rate = f64::from(num.max(1)) / f64::from(den.max(1));
-        Self {
-            rate,
-            from: stretched(step as f64, num, den),
-            until: stretched((step + 1) as f64, num, den),
-        }
+        let (num, den) = (num.max(1), den.max(1));
+        let from = i128::from(step) * i128::from(num);
+        Self { num, den, from }
     }
 
     /// How many steps of the input pass in one of the output.
     pub fn rate(&self) -> f32 {
-        self.rate as f32
+        f32::from(self.num) / f32::from(self.den)
     }
 
     /// The input steps it reaches into.
     pub fn steps(&self) -> RangeInclusive<i64> {
-        // Nothing in a step before the one `from` falls in is late enough to reach it.
-        let last = (self.until - EDGE).floor() as i64;
-        self.from.floor() as i64..=last
+        let den = i128::from(self.den);
+        let first = self.from.div_euclid(den);
+        let last = (self.from + i128::from(self.num) - 1).div_euclid(den);
+        steps(first)..=steps(last)
     }
 
     /// Where in the output step something at `offset` of an input step falls, when it
     /// falls in it.
     pub fn place(&self, step: i64, offset: Offset) -> Option<Offset> {
-        let at = step as f64 + f64::from(offset.get());
-        let within = at >= self.from - EDGE && at < self.until - EDGE;
-        within.then(|| Offset::clamped(((at - self.from) / self.rate) as f32))
+        let (num, den) = (i128::from(self.num), i128::from(self.den));
+        // Where the output step begins in the input step. An offset is less than a
+        // step, so outside these bounds nothing of the step falls in it, and within
+        // them the count is exact as a float.
+        let begins = (self.from - i128::from(step) * den).clamp(-num, den) as f64;
+        let at = f64::from(offset.get()) * f64::from(self.den);
+        let within = begins <= at && at < begins + f64::from(self.num);
+        within.then(|| Offset::clamped(((at - begins) / f64::from(self.num)) as f32))
     }
+}
+
+/// A step counted wider than a stream counts, held at the furthest it counts.
+fn steps(wide: i128) -> i64 {
+    let held = wide.clamp(i128::from(i64::MIN), i128::from(i64::MAX));
+    i64::try_from(held).unwrap_or_default()
 }
 
 /// The time a reversed input is read at when its output is at `time`. A curve that
 /// moves between its points is mirrored about its steps; one that holds has its steps
 /// put in the other order, each still read from its start.
-pub fn reversed(time: f64, period: u64, moving: bool) -> f64 {
+pub fn reversed(time: f64, period: i64, moving: bool) -> f64 {
     let period = period.max(1) as f64;
     let pass = (time / period).floor();
     let within = time.rem_euclid(period);
@@ -121,7 +132,10 @@ pub fn late(offset: Offset, by: f64) -> Landed {
     }
 }
 
-/// The input steps that one step of a reversed stream draws on.
+/// The input steps that one step of a reversed stream draws on. A pass is mirrored on
+/// itself as a curve's is: the start of each step lands on the start of the mirrored
+/// step, what falls later in a step lands in the step before that, and what falls later
+/// in the last step of a pass lands at the end of the same pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mirror {
     /// The step whose start lands on the start of the output step.
@@ -132,8 +146,8 @@ pub struct Mirror {
 }
 
 impl Mirror {
-    pub fn of(step: i64, period: u64) -> Self {
-        let period = period.max(1) as i64;
+    pub fn of(step: i64, period: i64) -> Self {
+        let period = period.max(1);
         let pass = step.div_euclid(period) * period;
         let within = step.rem_euclid(period);
         Self {
@@ -142,9 +156,10 @@ impl Mirror {
         }
     }
 
-    /// Whether something at `offset` of an input step counts as starting it.
+    /// Whether something at `offset` of an input step starts it: whatever falls later,
+    /// however little, is mirrored into the step before.
     pub fn starts(offset: Offset) -> bool {
-        f64::from(offset.get()) <= EDGE
+        offset == Offset::START
     }
 
     /// Where something past the start of an input step lands in the output step.
@@ -172,12 +187,14 @@ mod tests {
     #[test]
     fn a_join_plays_each_input_for_its_own_length_and_comes_round() {
         let lengths = [4, 2, 3];
-        assert_eq!(joined(0, &lengths), (0, 0));
-        assert_eq!(joined(3, &lengths), (0, 0));
-        assert_eq!(joined(4, &lengths), (1, 4));
-        assert_eq!(joined(6, &lengths), (2, 6));
-        assert_eq!(joined(9, &lengths), (0, 9));
-        assert_eq!(joined(-1, &lengths), (2, -3));
+        assert_eq!(joined(0, &lengths), Some((0, 0)));
+        assert_eq!(joined(3, &lengths), Some((0, 3)));
+        assert_eq!(joined(4, &lengths), Some((1, 0)));
+        assert_eq!(joined(6, &lengths), Some((2, 0)));
+        assert_eq!(joined(9, &lengths), Some((0, 0)));
+        assert_eq!(joined(-1, &lengths), Some((2, 2)));
+        // A join longer than a step counts is not read.
+        assert_eq!(joined(0, &[i64::MAX, 1]), None);
     }
 
     #[test]
@@ -189,6 +206,34 @@ mod tests {
         assert_eq!(stretch.place(7, offset(0.5)), Some(offset(0.75)));
         assert_eq!(stretch.place(8, Offset::START), None);
         assert_eq!(stretch.rate(), 2.0);
+    }
+
+    #[test]
+    fn a_stretch_keeps_everything_up_to_the_end_of_its_step_and_gives_the_end_to_the_next() {
+        let neutral = Stretch::of(3, 1, 1);
+        assert_eq!(neutral.steps(), 3..=3);
+        assert_eq!(neutral.place(3, Offset::LATEST), Some(Offset::LATEST));
+        // Three steps of the input over two of the output: the second output step
+        // begins halfway through input step 1 and ends where input step 3 begins.
+        let (first, second) = (Stretch::of(0, 3, 2), Stretch::of(1, 3, 2));
+        assert_eq!((first.steps(), second.steps()), (0..=1, 1..=2));
+        assert_eq!(first.place(1, offset(0.5)), None);
+        assert_eq!(second.place(1, offset(0.5)), Some(Offset::START));
+        assert!(second.place(2, Offset::LATEST).is_some());
+        assert_eq!(second.place(3, Offset::START), None);
+        assert_eq!(
+            Stretch::of(2, 3, 2).place(3, Offset::START),
+            Some(Offset::START)
+        );
+        // Two thirds of a step of the input in each of the output: the third output
+        // step ends on the end of input step 1.
+        let third = Stretch::of(2, 2, 3);
+        assert_eq!(third.steps(), 1..=1);
+        assert!(third.place(1, Offset::LATEST).is_some());
+        assert_eq!(
+            Stretch::of(3, 2, 3).place(2, Offset::START),
+            Some(Offset::START)
+        );
     }
 
     #[test]
@@ -227,6 +272,7 @@ mod tests {
         assert_eq!(Mirror::of(2, 1), Mirror { start: 2, rest: 2 });
         assert!(Mirror::starts(Offset::START));
         assert!(!Mirror::starts(offset(0.25)));
+        assert!(!Mirror::starts(offset(1e-7)));
         assert_eq!(Mirror::turned(offset(0.25)), offset(0.75));
     }
 }

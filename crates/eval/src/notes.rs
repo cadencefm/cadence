@@ -1,7 +1,7 @@
 //! Notes read a step at a time: the notes a node is written with, and what each stage
 //! that notes pass does to them.
 
-use crate::clock::{self, late, Landed, EDGE};
+use crate::clock::{self, late, Landed};
 use crate::draw::{draw, ARP_SEED};
 use crate::stream::{swung, Hit, Struck, Timed};
 use crate::trail::Seen;
@@ -117,9 +117,7 @@ pub(crate) fn struck<'a>(
         }
         let from = note.offset.get();
         let mut later = notes[index + 1..].iter().map(|other| other.offset.get());
-        let until = later
-            .find(|&other| other > from + EDGE as f32)
-            .unwrap_or(1.0);
+        let until = later.find(|&other| other > from).unwrap_or(1.0);
         let apart = (until - from).max(SHORTEST_SPREAD) / f32::from(count);
         let tones = tones.map(|tone| Tone {
             gate: NoteGate::clamped(tone.gate.as_f32() / f32::from(count)),
@@ -222,16 +220,17 @@ impl<'a> Struck<'a> for Sounding<'a> {
                 length_steps,
                 written,
             } => {
-                let length = u64::from((*length_steps).max(1));
-                let within = step.rem_euclid(length as i64) as u32;
-                let notes = written.at(within).unwrap_or(&[]);
+                let length = i64::from((*length_steps).max(1));
+                let within = u32::try_from(step.rem_euclid(length)).ok();
+                let notes = within.and_then(|within| written.at(within)).unwrap_or(&[]);
                 let pass = clock::pass(step, length);
                 Ok(struck(notes, id, step, Some(pass), &seat.place))
             }
             Body::Variation { base, changes } => {
-                let period = walk.resolved(*base, &seat.place)?.period;
-                let within = step.rem_euclid(period.max(1) as i64) as u32;
-                match changes.at(within) {
+                let period = walk.period(*base, &seat.place)?;
+                // No change is written past the steps a variation holds.
+                let within = u32::try_from(step.rem_euclid(period)).ok();
+                match within.and_then(|within| changes.at(within)) {
                     Some(notes) => {
                         let pass = clock::pass(step, period);
                         Ok(struck(notes, id, step, Some(pass), &seat.place))
@@ -400,7 +399,8 @@ impl<'a> Struck<'a> for Sounding<'a> {
                 // A tone is held while its gate lasts, so every step a gate could reach
                 // back from is read for what is still sounding.
                 let period = walk.resolved(main, &seat.place)?.period;
-                let reach = (period as i64).min(NoteGate::MAX.as_f32() as i64 + 1);
+                let longest = NoteGate::MAX.as_f32() as i64 + 1;
+                let reach = i64::try_from(period).map_or(longest, |period| period.min(longest));
                 let mut held: Vec<Held<'a>> = Vec::new();
                 for back in 0..reach {
                     for note in input(walk, step - back, seat)? {
@@ -585,6 +585,20 @@ mod tests {
             ]
         );
         assert_eq!(gates(&project, 1, 0), [0.375, 0.375, 0.75]);
+        // A note however little later bounds the spread, which is never less than the
+        // shortest a retrigger is spread over.
+        let close = [(0, twice), (0, at(degree(3), 5e-7))];
+        let project = song([(1, notes(1, &close))]);
+        assert_eq!(
+            heard(&project, 1, 0..1),
+            [(0, 0, C), (0, 0, C), (0, 0, C + 4)]
+        );
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let seat = walk.alone();
+        let struck = walk.notes(n(1), 0, &seat).unwrap();
+        let second = struck[1].offset.get();
+        assert_eq!(second, SHORTEST_SPREAD / 2.0);
     }
 
     #[test]

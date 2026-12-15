@@ -68,7 +68,11 @@ impl<'a, S: Struck<'a>> Yield<'a> for Vec<S> {
     }
 
     fn moved(when: i64, steps: i64) -> i64 {
-        when + steps
+        when.saturating_add(steps)
+    }
+
+    fn moved_to(_when: i64, step: i64) -> i64 {
+        step
     }
 
     fn time(when: i64) -> f64 {
@@ -127,7 +131,7 @@ impl<'a, S: Struck<'a>> Yield<'a> for Vec<S> {
     fn reversed(
         walk: &mut Walk<'a>,
         main: NodeId,
-        period: u64,
+        period: i64,
         step: i64,
         seat: &Seat<'a>,
         depth: usize,
