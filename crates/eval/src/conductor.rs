@@ -68,8 +68,6 @@ mod tests {
     use crate::fixture::{curve, instance, instance_id, node, section, section_id, song};
     use cadence_id::id;
     use cadence_model::address::Target;
-    use cadence_model::arrangement::section::{Instance, Section};
-    use cadence_model::arrangement::Edit as Arrange;
     use cadence_model::macros::{Binding, Edit as Turn, Macro, MacroSlot};
     use cadence_model::material::kind::ValueUnit;
     use cadence_model::modulation::{Edit as Modulate, Modulation};
@@ -83,11 +81,10 @@ mod tests {
 
     /// A song at 120 with a section of four steps placed from its fifth step.
     fn sectioned() -> Project {
-        let section = id!(SectionId(1));
         let edits = [
             Edit::set(Address::Song(ConductorParam::Tempo), 120.0),
-            Arrange::AddSection(Section::new(section, name!("Lift"), 4)).into(),
-            Arrange::AddInstance(Instance::new(id!(InstanceId(1)), section, 4)).into(),
+            section(1, 4),
+            instance(1, 1, 4),
         ];
         song([]).edited(edits).unwrap()
     }

@@ -761,13 +761,12 @@ pub(crate) fn remembered(node: NodeId, step: i64, seat: &Seat<'_>) -> Remembered
 mod tests {
     use super::*;
     use crate::fixture::{
-        curve, degree, degrees, in_section, instance, key, n, notes, rhythm, section, song, stage,
-        unfinished,
+        curve, degree, degrees, in_instance, in_section, instance, key, n, notes, rhythm, section,
+        song, stage, unfinished,
     };
     use crate::stream::Hit;
     use cadence_id::id;
-    use cadence_model::arrangement::section::{Instance, Section, Setting, SettingsRef};
-    use cadence_model::arrangement::Edit as Arrange;
+    use cadence_model::arrangement::section::Setting;
     use cadence_model::material::kind::ValueUnit;
     use cadence_model::project::Edit;
     use cadence_model::song::Edit as Song;
@@ -778,25 +777,17 @@ mod tests {
 
     #[test]
     fn a_node_is_read_as_what_stands_in_for_it_where_an_instance_says_so() {
-        let section = id!(SectionId(1));
-        let instance = id!(InstanceId(1));
         let nodes = [
             (1, notes(1, &[(0, degree(1))])),
             (2, notes(1, &[(0, degree(5))])),
             (3, stage(Transform::Transpose { semitones: 12 }, 1, &[])),
         ];
-        let edits = [
-            Arrange::AddSection(Section::new(section, name!("Turn"), 4)),
-            Arrange::AddInstance(Instance::new(instance, section, 8)),
-            Arrange::Setting {
-                at: SettingsRef::Instance(instance),
-                setting: Setting::StandIn {
-                    node: n(1),
-                    stand_in: Some(n(2)),
-                },
-            },
-        ];
-        let project = song(nodes).edited(edits.map(Edit::Arrangement)).unwrap();
+        let stand_in = Setting::StandIn {
+            node: n(1),
+            stand_in: Some(n(2)),
+        };
+        let edits = [section(1, 4), instance(1, 1, 8), in_instance(1, stand_in)];
+        let project = song(nodes).edited(edits).unwrap();
         let grooves = GrooveBank::empty();
         let mut walk = Walk::new(project.parts(), &grooves);
         let mut sounded = |song_step: u64| {
@@ -814,8 +805,6 @@ mod tests {
 
     #[test]
     fn a_chain_of_as_many_stand_ins_as_a_project_holds_is_read_to_its_end() {
-        let section = id!(SectionId(1));
-        let instance = id!(InstanceId(1));
         for links in [MAX_CHAIN - 1, MAX_CHAIN] {
             // Each node of the chain is the first degree but its end, the fifth.
             let end = links as u64 + 1;
@@ -824,19 +813,19 @@ mod tests {
                 false => degree(1),
             };
             let nodes = (1..=end).map(|at| (at, notes(1, &[(0, written(at))])));
-            let stand_in = |at: u64| Arrange::Setting {
-                at: SettingsRef::Instance(instance),
-                setting: Setting::StandIn {
-                    node: n(at),
-                    stand_in: Some(n(at + 1)),
-                },
+            let stand_in = |at: u64| {
+                in_instance(
+                    1,
+                    Setting::StandIn {
+                        node: n(at),
+                        stand_in: Some(n(at + 1)),
+                    },
+                )
             };
-            let edits = [
-                Arrange::AddSection(Section::new(section, name!("Turn"), 4)),
-                Arrange::AddInstance(Instance::new(instance, section, 8)),
-            ];
-            let edits = edits.into_iter().chain((1..end).map(stand_in));
-            let project = song(nodes).edited(edits.map(Edit::Arrangement)).unwrap();
+            let edits = [section(1, 4), instance(1, 1, 8)]
+                .into_iter()
+                .chain((1..end).map(stand_in));
+            let project = song(nodes).edited(edits).unwrap();
             let grooves = GrooveBank::empty();
             let mut walk = Walk::new(project.parts(), &grooves);
             let seat = walk.seat(Whose::Song, 8).unwrap().unwrap();

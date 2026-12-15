@@ -6,6 +6,10 @@
 //! they send those on, a stage switched off passes it to its main input alone, and a
 //! stretch and a reversal mean here what they mean for what the input yields. So a
 //! playhead drawn from it is where the walk reads, with no map of its own to keep.
+//!
+//! A stage that also reads its main input at other steps, an arpeggio the steps of its
+//! chord and a swing and a ratchet the step before, has its playhead at its own time:
+//! the trail of the notes it yields holds the other readings.
 
 use crate::clock;
 use crate::trail::{Read, Seen};

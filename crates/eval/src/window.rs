@@ -347,7 +347,8 @@ impl<'a> Window<'a> {
     }
 
     /// Every note the window sounds, a transport step at a time: what the lanes of the
-    /// passage heard there play, in their order, then the audition.
+    /// passage heard there play, in their order whether launched or not, then the
+    /// audition.
     ///
     /// A lane sounds nothing where it is muted or silenced by another's solo, where the
     /// audition has its rack, and where the window's mixer has no instrument for it. A
@@ -569,7 +570,7 @@ mod tests {
     use cadence_model::arrangement::item::{Edit as Change, Item, Phase, Play, What};
     use cadence_model::arrangement::lane::Lane;
     use cadence_model::arrangement::param::ContextParam;
-    use cadence_model::arrangement::section::{Instance, Section, Setting, SettingsRef};
+    use cadence_model::arrangement::section::{Setting, SettingsRef};
     use cadence_model::arrangement::{Edit as Arrange, SheetRef};
     use cadence_model::material::kind::ValueUnit;
     use cadence_model::material::transform::{ControlName, Transform};
@@ -650,7 +651,7 @@ mod tests {
     /// what the song writes, a harmony the degrees follow, a feel, and an instance
     /// that plays slower and in its own harmony.
     fn arranged() -> Project {
-        let (section, first, second) = (id!(SectionId(1)), id!(InstanceId(1)), id!(InstanceId(2)));
+        let (section, second) = (id!(SectionId(1)), id!(InstanceId(2)));
         let rising = curve(
             ValueUnit::Degrees,
             ValueMode::Hold,
@@ -677,16 +678,12 @@ mod tests {
             node(4, falling),
             Edit::Song(song::Edit::Harmony(Some(n(3)))),
             Edit::Song(song::Edit::Feel(Some(0.2))),
-            Arrange::AddSection(Section::new(section, name!("Turn"), 16)).into(),
-            Arrange::AddInstance(Instance::new(first, section, 16)).into(),
-            Arrange::AddInstance(Instance::new(second, section, 48)).into(),
+            crate::fixture::section(1, 16),
+            crate::fixture::instance(1, 1, 16),
+            crate::fixture::instance(2, 1, 48),
             on_sheet(2, -2, What::Play(Play::of(n(2)))).into(),
             on_sheet(3, 6, What::Silence).into(),
-            Arrange::Setting {
-                at: SettingsRef::Instance(second),
-                setting: Setting::Harmony(Some(n(4))),
-            }
-            .into(),
+            crate::fixture::in_instance(2, Setting::Harmony(Some(n(4)))),
             Edit::set(slower.into(), 90.0),
         ];
         round().edited(edits).unwrap()
@@ -789,10 +786,9 @@ mod tests {
 
     #[test]
     fn a_launch_on_the_clock_of_a_section_counts_from_where_the_instance_begins() {
-        let section = id!(SectionId(1));
-        let edits: [Edit; 2] = [
-            Arrange::AddSection(Section::new(section, name!("Turn"), 16)).into(),
-            Arrange::AddInstance(Instance::new(id!(InstanceId(1)), section, 2)).into(),
+        let edits = [
+            crate::fixture::section(1, 16),
+            crate::fixture::instance(1, 1, 2),
         ];
         let project = round().edited(edits).unwrap();
         let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
@@ -1149,8 +1145,8 @@ mod tests {
         };
         let edits = [
             Edit::set(Address::Song(ConductorParam::Tempo), 120.0),
-            Arrange::AddSection(Section::new(section, name!("Slow"), 2)).into(),
-            Arrange::AddInstance(Instance::new(id!(InstanceId(1)), section, 254)).into(),
+            crate::fixture::section(1, 2),
+            crate::fixture::instance(1, 1, 254),
             Edit::set(tempo.into(), 90.0),
         ];
         let project = round().edited(edits).unwrap();
