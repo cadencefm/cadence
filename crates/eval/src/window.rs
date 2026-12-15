@@ -1083,6 +1083,45 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_or_an_audition_of_notes_that_cannot_be_read_is_refused_alike() {
+        // Each stack plays the one before it twice: the thirteenth strikes 512 notes.
+        let mut edits = vec![node(4, notes(1, &[(0, degree(1))]))];
+        for number in 5..=13 {
+            edits.push(node(
+                number,
+                stage(Transform::Stack, number - 1, &[number - 1]),
+            ));
+        }
+        let project = round().edited(edits).unwrap();
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let launched = [Launched {
+            lane: LANE,
+            launch: Launch::of(n(13)),
+            since: 2,
+        }];
+        let launch = Window {
+            now: Passage {
+                launched: &launched,
+                ..playing(&project, &flags)
+            },
+            ..window(0, playing(&project, &flags), &grooves)
+        };
+        let audition = Window {
+            audition: Some(Audition {
+                node: n(13),
+                rack: RACK,
+                since: 2,
+                length: NonZeroU32::MIN,
+                alone: false,
+            }),
+            ..window(0, playing(&project, &flags), &grooves)
+        };
+        let crowded = Err(Uncompiled::Unread(Unread::Crowded(n(13))));
+        assert_eq!(launch.compile(), crowded);
+        assert_eq!(audition.compile(), crowded);
+    }
+
+    #[test]
     fn a_note_the_feel_plays_past_its_step_comes_from_the_step_and_the_item_that_strike_it() {
         let late = (1, notes(2, &[(1, at(degree(1), 0.8))]));
         let other = (2, notes(1, &[(0, degree(3))]));
