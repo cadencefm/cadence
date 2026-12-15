@@ -34,28 +34,64 @@ pub struct Curve<'a> {
     points: &'a [Point],
 }
 
-/// Points that are no curve over their period: none, two at one step, out of order, one
-/// at or past the end of the period, or a period of no steps.
+/// Why points are no curve over their period: the rule they break, with what shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NotACurve;
+pub enum NotACurve {
+    /// The period has no steps.
+    NoSteps,
+    /// There are no points.
+    NoPoints,
+    /// A point is at or past the end of the period.
+    PastEnd { step: u32, period: u32 },
+    /// Two points are at one step.
+    SharedStep { step: u32 },
+    /// A point at `step` comes after one at `after`, a later step.
+    OutOfOrder { step: u32, after: u32 },
+}
 
 impl std::fmt::Display for NotACurve {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a curve is points at rising steps inside its period")
+        match *self {
+            Self::NoSteps => f.write_str("a curve's period has at least one step"),
+            Self::NoPoints => f.write_str("a curve has at least one point"),
+            Self::PastEnd { step, period } => write!(
+                f,
+                "a point at step {step} is past the end of a curve of {period} steps"
+            ),
+            Self::SharedStep { step } => write!(f, "a curve has two points at step {step}"),
+            Self::OutOfOrder { step, after } => write!(
+                f,
+                "a curve's point at step {step} comes after its point at step {after}"
+            ),
+        }
     }
 }
 
 impl std::error::Error for NotACurve {}
 
 impl<'a> Curve<'a> {
+    /// The curve these points make over `period` steps. Refused with the first rule
+    /// they break: a period of no steps, no points, or else the first point, in the
+    /// order given, that breaks one.
     pub fn new(period: u32, points: &'a [Point]) -> Result<Self, NotACurve> {
-        let rising = points.windows(2).all(|pair| pair[0].step < pair[1].step);
-        let inside = points.last().is_some_and(|last| last.step < period);
-        if rising && inside {
-            Ok(Self { period, points })
-        } else {
-            Err(NotACurve)
+        if period == 0 {
+            return Err(NotACurve::NoSteps);
         }
+        if points.is_empty() {
+            return Err(NotACurve::NoPoints);
+        }
+        let mut before = None;
+        for &Point { step, .. } in points {
+            if step >= period {
+                return Err(NotACurve::PastEnd { step, period });
+            }
+            match before {
+                Some(after) if after == step => return Err(NotACurve::SharedStep { step }),
+                Some(after) if after > step => return Err(NotACurve::OutOfOrder { step, after }),
+                _ => before = Some(step),
+            }
+        }
+        Ok(Self { period, points })
     }
 
     pub const fn period(self) -> u32 {
@@ -140,15 +176,41 @@ mod tests {
         let rising = [point(0, 0.0), point(4, 1.0), point(15, 0.5)];
         let curve = Curve::new(16, &rising).unwrap();
         assert_eq!((curve.period(), curve.points()), (16, &rising[..]));
-        let not_curves: [(u32, &[Point]); 5] = [
-            (16, &[]),
-            (16, &[point(4, 0.0), point(4, 1.0)]),
-            (16, &[point(8, 0.0), point(4, 1.0)]),
-            (16, &[point(4, 0.0), point(16, 1.0)]),
-            (0, &[point(0, 0.0)]),
+    }
+
+    #[test]
+    fn points_that_are_no_curve_say_which_rule_they_break() {
+        use NotACurve::{NoPoints, NoSteps, OutOfOrder, PastEnd, SharedStep};
+        let not_curves: [(u32, &[Point], NotACurve); 7] = [
+            (0, &[point(0, 0.0)], NoSteps),
+            (0, &[], NoSteps),
+            (16, &[], NoPoints),
+            (
+                16,
+                &[point(4, 0.0), point(16, 1.0)],
+                PastEnd {
+                    step: 16,
+                    period: 16,
+                },
+            ),
+            (16, &[point(4, 0.0), point(4, 1.0)], SharedStep { step: 4 }),
+            (
+                16,
+                &[point(8, 0.0), point(4, 1.0)],
+                OutOfOrder { step: 4, after: 8 },
+            ),
+            // The first point in the order given that breaks a rule is the one named.
+            (
+                16,
+                &[point(20, 0.0), point(4, 1.0), point(4, 0.5)],
+                PastEnd {
+                    step: 20,
+                    period: 16,
+                },
+            ),
         ];
-        for (period, points) in not_curves {
-            assert_eq!(Curve::new(period, points), Err(NotACurve), "{points:?}");
+        for (period, points, broken) in not_curves {
+            assert_eq!(Curve::new(period, points), Err(broken), "{points:?}");
         }
     }
 }

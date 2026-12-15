@@ -457,12 +457,58 @@ mod tests {
         for map in [BarMap::uniform(TimeSignature::COMMON), seven] {
             assert_eq!(map.bar_span(usize::MAX).end_step(), u64::MAX);
             assert_eq!(map.next_bar_start(u64::MAX), u64::MAX);
-            assert_eq!(
-                map.bars_covering(u64::MAX),
-                map.bar_at_step(u64::MAX - 1).bar + 1
-            );
+            // The fewest bars that cover every step a number holds reach its end, and
+            // one bar fewer does not.
+            let covering = map.bars_covering(u64::MAX);
+            assert_eq!(map.bar_end(covering - 1), u64::MAX);
+            assert!(map.bar_end(covering - 2) < u64::MAX);
             assert_eq!(map.snap_bar_up(u64::MAX), u64::MAX);
-            assert!(map.spans_in_step_range(u64::MAX - 40, u64::MAX).len() <= 4);
+            lists_the_bars_meeting(&map, u64::MAX - 40, u64::MAX);
+        }
+    }
+
+    /// Asserts that the bars listed as meeting the steps from `start` to before `end`
+    /// are the map's bars, one after another, from the bar holding `start` to the bar
+    /// holding the step before `end`: each bar that holds one of the steps, once.
+    fn lists_the_bars_meeting(map: &BarMap, start: u64, end: u64) {
+        let spans = map.spans_in_step_range(start, end);
+        let holds = |span: &BarSpan, step: u64| span.start_step <= step && step < span.end_step();
+        assert!(
+            spans.first().is_some_and(|first| holds(first, start))
+                && spans.last().is_some_and(|last| holds(last, end - 1)),
+            "{start}..{end}: {spans:?}"
+        );
+        for pair in spans.windows(2) {
+            let (bar, start_step) = (pair[0].bar + 1, pair[0].end_step());
+            assert_eq!(
+                (pair[1].bar, pair[1].start_step),
+                (bar, start_step),
+                "{pair:?}"
+            );
+        }
+        for span in spans {
+            assert_eq!(span, map.bar_span(span.bar));
+        }
+    }
+
+    #[test]
+    fn the_bars_that_meet_some_steps_are_each_listed_once_in_order() {
+        let stretches = [in_meter(8, 22, 7, 8), in_meter(40, 76, 3, 4)];
+        let mixed = BarMap::new(TimeSignature::COMMON, &stretches).unwrap();
+        for map in [BarMap::uniform(TimeSignature::COMMON), mixed] {
+            for (start, end) in [
+                (0, 1),
+                (0, 16),
+                (5, 9),
+                (8, 22),
+                (21, 23),
+                (37, 41),
+                (3, 100),
+            ] {
+                lists_the_bars_meeting(&map, start, end);
+            }
+            assert!(map.spans_in_step_range(9, 9).is_empty());
+            assert!(map.spans_in_step_range(9, 3).is_empty());
         }
     }
 }

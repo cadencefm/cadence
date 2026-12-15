@@ -4,7 +4,7 @@
 use super::kind::{Kind, Side, Sides, ValueUnit};
 use super::transform::{lcm, NodeParam, Transform, Unfit};
 use cadence_id::NodeId;
-use cadence_music::curve::{Curve, Point, ValueMode};
+use cadence_music::curve::{Curve, NotACurve, Point, ValueMode};
 use cadence_music::note::{Note, Written};
 use cadence_notation::name::Name;
 use cadence_sound::param::ParamError;
@@ -65,9 +65,8 @@ pub enum Malformed {
     /// A step of written-out notes written as a rest, which is for what is laid over
     /// other notes. A step of a node's own notes with none is not written.
     Rest { step: u32 },
-    /// A curve with no points, more points than steps, or points out of order or past
-    /// its period.
-    Points,
+    /// Points that are no curve over the node's period, with the rule they break.
+    Points(NotACurve),
     /// A curve holding a value its unit does not allow.
     Value { unit: ValueUnit, value: f32 },
     /// A degree curve that ramps. Degrees are held.
@@ -121,8 +120,8 @@ impl Body {
                 mode,
                 points,
             } => length(*period).or_else(|| {
-                if Curve::new(*period, points).is_err() {
-                    return Some(Malformed::Points);
+                if let Err(broken) = Curve::new(*period, points) {
+                    return Some(Malformed::Points(broken));
                 }
                 if *mode == ValueMode::Ramp && *unit == ValueUnit::Degrees {
                     return Some(Malformed::DegreesRamp);
@@ -660,14 +659,20 @@ mod tests {
             curve(degrees, hold, &[(0, 0.0), (8, 4.0)]).malformed(),
             None
         );
-        assert_eq!(curve(share, hold, &[]).malformed(), Some(Malformed::Points));
+        assert_eq!(
+            curve(share, hold, &[]).malformed(),
+            Some(Malformed::Points(NotACurve::NoPoints))
+        );
         assert_eq!(
             curve(share, hold, &[(8, 0.0), (8, 1.0)]).malformed(),
-            Some(Malformed::Points)
+            Some(Malformed::Points(NotACurve::SharedStep { step: 8 }))
         );
         assert_eq!(
             curve(share, hold, &[(16, 0.0)]).malformed(),
-            Some(Malformed::Points)
+            Some(Malformed::Points(NotACurve::PastEnd {
+                step: 16,
+                period: 16
+            }))
         );
         assert_eq!(
             curve(degrees, ramp, &[(0, 0.0)]).malformed(),
@@ -815,7 +820,7 @@ mod tests {
         assert_eq!(line.write_point(8, None), Ok(()));
         assert_eq!(
             line.write_point(0, None),
-            Err(Refused::Malformed(Malformed::Points))
+            Err(Refused::Malformed(Malformed::Points(NotACurve::NoPoints)))
         );
         let loud = Malformed::Value {
             unit: share,
