@@ -355,7 +355,7 @@ fn surface(item: &Placed<'_>, pen: &mut Pen<'_>) {
 #[cfg(test)]
 mod tests {
     use crate::compose;
-    use crate::display::{Fill, Layer, Quad};
+    use crate::display::{Border, Fill, Layer, Quad};
     use crate::testing::{frame, quads, SCREEN};
     use crate::theme::Theme;
     use cadence_model::address::Address;
@@ -363,7 +363,10 @@ mod tests {
     use cadence_view::frame::{Overlay, TileId};
     use cadence_view::hit::{ChromeHit, Rect, Target};
     use cadence_view::input::Point;
-    use cadence_view::layout::{blank, control, label, layers, place, row, tile, Align, Space};
+    use cadence_view::layout::{
+        blank, column, control, label, layers, place, row, scroll, tile, Align, Axis, Extent,
+        ScrollKey, Space,
+    };
     use cadence_view::leaf::ControlView;
 
     fn dial() -> ControlView {
@@ -466,11 +469,12 @@ mod tests {
         frame.focused = TileId::new(9);
         let scene = compose(&frame, SCREEN);
         let entry = scene.hits.at(Point { x: 400.0, y: 300.0 });
+        // The ring of the dial placed in the middle, not the one filling the screen.
         let small = Rect {
-            x: 382.0,
-            y: 282.0,
-            w: 36.0,
-            h: 36.0,
+            x: 385.0,
+            y: 285.0,
+            w: 30.0,
+            h: 30.0,
         };
         assert_eq!(entry.map(|entry| entry.shape), Some(small));
     }
@@ -504,7 +508,13 @@ mod tests {
         let sheet = drawn
             .map(|(quad, _)| quad)
             .find(|quad| quad.fill == Fill::Solid(glass));
-        let sheet = sheet.expect("a glass sheet").rect;
+        let sheet = sheet.expect("a glass sheet on the overlay layer");
+        let hairline = Border {
+            color: Theme::CADENCE_DARK.border.hairline,
+            width: 1.0,
+        };
+        assert_eq!(sheet.border, Some(hairline));
+        let sheet = sheet.rect;
         // In its padding, over the dial of the tile beneath it.
         let padding = Point {
             x: sheet.x + 1.0,
@@ -518,5 +528,71 @@ mod tests {
             beside.map(|entry| entry.target),
             Some(Target::Control(Some(_), _))
         ));
+    }
+
+    #[test]
+    fn an_overlay_lies_over_what_floats_in_a_tile_and_one_that_dims_leaves_it_nothing() {
+        let root = || {
+            let floating = place(Align::Centre, Align::Centre, control(dial())).floating();
+            layers(vec![tiles(), floating])
+        };
+        let middle = Point { x: 400.0, y: 300.0 };
+
+        let mut clear = frame(root(), 1.0);
+        clear.overlays.push(Overlay {
+            dims: false,
+            root: place(Align::Centre, Align::Centre, label("Presets").glass()),
+        });
+        let scene = compose(&clear, SCREEN);
+        let on = scene.hits.at(middle).map(|entry| entry.target);
+        assert_eq!(on, Some(Target::Surface(None)));
+
+        let mut dimmed = frame(root(), 1.0);
+        dimmed.overlays.push(Overlay {
+            dims: true,
+            root: blank(),
+        });
+        let scene = compose(&dimmed, SCREEN);
+        assert_eq!(scene.hits.at(middle), None);
+    }
+
+    #[test]
+    fn what_is_selected_lies_on_the_selections_surface() {
+        let root = row(Space::None, vec![label("Bass").selected(true), blank()]);
+        let scene = compose(&frame(root, 1.0), SCREEN);
+        let selection = Theme::CADENCE_DARK.surface.selection;
+        let quads = quads(&scene, Layer::Base);
+        let selected = quads
+            .iter()
+            .find(|(quad, _)| quad.fill == Fill::Solid(selection));
+        assert!(selected.is_some_and(|(quad, _)| quad.rect.x == 0.0 && quad.rect.h == 600.0));
+    }
+
+    #[test]
+    fn a_scroll_shows_and_is_pointed_at_nowhere_outside_its_room() {
+        // Each row is a meter's breadth high, so the dial on it lies over a target's
+        // height, centred, and the first one reaches above the scroll.
+        let rows = (0..3).map(|_| row(Space::None, vec![control(dial())]).fixed(Extent::Meter));
+        let lanes = scroll(ScrollKey(0), Axis::Down, 0, Space::None, rows.collect());
+        let root = column(
+            Space::None,
+            vec![label("Head").fixed(Extent::Row), lanes.fill(1)],
+        );
+        let scene = compose(&frame(root, 1.0), SCREEN);
+        let top = 20.0;
+        let dials = quads(&scene, Layer::Base).into_iter();
+        let caps =
+            dials.filter(|(quad, _)| quad.fill == Fill::Solid(Theme::CADENCE_DARK.surface.control));
+        let mut seen = 0;
+        for (quad, clip) in caps {
+            let shown = quad.rect.meet(clip);
+            assert!(quad.rect.y < top || seen > 0, "{quad:?}");
+            assert!(shown.h <= 0.0 || shown.y >= top, "{shown:?}");
+            seen += 1;
+        }
+        assert_eq!(seen, 3);
+        for entry in scene.hits.entries() {
+            assert!(entry.shape.y >= top && entry.halo.y >= top, "{entry:?}");
+        }
     }
 }

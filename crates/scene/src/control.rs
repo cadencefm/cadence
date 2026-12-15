@@ -101,6 +101,9 @@ impl Shown for ControlView {
         };
         let track = dial.arc(Dial::angle(0.0), Dial::angle(1.0), chord);
         pen.draw(line(track, theme.border.hairline, 0.0));
+        if self.bipolar {
+            centre_tick(pen, &dial, outer, rect);
+        }
 
         let from = Dial::angle(if self.bipolar { 0.5 } else { 0.0 });
         let to = Dial::angle(normalized);
@@ -129,11 +132,44 @@ impl Shown for ControlView {
 
         let hit = ControlHit {
             address: self.address,
-            normalized: self.normalized,
+            normalized,
             travel_points: pen.length(Length::DialTravel),
         };
-        pen.hit(rect, |tile| Target::Control(tile, hit));
+        let shown = Rect {
+            x: dial.centre.x - outer,
+            y: dial.centre.y - outer,
+            w: 2.0 * outer,
+            h: 2.0 * outer,
+        };
+        pen.hit(shown, |tile| Target::Control(tile, hit));
     }
+}
+
+/// The detent at the centre of a bipolar dial: a tick at twelve o'clock, outside the
+/// ring, as long as the ring is thick where the dial's room leaves that much.
+fn centre_tick(pen: &mut Pen<'_>, dial: &Dial, outer: f32, rect: Rect) {
+    let reach = (rect.w.min(rect.h) / 2.0 - outer).min(pen.length(Length::DialArc));
+    if reach <= 0.0 {
+        return;
+    }
+    let rim = Point {
+        x: dial.centre.x,
+        y: dial.centre.y - outer,
+    };
+    let tick = Line {
+        points: vec![
+            rim,
+            Point {
+                y: rim.y - reach,
+                ..rim
+            },
+        ],
+        width: pen.length(Stroke::Hairline),
+        color: pen.theme.ink.muted,
+        under: None,
+        glow: 0.0,
+    };
+    pen.draw(tick);
 }
 
 #[cfg(test)]
@@ -178,9 +214,10 @@ mod tests {
 #[cfg(test)]
 mod painted {
     use crate::compose;
-    use crate::display::Layer;
+    use crate::display::{Layer, Shape, Stroke};
     use crate::metrics::Length;
     use crate::testing::{frame, metrics, texts, SCREEN};
+    use crate::theme::Theme;
     use cadence_model::address::Address;
     use cadence_model::arrangement::context::ConductorParam;
     use cadence_view::hit::{ControlHit, Rect, Target};
@@ -201,27 +238,87 @@ mod painted {
     }
 
     #[test]
-    fn a_dial_is_pointed_at_over_its_room_and_turned_over_the_tables_travel() {
-        let root = place(Align::Centre, Align::Centre, control(dial(0.25)));
+    fn a_dial_is_pointed_at_where_its_ring_shows_and_turned_over_the_tables_travel() {
+        let root = place(Align::Centre, Align::Centre, control(dial(1.4)));
         let scene = compose(&frame(root, 1.5), SCREEN);
         let entry = scene.hits.at(Point { x: 400.0, y: 300.0 }).copied();
         let hit = ControlHit {
             address: TEMPO,
-            normalized: 0.25,
+            normalized: 1.0,
             travel_points: 240.0,
         };
         assert_eq!(metrics(1.5).length(Length::DialTravel), 240.0);
+        // The ring's radius is 15 points at 1, 22.5 at 1.5.
         let shape = Rect {
-            x: 373.0,
-            y: 273.0,
-            w: 54.0,
-            h: 54.0,
+            x: 377.5,
+            y: 277.5,
+            w: 45.0,
+            h: 45.0,
         };
         assert_eq!(entry.map(|entry| entry.shape), Some(shape));
         assert_eq!(
             entry.map(|entry| entry.target),
             Some(Target::Control(None, hit))
         );
+    }
+
+    /// The lines a dial is drawn with: its track, any tick, and its value.
+    fn lines(view: ControlView) -> Vec<Stroke> {
+        let root = place(Align::Centre, Align::Centre, control(view));
+        let scene = compose(&frame(root, 1.0), SCREEN);
+        let drawn = scene.display.layer(Layer::Base).iter();
+        let lines = drawn.filter_map(|drawn| match &drawn.shape {
+            Shape::Stroke(stroke) => Some(stroke.clone()),
+            Shape::Quad(_) | Shape::Text(_) => None,
+        });
+        lines.collect()
+    }
+
+    fn near(a: Point, b: Point) -> bool {
+        (a.x - b.x).abs() < 1e-3 && (a.y - b.y).abs() < 1e-3
+    }
+
+    #[test]
+    fn a_bipolar_dial_reads_from_twelve_o_clock_where_a_tick_marks_its_centre() {
+        let theme = Theme::CADENCE_DARK;
+        // At 1, the cell is 36 points and the ring 15 round, drawn 3 thick.
+        let top = Point {
+            x: 400.0,
+            y: 300.0 - 13.5,
+        };
+        let bipolar = lines(ControlView {
+            bipolar: true,
+            ..dial(0.8)
+        });
+        let [_, tick, value] = bipolar.as_slice() else {
+            panic!("{bipolar:?}");
+        };
+        let rim = Point { x: 400.0, y: 285.0 };
+        assert_eq!(tick.points, [rim, Point { y: 282.0, ..rim }]);
+        assert_eq!(tick.color, theme.ink.muted);
+        assert!(near(value.points[0], top), "{:?}", value.points[0]);
+        let plain = lines(dial(0.8));
+        let [_, value] = plain.as_slice() else {
+            panic!("{plain:?}");
+        };
+        assert!(!near(value.points[0], top));
+    }
+
+    #[test]
+    fn a_dial_shows_no_more_than_its_whole_range_and_glows_while_it_is_held() {
+        let past = lines(dial(1.4));
+        let whole = lines(dial(1.0));
+        assert_eq!(
+            past.last().map(|line| &line.points),
+            whole.last().map(|line| &line.points)
+        );
+        assert_eq!(past.last().map(|line| line.glow), Some(0.0));
+        let held = lines(ControlView {
+            held: true,
+            ..dial(0.5)
+        });
+        let glow = Theme::CADENCE_DARK.glow.focus;
+        assert_eq!(held.last().map(|line| line.glow), Some(glow));
     }
 
     #[test]

@@ -6,14 +6,14 @@ use crate::leaf::Shown;
 use crate::metrics::{Metrics, Stroke};
 use crate::paint::Pen;
 use cadence_view::hit::{Rect, Target};
-use cadence_view::layout::{Align, Axis, Extent, Space, TextSize};
+use cadence_view::layout::{Align, Axis, Extent, Space};
 use cadence_view::leaf::Button;
 
 impl Shown for Button {
     fn content(&self, axis: Axis, metrics: &Metrics) -> f32 {
         match axis {
             Axis::Across => {
-                let size = metrics.length(TextSize::Body);
+                let size = metrics.length(self.size);
                 let text = metrics.font(true).width(&self.text, size);
                 text + 2.0 * metrics.length(Space::Md)
             }
@@ -47,7 +47,7 @@ impl Shown for Button {
             border,
             ..Quad::solid(pill, fill)
         });
-        let how = Set::of(TextSize::Body, ink).strong().align(Align::Centre);
+        let how = Set::of(self.size, ink).strong().align(Align::Centre);
         set(pen, &self.text, pill, how);
         let press = self.press;
         pen.hit(pill, |_| Target::Chrome(press));
@@ -60,14 +60,16 @@ mod tests {
     use crate::display::{Fill, Layer};
     use crate::testing::{frame, quads, SCREEN};
     use crate::theme::Theme;
+    use cadence_view::hit::Rect;
     use cadence_view::hit::{ChromeHit, Target};
     use cadence_view::input::Point;
-    use cadence_view::layout::{button, place, Align};
+    use cadence_view::layout::{button, place, row, Align, Space, TextSize};
     use cadence_view::leaf::Button;
 
     fn play(on: bool) -> Button {
         Button {
             text: "Play".to_owned(),
+            size: TextSize::Body,
             press: ChromeHit::Play,
             on,
         }
@@ -89,6 +91,25 @@ mod tests {
                 .at(Point { x: 400.0, y: 300.0 })
                 .map(|entry| entry.target);
             assert_eq!(target, Some(Target::Chrome(ChromeHit::Play)));
+        }
+    }
+
+    #[test]
+    fn a_button_is_a_row_high_down_the_middle_of_a_taller_room_and_lit_without_a_rim() {
+        for on in [false, true] {
+            let root = row(Space::None, vec![button(play(on))]);
+            let scene = compose(&frame(root, 1.0), SCREEN);
+            let pill = quads(&scene, Layer::Base)[1].0;
+            assert_eq!((pill.rect.y, pill.rect.h), (290.0, 20.0));
+            assert_eq!(pill.border.is_none(), on);
+            let pressed = scene
+                .hits
+                .at(Point { x: 10.0, y: 300.0 })
+                .map(|entry| entry.shape);
+            assert_eq!(
+                pressed.map(|shape: Rect| (shape.y, shape.h)),
+                Some((290.0, 20.0))
+            );
         }
     }
 }

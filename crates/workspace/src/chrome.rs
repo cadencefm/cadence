@@ -51,6 +51,7 @@ fn transport(session: &dyn Read) -> Node {
     let playing = session.telemetry().transport.playing;
     let play = Button {
         text: if playing { "\u{25a0}" } else { "\u{25b6}" }.to_owned(),
+        size: TextSize::Body,
         press: ChromeHit::Play,
         on: playing,
     };

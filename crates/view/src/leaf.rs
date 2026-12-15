@@ -65,6 +65,8 @@ pub struct Hue(pub u64);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Button {
     pub text: String,
+    /// The size its text is set at, in the bold face.
+    pub size: TextSize,
     pub press: ChromeHit,
     /// What it does is happening now.
     pub on: bool,
