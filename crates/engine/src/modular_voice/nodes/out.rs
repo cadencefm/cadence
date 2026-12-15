@@ -1,18 +1,15 @@
-//! Terminal zone output voice node with CV gate, Mid/Side spread, DC blocker,
-//! constant-power (`-3.01 dB` center) voice/zone panner, and transparent `+12.04 dBFS`
-//! anti-blowup safety guard (`voice_guard_f64`).
+//! Where a zone's sound leaves its voice: a level, the note's velocity, a place between
+//! left and right, and a width.
 //!
-//! Pans with [`pan_mono_equal_power_f64`], the law [`cadence_dsp::gain`] gives a voice
-//! and its zone: stereo power is constant (`L² + R² == 1.0`) across `[-1.0, 1.0]` for
-//! mono and stereo voices alike.
+//! Nothing here changes the sound but those. At a gain of 0 dB, a full velocity, the
+//! centre and no spread, what comes in is what goes out, sample for sample, at any
+//! level: there is no filter, no ceiling and no trim. It pans with
+//! [`pan_stereo_balance_f64`], the one law everything in the engine pans with.
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
-use cadence_dsp::biquad::DcBlocker;
 use cadence_dsp::finite::sanitize_clamp;
-use cadence_dsp::gain::{pan_mono_equal_power_f64, stereo_ms_decode_f64, stereo_ms_encode_f64};
+use cadence_dsp::gain::{pan_stereo_balance_f64, stereo_ms_decode_f64, stereo_ms_encode_f64};
 use cadence_dsp::level::db_to_lin;
-use cadence_dsp::resonator::ModalResonator;
-use cadence_dsp::saturate::voice_guard_f64;
 use cadence_dsp::smooth::smooth_step;
 use cadence_sound::instrument::{OutModule, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
 
@@ -20,7 +17,6 @@ use cadence_sound::instrument::{OutModule, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
 pub(in crate::modular_voice) struct OutNode {
     current: OutModule,
     target: OutModule,
-    dc_blocker: DcBlocker,
     has_cv: bool,
     cached_gain_db_bits: u32,
     cached_gain_lin: f64,
@@ -30,24 +26,23 @@ pub(in crate::modular_voice) struct OutNode {
 
 impl Default for OutNode {
     fn default() -> Self {
-        Self::new(OutModule::default(), 48_000.0)
+        Self::new(OutModule::default())
     }
 }
 
 impl OutNode {
     #[inline]
-    pub(super) fn new(params: OutModule, sample_rate: f64) -> Self {
+    pub(super) fn new(params: OutModule) -> Self {
         let pan = sanitize_clamp(f64::from(params.pan), -1.0, 1.0, 0.0);
         let gain_db = sanitize_clamp(params.gain_db, OUT_MIN_GAIN_DB, OUT_MAX_GAIN_DB, 0.0);
         Self {
             current: params,
             target: params,
-            dc_blocker: DcBlocker::new(sample_rate),
             has_cv: false,
             cached_gain_db_bits: gain_db.to_bits(),
             cached_gain_lin: db_to_lin(f64::from(gain_db)),
             cached_pan_bits: pan.to_bits(),
-            cached_pan: pan_mono_equal_power_f64(pan),
+            cached_pan: pan_stereo_balance_f64(pan),
         }
     }
 }
@@ -65,12 +60,6 @@ impl VoiceModule for OutNode {
         if !ctx.carrying_on {
             self.current = self.target;
         }
-        if ctx.taking_over {
-            self.dc_blocker.set_sample_rate(ctx.sample_rate);
-            self.has_cv = ctx.has_cv;
-            return;
-        }
-        self.dc_blocker = DcBlocker::new(ctx.sample_rate);
         self.has_cv = ctx.has_cv;
     }
 
@@ -97,7 +86,6 @@ impl VoiceModule for OutNode {
             let [mid, side] = stereo_ms_encode_f64(sig);
             sig = stereo_ms_decode_f64(mid, side * (1.0 + spread));
         }
-        let centered = self.dc_blocker.process_stereo(sig);
         let gain_db = sanitize_clamp(out_p.gain_db, OUT_MIN_GAIN_DB, OUT_MAX_GAIN_DB, 0.0);
         let gain_db_bits = gain_db.to_bits();
         if gain_db_bits != self.cached_gain_db_bits {
@@ -114,18 +102,10 @@ impl VoiceModule for OutNode {
         let pan_bits = eff_pan.to_bits();
         if pan_bits != self.cached_pan_bits {
             self.cached_pan_bits = pan_bits;
-            self.cached_pan = pan_mono_equal_power_f64(eff_pan);
+            self.cached_pan = pan_stereo_balance_f64(eff_pan);
         }
         let [pl, pr] = self.cached_pan;
-        [
-            voice_guard_f64(centered[0] * gain * pl),
-            voice_guard_f64(centered[1] * gain * pr),
-        ]
-    }
-
-    #[inline]
-    fn is_tail_quiet(&self, _resonator_banks: &[ModalResonator]) -> bool {
-        self.dc_blocker.quiet_for_voice_retire()
+        [sig[0] * gain * pl, sig[1] * gain * pr]
     }
 }
 
@@ -137,7 +117,7 @@ mod tests {
     };
     use crate::modular_voice::nodes::ModuleNode;
     use crate::modular_voice::{ModularVoice, VoiceStart};
-    use cadence_dsp::gain::{pan_mono_equal_power_f64, stereo_ms_encode_f64};
+    use cadence_dsp::gain::{pan_stereo_balance_f64, stereo_ms_encode_f64};
     use cadence_dsp::level::db_to_lin;
     use cadence_dsp::osc::Waveform;
     use cadence_dsp::sampler_voice::SampleLoopMode;
@@ -327,7 +307,7 @@ mod tests {
         let (_, _, rms_0, _) = run_case(0.0, 0.0);
         let (peak_12_l, peak_12_r, rms_12, buf_12) = run_case(12.0, 0.0);
         let expected_gain = db_to_lin(12.0);
-        let expected_center_peak = expected_gain * pan_mono_equal_power_f64(0.0)[0];
+        let expected_center_peak = expected_gain;
 
         assert!(
             peak_12_l > 2.5 && peak_12_r > 2.5,
@@ -350,7 +330,7 @@ mod tests {
             "Out.gain_db=+12 dB must stay linear with zero clipping harmonics: h1={h1}, h3={h3}"
         );
 
-        // Hard-left pan at +12 dB peaks near 3.981 (< VOICE_GUARD_KNEE = 4.0) — still completely linear.
+        // To one side the near side is as loud as at the centre, and the far side is silent.
         let (hard_l, hard_r, _, buf_hard) = run_case(12.0, -1.0);
         assert!(
             (hard_l - expected_gain).abs() < 0.02 && hard_r < 1e-6,
@@ -360,95 +340,126 @@ mod tests {
         let hard_h3 = dft_power(&buf_hard, 1_320.0, sr);
         assert!(
             hard_h3 < hard_h1 * 1e-6,
-            "hard-left +12 dB (< 4.0 knee) must stay linear: h1={hard_h1}, h3={hard_h3}"
+            "hard-left +12 dB must stay linear: h1={hard_h1}, h3={hard_h3}"
         );
     }
 
-    #[test]
-    fn panning_a_mono_source_keeps_its_power() {
+    /// A steady level from a sampler through an output set so, struck at `velocity`:
+    /// every frame of the first fifth of a second.
+    fn steady(level: f32, out: OutModule, velocity: f32) -> Vec<[f32; 2]> {
         let sr = 48_000.0_f64;
-        let empty_bank = SampleBank::default();
-        let pans = [-1.0_f32, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0];
-        let warmup = 4_800usize;
-        let measure = 4_800usize; // exact integer cycles for 300 Hz, 440 Hz, and 500 Hz at 48 kHz
-
-        // Mono VCO source panned across [-1.0, 1.0].
-        let measure_mono = |pan: f32| -> (f64, f64, f64) {
-            let zone = build_zone(
-                vec![
-                    module(
-                        1,
-                        "Sine",
-                        ModuleKind::Vco(VcoModule {
-                            waveform: Waveform::Sine,
-                            pitch_tracking: PitchTracking::Fixed,
-                            fixed_hz: 440.0,
-                            level: 0.8,
-                            ..VcoModule::default()
-                        }),
+        let frames = 48_000usize;
+        let held: Box<[f32]> = vec![level; frames].into_boxed_slice();
+        let bank = SampleBank::from([(sample_key(1, 1, 1), sample(sr as u32, held, None))]);
+        let zone = build_zone(
+            vec![
+                module(
+                    1,
+                    "Steady",
+                    sampler(
+                        Some("./steady.wav"),
+                        SamplerParams {
+                            root_midi: 60,
+                            sample_end: frames,
+                            one_shot: false,
+                            loop_mode: SampleLoopMode::Forward,
+                            loop_start: 0,
+                            loop_end: frames,
+                            ..SamplerParams::default()
+                        },
                     ),
-                    module(
-                        2,
-                        "Out",
-                        ModuleKind::Out(OutModule {
-                            gain_db: 0.0,
-                            pan,
-                            spread: 0.0,
-                        }),
-                    ),
-                ],
-                vec![cable(1, 1, 2, InPort::In, 1.0)],
-            );
-            let mut voice = sounding(&spec(&zone, sr, 120.0), start(69, None));
-            let (mut l_sq, mut r_sq) = (0.0_f64, 0.0_f64);
-            for i in 0..(warmup + measure) {
-                let f = voice.next_frame(of(&empty_bank));
-                if i >= warmup {
-                    l_sq += f64::from(f[0]).powi(2);
-                    r_sq += f64::from(f[1]).powi(2);
-                }
-            }
-            (
-                (l_sq + r_sq) / measure as f64,
-                l_sq / measure as f64,
-                r_sq / measure as f64,
-            )
+                ),
+                module(2, "Out", ModuleKind::Out(out)),
+            ],
+            vec![cable(1, 1, 2, InPort::In, 1.0)],
+        );
+        let struck = VoiceStart {
+            velocity,
+            ..start(60, None)
         };
+        let mut voice = sounding(&spec(&zone, sr, 120.0), struck);
+        (0..9_600).map(|_| voice.next_frame(of(&bank))).collect()
+    }
 
-        let (mono_center_p, mono_center_l, mono_center_r) = measure_mono(0.0);
-        assert!((mono_center_l - mono_center_r).abs() < 1e-6);
-        for &pan in &pans {
-            let (p, pl, pr) = measure_mono(pan);
-            let diff_db = 10.0 * (p / mono_center_p).log10();
+    #[test]
+    fn at_no_gain_the_centre_and_a_full_velocity_what_comes_in_goes_out() {
+        // A level that never moves is the hardest thing to pass: a filter would let it
+        // fall away, and a ceiling would hold a loud one down.
+        for level in [0.25_f32, 1.0, 6.0, -6.0] {
+            let out = steady(level, OutModule::default(), 1.0);
             assert!(
-                diff_db.abs() < 0.05,
-                "mono pan={pan}: stereo power drifted {diff_db:+.4} dB from center"
+                out.iter().all(|&frame| frame == [level, level]),
+                "a level of {level} left as {:?} and then {:?}",
+                out[0],
+                out[out.len() - 1]
             );
-            if pan == -1.0 {
-                assert!(pr < 1e-10 && pl > 0.1);
-            } else if pan == 1.0 {
-                assert!(pl < 1e-10 && pr > 0.1);
-            }
         }
     }
 
     #[test]
-    fn panning_a_stereo_source_keeps_its_power() {
+    fn the_velocity_of_a_note_and_the_gain_scale_what_goes_out_and_nothing_else_does() {
+        let half = steady(0.5, OutModule::default(), 0.5);
+        assert!(half.iter().all(|&frame| frame == [0.25, 0.25]));
+
+        let lifted = OutModule {
+            gain_db: 12.0,
+            ..OutModule::default()
+        };
+        let by = db_to_lin(12.0_f64) as f32;
+        let loud = steady(2.0, lifted, 1.0);
+        assert!(loud.iter().all(|frame| (frame[0] - 2.0 * by).abs() < 1e-5));
+        assert!(loud.iter().all(|frame| frame[0] == frame[1]));
+    }
+
+    #[test]
+    fn panning_turns_the_far_side_down_and_leaves_the_near_side_as_it_was() {
         let pans = [-1.0_f32, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0];
-        // Uncorrelated equal-RMS stereo source (L = sin 300 Hz, R = cos 500 Hz) panned across [-1.0, 1.0].
-        let (st_center_p, _, _, _, _) = measure_stereo(0.0, 0.0);
         for &pan in &pans {
-            let (p, pl, pr, _, _) = measure_stereo(pan, 0.0);
-            let diff_db = 10.0 * (p / st_center_p).log10();
+            let placed = OutModule {
+                pan,
+                ..OutModule::default()
+            };
+            let [left, right] = pan_stereo_balance_f64(f64::from(pan));
+            let out = steady(0.5, placed, 1.0);
+            let last = out[out.len() - 1];
             assert!(
-                diff_db.abs() < 0.05,
-                "stereo pan={pan}: stereo power drifted {diff_db:+.4} dB from center"
+                (f64::from(last[0]) - 0.5 * left).abs() < 1e-6
+                    && (f64::from(last[1]) - 0.5 * right).abs() < 1e-6,
+                "pan={pan}: {last:?} is not the law's [{left}, {right}] of a half"
             );
-            if pan == -1.0 {
-                assert!(pr < 1e-10 && pl > 0.1);
-            } else if pan == 1.0 {
-                assert!(pl < 1e-10 && pr > 0.1);
-            }
+            let (near, far) = if pan <= 0.0 {
+                (last[0], last[1])
+            } else {
+                (last[1], last[0])
+            };
+            assert_eq!(near, 0.5, "pan={pan}: the near side moved");
+            assert!(far <= 0.5, "pan={pan}: the far side rose");
+        }
+        let hard_left = steady(
+            0.5,
+            OutModule {
+                pan: -1.0,
+                ..OutModule::default()
+            },
+            1.0,
+        );
+        assert!(hard_left.iter().all(|&frame| frame == [0.5, 0.0]));
+    }
+
+    #[test]
+    fn panning_a_stereo_source_turns_down_its_far_channel_only() {
+        // Two different tones, one to a side: a pan to the left leaves the left one as it
+        // was and turns the right one down by the law, and it does not fold one into the
+        // other.
+        let (_, centre_l, centre_r, _, _) = measure_stereo(0.0, 0.0);
+        for pan in [-1.0_f32, -0.5, 0.5, 1.0] {
+            let (_, l, r, _, _) = measure_stereo(pan, 0.0);
+            let [left, right] = pan_stereo_balance_f64(f64::from(pan));
+            assert!(
+                (l - centre_l * left * left).abs() < 1e-6
+                    && (r - centre_r * right * right).abs() < 1e-6,
+                "pan={pan}: powers {l}, {r} from {centre_l}, {centre_r}"
+            );
         }
     }
 

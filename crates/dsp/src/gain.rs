@@ -1,21 +1,15 @@
 //! Single-source-of-truth pan laws, Mid/Side & mono summation helpers, channel fader
 //! headroom/taper, dB nudging, dB formatting, and channel strip gain staging.
 //!
-//! Stereo routing across Cadence follows one coherent three-tier pan contract:
-//! - **Intra-patch unison panning** ([`crate::osc::unison_offsets`]): unity-centered
-//!   equal-power (`pan_mono_equal_power_f64(p) * SQRT_2`, center `[1.0, 1.0]`,
-//!   `L² + R² == 2.0`) matching single-voice mono wires `[x, x]` with zero gain jump when
-//!   changing `unison_voices` between `1` and `2..=7`.
-//! - **Voice / zone output panning** ([`pan_mono_equal_power`]): constant-power
-//!   (`-3.01 dB` center, `L² + R² == 1.0`, peak bounded in `[0.0, 1.0]`) at `OutNode`,
-//!   preserving constant acoustic stereo power across `-1.0..=1.0` for both mono and
-//!   uncorrelated stereo voices.
-//! - **Stereo bus & console strip balance** ([`pan_stereo_balance`]): unity-normalized
-//!   equal-power stereo balance (`tan((1 ∓ p) * π/4)`) preserving centered stereo fields
-//!   at exact `[1.0, 1.0]` unity while matching the exact `L/R` ratio of an analog `-3 dB`
-//!   constant-power console pan pot everywhere across `-1.0..=1.0`, used for `Rack` bus
-//!   panning and all mixer strips so nested Audio -> Group -> Master chains never compound
-//!   `-3 dB` center attenuation.
+//! There are two pan laws, each used for one thing:
+//! - **A unison voice inside an oscillator** ([`crate::osc::unison_offsets`]) is placed at
+//!   equal power about a centre of `[1.0, 1.0]` (`pan_mono_equal_power_f64(p) * SQRT_2`),
+//!   so one voice and several are as loud as each other.
+//! - **Whatever a musician pans**, which is a zone's output, an instrument and a strip, is
+//!   placed by the balance law ([`pan_stereo_balance`]): at the centre both sides pass as
+//!   they came, and moving to one side turns the other down by the ratio a constant-power
+//!   pan pot has. Nothing is turned down at the centre, so panned stages one after
+//!   another change nothing while they sit there.
 //!
 //! Voltage-average Mid/Side and mono downmix helpers ([`stereo_mid`],
 //! [`stereo_ms_encode_f64`], [`stereo_ms_decode_f64`]) preserve exact
@@ -123,13 +117,6 @@ pub fn nudge_channel_gain_db(gain: f32, delta_db: f32) -> f32 {
 ///
 /// `pan = -1.0` -> `[1.0, 0.0]`, `pan = 0.0` -> `[0.7071, 0.7071]`, `pan = +1.0` -> `[0.0, 1.0]`.
 #[inline]
-pub fn pan_mono_equal_power(pan: f32) -> [f32; 2] {
-    let [l, r] = pan_mono_equal_power_f64(f64::from(pan));
-    [l as f32, r as f32]
-}
-
-/// Constant-power mono panner in `f64` (`L² + R² == 1.0` across `-1.0..=1.0`).
-#[inline]
 pub fn pan_mono_equal_power_f64(pan: f64) -> [f64; 2] {
     let p = sanitize_sample(pan).clamp(-1.0, 1.0);
     if p <= -1.0 {
@@ -145,8 +132,8 @@ pub fn pan_mono_equal_power_f64(pan: f64) -> [f64; 2] {
 /// Unity-normalized equal-power stereo balance panner preserving centered stereo buses at `[1.0, 1.0]`.
 ///
 /// - `pan = 0.0`: `[1.0, 1.0]` (exact unity pass-through for centered stereo buses).
-/// - `pan > 0.0`: `[tan((1 - pan) * pi/4), 1.0]` (matches `cos(theta) / sin(theta)` of [`pan_mono_equal_power`]).
-/// - `pan < 0.0`: `[1.0, tan((1 + pan) * pi/4)]` (matches `sin(theta) / cos(theta)` of [`pan_mono_equal_power`]).
+/// - `pan > 0.0`: `[tan((1 - pan) * pi/4), 1.0]` (matches `cos(theta) / sin(theta)` of [`pan_mono_equal_power_f64`]).
+/// - `pan < 0.0`: `[1.0, tan((1 + pan) * pi/4)]` (matches `sin(theta) / cos(theta)` of [`pan_mono_equal_power_f64`]).
 /// - `pan <= -1.0`: `[1.0, 0.0]`, `pan >= +1.0`: `[0.0, 1.0]`.
 ///
 /// Strictly bounded in `[0.0, 1.0]` (never boosts an already-full-scale stereo bus) while
@@ -522,21 +509,24 @@ mod tests {
     #[test]
     fn mono_equal_power_preserves_unit_power_everywhere() {
         for i in -100..=100 {
-            let pan = i as f32 / 100.0;
-            let [l, r] = pan_mono_equal_power(pan);
+            let pan = f64::from(i) / 100.0;
+            let [l, r] = pan_mono_equal_power_f64(pan);
             let power = l * l + r * r;
             assert!(
-                (power - 1.0).abs() < 1e-6,
+                (power - 1.0).abs() < 1e-12,
                 "pan={pan}: l={l}, r={r}, L^2+R^2={power}"
             );
             assert!((0.0..=1.0).contains(&l) && (0.0..=1.0).contains(&r));
         }
-        assert_eq!(pan_mono_equal_power(-1.0), [1.0, 0.0]);
-        assert_eq!(pan_mono_equal_power(1.0), [0.0, 1.0]);
-        let [cl, cr] = pan_mono_equal_power(0.0);
-        assert!((cl - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
-        assert!((cr - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
-        assert_eq!(pan_mono_equal_power(f32::NAN), pan_mono_equal_power(0.0));
+        assert_eq!(pan_mono_equal_power_f64(-1.0), [1.0, 0.0]);
+        assert_eq!(pan_mono_equal_power_f64(1.0), [0.0, 1.0]);
+        let [cl, cr] = pan_mono_equal_power_f64(0.0);
+        assert!((cl - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+        assert!((cr - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+        assert_eq!(
+            pan_mono_equal_power_f64(f64::NAN),
+            pan_mono_equal_power_f64(0.0)
+        );
     }
 
     #[test]
@@ -550,7 +540,7 @@ mod tests {
         assert_eq!(pan_stereo_balance(f32::INFINITY), [1.0, 1.0]);
         assert_eq!(pan_stereo_balance(f32::NEG_INFINITY), [1.0, 1.0]);
 
-        // Exact L/R ratio parity with pan_mono_equal_power across (-1.0, 1.0).
+        // Exact L/R ratio parity with pan_mono_equal_power_f64 across (-1.0, 1.0).
         for i in -99..=99 {
             let p = i as f64 / 100.0;
             let [sl, sr] = pan_stereo_balance_f64(p);

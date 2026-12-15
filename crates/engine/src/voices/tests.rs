@@ -450,7 +450,7 @@ fn what_is_not_in_the_song_is_tried_out_on_the_preview_alone() {
     assert!(listen(&mut pool, &score, ms(20.0)).preview > 0.01);
 
     // A zone by itself, and it stops at once when told to.
-    pool.audition_sample(&at, &default_synth_zone(), key(60), 3);
+    pool.audition_sample(&at, &default_synth_zone(), key(60), 1.0, 3);
     assert_eq!(pool.sounding(), 1);
     assert!(listen(&mut pool, &score, ms(20.0)).preview > 0.01);
     pool.stop_auditions();
@@ -1004,7 +1004,7 @@ fn the_voices_are_played_followed_and_rendered_without_the_heap() {
         }
         pool.key_up(&at, LEAD, key(48), &mut serial);
         pool.audition_instrument(&at, &trial, key(KICK), 0.9, 5);
-        pool.audition_sample(&at, &preview, key(60), 6);
+        pool.audition_sample(&at, &preview, key(60), 1.0, 6);
         pool.stop_auditions();
         pool.rewritten(other.sound());
         pool.follow(&other, 0.0, BPM);

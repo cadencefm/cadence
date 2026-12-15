@@ -32,12 +32,6 @@ const FADE_FRAMES: (u16, u16) = (16, 2048);
 /// remembered, for the next note to glide from.
 const MONO_MEMORY: usize = MAX_INSTRUMENTS * 4;
 
-/// How hard something tried out on a rack is played, against how hard it was struck.
-const AUDITION_VELOCITY: f32 = 0.85;
-/// The same for a key held by hand.
-const KEY_VELOCITY: f32 = 0.90;
-/// How hard a sample tried out by itself is played.
-const PREVIEW_VELOCITY: f32 = 0.82;
 /// How long a hit played by hand is held, in seconds.
 const HIT_SECONDS: f64 = 0.22;
 /// How long a key held by hand is taken to last, should it never come up.
@@ -710,7 +704,7 @@ impl Pool {
             origin: Origin::Live,
             key: Some(key),
             note: key,
-            velocity: velocity * KEY_VELOCITY,
+            velocity,
             gate_seconds: KEY_SECONDS,
             seed,
             position: None,
@@ -774,7 +768,7 @@ impl Pool {
                 origin: Origin::Audition,
                 key: None,
                 note,
-                velocity: (struck * AUDITION_VELOCITY).clamp(0.0, 1.0),
+                velocity: struck,
                 gate_seconds: zone.map_or(0.5, |(_, zone)| audition_seconds(zone)),
                 seed: mix_seed(seed, layer as u32),
                 position: None,
@@ -804,11 +798,18 @@ impl Pool {
 
     /// Tries out a sample by itself, in place of whatever was being tried out: `zone`
     /// plays the sample the preview holds, on `note`, until the sample ends.
-    pub fn audition_sample(&mut self, now: &Now<'_>, zone: &Zone, note: MidiNote, seed: u32) {
+    pub fn audition_sample(
+        &mut self,
+        now: &Now<'_>,
+        zone: &Zone,
+        note: MidiNote,
+        velocity: f32,
+        seed: u32,
+    ) {
         self.stop_auditions();
         let start = VoiceStart {
             note,
-            velocity: PREVIEW_VELOCITY,
+            velocity: sanitize_sample(velocity).clamp(0.0, 1.0),
             gate_frames: None,
             seed,
             clock_seconds: now.clock_seconds(),
@@ -1204,7 +1205,7 @@ mod tests {
         let (score, bank) = (two_synths(), SampleBank::default());
         let mut pool = Pool::new(RATE);
         // The oldest voice of all is the preview's.
-        pool.audition_sample(&now(&score, &bank), &default_synth_zone(), key(60), 1);
+        pool.audition_sample(&now(&score, &bank), &default_synth_zone(), key(60), 1.0, 1);
         listen(&mut pool, &score, 64);
         for voice in 0..VOICES - 1 {
             let (on, note) = if voice < 128 {
@@ -1260,7 +1261,7 @@ mod tests {
         };
         let mut pool = Pool::new(RATE);
 
-        // A key is scaled to nine tenths before a layer is chosen for it.
+        // A key is given to the layer the velocity it was struck at falls in.
         pool.key_down(&at, LEAD, key(60), 0.4, 1);
         assert_eq!(held(&pool), [(soft, 60)]);
         listen(&mut pool, &score, 64);
@@ -1280,8 +1281,7 @@ mod tests {
         pool.key_up(&at, LEAD, key(60), &mut serial);
         assert!(held(&pool).is_empty());
 
-        // 0.52 is in the soft layer only once it is scaled.
-        pool.key_down(&at, LEAD, key(62), 0.52, 4);
+        pool.key_down(&at, LEAD, key(62), 0.45, 4);
         pool.key_down(&at, LEAD, key(60), 0.4, 5);
         assert_eq!(held(&pool), [(soft, 60)]);
         // The key moves to the hard layer, and the soft one falls back to the key it

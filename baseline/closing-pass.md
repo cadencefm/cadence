@@ -1,6 +1,6 @@
 # Closing pass: the lower crates
 
-What is known to be improvable in the ten crates the rest of the workspace is built on, one line each: where, what is there, and what would be better. Read a crate's section before building on that crate. Fix an item or decide against it, and delete its line either way; delete this file when it is empty.
+What is known to be improvable in the crates the rest of the workspace is built on, one line each: where, what is there, and what would be better. Read a crate's section before building on that crate. Fix an item or decide against it, and delete its line either way; delete this file when it is empty.
 
 A line marked `twice` is something implemented more than once. Nothing here waits on identical renders: a change that alters the sound is made where it is right and judged by listening.
 
@@ -10,8 +10,24 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-dsp`, settings structs: Bare `f32` fields with the unit in the name (`cutoff_hz`, `decay_seconds`, `threshold_db`). Better: Unit types (`Hz`, `Db`, `Ms`), so a decibel cannot be passed where a ratio is expected.
 - `cadence-dsp::slice`: One module for a live peak recorder, transient detection, grid slicing and offline buffer edits. Better: Separate modules; the peak recorder is not slicing.
 - `cadence-dsp::slice::BufferError`: The sentences a musician reads are still produced by the error's `Display`. Better: The error carries facts; the workspace owns the wording.
-- `cadence-dsp::gain`: `pan_mono_equal_power`, `pan_stereo_balance` and `stereo_ms_width_uncorrelated` each have an `_f64` form and a narrow form that widens, calls it and narrows. Better: One function over `Float`, once `Float` has the trigonometry they need.
+- `cadence-dsp::gain`: `pan_stereo_balance` and `stereo_ms_width_uncorrelated` each have an `_f64` form and a narrow form that widens, calls it and narrows. Better: One function over `Float`, once `Float` has the trigonometry they need.
 - `cadence-dsp::fade`: `TAIL_SILENCE_FLOOR_F32` and `TAIL_SILENCE_FLOOR_F64` are one number written twice. Better: One constant, read at either width.
+- `cadence-dsp::drive` (the Drive kernel, as a module and as an insert): Always runs a DC blocker and its tone low-pass, so with no drive and the tone fully open it is not transparent (about 1.4 dB down at 15 kHz). Better: A stage that passes its input as it came at its neutral settings, and blocks DC only in the modes that make it.
+- `cadence-dsp`, the rhythmic filter insert: Blocks DC in every mode, the linear ones included. Better: Only where its drive makes DC.
+- `cadence-dsp`, delay feedback and chorus wet: A fixed 8.5 kHz one-pole low-pass nobody set. Better: A damping parameter when processors become one family, or nothing.
+- `cadence-dsp::lofi` (`LOFI_MAX_RATE_HZ`): At an engine rate above 48 kHz the rate reduction cannot be turned off. Better: Its top setting is the engine's rate.
+- `crates/dsp/src/saturate.rs:328-330` (Tape): Biased to one side at an asymmetry of 0, which its doc says it is not. Better: Symmetric at 0.
+- `cadence-dsp`, envelopes: A voice envelope's release snaps to nothing at -60 dB while a hold-decay runs to -140 dB; a decay in milliseconds is the time to -60 dB in one and a time constant in the rhythmic envelope; a hold tops out at 500 ms in one and 5,000 ms in another. Better: One meaning of a time and one floor.
+- `cadence-dsp`, the acid envelope: An accent shortens the whole decay by `(decay * 0.48).clamp(42, 210)`, as literals. Better: Named figures of the acid model.
+- `cadence-dsp::saturate`: Each of the four drive modes makes up its level by its own law, and the state-variable filter's band-pass peak is not normalised. Better: One stated rule for level through a stage.
+- `cadence-dsp` and `cadence-engine`: Five different levels count as silence (the tail floor at two widths, the envelope floors, the sampler's, the stolen voice's). Better: One floor, named once.
+- `cadence-dsp::sampler_voice`: A sample starts with no fade, ends with a 1.5 ms fade only when it does not loop, and is read faster than it was recorded with no band-limiting. Better: A fade only where the sample does not start or end at rest, and band-limited reading.
+- `cadence-dsp` and `cadence-engine`: How fast a value glides is a literal where it is used (5, 4, 3 and 1.5 ms; 30 ms for a delay's time; 15 ms for a reverb's size), and a high-pass counts as off below 20.5 Hz in one place and 21 Hz in another. Better: Named in `bounds`.
+- `crates/dsp/src/gain.rs:102`, `crates/notation/src/spec.rs:465-467`, `crates/notation/src/unit.rs:204`: A fader's top is 6.0 dB, a gain of 2.0, and 6.0206 dB, so a fader nudged up at its top goes down. Better: One ceiling.
+
+## `cadence-id`
+
+- `cadence-id`: The docs promise an identity is never given twice and comes from one count a song keeps; `after` is the highest held plus one, per kind, so a removed thing's identity is given again, and gives `None` at `u16::MAX`. `sound`'s `next_rack_id`, `next_effect_id`, `next_duck_id` and the model's `next_*_id` inherit it: a new rack takes a removed rack's solo flag. Better: A count the song keeps, or docs that say what `after` does.
 
 ## `cadence-notation`
 
@@ -21,6 +37,14 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-notation::choice`: Each choice lists its own index as a spelling by hand (`"0"`, `"1"`). Better: Reading an index is the unit's job, once.
 - `cadence-notation::spec::Param`: Each parameter table implements it by calling its own inherent `spec`, so there are two ways to ask a parameter for its specification. Better: The trait's alone, once nothing asks in a `const`.
 - `cadence-notation::unit::Kept`: A parameter counted in whole numbers, a key or a number of voices, is kept as a number like any other, so a file writes `60.0`. Better: A whole number kept as one.
+- `crates/notation/src/spec.rs:429-433` (`Spec::kept`): A whole or listed value is not rounded when kept, though it is when read. Better: One rounding.
+- `cadence-notation::spec`: A position in frames past 2^24 loses precision as an `f32`, and the sample cap admits about 67 million frames. Better: Frame positions kept as whole numbers.
+- `cadence-notation::spec`: The constructors check nothing: a choice of one member normalises to not-a-number, a low above a high panics later, `Listed::new` takes any order, `resting_at` takes a rest outside the range. Better: Constructors that refuse at compile time.
+- `cadence-notation::unit`: Text that is written and does not read back: a note as `C4 (60)`, frames as `12000 (25%)`, bits as `24 bit (Off)`, and the short forms `1.4k`, `+7c`, `8b`, `+2d`, `0.5st`. Better: Every written form reads back, and a test over every unit holds it.
+- `cadence-notation::unit`: A value that rounds to zero is written with a minus sign in several units. Better: Zero has no sign.
+- `cadence-notation::unit`: Two rules for a bare number and a suffix: pan against a bipolar percent, gain ignoring what stands before `%`, a percent deciding by whether there is a `.`. Better: One rule.
+- `cadence-notation::spec` (`scaled`): A factor that overflows gives the default, not the end of the range. Better: The end.
+- `cadence-notation::name`: A name admits U+2028, U+2029, U+202E, U+200B and U+FEFF, and `salvaged` drops a vertical tab, form feed or next-line without leaving a space. Better: Refuse or strip what cannot be seen, and a space where a break was.
 
 ## `cadence-music`
 
@@ -30,6 +54,12 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-music::key::Key`: `root` and `scale` are public fields. Better: Nothing: each is a checked value and every pair of them is a key.
 - `cadence-music::note::StepCondition`: Writes itself as `3:4` through `Display`, while every other value is written by a notation unit. Better: A notation unit for it, with the reading side.
 - `cadence-music::bars::BarSpan`: Fields named `start_step` and `length_steps`, and `step_to_bar_beat_step` returning a one-based triple. Better: A position type with named parts.
+- `cadence-music`: Arithmetic that panics on overflow where its siblings saturate: `Key::stepped`, `Key::spell_under`, `Scale::semitones_at`, `euclidean_hit`, `BarMap::bar_span`, `next_bar_start`. Better: Saturating.
+- `cadence-music::bars` (`BarMap::new`): Overlapping changes are not checked, and it loops to `until` without a bound. Better: Checked, and bounded.
+- `cadence-music` (`Offset`): Two upper bounds and two orderings (`total_cmp` and `PartialOrd`), and it accepts -0.0. Better: One bound, one order, and no negative zero.
+- `cadence-music::curve` (`value_at`): Points at the same place and points past the period are misread. Better: Refused when the curve is made.
+- `cadence-music` (`Written`): Made from notes out of order in quadratic time. Better: Sort once.
+- `cadence-music` (`Triad::notes`): Near the top of the range the three notes collapse to `[127, 127, 127]`. Better: Refuse, or voice it downwards.
 
 ## `cadence-sound`
 
@@ -64,7 +94,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-sound::mixer::effect_params`: The effect parameter table writes each range as a literal, though `cadence_dsp::bounds` now holds the same numbers and the kernels clamp to them. Better: The table reads the constants, so a range is stated once.
 - `cadence-sound::instrument::SamplerParams`: A stored `0` at an end marker means "to the end of the sample", and a sampler with no sample has no markers to ask about. Better: An end that is either a frame or `End`, as a type.
 - `cadence-sound`, parameter enums: `ModuleParam` and `EffectParam` are flat, so an address can name a parameter its kind lacks and the owner answers `ParamError::Absent`. Better: A parameter enum per kind (the `EffectParam` row above, and the same for modules).
-- `cadence-sound`: `PatchCable`, `RackModule`, `PanelPin`, `SamplerParams`, `SamplerModule`, `RackPreset`: Public fields with a `validate()` run after the fact, so a value can be wrong between the write and the check. (`EffectDevice` and `Modulator` were on this list; their fields are private now.) `Mixer::instrument_mut` hands out a patch that holds these. Better: Private fields behind the checked setters that now exist.
 - `crates/sound/src/instrument/templates.rs`: The built-in templates wire modules by literal number (`c!(4)` from `m!(1)` to `m!(3)`) and build with `expect` in `build_zone` and `build_patch`. Better: A builder that hands out identities as modules are added, so a template names its parts and cannot name a missing one; templates that cannot fail.
 - `crates/sound/src/mixer/effects.rs`: `FilterEffect` holds a groove slot and an optional node; the node wins when present, and the slot is still stored. Better: One value that is either: `Follows::{Groove(GrooveSlot), Material(NodeId)}`.
 - `crates/sound/src/filter_grooves.rs`: An empty slot writes as "07 Neutral Pulse", and that text cannot be read back, because reading matches the grooves the bank holds. Better: Reading accepts a bare slot number for any slot.
@@ -74,7 +103,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-sound::mixer`, lanes: A duck names the lane that drives it and a modulator the lane that restarts it. The mixer cannot know whether the lane exists, so the project has to call `Mixer::forget_lane` when it removes one. Better: Nothing better while lanes and racks have different owners; the project's one remove-lane operation is where the call lives.
 - `cadence-sound::mixer::ModTarget::Send`: A link on the master can be written to move a send, though the master has none. One check refuses it (`Strip::check_send_links` with no sends). Better: Links typed by what their strip can hold.
 - `cadence-sound::mixer`, caps: `MAX_RACKS = 24` and `MAX_INSTRUMENTS = 16` are today's totals carried over (16 voice + 4 bus + 4 return racks; 16 racks with voices). The per-role caps are gone. Better: Numbers chosen from what the engine's pools cost.
-- `cadence-sound::mixer`, structural changes: Each one copies the mixer, changes the copy and checks it whole. One statement of the invariants, at the cost of copying every instrument's settings per structural edit. Better: A check local to the change, if the copy ever shows up in a measurement.
 - `cadence-sound::mixer`, wording: `MixerParam::label`, `ModTarget::label` and the sentences in structural errors are words a musician may read, composed in the domain crate. Better: The domain names things; the workspace words them.
 - `cadence-sound::mixer::LiveFlags`: Mute and solo are public sets keyed by `StripRef` and rack ID, and a flag for a rack that has been removed stays in them. Better: The project's remove-rack operation clears them, or the flags live beside the mixer they describe.
 - `cadence-sound::mixer::EffectDevice::prefers_subtle_insert_mix`: A delay or reverb starts at 30% wet on a strip that carries dry sound and fully wet on a return. The device knows only its half; the caller has to ask `Mixer::fed_by` whether the rack is fed only by sends. Better: One creation operation on the mixer that takes the kind and the strip.
@@ -95,6 +123,16 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-sound::instrument::Graph`: The compiled order sits in a `Box` beside the modules and cables, so a zone stays small to move while a voice still copies the order by value. Better: An order small enough to hold inline: it is some 1.5 kilobytes because every list in it is sized for the largest graph.
 - `cadence-sound::instrument`: `RackParam`, `Common`: The family of an instrument's own five parameters is still called `RackParam`, and its wire names say `rack`, though the five belong to the instrument and a rack's strip has its own gain and pan. Better: A name that says whose they are, changed with the wire names in one place.
 - `cadence-sound::instrument`: `Playing`: A zone's root is a bare `u8` held no higher than the top key by its setter. Better: `MidiNote`.
+- `crates/sound/src/mixer/racks.rs:247-258` (`effect_mut`, `modulator_mut`): Public, and lend `&mut`, so an effect or a modulator can be replaced whole, leaving two with one identity and links from nothing. Better: `pub(super)`.
+- `crates/sound/src/instrument/range.rs:118-133`: A velocity layer read from sample files loses its top velocity, so some notes play nothing. Better: The file's range is inclusive.
+- `cadence-sound::instrument::samples`: An unpitched sample among pitched ones lands on a root that is taken; one unpitched sample makes an instrument that is not a kit and answers one key, two make a kit; a kit cut from slices drops those past the 32nd though the doc says there are none (`MAX_SAMPLE_SLICES` is 64, `MAX_ZONES` 32). Better: One rule for where an unpitched sample goes and what makes a kit, and one limit.
+- `cadence-sound::instrument::zone`: A zone's root moved to the top and back loses its samplers' roots to the clamp. Better: A sampler's root kept as an offset from its zone's, or the move refused.
+- `crates/sound/src/instrument/modules.rs:1129-1131`, `crates/sound/src/mixer/effects.rs:269-272`, `crates/sound/src/instrument/mod.rs:513-517`: A position that is not a number rests a rack's, zone's or strip's parameter and sends a module's or an effect's to the bottom of its range. Better: Place every value by the kind's own spec.
+- `crates/sound/src/mixer/strip.rs:77`, `:85-86`: The master's gain rests at 1.0 by its spec and a new master holds `MASTER_HEADROOM`, 0.72. Better: One of the two.
+- `crates/sound/src/filter_grooves.rs:413-428`: Nudging a filter's pattern from an empty slot outside the grooves goes the wrong way. Better: The nearest groove in the direction asked.
+- `crates/sound/src/mixer/heard.rs:14-15`: The doc and `with_members` disagree on a bus that is both muted and soloed. Better: The owner's answer, stated once.
+- `cadence-sound::instrument::modules`: Setting a sampler's loop mode clears `one_shot` without saying so. Better: One setting that has both, or a refusal.
+- `crates/sound/src/mixer/flags.rs:9`: Says the flags are saved with the project, and the project's file has no place for them. Better: True once step 4 gives them one.
 
 ## `cadence-audio-codec`
 
@@ -102,31 +140,29 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-audio-codec::wav`, sixteen bits: A sample is written as the nearest of 32,767 steps to full scale and every decoder reads 32,768, so one written and read back is quieter by a part in 32,768. A WAV is written as 16-bit PCM whatever the sample was decoded from. Better: 24-bit or float for what was not 16-bit to begin with.
 - `cadence-audio-codec::decode`, more than two channels: The first two channels of a file with more are taken as left and right. Better: Refusing it, or mixing down.
 - `cadence-audio-codec::decode`, a packet that does not decode: Passed over, and the sample is what the rest decodes to. Better: Saying so to whoever asked.
+- `crates/audio-codec/src/decode.rs:86-121`: A 236-byte WAV stating 32,768 channels, or an AIFF stating 65,535, panics inside the decoder in a debug build and wraps in release. Better: Refuse a channel count outside 1 to 32 before handing the file on.
+- `crates/audio-codec/src/wav.rs:14`, `crates/audio-codec/src/decode.rs:20-21`: Two caps for one thing, so a stereo render of about 6 to 11 minutes that may be written cannot be read back as a sample; the decoded cap counts every channel though two are kept. Better: One cap, counting what is kept.
+- `crates/audio-codec/src/decode.rs:46-47`, `:227`: A float file is clamped to full scale as it is read. Better: Only what is not a number is replaced; level is clamped where sound leaves.
+- `crates/audio-codec/src/wav.rs:209-217`, `crates/audio-codec/src/stated.rs:121-133`: Restating a file rewrites `smpl`, `inst` and `adtl` whole and loses a second loop, the manufacturer's fields, a gain and notes; a backward loop reads as forward. Better: Change the fields the metadata owns and keep the rest.
+- `crates/audio-codec/src/decode.rs:36-39`: An AIFF's root key and loop are not read, nor any other stream format's; only RIFF states anything. Better: Read `INST` and `MARK`, or say so.
 
 ## `cadence-model`
 
 - `crates/model/src/material/transform.rs`, `crates/model/src/measures.rs`: One measure under two names: the transform is Velocity, the lane's setting is Dynamics. Better: One specification now (`measures::DYNAMICS`); the two labels are what the editor shows, so renaming either is the owner's.
-- `crates/model/src/project.rs:620` (`Draft::finish`): Drops nodes and lets go of what moved them without saying which. Better: Listed under "Kept as found, could be better"; with `formats` and the session.
 - `crates/model/src/material/nodes.rs`: A node is found by searching the list, and every change copies the list and resolves the whole graph again. Better: An index by identity, and a check of only what the change can reach.
 - `crates/model/src/material/node.rs`: A source's own settings (a Euclidean rhythm's pulses, steps and rotation; a seeded curve's range and seed), an arpeggio's mode and a chance's seed are fields set by redefining the node, not parameters. Better: Each a parameter like any other setting.
 - `crates/model/src/material/transform.rs`: A control transform names the control it locks by text, and each rack a lane plays is asked what answers to it. Better: Kept on purpose: material belongs to no rack, so it cannot hold a rack's address.
 - `crates/model/src/arrangement/mod.rs`: A draft is a full copy and finishing checks everything. Better: Checking what a change can reach.
 - `crates/model/src/arrangement/lane.rs`, `section.rs`: `Lane`, `Section` and `Instance` are plain values with public fields. Better: Kept on purpose: they are what is handed to a draft, and being whole is the arrangement's.
 - `crates/model/src/arrangement/item.rs:10`: `MAX_OFFSET` is 1,048,576 steps, eight times the longest song. Better: A bound with a stated reason.
-- `crates/model/src/project.rs` (`Draft`), `crates/model/src/arrangement/mod.rs:413-423`: A project draft's parts are public, so a lane can be removed from the arrangement alone, leaving the mixer following it, and a rack, an effect, a send, a zone or a macro can be taken from its part alone, leaving a binding, a modulation or a pin naming it; the draft then does not finish. `Draft::remove_lane` and `Draft::remove_node` do all of it; for the rest the caller has to call `Draft::forget_what_is_gone`. `lane_mut`, `section_mut` and `instance_mut` hand out the plain part, checked when the draft finishes. Better: Only the draft's own operations where a change crosses owners, each forgetting what it takes away.
-- `crates/model/src/project.rs:105`, `:140`, `:146`, `:164`: What holds pins or stand-ins is named by a `SheetRef`, which can also name the song. The song holds neither. Better: A type for "a section or one of its instances", used by `Driver::Pins`, `Refused::Pinned`, `Refused::StandIn` and `Refused::StoodIn`, and by the two `ContextParam` variants that differ only in it.
 - `crates/model/src/macros.rs:95` (`Binding::at`): A sweep is `from + (to - from) * turned`, as it was. Fully turned it can land one unit in the last place off `to` (0.9 to 0.1 ends at 0.100000024). Better: A form exact at both ends.
 - `crates/model/src/macros.rs:9`, `:19`, `crates/model/src/modulation.rs` (`MAX_MODULATIONS`): Eight macros, sixteen bindings each, 256 modulations: the numbers as found, with no recorded reason. Better: Numbers chosen from what the evaluator and the controller surface cost.
 - `crates/model/src/address.rs`, pins: A pin holds a value as it is read (440 Hz); a binding and a modulation move a dial position (0 to 1). Two ways to say where a parameter is. Better: Both are right for what they do (a pin is read by a person; a sweep should follow the taper), but a marker can only be moved, not pinned, because its value needs the sample's length.
 - `crates/model/src/project.rs` (`Song::feel`), `crates/model/src/arrangement/context.rs`, `crates/model/src/material/transform.rs`: A swing, a dynamic and a transposition are numbers checked against their specification where they are stored. Better: A type for each that cannot hold a wrong value.
 - `crates/model/src/project.rs` (`Refused::Timing`): One refusal for two causes: a launch that waits for too many bars, and too wide a late tolerance. Better: One each.
-- `crates/model/src/groove_bank.rs`: `GrooveBankRef` checks its path by hand (relative, no control characters, a length limit); a sampler's sample path is checked the same way at `crates/model/src/material/validate.rs:724`. Better: One portable-path type for every path a project stores.
+- `crates/model/src/groove_bank.rs`, `crates/sound/src/instrument/modules.rs` (a sampler's path): `GrooveBankRef` checks its path by hand (relative, no control characters, a length limit); a sampler's path is an unchecked `Option<String>` that may be absolute or climb out with `..`, and `cadence_store::Disk::named` has a branch for a rooted name. Better: One portable-path type for every path a project stores, relative and never climbing, and no rooted branch in the store.
 - `crates/model/src/song.rs` (`Song`), `arrangement/lane.rs` (`Lane`), `section.rs` (`Section`, `Instance`), `modulation.rs` (`Modulation`), `item.rs` (`Play`), `lane.rs` (`Launch`): Public fields, each of a type that is valid alone. What spans fields or needs the rest of the project is checked where the value is held: by its collection's draft and by `Project`. Better: Private fields with the checks in the type, where a rule belongs to the type alone (a section's length, an instance's start).
 - `crates/model/src/project.rs` (`Draft::apply`): A draft is one copy of the project, changed in place. Each change asks `drivable` of every driver before and after it, and the whole project is checked once when the draft finishes. Better: The edit says which targets it can end, so only their drivers are asked.
-- `crates/model/src/project.rs` (`Project::new`): A project made of parts keeps an unnamed node nothing reads until its first change, where `Draft::finish` drops it. Better: One rule at both doors.
-- `crates/model/src/arrangement/sheet.rs` (`Sheet::put`): Inside the arrangement a sheet replaces an item with the same identity; `arrangement::Edit::AddItem` refuses one already held before it gets there. Better: A sheet that only adds.
-- `crates/model/src/address.rs` (`Driver::Pins(SheetRef)`): A pin's holder is named by a sheet reference, which can say "the song", and the song pins nothing. Better: A type with the two holders there are.
-- `crates/model/src/arrangement/param.rs` (`ContextParam`): A section's and an instance's settings are two variants with the same members. Better: One variant over "a stretch".
 - `crates/model/src/arrangement/lane.rs` (`lane::Edit::Launch`): Adds a launch slot or changes the one for its node, as the old `AddLaunchable` did. Better: `AddLaunch` and a slot edit.
 - `crates/model/src/arrangement/laid.rs` (`Contents::lay`): The laid sheets are built whole on request, for every lane, from the arrangement and a length. Nothing keeps them between two readers. Better: Kept beside the project and rebuilt only for the lanes a change touched.
 - `crates/model/src/scope.rs` (`Parts::scope_of`): An item that names an instance to be played in, where that instance is gone, is played in whatever each note sounds in. An arrangement cannot hold such an item, so the arm is reached only in a draft. Better: An item that cannot name an instance that is not there.
@@ -134,7 +170,7 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `crates/model/src/material/groove.rs`: A groove of eight or thirty-two to the bar is written as a curve and a stage that halves or doubles its speed. Better: A curve whose period says it, one node instead of two.
 - `crates/model/src/timing.rs` (`Project::lands`): A change may land on a boundary already passed, when it is within the late tolerance, so the answer can be before the step asked from. Better: An answer that says how late it is, so that what plays it cannot mistake it for a step to wait for.
 - `crates/model/src/timing.rs` (`Boundary::Cycle`): The turn of a node is read with nothing stood in, whichever instance is playing. Better: The node as the playing instance reads it.
-- `crates/model/src/sketch.rs`: The built-in song lives in the model, with three `expect`s on constants that a test holds true. Better: Content owned by whoever opens with it (the session), and constructors that cannot fail for constants.
+- `crates/model/src/sketch.rs`: The built-in song lives in the model, with five `expect`s on constants that a test holds true. Better: Content owned by whoever opens with it (the session), and constructors that cannot fail for constants.
 - `crates/model/src/controls.rs` (`Parts::note_controls`): The whole song is read each time it is asked. Better: Read per lane, or kept with the revision it was read at.
 - `crates/model/src/project.rs` (`Refused::Harmony { at: SheetRef }`): Whose harmony is not a degree curve is said with a sheet's name, because the song, a section and an instance are the three that set one. Better: A name for the three levels that set things, of which a `SettingsRef` is the upper two.
 - `crates/model/src/arrangement/param.rs` (`ContextParam::Lane`, `Item`): Two addresses that differ only in whose voice settings they reach, as the conductor's two did. Better: One address with a name for "a lane or an item".
@@ -143,16 +179,33 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-model::project::Draft::finish`: Finishing a draft drops each node with no name that nothing reads, and lets go of what moved it, and gives back the project alone. `Project::new` keeps such a node, so a project read from a file can hold one that its first change drops. Better: `finish` saying what it dropped, and `new` refusing what `finish` would not leave.
 - `cadence-model::song::Edit::Tempo`: The edit takes an `f32` and the tempo is an `f64` (`cadence_music::tempo::Bpm`). Better: One width.
 - `cadence-model::material::transform::Transform`: It cannot be made at rest from its kind, as a module, an effect and a modulator can, and `set_param` refuses one end of a fold window against the other, so its settings are right only when set together. A file writes a transform in its own shape for that reason, where everything else with parameters is written through its table. Better: Goes with the one trait for what has parameters.
+- `crates/model/src/project.rs:479-490`, `crates/model/src/address.rs:166-185`: A modulation may move a setting of the node it reads, directly or through a macro, and reading it then never ends (`crates/eval/src/driven.rs:243-244` starts the depth again). `Graph::draws_on` at `nodes.rs:270` is unused. Better: Refused when the modulation or the binding is made.
+- `crates/model/src/address.rs:125-128`, `crates/model/src/material/transform.rs:381-418`: A fold's window is checked when set and not when pinned or driven, and `crates/eval/src/notes.rs:435` has a second rule. Better: One check on every way in.
+- `crates/model/src/project.rs:622-634`: A node with no name that nothing reads is dropped before the graph is checked, so adding one that is invalid succeeds and changes nothing. Better: Check, then drop, or refuse it.
+- `crates/model/src/project.rs:672-675`: Removing a node forgets a stand-in keyed by it at once, where every other reference is refused when the draft finishes, so removing and adding a node in one change loses the stand-in. Better: One rule for every reference.
+- `crates/model/src/material/node.rs:150-152`, `:523-534`: A Euclidean rhythm's rotation is unchecked when made and clamped on resize. Better: Checked when made.
+- `cadence-model::store` (`SongStore::open`): The groove bank's fingerprint is never compared with what the song names. Better: Compared, and a difference said.
+- `cadence-model::project`: Pins and stand-ins have no limit, and every edit walks all of them. Better: A limit, as everything else has.
+- `crates/model/src/project.rs:690-694`: Removing a lane widens a modulator that listened to it into one that hears any note, without saying so. Better: Let go as a driver is, and said.
+- `crates/model/src/timing.rs:72`: `Project::lands` panics on overflow. Better: Saturating.
+- `cadence-model`: Lifting a pin that is not there succeeds where unbinding or unlaunching what is not there is refused. Better: One answer.
 
 ## `cadence-store`
 
 - `cadence-store::Disk::named`, `cadence-model::groove_bank::GrooveBankRef`, `cadence-sound::instrument::SamplerModule::path`: A song names its groove bank by a path that must be relative and a sampler names its file by any text at all, so `Disk` reads a sample named from the root as itself and has no such case for a bank. Better: One type for a file a song names, with one rule for where it is looked for; settle it with the content being rewritten, when what the examples name is seen whole.
+- `crates/store/src/file.rs:60-62`, `:42`: The partial file is made readable by all before it takes its target's mode; a dangling link is replaced, not followed; a bare relative path skips the folder's sync; a read-only file is overwritten without a word; a crash leaves partial files that are never cleared. Better: Made private, then given its mode; each of the others refused or done.
 
 ## `cadence-formats`
 
 - `crates/formats/src/project/notes.rs`, a tone: Its pitch is named by one of two keys, `degree` or `key`, and which was meant is checked as it is read. Better: One text form for a pitch in `cadence-music`, written as one value.
 - `crates/formats/src/project/arrangement.rs`, a held parameter: Written in the form its parameter keeps, which is asked of the whole project, so the arrangement is read twice: once without what it holds, to have a project to ask, and once with. Better: The model answering for a parameter's form from the parts that own it, without an arrangement.
 - `cadence_model::store::Why::Shape`: Its `detail` is a sentence made by the JSON reader, or by this crate's own readers of an identity, a name, a choice and a value with one text form, so it is wording made below the workspace. Better: A typed reason for each of this crate's own refusals, and the reader's sentence kept only for what is not JSON at all.
+- `crates/formats/src/params.rs:115`, `crates/formats/src/project/notes.rs:84`, `crates/formats/src/project/arrangement.rs:393-398`, `crates/model/src/arrangement/sheet.rs:23-28`: Duplicates are looked for in quadratic time, so a file under the size cap can take minutes to read. Better: A set.
+- `cadence-formats::params`: A parameter of -0.0 is written and reads back as 0.0, so what is read is not what was written. Better: No negative zero in a spec.
+- `crates/formats/src/project/material.rs:85-134`: A transform's settings are written under their fields' names, not the parameter table's. Better: Through the table, as every other parameter is; before the songs are converted.
+- `cadence-formats::fault`: Where a fault is has few places, a thing held twice is spelt several ways, a wrong shape carries the JSON library's English, and `NoSuch` is used for more than it says. Better: Paths to the value, one spelling, and facts only.
+- `cadence-formats`: A structure is also accepted written as a list, and a tempo is kept narrower in the file than in the model. Better: Structures only, and the model's width.
+- `cadence-formats`: What is written is copied out of the model field by field. Better: Destructured, so a new field does not compile until it is written.
 
 ## `cadence-playback`
 
@@ -162,6 +215,8 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-playback::score::Score::sounding`: The score lists the racks that play at least one event, for the store's readiness check. Better: The store asking the events.
 - `cadence-playback::sound::Sound::follow`: A sound may lack the pattern of an effect that follows a node, and the effect then plays its groove slot. Better: A sound that is complete, or an effect that says which it plays.
 - `cadence-playback::score::Builder::play`: The place of an event's lane in the order is found by searching the lane list for every event. Better: Looked up once for each lane.
+- `crates/playback/src/score.rs:276-281` (`lanes_at`): In the last step of a song that stops, what a lane moves ramps back towards its first value; a song that carries on holds. Better: Hold for both.
+- `crates/playback/src/score.rs:285` (`Score::locks`): Takes any event, so one from another score reads the wrong locks. Better: Locks handed out with the event.
 
 ## `cadence-eval`
 
@@ -194,12 +249,22 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-eval::song`, `Walk::sounding`: Reads back from a stretch by the longest gate a note may have (64 steps) on every lane, to find what is still held. Better: Knowing the longest gate the song actually holds.
 - `cadence-eval::window::Run::windows`: Each later passage is compared with the window's first, mixer against mixer, unless both are readings of one song as it stands. Better: The session saying which of its changes touched the mixer.
 - `cadence-eval::window`, order within a step: The lanes of a step are read in their order, launched or not. The old compile read the launched lanes first. Better: Nothing.
+- `crates/eval/src/walk.rs:430` (`Walk::rate`): Stretch factors along a chain are multiplied without reducing, so sixteen nested doublings panic on overflow. Better: Reduce at each step.
+- `crates/eval/src/clock.rs:18`, `:32`, `:36`, `:136`, `crates/eval/src/notes.rs:233`, `:394`: A period is cast with `as`, so a polymeter past `i64::MAX`, or `u32::MAX` under a variation, plays the wrong notes. Better: The clock counts in the width the model allows, or the model caps a period at what the clock counts.
+- `crates/eval/src/walk.rs:391-409` (`Walk::mode`): Recurses into every input with no memo, so a chain of joins costs two to the depth on every reading. Better: Remembered per node, as `resolved` is.
+- `cadence-eval`: The notes in one step have no bound: 81 nodes of nested stacks make a million. Better: A limit the model states.
+- `crates/eval/src/played.rs:277`, `crates/eval/src/window.rs:356-359`: A note that swing pushes past a looping song's last step is lost when an item plays it and kept when a launch does. Better: One rule: it lands in the next pass.
+- `crates/eval/src/sound.rs:276-280`: A later passage of a window that modulates something the first mixer lacks fails the whole window, though hands are filtered. Better: Filtered alike.
+- `crates/eval/src/sound.rs:167`, `crates/eval/src/driven.rs:130-134`, `:154-170`: A hand on a strip's gain is applied twice in a passage without that gain's modulation when another passage of the window has it. Better: Counted once.
+- `crates/eval/src/clock.rs:76-84`: A neutral time-scale drops a note in the last millionth of its step. Better: The edge belongs to the next step.
+- `crates/eval/src/window.rs:360`, `:393`: A launch of a node that is not notes fails the window; an audition of one sounds nothing. Better: One rule, refused where it is asked.
+- `crates/eval/src/sound.rs:335`, `:346`: Two more readings that discard a failure, beside the four already listed. Better: With them.
 
 ## `cadence-engine`
 
 - `crates/engine/src/modular_voice/nodes/sampler.rs:148-164`: A sampler voice keeps the index its sample had in the bank and checks the key there on every frame, reaching into the bank as a slice. Better: Engine step: `SampleBank::at` and `find`.
 - `crates/engine/src/modular_voice/mod.rs` (`Staged::dial`, `cable`, `frames`): A module, cable or sampler the zone does not have is passed over without a word. Better: Stands, and now says so: a note that waited to start may name what was since taken out of its zone, and the score refuses a lock its rack cannot be driven by when it is made. Tested through the pool.
-- `crates/engine/src/modular_voice/nodes/out.rs:38-39`, `:93`, `:99`: The Out node brings a pan, a level and a spread into range that a graph has already checked; the test that reaches the guard writes private state to do it. Better: goes with the settings that can only hold what is in range (see "Kept as found", `Module`, `Cable` and the settings of each kind of module).
+- `crates/engine/src/modular_voice/nodes/out.rs`: The Out node brings a pan, a level and a spread into range that a graph has already checked; the test that reaches the guard writes private state to do it. Better: goes with the settings that can only hold what is in range (see "Kept as found", `Module`, `Cable` and the settings of each kind of module).
 - `cadence-engine::modular_voice`: `ZoneTriggerSpec::root`: A zone's root key as a bare `u8`. The note a voice starts on is a `MidiNote`, as the score gives it. Better: `MidiNote`.
 - `cadence-engine::modular_voice`: `ModularVoice::graph`: A voice that has played nothing holds no graph, so every per-frame function begins by asking whether there is one. Better: An idle voice and a sounding voice as two types.
 - `cadence-engine::modular_voice::nodes`: The eleven kinds are listed three times: the `ModuleNode` enum, the macro that dispatches to whichever a slot holds, and the match that builds a node. Better: One table that makes all three.
@@ -208,7 +273,7 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-engine::voices`: `Pool::new(sample_rate)` and `Now::sample_rate`; `ModularVoice::idle(sample_rate)` and `ZoneTriggerSpec::sample_rate`: The rate is said when the voices are made and again with every note. Better: Voices made for a rate, which a note does not restate.
 - `cadence-engine::voices`: `Pool::rewritten`: Whoever replaces the sound must call it, and nothing makes them: a pool that is not told goes on following settings by the old places. Better: The pool is handed a new sound through the one entry that also does this.
 - `cadence-engine::voices`: `MOST_ZONES_A_NOTE_PLAYS` (was `MAX_MATCHED_ZONES`): One note plays at most eight zones of an instrument; a ninth that answers is not played, without a word. Better: A limit `sound` states and an instrument is checked against, or none.
-- `cadence-engine::voices`: `VOICES`, `FADES`, the audition velocities and lengths; `scheduler::MOST_WAITING`: How many voices, fades and waiting notes there are, and how hard and how long something tried out is played, as constants of the engine. Better: The audition's velocity and length are how the editor tries a sound, and belong with whoever asks.
+- `cadence-engine::voices`: `VOICES`, `FADES`, the audition lengths; `scheduler::MOST_WAITING`: How many voices, fades and waiting notes there are, and how long something tried out is played, as constants of the engine. Better: The audition's length is how the editor tries a sound, and belongs with whoever asks.
 - `cadence-engine::voices`: `Pool::audition_sample`: The note a sample is tried out on is the caller's to give, though the zone it plays has its own root. Better: The zone's root, read from the zone.
 - `cadence-engine::modular_voice`: `ZoneTriggerSpec::common`, `aim`, `follow_zone`: The kernel is handed all of an instrument's `Common` and reads only its tuning. Better: `sound` gives the tuning as a value of its own, so the kernel cannot read a level or a filter that is the shaping's.
 - `cadence-engine::mixing`: `GLIDE_MS`, `ducking::FOLLOW_MS` and `SETTLE_SECONDS`, the four strikes and four presses a strip or a duck can have waiting: How fast a level glides, how fast a duck presses, and how many notes can be waiting on a strip's latency, as constants of the engine; a fifth note inside one latency pushes out the oldest without a word. Better: The times named in `cadence_dsp` beside the other smoothing times, and the count following from the longest latency a chain can have.
@@ -216,3 +281,14 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-engine::mixing`: `Mixing::render` reads what lanes move on every run, though the player gives it a new place to read only as often as it follows. Better: Reading is a call of its own, as the voices' `follow` is, and `render` only mixes.
 - `cadence-engine::mixing::modulation`: A modulator that listens for notes is started and let go by a count of frames the caller works out from the note's gate, so a key held by hand has no length to give. Better: With the player: a strike and a release as two calls, as a voice has.
 - `cadence-engine::voices`: `Pool::render` (`Samples::preview`): The sample being tried out is handed to each render by the caller, so that no voice reads one that was replaced is the caller's to keep. Better: The pool holds what the preview plays, and replacing it stops the voices that read it.
+- `cadence-engine::voices`: A zone with no envelope is gated by one the engine supplies, open at once and 60 dB down in 10 ms when its note ends, and a zone that is only a sampler has that multiplied by the sampler's own 10 ms release. Better: One release, which the zone states.
+- `cadence-engine::voices`: Three lengths for ending a voice without a click: 3.5 ms for a choke, 10 ms for a fast release, 2 ms for a steal. Better: One named length.
+- `cadence-engine::modular_voice` (`DEFAULT_TAIL_TIMEOUT_SEC`): A voice still ringing after two seconds is cut with no fade. Better: Faded, or left until it is quiet.
+- `crates/engine/src/voices/voice.rs:345-349`, `crates/engine/src/voices/shaping.rs:121`: A mono zone that is not legato empties its instrument's filter under a sound that carries on, and snaps its level and pan, which clicks on every note when the filter is closed. Better: Aim on any take-over; snap only from rest.
+- `crates/engine/src/voices/pool.rs` (`FADES`): A ninth voice stolen within 2 ms is cut in one frame; one six-note chord on an eight-layer instrument needs 48. Better: Every stolen voice fades.
+- `crates/engine/src/mixing/mod.rs:104-107`, `crates/engine/src/mixing/channel.rs:239`, `:356`: A duck presses when a note's sound reaches the fader; a strip's modulators hear the note when it arrives, not waiting for a look-ahead on their own strip, and up to 63 frames early. Better: A strike timed by what its link moves, to the frame.
+- `crates/engine/src/voices/pool.rs` (`strike_zone`, `mono_voice`): A mono legato zone in a choke group chokes its own held voice first, so it never plays legato. Better: A strike does not choke the voice it takes over.
+- `cadence-engine::voices`: Each way of playing a note by hand brings its velocity into range itself, and trying an instrument out apart from the song does not. Better: Once, where it enters.
+- `crates/engine/src/voices/pool.rs` (`KEY_SECONDS`): Never read, and its doc says a held key ends. Better: Gone, or applied.
+- `crates/engine/src/voices/pool.rs` (`stop_previews`): A preview is cut in one frame. Better: The stolen voice's fade.
+- `crates/engine/src/voices/shaping.rs:16`, `crates/engine/src/modular_voice/nodes/filter.rs:17`: A filter's coefficients are recomputed at 6 kHz in one place and 12 kHz in the other. Better: One rate.

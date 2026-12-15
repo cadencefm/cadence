@@ -294,7 +294,7 @@ impl ModuleNode {
             ModuleKind::Drive(m) => Self::Drive(DriveNode::new(*m, sample_rate)),
             ModuleKind::LoFi(m) => Self::LoFi(LoFiNode::new(*m, sample_rate)),
             ModuleKind::Resonator(m) => Self::Resonator(ResonatorNode::new(*m)),
-            ModuleKind::Out(m) => Self::Out(OutNode::new(*m, sample_rate)),
+            ModuleKind::Out(m) => Self::Out(OutNode::new(*m)),
         }
     }
 

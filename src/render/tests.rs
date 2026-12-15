@@ -78,10 +78,11 @@ fn a_sampler_plays_the_file_it_names() {
 
     let rendered = kept.render().unwrap();
     let (left, _) = kept.written();
-    // The first beat, in which one note of it sounds alone.
+    // The first beat, in which one note of it sounds alone; the file holds it to the
+    // nearest of its sixteen bits.
     let first = loudest(&left[..BAR_FRAMES / 4]);
     assert!(
-        first > 0.05 && rendered.peak >= first,
+        first > 0.05 && rendered.peak > first - 0.001,
         "{first} {rendered:?}"
     );
 }

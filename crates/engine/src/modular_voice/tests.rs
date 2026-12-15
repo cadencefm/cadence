@@ -15,7 +15,7 @@ use cadence_dsp::noise::NoiseColor;
 use cadence_dsp::osc::Waveform;
 use cadence_dsp::resonator::ResonatorMode;
 use cadence_dsp::sampler_voice::SampleLoopMode;
-use cadence_dsp::saturate::{DriveMode, VOICE_GUARD_CEILING, VOICE_GUARD_KNEE};
+use cadence_dsp::saturate::DriveMode;
 use cadence_dsp::tempo::Bpm;
 use cadence_sound::instrument::{
     DriveModule, EnvModule, FilterModule, Graph, LfoModule, LfoShape, LoFiModule, Module,
@@ -737,11 +737,8 @@ fn played_both_ways(
             let b = blk_buf[i];
             let r = ref_buf[i];
             assert!(
-                b[0].is_finite()
-                    && b[1].is_finite()
-                    && b[0].abs() < VOICE_GUARD_CEILING as f32 * 2.0
-                    && b[1].abs() < VOICE_GUARD_CEILING as f32 * 2.0,
-                "{name} chunk {ci} frame {i}: non-finite or unbounded {b:?}"
+                b[0].is_finite() && b[1].is_finite(),
+                "{name} chunk {ci} frame {i}: not a number {b:?}"
             );
             assert_eq!(
                 [b[0].to_bits(), b[1].to_bits()],
@@ -994,12 +991,7 @@ fn a_resonant_filter_fed_back_through_a_drive_stays_bounded_until_it_is_released
         let mut v = sounding(&spec(&fb_zone, sr, 120.0), start(60, None));
         for _ in 0..4096 {
             let f = v.next_frame(of(&bank));
-            assert!(
-                f[0].is_finite()
-                    && f[1].is_finite()
-                    && f[0].abs() < VOICE_GUARD_CEILING as f32
-                    && f[1].abs() < VOICE_GUARD_CEILING as f32
-            );
+            assert!(f[0].is_finite() && f[1].is_finite());
         }
         v.force_release();
         for _ in 0..(sr * 2.1) as usize {
@@ -1770,79 +1762,32 @@ fn a_resonator_feeding_itself_ends_by_the_longest_tail_however_its_decay_moves()
 }
 
 #[test]
-fn a_runaway_loop_is_held_under_the_guard_ceiling_until_it_is_released() {
+fn a_loop_that_runs_away_is_held_by_nothing_and_ends_its_voice() {
+    // Nothing bounds a cable that feeds back but what is patched into the loop. A loop
+    // that gains with nothing in it grows past any level, and its voice ends on the
+    // first frame that is no longer a number, which is not given out.
     let bank = SampleBank::default();
     let full_vel = VoiceStart {
         velocity: 1.0,
         ..start(60, None)
     };
-    let knee_f32 = VOICE_GUARD_KNEE as f32;
-    let ceiling_f32 = VOICE_GUARD_CEILING as f32;
-
-    // Runaway 4x self-feedback into unity centered Out hits soft knee (> 4.0) and stays strictly inside (-8.0, 8.0).
-    let zone = runaway_zone(0.0, 0.0);
-    let graph = zone.graph().compiled();
-    assert!(graph.has_feedback());
-    for sr in [8_000.0_f64, 44_100.0, 48_000.0, 96_000.0] {
-        let mut voice = sounding(&spec(&zone, sr, 120.0), full_vel);
-        let mut peak = 0.0_f32;
-        assert_no_heap_operations(|| {
-            for _ in 0..4_096 {
-                let f = voice.next_frame(of(&bank));
-                assert!(
-                    f[0].is_finite()
-                        && f[1].is_finite()
-                        && f[0].abs() < ceiling_f32
-                        && f[1].abs() < ceiling_f32,
-                    "sr={sr}: runaway feedback exceeded strict (-{ceiling_f32}, {ceiling_f32}) bound: {f:?}"
-                );
-                peak = peak.max(f[0].abs()).max(f[1].abs());
-            }
-        });
-        assert!(
-            peak > knee_f32,
-            "sr={sr}: expected runaway patch to engage voice_guard_f64 above knee {knee_f32}, got peak={peak}"
-        );
-        voice.force_release();
-        for _ in 0..(sr * 2.1) as usize {
-            let f = voice.next_frame(of(&bank));
-            assert!(f[0].is_finite() && f[1].is_finite());
-            if !voice.is_active() {
-                break;
-            }
+    for (gain_db, pan) in [(0.0, 0.0), (12.0, -1.0)] {
+        let zone = runaway_zone(gain_db, pan);
+        assert!(zone.graph().compiled().has_feedback());
+        for sr in [8_000.0_f64, 44_100.0, 48_000.0, 96_000.0] {
+            let mut voice = sounding(&spec(&zone, sr, 120.0), full_vel);
+            let mut peak = 0.0_f32;
+            assert_no_heap_operations(|| {
+                for _ in 0..4_096 {
+                    let f = voice.next_frame(of(&bank));
+                    assert!(f[0].is_finite() && f[1].is_finite(), "sr={sr}: {f:?}");
+                    peak = peak.max(f[0].abs()).max(f[1].abs());
+                }
+            });
+            assert!(peak > 1.0e6, "sr={sr}: the loop was held at {peak}");
+            assert!(!voice.is_active(), "sr={sr}: the voice outlived its loop");
         }
-        assert!(
-            !voice.is_active(),
-            "sr={sr}: runaway voice failed to retire"
-        );
     }
-}
-
-#[test]
-fn a_runaway_loop_boosted_at_the_output_stays_within_the_guard_ceiling() {
-    let bank = SampleBank::default();
-    let full_vel = VoiceStart {
-        velocity: 1.0,
-        ..start(60, None)
-    };
-    let knee_f32 = VOICE_GUARD_KNEE as f32;
-    let ceiling_f32 = VOICE_GUARD_CEILING as f32;
-    // Extreme +12 dB hard-panned runaway feedback still stays strictly finite and <= VOICE_GUARD_CEILING.
-    let extreme_zone = runaway_zone(12.0, -1.0);
-    let mut extreme_voice = sounding(&spec(&extreme_zone, 48_000.0, 120.0), full_vel);
-    let mut extreme_peak = 0.0_f32;
-    for _ in 0..4_096 {
-        let f = extreme_voice.next_frame(of(&bank));
-        assert!(
-            f[0].is_finite()
-                && f[1].is_finite()
-                && f[0].abs() <= ceiling_f32
-                && f[1].abs() <= ceiling_f32,
-            "extreme runaway exceeded ceiling {ceiling_f32}: {f:?}"
-        );
-        extreme_peak = extreme_peak.max(f[0].abs());
-    }
-    assert!(extreme_peak > knee_f32);
 }
 
 #[test]

@@ -17,7 +17,6 @@ use crate::float::Float;
 use crate::gain::mix_stereo;
 use crate::level::LIN_FLOOR;
 use crate::rate::sanitize_sample_rate;
-use crate::saturate::VOICE_GUARD_CEILING;
 use crate::smooth::DECAY_LN_60DB;
 use std::f64::consts::{PI, TAU};
 
@@ -313,9 +312,7 @@ impl ModalResonator {
         if n == 0 {
             return [dry_l * (1.0 - m), dry_r * (1.0 - m)];
         }
-        // Guard extreme feedback excitations without altering normal dynamic range.
-        let x_l = dry_l.clamp(-VOICE_GUARD_CEILING, VOICE_GUARD_CEILING);
-        let x_r = dry_r.clamp(-VOICE_GUARD_CEILING, VOICE_GUARD_CEILING);
+        let (x_l, x_r) = (dry_l, dry_r);
         let mono_in = (x_l - x_r).abs() < STEREO_MATCH_EPS;
         if !mono_in {
             self.stereo_diverged = true;

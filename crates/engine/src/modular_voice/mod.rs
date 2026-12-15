@@ -14,7 +14,6 @@ use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::osc::fm_depth_from_amount;
 use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
 use cadence_dsp::resonator::ModalResonator;
-use cadence_dsp::saturate::voice_guard_f64;
 use cadence_dsp::smooth::{decay_coeff_60db_ms, glide_coeff_ms, one_pole_coeff_ms, smooth_step};
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{CableId, ModuleId, RackId, ZoneId};
@@ -1234,10 +1233,7 @@ fn gather_node_inputs<const WATCHED: bool>(
             continue;
         }
         let raw_src = if c.feedback {
-            [
-                voice_guard_f64(prev_slots[from][0]),
-                voice_guard_f64(prev_slots[from][1]),
-            ]
+            prev_slots[from]
         } else {
             slots[from]
         };
