@@ -73,10 +73,15 @@ impl Session {
     /// round its loop, in every mode.
     pub fn tick(&mut self) {
         self.song.reclaim();
-        if let Some(telemetry) = self.feed.latest() {
+        let latest = self.feed.latest();
+        self.receive_telemetry(latest);
+    }
+
+    fn receive_telemetry(&mut self, latest: Option<Telemetry>) {
+        if let Some(telemetry) = latest {
             self.telemetry = telemetry;
+            self.awaited.hear(telemetry.transport);
         }
-        self.awaited.hear(self.telemetry.transport);
     }
 
     /// Controller messages received since the last call, together with how many were lost
@@ -469,6 +474,32 @@ mod tests {
         assert!(
             !awaited.pending(),
             "a stopped transport asked to stop is as asked"
+        );
+    }
+
+    #[test]
+    fn stale_cached_telemetry_does_not_clear_an_awaited_stop_when_no_fresh_report_arrived() {
+        let (near, _far) = link::open();
+        let mut session = Session::new(
+            Project::titled(name!("Song")),
+            GrooveBank::empty(),
+            near,
+            Box::new(NoStore),
+        );
+        // Play followed immediately by stop before any telemetry arrives from the far side.
+        session.awaited.ask(true);
+        session.awaited.ask(false);
+        session.receive_telemetry(None);
+        assert!(
+            session.awaiting(),
+            "no fresh telemetry arrived, so cached playing=false must not clear awaited stop"
+        );
+        session.receive_telemetry(Some(Telemetry {
+            transport: transport(false),
+        }));
+        assert!(
+            !session.awaiting(),
+            "fresh telemetry confirming stop clears awaited"
         );
     }
 }

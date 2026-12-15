@@ -71,12 +71,31 @@ mod tests {
     #[test]
     fn a_frame_that_was_not_painted_is_said_with_its_reason() {
         let mut status = Status::default();
-        status.unpainted(Unpainted::TimedOut);
-        let said = "The screen could not be drawn: the graphics device did not finish it in time";
-        assert_eq!(status.line(), Some(said));
-        status.unpainted(Unpainted::TooLarge);
-        let said = "The screen could not be drawn: the window is larger than the graphics device \
-                    draws";
-        assert_eq!(status.line(), Some(said));
+        let cases = [
+            (
+                Unpainted::Unavailable,
+                "The screen could not be drawn: the graphics device was lost and no other could be opened",
+            ),
+            (
+                Unpainted::OutOfMemory,
+                "The screen could not be drawn: the graphics device ran out of memory",
+            ),
+            (
+                Unpainted::Refused,
+                "The screen could not be drawn: the graphics device refused it",
+            ),
+            (
+                Unpainted::TimedOut,
+                "The screen could not be drawn: the graphics device did not finish it in time",
+            ),
+            (
+                Unpainted::TooLarge,
+                "The screen could not be drawn: the window is larger than the graphics device draws",
+            ),
+        ];
+        for (why, said) in cases {
+            status.unpainted(why);
+            assert_eq!(status.line(), Some(said), "{why:?}");
+        }
     }
 }
