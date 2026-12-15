@@ -389,8 +389,7 @@ mod tests {
     use cadence_model::arrangement::context::VoiceParam;
     use cadence_model::arrangement::item::Play;
     use cadence_model::arrangement::param::ContextParam;
-    use cadence_model::arrangement::section::{Instance, Section, Setting, SettingsRef};
-    use cadence_model::arrangement::Edit as Arrange;
+    use cadence_model::arrangement::section::Setting;
     use cadence_model::macros::{Binding, Edit as Turn, Macro, MacroSlot};
     use cadence_model::material::kind::ValueUnit;
     use cadence_model::material::transform::{NodeParam, Transform};
@@ -431,19 +430,16 @@ mod tests {
     }
 
     fn pinned(project: &Project) -> Project {
-        let section = id!(SectionId(1));
+        let pin = Setting::Pin {
+            address: TRANSPOSE,
+            value: Some(12.0),
+        };
         let edits = [
-            Arrange::AddSection(Section::new(section, name!("Lift"), 4)),
-            Arrange::AddInstance(Instance::new(id!(InstanceId(1)), section, 4)),
-            Arrange::Setting {
-                at: SettingsRef::Section(section),
-                setting: Setting::Pin {
-                    address: TRANSPOSE,
-                    value: Some(12.0),
-                },
-            },
+            crate::fixture::section(1, 4),
+            crate::fixture::instance(1, 1, 4),
+            crate::fixture::in_section(1, pin),
         ];
-        project.edited(edits.map(Edit::Arrangement)).unwrap()
+        project.edited(edits).unwrap()
     }
 
     fn modulated(project: &Project) -> Project {

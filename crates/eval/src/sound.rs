@@ -381,8 +381,7 @@ mod tests {
         at, band, band_on, curve, degree, n, node, notes, rhythm, song, stage, RACK,
     };
     use cadence_id::{id, ModulationId, ZoneId};
-    use cadence_model::arrangement::section::{Instance, Section, Setting, SettingsRef};
-    use cadence_model::arrangement::Edit as Arrange;
+    use cadence_model::arrangement::section::Setting;
     use cadence_model::macros::{Binding, Edit as Turn, Macro, MacroSlot};
     use cadence_model::material::transform::Transform;
     use cadence_model::modulation::{Edit as Modulate, Modulation};
@@ -502,21 +501,17 @@ mod tests {
         assert_eq!(lane.moving.values(), [0.5; STEPS]);
 
         // A section that pins the fader moves the fader, and the scale stays.
-        let section = id!(SectionId(1));
         let pin = Setting::Pin {
             address: MASTER_GAIN.into(),
             value: Some(0.25),
         };
         let pinned = [
-            Arrange::AddSection(Section::new(section, name!("Quiet"), 4)),
-            Arrange::AddInstance(Instance::new(id!(InstanceId(1)), section, 4)),
-            Arrange::Setting {
-                at: SettingsRef::Section(section),
-                setting: pin,
-            },
+            crate::fixture::section(1, 4),
+            crate::fixture::instance(1, 1, 4),
+            crate::fixture::in_section(1, pin),
         ];
         let written = project.parts().written(MASTER_GAIN.into()).unwrap();
-        let project = project.edited(pinned.map(Edit::Arrangement)).unwrap();
+        let project = project.edited(pinned).unwrap();
         let compiled = sound(&project, &[]);
         let fader = compiled.moving(MASTER_GAIN).expect("a lane for the fader");
         let along = |value| StripParam::Gain.spec().normalize(value);

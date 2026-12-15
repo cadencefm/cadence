@@ -197,15 +197,15 @@ impl<'a> Walk<'a> {
 mod tests {
     use super::*;
     use crate::fixture::{
-        at, band, band_on, curve, degree, held_for, item, item_id, n, notes, rhythm, stage,
-        unfinished, LANE, RACK,
+        at, band, band_on, curve, degree, held_for, instance, item, item_id, n, notes, rhythm,
+        section, section_id, stage, unfinished, LANE, RACK,
     };
     use cadence_id::{id, SectionId};
     use cadence_model::address::{Address, Target};
     use cadence_model::arrangement::context::{ConductorParam, VoiceParam};
     use cadence_model::arrangement::item::{Item, Play, What};
     use cadence_model::arrangement::param::ContextParam;
-    use cadence_model::arrangement::section::{Instance, Section, SettingsRef};
+    use cadence_model::arrangement::section::SettingsRef;
     use cadence_model::arrangement::{Edit as Arrange, SheetRef};
     use cadence_model::controls::{Stage, Why};
     use cadence_model::material::kind::ValueUnit;
@@ -368,15 +368,14 @@ mod tests {
 
     #[test]
     fn a_song_is_played_at_the_tempo_of_each_of_its_steps() {
-        let section = id!(SectionId(1));
         let tempo = ContextParam::Conductor {
-            at: SettingsRef::Section(section),
+            at: SettingsRef::Section(section_id(1)),
             param: ConductorParam::Tempo,
         };
         let edits = [
             Edit::set(Address::Song(ConductorParam::Tempo), 120.0),
-            Arrange::AddSection(Section::new(section, name!("Slow"), 4)).into(),
-            Arrange::AddInstance(Instance::new(id!(InstanceId(1)), section, 4)).into(),
+            section(1, 4),
+            instance(1, 1, 4),
             Edit::set(tempo.into(), 90.0),
         ];
         let project = playing().edited(edits).unwrap();
@@ -423,22 +422,19 @@ mod tests {
         let band = band(nodes);
         // An item of a section that begins at step 16: it starts three steps before
         // the instance and reads its node two steps behind the section's clock.
-        let section = id!(SectionId(1));
         let sounded = |node| {
             let play = Play {
                 offset: -2,
                 ..Play::in_section(n(node))
             };
             let item = Item::new(item_id(1), LANE, -3, 7, What::Play(play)).unwrap();
+            let at = SheetRef::Section(section_id(1));
             let edits = [
-                Arrange::AddSection(Section::new(section, name!("Verse"), 16)),
-                Arrange::AddInstance(Instance::new(id!(InstanceId(1)), section, 16)),
-                Arrange::AddItem {
-                    at: SheetRef::Section(section),
-                    item,
-                },
+                section(1, 16),
+                instance(1, 1, 16),
+                Arrange::AddItem { at, item }.into(),
             ];
-            let project = band.edited(edits.map(Edit::Arrangement));
+            let project = band.edited(edits);
             let score = compiled(&project.unwrap(), &LiveFlags::default());
             assert_eq!(events(&score), 7);
             pitches(&score, 13..20)
@@ -505,8 +501,8 @@ mod tests {
         let edits = [
             Edit::set(Address::Song(ConductorParam::Tempo), 120.0),
             item(1, Play::of(n(2)), 0, 32),
-            Arrange::AddSection(Section::new(FAST, name!("Fast"), 16)).into(),
-            Arrange::AddInstance(Instance::new(id!(InstanceId(1)), FAST, 16)).into(),
+            section(1, 16),
+            instance(1, 1, 16),
             Edit::set(tempo.into(), 130.0),
         ];
         band(nodes).edited(edits).unwrap()
