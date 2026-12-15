@@ -169,9 +169,9 @@ impl Loop {
 
 /// Where a sample's pitch is, as its file states it: the key nearest the pitch, and how
 /// far off that key it is in cents, more than half a semitone below it and up to half a
-/// semitone above it. So each pitch has one form. The lowest key is the one exception: a
-/// pitch half a semitone below it is that key and -50 cents, as no key is beneath it. A
-/// file may give the cents and no key.
+/// semitone above it, as 32 bits hold it. So each pitch has one form. The lowest key is
+/// the one exception: a pitch half a semitone below it is that key and -50 cents, as no
+/// key is beneath it. A file may give the cents and no key.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tuning {
     key: Option<MidiNote>,
@@ -187,30 +187,40 @@ impl Tuning {
     /// the highest key or below the lowest is the key at that end and half a semitone off
     /// it at most, and with no key the cents are kept to half a semitone either way.
     /// Cents that are no number are none, and cents with no end are as far as there is.
+    ///
+    /// The cents are narrowed once to the 32 bits a tuning holds, after whole semitones
+    /// are taken off them in 64, which is exact, so what is left is held as finely as
+    /// 32 bits hold what is near nothing. The key and what is left are then chosen on
+    /// the cents as they are held, so nothing rounds afterwards.
     pub fn nearest(key: Option<MidiNote>, cents: impl Into<f64>) -> Self {
         let cents = cents.into();
-        let most = f64::from(Self::MOST_CENTS);
+        let most = Self::MOST_CENTS;
         let Some(key) = key else {
             return Self {
                 key: None,
-                cents: sanitize_clamp(cents, -most, most, 0.0) as f32,
+                cents: sanitize_clamp(cents as f32, -most, most, 0.0),
             };
         };
-        // How many keys up lies the one whose stretch, from half a semitone below it to
-        // half above, holds the pitch, the bottom of the stretch left to the key beneath.
         let (from, top) = (f64::from(key.get()), f64::from(MidiNote::HIGHEST.get()));
+        let reach = f64::from(most);
         let cents = sanitize_clamp(
             cents,
-            -from * 100.0 - most,
-            (top - from) * 100.0 + most,
+            -from * 100.0 - reach,
+            (top - from) * 100.0 + reach,
             0.0,
         );
-        let keys = ((cents - most) / 100.0).ceil();
-        let nearest = (from + keys).clamp(0.0, top);
-        let left = (cents - (nearest - from) * 100.0).clamp(-most, most);
+        // How many keys up lies the one whose stretch, from half a semitone below it to
+        // half above, holds the pitch, the bottom of the stretch left to the key beneath.
+        let whole = ((cents - reach) / 100.0).ceil().clamp(-from, top - from);
+        let (mut nearest, mut left) = (from + whole, (cents - whole * 100.0) as f32);
+        // Narrowed to half a semitone below a key, the pitch is the bottom of that key's
+        // stretch, which is the key beneath's: but at the lowest key, which has none.
+        if left <= -most && nearest > 0.0 {
+            (nearest, left) = (nearest - 1.0, left + 100.0);
+        }
         Self {
             key: MidiNote::new(nearest as u8),
-            cents: left as f32,
+            cents: left,
         }
     }
 
@@ -624,6 +634,37 @@ mod tests {
         assert_eq!(fine.key(), MidiNote::new(61));
         assert!((f64::from(fine.cents()) + 1e-7).abs() < 1e-12, "{fine:?}");
         assert_eq!(Tuning::default(), Tuning::nearest(None, 0.0));
+    }
+
+    #[test]
+    fn a_tuning_has_one_form_however_near_the_end_of_a_stretch_its_pitch_is() {
+        // The 32-bit neighbours of each end of the stretches about a key, and 64-bit
+        // amounts a hair off each end.
+        let mut near = Vec::new();
+        for end in [-250.0_f32, -150.0, -50.0, 50.0, 150.0, 250.0] {
+            for step in -64_i32..=64 {
+                let bits = end.to_bits().wrapping_add_signed(step);
+                near.push(f64::from(f32::from_bits(bits)));
+            }
+            for hair in [1e-15, 1e-12, 1e-9, 1e-7, 1e-6, 1e-4] {
+                near.extend([f64::from(end) - hair, f64::from(end) + hair]);
+            }
+        }
+        for key in 0..=MidiNote::HIGHEST.get() {
+            for &cents in &near {
+                let tuning = Tuning::nearest(MidiNote::new(key), cents);
+                let off = tuning.cents();
+                let lowest = tuning.key() == MidiNote::new(0);
+                let floor = if lowest { off >= -50.0 } else { off > -50.0 };
+                assert!(floor && off <= 50.0, "{key} {cents}: {tuning:?}");
+                assert_eq!(Tuning::nearest(tuning.key(), off), tuning, "{key} {cents}");
+            }
+        }
+        // Half a semitone and a hair above a key is held as half a semitone above it.
+        let hair = Tuning::nearest(MidiNote::new(60), 50.0 + 1e-9);
+        assert_eq!((hair.key(), hair.cents()), (MidiNote::new(60), 50.0));
+        let hair = Tuning::nearest(MidiNote::new(61), -50.0 + 1e-9);
+        assert_eq!((hair.key(), hair.cents()), (MidiNote::new(60), 50.0));
     }
 
     #[test]

@@ -4,8 +4,8 @@
 use super::{encode, restate, restated, Unrestated, MAX_SAMPLE_FILE_BYTES, MOST_SAMPLES};
 use crate::decode;
 use crate::fixture::{
-    adtl, aiff, appended, cue, cues, format, noted, silent, slice, smpl, stereo, tuned, wave_of,
-    words,
+    above, adtl, aiff, appended, cue, cues, format, noted, silent, slice, smpl, stereo, tuned,
+    wave_of, words,
 };
 use crate::riff::{self, le_u32, Chunks};
 use crate::stated::cues::MOST_CUES;
@@ -691,6 +691,22 @@ fn a_restated_file_reads_back_as_the_sample_states() {
                 &format!("{index}: {stated:?}"),
             );
         }
+    }
+}
+
+#[test]
+fn a_pitch_near_half_a_semitone_off_its_key_is_read_in_one_form_and_restated_as_it_was() {
+    for parts in 0x7FFF_FFB0_u32..=0x8000_0051 {
+        let file = silent(100, &[(b"smpl", &above(60, parts))]);
+        let tuning = states(&file).tuning;
+        let (key, cents) = (tuning.key(), tuning.cents());
+        assert!(cents > -50.0 && cents <= 50.0, "{parts:#x}: {tuning:?}");
+        assert!(
+            [MidiNote::new(60), MidiNote::new(61)].contains(&key),
+            "{parts:#x}"
+        );
+        assert_eq!(Tuning::nearest(key, cents), tuning, "{parts:#x}");
+        assert_eq!(restating(&file, &states(&file)), file, "{parts:#x}");
     }
 }
 

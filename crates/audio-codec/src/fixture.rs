@@ -57,6 +57,14 @@ pub(crate) fn smpl(key: u32, loops: &[[u32; 6]], after: &[u8]) -> Vec<u8> {
     [words(&header), loops, after.to_vec()].concat()
 }
 
+/// The body of a `smpl` chunk of a sample at 48 kHz recorded at `key`, and this many
+/// parts of a semitone in 4,294,967,296 above it, with no loop.
+pub(crate) fn above(key: u32, parts: u32) -> Vec<u8> {
+    let mut body = smpl(key, &[], &[]);
+    body[16..20].copy_from_slice(&parts.to_le_bytes());
+    body
+}
+
 /// A WAV of `frames` frames of silence in one channel at 48 kHz, 16 bits to a sample,
 /// with these chunks after its audio.
 pub(crate) fn silent(frames: usize, chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {

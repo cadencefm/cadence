@@ -372,7 +372,7 @@ fn tuning(unity: Option<(u8, u32)>, instrument: Instrument) -> Tuning {
 mod tests {
     use super::inst::NO_KEY;
     use super::*;
-    use crate::fixture::{adtl, has, silent, slice, smpl, tone, tuned, words};
+    use crate::fixture::{above, adtl, has, silent, slice, smpl, tone, tuned, words};
     use crate::{decode, encode, riff};
     use cadence_dsp::sampler_voice::SampleLoopMode;
     use cadence_sound::instrument::{KeyRange, MidiVelocities};
@@ -389,13 +389,6 @@ mod tests {
     fn reread(stated: &SampleMetadata) -> SampleMetadata {
         let wave = encode(&tone(1_200), stated).unwrap();
         decode(wave, None).unwrap().stated().clone()
-    }
-
-    /// A `smpl` that gives a key and how far above it, in parts of a semitone.
-    fn above(key: u32, parts: u32) -> Vec<u8> {
-        let mut body = smpl(key, &[], &[]);
-        body[16..20].copy_from_slice(&parts.to_le_bytes());
-        body
     }
 
     #[test]
