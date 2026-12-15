@@ -19,8 +19,14 @@ Cadence is being rebuilt on a scaffold: every crate of the [target workspace](AR
 
 ## Order of work
 
-1. **Closing pass on the built crates.** Work through [`baseline/closing-pass.md`](baseline/closing-pass.md) crate by crate, lowest first, before building on each.
-2. **The sound path, end to end and thin.** A project file read by `formats`, loaded by `store`, compiled by `eval` when the session's song changes, sent over the `playback` link, played by the engine's mixer, and rendered offline to a file by the program. First one project and one rack, then every module, effect and transform. The compiled sound carries what the mixer says is heard under mute and solo, and the voices and the mixing read it from there. Checked by listening against the reference renders ([`baseline/README.md`](baseline/README.md)).
+1. **The sound path, end to end and thin.** In this order:
+   - the engine's mixer and its offline render, heard through a comparison tool beside the other `*_now` tools: it reads the released projects with the reader `scores_now` has, compiles them with `eval` and renders them, so the first sound is checked against the reference renders ([`baseline/README.md`](baseline/README.md)) before a new file format exists;
+   - `formats` and `store`, and the content rewritten once;
+   - the session compiling when its song changes, and the `playback` link;
+   - the program rendering a project to a file.
+
+   The compiled sound carries what the mixer says is heard under mute and solo, and the voices and the mixing read it from there. The mixer hands each kernel settings that can only hold what is in range, which settles the two `cadence-dsp` lines of the closing pass about kernels re-checking what they are given and bare units.
+2. **The closing pass travels with it.** Before building on a crate, take the lines of [`baseline/closing-pass.md`](baseline/closing-pass.md) that change an interface the new code will use; take the rest when their code is next opened. The list was carried over from before the old code left, so check a line against the code before acting on it and delete it if it no longer holds.
 3. **The screen path, end to end and thin.** The Score lens drawn by `scene` painters, put in an image by `gpu`, with the program's window and the control protocol's text. The layout vocabulary gains what lenses need beyond rows, columns and tiles: dock, grid, scroll, layers for overlays, bounds on a filling node and a minimum size for anything pointed at. Scroll reports what it has room for, which takes the place of the frame's per-lens measurements. Checked by driving the editor and looking.
 4. **Widen.** Each lens, overlay and command in the inventory, built through the layout engine and the shared widgets from the start; then devices, MIDI, recording and takes.
 5. **After the sound path is whole:** plain audio as a kind of material, and one family each of processor and modulator.
