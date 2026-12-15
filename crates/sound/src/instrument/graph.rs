@@ -77,6 +77,10 @@ pub enum Refused {
 /// ports, each from a module with an output into an input its module has, carrying an
 /// amount that input accepts. A cable may run forwards, backwards or into the module
 /// it came from. Every change keeps all of this or is refused.
+///
+/// Every change works out again the order it runs in, with lists of its own on the heap.
+/// A graph is changed away from the audio thread, which only follows the order it is
+/// handed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Graph {
     modules: Vec<Module>,

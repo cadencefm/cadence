@@ -403,7 +403,8 @@ impl Mixer {
     }
 
     /// A lane is gone from the song. The ducks its notes drove go with it, and the
-    /// modulators it started over are started by any note arriving at their strip.
+    /// modulators it started over are started by any note arriving at their strip. The
+    /// mixer does not hold the song's lanes, so whatever removes a lane calls this.
     pub fn forget_lane(&mut self, lane: LaneId) {
         self.ducks.retain(|duck| duck.source_lane() != lane);
         for strip in self.strips_mut() {

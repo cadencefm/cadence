@@ -1,5 +1,8 @@
 //! Zones and instruments made from samples: one sample loaded into a zone, many laid
 //! out across the keys, and one cut at its slices into the pads of a kit.
+//!
+//! What is decided here is what an instrument of samples is: each zone's root, keys
+//! and velocities. Nothing here reads a file; a sample arrives read, as [`SampleData`].
 
 use super::graph::{self, Graph};
 use super::modules::{ModuleKind, ModuleKindTag, SamplerModule};
