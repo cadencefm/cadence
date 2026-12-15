@@ -146,12 +146,20 @@ impl Mixing {
         let mut arrives = vec![0_usize; master + 1];
         let mut leaves = vec![0_usize; master + 1];
         for (at, (rack, chain)) in racks.iter().zip(&chains).enumerate() {
-            leaves[at] = arrives[at] + latency(chain);
+            let (Some(&arrive), Some(leave)) = (arrives.get(at), leaves.get_mut(at)) else {
+                continue;
+            };
+            *leave = arrive + latency(chain);
+            let left = *leave;
             for to in feeds(rack).filter_map(place) {
-                arrives[to] = arrives[to].max(leaves[at]);
+                if let Some(arrive) = arrives.get_mut(to) {
+                    *arrive = (*arrive).max(left);
+                }
             }
         }
-        leaves[master] = arrives[master] + latency(&master_chain);
+        if let (Some(&arrive), Some(leave)) = (arrives.last(), leaves.last_mut()) {
+            *leave = arrive + latency(&master_chain);
+        }
 
         let placed = |at, chain| Placed {
             at,
@@ -190,7 +198,8 @@ impl Mixing {
         }
         let pressed = |duck: &Duck| {
             let strip = place(duck.target())?;
-            Some((strip, u32::try_from(leaves[strip]).unwrap_or(u32::MAX)))
+            let leaves = *leaves.get(strip)?;
+            Some((strip, u32::try_from(leaves).unwrap_or(u32::MAX)))
         };
         let ducking = Ducking::new(mixer.ducks(), channels.len(), sample_rate, pressed);
         Self {

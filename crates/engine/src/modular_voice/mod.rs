@@ -124,7 +124,10 @@ impl Locks {
 
     #[inline]
     fn holds(&self, held: Held) -> bool {
-        self.held[..self.count].contains(&Some(held))
+        self.held
+            .iter()
+            .take(self.count)
+            .any(|&is| is == Some(held))
     }
 
     /// Holds one more. A note has no more locks than there is room for; were it
@@ -589,16 +592,20 @@ impl ModularVoice {
             self.velocity = self.target_velocity;
             self.zone_pan = self.target_zone_pan;
             self.rack_tune = self.target_rack_tune;
-            self.cable_current[..cable_count].copy_from_slice(&self.cable_target[..cable_count]);
+            let cables = self.cable_current.iter_mut().zip(&self.cable_target);
+            for (current, &target) in cables.take(cable_count) {
+                *current = target;
+            }
             for bypass in self.bypass.iter_mut().take(op_count) {
                 bypass.settle();
             }
         }
 
         if !taking_over {
-            for s in 0..op_count {
-                self.slots[s] = [0.0; 2];
-                self.prev_slots[s] = [0.0; 2];
+            let slots = self.slots.iter_mut().zip(self.prev_slots.iter_mut());
+            for (slot, prev) in slots.take(op_count) {
+                *slot = [0.0; 2];
+                *prev = [0.0; 2];
             }
         }
 
@@ -608,7 +615,7 @@ impl ModularVoice {
         };
         for (s, op) in ops.iter().enumerate() {
             let acid_vel_amount = if op.kind == ModuleKindTag::Env {
-                acid_filter_vel_amount_for_env(cables, &self.nodes[..op_count], s as u8)
+                acid_filter_vel_amount_for_env(cables, &self.nodes, s as u8)
             } else {
                 None
             };
@@ -868,7 +875,7 @@ impl ModularVoice {
             return [0.0; 2];
         };
         let ops = graph.ops();
-        let (op_count, cable_count) = (ops.len(), graph.cables().len());
+        let op_count = ops.len();
         if op_count == 0 {
             return [0.0; 2];
         }
@@ -893,9 +900,9 @@ impl ModularVoice {
             let inputs = gather_node_inputs::<WATCHED>(
                 graph,
                 s,
-                &self.cable_current[..cable_count],
-                &self.slots[..op_count],
-                &self.prev_slots[..op_count],
+                &self.cable_current,
+                &self.slots,
+                &self.prev_slots,
                 cable_peaks,
             );
             let wet = match self.nodes.get_mut(s) {
@@ -919,7 +926,9 @@ impl ModularVoice {
             // it out: a loop that runs away gives the most a level holds until what it
             // gives is not a number, and then the voice stops.
             let flushed = out.map(flush_tiny);
-            self.slots[s] = flushed;
+            if let Some(slot) = self.slots.get_mut(s) {
+                *slot = flushed;
+            }
             if WATCHED {
                 if let Some(peak_slot) = mod_peaks.get_mut(s) {
                     let mag = flushed[0].abs().max(flushed[1].abs()) as f32;
@@ -930,10 +939,15 @@ impl ModularVoice {
             }
         }
 
-        self.prev_slots[..op_count].copy_from_slice(&self.slots[..op_count]);
+        let slots = self.prev_slots.iter_mut().zip(&self.slots);
+        for (prev, &now) in slots.take(op_count) {
+            *prev = now;
+        }
 
-        let out_idx = graph.out_slot().min(op_count - 1);
-        let raw_out = self.slots[out_idx];
+        let out = graph.out_slot();
+        let Some(&raw_out) = ops.get(out).and(self.slots.get(out)) else {
+            return [0.0; 2];
+        };
         let out = [raw_out[0] as f32, raw_out[1] as f32];
 
         self.age = self.age.saturating_add(1);
@@ -1147,15 +1161,17 @@ fn gather_node_inputs<const WATCHED: bool>(
             continue;
         };
         let from = usize::from(c.from_slot);
-        if from >= ops.len() {
+        let Some(source) = ops.get(from) else {
             continue;
-        }
-        let raw_src = if c.feedback {
-            prev_slots[from]
-        } else {
-            slots[from]
         };
-        let amt_f32 = cable_current[ci];
+        let raw_src = if c.feedback {
+            prev_slots.get(from)
+        } else {
+            slots.get(from)
+        };
+        let (Some(&raw_src), Some(&amt_f32)) = (raw_src, cable_current.get(ci)) else {
+            continue;
+        };
         if WATCHED {
             if let Some(peak_slot) = cable_peaks.get_mut(ci) {
                 let src_mag = raw_src[0].abs().max(raw_src[1].abs()) as f32;
@@ -1174,7 +1190,7 @@ fn gather_node_inputs<const WATCHED: bool>(
             InPort::Cv => {
                 inputs.cv_stereo[0] += raw_src[0] * amt;
                 inputs.cv_stereo[1] += raw_src[1] * amt;
-                if op.kind == ModuleKindTag::Filter && ops[from].kind == ModuleKindTag::Env {
+                if op.kind == ModuleKindTag::Filter && source.kind == ModuleKindTag::Env {
                     let env_lvl = sanitize_unit(stereo_mid(raw_src));
                     if env_lvl > inputs.filter_env_level {
                         inputs.filter_env_level = env_lvl;

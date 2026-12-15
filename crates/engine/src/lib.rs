@@ -15,6 +15,7 @@
         clippy::indexing_slicing
     )
 )]
+mod frames;
 mod mixing;
 pub mod modular_voice;
 pub mod player;

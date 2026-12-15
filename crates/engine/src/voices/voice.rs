@@ -3,6 +3,7 @@
 
 use super::given::Given;
 use super::shaping::Shaping;
+use crate::frames::first_mut;
 use crate::modular_voice::{
     ModularVoice, SampleSource, Samples, Staged, VoiceStart, Watched, ZoneTriggerSpec,
 };
@@ -308,15 +309,20 @@ impl Voice {
                             }
                             Control::Param(_) => false,
                         };
-                        if locks[..at].iter().any(on_sampler) {
+                        if locks.iter().take(at).any(on_sampler) {
                             continue;
                         }
-                        let pinned = locks[at..].iter().filter_map(|lock| match lock.control() {
-                            Control::Marker(marker) if on_sampler(lock) => {
-                                Some((marker.marker, FrameValue::Normalized(lock.position())))
-                            }
-                            Control::Marker(_) | Control::Param(_) => None,
-                        });
+                        let pinned =
+                            locks
+                                .iter()
+                                .skip(at)
+                                .filter_map(|lock| match lock.control() {
+                                    Control::Marker(marker) if on_sampler(lock) => Some((
+                                        marker.marker,
+                                        FrameValue::Normalized(lock.position()),
+                                    )),
+                                    Control::Marker(_) | Control::Param(_) => None,
+                                });
                         staged.frames(first.module, pinned.collect(), frames(first.module));
                     }
                     Control::Marker(_) => {}
@@ -477,7 +483,7 @@ impl Voice {
             return;
         }
         let mut raw = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
-        let raw = &mut raw[..frames];
+        let raw = first_mut(&mut raw, frames);
         let ran = match heard {
             Some(heard) => self.kernel.render_block_watched(samples, raw, heard),
             None => self.kernel.render_block(samples, raw),
@@ -485,7 +491,7 @@ impl Voice {
         let finished = !self.kernel.is_active();
         let shaped = self
             .shaping
-            .run(raw, ran, finished, &mut out[..frames], scope);
+            .run(raw, ran, finished, first_mut(out, frames), scope);
         self.age = self.age.saturating_add(shaped.frames as u32);
         if let Some(last) = shaped.last {
             self.last_output = last;

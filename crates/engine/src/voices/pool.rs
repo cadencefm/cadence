@@ -219,8 +219,78 @@ impl Matched {
         matched
     }
 
-    fn zones(&self) -> &[usize] {
-        &self.zones[..self.count]
+    /// The zones, by where they are among the instrument's.
+    fn zones(&self) -> impl Iterator<Item = usize> + Clone + '_ {
+        self.zones.iter().take(self.count).copied()
+    }
+}
+
+/// Which voices are sounding, each by its place in the pool, in no order.
+struct Sounding {
+    places: [u16; VOICES],
+    count: usize,
+}
+
+impl Sounding {
+    const NONE: Self = Self {
+        places: [0; VOICES],
+        count: 0,
+    };
+
+    /// Each voice listed, by its place in the pool.
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        let listed = self.places.iter().take(self.count);
+        listed.map(|&place| usize::from(place))
+    }
+
+    /// The voice listed at `at`, when as many are listed.
+    fn at(&self, at: usize) -> Option<usize> {
+        let listed = self.places.get(at).filter(|_| at < self.count);
+        listed.map(|&place| usize::from(place))
+    }
+
+    /// Lists the voice at `index` in the pool, once.
+    fn add(&mut self, index: usize) {
+        let Ok(place) = u16::try_from(index) else {
+            return;
+        };
+        if self.iter().any(|listed| listed == index) {
+            return;
+        }
+        if let Some(free) = self.places.get_mut(self.count) {
+            *free = place;
+            self.count += 1;
+        }
+    }
+
+    /// Takes the voice listed at `at` off the list, the last listed taking its place.
+    fn drop_at(&mut self, at: usize) {
+        let Some(last) = self.count.checked_sub(1).filter(|&last| at <= last) else {
+            return;
+        };
+        if let (Some(&moved), true) = (self.places.get(last), at < last) {
+            if let Some(place) = self.places.get_mut(at) {
+                *place = moved;
+            }
+        }
+        self.count = last;
+    }
+
+    /// Keeps on the list each voice `keep` says is to stay. One that is not gives its
+    /// place to the last listed, which `keep` is asked about next.
+    fn retain(&mut self, mut keep: impl FnMut(usize) -> bool) {
+        let mut at = 0;
+        while let Some(index) = self.at(at) {
+            if keep(index) {
+                at += 1;
+            } else {
+                self.drop_at(at);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.count = 0;
     }
 }
 
@@ -367,9 +437,7 @@ pub struct Pool {
     /// The rate every voice runs at, in hertz.
     rate: f64,
     voices: Box<[Voice]>,
-    /// Which voices are sounding, in no order.
-    sounding: Box<[u16]>,
-    sounding_count: usize,
+    sounding: Sounding,
     /// Where the search for a silent voice starts.
     cursor: usize,
     /// What voices taken or stopped while they sounded leave fading, on each rack
@@ -393,8 +461,7 @@ impl Pool {
         Self {
             rate,
             voices: (0..VOICES).map(|_| Voice::idle(rate)).collect(),
-            sounding: vec![0; VOICES].into_boxed_slice(),
-            sounding_count: 0,
+            sounding: Sounding::NONE,
             cursor: 0,
             fades: [None; MAX_RACKS],
             previewed: Fade::default(),
@@ -429,14 +496,13 @@ impl Pool {
 
     /// The voices that are sounding, each by its place in the pool.
     fn each_sounding(&self) -> impl Iterator<Item = usize> + '_ {
-        let sounding = self.sounding[..self.sounding_count].iter();
-        sounding.map(|&index| usize::from(index))
+        self.sounding.iter()
     }
 
     /// How many voices are sounding.
     pub fn sounding(&self) -> usize {
         self.each_sounding()
-            .filter(|&index| self.voices[index].is_sounding())
+            .filter(|&index| self.voices.get(index).is_some_and(Voice::is_sounding))
             .count()
     }
 
@@ -446,7 +512,7 @@ impl Pool {
         for voice in self.voices.iter_mut() {
             voice.stop();
         }
-        self.sounding_count = 0;
+        self.sounding.clear();
         self.fades = [None; MAX_RACKS];
         self.previewed = Fade::default();
         self.mono.clear();
@@ -456,27 +522,28 @@ impl Pool {
     /// Stops every voice that sounds something not in the song, each fading out from
     /// its last frame as a voice taken does.
     fn stop_previews(&mut self) {
-        let mut at = 0usize;
-        while at < self.sounding_count {
-            let index = usize::from(self.sounding[at]);
-            let voice = &mut self.voices[index];
-            if voice.origin() == Some(Origin::Preview) {
-                self.previewed.add(voice.last_output(), self.fade);
-                voice.stop();
-                self.sounding_count -= 1;
-                self.sounding[at] = self.sounding[self.sounding_count];
-            } else {
-                at += 1;
+        let (voices, previewed, fade) = (&mut self.voices, &mut self.previewed, self.fade);
+        self.sounding.retain(|index| {
+            let Some(voice) = voices.get_mut(index) else {
+                return true;
+            };
+            if voice.origin() != Some(Origin::Preview) {
+                return true;
             }
-        }
+            previewed.add(voice.last_output(), fade);
+            voice.stop();
+            false
+        });
     }
 
     /// Stops whatever is being tried out, and nothing the score or a hand plays: what
     /// is not in the song stops, and a rack tried out rings out.
     pub fn stop_auditions(&mut self) {
         self.stop_previews();
-        for at in 0..self.sounding_count {
-            let voice = &mut self.voices[usize::from(self.sounding[at])];
+        for index in self.sounding.iter() {
+            let Some(voice) = self.voices.get_mut(index) else {
+                continue;
+            };
             if voice.origin().is_some_and(Origin::is_audition) {
                 voice.stop_audition();
             }
@@ -486,13 +553,15 @@ impl Pool {
     /// Whether anything tried out is sounding and has not been told to stop.
     pub fn is_auditioning(&self) -> bool {
         self.each_sounding()
-            .any(|index| self.voices[index].is_auditioning())
+            .any(|index| self.voices.get(index).is_some_and(Voice::is_auditioning))
     }
 
     /// Lets go of every note held by a key, and forgets the keys.
     pub fn release_keys(&mut self) {
-        for at in 0..self.sounding_count {
-            let voice = &mut self.voices[usize::from(self.sounding[at])];
+        for index in self.sounding.iter() {
+            let Some(voice) = self.voices.get_mut(index) else {
+                continue;
+            };
             if voice.key().is_some() {
                 voice.force_release();
             }
@@ -507,8 +576,10 @@ impl Pool {
     pub fn rewritten(&mut self, sound: &Sound) {
         self.rewritten = true;
         let gone = |rack: RackId| Playable::of(sound, rack).is_none();
-        for at in 0..self.sounding_count {
-            let voice = &mut self.voices[usize::from(self.sounding[at])];
+        for index in self.sounding.iter() {
+            let Some(voice) = self.voices.get_mut(index) else {
+                continue;
+            };
             if voice.seat().is_some_and(|seat| gone(seat.rack)) {
                 voice.stop();
             }
@@ -523,15 +594,6 @@ impl Pool {
             if fades.is_some_and(|fades| gone(fades.rack)) {
                 *fades = None;
             }
-        }
-    }
-
-    fn count_sounding(&mut self, index: usize) {
-        let tag = index as u16;
-        let listed = self.sounding[..self.sounding_count].contains(&tag);
-        if !listed && self.sounding_count < VOICES {
-            self.sounding[self.sounding_count] = tag;
-            self.sounding_count += 1;
         }
     }
 
@@ -569,7 +631,9 @@ impl Pool {
 
     /// Fades out the last frame of a voice about to be taken, where it was heard.
     fn fade_out(&mut self, index: usize, sound: &Sound) {
-        let voice = &self.voices[index];
+        let Some(voice) = self.voices.get(index) else {
+            return;
+        };
         let (Some(origin), last) = (voice.origin(), voice.last_output()) else {
             return;
         };
@@ -599,7 +663,11 @@ impl Pool {
     fn take_voice(&mut self, sound: &Sound) -> usize {
         let silent = (0..VOICES)
             .map(|offset| (self.cursor + offset) % VOICES)
-            .find(|&index| !self.voices[index].is_sounding());
+            .find(|&index| {
+                self.voices
+                    .get(index)
+                    .is_some_and(|voice| !voice.is_sounding())
+            });
         if let Some(index) = silent {
             self.cursor = (index + 1) % VOICES;
             return index;
@@ -644,8 +712,12 @@ impl Pool {
         let held = self.keys.iter().position(|keys| keys.rack() == Some(rack));
         let free = || self.keys.iter().position(|keys| keys.rack().is_none());
         let index = held.or_else(free).unwrap_or(0);
-        if self.keys[index].rack() != Some(rack) {
-            self.keys[index] = KeysDown::on(rack);
+        let elsewhere = self
+            .keys
+            .get_mut(index)
+            .filter(|keys| keys.rack() != Some(rack));
+        if let Some(keys) = elsewhere {
+            *keys = KeysDown::on(rack);
         }
         index
     }
@@ -653,8 +725,10 @@ impl Pool {
     /// Cuts short every voice on a rack whose choke group is among `groups`, but those
     /// whose seat is `spared`.
     fn choke(&mut self, rack: RackId, groups: u16, spared: impl Fn(Seat) -> bool) {
-        for at in 0..self.sounding_count {
-            let voice = &mut self.voices[usize::from(self.sounding[at])];
+        for index in self.sounding.iter() {
+            let Some(voice) = self.voices.get_mut(index) else {
+                continue;
+            };
             let on_rack = voice.seat().filter(|seat| seat.rack == rack);
             if on_rack.is_none_or(&spared) {
                 continue;
@@ -675,17 +749,18 @@ impl Pool {
         let held = |voice: &Voice| of_zone(voice) && !voice.is_releasing();
         let first = |is: &dyn Fn(&Voice) -> bool| {
             let mut sounding = self.each_sounding();
-            sounding.find(|&index| is(&self.voices[index]))
+            sounding.find(|&index| self.voices.get(index).is_some_and(is))
         };
         let taken = first(&held).or_else(|| first(&of_zone))?;
-        for at in 0..self.sounding_count {
-            let index = usize::from(self.sounding[at]);
-            let voice = &mut self.voices[index];
+        for index in self.sounding.iter() {
+            let Some(voice) = self.voices.get_mut(index) else {
+                continue;
+            };
             if index != taken && of_zone(voice) {
                 voice.force_release();
             }
         }
-        let voice = &self.voices[taken];
+        let voice = self.voices.get(taken)?;
         Some((taken, legato && !voice.is_releasing() && voice.is_held()))
     }
 
@@ -743,13 +818,15 @@ impl Pool {
             position,
             locks: note.locks,
         };
-        let voice = &mut self.voices[at];
+        let Some(voice) = self.voices.get_mut(at) else {
+            return;
+        };
         voice.strike(&strike, Some(&moved));
         let reached = voice.target_pitch();
         if mono {
             self.mono.remember(seat, reached);
         }
-        self.count_sounding(at);
+        self.sounding.add(at);
     }
 
     /// Cuts short what the zones a note matched choke on the rack, and then plays each
@@ -765,8 +842,8 @@ impl Pool {
         layer: impl Fn(usize, &Zone) -> Request<'r>,
     ) {
         let mut layers = [None; MAX_ZONES];
-        let zones = matched.zones().iter().enumerate();
-        for ((at, &index), prepared) in zones.zip(layers.iter_mut()) {
+        let zones = matched.zones().enumerate();
+        for ((at, index), prepared) in zones.zip(layers.iter_mut()) {
             *prepared = Layer::of(now, rack, index, |zone| layer(at, zone));
         }
         let layers = layers.iter().flatten();
@@ -791,13 +868,15 @@ impl Pool {
         (id, rack): (RackId, Option<Playable<'_>>),
         key: MidiNote,
         keys: usize,
-        struck_again: &[usize],
+        struck_again: impl Fn(usize) -> bool,
         serial: &mut u32,
     ) {
         let mut fall_back = [(0usize, key, Struck::NOT_AT_ALL); MAX_ZONES];
         let mut falling = 0usize;
-        for at in 0..self.sounding_count {
-            let voice = &mut self.voices[usize::from(self.sounding[at])];
+        for index in self.sounding.iter() {
+            let Some(voice) = self.voices.get_mut(index) else {
+                continue;
+            };
             let held_by_key = voice.key() == Some(key);
             let Some(seat) = voice.seat().filter(|seat| seat.rack == id && held_by_key) else {
                 continue;
@@ -810,15 +889,16 @@ impl Pool {
             });
             if let Some((index, _, zone)) = heard {
                 if zone.playing().voice().voice_mode == VoiceMode::Mono {
-                    if struck_again.contains(&index) {
+                    if struck_again(index) {
                         continue;
                     }
                     let other = |held: MidiNote, struck: Struck| {
                         held != key && zone.matches(held.get(), struck.get())
                     };
-                    let last = self.keys[keys].last(other);
-                    if let (Some((held, struck)), true) = (last, falling < fall_back.len()) {
-                        fall_back[falling] = (index, held, struck);
+                    let last = self.keys.get(keys).and_then(|down| down.last(other));
+                    let place = fall_back.get_mut(falling);
+                    if let (Some((held, struck)), Some(place)) = (last, place) {
+                        *place = (index, held, struck);
                         falling += 1;
                         continue;
                     }
@@ -830,7 +910,7 @@ impl Pool {
         let Some(rack) = rack else {
             return;
         };
-        for &(index, held, velocity) in &fall_back[..falling] {
+        for &(index, held, velocity) in fall_back.iter().take(falling) {
             *serial = serial.wrapping_add(1);
             let note = Request {
                 origin: Origin::Live,
@@ -854,16 +934,13 @@ impl Pool {
         let matched = Matched::by(rack.instrument, note.note, note.velocity, heard);
         if let Hold::Key(key) = note.hold {
             let keys = self.keys_of(rack.id);
-            self.keys[keys].press(key, note.velocity);
+            if let Some(down) = self.keys.get_mut(keys) {
+                down.press(key, note.velocity);
+            }
             let mut serial = note.seed;
-            self.retire_key(
-                now,
-                (rack.id, Some(rack)),
-                key,
-                keys,
-                matched.zones(),
-                &mut serial,
-            );
+            let struck_again = |index| matched.zones().any(|zone| zone == index);
+            let rack = (rack.id, Some(rack));
+            self.retire_key(now, rack, key, keys, struck_again, &mut serial);
         }
         self.strike_layers(now, rack, &matched, |layer, _| Request {
             seed: mix_seed(note.seed, layer as u32),
@@ -925,9 +1002,11 @@ impl Pool {
     /// moved on for each.
     pub fn key_up(&mut self, now: &Now<'_>, rack: RackId, key: MidiNote, serial: &mut u32) {
         let keys = self.keys_of(rack);
-        self.keys[keys].lift(key);
+        if let Some(down) = self.keys.get_mut(keys) {
+            down.lift(key);
+        }
         let playable = Playable::of(now.sound(), rack);
-        self.retire_key(now, (rack, playable), key, keys, &[], serial);
+        self.retire_key(now, (rack, playable), key, keys, |_| false, serial);
     }
 
     /// Plays a note on a rack by hand, with no key to hold it, held for `seconds`.
@@ -996,8 +1075,10 @@ impl Pool {
             bpm: now.bpm,
             take_over: None,
         };
-        self.voices[at].strike(&strike, None);
-        self.count_sounding(at);
+        if let Some(voice) = self.voices.get_mut(at) {
+            voice.strike(&strike, None);
+            self.sounding.add(at);
+        }
     }
 
     /// Tries out a sample by itself, in place of whatever was being tried out: `zone`
@@ -1031,9 +1112,8 @@ impl Pool {
         let velocity = Struck::new(velocity);
         let matched = Matched::by(instrument, note, velocity, |_| true);
         let answered = matched.count > 0;
-        let first = [0usize];
-        let zones = if answered { matched.zones() } else { &first };
-        for (layer, &index) in zones.iter().enumerate() {
+        let first = (!answered).then_some(0);
+        for (layer, index) in matched.zones().chain(first).enumerate() {
             let Some((_, zone)) = instrument.zones().get(index) else {
                 continue;
             };
@@ -1059,8 +1139,10 @@ impl Pool {
         let rewritten = std::mem::take(&mut self.rewritten);
         let sound = score.sound();
         let position = score.lanes_at(position);
-        for at in 0..self.sounding_count {
-            let voice = &mut self.voices[usize::from(self.sounding[at])];
+        for index in self.sounding.iter() {
+            let Some(voice) = self.voices.get_mut(index) else {
+                continue;
+            };
             if !voice.is_sounding() {
                 continue;
             }
@@ -1105,14 +1187,13 @@ impl Pool {
             preview: self.preview.as_deref(),
         };
 
-        let mut at = 0usize;
-        while at < self.sounding_count {
-            let index = usize::from(self.sounding[at]);
-            let voice = &mut self.voices[index];
+        let (voices, mono) = (&mut self.voices, &mut self.mono);
+        self.sounding.retain(|index| {
+            let Some(voice) = voices.get_mut(index) else {
+                return false;
+            };
             let Some(origin) = voice.origin() else {
-                self.sounding_count -= 1;
-                self.sounding[at] = self.sounding[self.sounding_count];
-                continue;
+                return false;
             };
             let slot = origin.seat().and_then(|seat| sound.slot_of(seat.rack));
             match (origin.seat(), slot) {
@@ -1132,18 +1213,15 @@ impl Pool {
                 (None, _) => voice.render(samples, out.preview(frames), None, None),
             }
             if voice.is_sounding() {
-                at += 1;
-                continue;
+                return true;
             }
             // A zone played one note at a time glides its next note from where this
             // one ended.
             if let (Some(seat), true) = (origin.seat(), voice.is_mono()) {
-                let reached = voice.pitch();
-                self.mono.remember(seat, reached);
+                mono.remember(seat, voice.pitch());
             }
-            self.sounding_count -= 1;
-            self.sounding[at] = self.sounding[self.sounding_count];
-        }
+            false
+        });
 
         for held in &mut self.fades {
             let Some(fades) = held.as_mut() else {

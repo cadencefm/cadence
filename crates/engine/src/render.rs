@@ -1,5 +1,6 @@
 //! A stretch of a score as sound, without a device.
 
+use crate::frames::first_mut;
 use crate::player::Player;
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
 use cadence_playback::samples::SampleBank;
@@ -46,7 +47,7 @@ pub fn render(
     let mut late = player.latency();
     let mut block = [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES];
     while late > 0 {
-        let run = &mut block[..late.min(AUDIO_SUB_BLOCK_FRAMES)];
+        let run = first_mut(&mut block, late);
         player.render(run);
         late -= run.len();
         hear(run);

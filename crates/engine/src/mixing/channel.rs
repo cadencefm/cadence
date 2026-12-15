@@ -5,6 +5,7 @@ use super::align::{waited, Held};
 use super::insert::{Insert, Moment};
 use super::modulation::{Modulation, Strike};
 use super::value::{Driven, Glide};
+use crate::frames::{first, first_mut};
 use crate::voices::Block;
 use cadence_dsp::finite::sanitize_level_frame;
 use cadence_dsp::gain::{apply_fader_gain, pan_stereo_balance};
@@ -18,6 +19,9 @@ use std::num::NonZeroUsize;
 
 /// One block of stereo sound.
 pub(super) type Frames = [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
+
+/// The level a strip no duck presses is left at, frame by frame.
+const UNPRESSED: [f32; AUDIO_SUB_BLOCK_FRAMES] = [1.0; AUDIO_SUB_BLOCK_FRAMES];
 
 /// The strips a rack's sound goes on into: the one it outputs into, and those it
 /// sends to.
@@ -76,11 +80,11 @@ struct Gathered {
 impl Gathered {
     /// Where to add `frames` frames of sound: silence until something has been.
     fn open(&mut self, frames: usize) -> &mut [[f32; 2]] {
-        if !self.fed {
-            self.sound[..frames].fill([0.0; 2]);
-            self.fed = true;
+        let sound = first_mut(&mut self.sound, frames);
+        if !std::mem::replace(&mut self.fed, true) {
+            sound.fill([0.0; 2]);
         }
-        &mut self.sound[..frames]
+        sound
     }
 }
 
@@ -360,7 +364,7 @@ impl Channel {
             return;
         }
         let silence = [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES];
-        let played = played.unwrap_or(&silence[..frames]);
+        let played = played.unwrap_or(first(&silence, frames));
         let into = self.gathered.open(frames);
         for (frame, into) in into.iter_mut().enumerate() {
             let [left, right] =
@@ -411,7 +415,7 @@ impl Channel {
             self.land();
             return false;
         }
-        let sound = &mut sound[..frames];
+        let sound = first_mut(sound, frames);
         if std::mem::take(&mut self.gathered.fed) {
             // What reached the strip is held as a level, however much it adds up to.
             for (sound, gathered) in sound.iter_mut().zip(&self.gathered.sound) {
@@ -423,10 +427,10 @@ impl Channel {
         for insert in self.chain.iter_mut() {
             insert.process(sound);
         }
-        for (frame, sound) in sound.iter_mut().enumerate() {
+        let pressed = pressed.unwrap_or(&UNPRESSED);
+        for (sound, &pressed) in sound.iter_mut().zip(pressed) {
             let gain = self.gain.1.step(pass.glide);
             let scale = self.scale.1.step(pass.glide);
-            let pressed = pressed.map_or(1.0, |levels| levels[frame]);
             // What the chain gives is held as a level before the fader.
             let level = sanitize_level_frame(*sound);
             *sound = sanitize_level_frame(apply_fader_gain(level, gain, scale, pressed));
@@ -435,18 +439,18 @@ impl Channel {
     }
 
     /// Passes a block that has been through its fader on into the strips it feeds,
-    /// which are `onward`, the first of them at the place `first`.
+    /// which are `onward`, the first of them at the place `onward_from`.
     pub fn pass_on(
         &mut self,
         pass: &Pass<'_>,
         sound: &Frames,
         onward: &mut [Channel],
-        first: usize,
+        onward_from: usize,
     ) {
-        let sound = &sound[..pass.frames];
+        let sound = first(sound, pass.frames);
         let held = self.held.as_ref();
         for sent in self.sends.iter_mut() {
-            let to = onward.get_mut(sent.way.to.wrapping_sub(first));
+            let to = onward.get_mut(sent.way.to.wrapping_sub(onward_from));
             let (Some(to), true) = (to, sent.way.carried) else {
                 sent.amount.land();
                 continue;
@@ -460,7 +464,8 @@ impl Channel {
             }
         }
         let output = self.output.as_ref().filter(|way| way.carried);
-        let to = output.and_then(|way| Some((way, onward.get_mut(way.to.wrapping_sub(first))?)));
+        let to =
+            output.and_then(|way| Some((way, onward.get_mut(way.to.wrapping_sub(onward_from))?)));
         match to {
             Some((way, to)) => {
                 let into = to.gathered.open(pass.frames);

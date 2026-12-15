@@ -90,9 +90,10 @@ impl VcoNode {
             phase_wrap(ctx.clock * base_hz + phase0_deg + seed.next_bipolar_f64() * 0.5)
         };
         let mut phases = [p0; MAX_UNISON];
-        for copy in 1..MAX_UNISON {
-            let offset = UNISON_PHASE_OFFSETS[copy - 1];
-            phases[copy] = if ctx.phase_reset {
+        // The first copy starts where the oscillator does, and each other where its
+        // offset puts it.
+        for (phase, &offset) in phases.iter_mut().skip(1).zip(&UNISON_PHASE_OFFSETS) {
+            *phase = if ctx.phase_reset {
                 phase_wrap(p0 + offset)
             } else {
                 phase_wrap(p0 + offset + unison_seed.next_bipolar_f64() * 0.13)
@@ -119,9 +120,13 @@ impl VcoNode {
             self.current.unison_detune_cents,
             self.current.unison_width,
         );
-        for (copy, off) in offsets.iter().enumerate().take(count) {
-            self.unison_ratios[copy] = off.detune_ratio;
-            self.unison_pan[copy] = off.pan;
+        let copies = self
+            .unison_ratios
+            .iter_mut()
+            .zip(self.unison_pan.iter_mut());
+        for ((ratio, pan), off) in copies.zip(&offsets).take(count) {
+            *ratio = off.detune_ratio;
+            *pan = off.pan;
         }
     }
 }
