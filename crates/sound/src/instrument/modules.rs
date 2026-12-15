@@ -138,8 +138,16 @@ impl ModuleKindTag {
         }
     }
 
-    pub fn accepts_in_port(self, port: InPort) -> bool {
-        self.in_ports().contains(&port)
+    pub const fn accepts_in_port(self, port: InPort) -> bool {
+        let ports = self.in_ports();
+        let mut at = 0;
+        while at < ports.len() {
+            if ports[at] as u8 == port as u8 {
+                return true;
+            }
+            at += 1;
+        }
+        false
     }
 
     /// Default target input port when `:patch <from> <to>` omits an explicit `.port`.
@@ -239,7 +247,7 @@ pub struct VcoModule {
 
 impl VcoModule {
     /// The settings a new one starts with.
-    const DEFAULT: Self = Self {
+    pub(super) const DEFAULT: Self = Self {
         waveform: Waveform::Saw,
         tune_semitones: 0.0,
         fine_cents: 0.0,
@@ -293,7 +301,7 @@ impl SamplerParams {
 
 impl SamplerParams {
     /// The settings a new one starts with.
-    const DEFAULT: Self = Self {
+    pub(super) const DEFAULT: Self = Self {
         root_midi: 60,
         coarse_semitones: 0,
         fine_cents: 0.0,
@@ -495,6 +503,11 @@ impl SamplerParams {
         }
     }
 
+    /// Whether the crop is one a zone takes: its end left open, or after its start.
+    const fn crop_fits(&self) -> bool {
+        self.sample_end == 0 || self.sample_start < self.sample_end
+    }
+
     /// Whether a note plays the sampler through once whatever the key does: it is
     /// one-shot and does not loop. A sampler that loops plays until its key is let go.
     #[inline]
@@ -513,12 +526,27 @@ impl SamplerParams {
 }
 
 /// A sample player: the file it plays, how it plays it, and the slices marked in it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SamplerModule {
     pub path: Option<String>,
     pub params: SamplerParams,
     /// The slices marked in its sample.
     pub slices: Slices,
+}
+
+impl SamplerModule {
+    /// A new one: no sample, and its settings as a new one starts with them.
+    pub(super) const DEFAULT: Self = Self {
+        path: None,
+        params: SamplerParams::DEFAULT,
+        slices: Slices::NONE,
+    };
+}
+
+impl Default for SamplerModule {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 impl SamplerModule {
@@ -599,7 +627,7 @@ pub struct NoiseModule {
 
 impl NoiseModule {
     /// The settings a new one starts with.
-    const DEFAULT: Self = Self {
+    pub(super) const DEFAULT: Self = Self {
         color: NoiseColor::White,
         highpass_hz: 20.0,
         lowpass_hz: 20_000.0,
@@ -630,7 +658,7 @@ pub struct EnvModule {
 
 impl EnvModule {
     /// The settings a new one starts with.
-    const DEFAULT: Self = Self {
+    pub(super) const DEFAULT: Self = Self {
         mode: EnvMode::Adsr,
         attack_ms: 4.0,
         hold_ms: 0.0,
@@ -682,7 +710,7 @@ pub struct LfoModule {
 
 impl LfoModule {
     /// The settings a new one starts with.
-    const DEFAULT: Self = Self {
+    pub(super) const DEFAULT: Self = Self {
         shape: LfoShape::Sine,
         rate_hz: 1.0,
         sync: false,
@@ -776,7 +804,7 @@ pub struct FilterModule {
 
 impl FilterModule {
     /// The settings a new one starts with.
-    const DEFAULT: Self = Self {
+    pub(super) const DEFAULT: Self = Self {
         mode: FilterMode::LowPass,
         cutoff_hz: 7_000.0,
         resonance: 0.12,
@@ -807,7 +835,7 @@ pub struct VcaModule {
 
 impl VcaModule {
     /// The settings a new one starts with.
-    const DEFAULT: Self = Self {
+    pub(super) const DEFAULT: Self = Self {
         gain: 1.0,
         bias: 0.0,
     };
@@ -836,7 +864,7 @@ pub struct DriveModule {
 
 impl DriveModule {
     /// The settings a new one starts with.
-    const DEFAULT: Self = Self {
+    pub(super) const DEFAULT: Self = Self {
         mode: DriveMode::Tape,
         drive: 0.35,
         asymmetry: 0.0,
@@ -863,7 +891,7 @@ pub struct LoFiModule {
 
 impl LoFiModule {
     /// The settings a new one starts with.
-    const DEFAULT: Self = Self {
+    pub(super) const DEFAULT: Self = Self {
         bits: 12.0,
         rate_hz: 16_000.0,
         mix: 1.0,
@@ -895,7 +923,7 @@ pub struct ResonatorModule {
 
 impl ResonatorModule {
     /// The settings a new one starts with.
-    const DEFAULT: Self = Self {
+    pub(super) const DEFAULT: Self = Self {
         mode: ResonatorMode::String,
         pitch_tracking: PitchTracking::Chromatic,
         tune_semitones: 0.0,
@@ -932,7 +960,7 @@ pub struct OutModule {
 
 impl OutModule {
     /// The settings a new one starts with.
-    const DEFAULT: Self = Self {
+    pub(super) const DEFAULT: Self = Self {
         gain_db: 0.0,
         pan: 0.0,
         spread: 0.0,
@@ -1056,12 +1084,32 @@ impl ModuleKind {
                     return Err(Malformed::Path);
                 }
             }
-            let params = &sampler.params;
-            if params.sample_end > 0 && params.sample_start >= params.sample_end {
+            if !sampler.params.crop_fits() {
                 return Err(Malformed::Crop);
             }
         }
         Ok(self)
+    }
+
+    /// Whether these settings go in a zone as they are: each parameter at a value its
+    /// specification holds as it is, and a sampler naming no file and cropped as a zone
+    /// takes it. A built-in instrument's modules are asked when the program is built.
+    pub(crate) const fn is_held(&self) -> bool {
+        match self {
+            Self::Vco(settings) => settings.is_held(),
+            Self::Sampler(sampler) => {
+                sampler.params.is_held() && sampler.path.is_none() && sampler.params.crop_fits()
+            }
+            Self::Noise(settings) => settings.is_held(),
+            Self::Env(settings) => settings.is_held(),
+            Self::Lfo(settings) => settings.is_held(),
+            Self::Filter(settings) => settings.is_held(),
+            Self::Vca(settings) => settings.is_held(),
+            Self::Drive(settings) => settings.is_held(),
+            Self::LoFi(settings) => settings.is_held(),
+            Self::Resonator(settings) => settings.is_held(),
+            Self::Out(settings) => settings.is_held(),
+        }
     }
 }
 
@@ -1135,6 +1183,26 @@ macro_rules! settings_table {
                         $( ModuleParam::$param => Some(settings_table!(@read self.$field, $sort)), )+
                         _ => None,
                     }
+                }
+
+                /// Whether each parameter is at a value its specification holds as it
+                /// is, so that holding these settings leaves them as they are.
+                const fn is_held(&self) -> bool {
+                    let mut at = 0;
+                    while at < Self::PARAMS.len() {
+                        let param = Self::PARAMS[at];
+                        let held = match self.read(param) {
+                            Some(value) => {
+                                matches!(param.spec().check(value), Ok(held) if held == value)
+                            }
+                            None => false,
+                        };
+                        if !held {
+                            return false;
+                        }
+                        at += 1;
+                    }
+                    true
                 }
 
                 /// What a parameter may be, resting where a new module of this kind
@@ -1916,6 +1984,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn settings_go_in_a_zone_as_they_are_when_each_parameter_is_held_as_it_is() {
+        for &kind in ModuleKindTag::ALL {
+            let new = kind.default_kind();
+            assert!(new.is_held(), "{kind:?}");
+            assert_eq!(new.clone().check(), Ok(new));
+        }
+        let loud = ModuleKind::Vco(VcoModule {
+            level: 5.0,
+            ..VcoModule::DEFAULT
+        });
+        assert!(!loud.is_held());
+        assert!(loud.check().is_err());
+        // A division a hair from sixteen steps is held as sixteen, so it is not as
+        // written.
+        let near = ModuleKind::Lfo(LfoModule {
+            division_steps: 16.00005,
+            ..LfoModule::DEFAULT
+        });
+        assert!(!near.is_held());
+        // A sampler that names a file, or crops its sample backwards, is not one a
+        // built-in writes.
+        let named = ModuleKind::Sampler(SamplerModule {
+            path: Some("kick.wav".to_owned()),
+            ..SamplerModule::DEFAULT
+        });
+        assert!(!named.is_held());
+        let backwards = SamplerParams {
+            sample_start: 10,
+            sample_end: 5,
+            ..SamplerParams::DEFAULT
+        };
+        let backwards = ModuleKind::Sampler(SamplerModule {
+            params: backwards,
+            ..SamplerModule::DEFAULT
+        });
+        assert!(!backwards.is_held());
+        assert_eq!(backwards.check(), Err(Malformed::Crop));
     }
 
     #[test]

@@ -60,7 +60,7 @@ pub struct Cable {
 }
 
 impl Cable {
-    pub fn new(
+    pub const fn new(
         id: CableId,
         from_module: ModuleId,
         to_module: ModuleId,
@@ -78,10 +78,10 @@ impl Cable {
     }
 
     /// Whether this cable runs between the same two ports as `other`.
-    pub fn runs_with(&self, other: &Self) -> bool {
-        self.from_module == other.from_module
-            && self.from_port == other.from_port
-            && self.to_module == other.to_module
-            && self.to_port == other.to_port
+    pub const fn runs_with(&self, other: &Self) -> bool {
+        self.from_module.get() == other.from_module.get()
+            && self.from_port as u8 == other.from_port as u8
+            && self.to_module.get() == other.to_module.get()
+            && self.to_port as u8 == other.to_port as u8
     }
 }

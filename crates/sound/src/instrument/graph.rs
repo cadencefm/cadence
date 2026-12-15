@@ -121,7 +121,7 @@ impl Graph {
 
     /// A graph of modules and cables that are known to make one, with its output at
     /// `out` among the modules.
-    fn of(modules: Vec<Module>, cables: Vec<Cable>, out: usize) -> Self {
+    pub(super) fn of(modules: Vec<Module>, cables: Vec<Cable>, out: usize) -> Self {
         let compiled = Box::new(compile(&modules, &cables, out));
         Self {
             modules,
@@ -364,31 +364,16 @@ impl Graph {
         let from = self
             .module(cable.from_module)
             .ok_or(Refused::NoModule(cable.from_module))?;
-        if !from.kind.has_output() {
-            return Err(Refused::NoOutput {
-                cable: id,
-                module: from.id,
-            });
-        }
         let to = self
             .module(cable.to_module)
             .ok_or(Refused::NoModule(cable.to_module))?;
-        if !to.kind.accepts_in_port(cable.to_port) {
-            return Err(Refused::NoInput {
-                cable: id,
-                module: to.id,
-                port: cable.to_port,
-            });
-        }
-        let amount = cable_amount_spec(to.kind.tag(), cable.to_port)
-            .check(cable.amount)
-            .map_err(|refusal| Refused::Amount { cable: id, refusal })?;
-        match self.cables.iter().find(|other| other.runs_with(&cable)) {
+        let held = wired(cable, from.kind.tag(), to.kind.tag())?;
+        match self.cables.iter().find(|other| other.runs_with(&held)) {
             Some(other) => Err(Refused::SameRun {
                 cable: id,
                 with: other.id,
             }),
-            None => Ok(Cable { amount, ..cable }),
+            None => Ok(held),
         }
     }
 
@@ -468,6 +453,36 @@ impl Graph {
 /// A module as it may be in a graph, with its settings as they go in a zone, or why it
 /// may not: its settings cannot go in a zone, or it is bypassed and the signal cannot
 /// pass it by.
+/// `cable` as a graph takes it between a module of the kind `from` and one of the kind
+/// `to`, or why it does not: it runs from a module with an output into an input the
+/// other has, and carries the amount that input holds for its amount.
+pub(super) const fn wired(
+    cable: Cable,
+    from: ModuleKindTag,
+    to: ModuleKindTag,
+) -> Result<Cable, Refused> {
+    if !from.has_output() {
+        return Err(Refused::NoOutput {
+            cable: cable.id,
+            module: cable.from_module,
+        });
+    }
+    if !to.accepts_in_port(cable.to_port) {
+        return Err(Refused::NoInput {
+            cable: cable.id,
+            module: cable.to_module,
+            port: cable.to_port,
+        });
+    }
+    match cable_amount_spec(to, cable.to_port).check(cable.amount) {
+        Ok(amount) => Ok(Cable { amount, ..cable }),
+        Err(refusal) => Err(Refused::Amount {
+            cable: cable.id,
+            refusal,
+        }),
+    }
+}
+
 fn sound(module: Module) -> Result<Module, Refused> {
     if module.bypassed && !module.kind.tag().is_bypassable() {
         return Err(Refused::NotBypassable(module.id));

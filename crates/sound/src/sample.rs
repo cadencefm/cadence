@@ -36,8 +36,19 @@ pub struct SampleSlice {
 
 /// The slices marked in a sample: in order of frame, no two at one frame, and no more
 /// than a sample may have.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Slices(Vec<SampleSlice>);
+
+impl Slices {
+    /// No slices.
+    pub(crate) const NONE: Self = Self(Vec::new());
+}
+
+impl Default for Slices {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
 
 impl FromIterator<SampleSlice> for Slices {
     /// Of two slices at one frame the first given is kept, and takes the other's label

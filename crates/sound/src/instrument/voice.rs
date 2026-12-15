@@ -35,15 +35,20 @@ pub struct VoiceSettings {
     pub phase_reset: bool,
 }
 
+impl VoiceSettings {
+    /// The settings a new zone plays with.
+    pub(super) const DEFAULT: Self = Self {
+        voice_mode: VoiceMode::Poly,
+        legato: false,
+        glide_ms: 0.0,
+        pitch_tracking: PitchTracking::Chromatic,
+        phase_reset: true,
+    };
+}
+
 impl Default for VoiceSettings {
     fn default() -> Self {
-        Self {
-            voice_mode: VoiceMode::Poly,
-            legato: false,
-            glide_ms: 0.0,
-            pitch_tracking: PitchTracking::Chromatic,
-            phase_reset: true,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -55,7 +60,7 @@ impl VoiceSettings {
 
     /// Sets how long a glide takes, to a time the Glide parameter accepts.
     pub fn set_glide_ms(&mut self, glide_ms: f32) -> Result<(), Refusal> {
-        self.glide_ms = ZoneParam::Glide.spec().check(glide_ms)?;
+        *self = self.with_glide_ms(glide_ms)?;
         Ok(())
     }
 
@@ -65,9 +70,14 @@ impl VoiceSettings {
     }
 
     /// These settings gliding for `glide_ms`, a time the Glide parameter accepts.
-    pub fn with_glide_ms(mut self, glide_ms: f32) -> Result<Self, Refusal> {
-        self.set_glide_ms(glide_ms)?;
-        Ok(self)
+    pub const fn with_glide_ms(mut self, glide_ms: f32) -> Result<Self, Refusal> {
+        match ZoneParam::Glide.spec().check(glide_ms) {
+            Ok(held) => {
+                self.glide_ms = held;
+                Ok(self)
+            }
+            Err(refusal) => Err(refusal),
+        }
     }
 
     #[inline]

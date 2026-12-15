@@ -1,17 +1,20 @@
 //! What a rack plays notes with: zones of modules and cables, the pins on its panel,
 //! and the value of every parameter an address on it names.
 
-/// The zone, module or cable that a built-in template or a test numbers, as its identity.
+/// The zone, module or cable that a test numbers, as its identity.
+#[cfg(test)]
 macro_rules! z {
     ($n:literal) => {
         cadence_id::id!(ZoneId($n))
     };
 }
+#[cfg(test)]
 macro_rules! m {
     ($n:literal) => {
         cadence_id::id!(ModuleId($n))
     };
 }
+#[cfg(test)]
 macro_rules! c {
     ($n:literal) => {
         cadence_id::id!(CableId($n))
