@@ -798,7 +798,9 @@ impl ModularVoice {
         }
 
         for bypass in self.bypass.iter_mut().take(op_count) {
-            bypass.step();
+            if !bypass.is_settled() {
+                bypass.step();
+            }
         }
 
         for node in self.running_mut().iter_mut().flatten() {
@@ -900,13 +902,19 @@ impl ModularVoice {
                 Some(Some(node)) => node.process(&inputs, &mut pctx),
                 _ => [0.0; 2],
             };
-            // A module passed by gives what comes into it, or nothing if it makes sound.
-            let dry = if op.kind.is_audio_processor() {
-                inputs.in_audio
+            // A module passed by gives what comes into it, or nothing if it makes sound;
+            // one that is not gives what it makes.
+            let passed_by = self.bypass.get(s).map_or(0.0, Weight::current);
+            let out = if passed_by == 0.0 {
+                wet
             } else {
-                [0.0, 0.0]
+                let dry = if op.kind.is_audio_processor() {
+                    inputs.in_audio
+                } else {
+                    [0.0, 0.0]
+                };
+                mix_stereo(wet, dry, passed_by)
             };
-            let out = mix_stereo(wet, dry, self.bypass[s].current());
             let [left, right] = sanitize_level_frame(out);
             let flushed = [flush_denormal(left), flush_denormal(right)];
             self.slots[s] = flushed;

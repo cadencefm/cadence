@@ -2545,3 +2545,46 @@ fn a_note_glides_in_from_no_further_than_the_ends_of_the_keys_and_not_at_all_fro
         assert!(apart < 1e-9, "from {from}: {apart}");
     }
 }
+
+#[test]
+fn a_module_passed_by_under_a_note_crosses_over_with_no_step() {
+    let bank = SampleBank::default();
+    // A 1 kHz sine under a low-pass at 45 Hz, which leaves almost none of it.
+    let zone = in_a_row(vec![
+        sine_of(1_000.0, 1.0),
+        ModuleKind::Filter(FilterModule {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 45.0,
+            resonance: 0.0,
+            ..FilterModule::default()
+        }),
+    ]);
+    let mut passed = zone.clone();
+    passed.graph_mut().set_bypass(m(2), true).unwrap();
+    // The most a frame moves from the one before, over a tenth of a second.
+    let largest_step = |voice: &mut ModularVoice, mut last: f32| {
+        (0..4_800).fold(0.0_f32, |largest, _| {
+            let now = voice.next_frame(of(&bank))[0];
+            let step = (now - last).abs();
+            last = now;
+            largest.max(step)
+        })
+    };
+    let mut sine = sounding(48_000.0, &spec(&passed, 120.0), start(60, None));
+    let first = sine.next_frame(of(&bank))[0];
+    let sine_step = largest_step(&mut sine, first);
+    // Passed by, or brought back, it moves by no more than the sine alone does.
+    for (from, to) in [(&zone, &passed), (&passed, &zone)] {
+        let mut voice = sounding(48_000.0, &spec(from, 120.0), start(60, None));
+        let mut last = 0.0;
+        for _ in 0..4_800 {
+            last = voice.next_frame(of(&bank))[0];
+        }
+        voice.follow_zone(to, to.playing(), Common::default());
+        let crossing = largest_step(&mut voice, last);
+        assert!(
+            crossing < sine_step * 1.05,
+            "{crossing} against {sine_step}"
+        );
+    }
+}
