@@ -22,7 +22,7 @@ Read [`ARCHITECTURE.md`](ARCHITECTURE.md), this file, and the documentation of t
 4. Test it through the interface a caller uses, beside the code it tests.
 5. Remove the `todo!()` it replaces. Leave new ones only for parts that genuinely are not built.
 
-Product questions go to the owner: what the editor should do, what a thing is called, how it should feel. Implementation choices are yours to settle; settle them and move on.
+Product questions go to the owner: what the editor should do, what a thing is called, how it should feel. One that what most DAWs do or what a musician expects already settles is settled that way and written down where it is built; the owner is asked what convention does not settle. Implementation choices are yours to settle; settle them and move on.
 
 ## 2. Hard Invariants
 
