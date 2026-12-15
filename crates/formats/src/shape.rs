@@ -206,7 +206,7 @@ impl Want {
                     | (Kind::Number, Found::Number | Found::Wide)
                     | (Kind::Text, Found::Text)
                     | (Kind::List, Found::List)
-                    | (Kind::Structure, Found::Structure | Found::List)
+                    | (Kind::Structure, Found::Structure)
                     | (Kind::Choice, Found::Text | Found::Structure)
             ),
         }

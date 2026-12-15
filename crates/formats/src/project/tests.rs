@@ -544,6 +544,16 @@ fn a_value_of_another_kind_than_its_place_holds_is_found_where_it_is() {
 }
 
 #[test]
+fn a_structure_is_written_as_one_and_never_as_a_list() {
+    let timing = fault(|file| file["song"]["timing"] = json!([{"bar": null}, "now", 1]));
+    assert_eq!(timing, ("song.timing".into(), Why::Not(Kind::Structure)));
+    let key = fault(|file| file["song"]["key"] = json!([62, [0, 2, 3, 5, 7, 8, 10]]));
+    assert_eq!(key, ("song.key".into(), Why::Not(Kind::Structure)));
+    let whole = fault_in(b"[4]");
+    assert_eq!(whole, (String::new(), Why::Not(Kind::Structure)));
+}
+
+#[test]
 fn a_choice_is_its_name_or_a_structure_under_its_name() {
     let launch = "song.timing.launch";
     let chosen = |value: Value| fault(move |file| file["song"]["timing"]["launch"] = value);
