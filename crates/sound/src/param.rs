@@ -1,8 +1,29 @@
 //! What goes wrong between a parameter and the value offered for it.
 
 use cadence_notation::choice::ChoiceEnum;
-use cadence_notation::spec::Refusal;
+use cadence_notation::spec::{Refusal, Spec};
 use std::fmt;
+
+/// Whether `value` is one `spec` holds as it is, so that holding it leaves it unchanged.
+/// A table of parameters asks it of every setting a new module or effect starts with,
+/// when the program is built.
+pub(crate) const fn held_as_written(spec: &Spec<'_>, value: f32) -> bool {
+    matches!(spec.check(value), Ok(held) if held == value)
+}
+
+/// Whether `number` is among `numbers` once, and not again: a table of parameters asks
+/// it of the number of each parameter it lists for a kind, when the program is built.
+pub(crate) const fn listed_once(numbers: &[usize], number: usize) -> bool {
+    let mut found = 0;
+    let mut at = 0;
+    while at < numbers.len() {
+        if numbers[at] == number {
+            found += 1;
+        }
+        at += 1;
+    }
+    found == 1
+}
 
 /// Why an owner did not take a value for one of a family of parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,5 +143,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_number_is_listed_once_where_it_is_there_and_not_again() {
+        for number in [1, 2, 3] {
+            assert!(super::listed_once(&[1, 2, 3], number), "{number}");
+        }
+        assert!(!super::listed_once(&[4, 2, 4], 4));
+        assert!(super::listed_once(&[4, 2, 4], 2));
+        assert!(!super::listed_once(&[1, 1], 1));
+        assert!(!super::listed_once(&[], 1));
+        assert!(super::listed_once(&[7], 7));
+        assert!(!super::listed_once(&[7], 1));
     }
 }

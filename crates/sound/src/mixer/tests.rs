@@ -1,6 +1,6 @@
 use super::*;
 use crate::control::InstrumentParam;
-use crate::filter_grooves::GrooveBank;
+use crate::filter_grooves::{GrooveBank, GrooveSlot};
 use crate::instrument::{self, Instrument, LfoModule, ModuleParam, RackParam};
 use crate::param::{ParamError, Unfit};
 use cadence_dsp::delay::{DelayMode, DelayPatch};
@@ -48,6 +48,275 @@ fn whole(mixer: &Mixer) {
     let (master, racks) = (mixer.master().clone(), mixer.racks().to_vec());
     let made = Mixer::new(master, racks, mixer.ducks().to_vec());
     assert_eq!(made.as_ref(), Ok(mixer));
+}
+
+#[test]
+fn each_kind_of_effect_shows_its_parameters_in_its_faceplate_order() {
+    let faceplate = |kind: EffectKindTag| -> Vec<&str> {
+        kind.params().iter().map(|param| param.slug()).collect()
+    };
+    assert_eq!(
+        faceplate(EffectKindTag::Delay),
+        ["delay_mode", "time", "feedback", "high_cut", "mix"]
+    );
+    assert_eq!(
+        faceplate(EffectKindTag::Reverb),
+        ["size", "decay", "damping", "predelay", "mix", "width"]
+    );
+    assert_eq!(
+        faceplate(EffectKindTag::Eq),
+        ["hpf", "low", "mid", "mid_hz", "mid_q", "high"]
+    );
+    assert_eq!(
+        faceplate(EffectKindTag::Chorus),
+        ["rate", "depth", "width", "high_cut", "mix"]
+    );
+    assert_eq!(
+        faceplate(EffectKindTag::Drive),
+        [
+            "drive_mode",
+            "drive",
+            "asymmetry",
+            "dc_block",
+            "tone",
+            "output",
+            "mix"
+        ]
+    );
+    assert_eq!(
+        faceplate(EffectKindTag::Filter),
+        [
+            "filter_mode",
+            "cutoff",
+            "resonance",
+            "drive",
+            "mix",
+            "env_pattern",
+            "env_amount",
+            "env_decay",
+        ]
+    );
+    assert_eq!(
+        faceplate(EffectKindTag::Compressor),
+        ["threshold", "ratio", "attack", "release", "makeup", "mix"]
+    );
+    assert_eq!(
+        faceplate(EffectKindTag::Limiter),
+        ["ceiling", "input_drive", "release", "mix"]
+    );
+    assert_eq!(EffectKindTag::ALL.len(), 8);
+}
+
+#[test]
+fn a_new_effect_starts_where_its_kind_rests_each_dial() {
+    let grooves = GrooveBank::default();
+    let rest = |kind: EffectKindTag, param: EffectParam| {
+        let new = kind.default_kind();
+        let dial = kind.spec(param, &grooves).unwrap();
+        assert_eq!(new.param(param), Some(dial.default()), "{kind:?} {param:?}");
+        dial.default()
+    };
+    // A delay repeats every three steps, a reverb is a quarter wet, and a drive is
+    // driven a little over a third of the way.
+    assert_eq!(rest(EffectKindTag::Delay, EffectParam::Time), 3.0);
+    assert_eq!(rest(EffectKindTag::Reverb, EffectParam::Mix), 0.25);
+    assert_eq!(rest(EffectKindTag::Drive, EffectParam::Drive), 0.35);
+    // A filter follows the first slot of the bank, numbered 0.
+    assert_eq!(rest(EffectKindTag::Filter, EffectParam::EnvPattern), 0.0);
+    // A place that is not a number puts each where a new one has it.
+    let mut delay = EffectKindTag::Delay.default_kind();
+    delay.set_param(EffectParam::Time, 8.0).unwrap();
+    delay.set_position(EffectParam::Time, f32::NAN);
+    assert_eq!(delay.param(EffectParam::Time), Some(3.0));
+}
+
+/// A new effect of `kind` with each of `values` set through the kind's table, which
+/// gives a value for every parameter the kind has, in its faceplate order.
+fn set_each(kind: EffectKindTag, values: &[(EffectParam, f32)]) -> EffectKind {
+    let listed: Vec<EffectParam> = values.iter().map(|&(param, _)| param).collect();
+    assert_eq!(listed, kind.params(), "{kind:?}");
+    let mut effect = kind.default_kind();
+    for &(param, value) in values {
+        assert_eq!(effect.set_param(param, value), Ok(()), "{kind:?} {param:?}");
+    }
+    effect
+}
+
+#[test]
+fn each_parameter_of_an_effect_is_stored_in_its_own_field() {
+    use cadence_dsp::biquad::EqPatch;
+    use cadence_dsp::chorus::ChorusPatch;
+    use cadence_dsp::dynamics::{CompressorPatch, LimiterPatch};
+    use cadence_dsp::filter::{FilterMode, FilterPatch};
+    use cadence_dsp::reverb::ReverbPatch;
+    use cadence_dsp::saturate::DrivePatch;
+    use EffectParam as P;
+
+    let delay = [
+        (P::DelayMode, 1.0),
+        (P::Time, 6.0),
+        (P::Feedback, 0.4),
+        (P::HighCut, 8_000.0),
+        (P::Mix, 0.35),
+    ];
+    let delay_written = DelayPatch {
+        mode: DelayMode::Stereo,
+        steps: 6.0,
+        feedback: 0.4,
+        high_cut_hz: 8_000.0,
+        mix: 0.35,
+    };
+    assert_eq!(
+        set_each(EffectKindTag::Delay, &delay),
+        EffectKind::Delay(delay_written)
+    );
+
+    let reverb = [
+        (P::Size, 0.6),
+        (P::Decay, 3.5),
+        (P::Damping, 4_000.0),
+        (P::Predelay, 20.0),
+        (P::Mix, 0.3),
+        (P::Width, 0.7),
+    ];
+    let reverb_written = ReverbPatch {
+        size: 0.6,
+        decay_seconds: 3.5,
+        damping_hz: 4_000.0,
+        predelay_ms: 20.0,
+        mix: 0.3,
+        width: 0.7,
+    };
+    assert_eq!(
+        set_each(EffectKindTag::Reverb, &reverb),
+        EffectKind::Reverb(reverb_written)
+    );
+
+    let eq = [
+        (P::Hpf, 80.0),
+        (P::Low, 3.0),
+        (P::Mid, -2.0),
+        (P::MidFreq, 1_500.0),
+        (P::MidQ, 1.2),
+        (P::High, 4.5),
+    ];
+    let eq_written = EqPatch {
+        hpf_hz: 80.0,
+        low_db: 3.0,
+        mid_db: -2.0,
+        mid_hz: 1_500.0,
+        mid_q: 1.2,
+        high_db: 4.5,
+    };
+    assert_eq!(set_each(EffectKindTag::Eq, &eq), EffectKind::Eq(eq_written));
+
+    let chorus = [
+        (P::Rate, 0.8),
+        (P::Depth, 0.3),
+        (P::Width, 0.65),
+        (P::HighCut, 9_000.0),
+        (P::Mix, 0.55),
+    ];
+    let chorus_written = ChorusPatch {
+        rate_hz: 0.8,
+        depth: 0.3,
+        width: 0.65,
+        high_cut_hz: 9_000.0,
+        mix: 0.55,
+    };
+    assert_eq!(
+        set_each(EffectKindTag::Chorus, &chorus),
+        EffectKind::Chorus(chorus_written)
+    );
+
+    let drive = [
+        (P::DriveMode, 1.0),
+        (P::Drive, 0.7),
+        (P::Asymmetry, 0.2),
+        (P::BlockDc, 1.0),
+        (P::Tone, 4_000.0),
+        (P::Output, -2.0),
+        (P::Mix, 0.85),
+    ];
+    let drive_written = DrivePatch {
+        mode: DriveMode::HardClip,
+        drive: 0.7,
+        asymmetry: 0.2,
+        block_dc: true,
+        tone_hz: 4_000.0,
+        output_db: -2.0,
+        mix: 0.85,
+    };
+    assert_eq!(
+        set_each(EffectKindTag::Drive, &drive),
+        EffectKind::Drive(drive_written)
+    );
+
+    let filter = [
+        (P::FilterMode, 1.0),
+        (P::Cutoff, 900.0),
+        (P::Resonance, 0.3),
+        (P::Drive, 0.15),
+        (P::Mix, 0.65),
+        (P::EnvPattern, 5.0),
+        (P::EnvAmount, 2.0),
+        (P::EnvDecay, 300.0),
+    ];
+    let filter_written = FilterEffect {
+        patch: FilterPatch {
+            mode: FilterMode::BandPass,
+            cutoff_hz: 900.0,
+            resonance: 0.3,
+            drive: 0.15,
+            mix: 0.65,
+            env_amount: 2.0,
+            env_decay_ms: 300.0,
+        },
+        env_pattern: GrooveSlot::new(5).unwrap(),
+        env_node_id: None,
+    };
+    assert_eq!(
+        set_each(EffectKindTag::Filter, &filter),
+        EffectKind::Filter(filter_written)
+    );
+
+    let compressor = [
+        (P::Threshold, -18.0),
+        (P::Ratio, 6.0),
+        (P::Attack, 5.0),
+        (P::Release, 200.0),
+        (P::Makeup, 3.0),
+        (P::Mix, 0.7),
+    ];
+    let compressor_written = CompressorPatch {
+        threshold_db: -18.0,
+        ratio: 6.0,
+        attack_ms: 5.0,
+        release_ms: 200.0,
+        makeup_db: 3.0,
+        mix: 0.7,
+    };
+    assert_eq!(
+        set_each(EffectKindTag::Compressor, &compressor),
+        EffectKind::Compressor(compressor_written)
+    );
+
+    let limiter = [
+        (P::Ceiling, -1.0),
+        (P::InputDrive, 6.0),
+        (P::Release, 150.0),
+        (P::Mix, 0.95),
+    ];
+    let limiter_written = LimiterPatch {
+        ceiling_db: -1.0,
+        input_drive_db: 6.0,
+        release_ms: 150.0,
+        mix: 0.95,
+    };
+    assert_eq!(
+        set_each(EffectKindTag::Limiter, &limiter),
+        EffectKind::Limiter(limiter_written)
+    );
 }
 
 #[test]

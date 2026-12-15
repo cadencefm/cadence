@@ -8,7 +8,7 @@ use super::cable::InPort;
 use super::compile::Column;
 use super::voice::PitchTracking;
 use crate::instrument::params::{ModuleParam, SampleMarker, UpdatePolicy};
-use crate::param::{ParamError, Unfit};
+use crate::param::{held_as_written, listed_once, ParamError, Unfit};
 use crate::sample::{Loop, SampleData, SampleMetadata, SliceMarker, Slices, Tuning};
 use crate::steps::{ONE_OR_TWELVE, TWENTIETH_OR_HALF, TWO_HUNDREDTHS_OR_TENTH};
 use cadence_dsp::env::TriggerMode;
@@ -1159,16 +1159,18 @@ impl dyn Settings + '_ {
 
 /// The one statement of which parameters a kind of module has: for each kind, its
 /// parameters in the order its faceplate shows them, and the field of its settings that
-/// holds each, read and stored as its sort says. From it come the kind's list of
-/// parameters, the reading and the storing of each, and each one's dial resting where a
-/// new module of the kind has it, made when the program is built, so a new module
-/// whose setting its parameter does not hold does not build.
+/// holds each, read and stored as its sort says, with any field that is no parameter
+/// named apart. From it come the kind's list of parameters, the reading and the storing
+/// of each, and each one's dial resting where a new module of the kind has it, made
+/// when the program is built. A table that lists a parameter twice, names no entry for a
+/// field, or starts a new module at a setting its parameter does not hold as it is, does
+/// not build, and says which kind and which parameter.
 macro_rules! settings_table {
     (
         $(
-            $module:ty {
+            $module:ident {
                 $( $param:ident => $field:ident : $sort:tt $( ($enum_ty:ty) )? ),+ $(,)?
-            }
+            } $( apart { $( $apart:ident ),+ $(,)? } )?
         ),+ $(,)?
     ) => {
         $(
@@ -1188,21 +1190,10 @@ macro_rules! settings_table {
                 /// Whether each parameter is at a value its specification holds as it
                 /// is, so that holding these settings leaves them as they are.
                 const fn is_held(&self) -> bool {
-                    let mut at = 0;
-                    while at < Self::PARAMS.len() {
-                        let param = Self::PARAMS[at];
-                        let held = match self.read(param) {
-                            Some(value) => {
-                                matches!(param.spec().check(value), Ok(held) if held == value)
-                            }
-                            None => false,
-                        };
-                        if !held {
-                            return false;
-                        }
-                        at += 1;
-                    }
-                    true
+                    $( held_as_written(
+                        ModuleParam::$param.spec(),
+                        settings_table!(@read self.$field, $sort),
+                    ) && )+ true
                 }
 
                 /// What a parameter may be, resting where a new module of this kind
@@ -1220,6 +1211,34 @@ macro_rules! settings_table {
                 }
             }
 
+            const _: () = {
+                // Every field is a parameter's or is named apart, each once.
+                let _ = $module {
+                    $( $field: $module::DEFAULT.$field, )+
+                    $( $( $apart: $module::DEFAULT.$apart, )+ )?
+                };
+                let listed = [$( ModuleParam::$param as usize ),+];
+                $(
+                    assert!(
+                        listed_once(&listed, ModuleParam::$param as usize),
+                        concat!(
+                            "the module table lists ", stringify!($param), " of ",
+                            stringify!($module), " more than once",
+                        ),
+                    );
+                    assert!(
+                        held_as_written(
+                            ModuleParam::$param.spec(),
+                            settings_table!(@read $module::DEFAULT.$field, $sort),
+                        ),
+                        concat!(
+                            "the module table: a new ", stringify!($module), " starts its ",
+                            stringify!($param), " at a value its specification does not hold as it is",
+                        ),
+                    );
+                )+
+            };
+
             impl Settings for $module {
                 fn param(&self, param: ModuleParam) -> Option<f32> {
                     self.read(param)
@@ -1228,7 +1247,7 @@ macro_rules! settings_table {
                 fn store(&mut self, param: ModuleParam, value: f32) {
                     match param {
                         $( ModuleParam::$param => {
-                            self.$field = settings_table!(@write value, $sort $( ($enum_ty) )?);
+                            self.$field = settings_table!(@write $param, value, $sort $( ($enum_ty) )?);
                         } )+
                         _ => {}
                     }
@@ -1241,11 +1260,17 @@ macro_rules! settings_table {
     (@read $val:expr, i16) => { $val as f32 };
     (@read $val:expr, bool) => { if $val { 1.0 } else { 0.0 } };
     (@read $val:expr, choice) => { $val as usize as f32 };
-    (@write $val:expr, f32) => { $val };
-    (@write $val:expr, u8) => { $val.round() as u8 };
-    (@write $val:expr, i16) => { $val.round() as i16 };
-    (@write $val:expr, bool) => { $val >= 0.5 };
-    (@write $val:expr, choice($enum_ty:ty)) => { <$enum_ty>::from_index($val.round().max(0.0) as usize) };
+    (@write $param:ident, $val:expr, f32) => { $val };
+    (@write $param:ident, $val:expr, u8) => { $val.round() as u8 };
+    (@write $param:ident, $val:expr, i16) => { $val.round() as i16 };
+    (@write $param:ident, $val:expr, bool) => { $val >= 0.5 };
+    (@write $param:ident, $val:expr, choice($enum_ty:ty)) => { <$enum_ty>::from_index($val.round().max(0.0) as usize) };
+    (@write $param:ident, $val:expr, choice) => {
+        compile_error!(concat!(
+            "the module table: the choice ", stringify!($param),
+            " names the type it is stored as, as `", stringify!($param), " => field : choice(Type)`",
+        ))
+    };
 }
 
 settings_table! {
@@ -1270,7 +1295,7 @@ settings_table! {
         LoopXfade  => loop_xfade_ms : f32,
         OneShot    => one_shot : bool,
         Level      => level : f32,
-    },
+    } apart { sample_start, sample_end, loop_start, loop_end },
     NoiseModule {
         NoiseColor => color : choice(NoiseColor),
         HighpassHz => highpass_hz : f32,
@@ -1984,6 +2009,511 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn each_kind_of_module_shows_its_parameters_in_its_faceplate_order() {
+        let faceplate = |kind: ModuleKindTag| -> Vec<&str> {
+            kind.params().iter().map(|param| param.slug()).collect()
+        };
+        assert_eq!(
+            faceplate(ModuleKindTag::Vco),
+            [
+                "waveform",
+                "tune",
+                "fine",
+                "pulse_width",
+                "phase",
+                "level",
+                "vco_pitch_track",
+                "fixed_hz",
+                "unison_voices",
+                "unison_detune",
+                "unison_width",
+            ]
+        );
+        assert_eq!(
+            faceplate(ModuleKindTag::Sampler),
+            [
+                "root_midi",
+                "coarse_tune",
+                "fine",
+                "loop_mode",
+                "loop_xfade",
+                "one_shot",
+                "level"
+            ]
+        );
+        assert_eq!(
+            faceplate(ModuleKindTag::Noise),
+            ["noise_color", "highpass_hz", "lowpass_hz", "level"]
+        );
+        assert_eq!(
+            faceplate(ModuleKindTag::Env),
+            [
+                "env_mode",
+                "attack",
+                "hold",
+                "decay",
+                "sustain",
+                "release",
+                "trigger_mode",
+                "delay_ms",
+                "bursts",
+                "burst_spacing_ms",
+            ]
+        );
+        assert_eq!(
+            faceplate(ModuleKindTag::Lfo),
+            [
+                "lfo_shape",
+                "lfo_rate",
+                "lfo_sync",
+                "lfo_division",
+                "lfo_retrigger",
+                "lfo_bipolar"
+            ]
+        );
+        assert_eq!(
+            faceplate(ModuleKindTag::Filter),
+            [
+                "filter_mode",
+                "cutoff",
+                "resonance",
+                "drive",
+                "key_track",
+                "vel_amount",
+                "mix"
+            ]
+        );
+        assert_eq!(faceplate(ModuleKindTag::Vca), ["vca_gain", "vca_bias"]);
+        assert_eq!(
+            faceplate(ModuleKindTag::Drive),
+            [
+                "drive_mode",
+                "drive",
+                "asymmetry",
+                "dc_block",
+                "tone_hz",
+                "output_db",
+                "mix"
+            ]
+        );
+        assert_eq!(
+            faceplate(ModuleKindTag::LoFi),
+            ["bits", "sample_rate_hz", "mix"]
+        );
+        assert_eq!(
+            faceplate(ModuleKindTag::Resonator),
+            [
+                "resonator_mode",
+                "vco_pitch_track",
+                "tune",
+                "fine",
+                "fixed_hz",
+                "structure",
+                "resonator_decay",
+                "brightness",
+                "position",
+                "mix",
+            ]
+        );
+        assert_eq!(faceplate(ModuleKindTag::Out), ["gain_db", "pan", "spread"]);
+        assert_eq!(ModuleKindTag::ALL.len(), 11);
+    }
+
+    /// Where each of the parameters of `kind` rests, in its faceplate order, having
+    /// found a new module of the kind holding each where its dial rests.
+    fn rests(kind: ModuleKindTag) -> Vec<(ModuleParam, f32)> {
+        let new = kind.default_kind();
+        let rest = |&param: &ModuleParam| {
+            let rest = kind.spec(param).map(|dial| dial.default());
+            assert_eq!(new.param(param), rest, "{kind:?} {param:?}");
+            (param, rest.unwrap_or(f32::NAN))
+        };
+        kind.params().iter().map(rest).collect()
+    }
+
+    #[test]
+    fn a_new_module_starts_where_its_kind_rests_each_dial() {
+        use ModuleParam as P;
+        let choice = |index: usize| index as f32;
+        assert_eq!(
+            rests(ModuleKindTag::Vco),
+            [
+                (P::Waveform, choice(Waveform::Saw.to_index())),
+                (P::Tune, 0.0),
+                (P::Fine, 0.0),
+                (P::PulseWidth, 0.5),
+                (P::Phase, 0.0),
+                (P::Level, 0.75),
+                (
+                    P::VcoPitchTrack,
+                    choice(PitchTracking::Chromatic.to_index())
+                ),
+                (P::FixedHz, 440.0),
+                (P::UnisonVoices, 1.0),
+                (P::UnisonDetune, 12.0),
+                (P::UnisonWidth, 0.7),
+            ]
+        );
+        assert_eq!(
+            rests(ModuleKindTag::Sampler),
+            [
+                (P::RootMidi, 60.0),
+                (P::CoarseTune, 0.0),
+                (P::Fine, 0.0),
+                (P::LoopMode, choice(SampleLoopMode::Off.to_index())),
+                (P::LoopXfade, 4.0),
+                (P::OneShot, 1.0),
+                (P::Level, 1.0),
+            ]
+        );
+        assert_eq!(
+            rests(ModuleKindTag::Noise),
+            [
+                (P::NoiseColor, choice(NoiseColor::White.to_index())),
+                (P::HighpassHz, 20.0),
+                (P::LowpassHz, 20_000.0),
+                (P::Level, 0.5),
+            ]
+        );
+        assert_eq!(
+            rests(ModuleKindTag::Env),
+            [
+                (P::EnvMode, choice(EnvMode::Adsr.to_index())),
+                (P::Attack, 4.0),
+                (P::Hold, 0.0),
+                (P::Decay, 250.0),
+                (P::Sustain, 0.7),
+                (P::Release, 180.0),
+                (P::TriggerMode, choice(TriggerMode::Gate.to_index())),
+                (P::DelayMs, 0.0),
+                (P::Bursts, 1.0),
+                (P::BurstSpacingMs, 10.0),
+            ]
+        );
+        assert_eq!(
+            rests(ModuleKindTag::Lfo),
+            [
+                (P::LfoShape, choice(LfoShape::Sine.to_index())),
+                (P::LfoRate, 1.0),
+                (P::LfoSync, 0.0),
+                (P::LfoDivision, 16.0),
+                (P::LfoRetrigger, 1.0),
+                (P::LfoBipolar, 1.0),
+            ]
+        );
+        assert_eq!(
+            rests(ModuleKindTag::Filter),
+            [
+                (P::FilterMode, choice(FilterMode::LowPass.to_index())),
+                (P::Cutoff, 7_000.0),
+                (P::Resonance, 0.12),
+                (P::Drive, 0.0),
+                (P::KeyTrack, 0.0),
+                (P::VelAmount, 0.0),
+                (P::Mix, 1.0),
+            ]
+        );
+        assert_eq!(
+            rests(ModuleKindTag::Vca),
+            [(P::VcaGain, 1.0), (P::VcaBias, 0.0)]
+        );
+        assert_eq!(
+            rests(ModuleKindTag::Drive),
+            [
+                (P::DriveMode, choice(DriveMode::Tape.to_index())),
+                (P::Drive, 0.35),
+                (P::Asymmetry, 0.0),
+                (P::BlockDc, 0.0),
+                (P::ToneHz, 12_000.0),
+                (P::OutputDb, 0.0),
+                (P::Mix, 1.0),
+            ]
+        );
+        assert_eq!(
+            rests(ModuleKindTag::LoFi),
+            [(P::Bits, 12.0), (P::SampleRateHz, 16_000.0), (P::Mix, 1.0)]
+        );
+        assert_eq!(
+            rests(ModuleKindTag::Resonator),
+            [
+                (P::ResonatorMode, choice(ResonatorMode::String.to_index())),
+                (
+                    P::VcoPitchTrack,
+                    choice(PitchTracking::Chromatic.to_index())
+                ),
+                (P::Tune, 0.0),
+                (P::Fine, 0.0),
+                (P::FixedHz, 440.0),
+                (P::Structure, 0.5),
+                (P::ResonatorDecay, 900.0),
+                (P::Brightness, 0.65),
+                (P::Position, 0.35),
+                (P::Mix, 1.0),
+            ]
+        );
+        assert_eq!(
+            rests(ModuleKindTag::Out),
+            [(P::GainDb, 0.0), (P::Pan, 0.0), (P::Spread, 0.0)]
+        );
+    }
+
+    /// A new module of `kind` with each of `values` set through the kind's table, which
+    /// gives a value for every parameter the kind has, in its faceplate order.
+    fn set_each(kind: ModuleKindTag, values: &[(ModuleParam, f32)]) -> ModuleKind {
+        let listed: Vec<ModuleParam> = values.iter().map(|&(param, _)| param).collect();
+        assert_eq!(listed, kind.params(), "{kind:?}");
+        let mut module = kind.default_kind();
+        for &(param, value) in values {
+            assert_eq!(module.set_param(param, value), Ok(()), "{kind:?} {param:?}");
+        }
+        module
+    }
+
+    #[test]
+    fn each_parameter_of_a_module_is_stored_in_its_own_field() {
+        use ModuleParam as P;
+        let vco = [
+            (P::Waveform, 3.0),
+            (P::Tune, 7.0),
+            (P::Fine, -13.0),
+            (P::PulseWidth, 0.3),
+            (P::Phase, 90.0),
+            (P::Level, 0.6),
+            (P::VcoPitchTrack, 1.0),
+            (P::FixedHz, 220.0),
+            (P::UnisonVoices, 3.0),
+            (P::UnisonDetune, 25.0),
+            (P::UnisonWidth, 0.4),
+        ];
+        let vco_written = VcoModule {
+            waveform: Waveform::Pulse,
+            tune_semitones: 7.0,
+            fine_cents: -13.0,
+            pulse_width: 0.3,
+            phase_deg: 90.0,
+            level: 0.6,
+            pitch_tracking: PitchTracking::Fixed,
+            fixed_hz: 220.0,
+            unison_voices: 3,
+            unison_detune_cents: 25.0,
+            unison_width: 0.4,
+        };
+        assert_eq!(
+            set_each(ModuleKindTag::Vco, &vco),
+            ModuleKind::Vco(vco_written)
+        );
+
+        let sampler = [
+            (P::RootMidi, 48.0),
+            (P::CoarseTune, -5.0),
+            (P::Fine, 20.0),
+            (P::LoopMode, 1.0),
+            (P::LoopXfade, 12.0),
+            (P::OneShot, 0.0),
+            (P::Level, 0.8),
+        ];
+        let sampler_written = SamplerParams {
+            root_midi: 48,
+            coarse_semitones: -5,
+            fine_cents: 20.0,
+            sample_start: 0,
+            sample_end: 0,
+            loop_mode: SampleLoopMode::Forward,
+            loop_start: 0,
+            loop_end: 0,
+            loop_xfade_ms: 12.0,
+            one_shot: false,
+            level: 0.8,
+        };
+        assert_eq!(
+            set_each(ModuleKindTag::Sampler, &sampler),
+            ModuleKind::Sampler(SamplerModule {
+                params: sampler_written,
+                ..SamplerModule::DEFAULT
+            })
+        );
+
+        let noise = [
+            (P::NoiseColor, 1.0),
+            (P::HighpassHz, 200.0),
+            (P::LowpassHz, 9_000.0),
+            (P::Level, 0.25),
+        ];
+        let noise_written = NoiseModule {
+            color: NoiseColor::Pink,
+            highpass_hz: 200.0,
+            lowpass_hz: 9_000.0,
+            level: 0.25,
+        };
+        assert_eq!(
+            set_each(ModuleKindTag::Noise, &noise),
+            ModuleKind::Noise(noise_written)
+        );
+
+        let env = [
+            (P::EnvMode, 1.0),
+            (P::Attack, 12.0),
+            (P::Hold, 30.0),
+            (P::Decay, 400.0),
+            (P::Sustain, 0.5),
+            (P::Release, 600.0),
+            (P::TriggerMode, 1.0),
+            (P::DelayMs, 40.0),
+            (P::Bursts, 3.0),
+            (P::BurstSpacingMs, 15.0),
+        ];
+        let env_written = EnvModule {
+            mode: EnvMode::HoldDecay,
+            attack_ms: 12.0,
+            hold_ms: 30.0,
+            decay_ms: 400.0,
+            sustain: 0.5,
+            release_ms: 600.0,
+            trigger_mode: TriggerMode::OneShot,
+            delay_ms: 40.0,
+            bursts: 3,
+            burst_spacing_ms: 15.0,
+        };
+        assert_eq!(
+            set_each(ModuleKindTag::Env, &env),
+            ModuleKind::Env(env_written)
+        );
+
+        // An LFO has three switches, so it is set twice: each pair of them is set apart
+        // once.
+        let lfo = |sync: f32, retrigger: f32, bipolar: f32| {
+            let values = [
+                (P::LfoShape, 3.0),
+                (P::LfoRate, 2.5),
+                (P::LfoSync, sync),
+                (P::LfoDivision, 8.0),
+                (P::LfoRetrigger, retrigger),
+                (P::LfoBipolar, bipolar),
+            ];
+            set_each(ModuleKindTag::Lfo, &values)
+        };
+        let lfo_written = |sync: bool, retrigger: bool, bipolar: bool| {
+            ModuleKind::Lfo(LfoModule {
+                shape: LfoShape::Square,
+                rate_hz: 2.5,
+                sync,
+                division_steps: 8.0,
+                retrigger,
+                bipolar,
+            })
+        };
+        assert_eq!(lfo(1.0, 0.0, 1.0), lfo_written(true, false, true));
+        assert_eq!(lfo(1.0, 1.0, 0.0), lfo_written(true, true, false));
+
+        let filter = [
+            (P::FilterMode, 2.0),
+            (P::Cutoff, 1_200.0),
+            (P::Resonance, 0.4),
+            (P::Drive, 0.2),
+            (P::KeyTrack, 0.5),
+            (P::VelAmount, 1.5),
+            (P::Mix, 0.75),
+        ];
+        let filter_written = FilterModule {
+            mode: FilterMode::HighPass,
+            cutoff_hz: 1_200.0,
+            resonance: 0.4,
+            drive: 0.2,
+            key_tracking: 0.5,
+            vel_amount: 1.5,
+            mix: 0.75,
+        };
+        assert_eq!(
+            set_each(ModuleKindTag::Filter, &filter),
+            ModuleKind::Filter(filter_written)
+        );
+
+        let vca = [(P::VcaGain, 1.5), (P::VcaBias, 0.25)];
+        let vca_written = VcaModule {
+            gain: 1.5,
+            bias: 0.25,
+        };
+        assert_eq!(
+            set_each(ModuleKindTag::Vca, &vca),
+            ModuleKind::Vca(vca_written)
+        );
+
+        let drive = [
+            (P::DriveMode, 2.0),
+            (P::Drive, 0.6),
+            (P::Asymmetry, -0.3),
+            (P::BlockDc, 1.0),
+            (P::ToneHz, 5_000.0),
+            (P::OutputDb, -3.0),
+            (P::Mix, 0.9),
+        ];
+        let drive_written = DriveModule {
+            mode: DriveMode::Fold,
+            drive: 0.6,
+            asymmetry: -0.3,
+            block_dc: true,
+            tone_hz: 5_000.0,
+            output_db: -3.0,
+            mix: 0.9,
+        };
+        assert_eq!(
+            set_each(ModuleKindTag::Drive, &drive),
+            ModuleKind::Drive(drive_written)
+        );
+
+        let lofi = [(P::Bits, 8.0), (P::SampleRateHz, 8_000.0), (P::Mix, 0.5)];
+        let lofi_written = LoFiModule {
+            bits: 8.0,
+            rate_hz: 8_000.0,
+            mix: 0.5,
+        };
+        assert_eq!(
+            set_each(ModuleKindTag::LoFi, &lofi),
+            ModuleKind::LoFi(lofi_written)
+        );
+
+        let resonator = [
+            (P::ResonatorMode, 3.0),
+            (P::VcoPitchTrack, 1.0),
+            (P::Tune, -7.0),
+            (P::Fine, 33.0),
+            (P::FixedHz, 330.0),
+            (P::Structure, 0.2),
+            (P::ResonatorDecay, 2_500.0),
+            (P::Brightness, 0.9),
+            (P::Position, 0.6),
+            (P::Mix, 0.45),
+        ];
+        let resonator_written = ResonatorModule {
+            mode: ResonatorMode::Plate,
+            pitch_tracking: PitchTracking::Fixed,
+            tune_semitones: -7.0,
+            fine_cents: 33.0,
+            fixed_hz: 330.0,
+            structure: 0.2,
+            decay_ms: 2_500.0,
+            brightness: 0.9,
+            position: 0.6,
+            mix: 0.45,
+        };
+        assert_eq!(
+            set_each(ModuleKindTag::Resonator, &resonator),
+            ModuleKind::Resonator(resonator_written)
+        );
+
+        let out = [(P::GainDb, -6.0), (P::Pan, 0.25), (P::Spread, 0.5)];
+        let out_written = OutModule {
+            gain_db: -6.0,
+            pan: 0.25,
+            spread: 0.5,
+        };
+        assert_eq!(
+            set_each(ModuleKindTag::Out, &out),
+            ModuleKind::Out(out_written)
+        );
     }
 
     #[test]

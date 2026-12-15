@@ -2,7 +2,7 @@
 
 use super::{EffectParam, MixerName, Refused};
 use crate::filter_grooves::{GrooveBank, GrooveSlot};
-use crate::param::{ParamError, Unfit};
+use crate::param::{held_as_written, listed_once, ParamError, Unfit};
 use cadence_dsp::biquad::EqPatch;
 use cadence_dsp::chorus::ChorusPatch;
 use cadence_dsp::delay::{DelayMode, DelayPatch};
@@ -114,16 +114,18 @@ impl Default for FilterEffect {
 
 /// The one statement of which parameters each kind of effect has: its parameters in the
 /// order its faceplate shows them, and the field of its settings that holds each, read
-/// and stored as its sort says. From it come each kind's list of parameters, its
+/// and stored as its sort says, with the settings it holds within its own and any field
+/// that is no parameter named apart. From it come each kind's list of parameters, its
 /// settings as a new effect has them, the reading and the storing of each parameter,
 /// and each one's dial resting where a new effect of the kind has it, made when the
-/// program is built, so a new effect whose setting its parameter does not hold does not
-/// build.
+/// program is built. A table that lists a parameter twice, names no entry for a field,
+/// or starts a new effect at a setting its parameter does not hold as it is, does not
+/// build, and says which kind and which parameter.
 macro_rules! effect_tables {
     ($(
-        $kind:ident($patch:ident) {
+        $kind:ident($patch:ident $( within $nested:ident : $nested_ty:ident )?) {
             $( $sort:ident $param:ident => $($field:ident).+ $( : $ty:ty )? ),+ $(,)?
-        }
+        } $( apart { $( $apart:ident ),+ $(,)? } )?
     ),+ $(,)?) => {
         impl EffectKindTag {
             /// This kind's parameters, in the order its faceplate shows them.
@@ -163,6 +165,33 @@ macro_rules! effect_tables {
         }
 
         $(
+            const _: () = {
+                effect_tables!(
+                    @fields $kind $patch [$( $nested : $nested_ty )?] [] [] [$( $( $apart )+ )?]
+                    $( $param $($field).+ ; )+
+                );
+                let listed = [$( EffectParam::$param as usize ),+];
+                $(
+                    assert!(
+                        listed_once(&listed, EffectParam::$param as usize),
+                        concat!(
+                            "the effect table lists ", stringify!($param), " of ",
+                            stringify!($kind), " more than once",
+                        ),
+                    );
+                    assert!(
+                        held_as_written(
+                            EffectParam::$param.spec(),
+                            effect_tables!(@read $sort, $patch::DEFAULT.$($field).+),
+                        ),
+                        concat!(
+                            "the effect table: a new ", stringify!($kind), " starts its ",
+                            stringify!($param), " at a value its specification does not hold as it is",
+                        ),
+                    );
+                )+
+            };
+
             impl EffectPatch for $patch {
                 fn param(&self, param: EffectParam) -> Option<f32> {
                     match param {
@@ -173,24 +202,64 @@ macro_rules! effect_tables {
 
                 fn store(&mut self, param: EffectParam, value: f32) {
                     match param {
-                        $( EffectParam::$param => effect_tables!(@write $sort, self.$($field).+, value $(, $ty)?), )+
+                        $( EffectParam::$param => effect_tables!(@write $sort $param, self.$($field).+, value $(, $ty)?), )+
                         _ => {}
                     }
                 }
             }
         )+
     };
+    // Every field of the settings, and of those they hold within them, is a parameter's
+    // or is named apart, each once: the fields the entries name are gathered, a field of
+    // the settings itself or one of those within, and settings are made of them all.
+    (@fields $kind:ident $patch:ident [$($nest:tt)*] [$($top:ident)*] [$($inner:ident)*] [$($apart:ident)*]
+        $param:ident $field:ident ; $($rest:tt)*) => {
+        effect_tables!(@fields $kind $patch [$($nest)*] [$($top)* $field] [$($inner)*] [$($apart)*] $($rest)*);
+    };
+    (@fields $kind:ident $patch:ident [] [$($top:ident)*] [$($inner:ident)*] [$($apart:ident)*]
+        $param:ident $within:ident . $field:ident ; $($rest:tt)*) => {
+        compile_error!(concat!(
+            "the effect table: ", stringify!($param), " of ", stringify!($kind), " is stored in ",
+            stringify!($within.$field), ", within the settings, so the kind names the settings it",
+            " holds within, as `", stringify!($kind), "(", stringify!($patch), " within ",
+            stringify!($within), ": Type)`",
+        ));
+    };
+    (@fields $kind:ident $patch:ident [$($nest:tt)*] [$($top:ident)*] [$($inner:ident)*] [$($apart:ident)*]
+        $param:ident $within:ident . $field:ident ; $($rest:tt)*) => {
+        effect_tables!(@fields $kind $patch [$($nest)*] [$($top)*] [$($inner)* $field] [$($apart)*] $($rest)*);
+    };
+    (@fields $kind:ident $patch:ident [] [$($top:ident)*] [] [$($apart:ident)*]) => {
+        let _ = $patch {
+            $( $top: $patch::DEFAULT.$top, )*
+            $( $apart: $patch::DEFAULT.$apart, )*
+        };
+    };
+    (@fields $kind:ident $patch:ident [$nested:ident : $nested_ty:ident] [$($top:ident)*] [$($inner:ident)*] [$($apart:ident)*]) => {
+        let _ = $patch {
+            $( $top: $patch::DEFAULT.$top, )*
+            $( $apart: $patch::DEFAULT.$apart, )*
+            $nested: $nested_ty { $( $inner: $patch::DEFAULT.$nested.$inner, )* },
+        };
+    };
+
     (@read f32, $field:expr) => { $field };
     (@read bool, $field:expr) => { if $field { 1.0 } else { 0.0 } };
     (@read choice, $field:expr) => { $field as usize as f32 };
     (@read groove, $field:expr) => { $field.value() };
 
-    (@write f32, $field:expr, $val:expr) => { $field = $val };
-    (@write bool, $field:expr, $val:expr) => { $field = $val >= 0.5 };
-    (@write choice, $field:expr, $val:expr, $ty:ty) => {
+    (@write f32 $param:ident, $field:expr, $val:expr) => { $field = $val };
+    (@write bool $param:ident, $field:expr, $val:expr) => { $field = $val >= 0.5 };
+    (@write choice $param:ident, $field:expr, $val:expr, $ty:ty) => {
         $field = <$ty>::from_index($val.round().max(0.0) as usize)
     };
-    (@write groove, $field:expr, $val:expr) => {
+    (@write choice $param:ident, $field:expr, $val:expr) => {
+        compile_error!(concat!(
+            "the effect table: the choice ", stringify!($param),
+            " names the type it is stored as, as `choice ", stringify!($param), " => field: Type`",
+        ))
+    };
+    (@write groove $param:ident, $field:expr, $val:expr) => {
         $field = GrooveSlot::nearest($val)
     };
 }
@@ -235,7 +304,7 @@ effect_tables! {
         f32    Output    => output_db,
         f32    Mix       => mix,
     },
-    Filter(FilterEffect) {
+    Filter(FilterEffect within patch: FilterPatch) {
         choice FilterMode => patch.mode: FilterMode,
         f32    Cutoff     => patch.cutoff_hz,
         f32    Resonance  => patch.resonance,
@@ -244,7 +313,7 @@ effect_tables! {
         groove EnvPattern => env_pattern,
         f32    EnvAmount  => patch.env_amount,
         f32    EnvDecay   => patch.env_decay_ms,
-    },
+    } apart { env_node_id },
     Compressor(CompressorPatch) {
         f32 Threshold => threshold_db,
         f32 Ratio     => ratio,
