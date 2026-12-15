@@ -182,7 +182,7 @@ mod tests {
             .graph()
             .and_then(|graph| graph.slot_for_module(m(module)));
         match &voice.nodes[slot.expect("a module of the zone")] {
-            Some(ModuleNode::Env(node)) => (node.env.stage(), node.env.level()),
+            ModuleNode::Env(node) => (node.env.stage(), node.env.level()),
             _ => panic!("module {module} is not an envelope"),
         }
     }

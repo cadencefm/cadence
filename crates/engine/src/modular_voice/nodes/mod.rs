@@ -301,7 +301,7 @@ macro_rules! module_nodes {
             /// A node for a module, at rest, at the voice's rate. A sampler is told
             /// where its sample comes from.
             #[inline]
-            fn from_kind(kind: &ModuleKind, $rate: f64, $source: Source) -> Self {
+            pub(super) fn from_kind(kind: &ModuleKind, $rate: f64, $source: Source) -> Self {
                 match kind {
                     $(ModuleKind::$kind($module) => Self::$kind($made),)+
                 }
@@ -326,24 +326,16 @@ module_nodes! {$ (sample_rate, source)
 
 /// Points the node a place holds at a module's settings for the note about to start.
 /// A node that already runs this kind of module keeps the settings it has reached and
-/// its signal state; a place that holds nothing, or a node of another kind, is given a
-/// node made at rest.
+/// its signal state; a node of another kind is replaced by one made at rest.
 #[inline]
-pub(super) fn stage(
-    place: &mut Option<ModuleNode>,
-    kind: &ModuleKind,
-    sample_rate: f64,
-    source: Source,
-) {
-    if let Some(node) = place {
-        if dispatch_module_node!(node, |n| staged(n, kind)) {
-            if let ModuleNode::Sampler(sampler) = node {
-                sampler.play_from(source);
-            }
-            return;
+pub(super) fn stage(node: &mut ModuleNode, kind: &ModuleKind, sample_rate: f64, source: Source) {
+    if dispatch_module_node!(node, |n| staged(n, kind)) {
+        if let ModuleNode::Sampler(sampler) = node {
+            sampler.play_from(source);
         }
+        return;
     }
-    *place = Some(ModuleNode::from_kind(kind, sample_rate, source));
+    *node = ModuleNode::from_kind(kind, sample_rate, source);
 }
 
 impl ModuleNode {

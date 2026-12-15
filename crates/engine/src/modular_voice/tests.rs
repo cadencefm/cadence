@@ -2133,6 +2133,25 @@ fn every_kind_and_mode_plays_without_the_heap() {
 }
 
 #[test]
+fn a_zone_of_as_many_modules_as_a_zone_holds_plays_without_the_heap() {
+    // An oscillator through as many drives as there is room for beside it and its Out.
+    let mut kinds = vec![ModuleKind::Vco(VcoModule::default())];
+    kinds.extend((2..MAX_MODULES_PER_ZONE).map(|_| ModuleKind::Drive(DriveModule::default())));
+    let zone = in_a_row(kinds);
+    assert_eq!(zone.graph().modules().len(), MAX_MODULES_PER_ZONE);
+    let bank = SampleBank::default();
+    let mut voice = ModularVoice::idle(48_000.0);
+    let mut loudest = 0.0_f32;
+    assert_no_heap_operations(|| {
+        voice.stage(&at(&zone)).start(start(60, None));
+        for _ in 0..480 {
+            loudest = loudest.max(voice.next_frame(of(&bank))[0].abs());
+        }
+    });
+    assert!(loudest > 0.01, "{loudest}");
+}
+
+#[test]
 fn whatever_follows_a_closed_vca_ends_within_a_second_and_a_half() {
     let sr = 48_000.0;
     let bank = SampleBank::default();

@@ -243,7 +243,7 @@ mod tests {
     /// What the bank of a voice's resonator was last set to.
     fn applied(voice: &ModularVoice, slot: usize) -> Option<Applied> {
         match &voice.nodes[slot] {
-            Some(ModuleNode::Resonator(res)) => res.applied,
+            ModuleNode::Resonator(res) => res.applied,
             _ => panic!("expected ResonatorNode"),
         }
     }
