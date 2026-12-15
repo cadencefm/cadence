@@ -523,9 +523,6 @@ fn shape_drive_oversampled_2x_coeffs(
     }
     os.process_stereo_with(input, |x| [coeffs.shape(x[0]), coeffs.shape(x[1])])
 }
-
-/// How long a change of circuit takes to cross over, in milliseconds.
-const CROSS_MS: f32 = 3.0;
 /// How long an amount takes to reach where it is set, and the DC blocker to fade in or
 /// out, in milliseconds.
 const GLIDE_MS: f32 = 4.0;
@@ -570,7 +567,7 @@ impl DriveStage {
         let sample_rate = sanitize_sample_rate(sample_rate);
         Self {
             sample_rate,
-            circuit: Crossover::new(mode, CROSS_MS, sample_rate),
+            circuit: Crossover::new(mode, sample_rate),
             os: Halfband2x::new(),
             dry_align: Halfband2xDryAlign::new(),
             dc_blocker: DcBlocker::new(sample_rate),
@@ -1503,22 +1500,22 @@ mod tests {
             (tape - fold).abs() > 0.05,
             "the circuits differ: {tape} {fold}"
         );
-        // No one frame carries more than a hundredth of the way between two circuits.
-        let gentle = apart * 0.01;
+        // No one frame carries more than a two-hundredth of the way between two circuits.
+        let gentle = apart * 0.005;
 
         let once = largest_step(&[(DriveMode::Fold, 2_000)]);
         assert!(once > 0.0 && once < gentle, "{once} of {apart}");
-        // It arrives, within a twentieth of a second.
+        // It arrives, within a sixty-fourth of a second.
         let mut stage = DriveStage::new(48_000.0, DriveMode::Tape, 20_000.0, false);
         stage.set(DriveMode::Fold, 20_000.0, false);
         let mut last = 0.0;
-        for _ in 0..2_400 {
+        for _ in 0..750 {
             last = stage.process([0.5; 2], 0.9, 0.0, 0.0, 1.0)[0];
         }
         assert!((last - fold).abs() < 1e-9, "{last} {fold}");
 
         // Half a crossover in, it is sent back, or on to a third.
-        let half = (0.0015 * 48_000.0) as usize;
+        let half = (0.005 * 48_000.0) as usize;
         let back = largest_step(&[(DriveMode::Fold, half), (DriveMode::Tape, 2_000)]);
         assert!(back < gentle, "{back} of {apart}");
         let on = [

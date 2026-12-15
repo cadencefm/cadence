@@ -1,6 +1,7 @@
 //! Fades, the bypass every insert effect shares, and when a tail has gone quiet.
 
 use crate::level::LIN_FLOOR;
+use crate::rate::sanitize_sample_rate;
 use crate::smooth::Smoother;
 
 /// Drum-kit choke exponential fade-out duration (`3.5 ms` to `-60 dB`).
@@ -89,8 +90,13 @@ impl Weight {
     }
 }
 
+/// How long one thing takes to give way to another, in milliseconds: long enough that
+/// the change does not click, and short enough to be heard as made at once.
+const CROSS_MS: f64 = 10.0;
+
 /// Which of a set of things is in the path, and how one gives way to another without a
-/// click: for a moment both are heard, the one arrived at rising as the one left falls.
+/// click: for a hundredth of a second both are heard, the one arrived at rising along
+/// a raised cosine as the one left falls, gently at both ends.
 ///
 /// A change asked for while one is under way turns back from where it has got to when
 /// it is to the thing being left, and otherwise waits for the one under way to end, so
@@ -101,8 +107,10 @@ pub struct Crossover<M> {
     reached: M,
     /// What was asked for while a change was under way. Nothing waits at rest.
     waiting: Option<M>,
-    /// How much of `reached` is heard: all of it once the change has ended.
-    share: Weight,
+    /// How many frames a change takes.
+    frames: u32,
+    /// How many of them the change under way has come: all of them at rest.
+    come: u32,
 }
 
 /// What is in the path for one frame of a [`Crossover`].
@@ -115,13 +123,16 @@ pub enum Crossing<M> {
 }
 
 impl<M: Copy + PartialEq> Crossover<M> {
-    /// Resting at `at`, with changes that take `time_ms`.
-    pub fn new(at: M, time_ms: f32, sample_rate: f64) -> Self {
+    /// Resting at `at`, at `sample_rate`.
+    pub fn new(at: M, sample_rate: f64) -> Self {
+        let frames = (CROSS_MS * 0.001 * sanitize_sample_rate(sample_rate)).round();
+        let frames = (frames as u32).max(1);
         Self {
             left: at,
             reached: at,
             waiting: None,
-            share: Weight::new(1.0, time_ms, sample_rate),
+            frames,
+            come: frames,
         }
     }
 
@@ -134,7 +145,7 @@ impl<M: Copy + PartialEq> Crossover<M> {
     /// Whether one thing alone is in the path and nothing waits.
     #[inline]
     fn is_settled(&self) -> bool {
-        self.share.is_settled()
+        self.come >= self.frames
     }
 
     /// Asks for `to`.
@@ -142,15 +153,14 @@ impl<M: Copy + PartialEq> Crossover<M> {
     pub fn set(&mut self, to: M) {
         if to == self.reached {
             self.waiting = None;
-        } else if self.share.is_settled() {
+        } else if self.is_settled() {
             self.begin(to);
         } else if to == self.left {
-            // Back the way it came, from as far as it has got.
-            let rest = 1.0 - self.share.current();
+            // Back the way it came, from as far as it has got: the curve is the same
+            // either way.
             self.left = self.reached;
             self.reached = to;
-            self.share.snap(rest);
-            self.share.set_target(1.0);
+            self.come = self.frames - self.come;
             self.waiting = None;
         } else {
             self.waiting = Some(to);
@@ -162,25 +172,32 @@ impl<M: Copy + PartialEq> Crossover<M> {
     fn begin(&mut self, to: M) {
         self.left = self.reached;
         self.reached = to;
-        self.share.snap(0.0);
-        self.share.set_target(1.0);
+        self.come = 0;
+    }
+
+    /// Ends the change under way, and begins the one that waited for it.
+    #[inline]
+    fn arrive(&mut self) {
+        self.come = self.frames;
+        if let Some(next) = self.waiting.take() {
+            self.begin(next);
+        }
     }
 
     /// What is in the path for the next frame.
     #[inline]
     pub fn step(&mut self) -> Crossing<M> {
-        if self.share.is_settled() {
+        if self.is_settled() {
             return Crossing::One(self.reached);
         }
         let (from, to) = (self.left, self.reached);
-        let share = self.share.step();
-        if !self.share.is_settled() {
+        if self.come + 1 < self.frames {
+            self.come += 1;
+            let share = raised_cosine(f64::from(self.come) / f64::from(self.frames));
             return Crossing::Two { from, to, share };
         }
         // The change ends with this frame, and one that waited begins with the next.
-        if let Some(next) = self.waiting.take() {
-            self.begin(next);
-        }
+        self.arrive();
         Crossing::One(to)
     }
 
@@ -190,20 +207,32 @@ impl<M: Copy + PartialEq> Crossover<M> {
         self.reached = self.target();
         self.left = self.reached;
         self.waiting = None;
-        self.share.snap(1.0);
+        self.come = self.frames;
     }
 
     /// Moves on by `frames` in which nothing is heard, as that many calls to
     /// [`Self::step`] would.
     #[inline]
     pub fn advance_silent(&mut self, frames: usize) {
-        for _ in 0..frames {
-            if self.is_settled() {
-                break;
+        let mut frames = u32::try_from(frames).unwrap_or(u32::MAX);
+        // The change under way, and then the one that waits for it.
+        while frames > 0 && !self.is_settled() {
+            let rest = self.frames - self.come;
+            if frames < rest {
+                self.come += frames;
+                return;
             }
-            self.step();
+            frames -= rest;
+            self.arrive();
         }
     }
+}
+
+/// A raised cosine: from `0.0` at `0.0` to `1.0` at `1.0`, level at both ends, and as
+/// far above a half past the middle as it is below it before.
+#[inline]
+fn raised_cosine(progress: f64) -> f64 {
+    0.5 - 0.5 * (std::f64::consts::PI * progress).cos()
 }
 
 /// Smooth half-cosine (Hann) fade-in gain for normalized `progress ∈ [0.0, 1.0]`.
@@ -215,8 +244,7 @@ pub fn hann_fade_in(progress: f32) -> f32 {
     if !progress.is_finite() {
         return 0.0;
     }
-    let t = f64::from(progress.clamp(0.0, 1.0));
-    (0.5 - 0.5 * (std::f64::consts::PI * t).cos()) as f32
+    raised_cosine(f64::from(progress.clamp(0.0, 1.0))) as f32
 }
 
 /// Smooth half-cosine (Hann) fade-out gain for normalized `progress ∈ [0.0, 1.0]`.
@@ -426,7 +454,7 @@ mod tests {
 
     #[test]
     fn a_crossover_moves_from_one_thing_to_another_a_little_each_frame() {
-        let mut crossover = Crossover::new(0_usize, 3.0, 48_000.0);
+        let mut crossover = Crossover::new(0_usize, 48_000.0);
         assert!(crossover.is_settled());
         assert_eq!(crossover.step(), Crossing::One(0));
 
@@ -434,9 +462,11 @@ mod tests {
         assert_eq!(crossover.target(), 1);
         assert!(!crossover.is_settled());
         let mut last = [1.0, 0.0, 0.0];
-        let step = run(&mut crossover, &mut last, 1);
-        assert!(step > 0.0 && step < 0.08, "{step}");
-        assert!(run(&mut crossover, &mut last, 4_000) <= step);
+        // It sets off gently, and no frame carries more than a two-hundredth of the way.
+        let first = run(&mut crossover, &mut last, 1);
+        let most = run(&mut crossover, &mut last, 4_000);
+        assert!(first > 0.0 && first < most * 0.01, "{first} of {most}");
+        assert!(most < 0.005, "{most}");
         assert!(crossover.is_settled());
         assert_eq!(crossover.step(), Crossing::One(1));
         // Asking for where it is changes nothing.
@@ -445,16 +475,42 @@ mod tests {
     }
 
     #[test]
+    fn a_crossover_takes_a_hundredth_of_a_second_at_any_rate() {
+        for rate in [8_000.0, 44_100.0, 48_000.0, 192_000.0] {
+            let mut crossover = Crossover::new(0_usize, rate);
+            crossover.set(1);
+            let frames = (1_u32..)
+                .find(|_| crossover.step() == Crossing::One(1))
+                .unwrap();
+            assert_eq!(f64::from(frames), (rate * 0.01_f64).round(), "at {rate}");
+            // Halfway there, each is half of what is heard, to within a frame's worth.
+            let mut crossover = Crossover::new(0_usize, rate);
+            crossover.set(1);
+            let mut halfway = Crossing::One(0);
+            for _ in 0..frames / 2 {
+                halfway = crossover.step();
+            }
+            let Crossing::Two { share, .. } = halfway else {
+                panic!("{halfway:?}");
+            };
+            assert!(
+                (share - 0.5).abs() < 2.0 / f64::from(frames),
+                "at {rate}: {share}"
+            );
+        }
+    }
+
+    #[test]
     fn a_change_asked_for_during_another_never_makes_what_is_heard_jump() {
-        let mut once = Crossover::new(0_usize, 3.0, 48_000.0);
+        let mut once = Crossover::new(0_usize, 48_000.0);
         once.set(1);
         let step = run(&mut once, &mut [1.0, 0.0, 0.0], 4_000);
 
         // Back to what was being left: it turns round from where it has got to.
-        let mut crossover = Crossover::new(0_usize, 3.0, 48_000.0);
+        let mut crossover = Crossover::new(0_usize, 48_000.0);
         let mut last = [1.0, 0.0, 0.0];
         crossover.set(1);
-        run(&mut crossover, &mut last, 70);
+        run(&mut crossover, &mut last, 200);
         let reached = last[1];
         assert!(reached > 0.2 && reached < 0.8, "{reached}");
         crossover.set(0);
@@ -466,7 +522,7 @@ mod tests {
 
         // On to a third: the change under way ends first.
         crossover.set(1);
-        run(&mut crossover, &mut last, 70);
+        run(&mut crossover, &mut last, 200);
         let reached = last[1];
         crossover.set(2);
         assert_eq!(crossover.target(), 2);
@@ -491,7 +547,7 @@ mod tests {
         // On each frame around the one a change ends with, with another waiting, ask
         // for a fourth thing, or for the one that waits again.
         let ends = {
-            let mut crossover = Crossover::new(0_usize, 3.0, 48_000.0);
+            let mut crossover = Crossover::new(0_usize, 48_000.0);
             crossover.set(1);
             (1..)
                 .find(|_| matches!(crossover.step(), Crossing::One(1)))
@@ -499,13 +555,13 @@ mod tests {
         };
         // The most that what is heard moves in a frame of one change alone.
         let step = {
-            let mut once = Crossover::new(0_usize, 3.0, 48_000.0);
+            let mut once = Crossover::new(0_usize, 48_000.0);
             once.set(1);
             run(&mut once, &mut [1.0, 0.0, 0.0], 4_000)
         };
         for asked in [2_usize, 0] {
             for at in ends - 2..=ends + 2 {
-                let mut crossover = Crossover::new(0_usize, 3.0, 48_000.0);
+                let mut crossover = Crossover::new(0_usize, 48_000.0);
                 let mut last = [1.0, 0.0, 0.0];
                 crossover.set(1);
                 run(&mut crossover, &mut last, 70);
@@ -525,10 +581,8 @@ mod tests {
 
     #[test]
     fn a_crossover_left_in_silence_is_where_as_many_frames_heard_would_leave_it() {
-        for frames in [
-            0, 1, 69, 70, 71, 500, 1_988, 1_989, 1_990, 2_500, 4_100, 48_000,
-        ] {
-            let mut heard = Crossover::new(0_usize, 3.0, 48_000.0);
+        for frames in [0, 1, 409, 410, 411, 500, 889, 890, 891, 2_000, 48_000] {
+            let mut heard = Crossover::new(0_usize, 48_000.0);
             heard.set(1);
             for _ in 0..70 {
                 heard.step();
@@ -550,7 +604,7 @@ mod tests {
 
     #[test]
     fn a_settled_crossover_is_at_what_was_last_asked_for() {
-        let mut crossover = Crossover::new(0_usize, 3.0, 48_000.0);
+        let mut crossover = Crossover::new(0_usize, 48_000.0);
         crossover.set(1);
         crossover.step();
         crossover.set(2);
