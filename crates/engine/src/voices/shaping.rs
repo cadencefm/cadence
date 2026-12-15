@@ -2,17 +2,14 @@
 //! with the zone's, its place in the stereo field, and its low-pass filter.
 
 use super::given::Given;
-use cadence_dsp::filter::{
-    FilterMode, Svf, SvfCoeffs, SVF_BYPASS_CUTOFF_HZ, SVF_BYPASS_RESONANCE_EPS,
-};
+use cadence_dsp::filter::{FilterMode, FilterStage, Tuning};
 use cadence_dsp::finite::{flush_denormal, sanitize_sample};
 use cadence_dsp::gain::{pan_stereo_balance, stereo_mid};
 use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
 use cadence_dsp::smooth::{one_pole_coeff_ms, LogSmoother, Smoother, GLIDE_MS};
 use cadence_sound::instrument::RackParam;
 
-/// How often the filter's coefficients are worked out again while its cutoff or its
-/// resonance moves.
+/// How often the filter is tuned again while its cutoff or its resonance moves.
 const FILTER_CONTROL_RATE_HZ: f64 = 6_000.0;
 
 /// The lowest and the highest cutoff the instrument's filter takes.
@@ -21,10 +18,10 @@ fn cutoff_span() -> (f64, f64) {
     (f64::from(span.low), f64::from(span.high))
 }
 
-/// Whether a filter at this cutoff and resonance changes what passes through it.
-fn filters(cutoff_hz: f64, resonance: f32) -> bool {
-    cutoff_hz < f64::from(SVF_BYPASS_CUTOFF_HZ) || resonance > SVF_BYPASS_RESONANCE_EPS
-}
+/// The instrument's filter: a low-pass, neither driven nor mixed with what comes in.
+const MODE: FilterMode = FilterMode::LowPass;
+const DRIVE: f64 = 0.0;
+const MIX: f64 = 1.0;
 
 /// What became of the frames a voice rendered.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,14 +45,10 @@ pub(super) struct Shaping {
     cutoff: LogSmoother,
     cutoff_coeff: f64,
     resonance: Smoother,
-    filter: Svf,
-    coeffs: SvfCoeffs,
-    /// The cutoff and the resonance `coeffs` were worked out for.
-    coeffs_for: (u64, u32),
-    /// Counts frames round to the next at which `coeffs` may be worked out again.
+    filter: FilterStage,
+    /// Counts frames round to the next at which the filter may be tuned again.
     stride: u32,
     stride_mask: u32,
-    filtering: bool,
 }
 
 impl Shaping {
@@ -71,12 +64,9 @@ impl Shaping {
             cutoff: LogSmoother::new_clamped(highest, lowest, highest),
             cutoff_coeff: one_pole_coeff_ms(GLIDE_MS, sr),
             resonance: Smoother::new(0.0, GLIDE_MS, sr),
-            filter: Svf::default(),
-            coeffs: SvfCoeffs::new(sr, highest, 0.0),
-            coeffs_for: (highest.to_bits(), 0.0_f32.to_bits()),
+            filter: FilterStage::new(sr, MODE, highest, 0.0),
             stride: 0,
             stride_mask: control_stride_mask(sr, FILTER_CONTROL_RATE_HZ),
-            filtering: false,
         }
     }
 
@@ -87,8 +77,7 @@ impl Shaping {
 
     /// Empties the filter, as for a voice that has stopped.
     pub(super) fn clear(&mut self) {
-        self.filter.reset();
-        self.filtering = false;
+        self.filter.clear();
     }
 
     fn balance(pan: f64) -> [f64; 2] {
@@ -97,6 +86,15 @@ impl Shaping {
         } else {
             pan_stereo_balance(pan)
         }
+    }
+
+    /// Tunes the filter to where its cutoff and its resonance have come.
+    #[inline]
+    fn tune(&mut self, cutoff: f64, resonance: f32) {
+        self.filter.tune(cutoff, |_| Tuning {
+            octaves: 0.0,
+            resonance,
+        });
     }
 
     /// Puts everything at once where a note has it, for a voice that starts from
@@ -115,14 +113,9 @@ impl Shaping {
         self.cutoff = LogSmoother::new_clamped(cutoff, lowest, highest);
         self.cutoff_coeff = one_pole_coeff_ms(GLIDE_MS, sr);
         self.resonance = Smoother::new(f64::from(resonance), GLIDE_MS, sr);
-        self.filter.reset();
+        self.filter = FilterStage::new(sr, MODE, self.cutoff.current(), resonance);
         self.stride = 0;
         self.stride_mask = control_stride_mask(sr, FILTER_CONTROL_RATE_HZ);
-        self.filtering = filters(cutoff, resonance);
-        if self.filtering {
-            self.coeffs_for = (cutoff.to_bits(), resonance.to_bits());
-            self.coeffs = SvfCoeffs::new(sr, cutoff, resonance);
-        }
     }
 
     /// Sends everything towards where a note now has it, for a voice that is
@@ -167,6 +160,12 @@ impl Shaping {
             }
             last = Some(output);
         };
+        let shaped = |stereo: [f64; 2], [left, right]: [f64; 2]| {
+            [
+                flush_denormal(sanitize_sample((stereo[0] * left) as f32)),
+                flush_denormal(sanitize_sample((stereo[1] * right) as f32)),
+            ]
+        };
         let settled = self.level.is_settled()
             && self.pan.is_settled()
             && self.cutoff.is_settled()
@@ -177,21 +176,15 @@ impl Shaping {
             let pan = self.pan.next();
             let cutoff = self.cutoff.step(self.cutoff_coeff);
             let resonance = self.resonance.next() as f32;
+            self.tune(cutoff, resonance);
             let [left, right] = self.gains_at(pan);
-            let (scale_l, scale_r) = (left * level, right * level);
+            let scale = [left * level, right * level];
 
-            if !filters(cutoff, resonance) {
-                if self.filtering {
-                    self.clear();
-                }
+            if self.filter.is_open() {
                 // A voice that rendered nothing still gives out one silent frame.
                 let heard = if ran == 0 { 1 } else { ran }.min(frames);
                 for (i, raw) in raw.iter().enumerate().take(heard) {
-                    let output = [
-                        flush_denormal(sanitize_sample((f64::from(raw[0]) * scale_l) as f32)),
-                        flush_denormal(sanitize_sample((f64::from(raw[1]) * scale_r) as f32)),
-                    ];
-                    give(i, output);
+                    give(i, shaped([f64::from(raw[0]), f64::from(raw[1])], scale));
                 }
                 return Shaped {
                     frames: heard,
@@ -200,38 +193,26 @@ impl Shaping {
                 };
             }
 
-            let coeffs_for = (cutoff.to_bits(), resonance.to_bits());
-            if self.filtering && coeffs_for == self.coeffs_for {
-                let coeffs = self.coeffs;
-                let mut heard = 0usize;
-                let mut over = false;
-                for (i, raw) in raw.iter().enumerate().take(frames) {
-                    let stereo = self.filter.process_stereo(
-                        [f64::from(raw[0]), f64::from(raw[1])],
-                        coeffs,
-                        FilterMode::LowPass,
-                    );
-                    let output = [
-                        flush_denormal(sanitize_sample((stereo[0] * scale_l) as f32)),
-                        flush_denormal(sanitize_sample((stereo[1] * scale_r) as f32)),
-                    ];
-                    give(i, output);
-                    heard += 1;
-                    if i + 1 >= ran && finished && self.filter.quiet() {
-                        over = true;
-                        break;
-                    }
+            let mut heard = 0usize;
+            let mut over = false;
+            for (i, raw) in raw.iter().enumerate().take(frames) {
+                let input = [f64::from(raw[0]), f64::from(raw[1])];
+                give(i, shaped(self.filter.process(input, DRIVE, MIX), scale));
+                heard += 1;
+                if i + 1 >= ran && finished && self.filter.quiet() {
+                    over = true;
+                    break;
                 }
-                self.stride = self.stride.wrapping_add(heard as u32) & self.stride_mask;
-                return Shaped {
-                    frames: heard,
-                    last,
-                    over,
-                };
             }
+            self.stride = self.stride.wrapping_add(heard as u32) & self.stride_mask;
+            return Shaped {
+                frames: heard,
+                last,
+                over,
+            };
         }
 
-        // Something is moving, or the filter has just come in: frame by frame.
+        // Something is moving: frame by frame.
         let mut heard = 0usize;
         let mut over = false;
         for (i, raw) in raw.iter().enumerate().take(frames) {
@@ -239,30 +220,14 @@ impl Shaping {
             let pan = self.pan.next();
             let cutoff = self.cutoff.step(self.cutoff_coeff);
             let resonance = self.resonance.next() as f32;
-
-            let mut stereo = [f64::from(raw[0]), f64::from(raw[1])];
-            if filters(cutoff, resonance) {
-                let coeffs_for = (cutoff.to_bits(), resonance.to_bits());
-                let stale = self.stride == 0 && coeffs_for != self.coeffs_for;
-                if !self.filtering || stale {
-                    self.coeffs_for = coeffs_for;
-                    self.coeffs = SvfCoeffs::new(self.sample_rate, cutoff, resonance);
-                }
-                self.stride = self.stride.wrapping_add(1) & self.stride_mask;
-                self.filtering = true;
-                stereo = self
-                    .filter
-                    .process_stereo(stereo, self.coeffs, FilterMode::LowPass);
-            } else if self.filtering {
-                self.clear();
+            if self.stride == 0 {
+                self.tune(cutoff, resonance);
             }
-
+            self.stride = self.stride.wrapping_add(1) & self.stride_mask;
+            let input = [f64::from(raw[0]), f64::from(raw[1])];
+            let stereo = self.filter.process(input, DRIVE, MIX);
             let [left, right] = self.gains_at(pan);
-            let output = [
-                flush_denormal(sanitize_sample((stereo[0] * left * level) as f32)),
-                flush_denormal(sanitize_sample((stereo[1] * right * level) as f32)),
-            ];
-            give(i, output);
+            give(i, shaped(stereo, [left * level, right * level]));
             heard += 1;
             if i + 1 >= ran && finished && self.filter.quiet() {
                 over = true;
