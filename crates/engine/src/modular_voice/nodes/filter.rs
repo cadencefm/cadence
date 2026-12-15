@@ -95,11 +95,9 @@ impl VoiceModule for FilterNode {
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         let set = self.target;
-        if !ctx.carrying_on {
-            self.reached = Amounts::of(&set);
-        }
         self.cutoff.set_target(f64::from(set.cutoff_hz));
-        if !ctx.carrying_on {
+        if !ctx.taking_over {
+            self.reached = Amounts::of(&set);
             self.cutoff.snap_to_target();
         }
         self.cv_subrate_mask = control_stride_mask(ctx.sample_rate, FILTER_CV_RATE_HZ);
@@ -876,7 +874,9 @@ mod tests {
             alike(&first(&mut cabled), &first(&mut uncabled)),
             "from rest"
         );
-        // Taking over a sounding note partway between two of the voice's control ticks.
+        // Taking over a sounding note partway between two of the voice's control ticks,
+        // the cable two octaves up moves the filter on the first frame, where the same
+        // cutoff with nothing on the cable stays where it was.
         let under = zone(300.0, 0.0);
         for voice in [&mut cabled, &mut uncabled] {
             voice
@@ -888,11 +888,9 @@ mod tests {
             .stage(&spec(&moved, 120.0))
             .take_over(start(60, None), false);
         uncabled
-            .stage(&spec(&set, 120.0))
+            .stage(&spec(&under, 120.0))
             .take_over(start(60, None), false);
-        assert!(
-            alike(&first(&mut cabled), &first(&mut uncabled)),
-            "taking over"
-        );
+        let (cabled, uncabled) = (first(&mut cabled), first(&mut uncabled));
+        assert!((cabled[0] - uncabled[0]).abs() > 1e-4, "taking over");
     }
 }

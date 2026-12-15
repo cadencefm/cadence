@@ -140,7 +140,7 @@ impl VoiceModule for VcoNode {
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         let target = self.target;
-        if ctx.carrying_on {
+        if ctx.taking_over {
             self.current.waveform = target.waveform;
             self.current.phase_deg = target.phase_deg;
             self.current.pitch_tracking = target.pitch_tracking;
@@ -158,9 +158,6 @@ impl VoiceModule for VcoNode {
             self.fixed_hz = LogSmoother::new(f64::from(target.fixed_hz), 20.0);
         } else {
             self.fixed_hz.set_target(f64::from(target.fixed_hz));
-            if !ctx.carrying_on {
-                self.fixed_hz.snap_to_target();
-            }
             if !keep_phase {
                 self.phases = Self::compute_fresh_phases(target, ctx);
                 self.fm_os.reset();

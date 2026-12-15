@@ -56,30 +56,19 @@ impl VoiceModule for NoiseNode {
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         let noise = self.target;
-        if ctx.carrying_on {
-            self.current.color = noise.color;
-        } else {
-            self.current = noise;
+        if !ctx.carrying_on {
+            // A note struck plays the noise its seed gives, from the start.
+            let seed = mix_seed(ctx.base_seed, u32::from(ctx.module.get()));
+            self.gen = NoiseGen::new(seed, ctx.sample_rate);
         }
-
         if ctx.taking_over {
+            // Its level and its filters glide, and the filters keep what they hold.
+            self.current.color = noise.color;
             self.hp.set_target(f64::from(noise.highpass_hz));
             self.lp.set_target(f64::from(noise.lowpass_hz));
-            if !ctx.carrying_on {
-                self.hp.snap_to_target();
-                self.lp.snap_to_target();
-                let hp_hz = self.hp.current();
-                let lp_hz = self.lp.current();
-                self.hpf.set_cutoff(ctx.sample_rate, hp_hz);
-                self.lpf.set_cutoff(ctx.sample_rate, lp_hz);
-                self.hp_tuned = hp_hz.to_bits();
-                self.lp_tuned = lp_hz.to_bits();
-            }
             return;
         }
-
-        let seed = mix_seed(ctx.base_seed, u32::from(ctx.module.get()));
-        self.gen = NoiseGen::new(seed, ctx.sample_rate);
+        self.current = noise;
         self.hp = LogSmoother::new(f64::from(noise.highpass_hz), 20.0);
         self.lp = LogSmoother::new(f64::from(noise.lowpass_hz), 20.0);
         let hp_hz = self.hp.current();

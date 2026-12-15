@@ -86,7 +86,7 @@ impl VoiceModule for ResonatorNode {
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, state: &mut TriggerState<'_>) {
         let res = self.target;
-        if ctx.carrying_on {
+        if ctx.taking_over {
             self.current.mode = res.mode;
             self.current.pitch_tracking = res.pitch_tracking;
         } else {
@@ -100,8 +100,6 @@ impl VoiceModule for ResonatorNode {
             self.fixed_hz.set_target(f64::from(res.fixed_hz));
             self.decay.set_target(f64::from(res.decay_ms));
             if !ctx.carrying_on {
-                self.fixed_hz.snap_to_target();
-                self.decay.snap_to_target();
                 self.applied = None;
             }
             return;

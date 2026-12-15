@@ -8,12 +8,12 @@ use super::fixture::{
 use super::{Played, Pool, Watch, VOICES};
 use crate::heap_probe::assert_no_heap_operations;
 use crate::modular_voice::fixture::{
-    adjust, build_zone, cable, default_synth_zone, dft_power, module, sample, sampler,
+    adjust, build_zone, cable, default_synth_zone, dft_power, m, module, sample, sampler,
 };
 use crate::modular_voice::Watched;
 use cadence_dsp::osc::Waveform;
 use cadence_dsp::tempo::Bpm;
-use cadence_id::{id, RackId};
+use cadence_id::{id, RackId, ZoneId};
 use cadence_music::curve::ValueMode;
 use cadence_playback::moving::Moving;
 use cadence_playback::samples::SampleBank;
@@ -1435,4 +1435,51 @@ fn the_voices_are_played_followed_and_rendered_without_the_heap() {
         }
         pool.clear();
     });
+}
+
+#[test]
+fn a_sampler_struck_again_plays_its_sample_from_the_start_and_one_carried_on_plays_on() {
+    // A ramp a second long, so what is heard says how far into the sample it is.
+    let ramp = || {
+        (0..48_000)
+            .map(|i| i as f32 / 48_000.0)
+            .collect::<Box<[f32]>>()
+    };
+    let zone = build_zone(
+        vec![
+            module(1, "Sampler", sampler(None, SamplerParams::default())),
+            module(2, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![cable(1, 1, 2, InPort::In, 1.0)],
+    );
+    let key_of = ModuleSampleKey {
+        rack: LEAD,
+        zone: ZoneId::new(1).unwrap(),
+        module: m(1),
+    };
+    for legato in [false, true] {
+        let score = song_with(zones([mono(zone.clone(), legato)]));
+        let bank = SampleBank::from([(key_of, sample(48_000, ramp(), None))]);
+        let mut pool = pool();
+        pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 1);
+        let before = record(&mut pool, &score, &bank, 4_800, LEAD);
+        // Struck again a tenth of a second in, while the first is held.
+        pool.hit(&now(&score, &bank), LEAD, key(62), 1.0, 2);
+        let after = record(&mut pool, &score, &bank, 48, LEAD);
+        let last = before[4_799];
+        assert!(last > 0.05, "{last}");
+        if legato {
+            // It plays on from where it was, two semitones higher.
+            assert!(
+                (after[0] / last - 1.0).abs() < 0.01,
+                "{last} then {}",
+                after[0]
+            );
+            assert!(after[47] > after[0], "{after:?}");
+        } else {
+            // It plays again from the start of the sample.
+            assert!(after[0].abs() < last * 0.01, "{last} then {}", after[0]);
+            assert!(after[47] < last * 0.02, "{last} then {}", after[47]);
+        }
+    }
 }

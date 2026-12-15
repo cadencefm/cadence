@@ -46,23 +46,12 @@ impl VoiceModule for LfoNode {
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         let lfo = self.target;
-        if ctx.carrying_on {
-            self.current.shape = lfo.shape;
-            self.current.sync = lfo.sync;
-            self.current.division_steps = lfo.division_steps;
-            self.current.retrigger = lfo.retrigger;
-            self.current.bipolar = lfo.bipolar;
-        } else {
-            self.current = lfo;
-        }
-
+        // Its rate is where its smoother has it on every frame, so only the rate glides.
+        self.current = lfo;
         if ctx.taking_over {
             self.rate.set_target(f64::from(lfo.rate_hz));
-            if !ctx.carrying_on {
-                self.rate.snap_to_target();
-                if lfo.retrigger {
-                    self.phase = 0.0;
-                }
+            if !ctx.carrying_on && lfo.retrigger {
+                self.phase = 0.0;
             }
             return;
         }

@@ -70,7 +70,7 @@ impl VoiceModule for DriveNode {
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         let set = self.target;
-        if !ctx.carrying_on {
+        if !ctx.taking_over {
             self.reached = Amounts::of(&set);
         }
         if !ctx.taking_over {

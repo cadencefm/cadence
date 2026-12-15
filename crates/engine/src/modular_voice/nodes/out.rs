@@ -58,7 +58,7 @@ impl VoiceModule for OutNode {
 
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
-        if !ctx.carrying_on {
+        if !ctx.taking_over {
             self.current = self.target;
         }
         self.has_cv = ctx.has_cv;

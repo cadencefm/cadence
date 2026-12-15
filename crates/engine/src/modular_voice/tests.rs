@@ -4,13 +4,14 @@
 
 use super::fixture::{
     acid_zone, adjust, body_and_noise_zone, build_zone, c, cable, default_synth_zone,
-    gliding_mono_note, held_voice_following_an_edited_zone, lfo_swept_filter_zone, m, module, of,
-    panned, sample_key, sampler, sounding, spec, start, synthetic_sample, tuned,
+    gliding_mono_note, held_voice_following_an_edited_zone, in_rack, lfo_swept_filter_zone, m,
+    module, of, panned, sample_key, sampler, sounding, spec, start, synthetic_sample, tuned,
 };
 use super::*;
 use crate::heap_probe::assert_no_heap_operations;
 use cadence_dsp::env::{EnvMode, TriggerMode};
 use cadence_dsp::filter::FilterMode;
+use cadence_dsp::lofi::LOFI_MAX_RATE_HZ;
 use cadence_dsp::noise::NoiseColor;
 use cadence_dsp::osc::Waveform;
 use cadence_dsp::resonator::ResonatorMode;
@@ -22,6 +23,7 @@ use cadence_sound::instrument::{
     ModuleKind, NoiseModule, OutModule, PitchTracking, ResonatorModule, SamplerParams, VcaModule,
     VcoModule, VoiceMode,
 };
+use std::f64::consts::TAU;
 
 /// A VCO through a filter, a long resonator and a drive into a VCA an envelope closes.
 fn gated_chain_zone() -> Zone {
@@ -1497,6 +1499,407 @@ fn a_legato_take_over_onto_a_longer_resonator_rings_as_long_as_it_does() {
     );
 }
 
+/// A sine of `hz` at `level`, on its own pitch whatever the note.
+fn sine_of(hz: f32, level: f32) -> ModuleKind {
+    ModuleKind::Vco(VcoModule {
+        waveform: Waveform::Sine,
+        pitch_tracking: PitchTracking::Fixed,
+        fixed_hz: hz,
+        level,
+        ..VcoModule::default()
+    })
+}
+
+/// These modules in a row, each into the next and the last into the output.
+fn in_a_row(kinds: Vec<ModuleKind>) -> Zone {
+    let count = kinds.len() as u16;
+    let mut modules: Vec<Module> = kinds
+        .into_iter()
+        .zip(1u16..)
+        .map(|(kind, number)| module(number, &format!("M{number}"), kind))
+        .collect();
+    modules.push(module(
+        count + 1,
+        "Out",
+        ModuleKind::Out(OutModule::default()),
+    ));
+    let cables = (1..=count)
+        .map(|n| cable(n, n, n + 1, InPort::In, 1.0))
+        .collect();
+    build_zone(modules, cables)
+}
+
+/// The rack whose bank the take-over tests' samplers read.
+const TAKEN_RACK: u64 = 7;
+
+/// A tone of 1 kHz, a second long, in the bank under the first module of a zone.
+fn tone_bank() -> SampleBank {
+    let tone = synthetic_sample(48_000, 48_000, 1_000.0);
+    SampleBank::from([(sample_key(TAKEN_RACK, 1, 1), tone)])
+}
+
+fn at(zone: &Zone) -> ZoneTriggerSpec<'_> {
+    ZoneTriggerSpec {
+        samples: in_rack(TAKEN_RACK),
+        ..spec(zone, 120.0)
+    }
+}
+
+/// How loud `cycles` cycles of a millisecond are, from where the voice is.
+fn loudness(voice: &mut ModularVoice, bank: &SampleBank, cycles: usize) -> f64 {
+    let power: f64 = (0..48 * cycles)
+        .map(|_| f64::from(voice.next_frame(of(bank))[0]).powi(2))
+        .sum();
+    (power / (48 * cycles) as f64).sqrt()
+}
+
+/// Settles a voice for a tenth of a second and then says how loud it is.
+fn settled(voice: &mut ModularVoice, bank: &SampleBank) -> f64 {
+    loudness(voice, bank, 100);
+    loudness(voice, bank, 100)
+}
+
+#[test]
+fn an_amount_set_anew_glides_on_a_take_over_and_is_where_it_is_set_from_rest() {
+    let (sr, bank) = (48_000.0, tone_bank());
+    let down = 10f32.powf(-24.0 / 20.0);
+    // A 1 kHz sine through a drive, a low-pass three octaves under it, a VCA and the
+    // output, each 12 dB or more down by one amount.
+    let row = |osc: f32, drive_db: f32, filter_mix: f32, vca: f32, out_db: f32| {
+        let mut zone = in_a_row(vec![
+            sine_of(1_000.0, osc),
+            ModuleKind::Drive(DriveModule {
+                drive: 0.0,
+                output_db: drive_db,
+                mix: 1.0,
+                ..DriveModule::default()
+            }),
+            ModuleKind::Filter(FilterModule {
+                mode: FilterMode::LowPass,
+                cutoff_hz: 125.0,
+                resonance: 0.0,
+                mix: filter_mix,
+                ..FilterModule::default()
+            }),
+            ModuleKind::Vca(VcaModule {
+                gain: vca,
+                bias: 0.0,
+            }),
+        ]);
+        let out = OutModule {
+            gain_db: out_db,
+            ..OutModule::default()
+        };
+        let mut modules = zone.graph().modules().to_vec();
+        if let Some(last) = modules.last_mut() {
+            last.kind = ModuleKind::Out(out);
+        }
+        *zone.graph_mut() = Graph::new(modules, zone.graph().cables().to_vec()).unwrap();
+        zone
+    };
+    let noise = |level: f32, lowpass_hz: f32| {
+        in_a_row(vec![ModuleKind::Noise(NoiseModule {
+            level,
+            lowpass_hz,
+            ..NoiseModule::default()
+        })])
+    };
+    // A low tone through a lo-fi into a high-pass far over it: what is heard is what
+    // the lo-fi's steps add.
+    let stepped = |rate_hz: f32, mix: f32| {
+        in_a_row(vec![
+            sine_of(125.0, 1.0),
+            ModuleKind::LoFi(LoFiModule {
+                bits: 16.0,
+                rate_hz,
+                mix,
+            }),
+            ModuleKind::Filter(FilterModule {
+                mode: FilterMode::HighPass,
+                cutoff_hz: 4_000.0,
+                resonance: 0.0,
+                ..FilterModule::default()
+            }),
+        ])
+    };
+    // A 1 kHz sine through a resonator on it or two octaves over it, heard as far as
+    // its mix says.
+    let rung = |fixed_hz: f32, mix: f32, decay_ms: f32| {
+        in_a_row(vec![
+            sine_of(1_000.0, 0.1),
+            ModuleKind::Resonator(ResonatorModule {
+                pitch_tracking: PitchTracking::Fixed,
+                fixed_hz,
+                decay_ms,
+                mix,
+                ..ResonatorModule::default()
+            }),
+        ])
+    };
+    let sampled = |level: f32| {
+        in_a_row(vec![sampler(
+            Some("./tone.wav"),
+            SamplerParams {
+                root_midi: 60,
+                loop_mode: SampleLoopMode::Forward,
+                level,
+                ..SamplerParams::default()
+            },
+        )])
+    };
+    // Each loud, and quiet by one amount, and how near it comes to where it is set.
+    let cases = [
+        (
+            "oscillator",
+            row(1.0, 0.0, 0.0, 1.0, 0.0),
+            row(down, 0.0, 0.0, 1.0, 0.0),
+            0.02,
+        ),
+        (
+            "drive",
+            row(1.0, 0.0, 0.0, 1.0, 0.0),
+            row(1.0, -12.0, 0.0, 1.0, 0.0),
+            0.02,
+        ),
+        (
+            "filter",
+            row(1.0, 0.0, 0.0, 1.0, 0.0),
+            row(1.0, 0.0, 1.0, 1.0, 0.0),
+            0.02,
+        ),
+        (
+            "vca",
+            row(1.0, 0.0, 0.0, 1.0, 0.0),
+            row(1.0, 0.0, 0.0, down, 0.0),
+            0.02,
+        ),
+        (
+            "out",
+            row(1.0, 0.0, 0.0, 1.0, 0.0),
+            row(1.0, 0.0, 0.0, 1.0, -24.0),
+            0.02,
+        ),
+        (
+            "noise level",
+            noise(1.0, 18_000.0),
+            noise(down, 18_000.0),
+            0.25,
+        ),
+        (
+            "noise low-pass",
+            noise(1.0, 18_000.0),
+            noise(1.0, 300.0),
+            0.25,
+        ),
+        (
+            "lo-fi mix",
+            stepped(1_000.0, 1.0),
+            stepped(1_000.0, 0.0),
+            0.05,
+        ),
+        (
+            "lo-fi rate",
+            stepped(1_000.0, 1.0),
+            stepped(LOFI_MAX_RATE_HZ, 1.0),
+            0.05,
+        ),
+        (
+            "resonator mix",
+            rung(4_000.0, 0.0, 200.0),
+            rung(4_000.0, 1.0, 200.0),
+            0.05,
+        ),
+        (
+            "resonator pitch",
+            rung(1_000.0, 1.0, 40.0),
+            rung(4_000.0, 1.0, 40.0),
+            0.05,
+        ),
+        ("sampler", sampled(1.0), sampled(down), 0.02),
+    ];
+    for (which, loud, quiet, near) in &cases {
+        let full = settled(&mut sounding(sr, &at(loud), start(60, None)), &bank);
+        let rest = settled(&mut sounding(sr, &at(quiet), start(60, None)), &bank);
+        assert!(rest < full * 0.3, "{which}: {rest} against {full}");
+        // Taking over a sounding voice, carrying on or struck again, it glides there:
+        // within 6 dB of where it was a millisecond on, and there a tenth of a second on.
+        for legato in [false, true] {
+            let mut voice = sounding(sr, &at(loud), start(60, None));
+            settled(&mut voice, &bank);
+            voice.stage(&at(quiet)).take_over(start(60, None), legato);
+            let first = loudness(&mut voice, &bank, 1);
+            assert!(
+                first > full * 0.5,
+                "{which}: {first} against {full}, legato {legato}"
+            );
+            let there = settled(&mut voice, &bank);
+            assert!(
+                (there / rest - 1.0).abs() < *near,
+                "{which}: {there} against {rest}, legato {legato}"
+            );
+        }
+    }
+}
+
+/// The power at 1 kHz and at 2 kHz of the first millisecond a voice gives from where it
+/// is, which holds a whole number of cycles of each.
+fn first_cycle(voice: &mut ModularVoice, bank: &SampleBank) -> (f64, f64) {
+    let heard: Vec<f64> = (0..48)
+        .map(|_| f64::from(voice.next_frame(of(bank))[0]))
+        .collect();
+    let power = |hz: f64| {
+        let (re, im) = heard
+            .iter()
+            .enumerate()
+            .fold((0.0, 0.0), |(re, im), (n, x)| {
+                let phase = TAU * hz * n as f64 / 48_000.0;
+                (re + x * phase.cos(), im + x * phase.sin())
+            });
+        (re * re + im * im) / (48.0 * 48.0)
+    };
+    (power(1_000.0), power(2_000.0))
+}
+
+#[test]
+fn a_pitch_set_anew_glides_on_a_take_over_and_is_where_it_is_set_from_rest() {
+    let (sr, bank) = (48_000.0, SampleBank::default());
+    let (low, high) = (sine_of(1_000.0, 1.0), sine_of(2_000.0, 1.0));
+    let (low, high) = (in_a_row(vec![low]), in_a_row(vec![high]));
+    for legato in [false, true] {
+        let mut voice = sounding(sr, &at(&low), start(60, None));
+        settled(&mut voice, &bank);
+        voice.stage(&at(&high)).take_over(start(60, None), legato);
+        // A millisecond on, it is nearer where it was than where it goes.
+        let (was, goes) = first_cycle(&mut voice, &bank);
+        assert!(
+            was > goes,
+            "legato {legato}: {was} at 1 kHz, {goes} at 2 kHz"
+        );
+        settled(&mut voice, &bank);
+        let (was, goes) = first_cycle(&mut voice, &bank);
+        assert!(
+            goes > was * 1e4,
+            "legato {legato}: {was} at 1 kHz, {goes} at 2 kHz"
+        );
+    }
+    let mut voice = sounding(sr, &at(&high), start(60, None));
+    let (was, goes) = first_cycle(&mut voice, &bank);
+    assert!(
+        goes > was * 100.0,
+        "from rest: {was} at 1 kHz, {goes} at 2 kHz"
+    );
+}
+
+#[test]
+fn an_lfos_rate_set_anew_glides_on_a_take_over_and_a_note_carried_on_keeps_its_phase() {
+    let (sr, bank) = (48_000.0, SampleBank::default());
+    let lfo = |rate_hz: f32| {
+        in_a_row(vec![ModuleKind::Lfo(LfoModule {
+            shape: LfoShape::Sine,
+            rate_hz,
+            retrigger: true,
+            bipolar: true,
+            ..LfoModule::default()
+        })])
+    };
+    let (slow, fast) = (lfo(0.01), lfo(40.0));
+    // How far the LFO moves over a millisecond, from where it is.
+    let moves = |voice: &mut ModularVoice| {
+        let heard: Vec<f32> = (0..48).map(|_| voice.next_frame(of(&bank))[0]).collect();
+        let (low, high) = heard.iter().fold((f32::MAX, f32::MIN), |(low, high), &x| {
+            (low.min(x), high.max(x))
+        });
+        high - low
+    };
+    for legato in [false, true] {
+        let mut voice = sounding(sr, &at(&slow), start(60, None));
+        settled(&mut voice, &bank);
+        voice.stage(&at(&fast)).take_over(start(60, None), legato);
+        // At 40 Hz an LFO moves a quarter of its swing in a millisecond; gliding there
+        // from a hundredth of a hertz, it moves a small part of that.
+        let first = moves(&mut voice);
+        assert!(first < 0.05, "legato {legato}: {first}");
+        settled(&mut voice, &bank);
+        let there = moves(&mut voice);
+        assert!(there > 0.1, "legato {legato}: {there}");
+    }
+    // An LFO a quarter of the way round, taken over by a note that carries on, carries
+    // on from there; one struck again starts again from the top of its swing's middle.
+    for (legato, near) in [(true, 1.0_f32), (false, 0.0)] {
+        let mut voice = sounding(sr, &at(&fast), start(60, None));
+        for _ in 0..299 {
+            voice.next_frame(of(&bank));
+        }
+        let before = voice.next_frame(of(&bank))[0];
+        voice.stage(&at(&fast)).take_over(start(60, None), legato);
+        let after = voice.next_frame(of(&bank))[0];
+        let peak = before.abs();
+        assert!(peak > 0.1, "{peak}");
+        assert!(
+            (after / peak - near).abs() < 0.05,
+            "legato {legato}: {before} then {after}"
+        );
+    }
+}
+
+#[test]
+fn an_oscillator_struck_again_starts_its_phase_again_and_one_carried_on_keeps_it() {
+    let (sr, bank) = (48_000.0, SampleBank::default());
+    // A sine a quarter of the way round at its start.
+    let zone = in_a_row(vec![ModuleKind::Vco(VcoModule {
+        waveform: Waveform::Sine,
+        pitch_tracking: PitchTracking::Fixed,
+        fixed_hz: 100.0,
+        level: 1.0,
+        phase_deg: 90.0,
+        ..VcoModule::default()
+    })]);
+    let first = sounding(sr, &at(&zone), start(60, None)).next_frame(of(&bank))[0];
+    assert!(first > 0.1, "{first}");
+    for legato in [false, true] {
+        let mut voice = sounding(sr, &at(&zone), start(60, None));
+        // A quarter of a cycle on, it is at the middle of its swing.
+        for _ in 0..119 {
+            voice.next_frame(of(&bank));
+        }
+        let before = voice.next_frame(of(&bank))[0];
+        assert!(before.abs() < 0.01, "{before}");
+        voice.stage(&at(&zone)).take_over(start(60, None), legato);
+        let after = voice.next_frame(of(&bank))[0];
+        if legato {
+            assert!(after.abs() < 0.02, "carried on: {after}");
+        } else {
+            assert!(
+                (after - first).abs() < 1e-4,
+                "struck again: {after} against {first}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_waveform_is_taken_at_once_by_a_note_that_takes_over_a_sounding_voice() {
+    let (sr, bank) = (48_000.0, SampleBank::default());
+    let shaped = |waveform| {
+        in_a_row(vec![ModuleKind::Vco(VcoModule {
+            waveform,
+            pitch_tracking: PitchTracking::Fixed,
+            fixed_hz: 1_000.0,
+            level: 1.0,
+            ..VcoModule::default()
+        })])
+    };
+    let (sine, saw) = (shaped(Waveform::Sine), shaped(Waveform::Saw));
+    for legato in [false, true] {
+        let mut voice = sounding(sr, &at(&sine), start(60, None));
+        settled(&mut voice, &bank);
+        voice.stage(&at(&saw)).take_over(start(60, None), legato);
+        // A saw's second harmonic is half its first; a sine has none.
+        let (first, second) = first_cycle(&mut voice, &bank);
+        assert!(second > first * 0.1, "legato {legato}: {first}, {second}");
+    }
+}
+
 #[test]
 fn a_voice_plays_its_pitch_at_the_rate_it_is_made_at_however_slow() {
     let bank = SampleBank::default();
@@ -1974,4 +2377,138 @@ fn a_voice_whose_gating_vca_is_bypassed_still_ends() {
         !byp_vca_voice.is_active(),
         "voice with bypassed VCA must still retire cleanly after note gate ends"
     );
+}
+
+#[test]
+fn noise_struck_again_starts_from_its_notes_seed_and_carried_on_plays_on() {
+    let bank = SampleBank::default();
+    // Noise with both its filters at the ends of their ranges, out of the path.
+    let zone = in_a_row(vec![ModuleKind::Noise(NoiseModule {
+        highpass_hz: 20.0,
+        lowpass_hz: 20_000.0,
+        ..NoiseModule::default()
+    })]);
+    let heard = |voice: &mut ModularVoice, frames: usize| -> Vec<f32> {
+        (0..frames)
+            .map(|_| voice.next_frame(of(&bank))[0])
+            .collect()
+    };
+    let seeded = |seed: u32| VoiceStart {
+        seed,
+        ..start(60, None)
+    };
+    for (legato, seed) in [(false, 9), (true, 9), (false, 10)] {
+        let mut voice = sounding(48_000.0, &at(&zone), seeded(9));
+        heard(&mut voice, 4_800);
+        voice.stage(&at(&zone)).take_over(seeded(seed), legato);
+        let after = heard(&mut voice, 480);
+        if legato {
+            // It plays on where the noise had got to.
+            let mut on = sounding(48_000.0, &at(&zone), seeded(9));
+            heard(&mut on, 4_800);
+            assert!(after == heard(&mut on, 480));
+        } else {
+            // It plays what a note with its seed plays from rest.
+            let mut fresh = sounding(48_000.0, &at(&zone), seeded(seed));
+            assert!(after == heard(&mut fresh, 480), "seed {seed}");
+        }
+    }
+}
+
+/// A voice taken over to `to` and one taken over to `from`, each sounding `from` for a
+/// fifth of a second first: what they give over the next half millisecond, and then
+/// how the first sounds over the millisecond after.
+fn taken_over_beside(
+    from: &Zone,
+    to: &Zone,
+    legato: bool,
+    bank: &SampleBank,
+) -> (Vec<f32>, Vec<f32>, (f64, f64)) {
+    let (sr, note) = (48_000.0, start(60, None));
+    let (mut taken, mut kept) = (sounding(sr, &at(from), note), sounding(sr, &at(from), note));
+    settled(&mut taken, bank);
+    settled(&mut kept, bank);
+    taken.stage(&at(to)).take_over(note, legato);
+    kept.stage(&at(from)).take_over(note, legato);
+    let heard = |voice: &mut ModularVoice| -> Vec<f32> {
+        (0..24).map(|_| voice.next_frame(of(bank))[0]).collect()
+    };
+    let (moved, stayed) = (heard(&mut taken), heard(&mut kept));
+    (moved, stayed, first_cycle(&mut taken, bank))
+}
+
+/// How far apart two stretches of sound are, as a share of how loud the second is.
+fn share_apart(one: &[f32], other: &[f32]) -> f32 {
+    let off: f32 = one.iter().zip(other).map(|(a, b)| (a - b).abs()).sum();
+    off / other.iter().map(|b| b.abs()).sum::<f32>()
+}
+
+#[test]
+fn a_resonator_glides_its_pitch_and_its_decay_on_any_take_over() {
+    let bank = SampleBank::default();
+    // A 1 kHz sine through a resonator heard alone.
+    let rung = |fixed_hz: f32, decay_ms: f32| {
+        in_a_row(vec![
+            sine_of(1_000.0, 0.1),
+            ModuleKind::Resonator(ResonatorModule {
+                pitch_tracking: PitchTracking::Fixed,
+                fixed_hz,
+                decay_ms,
+                mix: 1.0,
+                ..ResonatorModule::default()
+            }),
+        ])
+    };
+    for legato in [false, true] {
+        // Sent an octave up, it still rings nearer where it was than where it goes over
+        // the millisecond after the first half.
+        let (_, _, (was, goes)) =
+            taken_over_beside(&rung(1_000.0, 400.0), &rung(2_000.0, 400.0), legato, &bank);
+        assert!(
+            was > goes * 2.0,
+            "legato {legato}: {was} at 1 kHz, {goes} at 2 kHz"
+        );
+        // Its decay sent ten times shorter, it is within a fiftieth of where it was over
+        // that first half millisecond.
+        let (moved, stayed, _) =
+            taken_over_beside(&rung(1_000.0, 400.0), &rung(1_000.0, 40.0), legato, &bank);
+        let off = share_apart(&moved, &stayed);
+        assert!(off < 0.02, "legato {legato}: {off}");
+    }
+}
+
+#[test]
+fn a_lo_fi_glides_its_settings_on_a_take_over_from_where_they_were() {
+    let bank = SampleBank::default();
+    // A low sine through a lo-fi, with nothing after it, at 137 Hz so that a fifth of a
+    // second on it is not at the start of a cycle.
+    let crushed = |bits: f32, rate_hz: f32, mix: f32| {
+        in_a_row(vec![
+            sine_of(137.0, 1.0),
+            ModuleKind::LoFi(LoFiModule { bits, rate_hz, mix }),
+        ])
+    };
+    let from = crushed(4.0, 1_000.0, 1.0);
+    // Its depth is left out: the levels it rounds to move with it, so any move in it
+    // moves a frame by up to one level.
+    let cases = [
+        ("rate", crushed(4.0, LOFI_MAX_RATE_HZ, 1.0)),
+        ("mix", crushed(4.0, 1_000.0, 0.0)),
+    ];
+    for (which, to) in &cases {
+        // Carried on, its first half millisecond has gone a small part of the way from
+        // where it was to where it goes, which is a long way.
+        let (moved, stayed, _) = taken_over_beside(&from, to, true, &bank);
+        let mut there = sounding(48_000.0, &at(to), start(60, None));
+        settled(&mut there, &bank);
+        let mut was = sounding(48_000.0, &at(&from), start(60, None));
+        settled(&mut was, &bank);
+        let heard = |voice: &mut ModularVoice| -> Vec<f32> {
+            (0..24).map(|_| voice.next_frame(of(&bank))[0]).collect()
+        };
+        let (goes, stays) = (heard(&mut there), heard(&mut was));
+        let (gone, whole) = (share_apart(&moved, &stayed), share_apart(&goes, &stays));
+        assert!(whole > 0.02, "{which}: {whole}");
+        assert!(gone < whole * 0.25, "{which}: {gone} of {whole}");
+    }
 }

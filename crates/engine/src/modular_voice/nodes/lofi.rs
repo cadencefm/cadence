@@ -46,17 +46,11 @@ impl VoiceModule for LoFiNode {
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         let lofi = self.target;
-        if !ctx.carrying_on {
-            self.current = lofi;
-        }
-
         if ctx.taking_over {
             self.rate.set_target(f64::from(lofi.rate_hz));
-            if !ctx.carrying_on {
-                self.rate.snap_to_target();
-            }
             return;
         }
+        self.current = lofi;
 
         self.proc = LoFiProcessor::new(ctx.sample_rate);
         self.rate = LogSmoother::new_clamped(

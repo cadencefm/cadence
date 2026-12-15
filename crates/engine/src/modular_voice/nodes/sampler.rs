@@ -139,7 +139,7 @@ impl VoiceModule for SamplerNode {
         self.stopped = false;
         let smp = self.target;
         self.release = Closing::OPEN;
-        if ctx.carrying_on {
+        if ctx.taking_over {
             self.current.root_midi = smp.root_midi;
             self.current.sample_start = smp.sample_start;
             self.current.sample_end = smp.sample_end;
@@ -148,13 +148,16 @@ impl VoiceModule for SamplerNode {
             self.current.loop_end = smp.loop_end;
             self.current.loop_xfade_ms = smp.loop_xfade_ms;
             self.current.one_shot = smp.one_shot;
-            self.has_trig_in = ctx.has_trig_in;
         } else {
             self.current = smp;
-            self.cursor = SamplerCursor::new(smp.sample_start, !ctx.has_trig_in);
             self.coarse_smooth = f64::from(smp.coarse_semitones);
+        }
+        self.has_trig_in = ctx.has_trig_in;
+        // A note that does not carry on plays the sample again from its start; its level
+        // and tuning glide on a take-over all the same.
+        if !ctx.carrying_on {
+            self.cursor = SamplerCursor::new(smp.sample_start, !ctx.has_trig_in);
             self.prev_trig = 0.0;
-            self.has_trig_in = ctx.has_trig_in;
             self.last_step_ratio = 1.0;
             self.cached_ratio_key = (u64::MAX, u32::MAX);
         }
