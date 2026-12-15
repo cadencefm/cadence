@@ -14,6 +14,7 @@
     )
 )]
 
+mod calibration;
 mod parse_iff;
 mod parse_smf;
 mod song;
