@@ -2,7 +2,7 @@
 //! sound it plays it with.
 
 use crate::driven::Moment;
-use crate::played::Played;
+use crate::played::{ItemPlayed, Played};
 use crate::sound::{sound, Readers};
 use crate::walk::{Unread, Walk};
 use crate::window::Unplayable;
@@ -54,14 +54,16 @@ impl From<score::Refused> for Uncompiled {
     }
 }
 
-/// Where a note of the song is struck.
+/// Where a note of the song sounds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spot<'a> {
     pub lane: &'a Lane,
-    /// The stretch of the lane its item shows over.
+    /// The stretch of the lane the item that plays it shows over.
     pub shown: Shown<'a>,
+    /// The step it sounds in, which is the step after the one it was struck in when
+    /// the feel pushed it past the end of that.
     pub song_step: u32,
-    /// Which of the notes the item strikes in that step it is, the first being 0. It
+    /// Which of the notes the stretch sounds in that step it is, the first being 0. It
     /// names the note for as long as the song is not changed.
     pub nth: usize,
 }
@@ -76,27 +78,35 @@ impl<'a> Walk<'a> {
         steps: Range<u32>,
         mut each: impl FnMut(Spot<'a>, Played) -> Result<(), E>,
     ) -> Result<(), E> {
-        let lay = self.parts.lay();
+        let song = u32::try_from(self.steps).unwrap_or(u32::MAX);
+        let steps = steps.start..steps.end.min(song);
         for lane in lanes {
-            for shown in lay.lane(lane.id) {
-                let within = shown.from.max(steps.start)..shown.until.min(steps.end);
-                if within.is_empty() {
-                    continue;
+            let mut stretch = None;
+            for song_step in steps.clone() {
+                // What was read for one stretch of a lane is forgotten where the next
+                // begins.
+                let shown = self.lay.at(lane.id, song_step.into()).copied();
+                if shown != stretch {
+                    self.forget();
+                    stretch = shown;
                 }
-                for song_step in within {
-                    let played = self.played(lane, &lay, song_step)?;
-                    for (nth, played) in played.into_iter().enumerate() {
-                        let spot = Spot {
-                            lane,
-                            shown: *shown,
-                            song_step,
-                            nth,
-                        };
-                        each(spot, played)?;
+                let mut counted = None;
+                let mut nth = 0;
+                for ItemPlayed { shown, played, .. } in self.played(lane, song_step)? {
+                    if counted != Some(shown) {
+                        (counted, nth) = (Some(shown), 0);
                     }
+                    let spot = Spot {
+                        lane,
+                        shown,
+                        song_step,
+                        nth,
+                    };
+                    each(spot, played)?;
+                    nth += 1;
                 }
-                self.forget();
             }
+            self.forget();
         }
         Ok(())
     }
@@ -187,8 +197,8 @@ impl<'a> Walk<'a> {
 mod tests {
     use super::*;
     use crate::fixture::{
-        band, band_on, curve, degree, held_for, item, item_id, n, notes, rhythm, stage, unfinished,
-        LANE, RACK,
+        at, band, band_on, curve, degree, held_for, item, item_id, n, notes, rhythm, stage,
+        unfinished, LANE, RACK,
     };
     use cadence_id::{id, SectionId};
     use cadence_model::address::{Address, Target};
@@ -265,6 +275,45 @@ mod tests {
             (spot.song_step, spot.nth, pitch)
         });
         read.collect()
+    }
+
+    #[test]
+    fn a_note_pushed_into_another_item_is_spotted_where_it_sounds_as_the_item_that_struck_it() {
+        let late = (1, notes(2, &[(1, at(degree(1), 0.8))]));
+        let other = (2, notes(1, &[(0, degree(3))]));
+        let edits = [
+            item(1, Play::of(n(1)), 0, 2),
+            item(2, Play::of(n(2)), 2, 2),
+            Edit::set(Address::Song(ConductorParam::Feel), 0.4),
+        ];
+        let spotted = |project: &Project| {
+            let grooves = GrooveBank::empty();
+            let mut walk = Walk::new(project.parts(), &grooves);
+            let mut spots = Vec::new();
+            let each = |spot: Spot<'_>, played: Played| {
+                let at = (played.offset.get() * 100.0).round() as u32;
+                let pitch = played.tones.lead().pitch.get();
+                let item = spot.shown.laid.item().id();
+                spots.push((item, spot.song_step, spot.nth, at, pitch));
+                Ok::<(), Unread>(())
+            };
+            walk.over(project.arrangement().lanes(), 2..3, each)
+                .unwrap();
+            spots
+        };
+        let project = band([late.clone(), other]).edited(edits).unwrap();
+        let read = spotted(&project);
+        assert_eq!(
+            read,
+            [(item_id(1), 2, 0, 20, 60), (item_id(2), 2, 0, 0, 64)]
+        );
+        // Where nothing shows, it sounds all the same.
+        let edits = [
+            item(1, Play::of(n(1)), 0, 2),
+            Edit::set(Address::Song(ConductorParam::Feel), 0.4),
+        ];
+        let alone = band([late]).edited(edits).unwrap();
+        assert_eq!(spotted(&alone), [(item_id(1), 2, 0, 20, 60)]);
     }
 
     #[test]

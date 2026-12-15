@@ -235,7 +235,6 @@ A line marked `twice` is something implemented more than once. Nothing here wait
 - `cadence-eval::trail`: A reading does not say what it was for when it is not an input of the reading that asked: a curve that moves a stage's setting, or the harmony. Better: The target it moves, beside the reading.
 - `cadence-eval::playhead`: A stage that reads its main input at other steps as well (an arpeggio the steps of its chord, a swing and a ratchet the step before) reaches it at its own time only. Better: Nothing: that is where its playhead is. The trail of its notes has the readings.
 - `cadence-eval::trail`, `Walk::traced`: Forgets what the walk had read, so that everything a result came from is in its trail. Better: A trail that could be kept from the first reading on.
-- `cadence-eval::song`, `Walk::over`: The song's layout is worked out again at each call (`Parts::lay`). Better: The walk keeping it, or being given it.
 - `cadence-eval::song`, `Walk::sounding`: Reads back from a stretch by the longest gate a note may have (64 steps) on every lane, to find what is still held. Better: Knowing the longest gate the song actually holds.
 - `cadence-eval::window::Run::windows`: Each later passage is compared with the window's first, mixer against mixer, unless both are readings of one song as it stands. Better: The session saying which of its changes touched the mixer.
 - `cadence-eval::window`, order within a step: The lanes of a step are read in their order, launched or not. The old compile read the launched lanes first. Better: Nothing.

@@ -12,7 +12,7 @@ use crate::stream::Hit;
 use crate::trail::{Seen, Trail};
 use cadence_id::{InstanceId, ItemId, NodeId, RackId};
 use cadence_model::address::Target;
-use cadence_model::arrangement::laid::Laid;
+use cadence_model::arrangement::laid::{Laid, Lay};
 use cadence_model::material::node::Body;
 use cadence_model::material::nodes::{Mistyped, Resolved, MAX_CHAIN, MAX_DEPTH};
 use cadence_model::material::transform::{NodeParam, Transform};
@@ -247,6 +247,10 @@ impl Stage<'_> {
 /// A reading of one project: its nodes, what moves its parameters, and what hands hold.
 pub struct Walk<'a> {
     pub(crate) parts: Parts<'a>,
+    /// How many steps the song is.
+    pub(crate) steps: u64,
+    /// What every lane plays once the song's sheets lie over one another.
+    pub(crate) lay: Lay<'a>,
     pub(crate) grooves: &'a GrooveBank,
     /// Where along its dial a hand holds each target, the last said first to count.
     pub(crate) held: &'a [(Target, f32)],
@@ -308,8 +312,11 @@ impl<'a> Walk<'a> {
     /// A reading of `parts` with hands holding some targets where they are, each from
     /// nothing to one along its dial. Of two for one target the later counts.
     pub fn holding(parts: Parts<'a>, grooves: &'a GrooveBank, held: &'a [(Target, f32)]) -> Self {
+        let steps = parts.steps();
         Self {
             parts,
+            steps,
+            lay: parts.arrangement.lay(steps),
             grooves,
             held,
             resolved: HashMap::new(),
@@ -327,6 +334,16 @@ impl<'a> Walk<'a> {
 
     pub fn parts(&self) -> Parts<'a> {
         self.parts
+    }
+
+    /// How many steps the song is.
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+
+    /// What every lane of the song plays once its sheets lie over one another.
+    pub fn lay(&self) -> &Lay<'a> {
+        &self.lay
     }
 
     /// The seat a reading takes at a song step. Nothing where `whose` has none: an

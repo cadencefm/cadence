@@ -359,22 +359,15 @@ impl<'a> Window<'a> {
     ) -> Result<(), E> {
         self.playable()?;
         let mixer = self.now.song.mixer;
-        let songs = self.passages().map(|(_, passage)| {
-            let song = passage.song;
-            (song.steps(), song.lay())
-        });
-        let songs: Vec<_> = songs.collect();
         let audition = self
             .audition
             .filter(|audition| mixer.instrument(audition.rack).is_some());
         for step in self.from..self.end() {
             let index = self.heard(step);
             let passage = self.passage(index);
-            let Some((length, lay)) = songs.get(index) else {
-                continue;
-            };
-            let reached = passage.reached(step, *length);
             let walk = readers.of(index);
+            let length = walk.steps();
+            let reached = passage.reached(step, length);
             let auditioned = audition.filter(|audition| step >= audition.since);
             let lanes = match self.alone() {
                 true => &[][..],
@@ -390,42 +383,40 @@ impl<'a> Window<'a> {
                     .launched
                     .iter()
                     .find(|launched| launched.lane == lane.id);
-                let (item, node, played) = match launched {
+                let origin = |item, node| Origin {
+                    step,
+                    rack: lane.rack,
+                    lane: Some(lane.id),
+                    item,
+                    node,
+                };
+                match launched {
                     Some(launched) => {
                         let node = launched.launch.node;
                         let Some(now) = launched.at(passage.song, reached, step) else {
                             continue;
                         };
                         let before = step.checked_sub(1).and_then(|before| {
-                            let reached = passage.reached(before, *length);
+                            let reached = passage.reached(before, length);
                             launched.at(passage.song, reached, before)
                         });
-                        (None, node, walk.launched(lane, node, now, before)?)
+                        for played in walk.launched(lane, node, now, before)? {
+                            each(origin(None, node), played)?;
+                        }
                     }
                     None => {
-                        let heard = reached.heard.and_then(|step| u32::try_from(step).ok());
-                        let shown =
-                            heard.and_then(|step| Some((step, lay.at(lane.id, step.into())?)));
-                        let Some((song_step, shown)) = shown else {
+                        let Some(song_step) = reached.heard else {
                             continue;
                         };
-                        let item = shown.laid.item();
-                        let Some(play) = item.play() else {
+                        // A song step is within a song, whose steps a `u32` counts.
+                        let Ok(song_step) = u32::try_from(song_step) else {
                             continue;
                         };
-                        let played = walk.played(lane, lay, song_step)?;
-                        (Some(item.id()), play.node, played)
+                        for played in walk.played(lane, song_step)? {
+                            let item = Some(played.shown.laid.item().id());
+                            each(origin(item, played.node), played.played)?;
+                        }
                     }
-                };
-                for played in played {
-                    let origin = Origin {
-                        step,
-                        rack: lane.rack,
-                        lane: Some(lane.id),
-                        item,
-                        node,
-                    };
-                    each(origin, played)?;
                 }
             }
             if let Some(audition) = auditioned {
@@ -1085,6 +1076,39 @@ mod tests {
         };
         let refused = Err(Uncompiled::Unplayable(Unplayable::NotNotes(n(3))));
         assert_eq!(live.compile(), refused);
+    }
+
+    #[test]
+    fn a_note_pushed_into_another_item_comes_from_the_item_that_struck_it() {
+        let late = (1, notes(2, &[(1, at(degree(1), 0.8))]));
+        let other = (2, notes(1, &[(0, degree(3))]));
+        let edits = [
+            item(1, Play::of(n(1)), 0, 2),
+            item(2, Play::of(n(2)), 2, 2),
+            Edit::set(Address::Song(ConductorParam::Feel), 0.4),
+        ];
+        let (flags, grooves) = (LiveFlags::default(), GrooveBank::empty());
+        let at_the_third_step = |project: &Project| {
+            let live = window(0, playing(project, &flags), &grooves);
+            let mut origins = Vec::new();
+            let each = |origin: Origin, played: Played| {
+                if origin.step == 2 {
+                    origins.push((origin.item, origin.node, played.tones.lead().pitch.get()));
+                }
+                Ok::<(), Uncompiled>(())
+            };
+            live.sounded(each).unwrap();
+            origins
+        };
+        let project = band([late.clone(), other]).edited(edits).unwrap();
+        let struck = [(Some(item_id(1)), n(1), 60), (Some(item_id(2)), n(2), 64)];
+        assert_eq!(at_the_third_step(&project), struck);
+        // Where nothing shows, it sounds all the same.
+        let feel = Edit::set(Address::Song(ConductorParam::Feel), 0.4);
+        let alone = band([late])
+            .edited([item(1, Play::of(n(1)), 0, 2), feel])
+            .unwrap();
+        assert_eq!(at_the_third_step(&alone), [(Some(item_id(1)), n(1), 60)]);
     }
 
     #[test]

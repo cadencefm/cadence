@@ -213,24 +213,38 @@ pub(crate) fn swung<T: Timed>(
     before: Option<(Vec<T>, f64)>,
 ) -> Vec<T> {
     if odd {
-        if by <= 0.0 {
-            return now;
-        }
-        let stays = now
-            .into_iter()
-            .filter_map(|one| match late(one.offset(), by) {
-                Landed::Here(offset) => Some(one.at(offset)),
-                Landed::Next(_) => None,
-            });
-        return stays.collect();
+        return kept_late(now, by);
     }
     let (before, by) = before.unwrap_or_default();
+    let mut carried = pushed_late(before, by);
+    carried.extend(now);
+    carried
+}
+
+/// What a step played `by` of a step late keeps: what still falls before its end, that
+/// much later.
+pub(crate) fn kept_late<T: Timed>(now: Vec<T>, by: f64) -> Vec<T> {
+    if by <= 0.0 {
+        return now;
+    }
+    let stays = now
+        .into_iter()
+        .filter_map(|one| match late(one.offset(), by) {
+            Landed::Here(offset) => Some(one.at(offset)),
+            Landed::Next(_) => None,
+        });
+    stays.collect()
+}
+
+/// What a step played `by` of a step late pushes past its end, where it lands in the
+/// next step.
+pub(crate) fn pushed_late<T: Timed>(before: Vec<T>, by: f64) -> Vec<T> {
     let before = before.into_iter().filter(|_| by > 0.0);
-    let carried = before.filter_map(|one| match late(one.offset(), by) {
+    let pushed = before.filter_map(|one| match late(one.offset(), by) {
         Landed::Here(_) => None,
         Landed::Next(offset) => Some(one.at(offset)),
     });
-    carried.chain(now).collect()
+    pushed.collect()
 }
 
 /// A hit: when something is struck and how hard, and nothing of what.

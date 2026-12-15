@@ -148,9 +148,8 @@ pub fn item(number: u64, play: Play, start: u32, length: u32) -> Edit {
 pub fn heard_on(walk: &mut Walk<'_>, lane: LaneId, song_step: u32) -> Vec<Played> {
     let parts = walk.parts;
     let held = parts.arrangement.lane(lane).expect("the lane is there");
-    let lay = parts.lay();
-    let played = walk.played(held, &lay, song_step);
-    played.expect("the lane reads")
+    let played = walk.played(held, song_step).expect("the lane reads");
+    played.into_iter().map(|item| item.played).collect()
 }
 
 /// What the band's lane sounds at a step of the song.
