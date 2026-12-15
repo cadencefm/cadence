@@ -268,13 +268,14 @@ impl Whose<'_> {
 
 /// What a memo of a stream is kept under: the node, its step, and everything about the
 /// seat that can change what is read there or carried into it from the step before.
+/// The scope and the harmony of a seat are not kept apart: `Walk::seat` finds both
+/// from whose reading it is, its instance and its song step, which are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Remembered {
     node: NodeId,
     step: i64,
     song_step: Option<u64>,
     instance: Option<InstanceId>,
-    harmony: i32,
     reader: Reader,
     clock: Option<Clock>,
 }
@@ -1105,7 +1106,6 @@ pub(crate) fn remembered(node: NodeId, step: i64, seat: &Seat<'_>) -> Remembered
         step,
         song_step: place.song_step,
         instance: place.instance(),
-        harmony: place.harmony,
         reader: seat.whose.reader(),
         clock: seat.clock,
     }
