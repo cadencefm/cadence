@@ -1,0 +1,19 @@
+# Draws a composed scene as SVG, layer by layer, so that what the scene paints can be
+# looked at before anything renders it. Its own workspace, so the editor's workspace
+# does not build it.
+[package]
+name = "scene-svg"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+cadence-playback = { path = "../../../crates/playback" }
+cadence-scene = { path = "../../../crates/scene" }
+cadence-session = { path = "../../../crates/session" }
+cadence-sound = { path = "../../../crates/sound" }
+cadence-testkit = { path = "../../../crates/testkit" }
+cadence-view = { path = "../../../crates/view" }
+cadence-workspace = { path = "../../../crates/workspace" }

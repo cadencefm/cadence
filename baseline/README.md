@@ -18,4 +18,6 @@ Each of these was produced by the released editor. The script or tool that produ
 
 `render_now` builds with `cargo run --manifest-path baseline/tools/render_now/Cargo.toml --target-dir target/baseline -- ...`; its header gives its arguments.
 
+- `tools/scene_svg` draws what the scene paints, before anything renders it: the Score lens of the testkit's song of four bars, composed at each interface scale given, dark and light, written as SVG layer by layer with its clips, hatches and the editor's own font. `cargo run --manifest-path baseline/tools/scene_svg/Cargo.toml --target-dir target/baseline -- <directory> [<width> <height>] [<scale>...]`.
+
 Hashes compare only on the same machine.
