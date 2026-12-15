@@ -28,7 +28,8 @@ const SAME: f32 = 1e-3;
 pub struct Placed<'a> {
     /// The room it was given.
     pub rect: Rect,
-    /// That room less its padding: where what it holds lies.
+    /// That room less its padding: where what it holds lies, and where a tile's rim
+    /// is drawn.
     pub inner: Rect,
     /// Nothing of it shows outside this.
     pub clip: Rect,

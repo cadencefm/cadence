@@ -170,7 +170,7 @@ pub(crate) fn paint(
             });
         });
         if let Content::Tile(tile) = &item.node.content {
-            frames.push((item.layer, item.clip, item.rect, tile.id == studio.focused));
+            frames.push((item.layer, item.clip, item.inner, tile.id == studio.focused));
         }
     }
     for (layer, clip, rect, focused) in frames {
@@ -204,6 +204,7 @@ fn surface(item: &Placed<'_>, pen: &mut Pen<'_>) {
     let rect = item.rect;
     match (&item.node.content, item.node.tone) {
         (Content::Tile(_), _) => {
+            let rect = item.inner;
             let radius = pen.length(Radius::Panel);
             let parts = TileParts::of(rect, pen.metrics);
             let body = Rect {

@@ -11,8 +11,8 @@ pub(crate) trait Shown {
     /// How large what it shows is along `axis`.
     fn content(&self, axis: Axis, metrics: &Metrics) -> f32;
 
-    /// Whether it can be pointed at, and so is never laid out smaller than a pointer's
-    /// target.
+    /// Whether it can be pointed at, and so is never given less than a pointer's
+    /// target along its container's axis, nor pointed at over less each way.
     fn pointed(&self) -> bool;
 
     /// Draws it in `rect`, and says what a pointer there touches.
