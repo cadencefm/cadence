@@ -68,9 +68,11 @@ impl Font {
         let font = font.expect("the editor's own fonts are OpenType");
         let metrics = font.metrics(Size::unscaled(), LocationRef::default());
         let em = f32::from(metrics.units_per_em);
-        let zero = font.charmap().map('0').unwrap_or_default();
+        let zero = font.charmap().map('0');
+        let zero = zero.expect("the editor's own fonts have figures");
         let glyphs = font.glyph_metrics(Size::unscaled(), LocationRef::default());
-        let advance = glyphs.advance_width(zero).unwrap_or_default();
+        let advance = glyphs.advance_width(zero);
+        let advance = advance.expect("the editor's own fonts state every glyph's advance");
         Self {
             face,
             advance: advance / em,
@@ -173,6 +175,42 @@ mod tests {
                 );
                 assert!(font.ascent > font.descent && font.descent > 0.0);
                 assert!(font.gap >= 0.0);
+            }
+        }
+    }
+
+    /// How far a line's glyphs advance at `size`, each by what its face's file states,
+    /// as whatever draws the line moves its pen.
+    fn drawn_width(family: Family, face: Face, text: &str, size: f32) -> f32 {
+        let file = FontRef::new(font(family, face)).expect("an OpenType font");
+        let em = f32::from(
+            file.metrics(Size::unscaled(), LocationRef::default())
+                .units_per_em,
+        );
+        let glyphs = file.glyph_metrics(Size::unscaled(), LocationRef::default());
+        let charmap = file.charmap();
+        let advances = text.chars().map(|ch| {
+            let glyph = charmap.map(ch).unwrap_or_default();
+            glyphs.advance_width(glyph).unwrap_or_default() / em * size
+        });
+        advances.sum()
+    }
+
+    #[test]
+    fn a_line_measures_what_its_glyphs_advance_when_it_is_drawn() {
+        let line = "Bassline 2 \u{b7} 128.0 BPM \u{2212}4.2 dB d\u{e9}j\u{e0} vu e\u{301}\u{2026}";
+        for family in FAMILIES {
+            for face in [Face::Regular, Face::Bold] {
+                let font = Font::of(family, face);
+                for size in [9.0, 11.0, 13.0] {
+                    let measured = font.width(line, size);
+                    let drawn = drawn_width(family, face, line, size);
+                    let off = (measured - drawn).abs();
+                    assert!(
+                        off < 1e-3,
+                        "{family:?} {face:?} at {size}: {measured} {drawn}"
+                    );
+                }
             }
         }
     }

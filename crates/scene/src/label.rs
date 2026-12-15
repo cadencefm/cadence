@@ -186,6 +186,28 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_just_fits_is_whole_and_one_a_point_too_wide_is_cut() {
+        let metrics = crate::testing::metrics(1.0);
+        let size = metrics.length(TextSize::Body);
+        let width = metrics.font(false).width("Bassline", size);
+        let room = |w: f32| Rect {
+            x: 0.0,
+            y: 0.0,
+            w,
+            h: 20.0,
+        };
+        assert_eq!(
+            painted(Label::new("Bassline"), room(width)).text,
+            "Bassline"
+        );
+        let cut = painted(Label::new("Bassline"), room(width - 1.0)).text;
+        assert!(
+            cut.ends_with('\u{2026}') && cut.len() < "Bassline".len() + 3,
+            "{cut}"
+        );
+    }
+
+    #[test]
     fn a_line_too_long_for_its_room_is_cut_short_with_an_ellipsis() {
         let metrics = crate::testing::metrics(1.0);
         let size = metrics.length(TextSize::Body);
