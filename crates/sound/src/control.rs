@@ -5,7 +5,7 @@ use crate::instrument::{
     ModuleKindTag, ModuleParam, RackParam, SampleMarker, UpdatePolicy, ZoneParam,
 };
 use cadence_id::{CableId, ModuleId, ZoneId};
-use cadence_notation::choice::normalize_choice_token;
+use cadence_notation::name::{called, Called};
 use std::fmt;
 
 /// The most per-note controls one note may carry. Control stages in the material graph are
@@ -245,21 +245,14 @@ impl<'a> RackPathResolver<'a> {
         if let Some(numbered) = self.numbered_zone(trimmed) {
             return vec![numbered];
         }
-        let norm = normalize_choice_token(trimmed);
         self.zones()
-            .filter(|(_, z)| {
-                z.name().eq_ignore_ascii_case(trimmed) || normalize_choice_token(z.name()) == norm
-            })
+            .filter(|(_, z)| called(z.name(), trimmed) == Called::Wholly)
             .collect()
     }
 
     fn matching_zones_substring(&self, tok: &str) -> Vec<(ZoneId, &'a Zone)> {
-        let lower = tok.trim().to_ascii_lowercase();
-        if lower.is_empty() {
-            return Vec::new();
-        }
         self.zones()
-            .filter(|(_, z)| z.name().to_ascii_lowercase().contains(&lower))
+            .filter(|(_, z)| called(z.name(), tok) >= Called::Within)
             .collect()
     }
 
@@ -269,13 +262,10 @@ impl<'a> RackPathResolver<'a> {
             return Vec::new();
         }
         let graph = zone.graph();
-        let norm = normalize_choice_token(trimmed);
         let exact: Vec<&'a Module> = graph
             .modules()
             .iter()
-            .filter(|m| {
-                m.name.eq_ignore_ascii_case(trimmed) || normalize_choice_token(&m.name) == norm
-            })
+            .filter(|m| called(&m.name, trimmed) == Called::Wholly)
             .collect();
         if !exact.is_empty() {
             return exact;
@@ -287,12 +277,9 @@ impl<'a> RackPathResolver<'a> {
     }
 
     fn resolve_single(&self, tok: &str) -> Result<Control, ControlResolveError> {
-        let norm_key = normalize_choice_token(tok);
-
-        // Tier 1: curated `panel_pins` label (case/separator-insensitive).
+        // Tier 1: curated `panel_pins` label, as a name is called.
         if let Some(pin) = self.rack.panel_pins().iter().find(|pin| {
-            (pin.display_label().eq_ignore_ascii_case(tok)
-                || normalize_choice_token(pin.display_label()) == norm_key)
+            called(pin.display_label(), tok) == Called::Wholly
                 && self.rack.contains(pin.target)
                 && self.allows(pin.target)
         }) {
@@ -561,11 +548,10 @@ fn module_otherwise_named(graph: &Graph, token: &str) -> Option<ModuleId> {
             return Some(id);
         }
     }
-    let lower = trimmed.to_ascii_lowercase();
     only(
         &mut modules
             .iter()
-            .filter(|m| m.name.to_ascii_lowercase().starts_with(&lower)),
+            .filter(|m| called(&m.name, trimmed) >= Called::AtStart),
     )
 }
 
@@ -707,6 +693,37 @@ mod tests {
             two_zones().note_control("cutoff"),
             of_rack(RackParam::Cutoff)
         );
+    }
+
+    #[test]
+    fn a_zone_a_module_and_a_pin_are_called_by_name_in_whatever_letter_case_of_any_script() {
+        let named = |text: &str| PartName::new(text).unwrap();
+        let mut rack = Instrument::new(
+            None,
+            vec![
+                (FIRST, zone(named("Ölberg"), named("Фильтр Б"), Vec::new())),
+                (SECOND, zone(named("Zone 2"), named("Filter C"), Vec::new())),
+            ],
+        )
+        .unwrap();
+        let own = of_module(FIRST, OWN_FILTER, ModuleParam::Cutoff);
+        let first = of_module(FIRST, FILTER_A, ModuleParam::Cutoff);
+        // A module by its name, wholly or by its start alone.
+        assert_eq!(rack.note_control("ФИЛЬТР Б.cutoff"), own);
+        assert_eq!(rack.note_control("фильтр_б.cutoff"), own);
+        assert_eq!(rack.note_control("ФИЛ.cutoff"), own);
+        // A zone by its name, wholly or by part of it.
+        assert_eq!(rack.note_control("ÖLBERG.Filter A.cutoff"), first);
+        assert_eq!(rack.note_control("LBER.Filter A.cutoff"), first);
+        // A pin by its label.
+        let pins = vec![PanelPin::module(
+            FIRST,
+            OWN_FILTER,
+            ModuleParam::Cutoff,
+            Some(named("Яркость")),
+        )];
+        assert_eq!(rack.set_pins(pins), Ok(Vec::new()));
+        assert_eq!(rack.note_control("ЯРКОСТЬ"), own);
     }
 
     #[test]

@@ -8,7 +8,7 @@
 use crate::steps::ONE;
 use cadence_dsp::env::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use cadence_notation::name;
-use cadence_notation::name::Name;
+use cadence_notation::name::{called, Called, Name};
 use cadence_notation::spec::{Refusal, Sequence, Span, Spec, Step};
 use cadence_notation::unit::{self, Unit};
 use std::fmt;
@@ -457,10 +457,10 @@ impl Unit for GrooveBank {
 
     /// A slot is read as it is written, its number and then what it plays; or from its
     /// number alone; or from the name of a groove, the one called exactly that, and
-    /// failing that the first called that in other letter case; or else from part of a
-    /// name, the first groove that has the text in its name, in whatever letter case.
-    /// A name may begin with a number, so a number before other text is a slot only
-    /// when that text is what the slot plays. Letter case is that of any script.
+    /// failing that the first the text calls wholly; or else from part of a name, the
+    /// first groove that has the text in its name. A name may begin with a number, so a
+    /// number before other text is a slot only when that text calls what the slot plays.
+    /// Text calls a name as [`called`] says.
     fn read(&self, text: &str, _span: Span) -> Result<f32, Refusal> {
         let text = text.trim();
         if text.is_empty() {
@@ -469,18 +469,16 @@ impl Unit for GrooveBank {
         let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
         let number = &text[..text.len() - rest.len()];
         let numbered = number.parse().ok().and_then(GrooveSlot::new);
-        let sought = text.to_lowercase();
-        let played = rest.trim().to_lowercase();
-        let written = numbered.filter(|&slot| self.at(slot).name().to_lowercase() == played);
+        let written = numbered.filter(|&slot| called(self.at(slot).name(), rest) == Called::Wholly);
         let alone = numbered.filter(|_| rest.is_empty());
         let exactly = |groove: &&FilterGroove| groove.name() == text;
-        let called = |groove: &&FilterGroove| groove.name().to_lowercase() == sought;
-        let like = |groove: &&FilterGroove| groove.name().to_lowercase().contains(&sought);
+        let wholly = |groove: &&FilterGroove| called(groove.name(), text) == Called::Wholly;
+        let like = |groove: &&FilterGroove| called(groove.name(), text) >= Called::Within;
         let named = |found: Option<&FilterGroove>| found.map(|groove| groove.slot);
         written
             .or(alone)
             .or_else(|| named(self.grooves.iter().find(exactly)))
-            .or_else(|| named(self.grooves.iter().find(called)))
+            .or_else(|| named(self.grooves.iter().find(wholly)))
             .or_else(|| named(self.grooves.iter().find(like)))
             .map(GrooveSlot::value)
             .ok_or(Refusal::Unreadable)

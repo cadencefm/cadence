@@ -308,6 +308,50 @@ impl<const MAX: usize> Name<MAX> {
     }
 }
 
+/// How much of a name text someone writes gives, from none of it to all of it. Each is
+/// more than the one before: a name the text is wholly also begins with it, and one that
+/// begins with it has it in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Called {
+    /// The name does not have the text in it.
+    Not,
+    /// The name has the text in it, though not at its start.
+    Within,
+    /// The name begins with the text and is more than it.
+    AtStart,
+    /// The text is the name.
+    Wholly,
+}
+
+/// How much of `name` the text gives: in whatever letter case of any script, with the
+/// space around the text trimmed, and with a space, a hyphen, an underscore or a slash
+/// standing for any other of them, so `filter_a` calls `Filter A`. Blank text calls no
+/// name.
+pub fn called(name: &str, text: &str) -> Called {
+    let (name, text) = (folded(name), folded(text));
+    if text.is_empty() {
+        Called::Not
+    } else if name == text {
+        Called::Wholly
+    } else if name.starts_with(&text) {
+        Called::AtStart
+    } else if name.contains(&text) {
+        Called::Within
+    } else {
+        Called::Not
+    }
+}
+
+/// Text as [`called`] compares it: trimmed, in small letters, and with one mark between
+/// words wherever a space, a hyphen, an underscore or a slash is.
+fn folded(text: &str) -> String {
+    let small = text.trim().to_lowercase();
+    small
+        .chars()
+        .map(|c| if matches!(c, ' ' | '-' | '/') { '_' } else { c })
+        .collect()
+}
+
 /// A [`Name`] written out in the source, checked when the program is built:
 ///
 /// ```
@@ -375,6 +419,28 @@ impl<const MAX: usize> From<Name<MAX>> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_calls_a_name_in_whatever_letter_case_of_any_script() {
+        assert_eq!(called("Filter A", "Filter A"), Called::Wholly);
+        assert_eq!(called("Filter A", "  fILTER a "), Called::Wholly);
+        assert_eq!(called("Filter A", "filter_a"), Called::Wholly);
+        assert_eq!(called("Filter A", "FILTER-A"), Called::Wholly);
+        assert_eq!(called("Filter/A", "filter a"), Called::Wholly);
+        assert_eq!(called("Ölfilter", "ÖLFILTER"), Called::Wholly);
+        assert_eq!(called("Фильтр", "фИЛЬТР"), Called::Wholly);
+        assert_eq!(called("ΟΔΟΣ", "οδος"), Called::Wholly);
+        assert_eq!(called("Filter A", "fil"), Called::AtStart);
+        assert_eq!(called("Ölfilter", "ÖL"), Called::AtStart);
+        assert_eq!(called("Filter A", "ER a"), Called::Within);
+        assert_eq!(called("Großer Hall", "HALL"), Called::Within);
+        assert_eq!(called("Filter A", "filter b"), Called::Not);
+        assert_eq!(called("Filter A", "Filter AB"), Called::Not);
+        assert_eq!(called("Filter A", "  "), Called::Not);
+        assert!(Called::Not < Called::Within);
+        assert!(Called::Within < Called::AtStart);
+        assert!(Called::AtStart < Called::Wholly);
+    }
 
     #[test]
     fn text_becomes_a_name_once_trimmed_bounded_and_free_of_control_characters() {
