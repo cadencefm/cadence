@@ -21,7 +21,7 @@ enum Change {
     Twice,
 }
 
-/// The file `value` with `change` made to the value at `place`.
+/// `file` written with `change` made to the value at `place`.
 fn changed(file: &Value, place: &[Step], change: Change) -> Vec<u8> {
     let mut text = String::new();
     write(file, &mut Vec::new(), (place, change), &mut text);
@@ -119,10 +119,11 @@ fn wrong_kind(value: &Value) -> &'static str {
 ///
 /// - a value of another kind is found at that value;
 /// - a value of its kind that its place may refuse on its own (zero, a negative, a
-///   number far from any, empty text, a name no choice has, text with space around it)
-///   is read, or found at that value, or at a whole that holds it which `whole` says
-///   its owner refuses with the value;
-/// - a key no structure has, written in one, is found under that structure;
+///   number past most ranges, empty text, a name no choice has, text with space
+///   around it) is read, or found at that value, or at a whole that holds it which
+///   `whole` says its owner refuses with the value;
+/// - a key no structure has, written in one, is found under that structure, and in
+///   the parameters of something as a parameter it does not have;
 /// - a key written twice is found at that key.
 pub(crate) fn sweep<T>(
     file: &[u8],
