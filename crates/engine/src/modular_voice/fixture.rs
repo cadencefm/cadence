@@ -1,7 +1,7 @@
 //! Zones, notes and samples for the tests of the voice: modules and cables given by
 //! number, and everything built in memory.
 
-use super::{ModularVoice, SampleSource, Samples, VoiceStart, ZoneTriggerSpec};
+use super::{ModularVoice, SampleSource, Samples, Struck, VoiceStart, ZoneTriggerSpec};
 use cadence_dsp::env::TriggerMode;
 use cadence_dsp::filter::FilterMode;
 use cadence_dsp::noise::NoiseColor;
@@ -96,7 +96,7 @@ pub(super) fn set_amount(zone: &mut Zone, cable: u16, amount: f32) {
 pub(super) fn start(note: u8, gate_frames: Option<u32>) -> VoiceStart {
     VoiceStart {
         note: MidiNote::new(note).expect("a note"),
-        velocity: 0.9,
+        velocity: Struck::new(0.9),
         gate_frames,
         seed: 0x1234_abcd,
         clock_seconds: 1.25,

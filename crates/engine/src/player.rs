@@ -1,7 +1,7 @@
 //! What plays a score: its clock, the voices of its racks and their mixing, kept
 //! together.
 
-use crate::mixing::Mixing;
+use crate::mixing::{Mixing, Transport};
 use crate::modular_voice::Samples;
 use crate::scheduler::Scheduler;
 use crate::voices::{Block, Now, Played, Pool};
@@ -22,9 +22,10 @@ const FOLLOW_HZ: f64 = 750.0;
 ///
 /// Made off the audio thread, for one score at one sample rate; nothing it does
 /// afterwards asks the heap for anything. It renders in runs of its own, each cut
-/// only where a step or a note falls due, so what is heard does not depend on how
-/// many frames at a time it is asked for. What a lane moves is read at frames set
-/// by the step alone, so it does not depend on which notes fall between either.
+/// only where a step or a note falls due, or a note's sound reaches something the
+/// mixing moves with it, so what is heard does not depend on how many frames at a
+/// time it is asked for. What a lane moves is read at frames set by the step
+/// alone, so it does not depend on which notes fall between either.
 pub struct Player {
     score: Score,
     samples: SampleBank,
@@ -147,9 +148,9 @@ impl Player {
     }
 
     /// Renders the next run of frames while the transport runs, and gives it: as far
-    /// as the next step or the next note that falls due, and a block's worth at
-    /// most. Gives nothing once the transport has stopped, so that whoever renders a
-    /// stretch of a score has exactly its frames.
+    /// as the next step, note or strike of the mixing that falls due, and a block's
+    /// worth at most. Gives nothing once the transport has stopped, so that whoever
+    /// renders a stretch of a score has exactly its frames.
     ///
     /// Frames an earlier [`Self::render`] left over are given first.
     pub fn render_run(&mut self) -> Option<&[[f32; 2]]> {
@@ -253,7 +254,13 @@ impl Player {
             self.follow_in = self.follow_every;
             self.voices.follow(&self.score, self.followed, self.bpm);
         }
+        let at = Transport {
+            position: self.position(),
+            lanes: self.followed,
+            bpm: self.bpm,
+        };
         let most = AUDIO_SUB_BLOCK_FRAMES.min(self.follow_in);
+        let most = self.mixing.frames_before_due(most);
         let frames = if self.playing {
             let most = self.clock.frames_before_waiting(most);
             let step_seconds = self.bpm.step_seconds();
@@ -265,14 +272,12 @@ impl Player {
             bank: &self.samples,
             preview: None,
         };
-        let position = self.followed;
         let sound = self.score.sound();
         self.voices
             .render(sound, samples, frames, &mut self.played, None);
         let frames = frames.min(AUDIO_SUB_BLOCK_FRAMES);
         if let Some(mixed) = self.mixed.get_mut(..frames) {
-            self.mixing
-                .render(&self.score, position, self.bpm, &self.played, mixed);
+            self.mixing.render(&self.score, at, &self.played, mixed);
         }
         self.ready = 0..frames;
         self.follow_in = self.follow_in.saturating_sub(frames);

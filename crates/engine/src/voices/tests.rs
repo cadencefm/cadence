@@ -21,8 +21,9 @@ use cadence_playback::score::Lock;
 use cadence_playback::score::Score;
 use cadence_sound::control::{Control, InstrumentParam, MarkerRef};
 use cadence_sound::instrument::{
-    InPort, Instrument, LfoModule, LfoShape, ModuleKind, ModuleParam, OutModule, PitchTracking,
-    RackParam, SampleMarker, SamplerParams, VcaModule, VcoModule, VoiceMode, Zone, ZoneParam,
+    ChokeGroup, InPort, Instrument, LfoModule, LfoShape, ModuleKind, ModuleParam, OutModule,
+    PitchTracking, RackParam, SampleMarker, SamplerParams, VcaModule, VcoModule, VoiceMode, Zone,
+    ZoneParam,
 };
 use cadence_sound::mixer::{LiveFlags, StripRef};
 use cadence_sound::sample::ModuleSampleKey;
@@ -449,13 +450,332 @@ fn what_is_not_in_the_song_is_tried_out_on_the_preview_alone() {
     assert_eq!(pool.sounding(), 1);
     assert!(listen(&mut pool, &score, ms(20.0)).preview > 0.01);
 
-    // A zone by itself, and it stops at once when told to.
+    // A zone by itself, and it stops when told to, gone two milliseconds later.
     pool.audition_sample(&at, &default_synth_zone(), key(60), 1.0, 3);
     assert_eq!(pool.sounding(), 1);
     assert!(listen(&mut pool, &score, ms(20.0)).preview > 0.01);
     pool.stop_auditions();
     assert_eq!(pool.sounding(), 0);
+    assert!(listen(&mut pool, &score, ms(2.0)).preview > 0.0);
     assert_eq!(listen(&mut pool, &score, ms(20.0)).preview, 0.0);
+}
+
+/// Renders so many frames of the pool's voices, and gives everything the lead and the
+/// preview played, frame by frame.
+fn lead_and_preview(pool: &mut Pool, score: &Score, frames: usize) -> Vec<[[f32; 2]; 2]> {
+    let bank = SampleBank::default();
+    let samples = crate::modular_voice::Samples {
+        bank: &bank,
+        preview: None,
+    };
+    let mut block = super::Block::new();
+    let mut heard = Vec::with_capacity(frames);
+    while heard.len() < frames {
+        let run = (frames - heard.len()).min(64);
+        pool.render(score.sound(), samples, run, &mut block, None);
+        let lead = block.sound(slot(score, LEAD));
+        let previewed = block.previewed();
+        for at in 0..run {
+            let of = |sound: Option<&[[f32; 2]]>| sound.and_then(|s| s.get(at).copied());
+            heard.push([
+                of(lead).unwrap_or_default(),
+                of(previewed).unwrap_or_default(),
+            ]);
+        }
+    }
+    heard
+}
+
+/// The largest step from one frame to the next of one side of a sound.
+fn largest_step(heard: &[f64]) -> f64 {
+    let steps = heard.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+    steps.fold(0.0, f64::max)
+}
+
+#[test]
+fn what_is_tried_out_apart_from_the_song_fades_from_its_last_frame_when_it_is_stopped() {
+    let (score, bank) = (empty_song(), SampleBank::default());
+    let ringing = Instrument::of(zone_gone_after(300.0));
+    let mut pool = pool();
+    pool.audition_instrument(&now(&score, &bank), &ringing, key(60), 1.0, 1);
+    let sounding = lead_and_preview(&mut pool, &score, ms(40.0));
+    let [_, last] = sounding[sounding.len() - 1];
+    assert!(last[0].abs() > 1e-3, "{last:?}");
+
+    pool.stop_auditions();
+    let stopped = lead_and_preview(&mut pool, &score, ms(4.0));
+    let fading: Vec<f64> = stopped
+        .iter()
+        .map(|[_, tried]| f64::from(tried[0]))
+        .collect();
+    // Its first frame is the last it gave, and then down steadily to nothing in two
+    // milliseconds.
+    assert_eq!(stopped[0][1], last);
+    let length = ms(2.0);
+    let (step, largest) = (
+        f64::from(last[0].abs()) / length as f64,
+        largest_step(&fading),
+    );
+    assert!(largest <= step * 1.001, "{largest} at most, against {step}");
+    assert!(fading[length..].iter().all(|&level| level == 0.0));
+}
+
+/// A zone that holds one level for as long as its note lasts, up to a fortieth of a
+/// second: a pulse at twenty hertz, opened at once, that takes two seconds to let go.
+fn level_held() -> Zone {
+    use cadence_sound::instrument::EnvModule;
+    let tone = VcoModule {
+        waveform: Waveform::Pulse,
+        pitch_tracking: PitchTracking::Fixed,
+        fixed_hz: 20.0,
+        level: 0.5,
+        ..VcoModule::default()
+    };
+    let shape = EnvModule {
+        attack_ms: 1.0,
+        decay_ms: 1.0,
+        sustain: 1.0,
+        release_ms: 2_000.0,
+        ..EnvModule::default()
+    };
+    build_zone(
+        vec![
+            module(1, "Tone", ModuleKind::Vco(tone)),
+            module(2, "Shape", ModuleKind::Env(shape)),
+            module(3, "Amp", ModuleKind::Vca(VcaModule::default())),
+            module(4, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            cable(1, 1, 3, InPort::In, 1.0),
+            cable(2, 2, 3, InPort::Cv, 1.0),
+            cable(3, 3, 4, InPort::In, 1.0),
+        ],
+    )
+}
+
+#[test]
+fn every_voice_taken_while_it_sounds_fades_however_many_are_taken_at_once() {
+    let score = song_with(Instrument::of(level_held()));
+    let bank = SampleBank::default();
+    let at = now(&score, &bank);
+    let note = tones(&[60]);
+    // Two pools with every voice sounding the same note of the lead, rendered alike.
+    let full = || {
+        let mut pool = pool();
+        for _ in 0..VOICES {
+            pool.play(&at, &played(&score, LEAD, &note));
+        }
+        pool
+    };
+    let (mut taken, mut whole) = (full(), full());
+    let before = record(&mut taken, &score, &bank, ms(12.0), LEAD);
+    assert_eq!(before, record(&mut whole, &score, &bank, ms(12.0), LEAD));
+
+    // Hits on the kit take 48 of the lead's voices at once, from one of the pools.
+    let taking = 48;
+    for seed in 0..taking {
+        taken.hit(&at, KIT, key(KICK), 1.0, seed);
+    }
+    let after = record(&mut taken, &score, &bank, ms(4.0), LEAD);
+    let untouched = record(&mut whole, &score, &bank, ms(4.0), LEAD);
+
+    // What the voices taken played goes from the lead steadily over two
+    // milliseconds, none of it at once.
+    let level = before[before.len() - 1];
+    let taken_away = level * f64::from(taking) / VOICES as f64;
+    let lost = untouched
+        .iter()
+        .zip(&after)
+        .map(|(whole, taken)| whole - taken);
+    let missing: Vec<f64> = std::iter::once(0.0).chain(lost).collect();
+    let largest = largest_step(&missing);
+    let steadily = taken_away.abs() / ms(2.0) as f64;
+    assert!(level.abs() > 0.1, "{level}");
+    assert!(
+        largest <= steadily * 1.01,
+        "{largest} at most, against {steadily}"
+    );
+    let all_gone = |&gone: &f64| (gone - taken_away).abs() < 1e-3 * level.abs();
+    assert!(missing[ms(2.0) + 1..].iter().all(all_gone));
+}
+
+#[test]
+fn a_note_that_takes_over_a_sounding_voice_carries_on_through_its_instruments_filter() {
+    // A zone played one note at a time, not legato, that holds its level, under an
+    // instrument whose filter is closed far down.
+    let mut zone = mono(zone_gone_after(200.0), false);
+    adjust(&mut zone, 4, |kind| {
+        if let ModuleKind::Env(amp) = kind {
+            amp.attack_ms = 0.5;
+            amp.decay_ms = 1.0;
+            amp.sustain = 1.0;
+        }
+    });
+    let mut lead = Instrument::of(zone);
+    let cutoff = InstrumentParam::Rack {
+        param: RackParam::Cutoff,
+    };
+    lead.set_param(cutoff, 600.0).unwrap();
+    let score = song_with(lead);
+    let bank = SampleBank::default();
+    let mut pool = pool();
+    pool.key_down(&now(&score, &bank), LEAD, key(48), 1.0, 1);
+    let before = record(&mut pool, &score, &bank, 2_560, LEAD);
+
+    // The same key again: nothing the voice makes need move.
+    pool.key_down(&now(&score, &bank), LEAD, key(48), 1.0, 2);
+    assert_eq!(pool.sounding(), 1);
+    let after = record(&mut pool, &score, &bank, 64, LEAD);
+
+    let steady = largest_step(&before[before.len() - 600..]);
+    let around = [before[before.len() - 1], after[0], after[1], after[2]];
+    let across = largest_step(&around);
+    assert!(
+        steady > 0.0 && across <= steady * 1.5,
+        "{across} across, against {steady}"
+    );
+}
+
+#[test]
+fn a_zone_played_one_note_at_a_time_in_a_choke_group_carries_its_own_voice_on_legato() {
+    let bank = SampleBank::default();
+    let held_then_taken_over = |group: Option<u8>| {
+        // Open at once, then down to a fifth: a note that starts again rises, and one
+        // that carries on stays where it is.
+        let mut zone = mono(zone_gone_after(200.0), true);
+        let group = group.map(|number| ChokeGroup::new(number).unwrap());
+        zone.set_choke_group(group);
+        adjust(&mut zone, 4, |kind| {
+            if let ModuleKind::Env(amp) = kind {
+                amp.attack_ms = 1.0;
+                amp.decay_ms = 60.0;
+                amp.sustain = 0.2;
+            }
+        });
+        let score = song_with(Instrument::of(zone));
+        let mut pool = pool();
+        pool.key_down(&now(&score, &bank), LEAD, key(60), 1.0, 1);
+        listen(&mut pool, &score, ms(500.0));
+        let held = listen(&mut pool, &score, ms(20.0)).rack(&score, LEAD);
+        pool.key_down(&now(&score, &bank), LEAD, key(64), 1.0, 2);
+        let taken_over = listen(&mut pool, &score, ms(20.0)).rack(&score, LEAD);
+        assert_eq!(pool.sounding(), 1);
+        (held, taken_over)
+    };
+
+    let (held, free) = held_then_taken_over(None);
+    assert!(
+        held > 0.01 && (free / held - 1.0).abs() < 0.2,
+        "{free} after {held}"
+    );
+    let (held, grouped) = held_then_taken_over(Some(1));
+    assert!((grouped / held - 1.0).abs() < 0.2, "{grouped} after {held}");
+}
+
+#[test]
+fn every_way_of_playing_by_hand_takes_a_velocity_past_its_range_as_the_end_it_is_past() {
+    let (score, bank) = (empty_song(), SampleBank::default());
+    let at = now(&score, &bank);
+    let apart = Instrument::of(short_zone());
+    let alone = default_synth_zone();
+    type Way<'a> = &'a dyn Fn(&mut Pool, f32);
+    let ways: [(&str, Way<'_>); 5] = [
+        ("a hit", &|pool, velocity| {
+            pool.hit(&at, LEAD, key(72), velocity, 1)
+        }),
+        ("a key", &|pool, velocity| {
+            pool.key_down(&at, LEAD, key(72), velocity, 1);
+        }),
+        ("a rack tried out", &|pool, velocity| {
+            pool.audition(&at, LEAD, key(72), velocity, 1);
+        }),
+        ("an instrument tried out", &|pool, velocity| {
+            pool.audition_instrument(&at, &apart, key(72), velocity, 1);
+        }),
+        ("a zone tried out", &|pool, velocity| {
+            pool.audition_sample(&at, &alone, key(72), velocity, 1);
+        }),
+    ];
+    let heard = |way: Way<'_>, velocity: f32| {
+        let mut pool = pool();
+        way(&mut pool, velocity);
+        lead_and_preview(&mut pool, &score, ms(30.0))
+    };
+    for (way, play) in ways {
+        let full = heard(play, 1.0);
+        assert!(full.iter().any(|frame| frame != &[[0.0; 2]; 2]), "{way}");
+        assert!(heard(play, 3.0) == full, "{way}");
+        let silent = heard(play, 0.0);
+        for velocity in [-1.0, f32::NAN] {
+            assert!(heard(play, velocity) == silent, "{way} at {velocity}");
+        }
+    }
+}
+
+/// A zone whose filter is fed a second tone that no envelope opens, so that it rings
+/// on after its note has ended and never goes quiet.
+fn ringing_on() -> Zone {
+    use cadence_sound::instrument::{EnvModule, FilterModule};
+    let tone = |level| {
+        ModuleKind::Vco(VcoModule {
+            waveform: Waveform::Sine,
+            level,
+            ..VcoModule::default()
+        })
+    };
+    let shape = EnvModule {
+        attack_ms: 1.0,
+        decay_ms: 10.0,
+        sustain: 0.5,
+        release_ms: 10.0,
+        ..EnvModule::default()
+    };
+    build_zone(
+        vec![
+            module(1, "Tone", tone(0.8)),
+            module(2, "Shape", ModuleKind::Env(shape)),
+            module(3, "Amp", ModuleKind::Vca(VcaModule::default())),
+            module(4, "Filter", ModuleKind::Filter(FilterModule::default())),
+            module(5, "Drone", tone(0.3)),
+            module(6, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            cable(1, 1, 3, InPort::In, 1.0),
+            cable(2, 2, 3, InPort::Cv, 1.0),
+            cable(3, 3, 4, InPort::In, 1.0),
+            cable(4, 5, 4, InPort::In, 1.0),
+            cable(5, 4, 6, InPort::In, 1.0),
+        ],
+    )
+}
+
+/// The loudest a stretch of sound is.
+fn peak(heard: &[f64]) -> f64 {
+    heard.iter().map(|level| level.abs()).fold(0.0, f64::max)
+}
+
+#[test]
+fn a_voice_that_rings_on_past_its_wait_fades_out() {
+    let score = song_with(Instrument::of(ringing_on()));
+    let bank = SampleBank::default();
+    let mut pool = pool();
+    pool.hit(&now(&score, &bank), LEAD, key(60), 1.0, 1);
+    let heard = record(&mut pool, &score, &bank, ms(2_600.0), LEAD);
+    assert_eq!(pool.sounding(), 0);
+
+    // It rings on long after its note, and then goes over some milliseconds, with no
+    // step much larger than the tone itself makes.
+    let ended = heard.iter().rposition(|&level| level != 0.0).unwrap();
+    assert!(ended > ms(2_200.0), "ended at {ended}");
+    let ringing = &heard[ms(1_000.0)..ms(1_100.0)];
+    let (steady, loud) = (largest_step(ringing), peak(ringing));
+    let going = largest_step(&heard[ended - ms(50.0)..]);
+    assert!(
+        steady > 1e-3 && going <= steady * 1.5,
+        "{going} going, against {steady}"
+    );
+    let last = peak(&heard[ended - ms(2.0)..]);
+    assert!(last < loud * 1e-3, "{last} at the last, against {loud}");
 }
 
 #[test]
@@ -968,6 +1288,7 @@ fn the_voices_are_played_followed_and_rendered_without_the_heap() {
     let other = song_with(Instrument::of(mono(short_zone(), true)));
     let silenced = song(sound_under(racks(), muted(KIT), 4)).finish().unwrap();
     let preview = default_synth_zone();
+    let ringing = song_with(Instrument::of(ringing_on()));
     let trial = kit();
     let chord = tones(&[60, 64, 67]);
     let locks = [lock(RackParam::Gain, -6.0), lock(RackParam::Cutoff, 900.0)];
@@ -1005,11 +1326,29 @@ fn the_voices_are_played_followed_and_rendered_without_the_heap() {
         pool.key_up(&at, LEAD, key(48), &mut serial);
         pool.audition_instrument(&at, &trial, key(KICK), 0.9, 5);
         pool.audition_sample(&at, &preview, key(60), 1.0, 6);
+        pool.render(score.sound(), samples, 64, &mut block, None);
         pool.stop_auditions();
+        pool.render(score.sound(), samples, 64, &mut block, None);
+        // More notes than there are voices, those taken fading out.
+        for _ in 0..VOICES / chord.len() + 4 {
+            pool.play(&at, &note);
+        }
+        pool.render(score.sound(), samples, 64, &mut block, None);
         pool.rewritten(other.sound());
         pool.follow(&other, 0.0, BPM);
+        let elsewhere = now(&other, &bank);
+        pool.key_down(&elsewhere, LEAD, key(48), 0.7, 7);
+        pool.render(other.sound(), samples, 64, &mut block, None);
+        pool.key_down(&elsewhere, LEAD, key(50), 0.7, 8);
         pool.render(other.sound(), samples, 64, &mut block, None);
         pool.release_keys();
+        pool.clear();
+        // A voice that rings on past its wait.
+        pool.rewritten(ringing.sound());
+        pool.hit(&now(&ringing, &bank), LEAD, key(60), 1.0, 9);
+        for _ in 0..ms(2_400.0) / 64 {
+            pool.render(ringing.sound(), samples, 64, &mut block, None);
+        }
         pool.clear();
     });
 }

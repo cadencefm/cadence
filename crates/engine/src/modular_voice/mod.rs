@@ -7,6 +7,9 @@
 #[cfg(test)]
 pub(crate) mod fixture;
 mod nodes;
+mod struck;
+
+pub use struck::Struck;
 
 use cadence_dsp::fade::{CHOKE_MS, FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64};
 use cadence_dsp::finite::{flush_denormal, sanitize_sample};
@@ -29,6 +32,8 @@ use cadence_sound::sample::{ModuleSampleKey, SampleData};
 use nodes::{ModuleNode, NodeInputs, ProcessCtx, Source, TriggerCtx, TriggerState};
 
 const VOICE_CONTROL_RATE_HZ: f64 = 3_000.0;
+/// How long a voice waits, once what decides its length is over, for what rings on
+/// in it to go quiet. A tail that outlasts the wait is faded out ([`Closing`]).
 const DEFAULT_TAIL_TIMEOUT_SEC: f64 = 2.0;
 /// The longest a voice waits for a resonator to ring out: a bright mode of twelve
 /// seconds falls below -120 dB within it. A tail that goes quiet ends the voice sooner.
@@ -45,7 +50,7 @@ const MAX_VOICE_LOCKS: usize = MAX_NOTE_CONTROLS;
 #[derive(Clone, Copy, Debug)]
 pub struct VoiceStart {
     pub note: MidiNote,
-    pub velocity: f32,
+    pub velocity: Struck,
     /// How long the note is held, in frames. A note with no length is held until
     /// [`ModularVoice::note_off`].
     pub gate_frames: Option<u32>,
@@ -141,6 +146,14 @@ impl Locks {
     }
 }
 
+/// A voice whose tail has outlasted its wait, going ever more quietly: 60 dB down in
+/// [`FAST_RELEASE_MS`], as a voice let go at once is, and over once it is silent.
+#[derive(Clone, Copy, Debug)]
+struct Closing {
+    level: f64,
+    coeff: f64,
+}
+
 /// One voice of a zone.
 ///
 /// Not `Copy`: its nodes take some twelve kilobytes, and a voice is made once on the
@@ -171,6 +184,7 @@ pub struct ModularVoice {
     tail_frames: u32,
     tail_elapsed_frames: u32,
     has_resonator: bool,
+    closing: Option<Closing>,
 
     // The gate a zone with no envelope that decides its length is closed by.
     fallback_env: f64,
@@ -297,6 +311,7 @@ impl ModularVoice {
             tail_frames: (sr * DEFAULT_TAIL_TIMEOUT_SEC) as u32,
             tail_elapsed_frames: 0,
             has_resonator: false,
+            closing: None,
             fallback_env: 0.0,
             fallback_releasing: false,
             fallback_release_coeff: decay_coeff_60db_ms(FAST_RELEASE_MS, sr),
@@ -541,7 +556,7 @@ impl ModularVoice {
     /// run through once whatever the key does.
     fn begin(&mut self, start: VoiceStart, take_over: bool, legato: bool) {
         let sr = self.sample_rate;
-        let vel = sanitize_sample(start.velocity).clamp(0.0, 1.0);
+        let vel = start.velocity.get();
         self.target_velocity = f64::from(vel);
         let was_active = self.active;
         let was_releasing = self.is_releasing();
@@ -602,6 +617,7 @@ impl ModularVoice {
         self.age = 0;
         self.gate_frames = start.gate_frames;
         self.tail_elapsed_frames = 0;
+        self.closing = None;
         self.control_counter = 0;
         self.fallback_env = 1.0;
         self.fallback_releasing = false;
@@ -966,7 +982,11 @@ impl ModularVoice {
         self.prev_slots[..op_count].copy_from_slice(&self.slots[..op_count]);
 
         let out_idx = graph.out_slot().min(op_count - 1);
-        let raw_out = self.slots[out_idx];
+        let mut raw_out = self.slots[out_idx];
+        if let Some(closing) = self.closing.as_mut() {
+            closing.level *= closing.coeff;
+            raw_out = [raw_out[0] * closing.level, raw_out[1] * closing.level];
+        }
         let out = [raw_out[0] as f32, raw_out[1] as f32];
 
         self.age = self.age.saturating_add(1);
@@ -1091,6 +1111,13 @@ impl ModularVoice {
 
     #[inline]
     fn update_voice_lifetime(&mut self, control_tick: bool) {
+        if self
+            .closing
+            .is_some_and(|closing| closing.level <= TAIL_SILENCE_FLOOR_F64)
+        {
+            self.active = false;
+            return;
+        }
         let (envs, samplers) = (self.lifetime_envs(), self.sampler_slots());
         let has_lifetime_envs = !envs.is_empty();
         let envs_done = envs.iter().all(|&s| {
@@ -1151,8 +1178,13 @@ impl ModularVoice {
 
         self.tail_elapsed_frames = self.tail_elapsed_frames.saturating_add(1);
         self.tail_frames = self.tail_frames.saturating_sub(1);
-        if self.tail_frames == 0 || self.tails_quiet(envs_done) {
+        if self.tails_quiet(envs_done) {
             self.active = false;
+        } else if self.tail_frames == 0 && self.closing.is_none() {
+            self.closing = Some(Closing {
+                level: 1.0,
+                coeff: decay_coeff_60db_ms(FAST_RELEASE_MS, self.sample_rate),
+            });
         }
     }
 

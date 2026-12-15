@@ -339,13 +339,15 @@ impl Voice {
             given,
         });
         self.age = 0;
-        if take_over.is_none() {
-            self.last_output = [0.0; 2];
-        }
-        if take_over == Some(true) {
-            self.shaping.aim(&given);
-        } else {
-            self.shaping.snap(&given, sample_rate);
+        // A note that takes over carries on from the sound the voice is making, which
+        // the instrument goes on shaping; only a voice from rest starts where the
+        // note has everything.
+        match take_over {
+            Some(_) => self.shaping.aim(&given),
+            None => {
+                self.last_output = [0.0; 2];
+                self.shaping.snap(&given, sample_rate);
+            }
         }
     }
 

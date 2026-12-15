@@ -141,6 +141,13 @@ impl<T: Copy, const N: usize> Awaited<T, N> {
         }
     }
 
+    /// How many frames can pass, `most` at most, before something falls due within
+    /// them: what falls due now is not within them.
+    pub fn frames_before_due(&self, most: u32) -> u32 {
+        let due = self.due.iter().flatten().map(|&(after, _)| after);
+        due.filter(|&after| after > 0).fold(most, u32::min)
+    }
+
     /// Lets `frames` frames pass, and hands to `happen` whatever falls due within
     /// them with the frame it falls on.
     pub fn pass(&mut self, frames: u32, mut happen: impl FnMut(u32, T)) {

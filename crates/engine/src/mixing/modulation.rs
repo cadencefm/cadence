@@ -1,13 +1,18 @@
 //! What moves a strip's settings by itself: its modulators as they run, and the
 //! links from them.
+//!
+//! A note is heard by a modulator when the note's sound reaches what the modulator
+//! moves: an effect once it has come through the effects before it, the fader and
+//! the sends once it has come through them all. A modulator that moves things the
+//! sound reaches at different times runs once for each.
 
-use super::value::{Driven, Reading};
+use super::value::{Awaited, Driven, Reading};
 use cadence_dsp::env::ModularEnv;
 use cadence_dsp::finite::sanitize_unit;
 use cadence_dsp::noise::{fold_seed, mix_seed, XorShift32};
 use cadence_dsp::osc::PhaseClock;
 use cadence_dsp::tempo::Bpm;
-use cadence_id::LaneId;
+use cadence_id::{LaneId, ModulatorId};
 use cadence_playback::sound::Sound;
 use cadence_sound::instrument::ModuleParam;
 use cadence_sound::mixer::{MixerParam, ModKind, ModLink, ModTarget, Modulator, Strip, StripRef};
@@ -29,8 +34,18 @@ struct Moved {
     driven: Driven,
 }
 
-/// One modulator, running.
+/// How many notes a modulator can be waiting to hear at once.
+const COMING: usize = 4;
+
+/// One modulator, running for what it moves at one place in its strip.
 struct Running {
+    id: ModulatorId,
+    /// How many frames after the sound reaches the strip it reaches what this moves.
+    lag: usize,
+    /// How many frames after a note is struck it is heard here.
+    after: u32,
+    /// The notes still to be heard.
+    coming: Awaited<Strike, COMING>,
     /// Its settings as written, and as its lanes have them now.
     rest: ModKind,
     kind: ModKind,
@@ -52,7 +67,13 @@ struct Running {
 }
 
 impl Running {
-    fn new(sound: &Sound, strip: StripRef, modulator: &Modulator, sample_rate: f64) -> Self {
+    fn new(
+        sound: &Sound,
+        strip: StripRef,
+        modulator: &Modulator,
+        lag: usize,
+        sample_rate: f64,
+    ) -> Self {
         let rest = *modulator.kind();
         let id = modulator.id();
         let driven = |param: ModuleParam| {
@@ -72,6 +93,10 @@ impl Running {
             ModKind::Lfo(_) => Default::default(),
         };
         let mut running = Self {
+            id,
+            lag,
+            after: 0,
+            coming: Awaited::new(),
             rest,
             kind: rest,
             moved: rest.params().iter().copied().filter_map(driven).collect(),
@@ -116,14 +141,16 @@ impl Running {
         self.sound();
     }
 
-    fn strike(&mut self, strike: &Strike, sample_rate: f64) {
+    /// Whether a note is one it listens for.
+    fn hears(&self, strike: &Strike) -> bool {
         let meant = match self.trigger_lane {
             Some(lane) => strike.lane == Some(lane),
             None => strike.through,
         };
-        if !meant || self.bypassed {
-            return;
-        }
+        meant && !self.bypassed
+    }
+
+    fn strike(&mut self, strike: &Strike, sample_rate: f64) {
         match self.kind {
             ModKind::Env(env) => {
                 self.env.retrigger(sample_rate, env.to_dsp_params());
@@ -168,7 +195,7 @@ impl Running {
 
 /// One modulator moving one thing.
 struct Link {
-    /// Which of the strip's modulators it runs from, by its place among them.
+    /// Which of the running modulators it runs from, by its place among them.
     from: usize,
     target: ModTarget,
     depth: Driven,
@@ -178,50 +205,73 @@ struct Link {
 
 /// The modulators of one strip and what they move.
 pub(super) struct Modulation {
-    modulators: Box<[Running]>,
+    /// Each modulator that moves anything, once for every place in the strip at
+    /// which it does.
+    running: Box<[Running]>,
     links: Box<[Link]>,
     sample_rate: f64,
 }
 
 impl Modulation {
-    /// The modulators and links of `strip` as `sound` has them, at rest.
-    pub fn new(sound: &Sound, at: StripRef, strip: &Strip, sample_rate: f64) -> Self {
-        let running = |modulator| Running::new(sound, at, modulator, sample_rate);
-        let link = |link: &ModLink| {
-            let from = |modulator: &Modulator| modulator.id() == link.from_mod();
-            let from = strip.modulators().iter().position(from)?;
+    /// The modulators and links of `strip` as `sound` has them, at rest. `lag` says
+    /// how many frames after the sound reaches the strip it reaches what a link
+    /// moves.
+    pub fn new(
+        sound: &Sound,
+        at: StripRef,
+        strip: &Strip,
+        sample_rate: f64,
+        lag: impl Fn(ModTarget) -> usize,
+    ) -> Self {
+        let mut running: Vec<Running> = Vec::new();
+        let mut links = Vec::new();
+        for link in strip.links() {
+            let Some(modulator) = strip.modulator(link.from_mod()) else {
+                continue;
+            };
+            let (id, lag) = (modulator.id(), lag(link.target()));
+            let same = |run: &Running| run.id == id && run.lag == lag;
+            let from = running.iter().position(same);
+            let from = from.unwrap_or_else(|| {
+                running.push(Running::new(sound, at, modulator, lag, sample_rate));
+                running.len() - 1
+            });
             let depth = MixerParam::ModLink {
                 strip: at,
                 link: link.id(),
             };
-            Some(Link {
+            links.push(Link {
                 from,
                 target: link.target(),
                 depth: Driven::new(sound, depth, link.amount()),
                 amount: link.amount(),
-            })
-        };
+            });
+        }
         Self {
-            modulators: strip.modulators().iter().map(running).collect(),
-            links: strip.links().iter().filter_map(link).collect(),
+            running: running.into_boxed_slice(),
+            links: links.into_boxed_slice(),
             sample_rate,
+        }
+    }
+
+    /// Has every modulator wait for what it moves, when the sound of a note reaches
+    /// the strip `late` frames after the note is struck.
+    pub fn align(&mut self, late: usize) {
+        for running in &mut self.running {
+            let after = late.saturating_add(running.lag);
+            running.after = u32::try_from(after).unwrap_or(u32::MAX);
         }
     }
 
     /// Whether anything here is started by notes.
     pub fn hears_notes(&self) -> bool {
-        !self.modulators.is_empty()
-    }
-
-    /// Whether a link here reaches `target`.
-    pub fn reaches(&self, target: ModTarget) -> bool {
-        self.links.iter().any(|link| link.target == target)
+        !self.running.is_empty()
     }
 
     /// Has the modulators' settings and the links' depths follow their lanes.
     pub fn follow(&mut self, reading: &Reading<'_>) {
-        for modulator in &mut self.modulators {
-            modulator.follow(reading);
+        for running in &mut self.running {
+            running.follow(reading);
         }
         for link in &mut self.links {
             link.amount = link.depth.value(reading, 0.0, &ModLink::DEPTH);
@@ -232,8 +282,8 @@ impl Modulation {
     pub fn pushed(&self, target: ModTarget) -> f32 {
         let mut pushed = 0.0_f32;
         for link in self.links.iter().filter(|link| link.target == target) {
-            if let Some(modulator) = self.modulators.get(link.from) {
-                let by = modulator.out * link.amount;
+            if let Some(running) = self.running.get(link.from) {
+                let by = running.out * link.amount;
                 if by.is_finite() {
                     pushed += by;
                 }
@@ -242,17 +292,52 @@ impl Modulation {
         pushed
     }
 
-    /// Starts what a note starts.
+    /// Has every modulator that listens for a note hear it when its sound reaches
+    /// what the modulator moves: at once, or so many frames on.
     pub fn strike(&mut self, strike: &Strike) {
-        for modulator in &mut self.modulators {
-            modulator.strike(strike, self.sample_rate);
+        for running in &mut self.running {
+            if !running.hears(strike) {
+                continue;
+            }
+            match running.after {
+                0 => running.strike(strike, self.sample_rate),
+                after => running.coming.put(after, *strike),
+            }
+        }
+    }
+
+    /// How many frames can pass, `most` at most, before a note waiting to be heard
+    /// falls due within them.
+    pub fn frames_before_due(&self, most: u32) -> u32 {
+        let running = self.running.iter();
+        running.fold(most, |most, running| running.coming.frames_before_due(most))
+    }
+
+    /// Lets `frames` frames pass for the notes waiting to be heard: those that fall
+    /// due within them are heard now, in the order they fall due.
+    pub fn pass(&mut self, frames: usize) {
+        let frames = u32::try_from(frames).unwrap_or(u32::MAX);
+        for running in &mut self.running {
+            let mut due = [None; COMING];
+            let mut count = 0;
+            running.coming.pass(frames, |frame, strike| {
+                if let Some(place) = due.get_mut(count) {
+                    *place = Some((frame, count, strike));
+                    count += 1;
+                }
+            });
+            let due = &mut due[..count];
+            due.sort_unstable_by_key(|held| held.map(|(frame, order, _)| (frame, order)));
+            for (_, _, strike) in due.iter().flatten() {
+                running.strike(strike, self.sample_rate);
+            }
         }
     }
 
     /// Runs the modulators on by `frames` frames.
     pub fn run(&mut self, frames: usize, bpm: Bpm) {
-        for modulator in &mut self.modulators {
-            modulator.run(frames, self.sample_rate, bpm);
+        for running in &mut self.running {
+            running.run(frames, self.sample_rate, bpm);
         }
     }
 }

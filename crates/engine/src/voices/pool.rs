@@ -5,8 +5,8 @@ use super::block::Block;
 use super::given::Given;
 use super::keys::KeysDown;
 use super::voice::{Following, Moved, Origin, Seat, Strike, Voice};
-use crate::modular_voice::{SampleSource, Samples, VoiceStart, Watched};
-use cadence_dsp::finite::sanitize_sample;
+use crate::modular_voice::{SampleSource, Samples, Struck, VoiceStart, Watched};
+use cadence_dsp::fade::TAIL_SILENCE_FLOOR_F32;
 use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::noise::{mix_seed, SECONDARY_WEYL_SALT_32};
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
@@ -17,14 +17,12 @@ use cadence_playback::samples::SampleBank;
 use cadence_playback::score::{Lock, Score, Sounded};
 use cadence_playback::sound::{Slot, Sound};
 use cadence_sound::instrument::{Common, Instrument, ModuleKind, VoiceMode, Zone};
-use cadence_sound::mixer::MAX_INSTRUMENTS;
+use cadence_sound::mixer::{MAX_INSTRUMENTS, MAX_RACKS};
 
 /// How many voices sound at once.
 pub const VOICES: usize = 256;
 /// The most zones of an instrument one note plays.
 const MOST_ZONES_A_NOTE_PLAYS: usize = 8;
-/// How many voices taken while sounding are faded out at once.
-const FADES: usize = 8;
 /// How long the last frame of a voice taken while sounding takes to fade out.
 const FADE_SECONDS: f64 = 0.002;
 const FADE_FRAMES: (u16, u16) = (16, 2048);
@@ -34,8 +32,6 @@ const MONO_MEMORY: usize = MAX_INSTRUMENTS * 4;
 
 /// How long a hit played by hand is held, in seconds.
 const HIT_SECONDS: f64 = 0.22;
-/// How long a key held by hand is taken to last, should it never come up.
-const KEY_SECONDS: f64 = 25.0;
 
 fn fade_frames(sample_rate: f64) -> u16 {
     ((FADE_SECONDS * sample_rate).round() as u16).clamp(FADE_FRAMES.0, FADE_FRAMES.1)
@@ -102,16 +98,32 @@ pub struct Watch<'a> {
     pub heard: &'a mut dyn FnMut(Watched, f32),
 }
 
+/// How long a note is held.
+#[derive(Clone, Copy, Debug)]
+enum Hold {
+    /// Until the key held down for it comes up.
+    Key(MidiNote),
+    /// For so many seconds.
+    For(f64),
+}
+
+impl Hold {
+    const fn key(self) -> Option<MidiNote> {
+        match self {
+            Self::Key(key) => Some(key),
+            Self::For(_) => None,
+        }
+    }
+}
+
 /// A note for a rack. Which of its instrument's zones play it is the instrument's
 /// to say.
 #[derive(Clone, Copy)]
 struct Request<'a> {
     origin: fn(Seat) -> Origin,
-    /// The key held down for it, when it is held by hand.
-    key: Option<MidiNote>,
+    hold: Hold,
     note: MidiNote,
-    velocity: f32,
-    gate_seconds: f64,
+    velocity: Struck,
     seed: u32,
     /// Where on the transport it starts, in steps, when it comes from the score.
     position: Option<f64>,
@@ -151,11 +163,12 @@ struct Matched {
 }
 
 impl Matched {
-    /// The zones `takes` accepts that a note on `note` at `velocity` plays.
+    /// The zones `takes` accepts that a note on `note` struck as hard as `velocity`
+    /// plays.
     fn by(
         instrument: &Instrument,
         note: MidiNote,
-        velocity: f32,
+        velocity: Struck,
         takes: impl Fn(&Zone) -> bool,
     ) -> Self {
         let mut matched = Self {
@@ -164,7 +177,7 @@ impl Matched {
             chokes: 0,
         };
         for (index, (_, zone)) in instrument.zones().iter().enumerate() {
-            let plays = takes(zone) && zone.matches(note.get(), velocity);
+            let plays = takes(zone) && zone.matches(note.get(), velocity.get());
             if plays && matched.count < MOST_ZONES_A_NOTE_PLAYS {
                 matched.zones[matched.count] = index;
                 matched.count += 1;
@@ -181,13 +194,70 @@ impl Matched {
     }
 }
 
-/// The last frame of a voice that was taken while it sounded, fading out.
-#[derive(Clone, Copy, Debug)]
+/// The last frames of voices taken while they sounded, fading out together. One more
+/// is added to what is fading where it has come down to, and the whole is gone a
+/// fade's length after the last was added: nothing is ever cut, however many are
+/// taken at once.
+#[derive(Clone, Copy, Debug, Default)]
 struct Fade {
-    origin: Origin,
-    sample: [f32; 2],
+    from: [f32; 2],
+    /// How many frames of the fade are left.
     remaining: u16,
-    total: u16,
+}
+
+impl Fade {
+    const fn is_over(&self) -> bool {
+        self.remaining == 0
+    }
+
+    /// What it gives next, when a fade lasts `length` frames.
+    fn level(&self, length: u16) -> [f32; 2] {
+        let gain = f32::from(self.remaining) / f32::from(length.max(1));
+        [self.from[0] * gain, self.from[1] * gain]
+    }
+
+    /// Adds the last frame of one more voice.
+    fn add(&mut self, frame: [f32; 2], length: u16) {
+        let [left, right] = self.level(length);
+        self.from = [left + frame[0], right + frame[1]];
+        self.remaining = length;
+    }
+
+    /// Adds what is left of it to `into`, and as one channel to `scope`.
+    fn render(&mut self, into: &mut [[f32; 2]], mut scope: Option<&mut [f32]>, length: u16) {
+        for (at, frame) in into.iter_mut().enumerate() {
+            if self.is_over() {
+                break;
+            }
+            let [left, right] = self.level(length);
+            self.remaining -= 1;
+            frame[0] += left;
+            frame[1] += right;
+            if let Some(shown) = scope.as_deref_mut().and_then(|scope| scope.get_mut(at)) {
+                *shown += stereo_mid([left, right]);
+            }
+        }
+    }
+}
+
+/// The fades on one rack: of what the song plays on it, and of what is tried out on
+/// it, which is heard on the preview while the rack is silenced.
+#[derive(Clone, Copy, Debug)]
+struct RackFades {
+    rack: RackId,
+    played: Fade,
+    tried: Fade,
+}
+
+impl RackFades {
+    fn is_over(&self) -> bool {
+        self.played.is_over() && self.tried.is_over()
+    }
+}
+
+/// Whether a frame is loud enough to fade out rather than let go.
+fn heard(frame: [f32; 2]) -> bool {
+    frame[0].abs() > TAIL_SILENCE_FLOOR_F32 || frame[1].abs() > TAIL_SILENCE_FLOOR_F32
 }
 
 /// The pitch a zone played one note at a time last reached.
@@ -207,8 +277,12 @@ pub struct Pool {
     sounding_count: usize,
     /// Where the search for a silent voice starts.
     cursor: usize,
-    fades: [Option<Fade>; FADES],
-    fade_cursor: usize,
+    /// What voices taken or stopped while they sounded leave fading, on each rack
+    /// that has any, and on the preview.
+    fades: [Option<RackFades>; MAX_RACKS],
+    previewed: Fade,
+    /// How many frames a fade lasts.
+    fade_length: u16,
     keys: Box<[KeysDown]>,
     mono: Box<[Option<MonoPitch>]>,
     mono_cursor: usize,
@@ -223,8 +297,9 @@ impl Pool {
             sounding: vec![0; VOICES].into_boxed_slice(),
             sounding_count: 0,
             cursor: 0,
-            fades: [None; FADES],
-            fade_cursor: 0,
+            fades: [None; MAX_RACKS],
+            previewed: Fade::default(),
+            fade_length: fade_frames(sample_rate),
             keys: vec![KeysDown::NONE; MAX_INSTRUMENTS].into_boxed_slice(),
             mono: vec![None; MONO_MEMORY].into_boxed_slice(),
             mono_cursor: 0,
@@ -252,19 +327,25 @@ impl Pool {
             voice.stop();
         }
         self.sounding_count = 0;
-        self.fades = [None; FADES];
+        self.fades = [None; MAX_RACKS];
+        self.previewed = Fade::default();
         self.mono.fill(None);
         self.mono_cursor = 0;
         self.keys.fill(KeysDown::NONE);
     }
 
-    /// Stops at once every voice that sounds something not in the song.
+    /// Stops every voice that sounds something not in the song, each fading out from
+    /// its last frame as a voice taken does.
     fn stop_previews(&mut self) {
         let mut at = 0usize;
         while at < self.sounding_count {
             let index = usize::from(self.sounding[at]);
             let voice = &mut self.voices[index];
             if voice.origin() == Some(Origin::Preview) {
+                let last = voice.last_output();
+                if heard(last) {
+                    self.previewed.add(last, self.fade_length);
+                }
                 voice.stop();
                 self.sounding_count -= 1;
                 self.sounding[at] = self.sounding[self.sounding_count];
@@ -272,15 +353,10 @@ impl Pool {
                 at += 1;
             }
         }
-        for fade in &mut self.fades {
-            if fade.is_some_and(|fade| fade.origin == Origin::Preview) {
-                *fade = None;
-            }
-        }
     }
 
     /// Stops whatever is being tried out, and nothing the score or a hand plays: what
-    /// is not in the song stops at once, and a rack tried out rings out.
+    /// is not in the song stops, and a rack tried out rings out.
     pub fn stop_auditions(&mut self) {
         self.stop_previews();
         for at in 0..self.sounding_count {
@@ -331,10 +407,9 @@ impl Pool {
                 *remembered = None;
             }
         }
-        for fade in &mut self.fades {
-            let seat = fade.and_then(|fade| fade.origin.seat());
-            if seat.is_some_and(|seat| gone(seat.rack)) {
-                *fade = None;
+        for fades in &mut self.fades {
+            if fades.is_some_and(|fades| gone(fades.rack)) {
+                *fades = None;
             }
         }
     }
@@ -373,30 +448,71 @@ impl Pool {
         }
     }
 
-    /// Keeps the last frame of a voice about to be taken, to fade it out.
-    fn fade_out(&mut self, index: usize, sample_rate: f64) {
+    /// The fades of a rack of `sound`: where they already are, else in a free place,
+    /// else in the place of a rack the sound no longer has. A rack the sound does not
+    /// have has none, for it is heard nowhere.
+    fn fades_of(&mut self, rack: RackId, sound: &Sound) -> Option<&mut RackFades> {
+        sound.slot_of(rack)?;
+        let fades = &self.fades;
+        let place = fades
+            .iter()
+            .position(|held| held.is_some_and(|f| f.rack == rack));
+        let free = || {
+            fades
+                .iter()
+                .position(|held| held.is_none_or(|f| f.is_over()))
+        };
+        let stale = || {
+            let gone = |held: &Option<RackFades>| {
+                held.is_some_and(|fades| sound.slot_of(fades.rack).is_none())
+            };
+            fades.iter().position(gone)
+        };
+        let place = place.or_else(free).or_else(stale)?;
+        let held = self.fades.get_mut(place)?;
+        if held.is_none_or(|fades| fades.rack != rack) {
+            *held = Some(RackFades {
+                rack,
+                played: Fade::default(),
+                tried: Fade::default(),
+            });
+        }
+        held.as_mut()
+    }
+
+    /// Fades out the last frame of a voice about to be taken, where it was heard.
+    fn fade_out(&mut self, index: usize, sound: &Sound) {
         let voice = &self.voices[index];
-        let (Some(origin), sample) = (voice.origin(), voice.last_output()) else {
+        let (Some(origin), last) = (voice.origin(), voice.last_output()) else {
             return;
         };
-        if sample[0].abs() < 1e-6 && sample[1].abs() < 1e-6 {
+        if !heard(last) {
             return;
         }
-        let frames = fade_frames(sample_rate);
-        let at = self.fade_cursor % FADES;
-        self.fade_cursor = (at + 1) % FADES;
-        self.fades[at] = Some(Fade {
-            origin,
-            sample,
-            remaining: frames,
-            total: frames,
-        });
+        let length = self.fade_length;
+        let fade = match origin.seat() {
+            None => Some(&mut self.previewed),
+            Some(seat) => {
+                let fades = self.fades_of(seat.rack, sound);
+                let tried = origin.is_audition();
+                fades.map(|fades| {
+                    if tried {
+                        &mut fades.tried
+                    } else {
+                        &mut fades.played
+                    }
+                })
+            }
+        };
+        if let Some(fade) = fade {
+            fade.add(last, length);
+        }
     }
 
     /// The voice a new note takes: a silent one; else the quietest of those in their
     /// release that sound something in the song; else the oldest that does; else the
     /// oldest. A voice taken while it sounds is faded out.
-    fn take_voice(&mut self, sample_rate: f64) -> usize {
+    fn take_voice(&mut self, sound: &Sound) -> usize {
         let silent = (0..VOICES)
             .map(|offset| (self.cursor + offset) % VOICES)
             .find(|&index| !self.voices[index].is_sounding());
@@ -433,7 +549,7 @@ impl Pool {
             .map(|(index, _, _)| index)
             .or(oldest_in_song.map(|(index, _)| index))
             .unwrap_or(oldest.0);
-        self.fade_out(index, sample_rate);
+        self.fade_out(index, sound);
         self.cursor = (index + 1) % VOICES;
         index
     }
@@ -450,10 +566,15 @@ impl Pool {
         index
     }
 
-    /// Cuts short every voice on a rack whose choke group is among `groups`.
-    fn choke(&mut self, rack: RackId, groups: u16) {
+    /// Cuts short every voice on a rack whose choke group is among `groups`, but the
+    /// voices `spared`.
+    fn choke(&mut self, rack: RackId, groups: u16, spared: &[Option<usize>]) {
         for at in 0..self.sounding_count {
-            let voice = &mut self.voices[usize::from(self.sounding[at])];
+            let index = usize::from(self.sounding[at]);
+            if spared.contains(&Some(index)) {
+                continue;
+            }
+            let voice = &mut self.voices[index];
             let on_rack = voice.seat().is_some_and(|seat| seat.rack == rack);
             let group = voice.choke_group().map_or(0, |group| group.number());
             if on_rack && group > 0 && groups & (1u16 << group) != 0 {
@@ -484,17 +605,21 @@ impl Pool {
     }
 
     /// Plays one zone of an instrument for a note: on the voice the zone is sounding,
-    /// when the zone is played one note at a time, and otherwise on a new one.
-    fn strike_zone(&mut self, now: &Now<'_>, rack: Playable<'_>, index: usize, note: &Request<'_>) {
-        let Some((id, zone)) = rack.instrument.zones().get(index) else {
-            return;
-        };
+    /// when the zone is played one note at a time, and otherwise on a new one. Says
+    /// which voice it played on.
+    fn strike_zone(
+        &mut self,
+        now: &Now<'_>,
+        rack: Playable<'_>,
+        index: usize,
+        note: &Request<'_>,
+    ) -> Option<usize> {
+        let (id, zone) = rack.instrument.zones().get(index)?;
         let seat = Seat {
             rack: rack.id,
             zone: *id,
         };
         let sound = now.sound();
-        let velocity = sanitize_sample(note.velocity).clamp(0.0, 1.0);
         let position = note.position.map(|at| now.score.lanes_at(at));
         let on_zone = (*id, zone);
         let given = Given::read(
@@ -507,16 +632,19 @@ impl Pool {
         );
 
         let sample_rate = now.sample_rate;
-        let gate_frames = note.key.is_none().then(|| {
-            let frames = (note.gate_seconds.max(0.001) * sample_rate).round();
-            frames.clamp(1.0, f64::from(u32::MAX)) as u32
-        });
+        let gate_frames = match note.hold {
+            Hold::Key(_) => None,
+            Hold::For(seconds) => {
+                let frames = (seconds.max(0.001) * sample_rate).round();
+                Some(frames.clamp(1.0, f64::from(u32::MAX)) as u32)
+            }
+        };
         let voices = given.playing().voice();
         let mono = voices.voice_mode == VoiceMode::Mono;
         let glides = mono && voices.glide_ms() > 0.0;
         let start = VoiceStart {
             note: note.note,
-            velocity,
+            velocity: note.velocity,
             gate_frames,
             seed: note.seed,
             clock_seconds: now.clock_seconds(),
@@ -525,7 +653,7 @@ impl Pool {
         let taken_over = mono.then(|| self.mono_voice(seat, voices.legato)).flatten();
         let (at, take_over) = match taken_over {
             Some((at, legato)) => (at, Some(legato)),
-            None => (self.take_voice(sample_rate), None),
+            None => (self.take_voice(sound), None),
         };
 
         let strike = Strike {
@@ -536,7 +664,7 @@ impl Pool {
                 zone: seat.zone,
             },
             given,
-            key: note.key,
+            key: note.hold.key(),
             start,
             sample_rate,
             bpm: now.bpm,
@@ -557,6 +685,30 @@ impl Pool {
             self.remember_mono_pitch(seat, reached);
         }
         self.count_sounding(at);
+        Some(at)
+    }
+
+    /// Plays every zone a note matched, each as one layer of it, and then cuts short
+    /// what those zones choke on the rack, but for the voices the note itself sounds
+    /// on: zones struck together do not choke one another, and a zone played one
+    /// note at a time does not choke the voice it takes over.
+    fn strike_layers<'r>(
+        &mut self,
+        now: &Now<'_>,
+        rack: Playable<'_>,
+        matched: &Matched,
+        layer: impl Fn(usize, &Zone) -> Request<'r>,
+    ) {
+        let mut struck = [None; MOST_ZONES_A_NOTE_PLAYS];
+        let layers = matched.zones().iter().zip(struck.iter_mut()).enumerate();
+        for (at, (&index, voice)) in layers {
+            if let Some((_, zone)) = rack.instrument.zones().get(index) {
+                *voice = self.strike_zone(now, rack, index, &layer(at, zone));
+            }
+        }
+        if matched.chokes != 0 {
+            self.choke(rack.id, matched.chokes, &struck);
+        }
     }
 
     /// Lets a key up on a rack, or lets go of it because it is struck again. A zone
@@ -573,7 +725,7 @@ impl Pool {
         struck_again: &[usize],
         serial: &mut u32,
     ) {
-        let mut fall_back = [(0usize, key, 0.0_f32); MOST_ZONES_A_NOTE_PLAYS];
+        let mut fall_back = [(0usize, key, Struck::NOT_AT_ALL); MOST_ZONES_A_NOTE_PLAYS];
         let mut falling = 0usize;
         for at in 0..self.sounding_count {
             let voice = &mut self.voices[usize::from(self.sounding[at])];
@@ -592,12 +744,12 @@ impl Pool {
                     if struck_again.contains(&index) {
                         continue;
                     }
-                    let other = |held: MidiNote, velocity: f32| {
-                        held != key && zone.matches(held.get(), velocity)
+                    let other = |held: MidiNote, struck: Struck| {
+                        held != key && zone.matches(held.get(), struck.get())
                     };
                     let last = self.keys[keys].last(other);
-                    if let (Some((held, velocity)), true) = (last, falling < fall_back.len()) {
-                        fall_back[falling] = (index, held, velocity);
+                    if let (Some((held, struck)), true) = (last, falling < fall_back.len()) {
+                        fall_back[falling] = (index, held, struck);
                         falling += 1;
                         continue;
                     }
@@ -613,10 +765,9 @@ impl Pool {
             *serial = serial.wrapping_add(1);
             let note = Request {
                 origin: Origin::Live,
-                key: Some(held),
+                hold: Hold::Key(held),
                 note: held,
                 velocity,
-                gate_seconds: KEY_SECONDS,
                 seed: *serial,
                 position: None,
                 locks: &[],
@@ -626,15 +777,13 @@ impl Pool {
     }
 
     /// Plays a note on a rack: on every zone of its instrument that is heard and
-    /// answers to it, after choking what those zones choke, so that zones struck
-    /// together do not choke one another.
+    /// answers to it, choking what those zones choke.
     fn strike(&mut self, now: &Now<'_>, rack: Playable<'_>, note: &Request<'_>) {
-        let velocity = sanitize_sample(note.velocity).clamp(0.0, 1.0);
         let heard = |zone: &Zone| rack.instrument.zone_audible(zone);
-        let matched = Matched::by(rack.instrument, note.note, velocity, heard);
-        if let Some(key) = note.key {
+        let matched = Matched::by(rack.instrument, note.note, note.velocity, heard);
+        if let Hold::Key(key) = note.hold {
             let keys = self.keys_of(rack.id);
-            self.keys[keys].press(key, velocity);
+            self.keys[keys].press(key, note.velocity);
             let mut serial = note.seed;
             self.retire_key(
                 now,
@@ -645,20 +794,10 @@ impl Pool {
                 &mut serial,
             );
         }
-        if matched.count == 0 {
-            return;
-        }
-        if matched.chokes != 0 {
-            self.choke(rack.id, matched.chokes);
-        }
-        for (layer, &index) in matched.zones().iter().enumerate() {
-            let layered = Request {
-                velocity,
-                seed: mix_seed(note.seed, layer as u32),
-                ..*note
-            };
-            self.strike_zone(now, rack, index, &layered);
-        }
+        self.strike_layers(now, rack, &matched, |layer, _| Request {
+            seed: mix_seed(note.seed, layer as u32),
+            ..*note
+        });
     }
 
     /// Plays a note of the score, every tone of it.
@@ -676,10 +815,9 @@ impl Pool {
             };
             let note = Request {
                 origin: Origin::Score,
-                key: None,
+                hold: Hold::For(step_seconds * f64::from(tone.gate.as_f32())),
                 note: tone.pitch,
-                velocity: tone.velocity.as_f32(),
-                gate_seconds: step_seconds * f64::from(tone.gate.as_f32()),
+                velocity: Struck::new(tone.velocity.as_f32()),
                 seed,
                 position: Some(played.position),
                 locks: played.locks,
@@ -688,7 +826,7 @@ impl Pool {
         }
     }
 
-    /// Puts a key down on a rack.
+    /// Puts a key down on a rack, struck as hard as `velocity`.
     pub fn key_down(
         &mut self,
         now: &Now<'_>,
@@ -702,10 +840,9 @@ impl Pool {
         };
         let note = Request {
             origin: Origin::Live,
-            key: Some(key),
+            hold: Hold::Key(key),
             note: key,
-            velocity,
-            gate_seconds: KEY_SECONDS,
+            velocity: Struck::new(velocity),
             seed,
             position: None,
             locks: &[],
@@ -729,10 +866,9 @@ impl Pool {
         };
         let note = Request {
             origin: Origin::Live,
-            key: None,
+            hold: Hold::For(HIT_SECONDS),
             note,
-            velocity,
-            gate_seconds: HIT_SECONDS,
+            velocity: Struck::new(velocity),
             seed,
             position: None,
             locks: &[],
@@ -754,33 +890,22 @@ impl Pool {
         let Some(rack) = Playable::of(now.sound(), rack) else {
             return;
         };
-        let struck = sanitize_sample(velocity).clamp(0.0, 1.0);
-        let matched = Matched::by(rack.instrument, note, struck, |_| true);
-        if matched.count == 0 {
-            return;
-        }
-        if matched.chokes != 0 {
-            self.choke(rack.id, matched.chokes);
-        }
-        for (layer, &index) in matched.zones().iter().enumerate() {
-            let zone = rack.instrument.zones().get(index);
-            let layered = Request {
-                origin: Origin::Audition,
-                key: None,
-                note,
-                velocity: struck,
-                gate_seconds: zone.map_or(0.5, |(_, zone)| audition_seconds(zone)),
-                seed: mix_seed(seed, layer as u32),
-                position: None,
-                locks: &[],
-            };
-            self.strike_zone(now, rack, index, &layered);
-        }
+        let velocity = Struck::new(velocity);
+        let matched = Matched::by(rack.instrument, note, velocity, |_| true);
+        self.strike_layers(now, rack, &matched, |layer, zone| Request {
+            origin: Origin::Audition,
+            hold: Hold::For(audition_seconds(zone)),
+            note,
+            velocity,
+            seed: mix_seed(seed, layer as u32),
+            position: None,
+            locks: &[],
+        });
     }
 
     /// Strikes a zone that is not in the song on a voice of the preview.
     fn preview(&mut self, now: &Now<'_>, zone: &Zone, common: Common, start: VoiceStart) {
-        let at = self.take_voice(now.sample_rate);
+        let at = self.take_voice(now.sound());
         let strike = Strike {
             origin: Origin::Preview,
             zone,
@@ -809,7 +934,7 @@ impl Pool {
         self.stop_auditions();
         let start = VoiceStart {
             note,
-            velocity: sanitize_sample(velocity).clamp(0.0, 1.0),
+            velocity: Struck::new(velocity),
             gate_frames: None,
             seed,
             clock_seconds: now.clock_seconds(),
@@ -830,6 +955,7 @@ impl Pool {
         seed: u32,
     ) {
         self.stop_auditions();
+        let velocity = Struck::new(velocity);
         let matched = Matched::by(instrument, note, velocity, |_| true);
         let answered = matched.count > 0;
         let first = [0usize];
@@ -884,7 +1010,7 @@ impl Pool {
     }
 
     /// Renders up to [`AUDIO_SUB_BLOCK_FRAMES`] frames of every sounding voice into
-    /// `out`, rack by rack, with the fading last frames of voices that were taken.
+    /// `out`, rack by rack, with what voices taken while they sounded leave fading.
     ///
     /// Something tried out on a rack whose instrument the sound says is not heard
     /// goes to the preview instead, and is still shown on the rack's scope. `watch`
@@ -943,45 +1069,29 @@ impl Pool {
             self.sounding[at] = self.sounding[self.sounding_count];
         }
 
+        let length = self.fade_length;
         for held in &mut self.fades {
-            let Some(fade) = held.as_mut() else {
+            let Some(fades) = held.as_mut() else {
                 continue;
             };
-            let seat = fade.origin.seat();
-            let slot = seat.map(|seat| sound.slot_of(seat.rack));
-            let plays = seat.is_some_and(|seat| sound.heard().plays(seat.rack));
-            let per_frame = 1.0 / f32::from(fade.total.max(1));
-            let steps = frames.min(usize::from(fade.remaining));
-            let fading = |fade: &mut Fade| {
-                let gain = f32::from(fade.remaining) * per_frame;
-                fade.remaining -= 1;
-                [fade.sample[0] * gain, fade.sample[1] * gain]
+            // A rack the sound no longer has can be heard nowhere.
+            let Some(slot) = sound.slot_of(fades.rack) else {
+                *held = None;
+                continue;
             };
-            match slot {
-                Some(Some(slot)) => {
-                    let cued = fade.origin.is_audition() && !plays;
-                    let (into, mut scope) = out.rack(slot, cued, frames);
-                    for (at, frame) in into.iter_mut().enumerate().take(steps) {
-                        let [left, right] = fading(fade);
-                        if let Some(scope) = scope.as_deref_mut() {
-                            scope[at] += stereo_mid([left, right]);
-                        }
-                        frame[0] += left;
-                        frame[1] += right;
-                    }
-                }
-                Some(None) => fade.remaining = 0,
-                None => {
-                    for frame in out.preview(frames).iter_mut().take(steps) {
-                        let [left, right] = fading(fade);
-                        frame[0] += left;
-                        frame[1] += right;
-                    }
+            let cued = !sound.heard().plays(fades.rack);
+            for (fade, cued) in [(&mut fades.played, false), (&mut fades.tried, cued)] {
+                if !fade.is_over() {
+                    let (into, scope) = out.rack(slot, cued, frames);
+                    fade.render(into, scope, length);
                 }
             }
-            if fade.remaining == 0 {
+            if fades.is_over() {
                 *held = None;
             }
+        }
+        if !self.previewed.is_over() {
+            self.previewed.render(out.preview(frames), None, length);
         }
     }
 }
@@ -1048,11 +1158,16 @@ mod tests {
 
         // The last frame of the voice that was taken fades out on its own rack, over
         // two milliseconds.
-        let fade = pool.fades.iter().flatten().next().unwrap();
-        assert_eq!(fade.origin.seat().map(|seat| seat.rack), Some(LEAD));
-        assert_eq!((fade.total, fade.remaining), (96, 96));
+        let fading = |pool: &Pool| {
+            let fades = pool.fades.iter().flatten();
+            fades
+                .map(|fades| (fades.rack, fades.played.remaining))
+                .next()
+        };
+        assert_eq!(pool.fade_length, 96);
+        assert_eq!(fading(&pool), Some((LEAD, 96)));
         listen(&mut pool, &score, 64);
-        assert_eq!(pool.fades.iter().flatten().next().unwrap().remaining, 32);
+        assert_eq!(fading(&pool), Some((LEAD, 32)));
         listen(&mut pool, &score, 64);
         assert!(pool.fades.iter().all(Option::is_none));
     }

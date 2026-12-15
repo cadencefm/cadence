@@ -117,7 +117,7 @@ mod tests {
         start,
     };
     use crate::modular_voice::nodes::ModuleNode;
-    use crate::modular_voice::{ModularVoice, VoiceStart};
+    use crate::modular_voice::{ModularVoice, Struck, VoiceStart};
     use cadence_dsp::gain::{pan_mono_equal_power_f64, stereo_ms_encode_f64};
     use cadence_dsp::level::db_to_lin;
     use cadence_dsp::osc::Waveform;
@@ -277,7 +277,7 @@ mod tests {
         };
 
         let full_vel = VoiceStart {
-            velocity: 1.0,
+            velocity: Struck::new(1.0),
             ..start(69, None)
         };
         let warmup = 4_800usize;
@@ -375,7 +375,7 @@ mod tests {
             vec![cable(1, 1, 2, InPort::In, 1.0)],
         );
         let struck = VoiceStart {
-            velocity,
+            velocity: Struck::new(velocity),
             ..start(60, None)
         };
         let mut voice = sounding(&spec(&zone, sr, 120.0), struck);

@@ -1441,7 +1441,7 @@ fn a_quiet_resonator_is_not_cut_off_while_it_rings() {
     // Quiet post-VCA resonator (Out.gain_db = -36 dB, velocity = 0.05) must not cut off while ringing.
     let z_quiet = quiet_struck_plate();
     let mut low_start = start(60, Some(480));
-    low_start.velocity = 0.05;
+    low_start.velocity = Struck::new(0.05);
     let mut v_quiet = sounding(&spec(&z_quiet, sr, 120.0), low_start);
     for _ in 0..(sr * 0.2) as usize {
         let _ = v_quiet.next_frame(of(&empty_bank));
@@ -1769,7 +1769,7 @@ fn a_loop_that_runs_away_is_held_by_nothing_and_ends_its_voice() {
     // first frame that is no longer a number, which is not given out.
     let bank = SampleBank::default();
     let full_vel = VoiceStart {
-        velocity: 1.0,
+        velocity: Struck::new(1.0),
         ..start(60, None)
     };
     for (gain_db, pan) in [(0.0, 0.0), (12.0, -1.0)] {

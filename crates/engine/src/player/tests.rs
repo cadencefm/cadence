@@ -1,9 +1,12 @@
 use super::Player;
 use crate::heap_probe::assert_no_heap_operations;
 use crate::voices::fixture::{
-    first_heard, racks, racks_with, song, sound, sound_under, step_frames, tones, write,
-    zone_gone_after, BPM, KICK, KIT, LEAD, RATE,
+    first_heard, racks, racks_with, short_zone, song, sound, sound_under, step_frames, tones,
+    write, zone_gone_after, BPM, KICK, KIT, LEAD, RATE,
 };
+use cadence_dsp::dynamics::LimiterPatch;
+use cadence_dsp::env::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
+use cadence_dsp::filter::FilterPatch;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{id, LaneId};
 use cadence_music::curve::ValueMode;
@@ -14,9 +17,10 @@ use cadence_playback::samples::SampleBank;
 use cadence_playback::score::{Builder, Score, Span, Tempo};
 use cadence_playback::sound::Sound;
 use cadence_sound::control::InstrumentParam;
-use cadence_sound::instrument::{Instrument, RackParam};
+use cadence_sound::instrument::{EnvModule, Instrument, RackParam};
 use cadence_sound::mixer::{
-    Duck, LiveFlags, Mixer, MixerName, MixerParam, Strip, StripParam, StripRef,
+    Duck, EffectDevice, EffectKind, FilterEffect, LiveFlags, Mixer, MixerName, MixerParam, ModKind,
+    ModLink, ModTarget, Modulator, Rack, Strip, StripParam, StripRef,
 };
 use std::sync::Arc;
 
@@ -104,10 +108,46 @@ fn playing_starts_at_the_step_it_is_told_and_says_where_it_is() {
     );
 }
 
+/// A strip whose limiter looks ahead, and whose fader an envelope pulls down on
+/// every note that sounds through it.
+fn strip_looking_ahead() -> Strip {
+    let name = |name| MixerName::new(name).expect("a short name");
+    let limiter = EffectKind::Limiter(LimiterPatch::default());
+    let limiter = EffectDevice::new(id!(EffectId(2)), name("Limiter"), false, limiter);
+    let env = ModKind::Env(EnvModule {
+        attack_ms: 0.1,
+        sustain: 0.5,
+        release_ms: 20.0,
+        ..EnvModule::default()
+    });
+    let by = id!(ModulatorId(1));
+    let modulator = Modulator::new(by, name("Env"), env, false, None);
+    let fader = ModTarget::Strip {
+        param: StripParam::Gain,
+    };
+    let link = ModLink::new(id!(LinkId(1)), by, fader, -0.5).expect("a link");
+    let chain = vec![limiter.expect("settings of the kind")];
+    let modulators = vec![modulator.expect("a modulator")];
+    Strip::new(name("Lead"), chain, modulators, vec![link], 1.0, 0.0).expect("a strip")
+}
+
 /// A song of four steps in which the lead plays every step, some of its notes
-/// partway in, while its level moves.
+/// partway in, while its level moves. The lead's strip looks ahead and is pulled
+/// down by its notes, and the master keeps time.
 fn busy_song() -> Score {
-    let mut sound = sound(racks(), 4);
+    let mut racks = racks();
+    let lead = Some(Instrument::of(short_zone()));
+    let lead = Rack::new(
+        LEAD,
+        strip_looking_ahead(),
+        lead,
+        StripRef::Master,
+        Vec::new(),
+    );
+    racks[0] = lead.expect("a rack");
+    let mixer = Mixer::new(master_keeping_time(), racks, Vec::new());
+    let flags = LiveFlags::default();
+    let mut sound = Sound::new(mixer.expect("a mixer"), flags, every_other_step(), 4);
     let gain = RackParam::Gain;
     let along = |db| gain.spec().normalize(db);
     let moving = Moving::new(
@@ -295,6 +335,76 @@ fn what_moves_is_read_at_the_same_frames_whatever_notes_fall_between() {
     assert!(first_heard(&plain).is_some());
     for within in [0.003, 0.31, 0.77] {
         assert!(heard_with(within) == plain, "a note {within} into the step");
+    }
+}
+
+/// A master whose low-pass filter is opened by its envelope on every other step of
+/// the transport.
+fn master_keeping_time() -> Strip {
+    let filter = FilterEffect {
+        patch: FilterPatch {
+            cutoff_hz: 200.0,
+            resonance: 0.3,
+            env_amount: 4.0,
+            ..FilterPatch::default()
+        },
+        ..FilterEffect::default()
+    };
+    let name = |name| MixerName::new(name).expect("a short name");
+    let filter = EffectKind::Filter(filter);
+    let filter = EffectDevice::new(id!(EffectId(1)), name("Filter"), false, filter);
+    let chain = vec![filter.expect("settings of the kind")];
+    Strip::new(name("Master"), chain, Vec::new(), Vec::new(), 1.0, 0.0).expect("a strip")
+}
+
+/// The groove the master's filter plays: open on every other step.
+fn every_other_step() -> Arc<[CompiledFilterPattern]> {
+    let mut steps = [0; MAX_FILTER_ENV_STEPS];
+    for (step, level) in steps.iter_mut().enumerate() {
+        *level = if step % 2 == 0 { 127 } else { 0 };
+    }
+    Arc::from([CompiledFilterPattern {
+        resolution: 16,
+        length: 16,
+        smooth_attack: false,
+        steps,
+    }])
+}
+
+/// A song in which the lead holds a chord through a master that keeps time, and
+/// the kit, which is muted, plays a note so far into the first step.
+fn chord_through_a_filter_beside_a_muted_kit(within: f32) -> Score {
+    let mut flags = LiveFlags::default();
+    flags.set_strip_muted(StripRef::Rack(KIT), true);
+    let racks = racks_with(Instrument::of(zone_gone_after(2_000.0)));
+    let mixer = Mixer::new(master_keeping_time(), racks, Vec::new());
+    let sound = Sound::new(mixer.expect("a mixer"), flags, every_other_step(), 4);
+    let mut score = song(sound);
+    write(&mut score, 0, LEAD, 0.0, &[48, 55]);
+    write(&mut score, 0, KIT, within, &[KICK]);
+    write(&mut score, 1, KIT, within, &[KICK]);
+    score.finish().expect("a score")
+}
+
+#[test]
+fn what_keeps_time_keeps_it_whatever_notes_fall_between() {
+    let heard_with = |within| {
+        let mut player = player(chord_through_a_filter_beside_a_muted_kit(within));
+        player.play(0, None);
+        hear(&mut player, steps(3.0), 64)
+    };
+
+    let plain = heard_with(0.0);
+
+    assert!(first_heard(&plain).is_some());
+    for within in [0.003, 0.31, 0.77, 0.997] {
+        let heard = heard_with(within);
+        let apart = heard.iter().zip(&plain).map(|(a, b)| (a[0] - b[0]).abs());
+        let apart = apart.fold(0.0, f32::max);
+        assert!(
+            apart < 1e-4,
+            "{apart} apart with a note {within} into the step"
+        );
     }
 }
 

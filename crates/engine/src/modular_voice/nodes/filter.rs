@@ -262,7 +262,7 @@ mod tests {
         spec, start,
     };
     use crate::modular_voice::nodes::ModuleNode;
-    use crate::modular_voice::{ModularVoice, VoiceStart};
+    use crate::modular_voice::{ModularVoice, Struck, VoiceStart};
     use cadence_playback::samples::SampleBank;
 
     fn filter(voice: &ModularVoice, slot: usize) -> &FilterNode {
@@ -290,14 +290,14 @@ mod tests {
         let mut v_norm = sounding(
             &spec(&zone, sr, 120.0),
             VoiceStart {
-                velocity: 0.70,
+                velocity: Struck::new(0.70),
                 ..start(45, Some(4800))
             },
         );
         let mut v_acc = sounding(
             &spec(&zone, sr, 120.0),
             VoiceStart {
-                velocity: 0.98,
+                velocity: Struck::new(0.98),
                 ..start(45, Some(4800))
             },
         );

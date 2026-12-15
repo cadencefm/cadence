@@ -35,6 +35,17 @@ use value::Reading;
 /// sent, so that no change of level is heard as a click.
 const GLIDE_MS: f32 = 10.0;
 
+/// Where the transport is for a block being mixed.
+#[derive(Clone, Copy, Debug)]
+pub struct Transport {
+    /// Where it is at the block's first frame, in steps. Whatever keeps time with
+    /// the transport follows it from there.
+    pub position: f64,
+    /// Where what the lanes move is read, in steps.
+    pub lanes: f64,
+    pub bpm: Bpm,
+}
+
 /// The mixing of one sound.
 pub struct Mixing {
     /// The strips in the order they are mixed, each before everything it feeds; the
@@ -126,9 +137,10 @@ impl Mixing {
     }
 
     /// Tells the mixing a note has been struck on the rack in `rack`, on `lane` when
-    /// it was written on one, to be held for `gate` frames. Ducks under the lane are
-    /// pressed, and modulators that listen for the lane, or for any note that sounds
-    /// through their strip, start.
+    /// it was written on one, to be held for `gate` frames. Ducks under the lane
+    /// press their strip, and modulators that listen for the lane, or for any note
+    /// that sounds through their strip, start: each when the note's sound reaches
+    /// what it moves.
     pub fn struck(&mut self, rack: Slot, lane: Option<LaneId>, gate: u32) {
         if let (Some(lane), true) = (lane, self.ducking.hears_notes()) {
             self.ducking.strike(lane);
@@ -147,20 +159,24 @@ impl Mixing {
         }
     }
 
+    /// How many frames can be mixed, `most` at most, before a note a modulator is
+    /// waiting for falls due within them. Mixed in blocks cut there, a modulator
+    /// hears each note on the frame its sound reaches what the modulator moves;
+    /// one that falls due within a block is heard from the block's first frame.
+    pub fn frames_before_due(&self, most: usize) -> usize {
+        let most = u32::try_from(most).unwrap_or(u32::MAX);
+        let channels = self.channels.iter();
+        let due = channels.fold(most, |most, channel| channel.frames_before_due(most));
+        due as usize
+    }
+
     /// Mixes one block of up to [`AUDIO_SUB_BLOCK_FRAMES`] frames into `out`: what
-    /// `voices` played, with the lanes of the score's sound read where the transport
-    /// is at `position`, in steps, and whatever keeps time doing so at `bpm`.
+    /// `voices` played, with the lanes of the score's sound read and whatever keeps
+    /// time following the transport as `at` says.
     ///
     /// `score` is the one whose sound this mixing was made for. What was tried out
     /// apart from the song is heard beside what leaves the master, not through it.
-    pub fn render(
-        &mut self,
-        score: &Score,
-        position: f64,
-        bpm: Bpm,
-        voices: &Block,
-        out: &mut [[f32; 2]],
-    ) {
+    pub fn render(&mut self, score: &Score, at: Transport, voices: &Block, out: &mut [[f32; 2]]) {
         let frames = out.len().min(AUDIO_SUB_BLOCK_FRAMES);
         let Some(out) = out.get_mut(..frames).filter(|out| !out.is_empty()) else {
             return;
@@ -169,10 +185,10 @@ impl Mixing {
             moment: Moment {
                 reading: Reading {
                     sound: score.sound(),
-                    lanes: score.lanes_at(position),
+                    lanes: score.lanes_at(at.lanes),
                 },
-                position,
-                bpm,
+                position: at.position,
+                bpm: at.bpm,
             },
             voices,
             frames,

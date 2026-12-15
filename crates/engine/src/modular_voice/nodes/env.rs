@@ -166,7 +166,7 @@ mod tests {
         acid_zone, build_zone, cable, gliding_mono_note, m, module, of, sounding, spec, start,
     };
     use crate::modular_voice::nodes::ModuleNode;
-    use crate::modular_voice::{ModularVoice, VoiceStart};
+    use crate::modular_voice::{ModularVoice, Struck, VoiceStart};
     use cadence_dsp::env::{AdsrStage, EnvMode, TriggerMode};
     use cadence_dsp::filter::{acid_filter_decay_ms, FilterMode};
     use cadence_dsp::osc::Waveform;
@@ -371,14 +371,14 @@ mod tests {
         let mut v_norm = sounding(
             &spec(&zone, sr, 120.0),
             VoiceStart {
-                velocity: 0.70,
+                velocity: Struck::new(0.70),
                 ..start(45, Some(4800))
             },
         );
         let mut v_acc = sounding(
             &spec(&zone, sr, 120.0),
             VoiceStart {
-                velocity: 0.98,
+                velocity: Struck::new(0.98),
                 ..start(45, Some(4800))
             },
         );

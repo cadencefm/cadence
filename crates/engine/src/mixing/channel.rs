@@ -4,7 +4,7 @@
 use super::align::{waited, Held};
 use super::insert::{Insert, Moment};
 use super::modulation::{Modulation, Strike};
-use super::value::{Awaited, Driven, Glide};
+use super::value::{Driven, Glide};
 use crate::voices::Block;
 use cadence_dsp::finite::sanitize_frame;
 use cadence_dsp::gain::{apply_fader_gain, pan_stereo_balance};
@@ -111,10 +111,6 @@ pub(super) struct Channel {
     /// Its effects, in order. Each kernel is of the kind its settings are.
     chain: Box<[Insert]>,
     modulation: Modulation,
-    /// The notes its modulators are still to hear, and how long after a note is
-    /// struck its sound reaches this strip.
-    strikes: Awaited<Strike, 4>,
-    late: u32,
     gain: (Driven, Glide),
     /// The share of its fader's level that a lane shaping the level lets through.
     scale: (Driven, Glide),
@@ -130,12 +126,24 @@ pub(super) struct Channel {
 
 impl Channel {
     fn new(sound: &Sound, at: StripRef, strip: &Strip, sample_rate: f64) -> Self {
-        let modulation = Modulation::new(sound, at, strip, sample_rate);
+        let links = strip.links();
         let insert = |effect: &EffectDevice| {
             let device = effect.id();
-            let linked = |param| modulation.reaches(ModTarget::Effect { device, param });
+            let target = |param| ModTarget::Effect { device, param };
+            let linked = |param| links.iter().any(|link| link.target() == target(param));
             Insert::new(sound, effect, sample_rate, linked)
         };
+        let chain: Box<[Insert]> = strip.chain().iter().map(insert).collect();
+        // The sound reaches an effect once it has come through those before it, and
+        // the fader and the sends once it has come through them all.
+        let lag = |target: ModTarget| {
+            let before = |insert: &&Insert| match target {
+                ModTarget::Effect { device, .. } => insert.id() != device,
+                ModTarget::Strip { .. } | ModTarget::Send { .. } => true,
+            };
+            chain.iter().take_while(before).map(Insert::latency).sum()
+        };
+        let modulation = Modulation::new(sound, at, strip, sample_rate, lag);
         let param = |param| MixerParam::Strip { strip: at, param };
         Self {
             voices: None,
@@ -143,7 +151,7 @@ impl Channel {
                 sound: [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES],
                 fed: false,
             },
-            chain: strip.chain().iter().map(insert).collect(),
+            chain,
             gain: (
                 Driven::new(sound, param(StripParam::Gain), strip.gain()),
                 Glide::at(strip.gain()),
@@ -157,8 +165,6 @@ impl Channel {
                 Pan::new(strip.pan()),
             ),
             modulation,
-            strikes: Awaited::new(),
-            late: 0,
             sends: Box::default(),
             output: None,
             held: None,
@@ -236,7 +242,7 @@ impl Channel {
     /// sound reaches each strip, and `leaves` how late it leaves this one.
     pub fn align(&mut self, at: usize, arrives: &[usize], leaves: usize) {
         let arrives_here = arrives.get(at).copied().unwrap_or(0);
-        self.late = u32::try_from(arrives_here).unwrap_or(u32::MAX);
+        self.modulation.align(arrives_here);
         if let Some(voices) = &mut self.voices {
             voices.wait = arrives_here;
             voices.held = Held::new(arrives_here);
@@ -256,12 +262,16 @@ impl Channel {
         self.modulation.hears_notes()
     }
 
-    /// A note for its modulators, which hear it when its sound reaches the strip.
+    /// A note for its modulators, which hear it when its sound reaches what they
+    /// move.
     pub fn strike(&mut self, strike: Strike) {
-        match self.late {
-            0 => self.modulation.strike(&strike),
-            late => self.strikes.put(late, strike),
-        }
+        self.modulation.strike(&strike);
+    }
+
+    /// How many frames can pass, `most` at most, before a note its modulators are
+    /// waiting for falls due within them.
+    pub fn frames_before_due(&self, most: u32) -> u32 {
+        self.modulation.frames_before_due(most)
     }
 
     /// Sends every level to where it stands at this moment.
@@ -348,12 +358,7 @@ impl Channel {
         sound: &mut Frames,
     ) -> bool {
         let frames = pass.frames;
-        let Self {
-            modulation,
-            strikes,
-            ..
-        } = self;
-        strikes.pass(frames as u32, |_, strike| modulation.strike(&strike));
+        self.modulation.pass(frames);
         self.modulation.follow(&pass.moment.reading);
         self.aim(pass);
         for insert in self.chain.iter_mut() {
