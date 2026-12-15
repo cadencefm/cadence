@@ -24,8 +24,15 @@ fn failed<W>(error: &io::Error) -> StoreError<W> {
     }
 }
 
-/// Everything kept at `path`, which is no more than `cap` bytes.
+/// Everything kept at `path`, which is a file of no more than `cap` bytes.
+///
+/// Only a file is opened. A folder, a pipe or a device is refused as it is found,
+/// since opening one may wait without end on whatever is at its other side.
 pub(crate) fn read<W>(path: &Path, cap: u64) -> Result<Vec<u8>, StoreError<W>> {
+    let found = fs::metadata(path).map_err(|error| failed(&error))?;
+    if !found.is_file() {
+        return Err(StoreError::Io(io::ErrorKind::InvalidInput));
+    }
     let file = File::open(path).map_err(|error| failed(&error))?;
     let stated = file.metadata().map_err(|error| failed(&error))?.len();
     if stated > cap {
@@ -192,13 +199,13 @@ pub(crate) fn create_own(
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
-/// Writes all of `bytes` to the disk, then gives the file what may be done with the
-/// file it is to take the place of.
+/// Writes all of `bytes`, gives the file what may be done with the file it is to take
+/// the place of, and only then puts both on the disk, so that what takes the target's
+/// name is whole in what it holds and in who may read it.
 fn write(file: &mut File, bytes: &[u8], kept: Option<&Metadata>) -> io::Result<()> {
     file.write_all(bytes)?;
-    file.sync_all()?;
-    match kept {
-        Some(kept) => file.set_permissions(kept.permissions()),
-        None => Ok(()),
+    if let Some(kept) = kept {
+        file.set_permissions(kept.permissions())?;
     }
+    file.sync_all()
 }

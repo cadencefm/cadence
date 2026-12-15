@@ -333,6 +333,30 @@ fn saving_through_a_link_replaces_what_it_points_to_and_keeps_who_may_read_it() 
 }
 
 #[test]
+fn what_is_not_a_file_is_refused_without_being_opened() {
+    let directory = TempDir::new().unwrap();
+    let folder = directory.path().join("song.json");
+    fs::create_dir(&folder).unwrap();
+    let disk = Disk::default();
+    assert_eq!(
+        disk.load(&folder),
+        Err(StoreError::Io(ErrorKind::InvalidInput))
+    );
+    // A pipe nothing writes to: opening it would wait without end.
+    #[cfg(unix)]
+    {
+        let pipe = directory.path().join("pipe.json");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        if made.is_ok_and(|status| status.success()) {
+            assert_eq!(
+                disk.load(&pipe),
+                Err(StoreError::Io(ErrorKind::InvalidInput))
+            );
+        }
+    }
+}
+
+#[test]
 fn nothing_kept_there_is_missing() {
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("song.json");
