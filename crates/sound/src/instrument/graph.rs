@@ -329,6 +329,17 @@ impl Graph {
         Ok(())
     }
 
+    /// Gives a cable the amount its input holds for `amount`, or says why it cannot:
+    /// there is no such cable, or its input refuses the amount.
+    pub fn set_amount(&mut self, id: CableId, amount: f32) -> Result<(), Refused> {
+        let spec = self.cable_spec(id).ok_or(Refused::NoCable(id))?;
+        let held = spec
+            .check(amount)
+            .map_err(|refusal| Refused::Amount { cable: id, refusal })?;
+        self.store_cable_amount(id, held);
+        Ok(())
+    }
+
     /// Takes a cable out, and gives it.
     pub fn remove_cable(&mut self, id: CableId) -> Result<Cable, Refused> {
         let at = self
@@ -480,6 +491,7 @@ mod tests {
     use crate::instrument::modules::{
         FilterModule, ResonatorModule, SamplerParams, VcaModule, VcoModule,
     };
+    use cadence_notation::spec::Span;
 
     fn vco(id: ModuleId) -> Module {
         Module::new(id, name!("VCO"), ModuleKind::Vco(VcoModule::default()))
@@ -727,6 +739,31 @@ mod tests {
             graph.add_cable(cable(c!(4), m!(2), m!(2), InPort::Cv)),
             Ok(())
         );
+    }
+
+    #[test]
+    fn a_cable_takes_an_amount_its_input_holds() {
+        let mut graph = voice();
+        // A cable into a filter's signal input carries from -200% to 200%.
+        assert_eq!(graph.set_amount(c!(1), -1.5), Ok(()));
+        assert_eq!(graph.cable(c!(1)).map(|cable| cable.amount), Some(-1.5));
+        let compiled = graph.compiled();
+        let at = compiled.cable_index_for_id(c!(1)).unwrap();
+        assert_eq!(compiled.cables()[at].amount, -1.5);
+        let before = graph.clone();
+        assert_eq!(
+            graph.set_amount(c!(1), 2.5),
+            Err(Refused::Amount {
+                cable: c!(1),
+                refusal: Refusal::OutOfRange(Span::new(-2.0, 2.0)),
+            })
+        );
+        assert!(matches!(
+            graph.set_amount(c!(2), f32::NAN),
+            Err(Refused::Amount { cable, refusal: Refusal::NotFinite }) if cable == c!(2)
+        ));
+        assert_eq!(graph.set_amount(c!(9), 1.0), Err(Refused::NoCable(c!(9))));
+        assert_eq!(graph, before);
     }
 
     #[test]

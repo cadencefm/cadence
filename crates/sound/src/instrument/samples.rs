@@ -124,23 +124,19 @@ impl Zone {
             let leads = first == Some(module) && samplers.all(|(_, other)| other.path.is_none());
             (leads, ModuleKind::Sampler(sampler))
         };
-        if !leads {
-            self.graph_mut().set_settings(module, loaded)?;
-            return Ok(());
+        // The sampler takes its sample and the sample's root, or refuses it and nothing
+        // moves. Where it leads, the zone's root then goes to it, taking every other
+        // sampler's root along, which cannot be refused.
+        self.graph_mut().set_settings(module, loaded)?;
+        if leads {
+            self.follow_root(module, root);
+            if let Some(keys) = sample.keys() {
+                self.set_keys(keys);
+            }
+            if let Some(velocities) = sample.velocities() {
+                self.set_velocities(velocities);
+            }
         }
-        // The sampler takes its sample and the sample's root; then the zone's root
-        // goes to it, taking every other sampler's root along. Nothing moves if the
-        // sampler refuses.
-        let mut led = self.clone();
-        led.graph_mut().set_settings(module, loaded)?;
-        led.follow_root(module, root);
-        if let Some(keys) = sample.keys() {
-            led.set_keys(keys);
-        }
-        if let Some(velocities) = sample.velocities() {
-            led.set_velocities(velocities);
-        }
-        *self = led;
         Ok(())
     }
 }
