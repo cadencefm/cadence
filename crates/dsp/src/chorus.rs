@@ -1,15 +1,16 @@
-//! Stereo quadrature-LFO BBD-style [`Chorus`] insert processor.
+//! Stereo quadrature-LFO [`Chorus`] insert processor.
 //!
 //! Uses a true `(1.0 - mix) * dry + mix * wet` crossfade, smoothed `rate` /
-//! `depth` / `width` / `mix`, cubic Hermite delay interpolation, [`TptOnePoleLpf`]
-//! warmth with denormal flushing, and click-free bypass crossfade.
+//! `depth` / `width` / `mix`, cubic Hermite delay interpolation, a
+//! [`HighCut`] on its voices that is none unless it is set, and click-free
+//! bypass crossfade.
 
-use crate::biquad::TptOnePoleLpf;
 use crate::bounds;
 use crate::delay::DelayLine;
 use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64};
 use crate::finite::{sanitize_clamp, sanitize_frame, sanitize_sample};
 use crate::gain::mix_stereo;
+use crate::high_cut::HighCut;
 use crate::osc::phase_wrap;
 use crate::rate::sanitize_sample_rate;
 use crate::smooth::Smoother;
@@ -20,6 +21,9 @@ pub struct ChorusPatch {
     pub rate_hz: f32,
     pub depth: f32,
     pub width: f32,
+    /// The high cut its moving voices pass through, in hertz. At the top of
+    /// [`bounds::HIGH_CUT_HZ`] there is none.
+    pub high_cut_hz: f32,
     pub mix: f32,
 }
 
@@ -29,13 +33,13 @@ impl Default for ChorusPatch {
             rate_hz: 0.55,
             depth: 0.45,
             width: 0.85,
+            high_cut_hz: *bounds::HIGH_CUT_HZ.end(),
             mix: 0.40,
         }
     }
 }
 
 const MAX_CHORUS_SECONDS: f64 = 0.064;
-const BBD_TONE_HZ: f64 = 8_500.0;
 
 /// Evaluate primary stereo quadrature LFO channels `(L, R)` at normalized cycle `phase_cycles`
 /// and stereo spread `width ∈ [0.0, 1.0]` (0° mono -> 90° quadrature wide).
@@ -103,7 +107,7 @@ pub struct Chorus {
     width: Smoother,
     mix: Smoother,
     bypass: BypassFader,
-    tone_lpf: TptOnePoleLpf,
+    high_cut: HighCut,
     last_patch: ChorusPatch,
     drain_frames: u32,
     tail_silent_frames: u32,
@@ -126,7 +130,7 @@ impl Chorus {
             width: Smoother::new(f64::from(default.width), 5.0, sr),
             mix: Smoother::new(f64::from(default.mix), 5.0, sr),
             bypass: BypassFader::new(sr),
-            tone_lpf: TptOnePoleLpf::new(sr, BBD_TONE_HZ),
+            high_cut: HighCut::new(sr, bounds::HIGH_CUT_HZ, default.high_cut_hz),
             last_patch: default,
             drain_frames,
             tail_silent_frames: 0,
@@ -145,7 +149,7 @@ impl Chorus {
     pub fn reset(&mut self) {
         self.line.reset();
         self.lfo.reset();
-        self.tone_lpf.reset();
+        self.high_cut.reset();
         self.rate_hz.snap(self.rate_hz.target());
         self.depth.snap(self.depth.target());
         self.width.snap(self.width.target());
@@ -186,10 +190,13 @@ impl Chorus {
             f64::from(mix_hi),
             f64::from(def.mix),
         );
+        let (cut_lo, cut_hi) = bounds::HIGH_CUT_HZ.into_inner();
+        let high_cut = sanitize_clamp(patch.high_cut_hz, cut_lo, cut_hi, def.high_cut_hz);
         let sanitized = ChorusPatch {
             rate_hz: rate as f32,
             depth: depth as f32,
             width: width as f32,
+            high_cut_hz: high_cut,
             mix: mix as f32,
         };
         if self.has_processed && sanitized == self.last_patch {
@@ -200,11 +207,13 @@ impl Chorus {
             self.rate_hz.snap(rate);
             self.depth.snap(depth);
             self.width.snap(width);
+            self.high_cut.snap(high_cut);
             self.mix.snap(mix);
         } else {
             self.rate_hz.set_target(rate);
             self.depth.set_target(depth);
             self.width.set_target(width);
+            self.high_cut.set_target(high_cut);
             self.mix.set_target(mix);
         }
     }
@@ -218,6 +227,7 @@ impl Chorus {
         self.bypass.advance_silent(bypassed);
         self.depth.advance_silent(frames);
         self.width.advance_silent(frames);
+        self.high_cut.advance_silent(frames);
         self.mix.advance_silent(frames);
         if bypassed {
             self.rate_hz.advance_silent(frames);
@@ -249,7 +259,7 @@ impl Chorus {
             BypassStep::SettledBypass => {
                 // O(1) validity reset prevents stale bursts when un-bypassed later.
                 self.line.reset();
-                self.tone_lpf.reset();
+                self.high_cut.clear();
                 self.tail_silent_frames = 0;
                 self.tail_quiet = true;
                 self.bypass.mark_idle();
@@ -289,16 +299,16 @@ impl Chorus {
             * f64::from(
                 self.line.read_cubic_channel(d_r1, 1) + self.line.read_cubic_channel(d_r2, 1),
             );
-        let toned = self.tone_lpf.process_stereo([wet_l, wet_r]);
+        let toned = self.high_cut.process_stereo([wet_l, wet_r]);
         if !self.tail_quiet && dry_silent {
             if toned[0].abs() < TAIL_SILENCE_FLOOR_F64
                 && toned[1].abs() < TAIL_SILENCE_FLOOR_F64
-                && self.tone_lpf.quiet()
+                && self.high_cut.quiet()
             {
                 self.tail_silent_frames = self.tail_silent_frames.saturating_add(1);
                 if self.tail_silent_frames >= self.drain_frames {
                     self.line.reset();
-                    self.tone_lpf.reset();
+                    self.high_cut.clear();
                     self.tail_silent_frames = 0;
                     self.tail_quiet = true;
                 }
@@ -348,6 +358,7 @@ impl crate::effect::StereoEffect for Chorus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::biquad::TptOnePoleLpf;
 
     #[test]
     fn chorus_mix_100_has_zero_dry_bleed_and_mix_50_has_flat_bass() {
@@ -360,6 +371,7 @@ mod tests {
                 depth: 0.5,
                 width: 1.0,
                 mix: 1.0,
+                ..ChorusPatch::default()
             });
             let first = ch.process([1.0, 1.0], false);
             assert!(
@@ -375,6 +387,7 @@ mod tests {
                     depth: 0.25,
                     width: 0.5,
                     mix: test_mix,
+                    ..ChorusPatch::default()
                 });
                 let warmup = (sr * 0.2) as usize;
                 let measure = (sr * 0.25) as usize;
@@ -407,6 +420,7 @@ mod tests {
             depth: 0.7,
             width: 1.0,
             mix: 0.6,
+            ..ChorusPatch::default()
         });
         let mut diff_energy = 0.0_f64;
         for i in 0..8000 {
@@ -429,6 +443,7 @@ mod tests {
                 depth: 0.6,
                 width: 1.0,
                 mix: 1.0,
+                ..ChorusPatch::default()
             });
             for _ in 0..512 {
                 let _ = ch.process([0.9, -0.9], false);
@@ -455,6 +470,7 @@ mod tests {
                 depth: f32::NAN,
                 width: f32::NAN,
                 mix: f32::NAN,
+                ..ChorusPatch::default()
             });
             let y = ch.process([0.5, -0.5], false);
             assert!(y[0].is_finite() && y[1].is_finite());
@@ -485,5 +501,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_voices_keep_their_top_unless_the_high_cut_is_set() {
+        let sr = 48_000.0;
+        // The power of a 10 kHz tone heard through the voices alone, held still.
+        let heard = |high_cut_hz: f32| {
+            let mut chorus = Chorus::new(sr);
+            chorus.set_parameters(ChorusPatch {
+                depth: 0.0,
+                high_cut_hz,
+                mix: 1.0,
+                ..ChorusPatch::default()
+            });
+            let mut power = 0.0_f64;
+            for n in 0..9_600 {
+                let turn = TAU * 10_000.0 * f64::from(n) / sr;
+                let x = (turn.sin() * 0.5) as f32;
+                let out = chorus.process([x, x], false);
+                if n >= 4_800 {
+                    power += f64::from(out[0]) * f64::from(out[0]);
+                }
+            }
+            power
+        };
+        // Set to 2 kHz, the high cut is all there is between the two: what a one-pole
+        // low-pass there takes off.
+        let left = heard(2_000.0) / heard(*bounds::HIGH_CUT_HZ.end());
+        let law = TptOnePoleLpf::magnitude(2_000.0, 10_000.0, sr).powi(2);
+        assert!((left / law - 1.0).abs() < 0.02, "{left} against {law}");
     }
 }

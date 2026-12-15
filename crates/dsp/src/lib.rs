@@ -42,6 +42,7 @@ pub mod filter;
 pub mod finite;
 pub mod float;
 pub mod gain;
+pub mod high_cut;
 pub mod interp;
 pub mod level;
 pub mod lofi;

@@ -3,15 +3,15 @@
 //!
 //! Supports mono-seeded L→R→L ping-pong bounce, independent stereo dual-delay mode
 //! with smooth click-free feedback-matrix blending, crossfaded time changes without
-//! pitch chirp, `.max(20.0)` BPM guard, TPT feedback damping, and click-free
-//! bypass crossfade.
+//! pitch chirp, `.max(20.0)` BPM guard, a [`HighCut`] on its repeats that is
+//! none unless it is set, and click-free bypass crossfade.
 
-use crate::biquad::TptOnePoleLpf;
 use crate::bounds;
 use crate::fade::{hann_fade_in, BypassFader, BypassStep, TAIL_SILENCE_FLOOR_F32};
 use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame};
 use crate::gain::mix_stereo;
 use crate::gain::stereo_mid;
+use crate::high_cut::HighCut;
 use crate::interp::hermite4;
 use crate::rate::sanitize_sample_rate;
 use crate::smooth::Smoother;
@@ -35,6 +35,9 @@ pub struct DelayPatch {
     pub mode: DelayMode,
     pub steps: f32,
     pub feedback: f32,
+    /// The high cut each repeat passes through once more, in hertz. At the top of
+    /// [`bounds::HIGH_CUT_HZ`] there is none, and every repeat is the sound it repeats.
+    pub high_cut_hz: f32,
     pub mix: f32,
 }
 
@@ -44,6 +47,7 @@ impl Default for DelayPatch {
             mode: DelayMode::PingPong,
             steps: 3.0,
             feedback: 0.30,
+            high_cut_hz: *bounds::HIGH_CUT_HZ.end(),
             mix: 1.0,
         }
     }
@@ -285,7 +289,7 @@ pub struct Delay {
     mix: Smoother,
     ping_pong_blend: Smoother,
     bypass: BypassFader,
-    damp_lpf: TptOnePoleLpf,
+    high_cut: HighCut,
     last_params: Option<(DelayPatch, Bpm)>,
     tail_silent_frames: u32,
     tail_quiet: bool,
@@ -293,7 +297,6 @@ pub struct Delay {
 }
 
 impl Delay {
-    const DAMP_HZ: f64 = 8_500.0;
     const XFADE_SEC: f64 = 0.030;
 
     /// Construct an eagerly allocated delay buffer supporting [`MAX_DELAY_SECONDS`] (12 s).
@@ -319,7 +322,7 @@ impl Delay {
             mix: Smoother::new(1.0, 5.0, sr),
             ping_pong_blend: Smoother::new(1.0, 5.0, sr),
             bypass: BypassFader::new(sr),
-            damp_lpf: TptOnePoleLpf::new(sr, Self::DAMP_HZ),
+            high_cut: HighCut::new(sr, bounds::HIGH_CUT_HZ, *bounds::HIGH_CUT_HZ.end()),
             last_params: None,
             tail_silent_frames: 0,
             tail_quiet: true,
@@ -334,7 +337,7 @@ impl Delay {
 
     pub fn reset(&mut self) {
         self.line.reset();
-        self.damp_lpf.reset();
+        self.high_cut.reset();
         self.time_a = self.target_time;
         self.time_b = self.target_time;
         self.xfade = 1.0;
@@ -372,10 +375,13 @@ impl Delay {
             f64::from(mix_hi),
             f64::from(def.mix),
         );
+        let (cut_lo, cut_hi) = bounds::HIGH_CUT_HZ.into_inner();
+        let high_cut = sanitize_clamp(patch.high_cut_hz, cut_lo, cut_hi, def.high_cut_hz);
         let sanitized = DelayPatch {
             mode: patch.mode,
             steps: steps as f32,
             feedback: fb as f32,
+            high_cut_hz: high_cut,
             mix: mix as f32,
         };
         if self.has_processed && self.last_params == Some((sanitized, bpm)) {
@@ -393,10 +399,12 @@ impl Delay {
             self.time_b = target_time;
             self.xfade = 1.0;
             self.feedback.snap(fb);
+            self.high_cut.snap(high_cut);
             self.mix.snap(mix);
             self.ping_pong_blend.snap(pp);
         } else {
             self.feedback.set_target(fb);
+            self.high_cut.set_target(high_cut);
             self.mix.set_target(mix);
             self.ping_pong_blend.set_target(pp);
             if self.tail_quiet {
@@ -418,6 +426,7 @@ impl Delay {
         self.has_processed = true;
         self.bypass.advance_silent(bypassed);
         self.feedback.advance_silent(frames);
+        self.high_cut.advance_silent(frames);
         self.mix.advance_silent(frames);
         self.ping_pong_blend.advance_silent(frames);
         self.time_a = self.target_time;
@@ -474,7 +483,7 @@ impl Delay {
             self.tail_silent_frames = 0;
         }
         let damped = self
-            .damp_lpf
+            .high_cut
             .process_stereo([f64::from(delayed[0]), f64::from(delayed[1])]);
 
         // Smooth convex blend between Stereo (independent dual-channel feedback) and
@@ -495,7 +504,7 @@ impl Delay {
                 .max(delayed[1].abs())
                 .max(next_l.abs())
                 .max(next_r.abs());
-            if tail_peak < TAIL_SILENCE_FLOOR_F32 && self.damp_lpf.quiet() {
+            if tail_peak < TAIL_SILENCE_FLOOR_F32 && self.high_cut.quiet() {
                 self.tail_silent_frames = self.tail_silent_frames.saturating_add(1);
                 let active_delay = if self.xfade < 1.0 {
                     self.time_a.max(self.time_b).max(self.target_time)
@@ -506,7 +515,7 @@ impl Delay {
                 if self.tail_silent_frames >= drain_frames {
                     // O(1) validity reset (zero memset on RT thread) clears any longer stale history.
                     self.line.reset();
-                    self.damp_lpf.reset();
+                    self.high_cut.clear();
                     self.time_a = self.target_time;
                     self.time_b = self.target_time;
                     self.xfade = 1.0;
@@ -561,6 +570,7 @@ impl crate::effect::StereoEffect for Delay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::biquad::TptOnePoleLpf;
 
     #[test]
     fn centered_mono_impulse_bounces_asymmetrically_left_right_left() {
@@ -575,6 +585,7 @@ mod tests {
                     steps,
                     feedback: 0.6,
                     mix: 1.0,
+                    ..DelayPatch::default()
                 },
                 Bpm::clamped(bpm),
             );
@@ -635,6 +646,7 @@ mod tests {
                 steps: 2.0,
                 feedback: 0.5,
                 mix: 1.0,
+                ..DelayPatch::default()
             },
             Bpm::clamped(120.0),
         );
@@ -646,6 +658,7 @@ mod tests {
                         steps: 6.0,
                         feedback: 0.5,
                         mix: 1.0,
+                        ..DelayPatch::default()
                     },
                     Bpm::clamped(120.0),
                 );
@@ -676,6 +689,7 @@ mod tests {
                 steps: 32.0,
                 feedback: 0.0,
                 mix: 1.0,
+                ..DelayPatch::default()
             },
             Bpm::clamped(bpm),
         );
@@ -708,6 +722,7 @@ mod tests {
                 steps: 32.0,
                 feedback: 0.25,
                 mix: 1.0,
+                ..DelayPatch::default()
             },
             Bpm::clamped(40.0),
         );
@@ -722,6 +737,7 @@ mod tests {
                 steps: 32.0,
                 feedback: 0.25,
                 mix: 1.0,
+                ..DelayPatch::default()
             },
             Bpm::clamped(20.0),
         );
@@ -743,6 +759,7 @@ mod tests {
                 steps,
                 feedback: 0.6,
                 mix: 1.0,
+                ..DelayPatch::default()
             };
 
             let run_impulse = |imp: [f32; 2]| -> Vec<[f32; 2]> {
@@ -824,6 +841,7 @@ mod tests {
             steps: 1.0,
             feedback: 0.75,
             mix: 1.0,
+            ..DelayPatch::default()
         };
         let st = DelayPatch {
             mode: DelayMode::Stereo,
@@ -867,6 +885,7 @@ mod tests {
                     steps: 0.25,
                     feedback: 0.2,
                     mix: 1.0,
+                    ..DelayPatch::default()
                 },
                 Bpm::clamped(240.0), // 1/16 = 62.5 ms -> 0.25 step = ~15.6 ms
             );
@@ -897,6 +916,7 @@ mod tests {
                     steps: 2.0,
                     feedback: 0.5,
                     mix: 1.0,
+                    ..DelayPatch::default()
                 },
                 Bpm::clamped(240.0),
             );
@@ -912,6 +932,7 @@ mod tests {
                     steps: f32::NAN,
                     feedback: f32::NAN,
                     mix: f32::NAN,
+                    ..DelayPatch::default()
                 },
                 Bpm::DEFAULT,
             );
@@ -974,5 +995,47 @@ mod tests {
                 assert_eq!(line.read_cubic_channel(d, 99), 0.0);
             }
         }
+    }
+
+    #[test]
+    fn a_repeat_is_the_sound_it_repeats_unless_the_high_cut_is_set() {
+        let sr = 48_000.0;
+        let bpm = Bpm::clamped(120.0);
+        let step = (sr * bpm.step_seconds()) as usize;
+        // The power of the first repeat of a burst of a 12 kHz tone, and of the second,
+        // which has been round once more.
+        let repeats = |high_cut_hz: f32| {
+            let mut delay = Delay::new(sr);
+            let patch = DelayPatch {
+                mode: DelayMode::Stereo,
+                steps: 1.0,
+                feedback: 0.5,
+                high_cut_hz,
+                mix: 1.0,
+            };
+            delay.set_parameters(patch, bpm);
+            let mut power = [0.0_f64; 3];
+            for n in 0..3 * step {
+                let turn = std::f64::consts::TAU * 12_000.0 * n as f64 / sr;
+                let x = if n < step / 2 {
+                    (turn.sin() * 0.5) as f32
+                } else {
+                    0.0
+                };
+                let heard = delay.process([x, x], false);
+                power[n / step] += f64::from(heard[0]) * f64::from(heard[0]);
+            }
+            (power[1], power[2])
+        };
+        // Open, the second is the first turned down by the feedback and nothing else.
+        let (first, second) = repeats(*bounds::HIGH_CUT_HZ.end());
+        assert!((second / first - 0.25).abs() < 1e-4, "{}", second / first);
+        // Set, each time round takes off what a one-pole low-pass there does, and the
+        // first repeat, which has not been round, is as it was.
+        let (cut_first, cut_second) = repeats(2_000.0);
+        assert_eq!(cut_first, first);
+        let left = cut_second / cut_first / 0.25;
+        let law = TptOnePoleLpf::magnitude(2_000.0, 12_000.0, sr).powi(2);
+        assert!((left / law - 1.0).abs() < 0.02, "{left} against {law}");
     }
 }

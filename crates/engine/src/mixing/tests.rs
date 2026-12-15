@@ -89,6 +89,7 @@ fn echo(mix: f32) -> EffectDevice {
         steps: 1.0,
         feedback: 0.0,
         mix,
+        ..DelayPatch::default()
     }))
 }
 

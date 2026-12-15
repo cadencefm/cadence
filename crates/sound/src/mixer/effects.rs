@@ -167,6 +167,7 @@ impl_effect_patch!(DelayPatch, {
     choice DelayMode => mode: DelayMode,
     f32    Time      => steps,
     f32    Feedback  => feedback,
+    f32    HighCut   => high_cut_hz,
     f32    Mix       => mix,
 });
 
@@ -180,10 +181,11 @@ impl_effect_patch!(EqPatch, {
 });
 
 impl_effect_patch!(ChorusPatch, {
-    f32 Rate  => rate_hz,
-    f32 Depth => depth,
-    f32 Width => width,
-    f32 Mix   => mix,
+    f32 Rate    => rate_hz,
+    f32 Depth   => depth,
+    f32 Width   => width,
+    f32 HighCut => high_cut_hz,
+    f32 Mix     => mix,
 });
 
 impl_effect_patch!(DrivePatch, {

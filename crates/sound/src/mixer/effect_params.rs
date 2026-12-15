@@ -4,6 +4,7 @@
 use super::EffectKindTag;
 use crate::filter_grooves::GrooveSlot;
 use crate::steps::HALVES;
+use cadence_dsp::bounds::HIGH_CUT_HZ;
 use cadence_dsp::delay::DelayMode;
 use cadence_dsp::filter::FilterMode;
 use cadence_dsp::saturate::{
@@ -51,6 +52,7 @@ cadence_notation::define_choice_enum! {
         DelayMode => ("delay_mode", "Mode", ["delaymode"]),
         DriveMode => ("drive_mode", "Mode", ["drivemode"]),
         Asymmetry => ("asymmetry", "Asym", ["asym", "bias", "symmetry", "sym"]),
+        HighCut => ("high_cut", "High Cut", ["highcut", "hicut", "hi_cut", "lpf"]),
     }
 }
 
@@ -84,7 +86,13 @@ impl Param for EffectParam {
 }
 
 impl EffectParam {
-    pub const DELAY: [Self; 4] = [Self::DelayMode, Self::Time, Self::Feedback, Self::Mix];
+    pub const DELAY: [Self; 5] = [
+        Self::DelayMode,
+        Self::Time,
+        Self::Feedback,
+        Self::HighCut,
+        Self::Mix,
+    ];
     pub const REVERB: [Self; 6] = [
         Self::Size,
         Self::Decay,
@@ -101,7 +109,13 @@ impl EffectParam {
         Self::MidQ,
         Self::High,
     ];
-    pub const CHORUS: [Self; 4] = [Self::Rate, Self::Depth, Self::Width, Self::Mix];
+    pub const CHORUS: [Self; 5] = [
+        Self::Rate,
+        Self::Depth,
+        Self::Width,
+        Self::HighCut,
+        Self::Mix,
+    ];
     pub const DRIVE: [Self; 6] = [
         Self::DriveMode,
         Self::Drive,
@@ -172,6 +186,8 @@ impl EffectParam {
             Self::DelayMode => Spec::choice::<DelayMode>(),
             Self::DriveMode => Spec::choice::<DriveMode>(),
             Self::Asymmetry => Spec::linear(-1.0, 1.0, &unit::Percent::BIPOLAR, Step::HUNDREDTHS),
+            // At its top there is no filter: see `cadence_dsp::high_cut`.
+            Self::HighCut => frequency(*HIGH_CUT_HZ.start(), *HIGH_CUT_HZ.end()),
         }
     }
 

@@ -5,18 +5,16 @@
 //! All waveshapers satisfy exact identity `f(x, 0.0) == x` with smooth continuity
 //! across `drive ∈ [0.0, 1.0]` for click-free drive automation from zero.
 
-use crate::biquad::{DcBlocker, TptOnePoleLpf};
+use crate::biquad::DcBlocker;
 use crate::bounds;
 use crate::fade::{BypassFader, BypassStep};
 use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame, sanitize_sample};
 use crate::gain::mix_stereo;
+use crate::high_cut::HighCut;
 use crate::level::db_to_lin;
 use crate::level::LIN_FLOOR;
-use crate::rate::{
-    clamp_freq_hz, control_stride_last_tick, control_stride_mask, sanitize_sample_rate,
-    NYQUIST_SAFE_RATIO,
-};
-use crate::smooth::{one_pole_coeff_ms, LogSmoother, Smoother};
+use crate::rate::sanitize_sample_rate;
+use crate::smooth::Smoother;
 
 modes! {
     /// The waveshaper circuit a drive stage models.
@@ -608,14 +606,14 @@ pub fn shape_drive_oversampled_2x(
 /// Multi-mode saturator/distortion/wavefolder insert composing [`drive_shape_mode_asym_f64`],
 /// zero-alloc polyphase halfband 2× oversampling ([`Halfband2x`] / [`shape_drive_oversampled_2x`])
 /// across `Tape`, `HardClip`, and `Fold`, click-free `DriveMode` crossfading, [`DcBlocker`],
-/// [`TptOnePoleLpf`], smoothed parameters, and click-free bypass crossfade. Zero heap allocations.
+/// a [`HighCut`] for its tone, smoothed parameters, and click-free bypass crossfade. Zero heap allocations.
 ///
 /// Nothing is in the path that the settings do not ask for. The DC blocker is there only
-/// while the shape is lopsided, which is when it leaves an offset behind, and the tone
-/// low-pass is out at the top of its range; each fades in and out. With no drive and the
-/// tone open, what comes in goes out late by the oversampler and otherwise as it came.
+/// while the shape is lopsided, which is when it leaves an offset behind, and fades in
+/// and out; the tone is a [`HighCut`], out of the path at the top of its range. With no
+/// drive and the tone open, what comes in goes out late by the oversampler and otherwise
+/// as it came.
 pub struct Drive {
-    sample_rate: f64,
     mode: DriveMode,
     prev_mode: DriveMode,
     mode_xfade: Smoother,
@@ -623,24 +621,17 @@ pub struct Drive {
     asymmetry: Smoother,
     output_gain: Smoother,
     mix: Smoother,
-    tone_hz: LogSmoother,
-    tone_coeff: f64,
+    tone: HighCut,
     bypass: BypassFader,
     os: Halfband2x,
     dry_align: Halfband2xDryAlign,
-    tone_lpf: TptOnePoleLpf,
-    /// How far the tone low-pass is out of the path: 1 at the top of the tone's range.
-    tone_open: Smoother,
     dc_blocker: DcBlocker,
     /// How far the DC blocker is in the path: 1 while the shape is lopsided.
     dc_block: Smoother,
     last_patch: DrivePatch,
     has_processed: bool,
-    ctrl_count: u32,
-    ctrl_mask: u32,
     cached_shaper_key: (u64, u64, DriveMode),
     cached_shaper: DriveShaperCoeffs,
-    cached_tone_bits: u64,
 }
 
 impl Drive {
@@ -649,14 +640,7 @@ impl Drive {
         let default = DrivePatch::default();
         let init_drive = f64::from(sanitize_sample(default.drive).clamp(0.0, 1.0));
         let init_asym = f64::from(sanitize_sample(default.asymmetry).clamp(-1.0, 1.0));
-        let init_tone = clamp_freq_hz(
-            f64::from(default.tone_hz),
-            f64::from(DRIVE_MIN_TONE_HZ),
-            sr,
-            f64::from(DRIVE_MAX_TONE_HZ),
-        );
         let mut d = Self {
-            sample_rate: sr,
             mode: default.mode,
             prev_mode: default.mode,
             mode_xfade: Smoother::new(1.0, 3.0, sr),
@@ -664,26 +648,16 @@ impl Drive {
             asymmetry: Smoother::new(init_asym, 4.0, sr),
             output_gain: Smoother::new(db_to_lin(f64::from(default.output_db)), 4.0, sr),
             mix: Smoother::new(f64::from(default.mix), 4.0, sr),
-            tone_hz: LogSmoother::new_clamped(
-                init_tone,
-                f64::from(DRIVE_MIN_TONE_HZ),
-                sr * NYQUIST_SAFE_RATIO,
-            ),
-            tone_coeff: one_pole_coeff_ms(4.0, sr),
+            tone: HighCut::new(sr, bounds::TONE_HZ, default.tone_hz),
             bypass: BypassFader::new(sr),
             os: Halfband2x::new(),
             dry_align: Halfband2xDryAlign::new(),
-            tone_lpf: TptOnePoleLpf::new(sr, init_tone),
-            tone_open: Smoother::new(0.0, 4.0, sr),
             dc_blocker: DcBlocker::new(sr),
             dc_block: Smoother::new(0.0, 4.0, sr),
             last_patch: default,
             has_processed: false,
-            ctrl_count: 0,
-            ctrl_mask: control_stride_mask(sr, 6_000.0),
             cached_shaper_key: (init_drive.to_bits(), init_asym.to_bits(), default.mode),
             cached_shaper: DriveShaperCoeffs::new(init_drive, init_asym, default.mode),
-            cached_tone_bits: init_tone.to_bits(),
         };
         d.set_parameters(default);
         d
@@ -696,13 +670,13 @@ impl Drive {
 
     #[cfg(test)]
     pub(crate) fn tone_hz_current(&self) -> f64 {
-        self.tone_hz.current()
+        self.tone.hz()
     }
 
     pub fn reset(&mut self) {
         self.os.reset();
         self.dry_align.reset();
-        self.tone_lpf.reset();
+        self.tone.reset();
         self.dc_blocker.reset();
         self.prev_mode = self.mode;
         self.mode_xfade.snap(1.0);
@@ -710,17 +684,12 @@ impl Drive {
         self.asymmetry.snap(self.asymmetry.target());
         self.output_gain.snap(self.output_gain.target());
         self.mix.snap(self.mix.target());
-        self.tone_hz.snap_to_target();
-        let tone = self.tone_hz.current();
-        self.tone_lpf.set_cutoff(self.sample_rate, tone);
-        self.cached_tone_bits = tone.to_bits();
         let d = self.drive.current();
         let a = self.asymmetry.current();
         self.cached_shaper_key = (d.to_bits(), a.to_bits(), self.mode);
         self.cached_shaper = DriveShaperCoeffs::new(d, a, self.mode);
         self.bypass.reset();
         self.has_processed = false;
-        self.ctrl_count = 0;
     }
 
     pub fn set_parameters(&mut self, patch: DrivePatch) {
@@ -754,23 +723,17 @@ impl Drive {
             f64::from(mix_hi),
             f64::from(def.mix),
         );
-        let tone_asked = sanitize_clamp(
+        let tone = sanitize_clamp(
             f64::from(patch.tone_hz),
             f64::from(tone_lo),
             f64::from(tone_hi),
             f64::from(def.tone_hz),
-        );
-        let tone = clamp_freq_hz(
-            tone_asked,
-            f64::from(tone_lo),
-            self.sample_rate,
-            f64::from(def.tone_hz),
-        );
+        ) as f32;
         let sanitized = DrivePatch {
             mode: patch.mode,
             drive: drive as f32,
             asymmetry: asym as f32,
-            tone_hz: tone as f32,
+            tone_hz: tone,
             output_db: out_db as f32,
             mix: mix as f32,
         };
@@ -779,11 +742,9 @@ impl Drive {
         }
         self.last_patch = sanitized;
         let out_gain = db_to_lin(out_db);
-        let weight = |on: bool| if on { 1.0 } else { 0.0 };
-        let open = weight(tone_asked >= f64::from(tone_hi));
-        let block = weight(DriveShaperCoeffs::new(drive, asym, patch.mode).lopsided());
+        let lopsided = DriveShaperCoeffs::new(drive, asym, patch.mode).lopsided();
+        let block = if lopsided { 1.0 } else { 0.0 };
         if !self.has_processed {
-            self.tone_open.snap(open);
             self.dc_block.snap(block);
             self.mode = patch.mode;
             self.prev_mode = patch.mode;
@@ -792,9 +753,7 @@ impl Drive {
             self.asymmetry.snap(asym);
             self.output_gain.snap(out_gain);
             self.mix.snap(mix);
-            self.tone_hz.snap(tone);
-            self.tone_lpf.set_cutoff(self.sample_rate, tone);
-            self.cached_tone_bits = tone.to_bits();
+            self.tone.snap(tone);
             self.cached_shaper_key = (drive.to_bits(), asym.to_bits(), patch.mode);
             self.cached_shaper = DriveShaperCoeffs::new(drive, asym, patch.mode);
         } else {
@@ -808,8 +767,7 @@ impl Drive {
             self.asymmetry.set_target(asym);
             self.output_gain.set_target(out_gain);
             self.mix.set_target(mix);
-            self.tone_hz.set_target(tone);
-            self.tone_open.set_target(open);
+            self.tone.set_target(tone);
             self.dc_block.set_target(block);
         }
     }
@@ -826,24 +784,8 @@ impl Drive {
         self.output_gain.advance_silent(frames);
         self.mix.advance_silent(frames);
         self.mode_xfade.advance_silent(frames);
-        self.tone_open.advance_silent(frames);
         self.dc_block.advance_silent(frames);
-        if let Some(last_tick) = control_stride_last_tick(self.ctrl_count, self.ctrl_mask, frames) {
-            self.tone_hz.advance_silent(self.tone_coeff, last_tick + 1);
-            let tone = self.tone_hz.current();
-            let tone_bits = tone.to_bits();
-            if tone_bits != self.cached_tone_bits {
-                self.cached_tone_bits = tone_bits;
-                self.tone_lpf.set_cutoff(self.sample_rate, tone);
-            }
-            let rem = frames - 1 - last_tick;
-            if rem > 0 {
-                self.tone_hz.advance_silent(self.tone_coeff, rem);
-            }
-        } else {
-            self.tone_hz.advance_silent(self.tone_coeff, frames);
-        }
-        self.ctrl_count = self.ctrl_count.wrapping_add(frames as u32) & self.ctrl_mask;
+        self.tone.advance_silent(frames);
         let drv = self.drive.current();
         let asym = self.asymmetry.current();
         let key = (drv.to_bits(), asym.to_bits(), self.mode);
@@ -864,7 +806,7 @@ impl Drive {
             BypassStep::SettledBypass => {
                 self.os.reset();
                 self.dry_align.reset();
-                self.tone_lpf.reset();
+                self.tone.clear();
                 self.dc_blocker.reset();
                 self.bypass.mark_idle();
                 self.advance_silent_frames(1, true);
@@ -877,16 +819,7 @@ impl Drive {
         let asym = self.asymmetry.next();
         let out_g = self.output_gain.next();
         let mix = self.mix.next();
-        let tone = self.tone_hz.step(self.tone_coeff);
         let m_xf = self.mode_xfade.next();
-        if self.ctrl_count == 0 {
-            let tone_bits = tone.to_bits();
-            if tone_bits != self.cached_tone_bits {
-                self.cached_tone_bits = tone_bits;
-                self.tone_lpf.set_cutoff(self.sample_rate, tone);
-            }
-        }
-        self.ctrl_count = self.ctrl_count.wrapping_add(1) & self.ctrl_mask;
 
         let dry64 = [f64::from(dry[0]), f64::from(dry[1])];
         let dry_aligned = self.dry_align.process_stereo(dry64);
@@ -910,12 +843,11 @@ impl Drive {
             })
         };
 
-        // The blocker and the low-pass always run, so each has followed the sound by the
-        // time it is wanted, and each is in the path only as far as its weight says.
+        // The blocker always runs, so it has followed the sound by the time it is
+        // wanted, and it is in the path only as far as its weight says.
         let dc_free = self.dc_blocker.process_stereo(shaped);
         let level = mix_stereo(shaped, dc_free, self.dc_block.next());
-        let filtered = self.tone_lpf.process_stereo(level);
-        let toned = mix_stereo(filtered, level, self.tone_open.next());
+        let toned = self.tone.process_stereo(level);
         let wet = [toned[0] * out_g, toned[1] * out_g];
         let active_out = mix_stereo(dry_aligned, wet, mix);
         let out = mix_stereo(dry64, active_out, bypass_w);
@@ -946,7 +878,7 @@ impl crate::effect::StereoEffect for Drive {
             && (bypassed
                 || (self.os.quiet()
                     && self.dry_align.quiet()
-                    && self.tone_lpf.quiet()
+                    && self.tone.quiet()
                     && self.dc_blocker.quiet()))
     }
 

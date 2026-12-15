@@ -16,6 +16,8 @@ pub const SIZE: RangeInclusive<f32> = 0.0..=1.0;
 pub const DECAY_SECONDS: RangeInclusive<f32> = 0.2..=12.0;
 pub const DAMPING_HZ: RangeInclusive<f32> = 500.0..=18000.0;
 pub const PREDELAY_MS: RangeInclusive<f32> = 0.0..=120.0;
+/// A delay's and a chorus's high cut. Its top asks for no filter.
+pub const HIGH_CUT_HZ: RangeInclusive<f32> = 500.0..=20_000.0;
 pub const WIDTH: RangeInclusive<f32> = 0.0..=1.0;
 pub const HPF_HZ: RangeInclusive<f32> = 20.0..=600.0;
 pub const LOW_DB: RangeInclusive<f32> = -12.0..=12.0;
