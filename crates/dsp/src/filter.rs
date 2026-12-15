@@ -1,16 +1,17 @@
 //! Zero-delay-feedback (TPT/ZDF) multi-mode State Variable Filter (`Svf`),
 //! 4-pole nonlinear TB-303 Acid Ladder (`AcidLadder`, unified `k = 3.85`),
-//! exact complex frequency responses (including parallel dry/wet mix), and
-//! Cadence's rhythmic stereo `RhythmicFilter` insert processor.
+//! exact complex frequency responses (including parallel dry/wet mix), and the filter
+//! stage built on them: [`FilterStage`] is the one signal path, which the mixer's
+//! [`RhythmicFilter`] and a voice's filter module each run.
 
 use crate::biquad::{prewarped_freq_ratio, TptOnePoleLpf};
 use crate::bounds;
 use crate::env::{CompiledFilterPattern, RhythmicEnv};
-use crate::fade::{BypassFader, BypassStep, TAIL_SILENCE_FLOOR_F64};
+use crate::fade::{BypassFader, BypassStep, Crossing, Crossover, TAIL_SILENCE_FLOOR_F64};
 use crate::finite::{flush_denormal, sanitize_clamp, sanitize_frame, sanitize_sample};
 use crate::gain::mix_stereo;
 use crate::level::lin_to_db;
-use crate::level::LIN_FLOOR;
+use crate::pitch::octaves_to_ratio;
 use crate::rate::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, sanitize_sample_rate,
     NYQUIST_SAFE_RATIO,
@@ -18,7 +19,7 @@ use crate::rate::{
 use crate::saturate::SoftClipCoeffs;
 use crate::smooth::{one_pole_coeff_ms, LogSmoother, Smoother};
 use crate::tempo::Bpm;
-use std::f64::consts::{LN_2, PI};
+use std::f64::consts::PI;
 
 modes! {
     /// The response a filter stage has.
@@ -63,6 +64,9 @@ impl Default for FilterPatch {
         }
     }
 }
+
+/// The lowest cutoff a filter is tuned to, in hertz.
+pub const LOWEST_CUTOFF_HZ: f64 = 20.0;
 
 /// Cutoff threshold (Hz) above which a flat (`resonance <= SVF_BYPASS_RESONANCE_EPS`)
 /// low-pass voice/bus filter is considered transparently bypassed.
@@ -196,7 +200,7 @@ impl SvfCoeffs {
     #[inline]
     pub fn with_damping(sample_rate: f64, cutoff_hz: f64, k: f64) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
-        let fc = clamp_freq_hz(cutoff_hz, 20.0, sr, 20.0);
+        let fc = clamp_freq_hz(cutoff_hz, LOWEST_CUTOFF_HZ, sr, LOWEST_CUTOFF_HZ);
         let k = if k.is_finite() {
             k.clamp(0.05, 4.0)
         } else {
@@ -307,7 +311,7 @@ impl AcidCoeffs {
     #[inline]
     pub fn new(sample_rate: f64, cutoff_hz: f64, resonance: f32) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
-        let fc = clamp_freq_hz(cutoff_hz, 20.0, sr, 20.0);
+        let fc = clamp_freq_hz(cutoff_hz, LOWEST_CUTOFF_HZ, sr, LOWEST_CUTOFF_HZ);
         let res = f64::from(if resonance.is_finite() {
             resonance.clamp(0.0, 0.95)
         } else {
@@ -389,7 +393,13 @@ pub fn svf_transfer(
     freq_hz: f64,
     sample_rate: f64,
 ) -> (f64, f64) {
-    let u = prewarped_freq_ratio(f64::from(cutoff_hz), freq_hz, 20.0, 1_000.0, sample_rate);
+    let u = prewarped_freq_ratio(
+        f64::from(cutoff_hz),
+        freq_hz,
+        LOWEST_CUTOFF_HZ,
+        1_000.0,
+        sample_rate,
+    );
     let res = sanitize_clamp(f64::from(resonance), 0.0, 0.95, 0.0);
     let k = 2.0 - 1.98 * res;
     let d_re = 1.0 - u * u;
@@ -408,7 +418,13 @@ pub fn svf_transfer(
 /// `6 dB/oct` low-pass filter (`H(s) = 1 / (1 + s/ωc)`).
 #[inline]
 pub fn one_pole_lpf_transfer(cutoff_hz: f32, freq_hz: f64, sample_rate: f64) -> (f64, f64) {
-    let u = prewarped_freq_ratio(f64::from(cutoff_hz), freq_hz, 20.0, 1_000.0, sample_rate);
+    let u = prewarped_freq_ratio(
+        f64::from(cutoff_hz),
+        freq_hz,
+        LOWEST_CUTOFF_HZ,
+        1_000.0,
+        sample_rate,
+    );
     let denom = (1.0 + u * u).max(1e-24);
     (1.0 / denom, -u / denom)
 }
@@ -422,7 +438,13 @@ pub fn acid_ladder_transfer(
     freq_hz: f64,
     sample_rate: f64,
 ) -> (f64, f64) {
-    let u = prewarped_freq_ratio(f64::from(cutoff_hz), freq_hz, 20.0, 1_000.0, sample_rate);
+    let u = prewarped_freq_ratio(
+        f64::from(cutoff_hz),
+        freq_hz,
+        LOWEST_CUTOFF_HZ,
+        1_000.0,
+        sample_rate,
+    );
     let res = sanitize_clamp(f64::from(resonance), 0.0, 0.95, 0.0);
     let k = ACID_LADDER_K_SCALE * res;
     let u2 = u * u;
@@ -499,14 +521,321 @@ pub fn filter_mix_magnitude_db(
     lin_to_db(re.hypot(im))
 }
 
-/// Stereo resonant multi-mode rhythmic filter insert processor composing
-/// [`Svf`], [`AcidLadder`], [`RhythmicEnv`], [`SoftClipCoeffs`],
-/// smooth parameter slewing, and click-free mode & bypass crossfades. Zero heap allocations.
-pub struct RhythmicFilter {
+/// How long a setting of the mixer's filter takes to reach where it is set, in
+/// milliseconds.
+const GLIDE_MS: f32 = 4.0;
+/// How often the mixer's filter is tuned again while what moves its cutoff moves, in
+/// hertz.
+const RETUNE_HZ: f64 = 6_000.0;
+
+/// The filters a stage holds: one for each way of filtering that its modes take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Topology {
+    /// The state-variable filter, whose outputs are the low-, band- and high-pass modes.
+    StateVariable,
+    /// The acid ladder.
+    Ladder,
+    /// The one-pole low-pass.
+    OnePole,
+}
+
+impl Topology {
+    const ALL: [Self; 3] = [Self::StateVariable, Self::Ladder, Self::OnePole];
+
+    /// The topology that filters in `mode`.
+    #[inline]
+    const fn of(mode: FilterMode) -> Self {
+        match mode {
+            FilterMode::LowPass | FilterMode::BandPass | FilterMode::HighPass => {
+                Self::StateVariable
+            }
+            FilterMode::AcidLowPass => Self::Ladder,
+            FilterMode::LowPass6 => Self::OnePole,
+        }
+    }
+
+    /// Its place in a set of topologies held as bits.
+    #[inline]
+    const fn bit(self) -> u8 {
+        match self {
+            Self::StateVariable => 1,
+            Self::Ladder => 2,
+            Self::OnePole => 4,
+        }
+    }
+
+    /// The topologies one frame of a crossing runs.
+    #[inline]
+    const fn run_by(crossing: Crossing<FilterMode>) -> u8 {
+        match crossing {
+            Crossing::One(mode) => Self::of(mode).bit(),
+            Crossing::Two { from, to, .. } => Self::of(from).bit() | Self::of(to).bit(),
+        }
+    }
+}
+
+/// The path a filter puts one stereo sound through: driven into a soft clip as hard as
+/// it is asked, filtered in its mode, and mixed with the sound that came in.
+///
+/// The mixer's [`RhythmicFilter`] and a voice's filter module each run one. Each tunes
+/// it to the cutoff it has arrived at, with whatever moves the cutoff already applied,
+/// and hands it the drive and the mix for each frame. A change of mode crosses over
+/// through a [`Crossover`]. A filter that comes into the path, by a change of mode or
+/// one that was waiting, starts holding nothing; every filter in the path is tuned to
+/// where the stage is.
+///
+/// Nothing is in the path that a setting does not ask for. With no mix, what comes in
+/// goes out as it came. Nothing is allocated.
+#[derive(Clone, Copy, Debug)]
+pub struct FilterStage {
     sample_rate: f64,
-    mode: FilterMode,
-    prev_mode: FilterMode,
-    mode_xfade: Smoother,
+    mode: Crossover<FilterMode>,
+    /// The topologies the last frame ran, as bits.
+    in_path: u8,
+    svf: Svf,
+    acid: AcidLadder,
+    one_pole: TptOnePoleLpf,
+    svf_coeffs: SvfCoeffs,
+    acid_coeffs: AcidCoeffs,
+    /// Where every filter in the path is tuned.
+    cutoff_hz: f64,
+    resonance: f32,
+    /// The drive the shape below was worked out for, as bits.
+    shaped_by: u64,
+    shape: SoftClipCoeffs,
+    #[cfg(test)]
+    retunes: u64,
+}
+
+impl FilterStage {
+    /// A stage at `sample_rate` in `mode`, tuned to `cutoff_hz` and `resonance` and
+    /// holding no sound.
+    pub fn new(sample_rate: f64, mode: FilterMode, cutoff_hz: f64, resonance: f32) -> Self {
+        let sample_rate = sanitize_sample_rate(sample_rate);
+        let cutoff_hz = clamp_freq_hz(cutoff_hz, LOWEST_CUTOFF_HZ, sample_rate, LOWEST_CUTOFF_HZ);
+        Self {
+            sample_rate,
+            mode: Crossover::new(mode, sample_rate),
+            in_path: Topology::of(mode).bit(),
+            svf: Svf::default(),
+            acid: AcidLadder::default(),
+            one_pole: TptOnePoleLpf::new(sample_rate, cutoff_hz),
+            svf_coeffs: SvfCoeffs::new(sample_rate, cutoff_hz, resonance),
+            acid_coeffs: AcidCoeffs::new(sample_rate, cutoff_hz, resonance),
+            cutoff_hz,
+            resonance,
+            shaped_by: 0.0_f64.to_bits(),
+            shape: SoftClipCoeffs::BYPASS,
+            #[cfg(test)]
+            retunes: 0,
+        }
+    }
+
+    /// The rate it runs at, in hertz.
+    #[inline]
+    pub fn sample_rate(&self) -> f64 {
+        self.sample_rate
+    }
+
+    /// The mode it rests in or is on its way to: the last one asked for.
+    #[inline]
+    pub fn mode(&self) -> FilterMode {
+        self.mode.target()
+    }
+
+    /// How many times a filter's coefficients have been worked out.
+    #[cfg(test)]
+    pub(crate) fn retunes(&self) -> u64 {
+        self.retunes
+    }
+
+    /// Asks for `mode`, which is crossed over to.
+    #[inline]
+    pub fn set_mode(&mut self, mode: FilterMode) {
+        self.mode.set(mode);
+    }
+
+    /// Tunes every filter in the path to `cutoff_hz`, kept within what the stage can be
+    /// tuned to, and `resonance`. Whatever moves the cutoff is the caller's to have
+    /// applied. A cutoff that is not finite leaves it where it is. Nothing is worked out
+    /// again when neither has moved.
+    #[inline]
+    pub fn tune(&mut self, cutoff_hz: f64, resonance: f32) {
+        let cutoff_hz = clamp_freq_hz(
+            cutoff_hz,
+            LOWEST_CUTOFF_HZ,
+            self.sample_rate,
+            self.cutoff_hz,
+        );
+        if cutoff_hz.to_bits() == self.cutoff_hz.to_bits()
+            && resonance.to_bits() == self.resonance.to_bits()
+        {
+            return;
+        }
+        self.cutoff_hz = cutoff_hz;
+        self.resonance = resonance;
+        for topology in Topology::ALL {
+            if self.in_path & topology.bit() != 0 {
+                self.retune(topology);
+            }
+        }
+    }
+
+    /// Works out the coefficients of one topology for where the stage is tuned.
+    #[inline]
+    fn retune(&mut self, topology: Topology) {
+        #[cfg(test)]
+        {
+            self.retunes = self.retunes.wrapping_add(1);
+        }
+        let (sample_rate, cutoff_hz, resonance) =
+            (self.sample_rate, self.cutoff_hz, self.resonance);
+        match topology {
+            Topology::StateVariable => {
+                self.svf_coeffs = SvfCoeffs::new(sample_rate, cutoff_hz, resonance);
+            }
+            Topology::Ladder => {
+                self.acid_coeffs = AcidCoeffs::new(sample_rate, cutoff_hz, resonance);
+            }
+            Topology::OnePole => self.one_pole.set_cutoff(sample_rate, cutoff_hz),
+        }
+    }
+
+    /// Empties one topology of the sound it holds.
+    #[inline]
+    fn empty(&mut self, topology: Topology) {
+        match topology {
+            Topology::StateVariable => self.svf.reset(),
+            Topology::Ladder => self.acid.reset(),
+            Topology::OnePole => self.one_pole.reset(),
+        }
+    }
+
+    /// Whether one topology holds nothing that would still be heard.
+    #[inline]
+    fn holds_nothing(&self, topology: Topology) -> bool {
+        match topology {
+            Topology::StateVariable => self.svf.quiet(),
+            Topology::Ladder => self.acid.quiet(),
+            Topology::OnePole => self.one_pole.quiet(),
+        }
+    }
+
+    /// Makes the topologies a frame runs the path. One that comes into it starts
+    /// holding nothing, tuned to where the stage is.
+    #[inline]
+    fn take_path(&mut self, path: u8) {
+        let coming = path & !self.in_path;
+        self.in_path = path;
+        if coming == 0 {
+            return;
+        }
+        for topology in Topology::ALL {
+            if coming & topology.bit() != 0 {
+                self.empty(topology);
+                self.retune(topology);
+            }
+        }
+    }
+
+    /// Is at once in the last mode asked for, and keeps the sound it holds.
+    #[inline]
+    pub fn settle(&mut self) {
+        self.mode.settle();
+    }
+
+    /// Forgets the sound it holds, and stays where it is set.
+    #[inline]
+    pub fn clear(&mut self) {
+        for topology in Topology::ALL {
+            self.empty(topology);
+        }
+    }
+
+    /// Is at once in the last mode asked for, and forgets the sound it holds.
+    #[inline]
+    pub fn reset(&mut self) {
+        self.settle();
+        self.clear();
+    }
+
+    /// One frame through it: driven from `0.0` to `1.0`, and the share of the filtered
+    /// sound in what goes out.
+    #[inline]
+    pub fn process(&mut self, input: [f64; 2], drive: f64, mix: f64) -> [f64; 2] {
+        let crossing = self.mode.step();
+        self.take_path(Topology::run_by(crossing));
+        let driven = self.driven(input, drive);
+        let wet = match crossing {
+            Crossing::One(mode) => self.through(mode, driven),
+            Crossing::Two { from, to, share } => {
+                let (left, reached) = match (Topology::of(from), Topology::of(to)) {
+                    // Two outputs of the one state-variable filter, stepped once.
+                    (Topology::StateVariable, Topology::StateVariable) => {
+                        let (low, band, high) =
+                            self.svf.process_stereo_all(driven, self.svf_coeffs);
+                        let output = |mode| {
+                            [
+                                Svf::select_mode(mode, low[0], band[0], high[0]),
+                                Svf::select_mode(mode, low[1], band[1], high[1]),
+                            ]
+                        };
+                        (output(from), output(to))
+                    }
+                    _ => (self.through(from, driven), self.through(to, driven)),
+                };
+                let rest = 1.0 - share;
+                [
+                    left[0] * rest + reached[0] * share,
+                    left[1] * rest + reached[1] * share,
+                ]
+            }
+        };
+        mix_stereo(input, wet, mix)
+    }
+
+    /// The sound driven into the soft clip, whose shape is worked out again only when
+    /// the drive has moved.
+    #[inline]
+    fn driven(&mut self, input: [f64; 2], drive: f64) -> [f64; 2] {
+        if drive.to_bits() != self.shaped_by {
+            self.shaped_by = drive.to_bits();
+            self.shape = SoftClipCoeffs::new(drive);
+        }
+        [self.shape.shape(input[0]), self.shape.shape(input[1])]
+    }
+
+    /// The sound through the filter of one mode.
+    #[inline]
+    fn through(&mut self, mode: FilterMode, driven: [f64; 2]) -> [f64; 2] {
+        match Topology::of(mode) {
+            Topology::StateVariable => self.svf.process_stereo(driven, self.svf_coeffs, mode),
+            Topology::Ladder => self.acid.process_stereo(driven, self.acid_coeffs),
+            Topology::OnePole => self.one_pole.process_stereo(driven),
+        }
+    }
+
+    /// Moves a change of mode on by `frames`, as that many frames of silence through a
+    /// stage that holds nothing would.
+    #[inline]
+    pub fn advance_silent(&mut self, frames: usize) {
+        self.mode.advance_silent(frames);
+    }
+
+    /// Whether the filters in its path hold nothing that would still be heard.
+    #[inline]
+    pub fn quiet(&self) -> bool {
+        Topology::ALL
+            .into_iter()
+            .all(|topology| self.in_path & topology.bit() == 0 || self.holds_nothing(topology))
+    }
+}
+
+/// The mixer's filter: a [`FilterStage`] whose cutoff a rhythmic envelope can sweep,
+/// with its settings gliding to where they are set and a bypass that fades. Nothing is
+/// allocated.
+pub struct RhythmicFilter {
+    stage: FilterStage,
     cutoff: LogSmoother,
     cutoff_coeff: f64,
     resonance: Smoother,
@@ -514,101 +843,49 @@ pub struct RhythmicFilter {
     mix: Smoother,
     bypass: BypassFader,
     env: RhythmicEnv,
-    env_amount_ln2: f64,
-    svf: Svf,
-    acid: AcidLadder,
-    one_pole: TptOnePoleLpf,
-    svf_coeffs: SvfCoeffs,
-    acid_coeffs: AcidCoeffs,
-    cached_drive_bits: u64,
-    cached_drive_coeffs: SoftClipCoeffs,
-    cached_coeff_key: (u64, u64, u64, FilterMode, FilterMode, bool),
+    /// How far the envelope at its peak moves the cutoff, in octaves.
+    env_octaves: f64,
     last_patch: FilterPatch,
     ctrl_count: u32,
     ctrl_mask: u32,
     has_processed: bool,
-    #[cfg(test)]
-    coeff_recomputes: u64,
 }
 
 impl RhythmicFilter {
     pub fn new(sample_rate: f64) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
         let default = FilterPatch::default();
-        let init_fc = clamp_freq_hz(f64::from(default.cutoff_hz), 20.0, sr, 1_000.0);
-        let init_drive = sanitize_clamp(f64::from(default.drive), 0.0, 1.0, 0.0);
+        let cutoff_hz = f64::from(default.cutoff_hz);
         let mut f = Self {
-            sample_rate: sr,
-            mode: default.mode,
-            prev_mode: default.mode,
-            mode_xfade: Smoother::new(1.0, 3.0, sr),
-            cutoff: LogSmoother::new_clamped(init_fc, 20.0, sr * NYQUIST_SAFE_RATIO),
-            cutoff_coeff: one_pole_coeff_ms(4.0, sr),
-            resonance: Smoother::new(f64::from(default.resonance), 4.0, sr),
-            drive: Smoother::new(init_drive, 4.0, sr),
-            mix: Smoother::new(f64::from(default.mix), 4.0, sr),
+            stage: FilterStage::new(sr, default.mode, cutoff_hz, default.resonance),
+            cutoff: LogSmoother::new_clamped(cutoff_hz, LOWEST_CUTOFF_HZ, sr * NYQUIST_SAFE_RATIO),
+            cutoff_coeff: one_pole_coeff_ms(GLIDE_MS, sr),
+            resonance: Smoother::new(f64::from(default.resonance), GLIDE_MS, sr),
+            drive: Smoother::new(f64::from(default.drive), GLIDE_MS, sr),
+            mix: Smoother::new(f64::from(default.mix), GLIDE_MS, sr),
             bypass: BypassFader::new(sr),
             env: RhythmicEnv::new(sr),
-            env_amount_ln2: 0.0,
-            svf: Svf::default(),
-            acid: AcidLadder::default(),
-            one_pole: TptOnePoleLpf::new(sr, init_fc),
-            svf_coeffs: SvfCoeffs::new(sr, init_fc, default.resonance),
-            acid_coeffs: AcidCoeffs::new(sr, init_fc, default.resonance),
-            cached_drive_bits: init_drive.to_bits(),
-            cached_drive_coeffs: SoftClipCoeffs::new(init_drive),
-            cached_coeff_key: (
-                u64::MAX,
-                u64::MAX,
-                u64::MAX,
-                default.mode,
-                default.mode,
-                false,
-            ),
+            env_octaves: 0.0,
             last_patch: default,
             ctrl_count: 0,
-            ctrl_mask: control_stride_mask(sr, 6_000.0),
+            ctrl_mask: control_stride_mask(sr, RETUNE_HZ),
             has_processed: false,
-            #[cfg(test)]
-            coeff_recomputes: 0,
         };
         f.set_parameters(default);
         f
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_idle(&self) -> bool {
-        self.bypass.is_idle()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn cutoff_hz_current(&self) -> f64 {
-        self.cutoff.current()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn coeff_recomputes(&self) -> u64 {
-        self.coeff_recomputes
-    }
-
     pub fn reset(&mut self) {
-        self.svf.reset();
-        self.acid.reset();
-        self.one_pole.reset();
+        self.stage.reset();
         self.env.reset();
         self.cutoff.snap_to_target();
         self.resonance.snap(self.resonance.target());
         self.drive.snap(self.drive.target());
-        let d = self.drive.current();
-        self.cached_drive_bits = d.to_bits();
-        self.cached_drive_coeffs = SoftClipCoeffs::new(d);
         self.mix.snap(self.mix.target());
-        self.prev_mode = self.mode;
-        self.mode_xfade.snap(1.0);
         self.bypass.reset();
         self.has_processed = false;
         self.ctrl_count = 0;
-        self.recompute_coefficients_inner(0.0, true);
+        self.retune(0.0);
     }
 
     fn set_parameters_common(&mut self, patch: FilterPatch) {
@@ -627,7 +904,7 @@ impl RhythmicFilter {
                 f64::from(def.cutoff_hz),
             ),
             f64::from(fc_lo),
-            self.sample_rate,
+            self.stage.sample_rate(),
             f64::from(def.cutoff_hz),
         );
         let res = sanitize_clamp(
@@ -673,43 +950,21 @@ impl RhythmicFilter {
             return;
         }
         self.last_patch = sanitized;
-        self.env_amount_ln2 = if amt.abs() < 1e-4 { 0.0 } else { amt * LN_2 };
+        self.env_octaves = amt;
+        self.stage.set_mode(patch.mode);
 
-        if !self.has_processed {
-            self.mode = patch.mode;
-            self.prev_mode = patch.mode;
-            self.mode_xfade.snap(1.0);
-            self.cutoff.snap(fc);
-            self.resonance.snap(res);
-            self.drive.snap(drv);
-            self.cached_drive_bits = drv.to_bits();
-            self.cached_drive_coeffs = SoftClipCoeffs::new(drv);
-            self.mix.snap(mix);
-            self.recompute_coefficients_inner(self.env.current(), true);
-        } else {
-            if patch.mode != self.mode {
-                let topo = |m: FilterMode| match m {
-                    FilterMode::AcidLowPass => 1u8,
-                    FilterMode::LowPass6 => 2u8,
-                    _ => 0u8,
-                };
-                if topo(self.mode) != topo(patch.mode) {
-                    match topo(patch.mode) {
-                        1 => self.acid.reset(),
-                        2 => self.one_pole.reset(),
-                        _ => self.svf.reset(),
-                    }
-                }
-                self.prev_mode = self.mode;
-                self.mode = patch.mode;
-                self.mode_xfade.snap(0.0);
-                self.mode_xfade.set_target(1.0);
-                self.ctrl_count = 0;
-            }
+        if self.has_processed {
             self.cutoff.set_target(fc);
             self.resonance.set_target(res);
             self.drive.set_target(drv);
             self.mix.set_target(mix);
+        } else {
+            self.stage.settle();
+            self.cutoff.snap(fc);
+            self.resonance.snap(res);
+            self.drive.snap(drv);
+            self.mix.snap(mix);
+            self.retune(self.env.current());
         }
     }
 
@@ -732,60 +987,20 @@ impl RhythmicFilter {
             .sync_song_pos(compiled, patch.env_decay_ms, song_pos, bpm);
     }
 
+    /// Tunes the stage to the cutoff as far as it has come, swept by the envelope at
+    /// `env_level`.
     #[inline]
-    fn recompute_coefficients_inner(&mut self, env_level: f64, force: bool) {
-        let raw_env_mod = if self.env_amount_ln2 == 0.0 {
-            0.0
-        } else {
-            env_level * self.env_amount_ln2
-        };
-        let env_mod = if raw_env_mod == 0.0 { 0.0 } else { raw_env_mod };
-        let fading = !self.mode_xfade.is_settled();
-        let base_fc = self.cutoff.current();
-        let res_f64 = self.resonance.current();
-        let key = (
-            base_fc.to_bits(),
-            res_f64.to_bits(),
-            env_mod.to_bits(),
-            self.mode,
-            self.prev_mode,
-            fading,
+    fn retune(&mut self, env_level: f64) {
+        let swept = octaves_to_ratio(env_level * self.env_octaves);
+        self.stage.tune(
+            self.cutoff.current() * swept,
+            self.resonance.current() as f32,
         );
-        if !force && key == self.cached_coeff_key {
-            return;
-        }
-        self.cached_coeff_key = key;
-        #[cfg(test)]
-        {
-            self.coeff_recomputes += 1;
-        }
-
-        let fc = if env_mod == 0.0 {
-            base_fc
-        } else {
-            clamp_freq_hz(base_fc * env_mod.exp(), 20.0, self.sample_rate, 1_000.0)
-        };
-        let res = res_f64 as f32;
-        let is_svf = |m: FilterMode| !matches!(m, FilterMode::AcidLowPass | FilterMode::LowPass6);
-        let need_acid = self.mode == FilterMode::AcidLowPass
-            || (fading && self.prev_mode == FilterMode::AcidLowPass);
-        let need_one_pole =
-            self.mode == FilterMode::LowPass6 || (fading && self.prev_mode == FilterMode::LowPass6);
-        let need_svf = is_svf(self.mode) || (fading && is_svf(self.prev_mode));
-        if need_acid {
-            self.acid_coeffs = AcidCoeffs::new(self.sample_rate, fc, res);
-        }
-        if need_one_pole {
-            self.one_pole.set_cutoff(self.sample_rate, fc);
-        }
-        if need_svf {
-            self.svf_coeffs = SvfCoeffs::new(self.sample_rate, fc, res);
-        }
     }
 
     #[inline]
     fn advance_smoothers_and_env(&mut self, frames: usize) -> f64 {
-        let env_level = if self.env_amount_ln2 != 0.0 {
+        let env_level = if self.env_octaves != 0.0 {
             self.env.advance_silent(frames)
         } else {
             0.0
@@ -794,7 +1009,6 @@ impl RhythmicFilter {
         self.resonance.advance_silent(frames);
         self.drive.advance_silent(frames);
         self.mix.advance_silent(frames);
-        self.mode_xfade.advance_silent(frames);
         env_level
     }
 
@@ -807,7 +1021,7 @@ impl RhythmicFilter {
         self.bypass.advance_silent(bypassed, frames);
         if let Some(last_tick) = control_stride_last_tick(self.ctrl_count, self.ctrl_mask, frames) {
             let env_at_tick = self.advance_smoothers_and_env(last_tick + 1);
-            self.recompute_coefficients_inner(env_at_tick, false);
+            self.retune(env_at_tick);
             let rem = frames - 1 - last_tick;
             if rem > 0 {
                 self.advance_smoothers_and_env(rem);
@@ -816,12 +1030,7 @@ impl RhythmicFilter {
             self.advance_smoothers_and_env(frames);
         }
         self.ctrl_count = self.ctrl_count.wrapping_add(frames as u32) & self.ctrl_mask;
-        let drv = self.drive.current();
-        let drv_bits = drv.to_bits();
-        if drv_bits != self.cached_drive_bits {
-            self.cached_drive_bits = drv_bits;
-            self.cached_drive_coeffs = SoftClipCoeffs::new(drv);
-        }
+        self.stage.advance_silent(frames);
     }
 
     pub fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2] {
@@ -834,9 +1043,7 @@ impl RhythmicFilter {
                 return dry;
             }
             BypassStep::SettledBypass => {
-                self.svf.reset();
-                self.acid.reset();
-                self.one_pole.reset();
+                self.stage.clear();
                 self.bypass.mark_idle();
                 self.advance_silent_frames(1, true);
                 return dry;
@@ -844,7 +1051,7 @@ impl RhythmicFilter {
             BypassStep::Active(w) => w,
         };
 
-        let env_level = if self.env_amount_ln2 != 0.0 {
+        let env_level = if self.env_octaves != 0.0 {
             self.env.next_sample()
         } else {
             0.0
@@ -852,66 +1059,16 @@ impl RhythmicFilter {
 
         self.cutoff.step(self.cutoff_coeff);
         self.resonance.next();
-        let drv = self.drive.next();
+        let drive = self.drive.next();
         let mix = self.mix.next();
-        let m_xf = self.mode_xfade.next();
 
         if self.ctrl_count == 0 {
-            self.recompute_coefficients_inner(env_level, false);
+            self.retune(env_level);
         }
         self.ctrl_count = self.ctrl_count.wrapping_add(1) & self.ctrl_mask;
 
-        let drv_bits = drv.to_bits();
-        if drv_bits != self.cached_drive_bits {
-            self.cached_drive_bits = drv_bits;
-            self.cached_drive_coeffs = SoftClipCoeffs::new(drv);
-        }
         let dry64 = [f64::from(dry[0]), f64::from(dry[1])];
-        let driven = if drv > 0.0 {
-            [
-                self.cached_drive_coeffs.shape(dry64[0]),
-                self.cached_drive_coeffs.shape(dry64[1]),
-            ]
-        } else {
-            dry64
-        };
-
-        let filtered = if m_xf >= 1.0 - LIN_FLOOR {
-            match self.mode {
-                FilterMode::AcidLowPass => self.acid.process_stereo(driven, self.acid_coeffs),
-                FilterMode::LowPass6 => self.one_pole.process_stereo(driven),
-                mode => self.svf.process_stereo(driven, self.svf_coeffs, mode),
-            }
-        } else {
-            let is_svf =
-                |m: FilterMode| !matches!(m, FilterMode::AcidLowPass | FilterMode::LowPass6);
-            let (prev_out, next_out) = if is_svf(self.prev_mode) && is_svf(self.mode) {
-                // Both SVF modes: single topology step, crossfade outputs seamlessly.
-                let (low, band, high) = self.svf.process_stereo_all(driven, self.svf_coeffs);
-                let pick = |m: FilterMode| match m {
-                    FilterMode::LowPass | FilterMode::AcidLowPass | FilterMode::LowPass6 => low,
-                    FilterMode::BandPass => band,
-                    FilterMode::HighPass => high,
-                };
-                (pick(self.prev_mode), pick(self.mode))
-            } else {
-                // Cross-topology fade (SVF <-> AcidLadder <-> OnePoleLpf): each topology runs independently.
-                let mut run_mode = |m: FilterMode| match m {
-                    FilterMode::AcidLowPass => self.acid.process_stereo(driven, self.acid_coeffs),
-                    FilterMode::LowPass6 => self.one_pole.process_stereo(driven),
-                    other => self.svf.process_stereo(driven, self.svf_coeffs, other),
-                };
-                (run_mode(self.prev_mode), run_mode(self.mode))
-            };
-            let inv = 1.0 - m_xf;
-            [
-                prev_out[0] * inv + next_out[0] * m_xf,
-                prev_out[1] * inv + next_out[1] * m_xf,
-            ]
-        };
-
-        let wet = [sanitize_sample(filtered[0]), sanitize_sample(filtered[1])];
-        let out = mix_stereo(dry64, wet, mix * bypass_w);
+        let out = self.stage.process(dry64, drive, mix * bypass_w);
         [
             sanitize_sample(out[0] as f32),
             sanitize_sample(out[1] as f32),
@@ -938,8 +1095,7 @@ impl crate::effect::StereoEffect for RhythmicFilter {
 
     #[inline]
     fn is_quiet(&self, bypassed: bool) -> bool {
-        self.bypass.is_settled_for(bypassed)
-            && (bypassed || (self.svf.quiet() && self.acid.quiet() && self.one_pole.quiet()))
+        self.bypass.is_settled_for(bypassed) && (bypassed || self.stage.quiet())
     }
 
     #[inline]
@@ -1244,7 +1400,8 @@ mod tests {
     }
 
     #[test]
-    fn rhythmic_filter_preserves_unclipped_resonant_headroom_and_caches_static_coeffs() {
+    fn rhythmic_filter_keeps_resonant_headroom_retunes_only_what_moves_and_passes_dry_once_bypassed(
+    ) {
         for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
             // 1. High-resonance LowPass sine at cutoff exceeds +12 dBFS (> 4.0) without clipping
             //    and matches analytical filter_magnitude_db across all sample rates.
@@ -1288,7 +1445,7 @@ mod tests {
 
             // 2. Static settled parameters incur zero redundant coefficient recomputations,
             //    even when set_parameters is re-called every control block.
-            let recomputes_after_steady = rf.coeff_recomputes();
+            let recomputes_after_steady = rf.stage.retunes();
             for i in 0..2048 {
                 if i % 64 == 0 {
                     rf.set_parameters(patch);
@@ -1296,83 +1453,317 @@ mod tests {
                 let _ = rf.process([0.2, -0.2], false);
             }
             assert_eq!(
-                rf.coeff_recomputes(),
+                rf.stage.retunes(),
                 recomputes_after_steady,
                 "sr={sr}: static settled filter must not recompute coefficients"
             );
 
-            // 3. Bypass settles cleanly to idle via BypassFader.
-            assert!(!rf.is_idle());
+            // 3. Once the bypass has faded, what comes in goes out as it came.
             for _ in 0..((sr * 0.03) as usize) {
                 let _ = rf.process([0.3, -0.3], true);
             }
-            assert!(rf.is_idle(), "sr={sr}: bypassed filter must idle");
-            assert_eq!(rf.process([0.3, -0.3], true), [0.3, -0.3]);
+            for i in 0..512 {
+                let x = (TAU * 1_000.0 * i as f64 / sr).sin() as f32 * 0.7;
+                assert_eq!(rf.process([x, -x], true), [x, -x], "sr={sr} frame {i}");
+            }
+        }
+    }
+
+    /// How much of a tone a filter passed over `frames` from `from`, as the ratio of what
+    /// went out to what came in.
+    fn passed(heard: &[(f64, f64)], from: usize, frames: usize) -> f64 {
+        let (inward, outward) = heard[from..from + frames]
+            .iter()
+            .fold((0.0, 0.0), |(i, o), (x, y)| (i + x * x, o + y * y));
+        (outward / inward).sqrt()
+    }
+
+    #[test]
+    fn the_mixer_filter_cutoff_glides_in_octaves_across_sample_rates() {
+        let probe_hz = 2_530.0;
+        let (start_hz, target_hz) = (200.0_f32, 8_000.0_f32);
+        let resonance = 0.25;
+        let tau_s = f64::from(GLIDE_MS) / 1_000.0;
+        let patch = |cutoff_hz| FilterPatch {
+            mode: FilterMode::LowPass,
+            cutoff_hz,
+            resonance,
+            drive: 0.0,
+            mix: 1.0,
+            env_amount: 0.0,
+            ..FilterPatch::default()
+        };
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let mut rf = RhythmicFilter::new(sr);
+            rf.set_parameters(patch(start_hz));
+            let mut heard = Vec::new();
+            let play = |rf: &mut RhythmicFilter, heard: &mut Vec<(f64, f64)>, frames: usize| {
+                for _ in 0..frames {
+                    let n = heard.len();
+                    let x = ((TAU * probe_hz * n as f64 / sr).sin() * 0.1) as f32;
+                    heard.push((f64::from(x), f64::from(rf.process([x, x], false)[0])));
+                }
+            };
+            let rested = (sr * 0.1) as usize;
+            play(&mut rf, &mut heard, rested);
+            let period = sr / probe_hz;
+            let periods = |count: f64| (period * count).round() as usize;
+            let at_start = lin_to_db(passed(&heard, rested - periods(40.0), periods(40.0)));
+            let expected =
+                filter_magnitude_db(FilterMode::LowPass, start_hz, resonance, probe_hz, sr);
+            assert!(
+                (at_start - expected).abs() < 0.5,
+                "sr={sr}: {at_start:.2} dB at rest where {expected:.2} dB is"
+            );
+
+            rf.set_parameters(patch(target_hz));
+            let recomputes_before = rf.stage.retunes();
+            play(&mut rf, &mut heard, (sr * 0.2) as usize);
+
+            // In the time constant times ln 2 it is half the octaves of the way: around
+            // that time, a tone is passed as if by the geometric mean of the two.
+            let half_way = (tau_s * 2.0_f64.ln() * sr) as usize;
+            let window = periods(2.0);
+            let around = rested + half_way - window / 2;
+            let measured = lin_to_db(passed(&heard, around, window));
+            let power: f64 = (0..window)
+                .map(|k| {
+                    let t = (around - rested + k) as f64 / sr;
+                    let travelled = 1.0 - (-t / tau_s).exp();
+                    let cutoff =
+                        f64::from(start_hz) * f64::from(target_hz / start_hz).powf(travelled);
+                    let db = filter_magnitude_db(
+                        FilterMode::LowPass,
+                        cutoff as f32,
+                        resonance,
+                        probe_hz,
+                        sr,
+                    );
+                    10.0_f64.powf(db / 10.0)
+                })
+                .sum::<f64>()
+                / window as f64;
+            let expected = 10.0 * power.log10();
+            assert!(
+                (measured - expected).abs() < 1.5,
+                "sr={sr}: {measured:.2} dB half-way where a glide in octaves gives {expected:.2} dB"
+            );
+
+            // It arrives, and then is not tuned again.
+            let end = heard.len();
+            let at_end = lin_to_db(passed(&heard, end - periods(100.0), periods(100.0)));
+            let expected =
+                filter_magnitude_db(FilterMode::LowPass, target_hz, resonance, probe_hz, sr);
+            assert!(
+                (at_end - expected).abs() < 0.25,
+                "sr={sr}: {at_end:.2} dB arrived where {expected:.2} dB is"
+            );
+            assert!(rf.stage.retunes() > recomputes_before);
+            let settled = rf.stage.retunes();
+            play(&mut rf, &mut heard, 1_024);
+            assert_eq!(rf.stage.retunes(), settled);
+        }
+    }
+
+    const SR: f64 = 48_000.0;
+
+    /// What a stage gives of a steady level once it rests in `mode`.
+    fn rested(mode: FilterMode) -> f64 {
+        let mut stage = FilterStage::new(SR, mode, 1_000.0, 0.5);
+        let mut last = 0.0;
+        for _ in 0..4_000 {
+            last = stage.process([0.5; 2], 0.3, 1.0)[0];
+        }
+        last
+    }
+
+    /// The largest step from one frame to the next while a stage resting in `from`, given
+    /// a steady level, is taken through `changes`: each a mode and the frames it is then
+    /// run for.
+    fn largest_step(from: FilterMode, changes: &[(FilterMode, usize)]) -> f64 {
+        let mut stage = FilterStage::new(SR, from, 1_000.0, 0.5);
+        let mut last = 0.0;
+        for _ in 0..4_000 {
+            last = stage.process([0.5; 2], 0.3, 1.0)[0];
+        }
+        let mut largest = 0.0_f64;
+        for &(mode, frames) in changes {
+            stage.set_mode(mode);
+            for _ in 0..frames {
+                let next = stage.process([0.5; 2], 0.3, 1.0)[0];
+                largest = largest.max((next - last).abs());
+                last = next;
+            }
+        }
+        largest
+    }
+
+    #[test]
+    fn a_change_of_mode_is_crossed_over_to_however_soon_another_follows() {
+        let levels = FilterMode::ALL.map(rested);
+        let apart = levels
+            .iter()
+            .flat_map(|a| levels.iter().map(move |b| (a - b).abs()))
+            .fold(0.0, f64::max);
+        assert!(apart > 0.3, "the modes differ: {levels:?}");
+        // No one frame carries more than a small share of the way between two modes.
+        let gentle = apart * 0.08;
+        let half = (0.005 * SR) as usize;
+
+        for (from, at_from) in FilterMode::ALL.into_iter().zip(levels) {
+            for (to, at_to) in FilterMode::ALL.into_iter().zip(levels) {
+                if from == to {
+                    continue;
+                }
+                let once = largest_step(from, &[(to, 4_000)]);
+                assert!(once < gentle, "{from:?} to {to:?}: {once} of {apart}");
+                // Half a crossover in, it is sent back.
+                let back = largest_step(from, &[(to, half), (from, 4_000)]);
+                assert!(
+                    back < gentle,
+                    "{from:?} to {to:?} and back: {back} of {apart}"
+                );
+                // It arrives.
+                let mut stage = FilterStage::new(SR, from, 1_000.0, 0.5);
+                for _ in 0..4_000 {
+                    stage.process([0.5; 2], 0.3, 1.0);
+                }
+                stage.set_mode(to);
+                let mut last = 0.0;
+                for _ in 0..8_000 {
+                    last = stage.process([0.5; 2], 0.3, 1.0)[0];
+                }
+                assert!(
+                    (last - at_to).abs() < 1e-9,
+                    "{from:?} to {to:?}: {last} where {at_to} is ({at_from} before)"
+                );
+            }
+        }
+
+        // Several in quick succession.
+        let on = [
+            (FilterMode::HighPass, half),
+            (FilterMode::AcidLowPass, half),
+            (FilterMode::LowPass6, half),
+            (FilterMode::BandPass, half),
+            (FilterMode::LowPass, 8_000),
+        ];
+        let step = largest_step(FilterMode::LowPass, &on);
+        assert!(step < gentle, "{step} of {apart}");
+    }
+
+    #[test]
+    fn with_no_mix_what_comes_in_goes_out_as_it_came() {
+        let mut stage = FilterStage::new(SR, FilterMode::AcidLowPass, 300.0, 0.9);
+        for n in 0..4_000 {
+            if n == 1_000 {
+                stage.set_mode(FilterMode::HighPass);
+            }
+            let x = (TAU * 220.0 * n as f64 / SR).sin() * 1.7;
+            let input = [x, -0.5 * x];
+            assert_eq!(stage.process(input, 1.0, 0.0), input, "frame {n}");
+        }
+    }
+
+    /// Runs a tone at `hz` through `stage` for `frames`, returning what came in and what
+    /// went out.
+    fn tone(stage: &mut FilterStage, hz: f64, frames: usize) -> Vec<(f64, f64)> {
+        (0..frames)
+            .map(|n| {
+                let x = (TAU * hz * n as f64 / SR).sin() * 0.05;
+                (x, stage.process([x; 2], 0.0, 1.0)[0])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_filter_in_the_path_or_waiting_for_it_is_tuned_where_the_stage_is() {
+        let mut stage = FilterStage::new(SR, FilterMode::AcidLowPass, 200.0, 0.0);
+        tone(&mut stage, 1_000.0, 4_000);
+        stage.set_mode(FilterMode::LowPass6);
+        tone(&mut stage, 1_000.0, 24);
+        // Retuned while it crosses, both are opened: a tone well below the cutoff
+        // passes whole through the crossing.
+        stage.tune(8_000.0, 0.0);
+        let crossing = tone(&mut stage, 1_000.0, 960);
+        for from in (48..crossing.len()).step_by(48) {
+            let through = passed(&crossing, from - 48, 48);
+            assert!(through > 0.85, "{through} passed at frame {from}");
+        }
+        // A third mode asked for while it crosses waits, and comes in tuned.
+        stage.set_mode(FilterMode::HighPass);
+        let heard = tone(&mut stage, 4_000.0, 16_000);
+        let measured = lin_to_db(passed(&heard, 16_000 - 4_800, 4_800));
+        let expected = filter_magnitude_db(FilterMode::HighPass, 8_000.0, 0.0, 4_000.0, SR);
+        assert!(
+            (measured - expected).abs() < 0.5,
+            "{measured:.2} dB where {expected:.2} dB is"
+        );
+    }
+
+    /// A stage in `mode` that rings at a low cutoff with a high resonance.
+    fn ringing(mode: FilterMode) -> FilterStage {
+        let mut stage = FilterStage::new(SR, mode, 150.0, 0.95);
+        for n in 0..2_000 {
+            let x = if n % 400 < 200 { 0.5 } else { -0.5 };
+            stage.process([x; 2], 0.0, 1.0);
+        }
+        stage
+    }
+
+    #[test]
+    fn a_settled_stage_keeps_its_sound_and_a_cleared_one_drops_it() {
+        let mut settled = ringing(FilterMode::LowPass);
+        let mut always = ringing(FilterMode::BandPass);
+        settled.set_mode(FilterMode::BandPass);
+        settled.settle();
+        let mut kept = 0.0_f64;
+        for n in 0..2_000 {
+            let heard = settled.process([0.0; 2], 0.0, 1.0);
+            assert_eq!(heard, always.process([0.0; 2], 0.0, 1.0), "frame {n}");
+            kept = kept.max(heard[0].abs());
+        }
+        assert!(kept > 0.01, "the ring went on: {kept}");
+
+        let mut cleared = ringing(FilterMode::AcidLowPass);
+        cleared.clear();
+        assert_eq!(cleared.mode(), FilterMode::AcidLowPass);
+        for n in 0..2_000 {
+            assert_eq!(cleared.process([0.0; 2], 0.0, 1.0), [0.0; 2], "frame {n}");
         }
     }
 
     #[test]
-    fn rhythmic_filter_cutoff_smooths_logarithmically_across_sample_rates() {
-        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
-            let mut rf = RhythmicFilter::new(sr);
-            let start_hz = 200.0_f32;
-            let target_hz = 8_000.0_f32;
-            rf.set_parameters(FilterPatch {
-                mode: FilterMode::LowPass,
-                cutoff_hz: start_hz,
-                resonance: 0.25,
-                drive: 0.4,
-                mix: 1.0,
-                env_amount: 0.0,
-                ..FilterPatch::default()
-            });
-            let _ = rf.process([0.1, -0.1], false);
-            assert!((rf.cutoff_hz_current() - f64::from(start_hz)).abs() < 1e-6);
-
-            let recomputes_before = rf.coeff_recomputes();
-            rf.set_parameters(FilterPatch {
-                mode: FilterMode::LowPass,
-                cutoff_hz: target_hz,
-                resonance: 0.25,
-                drive: 0.4,
-                mix: 1.0,
-                env_amount: 0.0,
-                ..FilterPatch::default()
-            });
-
-            // After t = tau * ln(2) (tau = 4 ms), a log-domain smoother sits at geometric mean
-            // sqrt(200 * 8000) = 1264.9 Hz (not arithmetic midpoint 4100 Hz).
-            let half_frames = (0.004 * 2.0_f64.ln() * sr).round() as usize;
-            let mut prev = rf.cutoff_hz_current();
-            for _ in 0..half_frames {
-                let y = rf.process([0.1, -0.1], false);
-                assert!(y[0].is_finite() && y[1].is_finite());
-                let cur = rf.cutoff_hz_current();
-                assert!(cur >= prev - 1e-9 && cur <= f64::from(target_hz) + 1e-6);
-                prev = cur;
-            }
-            let geo_mean = (f64::from(start_hz) * f64::from(target_hz)).sqrt();
-            assert!(
-                (rf.cutoff_hz_current() - geo_mean).abs() / geo_mean < 0.05,
-                "sr={sr}: expected log midpoint ~{geo_mean:.1} Hz, got {:.1} Hz",
-                rf.cutoff_hz_current()
-            );
-
-            // Settles cleanly to exact target and then stops recomputing coefficients.
-            for _ in 0..((sr * 0.15) as usize) {
-                let _ = rf.process([0.1, -0.1], false);
-            }
-            assert!(
-                (rf.cutoff_hz_current() - f64::from(target_hz)).abs() < 1e-3,
-                "sr={sr}: cutoff did not settle to {target_hz}, got {}",
-                rf.cutoff_hz_current()
-            );
-            assert!(rf.coeff_recomputes() > recomputes_before);
-            let settled_count = rf.coeff_recomputes();
-            for _ in 0..1024 {
-                let _ = rf.process([0.1, -0.1], false);
-            }
-            assert_eq!(rf.coeff_recomputes(), settled_count);
+    fn a_crossing_moves_on_through_silence_as_if_it_had_been_played() {
+        let mut played = FilterStage::new(SR, FilterMode::LowPass, 1_000.0, 0.3);
+        let mut slept = played;
+        for stage in [&mut played, &mut slept] {
+            stage.set_mode(FilterMode::AcidLowPass);
         }
+        for _ in 0..60 {
+            played.process([0.0; 2], 0.0, 1.0);
+        }
+        slept.advance_silent(60);
+        let woken = |stage: &mut FilterStage| tone(stage, 1_000.0, 400);
+        for (n, (a, b)) in woken(&mut played).iter().zip(woken(&mut slept)).enumerate() {
+            assert!(
+                (a.1 - b.1).abs() < 1e-9,
+                "frame {n}: {} against {}",
+                a.1,
+                b.1
+            );
+        }
+    }
+
+    #[test]
+    fn a_stage_is_quiet_once_its_path_is_whatever_a_filter_that_left_it_holds() {
+        let mut stage = ringing(FilterMode::AcidLowPass);
+        assert!(!stage.quiet());
+        stage.set_mode(FilterMode::LowPass);
+        stage.settle();
+        for _ in 0..48 {
+            stage.process([0.0; 2], 0.0, 1.0);
+        }
+        assert!(stage.quiet());
     }
 }

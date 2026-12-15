@@ -341,12 +341,6 @@ impl ModularVoice {
     }
 
     /// The nodes the graph runs, in the order it runs them.
-    #[cfg(test)]
-    fn running(&self) -> &[ModuleNode] {
-        let count = self.graph.as_ref().map_or(0, |graph| graph.ops().len());
-        self.nodes.get(..count).unwrap_or(&[])
-    }
-
     #[inline]
     fn running_mut(&mut self) -> &mut [ModuleNode] {
         let count = self.graph.as_ref().map_or(0, |graph| graph.ops().len());

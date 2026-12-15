@@ -1,67 +1,69 @@
-//! Multi-mode ZDF filter voice node (SVF 12 dB, Acid ladder 18/24 dB, and TPT 6 dB LPF).
+//! A voice's filter module: the filter stage, tuned to where the voice moves its cutoff.
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
-use cadence_dsp::biquad::TptOnePoleLpf;
-use cadence_dsp::filter::{
-    filter_velocity_mod, AcidCoeffs, AcidLadder, FilterMode, Svf, SvfCoeffs,
-};
-use cadence_dsp::finite::sanitize_clamp;
-use cadence_dsp::gain::mix_stereo;
+use cadence_dsp::filter::{filter_velocity_mod, FilterMode, FilterStage, LOWEST_CUTOFF_HZ};
 use cadence_dsp::pitch::octaves_to_ratio;
-use cadence_dsp::rate::{clamp_freq_hz, control_stride_mask};
+use cadence_dsp::rate::control_stride_mask;
 use cadence_dsp::resonator::ModalResonator;
-use cadence_dsp::saturate::SoftClipCoeffs;
 use cadence_dsp::smooth::{smooth_step, LogSmoother};
 use cadence_sound::instrument::FilterModule;
 
+/// How often, at most, the filter follows a cutoff that a cable moves, in hertz.
 const FILTER_CV_RATE_HZ: f64 = 12_000.0;
+/// How far a cable must move the cutoff, in octaves, to be followed at once.
 const BIG_CV_JUMP_OCTAVES: f64 = 0.25;
+
+/// The amounts of a filter that a voice moves from frame to frame, but for the cutoff,
+/// which moves in octaves. What mode it is in, its stage keeps.
+#[derive(Clone, Copy, Debug)]
+struct Amounts {
+    resonance: f32,
+    drive: f32,
+    key_tracking: f32,
+    vel_amount: f32,
+    mix: f32,
+}
+
+impl Amounts {
+    #[inline]
+    fn of(module: &FilterModule) -> Self {
+        Self {
+            resonance: module.resonance,
+            drive: module.drive,
+            key_tracking: module.key_tracking,
+            vel_amount: module.vel_amount,
+            mix: module.mix,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct FilterNode {
-    current: FilterModule,
     target: FilterModule,
-    svf: Svf,
-    acid: AcidLadder,
-    one_pole: TptOnePoleLpf,
-    svf_coeffs: SvfCoeffs,
-    acid_coeffs: AcidCoeffs,
+    /// The amounts as far as they have come towards the target's.
+    reached: Amounts,
+    /// The cutoff as far as it has come towards the target's.
     cutoff: LogSmoother,
+    stage: FilterStage,
     last_cv_octaves: f64,
     cv_sub_counter: u32,
     cv_subrate_mask: u32,
     has_cv: bool,
-    cached_drive_bits: u64,
-    cached_drive_coeffs: SoftClipCoeffs,
-    cached_coeff_key: (FilterMode, u64, u32, u64),
 }
 
 impl FilterNode {
     #[inline]
     pub(super) fn new(params: FilterModule, sample_rate: f64) -> Self {
-        let fc = clamp_freq_hz(f64::from(params.cutoff_hz), 20.0, sample_rate, 1_000.0);
-        let drv = f64::from(sanitize_clamp(params.drive, 0.0, 1.0, 0.0));
+        let cutoff_hz = f64::from(params.cutoff_hz);
         Self {
-            current: params,
             target: params,
-            svf: Svf::default(),
-            acid: AcidLadder::default(),
-            one_pole: TptOnePoleLpf::new(sample_rate, fc),
-            svf_coeffs: SvfCoeffs::new(sample_rate, fc, params.resonance),
-            acid_coeffs: AcidCoeffs::new(sample_rate, fc, params.resonance),
-            cutoff: LogSmoother::new(f64::from(params.cutoff_hz), 20.0),
+            reached: Amounts::of(&params),
+            cutoff: LogSmoother::new(cutoff_hz, LOWEST_CUTOFF_HZ),
+            stage: FilterStage::new(sample_rate, params.mode, cutoff_hz, params.resonance),
             last_cv_octaves: f64::NAN,
             cv_sub_counter: 0,
             cv_subrate_mask: control_stride_mask(sample_rate, FILTER_CV_RATE_HZ),
             has_cv: false,
-            cached_drive_bits: drv.to_bits(),
-            cached_drive_coeffs: SoftClipCoeffs::new(drv),
-            cached_coeff_key: (
-                params.mode,
-                fc.to_bits(),
-                params.resonance.to_bits(),
-                sample_rate.to_bits(),
-            ),
         }
     }
 
@@ -71,37 +73,6 @@ impl FilterNode {
     pub(in crate::modular_voice) fn accent_amount(&self) -> Option<f32> {
         let accented = self.target.mode == FilterMode::AcidLowPass && self.target.vel_amount > 0.0;
         accented.then_some(self.target.vel_amount)
-    }
-
-    #[inline]
-    fn update_coeffs(
-        &mut self,
-        sample_rate: f64,
-        mode: FilterMode,
-        cutoff_hz: f64,
-        resonance: f32,
-    ) {
-        let key = (
-            mode,
-            cutoff_hz.to_bits(),
-            resonance.to_bits(),
-            sample_rate.to_bits(),
-        );
-        if key == self.cached_coeff_key {
-            return;
-        }
-        self.cached_coeff_key = key;
-        match mode {
-            FilterMode::AcidLowPass => {
-                self.acid_coeffs = AcidCoeffs::new(sample_rate, cutoff_hz, resonance);
-            }
-            FilterMode::LowPass6 => {
-                self.one_pole.set_cutoff(sample_rate, cutoff_hz);
-            }
-            _ => {
-                self.svf_coeffs = SvfCoeffs::new(sample_rate, cutoff_hz, resonance);
-            }
-        }
     }
 }
 
@@ -120,70 +91,44 @@ impl VoiceModule for FilterNode {
 
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
-        let prev_mode = self.current.mode;
-        let flt = self.target;
-        if ctx.carrying_on {
-            self.current.mode = flt.mode;
-        } else {
-            self.current = flt;
+        let set = self.target;
+        if !ctx.carrying_on {
+            self.reached = Amounts::of(&set);
         }
-
-        let sr = ctx.sample_rate;
-        self.cv_subrate_mask = control_stride_mask(sr, FILTER_CV_RATE_HZ);
+        self.cutoff.set_target(f64::from(set.cutoff_hz));
+        if !ctx.carrying_on {
+            self.cutoff.snap_to_target();
+        }
+        self.cv_subrate_mask = control_stride_mask(ctx.sample_rate, FILTER_CV_RATE_HZ);
         self.cv_sub_counter = 0;
-        if ctx.taking_over {
-            if prev_mode != flt.mode {
-                self.svf.reset();
-                self.acid.reset();
-                self.one_pole.reset();
-                self.last_cv_octaves = f64::NAN;
-            }
-            self.has_cv = ctx.has_cv;
-            self.cutoff.set_target(f64::from(flt.cutoff_hz));
-            if !ctx.carrying_on {
-                self.cutoff.snap_to_target();
-            }
-            let fc = clamp_freq_hz(self.cutoff.current(), 20.0, sr, 1_000.0);
-            self.update_coeffs(sr, self.current.mode, fc, self.current.resonance);
+        self.has_cv = ctx.has_cv;
+        if !ctx.taking_over || self.stage.sample_rate() != ctx.sample_rate {
+            // A voice that starts from nothing holds no sound, and is where it is set.
+            let cutoff_hz = self.cutoff.current();
+            self.stage = FilterStage::new(ctx.sample_rate, set.mode, cutoff_hz, set.resonance);
+            self.last_cv_octaves = f64::NAN;
             return;
         }
-
-        let fc = clamp_freq_hz(f64::from(flt.cutoff_hz), 20.0, sr, 1_000.0);
-        self.svf = Svf::default();
-        self.acid = AcidLadder::default();
-        self.one_pole = TptOnePoleLpf::new(sr, fc);
-        self.svf_coeffs = SvfCoeffs::new(sr, fc, flt.resonance);
-        self.acid_coeffs = AcidCoeffs::new(sr, fc, flt.resonance);
-        self.cached_coeff_key = (
-            flt.mode,
-            fc.to_bits(),
-            flt.resonance.to_bits(),
-            sr.to_bits(),
-        );
-        self.cutoff = LogSmoother::new(f64::from(flt.cutoff_hz), 20.0);
-        self.last_cv_octaves = f64::NAN;
-        self.has_cv = ctx.has_cv;
+        // One that takes over a sounding voice keeps the sound, and crosses over to
+        // another mode.
+        self.stage.set_mode(set.mode);
     }
 
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        self.current.cutoff_hz = self.cutoff.step(s64) as f32;
-        smooth_step(&mut self.current.resonance, self.target.resonance, s32);
-        smooth_step(&mut self.current.drive, self.target.drive, s32);
-        smooth_step(
-            &mut self.current.key_tracking,
-            self.target.key_tracking,
-            s32,
-        );
-        smooth_step(&mut self.current.vel_amount, self.target.vel_amount, s32);
-        smooth_step(&mut self.current.mix, self.target.mix, s32);
+        self.cutoff.step(s64);
+        let (reached, target) = (&mut self.reached, &self.target);
+        smooth_step(&mut reached.resonance, target.resonance, s32);
+        smooth_step(&mut reached.drive, target.drive, s32);
+        smooth_step(&mut reached.key_tracking, target.key_tracking, s32);
+        smooth_step(&mut reached.vel_amount, target.vel_amount, s32);
+        smooth_step(&mut reached.mix, target.mix, s32);
     }
 
     #[inline]
     fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
-        let flt = self.current;
-        let sr = ctx.sample_rate;
+        let at = self.reached;
         let cv_octaves = inputs.cv_mono();
         let cv_uninit = !self.last_cv_octaves.is_finite();
         let cv_delta = if cv_uninit {
@@ -204,52 +149,25 @@ impl VoiceModule for FilterNode {
         };
         if need_update {
             self.last_cv_octaves = cv_octaves;
-            let key_oct = (ctx.note_pitch - 60.0) / 12.0 * f64::from(flt.key_tracking);
+            let key_oct = (ctx.note_pitch - 60.0) / 12.0 * f64::from(at.key_tracking);
             let vel_mod = filter_velocity_mod(
-                flt.mode,
+                self.stage.mode(),
                 ctx.velocity,
                 inputs.filter_env_level,
-                flt.vel_amount,
-                flt.resonance,
+                at.vel_amount,
+                at.resonance,
             );
-            let total_oct = sanitize_clamp(
-                key_oct + cv_octaves + vel_mod.cutoff_octaves,
-                -12.0,
-                12.0,
-                0.0,
-            );
-            let fc = clamp_freq_hz(
-                self.cutoff.current() * octaves_to_ratio(total_oct),
-                20.0,
-                sr,
-                1_000.0,
-            );
-            self.update_coeffs(sr, flt.mode, fc, vel_mod.resonance);
+            let moved = octaves_to_ratio(key_oct + cv_octaves + vel_mod.cutoff_octaves);
+            self.stage
+                .tune(self.cutoff.current() * moved, vel_mod.resonance);
         }
-
-        let drv = f64::from(sanitize_clamp(flt.drive, 0.0, 1.0, 0.0));
-        let driven = if drv > 0.0 {
-            let drv_bits = drv.to_bits();
-            if drv_bits != self.cached_drive_bits {
-                self.cached_drive_bits = drv_bits;
-                self.cached_drive_coeffs = SoftClipCoeffs::new(drv);
-            }
-            let c = self.cached_drive_coeffs;
-            [c.shape(inputs.in_audio[0]), c.shape(inputs.in_audio[1])]
-        } else {
-            inputs.in_audio
-        };
-        let wet = match flt.mode {
-            FilterMode::AcidLowPass => self.acid.process_stereo(driven, self.acid_coeffs),
-            FilterMode::LowPass6 => self.one_pole.process_stereo(driven),
-            mode => self.svf.process_stereo(driven, self.svf_coeffs, mode),
-        };
-        mix_stereo(inputs.in_audio, wet, f64::from(flt.mix))
+        let (drive, mix) = (f64::from(at.drive), f64::from(at.mix));
+        self.stage.process(inputs.in_audio, drive, mix)
     }
 
     #[inline]
     fn is_tail_quiet(&self, _resonator_banks: &[ModalResonator]) -> bool {
-        self.svf.quiet() && self.acid.quiet() && self.one_pole.quiet()
+        self.stage.quiet()
     }
 }
 
@@ -258,12 +176,16 @@ mod tests {
     use super::*;
     use crate::heap_probe::assert_no_heap_operations;
     use crate::modular_voice::fixture::{
-        acid_zone, held_voice_following_an_edited_zone, lfo_swept_filter_zone, m, of, sounding,
-        spec, start,
+        acid_zone, build_zone, cable, held_voice_following_an_edited_zone, lfo_swept_filter_zone,
+        m, module, of, sounding, spec, start,
     };
     use crate::modular_voice::nodes::ModuleNode;
     use crate::modular_voice::{ModularVoice, Struck, VoiceStart};
+    use cadence_dsp::osc::Waveform;
     use cadence_playback::samples::SampleBank;
+    use cadence_sound::instrument::{
+        InPort, ModuleKind, OutModule, PitchTracking, VcoModule, Zone,
+    };
 
     fn filter(voice: &ModularVoice, slot: usize) -> &FilterNode {
         match &voice.nodes[slot] {
@@ -272,46 +194,42 @@ mod tests {
         }
     }
 
-    /// The cutoff the first filter of a voice is running at, with all that moves it.
-    fn running_cutoff_hz(voice: &ModularVoice) -> f32 {
-        let cutoff = voice.running().iter().find_map(|node| match node {
-            ModuleNode::Filter(flt) => Some(f64::from_bits(flt.cached_coeff_key.1) as f32),
-            _ => None,
-        });
-        cutoff.expect("a filter in the zone")
+    /// The next `frames` of a voice's left channel.
+    fn heard(voice: &mut ModularVoice, bank: &SampleBank, frames: usize) -> Vec<f64> {
+        (0..frames)
+            .map(|_| f64::from(voice.next_frame(of(bank))[0]))
+            .collect()
+    }
+
+    /// How bright a stretch of sound is: the power of how it moves from one frame to
+    /// the next against its own, which rises with how high its partials lie and does
+    /// not depend on how loud it is.
+    fn brightness(sound: &[f64]) -> f64 {
+        let moved: f64 = sound
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).powi(2))
+            .sum();
+        let power: f64 = sound.iter().map(|x| x * x).sum();
+        moved / power
     }
 
     #[test]
-    fn an_accented_note_opens_an_acid_filter_further() {
+    fn an_accented_note_sounds_brighter_through_an_acid_filter() {
         let sr = 48_000.0;
         let bank = SampleBank::default();
         let zone = acid_zone();
-
-        let mut v_norm = sounding(
-            &spec(&zone, sr, 120.0),
-            VoiceStart {
-                velocity: Struck::new(0.70),
+        let played = |velocity| {
+            let note = VoiceStart {
+                velocity: Struck::new(velocity),
                 ..start(45, Some(4800))
-            },
-        );
-        let mut v_acc = sounding(
-            &spec(&zone, sr, 120.0),
-            VoiceStart {
-                velocity: Struck::new(0.98),
-                ..start(45, Some(4800))
-            },
-        );
-
-        // After 2 ms (96 frames), accented Acid 303 opens filter cutoff significantly higher!
-        for _ in 0..96 {
-            v_norm.next_frame(of(&bank));
-            v_acc.next_frame(of(&bank));
-        }
-        let cut_norm = running_cutoff_hz(&v_norm);
-        let cut_acc = running_cutoff_hz(&v_acc);
+            };
+            let mut voice = sounding(&spec(&zone, sr, 120.0), note);
+            brightness(&heard(&mut voice, &bank, 480))
+        };
+        let (plain, accented) = (played(0.70), played(0.98));
         assert!(
-            cut_acc > cut_norm * 2.0,
-            "Acid accent must open cutoff dramatically: norm={cut_norm} Hz vs acc={cut_acc} Hz"
+            accented > plain * 1.5,
+            "an accent must open the filter: {plain} plain against {accented} accented"
         );
     }
 
@@ -330,6 +248,80 @@ mod tests {
             "unlocked resonance missed: {}",
             f.resonance
         );
+    }
+
+    /// A steady 300 Hz tone through a filter in `mode` at 1 kHz.
+    fn tone_through(mode: FilterMode) -> Zone {
+        build_zone(
+            vec![
+                module(
+                    1,
+                    "VCO",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        pitch_tracking: PitchTracking::Fixed,
+                        fixed_hz: 300.0,
+                        level: 0.5,
+                        ..VcoModule::default()
+                    }),
+                ),
+                module(
+                    2,
+                    "Filter",
+                    ModuleKind::Filter(FilterModule {
+                        mode,
+                        cutoff_hz: 1_000.0,
+                        resonance: 0.5,
+                        ..FilterModule::default()
+                    }),
+                ),
+                module(3, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![
+                cable(1, 1, 2, InPort::In, 1.0),
+                cable(2, 2, 3, InPort::In, 1.0),
+            ],
+        )
+    }
+
+    /// The largest step from one frame to the next of a stretch of sound, and its
+    /// loudest frame.
+    fn steps_and_peak(sound: &[f64]) -> (f64, f64) {
+        let step = sound.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+        let peak = sound.iter().map(|x| x.abs());
+        (step.fold(0.0, f64::max), peak.fold(0.0, f64::max))
+    }
+
+    #[test]
+    fn a_filter_that_changes_mode_under_a_sounding_note_crosses_over() {
+        let sr = 48_000.0;
+        let bank = SampleBank::default();
+        let resting = FilterMode::ALL.map(|mode| {
+            let mut voice = sounding(&spec(&tone_through(mode), sr, 120.0), start(60, None));
+            heard(&mut voice, &bank, 4_800);
+            steps_and_peak(&heard(&mut voice, &bank, 4_800))
+        });
+        for (from, &(from_step, from_peak)) in FilterMode::ALL.iter().zip(&resting) {
+            for (to, &(to_step, to_peak)) in FilterMode::ALL.iter().zip(&resting) {
+                if from == to {
+                    continue;
+                }
+                let mut voice = sounding(&spec(&tone_through(*from), sr, 120.0), start(60, None));
+                let mut sound = heard(&mut voice, &bank, 4_800);
+                voice
+                    .stage(&spec(&tone_through(*to), sr, 120.0))
+                    .take_over(start(60, None), true);
+                sound.extend(heard(&mut voice, &bank, 4_800));
+                let (step, _) = steps_and_peak(&sound[4_799..]);
+                // A frame moves no further than the tone does in either mode, and a small
+                // share of the way between the two.
+                let gentle = from_step.max(to_step) + 0.03 * (from_peak + to_peak);
+                assert!(
+                    step < gentle,
+                    "{from:?} to {to:?}: a step of {step} where {gentle} is the most"
+                );
+            }
+        }
     }
 
     #[test]
