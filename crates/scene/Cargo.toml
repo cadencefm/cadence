@@ -9,6 +9,7 @@ description = "A Cadence frame laid out: the display list and the hit map"
 [dependencies]
 cadence-view.workspace = true
 skrifa.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 cadence-id.workspace = true

@@ -51,6 +51,7 @@ triple_buffer = "9"
 wgpu = "30"
 bytemuck = { version = "1.22", features = ["derive"] }
 skrifa = "0.50"
+unicode-segmentation = "1.13"
 pollster = "0.4"
 png = "0.18"
 cadence-id = { path = "crates/id" }

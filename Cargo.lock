@@ -397,6 +397,7 @@ dependencies = [
  "cadence-model",
  "cadence-view",
  "skrifa",
+ "unicode-segmentation",
 ]
 
 [[package]]

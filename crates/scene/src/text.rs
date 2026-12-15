@@ -1,15 +1,18 @@
 //! The faces text is set in, and how much room a line of it takes.
 //!
 //! Both families are monospaced, so figures line up in columns whatever they say, and
-//! a line's width is its count of characters times one advance. [`Font`] is the one
-//! owner of a text's width and a line's height: the layout measures with it, a painter
-//! places a line's baseline with it, and whatever draws the line draws it where it is
-//! told.
+//! a line's width is its count of cells times one advance. A cell holds what a reader
+//! takes for one character, a grapheme cluster: a letter with the marks set over it
+//! takes one cell, as the marks have no advance of their own, and a line is only ever
+//! cut between clusters. [`Font`] is the one owner of a text's width and a line's
+//! height: the layout measures with it, a painter places a line's baseline with it, and
+//! whatever draws the line draws it where it is told.
 
 use skrifa::instance::{LocationRef, Size};
 use skrifa::{FontRef, MetadataProvider};
 use std::borrow::Cow;
 use std::sync::OnceLock;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// A family of faces the editor is set in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -81,9 +84,10 @@ impl Font {
         self.face
     }
 
-    /// How wide `text` is set at `size` points to the em.
+    /// How wide `text` is set at `size` points to the em: one cell for each grapheme
+    /// cluster.
     pub fn width(&self, text: &str, size: f32) -> f32 {
-        text.chars().count() as f32 * self.advance * size
+        text.graphemes(true).count() as f32 * self.advance * size
     }
 
     /// How tall a line is at `size` points to the em: what the face asks for between
@@ -99,8 +103,8 @@ impl Font {
     }
 
     /// `text` as it fits in `room` points at `size`: whole where it fits, and otherwise
-    /// as much of its start as leaves room for an ellipsis. Nothing where not even the
-    /// ellipsis fits.
+    /// as many whole grapheme clusters of its start as leave room for an ellipsis.
+    /// Nothing where not even the ellipsis fits.
     pub fn fitted<'t>(&self, text: &'t str, size: f32, room: f32) -> Cow<'t, str> {
         if self.width(text, size) <= room {
             return Cow::Borrowed(text);
@@ -111,7 +115,10 @@ impl Font {
         if cells < 1.0 {
             return Cow::Borrowed("");
         }
-        let mut shortened: String = text.chars().take(kept).collect();
+        let clusters = text.grapheme_indices(true);
+        let end = clusters.map(|(at, _)| at).nth(kept).unwrap_or(text.len());
+        let mut shortened = String::with_capacity(end + ELLIPSIS.len_utf8());
+        shortened.push_str(&text[..end]);
         shortened.push(ELLIPSIS);
         Cow::Owned(shortened)
     }
@@ -205,5 +212,17 @@ mod tests {
         assert_eq!(font.fitted("Bassline", 10.0, 5.5 * cell), "Bass\u{2026}");
         assert_eq!(font.fitted("Bassline", 10.0, cell), "\u{2026}");
         assert_eq!(font.fitted("Bassline", 10.0, 0.5 * cell), "");
+    }
+
+    #[test]
+    fn a_letter_with_its_marks_takes_one_cell_and_is_never_cut_from_them() {
+        let font = Font::of(Family::IntelOne, Face::Regular);
+        let cell = font.width("0", 10.0);
+        let accented = "e\u{301}e\u{301}e\u{301}";
+        assert_eq!(font.width(accented, 10.0), font.width("eee", 10.0));
+        assert_eq!(font.width("e\u{301}\u{308}", 10.0), cell);
+        assert_eq!(font.fitted(accented, 10.0, 3.0 * cell), accented);
+        assert_eq!(font.fitted(accented, 10.0, 2.5 * cell), "e\u{301}\u{2026}");
+        assert_eq!(font.width("\r\n\r\n", 10.0), font.width("ab", 10.0));
     }
 }
