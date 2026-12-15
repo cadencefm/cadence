@@ -966,7 +966,7 @@ pub(crate) mod tests {
             lane_of(ratchets, 10),
         ];
         let costs: Vec<_> = shapes.iter().map(lane_cost).collect();
-        let read = [(Ok(24), 51), (Ok(8), 694), (Ok(14), 4165), (Ok(64), 232)];
+        let read = [(Ok(24), 51), (Ok(6), 711), (Ok(10), 4261), (Ok(64), 232)];
         assert_eq!(costs, read);
         assert!(costs.iter().all(|(_, cost)| *cost < MOST_WORK / 4));
     }

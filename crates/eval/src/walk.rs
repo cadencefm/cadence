@@ -10,12 +10,24 @@
 //! Reading a step of a node costs one, and one more for each note or hit it yields,
 //! besides what each reading it makes costs: of a step of an input, of a curve that
 //! moves a setting, or of the harmony. A curve read at a point costs one for each node
-//! on its path. A reading that would cost more than [`MOST_WORK`] is refused, naming
-//! the node it was reading when its count passed. What is remembered keeps what it cost
-//! beside it, and recalling it costs that again; it is not recalled where that would
-//! not fit, nor where reading it again would go deeper than a reading may. So whether a
-//! reading is made, and where it is refused, are the project's and the step's alone,
-//! whatever was read before it, and the work really done is never more than the count.
+//! on its path, and an arpeggio one for each tone its step holds at each of its ticks.
+//! A reading that would cost more than [`MOST_WORK`] is refused, naming the node it was
+//! reading when its count passed. What is remembered keeps what it cost beside it, and
+//! recalling it costs that again; it is not recalled where that would not fit, nor
+//! where reading it again would go deeper than a reading may. So whether a reading is
+//! made, and where it is refused, are the project's and the step's alone, whatever was
+//! read before it.
+//!
+//! The count bounds what a reading does, each unit of it a step, a note, a hit, a tone
+//! looked at, or a reading remembered or recalled, but for one thing beside it: each
+//! seat a reading is made in, and each value read at a song step, asks the model which
+//! of the song's instances its song step lies in, which the model finds by searching
+//! them. The walk keeps the answer for the song step asked for last, so that the song's
+//! seats, a launch's and the values read at a song step ask once for each song step a
+//! reading moves to; an item's seat asks the model where the item is played
+//! (`Parts::scope_of`) each time one is made. What is worked out once for each node and
+//! instance a walk meets, what a node resolves to, what it takes from the song and how
+//! a curve of it moves, is bounded by the graph and done once for the walk.
 //!
 //! What a reading holds while it is made is bounded the same way, since every note it
 //! handles is paid for. The most of it is an arpeggio's list of the tones still held,
@@ -44,13 +56,14 @@ use std::collections::HashMap;
 /// without end.
 pub const MOST_STRUCK: usize = 256;
 
-/// The most one reading may cost. A reading is what a lane or an audition plays at a
-/// step, with everything read for it; a step of a node, or a curve at a point, read for
-/// itself; where a stream's clocks are at a time; and the tempo, or where one target
-/// is, at a moment. So compiling a stretch of a song costs no more than its steps ×
-/// its lanes × the limit for its notes, and as much again for the tempo and for each
-/// part of the sound that moves; a filter that follows a node reads up to 64 steps of
-/// it besides.
+/// The most one reading may cost, in units of the count. A reading is what a lane or an
+/// audition plays at a step, with everything read for it; a step of a node, or a curve
+/// at a point, read for itself; where a stream's clocks are at a time; and the tempo,
+/// or where one target is, at a moment. The limit is for each reading, so a step of a
+/// song may count up to its lanes × the limit for its notes, and as much again for the
+/// tempo and for each part of the sound that moves; a filter that follows a node reads
+/// up to 64 steps of it besides. It bounds the work and says nothing of how long a unit
+/// takes, which is the machine's.
 pub const MOST_WORK: u64 = 1 << 16;
 
 /// Why a node could not be read.
@@ -428,6 +441,9 @@ pub struct Walk<'a> {
     pub(crate) moving: Vec<Target>,
     /// Every reading of a node made, while they are being noted.
     pub(crate) trail: Option<Trail<'a>>,
+    /// The song step asked for last and what holds there, as the model found it by
+    /// searching the song's instances.
+    found: Option<(u64, Scope<'a>)>,
 }
 
 /// How many steps of what a node is made from pass in one of its own: so many over so
@@ -488,6 +504,7 @@ impl<'a> Walk<'a> {
             deepest: 0,
             moving: Vec::new(),
             trail: None,
+            found: None,
         }
     }
 
@@ -516,7 +533,7 @@ impl<'a> Walk<'a> {
                 let played = laid.item().play().map(|play| play.node);
                 (self.parts.scope_of(&laid, song_step), played)
             }
-            Whose::Launch { node } => (self.parts.scope_at(song_step), Some(node)),
+            Whose::Launch { node } => (self.scope_at(song_step), Some(node)),
         };
         let follows = played.is_some_and(|node| self.takes(node, &scope).harmony);
         let followed = scope.harmony().filter(|_| follows);
@@ -543,15 +560,29 @@ impl<'a> Walk<'a> {
     }
 
     /// The seat everything sounding at a song step is read in.
-    pub(crate) fn song_seat(&self, song_step: u64) -> Seat<'a> {
+    pub(crate) fn song_seat(&mut self, song_step: u64) -> Seat<'a> {
         Seat {
             whose: Whose::Song,
             place: Place {
-                scope: self.parts.scope_at(song_step),
+                scope: self.scope_at(song_step),
                 song_step: Some(song_step),
                 harmony: 0,
             },
             clock: None,
+        }
+    }
+
+    /// What holds at a song step: in the instance it is in, or the song's settings alone
+    /// between instances. The model searches the song's instances for it, once for
+    /// each song step asked for in turn: everything read at one song step asks again.
+    pub(crate) fn scope_at(&mut self, song_step: u64) -> Scope<'a> {
+        match self.found {
+            Some((found, scope)) if found == song_step => scope,
+            _ => {
+                let scope = self.parts.scope_at(song_step);
+                self.found = Some((song_step, scope));
+                scope
+            }
         }
     }
 
@@ -621,9 +652,9 @@ impl<'a> Walk<'a> {
 
     /// The seat the stage `stage`, read in `seat`, reads step `step - steps` of its
     /// input in: the seat of the song step that step lies in on the input's clock, for
-    /// the same reader. The same seat for the step itself and apart from the song, and
-    /// none before the song or before the reader's first step. However many ways a step
-    /// is reached, it is read in the one seat.
+    /// the same reader. The same seat for a step in the same song step and apart from
+    /// the song, and none before the song or before the reader's first step. However
+    /// many ways a step is reached, it is read in the one seat.
     pub(crate) fn back(
         &mut self,
         stage: NodeId,
@@ -641,6 +672,9 @@ impl<'a> Walk<'a> {
         let Some(song_step) = earlier.and_then(|earlier| clock.song_step(earlier)) else {
             return Ok(None);
         };
+        if seat.place.song_step == Some(song_step) {
+            return Ok(Some(*seat));
+        }
         let found = self.seat(seat.whose, song_step)?;
         Ok(found.map(|found| Seat {
             clock: seat.clock,
@@ -818,7 +852,7 @@ impl<'a> Walk<'a> {
 
     /// Counts work done while reading `node`, and refuses the reading when its count
     /// passes the limit.
-    fn spend(&mut self, cost: u64, node: NodeId) -> Result<(), Unread> {
+    pub(crate) fn spend(&mut self, cost: u64, node: NodeId) -> Result<(), Unread> {
         let spent = self.spent().saturating_add(cost);
         self.spent = Some(spent);
         match spent > self.most_work {
@@ -1953,14 +1987,25 @@ mod tests {
         };
         let nodes = [(1, notes(1, &[(0, degree(1))])), (2, stage(arp, 1, &[]))];
         let project = song(nodes);
-        // Sixty-five steps of a node one step long, each with its note.
+        // Its own step, sixty-five steps of a node one step long, each with its note,
+        // its one tick looking through the one tone held in its step, and the note it
+        // plays.
         let longest = NoteGate::MAX.as_f32() as u64 + 1;
         assert_eq!(longest, 65);
-        assert_eq!(cost(&project, 2, 100), (Ok(1), 1 + longest * 2 + 1));
+        assert_eq!(cost(&project, 2, 100), (Ok(1), 1 + longest * 2 + 1 + 1));
         let steps = steps_read(&project, 2, 100);
         assert_eq!(steps, HashMap::from([(n(2), 1), (n(1), longest)]));
         // Nothing is before the song.
-        assert_eq!(cost(&project, 2, 10), (Ok(1), 1 + 11 * 2 + 1));
+        assert_eq!(cost(&project, 2, 10), (Ok(1), 1 + 11 * 2 + 1 + 1));
+        // At four ticks a step, each looks through the tone held, and the first three
+        // find it held and play it.
+        let faster = Transform::Arp {
+            mode: ArpMode::Up,
+            rate: 4,
+        };
+        let faster = crate::fixture::node(3, stage(faster, 1, &[]));
+        let project = project.edited([faster]).unwrap();
+        assert_eq!(cost(&project, 3, 10), (Ok(3), 1 + 11 * 2 + 4 + 3));
     }
 
     #[test]

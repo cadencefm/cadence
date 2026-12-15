@@ -106,11 +106,11 @@ impl<'a> Walk<'a> {
     }
 
     /// The value the section or instance a moment falls in pins a parameter at.
-    fn pinned(&self, target: Target, moment: Moment) -> Option<f32> {
+    fn pinned(&mut self, target: Target, moment: Moment) -> Option<f32> {
         let Target::Param(address) = target else {
             return None;
         };
-        self.parts.scope_at(moment.step()?).pinned(address)
+        self.scope_at(moment.step()?).pinned(address)
     }
 
     /// Where the macro that turns a target has it at a moment.

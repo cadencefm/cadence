@@ -150,12 +150,111 @@ fn ratcheted<'s, 'a: 's>(
     })
 }
 
-/// A tone an arpeggio finds held, with the note it sounds and what its note carried.
-struct Held<'a> {
+/// A tone an arpeggio may play in a step: when it is held, counted in the step's ticks
+/// from the step's start, what it sounds, and the note it is a tone of.
+struct Held<'n, 'a> {
+    /// The tick it is struck at, and the tick its gate ends at.
+    from: f64,
+    until: f64,
     sounds: MidiNote,
     tone: Tone,
-    key: &'a Key,
-    locks: Vec<(NodeId, f32)>,
+    note: &'n Sounding<'a>,
+}
+
+/// What an arpeggio plays at a step: at each of its ticks, one of the tones held at that
+/// tick, as its mode goes through them from the lowest. A tone is held from where it is
+/// struck until its gate ends, each timed from its own place in its own step, and a
+/// pitch held by two notes at once is held once, as the one struck last. Its place in
+/// its pattern is counted from the step it is read at, not from where a chord begins,
+/// so a new chord can begin partway through the pattern.
+fn arpeggio<'a>(
+    walk: &mut Walk<'a>,
+    stage: NodeId,
+    mode: ArpMode,
+    (step, seat, depth): (i64, &Seat<'a>, usize),
+    input: impl Fn(&mut Walk<'a>, i64, &Seat<'a>) -> Result<Vec<Sounding<'a>>, Unread>,
+) -> Result<Vec<Sounding<'a>>, Unread> {
+    // A tone is held while its gate lasts, so every step a gate could reach back from is
+    // read for what is still sounding, each where it was struck. Reading back stops at
+    // the first step before the song, or before the reader's first step, since every
+    // step before it is too. Each step lies in the song step of the one after it or an
+    // earlier one, so the seat found for the one after is asked first.
+    let mut struck = Vec::new();
+    let mut there = *seat;
+    for back in 0..ARP_REACH {
+        let Some(found) = walk.back(stage, &there, step, back)? else {
+            break;
+        };
+        there = found;
+        let back = back as i64;
+        struck.push((back, input(walk, step - back, &there)?));
+    }
+    // Where each tone is struck and lets go, in steps from the start of this one.
+    let sounding = struck.iter().flat_map(|(back, notes)| {
+        notes.iter().flat_map(move |note| {
+            let at = f64::from(note.offset.get()) - *back as f64;
+            let tones = note.tones.iter();
+            tones.map(move |&tone| (at, at + f64::from(tone.gate.as_f32()), tone, note))
+        })
+    });
+    let in_step: Vec<_> = sounding
+        .filter(|&(from, until, ..)| from < 1.0 && until > 0.0)
+        .collect();
+    if in_step.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A whole count from one, as its measure holds it.
+    let rate = walk.setting(stage, NodeParam::ArpRate, seat, depth)? as u8;
+    // Each tick looks through every tone the step holds at some time.
+    walk.spend(in_step.len() as u64 * u64::from(rate), stage)?;
+    let ticks = f64::from(rate);
+    let mut held: Vec<Held<'_, 'a>> = in_step
+        .into_iter()
+        .map(|(from, until, tone, note)| Held {
+            from: from * ticks,
+            until: until * ticks,
+            sounds: note.key.note(tone.pitch),
+            tone,
+            note,
+        })
+        .collect();
+    // From the lowest, and of one pitch, the one struck last first.
+    held.sort_by(|one, other| {
+        let pitches = one.sounds.cmp(&other.sounds);
+        pitches.then(other.from.total_cmp(&one.from))
+    });
+    let tick_length = 1.0 / f32::from(rate);
+    let (share, shortest, longest) = ARP_GATE;
+    let gate = NoteGate::clamped((share * tick_length).clamp(shortest, longest));
+    let mut now: Vec<&Held<'_, 'a>> = Vec::with_capacity(held.len());
+    let mut notes = Vec::new();
+    for tick in 0..rate {
+        let at = f64::from(tick);
+        now.clear();
+        for one in held.iter().filter(|one| one.from <= at && at < one.until) {
+            if now.last().is_none_or(|last| last.sounds != one.sounds) {
+                now.push(one);
+            }
+        }
+        if now.is_empty() {
+            continue;
+        }
+        // Counted round: only where it is in the pattern matters.
+        let turn = step
+            .wrapping_mul(i64::from(rate))
+            .wrapping_add(i64::from(tick));
+        let played = now[arp_turn(mode, stage, turn, now.len())];
+        notes.push(Sounding {
+            offset: Offset::clamped(f32::from(tick) * tick_length),
+            tones: Tones::one(Tone {
+                gate,
+                ..played.tone
+            }),
+            key: played.note.key,
+            locks: played.note.locks.clone(),
+        });
+    }
+    Ok(notes)
 }
 
 /// Which of `held` tones an arpeggio plays at a tick.
@@ -415,54 +514,7 @@ impl<'a> Struck<'a> for Sounding<'a> {
                 }
                 Ok(notes)
             }
-            Transform::Arp { mode, .. } => {
-                // A tone is held while its gate lasts, so every step a gate could reach
-                // back from is read for what is still sounding, each where it was struck.
-                // Reading back stops at the first step before the song, or before the
-                // reader's first step, since every step before it is too.
-                let mut held: Vec<Held<'a>> = Vec::new();
-                for back in 0..ARP_REACH {
-                    let Some(there) = walk.back(id, seat, step, back)? else {
-                        break;
-                    };
-                    // As far back as a gate lasts, far within a stream's steps.
-                    let back = back as i64;
-                    for note in input(walk, step - back, &there)? {
-                        for &tone in note.tones.iter() {
-                            let lasts = note.offset.get() + tone.gate.as_f32();
-                            if back == 0 || lasts > back as f32 {
-                                held.push(Held {
-                                    sounds: note.key.note(tone.pitch),
-                                    tone,
-                                    key: note.key,
-                                    locks: note.locks.clone(),
-                                });
-                            }
-                        }
-                    }
-                }
-                if held.is_empty() {
-                    return Ok(Vec::new());
-                }
-                held.sort_by_key(|held| held.sounds);
-                held.dedup_by_key(|held| held.sounds);
-                // A whole count from one, as its measure holds it.
-                let rate = walk.setting(id, NodeParam::ArpRate, seat, depth)? as u8;
-                let tick_length = 1.0 / f32::from(rate);
-                let (share, shortest, longest) = ARP_GATE;
-                let gate = NoteGate::clamped((share * tick_length).clamp(shortest, longest));
-                let notes = (0..rate).map(|tick| {
-                    let turn = step * i64::from(rate) + i64::from(tick);
-                    let held = &held[arp_turn(*mode, id, turn, held.len())];
-                    Sounding {
-                        offset: Offset::clamped(f32::from(tick) * tick_length),
-                        tones: Tones::one(Tone { gate, ..held.tone }),
-                        key: held.key,
-                        locks: held.locks.clone(),
-                    }
-                });
-                Ok(notes.collect())
-            }
+            Transform::Arp { mode, .. } => arpeggio(walk, id, *mode, (step, seat, depth), input),
             Transform::RangeFold { .. } => {
                 // Each end is a whole note number, as its measure holds it.
                 let low = walk.setting(id, NodeParam::RangeLow, seat, depth)? as i32;
@@ -899,25 +951,16 @@ mod tests {
 
     #[test]
     fn an_arpeggio_lets_go_of_a_note_whose_gate_ends_where_a_step_begins() {
-        // Held for a step from a quarter in, and for three quarters of a step from a
-        // quarter in: the first is held a quarter into the next step, the second only
-        // to its very start.
-        let base = notes(
-            4,
-            &[
-                (0, at(held_for(1, 1.0), 0.25)),
-                (2, at(held_for(3, 0.75), 0.25)),
-            ],
-        );
+        // Held for a step from the start of the first, a note ends where the second
+        // begins. Held for a step from a quarter into the third, a note is not yet
+        // struck at the third's one tick and is still held at the fourth's.
+        let base = notes(4, &[(0, held_for(1, 1.0)), (2, at(held_for(3, 1.0), 0.25))]);
         let up = Transform::Arp {
             mode: ArpMode::Up,
             rate: 1,
         };
         let project = song([(1, base), (2, stage(up, 1, &[]))]);
-        assert_eq!(
-            heard(&project, 2, 0..4),
-            [(0, 0, C), (1, 0, C), (2, 0, C + 4)]
-        );
+        assert_eq!(heard(&project, 2, 0..4), [(0, 0, C), (3, 0, C + 4)]);
     }
 
     #[test]
@@ -950,6 +993,203 @@ mod tests {
         // played for what is still held.
         assert!(expected.len() < 48);
         assert!(expected.iter().any(|step| !struck.contains(step)));
+    }
+
+    /// A chord of these degrees struck `offset` into its step and held `gate` steps.
+    fn chord(offset: f32, gate: f32, degrees: &[i16]) -> Note {
+        let tone = |number| held_for(number, gate).tones.lead();
+        let tones: Vec<Tone> = degrees.iter().copied().map(tone).collect();
+        let tones = Tones::new(&tones).expect("a chord");
+        Note {
+            tones,
+            ..at(Note::new(tones.lead()), offset)
+        }
+    }
+
+    /// What the band's lane plays over some song steps from an arpeggio of a node
+    /// eight steps long with these notes: the song step, the hundredths of the step,
+    /// and the MIDI number of each note, and how loud it is in hundredths.
+    fn arpeggiated(
+        written: &[(u32, Note)],
+        mode: ArpMode,
+        rate: u8,
+        steps: std::ops::Range<u32>,
+    ) -> Vec<(u32, u32, u8, u32)> {
+        use crate::fixture::{band, item};
+        use cadence_model::arrangement::item::Play;
+        let arp = Transform::Arp { mode, rate };
+        let nodes = [(1, notes(8, written)), (2, stage(arp, 1, &[]))];
+        let project = band(nodes).edited([item(1, Play::of(n(2)), 0, 16)]);
+        let project = project.expect("an arpeggio on the lane");
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let mut played = Vec::new();
+        for step in steps {
+            for note in crate::fixture::heard(&mut walk, step) {
+                let hundredths = |of: f32| (of * 100.0).round() as u32;
+                let lead = note.tones.lead();
+                let start = hundredths(note.start.steps());
+                let level = hundredths(lead.velocity.as_f32());
+                played.push((step, start, lead.pitch.get(), level));
+            }
+        }
+        played
+    }
+
+    /// The song step, hundredths and MIDI number of what an arpeggio plays.
+    fn where_and_which(played: Vec<(u32, u32, u8, u32)>) -> Vec<(u32, u32, u8)> {
+        let which = played.into_iter();
+        which
+            .map(|(step, start, pitch, _)| (step, start, pitch))
+            .collect()
+    }
+
+    /// The first, third and fifth degrees.
+    const TRIAD: [i16; 3] = [1, 3, 5];
+    /// What the second, third, fifth and seventh degrees sound.
+    const D: u8 = C + 2;
+    const E: u8 = C + 4;
+    const G: u8 = C + 7;
+    const B: u8 = C + 11;
+
+    #[test]
+    fn an_arpeggio_plays_what_is_held_when_it_is_held() {
+        // At four ticks a step, each tick plays the next of what is held there, counted
+        // from the step: at step `s` the pattern is at `4s + tick`.
+        let written = [
+            // Let go a quarter in: held at the first tick only.
+            (0, chord(0.0, 0.25, &TRIAD)),
+            // Struck three quarters in: held at the last tick only.
+            (2, chord(0.75, 0.25, &TRIAD)),
+            // Held for a step and a quarter: all of step 3 and the first tick of step 4.
+            (3, chord(0.0, 1.25, &TRIAD)),
+        ];
+        let played = where_and_which(arpeggiated(&written, ArpMode::Up, 4, 0..6));
+        let expected = [
+            (0, 0, C),
+            // The twelfth of the pattern: 11 of three is the third.
+            (2, 75, G),
+            (3, 0, C),
+            (3, 25, E),
+            (3, 50, G),
+            (3, 75, C),
+            // The sixteenth: 16 of three is the second.
+            (4, 0, E),
+        ];
+        assert_eq!(played, expected);
+    }
+
+    #[test]
+    fn an_arpeggio_goes_through_only_what_is_still_held_once_a_chord_is_let_go() {
+        // A triad let go halfway through a step, and its second degree held through it.
+        let written = [(0, chord(0.0, 0.5, &TRIAD)), (0, held_for(2, 1.0))];
+        let played = where_and_which(arpeggiated(&written, ArpMode::Up, 4, 0..2));
+        // Four held at the first two ticks, then the second degree alone.
+        assert_eq!(played, [(0, 0, C), (0, 25, D), (0, 50, D), (0, 75, D)]);
+    }
+
+    #[test]
+    fn an_arpeggio_takes_in_a_chord_from_the_tick_it_is_struck() {
+        // The second degree held through a step, and a triad struck halfway through it.
+        let written = [(0, held_for(2, 1.0)), (0, chord(0.5, 0.5, &TRIAD))];
+        let played = where_and_which(arpeggiated(&written, ArpMode::Up, 4, 0..2));
+        // The second degree alone at the first two ticks, then the third and fourth of
+        // the four held.
+        assert_eq!(played, [(0, 0, D), (0, 25, D), (0, 50, E), (0, 75, G)]);
+    }
+
+    #[test]
+    fn an_arpeggio_plays_a_chord_held_across_two_steps_at_each_tick_it_is_held() {
+        // At two ticks a step, a triad struck halfway through the first step and held
+        // for two: from the second tick of step 0 to the first of step 2.
+        let written = [(0, chord(0.5, 2.0, &TRIAD))];
+        let played = where_and_which(arpeggiated(&written, ArpMode::Up, 2, 0..4));
+        // The pattern at 1, 2, 3 and 4: the second, third, first and second of three.
+        assert_eq!(played, [(0, 50, E), (1, 0, G), (1, 50, C), (2, 0, E)]);
+    }
+
+    #[test]
+    fn an_arpeggio_down_goes_from_the_highest_of_what_is_held_at_each_tick() {
+        // The seventh degree let go halfway through a step held by a triad.
+        let written = [(0, chord(0.0, 1.0, &TRIAD)), (0, held_for(7, 0.5))];
+        let played = where_and_which(arpeggiated(&written, ArpMode::Down, 4, 0..2));
+        // Four held, from the top at 0 and 1: the seventh and the fifth. Three held at
+        // 2 and 3: 2 of three from the top is the first, 3 of three is the fifth.
+        assert_eq!(played, [(0, 0, B), (0, 25, G), (0, 50, C), (0, 75, G)]);
+    }
+
+    #[test]
+    fn an_arpeggio_up_and_down_turns_at_each_end_without_playing_it_twice() {
+        // A triad held for two steps at four ticks a step: two rounds of four.
+        let written = [(0, chord(0.0, 2.0, &TRIAD))];
+        let played = where_and_which(arpeggiated(&written, ArpMode::UpDown, 4, 0..3));
+        let pitches: Vec<u8> = played.iter().map(|&(.., pitch)| pitch).collect();
+        assert_eq!(pitches, [C, E, G, E, C, E, G, E]);
+        // Two held go back and forth; one held plays on.
+        let two = [(0, chord(0.0, 1.0, &[1, 3]))];
+        let played = where_and_which(arpeggiated(&two, ArpMode::UpDown, 4, 0..1));
+        let pitches: Vec<u8> = played.iter().map(|&(.., pitch)| pitch).collect();
+        assert_eq!(pitches, [C, E, C, E]);
+        let one = [(0, held_for(5, 1.0))];
+        let played = where_and_which(arpeggiated(&one, ArpMode::UpDown, 4, 0..1));
+        let pitches: Vec<u8> = played.iter().map(|&(.., pitch)| pitch).collect();
+        assert_eq!(pitches, [G; 4]);
+    }
+
+    #[test]
+    fn an_arpeggio_at_random_draws_the_same_each_time_from_what_is_held_at_its_tick() {
+        // Every step: a triad for its first half, the seventh degree for its second.
+        let written: Vec<(u32, Note)> = (0..8)
+            .flat_map(|step| {
+                [
+                    (step, chord(0.0, 0.5, &TRIAD)),
+                    (step, at(held_for(7, 0.5), 0.5)),
+                ]
+            })
+            .collect();
+        let played = where_and_which(arpeggiated(&written, ArpMode::Random, 4, 0..16));
+        assert_eq!(played.len(), 64);
+        let (first, second): (Vec<_>, Vec<_>) = played.iter().partition(|&&(_, at, _)| at < 50);
+        assert!(second.iter().all(|&&(.., pitch)| pitch == B));
+        let triad = [C, E, G];
+        assert!(first.iter().all(|&&(.., pitch)| triad.contains(&pitch)));
+        // Each of the triad is drawn somewhere, and not in turn.
+        assert!(triad
+            .iter()
+            .all(|one| first.iter().any(|&&(.., pitch)| pitch == *one)));
+        let up = where_and_which(arpeggiated(&written, ArpMode::Up, 4, 0..16));
+        assert_ne!(played, up);
+        // Read again from nothing, it draws the same.
+        assert_eq!(
+            played,
+            where_and_which(arpeggiated(&written, ArpMode::Random, 4, 0..16))
+        );
+    }
+
+    #[test]
+    fn an_arpeggio_holds_a_pitch_held_by_two_notes_once_as_the_one_struck_last() {
+        // The first degree held through a step and struck again, softer, halfway
+        // through it, under the third degree held through the step.
+        let softer = Note::new(Tone {
+            velocity: Velocity::new(0.5).unwrap(),
+            ..held_for(1, 0.5).tones.lead()
+        });
+        let written = [
+            (0, held_for(1, 1.0)),
+            (0, held_for(3, 1.0)),
+            (0, at(softer, 0.5)),
+        ];
+        let played = arpeggiated(&written, ArpMode::Up, 4, 0..1);
+        // Two pitches held at every tick: the first, the third, then the first as the
+        // softer note plays it, and the third.
+        let loud = (Velocity::DEFAULT.as_f32() * 100.0).round() as u32;
+        let expected = [
+            (0, 0, C, loud),
+            (0, 25, E, loud),
+            (0, 50, C, 50),
+            (0, 75, E, loud),
+        ];
+        assert_eq!(played, expected);
     }
 
     #[test]

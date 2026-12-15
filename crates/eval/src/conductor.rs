@@ -35,7 +35,7 @@ impl<'a> Walk<'a> {
     pub fn tempo(&mut self, song_step: u64) -> Result<Bpm, Unread> {
         let moment = Moment::Step(song_step);
         let held = |bpm: f32| Bpm::clamped(f64::from(bpm));
-        for (at, set) in levels(&self.parts.scope_at(song_step)) {
+        for (at, set) in levels(&self.scope_at(song_step)) {
             let driven = self.driven(set_at(at, ConductorParam::Tempo), moment)?;
             if let Some(tempo) = driven.map(held).or(set.tempo()) {
                 return Ok(tempo);

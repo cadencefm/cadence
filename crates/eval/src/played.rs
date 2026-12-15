@@ -10,7 +10,7 @@
 
 use crate::driven::Moment;
 use crate::notes::{struck, Sounding};
-use crate::walk::{Unread, Walk, Whose};
+use crate::walk::{Seat, Unread, Walk, Whose};
 use cadence_id::{ItemId, NodeId, RackId};
 use cadence_model::arrangement::context::VoiceParam;
 use cadence_model::arrangement::laid::Shown;
@@ -141,16 +141,18 @@ impl<'a> Walk<'a> {
         locks
     }
 
-    /// How late a lane plays a reading: on time for a step of the song that is played
-    /// on time.
-    fn feel(&mut self, lane: &Lane, reading: &Reading<'a>) -> Result<Lateness, Unread> {
+    /// How late a lane plays a reading made in `seat`: on time for a step of the song
+    /// that is played on time.
+    fn feel(
+        &mut self,
+        lane: &Lane,
+        reading: &Reading<'a>,
+        seat: &Seat<'a>,
+    ) -> Result<Lateness, Unread> {
         let At { song_step, .. } = reading.at;
         if song_step % 2 == 0 {
             return Ok(Lateness::ON_TIME);
         }
-        let Some(seat) = self.seat(reading.whose, song_step)? else {
-            return Ok(Lateness::ON_TIME);
-        };
         let scope = seat.place.scope;
         if !self.takes(reading.node, &scope).feel {
             return Ok(Lateness::ON_TIME);
@@ -225,18 +227,18 @@ impl<'a> Walk<'a> {
         Ok((key.note(played) == note).then_some(written))
     }
 
-    /// The notes of a reading with the lane's and the item's voice, before any feel.
-    fn voiced(&mut self, lane: &Lane, reading: &Reading<'a>) -> Result<Vec<Voiced<'a>>, Unread> {
-        let At {
-            node_step,
-            song_step,
-        } = reading.at;
-        let Some(seat) = self.seat(reading.whose, song_step)? else {
-            return Ok(Vec::new());
-        };
+    /// The notes of a reading made in `seat`, with the lane's and the item's voice,
+    /// before any feel.
+    fn voiced(
+        &mut self,
+        lane: &Lane,
+        reading: &Reading<'a>,
+        seat: &Seat<'a>,
+    ) -> Result<Vec<Voiced<'a>>, Unread> {
+        let node_step = reading.at.node_step;
         let notes = match reading.own {
             Some(notes) => struck(notes, reading.node, node_step, None, &seat.place),
-            None => self.notes(reading.node, node_step, &seat)?,
+            None => self.notes(reading.node, node_step, seat)?,
         };
         let transpose = self.transposition(lane, reading)?;
         let dynamics = self.voice(lane, reading, VoiceParam::Dynamics)?;
@@ -253,8 +255,11 @@ impl<'a> Walk<'a> {
     /// one limit of work.
     fn heard(&mut self, lane: &Lane, reading: &Reading<'a>) -> Result<Vec<Played>, Unread> {
         self.budgeted(|walk| {
-            let late = walk.feel(lane, reading)?;
-            let voiced = walk.voiced(lane, reading)?;
+            let Some(seat) = walk.seat(reading.whose, reading.at.song_step)? else {
+                return Ok(Vec::new());
+            };
+            let late = walk.feel(lane, reading, &seat)?;
+            let voiced = walk.voiced(lane, reading, &seat)?;
             let played = voiced.into_iter().map(|voiced| Played {
                 start: Start::played(voiced.note.offset, late),
                 tones: voiced.note.sounded(),
@@ -686,6 +691,64 @@ mod tests {
             .collect();
         let expected: [&[u8]; 8] = [&[60], &[], &[60], &[], &[60], &[], &[60], &[]];
         assert_eq!(pitches, expected);
+    }
+
+    /// How many times reading what the band's lane plays at a song step reads the
+    /// harmony, node 2, at each song step: once for each seat it is read in.
+    fn harmony_read(project: &Project, song_step: u32) -> Vec<(f64, usize)> {
+        let grooves = GrooveBank::empty();
+        let mut walk = Walk::new(project.parts(), &grooves);
+        let (_, trail) = walk.traced(|walk| heard(walk, song_step));
+        let mut read: Vec<(f64, usize)> = Vec::new();
+        for when in trail
+            .iter()
+            .filter(|read| read.node == n(2))
+            .map(|read| read.when)
+        {
+            match read.iter_mut().find(|(at, _)| *at == when) {
+                Some((_, times)) => *times += 1,
+                None => read.push((when, 1)),
+            }
+        }
+        read.sort_by(|one, other| one.0.total_cmp(&other.0));
+        read
+    }
+
+    #[test]
+    fn a_lane_reads_a_step_in_one_seat_with_its_feel_and_its_notes() {
+        let harmony = (2, degrees(4, &[(0, 0.0), (2, 2.0)]));
+        let project = band([rising(), harmony])
+            .edited([
+                item(1, Play::of(n(1)), 0, 4),
+                song_feel(0.2),
+                song_harmony(2),
+            ])
+            .unwrap();
+        // A step played late, read once, under the harmony read once.
+        assert_eq!(offsets(&project, 1), [20]);
+        assert_eq!(harmony_read(&project, 1), [(1.0, 1)]);
+    }
+
+    #[test]
+    fn an_arpeggio_reading_back_asks_for_the_seat_of_each_song_step_once() {
+        use cadence_model::material::transform::ArpMode;
+        let up = Transform::Arp {
+            mode: ArpMode::Up,
+            rate: 1,
+        };
+        let faster = Transform::TimeScale { num: 4, den: 1 };
+        let nodes = [
+            rising(),
+            (2, degrees(4, &[(0, 0.0)])),
+            (3, stage(up, 1, &[])),
+            (4, stage(faster, 3, &[])),
+        ];
+        let edits = [item(1, Play::of(n(4)), 0, 4), song_harmony(2)];
+        let project = band(nodes).edited(edits).unwrap();
+        // Four steps of the arpeggio in each song step. At song step 2 it reads its
+        // steps 8 to 11, and each reads back through song steps 1 and 0, four of its
+        // steps each: a seat for each song step, and the lane's own at song step 2.
+        assert_eq!(harmony_read(&project, 2), [(0.0, 4), (1.0, 4), (2.0, 1)]);
     }
 
     #[test]
