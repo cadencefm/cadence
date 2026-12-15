@@ -64,9 +64,7 @@ impl VoiceContext {
 
     /// Sets a setting to a value its specification accepts, or clears it.
     pub fn set(&mut self, param: VoiceParam, value: Option<f32>) -> Result<(), Refusal> {
-        if let Some(value) = value {
-            param.spec().check(value)?;
-        }
+        let value = value.map(|value| param.spec().check(value)).transpose()?;
         match param {
             VoiceParam::Transpose => self.transpose = value.map(|value| value.round() as i16),
             VoiceParam::Dynamics => self.dynamics = value,
@@ -153,9 +151,7 @@ impl ConductorContext {
 
     /// Sets a setting to a value its specification accepts, or clears it.
     pub fn set(&mut self, param: ConductorParam, value: Option<f32>) -> Result<(), Refusal> {
-        if let Some(value) = value {
-            param.spec().check(value)?;
-        }
+        let value = value.map(|value| param.spec().check(value)).transpose()?;
         match param {
             ConductorParam::Tempo => {
                 self.tempo = value.map(|value| Bpm::clamped(f64::from(value)));
@@ -188,6 +184,19 @@ mod tests {
             voice.set(param, None).unwrap();
         }
         assert!(voice.is_empty());
+    }
+
+    #[test]
+    fn a_setting_holds_the_value_its_specification_holds() {
+        let nought = Some(0.0_f32.to_bits());
+        let mut voice = VoiceContext::default();
+        for param in VoiceParam::ALL {
+            assert_eq!(voice.set(param, Some(-0.0)), Ok(()), "{param:?}");
+            assert_eq!(voice.get(param).map(f32::to_bits), nought, "{param:?}");
+        }
+        let mut conductor = ConductorContext::default();
+        assert_eq!(conductor.set(ConductorParam::Feel, Some(-0.0)), Ok(()));
+        assert_eq!(conductor.feel().map(f32::to_bits), nought);
     }
 
     #[test]

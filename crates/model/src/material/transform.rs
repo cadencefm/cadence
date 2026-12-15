@@ -390,7 +390,7 @@ impl Transform {
         if self.param(param).is_none() {
             return Err(ParamError::Absent);
         }
-        param.spec().check(value)?;
+        let value = param.spec().check(value)?;
         if let Self::RangeFold {
             low_midi,
             high_midi,
@@ -583,6 +583,22 @@ mod tests {
                 .unwrap();
             assert_eq!(transform.set_param(*absent, 1.0), Err(ParamError::Absent));
         }
+    }
+
+    #[test]
+    fn a_setting_holds_the_value_its_specification_holds() {
+        let mut tried = 0;
+        for mut transform in one_of_each() {
+            for &param in transform.kind().params() {
+                if param.spec().check(-0.0).is_err() || transform.set_param(param, -0.0).is_err() {
+                    continue;
+                }
+                let held = transform.param(param).map(f32::to_bits);
+                assert_eq!(held, Some(0.0_f32.to_bits()), "{param:?}");
+                tried += 1;
+            }
+        }
+        assert!(tried > 0);
     }
 
     #[test]

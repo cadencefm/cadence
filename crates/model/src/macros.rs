@@ -187,8 +187,7 @@ impl Macro {
     }
 
     fn turn(&mut self, value: f32) -> Result<(), Refusal> {
-        Self::VALUE.check(value)?;
-        self.value = value;
+        self.value = Self::VALUE.check(value)?;
         Ok(())
     }
 
@@ -364,6 +363,12 @@ mod tests {
 
     fn bind(slot: MacroSlot, binding: Binding) -> Edit {
         Edit::Bind { slot, binding }
+    }
+
+    #[test]
+    fn a_macro_holds_the_value_its_specification_holds() {
+        let turned = knob(name!("Sweep")).turned(-0.0).unwrap();
+        assert_eq!(turned.value().to_bits(), 0.0_f32.to_bits());
     }
 
     #[test]
