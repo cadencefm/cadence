@@ -147,7 +147,7 @@ impl Example {
         let mono = Mono::of(&left, &right, RATE);
         let audio = SampleFrames::new(RATE, left.into(), Some(right.into()));
         let audio = audio.ok_or("no frames were rendered")?;
-        let wav = encode(&audio, &SampleMetadata::default()).map_err(|why| why.to_string())?;
+        let wav = encode(&audio, &SampleMetadata::default()).map_err(|why| format!("{why:?}"))?;
         std::fs::write(out, wav).map_err(|why| why.to_string())?;
         Ok(Heard {
             mono,
