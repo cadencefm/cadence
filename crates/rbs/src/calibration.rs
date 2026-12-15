@@ -8,17 +8,20 @@ use crate::song::{
     Channel, DelayGrid, DelaySteps, Knob, PcfMode, Selector808, Tb303Knob, Tr808Knob, Tr909Knob,
     Waveform303,
 };
-use cadence_id::{CableId, EffectId, ModuleId, ZoneId};
+use cadence_id::{CableId, EffectId, ModuleId, RackId, ZoneId};
+use cadence_model::address::Address;
+use cadence_model::project::{Draft, Edit};
 use cadence_music::curve::ValueMode;
 use cadence_notation::name;
 use cadence_notation::spec::{Scale, Spec};
 use cadence_notation::unit::Kept;
 use cadence_sound::control::InstrumentParam;
 use cadence_sound::instrument::{
-    drum_keys, Cable, ChokeGroup, Graph, InPort, Instrument, KitName, Module, ModuleKindTag,
-    ModuleParam, PartName, RackParam, Zone, ZoneParam, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
+    self, drum_keys, Cable, ChokeGroup, Graph, GraphEdit, InPort, Instrument, KitName, Module,
+    ModuleKindTag, ModuleParam, PartName, RackParam, Zone, ZoneEdit, ZoneParam,
+    MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
 };
-use cadence_sound::mixer::{EffectDevice, EffectKindTag, EffectParam, MixerName, StripParam};
+use cadence_sound::mixer::{self, EffectDevice, EffectKindTag, EffectParam, MixerName, StripParam};
 
 // ---------------------------------------------------------------------------
 // Shared calibration math & Spec helpers
@@ -1115,43 +1118,6 @@ impl<K: Copy> DrumZoneControlSpec<K> {
             DrumZoneParamKind::Presence => presence_cutoff_hz(raw),
         }
     }
-
-    pub(crate) fn resolve_target(
-        self,
-        inst: &mut Instrument,
-        zone_id: ZoneId,
-    ) -> Option<InstrumentParam> {
-        match self.kind {
-            DrumZoneParamKind::Gain { .. } => Some(InstrumentParam::Zone {
-                zone: zone_id,
-                param: ZoneParam::Gain,
-            }),
-            DrumZoneParamKind::Cutoff { .. } | DrumZoneParamKind::Presence => {
-                let flt = ensure_zone_filter(inst, zone_id)?;
-                Some(InstrumentParam::Module {
-                    zone: zone_id,
-                    module: flt,
-                    param: ModuleParam::Cutoff,
-                })
-            }
-            DrumZoneParamKind::Decay { .. } => {
-                let env = ensure_zone_decay_env(inst, zone_id)?;
-                Some(InstrumentParam::Module {
-                    zone: zone_id,
-                    module: env,
-                    param: ModuleParam::Decay,
-                })
-            }
-            DrumZoneParamKind::Tune { .. } => {
-                let smp = find_zone_module(inst.zone(zone_id)?, ModuleKindTag::Sampler)?;
-                Some(InstrumentParam::Module {
-                    zone: zone_id,
-                    module: smp,
-                    param: ModuleParam::CoarseTune,
-                })
-            }
-        }
-    }
 }
 
 /// Coupled Snare Tone + Snappy descriptor (both knobs govern the spliced `Filter.Cutoff`
@@ -1646,6 +1612,10 @@ pub(crate) fn find_drum_zone_id(kit: &Instrument, key: u8) -> Option<ZoneId> {
         .map(|(id, _)| *id)
 }
 
+pub(crate) fn find_zone_sampler(zone: &Zone) -> Option<ModuleId> {
+    find_zone_module(zone, ModuleKindTag::Sampler)
+}
+
 fn find_zone_module(zone: &Zone, tag: ModuleKindTag) -> Option<ModuleId> {
     zone.graph()
         .modules()
@@ -1703,6 +1673,227 @@ fn splice_before_out(zone: &mut Zone, name: PartName, tag: ModuleKindTag) -> Opt
     Some(new_id)
 }
 
+const FILTER_SPLICE_PARAMS: [(ModuleParam, f32); 6] = [
+    (ModuleParam::Cutoff, 20_000.0),
+    (ModuleParam::Resonance, 0.0),
+    (ModuleParam::Drive, 0.0),
+    (ModuleParam::KeyTrack, 0.0),
+    (ModuleParam::VelAmount, 0.0),
+    (ModuleParam::Mix, 1.0),
+];
+
+const DECAY_ENV_SPLICE_PARAMS: [(ModuleParam, f32); 8] = [
+    (ModuleParam::Attack, 0.1),
+    (ModuleParam::Hold, 0.0),
+    (ModuleParam::Decay, 1000.0),
+    (ModuleParam::Sustain, 0.0),
+    (ModuleParam::Release, 15.0),
+    (ModuleParam::DelayMs, 0.0),
+    (ModuleParam::Bursts, 1.0),
+    (ModuleParam::BurstSpacingMs, 10.0),
+];
+
+/// Splice a module inline immediately before `Out` directly through `Draft` edits (zero clone).
+fn splice_before_out_in_draft(
+    draft: &mut Draft,
+    rack: RackId,
+    zone: ZoneId,
+    name: PartName,
+    tag: ModuleKindTag,
+) -> Option<ModuleId> {
+    let (out_id, new_id, incoming) = {
+        let graph = draft.parts().mixer.instrument(rack)?.zone(zone)?.graph();
+        if graph.modules().len() >= MAX_MODULES_PER_ZONE
+            || graph.cables().len() >= MAX_CABLES_PER_ZONE
+        {
+            return None;
+        }
+        let out_id = graph.out().id;
+        let new_id = graph.next_module_id()?;
+        let incoming: Vec<Cable> = graph
+            .cables()
+            .iter()
+            .filter(|c| c.to_module == out_id && c.to_port == InPort::In)
+            .copied()
+            .collect();
+        (out_id, new_id, incoming)
+    };
+    let graph_edit = |edit: GraphEdit| {
+        Edit::Mixer(mixer::Edit::Instrument {
+            rack,
+            edit: instrument::Edit::Zone {
+                zone,
+                edit: ZoneEdit::Graph(edit),
+            },
+        })
+    };
+    draft
+        .apply(graph_edit(GraphEdit::AddModule(Module::new(
+            new_id,
+            name,
+            tag.default_kind(),
+        ))))
+        .ok()?;
+    for cable in &incoming {
+        let _ = draft.apply(graph_edit(GraphEdit::Disconnect(cable.id)));
+    }
+    for cable in &incoming {
+        let mut rerouted = *cable;
+        rerouted.to_module = new_id;
+        draft.apply(graph_edit(GraphEdit::Connect(rerouted))).ok()?;
+    }
+    let out_cable_id = draft
+        .parts()
+        .mixer
+        .instrument(rack)?
+        .zone(zone)?
+        .graph()
+        .next_cable_id()?;
+    draft
+        .apply(graph_edit(GraphEdit::Connect(Cable::new(
+            out_cable_id,
+            new_id,
+            out_id,
+            InPort::In,
+            1.0,
+        ))))
+        .ok()?;
+    Some(new_id)
+}
+
+/// Return an existing `Filter` or splice a neutral wide-open `LowPass` `Filter` through `Draft`.
+pub(crate) fn ensure_zone_filter_in_draft(
+    draft: &mut Draft,
+    rack: RackId,
+    zone: ZoneId,
+) -> Option<ModuleId> {
+    if let Some(existing) = draft
+        .parts()
+        .mixer
+        .instrument(rack)
+        .and_then(|kit| kit.zone(zone))
+        .and_then(|z| find_zone_module(z, ModuleKindTag::Filter))
+    {
+        return Some(existing);
+    }
+    let flt_id =
+        splice_before_out_in_draft(draft, rack, zone, name!("Tone Filter"), ModuleKindTag::Filter)?;
+    let lp = choice_value(ModuleParam::FilterMode.spec(), "low_pass");
+    let _ = draft.apply(Edit::set(
+        Address::Instrument {
+            rack,
+            param: InstrumentParam::Module {
+                zone,
+                module: flt_id,
+                param: ModuleParam::FilterMode,
+            },
+        },
+        lp,
+    ));
+    for (param, value) in FILTER_SPLICE_PARAMS {
+        let _ = draft.apply(Edit::set(
+            Address::Instrument {
+                rack,
+                param: InstrumentParam::Module {
+                    zone,
+                    module: flt_id,
+                    param,
+                },
+            },
+            value,
+        ));
+    }
+    Some(flt_id)
+}
+
+/// Return an existing `Env -> Vca.Cv` decay envelope or splice a OneShot `Env -> Vca` through `Draft`.
+pub(crate) fn ensure_zone_decay_env_in_draft(
+    draft: &mut Draft,
+    rack: RackId,
+    zone: ZoneId,
+) -> Option<ModuleId> {
+    if let Some(existing) = draft
+        .parts()
+        .mixer
+        .instrument(rack)
+        .and_then(|kit| kit.zone(zone))
+        .and_then(find_zone_vca_env)
+    {
+        return Some(existing);
+    }
+    {
+        let graph = draft.parts().mixer.instrument(rack)?.zone(zone)?.graph();
+        if graph.modules().len() + 2 > MAX_MODULES_PER_ZONE
+            || graph.cables().len() + 2 > MAX_CABLES_PER_ZONE
+        {
+            return None;
+        }
+    }
+    let vca_id =
+        splice_before_out_in_draft(draft, rack, zone, name!("Decay VCA"), ModuleKindTag::Vca)?;
+    let env_id = draft
+        .parts()
+        .mixer
+        .instrument(rack)?
+        .zone(zone)?
+        .graph()
+        .next_module_id()?;
+    let graph_edit = |edit: GraphEdit| {
+        Edit::Mixer(mixer::Edit::Instrument {
+            rack,
+            edit: instrument::Edit::Zone {
+                zone,
+                edit: ZoneEdit::Graph(edit),
+            },
+        })
+    };
+    draft
+        .apply(graph_edit(GraphEdit::AddModule(Module::new(
+            env_id,
+            name!("Decay Env"),
+            ModuleKindTag::Env.default_kind(),
+        ))))
+        .ok()?;
+    let cv_id = draft
+        .parts()
+        .mixer
+        .instrument(rack)?
+        .zone(zone)?
+        .graph()
+        .next_cable_id()?;
+    draft
+        .apply(graph_edit(GraphEdit::Connect(Cable::new(
+            cv_id,
+            env_id,
+            vca_id,
+            InPort::Cv,
+            1.0,
+        ))))
+        .ok()?;
+    let adsr = choice_value(ModuleParam::EnvMode.spec(), "adsr");
+    let one_shot = choice_value(ModuleParam::TriggerMode.spec(), "one_shot");
+    for (param, value) in [
+        (ModuleParam::EnvMode, adsr),
+        (ModuleParam::TriggerMode, one_shot),
+    ]
+    .into_iter()
+    .chain(DECAY_ENV_SPLICE_PARAMS)
+    {
+        let _ = draft.apply(Edit::set(
+            Address::Instrument {
+                rack,
+                param: InstrumentParam::Module {
+                    zone,
+                    module: env_id,
+                    param,
+                },
+            },
+            value,
+        ));
+    }
+    Some(env_id)
+}
+
 /// Return the zone's existing `Filter` module ID or splice a neutral wide-open `LowPass`
 /// `Filter` inline before `Out`.
 pub(crate) fn ensure_zone_filter(inst: &mut Instrument, zone_id: ZoneId) -> Option<ModuleId> {
@@ -1718,15 +1909,10 @@ pub(crate) fn ensure_zone_filter(inst: &mut Instrument, zone_id: ZoneId) -> Opti
         })
         .flatten()?;
     let lp = choice_value(ModuleParam::FilterMode.spec(), "low_pass");
-    for (param, value) in [
-        (ModuleParam::FilterMode, lp),
-        (ModuleParam::Cutoff, 20_000.0),
-        (ModuleParam::Resonance, 0.0),
-        (ModuleParam::Drive, 0.0),
-        (ModuleParam::KeyTrack, 0.0),
-        (ModuleParam::VelAmount, 0.0),
-        (ModuleParam::Mix, 1.0),
-    ] {
+    for (param, value) in [(ModuleParam::FilterMode, lp)]
+        .into_iter()
+        .chain(FILTER_SPLICE_PARAMS)
+    {
         let _ = inst.set_param(
             InstrumentParam::Module {
                 zone: zone_id,
@@ -1773,16 +1959,11 @@ pub(crate) fn ensure_zone_decay_env(inst: &mut Instrument, zone_id: ZoneId) -> O
     let one_shot = choice_value(ModuleParam::TriggerMode.spec(), "one_shot");
     for (param, value) in [
         (ModuleParam::EnvMode, adsr),
-        (ModuleParam::Attack, 0.1),
-        (ModuleParam::Hold, 0.0),
-        (ModuleParam::Decay, 1000.0),
-        (ModuleParam::Sustain, 0.0),
-        (ModuleParam::Release, 15.0),
         (ModuleParam::TriggerMode, one_shot),
-        (ModuleParam::DelayMs, 0.0),
-        (ModuleParam::Bursts, 1.0),
-        (ModuleParam::BurstSpacingMs, 10.0),
-    ] {
+    ]
+    .into_iter()
+    .chain(DECAY_ENV_SPLICE_PARAMS)
+    {
         let _ = inst.set_param(
             InstrumentParam::Module {
                 zone: zone_id,

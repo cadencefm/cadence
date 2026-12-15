@@ -14,9 +14,12 @@
     )
 )]
 
+mod automation;
 mod calibration;
 mod parse_iff;
 mod parse_smf;
+mod patterns;
+mod sections;
 mod song;
 
 use cadence_model::project::{Project, Refused};
