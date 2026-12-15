@@ -16,6 +16,7 @@ pub mod section;
 pub mod sheet;
 
 use crate::address::{Address, Target};
+use crate::material::nodes::MAX_NODES;
 use cadence_id::{InstanceId, ItemId, LaneId, NodeId, SectionId};
 use cadence_music::tempo::MAX_SONG_STEPS;
 use cadence_sound::param::ParamError;
@@ -84,12 +85,8 @@ pub enum Limit {
     /// Sections. Each that stands some nodes in for others is checked when a project is
     /// made whole, and so is each instance with stand-ins of its own: what it reads in
     /// place of each node is worked out once, following each chain of stand-ins once,
-    /// and then the nodes that read what it stands in for are walked again, each with
-    /// its inputs, at most every node there is. A section's or an instance's check costs
-    /// its pairs plus the nodes that read what it stands in for, each with its inputs,
-    /// each input looked up by a binary search of its pairs; nothing is multiplied by
-    /// the length of a chain, and one that reads as another already checked does is not
-    /// walked again.
+    /// and then what it reads otherwise than the song is read again, at a cost held to
+    /// [`Limit::Readings`] over them all.
     Sections,
     /// Instances, each checked as a section is where it stands nodes in of its own.
     Instances,
@@ -99,6 +96,19 @@ pub enum Limit {
     Launches,
     /// Launch slots on one lane.
     LaneLaunches,
+    /// Node readings that sections and instances change between them. Where one stands
+    /// a node in for another, what is read there in place of the node is resolved as it
+    /// is read there, with what it is built from that anything is stood in for under;
+    /// each node that reads what is stood in for is resolved again while what it reads
+    /// comes out otherwise than in the song; and where a modulation's curve reads what is
+    /// stood in for, what is read from the stand-in on is followed to see whether it
+    /// comes round. Each of those is one reading. Sections and instances that read alike
+    /// count once, and a stand-in of the same kind, length and period as what it stands
+    /// in for, and built no taller, costs what reads it nothing.
+    ///
+    /// As many as sixty-four sections and instances each reading every node of a graph
+    /// as large as one may be otherwise than the song does.
+    Readings,
 }
 
 impl Limit {
@@ -110,6 +120,7 @@ impl Limit {
             Self::Instances => 1024,
             Self::Items => 4096,
             Self::Launches => 512,
+            Self::Readings => 64 * MAX_NODES,
         }
     }
 }

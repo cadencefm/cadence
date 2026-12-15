@@ -54,8 +54,8 @@ impl StandIns {
     /// What is read in place of each node stood in for, where these are all the
     /// stand-ins there are, each chain of them followed once: in proportion to how many
     /// there are. Refused where a chain comes back to a node on it, or is longer than
-    /// [`MAX_DEPTH`](crate::material::nodes::MAX_DEPTH).
-    pub fn replacements(&self) -> Result<Replacements, Mistyped> {
+    /// [`MAX_CHAIN`](crate::material::nodes::MAX_CHAIN).
+    pub(crate) fn replacements(&self) -> Result<Replacements, Mistyped> {
         let stood_in = self.pairs.iter().map(|(node, _)| *node);
         Replacements::follow(stood_in, |node| self.get(node))
     }

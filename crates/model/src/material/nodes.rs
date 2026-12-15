@@ -6,7 +6,7 @@
 
 use super::kind::{Kind, Need, Side};
 use super::node::{self, Body, Node, NodeName};
-use super::replacements::Chains;
+use super::replacements::{Chains, Replacements};
 use cadence_id::NodeId;
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
@@ -15,11 +15,15 @@ use std::ops::Deref;
 pub const MAX_NODES: usize = 4096;
 
 /// The most nodes between a node and the farthest source it is made from, itself
-/// included, and the most stand-ins one chain of them holds.
+/// included.
 pub const MAX_DEPTH: usize = 32;
 
+/// The most stand-ins one chain of them holds: a node stood in for by one that is stood
+/// in for in turn, and so on.
+pub const MAX_CHAIN: usize = 32;
+
 /// What a node yields and how it comes round.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Resolved {
     pub kind: Kind,
     /// How many steps it takes to come round to where it started.
@@ -43,6 +47,8 @@ pub enum Mistyped {
     Cycle(NodeId),
     /// A chain of nodes longer than [`MAX_DEPTH`].
     TooDeep,
+    /// A chain of stand-ins longer than [`MAX_CHAIN`].
+    LongChain,
     /// A node whose main input's kind does not offer what it needs.
     Lacks {
         node: NodeId,
@@ -119,7 +125,7 @@ pub struct Graph {
 
 /// What is known of a node once it is resolved: what it yields, and how many nodes the
 /// longest chain down from it holds, itself included.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Known {
     resolved: Resolved,
     height: usize,
@@ -135,13 +141,23 @@ enum Mark {
 
 /// What a walk remembers of the nodes it comes to, by their places in the graph's list.
 trait Memo {
+    /// Why a walk with this memory stops short of an answer.
+    type Halt: From<Mistyped>;
+
     /// What is known of a node, or how far the walk has come with it.
     fn get(&self, at: usize) -> Option<Mark>;
     fn set(&mut self, at: usize, mark: Mark);
+
+    /// Lets the walk work out what the node at `at` yields, or stops it.
+    fn define(&mut self, _at: usize) -> Result<(), Self::Halt> {
+        Ok(())
+    }
 }
 
 /// A walk that knows nothing beforehand and remembers only what it comes to.
 impl Memo for HashMap<usize, Mark> {
+    type Halt = Mistyped;
+
     fn get(&self, at: usize) -> Option<Mark> {
         HashMap::get(self, &at).copied()
     }
@@ -153,6 +169,8 @@ impl Memo for HashMap<usize, Mark> {
 
 /// A walk of the whole graph, remembering each node in its place.
 impl Memo for Vec<Option<Mark>> {
+    type Halt = Mistyped;
+
     fn get(&self, at: usize) -> Option<Mark> {
         self[at]
     }
@@ -162,26 +180,41 @@ impl Memo for Vec<Option<Mark>> {
     }
 }
 
-/// A walk again of the nodes stamped `stamp` in `again`, which knows the rest already.
-/// What it remembers carries the stamp, so the room it is kept in serves walk after walk.
-struct Again<'r> {
+/// A walk of what one section or instance reads otherwise than the song does, which
+/// knows what the song reads already. What it comes to is kept in `room`, stamped with
+/// the walk. A node built from nothing that any section or instance stands in for reads
+/// as the song reads it; below a stand-in, any other is walked, and above what is stood
+/// in for, only what the walk has come to reads otherwise. Each node walked is counted
+/// in `readings`.
+struct Placed<'r> {
     known: &'r [Known],
-    again: &'r [u32],
-    marks: &'r mut [(u32, Mark)],
-    stamp: u32,
+    room: &'r mut Room,
+    readings: &'r mut Readings,
+    /// Whether a node not yet come to is walked, where it may be built from what is
+    /// stood in for, or read as the song reads it.
+    below: bool,
 }
 
-impl Memo for Again<'_> {
+impl Memo for Placed<'_> {
+    type Halt = Halt;
+
     fn get(&self, at: usize) -> Option<Mark> {
-        if self.again[at] != self.stamp {
-            return Some(Mark::Done(self.known[at]));
+        let (stamp, mark) = self.room.marks[at];
+        if stamp == self.room.stamp {
+            return Some(mark);
         }
-        let (stamp, mark) = self.marks[at];
-        (stamp == self.stamp).then_some(mark)
+        if self.below && self.room.touched[at] {
+            return None;
+        }
+        Some(Mark::Done(self.known[at]))
     }
 
     fn set(&mut self, at: usize, mark: Mark) {
-        self.marks[at] = (self.stamp, mark);
+        self.room.marks[at] = (self.room.stamp, mark);
+    }
+
+    fn define(&mut self, _at: usize) -> Result<(), Halt> {
+        Ok(self.readings.resolve()?)
     }
 }
 
@@ -203,7 +236,7 @@ where
 {
     /// What the node read wherever `id` is named resolves to, `depth` nodes below the
     /// one the walk started from.
-    fn resolve(&mut self, id: NodeId, depth: usize) -> Result<Known, Mistyped> {
+    fn resolve(&mut self, id: NodeId, depth: usize) -> Result<Known, M::Halt> {
         let read = (self.read)(id)?;
         let at = self
             .nodes
@@ -211,17 +244,18 @@ where
             .map_err(|_| Mistyped::Missing(read))?;
         match self.memo.get(at) {
             Some(Mark::Done(known)) => return Ok(known),
-            Some(Mark::Walking) => return Err(Mistyped::Cycle(read)),
+            Some(Mark::Walking) => return Err(Mistyped::Cycle(read).into()),
             None => {}
         }
         // A chain this deep below where the walk started is too deep for that node.
         if depth >= MAX_DEPTH {
-            return Err(Mistyped::TooDeep);
+            return Err(Mistyped::TooDeep.into());
         }
+        self.memo.define(at)?;
         self.memo.set(at, Mark::Walking);
         let known = self.define(at, depth)?;
         if known.height > MAX_DEPTH {
-            return Err(Mistyped::TooDeep);
+            return Err(Mistyped::TooDeep.into());
         }
         self.memo.set(at, Mark::Done(known));
         Ok(known)
@@ -229,12 +263,7 @@ where
 
     /// One input of a node `depth` nodes below where the walk started, raising `height`
     /// to hold what the input is made of.
-    fn input(
-        &mut self,
-        id: NodeId,
-        depth: usize,
-        height: &mut usize,
-    ) -> Result<Resolved, Mistyped> {
+    fn input(&mut self, id: NodeId, depth: usize, height: &mut usize) -> Result<Resolved, M::Halt> {
         let known = self.resolve(id, depth + 1)?;
         *height = (*height).max(known.height + 1);
         Ok(known.resolved)
@@ -242,7 +271,7 @@ where
 
     /// What the node at a place in the list yields, `depth` nodes below where the walk
     /// started.
-    fn define(&mut self, at: usize, depth: usize) -> Result<Known, Mistyped> {
+    fn define(&mut self, at: usize, depth: usize) -> Result<Known, M::Halt> {
         let nodes = self.nodes;
         let node = &nodes.nodes[at];
         let id = node.id();
@@ -269,11 +298,12 @@ where
                         node: id,
                         need: Need::Notes,
                         kind: base.kind,
-                    });
+                    }
+                    .into());
                 }
                 let last = changes.last_step();
                 if let Some(step) = last.filter(|&last| u64::from(last) >= base.period) {
-                    return Err(Mistyped::StepOutside { node: id, step });
+                    return Err(Mistyped::StepOutside { node: id, step }.into());
                 }
                 let period = Body::turns(changes).and_then(|turns| turns.checked_mul(base.period));
                 let repeats = base.repeats && Body::certain(changes);
@@ -292,7 +322,8 @@ where
                         node: id,
                         need: kind.needs(),
                         kind: main.kind,
-                    });
+                    }
+                    .into());
                 }
                 let want = kind.sides().each;
                 let mut periods = Vec::with_capacity(sides.len());
@@ -304,7 +335,8 @@ where
                             node: id,
                             want,
                             kind: side.kind,
-                        });
+                        }
+                        .into());
                     }
                     periods.push(side.period);
                     sides_repeat &= side.repeats;
@@ -328,7 +360,7 @@ where
                 },
                 height,
             }),
-            _ => Err(Mistyped::TooLong(id)),
+            _ => Err(Mistyped::TooLong(id).into()),
         }
     }
 }
@@ -390,8 +422,8 @@ impl Graph {
 
     /// The same where some nodes are stood in for by others a pair at a time: wherever a
     /// node is named, what `replaced` gives for it is read in its place, and what it gives
-    /// for that in turn, no more than [`MAX_DEPTH`] times over. Each chain is followed
-    /// once in the walk, as [`Replacements`](super::replacements::Replacements) follows it.
+    /// for that in turn, no more than [`MAX_CHAIN`] times over. Each chain is followed
+    /// once in the walk.
     pub fn resolve_where(
         &self,
         id: NodeId,
@@ -471,70 +503,241 @@ pub(crate) struct Resolutions<'a> {
     readers: Vec<Vec<usize>>,
 }
 
-/// Room to walk some nodes of a graph again, kept from one walk to the next: each node
-/// walked again is stamped with the walk, and what the walk comes to know of it is kept
-/// beside the stamp.
-pub(crate) struct Room {
-    again: Vec<u32>,
-    marks: Vec<(u32, Mark)>,
-    stamp: u32,
+/// Why reading the nodes where a section or an instance stands some in for others
+/// stopped short.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Halt {
+    /// A node that does not resolve there.
+    Mistyped(Mistyped),
+    /// More node readings than a song's sections and instances may change between
+    /// them.
+    Spent,
 }
 
-impl Resolutions<'_> {
-    /// Room to walk the graph's nodes again in.
-    pub(crate) fn room(&self) -> Room {
-        Room {
-            again: vec![0; self.known.len()],
-            marks: vec![(0, Mark::Walking); self.known.len()],
-            stamp: 0,
+impl From<Mistyped> for Halt {
+    fn from(mistyped: Mistyped) -> Self {
+        Self::Mistyped(mistyped)
+    }
+}
+
+/// More node readings than a song's sections and instances may change between them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Spent;
+
+impl From<Spent> for Halt {
+    fn from(Spent: Spent) -> Self {
+        Self::Spent
+    }
+}
+
+/// The node readings a song's sections and instances change between them, counted as
+/// each is read, against the most there may be: a node resolved where it reads
+/// otherwise than the song, or followed for a modulation that may come round there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Readings {
+    most: usize,
+    resolved: usize,
+    followed: usize,
+}
+
+impl Readings {
+    pub(crate) fn new(most: usize) -> Self {
+        Self {
+            most,
+            resolved: 0,
+            followed: 0,
         }
     }
 
+    /// How many there have been.
+    pub(crate) fn counted(&self) -> usize {
+        self.resolved + self.followed
+    }
+
+    /// Of those, the nodes resolved.
+    #[cfg(test)]
+    pub(crate) fn resolved(&self) -> usize {
+        self.resolved
+    }
+
+    /// Of those, the nodes followed for a modulation.
+    #[cfg(test)]
+    pub(crate) fn followed(&self) -> usize {
+        self.followed
+    }
+
+    fn spend(&self) -> Result<(), Spent> {
+        if self.counted() >= self.most {
+            return Err(Spent);
+        }
+        Ok(())
+    }
+
+    /// Counts a node resolved, or stops when there would be too many.
+    pub(crate) fn resolve(&mut self) -> Result<(), Spent> {
+        self.spend()?;
+        self.resolved += 1;
+        Ok(())
+    }
+
+    /// Counts a node followed, or stops when there would be too many.
+    pub(crate) fn follow(&mut self) -> Result<(), Spent> {
+        self.spend()?;
+        self.followed += 1;
+        Ok(())
+    }
+}
+
+/// Room to read the graph in, section after section, where each stands some nodes in for
+/// others. What a walk comes to is stamped with the walk, so the room serves walk after
+/// walk without being cleared.
+pub(crate) struct Room {
+    /// Whether each node is built, at any remove, from one that some section or
+    /// instance stands in for: only such a node can read otherwise anywhere.
+    touched: Vec<bool>,
+    marks: Vec<(u32, Mark)>,
+    /// The walk each node was last queued in, to be resolved again above what is stood
+    /// in for.
+    queued: Vec<u32>,
+    stamp: u32,
+    /// Each set of changes already followed up from what is stood in for: what each
+    /// node stood in for that anything reads is read as, where that is otherwise than
+    /// it, and each other node stood in for that a change could come up to, which is
+    /// not read there.
+    changes: HashSet<Vec<(NodeId, Option<Known>)>>,
+}
+
+impl Resolutions<'_> {
     /// What a node yields and how it comes round, when it is in the graph.
     pub(crate) fn get(&self, id: NodeId) -> Option<Resolved> {
         let at = self.graph.position(id).ok()?;
         Some(self.known[at].resolved)
     }
 
-    /// Whether every node still resolves where `read` gives the node read in place of
-    /// each of those in `stood_in`, as
-    /// [`Replacements::get`](super::replacements::Replacements::get) gives it. Only the nodes that
-    /// read one of those, at any remove, can resolve otherwise, so only they are walked
-    /// again, each asking `read` once for each of its inputs; what lies below them is
-    /// known already and is not walked. The check costs the nodes stood in for and the
-    /// nodes that read them, each with its inputs, not the graph.
-    pub(crate) fn stood_in(
-        &self,
-        room: &mut Room,
-        stood_in: impl IntoIterator<Item = NodeId>,
-        read: impl Fn(NodeId) -> Option<NodeId>,
-    ) -> Result<(), Mistyped> {
-        let graph = self.graph;
-        room.stamp += 1;
-        let stamp = room.stamp;
-        let mut walked = Vec::new();
-        let mut pending: Vec<usize> = stood_in
-            .into_iter()
-            .filter_map(|id| graph.position(id).ok())
-            .collect();
+    /// Room to read the graph in where `stood_in` holds every node that some section or
+    /// instance stands in for. Made in one walk up from those nodes.
+    pub(crate) fn room(&self, stood_in: impl IntoIterator<Item = NodeId>) -> Room {
+        let count = self.known.len();
+        let mut touched = vec![false; count];
+        let places = stood_in.into_iter().filter_map(|id| self.graph.place(id));
+        let mut pending: Vec<usize> = places.collect();
         while let Some(at) = pending.pop() {
-            if room.again[at] != stamp {
-                room.again[at] = stamp;
-                walked.push(at);
+            if !std::mem::replace(&mut touched[at], true) {
                 pending.extend(&self.readers[at]);
             }
         }
-        walked.sort_unstable();
-        let memo = Again {
+        Room {
+            touched,
+            marks: vec![(0, Mark::Walking); count],
+            queued: vec![0; count],
+            stamp: 0,
+            changes: HashSet::new(),
+        }
+    }
+
+    /// Whether every node read where `replacements` gives what is read in place of some
+    /// still resolves, reading no more than it must. Below each node read in place of
+    /// another, the nodes it is built from are walked as they are read there, as far as
+    /// anything stood in for anywhere lies beneath them, so that a chain too deep or one
+    /// that comes back to itself is found. Above each node stood in for, a node that
+    /// reads it is resolved again only while what it reads comes out otherwise than in
+    /// the song, or taller: one read in place of another of the same kind, length and
+    /// period, and no taller, changes nothing above it. A node stood in for is read
+    /// nowhere there, and is not resolved there at all. A set of changes followed up
+    /// already, for another section or instance that leaves the same nodes unread where
+    /// a change could come up to them, is not followed again. Each node resolved is
+    /// counted in `readings`, and the walk stops when they are spent.
+    pub(crate) fn stood_in(
+        &self,
+        room: &mut Room,
+        replacements: &Replacements,
+        readings: &mut Readings,
+    ) -> Result<(), Halt> {
+        let graph = self.graph;
+        room.stamp += 1;
+        let stamp = room.stamp;
+        let read = |id| Ok(replacements.get(id).unwrap_or(id));
+        let memo = Placed {
             known: &self.known,
-            again: &room.again,
-            marks: &mut room.marks,
-            stamp,
+            room,
+            readings,
+            below: true,
         };
-        let mut walk = graph.walk(|id| Ok(read(id).unwrap_or(id)), memo);
-        walked
-            .into_iter()
-            .try_for_each(|at| walk.resolve(graph.nodes[at].id(), 0).map(drop))
+        let mut walk = graph.walk(read, memo);
+        let mut changes = Vec::new();
+        let mut changed = Vec::new();
+        for (node, end) in replacements.iter() {
+            let at = graph.place(node).ok_or(Mistyped::Missing(node))?;
+            let read = walk.resolve(end, 0)?;
+            if self.otherwise(at, read) && !self.readers[at].is_empty() {
+                changes.push((node, Some(read)));
+                changed.push(at);
+            } else if self.reads_touched(walk.memo.room, at) {
+                changes.push((node, None));
+            }
+        }
+        if changed.is_empty() || !walk.memo.room.changes.insert(changes) {
+            return Ok(());
+        }
+
+        // Above what is stood in for, in the order of how tall each node is in the song,
+        // so that what a node reads is known before it is resolved.
+        walk.memo.below = false;
+        let mut queue = vec![Vec::new(); MAX_DEPTH + 1];
+        for at in changed {
+            self.enqueue_readers(walk.memo.room, &mut queue, at);
+        }
+        for height in 0..=MAX_DEPTH {
+            while let Some(at) = queue[height].pop() {
+                let id = graph.nodes[at].id();
+                if replacements.get(id).is_some() {
+                    continue;
+                }
+                let (walked, mark) = walk.memo.room.marks[at];
+                let read = match mark {
+                    Mark::Done(read) if walked == stamp => read,
+                    _ => {
+                        walk.memo.define(at)?;
+                        let read = walk.define(at, 0)?;
+                        if read.height > MAX_DEPTH {
+                            return Err(Mistyped::TooDeep.into());
+                        }
+                        walk.memo.set(at, Mark::Done(read));
+                        read
+                    }
+                };
+                if self.otherwise(at, read) {
+                    self.enqueue_readers(walk.memo.room, &mut queue, at);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the node at `at` reads one that is stood in for anywhere, or built from
+    /// one: whether a change could come up to it.
+    fn reads_touched(&self, room: &Room, at: usize) -> bool {
+        let inputs = self.graph.nodes[at].body().inputs();
+        let mut places = inputs.filter_map(|input| self.graph.place(input));
+        places.any(|input| room.touched[input])
+    }
+
+    /// Queues each node that reads the one at `at` to be resolved again in this walk, by
+    /// how tall it is in the song, once.
+    fn enqueue_readers(&self, room: &mut Room, queue: &mut [Vec<usize>], at: usize) {
+        for &reader in &self.readers[at] {
+            if room.queued[reader] != room.stamp {
+                room.queued[reader] = room.stamp;
+                queue[self.known[reader].height].push(reader);
+            }
+        }
+    }
+
+    /// Whether what is read at `at` comes out otherwise than the song reads it there, or
+    /// taller.
+    fn otherwise(&self, at: usize, read: Known) -> bool {
+        let song = self.known[at];
+        read.resolved != song.resolved || read.height > song.height
     }
 }
 
@@ -584,7 +787,7 @@ impl Draft {
     }
 
     /// Whether this draft is a graph as it stands.
-    pub fn check(&self) -> Result<(), Refused> {
+    pub(crate) fn check(&self) -> Result<(), Refused> {
         match self.0.broken() {
             Some(refused) => Err(refused),
             None => Ok(()),
@@ -1220,11 +1423,9 @@ mod tests {
         ));
         let round = |id| (id == RHYTHM).then_some(NEXT);
         assert_eq!(nodes.resolve_where(NEXT, round), Err(Mistyped::Cycle(NEXT)));
-        let resolutions = nodes.resolutions().unwrap();
-        let mut room = resolutions.room();
-        assert_eq!(resolutions.stood_in(&mut room, [RHYTHM], stood_in), Ok(()));
-        assert!(resolutions.stood_in(&mut room, [RHYTHM], wrong).is_err());
-        assert_eq!(resolutions.stood_in(&mut room, [RHYTHM], stood_in), Ok(()));
+        assert_eq!(read_where(&nodes, &[(RHYTHM, other)]).0, Ok(()));
+        let side = read_where(&nodes, &[(RHYTHM, SHARE)]).0;
+        assert!(matches!(side, Err(Halt::Mistyped(Mistyped::Side { .. }))));
         // Nodes that stand in for one another are read through to the last.
         let third = node(7);
         let nodes = with(
@@ -1307,38 +1508,100 @@ mod tests {
         Nodes::new(held).unwrap()
     }
 
+    /// Whether every node resolves where `pairs` stand some in for others, as a section's
+    /// check reads them, with how many nodes it resolves to say so.
+    fn read_where(nodes: &Nodes, pairs: &[(NodeId, NodeId)]) -> (Result<(), Halt>, usize) {
+        read_in_turn(nodes, &[pairs]).remove(0)
+    }
+
+    /// Whether every node resolves where each of `places` stands some in for others, as
+    /// sections are checked one after another, with how many nodes each resolves.
+    fn read_in_turn(
+        nodes: &Nodes,
+        places: &[&[(NodeId, NodeId)]],
+    ) -> Vec<(Result<(), Halt>, usize)> {
+        let replacements = |pairs: &[(NodeId, NodeId)]| {
+            let stand_in = |node| pairs.iter().find(|(of, _)| *of == node).map(|(_, by)| *by);
+            Replacements::follow(pairs.iter().map(|(of, _)| *of), stand_in).unwrap()
+        };
+        let replacements: Vec<_> = places.iter().map(|pairs| replacements(pairs)).collect();
+        let resolutions = nodes.resolutions().unwrap();
+        let mut room = resolutions.room(replacements.iter().flat_map(Replacements::nodes));
+        let mut readings = Readings::new(usize::MAX);
+        let mut read = Vec::new();
+        for replacements in &replacements {
+            let before = readings.resolved();
+            let whole = resolutions.stood_in(&mut room, replacements, &mut readings);
+            read.push((whole, readings.resolved() - before));
+        }
+        read
+    }
+
+    #[test]
+    fn a_place_is_checked_where_it_reads_a_node_that_another_changing_alike_does_not() {
+        // A column as tall as a node may be over notes, and a taller stand-in for those:
+        // where the top of the column is read, it is too tall. One place also stands a
+        // phrase in for the top, so that the top is not read there, and the place after
+        // it, changing what is under the column alike, is checked all the same.
+        let mut held = vec![made(node(1), notes(16))];
+        for number in 2..=MAX_DEPTH as u64 {
+            held.push(made(
+                node(number),
+                apply(Transform::Reverse, node(number - 1), &[]),
+            ));
+        }
+        let top = node(MAX_DEPTH as u64);
+        let (under, taller, phrase) = (node(100), node(101), node(102));
+        held.push(made(under, notes(16)));
+        held.push(made(taller, apply(Transform::Reverse, under, &[])));
+        held.push(made(phrase, notes(16)));
+        let nodes = Nodes::new(held).unwrap();
+        let first: &[_] = &[(node(1), taller), (top, phrase)];
+        let second: &[_] = &[(node(1), taller)];
+        let read = read_in_turn(&nodes, &[first, second]);
+        let read: Vec<_> = read.into_iter().map(|(whole, _)| whole).collect();
+        assert_eq!(read, [Ok(()), Err(Halt::Mistyped(Mistyped::TooDeep))]);
+    }
+
     #[test]
     fn a_node_read_by_many_chains_is_resolved_once() {
-        // Each input of each node is read once however many chains reach it, at however
-        // many depths: walked again from the bottom of the ladder, each node above it is
-        // asked for once as itself and once for each input, and nothing below it is.
+        // Each node that reads what is stood in for, at any remove, is resolved once
+        // however many chains reach it: stood in for by notes of another length, the top
+        // of the column every stage reads changes every stage, and nothing below it.
+        let shorter = node(9_999);
         for (rungs, chain) in [(4, 1), (20, 10)] {
-            let nodes = ladder(rungs, chain);
-            let resolutions = nodes.resolutions().unwrap();
-            let read = std::cell::Cell::new(0);
-            let counted = |_| {
-                read.set(read.get() + 1);
-                None
-            };
-            let mut room = resolutions.room();
-            let bottom = node(chain);
-            assert_eq!(resolutions.stood_in(&mut room, [bottom], counted), Ok(()));
-            let walked = rungs as usize + 1;
-            let inputs = 2 * rungs as usize + usize::from(chain > 1);
-            assert_eq!(read.get(), walked + inputs);
-
-            // Stood in for a pair at a time, each node is asked for once.
-            read.set(0);
-            let top = node(chain + rungs);
-            assert!(nodes.resolve_where(top, counted).is_ok());
-            assert_eq!(read.get(), nodes.len());
+            let mut held: Vec<Node> = ladder(rungs, chain).iter().cloned().collect();
+            held.push(made(shorter, notes(8)));
+            let nodes = Nodes::new(held).unwrap();
+            let read = read_where(&nodes, &[(node(chain), shorter)]);
+            assert_eq!(read, (Ok(()), rungs as usize));
         }
     }
 
     #[test]
+    fn a_stand_in_of_the_same_shape_and_no_taller_costs_what_reads_it_nothing() {
+        let same = node(9_999);
+        let mut held: Vec<Node> = ladder(20, 10).iter().cloned().collect();
+        held.push(made(same, notes(16)));
+        let nodes = Nodes::new(held).unwrap();
+        assert_eq!(read_where(&nodes, &[(node(10), same)]), (Ok(()), 0));
+        // One taller has each stage that reads it resolved again, once.
+        let (once, twice) = (node(10_000), node(10_001));
+        let nodes = changed(
+            &nodes,
+            [
+                Edit::Add(made(once, apply(Transform::Reverse, node(9), &[]))),
+                Edit::Add(made(twice, apply(Transform::Reverse, once, &[]))),
+            ],
+        );
+        let nodes = nodes.unwrap();
+        assert_eq!(read_where(&nodes, &[(node(10), twice)]), (Ok(()), 20));
+    }
+
+    #[test]
     fn a_stand_in_is_checked_against_only_what_reads_what_it_stands_in_for() {
-        // However many nodes the graph holds, standing one in walks the nodes that read
-        // it and no others.
+        // However many nodes the graph holds, standing one in resolves the nodes that
+        // read it and no others.
         let walked = |more: u64| {
             let mut held = vec![
                 made(NOTES, notes(16)),
@@ -1362,16 +1625,9 @@ mod tests {
                 held.push(made(id, apply(Transform::Reverse, NOTES, &[])));
             }
             let nodes = Nodes::new(held).unwrap();
-            let resolutions = nodes.resolutions().unwrap();
-            let read = std::cell::Cell::new(0);
-            let stood_in = |id| {
-                read.set(read.get() + 1);
-                (id == RHYTHM).then_some(other)
-            };
-            let mut room = resolutions.room();
-            assert_eq!(resolutions.stood_in(&mut room, [RHYTHM], stood_in), Ok(()));
-            read.get()
+            read_where(&nodes, &[(RHYTHM, other)])
         };
-        assert_eq!(walked(10), walked(1_000));
+        assert_eq!(walked(10), (Ok(()), 1));
+        assert_eq!(walked(1_000), (Ok(()), 1));
     }
 }

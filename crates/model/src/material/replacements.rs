@@ -5,17 +5,17 @@
 //! the last of that chain. [`Replacements`] works the chains of one section or instance
 //! out once, and a walk of the graph there reads through it without following a chain.
 
-use super::nodes::{Mistyped, MAX_DEPTH};
+use super::nodes::{Mistyped, MAX_CHAIN};
 use cadence_id::NodeId;
 use std::collections::HashMap;
 
 /// What a section, or one instance of it, reads in place of each node it stands
 /// another in for: the last of the chain of stand-ins from the node, which is no more
-/// than [`MAX_DEPTH`] stand-ins long and never comes back to a node on it. A node is
+/// than [`MAX_CHAIN`] stand-ins long and never comes back to a node on it. A node is
 /// looked up by a binary search of those stood in for, so a lookup costs the logarithm
 /// of how many there are, whatever the length of the chains.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Replacements {
+pub(crate) struct Replacements {
     /// Each node stood in for, with the node read in its place, in the order of the
     /// nodes stood in for.
     ends: Vec<(NodeId, NodeId)>,
@@ -26,7 +26,7 @@ impl Replacements {
     /// stands in for a node directly. Each chain is followed once, however many of
     /// `nodes` lead into it: `stand_in` is asked once for each node of a chain, so this
     /// costs in proportion to the nodes and the stand-ins they lead to. Refused where a
-    /// chain comes back to a node on it, or runs to more than [`MAX_DEPTH`] stand-ins.
+    /// chain comes back to a node on it, or runs to more than [`MAX_CHAIN`] stand-ins.
     pub(crate) fn follow(
         nodes: impl IntoIterator<Item = NodeId>,
         stand_in: impl FnMut(NodeId) -> Option<NodeId>,
@@ -44,16 +44,12 @@ impl Replacements {
         Ok(Self { ends })
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.ends.is_empty()
     }
 
-    pub fn len(&self) -> usize {
-        self.ends.len()
-    }
-
     /// The node read in place of `node`, when another is.
-    pub fn get(&self, node: NodeId) -> Option<NodeId> {
+    pub(crate) fn get(&self, node: NodeId) -> Option<NodeId> {
         let at = self
             .ends
             .binary_search_by_key(&node, |(stood_in, _)| *stood_in);
@@ -61,8 +57,13 @@ impl Replacements {
     }
 
     /// Each node stood in for, in order.
-    pub fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.ends.iter().map(|(node, _)| *node)
+    }
+
+    /// Each node stood in for, in order, with the node read in its place.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (NodeId, NodeId)> + '_ {
+        self.ends.iter().copied()
     }
 }
 
@@ -106,8 +107,8 @@ impl<F: FnMut(NodeId) -> Option<NodeId>> Chains<F> {
                 self.known.insert(at, Followed::End { end: at, hops: 0 });
                 break (at, 0);
             };
-            if path.len() == MAX_DEPTH {
-                return Err(Mistyped::TooDeep);
+            if path.len() == MAX_CHAIN {
+                return Err(Mistyped::LongChain);
             }
             self.known.insert(at, Followed::On);
             path.push(at);
@@ -115,8 +116,8 @@ impl<F: FnMut(NodeId) -> Option<NodeId>> Chains<F> {
         };
         for on in path.into_iter().rev() {
             hops += 1;
-            if hops > MAX_DEPTH {
-                return Err(Mistyped::TooDeep);
+            if hops > MAX_CHAIN {
+                return Err(Mistyped::LongChain);
             }
             self.known.insert(on, Followed::End { end, hops });
         }
@@ -140,20 +141,20 @@ mod tests {
 
     #[test]
     fn a_chain_is_read_to_its_end_and_no_further_than_the_limit() {
-        let most = MAX_DEPTH as u64;
+        let most = MAX_CHAIN as u64;
         let stood_in = (1..=most).map(node);
         let read = Replacements::follow(stood_in, chain(most)).unwrap();
         assert!((1..=most).all(|at| read.get(node(at)) == Some(node(most + 1))));
         assert_eq!(read.get(node(most + 1)), None);
-        assert_eq!(read.len(), MAX_DEPTH);
+        assert_eq!(read.nodes().count(), MAX_CHAIN);
 
         let stood_in = (1..=most + 1).map(node);
         let longer = Replacements::follow(stood_in, chain(most + 1));
-        assert_eq!(longer, Err(Mistyped::TooDeep));
+        assert_eq!(longer, Err(Mistyped::LongChain));
         // Even from its far end, where the rest of it is followed already.
         let stood_in = (1..=most + 1).rev().map(node);
         let longer = Replacements::follow(stood_in, chain(most + 1));
-        assert_eq!(longer, Err(Mistyped::TooDeep));
+        assert_eq!(longer, Err(Mistyped::LongChain));
     }
 
     #[test]
@@ -173,7 +174,7 @@ mod tests {
                 chain(hops)(at)
             };
             let read = Replacements::follow((1..=hops).map(node), counted).unwrap();
-            assert_eq!(read.len() as u64, hops);
+            assert_eq!(read.nodes().count() as u64, hops);
             assert_eq!(asked.get(), hops + 1);
         }
     }

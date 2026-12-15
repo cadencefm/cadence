@@ -1,25 +1,23 @@
-//! What checking the sections and instances of a project costs, counted as the times a
-//! stand-in is asked for: by the chains of stand-ins as they are worked out, by the
-//! walk of the graph, and by the search for a modulation that comes round.
+//! What checking the sections and instances of a project costs, counted as the nodes
+//! read otherwise than the song, and what it finds, against brute force.
 
 use super::*;
-use crate::arrangement::section::{Instance, Section, SectionName, Settings, StandIn};
+use crate::arrangement::section::{Instance, Section, SectionName, Settings, StandIn, StandIns};
 use crate::arrangement::sheet::Sheet;
 use crate::arrangement::Arrangement;
 use crate::macros::{self, Binding, Macro, MacroSlot, Macros};
 use crate::material::kind::ValueUnit;
 use crate::material::node::{Body, Node, NodeName};
-use crate::material::nodes::{Mistyped, Nodes};
+use crate::material::nodes::{Mistyped, Nodes, MAX_CHAIN, MAX_DEPTH};
 use crate::material::transform::{NodeParam, Transform};
 use crate::modulation::{self, Modulation, Modulations};
-use crate::project::{Project, Refused};
+use crate::project::{Project, Refused, Tally};
 use crate::song::Song;
 use cadence_id::{id, InstanceId, ModulationId, SectionId};
 use cadence_music::curve::{Point, ValueMode};
 use cadence_music::tempo::BarCount;
 use cadence_notation::name;
 use cadence_sound::mixer::Mixer;
-use std::cell::Cell;
 
 /// A song of `scopes` sections, each placed once, in each of which a node every stack
 /// reads is stood in for by the first of a chain of `chain` stand-ins, by the section
@@ -64,9 +62,13 @@ impl Chained {
     }
 
     fn share(id: u64) -> Node {
+        Self::curve(id, 16)
+    }
+
+    fn curve(id: u64, period: u32) -> Node {
         let body = Body::Values {
             unit: ValueUnit::Normalized,
-            period: 16,
+            period,
             mode: ValueMode::Hold,
             points: vec![Point {
                 step: 0,
@@ -74,6 +76,22 @@ impl Chained {
             }],
         };
         Self::node(id, body)
+    }
+
+    fn phrase(id: u64, length_steps: u32) -> Node {
+        let written = Default::default();
+        let body = Body::Notes {
+            length_steps,
+            written,
+        };
+        Self::node(id, body)
+    }
+
+    /// Notes varied at [`VARIED`], which is inside `base` as drawn.
+    fn varied(id: u64, base: u64) -> Node {
+        let base = NodeId::new(base).unwrap();
+        let changes = [(VARIED, &[][..])].into_iter().collect();
+        Self::node(id, Body::Variation { base, changes })
     }
 
     /// The nodes of the chain after the node read: its stand-ins, in turn.
@@ -167,47 +185,12 @@ impl Chained {
         .unwrap()
     }
 
-    /// How many times checking each section and instance asks for a stand-in, as a
-    /// project made whole checks them: as their chains are worked out, as the graph is
-    /// walked again there, and as a modulation that comes round there is looked for.
-    fn asked(self) -> usize {
-        let project = self.project();
-        let parts = project.parts();
-        let resolved = project.nodes().resolutions().unwrap();
-        let mut room = resolved.room();
-        let reads = Reads::new(&parts).unwrap();
-        let asked = Cell::new(0);
-        let mut scope = |stood_in: Vec<NodeId>, stand_in: &dyn Fn(NodeId) -> _| {
-            let count = || asked.set(asked.get() + 1);
-            let stand_in = |node| {
-                count();
-                stand_in(node)
-            };
-            let replacements = Replacements::follow(stood_in, stand_in).unwrap();
-            let read = |node| {
-                count();
-                replacements.get(node)
-            };
-            let stood_in = replacements.nodes();
-            assert_eq!(resolved.stood_in(&mut room, stood_in, read), Ok(()));
-            let stood_in = replacements.nodes().collect();
-            assert_eq!(reads.around(Some(stood_in), read), None);
-        };
-        let arrangement = project.arrangement();
-        for section in arrangement.sections() {
-            let stand_ins = &section.settings.stand_ins;
-            let stood_in = stand_ins.iter().map(|(node, _)| node).collect();
-            scope(stood_in, &|node| stand_ins.get(node));
-        }
-        for placed in arrangement.form() {
-            let (own, shared) = (
-                &placed.instance.settings.stand_ins,
-                &placed.section.settings.stand_ins,
-            );
-            let stood_in = own.iter().chain(shared.iter()).map(|(node, _)| node);
-            scope(stood_in.collect(), &|node| placed.stand_in(node));
-        }
-        asked.get()
+    /// The work checking the project counts where its sections and instances read
+    /// otherwise than the song.
+    fn counted(self) -> Tally {
+        let mut tally = Tally::default();
+        self.project().checked(&mut tally).unwrap();
+        tally
     }
 }
 
@@ -219,33 +202,23 @@ const SHAPE: Chained = Chained {
 };
 
 #[test]
-fn each_section_and_instance_costs_its_stand_ins_and_the_nodes_that_read_what_they_stand_in_for() {
-    // What lies below what is stood in is known already, and is not walked again.
+fn each_section_and_instance_costs_what_it_reads_otherwise() {
+    // Every stack reads what is stood in for, and each is resolved again once, however
+    // many times it reads it; nothing below what stands in is walked, since nothing
+    // beneath it is stood in for anywhere; and sections and instances that read alike
+    // are checked once.
+    let counted = SHAPE.counted().readings;
+    assert_eq!((counted.resolved(), counted.followed()), (100, 0));
     let deeper = Chained { below: 16, ..SHAPE };
-    assert_eq!(SHAPE.asked(), deeper.asked());
-
-    // Twice the sections and instances cost no more than twice as much.
     let more = Chained {
         scopes: 16,
         ..SHAPE
     };
-    let (few, many) = (SHAPE.asked(), more.asked());
-    assert!(many <= 2 * few, "{few} then {many}");
-
-    // A chain twice as long costs no more than twice the stand-ins it adds: each chain is
-    // followed once, and what each node reads is looked up without following one.
     let longer = Chained { chain: 16, ..SHAPE };
-    let added = 2 * SHAPE.scopes * SHAPE.chain;
-    let (short, long) = (SHAPE.asked(), longer.asked());
-    assert!(long - short <= 2 * added as usize, "{short} then {long}");
-
-    // Twice the inputs cost no more than twice the inputs added, in each section and
-    // instance: each is read once, and once more in looking for a modulation that comes
-    // round.
     let wider = Chained { inputs: 8, ..SHAPE };
-    let added = STACKS * SHAPE.inputs * 2 * SHAPE.scopes;
-    let (narrow, wide) = (SHAPE.asked(), wider.asked());
-    assert!(wide - narrow <= 2 * added as usize, "{narrow} then {wide}");
+    for shape in [deeper, more, longer, wider] {
+        assert_eq!(shape.counted().readings, counted);
+    }
 }
 
 /// Small songs drawn the same way every run: a few curves, each a share or a shift, a
@@ -272,12 +245,40 @@ impl Drawn {
         self.below(count) == 0
     }
 
-    /// Stand-ins of up to two pairs among `nodes` nodes, the last given for a node kept.
-    fn stand_ins(&mut self, nodes: u64) -> Settings {
+    /// Stand-ins of up to two pairs among the drawn nodes, most often of one kind and not
+    /// built from what they stand in for, now and then naming one that is not there, the
+    /// last given for a node kept.
+    fn stand_ins(&mut self, nodes: &[Node], yields: &[Yields]) -> Settings {
+        let count = yields.len() as u64;
+        let reads = |reader: u64, read: u64| {
+            let mut pending = vec![reader];
+            while let Some(at) = pending.pop() {
+                if at == read {
+                    return true;
+                }
+                let inputs = nodes[at as usize - 1].body().inputs();
+                pending.extend(inputs.map(NodeId::get));
+            }
+            false
+        };
         let pairs = (0..self.below(3)).filter_map(|_| {
-            let node = 1 + self.below(nodes);
-            let stand_in = 1 + self.below(nodes);
-            StandIn::new(NodeId::new(node)?, NodeId::new(stand_in)?).ok()
+            let node = 1 + self.below(count);
+            let curve = yields[node as usize - 1] == Yields::Curve;
+            let of_kind = |at: &u64| (yields[*at as usize - 1] == Yields::Curve) == curve;
+            let alike: Vec<u64> = (1..=count).filter(of_kind).collect();
+            let apart = alike.iter().copied().filter(|at| !reads(*at, node));
+            let apart: Vec<u64> = apart.collect();
+            let stand_in = match self.below(8) {
+                0 => 1 + self.below(count),
+                1 => alike[self.below(alike.len() as u64) as usize],
+                _ if apart.is_empty() => alike[self.below(alike.len() as u64) as usize],
+                _ => apart[self.below(apart.len() as u64) as usize],
+            };
+            let missing = |drawn: &mut Self, id| match drawn.one_in(48) {
+                true => NodeId::new(MISSING),
+                false => NodeId::new(id),
+            };
+            StandIn::new(missing(self, node)?, missing(self, stand_in)?).ok()
         });
         Settings {
             stand_ins: pairs.collect(),
@@ -285,31 +286,103 @@ impl Drawn {
         }
     }
 
+    /// One of the drawn nodes before `id` that yields notes, or a curve.
+    fn earlier(&mut self, yields: &[Yields], id: u64, wanted: Yields) -> Option<u64> {
+        let of = (1..id).filter(|earlier| yields[*earlier as usize - 1] == wanted);
+        let of: Vec<u64> = of.collect();
+        (!of.is_empty()).then(|| of[self.below(of.len() as u64) as usize])
+    }
+
     /// The parts of a song: its nodes, its modulations and macros, its sections and its
-    /// instances, a bar each one after another.
+    /// instances, a bar each one after another. Its nodes are curves and phrases, and
+    /// what reads them: shifts, joins, reversals, transpositions and variations. Now and
+    /// then it has a column of reversals as tall as a node may be over its first curve,
+    /// or a section stands its first curve in through a chain of stand-ins about as long
+    /// as one may be.
     fn song(&mut self) -> (Vec<Node>, Modulations, Macros, Vec<Section>, Vec<Instance>) {
-        let count = 3 + self.below(5);
+        let count = 3 + self.below(6);
         let mut nodes = Vec::new();
+        let mut yields = Vec::new();
         let mut shifts = Vec::new();
         for id in 1..=count {
-            let earlier = |drawn: &mut Self| 1 + drawn.below(id - 1);
-            let node = match id {
-                1 => Chained::share(id),
-                _ if self.one_in(3) => Chained::share(id),
-                _ => match self.below(3) {
-                    0 => {
-                        shifts.push(id);
-                        let shift = Transform::Shift { steps: 0 };
-                        Chained::applied(id, shift, earlier(self), Vec::new())
+            let made = match id {
+                1 => (Chained::share(id), Yields::Curve),
+                _ if self.one_in(3) => match self.below(4) {
+                    0 => (Chained::share(id), Yields::Curve),
+                    1 => (Chained::curve(id, 8), Yields::Curve),
+                    _ => {
+                        let length = 8 << self.below(2);
+                        (Chained::phrase(id, length), Yields::Notes(length))
                     }
-                    1 => {
-                        let sides = (0..self.below(3)).map(|_| earlier(self)).collect();
-                        Chained::applied(id, Transform::Concat, earlier(self), sides)
-                    }
-                    _ => Chained::applied(id, Transform::Reverse, earlier(self), Vec::new()),
                 },
+                _ => {
+                    let wanted = match self.one_in(4) {
+                        true => Yields::Notes(0),
+                        false => Yields::Curve,
+                    };
+                    let main = match wanted {
+                        Yields::Curve => self.earlier(&yields, id, Yields::Curve),
+                        Yields::Notes(_) => {
+                            let phrases = (1..id)
+                                .filter(|at| matches!(yields[*at as usize - 1], Yields::Notes(_)));
+                            let phrases: Vec<u64> = phrases.collect();
+                            (!phrases.is_empty())
+                                .then(|| phrases[self.below(phrases.len() as u64) as usize])
+                        }
+                    };
+                    let main = main.unwrap_or(1);
+                    let of = yields[main as usize - 1];
+                    match self.below(5) {
+                        0 => {
+                            shifts.push(id);
+                            let shift = Transform::Shift { steps: 0 };
+                            (Chained::applied(id, shift, main, Vec::new()), of)
+                        }
+                        1 => {
+                            let sides = (0..self.below(3))
+                                .filter_map(|_| self.earlier(&yields, id, of))
+                                .collect();
+                            (Chained::applied(id, Transform::Concat, main, sides), of)
+                        }
+                        2 => match of {
+                            Yields::Notes(length) if length > VARIED => {
+                                (Chained::varied(id, main), of)
+                            }
+                            _ => (
+                                Chained::applied(id, Transform::Reverse, main, Vec::new()),
+                                of,
+                            ),
+                        },
+                        3 => match of {
+                            Yields::Notes(_) => {
+                                let up = Transform::Transpose { semitones: 1 };
+                                (Chained::applied(id, up, main, Vec::new()), of)
+                            }
+                            Yields::Curve => (
+                                Chained::applied(id, Transform::Reverse, main, Vec::new()),
+                                of,
+                            ),
+                        },
+                        _ => (
+                            Chained::applied(id, Transform::Reverse, main, Vec::new()),
+                            of,
+                        ),
+                    }
+                }
             };
-            nodes.push(node);
+            nodes.push(made.0);
+            yields.push(made.1);
+        }
+        let column = self.one_in(8);
+        if column {
+            for height in 2..=MAX_DEPTH as u64 {
+                let below = match height {
+                    2 => 1,
+                    _ => COLUMN + height - 1,
+                };
+                let reversed = Chained::applied(COLUMN + height, Transform::Reverse, below, vec![]);
+                nodes.push(reversed);
+            }
         }
         let shifted = |node: u64| {
             Target::Param(Address::Node {
@@ -336,18 +409,21 @@ impl Drawn {
                 (false, false) => shifted(shifts[self.below(shifts.len() as u64) as usize]),
                 (false, true) => continue,
             };
+            let Some(curve) = self.earlier(&yields, count + 1, Yields::Curve) else {
+                continue;
+            };
             let modulation = Modulation {
                 id: ModulationId::new(number).unwrap(),
                 name: name!("Move"),
                 target,
-                node: NodeId::new(1 + self.below(count)).unwrap(),
+                node: NodeId::new(curve).unwrap(),
             };
             // A target another modulation moves already is left to that one.
             let _ = modulations.apply(modulation::Edit::Add(modulation));
         }
-        let sections: Vec<_> = (0..1 + self.below(2))
+        let mut sections: Vec<_> = (0..1 + self.below(2))
             .map(|index| Section {
-                settings: self.stand_ins(count),
+                settings: self.stand_ins(&nodes[..count as usize], &yields),
                 ..Section::new(
                     SectionId::new(1 + index).unwrap(),
                     SectionName::new(&format!("S{index}")).unwrap(),
@@ -355,10 +431,67 @@ impl Drawn {
                 )
             })
             .collect();
+        // Where the column is, a section may stand a curve built of others in for the
+        // first, which is too tall under it.
+        let built = (2..=count).filter(|at| yields[*at as usize - 1] == Yields::Curve);
+        let built: Vec<u64> = built
+            .filter(|at| !nodes[*at as usize - 1].body().is_source())
+            .collect();
+        if column && !built.is_empty() && self.one_in(2) {
+            let taller = built[self.below(built.len() as u64) as usize];
+            let pair = StandIn::new(NodeId::new(1).unwrap(), NodeId::new(taller).unwrap());
+            let at = self.below(sections.len() as u64) as usize;
+            let settings = &mut sections[at].settings;
+            let pairs = settings
+                .stand_ins
+                .iter()
+                .map(|(node, by)| StandIn::new(node, by));
+            let pairs: Vec<_> = pairs.chain([pair]).map(Result::unwrap).collect();
+            settings.stand_ins = pairs.into_iter().collect();
+        }
+        // Where a phrase is varied, a section or an instance may stand a shorter one in
+        // for it, which the variation reaches past the end of.
+        let varied = (1..=count)
+            .filter(|at| matches!(nodes[*at as usize - 1].body(), Body::Variation { .. }));
+        let varied: Vec<u64> = varied.collect();
+        let short: Vec<u64> = (1..=count)
+            .filter(|at| yields[*at as usize - 1] == Yields::Notes(8))
+            .collect();
+        if !varied.is_empty() && !short.is_empty() && self.one_in(2) {
+            let variation = varied[self.below(varied.len() as u64) as usize];
+            let Body::Variation { base, .. } = nodes[variation as usize - 1].body() else {
+                unreachable!("a variation");
+            };
+            let shorter = short[self.below(short.len() as u64) as usize];
+            let pair = StandIn::new(*base, NodeId::new(shorter).unwrap());
+            let at = self.below(sections.len() as u64) as usize;
+            let settings = &mut sections[at].settings;
+            let pairs = settings
+                .stand_ins
+                .iter()
+                .map(|(node, by)| StandIn::new(node, by));
+            let pairs: Vec<_> = pairs.chain([pair]).map(Result::unwrap).collect();
+            settings.stand_ins = pairs.into_iter().collect();
+        }
+        if self.one_in(24) {
+            let links = MAX_CHAIN as u64 - 1 + self.below(3);
+            let link = |at: u64| match at {
+                0 => 1,
+                _ => CHAIN + at,
+            };
+            nodes.extend((1..=links).map(|at| Chained::share(link(at))));
+            let chained = (0..links).map(|at| (link(at), link(at + 1)));
+            let pairs = chained.map(|(node, by)| {
+                let (node, by) = (NodeId::new(node).unwrap(), NodeId::new(by).unwrap());
+                StandIn::new(node, by).unwrap()
+            });
+            let at = self.below(sections.len() as u64) as usize;
+            sections[at].settings.stand_ins = pairs.collect();
+        }
         let held = sections.len() as u64;
-        let instances = (0..self.below(4))
+        let instances = (0..self.below(5))
             .map(|index| Instance {
-                settings: self.stand_ins(count),
+                settings: self.stand_ins(&nodes[..count as usize], &yields),
                 ..Instance::new(
                     InstanceId::new(1 + index).unwrap(),
                     SectionId::new(1 + self.below(held)).unwrap(),
@@ -370,19 +503,41 @@ impl Drawn {
     }
 }
 
-/// How a project of these parts comes out: whole, or refused for a section or an
-/// instance whose stand-ins come round or have the graph come round, or for a
-/// modulation that comes round to what it moves, everywhere or only in one of them.
+/// What a drawn node yields: a curve, or notes, with how long a phrase they are as
+/// drawn where the node is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Yields {
+    Curve,
+    Notes(u32),
+}
+
+/// A node no drawn song holds.
+const MISSING: u64 = 999;
+/// Where the nodes of a column of reversals are numbered from.
+const COLUMN: u64 = 100;
+/// Where the nodes of a long chain of stand-ins are numbered from.
+const CHAIN: u64 = 200;
+/// The step a variation changes, past the end of a phrase as short as one may be drawn.
+const VARIED: u32 = 12;
+
+/// How a project of these parts comes out: whole, or refused for a stand-in naming a node
+/// that is not there or of another kind, for a section or an instance whose chain of
+/// stand-ins comes round or runs too long, or where some node read does not resolve,
+/// or for a modulation that comes round to what it moves, everywhere or only in one of
+/// them.
 #[derive(Debug, PartialEq)]
 enum Outcome {
     Whole,
-    StoodIn(SettingsRef),
+    NoNode(NodeId),
+    StandIn(SettingsRef),
+    Chain(SettingsRef),
+    Unresolved(SettingsRef),
     Feedback(ModulationId, Option<SettingsRef>),
 }
 
 /// The node read in place of each node where `hop` gives what stands in for a node
 /// directly, each chain followed step by step; none where a chain comes back to a node
-/// on it.
+/// on it or runs to more than [`MAX_CHAIN`] stand-ins.
 fn followed(
     nodes: &[NodeId],
     hop: &dyn Fn(NodeId) -> Option<NodeId>,
@@ -392,7 +547,7 @@ fn followed(
         let mut passed = vec![node];
         let mut at = node;
         while let Some(next) = hop(at) {
-            if passed.contains(&next) {
+            if passed.contains(&next) || passed.len() > MAX_CHAIN {
                 return None;
             }
             passed.push(next);
@@ -418,13 +573,15 @@ fn reaches(edges: &HashMap<NodeId, Vec<NodeId>>, from: NodeId, to: NodeId) -> bo
     false
 }
 
-/// What a whole project of these parts is, worked out by brute force: each chain
-/// followed step by step, and each modulation asked whether its curve reaches what it
-/// moves.
+/// What a whole project of these parts is, worked out by brute force: each pair of a
+/// section's or an instance's own looked up, each chain followed step by step, every
+/// node not stood in for there resolved on its own as it is read there, and each
+/// modulation asked whether its curve reaches what it moves.
 fn outcome(project_parts: &Parts<'_>, sections: &[Section], instances: &[Instance]) -> Outcome {
-    let nodes: Vec<NodeId> = project_parts.nodes.iter().map(|node| node.id()).collect();
+    let graph = project_parts.nodes;
+    let nodes: Vec<NodeId> = graph.iter().map(|node| node.id()).collect();
     let inputs = |node: NodeId| -> Vec<NodeId> {
-        let held = project_parts.nodes.get(node).unwrap();
+        let held = graph.get(node).unwrap();
         held.body().inputs().collect()
     };
     let moves = |modulation: &Modulation| -> Vec<NodeId> {
@@ -445,12 +602,13 @@ fn outcome(project_parts: &Parts<'_>, sections: &[Section], instances: &[Instanc
     };
     let section = |id: SectionId| sections.iter().find(|section| section.id == id).unwrap();
     // Every section, then every instance with stand-ins of its own, in the order they
-    // play, with what stands in for a node there directly.
+    // play, with its own pairs and what stands in for a node there directly.
     type Hop<'a> = Box<dyn Fn(NodeId) -> Option<NodeId> + 'a>;
-    let mut scopes: Vec<(SettingsRef, Hop<'_>)> = Vec::new();
+    let mut scopes: Vec<(SettingsRef, &StandIns, Hop<'_>)> = Vec::new();
     for held in sections {
         let at = SettingsRef::Section(held.id);
-        scopes.push((at, Box::new(move |node| held.settings.stand_ins.get(node))));
+        let own = &held.settings.stand_ins;
+        scopes.push((at, own, Box::new(move |node| own.get(node))));
     }
     let mut placed: Vec<&Instance> = instances.iter().collect();
     placed.sort_by_key(|instance| (instance.start, instance.id));
@@ -461,21 +619,27 @@ fn outcome(project_parts: &Parts<'_>, sections: &[Section], instances: &[Instanc
         let shared = &section(instance.section).settings.stand_ins;
         let own = &instance.settings.stand_ins;
         let at = SettingsRef::Instance(instance.id);
-        scopes.push((at, Box::new(move |node| own.get(node).or(shared.get(node)))));
+        let hop = Box::new(move |node| own.get(node).or(shared.get(node)));
+        scopes.push((at, own, hop));
     }
+    let kind = |node: NodeId| graph.resolve(node).ok().map(|resolved| resolved.kind);
     let mut read_in = Vec::new();
-    for (at, hop) in &scopes {
+    for (at, own, hop) in &scopes {
+        for (node, stand_in) in own.iter() {
+            match (kind(node), kind(stand_in)) {
+                (None, _) => return Outcome::NoNode(node),
+                (_, None) => return Outcome::NoNode(stand_in),
+                (Some(of), Some(by)) if of != by => return Outcome::StandIn(*at),
+                _ => {}
+            }
+        }
         let Some(read) = followed(&nodes, hop) else {
-            return Outcome::StoodIn(*at);
+            return Outcome::Chain(*at);
         };
-        let graph: HashMap<NodeId, Vec<NodeId>> = (nodes.iter())
-            .map(|&node| (node, inputs(node).into_iter().map(|id| read[&id]).collect()))
-            .collect();
-        let comes_round = graph
-            .iter()
-            .any(|(&node, read)| read.iter().any(|&input| reaches(&graph, input, node)));
-        if comes_round {
-            return Outcome::StoodIn(*at);
+        let unread = |node: &NodeId| read[node] == *node;
+        let mut read_there = nodes.iter().filter(|node| unread(node));
+        if read_there.any(|&node| graph.resolve_where(node, hop).is_err()) {
+            return Outcome::Unresolved(*at);
         }
         read_in.push((Some(*at), read));
     }
@@ -508,7 +672,8 @@ fn outcome(project_parts: &Parts<'_>, sections: &[Section], instances: &[Instanc
 fn what_is_stood_in_and_what_comes_round_are_what_brute_force_finds() {
     let mut drawn = Drawn { state: 2024 };
     let mut seen = HashMap::new();
-    for _ in 0..16_000 {
+    let mut whys = HashMap::new();
+    for _ in 0..24_000 {
         let (nodes, modulations, macros, sections, instances) = drawn.song();
         let arrangement = Arrangement::new(
             Vec::new(),
@@ -532,32 +697,36 @@ fn what_is_stood_in_and_what_comes_round_are_what_brute_force_finds() {
             macros: &macros,
         };
 
-        // What each section and instance reads in place of each node.
+        // What each section and instance reads in place of each node it names: every
+        // node of the song, and every node it stands in for, there or not.
         let ids: Vec<NodeId> = nodes.iter().map(|node| node.id()).collect();
-        let agrees = |replacements: Result<Replacements, Mistyped>, hop: &dyn Fn(_) -> _| match (
-            replacements,
-            followed(&ids, hop),
-        ) {
-            (Ok(replacements), Some(read)) => ids
-                .iter()
-                .all(|&node| replacements.get(node).unwrap_or(node) == read[&node]),
-            (Err(_), None) => true,
-            _ => false,
+        let agrees = |replacements: Result<Replacements, Mistyped>,
+                      stood_in: &mut dyn Iterator<Item = NodeId>,
+                      hop: &dyn Fn(_) -> _| {
+            let mut named = ids.clone();
+            named.extend(stood_in);
+            match (replacements, followed(&named, hop)) {
+                (Ok(replacements), Some(read)) => named
+                    .iter()
+                    .all(|&node| replacements.get(node).unwrap_or(node) == read[&node]),
+                (Err(_), None) => true,
+                _ => false,
+            }
         };
         for section in arrangement.sections() {
             let stand_ins = &section.settings.stand_ins;
             let replacements = stand_ins.replacements();
-            assert!(
-                agrees(replacements, &|node| stand_ins.get(node)),
-                "{section:?}"
-            );
+            let stood_in = &mut stand_ins.iter().map(|(node, _)| node);
+            let hop = |node| stand_ins.get(node);
+            assert!(agrees(replacements, stood_in, &hop), "{section:?}");
         }
         for placed in arrangement.form() {
             let replacements = placed.replacements();
-            assert!(
-                agrees(replacements, &|node| placed.stand_in(node)),
-                "{placed:?}"
-            );
+            let own = placed.instance.settings.stand_ins.iter();
+            let shared = placed.section.settings.stand_ins.iter();
+            let stood_in = &mut own.chain(shared).map(|(node, _)| node);
+            let hop = |node| placed.stand_in(node);
+            assert!(agrees(replacements, stood_in, &hop), "{placed:?}");
         }
 
         // Whether the project is whole, or where it comes round.
@@ -570,9 +739,25 @@ fn what_is_stood_in_and_what_comes_round_are_what_brute_force_finds() {
             modulations.clone(),
             macros.clone(),
         );
+        let made_why = match &made {
+            Err(Refused::StoodIn { why, .. }) => Some(match why {
+                Mistyped::Cycle(_) => "cycle",
+                Mistyped::LongChain => "long chain",
+                Mistyped::TooDeep => "too deep",
+                Mistyped::StepOutside { .. } => "step outside",
+                _ => "otherwise",
+            }),
+            _ => None,
+        };
         let found = match made {
             Ok(_) => Outcome::Whole,
-            Err(Refused::StoodIn { at, .. }) => Outcome::StoodIn(at),
+            Err(Refused::NoNode(node)) => Outcome::NoNode(node),
+            Err(Refused::StandIn { at, .. }) => Outcome::StandIn(at),
+            Err(Refused::StoodIn {
+                at,
+                why: Mistyped::Cycle(_) | Mistyped::LongChain,
+            }) if expected == Outcome::Chain(at) => Outcome::Chain(at),
+            Err(Refused::StoodIn { at, .. }) => Outcome::Unresolved(at),
             Err(Refused::Feedback { modulation, at }) => Outcome::Feedback(modulation, at),
             Err(refused) => panic!("a drawn song is refused otherwise: {refused:?}"),
         };
@@ -582,20 +767,38 @@ fn what_is_stood_in_and_what_comes_round_are_what_brute_force_finds() {
         );
         let kind = match expected {
             Outcome::Whole => "whole",
-            Outcome::StoodIn(_) => "stood in",
+            Outcome::NoNode(_) => "no node",
+            Outcome::StandIn(_) => "of another kind",
+            Outcome::Chain(_) => "a chain round or too long",
+            Outcome::Unresolved(_) => "unresolved",
             Outcome::Feedback(_, None) => "round everywhere",
             Outcome::Feedback(_, Some(SettingsRef::Section(_))) => "round in a section",
             Outcome::Feedback(_, Some(SettingsRef::Instance(_))) => "round in an instance",
         };
         *seen.entry(kind).or_insert(0) += 1;
+        if let Some(why) = made_why {
+            *whys.entry(why).or_insert(0) += 1;
+        }
     }
     // Each way a song comes out is drawn often enough to be tried.
-    let round = [
+    let ways = [
+        "whole",
+        "no node",
+        "of another kind",
+        "a chain round or too long",
+        "unresolved",
         "round everywhere",
         "round in a section",
         "round in an instance",
     ];
-    for kind in ["whole", "stood in"].into_iter().chain(round) {
-        assert!(seen.get(kind).copied().unwrap_or(0) >= 100, "{seen:?}");
+    for way in ways {
+        assert!(
+            seen.get(way).copied().unwrap_or(0) >= 100,
+            "{seen:?} {whys:?}"
+        );
+    }
+    // And each way a node read there does not resolve, or a chain is refused.
+    for why in ["cycle", "long chain", "too deep", "step outside"] {
+        assert!(whys.get(why).copied().unwrap_or(0) >= 20, "{whys:?}");
     }
 }

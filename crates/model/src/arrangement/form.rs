@@ -75,7 +75,7 @@ impl<'a> Placed<'a> {
 
     /// The node that stands in here for `node` directly: the instance's own, or else its
     /// section's. It may be stood in for in turn; what is read wherever `node` is named
-    /// is the last of that chain, as [`Placed::replacements`] gives it.
+    /// is the last of that chain.
     pub fn stand_in(&self, node: NodeId) -> Option<NodeId> {
         let (own, shared) = self.settings();
         let stood_in = own.stand_ins.get(node);
@@ -85,8 +85,8 @@ impl<'a> Placed<'a> {
     /// What is read here in place of each node the instance or its section stands
     /// another in for, each chain of stand-ins followed once: in proportion to the
     /// stand-ins of both. Refused where a chain comes back to a node on it, or is longer
-    /// than [`MAX_DEPTH`](crate::material::nodes::MAX_DEPTH).
-    pub fn replacements(&self) -> Result<Replacements, Mistyped> {
+    /// than [`MAX_CHAIN`](crate::material::nodes::MAX_CHAIN).
+    pub(crate) fn replacements(&self) -> Result<Replacements, Mistyped> {
         let (own, shared) = self.settings();
         let stood_in = own.stand_ins.iter().chain(shared.stand_ins.iter());
         let stood_in = stood_in.map(|(node, _)| node);

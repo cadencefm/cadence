@@ -9,13 +9,14 @@
 
 use crate::address::{Address, Target, Undrivable};
 use crate::arrangement::context::ConductorParam;
+use crate::arrangement::form::Placed;
 use crate::arrangement::laid::Lay;
 use crate::arrangement::section::{SettingsRef, StandIns};
 use crate::arrangement::{self, Arrangement, Part, SheetRef};
 use crate::macros::{self, MacroSlot, Macros};
 use crate::material::kind::{Kind, ValueUnit};
 use crate::material::node;
-use crate::material::nodes::{self, Mistyped, Nodes, Resolutions, Room};
+use crate::material::nodes::{self, Halt, Mistyped, Nodes, Readings, Resolutions, Room};
 use crate::material::replacements::Replacements;
 use crate::modulation::{self, Modulations};
 use crate::song::{self, Song, SongName};
@@ -186,6 +187,10 @@ pub enum Refused {
     },
     /// Nodes that do not make a graph where a section or an instance stands some in.
     StoodIn { at: SettingsRef, why: Mistyped },
+    /// More node readings changed by sections and instances than
+    /// [`Limit::Readings`](arrangement::Limit::Readings) allows. `at` is the section or
+    /// instance whose readings passed it.
+    Readings { at: SettingsRef },
     /// A node with no name that nothing reads: no node, and nothing outside the graph.
     /// Nothing could find it again, and finishing a draft does not keep one.
     Unread(NodeId),
@@ -314,9 +319,15 @@ impl Project {
             modulations,
             macros,
         };
-        match project.broken() {
+        project.checked(&mut Tally::default())
+    }
+
+    /// This project, when its parts are whole together, with the work of checking them
+    /// counted in `tally`.
+    fn checked(self, tally: &mut Tally) -> Result<Self, Refused> {
+        match self.broken(tally) {
             Some(refused) => Err(refused),
-            None => Ok(project),
+            None => Ok(self),
         }
     }
 
@@ -391,7 +402,7 @@ impl Project {
     }
 
     /// The first thing that keeps these parts from being a project together.
-    fn broken(&self) -> Option<Refused> {
+    fn broken(&self, tally: &mut Tally) -> Option<Refused> {
         let Self {
             song,
             nodes,
@@ -477,10 +488,26 @@ impl Project {
             }
         }
 
-        let mut scopes = Scopes::new(&resolved);
+        // What each section, and each instance with stand-ins of its own, reads in place
+        // of what it stands in for. With none of its own, an instance stands in what its
+        // section does, which is checked with the section.
+        let sections = arrangement.sections();
+        let form = arrangement.form();
+        let section_reads: Vec<_> = sections
+            .iter()
+            .map(|section| section.settings.stand_ins.replacements())
+            .collect();
+        let own = |placed: &Placed<'_>| !placed.instance.settings.stand_ins.is_empty();
+        let instance_reads: Vec<_> = form
+            .iter()
+            .map(|placed| own(placed).then(|| placed.replacements()))
+            .collect();
+        let all = section_reads.iter().chain(instance_reads.iter().flatten());
+        let stood_in = all.flat_map(|read| read.iter().flat_map(Replacements::nodes));
+        let mut scopes = Scopes::new(&resolved, stood_in, &mut tally.readings);
         let steps = parts.steps();
         let past = |end: i64| end > steps as i64;
-        for section in arrangement.sections() {
+        for (section, read) in sections.iter().zip(section_reads) {
             let at = SettingsRef::Section(section.id);
             if past(i64::from(section.length)) {
                 return Some(Refused::PastEnd(Part::Section(section.id)));
@@ -488,12 +515,11 @@ impl Project {
             if let Some(refused) = harmony(at.into(), section.settings.conductor.harmony) {
                 return Some(refused);
             }
-            let stand_ins = &section.settings.stand_ins;
-            if let Err(refused) = scopes.check(at, stand_ins, stand_ins.replacements()) {
+            if let Err(refused) = scopes.check(at, &section.settings.stand_ins, read) {
                 return Some(refused);
             }
         }
-        for placed in arrangement.form() {
+        for (placed, read) in form.iter().zip(instance_reads) {
             let instance = placed.instance;
             let at = SettingsRef::Instance(instance.id);
             if past(placed.end() as i64) {
@@ -502,13 +528,10 @@ impl Project {
             if let Some(refused) = harmony(at.into(), instance.settings.conductor.harmony) {
                 return Some(refused);
             }
-            // With none of its own, an instance stands in what its section does, which
-            // is checked with the section.
-            let own = &instance.settings.stand_ins;
-            if own.is_empty() {
+            let Some(read) = read else {
                 continue;
-            }
-            if let Err(refused) = scopes.check(at, own, placed.replacements()) {
+            };
+            if let Err(refused) = scopes.check(at, &instance.settings.stand_ins, read) {
                 return Some(refused);
             }
         }
@@ -546,8 +569,8 @@ impl Project {
             }
         }
 
-        if let Some((modulation, at)) = feedback::feedback(&parts, &scopes.scoped) {
-            return Some(Refused::Feedback { modulation, at });
+        if let Err(refused) = feedback::feedback(&parts, &scopes.scoped, scopes.readings) {
+            return Some(refused);
         }
 
         let mut driven = parts.driven();
@@ -567,8 +590,11 @@ impl Project {
 }
 
 /// The work a check of a project or a finish of a draft did, counted as it is done.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Tally {
+    /// The node readings sections and instances change between them, held to
+    /// [`Limit::Readings`](arrangement::Limit::Readings).
+    pub(crate) readings: Readings,
     /// Readings of nodes counted before any is taken away.
     pub(crate) counted: usize,
     /// Readings that went with what read them.
@@ -577,11 +603,24 @@ pub(crate) struct Tally {
     pub(crate) dropped: usize,
 }
 
+impl Default for Tally {
+    fn default() -> Self {
+        Self {
+            readings: Readings::new(arrangement::Limit::Readings.most()),
+            counted: 0,
+            lowered: 0,
+            dropped: 0,
+        }
+    }
+}
+
 /// The sections and instances that stand some nodes in for others, each checked as it
-/// comes, with what each reads in place of them.
-struct Scopes<'r> {
+/// comes, with what each reads in place of them, and the node readings they change
+/// between them.
+struct Scopes<'r, 't> {
     resolved: &'r Resolutions<'r>,
     room: Room,
+    readings: &'t mut Readings,
     /// What each reads in place of the nodes it stands in for, in the order checked, where
     /// it reads otherwise than every one before it: one that reads as another does is
     /// whole there as that one is, and is not checked again.
@@ -589,21 +628,27 @@ struct Scopes<'r> {
     checked: HashSet<Replacements>,
 }
 
-impl<'r> Scopes<'r> {
-    fn new(resolved: &'r Resolutions<'r>) -> Self {
+impl<'r, 't> Scopes<'r, 't> {
+    /// Room to check sections and instances in, where `stood_in` holds every node that
+    /// any of them stands in for, counting what they read otherwise in `readings`.
+    fn new(
+        resolved: &'r Resolutions<'r>,
+        stood_in: impl IntoIterator<Item = NodeId>,
+        readings: &'t mut Readings,
+    ) -> Self {
         Self {
             resolved,
-            room: resolved.room(),
+            room: resolved.room(stood_in),
+            readings,
             scoped: Vec::new(),
             checked: HashSet::new(),
         }
     }
 
     /// Checks one section or instance: each of its own pairs of one kind, and every
-    /// node resolving with what `replacements` gives read in place of each node it names,
-    /// a chain of stand-ins that comes back to a node on it or runs too long refused with
-    /// it. `pairs` are its own. It costs its pairs, those `replacements` was worked out
-    /// from, and the nodes that read what is stood in for, each with its inputs.
+    /// node it reads otherwise than the song resolving with what `replacements` gives read
+    /// in place of each node it names, a chain of stand-ins that comes back to a node on
+    /// it or runs too long refused with it. `pairs` are its own.
     fn check(
         &mut self,
         at: SettingsRef,
@@ -621,15 +666,15 @@ impl<'r> Scopes<'r> {
                 _ => {}
             }
         }
-        let stood_in = |why| Refused::StoodIn { at, why };
-        let replacements = replacements.map_err(stood_in)?;
+        let replacements = replacements.map_err(|why| Refused::StoodIn { at, why })?;
         if replacements.is_empty() || self.checked.contains(&replacements) {
             return Ok(());
         }
-        let read = |node| replacements.get(node);
-        resolved
-            .stood_in(&mut self.room, replacements.nodes(), read)
-            .map_err(stood_in)?;
+        let read = resolved.stood_in(&mut self.room, &replacements, self.readings);
+        read.map_err(|halt| match halt {
+            Halt::Mistyped(why) => Refused::StoodIn { at, why },
+            Halt::Spent => Refused::Readings { at },
+        })?;
         self.checked.insert(replacements.clone());
         self.scoped.push((at, replacements));
         Ok(())
@@ -744,14 +789,15 @@ impl Draft {
         self.nodes.check()?;
         let held = self.held();
         self.drop_unread(&held, tally);
-        Project::new(
-            self.song,
-            self.nodes.finish()?,
-            self.mixer,
-            self.arrangement.finish()?,
-            self.modulations,
-            self.macros,
-        )
+        let project = Project {
+            song: self.song,
+            nodes: self.nodes.finish()?,
+            mixer: self.mixer,
+            arrangement: self.arrangement.finish()?,
+            modulations: self.modulations,
+            macros: self.macros,
+        };
+        project.checked(tally)
     }
 
     /// The parts as they now stand, side by side.
