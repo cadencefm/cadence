@@ -10,7 +10,7 @@ Pursue production-grade quality. Describe the musical outcome and the tradeoffs 
 - **100% MIT licensed & self-contained assets:** Shipped presets (`presets/`), factory drum samples (`factory-samples/`), app icons (`assets/icons/`), and example audio are original MIT-licensed assets, and each example folder carries its own license note. Binary audio and video assets (`*.wav`, `*.flac`, `*.mp4`, etc.) use Git LFS; PNG screenshots and icons are stored directly in Git.
 - **Pre-release — zero legacy:** Never add backwards-compatibility shims, schema migration converters, transitional adapters, or dead-code fallbacks. When a model or interface needs to change, replace it cleanly and update all callers, tests, examples, and docs together.
 - **Single Point of Truth (SPOT) & DRY:** Every piece of math, validation, parameter parsing/formatting, preset/metadata loading, and state transition lives in one authoritative module and is composed by all consumers.
-- **Pull-request workflow:** Open PRs targeting `main`. CI (`.github/workflows/ci.yml`) gates merges on formatting, strict Clippy (full workspace + headless `--no-default-features`), Linux & macOS test suites (including Metal GPU tests and release audio invariants), and the `mdBook` docs build.
+- **Pull-request workflow:** Open PRs targeting `main`. CI (`.github/workflows/ci.yml`) gates merges on formatting, strict Clippy (full workspace + headless `--no-default-features`), Linux workspace tests with software Vulkan, release audio invariants and the `mdBook` build. Workspace version changes also require macOS tests. See [platform coverage](docs/verification.md#platform-coverage) for release and manual runs.
 
 ## Crate Boundaries & Hard Invariants
 

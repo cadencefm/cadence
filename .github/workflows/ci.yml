@@ -24,8 +24,29 @@ jobs:
   lint:
     name: Format & Clippy
     runs-on: ubuntu-latest
+    outputs:
+      version_changed: ${{ steps.release.outputs.version_changed }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - name: Compare workspace versions
+        id: release
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: python
+        run: |
+          import os, subprocess, tomllib
+
+          def version(commit):
+              manifest = subprocess.check_output(["git", "show", f"{commit}:Cargo.toml"], text=True)
+              return tomllib.loads(manifest)["workspace"]["package"]["version"]
+
+          base, candidate = version(os.environ["BASE_SHA"]), version("HEAD")
+          print(f"Workspace version {base} -> {candidate}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"version_changed={str(base != candidate).lower()}", file=output)
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -51,12 +72,13 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux audio development headers
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
-      - name: Workspace tests (CPU & pure GUI unit suites)
-        run: |
-          cargo test --workspace --exclude cadence-gui
-          cargo test -p cadence-gui --lib
+      - name: Install audio headers and software Vulkan
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config libvulkan1 mesa-vulkan-drivers
+      - name: Workspace tests including pointer dispatch and headless Vulkan
+        env:
+          CADENCE_DUMP_GPU_DIR: ${{ runner.temp }}/gpu
+          XDG_RUNTIME_DIR: ${{ runner.temp }}
+        run: cargo test --workspace
       - name: Audio invariants (release-fast, headless)
         run: cargo test --profile release-fast --no-default-features --test audio_invariants
       - name: Verify factory recipes and synth/sample playback
@@ -116,6 +138,8 @@ jobs:
 
   test-macos:
     name: Test (macOS + Metal GPU)
+    needs: lint
+    if: github.event_name != 'pull_request' || needs.lint.outputs.version_changed != 'false'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5

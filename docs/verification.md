@@ -6,7 +6,13 @@ Cadence enforces audio determinism, real-time safety, pure controller hermeticit
 
 ---
 
-Pull requests to `main` run the full suite, including release audio invariants on Linux and macOS. The branch requires up-to-date checks before merging. For a release, compare `git rev-parse 'HEAD^{tree}'` on the merged commit with the tested Git tree in the Linux job summary. When they match, use the PR run and its factory auditions. If the tree differs, the summary is missing or an administrator bypassed the checks, run `gh workflow run ci.yml --ref main` and verify the run covers the intended commit. Pushes to `rc/**` also run the full suite. Pages deploys separately from `main`.
+## Platform coverage
+
+Each pull request to `main` runs formatting, Clippy, Rustdoc, the book, the full Linux workspace and release audio invariants. Linux uses software Vulkan with captures required so a missing adapter fails the job. For native changes, run the relevant platform tests locally before pushing.
+
+A change to the workspace version in `Cargo.toml` also requires the macOS workspace and release audio checks. Pushes to `rc/**` and manual CI runs cover both platforms. To request a native check on a branch, run `gh workflow run ci.yml --ref <branch>`. Pages deploys separately from `main`.
+
+Before tagging, verify that both platform jobs passed and compare `git rev-parse 'HEAD^{tree}'` on the merged release commit with the tested Git tree in the Linux job summary. When they match, use that run and its factory auditions. If the tree differs, either job was skipped, the summary is missing or an administrator bypassed the checks, dispatch CI on the intended revision and verify its SHA and results before publishing.
 
 ## Regression testing and quality assessment
 
