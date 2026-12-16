@@ -720,4 +720,51 @@ mod tests {
             "expected forced release around 10 ms to -140 dB, got {after_release} frames"
         );
     }
+
+    #[test]
+    fn close_on_note_off_ignores_an_externally_triggered_sampler() {
+        let sr = 48_000.0;
+        let params = SamplerParams {
+            one_shot: false,
+            loop_mode: SampleLoopMode::Forward,
+            ..SamplerParams::default()
+        };
+        let mut node = SamplerNode::new(params, sr, Source::Preview);
+        let mut banks = [];
+        let mut tstate = TriggerState {
+            resonator_banks: &mut banks,
+            next_res_bank: 0,
+        };
+        let mut tctx = TriggerCtx {
+            sample_rate: sr,
+            bpm: Bpm::DEFAULT,
+            module: m(1),
+            base_seed: 1,
+            clock: 0.0,
+            vel: 1.0,
+            target_note_pitch: 60.0,
+            target_rack_tune: 0.0,
+            phase_reset: true,
+            taking_over: false,
+            carrying_on: false,
+            has_fm_in: false,
+            has_trig_in: true,
+            has_cv: false,
+            acid_vel_amount: None,
+        };
+        node.on_trigger(&tctx, &mut tstate);
+        node.close_on_note_off();
+        assert!(
+            !node.is_closing(),
+            "TrigIn sampler must not close on key note-off"
+        );
+
+        tctx.has_trig_in = false;
+        node.on_trigger(&tctx, &mut tstate);
+        node.close_on_note_off();
+        assert!(
+            node.is_closing(),
+            "key-held sampler without TrigIn must close on note-off"
+        );
+    }
 }
