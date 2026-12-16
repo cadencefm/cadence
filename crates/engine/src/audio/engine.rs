@@ -702,14 +702,15 @@ impl Engine {
             self.publish_mixer_meters();
             return;
         }
-        let midi = ((event.packed >> 11) & 0x7f) as u8;
-        let velocity = ((event.packed >> 18) & 0xffff) as f32 / 65_535.0;
+        let Some((action, midi, velocity)) = KeyAction::unpack(event.packed) else {
+            return;
+        };
         let Some(track_idx) = voice_rack_index(&self.project, event.track_id) else {
             self.shared
                 .clear_audition_pending_for(event.audition_generation);
             return;
         };
-        if matches!(tag, 1 | 2 | 7) {
+        if action != KeyAction::Release {
             self.shared.clear_overload_latch();
             if let Some(binding) = event.source_lane {
                 self.mixer.trigger_lane(binding);
@@ -731,8 +732,8 @@ impl Engine {
             midi,
             velocity,
         };
-        match tag {
-            1 => {
+        match action {
+            KeyAction::Cue => {
                 self.audition_serial = self.audition_serial.wrapping_add(1);
                 let seed = self.audition_serial;
                 let ctx = trigger_ctx!(self);
@@ -745,13 +746,13 @@ impl Engine {
                 self.shared
                     .clear_audition_pending_for(event.audition_generation);
             }
-            2 => {
+            KeyAction::Press => {
                 self.audition_serial = self.audition_serial.wrapping_add(1);
                 let seed = self.audition_serial;
                 let ctx = trigger_ctx!(self);
                 self.voice_pool.handle_live_note_on(&ctx, note, seed);
             }
-            3 => {
+            KeyAction::Release => {
                 if self.shared.output.overload_tripped.load(Ordering::Acquire) {
                     return;
                 }
@@ -759,14 +760,13 @@ impl Engine {
                 self.voice_pool
                     .handle_live_note_off(&ctx, note, &mut self.audition_serial);
             }
-            7 => {
+            KeyAction::Hit => {
                 self.audition_serial = self.audition_serial.wrapping_add(1);
                 let seed = self.audition_serial;
                 let ctx = trigger_ctx!(self);
                 self.voice_pool
                     .trigger_live_oneshot(&ctx, track_idx, midi, velocity, seed);
             }
-            _ => {}
         }
     }
 

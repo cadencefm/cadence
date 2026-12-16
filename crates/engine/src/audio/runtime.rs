@@ -1183,15 +1183,10 @@ impl AudioRuntime {
             .find(|&i| self.shared.input_track_id(i) == Some(id))
     }
     pub fn audition_rack(&self, id: u64, midi: u8, velocity: f32) -> bool {
-        let Some(index) = self.voice_rack_slot(id) else {
-            return false;
-        };
-        if !velocity.is_finite() || midi > 127 || !self.shared.alive.load(Ordering::Acquire) {
-            return false;
-        }
-        let vel = (velocity.clamp(0.0, 1.0) * 65_535.0).round() as u64;
-        let packed = 1 | ((index as u64) << 3) | ((midi as u64) << 11) | (vel << 18);
-        self.shared.push_audition_event(packed, id)
+        self.voice_rack_slot(id).is_some()
+            && self
+                .shared
+                .push_note(KeyAction::Cue, id, midi, velocity, None)
     }
     pub fn live_note_on_rack(
         &self,
@@ -1207,21 +1202,25 @@ impl AudioRuntime {
         if !velocity.is_finite() || midi > 127 {
             return false;
         }
-        let velocity = (velocity.clamp(0.0, 1.0) * 65535.0).round() as u64;
-        let tag = if sustain { 2 } else { 7 };
-        let packed = tag | ((index as u64) << 3) | ((midi as u64) << 11) | (velocity << 18);
+        let action = if sustain {
+            KeyAction::Press
+        } else {
+            KeyAction::Hit
+        };
         if sustain && self.shared.note_owned[index][usize::from(midi)].load(Ordering::Acquire) {
             let old = self.shared.note_owners[index][usize::from(midi)].load(Ordering::Relaxed);
             if old != id
                 && !self
                     .shared
-                    .push_event_for_id(3 | ((index as u64) << 3) | ((midi as u64) << 11), old)
+                    .push_note(KeyAction::Release, old, midi, 0., None)
             {
                 self.shared.request_release_all();
                 return false;
             }
         }
-        let accepted = self.shared.push_bound_event(packed, id, source_lane);
+        let accepted = self
+            .shared
+            .push_note(action, id, midi, velocity, source_lane);
         if accepted && sustain {
             self.shared.note_owners[index][usize::from(midi)].store(id, Ordering::Relaxed);
             self.shared.note_owned[index][usize::from(midi)].store(true, Ordering::Release);
@@ -1239,7 +1238,7 @@ impl AudioRuntime {
         }) {
             let accepted = self
                 .shared
-                .push_event_for_id(3 | ((index as u64) << 3) | ((midi as u64) << 11), id);
+                .push_note(KeyAction::Release, id, midi, 0., None);
             self.shared.note_owned[index][key].store(false, Ordering::Release);
             // NoteOff must never leave a voice held merely because auditions filled
             // the bounded queue. A rare overload releases all owned live voices.
@@ -1437,11 +1436,7 @@ impl AudioRuntime {
             self.shared.input.clipped.store(false, Ordering::Relaxed);
             return;
         };
-        let (kind, id) = match rack {
-            RackRef::Master => (0, 0),
-            RackRef::Rack(id) => (2, id),
-        };
-        if !self.shared.push_event_for_id(4 | (kind << 3), id) {
+        if !self.shared.push_meter_clear(rack) {
             // Meter resets are harmless session state; queue pressure must not
             // silently lose a requested clear. Clearing all is the bounded fallback.
             self.shared.clear_all_meters.store(true, Ordering::Release);

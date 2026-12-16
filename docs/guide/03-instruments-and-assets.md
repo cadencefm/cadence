@@ -56,7 +56,7 @@ A zone has its own modules, output and playable range. Use the **Zones** tab to 
 
 - **Drums.** Give the kick, snare and hats separate fixed keys. Assign open and closed hats to the same choke group so a new hit cuts off its predecessor.
 - **Velocity switching.** Give two zones the same key range and separate velocity windows. Test both sides of the split.
-- **Layering.** Overlap key and velocity ranges to sound several zones at once. Solo each zone to balance it, then check the combined output.
+- **Layering.** Overlap key and velocity ranges to sound up to 32 zones on a note. Each matching layer uses a voice. The incoming velocity selects layers before any audition or keyboard level adjustment. Solo each zone to balance it, then check the combined output.
 
 With the pointer over a zone in **Zones**, press `D` to duplicate it or `R` to rename it. The first character replaces the selected name. `Esc` cancels. Press `C` to open **Add Zone**. To layer another sound, choose **From Preset (New Zone)…**. To change just the selected zone, choose **Load Preset into** followed by its name. Both choices use single-zone presets.
 

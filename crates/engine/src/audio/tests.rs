@@ -1,6 +1,6 @@
 use super::*;
 use crate::audio::engine::Engine;
-use crate::audio::shared::Shared;
+use crate::audio::shared::{KeyAction, Shared};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::{resample_stereo, EnvMode};
 use cadence_core::material::{
@@ -485,8 +485,13 @@ fn mono_live_reattack_moves_between_layers_and_restores_other_held_keys() {
     pool.handle_live_note_off(&ctx, press(60, 0.0), &mut 3);
     assert!(held(&pool).is_empty());
 
-    // The held key sits below the split only after live velocity scaling.
+    // Excitation trim must not move a held note across the velocity split.
     pool.handle_live_note_on(&ctx, press(62, 0.52), 4);
+    assert_eq!(held(&pool), [(hard_id, 62)]);
+    pool.handle_live_note_off(&ctx, press(62, 0.), &mut 4);
+
+    // A key below the split returns to the soft layer after reattack.
+    pool.handle_live_note_on(&ctx, press(62, 0.49), 4);
     pool.handle_live_note_on(&ctx, press(60, 0.4), 5);
     assert_eq!(held(&pool), [(soft_id, 60)]);
     pool.handle_live_note_on(&ctx, press(60, 0.9), 6);
@@ -1102,7 +1107,7 @@ fn multizone_rack_survives_live_edit_unclamped_gain_choke_and_filter_isolation()
     );
 
     // Triggering HatHPF (MIDI 42) while rack.cutoff_hz = 300 Hz keeps internal HPF cutoff >= 7000 Hz.
-    assert!(shared.push_event_for_id(1 | (42u64 << 11) | (65_535u64 << 18), 10));
+    assert!(shared.push_note(KeyAction::Cue, 10, 42, 1., None));
     engine.poll_controls();
     for _ in 0..32 {
         engine.next_frame();
@@ -2562,14 +2567,13 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
     shared.publish_input_tracks(&score);
 
     // 1. Live event mailbox overflow increments `event_overflows` cleanly without blocking.
-    let packed_audition = 1 | (60_u64 << 11) | (32_768_u64 << 18);
     for i in 0..MAILBOXES {
         assert!(
-            shared.push_event_for_id(packed_audition, rack_id),
+            shared.push_note(KeyAction::Cue, rack_id, 60, 0.5, None),
             "slot {i} must accept before mailbox fills"
         );
     }
-    assert!(!shared.push_event_for_id(packed_audition, rack_id));
+    assert!(!shared.push_note(KeyAction::Cue, rack_id, 60, 0.5, None));
     assert_eq!(shared.output.event_overflows.load(Ordering::Relaxed), 1);
 
     // 2. When mailboxes are saturated, `live_note_off_rack` triggers `release_all_requested`
@@ -5470,10 +5474,7 @@ fn rack_audition_uses_attack_aware_gate_preserves_release_tail_and_clears_on_sto
     let shared = Shared::new_arc();
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
 
-    // Enqueue tag=1 audition for instrument 1.
-    let vel_bits = (0.9_f32 * 65_535.0).round() as u64;
-    let packed = 1 | ((60u64) << 11) | (vel_bits << 18);
-    assert!(shared.push_audition_event(packed, 1));
+    assert!(shared.push_note(KeyAction::Cue, 1, 60, 0.9, None));
     engine.poll_controls();
     assert!(shared.audition_active());
     assert!(!shared.audition_pending());
@@ -5528,7 +5529,7 @@ fn rack_audition_uses_attack_aware_gate_preserves_release_tail_and_clears_on_sto
     );
 
     // Re-trigger audition and verify explicit AuditionKind::Stop clears audition_active immediately.
-    assert!(shared.push_audition_event(packed, 1));
+    assert!(shared.push_note(KeyAction::Cue, 1, 60, 0.9, None));
     engine.poll_controls();
     assert!(shared.audition_active());
     let _ = render_ms(&mut engine, 100);
@@ -5592,13 +5593,12 @@ fn non_sustained_live_notes_are_polyphonic_and_do_not_cancel_or_mutate_audition(
     //    preserve an active audition voice, and apply full velocity (not 0.85x).
     let shared = Shared::new_arc();
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
-    let full_vel = 65_535u64;
-    assert!(shared.push_audition_event(1 | ((48u64) << 11) | (full_vel << 18), 1));
+    assert!(shared.push_note(KeyAction::Cue, 1, 48, 1., None));
     engine.poll_controls();
     assert!(shared.audition_active());
 
-    for midi in [60u64, 64, 67] {
-        assert!(shared.push_event_for_id(7 | (midi << 11) | (full_vel << 18), 1));
+    for midi in [60, 64, 67] {
+        assert!(shared.push_note(KeyAction::Hit, 1, midi, 1., None));
     }
     engine.poll_controls();
     let active_voices: usize = engine.voices().iter().filter(|v| v.active).count();
@@ -5636,8 +5636,8 @@ fn overload_circuit_breaker_clears_scopes_prevents_zombie_voices_and_recovers_on
     let mut buf = vec![0.0_f32; frames * channels];
 
     // Start an audition so master waveform, dry track_waveform, and audition_active are all populated.
-    let vel = 60_000u64;
-    assert!(shared.push_audition_event(1 | ((60u64) << 11) | (vel << 18), 1));
+    let vel = 0.92;
+    assert!(shared.push_note(KeyAction::Cue, 1, 60, vel, None));
     render_output_slice_with_elapsed(
         &mut engine,
         &mut watchdog,
@@ -5691,7 +5691,7 @@ fn overload_circuit_breaker_clears_scopes_prevents_zombie_voices_and_recovers_on
     assert!(engine.voices().iter().all(|v| !v.active));
 
     // Non-clearing NoteOff while tripped must keep overload latched with zero zombie voices.
-    assert!(shared.push_event_for_id(3 | ((60u64) << 11), 1));
+    assert!(shared.push_note(KeyAction::Release, 1, 60, 0., None));
     buf.fill(0.5);
     render_output_slice_with_elapsed(
         &mut engine,
@@ -5707,7 +5707,7 @@ fn overload_circuit_breaker_clears_scopes_prevents_zombie_voices_and_recovers_on
     assert!(engine.voices().iter().all(|v| !v.active));
 
     // Explicit fresh audition while tripped clears overload_tripped and produces audible audio!
-    assert!(shared.push_audition_event(1 | ((60u64) << 11) | (vel << 18), 1));
+    assert!(shared.push_note(KeyAction::Cue, 1, 60, vel, None));
     render_output_slice_with_elapsed(
         &mut engine,
         &mut watchdog,
@@ -5737,7 +5737,7 @@ fn overload_circuit_breaker_clears_scopes_prevents_zombie_voices_and_recovers_on
         || budget.mul_f64(5.0),
     );
     assert!(shared.output.overload_tripped.load(Ordering::Acquire));
-    assert!(shared.push_event_for_id(7 | ((64u64) << 11) | (vel << 18), 1));
+    assert!(shared.push_note(KeyAction::Hit, 1, 64, vel, None));
     render_output_slice_with_elapsed(
         &mut engine,
         &mut watchdog,
@@ -6463,4 +6463,5 @@ fn replay_matches_live_playback_with_sub_steps_metered_modulation_and_a_tempo_ch
 }
 
 mod automation;
+mod layers;
 mod render_latency;

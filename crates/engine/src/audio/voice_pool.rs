@@ -11,14 +11,14 @@ use cadence_core::dsp::{
 use cadence_core::mixer::{MAX_RACKS, MAX_VOICE_RACKS};
 use cadence_core::params::{InstrumentParam, RackParam, ZoneParam};
 use cadence_core::rack::{
-    module_sample_key, CompiledZoneGraph, ModuleKind, ModuleParam, ModuleSampleKey, PitchTracking,
-    RackPatch, RackZone, VoiceMode, VoiceSettings,
+    module_sample_key, CompiledZoneGraph, MatchedZones, ModuleKind, ModuleParam, ModuleSampleKey,
+    PitchTracking, RackPatch, RackZone, VoiceMode, VoiceSettings, MAX_ZONES,
 };
 use cadence_core::runtime::{lookup_sample_in_bank, RackActivityTelemetry};
 use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow};
 use std::sync::Arc;
 
-const MAX_MATCHED_ZONES: usize = 8;
+const _: () = assert!(MAX_ZONES <= VOICES);
 const STEAL_FADE_SLOTS: usize = 8;
 const STEAL_FADE_SEC: f64 = 0.002;
 const STEAL_FADE_MIN_FRAMES: u16 = 16;
@@ -539,18 +539,15 @@ impl VoicePool {
         index
     }
 
-    /// Choke all active voices on `track_id` whose `choke_group` bit is set in `choke_mask`.
-    fn choke_active(&mut self, track_id: u64, choke_mask: u16, sample_rate: f64) {
+    fn choke_active(&mut self, track_id: u64, layers: MatchedZones, sample_rate: f64) {
+        if !layers.has_chokes() {
+            return;
+        }
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
             let Some(voice) = self.voices.get_mut(slot_u16 as usize) else {
                 continue;
             };
-            if voice.active
-                && voice.track_id == track_id
-                && voice.choke_group > 0
-                && voice.choke_group < 16
-                && (choke_mask & (1u16 << voice.choke_group)) != 0
-            {
+            if voice.active && voice.track_id == track_id && layers.chokes(voice.choke_group) {
                 voice.choke(sample_rate);
             }
         }
@@ -683,23 +680,8 @@ impl VoicePool {
                 midi,
                 velocity,
             } => {
-                let mut matched = [0usize; MAX_MATCHED_ZONES];
-                let mut count = 0usize;
-                for (z_idx, zone) in patch.zones.iter().enumerate() {
-                    if zone.matches(*midi, *velocity) && count < MAX_MATCHED_ZONES {
-                        matched[count] = z_idx;
-                        count += 1;
-                    }
-                }
-                let fallback_root_midi = if count == 0 && !patch.zones.is_empty() {
-                    matched[0] = 0;
-                    count = 1;
-                    true
-                } else {
-                    false
-                };
-
-                for (layer_idx, &z_idx) in matched[..count].iter().enumerate() {
+                let layers = patch.matching_zones(*midi, *velocity);
+                for (layer_idx, z_idx) in layers.indices().enumerate() {
                     let (Some(zone), Some(graph)) =
                         (patch.zones.get(z_idx), compiled_zones.get(z_idx))
                     else {
@@ -708,13 +690,8 @@ impl VoicePool {
                     let gate_seconds = audition_gate_seconds(zone, graph);
                     let gate_frames =
                         (gate_seconds * sr).round().clamp(1.0, u32::MAX as f64) as u32;
-                    let eff_midi = if fallback_root_midi {
-                        zone.root_midi
-                    } else {
-                        *midi
-                    };
                     let start = VoiceStart {
-                        midi: eff_midi,
+                        midi: *midi,
                         velocity: *velocity,
                         gate_frames: Some(gate_frames),
                         seed: mix_seed(seed_base, layer_idx as u32),
@@ -771,27 +748,9 @@ impl VoicePool {
         let raw_vel = sanitize_sample(velocity).clamp(0.0, 1.0);
         let aud_vel = (raw_vel * 0.85).clamp(0.0, 1.0);
 
-        let mut matched = [0usize; MAX_MATCHED_ZONES];
-        let mut match_count = 0usize;
-        let mut choke_mask: u16 = 0;
-        for (z_idx, zone) in voice_patch.zones.iter().enumerate() {
-            if zone.matches(midi, raw_vel) && match_count < MAX_MATCHED_ZONES {
-                matched[match_count] = z_idx;
-                match_count += 1;
-                if let Some(g) = zone.choke_group {
-                    if g > 0 && g < 16 {
-                        choke_mask |= 1u16 << g;
-                    }
-                }
-            }
-        }
-        if match_count == 0 {
-            return;
-        }
-        if choke_mask != 0 {
-            self.choke_active(track_id, choke_mask, ctx.sample_rate);
-        }
-        for (layer_idx, &zone_idx) in matched[..match_count].iter().enumerate() {
+        let layers = voice_patch.matching_zones(midi, raw_vel);
+        self.choke_active(track_id, layers, ctx.sample_rate);
+        for (layer_idx, zone_idx) in layers.indices().enumerate() {
             let gate_seconds = voice_patch
                 .zones
                 .get(zone_idx)
@@ -856,7 +815,7 @@ impl VoicePool {
                 origin: VoiceOrigin::Live,
                 live_key: Some(note.midi),
                 midi: note.midi,
-                velocity: note.velocity * 0.90,
+                velocity: note.velocity,
                 gate_seconds: 25.0,
                 seed,
                 mod_pos: Some(ctx.position),
@@ -875,7 +834,7 @@ impl VoicePool {
     ) {
         let held = self.held_slot(note.track_id);
         self.held_notes[held].remove(note.midi);
-        self.retire_live_key(ctx, note, held, &[], audition_serial);
+        self.retire_live_key(ctx, note, held, MatchedZones::default(), audition_serial);
     }
 
     /// Only mono layers about to receive this same key can continue legato.
@@ -886,12 +845,10 @@ impl VoicePool {
         ctx: &ZoneTriggerCtx<'_>,
         note: LiveNote,
         held: usize,
-        retriggered_zones: &[usize],
+        retriggered_zones: MatchedZones,
         audition_serial: &mut u32,
     ) {
-        let mut mono_retargets: [(usize, u8, f32); MAX_MATCHED_ZONES] =
-            [(0, 0, 0.0); MAX_MATCHED_ZONES];
-        let mut retarget_count = 0usize;
+        let mut mono_retargets = [None; MAX_ZONES];
 
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
             let Some(voice) = self.voices.get_mut(slot_u16 as usize) else {
@@ -916,15 +873,14 @@ impl VoicePool {
                 });
             if let Some((z_idx, zone)) = zone_info {
                 if zone.voice.voice_mode == VoiceMode::Mono {
-                    if retriggered_zones.contains(&z_idx) {
+                    if retriggered_zones.contains(z_idx) {
                         continue;
                     }
                     let fallback = self.held_notes[held]
                         .last_matching(|k, v| k != note.midi && zone.matches(k, v));
                     if let Some((hk, hv)) = fallback {
-                        if retarget_count < MAX_MATCHED_ZONES {
-                            mono_retargets[retarget_count] = (z_idx, hk, hv);
-                            retarget_count += 1;
+                        if let Some(slot) = mono_retargets.get_mut(z_idx) {
+                            *slot = Some((hk, hv));
                             continue;
                         }
                     }
@@ -934,7 +890,8 @@ impl VoicePool {
             voice.live_key = None;
         }
 
-        for &(z_idx, hk, hv) in &mono_retargets[..retarget_count] {
+        for (z_idx, fallback) in mono_retargets.into_iter().enumerate() {
+            let Some((hk, hv)) = fallback else { continue };
             *audition_serial = audition_serial.wrapping_add(1);
             self.trigger_single_zone(
                 ctx,
@@ -1013,23 +970,7 @@ impl VoicePool {
         let track_id = sr.rack.id;
         let raw_vel = sanitize_sample(req.velocity).clamp(0.0, 1.0);
 
-        let mut matched = [0usize; MAX_MATCHED_ZONES];
-        let mut match_count = 0usize;
-        let mut choke_mask: u16 = 0;
-        for (z_idx, zone) in voice_patch.zones.iter().enumerate() {
-            if voice_patch.zone_audible(zone)
-                && zone.matches(req.midi, raw_vel)
-                && match_count < MAX_MATCHED_ZONES
-            {
-                matched[match_count] = z_idx;
-                match_count += 1;
-                if let Some(g) = zone.choke_group {
-                    if g > 0 && g < 16 {
-                        choke_mask |= 1u16 << g;
-                    }
-                }
-            }
-        }
+        let layers = voice_patch.matching_zones(req.midi, raw_vel);
         if let Some(midi) = req.live_key {
             let held = self.held_slot(track_id);
             // Store the same velocity used for zone matching on this attack.
@@ -1041,17 +982,10 @@ impl VoicePool {
                 velocity: raw_vel,
             };
             let mut seed = req.seed;
-            self.retire_live_key(ctx, note, held, &matched[..match_count], &mut seed);
+            self.retire_live_key(ctx, note, held, layers, &mut seed);
         }
-        if match_count == 0 {
-            return;
-        }
-
-        if choke_mask != 0 {
-            self.choke_active(track_id, choke_mask, ctx.sample_rate);
-        }
-
-        for (layer_idx, &zone_idx) in matched[..match_count].iter().enumerate() {
+        self.choke_active(track_id, layers, ctx.sample_rate);
+        for (layer_idx, zone_idx) in layers.indices().enumerate() {
             let layer_req = TriggerRequest {
                 velocity: raw_vel,
                 seed: mix_seed(req.seed, layer_idx as u32),
@@ -1106,7 +1040,13 @@ impl VoicePool {
             .flatten();
         let start = VoiceStart {
             midi: req.midi,
-            velocity: raw_vel,
+            // The held-key trim affects excitation only. Key and velocity
+            // selection always use the incoming velocity, including legato.
+            velocity: if req.live_key.is_some() {
+                raw_vel * 0.90
+            } else {
+                raw_vel
+            },
             gate_frames,
             seed: req.seed,
             clock_seconds,

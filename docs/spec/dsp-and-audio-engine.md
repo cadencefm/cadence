@@ -91,6 +91,12 @@ The audio router executes all active Racks inside fixed, bounded tables:
 
 ---
 
+### Layer selection
+
+Before starting a note, collect every audible zone whose key and velocity ranges match. Solo takes precedence over zone mute. Apply all selected choke groups to older voices before starting any layer of this note. Sequenced, held, one-shot and audition notes use the same selection. Rack mute still permits cue audition. A preset chooser can suggest a playable key and velocity when the song root falls outside the patch.
+
+A single validated rack can match up to 32 layers. Each uses one voice in the shared pool and follows the usual voice-stealing policy under polyphony pressure. Releasing a held key restores the last eligible key separately in each monophonic zone.
+
 ### Offline render intervals
 
 Listen, Bounce, song, take and stem renders emit exactly the requested musical interval. The mixer aligns parallel paths, then the renderer skips the initial device latency and drains the pending output with silent input. No further score events fire. A take that changes routing finishes the old path before the new one starts. A continuous musical delay keeps its place across that change.

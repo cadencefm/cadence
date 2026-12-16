@@ -3,6 +3,7 @@
 //! neutral engine templates.
 
 pub(crate) mod compile;
+mod layers;
 pub(crate) mod modules;
 pub(crate) mod params;
 pub(crate) mod templates;
@@ -19,6 +20,7 @@ pub use crate::sampler::SampleLoopMode;
 pub use compile::{
     compile_zone_graph, CompiledCable, CompiledOp, CompiledZoneGraph, PATCHBAY_COLUMNS,
 };
+pub use layers::MatchedZones;
 pub use modules::{
     cable_amount_range, cable_amount_unit, cable_default_amount, cable_signal_level,
     cable_units_hint, denormalize_cable_amount, format_cable_amount, format_compact_cable_amount,
