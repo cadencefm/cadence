@@ -6,6 +6,8 @@ Cadence enforces audio determinism, real-time safety, pure controller hermeticit
 
 ---
 
+Pull requests to `main` run the full suite, including release audio invariants on Linux and macOS. The branch requires up-to-date checks before merging. For a release, compare `git rev-parse 'HEAD^{tree}'` on the merged commit with the tested Git tree in the Linux job summary. When they match, use the PR run and its factory auditions. If the tree differs, the summary is missing or an administrator bypassed the checks, run `gh workflow run ci.yml --ref main` and verify the run covers the intended commit. Pushes to `rc/**` also run the full suite. Pages deploys separately from `main`.
+
 ## Regression testing and quality assessment
 
 Aim for production-grade results. State the intended improvement, what must remain stable and how to judge both **before** implementing a change.

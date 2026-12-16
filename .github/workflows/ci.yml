@@ -1,13 +1,13 @@
 name: CI
 
 on:
-  push:
-    branches:
-      - main
-      - "rc/**"
   pull_request:
     branches:
       - main
+  push:
+    branches:
+      - "rc/**"
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -103,6 +103,7 @@ jobs:
           fi
           test -s "$output/review.md"
           echo "path=$output" >> "$GITHUB_OUTPUT"
+          printf 'Tested Git tree: `%s`\n\n' "$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_STEP_SUMMARY"
           echo "Download the factory-auditions artifact and open review.md for WAVs, editable projects and signal reports." >> "$GITHUB_STEP_SUMMARY"
       - name: Upload factory auditions
         uses: actions/upload-artifact@v7
@@ -124,8 +125,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Workspace tests (including headless Metal GPU suites)
         run: cargo test --workspace
-      - name: Audio invariants (release-fast arm64 determinism on main/rc)
-        if: github.event_name == 'push'
+      - name: Audio invariants (release-fast, headless)
         run: cargo test --profile release-fast --no-default-features --test audio_invariants
 
   docs:
