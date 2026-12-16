@@ -17,7 +17,7 @@ use crate::rate::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, sanitize_sample_rate,
 };
 use crate::saturate::SoftClipCoeffs;
-use crate::smooth::{one_pole_coeff_ms, LogSmoother, Smoother, GLIDE_MS};
+use crate::smooth::{one_pole_coeff_ms, LogSmoother, Pace, Smoother, GLIDE_MS};
 use crate::tempo::Bpm;
 use std::f64::consts::PI;
 use std::ops::RangeInclusive;
@@ -1222,7 +1222,7 @@ impl RhythmicFilter {
         self.stage.reset();
     }
 
-    fn set_parameters_common(&mut self, patch: FilterPatch) {
+    fn set_parameters_common(&mut self, patch: FilterPatch, pace: Pace, force_snap: bool) {
         let def = FilterPatch::default();
         let (fc_lo, fc_hi) = bounds::CUTOFF_HZ.into_inner();
         let (res_lo, res_hi) = bounds::RESONANCE.into_inner();
@@ -1267,18 +1267,18 @@ impl RhythmicFilter {
             mix,
             env_amount: amt,
         });
-        if self.has_processed && aim == self.aim {
+        if !force_snap && self.has_processed && aim == self.aim {
             return;
         }
         self.aim = aim;
         self.stage.set_mode(patch.mode);
 
-        if self.has_processed {
-            self.cutoff.set_target(fc);
-            self.resonance.set_target(res);
-            self.drive.set_target(drv);
-            self.mix.set_target(mix);
-            self.env_amount.set_target(amt);
+        if !force_snap && self.has_processed {
+            self.cutoff.aim(fc, pace);
+            self.resonance.aim(res, pace);
+            self.drive.aim(drv, pace);
+            self.mix.aim(mix, pace);
+            self.env_amount.aim(amt, pace);
         } else {
             self.cutoff.snap(fc);
             self.resonance.snap(res);
@@ -1287,11 +1287,26 @@ impl RhythmicFilter {
             self.env_amount.snap(amt);
             self.retune(self.env.current());
             self.stage.settle();
+            if force_snap {
+                self.has_processed = true;
+            }
         }
     }
 
+    /// Snap all continuous parameters and mode/end-stop transitions immediately to `patch`
+    /// and mark the filter initialized without disturbing the rhythmic envelope clock.
+    pub fn snap_parameters(&mut self, patch: FilterPatch) {
+        self.set_parameters_common(patch, Pace::Glide, true);
+    }
+
     pub fn set_parameters(&mut self, patch: FilterPatch) {
-        self.set_parameters_common(patch);
+        self.set_parameters_paced(patch, Pace::Glide);
+    }
+
+    /// Update parameters at `pace` with a neutral rhythmic envelope; mode switches and
+    /// end-stop crossfades stay on their crossfade / glide.
+    pub fn set_parameters_paced(&mut self, patch: FilterPatch, pace: Pace) {
+        self.set_parameters_common(patch, pace, false);
         self.env
             .set_pattern(CompiledFilterPattern::neutral(), patch.env_decay_ms);
     }
@@ -1304,7 +1319,20 @@ impl RhythmicFilter {
         song_pos: f64,
         bpm: Bpm,
     ) {
-        self.set_parameters_common(patch);
+        self.set_parameters_with_clock_paced(patch, compiled, song_pos, bpm, Pace::Glide);
+    }
+
+    /// Update parameters at `pace` together with a compiled rhythmic pattern and transport
+    /// clock; mode switches and end-stop crossfades stay on their crossfade / glide.
+    pub fn set_parameters_with_clock_paced(
+        &mut self,
+        patch: FilterPatch,
+        compiled: CompiledFilterPattern,
+        song_pos: f64,
+        bpm: Bpm,
+        pace: Pace,
+    ) {
+        self.set_parameters_common(patch, pace, false);
         self.env
             .sync_song_pos(compiled, patch.env_decay_ms, song_pos, bpm);
     }

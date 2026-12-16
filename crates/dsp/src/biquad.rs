@@ -15,7 +15,7 @@ use crate::float::Float;
 use crate::gain::mix_stereo;
 use crate::level::{db_to_lin, lin_to_db};
 use crate::rate::{clamp_freq_hz, sanitize_sample_rate};
-use crate::smooth::{one_pole_coeff_ms, GLIDE_MS};
+use crate::smooth::{one_pole_coeff_ms, ramp_delta, Pace, GLIDE_MS};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -273,6 +273,8 @@ pub struct StereoBiquad {
     current: BiquadCoeffs,
     target: BiquadCoeffs,
     smooth_coeff: f64,
+    ramp_step: [f64; 5],
+    ramp_remaining: usize,
     z1: [f64; 2],
     z2: [f64; 2],
 }
@@ -290,6 +292,8 @@ impl StereoBiquad {
             current: BiquadCoeffs::bypass(),
             target: BiquadCoeffs::bypass(),
             smooth_coeff: one_pole_coeff_ms(GLIDE_MS, sample_rate),
+            ramp_step: [0.0; 5],
+            ramp_remaining: 0,
             z1: [0.0; 2],
             z2: [0.0; 2],
         }
@@ -300,6 +304,8 @@ impl StereoBiquad {
         self.z1 = [0.0; 2];
         self.z2 = [0.0; 2];
         self.current = self.target;
+        self.ramp_step = [0.0; 5];
+        self.ramp_remaining = 0;
     }
 
     /// Whether both stereo biquad delay registers have decayed below silence (`1e-7`).
@@ -317,6 +323,8 @@ impl StereoBiquad {
         let safe = coeffs.validated();
         self.current = safe;
         self.target = safe;
+        self.ramp_step = [0.0; 5];
+        self.ramp_remaining = 0;
         if !safe.active {
             self.z1 = [0.0; 2];
             self.z2 = [0.0; 2];
@@ -327,13 +335,48 @@ impl StereoBiquad {
     /// stable 2nd-order denominators preserves strict BIBO stability). Non-finite
     /// coefficient sets fall back cleanly to [`BiquadCoeffs::bypass`].
     pub fn set_coeffs(&mut self, target: BiquadCoeffs) {
-        self.target = target.validated();
+        self.aim_coeffs(target, Pace::Glide);
+    }
+
+    /// Aim coefficients toward `target` at `pace` ([`Pace::Glide`] or [`Pace::Ramp`]).
+    ///
+    /// Both glides and straight ramps form convex combinations of stable 2nd-order
+    /// denominators, preserving strict BIBO stability on every frame.
+    pub fn aim_coeffs(&mut self, target: BiquadCoeffs, pace: Pace) {
+        let safe = target.validated();
+        match pace {
+            Pace::Glide => {
+                self.target = safe;
+                self.ramp_step = [0.0; 5];
+                self.ramp_remaining = 0;
+            }
+            Pace::Ramp(frames) => {
+                if safe == self.target {
+                    return;
+                }
+                self.target = safe;
+                if self.current == safe {
+                    self.ramp_step = [0.0; 5];
+                    self.ramp_remaining = 0;
+                    return;
+                }
+                let n = frames.get();
+                self.ramp_step = [
+                    ramp_delta(self.current.b0, safe.b0, n),
+                    ramp_delta(self.current.b1, safe.b1, n),
+                    ramp_delta(self.current.b2, safe.b2, n),
+                    ramp_delta(self.current.a1, safe.a1, n),
+                    ramp_delta(self.current.a2, safe.a2, n),
+                ];
+                self.ramp_remaining = n;
+            }
+        }
     }
 
     /// Advance coefficient interpolation across `frames` silent or idle-bypassed samples.
     ///
-    /// Costs O(1) when coefficients are already settled, and matches per-frame
-    /// coefficient interpolation identically while slewing.
+    /// Costs O(1) for active ramps and when coefficients are already settled, and
+    /// matches per-frame coefficient interpolation identically while gliding.
     #[inline]
     pub fn advance_silent(&mut self, frames: usize) {
         if frames == 0 {
@@ -341,8 +384,31 @@ impl StereoBiquad {
         }
         if !self.current.is_finite() {
             self.current = self.target.validated();
+            self.ramp_step = [0.0; 5];
+            self.ramp_remaining = 0;
             self.z1 = [0.0; 2];
             self.z2 = [0.0; 2];
+        }
+        if self.ramp_remaining > 0 {
+            if frames >= self.ramp_remaining {
+                self.current = self.target;
+                self.ramp_step = [0.0; 5];
+                self.ramp_remaining = 0;
+                if !self.current.active {
+                    self.z1 = [0.0; 2];
+                    self.z2 = [0.0; 2];
+                }
+            } else {
+                self.ramp_remaining -= frames;
+                let k = frames as f64;
+                self.current.b0 += self.ramp_step[0] * k;
+                self.current.b1 += self.ramp_step[1] * k;
+                self.current.b2 += self.ramp_step[2] * k;
+                self.current.a1 += self.ramp_step[3] * k;
+                self.current.a2 += self.ramp_step[4] * k;
+                self.current.active = true;
+            }
+            return;
         }
         if self.current == self.target {
             if !self.current.active {
@@ -389,26 +455,55 @@ impl StereoBiquad {
     #[inline]
     pub fn process(&mut self, input: [f64; 2]) -> [f64; 2] {
         let x = [sanitize_sample(input[0]), sanitize_sample(input[1])];
-        let diff = self.current.max_diff(self.target);
-        if !diff.is_finite() || diff <= f64::SETTLED {
-            if !diff.is_finite() {
-                self.z1 = [0.0; 2];
-                self.z2 = [0.0; 2];
-            }
-            self.current = self.target;
+        if !self.current.is_finite() {
+            self.z1 = [0.0; 2];
+            self.z2 = [0.0; 2];
+            self.current = self.target.validated();
+            self.ramp_step = [0.0; 5];
+            self.ramp_remaining = 0;
             if !self.current.active {
-                self.z1 = [0.0; 2];
-                self.z2 = [0.0; 2];
                 return x;
             }
+        } else if self.ramp_remaining > 0 {
+            self.ramp_remaining -= 1;
+            if self.ramp_remaining == 0 {
+                self.current = self.target;
+                self.ramp_step = [0.0; 5];
+                if !self.current.active {
+                    self.z1 = [0.0; 2];
+                    self.z2 = [0.0; 2];
+                    return x;
+                }
+            } else {
+                self.current.b0 += self.ramp_step[0];
+                self.current.b1 += self.ramp_step[1];
+                self.current.b2 += self.ramp_step[2];
+                self.current.a1 += self.ramp_step[3];
+                self.current.a2 += self.ramp_step[4];
+                self.current.active = true;
+            }
         } else {
-            let a = self.smooth_coeff;
-            self.current.b0 += (self.target.b0 - self.current.b0) * a;
-            self.current.b1 += (self.target.b1 - self.current.b1) * a;
-            self.current.b2 += (self.target.b2 - self.current.b2) * a;
-            self.current.a1 += (self.target.a1 - self.current.a1) * a;
-            self.current.a2 += (self.target.a2 - self.current.a2) * a;
-            self.current.active = true;
+            let diff = self.current.max_diff(self.target);
+            if !diff.is_finite() || diff <= f64::SETTLED {
+                if !diff.is_finite() {
+                    self.z1 = [0.0; 2];
+                    self.z2 = [0.0; 2];
+                }
+                self.current = self.target;
+                if !self.current.active {
+                    self.z1 = [0.0; 2];
+                    self.z2 = [0.0; 2];
+                    return x;
+                }
+            } else {
+                let a = self.smooth_coeff;
+                self.current.b0 += (self.target.b0 - self.current.b0) * a;
+                self.current.b1 += (self.target.b1 - self.current.b1) * a;
+                self.current.b2 += (self.target.b2 - self.current.b2) * a;
+                self.current.a1 += (self.target.a1 - self.current.a1) * a;
+                self.current.a2 += (self.target.a2 - self.current.a2) * a;
+                self.current.active = true;
+            }
         }
 
         let c = self.current;
@@ -744,23 +839,42 @@ impl Eq {
         self.has_processed = false;
     }
 
+    /// Update parameters, gliding toward them over [`GLIDE_MS`].
     pub fn set_parameters(&mut self, patch: EqPatch) {
+        self.set_parameters_paced(patch, Pace::Glide);
+    }
+
+    /// Snap all bands directly to `patch` and mark the effect initialized so
+    /// subsequent paced updates ramp or glide from these settings.
+    pub fn snap_parameters(&mut self, patch: EqPatch) {
+        self.apply_parameters(patch, Pace::Glide, true);
+    }
+
+    /// Update parameters at `pace` ([`Pace::Glide`] or [`Pace::Ramp`]).
+    pub fn set_parameters_paced(&mut self, patch: EqPatch, pace: Pace) {
+        self.apply_parameters(patch, pace, false);
+    }
+
+    fn apply_parameters(&mut self, patch: EqPatch, pace: Pace, force_snap: bool) {
         let sanitized = sanitize_eq_patch(&patch);
-        if self.has_processed && sanitized == self.last {
+        if !force_snap && self.has_processed && sanitized == self.last {
             return;
         }
         self.last = sanitized;
         let [hpf, low, mid, high] = eq_stage_coeffs(&sanitized, self.sample_rate);
-        if !self.has_processed {
+        if force_snap || !self.has_processed {
             self.hpf.snap_coeffs(hpf);
             self.low.snap_coeffs(low);
             self.mid.snap_coeffs(mid);
             self.high.snap_coeffs(high);
+            if force_snap {
+                self.has_processed = true;
+            }
         } else {
-            self.hpf.set_coeffs(hpf);
-            self.low.set_coeffs(low);
-            self.mid.set_coeffs(mid);
-            self.high.set_coeffs(high);
+            self.hpf.aim_coeffs(hpf, pace);
+            self.low.aim_coeffs(low, pace);
+            self.mid.aim_coeffs(mid, pace);
+            self.high.aim_coeffs(high, pace);
         }
     }
 

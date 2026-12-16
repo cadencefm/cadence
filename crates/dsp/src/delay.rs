@@ -17,7 +17,7 @@ use crate::gain::stereo_mid;
 use crate::high_cut::HighCut;
 use crate::interp::hermite4;
 use crate::rate::sanitize_sample_rate;
-use crate::smooth::{Smoother, GLIDE_MS};
+use crate::smooth::{Pace, Smoother, GLIDE_MS};
 use crate::tempo::Bpm;
 
 modes! {
@@ -369,7 +369,25 @@ impl Delay {
         self.has_processed = false;
     }
 
+    /// Update parameters, gliding continuous parameters over [`GLIDE_MS`].
     pub fn set_parameters(&mut self, patch: DelayPatch, bpm: Bpm) {
+        self.set_parameters_paced(patch, bpm, Pace::Glide);
+    }
+
+    /// Snap all parameters directly to `patch` at `bpm` and mark initialized so
+    /// subsequent paced updates ramp or glide from these settings.
+    pub fn snap_parameters(&mut self, patch: DelayPatch, bpm: Bpm) {
+        self.apply_parameters(patch, bpm, Pace::Glide, true);
+    }
+
+    /// Update parameters at `pace` ([`Pace::Glide`] or [`Pace::Ramp`]).
+    ///
+    /// Delay time and mode keep their own crossfades/glides.
+    pub fn set_parameters_paced(&mut self, patch: DelayPatch, bpm: Bpm, pace: Pace) {
+        self.apply_parameters(patch, bpm, pace, false);
+    }
+
+    fn apply_parameters(&mut self, patch: DelayPatch, bpm: Bpm, pace: Pace, force_snap: bool) {
         let def = DelayPatch::default();
         let max_d = self.line.capacity().max(1) as f64;
         let (steps_lo, steps_hi) = bounds::TIME_STEPS.into_inner();
@@ -403,7 +421,7 @@ impl Delay {
             high_cut_hz: high_cut,
             mix: mix as f32,
         };
-        if self.has_processed && self.last_params == Some((sanitized, bpm)) {
+        if !force_snap && self.has_processed && self.last_params == Some((sanitized, bpm)) {
             return;
         }
         self.last_params = Some((sanitized, bpm));
@@ -413,20 +431,24 @@ impl Delay {
         };
 
         self.time.set(target_time);
-        if !self.has_processed {
+        if force_snap || !self.has_processed {
             self.feedback.snap(fb);
             self.high_cut.snap(high_cut);
             self.mix.snap(mix);
             self.ping_pong_blend.snap(pp);
-        } else {
-            self.feedback.set_target(fb);
-            self.high_cut.set_target(high_cut);
-            self.mix.set_target(mix);
-            self.ping_pong_blend.set_target(pp);
-        }
-        // A line that holds nothing sounds the same read anywhere.
-        if !self.has_processed || self.tail_quiet {
             self.time.settle();
+            if force_snap {
+                self.has_processed = true;
+            }
+        } else {
+            self.feedback.aim(fb, pace);
+            self.high_cut.aim(high_cut, pace);
+            self.mix.aim(mix, pace);
+            self.ping_pong_blend.set_target(pp);
+            // A line that holds nothing sounds the same read anywhere.
+            if self.tail_quiet {
+                self.time.settle();
+            }
         }
     }
 

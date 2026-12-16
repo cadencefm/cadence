@@ -4,6 +4,7 @@
 use crate::finite::{sanitize_at_least, sanitize_clamp, sanitize_sample};
 use crate::float::Float;
 use crate::rate::sanitize_sample_rate;
+use std::num::NonZeroUsize;
 
 /// Natural logarithm of `1000` (`ln(1000)`), yielding `-60 dB` (`1e-3`) attenuation at stage end.
 pub const DECAY_LN_60DB: f64 = 6.907_755_278_982_137;
@@ -93,12 +94,30 @@ pub fn decay_coeff_60db_ms(ms: f64, sr: f64) -> f64 {
     (-DECAY_LN_60DB / frames).exp()
 }
 
-/// Zero-allocation 1-pole exponential parameter smoother (`f64`).
-#[derive(Clone, Copy, Debug)]
-pub struct Smoother {
-    current: f64,
-    target: f64,
-    coeff: f64,
+/// How a smoothed parameter moves toward a new target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    /// Approach exponentially along the one-pole time constant ([`GLIDE_MS`]).
+    Glide,
+    /// Move in a straight line (linear or log-linear) from the current value to the
+    /// target, landing exact on the target on the final frame.
+    Ramp(NonZeroUsize),
+}
+
+/// Per-frame linear increment from `from` to `to` over `frames` samples, guarding
+/// against overflow on huge finite endpoints.
+#[inline]
+pub(crate) fn ramp_delta<F: Float>(from: F, to: F, frames: usize) -> F {
+    if frames <= 1 {
+        return F::ZERO;
+    }
+    let diff = to - from;
+    if diff.is_finite() {
+        diff / F::of(frames as f64)
+    } else {
+        let half = F::of(0.5);
+        (to * half - from * half) * F::of(2.0 / frames as f64)
+    }
 }
 
 /// Moves `current` towards `target` by the share `coeff` of what is left, and lands on
@@ -113,16 +132,31 @@ pub fn smooth_step<F: Float>(current: &mut F, target: F, coeff: F) {
     if *current == target {
         return;
     }
-    let diff = target - *current;
-    if !diff.is_finite() || diff.abs() <= F::SETTLED * target.abs().max(F::ONE) {
-        *current = target;
-        return;
-    }
     let c = if coeff.is_finite() {
         coeff.clamp(F::ZERO, F::ONE)
     } else {
         F::ONE
     };
+    let diff = target - *current;
+    if !diff.is_finite() {
+        if c >= F::ONE {
+            *current = target;
+            return;
+        }
+        let half = F::of(0.5);
+        let step = (target * half - *current * half) * c;
+        let next = (*current + step) + step;
+        *current = if c > F::ZERO && next == *current {
+            target
+        } else {
+            next
+        };
+        return;
+    }
+    if diff.abs() <= F::SETTLED * target.abs().max(F::ONE) {
+        *current = target;
+        return;
+    }
     let next = *current + diff * c;
     *current = if c > F::ZERO && next == *current {
         target
@@ -131,90 +165,163 @@ pub fn smooth_step<F: Float>(current: &mut F, target: F, coeff: F) {
     };
 }
 
-impl Smoother {
-    const SETTLE_EPS: f64 = f64::SETTLED;
+/// Zero-allocation parameter smoother (`f32` or `f64`) supporting both one-pole
+/// exponential glides ([`Pace::Glide`]) and exact straight ramps ([`Pace::Ramp`]).
+///
+/// The one-pole step coefficient is supplied to [`Self::step`] so many parameters
+/// sharing one glide time need not each store a copy of it.
+#[derive(Clone, Copy, Debug)]
+pub struct Smooth<F: Float> {
+    current: F,
+    target: F,
+    ramp_step: F,
+    ramp_remaining: usize,
+}
 
-    /// Create a smoother initialized at `initial` with time constant `time_ms` ms at `sample_rate`.
+impl<F: Float> Smooth<F> {
+    /// A settled smoother resting at zero.
+    pub const ZERO: Self = Self {
+        current: F::ZERO,
+        target: F::ZERO,
+        ramp_step: F::ZERO,
+        ramp_remaining: 0,
+    };
+
+    /// Create a smoother settled at `initial`.
     #[inline]
-    pub fn new(initial: f64, time_ms: f32, sample_rate: f64) -> Self {
+    pub fn new(initial: F) -> Self {
         let init = sanitize_sample(initial);
         Self {
             current: init,
             target: init,
-            coeff: one_pole_coeff_ms(time_ms, sample_rate),
+            ramp_step: F::ZERO,
+            ramp_remaining: 0,
         }
     }
 
-    /// Snap both current and target values immediately (click-free init/reset).
+    /// Snap both current and target values immediately, cancelling any active ramp.
     #[inline]
-    pub fn snap(&mut self, value: f64) {
+    pub fn snap(&mut self, value: F) {
         let v = sanitize_sample(value);
         self.current = v;
         self.target = v;
+        self.ramp_step = F::ZERO;
+        self.ramp_remaining = 0;
     }
 
-    /// Set a new target value to approach exponentially.
+    /// Snap current directly to the already-configured target, cancelling any active ramp.
     #[inline]
-    pub fn set_target(&mut self, value: f64) {
-        self.target = sanitize_sample(value);
+    pub fn snap_to_target(&mut self) {
+        self.current = self.target;
+        self.ramp_step = F::ZERO;
+        self.ramp_remaining = 0;
     }
 
-    /// Read the configured target value.
+    /// Set a new target value to approach exponentially ([`Pace::Glide`]).
     #[inline]
-    pub fn target(&self) -> f64 {
-        self.target
+    pub fn set_target(&mut self, value: F) {
+        self.aim(value, Pace::Glide);
     }
 
+    /// Aim toward `value` at `pace`.
+    ///
+    /// On [`Pace::Ramp`], an unchanged target leaves any in-progress glide or ramp
+    /// undisturbed; a changed target arms an exact straight ramp from the current
+    /// value, landing bit-for-bit on the target on the final sample.
     #[inline]
-    fn settle_tol(&self) -> f64 {
-        Self::SETTLE_EPS * self.target.abs().max(1.0)
+    pub fn aim(&mut self, value: F, pace: Pace) {
+        let target = sanitize_sample(value);
+        match pace {
+            Pace::Glide => {
+                self.target = target;
+                self.ramp_step = F::ZERO;
+                self.ramp_remaining = 0;
+            }
+            Pace::Ramp(frames) => {
+                if target == self.target {
+                    return;
+                }
+                self.target = target;
+                if target == self.current {
+                    self.ramp_step = F::ZERO;
+                    self.ramp_remaining = 0;
+                    return;
+                }
+                let n = frames.get();
+                self.ramp_step = ramp_delta(self.current, target, n);
+                self.ramp_remaining = n;
+            }
+        }
     }
 
-    /// Advance by one sample and return the smoothed value.
-    #[allow(clippy::should_implement_trait)]
+    /// Advance by one sample (using `coeff` when gliding) and return the new value.
     #[inline]
-    pub fn next(&mut self) -> f64 {
-        if self.current == self.target {
+    pub fn step(&mut self, coeff: F) -> F {
+        if self.ramp_remaining == 0 {
+            if self.current != self.target {
+                smooth_step(&mut self.current, self.target, coeff);
+            }
             return self.current;
         }
-        let diff = self.target - self.current;
-        if diff.abs() <= self.settle_tol() {
+        self.ramp_remaining -= 1;
+        if self.ramp_remaining == 0 {
             self.current = self.target;
+            self.ramp_step = F::ZERO;
         } else {
-            let next = self.current + diff * self.coeff;
-            self.current = if self.coeff > 0.0 && next == self.current {
-                self.target
-            } else {
-                next
-            };
+            self.current = self.current + self.ramp_step;
         }
         self.current
     }
 
     /// Current smoothed value without advancing state.
     #[inline]
-    pub fn current(&self) -> f64 {
+    pub const fn current(&self) -> F {
         self.current
     }
 
-    /// Whether the smoother has converged to its target.
+    /// Configured target value.
     #[inline]
-    pub fn is_settled(&self) -> bool {
-        (self.target - self.current).abs() <= self.settle_tol()
+    pub const fn target(&self) -> F {
+        self.target
     }
 
-    /// Advance smoother state across `frames` silent or idle-bypassed samples.
-    ///
-    /// Costs O(1) once converged (`current == target`) and steps identically to
-    /// `frames` calls to [`Smoother::next`] while slewing, stopping early upon
-    /// settling to `target`.
+    /// Whether no ramp is active and the current value has reached its target.
     #[inline]
-    pub fn advance_silent(&mut self, frames: usize) {
-        if self.current == self.target || frames == 0 {
+    pub fn is_settled(&self) -> bool {
+        self.ramp_remaining == 0 && self.current == self.target
+    }
+
+    /// Advance across `frames` silent samples: O(1) for active ramps and settled state.
+    #[inline]
+    pub fn advance_silent(&mut self, coeff: F, frames: usize) {
+        if frames == 0 {
+            return;
+        }
+        if self.ramp_remaining > 0 {
+            if frames >= self.ramp_remaining {
+                self.current = self.target;
+                self.ramp_step = F::ZERO;
+                self.ramp_remaining = 0;
+            } else {
+                self.ramp_remaining -= frames;
+                let delta = self.ramp_step * F::of(frames as f64);
+                let next = self.current + delta;
+                if delta.is_finite() && next.is_finite() {
+                    self.current = next;
+                } else {
+                    let half = frames / 2;
+                    let a = self.ramp_step * F::of(half as f64);
+                    let b = self.ramp_step * F::of((frames - half) as f64);
+                    self.current = (self.current + a) + b;
+                }
+            }
+            return;
+        }
+        if self.current == self.target {
             return;
         }
         for _ in 0..frames {
-            self.next();
+            smooth_step(&mut self.current, self.target, coeff);
             if self.current == self.target {
                 break;
             }
@@ -222,10 +329,91 @@ impl Smoother {
     }
 }
 
-/// Zero-allocation 1-pole smoother operating in the natural-logarithm domain (`f64`).
+/// Zero-allocation parameter smoother (`f64`) supporting both 1-pole exponential glides
+/// and exact straight ramps.
+#[derive(Clone, Copy, Debug)]
+pub struct Smoother {
+    inner: Smooth<f64>,
+    coeff: f64,
+}
+
+impl Smoother {
+    const SETTLE_EPS: f64 = f64::SETTLED;
+
+    /// Create a smoother initialized at `initial` with time constant `time_ms` ms at `sample_rate`.
+    #[inline]
+    pub fn new(initial: f64, time_ms: f32, sample_rate: f64) -> Self {
+        Self {
+            inner: Smooth::new(initial),
+            coeff: one_pole_coeff_ms(time_ms, sample_rate),
+        }
+    }
+
+    /// Snap both current and target values immediately (click-free init/reset).
+    #[inline]
+    pub fn snap(&mut self, value: f64) {
+        self.inner.snap(value);
+    }
+
+    /// Set a new target value to approach exponentially ([`Pace::Glide`]).
+    #[inline]
+    pub fn set_target(&mut self, value: f64) {
+        self.aim(value, Pace::Glide);
+    }
+
+    /// Aim toward `value` at `pace` ([`Pace::Glide`] or [`Pace::Ramp`]).
+    #[inline]
+    pub fn aim(&mut self, value: f64, pace: Pace) {
+        self.inner.aim(value, pace);
+    }
+
+    /// Read the configured target value.
+    #[inline]
+    pub fn target(&self) -> f64 {
+        self.inner.target()
+    }
+
+    #[inline]
+    fn settle_tol(&self) -> f64 {
+        Self::SETTLE_EPS * self.inner.target().abs().max(1.0)
+    }
+
+    /// Advance by one sample and return the smoothed value.
+    #[allow(clippy::should_implement_trait)]
+    #[inline]
+    pub fn next(&mut self) -> f64 {
+        self.inner.step(self.coeff)
+    }
+
+    /// Current smoothed value without advancing state.
+    #[inline]
+    pub fn current(&self) -> f64 {
+        self.inner.current()
+    }
+
+    /// Whether no ramp is active and the smoother has converged to its target.
+    #[inline]
+    pub fn is_settled(&self) -> bool {
+        self.inner.ramp_remaining == 0
+            && (self.inner.target() - self.inner.current()).abs() <= self.settle_tol()
+    }
+
+    /// Advance smoother state across `frames` silent or idle-bypassed samples.
+    ///
+    /// Costs O(1) for active ramps and once converged (`current == target`), and steps
+    /// identically to `frames` calls to [`Smoother::next`] while gliding, stopping early
+    /// upon settling to `target`.
+    #[inline]
+    pub fn advance_silent(&mut self, frames: usize) {
+        self.inner.advance_silent(self.coeff, frames);
+    }
+}
+
+/// Zero-allocation smoother operating in the natural-logarithm domain (`f64`), supporting
+/// both one-pole exponential glides and exact log-linear straight ramps.
 ///
-/// Ideal for perceptual frequency and time parameters (Hz, ms) where exponential
-/// glides move linearly in pitch/octaves. Clamps inputs to `[min_val, max_val]`
+/// Ideal for perceptual frequency and time parameters (Hz, ms) where glides and ramps
+/// move linearly in pitch/octaves. Clamps inputs to `[min_val, max_val]`
 /// (with `min_val > 0.0`) before taking `ln()`, preventing `-Inf`/`NaN` states,
 /// and caches the linear value so settled reads cost zero `exp()` calls. Once it has
 /// arrived it is exactly the value it was set to.
@@ -238,6 +426,8 @@ pub struct LogSmoother {
     target_val: f64,
     min_val: f64,
     max_val: f64,
+    ramp_step_log: f64,
+    ramp_remaining: usize,
 }
 
 impl LogSmoother {
@@ -265,6 +455,8 @@ impl LogSmoother {
             target_val: min_v,
             min_val: min_v,
             max_val: max_v,
+            ramp_step_log: 0.0,
+            ramp_remaining: 0,
         };
         s.snap(initial);
         s
@@ -284,8 +476,41 @@ impl LogSmoother {
     /// Set a new target value (linear domain) to approach exponentially in log space.
     #[inline]
     pub fn set_target(&mut self, value: f64) {
-        self.target_val = self.clamp_val(value);
-        self.target_log = self.target_val.ln();
+        self.aim(value, Pace::Glide);
+    }
+
+    /// Aim toward `value` (linear domain) at `pace` ([`Pace::Glide`] or [`Pace::Ramp`]).
+    ///
+    /// On [`Pace::Ramp`], an unchanged clamped target leaves any in-progress glide or ramp
+    /// undisturbed; a changed target arms an exact log-linear ramp from the current log
+    /// position, landing bit-for-bit on the clamped target value on the final sample.
+    #[inline]
+    pub fn aim(&mut self, value: f64, pace: Pace) {
+        let clamped = self.clamp_val(value);
+        match pace {
+            Pace::Glide => {
+                self.target_val = clamped;
+                self.target_log = clamped.ln();
+                self.ramp_step_log = 0.0;
+                self.ramp_remaining = 0;
+            }
+            Pace::Ramp(frames) => {
+                if clamped == self.target_val {
+                    return;
+                }
+                self.target_val = clamped;
+                self.target_log = clamped.ln();
+                if self.target_log == self.current_log {
+                    self.current_val = self.target_val;
+                    self.ramp_step_log = 0.0;
+                    self.ramp_remaining = 0;
+                    return;
+                }
+                let n = frames.get();
+                self.ramp_step_log = ramp_delta(self.current_log, self.target_log, n);
+                self.ramp_remaining = n;
+            }
+        }
     }
 
     /// Snap both current and target values immediately (click-free init/reset).
@@ -297,21 +522,37 @@ impl LogSmoother {
         self.target_log = lg;
         self.current_val = clamped;
         self.target_val = clamped;
+        self.ramp_step_log = 0.0;
+        self.ramp_remaining = 0;
     }
 
     /// Snap current state directly to the already-configured target without recomputing `ln()`.
     #[inline]
     pub fn snap_to_target(&mut self) {
+        self.ramp_step_log = 0.0;
+        self.ramp_remaining = 0;
         if self.current_log != self.target_log {
             self.current_log = self.target_log;
             self.current_val = self.target_val;
         }
     }
 
-    /// Advance by one sample using one-pole step coefficient `coeff` (`0.0..=1.0`)
-    /// and return the current linear-domain value.
+    /// Advance by one sample (using one-pole step coefficient `coeff` in `0.0..=1.0`
+    /// when gliding) and return the current linear-domain value.
     #[inline]
     pub fn step(&mut self, coeff: f64) -> f64 {
+        if self.ramp_remaining > 0 {
+            self.ramp_remaining -= 1;
+            if self.ramp_remaining == 0 {
+                self.current_log = self.target_log;
+                self.current_val = self.target_val;
+                self.ramp_step_log = 0.0;
+            } else {
+                self.current_log += self.ramp_step_log;
+                self.current_val = self.at_log();
+            }
+            return self.current_val;
+        }
         if self.current_log == self.target_log {
             return self.current_val;
         }
@@ -358,21 +599,38 @@ impl LogSmoother {
         self.target_val
     }
 
-    /// Whether the smoother has converged to its target.
+    /// Whether no ramp is active and the smoother has converged to its target.
     #[inline]
     pub fn is_settled(&self) -> bool {
-        (self.target_log - self.current_log).abs()
-            <= Self::SETTLE_EPS * self.target_log.abs().max(1.0)
+        self.ramp_remaining == 0
+            && (self.target_log - self.current_log).abs()
+                <= Self::SETTLE_EPS * self.target_log.abs().max(1.0)
     }
 
     /// Advance smoother state across `frames` silent or idle-bypassed samples.
     ///
-    /// Costs O(1) once converged (`current_log == target_log`) and refreshes
-    /// `current_val` with a single `exp()` after advancing `current_log` identically
-    /// to `frames` calls to [`LogSmoother::step`].
+    /// Costs O(1) for active ramps and once converged (`current_log == target_log`), and
+    /// refreshes `current_val` with a single `exp()` after advancing `current_log`
+    /// identically to `frames` calls to [`LogSmoother::step`].
     #[inline]
     pub fn advance_silent(&mut self, coeff: f64, frames: usize) {
-        if self.current_log == self.target_log || frames == 0 {
+        if frames == 0 {
+            return;
+        }
+        if self.ramp_remaining > 0 {
+            if frames >= self.ramp_remaining {
+                self.current_log = self.target_log;
+                self.current_val = self.target_val;
+                self.ramp_step_log = 0.0;
+                self.ramp_remaining = 0;
+            } else {
+                self.ramp_remaining -= frames;
+                self.current_log += self.ramp_step_log * frames as f64;
+                self.current_val = self.at_log();
+            }
+            return;
+        }
+        if self.current_log == self.target_log {
             return;
         }
         let tol = Self::SETTLE_EPS * self.target_log.abs().max(1.0);
@@ -688,5 +946,384 @@ mod tests {
         assert_eq!(largest.current(), f64::MAX);
         largest.snap(f64::INFINITY);
         assert_eq!(largest.current(), f64::MAX);
+    }
+
+    #[test]
+    fn smoother_ramp_steps_linearly_and_lands_exact_on_the_final_frame() {
+        let mut sm = Smoother::new(0.25, GLIDE_MS, 48_000.0);
+        let span = NonZeroUsize::new(64).unwrap();
+        sm.aim(0.89, Pace::Ramp(span));
+        assert!(!sm.is_settled());
+
+        for frame in 1..=64 {
+            let v = sm.next();
+            let expected = 0.25 + (0.89 - 0.25) * (frame as f64 / 64.0);
+            assert!(
+                (v - expected).abs() < 1e-12,
+                "frame {frame}: got {v}, expected {expected}"
+            );
+            if frame < 64 {
+                assert!(!sm.is_settled(), "settled prematurely at frame {frame}");
+            }
+        }
+        assert!(sm.is_settled());
+        assert_eq!(sm.current().to_bits(), 0.89_f64.to_bits());
+
+        // Single-frame ramp lands bit-for-bit on the first sample.
+        sm.aim(0.125, Pace::Ramp(NonZeroUsize::new(1).unwrap()));
+        assert!(!sm.is_settled());
+        assert_eq!(sm.next().to_bits(), 0.125_f64.to_bits());
+        assert!(sm.is_settled());
+    }
+
+    #[test]
+    fn smoother_ramp_advance_silent_matches_stepping_and_survives_extreme_endpoints() {
+        let span = NonZeroUsize::new(64).unwrap();
+        let mut stepped = Smoother::new(0.1, GLIDE_MS, 48_000.0);
+        stepped.aim(0.9, Pace::Ramp(span));
+        let mut silent = stepped;
+
+        for _ in 0..23 {
+            stepped.next();
+        }
+        silent.advance_silent(23);
+        assert!(!silent.is_settled());
+        assert!((stepped.current() - silent.current()).abs() < 1e-12);
+
+        for _ in 23..64 {
+            stepped.next();
+        }
+        silent.advance_silent(41);
+        assert!(silent.is_settled());
+        assert_eq!(silent.current().to_bits(), 0.9_f64.to_bits());
+        assert_eq!(stepped.current().to_bits(), 0.9_f64.to_bits());
+
+        // Extreme finite endpoints spanning more than f64::MAX must never overflow.
+        let mut wide = Smoother::new(-f64::MAX, GLIDE_MS, 48_000.0);
+        wide.aim(f64::MAX, Pace::Ramp(NonZeroUsize::new(4).unwrap()));
+        let mut wide_silent = wide;
+        for _ in 0..3 {
+            assert!(wide.next().is_finite());
+        }
+        wide_silent.advance_silent(3);
+        assert!(wide_silent.current().is_finite());
+        assert_eq!(wide.next().to_bits(), f64::MAX.to_bits());
+        wide_silent.advance_silent(1);
+        assert_eq!(wide_silent.current().to_bits(), f64::MAX.to_bits());
+    }
+
+    #[test]
+    fn ramp_with_unchanged_target_preserves_an_active_glide() {
+        let mut sm = Smoother::new(0.0, GLIDE_MS, 48_000.0);
+        sm.set_target(1.0);
+        let mut ref_glide = sm;
+
+        for _ in 0..16 {
+            sm.next();
+            ref_glide.next();
+        }
+        // Re-aiming with the same target under Pace::Ramp leaves the 4 ms glide undisturbed.
+        sm.aim(1.0, Pace::Ramp(NonZeroUsize::new(32).unwrap()));
+        for _ in 0..64 {
+            assert_eq!(sm.next().to_bits(), ref_glide.next().to_bits());
+        }
+
+        let mut lsm = LogSmoother::new_clamped(200.0, 20.0, 20_000.0);
+        lsm.set_target(4_000.0);
+        let mut ref_log = lsm;
+        let coeff = one_pole_coeff_ms(GLIDE_MS, 48_000.0);
+        for _ in 0..16 {
+            lsm.step(coeff);
+            ref_log.step(coeff);
+        }
+        lsm.aim(4_000.0, Pace::Ramp(NonZeroUsize::new(32).unwrap()));
+        for _ in 0..64 {
+            assert_eq!(lsm.step(coeff).to_bits(), ref_log.step(coeff).to_bits());
+        }
+
+        let mut f = Smooth::new(0.0_f32);
+        f.set_target(1.0);
+        let mut ref_f = f;
+        let c32 = coeff as f32;
+        for _ in 0..16 {
+            f.step(c32);
+            ref_f.step(c32);
+        }
+        f.aim(1.0, Pace::Ramp(NonZeroUsize::new(32).unwrap()));
+        for _ in 0..64 {
+            assert_eq!(f.step(c32).to_bits(), ref_f.step(c32).to_bits());
+        }
+    }
+
+    #[test]
+    fn log_smoother_ramp_moves_geometrically_and_lands_exact() {
+        let mut lsm = LogSmoother::new_clamped(100.0, 20.0, 20_000.0);
+        let span = NonZeroUsize::new(64).unwrap();
+        lsm.aim(10_000.0, Pace::Ramp(span));
+        let mut silent = lsm;
+        let coeff = one_pole_coeff_ms(GLIDE_MS, 48_000.0);
+
+        for frame in 1..=32 {
+            let v = lsm.step(coeff);
+            assert!(!lsm.is_settled());
+            if frame == 32 {
+                // Midpoint in natural-log space is the exact geometric mean: 1_000 Hz.
+                assert!((v - 1_000.0).abs() < 1e-9, "midpoint got {v}");
+            }
+        }
+        silent.advance_silent(coeff, 32);
+        assert!((silent.current() - 1_000.0).abs() < 1e-9);
+
+        for _ in 33..=64 {
+            lsm.step(coeff);
+        }
+        silent.advance_silent(coeff, 32);
+        assert!(lsm.is_settled());
+        assert!(silent.is_settled());
+        assert_eq!(lsm.current().to_bits(), 10_000.0_f64.to_bits());
+        assert_eq!(silent.current().to_bits(), 10_000.0_f64.to_bits());
+    }
+
+    #[test]
+    fn smooth_f32_ramp_steps_linearly_and_advances_silently() {
+        let span = NonZeroUsize::new(32).unwrap();
+        let mut s = Smooth::new(0.2_f32);
+        s.aim(0.84, Pace::Ramp(span));
+        let mut silent = s;
+        let coeff = one_pole_coeff_ms(GLIDE_MS, 48_000.0) as f32;
+
+        for frame in 1..=32 {
+            let v = s.step(coeff);
+            let expected = 0.2_f32 + (0.84_f32 - 0.2_f32) * (frame as f32 / 32.0);
+            assert!(
+                (v - expected).abs() < 1e-5,
+                "frame {frame}: {v} vs {expected}"
+            );
+            if frame < 32 {
+                assert!(!s.is_settled());
+            }
+        }
+        assert!(s.is_settled());
+        assert_eq!(s.current().to_bits(), 0.84_f32.to_bits());
+
+        silent.advance_silent(coeff, 16);
+        assert!(!silent.is_settled());
+        assert!((silent.current() - 0.52).abs() < 1e-5);
+        silent.advance_silent(coeff, 16);
+        assert!(silent.is_settled());
+        assert_eq!(silent.current().to_bits(), 0.84_f32.to_bits());
+
+        // Extreme f32 finite endpoints do not overflow.
+        let mut wide = Smooth::new(-f32::MAX);
+        wide.aim(f32::MAX, Pace::Ramp(NonZeroUsize::new(4).unwrap()));
+        let mut wide_silent = wide;
+        for _ in 0..3 {
+            assert!(wide.step(coeff).is_finite());
+        }
+        wide_silent.advance_silent(coeff, 3);
+        assert!(wide_silent.current().is_finite());
+        assert_eq!(wide.step(coeff).to_bits(), f32::MAX.to_bits());
+        wide_silent.advance_silent(coeff, 1);
+        assert_eq!(wide_silent.current().to_bits(), f32::MAX.to_bits());
+    }
+
+    #[test]
+    fn effects_paced_with_ramp_arrive_at_the_end_of_the_span_without_glide_lag() {
+        use crate::chorus::{Chorus, ChorusPatch};
+        use crate::delay::{Delay, DelayMode, DelayPatch};
+        use crate::dynamics::{Compressor, CompressorPatch, Limiter, LimiterPatch};
+        use crate::filter::{FilterMode, FilterPatch, RhythmicFilter};
+        use crate::reverb::{Reverb, ReverbPatch};
+        use crate::saturate::{Drive, DrivePatch};
+        use crate::tempo::Bpm;
+
+        const RATE: f64 = 48_000.0;
+        let span = NonZeroUsize::new(64).unwrap();
+
+        // Mix ramp from 0.2 to 0.8 over 64 frames: dry output goes from 0.8 to 0.2 on frame 64.
+        let mut chorus = Chorus::new(RATE);
+        chorus.snap_parameters(ChorusPatch {
+            depth: 0.0,
+            mix: 0.2,
+            ..ChorusPatch::default()
+        });
+        chorus.set_parameters_paced(
+            ChorusPatch {
+                depth: 0.0,
+                mix: 0.8,
+                ..ChorusPatch::default()
+            },
+            Pace::Ramp(span),
+        );
+        let mut delay = Delay::new(RATE);
+        delay.snap_parameters(
+            DelayPatch {
+                mode: DelayMode::Stereo,
+                steps: 1.0,
+                mix: 0.2,
+                ..DelayPatch::default()
+            },
+            Bpm::clamped(120.0),
+        );
+        delay.set_parameters_paced(
+            DelayPatch {
+                mode: DelayMode::Stereo,
+                steps: 1.0,
+                mix: 0.8,
+                ..DelayPatch::default()
+            },
+            Bpm::clamped(120.0),
+            Pace::Ramp(span),
+        );
+        let mut reverb = Reverb::new(RATE);
+        reverb.snap_parameters(ReverbPatch {
+            predelay_ms: 120.0,
+            mix: 0.2,
+            ..ReverbPatch::default()
+        });
+        reverb.set_parameters_paced(
+            ReverbPatch {
+                predelay_ms: 120.0,
+                mix: 0.8,
+                ..ReverbPatch::default()
+            },
+            Pace::Ramp(span),
+        );
+
+        let mut last_c = 0.0;
+        let mut last_d = 0.0;
+        let mut last_r = 0.0;
+        for _ in 0..64 {
+            last_c = chorus.process([1.0, 1.0], false)[0];
+            last_d = delay.process([1.0, 1.0], false)[0];
+            last_r = reverb.process([1.0, 1.0], false)[0];
+        }
+        for (name, dry_out) in [("chorus", last_c), ("delay", last_d), ("reverb", last_r)] {
+            assert!(
+                (dry_out - 0.2).abs() < 1e-6,
+                "{name}: expected dry=0.2 at frame 64, got {dry_out}"
+            );
+        }
+
+        // Drive output tone & mix ramp cleanly to exact target at frame 64.
+        let mut drive = Drive::new(RATE);
+        drive.snap_parameters(DrivePatch {
+            drive: 0.0,
+            tone_hz: 1_000.0,
+            mix: 1.0,
+            ..DrivePatch::default()
+        });
+        drive.set_parameters_paced(
+            DrivePatch {
+                drive: 0.0,
+                tone_hz: 4_000.0,
+                mix: 1.0,
+                ..DrivePatch::default()
+            },
+            Pace::Ramp(span),
+        );
+        for _ in 0..64 {
+            drive.process([0.0, 0.0], false);
+        }
+        assert!(
+            (drive.tone_hz_current() - 4_000.0).abs() < 1e-6,
+            "drive tone_hz expected 4000.0, got {}",
+            drive.tone_hz_current()
+        );
+
+        // Compressor makeup gain ramps exact over 64 frames (zero compression below threshold).
+        let mut comp = Compressor::new(RATE);
+        comp.snap_parameters(CompressorPatch {
+            threshold_db: 0.0,
+            makeup_db: 0.0,
+            mix: 1.0,
+            ..CompressorPatch::default()
+        });
+        comp.set_parameters_paced(
+            CompressorPatch {
+                threshold_db: 0.0,
+                makeup_db: 6.0,
+                mix: 1.0,
+                ..CompressorPatch::default()
+            },
+            Pace::Ramp(span),
+        );
+        let mut comp_out = 0.0;
+        for _ in 0..64 {
+            comp_out = comp.process([0.1, 0.1], false)[0];
+        }
+        let expected_comp = (0.1 * crate::level::db_to_lin(6.0)) as f32;
+        assert!(
+            (comp_out - expected_comp).abs() < 1e-5,
+            "compressor expected {expected_comp}, got {comp_out}"
+        );
+
+        // Limiter & RhythmicFilter accept snap_parameters + set_parameters_paced cleanly.
+        let mut lim = Limiter::new(RATE);
+        lim.snap_parameters(LimiterPatch {
+            ceiling_db: -0.3,
+            input_drive_db: 0.0,
+            mix: 1.0,
+            ..LimiterPatch::default()
+        });
+        lim.set_parameters_paced(
+            LimiterPatch {
+                ceiling_db: -0.3,
+                input_drive_db: 6.0,
+                mix: 1.0,
+                ..LimiterPatch::default()
+            },
+            Pace::Ramp(span),
+        );
+        for _ in 0..64 {
+            assert!(lim.process([0.05, 0.05], false)[0].is_finite());
+        }
+
+        let mut rf = RhythmicFilter::new(RATE);
+        rf.snap_parameters(FilterPatch {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 400.0,
+            resonance: 0.2,
+            mix: 1.0,
+            ..FilterPatch::default()
+        });
+        rf.set_parameters_paced(
+            FilterPatch {
+                mode: FilterMode::LowPass,
+                cutoff_hz: 4_000.0,
+                resonance: 0.2,
+                mix: 1.0,
+                ..FilterPatch::default()
+            },
+            Pace::Ramp(span),
+        );
+        for _ in 0..64 {
+            assert!(rf.process([0.1, 0.1], false)[0].is_finite());
+        }
+
+        // Eq ramps its biquad coefficients to exact target at frame 64 without glide lag.
+        use crate::biquad::{Eq, EqPatch};
+        let mut eq_ramped = Eq::new(RATE);
+        let mut eq_snapped = Eq::new(RATE);
+        let start_eq = EqPatch {
+            low_db: 0.0,
+            ..EqPatch::default()
+        };
+        let end_eq = EqPatch {
+            low_db: 9.0,
+            ..EqPatch::default()
+        };
+        eq_ramped.snap_parameters(start_eq);
+        eq_ramped.set_parameters_paced(end_eq, Pace::Ramp(span));
+        eq_snapped.snap_parameters(end_eq);
+        // Advance ramp silently so filter state starts identical (zero), then compare impulse!
+        eq_ramped.advance_silent_frames(64, false);
+        let y_ramped = eq_ramped.process([1.0, 1.0], false);
+        let y_snapped = eq_snapped.process([1.0, 1.0], false);
+        assert_eq!(
+            y_ramped[0].to_bits(),
+            y_snapped[0].to_bits(),
+            "Eq ramp did not land bit-exact on frame 64: {y_ramped:?} vs {y_snapped:?}"
+        );
     }
 }

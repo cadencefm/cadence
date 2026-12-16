@@ -14,7 +14,7 @@ use crate::gain::mix_stereo;
 use crate::high_cut::HighCut;
 use crate::osc::phase_wrap;
 use crate::rate::sanitize_sample_rate;
-use crate::smooth::{Smoother, GLIDE_MS};
+use crate::smooth::{Pace, Smoother, GLIDE_MS};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -179,7 +179,23 @@ impl Chorus {
         self.has_processed = false;
     }
 
+    /// Update parameters, gliding continuous parameters over [`GLIDE_MS`].
     pub fn set_parameters(&mut self, patch: ChorusPatch) {
+        self.set_parameters_paced(patch, Pace::Glide);
+    }
+
+    /// Snap all parameters directly to `patch` and mark initialized so subsequent
+    /// paced updates ramp or glide from these settings.
+    pub fn snap_parameters(&mut self, patch: ChorusPatch) {
+        self.apply_parameters(patch, Pace::Glide, true);
+    }
+
+    /// Update parameters at `pace` ([`Pace::Glide`] or [`Pace::Ramp`]).
+    pub fn set_parameters_paced(&mut self, patch: ChorusPatch, pace: Pace) {
+        self.apply_parameters(patch, pace, false);
+    }
+
+    fn apply_parameters(&mut self, patch: ChorusPatch, pace: Pace, force_snap: bool) {
         let def = ChorusPatch::default();
         let (rate_lo, rate_hi) = bounds::RATE_HZ.into_inner();
         let (depth_lo, depth_hi) = bounds::DEPTH.into_inner();
@@ -218,22 +234,25 @@ impl Chorus {
             high_cut_hz: high_cut,
             mix: mix as f32,
         };
-        if self.has_processed && sanitized == self.last_patch {
+        if !force_snap && self.has_processed && sanitized == self.last_patch {
             return;
         }
         self.last_patch = sanitized;
-        if !self.has_processed {
+        if force_snap || !self.has_processed {
             self.rate_hz.snap(rate);
             self.depth.snap(depth);
             self.width.snap(width);
             self.high_cut.snap(high_cut);
             self.mix.snap(mix);
+            if force_snap {
+                self.has_processed = true;
+            }
         } else {
-            self.rate_hz.set_target(rate);
-            self.depth.set_target(depth);
-            self.width.set_target(width);
-            self.high_cut.set_target(high_cut);
-            self.mix.set_target(mix);
+            self.rate_hz.aim(rate, pace);
+            self.depth.aim(depth, pace);
+            self.width.aim(width, pace);
+            self.high_cut.aim(high_cut, pace);
+            self.mix.aim(mix, pace);
         }
     }
 
@@ -250,13 +269,13 @@ impl Chorus {
         self.mix.advance_silent(frames);
         if bypassed {
             self.rate_hz.advance_silent(frames);
-        } else if self.rate_hz.current() == self.rate_hz.target() {
+        } else if self.rate_hz.is_settled() && self.rate_hz.current() == self.rate_hz.target() {
             self.lfo.advance_frames(frames, self.rate_hz.current());
         } else {
             for i in 0..frames {
                 let rate = self.rate_hz.next();
                 self.lfo.advance_frames(1, rate);
-                if self.rate_hz.current() == self.rate_hz.target() {
+                if self.rate_hz.is_settled() && self.rate_hz.current() == self.rate_hz.target() {
                     let rem = frames - 1 - i;
                     if rem > 0 {
                         self.lfo.advance_frames(rem, self.rate_hz.current());

@@ -12,7 +12,7 @@ use crate::float::Float;
 use crate::gain::mix_stereo;
 use crate::level::{db_to_lin, lin_to_db};
 use crate::rate::sanitize_sample_rate;
-use crate::smooth::{one_pole_decay_ms, Smoother, GLIDE_MS, LN_100};
+use crate::smooth::{one_pole_decay_ms, Pace, Smoother, GLIDE_MS, LN_100};
 
 /// Zero-allocation stereo-linked feed-forward bus/master compressor with soft knee,
 /// makeup gain, and parallel mix.
@@ -188,7 +188,22 @@ impl Compressor {
         self.current_gr_db
     }
 
+    /// Snap all continuous parameters immediately to `patch` and mark the compressor as
+    /// initialized so a subsequent [`Self::set_parameters_paced`] ramps from `patch`.
+    pub fn snap_parameters(&mut self, patch: CompressorPatch) {
+        self.apply_parameters(patch, Pace::Glide, true);
+    }
+
     pub fn set_parameters(&mut self, patch: CompressorPatch) {
+        self.set_parameters_paced(patch, Pace::Glide);
+    }
+
+    /// Update parameters using `pace` for continuous smoothers (`makeup_gain`, `mix`).
+    pub fn set_parameters_paced(&mut self, patch: CompressorPatch, pace: Pace) {
+        self.apply_parameters(patch, pace, false);
+    }
+
+    fn apply_parameters(&mut self, patch: CompressorPatch, pace: Pace, force_snap: bool) {
         let def = CompressorPatch::default();
         let (th_lo, th_hi) = bounds::THRESHOLD_DB.into_inner();
         let (rat_lo, rat_hi) = bounds::RATIO.into_inner();
@@ -230,7 +245,7 @@ impl Compressor {
             makeup_db: makeup_db as f32,
             mix: mix as f32,
         };
-        if self.has_processed && sanitized == self.last_patch {
+        if !force_snap && self.has_processed && sanitized == self.last_patch {
             return;
         }
         self.last_patch = sanitized;
@@ -239,12 +254,15 @@ impl Compressor {
         self.attack_decay = one_pole_decay_ms(att_ms, self.sample_rate);
         self.release_decay = one_pole_decay_ms(rel_ms, self.sample_rate);
         let makeup = db_to_lin(makeup_db);
-        if !self.has_processed {
+        if force_snap || !self.has_processed {
             self.makeup_gain.snap(makeup);
             self.mix.snap(mix);
+            if force_snap {
+                self.has_processed = true;
+            }
         } else {
-            self.makeup_gain.set_target(makeup);
-            self.mix.set_target(mix);
+            self.makeup_gain.aim(makeup, pace);
+            self.mix.aim(mix, pace);
         }
     }
 
@@ -502,7 +520,23 @@ impl Limiter {
         self.current_gr_db
     }
 
+    /// Snap all continuous parameters immediately to `patch` and mark the limiter as
+    /// initialized so a subsequent [`Self::set_parameters_paced`] ramps from `patch`.
+    pub fn snap_parameters(&mut self, patch: LimiterPatch) {
+        self.apply_parameters(patch, Pace::Glide, true);
+    }
+
     pub fn set_parameters(&mut self, patch: LimiterPatch) {
+        self.set_parameters_paced(patch, Pace::Glide);
+    }
+
+    /// Update parameters using `pace` for continuous smoothers (`ceiling_db`, `drive_db`,
+    /// `mix`).
+    pub fn set_parameters_paced(&mut self, patch: LimiterPatch, pace: Pace) {
+        self.apply_parameters(patch, pace, false);
+    }
+
+    fn apply_parameters(&mut self, patch: LimiterPatch, pace: Pace, force_snap: bool) {
         let def = LimiterPatch::default();
         let (ceil_lo, ceil_hi) = bounds::CEILING_DB.into_inner();
         let (drv_lo, drv_hi) = bounds::INPUT_DRIVE_DB.into_inner();
@@ -533,19 +567,22 @@ impl Limiter {
             release_ms: rel_ms,
             mix: mix as f32,
         };
-        if self.has_processed && sanitized == self.last_patch {
+        if !force_snap && self.has_processed && sanitized == self.last_patch {
             return;
         }
         self.last_patch = sanitized;
         self.release_decay = one_pole_decay_ms(rel_ms, self.sample_rate);
-        if !self.has_processed {
+        if force_snap || !self.has_processed {
             self.ceiling_db.snap(ceil);
             self.drive_db.snap(drive);
             self.mix.snap(mix);
+            if force_snap {
+                self.has_processed = true;
+            }
         } else {
-            self.ceiling_db.set_target(ceil);
-            self.drive_db.set_target(drive);
-            self.mix.set_target(mix);
+            self.ceiling_db.aim(ceil, pace);
+            self.drive_db.aim(drive, pace);
+            self.mix.aim(mix, pace);
         }
     }
 

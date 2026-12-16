@@ -17,7 +17,7 @@ use crate::gain::mix_stereo;
 use crate::high_cut::HighCut;
 use crate::level::db_to_lin;
 use crate::rate::sanitize_sample_rate;
-use crate::smooth::{Smoother, GLIDE_MS};
+use crate::smooth::{Pace, Smoother, GLIDE_MS};
 
 modes! {
     /// The waveshaper circuit a drive stage models.
@@ -644,8 +644,15 @@ impl DriveStage {
     /// the DC blocker fades in or out.
     #[inline]
     pub fn set(&mut self, mode: DriveMode, tone_hz: f32, block_dc: bool) {
+        self.set_paced(mode, tone_hz, block_dc, Pace::Glide);
+    }
+
+    /// Sets what it moves to at `pace`: another circuit is crossed over to, the tone moves
+    /// at `pace`, and the DC blocker fades in or out.
+    #[inline]
+    pub fn set_paced(&mut self, mode: DriveMode, tone_hz: f32, block_dc: bool, pace: Pace) {
         self.circuit.set(mode);
-        self.tone.set_target(tone_hz);
+        self.tone.aim(tone_hz, pace);
         self.dc_block.set_target(Self::weight(block_dc));
     }
 
@@ -820,7 +827,24 @@ impl Drive {
         self.has_processed = false;
     }
 
+    /// Snap all continuous parameters and transitions immediately to `patch` and mark the
+    /// effect as initialized so a subsequent [`Self::set_parameters_paced`] ramps from
+    /// `patch` rather than snapping again.
+    pub fn snap_parameters(&mut self, patch: DrivePatch) {
+        self.apply_parameters(patch, Pace::Glide, true);
+    }
+
     pub fn set_parameters(&mut self, patch: DrivePatch) {
+        self.set_parameters_paced(patch, Pace::Glide);
+    }
+
+    /// Update parameters using `pace` for continuous smoothers; circuit switches and DC
+    /// blocker transitions stay on their crossfade / glide.
+    pub fn set_parameters_paced(&mut self, patch: DrivePatch, pace: Pace) {
+        self.apply_parameters(patch, pace, false);
+    }
+
+    fn apply_parameters(&mut self, patch: DrivePatch, pace: Pace, force_snap: bool) {
         let def = DrivePatch::default();
         let within = |value: f32, range: std::ops::RangeInclusive<f32>, rest: f32| {
             let (low, high) = range.into_inner();
@@ -845,22 +869,27 @@ impl Drive {
             mix: mix as f32,
             block_dc: patch.block_dc,
         };
-        if self.has_processed && sanitized == self.last_patch {
+        if !force_snap && self.has_processed && sanitized == self.last_patch {
             return;
         }
         self.last_patch = sanitized;
-        self.stage.set(patch.mode, tone, patch.block_dc);
-        if self.has_processed {
-            self.drive.set_target(drive);
-            self.asymmetry.set_target(asym);
-            self.output_db.set_target(out_db);
-            self.mix.set_target(mix);
+        if !force_snap && self.has_processed {
+            self.stage.set_paced(patch.mode, tone, patch.block_dc, pace);
+            self.drive.aim(drive, pace);
+            self.asymmetry.aim(asym, pace);
+            self.output_db.aim(out_db, pace);
+            self.mix.aim(mix, pace);
         } else {
+            self.stage
+                .set_paced(patch.mode, tone, patch.block_dc, Pace::Glide);
             self.stage.settle();
             self.drive.snap(drive);
             self.asymmetry.snap(asym);
             self.output_db.snap(out_db);
             self.mix.snap(mix);
+            if force_snap {
+                self.has_processed = true;
+            }
         }
     }
 

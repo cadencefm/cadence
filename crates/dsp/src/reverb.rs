@@ -21,7 +21,7 @@ use crate::rate::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, sanitize_sample_rate,
     NYQUIST_SAFE_RATIO,
 };
-use crate::smooth::{one_pole_coeff_ms, LogSmoother, Smoother, GLIDE_MS};
+use crate::smooth::{one_pole_coeff_ms, LogSmoother, Pace, Smoother, GLIDE_MS};
 use crate::taper::log_to_norm;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -331,7 +331,25 @@ impl Reverb {
         self.has_processed = false;
     }
 
+    /// Update parameters, gliding continuous parameters over [`GLIDE_MS`].
     pub fn set_parameters(&mut self, patch: ReverbPatch) {
+        self.set_parameters_paced(patch, Pace::Glide);
+    }
+
+    /// Snap all parameters directly to `patch` and mark initialized so subsequent
+    /// paced updates ramp or glide from these settings.
+    pub fn snap_parameters(&mut self, patch: ReverbPatch) {
+        self.apply_parameters(patch, Pace::Glide, true);
+    }
+
+    /// Update parameters at `pace` ([`Pace::Glide`] or [`Pace::Ramp`]).
+    ///
+    /// Room size keeps its crossfade between coprime delay sets.
+    pub fn set_parameters_paced(&mut self, patch: ReverbPatch, pace: Pace) {
+        self.apply_parameters(patch, pace, false);
+    }
+
+    fn apply_parameters(&mut self, patch: ReverbPatch, pace: Pace, force_snap: bool) {
         let def = ReverbPatch::default();
         let (size_lo, size_hi) = bounds::SIZE.into_inner();
         let (dec_lo, dec_hi) = bounds::DECAY_SECONDS.into_inner();
@@ -389,7 +407,7 @@ impl Reverb {
             mix: mix as f32,
             width: width as f32,
         };
-        if self.has_processed && self.target == sanitized {
+        if !force_snap && self.has_processed && self.target == sanitized {
             return;
         }
         self.target = sanitized;
@@ -399,7 +417,7 @@ impl Reverb {
             coprime_scaled_lengths(BASE_FDN_48K, line_scale(size), self.sample_rate, line_cap);
         self.lengths.set(new_lengths);
         // Lines that hold nothing sound the same at any length.
-        if !self.has_processed || self.tail_quiet {
+        if force_snap || !self.has_processed || self.tail_quiet {
             self.lengths.settle();
         }
 
@@ -411,7 +429,7 @@ impl Reverb {
         let predelay_frames =
             (predelay_ms * 0.001 * self.sample_rate).clamp(0.0, self.predelay[0].capacity() as f64);
 
-        if !self.has_processed {
+        if force_snap || !self.has_processed {
             for (fb, val) in self.feedback.iter_mut().zip(target_fb) {
                 fb.snap(val);
             }
@@ -423,14 +441,17 @@ impl Reverb {
             self.predelay_frames.snap(predelay_frames);
             self.mix.snap(mix);
             self.width.snap(width);
+            if force_snap {
+                self.has_processed = true;
+            }
         } else {
             for (fb, val) in self.feedback.iter_mut().zip(target_fb) {
-                fb.set_target(val);
+                fb.aim(val, pace);
             }
-            self.damping_hz.set_target(damp_hz);
-            self.predelay_frames.set_target(predelay_frames);
-            self.mix.set_target(mix);
-            self.width.set_target(width);
+            self.damping_hz.aim(damp_hz, pace);
+            self.predelay_frames.aim(predelay_frames, pace);
+            self.mix.aim(mix, pace);
+            self.width.aim(width, pace);
         }
     }
 

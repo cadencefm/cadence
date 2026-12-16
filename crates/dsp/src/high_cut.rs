@@ -12,7 +12,7 @@ use crate::gain::mix_stereo;
 use crate::rate::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, sanitize_sample_rate,
 };
-use crate::smooth::{one_pole_coeff_ms, LogSmoother, GLIDE_MS};
+use crate::smooth::{one_pole_coeff_ms, LogSmoother, Pace, GLIDE_MS};
 use std::ops::RangeInclusive;
 
 /// How often the low-pass is retuned while its cutoff glides, in hertz.
@@ -88,9 +88,14 @@ impl HighCut {
         self.open.snap(if self.at_top() { 1.0 } else { 0.0 });
     }
 
-    /// Sets where it glides to.
+    /// Sets where it glides to ([`Pace::Glide`]).
     pub fn set_target(&mut self, hz: f32) {
-        self.setting.set_target(self.asked(hz));
+        self.aim(hz, Pace::Glide);
+    }
+
+    /// Sets where it moves to at `pace` ([`Pace::Glide`] or [`Pace::Ramp`]).
+    pub fn aim(&mut self, hz: f32, pace: Pace) {
+        self.setting.aim(self.asked(hz), pace);
     }
 
     /// Ends a glide where it was going, and keeps the sound it holds.
@@ -158,7 +163,7 @@ impl HighCut {
     pub fn advance_silent(&mut self, frames: usize) {
         let mut rem = frames;
         while rem > 0 {
-            if self.setting.current() == self.setting.target() {
+            if self.setting.is_settled() && self.setting.current() == self.setting.target() {
                 self.open.set_target(if self.at_top() { 1.0 } else { 0.0 });
                 if self.open.is_settled() {
                     if control_stride_last_tick(self.tick, self.stride, rem).is_some() {
