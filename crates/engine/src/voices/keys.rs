@@ -34,6 +34,11 @@ impl KeysDown {
         self.rack
     }
 
+    /// Whether no keys are currently held down.
+    pub(super) const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
     /// Lets a key up.
     pub(super) fn lift(&mut self, key: MidiNote) {
         let mut down = self.keys.iter().take(self.len);

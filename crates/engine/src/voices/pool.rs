@@ -1056,6 +1056,13 @@ impl Pool {
         self.retire_key(now, (rack, playable), key, keys, |_| false, serial);
     }
 
+    /// Whether any key is currently held down by hand on `rack`.
+    pub fn has_held_keys(&self, rack: RackId) -> bool {
+        self.keys
+            .iter()
+            .any(|keys| keys.rack() == Some(rack) && !keys.is_empty())
+    }
+
     /// Plays a note on a rack by hand, with no key to hold it, held for `seconds`.
     pub fn hit(
         &mut self,

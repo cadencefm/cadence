@@ -17,6 +17,7 @@
 )]
 mod frames;
 mod lanes;
+pub mod live;
 mod mixing;
 pub mod modular_voice;
 pub mod player;

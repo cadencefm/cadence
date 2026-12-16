@@ -23,6 +23,7 @@ use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
 use cadence_dsp::smooth::{one_pole_coeff_ms, Pace, GLIDE_MS};
 use cadence_dsp::tempo::Bpm;
 use cadence_id::LaneId;
+use cadence_playback::link::{Meters, StereoLevel};
 use cadence_playback::score::Score;
 use cadence_playback::sound::{Slot, Sound};
 use cadence_sound::mixer::{Duck, Rack, Strip, StripRef, MAX_RACKS};
@@ -166,8 +167,8 @@ pub struct Mixing {
     sound: Box<Frames>,
     glide: f32,
     latency: usize,
-    /// Whether nothing has been mixed yet.
-    fresh: bool,
+    /// Accumulated master stereo peak amplitude since the last [`Self::take_meters`].
+    master_peak: [f32; 2],
 }
 
 impl Mixing {
@@ -259,7 +260,7 @@ impl Mixing {
             ducking,
             sound: Box::new([[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]),
             glide: one_pole_coeff_ms(GLIDE_MS, sample_rate) as f32,
-            fresh: true,
+            master_peak: [0.0; 2],
         }
     }
 
@@ -270,12 +271,61 @@ impl Mixing {
         self.latency
     }
 
+    /// Carries ringing effect kernels, smooth strip levels, mute/solo fades, matching
+    /// alignment buffers, modulators and ducks from `previous` into `self` with zero heap
+    /// operations.
+    ///
+    /// Replaced silent kernels and buffers are swapped back into `previous` so the caller
+    /// drops `previous` off the audio thread.
+    pub fn inherit_from(&mut self, previous: &mut Self) {
+        for channel in self.channels.iter_mut() {
+            let strip = channel.strip();
+            if let Some(prev) = previous
+                .channels
+                .iter_mut()
+                .find(|prev| prev.strip() == strip)
+            {
+                channel.inherit_from(prev);
+            }
+        }
+        self.ducking.inherit_from(&previous.ducking);
+    }
+
+    /// Resets accumulated per-strip and master peak meters.
+    pub fn clear_meters(&mut self) {
+        for channel in self.channels.iter_mut() {
+            channel.clear_peak();
+        }
+        self.master_peak = [0.0; 2];
+    }
+
+    /// Takes a zero-allocation snapshot of the stereo peak levels accumulated since the
+    /// last [`Self::clear_meters`] or [`Self::take_meters`] and resets all peaks to zero.
+    ///
+    /// Rack strip meters measure the stereo post-fader, post-pan, post-mute/solo signal
+    /// leaving each strip (falling back to carried send output when a strip's main output
+    /// is closed while a send feeds a soloed destination). The master meter measures the
+    /// final output leaving [`Self::render`], including previewed audio. Peaks below
+    /// [`cadence_dsp::fade::TAIL_SILENCE_FLOOR`] snap to exact `+0.0`.
+    pub fn take_meters(&mut self) -> Meters {
+        let mut meters = Meters::SILENT;
+        meters.set_master(StereoLevel::from_stereo(self.master_peak));
+        self.master_peak = [0.0; 2];
+        for channel in self.channels.iter_mut() {
+            let peak = channel.take_peak();
+            if let StripRef::Rack(id) = channel.strip() {
+                meters.set_rack(id, StereoLevel::from_stereo(peak));
+            }
+        }
+        meters
+    }
+
     /// Tells the mixing a note has been struck on the rack in `rack`, on `lane` when
-    /// it was written on one, to be held for `gate` frames. Ducks under the lane
-    /// press their strip, and modulators that listen for the lane, or for any note
-    /// that sounds through their strip, start: each when the note's sound reaches
-    /// what it moves.
-    pub fn struck(&mut self, rack: Slot, lane: Option<LaneId>, gate: u32) {
+    /// it was written on one, held for `gate` frames (`None` for a key held by hand until
+    /// [`Self::released`]). Ducks under the lane press their strip, and modulators that
+    /// listen for the lane, or for any note that sounds through their strip, start: each
+    /// when the note's sound reaches what it moves.
+    pub fn struck(&mut self, rack: Slot, lane: Option<LaneId>, gate: Option<u32>) {
         if let (Some(lane), true) = (lane, self.ducking.hears_notes()) {
             self.ducking.strike(lane);
         }
@@ -289,6 +339,28 @@ impl Mixing {
                     through: reached & (1 << at) != 0,
                     gate,
                 });
+            }
+        }
+    }
+
+    /// Tells the mixing that all hand-held keys on `rack` have been released, releasing
+    /// any envelope modulators that started from a hand-held strike through `rack`.
+    pub fn released(&mut self, rack: Slot) {
+        let from = self.played_into.get(rack.index()).copied().flatten();
+        let reached = from.and_then(|from| self.reaches.get(usize::from(from)));
+        let reached = reached.copied().unwrap_or(0);
+        for (at, channel) in self.channels.iter_mut().enumerate() {
+            if channel.hears_notes() {
+                channel.release(reached & (1 << at) != 0);
+            }
+        }
+    }
+
+    /// Immediately releases every hand-held envelope modulator on every strip.
+    pub fn release_all(&mut self) {
+        for channel in self.channels.iter_mut() {
+            if channel.hears_notes() {
+                channel.release_all();
             }
         }
     }
@@ -334,7 +406,6 @@ impl Mixing {
             voices,
             frames,
             glide: self.glide,
-            fresh: std::mem::take(&mut self.fresh),
             reads: at.reads,
         };
         let pressed = self.ducking.run(frames);
@@ -356,5 +427,11 @@ impl Mixing {
                 *out = sanitize_frame([out[0] + left, out[1] + right]);
             }
         }
+        let mut master = self.master_peak;
+        for &[left, right] in out.iter() {
+            master[0] = master[0].max(left.abs());
+            master[1] = master[1].max(right.abs());
+        }
+        self.master_peak = master;
     }
 }

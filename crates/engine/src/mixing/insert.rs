@@ -212,6 +212,26 @@ impl Insert {
         self.modulated
     }
 
+    /// Whether any lane drives a parameter of this effect.
+    pub fn is_lane_driven(&self) -> bool {
+        self.moved.iter().any(|moved| moved.driven.is_driven())
+    }
+
+    /// Whether `other` holds the same kind of effect kernel.
+    pub fn same_kind(&self, other: &Self) -> bool {
+        std::mem::discriminant(&self.kernel) == std::mem::discriminant(&other.kernel)
+    }
+
+    /// Takes `previous`'s running kernel in place of our silent one when both represent
+    /// the same effect identity and kind, leaving the replaced silent kernel inside
+    /// `previous` to be dropped off the audio thread.
+    pub fn inherit_kernel(&mut self, previous: &mut Self) {
+        if self.id == previous.id && self.same_kind(previous) {
+            std::mem::swap(&mut self.kernel, &mut previous.kernel);
+            self.set_at = None;
+        }
+    }
+
     /// How many frames late its sound comes out.
     pub fn latency(&self) -> usize {
         self.kernel.latency()

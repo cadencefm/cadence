@@ -5,7 +5,7 @@ use crate::lanes::LanePos;
 use crate::mixing::{Mixing, Playhead};
 use crate::scheduler::Scheduler;
 use crate::voices::{Block, Now, Played, Pool};
-use cadence_dsp::rate::{control_stride_mask, AUDIO_SUB_BLOCK_FRAMES};
+use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate, AUDIO_SUB_BLOCK_FRAMES};
 use cadence_dsp::smooth::Pace;
 use cadence_dsp::tempo::Bpm;
 use cadence_playback::samples::SampleBank;
@@ -18,7 +18,7 @@ mod tests;
 
 /// How often what moves by itself is read where the transport is, counted from the
 /// start of each step.
-const FOLLOW_HZ: f64 = 750.0;
+pub(crate) const FOLLOW_HZ: f64 = 750.0;
 
 /// A score being played.
 ///
@@ -65,6 +65,7 @@ pub struct Player {
 impl Player {
     /// A score with the samples its racks play, at rest on its first step.
     pub fn new(score: Score, samples: SampleBank, sample_rate: f64) -> Self {
+        let sample_rate = sanitize_sample_rate(sample_rate);
         let bpm = tempo_at(&score, 0);
         Self {
             mixing: Mixing::new(score.sound(), sample_rate),
@@ -302,14 +303,14 @@ impl Player {
 }
 
 /// The tempo a transport step is played at.
-fn tempo_at(score: &Score, step: u64) -> Bpm {
+pub(crate) fn tempo_at(score: &Score, step: u64) -> Bpm {
     let tempo = score.tempo();
     score.slot(step).map_or(tempo.base(), |slot| tempo.at(slot))
 }
 
 /// Strikes a note of the score: its voices start, and the mixing is told of it for
 /// as long as its longest tone is held.
-fn strike(
+pub(crate) fn strike(
     voices: &mut Pool,
     mixing: &mut Mixing,
     now: &Now<'_>,
@@ -321,5 +322,5 @@ fn strike(
     let steps = f64::from(held.fold(0.0, f32::max));
     let frames = (steps * now.bpm.step_seconds() * voices.rate()).round();
     let frames = frames.clamp(1.0, f64::from(u32::MAX)) as u32;
-    mixing.struck(played.rack, played.lane, frames);
+    mixing.struck(played.rack, played.lane, Some(frames));
 }

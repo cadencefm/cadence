@@ -23,6 +23,11 @@ impl Held {
         })
     }
 
+    /// How many frames back the oldest frame anything waits for lies.
+    pub const fn longest(&self) -> usize {
+        self.longest
+    }
+
     /// Whether everything kept that was not silence has been read, so that it can be
     /// left alone until there is sound again.
     pub fn is_drained(&self) -> bool {

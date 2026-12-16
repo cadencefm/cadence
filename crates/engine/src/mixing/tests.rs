@@ -315,7 +315,7 @@ impl Desk {
             .slot_of(rack)
             .expect("a rack of the sound");
         let gate = (held_ms * 0.001 * RATE) as u32;
-        self.mixing.struck(slot, lane, gate);
+        self.mixing.struck(slot, lane, Some(gate));
     }
 }
 

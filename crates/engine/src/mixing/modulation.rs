@@ -30,8 +30,27 @@ pub(super) struct Strike {
     pub lane: Option<LaneId>,
     /// Whether the note's rack leads into this strip.
     pub through: bool,
-    /// How long the note is held, in frames.
-    pub gate: u32,
+    /// How long the note is held, in frames, or `None` for a key held by hand until
+    /// explicitly released.
+    pub gate: Option<u32>,
+}
+
+/// An event waiting on a modulator's latency alignment queue.
+#[derive(Clone, Copy, Debug)]
+enum Event {
+    Strike(Strike),
+    Release,
+}
+
+/// How an envelope modulator's current note gate is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeldGate {
+    /// No active note gate.
+    Idle,
+    /// Timed score note with so many frames left before release.
+    Timed(u32),
+    /// Hand-held key released only by an explicit release call.
+    Key,
 }
 
 /// One parameter of a modulator that a lane moves.
@@ -43,9 +62,9 @@ struct Moved {
 /// One modulator, running for what it moves at one place in its strip.
 struct Running {
     id: ModulatorId,
-    /// The notes still to be heard, each as many frames after it is struck as its
-    /// sound takes to reach what this moves.
-    coming: Awaited<Strike, WAITING>,
+    /// The notes and releases still to be heard, each as many frames after it is struck
+    /// as its sound takes to reach what this moves.
+    coming: Awaited<Event, WAITING>,
     /// Its settings as written, and as its lanes have them now.
     rest: ModKind,
     kind: ModKind,
@@ -59,8 +78,8 @@ struct Running {
     rng: XorShift32,
     held: f64,
     env: ModularEnv,
-    /// How many more frames the note that started the envelope is held.
-    gate_left: u32,
+    /// How the note that started the envelope is held.
+    gate: HeldGate,
     level: f32,
     /// What it gives now: an LFO from -1 to 1 or from 0 to 1, an envelope from 0 to 1.
     out: f32,
@@ -106,7 +125,7 @@ impl Running {
             rng,
             held,
             env: ModularEnv::new_idle(sample_rate, env),
-            gate_left: 0,
+            gate: HeldGate::Idle,
             level: 0.0,
             out: 0.0,
             read: 0.0,
@@ -162,7 +181,10 @@ impl Running {
         match self.kind {
             ModKind::Env(env) => {
                 self.env.retrigger(sample_rate, env.to_dsp_params());
-                self.gate_left = strike.gate.max(1);
+                self.gate = match strike.gate {
+                    Some(frames) => HeldGate::Timed(frames.max(1)),
+                    None => HeldGate::Key,
+                };
                 // One frame at once, so that an envelope with no attack already
                 // stands open for the block the note sounds in.
                 self.level = sanitize_unit(self.env.next(env.sustain) as f32);
@@ -172,6 +194,34 @@ impl Running {
         }
         self.sound();
         self.read = self.out;
+    }
+
+    fn hears_release(&self, through: bool) -> bool {
+        self.trigger_lane.is_none()
+            && through
+            && matches!(self.kind, ModKind::Env(_))
+            && !self.bypassed
+    }
+
+    fn release(&mut self) {
+        if matches!(self.kind, ModKind::Env(_)) && self.gate == HeldGate::Key {
+            self.env.release();
+            self.gate = HeldGate::Idle;
+        }
+    }
+
+    fn inherit_from(&mut self, previous: &Self) {
+        self.clock = previous.clock;
+        self.rng = previous.rng;
+        self.held = previous.held;
+        self.env = previous.env;
+        self.gate = previous.gate;
+        self.level = previous.level;
+        if self.coming.after() == previous.coming.after() {
+            self.coming = previous.coming;
+        }
+        self.sound();
+        self.read = previous.read;
     }
 
     fn run(&mut self, frames: usize, sample_rate: f64, bpm: Bpm) {
@@ -187,10 +237,13 @@ impl Running {
             ModKind::Env(env) => {
                 let mut level = f64::from(self.level);
                 for _ in 0..frames {
-                    if self.gate_left > 0 {
-                        self.gate_left -= 1;
-                        if self.gate_left == 0 {
-                            self.env.release();
+                    if let HeldGate::Timed(left) = &mut self.gate {
+                        if *left > 0 {
+                            *left -= 1;
+                            if *left == 0 {
+                                self.env.release();
+                                self.gate = HeldGate::Idle;
+                            }
                         }
                     }
                     level = self.env.next(env.sustain);
@@ -315,7 +368,50 @@ impl Modulation {
             }
             match running.coming.after() {
                 0 => running.strike(strike, self.sample_rate),
-                _ => running.coming.put(*strike),
+                _ => running.coming.put(Event::Strike(*strike)),
+            }
+        }
+    }
+
+    /// Releases every envelope modulator listening for hand-held notes through this
+    /// strip when the release reaches what the modulator moves.
+    pub fn release(&mut self, through: bool) {
+        for running in &mut self.running {
+            if !running.hears_release(through) {
+                continue;
+            }
+            match running.coming.after() {
+                0 => running.release(),
+                _ => running.coming.put(Event::Release),
+            }
+        }
+    }
+
+    /// Releases every hand-held envelope modulator immediately.
+    pub fn release_all(&mut self) {
+        for running in &mut self.running {
+            running.release();
+        }
+    }
+
+    /// Carries running phase, envelope and RNG state across a live score swap for
+    /// modulators keeping the same identity and kind.
+    pub fn inherit_from(&mut self, previous: &Self) {
+        for running in &mut self.running {
+            let exact = previous.running.iter().find(|prev| {
+                prev.id == running.id
+                    && std::mem::discriminant(&prev.rest) == std::mem::discriminant(&running.rest)
+                    && prev.coming.after() == running.coming.after()
+            });
+            let matched = exact.or_else(|| {
+                previous.running.iter().find(|prev| {
+                    prev.id == running.id
+                        && std::mem::discriminant(&prev.rest)
+                            == std::mem::discriminant(&running.rest)
+                })
+            });
+            if let Some(prev) = matched {
+                running.inherit_from(prev);
             }
         }
     }
@@ -334,14 +430,17 @@ impl Modulation {
         for running in &mut self.running {
             let mut due = [None; WAITING];
             let mut count = 0;
-            running.coming.pass(frames, |_, strike| {
+            running.coming.pass(frames, |_, event| {
                 if let Some(place) = due.get_mut(count) {
-                    *place = Some(strike);
+                    *place = Some(event);
                     count += 1;
                 }
             });
-            for strike in due.iter().flatten() {
-                running.strike(strike, self.sample_rate);
+            for event in due.iter().flatten() {
+                match event {
+                    Event::Strike(strike) => running.strike(strike, self.sample_rate),
+                    Event::Release => running.release(),
+                }
             }
         }
     }

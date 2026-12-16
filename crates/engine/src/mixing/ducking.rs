@@ -5,7 +5,7 @@ use cadence_dsp::gain::duck_recovery_gain;
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
 use cadence_dsp::smooth::{Smoother, PRESS_MS};
 use cadence_id::LaneId;
-use cadence_sound::mixer::Duck;
+use cadence_sound::mixer::{Duck, StripRef};
 
 /// The level of each frame of a block for every strip, as ducks press it.
 pub(super) struct Pressed {
@@ -43,6 +43,8 @@ impl Pressed {
 /// One duck, running.
 struct Running {
     lane: LaneId,
+    /// The strip it presses, by identity, for matching across live score swaps.
+    target: StripRef,
     /// The strip it presses, by its place among the strips.
     strip: usize,
     depth: f32,
@@ -82,6 +84,7 @@ impl Ducking {
             let (strip, late) = placed(duck)?;
             Some(Running {
                 lane: duck.source_lane(),
+                target: duck.target(),
                 strip,
                 depth: duck.depth(),
                 recovery: f64::from(duck.recovery_ms()) * 0.001 * sample_rate,
@@ -99,6 +102,24 @@ impl Ducking {
     /// Whether any duck listens for notes.
     pub fn hears_notes(&self) -> bool {
         !self.ducks.is_empty()
+    }
+
+    /// Carries active duck recovery curves across a live score swap for ducks keeping the
+    /// same source lane and target strip.
+    pub fn inherit_from(&mut self, previous: &Self) {
+        for duck in &mut self.ducks {
+            let matched = previous
+                .ducks
+                .iter()
+                .find(|prev| prev.lane == duck.lane && prev.target == duck.target);
+            if let Some(prev) = matched {
+                duck.since = prev.since;
+                duck.level = prev.level;
+                if duck.coming.after() == prev.coming.after() {
+                    duck.coming = prev.coming;
+                }
+            }
+        }
     }
 
     /// A note on `lane` presses what ducks under it.

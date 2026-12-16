@@ -851,17 +851,17 @@ fn the_transport_plays_the_last_step_it_counts_and_comes_to_rest_there() {
 }
 
 #[test]
-fn a_step_of_a_frame_begins_on_each_frame() {
-    // At this rate a step is less than a frame, so it lasts one.
+fn a_rate_below_the_minimum_runs_at_the_minimum_up_to_the_last_step() {
+    // A rate below the sanitized minimum (1 kHz) is held to 1 kHz for clock, voices and
+    // mixing alike, so at 120 BPM each step lasts 125 frames.
     let mut score = song(sound(racks(), 4));
     write(&mut score, 1, LEAD, 0.5, &[60]);
     let score = score.finish().expect("a score");
     let mut player = Player::new(score, SampleBank::default(), 4.0);
     player.play(u64::MAX - 8, None);
-    // Each run is a frame at the least, so the nine steps are over within sixty-four.
-    let runs = (0..64).map_while(|_| player.render_run().map(<[_]>::len));
+    let runs = (0..2_000).map_while(|_| player.render_run().map(<[_]>::len));
     let frames: usize = runs.sum();
-    assert_eq!(frames, 9);
+    assert_eq!(frames, 9 * 125);
     assert_eq!(player.position(), u64::MAX as f64);
 }
 
@@ -2145,4 +2145,19 @@ fn stopping_or_seeking_mid_interval_clears_stale_ramp_state() {
         "play(2, None) after mid-interval split did not start a fresh 64-frame ramp: got {}, expected {expected_step2_end}",
         after_seek[63][0]
     );
+}
+
+#[test]
+fn player_sanitizes_sample_rate_once_for_clock_voices_and_mixing() {
+    let score = song_with_a_note(1, 0.0);
+    for (given, expected_rate) in [(f64::NAN, 48_000.0), (0.0, 1_000.0), (1e9, 384_000.0)] {
+        let mut from_given = Player::new(score.clone(), SampleBank::default(), given);
+        let mut from_expected = Player::new(score.clone(), SampleBank::default(), expected_rate);
+        from_given.play(0, None);
+        from_expected.play(0, None);
+        let frames = (2.0 * BPM.step_seconds() * expected_rate).round() as usize;
+        let a = hear(&mut from_given, frames.min(20_000), 64);
+        let b = hear(&mut from_expected, frames.min(20_000), 64);
+        assert_eq!(a, b, "given rate {given} must match {expected_rate}");
+    }
 }
