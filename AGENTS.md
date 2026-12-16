@@ -65,8 +65,9 @@ Run all applicable gates after your final edit and report exact results:
 1. `cargo fmt --all -- --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
 3. `cargo clippy --no-default-features --all-targets -- -D warnings`
-4. `cargo test -p cadence-engine --lib` (debug stack safety)
-5. `cargo test --workspace` (all unit, integration, and headless GPU suites)
-6. `cargo test --release --test audio_invariants` (required whenever touching `core`, `engine`, or `examples`)
-7. Visually inspect regenerated Metal GPU PNGs via `read_file` whenever modifying GUI rendering or layouts (verifying [`docs/spec/design-system.md`](docs/spec/design-system.md) compliance across `85%`, `100%`, and `150%` `ui_scale` and dark/light themes when changing chrome or layout metrics).
-8. Include **`### Smells / Follow-ups Spotted`** (or explicitly state `None spotted`) in every completion report.
+4. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
+5. `cargo test -p cadence-engine --lib` (debug stack safety)
+6. `cargo test --workspace` (all unit, integration, and headless GPU suites)
+7. `cargo test --release --test audio_invariants` (required whenever touching `core`, `engine`, or `examples`)
+8. Visually inspect regenerated Metal GPU PNGs via `read_file` whenever modifying GUI rendering or layouts (verifying [`docs/spec/design-system.md`](docs/spec/design-system.md) compliance across `85%`, `100%`, and `150%` `ui_scale` and dark/light themes when changing chrome or layout metrics).
+9. Include **`### Smells / Follow-ups Spotted`** (or explicitly state `None spotted`) in every completion report.

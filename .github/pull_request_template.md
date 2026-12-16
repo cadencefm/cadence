@@ -14,6 +14,7 @@
 - [ ] `cargo fmt --all -- --check`
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings`
 - [ ] `cargo clippy --no-default-features --all-targets -- -D warnings`
+- [ ] `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
 - [ ] `cargo test -p cadence-engine --lib`
 - [ ] `cargo test --workspace`
 - [ ] `cargo test --release --test audio_invariants` *(if touching `core`, `engine`, or `examples`)*

@@ -38,6 +38,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy (headless no-default-features)
         run: cargo clippy --no-default-features --all-targets -- -D warnings
+      - name: Check Rust API documentation
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
   test-linux:
     name: Test (Linux)

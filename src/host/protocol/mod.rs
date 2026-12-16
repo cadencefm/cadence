@@ -440,7 +440,7 @@ impl Drop for TapBusyGuard {
 
 /// Self-contained off-GUI live audio tap capture job.
 ///
-/// Owns its [`TapBusyGuard`] from construction so dropping the job without
+/// Owns its `TapBusyGuard` from construction so dropping the job without
 /// running [`execute`](Self::execute) (for example, if `thread::Builder::spawn`
 /// fails) unconditionally stops the tap and releases `live_tap_busy`.
 pub struct LiveListenJob {

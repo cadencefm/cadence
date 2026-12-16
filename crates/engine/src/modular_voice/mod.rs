@@ -532,8 +532,8 @@ impl ModularVoice {
     /// DSP states yet (so mono retarget can inspect & preserve them in Stage 2).
     ///
     /// Callers may apply trigger-time `ModLane`s and `ParamLock`s via
-    /// [`apply_trigger_module_param`], [`apply_trigger_cable_norm`], and
-    /// [`set_trigger_zone_overrides`] before calling [`finalize_trigger`].
+    /// [`Self::apply_trigger_module_param`], [`Self::apply_trigger_cable_norm`], and
+    /// [`Self::set_trigger_zone_overrides`] before calling [`Self::finalize_trigger`].
     pub fn begin_trigger_from_zone(&mut self, spec: &ZoneTriggerSpec<'_>) -> bool {
         let ZoneTriggerSpec {
             rack_id,
@@ -641,7 +641,7 @@ impl ModularVoice {
         }
     }
 
-    /// Apply a trigger-time normalized value to a module parameter before [`finalize_trigger`].
+    /// Apply a trigger-time normalized value to a module parameter before [`Self::finalize_trigger`].
     #[inline]
     pub fn apply_trigger_module_param(
         &mut self,
@@ -662,7 +662,7 @@ impl ModularVoice {
         }
     }
 
-    /// Apply a trigger-time normalized value to a patch cable attenuverter before [`finalize_trigger`].
+    /// Apply a trigger-time normalized value to a patch cable attenuverter before [`Self::finalize_trigger`].
     #[inline]
     pub fn apply_trigger_cable_norm(&mut self, cable_id: u16, norm: f32, lock: bool) {
         let Some(ci) = self.cable_index_for_id(cable_id) else {
@@ -688,7 +688,7 @@ impl ModularVoice {
         self.glide_coeff = glide_coeff_ms(ms, self.sample_rate);
     }
 
-    /// Apply trigger-time zone-level overrides (from ModLanes/P-locks) before [`finalize_trigger`].
+    /// Apply trigger-time zone-level overrides (from ModLanes/P-locks) before [`Self::finalize_trigger`].
     #[inline]
     pub fn set_trigger_zone_overrides(
         &mut self,

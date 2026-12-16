@@ -13,7 +13,7 @@ use cadence_core::params::{ParamRef, VoiceSlotParam};
 use cadence_core::runtime::AudioSnapshot;
 
 /// Focused domain entity descriptor used by the GPU renderer to tether keyboard-summoned (`;`)
-/// Capsule Radials directly to the rendered [`HitTarget`] of the focused entity (falling back
+/// Capsule Radials directly to the rendered `HitTarget` of the focused entity (falling back
 /// to the focused deck center when off-screen).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusedEntityAnchor {

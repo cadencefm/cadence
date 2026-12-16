@@ -18,13 +18,13 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 /// `10^(gain_db / 40)` stays strictly bounded and finite.
 pub const RBJ_MAX_GAIN_DB: f64 = 48.0;
 
-/// High-pass cutoff (Hz) at or below which the 4-band studio [`Eq`] bypasses its HPF stage.
+/// High-pass cutoff (Hz) at or below which the 4-band studio [`Eq`](struct@Eq) bypasses its HPF stage.
 pub const EQ_HPF_BYPASS_HZ: f32 = 21.0;
 
-/// Fixed low-shelf corner frequency (Hz) for Cadence's 4-band studio [`Eq`].
+/// Fixed low-shelf corner frequency (Hz) for Cadence's 4-band studio [`Eq`](struct@Eq).
 pub const EQ_LOW_SHELF_HZ: f64 = 120.0;
 
-/// Fixed high-shelf corner frequency (Hz) for Cadence's 4-band studio [`Eq`].
+/// Fixed high-shelf corner frequency (Hz) for Cadence's 4-band studio [`Eq`](struct@Eq).
 pub const EQ_HIGH_SHELF_HZ: f64 = 6_000.0;
 
 /// Bilinear-prewarped normalized frequency ratio `tan(pi * f / sr) / tan(pi * fc / sr)`
