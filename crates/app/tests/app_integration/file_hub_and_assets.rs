@@ -1003,20 +1003,25 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         "missing external song should fail at the request, got: {err:#}"
     );
     assert!(!app.project_replacement_pending());
-    let original = app.project().clone();
     for action in [
         Action::Load {
             path: source.clone(),
         },
         Action::ImportExternal { path: source },
     ] {
+        app.apply(Action::SetTempo { bpm: 159.0 }).unwrap();
+        let original = app.project().clone();
         app.apply(action).unwrap();
         assert!(app.project_replacement_pending());
         assert_eq!(app.project(), &original);
         assert!(app.press_keys(["y"]).unwrap()[0].project_boundary);
         assert_eq!(app.project().title.as_str(), "Next");
-        assert!(app.apply(Action::Undo).unwrap().project_boundary);
-        assert_eq!(app.project(), &original);
+        assert!(app.document().is_untitled());
+        assert!(!app.dirty());
+        let imported = app.project().clone();
+        assert!(!app.apply(Action::Undo).unwrap().changed);
+        assert!(!app.apply(Action::Redo).unwrap().changed);
+        assert_eq!(app.project(), &imported);
     }
 }
 

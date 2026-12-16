@@ -124,14 +124,14 @@ impl LiveSession {
         Ok(())
     }
 
-    pub(crate) fn prepare_new_document(
-        &self,
-        doc: &Document,
-        project: &Project,
-        flags: &LiveFlags,
-    ) -> Result<PreparedPlayback> {
-        let performance = Performance::new_with_flags(project, flags.clone());
-        self.prepare_playback(doc, project, flags, performance, Vec::new())
+    pub(crate) fn relocate_samples(&mut self, paths: &cadence_core::assets::SampleRelocation) {
+        self.perf.relocate_samples(paths);
+        paths.apply_to_score(&mut self.audio_score);
+    }
+
+    pub(crate) fn prepare_new_document(&self, doc: &Document) -> Result<PreparedPlayback> {
+        let performance = Performance::new_with_flags(doc.project(), doc.flags().clone());
+        self.prepare_playback(doc, doc.project(), doc.flags(), performance, Vec::new())
     }
 
     pub(crate) fn prepare_recovery(

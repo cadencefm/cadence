@@ -73,30 +73,6 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
-        let parent = absolute_parent_with_io(self.io.as_ref(), &path)?;
-        let preview = self.cancel_active_preview_browser()?;
-        let saved = self.build_saved_project(&parent);
-        document::atomic_save_with_io(self.io.as_ref(), &saved, self.doc.flags(), &path)?;
-        let base_changed = parent != *self.doc.asset_base();
-        let bindings_changed = document::sample_bindings_changed(self.doc.project(), &saved);
-        self.doc.record_saved_at(saved, parent, path.clone());
-        if base_changed {
-            self.refresh_catalogs(state::CatalogRefresh::Project);
-        }
-        if base_changed || bindings_changed {
-            self.sync_loaded_samples();
-        }
-        self.feedback.show(format!("Saved {}", path.display()));
-        self.note_project_success(&path);
-        let mut out = Outcome {
-            samples_changed: base_changed || bindings_changed,
-            ..Outcome::default()
-        };
-        out.merge(preview);
-        Ok(out)
-    }
-
     pub(crate) fn apply_export(&mut self, path: PathBuf, bars: Option<u32>) -> Result<Outcome> {
         let scope = if bars.is_some() {
             ExportScopeKind::CustomBars

@@ -16,13 +16,12 @@ use cadence_core::rack::{
 use cadence_core::runtime::{SampleBank, TransportIntent};
 use cadence_core::sampler::{SampleData, SampleLibrary};
 use cadence_core::score::ScoreWindow;
+pub use cadence_core::store::MAX_PROJECT_BYTES;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
-const HISTORY_LIMIT: usize = 128;
-pub use cadence_core::store::MAX_PROJECT_BYTES;
 
 pub use cadence_core::material::{
     ArpMode, Boundary, ConductorSlots, Consumer, ContextMode, Edit, EditTiming, EventOrigin, Id,

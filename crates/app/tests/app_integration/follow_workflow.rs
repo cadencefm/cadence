@@ -482,6 +482,8 @@ fn off_mixer_and_hidden_pattern_views_do_not_record_invisible_clocks() {
 #[test]
 fn document_boundaries_clear_old_anchors_but_keep_the_preference() {
     let mut a = app(4);
+    let path = a.document().save_path().clone();
+    a.apply(Action::Save { path: path.clone() }).unwrap();
     follow(&mut a);
     a.observe_transport(83, 83 + 1, true, false);
     assert_eq!(a.pattern_view_page(20).unwrap().origin, PageOrigin::Held);
@@ -490,7 +492,8 @@ fn document_boundaries_clear_old_anchors_but_keep_the_preference() {
     })
     .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
-    a.apply(Action::Undo).unwrap();
+    assert!(!a.apply(Action::Undo).unwrap().changed);
+    assert!(a.apply(Action::Load { path }).unwrap().project_boundary);
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.apply(Action::SelectNode { node: 4 }).unwrap();
     follow(&mut a);

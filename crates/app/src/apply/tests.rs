@@ -139,6 +139,97 @@ fn save_and_open_reads_the_just_saved_project() {
 }
 
 #[test]
+fn a_failed_confirmed_open_keeps_both_directions_of_history_and_playback() {
+    let (mut app, io) = demo_memory_app();
+    let path = PathBuf::from("/virtual/studio/open.json");
+    io.insert_document(&path, Project::empty(), LiveFlags::default());
+    let source = app.document().save_path().clone();
+    let start = app.project().clone();
+    app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
+    app.apply(Action::SetTempo { bpm: 151.0 }).unwrap();
+    app.apply(Action::Undo).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(7);
+    let current = app.project().clone();
+    let revision = app.revision();
+    let live = app.live_state();
+    app.apply(Action::Load { path: path.clone() }).unwrap();
+    let mut bad = Project::demo();
+    bad.racks.clear();
+    io.insert_document(&path, bad, LiveFlags::default());
+    assert!(app.press_keys(["y"]).is_err());
+    assert_eq!(app.project(), &current);
+    assert_eq!(app.document().save_path(), &source);
+    assert_eq!(app.revision(), revision);
+    assert!(app.dirty());
+    assert_eq!(app.live_state(), live);
+    app.apply(Action::Redo).unwrap();
+    assert_eq!(app.project().bpm.as_f64(), 151.0);
+    app.apply(Action::Undo).unwrap();
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project(), &start);
+    assert!(!app.dirty());
+}
+
+#[test]
+fn a_rejected_take_path_leaves_the_original_project_recording() {
+    let io = Arc::new(MemoryHostIo::new("/virtual"));
+    let mut song = Project::demo();
+    let mut voice = cadence_core::rack::RackPatch::default_sampler();
+    voice.sampler_modules_mut().next().unwrap().2.path = Some("./tone.wav".into());
+    *song.racks[0].voice_patch_mut().unwrap() = voice;
+    // The recording's locator fits in its original folder. From the new
+    // project, reaching the same recording would exceed the path limit.
+    let source = PathBuf::from("/virtual")
+        .join("long/".repeat(220))
+        .join("song.json");
+    let destination = PathBuf::from("/virtual/other/song.json");
+    io.insert_document(&destination, Project::empty(), LiveFlags::default());
+    let mut app = App::new_with_host_io(song, source.clone(), io).unwrap();
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(6);
+    let active = app.take_recording().unwrap();
+    let error = app.apply(Action::Load { path: destination }).unwrap_err();
+    assert!(error.to_string().contains("Sample path"), "{error:#}");
+    assert_eq!(app.take_recording(), Some(active));
+    assert!(app.playing());
+    assert_eq!(app.document().save_path(), &source);
+    app.advance(4);
+    app.apply(Action::Stop).unwrap();
+    assert_eq!(app.current_take().unwrap().end_step, 10);
+}
+
+#[test]
+fn new_project_undo_returns_to_its_initial_state_and_first_save_keeps_its_name() {
+    let (mut app, io) = demo_memory_app();
+    let original = app.document().save_path().clone();
+    app.apply(Action::New {
+        title: Some("Sketch".into()),
+    })
+    .unwrap();
+    let blank = app.project().clone();
+    assert!(app.document().is_untitled());
+    assert!(!app.dirty());
+    app.apply(Action::SetTempo { bpm: 139.0 }).unwrap();
+    app.apply(Action::Undo).unwrap();
+    assert!(!app.dirty());
+    assert_eq!(app.project(), &blank);
+    assert!(!app.apply(Action::Undo).unwrap().changed);
+    app.apply(Action::Redo).unwrap();
+    let path = PathBuf::from("/virtual/studio/new/song.json");
+    app.apply(Action::Save { path: path.clone() }).unwrap();
+    app.apply(Action::Undo).unwrap();
+    assert!(app.dirty());
+    assert!(!app.document().is_untitled());
+    assert_eq!(app.document().save_path(), &path);
+    app.press_keys(["Ctrl+s"]).unwrap();
+    assert_eq!(io.saved_document(&path).unwrap().0, blank);
+    assert!(io.saved_document(original).is_none());
+    assert!(!app.dirty());
+}
+
+#[test]
 fn addressed_value_mode_edits_and_scoped_curve_gestures_keep_distinct_breakpoints() {
     let demo = Project::demo();
     let visit = &demo.instances[0];

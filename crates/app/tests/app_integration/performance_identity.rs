@@ -122,17 +122,22 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     let ordinary = a.apply(Action::Undo).unwrap();
     assert!(!ordinary.project_boundary);
     hold_note(&mut a);
-    let across = a.apply(Action::Undo).unwrap();
-    assert!(across.project_boundary);
+    let empty = a.apply(Action::Undo).unwrap();
+    assert!(!empty.changed && !empty.project_boundary);
+    assert!(empty.transport.is_empty() && empty.live_notes.is_empty());
+    assert_eq!(a.project(), &other);
+    assert!(!a.dirty());
     assert!(matches!(
-        across.live_notes.as_slice(),
+        a.release_held().live_notes.as_slice(),
         [cadence_app::LiveNoteEvent::Off(_)]
     ));
-    assert!(across
-        .transport
-        .contains(&cadence_core::runtime::TransportIntent::Reset { step: 0 }));
-    assert!(a.apply(Action::Redo).unwrap().project_boundary);
+    let redo = a.apply(Action::Redo).unwrap();
+    assert!(redo.changed && !redo.project_boundary);
+    assert_eq!(a.project().bpm.as_f64(), 140.0);
+    assert!(a.dirty());
+    a.apply(Action::Undo).unwrap();
     assert!(a.apply(Action::Load { path }).unwrap().project_boundary);
+    assert!(!a.apply(Action::Redo).unwrap().changed);
 }
 
 #[test]

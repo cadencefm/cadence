@@ -1039,6 +1039,19 @@ impl HostIo for MemoryHostIo {
     }
 }
 
+/// Resolve symlinks through the deepest existing ancestor. A new save
+/// folder or a missing sample may still have a relative tail.
+pub(crate) fn canonical_location(io: &dyn HostIo, path: &Path) -> PathBuf {
+    for prefix in path.ancestors() {
+        if let Ok(root) = io.canonicalize(prefix) {
+            if let Ok(tail) = path.strip_prefix(prefix) {
+                return normalize_path(&root, tail);
+            }
+        }
+    }
+    normalize_path(Path::new(""), path)
+}
+
 fn normalize_path(cwd: &Path, path: &Path) -> PathBuf {
     let joined = if path.is_absolute() {
         path.to_path_buf()

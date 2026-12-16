@@ -308,7 +308,7 @@ mod tests {
     use cadence_core::filter_patterns::FilterEnvPreset;
 
     #[test]
-    fn save_as_history_rebinds_local_grooves_and_preserves_explicit_presets() {
+    fn undo_keeps_the_saved_directory_grooves_and_explicit_presets() {
         let io = Arc::new(MemoryHostIo::new("/studio"));
         for (root, slot) in [("a", 1), ("b", 2)] {
             io.insert_filter_grooves_file(
@@ -347,9 +347,11 @@ mod tests {
         })
         .unwrap();
         check(&app, 2);
-        assert!(app.apply(Action::Undo).unwrap().samples_changed);
-        check(&app, 1);
-        assert!(app.apply(Action::Redo).unwrap().samples_changed);
+        assert!(!app.apply(Action::Undo).unwrap().samples_changed);
+        assert!(app.dirty());
+        check(&app, 2);
+        assert!(!app.apply(Action::Redo).unwrap().samples_changed);
+        assert!(!app.dirty());
         check(&app, 2);
         app.apply(Action::ReloadPresets).unwrap();
         assert!(app.presets().roots().is_empty());

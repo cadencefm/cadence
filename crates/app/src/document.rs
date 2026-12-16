@@ -1,8 +1,11 @@
 //! Loading, saving, committing edits and undo history.
 use super::*;
+mod history;
 mod identity;
+mod save;
+use history::History;
 pub(crate) use identity::ZoneIdentity;
-use identity::{Identities, Retirement, ZoneHistory};
+use identity::{Identities, Retirement};
 
 pub fn load_document_with_io(io: &dyn HostIo, path: &Path) -> Result<(Project, LiveFlags)> {
     let (project, flags) = io.load_document(path)?;
@@ -39,7 +42,7 @@ pub(super) fn absolute_parent_with_io(io: &dyn HostIo, path: &Path) -> Result<Pa
     } else {
         io.current_dir()?.join(parent)
     };
-    Ok(io.canonicalize(&path).unwrap_or(path))
+    Ok(crate::host_io::canonical_location(io, &path))
 }
 
 use crate::live_session::{PreparedPlayback, Ride};
@@ -58,28 +61,6 @@ impl DocumentPath {
         match self {
             Self::Native(path) | Self::Suggested(path) => path,
         }
-    }
-}
-
-pub(super) struct History {
-    project: Project,
-    /// Saved only to restore the previous document's flags across a New/Open boundary;
-    /// same-document undo and redo never touch live flags.
-    boundary_flags: LiveFlags,
-    zone_history: ZoneHistory,
-    retired: Vec<Retirement>,
-    asset_base: PathBuf,
-    save_path: DocumentPath,
-    identity: u64,
-    selection: Option<Selection>,
-}
-
-impl History {
-    pub(super) fn identity(&self) -> u64 {
-        self.identity
-    }
-    pub(super) fn project(&self) -> &Project {
-        &self.project
     }
 }
 
@@ -164,10 +145,8 @@ pub(super) enum CoalesceKey {
     },
 }
 
-/// The authored document: the project and its compiled score, its live flags
-/// (outside undo), its identity across New and Open, its save state and undo
-/// history. Every change to the project goes through `install`, `restore` or
-/// `adopt`, so the revision, the object-ID high-water mark and history always agree.
+/// An open project owns its edit history and the baseline for unsaved
+/// changes. A replacement is a fresh document prepared before publication.
 pub struct Document {
     project: Project,
     flags: LiveFlags,
@@ -175,18 +154,13 @@ pub struct Document {
     revision: u64,
     save_path: DocumentPath,
     asset_base: PathBuf,
-    /// Distinguishes documents across New and Open; undo can cross them.
     identity: u64,
-    identity_high_water: u64,
     identities: Identities,
     /// The highest object ID ever used, so new objects never reuse one.
     high_water: Id,
-    undo: Vec<History>,
-    redo: Vec<History>,
-    coalesce_key: Option<CoalesceKey>,
+    history: History,
     saved: Project,
     saved_flags: LiveFlags,
-    saved_asset_base: PathBuf,
 }
 
 /// A proposed edit may need additional identities as it discovers splits or forks.
@@ -237,7 +211,6 @@ impl Document {
             identities: Identities::new(&project),
             saved: project.clone(),
             saved_flags: flags.clone(),
-            saved_asset_base: asset_base.clone(),
             project,
             flags,
             compiled,
@@ -245,10 +218,7 @@ impl Document {
             save_path,
             asset_base,
             identity: 0,
-            identity_high_water: 0,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            coalesce_key: None,
+            history: History::default(),
         })
     }
     pub(super) fn set_filter_grooves_bank(
@@ -289,9 +259,7 @@ impl Document {
         self.dirty_for(&self.project)
     }
     pub(super) fn dirty_for(&self, project: &Project) -> bool {
-        *project != self.saved
-            || self.flags != self.saved_flags
-            || self.asset_base != self.saved_asset_base
+        *project != self.saved || self.flags != self.saved_flags
     }
     pub(super) fn identity(&self) -> u64 {
         self.identity
@@ -439,26 +407,6 @@ impl Document {
         self.compiled = prepared.compiled;
     }
 
-    /// History policy belongs to the document. A gesture reuses its initial
-    /// snapshot only while the undo head and coalescing key still match.
-    fn record_edit(
-        &mut self,
-        prepared: PreparedEdit,
-        selection: Selection,
-        gesture: Option<(CoalesceKey, bool)>,
-    ) {
-        let reuse = gesture.is_some_and(|(key, continuing)| {
-            continuing
-                && self.coalesce_key == Some(key)
-                && !self.undo.is_empty()
-                && self.redo.is_empty()
-        });
-        if !reuse {
-            self.push_undo(Some(selection));
-        }
-        self.install(prepared, gesture.map(|(key, _)| key));
-    }
-
     /// A kept performance spans navigation gestures but ends at the next
     /// authored revision. Only the live passage owner can issue an extension.
     fn prepare_extension(
@@ -467,7 +415,7 @@ impl Document {
     ) -> Result<(PreparedEdit, Vec<Edit>, crate::overrides::GrowingKeeps)> {
         let (revision, edits, next) = extension.into_parts();
         ensure!(
-            revision == self.revision && !self.undo.is_empty() && self.redo.is_empty(),
+            revision == self.revision && self.history.can_extend(),
             "Kept passage no longer owns the current revision"
         );
         Ok((self.prepare(&edits)?, edits, next))
@@ -481,30 +429,37 @@ impl Document {
         }
     }
 
-    fn install(&mut self, prepared: PreparedEdit, gesture: Option<CoalesceKey>) {
-        self.coalesce_key = gesture;
+    fn install(&mut self, prepared: PreparedEdit) {
         self.revision += 1;
         self.high_water = self.high_water.max(prepared.project.max_id());
         self.identities
             .observe(&prepared.project, &prepared.retired);
-        if let Some(entry) = self.undo.last_mut() {
-            entry.retired.extend(prepared.retired);
-        }
+        self.history.retire(prepared.retired);
         prepared.project.prune_flags(&mut self.flags);
         self.project = prepared.project;
         self.compiled = prepared.compiled;
     }
 
-    pub(super) fn break_coalesce(&mut self) {
-        self.coalesce_key = None;
+    fn record_edit(
+        &mut self,
+        prepared: PreparedEdit,
+        selection: Selection,
+        gesture: Option<(CoalesceKey, bool)>,
+    ) {
+        self.history.record(&self.project, Some(selection), gesture);
+        self.install(prepared);
     }
+
+    pub(super) fn break_coalesce(&mut self) {
+        self.history.break_coalesce();
+    }
+
     /// Temporarily swap a Voice Rack's patch starting from an untouched `base` project snapshot
     /// for non-destructive live auditioning (Preset Browser scroll preview).
     ///
     /// Always clones `base` (never a previously previewed project) so scrolling past a preset with
     /// fewer zones (such as `Blank Kit`) never cascades zone-pruning into subsequent
-    /// previews or leaks into the real document. Never touches `undo`, `redo`, `saved`, `revision`,
-    /// `high_water`, or `coalesce_key`.
+    /// previews or leaks into the real document. Leaves history and the saved baseline intact.
     pub(super) fn preview_rack_voice_from(
         &mut self,
         base: &Project,
@@ -522,7 +477,7 @@ impl Document {
 
     /// Temporarily switch a `Filter` effect's active groove starting from an untouched `base`
     /// project snapshot for non-destructive live Groove Browser auditioning.
-    /// Never touches `undo`, `redo`, `saved`, `revision`, `high_water`, or `coalesce_key`.
+    /// Leaves history and the saved baseline intact.
     pub(super) fn preview_filter_groove_from(
         &mut self,
         base: &Project,
@@ -553,7 +508,7 @@ impl Document {
 
     /// Restore the exact pre-preview `Project` verbatim (reusing `base_compiled` when live
     /// mute/solo flags are unchanged, or recompiling under current flags otherwise) without
-    /// touching `undo`, `redo`, `saved`, `revision`, `high_water`, or `coalesce_key`.
+    /// changing history or the saved baseline.
     pub(super) fn restore_preview_snapshot(
         &mut self,
         project: Project,
@@ -570,35 +525,15 @@ impl Document {
         self.compiled = compiled;
         Ok(())
     }
-    /// Snapshot the current project as an undo entry and clear redo.
-    fn push_undo(&mut self, selection: Option<Selection>) {
-        if self.undo.len() >= HISTORY_LIMIT {
-            self.undo.remove(0);
-        }
-        self.undo.push(self.snapshot(selection));
-        self.redo.clear();
+
+    pub(super) fn peek_step(&self, step: HistoryStep) -> Option<&Project> {
+        self.history.peek(step)
     }
-    pub(super) fn peek_step(&self, step: HistoryStep) -> Option<&History> {
-        match step {
-            HistoryStep::Undo => self.undo.last(),
-            HistoryStep::Redo => self.redo.last(),
-        }
-    }
-    fn prepare_history(&self, entry: &History) -> Result<PreparedFlags> {
-        let boundary = entry.identity != self.identity;
-        let mut flags = if boundary {
-            entry.boundary_flags.clone()
-        } else {
-            self.flags.clone()
-        };
-        entry.project.prune_flags(&mut flags);
-        let compiled = if boundary {
-            entry
-                .project
-                .compile_with_grooves(&flags, &[], self.filter_grooves_bank())?
-        } else {
-            self.score_for(&entry.project, &flags)?
-        };
+
+    fn prepare_history(&self, project: &Project) -> Result<PreparedFlags> {
+        let mut flags = self.flags.clone();
+        project.prune_flags(&mut flags);
+        let compiled = self.score_for(project, &flags)?;
         Ok(PreparedFlags { flags, compiled })
     }
 
@@ -608,32 +543,15 @@ impl Document {
         current_selection: Selection,
         prepared: PreparedFlags,
     ) -> Result<Option<Selection>> {
-        let entry = match step {
-            HistoryStep::Undo => self.undo.pop(),
-            HistoryStep::Redo => self.redo.pop(),
-        }
-        .context("History entry missing")?;
-        self.coalesce_key = None;
-        let mut current = self.snapshot(Some(current_selection));
-        if entry.identity != self.identity {
-            self.identities.history = entry.zone_history;
-        }
-        self.identities.observe(&entry.project, &entry.retired);
-        current.retired = entry.retired;
-        match step {
-            HistoryStep::Undo => self.redo.push(current),
-            HistoryStep::Redo => self.undo.push(current),
-        }
-        let restored_selection = entry.selection;
-        self.high_water = self.high_water.max(entry.project.max_id());
-
-        self.project = entry.project;
+        let selection = self.history.step(
+            step,
+            &mut self.project,
+            &mut self.identities,
+            current_selection,
+        )?;
         self.install_flags(prepared);
-        self.asset_base = entry.asset_base;
-        self.save_path = entry.save_path;
-        self.identity = entry.identity;
         self.revision += 1;
-        Ok(restored_selection)
+        Ok(selection)
     }
 
     fn prepare_snapshot(&self, project: &Project, mut flags: LiveFlags) -> Result<PreparedFlags> {
@@ -643,70 +561,32 @@ impl Document {
         Ok(PreparedFlags { flags, compiled })
     }
 
-    fn install_snapshot(&mut self, project: Project, prepared: PreparedFlags, identity: u64) {
-        self.push_undo(None);
-        if identity != self.identity {
-            self.identities.history = ZoneHistory::default();
-        }
+    fn install_recovery(&mut self, project: Project, prepared: PreparedFlags) {
+        self.history.record(&self.project, None, None);
         self.flags = prepared.flags;
-        self.install(
-            PreparedEdit {
-                retired: vec![Retirement::Snapshot],
-                project,
-                compiled: prepared.compiled,
-            },
-            None,
-        );
+        self.install(PreparedEdit {
+            retired: vec![Retirement::Snapshot],
+            project,
+            compiled: prepared.compiled,
+        });
     }
 
-    fn next_identity(&self) -> Result<u64> {
-        self.identity_high_water
-            .checked_add(1)
-            .context("Project identity exhausted")
-    }
-
-    fn adopt(
-        &mut self,
+    /// Only monotonic session counters carry over to a different document.
+    fn replacement(
+        &self,
         project: Project,
-        prepared: PreparedFlags,
-        identity: u64,
+        flags: LiveFlags,
         base: PathBuf,
         path: DocumentPath,
-    ) {
-        self.install_snapshot(project, prepared, identity);
-        self.asset_base = base;
-        self.save_path = path;
-        self.identity_high_water = identity;
-        self.identity = identity;
-        if !self.is_untitled() {
-            self.mark_saved();
-        }
-    }
-    /// Record that the project on disk now matches at `path` / `asset_base`, updating
-    /// in-memory relativized sample locators when saving to a new directory.
-    pub(super) fn record_saved_at(&mut self, project: Project, asset_base: PathBuf, path: PathBuf) {
-        self.project = project;
-        self.asset_base = asset_base;
-        self.save_path = DocumentPath::Native(path);
-        self.mark_saved();
-    }
-    /// Record that the project on disk now matches, at `path` if given.
-    fn mark_saved(&mut self) {
-        self.saved = self.project.clone();
-        self.saved_flags = self.flags.clone();
-        self.saved_asset_base = self.asset_base.clone();
-    }
-    fn snapshot(&self, selection: Option<Selection>) -> History {
-        History {
-            project: self.project.clone(),
-            boundary_flags: self.flags.clone(),
-            zone_history: self.identities.history.clone(),
-            retired: Vec::new(),
-            asset_base: self.asset_base.clone(),
-            save_path: self.save_path.clone(),
-            identity: self.identity,
-            selection,
-        }
+    ) -> Result<Self> {
+        let mut next = Self::new(project, flags, path, base, self.filter_grooves_bank())?;
+        next.identity = self
+            .identity
+            .checked_add(1)
+            .context("Project identity exhausted")?;
+        next.revision = self.revision.checked_add(1).context("Revision exhausted")?;
+        next.high_water = next.high_water.max(self.high_water);
+        Ok(next)
     }
 }
 
@@ -843,73 +723,6 @@ impl CoalesceKey {
 }
 
 impl App {
-    pub(crate) fn relativize_sample_locator(
-        &self,
-        sample_key: cadence_core::rack::ModuleSampleKey,
-        locator: &str,
-        parent: &Path,
-    ) -> Option<String> {
-        let candidate = Path::new(locator);
-        let resolved = match self.overlays.preview_document(&self.doc) {
-            Some(base) => base.samples.get(&sample_key).cloned(),
-            None => self
-                .rack_sample(sample_key)
-                .map(|s| s.resolved_path.clone()),
-        }
-        .or_else(|| self.resolve_library_sample_path(locator))
-        .or_else(|| {
-            if locator.starts_with("./") || locator.starts_with("../") {
-                Some(self.doc.asset_base().join(candidate))
-            } else {
-                None
-            }
-        })?;
-        let resolved = self.io.canonicalize(&resolved).unwrap_or(resolved);
-        let explicit_relative = locator.starts_with("./") || locator.starts_with("../");
-        if let Ok(relative) = resolved.strip_prefix(parent) {
-            Some(format!(
-                "./{}",
-                relative.to_string_lossy().replace('\\', "/")
-            ))
-        } else if !explicit_relative {
-            if let Some(label) = self.assets.sample_label(&resolved) {
-                Some(label)
-            } else {
-                relative_path(parent, &resolved)
-            }
-        } else {
-            relative_path(parent, &resolved)
-        }
-    }
-
-    pub(crate) fn build_saved_project(&self, parent: &Path) -> Project {
-        let mut saved = self
-            .overlays
-            .preview_document(&self.doc)
-            .map_or_else(|| self.doc.project(), |base| &base.project)
-            .clone();
-        for rack in saved.voice_racks_mut() {
-            let rack_id = rack.id;
-            let Some(patch) = rack.voice_patch_mut() else {
-                continue;
-            };
-            for (zone_id, mod_id, smp) in patch.sampler_modules_mut() {
-                if let Some(locator) = smp.path.as_deref() {
-                    let key = module_sample_key(rack_id, zone_id, mod_id);
-                    if let Some(next) = self.relativize_sample_locator(key, locator, parent) {
-                        smp.path = Some(next);
-                    }
-                }
-            }
-        }
-        saved
-    }
-
-    pub fn save_project(&self, path: &Path) -> Result<()> {
-        let parent = absolute_parent_with_io(self.io.as_ref(), path)?;
-        let saved = self.build_saved_project(&parent);
-        atomic_save_with_io(self.io.as_ref(), &saved, self.doc.flags(), path)
-    }
     pub(crate) fn commit_material_edit(&mut self, edit: Edit) -> Result<Outcome> {
         let label = self.describe_edit(&edit);
         self.commit_material(vec![edit], label)
@@ -1629,7 +1442,8 @@ impl App {
         let live = self
             .session
             .prepare_growth(&self.doc, &edit.project, edits)?;
-        self.doc.install(edit, None);
+        self.doc.break_coalesce();
+        self.doc.install(edit);
         self.session.publish(live);
         self.session.begin_growth(next);
         Ok(true)
@@ -1654,20 +1468,12 @@ impl App {
         out
     }
 
-    /// Reset all document-scoped session, performance and transport state
-    /// after New, Open or cross-document undo/redo.
-    fn reset_session_for_document(
-        &mut self,
-        live: PreparedPlayback,
-        invalidate_cache: bool,
-    ) -> Outcome {
+    fn reset_session_for_document(&mut self, live: PreparedPlayback) -> Outcome {
         self.session.reset_document_context(live);
         self.workspace.reset_for_document(self.doc.project());
         self.end_pointer_drag();
         self.refresh_catalogs(state::CatalogRefresh::Project);
-        if invalidate_cache {
-            self.assets.invalidate_samples();
-        }
+        self.assets.invalidate_samples();
         self.sync_loaded_samples();
         self.dismiss_transient_modals();
         self.input.reset_document_context();
@@ -1685,7 +1491,7 @@ impl App {
     /// Undo or redo one transaction.
     pub(super) fn step_history(&mut self, step: HistoryStep) -> Result<Outcome> {
         let mut preview = self.cancel_active_preview_browser()?;
-        let Some(entry) = self.doc.peek_step(step) else {
+        let Some(target) = self.doc.peek_step(step) else {
             self.feedback.show(
                 match step {
                     HistoryStep::Undo => "Nothing to undo",
@@ -1695,60 +1501,37 @@ impl App {
             );
             return Ok(preview);
         };
-        let boundary = entry.identity() != self.doc.identity();
-        let base_changed = entry.asset_base != *self.doc.asset_base();
-        let score = self.doc.prepare_history(entry)?;
+        let score = self.doc.prepare_history(target)?;
         let selection = self.workspace.selection();
-        let mut out = if boundary {
-            let live =
-                self.session
-                    .prepare_new_document(&self.doc, entry.project(), score.flags())?;
-            let cancel = self.finish_document_capture()?;
-            self.doc.apply_step(step, selection, score)?;
-            let mut out = self.reset_session_for_document(live, false);
-            out.merge(cancel);
-            out
-        } else {
-            let previous = self.doc.project().clone();
-            let edits = cadence_core::take::diff_project_edits(&previous, entry.project());
-            let live = self.session.prepare_song(
-                &self.doc,
-                entry.project(),
-                edits,
-                None,
-                "Undo/redo",
-                Vec::new(),
-            )?;
-            let restored = self.doc.apply_step(step, selection, score)?;
-            self.session.publish(live);
-            self.session.end_growth();
-            if follow::material_changed(&previous, self.doc.project()) {
-                self.suspend_follow();
-            }
-            if base_changed {
-                self.refresh_catalogs(state::CatalogRefresh::Project);
-            }
-            let samples_changed =
-                base_changed || sample_bindings_changed(&previous, self.doc.project());
-            if samples_changed {
-                self.sync_loaded_samples();
-            }
+        let previous = self.doc.project().clone();
+        let edits = cadence_core::take::diff_project_edits(&previous, target);
+        let live =
+            self.session
+                .prepare_song(&self.doc, target, edits, None, "Undo/redo", Vec::new())?;
+        let restored = self.doc.apply_step(step, selection, score)?;
+        self.session.publish(live);
+        self.session.end_growth();
+        if follow::material_changed(&previous, self.doc.project()) {
+            self.suspend_follow();
+        }
+        let samples_changed = sample_bindings_changed(&previous, self.doc.project());
+        if samples_changed {
+            self.sync_loaded_samples();
+        }
+        self.workspace
+            .rebind_materials(&previous, self.doc.project());
+        self.sync_selection_from_focused_tile();
+        let restored_focus = restored.is_some_and(|saved| {
             self.workspace
-                .rebind_materials(&previous, self.doc.project());
-            self.sync_selection_from_focused_tile();
-            let restored_focus = restored.is_some_and(|saved| {
-                self.workspace
-                    .restore_history_selection(saved, self.doc.project(), &previous, step)
-            });
-            self.normalize_focus();
-            if !restored_focus && self.arrange_canvas_focused() && self.selected_lane().is_some() {
-                self.select_at_cursor();
-            }
-            let mut out = self.release_held();
-            out.changed = true;
-            out.samples_changed = samples_changed;
-            out
-        };
+                .restore_history_selection(saved, self.doc.project(), &previous, step)
+        });
+        self.normalize_focus();
+        if !restored_focus && self.arrange_canvas_focused() && self.selected_lane().is_some() {
+            self.select_at_cursor();
+        }
+        let mut out = self.release_held();
+        out.changed = true;
+        out.samples_changed = samples_changed;
         self.feedback.show(
             match step {
                 HistoryStep::Undo => "Undid one musical transaction",
@@ -1761,7 +1544,7 @@ impl App {
         Ok(preview)
     }
 
-    /// Save the previous document for undo only after both scores are ready.
+    /// Recovery is an edit within the open document and can be undone.
     pub fn restore_recovered_snapshot(&mut self, project: Project, flags: LiveFlags) -> Result<()> {
         let prepared = self.doc.prepare_snapshot(&project, flags)?;
         let live = self
@@ -1769,8 +1552,7 @@ impl App {
             .prepare_recovery(&self.doc, &project, prepared.flags())?;
         self.workspace
             .rebind_materials(self.doc.project(), &project);
-        self.doc
-            .install_snapshot(project, prepared, self.doc.identity());
+        self.doc.install_recovery(project, prepared);
         self.session.publish(live);
         self.session.end_growth();
         self.session.clear_staging();
@@ -1800,14 +1582,21 @@ impl App {
         base: PathBuf,
         path: DocumentPath,
     ) -> Result<Outcome> {
-        let identity = self.doc.next_identity()?;
-        let prepared = self.doc.prepare_snapshot(&project, flags)?;
-        let live = self
-            .session
-            .prepare_new_document(&self.doc, &project, prepared.flags())?;
+        let next = self.doc.replacement(project, flags, base, path)?;
+        let live = self.session.prepare_new_document(&next)?;
+        let take_paths = if self.doc.asset_base() != next.asset_base() {
+            Some(self.session.retained_take_paths(|locator| {
+                self.saved_locator(locator, None, next.asset_base())
+            })?)
+        } else {
+            None
+        };
         let cancel = self.finish_document_capture()?;
-        self.doc.adopt(project, prepared, identity, base, path);
-        let mut out = self.reset_session_for_document(live, true);
+        if let Some(paths) = take_paths {
+            self.session.relocate_retained_take(paths);
+        }
+        self.doc = next;
+        let mut out = self.reset_session_for_document(live);
         out.merge(cancel);
         self.feedback.show(
             if self.doc.is_untitled() {

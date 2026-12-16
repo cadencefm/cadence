@@ -4634,7 +4634,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
 }
 
 #[test]
-fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_history() {
+fn replacing_a_project_resets_cursors_once_and_empty_history_leaves_them_alone() {
     use cadence_app::MixerSlot;
     use std::path::PathBuf;
 
@@ -4691,17 +4691,21 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
     assert_cursors_reset(&app, "after Action::New");
 
     dirty_cursors(&mut app);
-    app.apply(Action::Load { path: saved_path }).unwrap();
-    assert!(app.press_keys(["y"]).unwrap()[0].project_boundary);
+    assert!(
+        app.apply(Action::Load { path: saved_path })
+            .unwrap()
+            .project_boundary
+    );
     assert_cursors_reset(&app, "after Action::Load");
 
     dirty_cursors(&mut app);
-    app.apply(Action::Undo).unwrap();
-    assert_cursors_reset(&app, "after cross-document Undo");
-
-    dirty_cursors(&mut app);
-    app.apply(Action::Redo).unwrap();
-    assert_cursors_reset(&app, "after cross-document Redo");
+    let position = app.graph_position();
+    for step in [Action::Undo, Action::Redo] {
+        assert!(!app.apply(step).unwrap().changed);
+        assert_eq!(app.mixer_ui().slot(), MixerSlot::Output);
+        assert_eq!(app.graph_position(), position);
+        assert_eq!(app.macro_ui().slot(), 6);
+    }
 }
 
 #[test]

@@ -42,6 +42,8 @@ A recording starts only after its sink accepts the header. Create a new journal 
 
 Sealing a nonempty journal has two outcomes. A successful seal publishes the take and its session path. A failed seal returns the take with the error. The session retains that performance in memory, clears any claim that it has a sealed path and blocks replacement, rearming over it and normal exit until an explicit save succeeds or the user discards it. A failed manual save of an unsaved take receives the same protection. Stop still sends the transport stop command. A forced process exit can only recover data that reached storage.
 
+When Save As changes the project folder, keep the same audio sources across every edit and recorded segment, including when another file has the same name. If the active recording needs different locators, prepare a separate journal with its translated header and events before publishing the save. A failed save leaves the original recording active. On success the new journal continues at the same clock position. The prior stream closes with its original references. A manually saved take stays on disk unchanged.
+
 Settings activation prepares layout and monitor visibility before changing take arming. A failed open or seal leaves the previous configuration and layout in force. The recovery state remains visible independently of transient prompts.
 
 ---

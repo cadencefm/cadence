@@ -808,7 +808,8 @@ fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
     // 3. Now we are on an untitled project: dirty it, trigger Quit -> `s` opens FileHub Save tab;
     //    saving auto-completes the pending Quit!
     let untitled_target = dir.path().join("saved_untitled.json");
-    app.apply(Action::SetTempo { bpm: 124.0 }).unwrap();
+    assert!(!app.dirty());
+    app.apply(Action::SetTempo { bpm: 141.0 }).unwrap();
     assert!(app.dirty());
     let _ = app.request_quit();
     match snap_view(&app).overlay {
