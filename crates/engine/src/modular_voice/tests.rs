@@ -4950,3 +4950,159 @@ fn note_off_leaves_an_externally_triggered_envelope_running() {
         "note_off must not release a TrigIn-driven envelope while its trigger is still high (peak={peak_30_to_50ms})"
     );
 }
+
+#[test]
+fn dialing_a_sibling_parameter_with_glide_preserves_an_active_ramp_on_the_same_module() {
+    use cadence_dsp::smooth::Pace;
+    use cadence_id::id;
+    use cadence_sound::instrument::{LfoModule, LfoShape};
+    use std::num::NonZeroUsize;
+
+    let sr = 48_000.0_f64;
+    let bank = SampleBank::default();
+    let vca_id = id!(ModuleId(2));
+    let drv_id = id!(ModuleId(3));
+    let zone = build_zone(
+        vec![
+            module(
+                1,
+                "DC",
+                ModuleKind::Lfo(LfoModule {
+                    shape: LfoShape::Square,
+                    rate_hz: 0.05,
+                    sync: false,
+                    division_steps: 1.0,
+                    retrigger: true,
+                    bipolar: false,
+                }),
+            ),
+            module(
+                2,
+                "VCA",
+                ModuleKind::Vca(VcaModule {
+                    gain: 0.2,
+                    bias: 0.0,
+                }),
+            ),
+            module(
+                3,
+                "Drive",
+                ModuleKind::Drive(DriveModule {
+                    drive: 0.0,
+                    tone_hz: 18_000.0,
+                    mix: 1.0,
+                    block_dc: false,
+                    ..DriveModule::default()
+                }),
+            ),
+            module(4, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            cable(1, 1, 2, InPort::In, 1.0),
+            cable(2, 2, 3, InPort::In, 1.0),
+            cable(3, 3, 4, InPort::In, 1.0),
+        ],
+    );
+
+    let span = NonZeroUsize::new(64).unwrap();
+    let gain_spec = ModuleKindTag::Vca.spec(ModuleParam::VcaGain).unwrap();
+    let bias_spec = ModuleKindTag::Vca.spec(ModuleParam::VcaBias).unwrap();
+    let tone_spec = ModuleKindTag::Drive.spec(ModuleParam::ToneHz).unwrap();
+    let dc_spec = ModuleKindTag::Drive.spec(ModuleParam::BlockDc).unwrap();
+
+    // 1. Direct ModularVoice::dial(Pace::Glide) on VcaBias must not cancel VcaGain's Pace::Ramp(64).
+    let mut voice = sounding(sr, &spec(&zone, 120.0), start(60, None));
+    let mut ref_voice = sounding(sr, &spec(&zone, 120.0), start(60, None));
+    voice.dial_paced(
+        vca_id,
+        ModuleParam::VcaGain,
+        gain_spec.normalize(1.0),
+        Pace::Ramp(span),
+    );
+    ref_voice.dial_paced(
+        vca_id,
+        ModuleParam::VcaGain,
+        gain_spec.normalize(1.0),
+        Pace::Ramp(span),
+    );
+    for _ in 0..10 {
+        voice.next_frame(of(&bank));
+        ref_voice.next_frame(of(&bank));
+    }
+    // Dial VcaBias (un-modulated VCA CV is 0, so bias only adds when CV cable exists)
+    // and dial Drive::BlockDc (unchanged false) while ramping Drive::ToneHz identically on both.
+    voice.dial(vca_id, ModuleParam::VcaBias, bias_spec.normalize(0.8));
+    voice.dial_paced(
+        drv_id,
+        ModuleParam::ToneHz,
+        tone_spec.normalize(2_000.0),
+        Pace::Ramp(span),
+    );
+    ref_voice.dial_paced(
+        drv_id,
+        ModuleParam::ToneHz,
+        tone_spec.normalize(2_000.0),
+        Pace::Ramp(span),
+    );
+    voice.dial(drv_id, ModuleParam::BlockDc, dc_spec.normalize(0.0));
+
+    let mut out = [0.0_f32; 2];
+    let mut expected = [0.0_f32; 2];
+    for _ in 0..54 {
+        out = voice.next_frame(of(&bank));
+        expected = ref_voice.next_frame(of(&bank));
+    }
+    assert!(
+        (out[0] - expected[0]).abs() < 1e-5,
+        "VcaGain ramp was cancelled by sibling VcaBias glide: got {}, expected {}",
+        out[0],
+        expected[0]
+    );
+
+    // 2. follow_zone_except skipping VcaGain while editing VcaBias must also preserve VcaGain's ramp.
+    let mut voice2 = sounding(sr, &spec(&zone, 120.0), start(60, None));
+    let mut ref_voice2 = sounding(sr, &spec(&zone, 120.0), start(60, None));
+    voice2.dial_paced(
+        vca_id,
+        ModuleParam::VcaGain,
+        gain_spec.normalize(1.0),
+        Pace::Ramp(span),
+    );
+    ref_voice2.dial_paced(
+        vca_id,
+        ModuleParam::VcaGain,
+        gain_spec.normalize(1.0),
+        Pace::Ramp(span),
+    );
+    for _ in 0..10 {
+        voice2.next_frame(of(&bank));
+        ref_voice2.next_frame(of(&bank));
+    }
+    let mut edited = zone.clone();
+    adjust(&mut edited, 2, |kind| {
+        if let ModuleKind::Vca(v) = kind {
+            v.bias = 0.8;
+        }
+    });
+    voice2.follow_zone_except(
+        &edited,
+        edited.playing(),
+        Common::default(),
+        Pace::Glide,
+        Pace::Glide,
+        |m, p| m == vca_id && p == ModuleParam::VcaGain,
+        |_| false,
+    );
+    let mut out2 = [0.0_f32; 2];
+    let mut expected2 = [0.0_f32; 2];
+    for _ in 0..54 {
+        out2 = voice2.next_frame(of(&bank));
+        expected2 = ref_voice2.next_frame(of(&bank));
+    }
+    assert!(
+        (out2[0] - expected2[0]).abs() < 1e-5,
+        "VcaGain ramp was cancelled by follow_zone_except on sibling VcaBias: got {}, expected {}",
+        out2[0],
+        expected2[0]
+    );
+}

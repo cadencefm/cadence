@@ -9,9 +9,21 @@ use cadence_sound::instrument::{Common, Instrument, Playing, RackParam, Zone, Zo
 
 /// Which of an instrument's own parameters, and of a zone's, a note's locks hold.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Held {
+pub(super) struct Held {
     common: [bool; RackParam::ALL.len()],
     playing: [bool; ZoneParam::ALL.len()],
+}
+
+impl Held {
+    #[inline]
+    pub(super) fn holds_rack(&self, param: RackParam) -> bool {
+        self.common.get(param.to_index()) == Some(&true)
+    }
+
+    #[inline]
+    pub(super) fn holds_zone(&self, param: ZoneParam) -> bool {
+        self.playing.get(param.to_index()) == Some(&true)
+    }
 }
 
 /// What an instrument does to one note's voice and how the zone plays the note, with
@@ -98,6 +110,11 @@ impl Given {
                 held.playing.get(param.to_index()) == Some(&true)
             });
         }
+    }
+
+    /// Which instrument and zone parameters this note's locks hold.
+    pub(super) const fn held(&self) -> Held {
+        self.held
     }
 
     pub(super) const fn common(&self) -> Common {

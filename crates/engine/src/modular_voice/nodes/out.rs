@@ -11,7 +11,7 @@ use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::gain::{pan_mono_equal_power, stereo_ms_decode, stereo_ms_encode};
 use cadence_dsp::level::db_to_lin;
 use cadence_dsp::smooth::{Pace, Smooth};
-use cadence_sound::instrument::OutModule;
+use cadence_sound::instrument::{ModuleParam, OutModule};
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct OutNode {
@@ -54,10 +54,13 @@ impl VoiceModule for OutNode {
     }
 
     #[inline]
-    fn sync_targets(&mut self, pace: Pace) {
-        self.gain_db.aim(self.target.gain_db, pace);
-        self.pan.aim(self.target.pan, pace);
-        self.spread.aim(self.target.spread, pace);
+    fn sync_param(&mut self, param: ModuleParam, pace: Pace) {
+        match param {
+            ModuleParam::GainDb => self.gain_db.aim(self.target.gain_db, pace),
+            ModuleParam::Pan => self.pan.aim(self.target.pan, pace),
+            ModuleParam::Spread => self.spread.aim(self.target.spread, pace),
+            _ => {}
+        }
     }
 
     #[inline]

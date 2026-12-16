@@ -4,7 +4,7 @@ use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::lofi::{LoFiProcessor, LOFI_MAX_RATE_HZ, LOFI_MIN_RATE_HZ};
 use cadence_dsp::resonator::ModalResonator;
 use cadence_dsp::smooth::{LogSmoother, Pace, Smooth};
-use cadence_sound::instrument::LoFiModule;
+use cadence_sound::instrument::{LoFiModule, ModuleParam};
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct LoFiNode {
@@ -41,10 +41,13 @@ impl VoiceModule for LoFiNode {
     }
 
     #[inline]
-    fn sync_targets(&mut self, pace: Pace) {
-        self.bits.aim(self.target.bits, pace);
-        self.mix.aim(self.target.mix, pace);
-        self.rate.aim(f64::from(self.target.rate_hz), pace);
+    fn sync_param(&mut self, param: ModuleParam, pace: Pace) {
+        match param {
+            ModuleParam::Bits => self.bits.aim(self.target.bits, pace),
+            ModuleParam::Mix => self.mix.aim(self.target.mix, pace),
+            ModuleParam::SampleRateHz => self.rate.aim(f64::from(self.target.rate_hz), pace),
+            _ => {}
+        }
     }
 
     #[inline]

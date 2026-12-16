@@ -154,6 +154,8 @@ pub(super) struct Insert {
     kernel: Kernel,
     /// Its parameters that a lane moves or a link reaches.
     moved: Box<[Moved]>,
+    /// Whether any strip modulation link targets a parameter of this effect.
+    modulated: bool,
     /// The tempo its kernel was last set at, once it has been set.
     set_at: Option<Bpm>,
 }
@@ -181,23 +183,33 @@ impl Insert {
     ) -> Self {
         let rest = *device.kind();
         let id = device.id();
+        let mut modulated = false;
         let driven = |param: EffectParam| {
             let value = rest.param(param)?;
             let driven = Driven::new(sound, MixerParam::Effect { device: id, param }, value);
-            (driven.is_driven() || linked(param)).then_some(Moved { param, driven })
+            let is_linked = linked(param);
+            modulated |= is_linked;
+            (driven.is_driven() || is_linked).then_some(Moved { param, driven })
         };
+        let moved: Box<[Moved]> = rest.params().iter().copied().filter_map(driven).collect();
         Self {
             id,
             rest,
             bypassed: device.bypassed(),
             kernel: Kernel::new(&rest, sample_rate),
-            moved: rest.params().iter().copied().filter_map(driven).collect(),
+            moved,
+            modulated,
             set_at: None,
         }
     }
 
     pub const fn id(&self) -> EffectId {
         self.id
+    }
+
+    /// Whether any strip modulation link targets a parameter of this effect.
+    pub const fn is_modulated(&self) -> bool {
+        self.modulated
     }
 
     /// How many frames late its sound comes out.

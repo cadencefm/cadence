@@ -41,15 +41,6 @@ impl Amounts {
     }
 
     #[inline]
-    fn aim(&mut self, module: &FilterModule, pace: Pace) {
-        self.resonance.aim(module.resonance, pace);
-        self.drive.aim(module.drive, pace);
-        self.key_tracking.aim(module.key_tracking, pace);
-        self.vel_amount.aim(module.vel_amount, pace);
-        self.mix.aim(module.mix, pace);
-    }
-
-    #[inline]
     fn step(&mut self, s32: f32) {
         self.resonance.step(s32);
         self.drive.step(s32);
@@ -119,9 +110,19 @@ impl VoiceModule for FilterNode {
     }
 
     #[inline]
-    fn sync_targets(&mut self, pace: Pace) {
-        self.cutoff.aim(f64::from(self.target.cutoff_hz), pace);
-        self.reached.aim(&self.target, pace);
+    fn sync_param(&mut self, param: ModuleParam, pace: Pace) {
+        match param {
+            ModuleParam::Cutoff => self.cutoff.aim(f64::from(self.target.cutoff_hz), pace),
+            ModuleParam::Resonance => self.reached.resonance.aim(self.target.resonance, pace),
+            ModuleParam::Drive => self.reached.drive.aim(self.target.drive, pace),
+            ModuleParam::KeyTrack => self
+                .reached
+                .key_tracking
+                .aim(self.target.key_tracking, pace),
+            ModuleParam::VelAmount => self.reached.vel_amount.aim(self.target.vel_amount, pace),
+            ModuleParam::Mix => self.reached.mix.aim(self.target.mix, pace),
+            _ => {}
+        }
     }
 
     #[inline]

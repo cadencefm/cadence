@@ -4,7 +4,7 @@ use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::noise::XorShift32;
 use cadence_dsp::osc::phase_wrap;
 use cadence_dsp::smooth::{LogSmoother, Pace};
-use cadence_sound::instrument::LfoModule;
+use cadence_sound::instrument::{LfoModule, ModuleParam};
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct LfoNode {
@@ -39,8 +39,10 @@ impl VoiceModule for LfoNode {
     }
 
     #[inline]
-    fn sync_targets(&mut self, pace: Pace) {
-        self.rate.aim(f64::from(self.target.rate_hz), pace);
+    fn sync_param(&mut self, param: ModuleParam, pace: Pace) {
+        if param == ModuleParam::LfoRate {
+            self.rate.aim(f64::from(self.target.rate_hz), pace);
+        }
     }
 
     #[inline]

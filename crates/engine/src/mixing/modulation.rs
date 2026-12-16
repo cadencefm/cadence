@@ -286,6 +286,11 @@ impl Modulation {
         }
     }
 
+    /// Whether any modulation link of this strip targets `target`.
+    pub fn targets(&self, target: ModTarget) -> bool {
+        self.links.iter().any(|link| link.target == target)
+    }
+
     /// How far `target` is pushed along its dial by what the modulators gave when
     /// they were last read.
     pub fn pushed(&self, target: ModTarget) -> f32 {

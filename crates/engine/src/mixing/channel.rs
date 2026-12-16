@@ -358,10 +358,11 @@ impl Channel {
         }
     }
 
-    /// Sends every level to where it stands at this moment at `pass.pace`.
+    /// Sends every level to where it stands at this moment. Pure lookahead lanes ramp at
+    /// `pass.pace`, while targets linked to non-lookahead strip modulators keep
+    /// [`Pace::Glide`] so short step-end spans never snap a modulator step into a click.
     fn aim(&mut self, pass: &Pass<'_>) {
         let reading = &pass.moment.reading;
-        let pace = pass.pace;
         let Self {
             modulation,
             gain,
@@ -370,21 +371,37 @@ impl Channel {
             sends,
             ..
         } = self;
-        let strip = |param| modulation.pushed(ModTarget::Strip { param });
+        let pace_for = |target: ModTarget| {
+            if modulation.targets(target) {
+                Pace::Glide
+            } else {
+                pass.pace
+            }
+        };
+        let gain_target = ModTarget::Strip {
+            param: StripParam::Gain,
+        };
         let spec = StripParam::Gain.spec();
-        gain.1
-            .aim(gain.0.value(reading, strip(StripParam::Gain), spec), pace);
+        gain.1.aim(
+            gain.0.value(reading, modulation.pushed(gain_target), spec),
+            pace_for(gain_target),
+        );
+        let pan_target = ModTarget::Strip {
+            param: StripParam::Pan,
+        };
         let spec = StripParam::Pan.spec();
-        pan.1
-            .at
-            .aim(pan.0.value(reading, strip(StripParam::Pan), spec), pace);
-        scale.1.aim(scale.0.share(reading), pace);
+        pan.1.at.aim(
+            pan.0.value(reading, modulation.pushed(pan_target), spec),
+            pace_for(pan_target),
+        );
+        scale.1.aim(scale.0.share(reading), pass.pace);
         for sent in sends.iter_mut() {
-            let pushed = modulation.pushed(ModTarget::Send {
+            let target = ModTarget::Send {
                 target: sent.target,
-            });
+            };
+            let pushed = modulation.pushed(target);
             let amount = sent.level.value(reading, pushed, &RackSend::LEVEL);
-            sent.amount.aim(amount, pace);
+            sent.amount.aim(amount, pace_for(target));
         }
         if pass.fresh && pass.start_lanes.is_none() {
             self.land();
@@ -483,7 +500,12 @@ impl Channel {
         for insert in self.chain.iter_mut() {
             let device = insert.id();
             let pushed = |param| self.modulation.pushed(ModTarget::Effect { device, param });
-            insert.settle(&pass.moment, pass.pace, pushed);
+            let insert_pace = if insert.is_modulated() {
+                Pace::Glide
+            } else {
+                pass.pace
+            };
+            insert.settle(&pass.moment, insert_pace, pushed);
         }
         self.gather_voices(pass);
         self.modulation.run(frames, pass.moment.bpm);
@@ -563,7 +585,10 @@ impl Channel {
     /// is open and `sounding`; silence otherwise.
     pub fn leave(&mut self, pass: &Pass<'_>, sounding: bool, sound: &Frames, out: &mut [[f32; 2]]) {
         if !(sounding && self.open) {
-            self.pan.1.advance_silent(pass.glide, pass.frames);
+            // When `!sounding`, `Channel::mix` already advanced every smoother silently.
+            if sounding {
+                self.pan.1.advance_silent(pass.glide, pass.frames);
+            }
             out.fill([0.0; 2]);
             return;
         }

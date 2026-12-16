@@ -98,15 +98,18 @@ impl VoiceModule for ResonatorNode {
     }
 
     #[inline]
-    fn sync_targets(&mut self, pace: Pace) {
-        self.tune_semitones.aim(self.target.tune_semitones, pace);
-        self.fine_cents.aim(self.target.fine_cents, pace);
-        self.fixed_hz.aim(f64::from(self.target.fixed_hz), pace);
-        self.structure.aim(self.target.structure, pace);
-        self.decay.aim(f64::from(self.target.decay_ms), pace);
-        self.brightness_val.aim(self.target.brightness, pace);
-        self.position.aim(self.target.position, pace);
-        self.mix.aim(self.target.mix, pace);
+    fn sync_param(&mut self, param: ModuleParam, pace: Pace) {
+        match param {
+            ModuleParam::Tune => self.tune_semitones.aim(self.target.tune_semitones, pace),
+            ModuleParam::Fine => self.fine_cents.aim(self.target.fine_cents, pace),
+            ModuleParam::FixedHz => self.fixed_hz.aim(f64::from(self.target.fixed_hz), pace),
+            ModuleParam::Structure => self.structure.aim(self.target.structure, pace),
+            ModuleParam::ResonatorDecay => self.decay.aim(f64::from(self.target.decay_ms), pace),
+            ModuleParam::Brightness => self.brightness_val.aim(self.target.brightness, pace),
+            ModuleParam::Position => self.position.aim(self.target.position, pace),
+            ModuleParam::Mix => self.mix.aim(self.target.mix, pace),
+            _ => {}
+        }
     }
 
     #[inline]

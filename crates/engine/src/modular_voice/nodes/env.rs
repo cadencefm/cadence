@@ -4,7 +4,7 @@ use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule, TRIG_
 use cadence_dsp::env::{HoldDecayEnv, ModularEnv, TriggerMode};
 use cadence_dsp::filter::{acid_filter_decay_ms, FilterMode};
 use cadence_dsp::smooth::{Pace, Smooth};
-use cadence_sound::instrument::EnvModule;
+use cadence_sound::instrument::{EnvModule, ModuleParam};
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct EnvNode {
@@ -74,8 +74,10 @@ impl VoiceModule for EnvNode {
     }
 
     #[inline]
-    fn sync_targets(&mut self, pace: Pace) {
-        self.sustain.aim(self.target.sustain, pace);
+    fn sync_param(&mut self, param: ModuleParam, pace: Pace) {
+        if param == ModuleParam::Sustain {
+            self.sustain.aim(self.target.sustain, pace);
+        }
     }
 
     #[inline]

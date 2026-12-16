@@ -152,15 +152,19 @@ impl VoiceModule for VcoNode {
     }
 
     #[inline]
-    fn sync_targets(&mut self, pace: Pace) {
-        self.tune_semitones.aim(self.target.tune_semitones, pace);
-        self.fine_cents.aim(self.target.fine_cents, pace);
-        self.pw.aim(self.target.pulse_width, pace);
-        self.level.aim(self.target.level, pace);
-        self.unison_detune_cents
-            .aim(self.target.unison_detune_cents, pace);
-        self.unison_width.aim(self.target.unison_width, pace);
-        self.fixed_hz.aim(f64::from(self.target.fixed_hz), pace);
+    fn sync_param(&mut self, param: ModuleParam, pace: Pace) {
+        match param {
+            ModuleParam::Tune => self.tune_semitones.aim(self.target.tune_semitones, pace),
+            ModuleParam::Fine => self.fine_cents.aim(self.target.fine_cents, pace),
+            ModuleParam::PulseWidth => self.pw.aim(self.target.pulse_width, pace),
+            ModuleParam::Level => self.level.aim(self.target.level, pace),
+            ModuleParam::UnisonDetune => self
+                .unison_detune_cents
+                .aim(self.target.unison_detune_cents, pace),
+            ModuleParam::UnisonWidth => self.unison_width.aim(self.target.unison_width, pace),
+            ModuleParam::FixedHz => self.fixed_hz.aim(f64::from(self.target.fixed_hz), pace),
+            _ => {}
+        }
     }
 
     #[inline]

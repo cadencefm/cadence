@@ -87,10 +87,13 @@ impl VoiceModule for NoiseNode {
     }
 
     #[inline]
-    fn sync_targets(&mut self, pace: Pace) {
-        self.level.aim(self.target.level, pace);
-        self.hp.aim(f64::from(self.target.highpass_hz), pace);
-        self.lp.aim(f64::from(self.target.lowpass_hz), pace);
+    fn sync_param(&mut self, param: ModuleParam, pace: Pace) {
+        match param {
+            ModuleParam::Level => self.level.aim(self.target.level, pace),
+            ModuleParam::HighpassHz => self.hp.aim(f64::from(self.target.highpass_hz), pace),
+            ModuleParam::LowpassHz => self.lp.aim(f64::from(self.target.lowpass_hz), pace),
+            _ => {}
+        }
     }
 
     #[inline]

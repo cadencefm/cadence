@@ -117,14 +117,14 @@ enum Held {
 }
 
 /// What one note's locks hold of its voice.
-#[derive(Clone, Copy, Debug)]
-struct Locks {
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Locks {
     held: [Option<Held>; MAX_VOICE_LOCKS],
     count: usize,
 }
 
 impl Locks {
-    const NONE: Self = Self {
+    pub(crate) const NONE: Self = Self {
         held: [None; MAX_VOICE_LOCKS],
         count: 0,
     };
@@ -135,6 +135,16 @@ impl Locks {
             .iter()
             .take(self.count)
             .any(|&is| is == Some(held))
+    }
+
+    #[inline]
+    pub(crate) fn holds_module(&self, module: ModuleId, param: ModuleParam) -> bool {
+        self.holds(Held::Setting { module, param })
+    }
+
+    #[inline]
+    pub(crate) fn holds_cable(&self, cable: CableId) -> bool {
+        self.holds(Held::Amount(cable))
     }
 
     /// Holds one more. A note has no more locks than there is room for; were it
@@ -778,6 +788,12 @@ impl ModularVoice {
         self.dial_paced(module, param, position, Pace::Glide);
     }
 
+    /// The module and cable locks currently held by this voice's note.
+    #[inline]
+    pub(crate) fn held_locks(&self) -> Locks {
+        self.locks
+    }
+
     /// Moves a setting of a module to a place along its dial at `pace` while the voice
     /// sounds. A setting that only a new note takes up, or that a lock holds, is left
     /// alone.
@@ -788,8 +804,7 @@ impl ModularVoice {
             return;
         }
         if let Some(node) = self.node_mut(module) {
-            node.dial(param, position);
-            node.sync_targets(pace);
+            node.dial_paced(param, position, pace);
         }
     }
 

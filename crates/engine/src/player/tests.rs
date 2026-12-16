@@ -1658,3 +1658,491 @@ fn ramped_voice_modular_and_mixer_rendering_performs_no_heap_operations() {
     });
     assert!(out.iter().all(|f| f[0].is_finite() && f[1].is_finite()));
 }
+
+#[test]
+fn asleep_master_pan_and_rack_fader_ramps_advance_at_exact_rate_before_mid_interval_note() {
+    use cadence_dsp::gain::pan_stereo_balance;
+
+    let name = |s| MixerName::new(s).expect("name");
+    let dc_inst = Instrument::of(constant_dc_zone());
+    let dc_unity = std::f32::consts::FRAC_1_SQRT_2;
+
+    // 1. Automated Master Pan (-1.0 -> +1.0 Ramp across step 0), note strikes at frame 32
+    //    (halfway through the first 64-frame interval while Master was asleep).
+    let lead_strip = Strip::new(name("Lead"), vec![], vec![], vec![], 1.0, 0.0).unwrap();
+    let lead = Rack::new(
+        LEAD,
+        lead_strip,
+        Some(dc_inst.clone()),
+        StripRef::Master,
+        vec![],
+    )
+    .unwrap();
+    let mixer = Mixer::new(Strip::master(), vec![lead], vec![]).unwrap();
+    let mut snd = Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4, Err).unwrap();
+    snd.drive_mixer(
+        MixerParam::Strip {
+            strip: StripRef::Master,
+            param: StripParam::Pan,
+        },
+        Moving::new(ValueMode::Ramp, [0.0, 1.0, 0.0, 1.0]).unwrap(),
+    )
+    .unwrap();
+    let mut sc = song(snd);
+    // Step 0 at 120 BPM = 6000 frames; 32/6000 lands on exact frame 32.
+    write_held(&mut sc, 0, LEAD, 32.0 / 6_000.0, 60, 2.0, &[]);
+    let mut p = player(sc.finish().unwrap());
+    p.play(0, None);
+    let heard = hear(&mut p, 64, 64);
+
+    // Master Pan ramped from -1.0 at frame 0 to pan(64/6000) over 64 frames.
+    // On frame 32 (the 33rd sample stepped, index 32), pan must sit at 33/64 of the interval,
+    // NOT 64/64 (double-advanced while asleep) and NOT snapped to frame 64.
+    let end_pan = -1.0 + 2.0 * (64.0 / 6_000.0);
+    let pan_at_32 = -1.0 + (end_pan - (-1.0)) * (33.0 / 64.0);
+    let [exp_l, exp_r] = pan_stereo_balance(pan_at_32);
+    let actual_r = heard[32][1];
+    assert!(
+        (actual_r - dc_unity * exp_r).abs() < 1e-4
+            && (heard[32][0] - dc_unity * exp_l).abs() < 1e-4,
+        "Master Pan at frame 32 double-advanced or snapped: got {:?}, expected [{}, {}]",
+        heard[32],
+        dc_unity * exp_l,
+        dc_unity * exp_r
+    );
+
+    // 2. Asleep rack strip fader ramp (0.0 -> 1.0) with note starting at frame 32 must
+    //    reflect exact frame-32 progress, not land() at frame 64.
+    let lead_strip2 = Strip::new(name("Lead"), vec![], vec![], vec![], 1.0, 0.0).unwrap();
+    let lead2 = Rack::new(LEAD, lead_strip2, Some(dc_inst), StripRef::Master, vec![]).unwrap();
+    let mixer2 = Mixer::new(Strip::master(), vec![lead2], vec![]).unwrap();
+    let mut snd2 = Sound::new(mixer2, LiveFlags::default(), Arc::from([]), 4, Err).unwrap();
+    let along_gain = |g: f32| StripParam::Gain.spec().normalize(g);
+    snd2.drive_mixer(
+        MixerParam::Strip {
+            strip: StripRef::Rack(LEAD),
+            param: StripParam::Gain,
+        },
+        Moving::new(
+            ValueMode::Ramp,
+            [
+                along_gain(0.0),
+                along_gain(1.0),
+                along_gain(0.0),
+                along_gain(1.0),
+            ],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut sc2 = song(snd2);
+    write_held(&mut sc2, 0, LEAD, 32.0 / 6_000.0, 60, 2.0, &[]);
+    let mut p2 = player(sc2.finish().unwrap());
+    p2.play(0, None);
+    let heard2 = hear(&mut p2, 64, 64);
+
+    let gain_end = StripParam::Gain
+        .spec()
+        .denormalize(along_gain(0.0) + (along_gain(1.0) - along_gain(0.0)) * (64.0 / 6_000.0));
+    let gain_at_32 = gain_end * (33.0 / 64.0);
+    assert!(
+        (heard2[32][0] - dc_unity * gain_at_32).abs() < 1e-4,
+        "Asleep rack fader ramp at frame 32: got {}, expected {} (end={})",
+        heard2[32][0],
+        dc_unity * gain_at_32,
+        dc_unity * gain_end
+    );
+}
+
+#[test]
+fn strip_modulators_stay_click_free_across_one_frame_step_end_tails() {
+    use cadence_dsp::saturate::DrivePatch;
+    use cadence_sound::instrument::LfoShape;
+    use cadence_sound::mixer::EffectParam;
+
+    // 720_000 / 6401 BPM produces exactly 6401 frames per step at 48 kHz (6401 % 64 == 1),
+    // exercising 1-frame step-end follow spans at frames 6400, 12801, 19202, ...
+    let bpm = Bpm::clamped(720_000.0 / 6_401.0);
+    let name = |s| MixerName::new(s).expect("name");
+    let mut mono_dc = constant_dc_zone();
+    mono_dc.set_voice(
+        mono_dc
+            .playing()
+            .voice()
+            .with_voice_mode(cadence_sound::instrument::VoiceMode::Mono)
+            .with_legato(true),
+    );
+    let dc_inst = Instrument::of(mono_dc);
+
+    let render_mod_on_gain = |mod_kind: ModKind, strike_at_tail: bool| -> Vec<[f32; 2]> {
+        let mod_id = id!(ModulatorId(1));
+        let modulator = Modulator::new(mod_id, name("Mod"), mod_kind, false, None).unwrap();
+        let link = ModLink::new(
+            id!(LinkId(1)),
+            mod_id,
+            ModTarget::Strip {
+                param: StripParam::Gain,
+            },
+            1.0,
+        )
+        .unwrap();
+        let lead_strip =
+            Strip::new(name("Lead"), vec![], vec![modulator], vec![link], 0.5, 0.0).unwrap();
+        let lead = Rack::new(
+            LEAD,
+            lead_strip,
+            Some(dc_inst.clone()),
+            StripRef::Master,
+            vec![],
+        )
+        .unwrap();
+        let mixer = Mixer::new(Strip::master(), vec![lead], vec![]).unwrap();
+        let snd = Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4, Err).unwrap();
+        let mut sc = Builder::new(
+            Span::Song { end: EndRule::Stop },
+            4,
+            Tempo::steady(bpm),
+            snd,
+            [],
+        )
+        .unwrap();
+        write_held(&mut sc, 0, LEAD, 0.0, 60, 4.0, &[]);
+        if strike_at_tail {
+            write_held(&mut sc, 0, LEAD, 6_400.0 / 6_401.0, 64, 1.0, &[]);
+        }
+        let mut p = player(sc.finish().unwrap());
+        p.play(0, None);
+        hear(&mut p, 22_000, 64)
+    };
+
+    // 1. 10 Hz free-running sine LFO: no spike at step-end 1-frame tails.
+    let lfo_out = render_mod_on_gain(
+        ModKind::Lfo(LfoModule {
+            shape: LfoShape::Sine,
+            rate_hz: 10.0,
+            sync: false,
+            retrigger: false,
+            bipolar: true,
+            ..LfoModule::default()
+        }),
+        false,
+    );
+    let lfo_max_step = lfo_out[64..20_000]
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        lfo_max_step < 0.005,
+        "10 Hz sine LFO clicked on 1-frame step-end tail: max derivative = {lfo_max_step}"
+    );
+
+    // 2. 15 Hz Sample-and-Hold LFO: full-scale S&H jumps must glide smoothly (no single-sample click).
+    let sh_out = render_mod_on_gain(
+        ModKind::Lfo(LfoModule {
+            shape: LfoShape::SampleHold,
+            rate_hz: 15.0,
+            sync: false,
+            retrigger: false,
+            bipolar: true,
+            ..LfoModule::default()
+        }),
+        false,
+    );
+    let sh_max_step = sh_out[64..22_000]
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        sh_max_step < 0.02,
+        "15 Hz S&H LFO produced a single-sample click on step-end tail: max derivative = {sh_max_step}"
+    );
+
+    // 3. Fast 0.1 ms Envelope struck right on the 1-frame step-end tail (frame 6400).
+    let env_out = render_mod_on_gain(
+        ModKind::Env(EnvModule {
+            attack_ms: 0.1,
+            decay_ms: 50.0,
+            sustain: 0.0,
+            release_ms: 20.0,
+            ..EnvModule::default()
+        }),
+        true,
+    );
+    let env_tail_step = env_out[6_390..6_420]
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        env_tail_step < 0.015,
+        "Fast Env struck at frame 6400 clicked: max derivative = {env_tail_step}"
+    );
+
+    // 4. Strip S&H modulator targeting an Insert effect parameter (Drive output_db) stays click-free.
+    let mod_id = id!(ModulatorId(1));
+    let fx_id = id!(EffectId(1));
+    let drv = EffectDevice::new(
+        fx_id,
+        name("Drive"),
+        false,
+        EffectKind::Drive(DrivePatch {
+            drive: 0.0,
+            tone_hz: 18_000.0,
+            output_db: 0.0,
+            mix: 1.0,
+            block_dc: false,
+            ..DrivePatch::default()
+        }),
+    )
+    .unwrap();
+    let modulator = Modulator::new(
+        mod_id,
+        name("SH"),
+        ModKind::Lfo(LfoModule {
+            shape: LfoShape::SampleHold,
+            rate_hz: 15.0,
+            sync: false,
+            retrigger: false,
+            bipolar: true,
+            ..LfoModule::default()
+        }),
+        false,
+        None,
+    )
+    .unwrap();
+    let link = ModLink::new(
+        id!(LinkId(1)),
+        mod_id,
+        ModTarget::Effect {
+            device: fx_id,
+            param: EffectParam::Output,
+        },
+        0.5,
+    )
+    .unwrap();
+    let strip = Strip::new(
+        name("Lead"),
+        vec![drv],
+        vec![modulator],
+        vec![link],
+        0.5,
+        0.0,
+    )
+    .unwrap();
+    let lead = Rack::new(LEAD, strip, Some(dc_inst), StripRef::Master, vec![]).unwrap();
+    let mixer = Mixer::new(Strip::master(), vec![lead], vec![]).unwrap();
+    let snd = Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4, Err).unwrap();
+    let mut sc = Builder::new(
+        Span::Song { end: EndRule::Stop },
+        4,
+        Tempo::steady(bpm),
+        snd,
+        [],
+    )
+    .unwrap();
+    write_held(&mut sc, 0, LEAD, 0.0, 60, 4.0, &[]);
+    let mut p = player(sc.finish().unwrap());
+    p.play(0, None);
+    let fx_out = hear(&mut p, 22_000, 64);
+    let fx_max_step = fx_out[64..22_000]
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        fx_max_step < 0.04,
+        "S&H modulator on Drive insert clicked on step-end tail: max derivative = {fx_max_step}"
+    );
+}
+
+#[test]
+fn mid_interval_mono_take_over_continues_unlocked_ramps_and_glides_unlocked_locks() {
+    use cadence_dsp::level::db_to_lin;
+    use cadence_playback::score::Lock;
+    use cadence_sound::control::Control;
+    use cadence_sound::instrument::VoiceMode;
+
+    let bpm = Bpm::clamped(300.0); // 2400 frames per step at 48 kHz
+    let dc_unity = std::f32::consts::FRAC_1_SQRT_2;
+    let spec = RackParam::Gain.spec();
+
+    // Part A: Mid-interval mono take-over (both legato=true and legato=false) continues an
+    // unlocked Ramp lane without freezing flat for the remainder of the 64-frame interval.
+    for legato in [true, false] {
+        let mut zone = constant_dc_zone();
+        zone.set_voice(
+            zone.playing()
+                .voice()
+                .with_voice_mode(VoiceMode::Mono)
+                .with_legato(legato),
+        );
+        let mut snd = sound(racks_with(Instrument::of(zone)), 4);
+        snd.drive(
+            LEAD,
+            InstrumentParam::Rack {
+                param: RackParam::Gain,
+            },
+            Moving::new(
+                ValueMode::Ramp,
+                [
+                    spec.normalize(-24.0),
+                    spec.normalize(0.0),
+                    spec.normalize(0.0),
+                    spec.normalize(0.0),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let mut sc = Builder::new(
+            Span::Song { end: EndRule::Stop },
+            4,
+            Tempo::steady(bpm),
+            snd,
+            [],
+        )
+        .unwrap();
+        write_held(&mut sc, 0, LEAD, 0.0, 60, 2.0, &[]);
+        // Note 2 strikes at exact frame 18 inside the first 64-frame follow interval.
+        write_held(&mut sc, 0, LEAD, 18.0 / 2_400.0, 64, 2.0, &[]);
+        let mut p = player(sc.finish().unwrap());
+        p.play(0, None);
+        let heard = hear(&mut p, 64, 64);
+
+        let end_db = spec.denormalize(
+            spec.normalize(-24.0)
+                + (spec.normalize(0.0) - spec.normalize(-24.0)) * (64.0 / 2_400.0),
+        );
+        let expected_63 = dc_unity * db_to_lin(end_db);
+        assert!(
+            (heard[63][0] - expected_63).abs() < 1e-4,
+            "mono take_over (legato={legato}) froze ramp at frame 18: frame63={}, expected={expected_63} (frame18={})",
+            heard[63][0],
+            heard[18][0]
+        );
+    }
+
+    // Part B: Note 1 locks RackParam::Gain to -24 dB while a Ramp lane sits near 0 dB;
+    // Note 2 (unlocked) takes over at frame 63 (remaining = 1 frame). Unlocking the p-lock
+    // must glide over GLIDE_MS rather than snapping ~18 dB in 1 sample.
+    let mut zone = constant_dc_zone();
+    zone.set_voice(
+        zone.playing()
+            .voice()
+            .with_voice_mode(VoiceMode::Mono)
+            .with_legato(true),
+    );
+    let mut snd = sound(racks_with(Instrument::of(zone)), 4);
+    snd.drive(
+        LEAD,
+        InstrumentParam::Rack {
+            param: RackParam::Gain,
+        },
+        Moving::new(
+            ValueMode::Ramp,
+            [
+                spec.normalize(-6.0),
+                spec.normalize(0.0),
+                spec.normalize(0.0),
+                spec.normalize(0.0),
+            ],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut sc = Builder::new(
+        Span::Song { end: EndRule::Stop },
+        4,
+        Tempo::steady(bpm),
+        snd,
+        [],
+    )
+    .unwrap();
+    let lock_low = Lock::new(
+        Control::Param(InstrumentParam::Rack {
+            param: RackParam::Gain,
+        }),
+        spec.normalize(-24.0),
+    );
+    write_held(&mut sc, 0, LEAD, 0.0, 60, 2.0, &[lock_low]);
+    write_held(&mut sc, 0, LEAD, 63.0 / 2_400.0, 64, 2.0, &[]);
+    let mut p = player(sc.finish().unwrap());
+    p.play(0, None);
+    let heard = hear(&mut p, 80, 64);
+    let jump_at_63 = (heard[63][0] - heard[62][0]).abs();
+    assert!(
+        jump_at_63 < 0.02,
+        "unlocking p-lock on mono take_over with remaining=1 snapped in 1 sample: jump={jump_at_63} ({} -> {})",
+        heard[62][0],
+        heard[63][0]
+    );
+}
+
+#[test]
+fn stopping_or_seeking_mid_interval_clears_stale_ramp_state() {
+    let dc_unity = std::f32::consts::FRAC_1_SQRT_2;
+    let fader_target = MixerParam::Strip {
+        strip: StripRef::Rack(LEAD),
+        param: StripParam::Gain,
+    };
+    let along_gain = |g: f32| StripParam::Gain.spec().normalize(g);
+    // Late note at frame 20 cuts the first 64-frame follow interval into a 20-frame run;
+    // mono legato keeps a single steady DC carrier across both notes.
+    let mut mono_dc = constant_dc_zone();
+    mono_dc.set_voice(
+        mono_dc
+            .playing()
+            .voice()
+            .with_voice_mode(cadence_sound::instrument::VoiceMode::Mono)
+            .with_legato(true),
+    );
+    let mut snd = sound(racks_with(Instrument::of(mono_dc)), 4);
+    snd.drive_mixer(
+        fader_target,
+        Moving::new(
+            ValueMode::Ramp,
+            [
+                along_gain(0.2),
+                along_gain(0.4),
+                along_gain(0.8),
+                along_gain(1.0),
+            ],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut sc = song(snd);
+    write_held(&mut sc, 0, LEAD, 0.0, 60, 4.0, &[]);
+    write_held(&mut sc, 0, LEAD, 20.0 / 6_000.0, 64, 4.0, &[]);
+    write_held(&mut sc, 2, LEAD, 0.0, 60, 2.0, &[]);
+
+    let score = sc.finish().unwrap();
+    let mut p = player(score.clone());
+    p.play(0, None);
+    // Render exactly the first 20 frames (leaving follow_in = Some(44) before stopping).
+    let _ = hear(&mut p, 20, 20);
+    p.stop();
+    let after_stop = hear(&mut p, 128, 64);
+    // Stopped at step 0: level glides smoothly back to stationary step-0 value (0.2),
+    // never continuing the old ramp toward step 1.
+    assert!(
+        after_stop[127][0] < dc_unity * 0.25,
+        "stopped player kept advancing stale ramp: {}",
+        after_stop[127][0]
+    );
+
+    // Seeking directly with play(2, None) from a mid-interval split starts exact on step 2's
+    // fresh 64-frame ramp without keeping a stale 44-frame interval.
+    let mut p_seek = player(score);
+    p_seek.play(0, None);
+    let _ = hear(&mut p_seek, 20, 20);
+    p_seek.play(2, None);
+    let after_seek = hear(&mut p_seek, 128, 64);
+    let expected_step2_end = dc_unity
+        * StripParam::Gain
+            .spec()
+            .denormalize(along_gain(0.8) + (along_gain(1.0) - along_gain(0.8)) * (64.0 / 6_000.0));
+    assert!(
+        (after_seek[63][0] - expected_step2_end).abs() < 2e-3,
+        "play(2, None) after mid-interval split did not start a fresh 64-frame ramp: got {}, expected {expected_step2_end}",
+        after_seek[63][0]
+    );
+}

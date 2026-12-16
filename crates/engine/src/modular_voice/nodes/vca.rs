@@ -2,7 +2,7 @@
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::smooth::{Pace, Smooth};
-use cadence_sound::instrument::VcaModule;
+use cadence_sound::instrument::{ModuleParam, VcaModule};
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct VcaNode {
@@ -46,9 +46,12 @@ impl VoiceModule for VcaNode {
     }
 
     #[inline]
-    fn sync_targets(&mut self, pace: Pace) {
-        self.gain.aim(self.target.gain, pace);
-        self.bias.aim(self.target.bias, pace);
+    fn sync_param(&mut self, param: ModuleParam, pace: Pace) {
+        match param {
+            ModuleParam::VcaGain => self.gain.aim(self.target.gain, pace),
+            ModuleParam::VcaBias => self.bias.aim(self.target.bias, pace),
+            _ => {}
+        }
     }
 
     #[inline]

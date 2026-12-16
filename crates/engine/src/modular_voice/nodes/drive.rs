@@ -4,7 +4,7 @@ use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::resonator::ModalResonator;
 use cadence_dsp::saturate::DriveStage;
 use cadence_dsp::smooth::{Pace, Smooth};
-use cadence_sound::instrument::DriveModule;
+use cadence_sound::instrument::{DriveModule, ModuleParam};
 
 /// The amounts of a drive that a voice moves from frame to frame. What else a drive is
 /// set to, its stage reaches itself.
@@ -25,14 +25,6 @@ impl Amounts {
             output_db: Smooth::new(module.output_db),
             mix: Smooth::new(module.mix),
         }
-    }
-
-    #[inline]
-    fn aim(&mut self, module: &DriveModule, pace: Pace) {
-        self.drive.aim(module.drive, pace);
-        self.asymmetry.aim(module.asymmetry, pace);
-        self.output_db.aim(module.output_db, pace);
-        self.mix.aim(module.mix, pace);
     }
 
     #[inline]
@@ -61,14 +53,6 @@ impl DriveNode {
             stage: DriveStage::new(sample_rate, params.mode, params.tone_hz, params.block_dc),
         }
     }
-
-    /// Points the stage at what the target sets at `pace`.
-    #[inline]
-    fn set_stage(&mut self, pace: Pace) {
-        let set = self.target;
-        self.stage
-            .set_paced(set.mode, set.tone_hz, set.block_dc, pace);
-    }
 }
 
 impl VoiceModule for DriveNode {
@@ -80,9 +64,17 @@ impl VoiceModule for DriveNode {
     }
 
     #[inline]
-    fn sync_targets(&mut self, pace: Pace) {
-        self.reached.aim(&self.target, pace);
-        self.set_stage(pace);
+    fn sync_param(&mut self, param: ModuleParam, pace: Pace) {
+        match param {
+            ModuleParam::Drive => self.reached.drive.aim(self.target.drive, pace),
+            ModuleParam::Asymmetry => self.reached.asymmetry.aim(self.target.asymmetry, pace),
+            ModuleParam::OutputDb => self.reached.output_db.aim(self.target.output_db, pace),
+            ModuleParam::Mix => self.reached.mix.aim(self.target.mix, pace),
+            ModuleParam::ToneHz => self.stage.aim_tone(self.target.tone_hz, pace),
+            ModuleParam::BlockDc => self.stage.set_block_dc(self.target.block_dc),
+            ModuleParam::DriveMode => self.stage.set_mode(self.target.mode),
+            _ => {}
+        }
     }
 
     #[inline]

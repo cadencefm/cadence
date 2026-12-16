@@ -10,7 +10,7 @@ use cadence_dsp::fade::FAST_RELEASE_MS;
 use cadence_dsp::pitch::semitones_to_ratio;
 use cadence_dsp::sampler_voice::SamplerCursor;
 use cadence_dsp::smooth::{Pace, Smooth};
-use cadence_sound::instrument::{FrameControls, PitchTracking, SamplerParams};
+use cadence_sound::instrument::{FrameControls, ModuleParam, PitchTracking, SamplerParams};
 use cadence_sound::sample::{ModuleSampleKey, SampleData};
 
 /// Where a sampler's sample comes from.
@@ -164,11 +164,15 @@ impl VoiceModule for SamplerNode {
     }
 
     #[inline]
-    fn sync_targets(&mut self, pace: Pace) {
-        self.coarse_smooth
-            .aim(f64::from(self.target.coarse_semitones), pace);
-        self.fine_cents.aim(self.target.fine_cents, pace);
-        self.level.aim(self.target.level, pace);
+    fn sync_param(&mut self, param: ModuleParam, pace: Pace) {
+        match param {
+            ModuleParam::CoarseTune => self
+                .coarse_smooth
+                .aim(f64::from(self.target.coarse_semitones), pace),
+            ModuleParam::Fine => self.fine_cents.aim(self.target.fine_cents, pace),
+            ModuleParam::Level => self.level.aim(self.target.level, pace),
+            _ => {}
+        }
     }
 
     #[inline]

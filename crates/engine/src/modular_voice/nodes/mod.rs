@@ -38,7 +38,7 @@ use cadence_id::ModuleId;
 use cadence_notation::spec::Span;
 use cadence_playback::samples::SampleBank;
 use cadence_sound::instrument::{
-    ModuleKind, ModuleKindTag, ModuleParam, ModuleSettings, PitchTracking,
+    ModuleKind, ModuleKindTag, ModuleParam, ModuleSettings, PitchTracking, UpdatePolicy,
 };
 use cadence_sound::sample::SampleData;
 
@@ -203,9 +203,17 @@ pub(super) trait VoiceModule {
     /// The settings it is moving towards.
     fn target(&mut self) -> &mut Self::Settings;
 
-    /// Aims smoothed parameters toward `self.target()` at `pace`.
+    /// Aims the smoother(s) for `param` toward `self.target()` at `pace`, leaving
+    /// sibling parameters' active ramps or glides undisturbed.
+    fn sync_param(&mut self, param: ModuleParam, pace: Pace);
+
+    /// Aims every smoothed parameter of this module toward `self.target()` at `pace`.
     #[inline]
-    fn sync_targets(&mut self, _pace: Pace) {}
+    fn sync_targets(&mut self, pace: Pace) {
+        for &param in Self::Settings::KIND.params() {
+            self.sync_param(param, pace);
+        }
+    }
 
     fn on_trigger(&mut self, ctx: &TriggerCtx, state: &mut TriggerState<'_>);
     fn smooth_step(&mut self, s64: f64);
@@ -244,7 +252,7 @@ fn staged<N: VoiceModule>(node: &mut N, kind: &ModuleKind) -> bool {
 }
 
 /// Takes from a module every setting that reaches a sounding voice at once, but for
-/// those `held` names.
+/// those `held` names, gliding only the parameters that were followed.
 #[inline]
 fn followed<N: VoiceModule>(
     node: &mut N,
@@ -252,8 +260,12 @@ fn followed<N: VoiceModule>(
     held: impl Fn(ModuleParam) -> bool,
 ) {
     if let Some(written) = N::Settings::of(written) {
-        node.target().follow(&written, held);
-        node.sync_targets(Pace::Glide);
+        node.target().follow(&written, &held);
+        for &param in N::Settings::KIND.params() {
+            if param.policy() == UpdatePolicy::Continuous && !held(param) {
+                node.sync_param(param, Pace::Glide);
+            }
+        }
     }
 }
 
@@ -350,16 +362,21 @@ impl ModuleNode {
         dispatch_module_node!(self, |n| n.target().set_position(param, position))
     }
 
+    /// Moves one setting along its dial and aims only that parameter's smoother at
+    /// `pace`, leaving sibling parameters' active ramps or glides untouched.
+    #[inline]
+    pub(super) fn dial_paced(&mut self, param: ModuleParam, position: f32, pace: Pace) {
+        dispatch_module_node!(self, |n| {
+            n.target().set_position(param, position);
+            n.sync_param(param, pace);
+        })
+    }
+
     /// Takes from a module every setting that reaches a sounding voice at once, but
     /// for those `held` names. A module of another kind is not followed.
     #[inline]
     pub(super) fn follow(&mut self, written: &ModuleKind, held: impl Fn(ModuleParam) -> bool) {
         dispatch_module_node!(self, |n| followed(n, written, &held))
-    }
-
-    #[inline]
-    pub(super) fn sync_targets(&mut self, pace: Pace) {
-        dispatch_module_node!(self, |n| n.sync_targets(pace))
     }
 
     #[inline]

@@ -1,12 +1,12 @@
 //! One voice of the pool: a zone's voice, shaped by its instrument, and what it is
 //! sounding for.
 
-use super::given::Given;
+use super::given::{Given, Held};
 use super::shaping::{Shaping, ShapingPace};
 use crate::frames::{first, first_mut};
 use crate::lanes::LanePos;
 use crate::modular_voice::{
-    ModularVoice, SampleSource, Samples, Staged, VoiceStart, Watched, ZoneTriggerSpec,
+    Locks, ModularVoice, SampleSource, Samples, Staged, VoiceStart, Watched, ZoneTriggerSpec,
 };
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
 use cadence_dsp::smooth::Pace;
@@ -101,6 +101,40 @@ pub(super) struct Moved<'a> {
     pub(super) locks: &'a [Lock],
 }
 
+/// Snapshot of the parameter locks held by a voice's previous note before a mono
+/// take-over replaces them.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct HeldLocks {
+    given: Held,
+    kernel: Locks,
+}
+
+impl HeldLocks {
+    #[inline]
+    fn holds_rack(self, param: RackParam) -> bool {
+        self.given.holds_rack(param)
+    }
+
+    #[inline]
+    fn holds_zone(self, param: ZoneParam) -> bool {
+        self.given.holds_zone(param)
+    }
+
+    #[inline]
+    fn holds_module(
+        self,
+        module: cadence_id::ModuleId,
+        param: cadence_sound::instrument::ModuleParam,
+    ) -> bool {
+        self.kernel.holds_module(module, param)
+    }
+
+    #[inline]
+    fn holds_cable(self, cable: cadence_id::CableId) -> bool {
+        self.kernel.holds_cable(cable)
+    }
+}
+
 /// The sound as a sounding voice follows it.
 #[derive(Clone, Copy)]
 pub(super) struct Following<'a> {
@@ -113,6 +147,10 @@ pub(super) struct Following<'a> {
     pub(super) pace: Pace,
     /// Whether the sound has been written anew since the voice last followed it.
     pub(super) rewritten: bool,
+    /// Parameters that were locked on the preceding note before a mid-interval mono
+    /// take-over; unlocking them glides over `GLIDE_MS` instead of snapping across a
+    /// short remaining ramp span.
+    pub(super) glide_over: Option<HeldLocks>,
 }
 
 /// Moves a setting of a module of `zone`, or the amount of one of its cables, for the
@@ -359,6 +397,14 @@ impl Voice {
         }
     }
 
+    /// Snapshot of the locks currently held by this voice's note.
+    pub(super) fn held_locks(&self) -> HeldLocks {
+        HeldLocks {
+            given: self.sounding.map_or(Held::default(), |s| s.given.held()),
+            kernel: self.kernel.held_locks(),
+        }
+    }
+
     /// Takes up the tempo.
     pub(super) fn set_bpm(&mut self, bpm: Bpm) {
         self.kernel.set_bpm(bpm);
@@ -376,12 +422,35 @@ impl Voice {
             lanes: lane_pos,
             pace,
             rewritten,
+            glide_over,
         } = *following;
         let Some(seat) = self.seat() else {
             return;
         };
         let zone = instrument.zone(seat.zone);
         let lanes = || sound.params().iter().filter(|lane| lane.at.rack == slot);
+
+        let level_glides = glide_over.is_some_and(|held| {
+            held.holds_rack(RackParam::Gain) || held.holds_zone(ZoneParam::Gain)
+        });
+        let rack_pace = |param: RackParam| {
+            if param == RackParam::Gain && level_glides
+                || glide_over.is_some_and(|held| held.holds_rack(param))
+            {
+                Pace::Glide
+            } else {
+                pace
+            }
+        };
+        let zone_pace = |param: ZoneParam| {
+            if param == ZoneParam::Gain && level_glides
+                || glide_over.is_some_and(|held| held.holds_zone(param))
+            {
+                Pace::Glide
+            } else {
+                pace
+            }
+        };
 
         let mut common = instrument.common();
         let mut playing = zone.map(Zone::playing);
@@ -394,20 +463,22 @@ impl Voice {
                 InstrumentParam::Rack { param } => {
                     common.set_position(param, lane_pos.read(&lane.moving));
                     moved_above = true;
+                    let p = rack_pace(param);
                     match param {
-                        RackParam::Gain => shaping_pace.level = pace,
-                        RackParam::Pan => shaping_pace.pan = pace,
-                        RackParam::Tune => rack_tune_pace = pace,
-                        RackParam::Cutoff => shaping_pace.cutoff = pace,
-                        RackParam::Resonance => shaping_pace.resonance = pace,
+                        RackParam::Gain => shaping_pace.level = p,
+                        RackParam::Pan => shaping_pace.pan = p,
+                        RackParam::Tune => rack_tune_pace = p,
+                        RackParam::Cutoff => shaping_pace.cutoff = p,
+                        RackParam::Resonance => shaping_pace.resonance = p,
                     }
                 }
                 InstrumentParam::Zone { zone, param } => {
                     if let Some(playing) = playing.as_mut().filter(|_| zone == seat.zone) {
                         playing.set_position(param, lane_pos.read(&lane.moving));
+                        let p = zone_pace(param);
                         match param {
-                            ZoneParam::Gain => shaping_pace.level = pace,
-                            ZoneParam::Pan => zone_pan_pace = pace,
+                            ZoneParam::Gain => shaping_pace.level = p,
+                            ZoneParam::Pan => zone_pan_pace = p,
                             ZoneParam::VoiceMode
                             | ZoneParam::Legato
                             | ZoneParam::Glide
@@ -479,12 +550,23 @@ impl Voice {
                     module,
                     param,
                 } if zone == seat.zone => {
+                    let lane_pace =
+                        if glide_over.is_some_and(|held| held.holds_module(module, param)) {
+                            Pace::Glide
+                        } else {
+                            pace
+                        };
                     self.kernel
-                        .dial_paced(module, param, lane_pos.read(&lane.moving), pace);
+                        .dial_paced(module, param, lane_pos.read(&lane.moving), lane_pace);
                 }
                 InstrumentParam::Cable { zone, cable } if zone == seat.zone => {
+                    let lane_pace = if glide_over.is_some_and(|held| held.holds_cable(cable)) {
+                        Pace::Glide
+                    } else {
+                        pace
+                    };
                     self.kernel
-                        .cable_paced(cable, lane_pos.read(&lane.moving), pace);
+                        .cable_paced(cable, lane_pos.read(&lane.moving), lane_pace);
                 }
                 InstrumentParam::Rack { .. }
                 | InstrumentParam::Zone { .. }

@@ -833,21 +833,21 @@ impl Pool {
         let Some(voice) = self.voices.get_mut(at) else {
             return;
         };
+        let prev_locks = take_over.is_some().then(|| voice.held_locks());
         voice.strike(&strike, Some(&moved));
-        if take_over.is_none() {
-            if let Some((end_lanes, remaining)) = ramp {
-                let has_lanes = sound.params().iter().any(|lane| lane.at.rack == slot);
-                if has_lanes {
-                    if let Some(instrument) = sound.rack(slot).and_then(Rack::instrument) {
-                        voice.follow(&Following {
-                            sound,
-                            slot,
-                            instrument,
-                            lanes: end_lanes.for_score(now.score),
-                            pace: Pace::Ramp(remaining),
-                            rewritten: false,
-                        });
-                    }
+        if let Some((end_lanes, remaining)) = ramp {
+            let has_lanes = sound.params().iter().any(|lane| lane.at.rack == slot);
+            if has_lanes {
+                if let Some(instrument) = sound.rack(slot).and_then(Rack::instrument) {
+                    voice.follow(&Following {
+                        sound,
+                        slot,
+                        instrument,
+                        lanes: end_lanes.for_score(now.score),
+                        pace: Pace::Ramp(remaining),
+                        rewritten: false,
+                        glide_over: prev_locks,
+                    });
                 }
             }
         }
@@ -1222,6 +1222,7 @@ impl Pool {
                     lanes,
                     pace,
                     rewritten,
+                    glide_over: None,
                 });
             }
         }
