@@ -736,44 +736,27 @@ impl<'a> RenderPlan<'a> {
             sample_rate,
             ..
         } = self;
-        let mut upcoming = std::mem::take(&mut self.changes).into_iter().peekable();
-        let mut engine = self.start(Shared::new_arc());
+        let changes = std::mem::take(&mut self.changes);
+        let engine = self.start(Shared::new_arc());
         let fade_frames = end_fade_frames(sample_rate);
         let tail_start_frame = frames.saturating_sub(u64::from(sample_rate) / 2);
         let tail_end_frame = frames.saturating_sub(u64::from(sample_rate) / 100);
         let mut output = StereoSignalMeter::default();
         let mut tail = StereoSignalMeter::default();
-        let mut block = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
         let mut index = 0u64;
-        while index < frames {
-            // Publish after the previous step played and before this one does;
-            // the engine adopts pending scores at the start of each step.
-            while let Some((_, score, seg_samples)) =
-                upcoming.next_if(|(at, _, _)| engine.play_step() >= *at)
-            {
-                engine.publish_score_update(score.clone(), seg_samples);
+        let (racks, effects) = engine.render_interval(frames, changes, |raw| {
+            let stereo = raw.map(sanitize_sample);
+            let fade = end_fade_gain(index, frames, fade_frames);
+            // NaN-safe clamp strictly at the final i16 WAV conversion boundary.
+            let pcm = stereo.map(|sample| quantize_pcm_i16(sample.clamp(-1.0, 1.0) * fade));
+            sink(stereo, pcm)?;
+            output.observe_pcm16(pcm);
+            if (tail_start_frame..tail_end_frame).contains(&index) {
+                tail.observe_pcm16(pcm);
             }
-            let chunk = (frames - index).min(AUDIO_SUB_BLOCK_FRAMES as u64) as usize;
-            let rendered = if upcoming.peek().is_some() {
-                engine.render_sub_block(&mut block[..chunk])
-            } else {
-                engine.render_block(&mut block[..chunk]);
-                chunk
-            };
-            for &raw in &block[..rendered] {
-                let stereo = raw.map(sanitize_sample);
-                let fade = end_fade_gain(index, frames, fade_frames);
-                // NaN-safe clamp strictly at the final i16 WAV conversion boundary.
-                let pcm = stereo.map(|sample| quantize_pcm_i16(sample.clamp(-1.0, 1.0) * fade));
-                sink(stereo, pcm)?;
-                output.observe_pcm16(pcm);
-                if (tail_start_frame..tail_end_frame).contains(&index) {
-                    tail.observe_pcm16(pcm);
-                }
-                index += 1;
-            }
-        }
-        let (racks, effects) = engine.collect_render_telemetry();
+            index += 1;
+            Ok(())
+        })?;
         let report_bars = if start_step == 0 && steps == first.arrangement_steps() as u64 {
             first.bars() as u32
         } else {

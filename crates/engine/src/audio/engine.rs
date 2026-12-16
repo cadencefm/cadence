@@ -1,5 +1,7 @@
 //! Sample-clock real-time audio engine coordinating lock-free control/score
 //! publication, step scheduling, voice pool rendering, mixing, and telemetry.
+mod offline;
+
 use super::input::InputMonitorDrain;
 use super::scheduler::{StepAction, StepScheduler};
 use super::shared::*;
