@@ -12,6 +12,7 @@ use cadence_dsp::tempo::Bpm;
 use cadence_playback::link::{Command, Meters, Telemetry, Transport};
 use cadence_playback::samples::SampleBank;
 use cadence_playback::score::Score;
+use cadence_sound::mixer::Rack;
 use std::num::NonZeroUsize;
 
 #[cfg(test)]
@@ -155,17 +156,30 @@ impl LivePlayer {
     /// operations.
     ///
     /// Ringing effect kernels, smooth strip levels, mute/solo fades and matching
-    /// alignment buffers are inherited from the previous [`Prepared`], and the voice pool
-    /// is updated for the new sound automatically. Returns the replaced [`Prepared`]
-    /// (carrying any unused or replaced kernels and the old score/sample bank) so the
-    /// caller can drop it off the audio thread.
+    /// alignment buffers are inherited from the previous [`Prepared`], the voice pool is
+    /// updated for the new sound automatically, and any downstream hand-held modulator
+    /// whose held rack disappeared or re-routed is released. Returns the replaced
+    /// [`Prepared`] (carrying any unused or replaced kernels and the old score/sample
+    /// bank) so the caller can drop it off the audio thread.
+    ///
+    /// If `incoming` was built at a different sanitized sample rate than this player runs
+    /// at (`incoming.sample_rate() != self.sample_rate()`), it is rejected without
+    /// modifying current state and returned immediately as `Some(incoming)` for
+    /// off-thread drop.
     #[must_use = "drop the replaced Prepared bundle off the audio thread"]
     pub fn swap(&mut self, mut incoming: Prepared) -> Option<Prepared> {
+        if incoming.sample_rate != self.sample_rate {
+            return Some(incoming);
+        }
         let previous = self.prepared.take().map(|mut prev| {
             incoming.mixing.inherit_from(&mut prev.mixing);
             prev
         });
-        self.voices.rewritten(incoming.score.sound());
+        let sound = incoming.score.sound();
+        self.voices.rewritten(sound);
+        incoming
+            .mixing
+            .release_unheld(sound, |id| self.voices.has_held_keys(id));
         self.bpm = tempo_at(&incoming.score, self.clock.step());
         self.follow_in = None;
         self.prepared = Some(incoming);
@@ -204,9 +218,14 @@ impl LivePlayer {
                 note,
                 velocity,
             } => {
-                if self.prepared.is_none() {
+                let Some(slot) = self.prepared.as_ref().and_then(|prepared| {
+                    let sound = prepared.score.sound();
+                    sound
+                        .slot_of(rack)
+                        .filter(|&slot| sound.rack(slot).and_then(Rack::instrument).is_some())
+                }) else {
                     return;
-                }
+                };
                 let seed = self.next_live_seed();
                 let Some(prepared) = &mut self.prepared else {
                     return;
@@ -219,9 +238,7 @@ impl LivePlayer {
                 };
                 self.voices
                     .key_down(&now, rack, note, velocity.as_f32(), seed);
-                if let Some(slot) = prepared.score.sound().slot_of(rack) {
-                    prepared.mixing.struck(slot, None, None);
-                }
+                prepared.mixing.struck(slot, None, None);
             }
             Command::KeyUp { rack, note } => {
                 let Some(prepared) = &mut self.prepared else {
@@ -235,8 +252,11 @@ impl LivePlayer {
                 };
                 self.voices.key_up(&now, rack, note, &mut self.live_seed);
                 if !self.voices.has_held_keys(rack) {
-                    if let Some(slot) = prepared.score.sound().slot_of(rack) {
-                        prepared.mixing.released(slot);
+                    let sound = prepared.score.sound();
+                    if let Some(slot) = sound.slot_of(rack) {
+                        prepared
+                            .mixing
+                            .released(slot, sound, |id| self.voices.has_held_keys(id));
                     }
                 }
             }

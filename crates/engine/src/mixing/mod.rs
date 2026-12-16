@@ -22,7 +22,7 @@ use cadence_dsp::finite::sanitize_frame;
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
 use cadence_dsp::smooth::{one_pole_coeff_ms, Pace, GLIDE_MS};
 use cadence_dsp::tempo::Bpm;
-use cadence_id::LaneId;
+use cadence_id::{LaneId, RackId};
 use cadence_playback::link::{Meters, StereoLevel};
 use cadence_playback::score::Score;
 use cadence_playback::sound::{Slot, Sound};
@@ -343,24 +343,75 @@ impl Mixing {
         }
     }
 
-    /// Tells the mixing that all hand-held keys on `rack` have been released, releasing
-    /// any envelope modulators that started from a hand-held strike through `rack`.
-    pub fn released(&mut self, rack: Slot) {
+    /// Bitmask of strips (`1 << at`) reached by `rack`'s instrument.
+    fn reached_by(&self, rack: Slot) -> u32 {
         let from = self.played_into.get(rack.index()).copied().flatten();
-        let reached = from.and_then(|from| self.reaches.get(usize::from(from)));
-        let reached = reached.copied().unwrap_or(0);
+        from.and_then(|from| self.reaches.get(usize::from(from)))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Bitmask of strips (`1 << at`) still reached by any rack with held hand keys.
+    fn held_strips(&self, sound: &Sound, has_keys: impl Fn(RackId) -> bool) -> u32 {
+        let mut mask = 0_u32;
+        for rack in sound.mixer().racks() {
+            if !has_keys(rack.id()) {
+                continue;
+            }
+            if let Some(slot) = sound.slot_of(rack.id()) {
+                mask |= self.reached_by(slot);
+            }
+        }
+        mask
+    }
+
+    /// Tells the mixing that all hand-held keys on `rack` have been released, releasing
+    /// hand-held envelope modulators only on strips reached by `rack` that no other rack
+    /// with held hand keys still reaches.
+    pub fn released(&mut self, rack: Slot, sound: &Sound, has_keys: impl Fn(RackId) -> bool) {
+        let reached = self.reached_by(rack);
+        let still_held = self.held_strips(sound, has_keys);
+        let to_release = reached & !still_held;
+        if to_release == 0 {
+            return;
+        }
         for (at, channel) in self.channels.iter_mut().enumerate() {
-            if channel.hears_notes() {
-                channel.release(reached & (1 << at) != 0);
+            let Some(bit) = u32::try_from(at)
+                .ok()
+                .and_then(|shift| 1_u32.checked_shl(shift))
+            else {
+                break;
+            };
+            if channel.hears_notes() && to_release & bit != 0 {
+                channel.release(true);
             }
         }
     }
 
-    /// Immediately releases every hand-held envelope modulator on every strip.
+    /// Immediately releases hand-held envelope modulators (and cancels queued hand
+    /// strikes) on any strip no rack with held hand keys reaches anymore, such as after a
+    /// live score swap removes or re-routes a held rack.
+    pub fn release_unheld(&mut self, sound: &Sound, has_keys: impl Fn(RackId) -> bool) {
+        let still_held = self.held_strips(sound, has_keys);
+        for (at, channel) in self.channels.iter_mut().enumerate() {
+            let Some(bit) = u32::try_from(at)
+                .ok()
+                .and_then(|shift| 1_u32.checked_shl(shift))
+            else {
+                break;
+            };
+            if channel.hears_notes() && still_held & bit == 0 {
+                channel.release_immediate();
+            }
+        }
+    }
+
+    /// Immediately releases every hand-held envelope modulator on every strip and cancels
+    /// any queued hand-held strikes waiting on lookahead latency.
     pub fn release_all(&mut self) {
         for channel in self.channels.iter_mut() {
             if channel.hears_notes() {
-                channel.release_all();
+                channel.release_immediate();
             }
         }
     }

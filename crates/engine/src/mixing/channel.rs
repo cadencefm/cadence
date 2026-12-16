@@ -402,9 +402,10 @@ impl Channel {
         self.modulation.release(through);
     }
 
-    /// Releases every hand-held envelope modulator on this strip immediately.
-    pub fn release_all(&mut self) {
-        self.modulation.release_all();
+    /// Immediately releases every hand-held envelope modulator on this strip and cancels
+    /// any queued hand-held strikes waiting on lookahead latency.
+    pub fn release_immediate(&mut self) {
+        self.modulation.release_immediate();
     }
 
     /// Carries running effect kernels, smooth levels, mute/solo gates, alignment buffers
@@ -460,8 +461,7 @@ impl Channel {
                 if taken & bit != 0 {
                     continue;
                 }
-                if new_insert.id() == old_insert.id() && new_insert.same_kind(old_insert) {
-                    new_insert.inherit_kernel(old_insert);
+                if new_insert.inherit_kernel(old_insert) {
                     taken |= bit;
                     break;
                 }

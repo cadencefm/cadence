@@ -137,6 +137,22 @@ impl<T: Copy, const N: usize> Awaited<T, N> {
         left.fold(most, NonZeroUsize::min)
     }
 
+    /// Keeps only queued items for which `keep` returns `true`, preserving order and
+    /// remaining wait times with zero heap operations.
+    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        let was = self.due;
+        self.due = [None; N];
+        let mut write = 0;
+        for entry in was.into_iter().flatten() {
+            if keep(&entry.1) {
+                if let Some(slot) = self.due.get_mut(write) {
+                    *slot = Some(entry);
+                    write += 1;
+                }
+            }
+        }
+    }
+
     /// Lets `frames` frames pass, and hands to `happen`, in the order they were put,
     /// whatever falls due within them with the frame it falls on. As each waits as
     /// long, what falls due is what was put first.

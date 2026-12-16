@@ -210,6 +210,19 @@ impl Running {
         }
     }
 
+    /// Immediately releases any active hand-held envelope gate and cancels any queued
+    /// hand-held strikes/releases waiting on lookahead latency, leaving timed score
+    /// strikes intact.
+    fn release_immediate(&mut self) {
+        if matches!(self.kind, ModKind::Env(_)) {
+            self.coming.retain(|event| match event {
+                Event::Strike(strike) => strike.gate.is_some(),
+                Event::Release => false,
+            });
+            self.release();
+        }
+    }
+
     fn inherit_from(&mut self, previous: &Self) {
         self.clock = previous.clock;
         self.rng = previous.rng;
@@ -387,10 +400,11 @@ impl Modulation {
         }
     }
 
-    /// Releases every hand-held envelope modulator immediately.
-    pub fn release_all(&mut self) {
+    /// Immediately releases every hand-held envelope modulator and cancels any queued
+    /// hand-held strikes waiting on lookahead latency.
+    pub fn release_immediate(&mut self) {
         for running in &mut self.running {
-            running.release();
+            running.release_immediate();
         }
     }
 

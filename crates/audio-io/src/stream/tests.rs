@@ -589,3 +589,38 @@ fn prep_thread_delivers_scores_reclaims_replaced_and_shuts_down_cleanly() {
         "prep thread must wake and join promptly on drop"
     );
 }
+
+#[test]
+fn prep_worker_reclaims_returned_bundles_across_more_than_ring_capacity_swaps() {
+    use cadence_id::{id, RackId};
+    use cadence_playback::link::{self, Command};
+    use cadence_playback::samples::SampleBank;
+
+    let lead_id: RackId = id!(RackId(1));
+    let (mut near, far) = link::open();
+    let (mut source, mut prep, _controllers) = live_pair(48_000.0, far);
+    let mut out = [[0.0_f32; 2]; 256];
+
+    near.commands.send(Command::Play).unwrap();
+
+    // Perform 24 consecutive swaps (exceeding Newest's 16-slot return ring) while muted,
+    // then unmute on swap 25: without `reclaim()` inside `PrepWorker::step`, the return
+    // ring saturates after 16 swaps and swap 25 can never be taken up.
+    for _ in 0..24 {
+        near.scores
+            .publish(test_score(true, false), SampleBank::default());
+        assert!(prep.step());
+        source.render(&mut out);
+    }
+
+    near.scores
+        .publish(test_score(false, false), SampleBank::default());
+    assert!(prep.step());
+    near.commands.send(Command::Seek(0)).unwrap();
+    source.render(&mut out);
+    let tel = near.telemetry.latest().expect("telemetry after 25th swap");
+    assert!(
+        !tel.meters.rack(lead_id).is_silent() && !tel.meters.master().is_silent(),
+        "25th swap must take effect after return ring is continuously reclaimed"
+    );
+}

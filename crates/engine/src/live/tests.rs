@@ -762,3 +762,764 @@ fn soloing_a_return_bus_still_meters_the_sending_rack_strip() {
     assert!(!tel.meters.rack(bus_id).is_silent());
     assert!(!tel.meters.master().is_silent());
 }
+
+#[test]
+fn silence_cancels_queued_hand_strikes_behind_lookahead_limiter() {
+    use cadence_dsp::dynamics::{limiter_lookahead_frames, LimiterPatch};
+    use cadence_music::note::{NoteGate, Offset, Tone, Tones};
+    use cadence_playback::score::Start;
+
+    let lookahead = limiter_lookahead_frames(RATE);
+    assert!(lookahead > 32);
+
+    // Bus has a lookahead Limiter ahead of an envelope modulator pulling Bus gain sharply
+    // down (-0.6) on notes through Bus. Probe plays a short-gate score note with a 2 s
+    // voice tail (unaffected by Command::Silence) so Bus gain is directly audible both
+    // before and after LEAD's KeyDown + Silence.
+    let bus_id = id!(RackId(2));
+    let probe_id = id!(RackId(3));
+    let by = id!(ModulatorId(1));
+    let env = ModKind::Env(EnvModule {
+        attack_ms: 0.5,
+        sustain: 1.0,
+        release_ms: 5.0,
+        ..EnvModule::default()
+    });
+    let limiter = EffectDevice::new(
+        id!(EffectId(30)),
+        named("Limiter"),
+        false,
+        EffectKind::Limiter(LimiterPatch::default()),
+    )
+    .unwrap();
+    let modulator = Modulator::new(by, named("Env"), env, false, None).unwrap();
+    let link = ModLink::new(
+        id!(LinkId(1)),
+        by,
+        ModTarget::Strip {
+            param: StripParam::Gain,
+        },
+        -0.6,
+    )
+    .unwrap();
+    let bus_strip = Strip::new(
+        named("Bus"),
+        vec![limiter],
+        vec![modulator],
+        vec![link],
+        1.0,
+        0.0,
+    )
+    .unwrap();
+    let make_score = || {
+        let lead = Rack::new(
+            LEAD,
+            Strip::new(named("Lead"), Vec::new(), Vec::new(), Vec::new(), 1.0, 0.0).unwrap(),
+            Some(Instrument::of(short_zone())),
+            StripRef::Rack(bus_id),
+            Vec::new(),
+        )
+        .unwrap();
+        let probe = Rack::new(
+            probe_id,
+            Strip::new(named("Probe"), Vec::new(), Vec::new(), Vec::new(), 1.0, 0.0).unwrap(),
+            Some(Instrument::of(zone_gone_after(2_000.0))),
+            StripRef::Rack(bus_id),
+            Vec::new(),
+        )
+        .unwrap();
+        let bus = Rack::new(
+            bus_id,
+            bus_strip.clone(),
+            None,
+            StripRef::Master,
+            Vec::new(),
+        )
+        .unwrap();
+        let mixer = Mixer::new(Strip::master(), vec![lead, probe, bus], Vec::new()).unwrap();
+        let snd = Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4, Err).unwrap();
+        let mut sc = song(snd);
+        let short_gate = Tone {
+            pitch: key(60),
+            velocity: Velocity::DEFAULT,
+            gate: NoteGate::new(0.05).unwrap(),
+        };
+        sc.play(
+            0,
+            probe_id,
+            None,
+            Start::on_time(Offset::START),
+            Tones::one(short_gate),
+            &[],
+        )
+        .unwrap();
+        sc.finish().unwrap()
+    };
+
+    // Start probe's step-0 score note, stop transport so no new score notes fire, wait
+    // past probe's short gate + modulator release so its 2 s tail rings un-attenuated.
+    let start_probe_tail = |player: &mut LivePlayer| {
+        player.apply(Command::Play);
+        let mut step0 = vec![[0.0_f32; 2]; 256];
+        player.render(&mut step0);
+        player.apply(Command::Stop);
+        let mut settle = vec![[0.0_f32; 2]; 2_048];
+        player.render(&mut settle);
+    };
+
+    let mut reference = LivePlayer::new(RATE);
+    assert!(reference.swap(prepared(make_score())).is_none());
+    start_probe_tail(&mut reference);
+    let mut ref_drain = vec![[0.0_f32; 2]; 4_096];
+    reference.render(&mut ref_drain);
+    let mut ref_obs = vec![[0.0_f32; 2]; 1_024];
+    reference.render(&mut ref_obs);
+    let ref_peak = peak(&ref_obs);
+    assert!(ref_peak > 0.05, "probe tail must be audible ({ref_peak})");
+
+    // Test both same-callback (0 frames) and mid-lookahead (lookahead / 2 frames) between
+    // KeyDown(LEAD) and Silence: Bus's modulator must never lock in HeldGate::Key.
+    for delay_frames in [0_usize, lookahead / 2] {
+        let mut player = LivePlayer::new(RATE);
+        assert!(player.swap(prepared(make_score())).is_none());
+        start_probe_tail(&mut player);
+
+        player.apply(Command::KeyDown {
+            rack: LEAD,
+            note: key(60),
+            velocity: Velocity::DEFAULT,
+        });
+        if delay_frames > 0 {
+            let mut gap = vec![[0.0_f32; 2]; delay_frames];
+            player.render(&mut gap);
+        }
+        player.apply(Command::Silence);
+
+        // Render past lookahead + release without firing any new notes on Bus.
+        let mut drain = vec![[0.0_f32; 2]; 4_096 - delay_frames];
+        player.render(&mut drain);
+        let mut obs = vec![[0.0_f32; 2]; 1_024];
+        player.render(&mut obs);
+        let observed = peak(&obs);
+        assert!(
+            observed > ref_peak * 0.85,
+            "delay={delay_frames}: Silence behind Limiter left Bus modulator stuck (observed={observed}, ref={ref_peak})"
+        );
+    }
+}
+
+#[test]
+fn releasing_one_rack_keeps_shared_bus_modulator_held_for_other_rack() {
+    let r2_id = id!(RackId(2));
+    let bus_id = id!(RackId(3));
+    let by = id!(ModulatorId(1));
+    let env = ModKind::Env(EnvModule {
+        attack_ms: 0.5,
+        sustain: 1.0,
+        release_ms: 5.0,
+        ..EnvModule::default()
+    });
+    let modulator = Modulator::new(by, named("Env"), env, false, None).unwrap();
+    let link = ModLink::new(
+        id!(LinkId(1)),
+        by,
+        ModTarget::Strip {
+            param: StripParam::Gain,
+        },
+        -0.45,
+    )
+    .unwrap();
+    let bus_strip = Strip::new(
+        named("Bus"),
+        Vec::new(),
+        vec![modulator],
+        vec![link],
+        1.0,
+        0.0,
+    )
+    .unwrap();
+    let r1 = Rack::new(
+        LEAD,
+        Strip::new(named("R1"), Vec::new(), Vec::new(), Vec::new(), 1.0, 0.0).unwrap(),
+        Some(Instrument::of(short_zone())),
+        StripRef::Rack(bus_id),
+        Vec::new(),
+    )
+    .unwrap();
+    let r2 = Rack::new(
+        r2_id,
+        Strip::new(named("R2"), Vec::new(), Vec::new(), Vec::new(), 1.0, 0.0).unwrap(),
+        Some(Instrument::of(zone_gone_after(2_000.0))),
+        StripRef::Rack(bus_id),
+        Vec::new(),
+    )
+    .unwrap();
+    let bus = Rack::new(bus_id, bus_strip, None, StripRef::Master, Vec::new()).unwrap();
+    let mixer = Mixer::new(Strip::master(), vec![r1, r2, bus], Vec::new()).unwrap();
+    let snd = Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4, Err).unwrap();
+    let score = song(snd).finish().unwrap();
+
+    let mut player = LivePlayer::new(RATE);
+    assert!(player.swap(prepared(score)).is_none());
+
+    // Hold keys on both R1 and R2 feeding the shared Bus.
+    player.apply(Command::KeyDown {
+        rack: LEAD,
+        note: key(60),
+        velocity: Velocity::DEFAULT,
+    });
+    player.apply(Command::KeyDown {
+        rack: r2_id,
+        note: key(64),
+        velocity: Velocity::DEFAULT,
+    });
+    let mut both = vec![[0.0_f32; 2]; 4_096];
+    player.render(&mut both);
+    let depressed = peak(&both[3_072..]);
+    assert!(
+        depressed > 1e-3,
+        "attenuated Bus output must still be measurable ({depressed})"
+    );
+
+    // Lifting R1 while R2 stays held must NOT release Bus's shared envelope modulator.
+    player.apply(Command::KeyUp {
+        rack: LEAD,
+        note: key(60),
+    });
+    let mut after_r1_up = vec![[0.0_f32; 2]; 4_096];
+    player.render(&mut after_r1_up);
+    let still_depressed = peak(&after_r1_up[3_072..]);
+    assert!(
+        still_depressed <= depressed * 1.15,
+        "releasing R1 prematurely released shared Bus modulator (depressed={depressed}, after={still_depressed})"
+    );
+
+    // Lifting R2 now releases Bus's modulator, restoring strip gain while R2's 2 s tail rings.
+    player.apply(Command::KeyUp {
+        rack: r2_id,
+        note: key(64),
+    });
+    let mut after_r2_up = vec![[0.0_f32; 2]; 4_096];
+    player.render(&mut after_r2_up);
+    let recovered = peak(&after_r2_up[2_048..]);
+    assert!(
+        recovered > still_depressed * 2.0,
+        "releasing last held rack must release shared Bus modulator (still={still_depressed}, recovered={recovered})"
+    );
+}
+
+#[test]
+fn removing_a_held_rack_on_swap_releases_downstream_bus_modulator() {
+    use cadence_dsp::dynamics::{limiter_lookahead_frames, LimiterPatch};
+    use cadence_music::note::{NoteGate, Offset, Tone, Tones};
+    use cadence_playback::score::Start;
+
+    let r2_id = id!(RackId(2));
+    let bus_id = id!(RackId(3));
+    let by = id!(ModulatorId(1));
+    let env = ModKind::Env(EnvModule {
+        attack_ms: 0.5,
+        sustain: 1.0,
+        release_ms: 5.0,
+        ..EnvModule::default()
+    });
+    let make_score = |include_r1: bool, with_limiter: bool| {
+        let mut chain = Vec::new();
+        if with_limiter {
+            chain.push(
+                EffectDevice::new(
+                    id!(EffectId(31)),
+                    named("Limiter"),
+                    false,
+                    EffectKind::Limiter(LimiterPatch::default()),
+                )
+                .unwrap(),
+            );
+        }
+        let modulator = Modulator::new(by, named("Env"), env, false, None).unwrap();
+        let link = ModLink::new(
+            id!(LinkId(1)),
+            by,
+            ModTarget::Strip {
+                param: StripParam::Gain,
+            },
+            -0.6,
+        )
+        .unwrap();
+        let bus_strip =
+            Strip::new(named("Bus"), chain, vec![modulator], vec![link], 1.0, 0.0).unwrap();
+        let mut rack_list = Vec::new();
+        if include_r1 {
+            rack_list.push(
+                Rack::new(
+                    LEAD,
+                    Strip::new(named("R1"), Vec::new(), Vec::new(), Vec::new(), 1.0, 0.0).unwrap(),
+                    Some(Instrument::of(short_zone())),
+                    StripRef::Rack(bus_id),
+                    Vec::new(),
+                )
+                .unwrap(),
+            );
+        }
+        rack_list.push(
+            Rack::new(
+                r2_id,
+                Strip::new(named("R2"), Vec::new(), Vec::new(), Vec::new(), 1.0, 0.0).unwrap(),
+                Some(Instrument::of(zone_gone_after(2_000.0))),
+                StripRef::Rack(bus_id),
+                Vec::new(),
+            )
+            .unwrap(),
+        );
+        rack_list.push(Rack::new(bus_id, bus_strip, None, StripRef::Master, Vec::new()).unwrap());
+        let mixer = Mixer::new(Strip::master(), rack_list, Vec::new()).unwrap();
+        let snd = Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4, Err).unwrap();
+        let mut sc = song(snd);
+        let short_gate = Tone {
+            pitch: key(60),
+            velocity: Velocity::DEFAULT,
+            gate: NoteGate::new(0.05).unwrap(),
+        };
+        sc.play(
+            0,
+            r2_id,
+            None,
+            Start::on_time(Offset::START),
+            Tones::one(short_gate),
+            &[],
+        )
+        .unwrap();
+        sc.finish().unwrap()
+    };
+
+    let start_r2_tail = |player: &mut LivePlayer| {
+        player.apply(Command::Play);
+        let mut step0 = vec![[0.0_f32; 2]; 256];
+        player.render(&mut step0);
+        player.apply(Command::Stop);
+        let mut settle = vec![[0.0_f32; 2]; 2_048];
+        player.render(&mut settle);
+    };
+
+    for with_limiter in [false, true] {
+        let warmup_len = if with_limiter {
+            limiter_lookahead_frames(RATE) / 2
+        } else {
+            2_048
+        };
+
+        // Reference: R2 rings cleanly through Bus with R1 never pressed.
+        let mut clean = LivePlayer::new(RATE);
+        assert!(clean
+            .swap(prepared(make_score(true, with_limiter)))
+            .is_none());
+        start_r2_tail(&mut clean);
+        let mut clean_mid = vec![[0.0_f32; 2]; warmup_len + 4_096];
+        clean.render(&mut clean_mid);
+        let mut clean_obs = vec![[0.0_f32; 2]; 1_024];
+        clean.render(&mut clean_obs);
+        let expected = peak(&clean_obs);
+        assert!(expected > 0.05);
+
+        let mut player = LivePlayer::new(RATE);
+        assert!(player
+            .swap(prepared(make_score(true, with_limiter)))
+            .is_none());
+        start_r2_tail(&mut player);
+
+        // Press R1 while R2's score note rings through Bus, then swap out R1 without KeyUp.
+        player.apply(Command::KeyDown {
+            rack: LEAD,
+            note: key(60),
+            velocity: Velocity::DEFAULT,
+        });
+        let mut warmup = vec![[0.0_f32; 2]; warmup_len];
+        player.render(&mut warmup);
+
+        let old = player.swap(prepared(make_score(false, with_limiter)));
+        assert!(old.is_some());
+
+        // Drain past lookahead + release with NO new notes on Bus, and verify R2 recovers.
+        let mut drain = vec![[0.0_f32; 2]; 4_096];
+        player.render(&mut drain);
+        let mut obs = vec![[0.0_f32; 2]; 1_024];
+        player.render(&mut obs);
+        let observed = peak(&obs);
+
+        assert!(
+            observed > expected * 0.85,
+            "with_limiter={with_limiter}: removing held R1 leaked Bus HeldGate::Key (observed={observed}, expected={expected})"
+        );
+        drop(old);
+    }
+}
+
+#[test]
+fn swap_rejects_prepared_bundle_with_mismatched_sample_rate() {
+    let mut player = LivePlayer::new(48_000.0);
+    let score_a = lead_score(Vec::new(), 1.0, LiveFlags::default(), true, false);
+    let score_b = lead_score(
+        vec![reverb_effect(0.5)],
+        0.5,
+        LiveFlags::default(),
+        false,
+        false,
+    );
+    assert!(player
+        .swap(Prepared::new(
+            score_a.clone(),
+            SampleBank::default(),
+            48_000.0
+        ))
+        .is_none());
+
+    let mismatched = Prepared::new(score_b, SampleBank::default(), 96_000.0);
+    let returned = assert_no_heap_operations(|| player.swap(mismatched));
+    let rejected = returned.expect("mismatched sample rate must return incoming bundle");
+    assert_eq!(rejected.sample_rate(), 96_000.0);
+    assert_eq!(player.score(), Some(&score_a));
+    drop(rejected);
+}
+
+#[test]
+fn swap_replaces_effect_kernel_when_same_id_changes_kind() {
+    let mut player = LivePlayer::new(RATE);
+    // Start with FX_REVERB as a long wet Reverb and fill it with energy.
+    let reverb = EffectDevice::new(
+        FX_REVERB,
+        named("FX"),
+        false,
+        EffectKind::Reverb(ReverbPatch {
+            decay_seconds: 3.0,
+            mix: 1.0,
+            ..ReverbPatch::default()
+        }),
+    )
+    .unwrap();
+    assert!(player
+        .swap(prepared(lead_score(
+            vec![reverb],
+            1.0,
+            LiveFlags::default(),
+            false,
+            false
+        )))
+        .is_none());
+
+    player.apply(Command::KeyDown {
+        rack: LEAD,
+        note: key(60),
+        velocity: Velocity::DEFAULT,
+    });
+    let mut buf = [[0.0_f32; 2]; 256];
+    for _ in 0..8 {
+        player.render(&mut buf);
+    }
+    player.apply(Command::KeyUp {
+        rack: LEAD,
+        note: key(60),
+    });
+    for _ in 0..30 {
+        player.render(&mut buf);
+    }
+    assert!(peak(&buf) > 1e-3, "reverb tail must ring before kind swap");
+
+    // Reuse the EXACT same EffectId (FX_REVERB) but switch its kind to Delay (fresh silent).
+    let delay_same_id = EffectDevice::new(
+        FX_REVERB,
+        named("FX"),
+        false,
+        EffectKind::Delay(DelayPatch {
+            mode: DelayMode::Stereo,
+            steps: 1.0,
+            feedback: 0.0,
+            mix: 0.5,
+            ..DelayPatch::default()
+        }),
+    )
+    .unwrap();
+    let next = prepared(lead_score(
+        vec![delay_same_id],
+        1.0,
+        LiveFlags::default(),
+        false,
+        false,
+    ));
+    let old = assert_no_heap_operations(|| player.swap(next));
+    assert!(old.is_some());
+
+    // Since the old Reverb kernel was NOT transplanted into the Delay insert, silence in
+    // immediately produces silence out.
+    let mut after = [[0.0_f32; 2]; 256];
+    player.render(&mut after);
+    assert_eq!(
+        peak(&after),
+        0.0,
+        "changed EffectKind under same EffectId must use fresh kernel, not inherit old tail"
+    );
+    drop(old);
+}
+
+#[test]
+fn static_parameter_edit_on_inherited_effect_takes_effect_across_swap() {
+    use cadence_dsp::filter::FilterPatch;
+    use cadence_sound::mixer::FilterEffect;
+
+    let fx_id = id!(EffectId(40));
+    let filter_at = |cutoff_hz: f32| {
+        EffectDevice::new(
+            fx_id,
+            named("Filter"),
+            false,
+            EffectKind::Filter(FilterEffect {
+                patch: FilterPatch {
+                    cutoff_hz,
+                    resonance: 0.0,
+                    env_amount: 0.0,
+                    ..FilterPatch::default()
+                },
+                ..FilterEffect::default()
+            }),
+        )
+        .unwrap()
+    };
+
+    let mut player = LivePlayer::new(RATE);
+    assert!(player
+        .swap(prepared(lead_score(
+            vec![filter_at(18_000.0)],
+            1.0,
+            LiveFlags::default(),
+            false,
+            true
+        )))
+        .is_none());
+
+    // Play a high note (MIDI 84, ~1046 Hz) through an open 18 kHz static low-pass filter.
+    player.apply(Command::KeyDown {
+        rack: LEAD,
+        note: key(84),
+        velocity: Velocity::DEFAULT,
+    });
+    let mut open_buf = vec![[0.0_f32; 2]; 2_048];
+    player.render(&mut open_buf);
+    let open_peak = peak(&open_buf[1_024..]);
+    assert!(open_peak > 0.05);
+
+    // Edit ONLY the static cutoff on the SAME EffectId/EffectKind down to 80 Hz.
+    let closed = prepared(lead_score(
+        vec![filter_at(80.0)],
+        1.0,
+        LiveFlags::default(),
+        false,
+        true,
+    ));
+    let old = player.swap(closed);
+    assert!(old.is_some());
+
+    let mut closed_buf = vec![[0.0_f32; 2]; 4_096];
+    player.render(&mut closed_buf);
+    let closed_peak = peak(&closed_buf[3_072..]);
+    assert!(
+        closed_peak < open_peak * 0.25,
+        "inherited effect must apply updated static parameter (open={open_peak}, closed={closed_peak})"
+    );
+    drop(old);
+}
+
+#[test]
+fn adding_and_removing_lookahead_limiter_across_swap_updates_alignment_safely() {
+    use cadence_dsp::dynamics::{limiter_lookahead_frames, LimiterPatch};
+
+    let single_lookahead = limiter_lookahead_frames(RATE);
+    let other_id = id!(RackId(2));
+    let make_score = |limiters_on_other: usize| {
+        let chain: Vec<_> = (0..limiters_on_other)
+            .map(|n| {
+                EffectDevice::new(
+                    EffectId::new(50 + n as u64).unwrap(),
+                    named("Limiter"),
+                    false,
+                    EffectKind::Limiter(LimiterPatch::default()),
+                )
+                .unwrap()
+            })
+            .collect();
+        let lead = Rack::new(
+            LEAD,
+            Strip::new(named("Lead"), Vec::new(), Vec::new(), Vec::new(), 1.0, 0.0).unwrap(),
+            Some(Instrument::of(short_zone())),
+            StripRef::Master,
+            Vec::new(),
+        )
+        .unwrap();
+        let other = Rack::new(
+            other_id,
+            Strip::new(named("Other"), chain, Vec::new(), Vec::new(), 1.0, 0.0).unwrap(),
+            Some(Instrument::of(short_zone())),
+            StripRef::Master,
+            Vec::new(),
+        )
+        .unwrap();
+        let mixer = Mixer::new(Strip::master(), vec![lead, other], Vec::new()).unwrap();
+        let snd = Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4, Err).unwrap();
+        song(snd).finish().unwrap()
+    };
+
+    let mut player = LivePlayer::new(RATE);
+    // Start with 1 Limiter on Other (LEAD gets Held buffer of `single_lookahead`).
+    assert!(player.swap(prepared(make_score(1))).is_none());
+    assert_eq!(player.latency(), single_lookahead);
+    let mut warmup = vec![[0.0_f32; 2]; 256];
+    player.render(&mut warmup);
+
+    // Swap to 2 Limiters on Other (LEAD must rebuild a 2*single_lookahead Held buffer, NOT
+    // reuse the shorter 1*single_lookahead Held buffer).
+    let two_lim = prepared(make_score(2));
+    let old1 = assert_no_heap_operations(|| player.swap(two_lim));
+    assert_eq!(player.latency(), 2 * single_lookahead);
+
+    // Strike LEAD and verify its sound arrives aligned to 2*single_lookahead, NOT 1*single_lookahead.
+    player.apply(Command::KeyDown {
+        rack: LEAD,
+        note: key(60),
+        velocity: Velocity::DEFAULT,
+    });
+    let mut aligned = vec![[0.0_f32; 2]; 2 * single_lookahead + 128];
+    player.render(&mut aligned);
+    let start = first_heard(&aligned).expect("note must arrive after alignment delay");
+    assert!(
+        start >= 2 * single_lookahead,
+        "note arrived at {start}, earlier than 2x limiter alignment {}",
+        2 * single_lookahead
+    );
+    assert!(aligned.iter().all(|f| f[0].is_finite() && f[1].is_finite()));
+
+    // Swap back to 0 Limiters and confirm latency returns to 0 cleanly.
+    player.apply(Command::Silence);
+    let mut drain = vec![[0.0_f32; 2]; 8_192];
+    player.render(&mut drain);
+    let zero_lim = prepared(make_score(0));
+    let old2 = assert_no_heap_operations(|| player.swap(zero_lim));
+    assert_eq!(player.latency(), 0);
+    player.apply(Command::KeyDown {
+        rack: LEAD,
+        note: key(60),
+        velocity: Velocity::DEFAULT,
+    });
+    let mut immediate = vec![[0.0_f32; 2]; 64];
+    player.render(&mut immediate);
+    let immediate_start =
+        first_heard(&immediate).expect("note must sound immediately at 0 latency");
+    assert!(immediate_start < 16, "unexpected delay {immediate_start}");
+    drop((old1, old2));
+}
+
+#[test]
+fn swap_updates_sounding_voice_for_edited_instrument_parameter() {
+    use cadence_sound::instrument::RackParam;
+
+    let make_score = |rack_gain_db: f32| {
+        let mut inst = Instrument::of(zone_gone_after(2_000.0));
+        inst.set_param(
+            cadence_sound::control::InstrumentParam::Rack {
+                param: RackParam::Gain,
+            },
+            rack_gain_db,
+        )
+        .unwrap();
+        let lead = Rack::new(
+            LEAD,
+            Strip::new(named("Lead"), Vec::new(), Vec::new(), Vec::new(), 1.0, 0.0).unwrap(),
+            Some(inst),
+            StripRef::Master,
+            Vec::new(),
+        )
+        .unwrap();
+        let mixer = Mixer::new(Strip::master(), vec![lead], Vec::new()).unwrap();
+        let snd = Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4, Err).unwrap();
+        song(snd).finish().unwrap()
+    };
+
+    let mut player = LivePlayer::new(RATE);
+    assert!(player.swap(prepared(make_score(0.0))).is_none());
+    player.apply(Command::KeyDown {
+        rack: LEAD,
+        note: key(60),
+        velocity: Velocity::DEFAULT,
+    });
+    let mut loud = vec![[0.0_f32; 2]; 2_048];
+    player.render(&mut loud);
+    let loud_peak = peak(&loud[1_024..]);
+    assert!(loud_peak > 0.05);
+
+    // Swap in edited instrument gain (-18 dB) while the voice continues sounding.
+    let old = player.swap(prepared(make_score(-18.0)));
+    let mut quiet = vec![[0.0_f32; 2]; 4_096];
+    player.render(&mut quiet);
+    let quiet_peak = peak(&quiet[3_072..]);
+    assert!(
+        quiet_peak < loud_peak * 0.25,
+        "sounding voice must follow rewritten instrument parameter (loud={loud_peak}, quiet={quiet_peak})"
+    );
+    drop(old);
+}
+
+#[test]
+fn mid_interval_swap_applies_immediately_and_preserves_playing_transport() {
+    // Score with a note held from step 0 at unity strip gain, then swapped mid-follow-interval
+    // (after 16 frames of a 64-frame interval) to strip gain 0.0.
+    let loud = lead_score(Vec::new(), 1.0, LiveFlags::default(), true, true);
+    let silent_fader = lead_score(Vec::new(), 0.0, LiveFlags::default(), true, true);
+
+    let mut player = LivePlayer::new(RATE);
+    assert!(player.swap(prepared(loud)).is_none());
+    player.apply(Command::Play);
+
+    // Advance 256 frames (4 full 64-frame intervals) so the note is past its 1 ms attack,
+    // then 16 frames into the 5th 64-frame follow interval (`follow_in == Some(48)`).
+    let mut warmup = vec![[0.0_f32; 2]; 256 + 16];
+    let before = player.render(&mut warmup);
+    assert!(before.transport.playing);
+
+    // Baseline: render another 16 frames WITHOUT swapping.
+    let mut control_player = LivePlayer::new(RATE);
+    assert!(control_player
+        .swap(prepared(lead_score(
+            Vec::new(),
+            1.0,
+            LiveFlags::default(),
+            true,
+            true
+        )))
+        .is_none());
+    control_player.apply(Command::Play);
+    let mut ctrl_warmup = vec![[0.0_f32; 2]; 256 + 16];
+    control_player.render(&mut ctrl_warmup);
+    let mut ctrl_next = [[0.0_f32; 2]; 16];
+    control_player.render(&mut ctrl_next);
+
+    // Swap mid-interval and render the next 16 frames (still strictly inside the original
+    // 64-frame follow window!).
+    let old = player.swap(prepared(silent_fader));
+    assert!(old.is_some());
+    let mut swapped_next = [[0.0_f32; 2]; 16];
+    let after = player.render(&mut swapped_next);
+
+    assert!(
+        after.transport.playing,
+        "swap must preserve playing transport state"
+    );
+    // Because `follow_in` resets to `None` on swap, strip gain immediately starts gliding
+    // down within these 16 frames rather than staying identical to control until frame 64.
+    let diff = swapped_next
+        .iter()
+        .zip(&ctrl_next)
+        .map(|(a, b)| (a[0] - b[0]).abs().max((a[1] - b[1]).abs()))
+        .fold(0.0_f32, f32::max);
+    assert!(
+        diff > 1e-3,
+        "mid-interval swap must re-read edited strip gain immediately (diff={diff})"
+    );
+    drop(old);
+}

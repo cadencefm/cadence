@@ -920,12 +920,19 @@ fn meters_store_sorted_active_racks_up_to_cap_and_canonicalize_silence() {
     let r1 = RackId::new(1).unwrap();
     let r3 = RackId::new(3).unwrap();
     let r2 = RackId::new(2).unwrap();
+    let absent = RackId::new(99).unwrap();
+
+    // Setting an absent rack to exact silence keeps meters empty and canonical.
+    meters.set_rack(absent, StereoLevel::SILENT);
+    assert!(meters.is_silent());
+    assert!(meters.entries().is_empty());
 
     // Inserting out of order keeps canonical sorted order regardless of insertion order.
     meters.set_rack(r3, StereoLevel::new(0.3, 0.1));
     meters.set_rack(r1, StereoLevel::new(0.1, 0.2));
     meters.record_rack(r2, StereoLevel::new(0.4, 0.5));
     meters.record_rack(r2, StereoLevel::new(0.2, 0.8));
+    meters.set_rack(absent, StereoLevel::SILENT);
     assert!(!meters.is_silent());
     assert_eq!(meters.rack(r1), StereoLevel::new(0.1, 0.2));
     assert_eq!(meters.rack(r2), StereoLevel::new(0.4, 0.8));

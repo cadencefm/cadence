@@ -288,6 +288,10 @@ impl PrepWorker {
     /// prepared and published.
     pub(crate) fn step(&mut self) -> bool {
         self.prepared.reclaim();
+        // Taking into a fresh `None` moves `Played` directly into `Prepared::new` without
+        // cloning and leaves `ScoreSource`'s return ring unused; replaced `Prepared`
+        // bundles return over the internal `Newest<Prepared>` ring and drop off the audio
+        // thread in `self.prepared.reclaim()` above.
         let mut incoming = None;
         if !self.scores.take_up(&mut incoming) {
             return false;
