@@ -10,7 +10,7 @@
 //! it runs on and calls in: the window's loop takes a turn each time it wakes, and
 //! with no window [`run`] takes them. A turn says what to wait for before the next.
 
-use cadence_playback::link::{ControllerEvent, Telemetry};
+use cadence_playback::link::{ControllerEvent, Meters, Transport};
 use cadence_scene::{compose, DisplayList, Image, Scene, Viewport};
 use cadence_session::capability::{Audition, Read};
 use cadence_session::song::document::{Change, DocumentId, Revision};
@@ -328,30 +328,35 @@ impl Screen {
 }
 
 /// Whether anything on the screen moves with nobody touching it: the transport is
-/// playing, was asked to start or stop and has not yet confirmed, or fresh telemetry
-/// arrived at the last tick.
+/// playing, active meters are non-silent, a play/stop was asked and has not yet
+/// confirmed, or fresh visible telemetry arrived at the last tick.
 fn moving_for(session: &dyn Read, settling: bool) -> bool {
-    session.telemetry().transport.playing || session.awaiting() || settling
+    let telemetry = session.telemetry();
+    telemetry.transport.playing || !telemetry.meters.is_silent() || session.awaiting() || settling
 }
 
 /// What a frame reads of the session that can change with no input: the song, whether
-/// it is saved, and what plays it reported.
+/// it is saved, and the visible part of what plays it reported (`transport` and
+/// `meters`, deliberately excluding `frames` so an idle silent audio stream stays still).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Reading {
     document: DocumentId,
     revision: Revision,
     dirty: bool,
-    telemetry: Telemetry,
+    transport: Transport,
+    meters: Meters,
 }
 
 impl Reading {
     fn of(session: &Session) -> Self {
         let document = session.document();
+        let telemetry = session.telemetry();
         Self {
             document: document.id(),
             revision: document.revision(),
             dirty: session.dirty(),
-            telemetry: *session.telemetry(),
+            transport: telemetry.transport,
+            meters: telemetry.meters,
         }
     }
 }
@@ -359,7 +364,7 @@ impl Reading {
 /// What the session read at the last tick.
 struct Watch {
     reading: Reading,
-    /// Whether what plays the song reported something new at the last tick: while
+    /// Whether what plays the song reported something visibly new at the last tick: while
     /// that runs on, something on the screen moves.
     settling: bool,
 }
@@ -375,7 +380,8 @@ impl Watch {
     /// Takes in what the session reads now, and says whether a frame laid out before
     /// may differ from one laid out now.
     fn see(&mut self, now: Reading) -> bool {
-        self.settling = now.telemetry != self.reading.telemetry;
+        self.settling =
+            now.transport != self.reading.transport || now.meters != self.reading.meters;
         let changed = now != self.reading;
         self.reading = now;
         changed

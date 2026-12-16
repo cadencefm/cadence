@@ -495,6 +495,7 @@ mod tests {
         );
         session.receive_telemetry(Some(Telemetry {
             transport: transport(false),
+            ..Telemetry::default()
         }));
         assert!(
             !session.awaiting(),

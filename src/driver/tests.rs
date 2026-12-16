@@ -3,7 +3,7 @@ use cadence_model::arrangement::{
     self,
     lane::{Lane, LaneName},
 };
-use cadence_playback::link::{self, Transport};
+use cadence_playback::link::{self, Meters, StereoLevel, Telemetry, Transport};
 use cadence_scene::display::{Bloom, Color, Quad};
 use cadence_scene::text::Family;
 use cadence_sound::filter_grooves::GrooveBank;
@@ -430,14 +430,12 @@ fn what_plays_the_song_reporting_something_new_keeps_the_editor_moving_for_the_t
     assert!(!watch.see(reading));
     assert!(!watch.settling);
 
-    let telemetry = Telemetry {
-        transport: Transport {
-            playing: true,
-            step: 4,
-        },
+    let transport = Transport {
+        playing: true,
+        step: 4,
     };
     let playing = Reading {
-        telemetry,
+        transport,
         ..reading
     };
     assert!(watch.see(playing), "a frame reads the transport");
@@ -463,11 +461,9 @@ fn an_editor_on_a_song_that_is_not_playing_is_still() {
 
     // A telemetry change puts the editor in settling motion until the next steady tick.
     let playing = Reading {
-        telemetry: Telemetry {
-            transport: Transport {
-                playing: false,
-                step: 1,
-            },
+        transport: Transport {
+            playing: false,
+            step: 1,
         },
         ..editor.watch.reading
     };
@@ -544,10 +540,25 @@ fn moving_follows_transport_playing_awaited_change_and_settling_telemetry() {
                 playing: true,
                 step: 0,
             },
+            ..Telemetry::default()
         },
         awaiting: false,
     };
     assert!(moving_for(&playing, false), "playing song keeps moving");
+
+    let mut active_meters = Meters::SILENT;
+    active_meters.set_master(StereoLevel::new(0.4, 0.3));
+    let metering = FakeRead {
+        telemetry: Telemetry {
+            meters: active_meters,
+            ..Telemetry::default()
+        },
+        awaiting: false,
+    };
+    assert!(
+        moving_for(&metering, false),
+        "non-silent meters keep the editor moving until decay settles"
+    );
 }
 
 #[test]
@@ -663,6 +674,7 @@ fn tick_keeps_screen_clean_at_rest_and_invalidates_when_telemetry_changes() {
             playing: false,
             step: 3,
         },
+        ..Telemetry::default()
     });
     assert_eq!(editor.tick(), Flow::Continue);
     assert!(editor.screen.stale, "fresh telemetry invalidates the scene");
@@ -673,4 +685,93 @@ fn tick_keeps_screen_clean_at_rest_and_invalidates_when_telemetry_changes() {
         !editor.moving(),
         "steady stopped telemetry returns to still"
     );
+}
+
+#[test]
+fn advancing_telemetry_frames_alone_keeps_editor_still_while_meter_changes_wake_and_settle() {
+    let (near, mut far) = link::open();
+    let project = arranged();
+    let rack_id = project.mixer().racks()[0].id();
+    let session = Session::new(project, GrooveBank::empty(), near, Box::new(Nowhere));
+    let mut editor = Editor::new(
+        session,
+        Viewport {
+            width: 1440.0,
+            height: 900.0,
+        },
+    );
+    editor.lay_out(&[LensKind::Score]);
+    let mut glass = Glass::default();
+
+    // Initial render settles into Still.
+    assert_eq!(turn(&mut editor, [], Some(&mut glass), None), Turn::Still);
+    assert_eq!(glass.handed, 1);
+
+    // Live audio callback advancing `frames` while stopped and silent must NOT invalidate
+    // the screen or wake the editor out of Turn::Still (0% idle GUI CPU).
+    for callback in 1..=5_u64 {
+        far.telemetry.publish(Telemetry {
+            transport: Transport::default(),
+            frames: callback * 512,
+            meters: Meters::SILENT,
+        });
+        assert_eq!(
+            turn(&mut editor, [], Some(&mut glass), None),
+            Turn::Still,
+            "silent frame tick {callback} must remain Still"
+        );
+        assert!(!editor.screen.stale);
+        assert_eq!(glass.handed, 1, "silent frame ticks must not re-present");
+        assert_eq!(editor.session.telemetry().frames, callback * 512);
+    }
+
+    // Active meters mark the screen stale and report Moving.
+    let mut meters = Meters::SILENT;
+    meters.set_master(StereoLevel::new(0.5, 0.4));
+    meters.set_rack(rack_id, StereoLevel::new(0.5, 0.4));
+    far.telemetry.publish(Telemetry {
+        transport: Transport::default(),
+        frames: 6 * 512,
+        meters,
+    });
+    assert_eq!(editor.tick(), Flow::Continue);
+    assert!(editor.screen.stale, "non-zero meters mark screen stale");
+    assert!(editor.moving(), "active meters keep editor moving");
+
+    // Constant non-zero meters stay Moving even without changing value so decay is seen.
+    editor.screen.stale = false;
+    far.telemetry.publish(Telemetry {
+        transport: Transport::default(),
+        frames: 7 * 512,
+        meters,
+    });
+    assert_eq!(editor.tick(), Flow::Continue);
+    assert!(!editor.screen.stale, "unchanged meter does not re-dirty");
+    assert!(editor.moving(), "active meters stay moving until silent");
+
+    // Meters dropping back to exact zero mark the screen stale for one settling turn.
+    far.telemetry.publish(Telemetry {
+        transport: Transport::default(),
+        frames: 8 * 512,
+        meters: Meters::SILENT,
+    });
+    assert_eq!(editor.tick(), Flow::Continue);
+    assert!(
+        editor.screen.stale,
+        "return to zero marks screen stale to clear meter"
+    );
+    assert!(
+        editor.moving(),
+        "settling turn stays moving once after meter drop"
+    );
+
+    // Next silent frame tick settles completely back to Still.
+    editor.screen.stale = false;
+    far.telemetry.publish(Telemetry {
+        transport: Transport::default(),
+        frames: 9 * 512,
+        meters: Meters::SILENT,
+    });
+    assert_eq!(turn(&mut editor, [], Some(&mut glass), None), Turn::Still);
+    assert!(!editor.moving());
 }

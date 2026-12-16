@@ -23,9 +23,12 @@
 
 use crate::samples::SampleBank;
 use crate::score::Score;
+use cadence_dsp::fade::TAIL_SILENCE_FLOOR;
+use cadence_dsp::float::Float;
 use cadence_id::RackId;
 use cadence_music::note::Velocity;
 use cadence_notation::note::MidiNote;
+use cadence_sound::mixer::MAX_RACKS;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -60,11 +63,204 @@ pub struct Transport {
     pub step: u64,
 }
 
+/// Stereo peak level of a strip or output, finite and non-negative on each side.
+///
+/// Levels below [`TAIL_SILENCE_FLOOR`] (and non-finite values) snap to exact `+0.0` so
+/// silent decay reaches exact zero and `Eq` compares normalized IEEE-754 bit patterns.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StereoLevel {
+    left: f32,
+    right: f32,
+}
+
+impl StereoLevel {
+    /// Exact silence on both sides.
+    pub const SILENT: Self = Self {
+        left: 0.0,
+        right: 0.0,
+    };
+
+    /// Normalizes a raw stereo peak pair: finite magnitude on each side, snapped to exact
+    /// `+0.0` below [`TAIL_SILENCE_FLOOR`].
+    pub fn new(left: f32, right: f32) -> Self {
+        Self {
+            left: snap_level(left),
+            right: snap_level(right),
+        }
+    }
+
+    /// Normalizes a stereo `[left, right]` peak pair.
+    pub fn from_stereo(levels: [f32; 2]) -> Self {
+        Self::new(levels[0], levels[1])
+    }
+
+    /// Left channel peak amplitude (`0.0` or `>= TAIL_SILENCE_FLOOR`).
+    pub const fn left(self) -> f32 {
+        self.left
+    }
+
+    /// Right channel peak amplitude (`0.0` or `>= TAIL_SILENCE_FLOOR`).
+    pub const fn right(self) -> f32 {
+        self.right
+    }
+
+    /// Peak amplitude across both channels, for single-bar strip meters.
+    pub fn mono(self) -> f32 {
+        self.left.max(self.right)
+    }
+
+    /// Whether both channels are exact silence.
+    pub const fn is_silent(self) -> bool {
+        self.left == 0.0 && self.right == 0.0
+    }
+
+    /// Element-wise peak of two stereo levels.
+    #[must_use]
+    pub fn max(self, other: Self) -> Self {
+        Self {
+            left: self.left.max(other.left),
+            right: self.right.max(other.right),
+        }
+    }
+}
+
+impl PartialEq for StereoLevel {
+    fn eq(&self, other: &Self) -> bool {
+        self.left.to_bits() == other.left.to_bits() && self.right.to_bits() == other.right.to_bits()
+    }
+}
+
+impl Eq for StereoLevel {}
+
+/// Finite non-negative amplitude snapped to exact `+0.0` below [`TAIL_SILENCE_FLOOR`].
+fn snap_level(level: f32) -> f32 {
+    if !level.is_finite() {
+        return 0.0;
+    }
+    let mag = level.abs();
+    if mag < f32::of(TAIL_SILENCE_FLOOR) {
+        0.0
+    } else {
+        mag
+    }
+}
+
+const _: () = assert!(MAX_RACKS <= u8::MAX as usize);
+
+/// Fixed-size, zero-allocation stereo peak levels for the master and up to [`MAX_RACKS`]
+/// racks.
+///
+/// Active rack entries are stored sorted by [`RackId`] with silent racks omitted so an
+/// idle mixer always equals [`Meters::SILENT`] (`Meters::default()`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Meters {
+    master: StereoLevel,
+    racks: [(RackId, StereoLevel); MAX_RACKS],
+    len: u8,
+}
+
+impl Default for Meters {
+    fn default() -> Self {
+        Self::SILENT
+    }
+}
+
+impl Meters {
+    /// Complete silence across the master and every rack.
+    pub const SILENT: Self = Self {
+        master: StereoLevel::SILENT,
+        racks: [(RackId::FIRST, StereoLevel::SILENT); MAX_RACKS],
+        len: 0,
+    };
+
+    /// Master stereo peak level.
+    pub const fn master(&self) -> StereoLevel {
+        self.master
+    }
+
+    /// Sets the master stereo peak level.
+    pub fn set_master(&mut self, level: StereoLevel) {
+        self.master = level;
+    }
+
+    /// Merges `level` into the master stereo peak level.
+    pub fn record_master(&mut self, level: StereoLevel) {
+        self.master = self.master.max(level);
+    }
+
+    /// Stereo peak level of `id`, or [`StereoLevel::SILENT`] when silent or absent.
+    pub fn rack(&self, id: RackId) -> StereoLevel {
+        let active = self.entries();
+        active
+            .binary_search_by_key(&id, |&(rack, _)| rack)
+            .ok()
+            .and_then(|at| active.get(at))
+            .map_or(StereoLevel::SILENT, |&(_, level)| level)
+    }
+
+    /// Active (non-silent) rack meter entries, sorted by [`RackId`].
+    pub fn entries(&self) -> &[(RackId, StereoLevel)] {
+        self.racks.get(..usize::from(self.len)).unwrap_or(&[])
+    }
+
+    /// Whether the master and every rack are exact silence.
+    pub const fn is_silent(&self) -> bool {
+        self.master.is_silent() && self.len == 0
+    }
+
+    /// Sets the stereo peak level of `id`. Setting [`StereoLevel::SILENT`] removes the
+    /// rack entry so silent meters remain canonical.
+    pub fn set_rack(&mut self, id: RackId, level: StereoLevel) {
+        let len = usize::from(self.len);
+        match self.entries().binary_search_by_key(&id, |&(rack, _)| rack) {
+            Ok(at) => {
+                if level.is_silent() {
+                    if let Some(tail) = self.racks.get_mut(at..len) {
+                        tail.rotate_left(tail.len().min(1));
+                        if let Some(last) = tail.last_mut() {
+                            *last = (RackId::FIRST, StereoLevel::SILENT);
+                        }
+                        self.len = self.len.saturating_sub(1);
+                    }
+                } else if let Some(slot) = self.racks.get_mut(at) {
+                    slot.1 = level;
+                }
+            }
+            Err(at) => {
+                if level.is_silent() || len >= MAX_RACKS {
+                    return;
+                }
+                if let Some(window) = self.racks.get_mut(at..=len) {
+                    if let Some(last) = window.last_mut() {
+                        *last = (id, level);
+                    }
+                    window.rotate_right(window.len().min(1));
+                    self.len = self.len.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    /// Merges `level` into the stereo peak level of `id`.
+    pub fn record_rack(&mut self, id: RackId, level: StereoLevel) {
+        if level.is_silent() {
+            return;
+        }
+        let merged = self.rack(id).max(level);
+        self.set_rack(id, merged);
+    }
+}
+
 /// What the far side says of itself each time it is asked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Telemetry {
     /// Where the transport is.
     pub transport: Transport,
+    /// Total frames rendered by the far side so callers can tell a running silent audio
+    /// thread apart from a stalled one (`latest() == None` vs advancing `frames`).
+    pub frames: u64,
+    /// Stereo peak levels of the master and every sounding rack for the callback.
+    pub meters: Meters,
 }
 
 /// Something asked of the far side that is not a score.
@@ -338,13 +534,23 @@ impl<T: Send> Taker<T> {
     /// nothing is made or dropped here. While the return ring is full, nothing new is
     /// taken up and `false` is returned.
     pub fn take_up(&mut self, held: &mut Option<T>) -> bool {
+        self.take_with(|incoming| held.replace(incoming))
+    }
+
+    /// Takes the newest published value when a newer one has arrived and the return ring
+    /// has room, hands it to `swap`, and pushes whatever `swap` returns onto the return
+    /// ring to be dropped on the near side. Returns whether a newer value was taken up.
+    ///
+    /// Nothing is allocated or dropped here. While the return ring is full, nothing new
+    /// is taken up and `false` is returned.
+    pub fn take_with(&mut self, swap: impl FnOnce(T) -> Option<T>) -> bool {
         if self.return_to.is_full() || !self.output.update() {
             return false;
         }
         let Some(incoming) = self.output.output_buffer_mut().take() else {
             return false;
         };
-        if let Some(previous) = held.replace(incoming) {
+        if let Some(previous) = swap(incoming) {
             if let Err(rtrb::PushError::Full(back)) = self.return_to.push(previous) {
                 // Single producer after `!is_full()` cannot fill; keep `back` out of a
                 // far-side drop regardless.

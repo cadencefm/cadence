@@ -203,6 +203,8 @@ fn the_latest_account_is_given_once() {
             playing: true,
             step,
         },
+        frames: step * 512,
+        meters: Meters::SILENT,
     };
     far.telemetry.publish(at(1));
     far.telemetry.publish(at(2));
@@ -841,17 +843,24 @@ fn controller_sink_send_performs_no_heap_operations() {
 #[test]
 fn telemetry_publish_and_latest_perform_no_heap_operations() {
     let (mut near, mut far) = open();
+    let mut meters = Meters::SILENT;
+    meters.set_master(StereoLevel::new(0.5, 0.25));
+    meters.set_rack(RackId::new(1).unwrap(), StereoLevel::new(0.4, 0.3));
     let first = Telemetry {
         transport: Transport {
             playing: true,
             step: 4,
         },
+        frames: 512,
+        meters: Meters::SILENT,
     };
     let second = Telemetry {
         transport: Transport {
             playing: true,
             step: 8,
         },
+        frames: 1024,
+        meters,
     };
 
     let (empty, latest, after) = assert_no_heap_operations(|| {
@@ -866,4 +875,122 @@ fn telemetry_publish_and_latest_perform_no_heap_operations() {
     assert_eq!(empty, None);
     assert_eq!(latest, Some(second));
     assert_eq!(after, None);
+}
+
+#[test]
+fn stereo_level_snaps_non_finite_and_sub_floor_to_positive_zero() {
+    let silent = StereoLevel::SILENT;
+    assert!(silent.is_silent());
+    assert_eq!(silent.left().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(silent.right().to_bits(), 0.0_f32.to_bits());
+    assert_eq!(silent.mono(), 0.0);
+
+    for bad in [
+        0.0_f32,
+        -0.0,
+        1e-8,
+        -1e-8,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ] {
+        let level = StereoLevel::new(bad, bad);
+        assert_eq!(level, StereoLevel::SILENT, "bad={bad:?}");
+        assert_eq!(level.left().to_bits(), 0.0_f32.to_bits());
+        assert_eq!(level.right().to_bits(), 0.0_f32.to_bits());
+    }
+
+    let heard = StereoLevel::new(-0.25, 0.75);
+    assert!(!heard.is_silent());
+    assert_eq!(heard.left(), 0.25);
+    assert_eq!(heard.right(), 0.75);
+    assert_eq!(heard.mono(), 0.75);
+    assert_eq!(
+        heard.max(StereoLevel::new(0.5, 0.1)),
+        StereoLevel::new(0.5, 0.75)
+    );
+}
+
+#[test]
+fn meters_store_sorted_active_racks_up_to_cap_and_canonicalize_silence() {
+    let mut meters = Meters::default();
+    assert!(meters.is_silent());
+    assert_eq!(meters, Meters::SILENT);
+
+    let r1 = RackId::new(1).unwrap();
+    let r3 = RackId::new(3).unwrap();
+    let r2 = RackId::new(2).unwrap();
+
+    // Inserting out of order keeps canonical sorted order regardless of insertion order.
+    meters.set_rack(r3, StereoLevel::new(0.3, 0.1));
+    meters.set_rack(r1, StereoLevel::new(0.1, 0.2));
+    meters.record_rack(r2, StereoLevel::new(0.4, 0.5));
+    meters.record_rack(r2, StereoLevel::new(0.2, 0.8));
+    assert!(!meters.is_silent());
+    assert_eq!(meters.rack(r1), StereoLevel::new(0.1, 0.2));
+    assert_eq!(meters.rack(r2), StereoLevel::new(0.4, 0.8));
+    assert_eq!(meters.rack(r3), StereoLevel::new(0.3, 0.1));
+    assert_eq!(
+        meters.entries(),
+        &[
+            (r1, StereoLevel::new(0.1, 0.2)),
+            (r2, StereoLevel::new(0.4, 0.8)),
+            (r3, StereoLevel::new(0.3, 0.1)),
+        ]
+    );
+
+    // Same contents built in ascending order compare equal.
+    let mut ascending = Meters::SILENT;
+    ascending.set_rack(r1, StereoLevel::new(0.1, 0.2));
+    ascending.set_rack(r2, StereoLevel::new(0.4, 0.8));
+    ascending.set_rack(r3, StereoLevel::new(0.3, 0.1));
+    assert_eq!(meters, ascending);
+
+    // Clearing all active racks returns strictly to Meters::SILENT.
+    meters.set_rack(r2, StereoLevel::SILENT);
+    meters.set_rack(r1, StereoLevel::SILENT);
+    meters.set_rack(r3, StereoLevel::SILENT);
+    assert!(meters.is_silent());
+    assert_eq!(meters, Meters::SILENT);
+
+    // Up to MAX_RACKS entries fit with zero heap operations; extras are ignored cleanly.
+    let overflow = RackId::new(MAX_RACKS as u64 + 1).unwrap();
+    assert_no_heap_operations(|| {
+        for n in 1..=MAX_RACKS as u64 {
+            let id = RackId::new(n).unwrap();
+            meters.set_rack(id, StereoLevel::new(0.5, 0.5));
+        }
+        meters.set_rack(overflow, StereoLevel::new(0.9, 0.9));
+    });
+    assert_eq!(meters.entries().len(), MAX_RACKS);
+    assert_eq!(meters.rack(overflow), StereoLevel::SILENT);
+}
+
+#[test]
+fn taker_take_with_exchanges_and_returns_replaced_value_without_heap_ops() {
+    let near_thread = thread::current().id();
+    let tracker = Tracker::strict(near_thread);
+    let Newest {
+        mut near,
+        far: mut taker,
+    } = Newest::<Tracked>::open();
+
+    near.publish(tracker.make(1));
+    let mut held: Option<Tracked> = None;
+    let first_taken = assert_no_heap_operations(|| taker.take_with(|inc| held.replace(inc)));
+    assert!(first_taken);
+    assert_eq!(held.as_ref().unwrap().tag, 1);
+
+    near.publish(tracker.make(2));
+    let second_taken = assert_no_heap_operations(|| taker.take_with(|inc| held.replace(inc)));
+    assert!(second_taken);
+    assert_eq!(held.as_ref().unwrap().tag, 2);
+    assert_eq!(tracker.live(), 2);
+
+    near.reclaim();
+    assert_eq!(tracker.live(), 1);
+    assert_eq!(tracker.dropped(), [(1, near_thread)]);
+
+    drop((held, taker, near));
+    assert_eq!(tracker.live(), 0);
 }
