@@ -51,14 +51,7 @@ impl StripUpdate {
                 } else {
                     project.edited(edits).ok()?
                 };
-                // A redundant older write could undo a newer fader move on
-                // replay. Keep a snapshot whenever the delta no longer fits.
-                if batch
-                    .as_ref()
-                    .is_some_and(|delta| !reproduces(previous, delta, &patched))
-                {
-                    *batch = None;
-                }
+                retain_replay_edits(previous, batch, &patched);
                 *project = Arc::new(patched);
                 previous = project;
             }
@@ -70,6 +63,21 @@ impl StripUpdate {
             heard: Arc::new(heard),
             pending,
         })
+    }
+}
+
+/// A queued delta can still contain a superseded fader setting or a
+/// previous sample filename. Replay the snapshot if that delta diverges.
+pub(super) fn retain_replay_edits(
+    previous: &Project,
+    edits: &mut Option<Arc<[Edit]>>,
+    expected: &Project,
+) {
+    if edits
+        .as_ref()
+        .is_some_and(|delta| !reproduces(previous, delta, expected))
+    {
+        *edits = None;
     }
 }
 

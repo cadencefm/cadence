@@ -278,6 +278,21 @@ impl Performance {
         self.timeline = tl;
     }
 
+    /// Saving changes the base directory of the whole performance without
+    /// landing a launch or creating a musical change in the take.
+    pub fn relocate_samples(&mut self, paths: &crate::assets::SampleRelocation) {
+        paths.apply_to_project(Arc::make_mut(&mut self.state.project));
+        let mut previous = &self.state.project;
+        for pending in Arc::make_mut(&mut self.pending) {
+            if let Change::Song { project, edits } = &mut pending.change {
+                paths.apply_to_project(Arc::make_mut(project));
+                strip::retain_replay_edits(previous, edits, project);
+                previous = project;
+            }
+        }
+        self.notes = None;
+    }
+
     /// Forget pending changes and treat `project` and `flags` as heard now.
     pub fn reset_heard(&mut self, project: &Project, flags: &LiveFlags) {
         self.pending = Arc::default();

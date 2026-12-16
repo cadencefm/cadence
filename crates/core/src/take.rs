@@ -5,6 +5,7 @@
 //! the transport step it landed on. Because every change lands on a step and
 //! folds through the same [`PerformanceState`] transition as live playback, a
 //! take replays exactly and renders offline deterministically.
+pub mod relocation;
 mod review;
 pub use review::{TakeBar, TakeReview};
 

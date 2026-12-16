@@ -647,6 +647,14 @@ impl Default for SamplerModule {
 }
 
 impl SamplerModule {
+    pub(crate) fn validate_path(p: &str) -> Result<()> {
+        ensure!(
+            !p.trim().is_empty() && p.len() <= 1024 && !p.chars().any(char::is_control),
+            "Sample path must be 1–1024 printable characters"
+        );
+        Ok(())
+    }
+
     /// The playable half-open range in the decoded buffer. Zero denotes an open end.
     pub fn crop_bounds(&self, frames: usize) -> (usize, usize) {
         if frames == 0 {
@@ -1218,10 +1226,7 @@ impl ModuleKind {
     pub fn validate(&self) -> Result<()> {
         if let Self::Sampler(smp) = self {
             if let Some(p) = &smp.path {
-                ensure!(
-                    !p.trim().is_empty() && p.len() <= 1024 && !p.chars().any(char::is_control),
-                    "Sample path must be 1–1024 printable characters"
-                );
+                SamplerModule::validate_path(p)?;
             }
             ensure!(
                 smp.slices.len() <= MAX_SAMPLE_SLICES,
