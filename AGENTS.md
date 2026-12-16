@@ -50,7 +50,7 @@ Target crate firewalls and subsystem contracts are defined in [`ARCHITECTURE.md`
 - **`src/` (`cadence` host binary):** Owns CLI, unified `HostSession`, OS/hardware I/O, native file dialogs, `HostIo` implementation, and the edge wire RPC / `--ctl` / MCP protocol codec.
 
 ## 3. Code Smell Radar — Actively Hunt & Bubble Up
-While reading or modifying code for your assigned task, actively hunt for structural smells — fix in-scope smells cleanly and bubble up out-of-scope smells in a `### Smells / Follow-ups Spotted` section (with exact `file:line` references) in your completion report:
+Use the [follow-up workflow](CONTRIBUTING.md#follow-ups) when starting work and before handoff. The integrating agent consolidates reviewer findings and checks that each actionable deferral has one open GitHub issue. Link it in the PR and completion report. If GitHub is unavailable, preserve the proposed issue text in the handoff and verify the link before merge.
 
 1. **God-structs & monolithic match ladders:** Adding new state fields onto `App` instead of an owned sub-controller/Lens, or adding parallel N-variant `match` arms instead of composing a shared trait or metadata table.
 2. **Snowflake paths & backdoor constructors:** A preset, command, or special flag creating or mutating an entity outside the canonical domain/UI path.
@@ -74,4 +74,4 @@ Run all applicable gates after your final edit and report exact results:
 6. `cargo test --workspace` (all unit, integration, and headless GPU suites)
 7. `cargo test --release --test audio_invariants` (required whenever touching `core`, `engine`, or `examples`)
 8. Visually inspect regenerated Metal GPU PNGs via `read_file` whenever modifying GUI rendering or layouts (verifying [`docs/spec/design-system.md`](docs/spec/design-system.md) compliance across `85%`, `100%`, and `150%` `ui_scale` and dark/light themes when changing chrome or layout metrics).
-9. Include **`### Smells / Follow-ups Spotted`** (or explicitly state `None spotted`) in every completion report.
+9. End each completion report with **`### Smells / Follow-ups Spotted`**. Give each finding’s `file:line`, consequence and fix or issue link. If there are none, say `None spotted`.
