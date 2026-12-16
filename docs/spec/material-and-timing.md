@@ -1,5 +1,7 @@
 # Material Graph, Domain Model & Single-Clock Timing
 
+For production-grade timing, judge a gesture by the music heard at its boundary and by the editable result on replay. See [regression testing and quality assessment](../verification.md#regression-testing-and-quality-assessment).
+
 This specification defines Cadence's pure in-memory song domain (`cadence-core`), authoritative capacity bounds, parse-don't-validate domain invariants, Unified Rack-as-Channel ownership, universal `EntityRef` / `ParamRef` addressing, single-clock timeline and performance overlay semantics, and flat executable score compilation (`ScoreWindow`). On-disk `serde` DTOs and wire schemas live strictly at the edge (see [Protocols & Persistence](protocols.md)).
 
 > **Target design.** See the [user guide](../guide/02-patterns-and-algebra.md) for available workflows.

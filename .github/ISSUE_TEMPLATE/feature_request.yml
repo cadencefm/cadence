@@ -14,7 +14,7 @@ body:
     id: proposal
     attributes:
       label: Proposed design
-      description: Describe the expected interaction, lens or shortcut behavior, palette command, or DSP capability.
+      description: What would a production-grade result sound, look or feel like? Describe the best workflow you can imagine and how to judge it.
     validations:
       required: true
   - type: dropdown

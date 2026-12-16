@@ -8,6 +8,8 @@ Cadence lets a musician develop one idea into a family of related parts, play va
 
 Keep the Score as the stable time axis. The Material Rack explains how an event was composed. The Sound Rack and Mixer explain how it sounds. Orbit compares cycles. Map exposes project-wide relationships. Each is a projection of the same music, independently pinnable beside the others. No layout, graph position or open editor determines musical ownership.
 
+Aim for production-grade sound, interaction and engineering. Start with the strongest musical outcome you can describe and test. Treat the running editor, other instruments and previous renders as useful comparisons. Improve on them wherever the evidence supports it. [Regression testing and quality assessment](docs/verification.md#regression-testing-and-quality-assessment) answer different questions.
+
 Use four questions to evaluate a workflow across pointer, keyboard, controller and remote operations.
 
 1. **What am I hearing here?** Identify the exact visit, lane, placement, clock and destination, including the cause of a rest.

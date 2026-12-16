@@ -1,5 +1,7 @@
 # Cadence Design System
 
+Aim for production-grade visual clarity and information density. Improve the design whenever a musician can read the signal or reach the next control more easily during playback. See [regression testing and quality assessment](../verification.md#regression-testing-and-quality-assessment).
+
 Canonical visual language, theme token contract, typography and scaling rules, chrome budget, and core widget anatomy for `cadence-gui`. Every Lens, chrome bar, widget, overlay, and theme token must conform to this specification.
 
 > **Target design.** See the [user guide](../guide/01-quick-tour.md) for available workflows.

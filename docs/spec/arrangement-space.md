@@ -1,5 +1,7 @@
 # Arrangement Space: Nodes, Sheets & Context
 
+Judge a production-grade arrangement by how confidently a musician can follow a shared phrase, change one use and recover the original. See [regression testing and quality assessment](../verification.md#regression-testing-and-quality-assessment).
+
 This specification defines Cadence's arrangement-space material model: addressable nodes, lanes targeting Voice Racks, sections whose sheets override the song beneath them, unified parameter addressing, and musical context resolved by conductor time or by voice. See [Material & Timing](material-and-timing.md) for authoritative bounds, meter mapping, transaction invariants, and score compilation.
 
 > **Target design.** See the [user guide](../guide/02-patterns-and-algebra.md) for available workflows.

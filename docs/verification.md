@@ -6,6 +6,15 @@ Cadence enforces audio determinism, real-time safety, pure controller hermeticit
 
 ---
 
+## Regression testing and quality assessment
+
+Aim for production-grade results. State the intended improvement, what must remain stable and how to judge both **before** implementing a change.
+
+- **Regression testing** asks what changed unexpectedly. With fixed inputs, seeds, clock, build and platform, use byte-identical comparisons for reproducible renders or unchanged paths. Use justified tolerances where a platform or format requires them. Attribute differences before accepting a new reference.
+- **Quality assessment** asks whether the instrument is better. Set measurable bounds and try a real musical task. Listen at matched levels, then at the authored levels. Sweep across control settings, inspect transients, phase and tails, and try the busiest passage. For the editor, inspect useful detail and exercise the gesture during playback. For engineering, check the next caller and measure resource costs.
+
+A repeatable render can sound bad. An improved render can differ intentionally. Explain the tradeoff, recalibrate affected sources and regenerate dependent outputs. Keep the tests for the desired behavior independent of the reference files.
+
 ## 1. Compiler Guarantees Before Tests
 
 Structural invariants — crate dependency firewalls, zero `serde` inside core/engine/app/gui, parse-don't-validate domain types, private clip/color constructors, cohesive traits, and exhaustive enum matching — are enforced by **Cargo and `rustc`** rather than fragile source-parsing meta-tests (see [ARCHITECTURE.md §4](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md)).

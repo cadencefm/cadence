@@ -7,7 +7,7 @@ body:
     id: summary
     attributes:
       label: What happened?
-      description: Clear description of the bug and what you expected instead.
+      description: Describe what happened and the production-grade behavior you expected. If a previous version behaved differently, say how.
       placeholder: Describe the unexpected behavior...
     validations:
       required: true

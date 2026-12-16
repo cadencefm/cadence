@@ -1,5 +1,7 @@
 # Edge Persistence Codecs, External Formats & Host Wire Protocols
 
+Aim for production-grade interchange and recovery. Verify the musical result and exercise failures that could lose work or change what plays. See [regression testing and quality assessment](../verification.md#regression-testing-and-quality-assessment).
+
 This specification defines **System 6 (Edge Codecs & Host Shell)**: all on-disk persistence formats, external song-format codecs, and external wire control protocols (`--script`, `--stdio`, `--ctl`, `cadence mcp`).
 
 In accordance with [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md), **`serde` and `serde_json` are strictly quarantined to System 6**:

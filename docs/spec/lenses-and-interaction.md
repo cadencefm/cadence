@@ -1,5 +1,7 @@
 # Lenses, Direct Manipulation & Interaction Contract
 
+Aim for production-grade interaction. Try the complete gesture during playback and improve any step that breaks focus, timing or musical context. See [regression testing and quality assessment](../verification.md#regression-testing-and-quality-assessment).
+
 This specification defines Cadence's workspace model, two-axis **Score / Material Rack / Sound Rack** interaction architecture, pointer and keyboard contracts, composable overlay tiers, and the strict boundary between `cadence-app` (session controller) and `cadence-gui` (GPU renderer and pointer input). Visual styling, elevation, scaling, and widget anatomy live in [Design System](design-system.md).
 
 > **Target design.** See the [user guide](../guide/01-quick-tour.md) for available workflows.
