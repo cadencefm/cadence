@@ -713,12 +713,21 @@ fn module_otherwise_named(graph: &Graph, token: &str) -> Option<ModuleId> {
     )
 }
 
-/// The value `frac` of the way from normalized control `a` to `b`. A non-finite input reads
-/// as zero and the result stays within `0.0..=1.0`.
+/// The value `frac` of the way from normalized control `a` to `b`, landing bit-exact
+/// on `a` at `0.0` and on `b` at `1.0`. A non-finite input reads as zero and the result
+/// stays within `0.0..=1.0`.
 #[inline]
 pub fn ramp_normalized(a: f32, b: f32, frac: f32) -> f32 {
     let a = cadence_dsp::finite::sanitize_unit(a);
-    (a + (cadence_dsp::finite::sanitize_unit(b) - a) * frac).clamp(0.0, 1.0)
+    let b = cadence_dsp::finite::sanitize_unit(b);
+    let f = cadence_dsp::finite::sanitize_unit(frac);
+    if f == 0.0 {
+        a
+    } else if f == 1.0 {
+        b
+    } else {
+        (a + (b - a) * f).clamp(0.0, 1.0)
+    }
 }
 
 #[cfg(test)]

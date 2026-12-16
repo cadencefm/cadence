@@ -21,14 +21,7 @@ impl Ramp for f32 {
     }
 
     fn ramp(self, next: Self, frac: f32) -> Self {
-        let f = sanitize_unit(frac);
-        if f == 0.0 {
-            sanitize_unit(self)
-        } else if f == 1.0 {
-            sanitize_unit(next)
-        } else {
-            ramp_normalized(self, next, f)
-        }
+        ramp_normalized(self, next, frac)
     }
 }
 
@@ -43,10 +36,7 @@ impl Ramp for FrameValue {
     }
 
     fn ramp(self, next: Self, frac: f32) -> Self {
-        match (self, next) {
-            (Self::Normalized(a), Self::Normalized(b)) => Self::Normalized(a.ramp(b, frac)),
-            _ => self,
-        }
+        self.interpolate(next, frac)
     }
 }
 
