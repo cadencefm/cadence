@@ -181,7 +181,7 @@ fn a_live_key_at_a_due_step_hears_the_new_attack() {
     let mut engine = Engine::new(p.compile().unwrap(), Vec::new(), RATE, Arc::clone(&shared));
     let mut buffer = vec![[0.; 2]; BOUNDARY];
     engine.render_block(&mut buffer);
-    assert!(shared.push_event_for_id(7 | (60 << 11) | (65_535 << 18), 1));
+    assert!(shared.push_note(KeyAction::Hit, 1, 60, 1., None));
     engine.poll_controls();
     engine.render_block(&mut buffer[..512]);
     let level = shared

@@ -194,6 +194,42 @@ pub(super) struct AuditionRequest {
     pub(super) audition_generation: u32,
 }
 
+/// The rack ID and optional lane travel in their own atomics. Keep the
+/// incoming f32 intact so a note on a velocity boundary cannot change layers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+pub(super) enum KeyAction {
+    Cue = 1,
+    Press = 2,
+    Release = 3,
+    Hit = 7,
+}
+
+impl KeyAction {
+    const KEY_SHIFT: u32 = 3;
+    const VELOCITY_SHIFT: u32 = Self::KEY_SHIFT + 7;
+
+    fn pack(self, midi: u8, velocity: f32) -> u64 {
+        self as u64
+            | (u64::from(midi) << Self::KEY_SHIFT)
+            | (u64::from(velocity.to_bits()) << Self::VELOCITY_SHIFT)
+    }
+
+    pub(super) fn unpack(word: u64) -> Option<(Self, u8, f32)> {
+        let tag = word & 0b111;
+        let action = match tag {
+            1 => Self::Cue,
+            2 => Self::Press,
+            3 => Self::Release,
+            7 => Self::Hit,
+            _ => return None,
+        };
+        let midi = ((word >> Self::KEY_SHIFT) & 0x7f) as u8;
+        let velocity = f32::from_bits((word >> Self::VELOCITY_SHIFT) as u32);
+        Some((action, midi, velocity))
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct LiveEvent {
     pub(super) packed: u64,
@@ -1318,21 +1354,31 @@ impl Shared {
         .then(|| self.input_track_ids[track].load(Ordering::Relaxed))
     }
 
-    pub(super) fn push_event_for_id(&self, packed: u64, track_id: u64) -> bool {
-        self.push_bound_event(packed, track_id, None)
-    }
-
-    pub(super) fn push_bound_event(
+    pub(super) fn push_note(
         &self,
-        packed: u64,
+        action: KeyAction,
         track_id: u64,
-        binding: Option<u64>,
+        midi: u8,
+        velocity: f32,
+        lane: Option<u64>,
     ) -> bool {
-        self.push_event_inner(packed, track_id, binding, false)
+        if midi > 127 || !velocity.is_finite() {
+            return false;
+        }
+        self.push_event_inner(
+            action.pack(midi, velocity.clamp(0.0, 1.0)),
+            track_id,
+            lane,
+            action == KeyAction::Cue,
+        )
     }
 
-    pub(super) fn push_audition_event(&self, packed: u64, track_id: u64) -> bool {
-        self.push_event_inner(packed, track_id, None, true)
+    pub(super) fn push_meter_clear(&self, rack: RackRef) -> bool {
+        let (kind, id) = match rack {
+            RackRef::Master => (0, 0),
+            RackRef::Rack(id) => (2, id),
+        };
+        self.push_event_inner(4 | (kind << 3), id, None, false)
     }
 
     fn push_event_inner(

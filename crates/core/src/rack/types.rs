@@ -1125,16 +1125,6 @@ impl RackPatch {
         self.zones.iter().any(|z| z.solo)
     }
 
-    /// Effective audibility of `zone` within this Rack (`solo` overrides `muted`).
-    #[inline]
-    pub fn zone_audible(&self, zone: &RackZone) -> bool {
-        if self.any_zone_solo() {
-            zone.solo
-        } else {
-            !zone.muted
-        }
-    }
-
     pub fn clamp_zone_index(&self, index: usize) -> usize {
         if self.zones.is_empty() {
             0

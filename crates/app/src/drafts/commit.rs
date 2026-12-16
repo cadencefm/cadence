@@ -552,12 +552,14 @@ impl App {
                         )
                     }
                 };
-                let midi = self.doc.project().root_midi;
+                let (midi, velocity) = rack
+                    .preview_note(self.doc.project().root_midi, 0.8)
+                    .context("No audible zone in this preset")?;
                 self.toggle_rack_preview(
                     preview::PreviewAuditionTarget::WorkflowPreset { preset_id, midi },
                     rack,
                     midi,
-                    0.8,
+                    velocity,
                     format!("{name} ({})", cadence_core::music::note_name(midi)),
                 )
             }
