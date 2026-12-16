@@ -8,10 +8,15 @@ description = "Audio and MIDI devices for Cadence"
 
 [dependencies]
 cadence-dsp.workspace = true
+cadence-engine.workspace = true
 cadence-playback.workspace = true
 cpal.workspace = true
 
 [dev-dependencies]
+cadence-id.workspace = true
+cadence-music.workspace = true
+cadence-notation.workspace = true
+cadence-sound.workspace = true
 cadence-testkit.workspace = true
 
 [lints]

@@ -306,7 +306,12 @@ name = "cadence-audio-io"
 version = "0.3.1"
 dependencies = [
  "cadence-dsp",
+ "cadence-engine",
+ "cadence-id",
+ "cadence-music",
+ "cadence-notation",
  "cadence-playback",
+ "cadence-sound",
  "cadence-testkit",
  "cpal",
 ]

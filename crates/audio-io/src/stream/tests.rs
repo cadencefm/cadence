@@ -357,3 +357,235 @@ fn fault_feed_drains_every_queued_fault_in_order_and_counts_lost_ones() {
     assert_eq!(lost.count(), 0);
     assert_eq!(feed.lost(), 2);
 }
+
+/// Builds a synthetic 4-step score with a synth lead rack (plus optional reverb and mute
+/// flags) for testing the live callback and preparation pipeline without opening audio
+/// hardware.
+fn test_score(muted: bool, with_reverb: bool) -> cadence_playback::score::Score {
+    use cadence_dsp::reverb::ReverbPatch;
+    use cadence_dsp::tempo::Bpm;
+    use cadence_id::{id, RackId};
+    use cadence_music::note::{NoteGate, Offset, Tone, Tones, Velocity};
+    use cadence_music::time::EndRule;
+    use cadence_notation::note::MidiNote;
+    use cadence_playback::score::{Builder, Span, Start, Tempo};
+    use cadence_playback::sound::Sound;
+    use cadence_sound::instrument::Instrument;
+    use cadence_sound::mixer::{
+        EffectDevice, EffectKind, LiveFlags, Mixer, MixerName, Rack, Strip, StripRef,
+    };
+
+    let lead_id: RackId = id!(RackId(1));
+    let name = |text| MixerName::new(text).expect("valid name");
+    let chain = if with_reverb {
+        vec![EffectDevice::new(
+            id!(EffectId(1)),
+            name("Reverb"),
+            false,
+            EffectKind::Reverb(ReverbPatch {
+                decay_seconds: 1.5,
+                mix: 0.4,
+                ..ReverbPatch::default()
+            }),
+        )
+        .expect("valid effect")]
+    } else {
+        Vec::new()
+    };
+    let strip = Strip::new(name("Lead"), chain, Vec::new(), Vec::new(), 1.0, 0.0).unwrap();
+    let lead = Rack::new(
+        lead_id,
+        strip,
+        Some(Instrument::default()),
+        StripRef::Master,
+        Vec::new(),
+    )
+    .unwrap();
+    let mixer = Mixer::new(Strip::master(), vec![lead], Vec::new()).unwrap();
+    let mut flags = LiveFlags::default();
+    if muted {
+        flags.set_strip_muted(StripRef::Rack(lead_id), true);
+    }
+    let sound = Sound::new(mixer, flags, Arc::from([]), 4, Err).unwrap();
+    let mut builder = Builder::new(
+        Span::Song { end: EndRule::Loop },
+        4,
+        Tempo::steady(Bpm::DEFAULT),
+        sound,
+        [],
+    )
+    .unwrap();
+    let tone = Tone {
+        pitch: MidiNote::new(60).unwrap(),
+        velocity: Velocity::DEFAULT,
+        gate: NoteGate::DEFAULT,
+    };
+    builder
+        .play(
+            0,
+            lead_id,
+            None,
+            Start::on_time(Offset::START),
+            Tones::one(tone),
+            &[],
+        )
+        .unwrap();
+    builder.finish().unwrap()
+}
+
+#[test]
+fn live_source_callback_and_device_delivery_perform_zero_heap_operations() {
+    use cadence_id::{id, RackId};
+    use cadence_music::note::Velocity;
+    use cadence_notation::note::MidiNote;
+    use cadence_playback::link::{self, Command, Meters};
+    use cadence_playback::samples::SampleBank;
+    use cadence_testkit::heap_probe::assert_no_heap_operations;
+
+    let lead_id: RackId = id!(RackId(1));
+    let (mut near, far) = link::open();
+    let (mut source, mut prep, _controllers) = live_pair(48_000.0, far);
+    let mut block = Box::new([[0.0_f32; 2]; BLOCK_FRAMES]);
+    let mut f32_out = vec![0.0_f32; 512 * 2];
+    let mut i16_out = vec![0_i16; 256 * 2];
+    let mut mono_out = vec![0.0_f32; 128];
+    let stereo = NonZeroUsize::new(2).unwrap();
+    let mono = NonZeroUsize::new(1).unwrap();
+
+    // 1. Idle callback before any score arrives: zero heap ops, silent output, advancing frames.
+    assert_no_heap_operations(|| {
+        fill(&mut source, &mut block, &mut f32_out, stereo);
+    });
+    assert!(f32_out.iter().all(|&s| s == 0.0));
+    let idle = near.telemetry.latest().expect("idle telemetry published");
+    assert_eq!(idle.frames, 512);
+    assert_eq!(idle.meters, Meters::SILENT);
+
+    // 2. Publish initial score off the RT probe and prepare it on the worker.
+    near.scores
+        .publish(test_score(false, true), SampleBank::default());
+    assert!(prep.step());
+    near.commands.send(Command::Play).unwrap();
+    near.commands
+        .send(Command::KeyDown {
+            rack: lead_id,
+            note: MidiNote::new(64).unwrap(),
+            velocity: Velocity::DEFAULT,
+        })
+        .unwrap();
+
+    // RT callback: takes up Prepared, drains commands, renders, delivers f32 + i16 + mono,
+    // publishes telemetry — all with strictly zero heap allocations or deallocations.
+    assert_no_heap_operations(|| {
+        fill(&mut source, &mut block, &mut f32_out, stereo);
+        fill(&mut source, &mut block, &mut i16_out, stereo);
+        fill(&mut source, &mut block, &mut mono_out, mono);
+    });
+    assert!(
+        f32_out.iter().any(|&s| s.abs() > 1e-3),
+        "live callback must deliver audible audio"
+    );
+    assert!(i16_out.iter().any(|&s| s != 0));
+    let playing = near
+        .telemetry
+        .latest()
+        .expect("playing telemetry published");
+    assert!(playing.transport.playing);
+    assert_eq!(playing.frames, 512 + 512 + 256 + 128);
+    assert!(!playing.meters.master().is_silent());
+    assert!(!playing.meters.rack(lead_id).is_silent());
+
+    // 3. Publish a second edited score (reverb removed, rack muted) + remaining commands:
+    //    swapping pushes the old Prepared onto the return ring with ZERO frees on the RT thread.
+    near.scores
+        .publish(test_score(true, false), SampleBank::default());
+    assert!(prep.step());
+    near.commands
+        .send(Command::KeyUp {
+            rack: lead_id,
+            note: MidiNote::new(64).unwrap(),
+        })
+        .unwrap();
+    near.commands.send(Command::Seek(2)).unwrap();
+    near.commands.send(Command::Silence).unwrap();
+    near.commands.send(Command::Stop).unwrap();
+
+    assert_no_heap_operations(|| {
+        fill(&mut source, &mut block, &mut f32_out, stereo);
+    });
+    let after_swap = near
+        .telemetry
+        .latest()
+        .expect("post-swap telemetry published");
+    assert!(!after_swap.transport.playing);
+    assert_eq!(after_swap.transport.step, 2);
+    assert_eq!(after_swap.frames, 512 + 512 + 256 + 128 + 512);
+
+    // Off-thread reclamation drops the returned Prepared bundle safely.
+    prep.reclaim();
+    near.scores.reclaim();
+}
+
+#[test]
+fn prep_thread_delivers_scores_reclaims_replaced_and_shuts_down_cleanly() {
+    use cadence_id::{id, RackId};
+    use cadence_playback::link::{self, Command};
+    use cadence_playback::samples::SampleBank;
+    use std::time::Instant;
+
+    let lead_id: RackId = id!(RackId(1));
+    let (mut near, far) = link::open();
+    let (mut source, worker, _controllers) = live_pair(48_000.0, far);
+    let prep = PrepThread::spawn(worker).expect("prep thread spawns");
+
+    near.scores
+        .publish(test_score(false, true), SampleBank::default());
+    near.commands.send(Command::Play).unwrap();
+
+    let mut out = [[0.0_f32; 2]; 256];
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut heard = false;
+    while Instant::now() < deadline {
+        source.render(&mut out);
+        if let Some(tel) = near.telemetry.latest() {
+            if !tel.meters.rack(lead_id).is_silent() && !tel.meters.master().is_silent() {
+                heard = true;
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        heard,
+        "prep thread must deliver initial score to LiveSource"
+    );
+
+    // Publish an updated muted score and confirm it swaps in seamlessly.
+    near.scores
+        .publish(test_score(true, false), SampleBank::default());
+    let mut muted_down = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        source.render(&mut out);
+        if let Some(tel) = near.telemetry.latest() {
+            if tel.meters.master().is_silent() {
+                muted_down = true;
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        muted_down,
+        "prep thread must deliver muted update and let meters settle to silence"
+    );
+
+    // Mirror Stream's Drop order: drop audio callback source BEFORE stopping prep thread.
+    drop(source);
+    let started_drop = Instant::now();
+    drop(prep);
+    assert!(
+        started_drop.elapsed() < Duration::from_millis(500),
+        "prep thread must wake and join promptly on drop"
+    );
+}

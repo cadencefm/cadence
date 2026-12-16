@@ -36,6 +36,9 @@ mod denormals;
 mod sample;
 mod stream;
 
+#[cfg(test)]
+cadence_testkit::install_heap_probe!();
+
 use cadence_playback::link::{ControllerSink, Drained, Far};
 use cpal::traits::{DeviceTrait, HostTrait};
 use cpal::ErrorKind;
@@ -294,8 +297,15 @@ pub enum Fault {
 /// Sound played on an output device for as long as this is kept. Dropping it stops the
 /// stream.
 pub struct Stream {
-    /// What plays; kept for as long as it is to play.
+    /// What plays; kept for as long as it is to play. Dropped first so the OS audio
+    /// callback stops completely before the preparation thread is stopped and joined.
     _playing: cpal::Stream,
+    /// Background preparation worker that builds ready-to-swap engine bundles and drops
+    /// replaced bundles off the audio thread. Dropped after `_playing`.
+    _prep: stream::PrepThread,
+    /// Kept alive for the lifetime of the stream so the link's controller feed does not
+    /// observe a premature disconnect.
+    _controllers: ControllerSink,
     settled: Settled,
     faults: stream::FaultFeed,
 }
@@ -322,8 +332,7 @@ impl Stream {
 /// Plays what arrives over a link on an output device, asking for `buffer` frames per
 /// callback (held to what the device offers), until the stream is dropped.
 pub fn play(device: &OutputDevice, buffer: BufferSize, link: Far) -> Result<Stream, Unopened> {
-    let _ = (device, buffer, link);
-    todo!("the engine's live player on the far ends of the link, made at the rate `stream::open` settles on")
+    stream::open_live(device, buffer, link)
 }
 
 /// An audio input device the system offers.

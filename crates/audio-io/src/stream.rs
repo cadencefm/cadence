@@ -6,13 +6,21 @@ use crate::sample::{deliver, DeviceSample};
 use crate::{
     unopened, BufferRange, BufferSize, Fault, OutputDevice, SampleFormat, Settled, Stream, Unopened,
 };
-use cadence_playback::link::{lossy_ring, Drained, RingFeed, RingSink};
+use cadence_engine::live::{LivePlayer, Prepared};
+use cadence_playback::link::{
+    lossy_ring, CommandSource, ControllerSink, Drained, Far, Newest, Publisher, RingFeed, RingSink,
+    ScoreSource, Taker, TelemetrySink,
+};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{
     Data, ErrorKind, OutputCallbackInfo, StreamConfig, SupportedBufferSize, SupportedStreamConfig,
     SupportedStreamConfigRange, I24, U24,
 };
 use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 #[cfg(test)]
 mod tests;
@@ -239,27 +247,150 @@ fn build<S: DeviceSample>(
     device.build_output_stream_raw(config, S::FORMAT, render, report, None)
 }
 
-/// Opens a stream on `device` asking for `buffer` frames per callback that plays what
-/// `make` makes. The device is asked what it offers and a configuration is settled on
-/// first; `make` is then handed the rate settled on, and what it makes is moved into the
-/// callback. Both happen here, off the audio thread.
-#[expect(
-    dead_code,
-    reason = "`play` opens its stream here once the engine has a live player"
-)]
-pub(crate) fn open<S: Source>(
+/// How long the preparation thread sleeps between checks while no new score arrives.
+/// Shutting down calls `Thread::unpark`, waking it immediately without waiting this long.
+const PREP_POLL_INTERVAL: Duration = Duration::from_millis(2);
+
+/// Audio-callback source that drives [`LivePlayer`] over the real-time ends of a link
+/// with zero heap allocations, zero deallocations, zero locks and zero panics.
+pub(crate) struct LiveSource {
+    player: LivePlayer,
+    prepared: Taker<Prepared>,
+    commands: CommandSource,
+    telemetry: TelemetrySink,
+}
+
+impl Source for LiveSource {
+    fn render(&mut self, out: &mut [[f32; 2]]) {
+        self.prepared
+            .take_with(|incoming| self.player.swap(incoming));
+        while let Some(command) = self.commands.receive() {
+            self.player.apply(command);
+        }
+        let telemetry = self.player.render(out);
+        self.telemetry.publish(telemetry);
+    }
+}
+
+/// Off-audio-thread worker that turns incoming [`cadence_playback::link::Played`] score
+/// bundles into [`Prepared`] engine bundles and reclaims replaced bundles returned by the
+/// audio thread.
+pub(crate) struct PrepWorker {
+    scores: ScoreSource,
+    prepared: Publisher<Prepared>,
+    sample_rate: f64,
+}
+
+impl PrepWorker {
+    /// Reclaims any replaced [`Prepared`] bundles returned by the audio callback, then
+    /// checks for a newly published score/sample pair and publishes a newly built
+    /// [`Prepared`] bundle when one has arrived. Returns `true` if a new bundle was
+    /// prepared and published.
+    pub(crate) fn step(&mut self) -> bool {
+        self.prepared.reclaim();
+        let mut incoming = None;
+        if !self.scores.take_up(&mut incoming) {
+            return false;
+        }
+        if let Some(played) = incoming {
+            let bundle = Prepared::new(played.score, played.samples, self.sample_rate);
+            self.prepared.publish(bundle);
+            return true;
+        }
+        false
+    }
+
+    /// Drops every [`Prepared`] bundle the audio thread has returned (and any untaken
+    /// bundle once the audio side is gone).
+    pub(crate) fn reclaim(&mut self) {
+        self.prepared.reclaim();
+    }
+}
+
+/// Splits a link's [`Far`] ends into the real-time [`LiveSource`], the off-thread
+/// [`PrepWorker`], and the [`ControllerSink`] kept alive with the stream.
+pub(crate) fn live_pair(sample_rate: f64, link: Far) -> (LiveSource, PrepWorker, ControllerSink) {
+    let Newest { near, far } = Newest::<Prepared>::open();
+    let source = LiveSource {
+        player: LivePlayer::new(sample_rate),
+        prepared: far,
+        commands: link.commands,
+        telemetry: link.telemetry,
+    };
+    let worker = PrepWorker {
+        scores: link.scores,
+        prepared: near,
+        sample_rate,
+    };
+    (source, worker, link.controllers)
+}
+
+/// Owned background thread running a [`PrepWorker`] until dropped.
+pub(crate) struct PrepThread {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl PrepThread {
+    /// Spawns the background preparation thread for `worker`.
+    pub(crate) fn spawn(mut worker: PrepWorker) -> Result<Self, Unopened> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let handle = thread::Builder::new()
+            .name("cadence-audio-prep".to_owned())
+            .spawn(move || {
+                while !stopped.load(Ordering::Acquire) {
+                    if !worker.step() {
+                        thread::park_timeout(PREP_POLL_INTERVAL);
+                    }
+                }
+                worker.reclaim();
+            })
+            .map_err(|_| Unopened::Exhausted)?;
+        Ok(Self {
+            stop,
+            handle: Some(handle),
+        })
+    }
+}
+
+impl Drop for PrepThread {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            handle.thread().unpark();
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Opens a live output stream on `device` asking for `buffer` frames per callback and
+/// playing what arrives over `link`.
+///
+/// Negotiates the stream configuration first, builds the live player and background
+/// preparation thread at the settled rate off the audio thread, and ensures the `cpal`
+/// stream always stops before the preparation thread is stopped and joined.
+pub(crate) fn open_live(
     device: &OutputDevice,
     buffer: BufferSize,
-    make: impl FnOnce(u32) -> S,
+    link: Far,
 ) -> Result<Stream, Unopened> {
     let own = device.device.default_output_config().map_err(unopened)?;
     let offers = device.device.supported_output_configs().map_err(unopened)?;
     let (mut settled, requested_buffer, build) =
         choose(&own, offers, buffer).ok_or(Unopened::Unsupported)?;
-    let source = Box::new(make(settled.rate.get()));
+    let (source, worker, controllers) = live_pair(f64::from(settled.rate.get()), link);
+    // Declared before `stream` so on any early error return, `stream` drops before `prep`.
+    let prep = PrepThread::spawn(worker)?;
     let (reporter, faults) = fault_ring();
-    let stream =
-        build(&device.device, &settled, requested_buffer, source, reporter).map_err(unopened)?;
+    let stream = build(
+        &device.device,
+        &settled,
+        requested_buffer,
+        Box::new(source),
+        reporter,
+    )
+    .map_err(unopened)?;
     if let Ok(frames) = stream.buffer_size() {
         if let Some(frames) = NonZeroU32::new(frames) {
             settled.buffer_frames = Some(frames);
@@ -268,6 +399,8 @@ pub(crate) fn open<S: Source>(
     stream.play().map_err(unopened)?;
     Ok(Stream {
         _playing: stream,
+        _prep: prep,
+        _controllers: controllers,
         settled,
         faults,
     })
