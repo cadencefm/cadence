@@ -3,6 +3,12 @@
 - Describe what changed and why.
 - Link any related issue (`Closes #...`).
 
+## Design and review
+
+- What can a musician or caller do now? Which operation owns the change?
+- For a boundary change, what bypass disappeared? Point to the type or behavioral test that protects it.
+- As the reviewer, try a plausible next change independently. What mistake did you try, and what stopped it?
+
 ## Verification
 
 - [ ] `cargo fmt --all -- --check`

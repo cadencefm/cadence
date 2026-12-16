@@ -1,6 +1,6 @@
 # Contributing to Cadence
 
-Thank you for contributing to Cadence. Before designing, editing, or reviewing code, please review these core repository rules, crate boundary invariants, and verification gates.
+Start with [the touchstone](AGENTS.md#the-touchstone). When changing an interface, show how a new caller uses it and what prevents that caller from bypassing the owner. Ask an independent reviewer to try a different caller.
 
 ## Core Engineering & Repository Rules
 
