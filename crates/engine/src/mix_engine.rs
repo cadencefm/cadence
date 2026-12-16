@@ -1,6 +1,8 @@
 //! Bounded native mixer runtime operating directly on `ScoreWindow`.
 //! Prepared storage and fixed routing tables keep processing zero-alloc and
 //! independent of frontend, filesystem, and audio-device APIs.
+mod offline;
+
 use cadence_core::dsp::{
     apply_fader_gain, duck_recovery_gain, limiter_lookahead_frames, one_pole_coeff_ms,
     one_pole_decay_ms, pan_stereo_balance, peak_follower_step, sanitize_frame, sanitize_sample,
@@ -17,6 +19,7 @@ use cadence_core::mixer::{
 use cadence_core::rack::LfoModule;
 use cadence_core::runtime::{EffectMeter, RackMeter, RackModOutput};
 use cadence_core::score::ScoreWindow;
+use offline::StageWindow;
 
 const MASTER: usize = MAX_RACKS;
 /// Gain-reduction meter hold snap floor in dB (`0.0001 dB`).
@@ -237,6 +240,7 @@ struct RackPlan {
     target_scale: f32,
     pdc_delay: usize,
     max_pdc_delay: usize,
+    output_latency: usize,
     meter: MeterState,
 }
 
@@ -261,6 +265,7 @@ impl Default for RackPlan {
             target_scale: 1.0,
             pdc_delay: 0,
             max_pdc_delay: 0,
+            output_latency: 0,
             meter: MeterState::default(),
         }
     }
@@ -484,6 +489,7 @@ impl PreparedEffect {
 }
 
 struct EffectSlot {
+    window: StageWindow,
     id: Option<u64>,
     effect: Option<ActiveEffect>,
     bypassed: bool,
@@ -498,6 +504,7 @@ impl EffectSlot {
         Self {
             id: None,
             effect: None,
+            window: StageWindow::default(),
             bypassed: false,
             gr_hold: PeakHold::new(),
             render_gr_max_db: 0.0,
@@ -544,13 +551,20 @@ impl EffectSlot {
         let Some(effect) = self.effect.as_mut() else {
             return;
         };
+        let (range, lead) = self.window.take(buf.len());
+        buf[..range.start].fill([0.0; 2]);
+        buf[range.end..].fill([0.0; 2]);
+        let buf = &mut buf[range];
+        if buf.is_empty() {
+            return;
+        }
         let n = buf.len();
         let has_gr = effect.process_block_with_gr(buf, self.bypassed, &mut gr_scratch[..n]);
         if has_gr {
             if self.bypassed {
                 self.gr_hold.reset();
             } else {
-                for &raw_gr in &gr_scratch[..n] {
+                for &raw_gr in &gr_scratch[lead..n] {
                     let gr = if raw_gr.is_finite() {
                         raw_gr.max(0.0)
                     } else {
@@ -603,6 +617,11 @@ impl EffectSlot {
         if self.id.is_none() {
             return;
         }
+        let (range, lead) = self.window.take(frames);
+        let frames = range.len();
+        if frames == 0 {
+            return;
+        }
         effect.advance_silent_frames(frames, self.bypassed);
         if self.bypassed {
             return;
@@ -617,7 +636,7 @@ impl EffectSlot {
                     }
                 }
             }
-            self.render_gr_frames += frames as u64;
+            self.render_gr_frames += (frames - lead) as u64;
         }
     }
 }
@@ -627,6 +646,7 @@ const DUCK_PENDING_CAPACITY: usize = 4;
 
 #[derive(Clone, Copy)]
 struct DuckState {
+    window: StageWindow,
     id: Option<u64>,
     source_lane: u64,
     /// Target channel slot index in `0..MAX_CHANNELS`, or `None` when inactive.
@@ -644,6 +664,7 @@ impl Default for DuckState {
     fn default() -> Self {
         Self {
             id: None,
+            window: StageWindow::default(),
             source_lane: 0,
             target: None,
             depth: 0.0,
@@ -653,6 +674,32 @@ impl Default for DuckState {
             pdc_delay: 0,
             pending_delays: [0; DUCK_PENDING_CAPACITY],
             pending_len: 0,
+        }
+    }
+}
+
+impl DuckState {
+    #[inline]
+    fn advance_pending(&mut self) {
+        // Advance pending PDC-aligned duck countdowns after evaluating this frame so
+        // a delay of `N` frames arms `elapsed = 0.0` on exact frame `N`.
+        let mut triggered = false;
+        let mut j = 0usize;
+        let mut len = usize::from(self.pending_len).min(DUCK_PENDING_CAPACITY);
+        while j < len {
+            if self.pending_delays[j] <= 1 {
+                triggered = true;
+                len -= 1;
+                self.pending_delays.copy_within(j + 1..len + 1, j);
+                self.pending_delays[len] = 0;
+            } else {
+                self.pending_delays[j] -= 1;
+                j += 1;
+            }
+        }
+        self.pending_len = len as u8;
+        if triggered {
+            self.elapsed = 0.0;
         }
     }
 }
@@ -1376,6 +1423,7 @@ impl MixerEngine {
                 }
             }
             self.racks[c_slot].max_pdc_delay = max_pdc;
+            self.racks[c_slot].output_latency = lat;
             let slot_changed = self.previous_racks[c_slot].rack != self.racks[c_slot].rack;
             if boundary || slot_changed || max_pdc == 0 {
                 self.pdc_lines[c_slot].reset();
@@ -1396,6 +1444,7 @@ impl MixerEngine {
             }
         }
         self.total_output_latency = max_master_in.saturating_add(master_chain_lat);
+        self.racks[MASTER].output_latency = self.total_output_latency;
 
         std::mem::swap(&mut self.ducks, &mut self.previous_ducks);
         self.ducks.fill(DuckState::default());
@@ -2684,11 +2733,17 @@ impl MixerEngine {
             if duck.id.is_none() {
                 continue;
             }
+            // A trigger travels during priming, but recovery runs only on
+            // audible frames of the target strip.
+            let (valid, _) = duck.window.take(frames);
+            for _ in 0..valid.start {
+                duck.advance_pending();
+            }
             if duck.pending_len == 0
                 && duck.gain == 1.0
                 && duck.elapsed > duck.recovery_frames + settle_margin
             {
-                duck.elapsed += frames as f64;
+                duck.elapsed += valid.len() as f64;
                 continue;
             }
             let target_slot = duck.target.map(usize::from).filter(|&s| s < MAX_RACK_SLOTS);
@@ -2697,9 +2752,9 @@ impl MixerEngine {
                     self.scratch.factors[ts][..frames].fill(1.0);
                     duck_dirty[ts] = true;
                 }
-                self.scratch.factors[ts][..frames].iter_mut()
+                self.scratch.factors[ts][valid.clone()].iter_mut()
             });
-            for _ in 0..frames {
+            for _ in valid {
                 let target = duck_recovery_gain(duck.depth, duck.elapsed, duck.recovery_frames);
                 smooth_step_f32(&mut duck.gain, target, env_sm);
                 if duck.elapsed > duck.recovery_frames + settle_margin {
@@ -2709,26 +2764,7 @@ impl MixerEngine {
                 if let Some(factor) = target_factors.as_mut().and_then(Iterator::next) {
                     *factor *= duck.gain;
                 }
-                // Advance pending PDC-aligned duck countdowns after evaluating this frame so
-                // a delay of `N` frames arms `elapsed = 0.0` on exact frame `N`.
-                let mut triggered = false;
-                let mut j = 0usize;
-                let mut len = usize::from(duck.pending_len).min(DUCK_PENDING_CAPACITY);
-                while j < len {
-                    if duck.pending_delays[j] <= 1 {
-                        triggered = true;
-                        len -= 1;
-                        duck.pending_delays.copy_within(j + 1..len + 1, j);
-                        duck.pending_delays[len] = 0;
-                    } else {
-                        duck.pending_delays[j] -= 1;
-                        j += 1;
-                    }
-                }
-                duck.pending_len = len as u8;
-                if triggered {
-                    duck.elapsed = 0.0;
-                }
+                duck.advance_pending();
             }
         }
 

@@ -6469,3 +6469,5 @@ fn replay_matches_live_playback_with_sub_steps_metered_modulation_and_a_tempo_ch
         assert_eq!(difference, None, "frame mismatch at callback size {block}");
     }
 }
+
+mod render_latency;

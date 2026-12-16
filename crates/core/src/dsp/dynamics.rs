@@ -8,7 +8,7 @@
 use crate::dsp::math::{
     db_to_lin_f64, lin_to_db_f64, mix_stereo_f64, one_pole_decay_ms, sanitize_clamp_f32,
     sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64, sanitize_sample_rate, BypassFader,
-    BypassStep, Smoother, LN_100, TAIL_SILENCE_FLOOR_F32,
+    BypassStep, Smoother, LN_100,
 };
 use crate::mixer::{CompressorPatch, LimiterPatch};
 
@@ -428,7 +428,9 @@ impl Limiter {
 
     #[inline]
     fn observe_tail_silence(&mut self, dry_in: [f32; 2]) {
-        if dry_in[0].abs() >= TAIL_SILENCE_FLOOR_F32 || dry_in[1].abs() >= TAIL_SILENCE_FLOOR_F32 {
+        // This buffer carries dry audio even in bypass. Sleeping with any
+        // pending frame would move it to the next time the rack wakes.
+        if dry_in != [0.0; 2] {
             self.tail_quiet = false;
             self.tail_silent_frames = 0;
         } else if !self.tail_quiet && self.gr_db == 0.0 && self.current_gr_db == 0.0 {
@@ -855,6 +857,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn bypass_retains_even_a_quiet_frame_until_it_reaches_the_output() {
+        use crate::dsp::StereoEffect;
+        let mut limiter = Limiter::new(48_000.0);
+        for _ in 0..2048 {
+            limiter.process([0.0; 2], true);
+        }
+        assert!(limiter.is_quiet(true));
+        let quiet = [1e-9, -1e-9];
+        limiter.process(quiet, true);
+        for _ in 1..limiter.latency_frames() {
+            assert!(!limiter.is_quiet(true));
+            assert_eq!(limiter.process([0.0; 2], true), [0.0; 2]);
+        }
+        assert_eq!(limiter.process([0.0; 2], true), quiet);
+        assert!(limiter.is_quiet(true));
     }
 
     #[test]

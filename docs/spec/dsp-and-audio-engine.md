@@ -86,17 +86,23 @@ The audio router executes all active Racks inside fixed, bounded tables:
   - `Master` is the singular terminal sink with no outgoing sends or output target.
 - **Causal topological order & off-RT swap:** On every publication swap, the router computes zero-allocation Kahn topological order across chained `Bus → Bus` hierarchies, builds dense active Rack/processor/duck index lists, swaps off-RT prepared `Box<ActiveEffect>` instances (`0` bytes for unused slots), and moves evicted processors into a pre-sized off-RT retirement queue dropped strictly on the control thread.
 - **Silent & muted Rack sleeping:** Lazy bus activity flags and `StereoEffect::{is_quiet, advance_silent_frames}` allow silent and settled-muted Racks to skip DSP work while preserving pre-strip metering, natural tails, smoothers, and GR state.
-- **Chained Plugin Delay Compensation (PDC):** Sums lookahead `Limiter` latency (`1.5 ms`) across every parallel branch and chained `Bus → Bus` hop, applying exact differential integer delay lines before summing into parent Buses or `Master`. Zero non-Master limiters → zero added latency.
+- **Chained Plugin Delay Compensation (PDC):** Sums lookahead `Limiter` latency (`1.5 ms`) across every parallel branch and chained `Bus → Bus` hop, applying exact differential integer delay lines before summing into parent Buses or `Master`. Bypassed lookahead still contributes to the path latency.
 - **Sidechain Ducking:** Up to `16` lane-triggered ducks (`10..=2000 ms` quadratic recovery `1 - depth * (1 - x)^2`) attenuate target Rack `Out` strips independently of fader trim and modulation (`gain * scale * duck`).
 
 ---
+
+### Offline render intervals
+
+Listen, Bounce, song, take and stem renders emit exactly the requested musical interval. The mixer aligns parallel paths, then the renderer skips the initial device latency and drains the pending output with silent input. No further score events fire. A take that changes routing finishes the old path before the new one starts. A continuous musical delay keeps its place across that change.
+
+An explicit take tail adds musical time. Draining lookahead adds no time to the file. Float samples and bar meters cover the compensated interval before conversion. The 16-bit WAV path limits each sample to full scale and applies one 5 ms linear fade to silence at the end. The last float sample may therefore be audible even though the last PCM frame is zero.
 
 ## 4. 32-Bit Float Signal Chain, Pan Laws & `+6 dB` Headroom
 
 ### 4.1 Unclipped 32-Bit Float Headroom & Clipping Semantics
 - **Sample import.** Preserve floating-point peaks above unity so a musician can recover the original waveform with gain reduction before nonlinear processing. Normalize integer PCM by its signed range. Silence individual non-finite values and reject finite magnitudes above +120 dBFS before waveform analysis or playback.
 - **Zero hidden Master soft-clipping:** All voices, rack chains, buses, sends, returns, and Master processors run in uncolored 32-bit float.
-- **Strict final boundary clamping:** Samples clamp to `[-1.0, 1.0]` **only** at final DAC conversion and PCM WAV export (preceded by shared `dsp` fade-out ramps on offline renders).
+- **Strict final boundary clamping:** Samples clamp to `[-1.0, 1.0]` **only** at final DAC conversion and PCM WAV export.
 - **`hot` vs. `clipped` metering:**
   - **`hot`** latches on any Rack `Out` strip (including Master) whenever `|sample| > 1.0` (`> 0 dBFS` informational float headroom).
   - **`clipped`** latches strictly when a non-finite (`NaN`/`±Inf`) sample occurs anywhere OR Master post-fader output exceeds `1.0` at the DAC/WAV boundary.

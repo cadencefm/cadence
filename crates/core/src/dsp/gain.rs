@@ -464,6 +464,12 @@ impl StereoMeterBallistics {
         self.render_frames = self.render_frames.saturating_add(frames as u64);
     }
 
+    /// Omit the silent startup of a delayed output from its render duration.
+    /// The energy sums and live ballistics are independent of that padding.
+    pub fn discard_silent_render_frames(&mut self, frames: usize) {
+        self.render_frames = self.render_frames.saturating_sub(frames as u64);
+    }
+
     #[inline]
     pub fn is_settled_zero(&self) -> bool {
         self.out_sq[0] == 0.0 && self.out_sq[1] == 0.0 && self.out_lr == 0.0
