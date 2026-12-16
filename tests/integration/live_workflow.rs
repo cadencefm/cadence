@@ -72,6 +72,71 @@ where
 }
 
 #[test]
+fn afterglow_fader_drag_updates_playback_and_undo_restores_the_mix() {
+    use cadence_app::pointer::DragOp;
+    use cadence_core::mixer::{OutParam, RackRef};
+    use std::time::Instant;
+
+    let path = crate::common::repo_root().join("examples/demo/project.json");
+    let (project, flags) = cadence_formats::project::load_document(&path).unwrap();
+    let lead = project
+        .voice_racks()
+        .find(|rack| rack.name.as_str() == "Anthem Lead")
+        .unwrap();
+    let rack = RackRef::Rack(lead.id);
+    let original = lead.out.gain;
+    let library = crate::common::factory_sample_library(Some(&path), true);
+    let mut app = App::with_host_io(
+        project,
+        flags,
+        path,
+        library,
+        cadence::host::FormatsHostIo::default_os(),
+    )
+    .unwrap();
+    app.ensure_samples_ready().unwrap();
+    playing_live(&mut app);
+
+    let check_update = |app: &mut App, update: cadence_app::Outcome, expected: f32| {
+        assert!(update.changed);
+        assert!(!update.samples_changed);
+        assert_eq!(app.project().rack_out(rack).unwrap().gain, expected);
+        assert_eq!(
+            app.audio_project().rack_ref(rack).unwrap().out.gain,
+            expected
+        );
+        advance(app, 1);
+        assert_eq!(app.live().heard().rack_out(rack).unwrap().gain, expected);
+    };
+    const MOVES: usize = 16;
+    let mut times = Vec::with_capacity(MOVES);
+    app.begin_pointer_drag();
+    for step in 1..=MOVES {
+        let norm = 0.7 - step as f32 * 0.02;
+        let start = Instant::now();
+        let update = app
+            .apply_pointer_op(DragOp::SetRackFader { rack, norm })
+            .unwrap();
+        times.push(start.elapsed());
+        check_update(&mut app, update, OutParam::Gain.denormalize(norm));
+    }
+    app.end_pointer_drag();
+    assert!(app.dirty());
+    let undo = app.apply(Action::Undo).unwrap();
+    check_update(&mut app, undo, original);
+    assert!(!app.dirty());
+    assert!(app.playing());
+
+    times.sort_unstable();
+    println!(
+        "Afterglow fader · {} updates · median {:?} · slowest {:?}",
+        times.len(),
+        (times[MOVES / 2 - 1] + times[MOVES / 2]) / 2,
+        times.last().unwrap()
+    );
+}
+
+#[test]
 fn mute_and_solo_are_live_state_outside_undo_and_revision() {
     let mut app = app();
     let lead = lane(&app, "Lead");

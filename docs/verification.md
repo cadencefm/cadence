@@ -27,6 +27,16 @@ Structural invariants — crate dependency firewalls, zero `serde` inside core/e
 
 Set `CADENCE_DUMP_GPU_DIR` to a fresh directory for visual verification. The GPU and Slug suites require an available adapter when captures are requested. Without a capture request they can skip rendering on a machine without an adapter. Check the exported images at each scale before reporting visual coverage.
 
+## Live mixer edits
+
+Run the same gesture on the same machine before and after changing the live edit path.
+
+```sh
+cargo test --release --test integration -- --exact live_workflow::afterglow_fader_drag_updates_playback_and_undo_restores_the_mix --nocapture
+```
+
+The test drives the Anthem Lead fader through the pointer controller with simulated transport. For each move, it checks the host notification and the gain in both the document and the prepared score. It advances one step, checks the gain heard by the performance, then verifies the same path on undo. The timing covers each controller update, including preparation of the playback window. It excludes transport advancement, the GUI, control socket and device callback. Compare several runs under similar load. Only behavior determines pass or fail.
+
 ## Factory content and repeatability
 
 Start at the repository root with Git LFS media present. Keep generated checks separate from changes to authored input. Only the explicit rebuild writes to the factory library.
