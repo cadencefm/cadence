@@ -17,6 +17,7 @@ pub(crate) mod math;
 mod meter;
 pub(crate) mod noise;
 pub(crate) mod osc;
+mod rack_filter;
 pub(crate) mod resample;
 pub(crate) mod resonator;
 pub(crate) mod reverb;
@@ -46,8 +47,7 @@ pub use filter::{
     acid_accent_amount, acid_filter_decay_ms, acid_ladder_transfer, filter_magnitude,
     filter_magnitude_db, filter_mix_magnitude_db, filter_transfer, filter_velocity_mod,
     one_pole_lpf_transfer, svf_transfer, AcidAccentMod, AcidCoeffs, AcidLadder, RhythmicFilter,
-    Svf, SvfCoeffs, ACID_ACCENT_THRESHOLD, ACID_FILTER_VEL_MAX, SVF_BYPASS_CUTOFF_HZ,
-    SVF_BYPASS_RESONANCE_EPS,
+    Svf, SvfCoeffs, ACID_ACCENT_THRESHOLD, ACID_FILTER_VEL_MAX,
 };
 pub use gain::{
     apply_fader_gain, apply_pan_balance, apply_stereo_spread, apply_strip_gain,
@@ -90,6 +90,7 @@ pub use osc::{
     poly_blamp, poly_blep, step_vco_bank, step_vco_bank_fm_2x, unison_detune_ratio,
     unison_gain_comp, unison_offsets, PhaseClock, UnisonVoiceOffset, VcoStepParams, MAX_UNISON,
 };
+pub use rack_filter::RackLowPass;
 pub use resample::resample_stereo;
 pub use resonator::{
     resonator_mode_descriptors, ModalResonator, ResonatorModeDescriptor, RESONATOR_AUDIBLE_MAX_HZ,

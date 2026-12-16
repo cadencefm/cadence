@@ -6,8 +6,8 @@ use cadence_core::dsp::{
     drive_transfer_sample, eval_modular_env_curve, filter_magnitude_db, filter_mix_magnitude_db,
     fm_depth_from_amount, ideal_waveform, lofi_transfer_sample, log_to_norm, midi_to_hz,
     norm_to_log, phase_wrap, pink_tilt_db, resonator_mode_descriptors, semitones_to_ratio_f64,
-    unison_detune_ratio, NOISE_HPF_BYPASS_HZ, NOISE_LPF_BYPASS_HZ, RESONATOR_MAX_HZ,
-    RESONATOR_MIN_HZ, SVF_BYPASS_CUTOFF_HZ, SVF_BYPASS_RESONANCE_EPS,
+    unison_detune_ratio, RackLowPass, NOISE_HPF_BYPASS_HZ, NOISE_LPF_BYPASS_HZ, RESONATOR_MAX_HZ,
+    RESONATOR_MIN_HZ,
 };
 use cadence_core::material::Id;
 use cadence_core::params::{format_hz, format_pan, InstrumentParam, RackParam};
@@ -126,11 +126,17 @@ fn sample_filter_curve(
     sr: f64,
     high_hz: f32,
 ) -> Vec<f32> {
+    sample_response(high_hz, |freq| {
+        filter_mix_magnitude_db(mode, cutoff_hz, resonance, mix, freq, sr)
+    })
+}
+
+fn sample_response(high_hz: f32, response: impl Fn(f64) -> f64) -> Vec<f32> {
     (0..RACK_FILTER_POINTS)
         .map(|i| {
             let x = i as f32 / (RACK_FILTER_POINTS - 1) as f32;
             let freq = norm_to_log(x, 20.0, high_hz);
-            let db = filter_mix_magnitude_db(mode, cutoff_hz, resonance, mix, f64::from(freq), sr);
+            let db = response(f64::from(freq));
             if db.is_finite() {
                 db.clamp(-48.0, 18.0) as f32
             } else {
@@ -351,7 +357,7 @@ impl App {
             };
             (Some(lbl), curve, base_curve, base_norm, mod_norm)
         } else {
-            // Fall back to Rack bus filter response, matching engine SVF bypass thresholds.
+            // A zone with no filter module shows the rack output stage.
             let live_cut = self
                 .resolve_live_rack_param(
                     ctx.rack_id,
@@ -378,11 +384,9 @@ impl App {
             let mod_norm = live_cut.map(|hz| log_to_norm(hz, 20.0, ctx.high_hz));
             let lbl = format!("RACK FILTER · {}", format_hz(eff_cut));
             let sample_rack = |cut: f32, res: f32| {
-                if cut >= SVF_BYPASS_CUTOFF_HZ && res <= SVF_BYPASS_RESONANCE_EPS {
-                    vec![0.0; RACK_FILTER_POINTS]
-                } else {
-                    sample_filter_curve(FilterMode::LowPass, cut, res, 1.0, ctx.sr, ctx.high_hz)
-                }
+                sample_response(ctx.high_hz, |freq| {
+                    RackLowPass::magnitude_db(cut, res, freq, ctx.sr)
+                })
             };
             let curve = sample_rack(eff_cut, eff_res);
             let base_curve = if live_cut.is_some() || live_res.is_some() {

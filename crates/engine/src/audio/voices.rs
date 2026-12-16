@@ -3,25 +3,13 @@
 use super::*;
 use crate::modular_voice::ModularVoice;
 use cadence_core::dsp::{
-    control_stride_mask, flush_denormal_f32, one_pole_coeff_ms, pan_stereo_balance_f64,
-    sanitize_clamp_f32, sanitize_clamp_f64, sanitize_sample, sanitize_sample_rate, stereo_mid_f32,
-    LogSmoother, Smoother, Svf, SvfCoeffs, AUDIO_SUB_BLOCK_FRAMES, SVF_BYPASS_CUTOFF_HZ,
-    SVF_BYPASS_RESONANCE_EPS,
+    flush_denormal_f32, pan_stereo_balance_f64, sanitize_sample, sanitize_sample_rate,
+    stereo_mid_f32, RackLowPass, Smoother, AUDIO_SUB_BLOCK_FRAMES,
 };
-use cadence_core::rack::{FilterMode, RackParam};
+use cadence_core::rack::RackParam;
 use cadence_core::runtime::RackActivityTelemetry;
 use cadence_core::sampler::SampleData;
 use std::sync::Arc;
-
-/// Target Rack-bus SVF coefficient update cadence (`6 kHz`:
-/// `8` frames @ 44.1/48 kHz, `16` @ 96 kHz, `32` @ 192 kHz).
-const RACK_SVF_CTRL_TARGET_HZ: f64 = 6_000.0;
-
-#[inline]
-fn rack_cutoff_bounds() -> (f64, f64) {
-    let (lo, hi) = RackParam::Cutoff.range();
-    (f64::from(lo), f64::from(hi))
-}
 
 /// Origin of an active voice slot, separating off-timeline audition/preview
 /// voices from timeline sequencer notes and live performance notes.
@@ -65,18 +53,7 @@ pub(super) struct Voice {
     pub(super) rack_pan_sm: Smoother,
     pub(super) cached_rack_pan_bits: u64,
     pub(super) cached_rack_pan_lr: [f64; 2],
-    /// Dedicated Rack-bus LowPass SVF (transparent bypass at >= 19.9 kHz & res <= 0.001).
-    pub(super) rack_svf: Svf,
-    pub(super) rack_svf_coeffs: SvfCoeffs,
-    pub(super) cached_rack_svf_key: (u64, u32),
-    pub(super) rack_cutoff: LogSmoother,
-    pub(super) rack_cutoff_target_hz: f64,
-    pub(super) rack_cutoff_coeff: f64,
-    pub(super) rack_res_sm: Smoother,
-    pub(super) rack_svf_ctrl: u32,
-    pub(super) rack_svf_mask: u32,
-    pub(super) rack_svf_was_active: bool,
-    pub(super) sample_rate: f64,
+    pub(super) rack_filter: RackLowPass,
     pub(super) live_key: Option<u8>,
     pub(super) choke_group: u8,
     pub(super) age: u32,
@@ -109,7 +86,7 @@ impl Voice {
     /// Allocate an inactive voice slot with its heap-boxed [`ModularVoice`].
     pub(super) fn new_inactive(sample_rate: f64) -> Self {
         let sr = sanitize_sample_rate(sample_rate);
-        let (min_cut, max_cut) = rack_cutoff_bounds();
+        let max_cut = RackParam::Cutoff.range().1;
         Self {
             active: false,
             origin: VoiceOrigin::Sequencer,
@@ -123,7 +100,7 @@ impl Voice {
             rack_gain_db: 0.0,
             rack_pan: 0.0,
             rack_tune: 0.0,
-            rack_cutoff_hz: max_cut as f32,
+            rack_cutoff_hz: max_cut,
             rack_resonance: 0.0,
             zone_gain_db: 0.0,
             zone_pan: 0.0,
@@ -131,17 +108,7 @@ impl Voice {
             rack_pan_sm: Smoother::new(0.0, 4.0, sr),
             cached_rack_pan_bits: 0.0_f64.to_bits(),
             cached_rack_pan_lr: [1.0, 1.0],
-            rack_svf: Svf::default(),
-            rack_svf_coeffs: SvfCoeffs::new(sr, max_cut, 0.0),
-            cached_rack_svf_key: (max_cut.to_bits(), 0.0_f32.to_bits()),
-            rack_cutoff: LogSmoother::new_clamped(max_cut, min_cut, max_cut),
-            rack_cutoff_target_hz: max_cut,
-            rack_cutoff_coeff: one_pole_coeff_ms(4.0, sr),
-            rack_res_sm: Smoother::new(0.0, 4.0, sr),
-            rack_svf_ctrl: 0,
-            rack_svf_mask: control_stride_mask(sr, RACK_SVF_CTRL_TARGET_HZ),
-            rack_svf_was_active: false,
-            sample_rate: sr,
+            rack_filter: RackLowPass::new(sr, max_cut, 0.0),
             live_key: None,
             choke_group: 0,
             age: 0,
@@ -192,8 +159,6 @@ impl Voice {
         self.zone_locks = 0;
         self.age = 0;
         self.last_output = [0.0; 2];
-        self.rack_svf.reset();
-        self.rack_svf_was_active = false;
         self.modular.deactivate();
     }
 
@@ -219,34 +184,12 @@ impl Voice {
         sample_rate: f64,
     ) {
         let sr = sanitize_sample_rate(sample_rate);
-        self.sample_rate = sr;
-        let (min_cut, max_cut) = rack_cutoff_bounds();
-        let (min_res, max_res) = cadence_core::rack::RackParam::Resonance.range();
         let g = f64::from(sanitize_sample(gain_lin).max(0.0));
         let pan = f64::from(sanitize_sample(rack_pan).clamp(-1.0, 1.0));
-        let fc = sanitize_clamp_f64(f64::from(cutoff_hz), min_cut, max_cut, max_cut);
-        let res = sanitize_clamp_f32(resonance, min_res, max_res, 0.0);
         self.gain_scale = Smoother::new(g, 4.0, sr);
         self.rack_pan_sm = Smoother::new(pan, 4.0, sr);
-        self.cached_rack_pan_bits = pan.to_bits();
-        self.cached_rack_pan_lr = if pan == 0.0 {
-            [1.0, 1.0]
-        } else {
-            pan_stereo_balance_f64(pan)
-        };
-        self.rack_cutoff = LogSmoother::new_clamped(fc, min_cut, max_cut);
-        self.rack_cutoff_target_hz = fc;
-        self.rack_cutoff_coeff = one_pole_coeff_ms(4.0, sr);
-        self.rack_res_sm = Smoother::new(f64::from(res), 4.0, sr);
-        self.rack_svf.reset();
-        self.rack_svf_ctrl = 0;
-        self.rack_svf_mask = control_stride_mask(sr, RACK_SVF_CTRL_TARGET_HZ);
-        self.rack_svf_was_active =
-            fc < f64::from(SVF_BYPASS_CUTOFF_HZ) || res > SVF_BYPASS_RESONANCE_EPS;
-        if self.rack_svf_was_active {
-            self.cached_rack_svf_key = (fc.to_bits(), res.to_bits());
-            self.rack_svf_coeffs = SvfCoeffs::new(sr, fc, res);
-        }
+        self.set_pan(pan);
+        self.rack_filter = RackLowPass::new(sr, cutoff_hz, resonance);
     }
 
     /// Smoothly retarget Rack-bus gain, stereo balance pan, and bus SVF on continuous updates
@@ -259,19 +202,11 @@ impl Voice {
         cutoff_hz: f32,
         resonance: f32,
     ) {
-        let (min_cut, max_cut) = rack_cutoff_bounds();
-        let (min_res, max_res) = cadence_core::rack::RackParam::Resonance.range();
         let g = f64::from(sanitize_sample(gain_lin).max(0.0));
         let pan = f64::from(sanitize_sample(rack_pan).clamp(-1.0, 1.0));
-        let fc = sanitize_clamp_f64(f64::from(cutoff_hz), min_cut, max_cut, max_cut);
-        let res = f64::from(sanitize_clamp_f32(resonance, min_res, max_res, 0.0));
         self.gain_scale.set_target(g);
         self.rack_pan_sm.set_target(pan);
-        if (fc - self.rack_cutoff_target_hz).abs() > 0.0 {
-            self.rack_cutoff_target_hz = fc;
-            self.rack_cutoff.set_target(fc);
-        }
-        self.rack_res_sm.set_target(res);
+        self.rack_filter.set_target(cutoff_hz, resonance);
     }
 
     #[inline]
@@ -321,151 +256,55 @@ impl Voice {
             rack_activity,
         );
 
-        let settled = self.gain_scale.is_settled()
-            && self.rack_pan_sm.is_settled()
-            && self.rack_cutoff.is_settled()
-            && self.rack_res_sm.is_settled();
-
-        if settled {
-            let gain_scale = self.gain_scale.next();
-            let rack_pan = self.rack_pan_sm.next();
-            let fc = self.rack_cutoff.step(self.rack_cutoff_coeff);
-            let res = self.rack_res_sm.next() as f32;
-            let rack_pan_bits = rack_pan.to_bits();
-            if rack_pan_bits != self.cached_rack_pan_bits {
-                self.cached_rack_pan_bits = rack_pan_bits;
-                self.cached_rack_pan_lr = if rack_pan == 0.0 {
-                    [1.0, 1.0]
-                } else {
-                    pan_stereo_balance_f64(rack_pan)
-                };
-            }
-            let [rpl, rpr] = self.cached_rack_pan_lr;
-            let scale_l = rpl * gain_scale;
-            let scale_r = rpr * gain_scale;
-            let filter_active =
-                fc < f64::from(SVF_BYPASS_CUTOFF_HZ) || res > SVF_BYPASS_RESONANCE_EPS;
-
-            if !filter_active {
-                if self.rack_svf_was_active {
-                    self.rack_svf.reset();
-                    self.rack_svf_was_active = false;
-                }
-                let run_frames = if mod_frames == 0 { 1 } else { mod_frames };
-                let mut last = self.last_output;
-                for i in 0..run_frames {
-                    let raw = raw_buf[i];
-                    let output = [
-                        flush_denormal_f32(sanitize_sample((f64::from(raw[0]) * scale_l) as f32)),
-                        flush_denormal_f32(sanitize_sample((f64::from(raw[1]) * scale_r) as f32)),
-                    ];
-                    out_src[i][0] += output[0];
-                    out_src[i][1] += output[1];
-                    if let Some(scope) = out_scope.as_deref_mut() {
-                        scope[i] += stereo_mid_f32(output);
-                    }
-                    last = output;
-                }
-                self.age = self.age.saturating_add(run_frames as u32);
-                self.last_output = last;
-                if !self.modular.is_active() {
-                    self.active = false;
-                }
-                return;
-            }
-
-            let svf_key = (fc.to_bits(), res.to_bits());
-            if self.rack_svf_was_active && svf_key == self.cached_rack_svf_key {
-                let coeffs = self.rack_svf_coeffs;
-                let mut processed = 0usize;
-                let mut last = self.last_output;
-                for i in 0..frames {
-                    let raw = raw_buf[i];
-                    let stereo = self.rack_svf.process_stereo(
-                        [f64::from(raw[0]), f64::from(raw[1])],
-                        coeffs,
-                        FilterMode::LowPass,
-                    );
-                    let output = [
-                        flush_denormal_f32(sanitize_sample((stereo[0] * scale_l) as f32)),
-                        flush_denormal_f32(sanitize_sample((stereo[1] * scale_r) as f32)),
-                    ];
-                    out_src[i][0] += output[0];
-                    out_src[i][1] += output[1];
-                    if let Some(scope) = out_scope.as_deref_mut() {
-                        scope[i] += stereo_mid_f32(output);
-                    }
-                    last = output;
-                    processed += 1;
-                    let mod_inactive = (i + 1 >= mod_frames) && !self.modular.is_active();
-                    if mod_inactive && self.rack_svf.quiet() {
-                        self.active = false;
-                        break;
-                    }
-                }
-                self.rack_svf_ctrl =
-                    self.rack_svf_ctrl.wrapping_add(processed as u32) & self.rack_svf_mask;
-                self.age = self.age.saturating_add(processed as u32);
-                self.last_output = last;
-                return;
-            }
-        }
-
-        // General per-frame Rack-bus smoothing / SVF update path (bit-exact with `next_stereo`).
-        for i in 0..frames {
-            let raw = raw_buf[i];
-            let gain_scale = self.gain_scale.next();
-            let rack_pan = self.rack_pan_sm.next();
-            let fc = self.rack_cutoff.step(self.rack_cutoff_coeff);
-            let res = self.rack_res_sm.next() as f32;
-            let filter_active =
-                fc < f64::from(SVF_BYPASS_CUTOFF_HZ) || res > SVF_BYPASS_RESONANCE_EPS;
-
-            let mut stereo = [f64::from(raw[0]), f64::from(raw[1])];
-            if filter_active {
-                let svf_key = (fc.to_bits(), res.to_bits());
-                let need_coeff = !self.rack_svf_was_active
-                    || (self.rack_svf_ctrl == 0 && svf_key != self.cached_rack_svf_key);
-                if need_coeff {
-                    self.cached_rack_svf_key = svf_key;
-                    self.rack_svf_coeffs = SvfCoeffs::new(self.sample_rate, fc, res);
-                }
-                self.rack_svf_ctrl = self.rack_svf_ctrl.wrapping_add(1) & self.rack_svf_mask;
-                self.rack_svf_was_active = true;
-                stereo =
-                    self.rack_svf
-                        .process_stereo(stereo, self.rack_svf_coeffs, FilterMode::LowPass);
-            } else if self.rack_svf_was_active {
-                self.rack_svf.reset();
-                self.rack_svf_was_active = false;
-            }
-
-            let rack_pan_bits = rack_pan.to_bits();
-            if rack_pan_bits != self.cached_rack_pan_bits {
-                self.cached_rack_pan_bits = rack_pan_bits;
-                self.cached_rack_pan_lr = if rack_pan == 0.0 {
-                    [1.0, 1.0]
-                } else {
-                    pan_stereo_balance_f64(rack_pan)
-                };
-            }
-            let [rpl, rpr] = self.cached_rack_pan_lr;
+        let fixed_levels = (self.gain_scale.is_settled() && self.rack_pan_sm.is_settled())
+            .then(|| self.next_levels());
+        let bypassed = self.rack_filter.is_open();
+        // An open filter has no tail. Otherwise run until both sources and
+        // integrators have settled, even if the last oscillator has stopped.
+        let count = if bypassed { mod_frames.max(1) } else { frames };
+        for i in 0..count {
+            let input = raw_buf[i].map(f64::from);
+            let stereo = if bypassed {
+                input
+            } else {
+                self.rack_filter.process(input)
+            };
+            let [left, right] = fixed_levels.unwrap_or_else(|| self.next_levels());
             let output = [
-                flush_denormal_f32(sanitize_sample((stereo[0] * rpl * gain_scale) as f32)),
-                flush_denormal_f32(sanitize_sample((stereo[1] * rpr * gain_scale) as f32)),
+                flush_denormal_f32(sanitize_sample((stereo[0] * left) as f32)),
+                flush_denormal_f32(sanitize_sample((stereo[1] * right) as f32)),
             ];
             out_src[i][0] += output[0];
             out_src[i][1] += output[1];
             if let Some(scope) = out_scope.as_deref_mut() {
                 scope[i] += stereo_mid_f32(output);
             }
-            self.age = self.age.saturating_add(1);
             self.last_output = output;
-            let mod_inactive = (i + 1 >= mod_frames) && !self.modular.is_active();
-            if mod_inactive && self.rack_svf.quiet() {
+            self.age = self.age.saturating_add(1);
+            if i + 1 >= mod_frames && !self.modular.is_active() && self.rack_filter.quiet() {
                 self.active = false;
                 break;
             }
+        }
+    }
+
+    #[inline]
+    fn next_levels(&mut self) -> [f64; 2] {
+        let gain = self.gain_scale.next();
+        let pan = self.rack_pan_sm.next();
+        self.set_pan(pan);
+        self.cached_rack_pan_lr.map(|scale| scale * gain)
+    }
+
+    #[inline]
+    fn set_pan(&mut self, pan: f64) {
+        if pan.to_bits() != self.cached_rack_pan_bits {
+            self.cached_rack_pan_bits = pan.to_bits();
+            self.cached_rack_pan_lr = if pan == 0.0 {
+                [1.0; 2]
+            } else {
+                pan_stereo_balance_f64(pan)
+            };
         }
     }
 }

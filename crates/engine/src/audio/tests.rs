@@ -3515,7 +3515,7 @@ fn rack_bus_wide_open_cutoff_bypasses_svf_at_all_sample_rates() {
                     svf_active = engine
                         .voices()
                         .iter()
-                        .any(|v| v.active && v.rack_svf_was_active);
+                        .any(|v| v.active && !v.rack_filter.is_open());
                 }
                 if i >= warmup {
                     sum_sq += f64::from(frame[0]) * f64::from(frame[0]);
@@ -3832,23 +3832,18 @@ fn watchdog_ema_time_based_overload_sr_scaled_fade_and_engine_pdc_telemetry() {
         );
     }
 
-    // 5. Verify sample-rate-invariant meter publication cadence & Rack-bus SVF control stride masks.
-    for (sr, expected_meter_stride, expected_svf_mask) in [
-        (44_100u32, 256usize, 7u32),
-        (48_000, 256, 7),
-        (96_000, 512, 15),
-        (192_000, 1024, 31),
+    // Verify the meter publication cadence across sample rates.
+    for (sr, expected_meter_stride) in [
+        (44_100u32, 256usize),
+        (48_000, 256),
+        (96_000, 512),
+        (192_000, 1024),
     ] {
         let score = rack_project(16, Vec::new(), RackPatch::default_synth())
             .compile()
             .unwrap();
         let sh = Shared::new_arc();
         let mut eng = Engine::new(score, Vec::new(), sr, Arc::clone(&sh));
-        assert_eq!(
-            eng.voices()[0].rack_svf_mask,
-            expected_svf_mask,
-            "sr={sr}: rack_svf_mask mismatch"
-        );
         let gen_start = sh.output.mixer_meter_generation.load(Ordering::Acquire);
         for _ in 0..(expected_meter_stride - 1) {
             let _ = eng.next_frame();
@@ -6118,29 +6113,16 @@ fn voice_rack_bus_sanitizes_nan_cutoff_to_open_and_enforces_spot_bounds() {
     assert_eq!(max_cut, 20_000.0);
 
     let mut voice = Voice::new_inactive(48_000.0);
-    assert_eq!(voice.rack_cutoff.current(), f64::from(max_cut));
-
-    // NaN cutoff on snap_rack_bus must default to wide-open 20 kHz (bypassed), not closed.
+    assert!(voice.rack_filter.is_open());
     voice.snap_rack_bus(1.0, 0.0, f32::NAN, 0.0, 48_000.0);
-    assert_eq!(voice.rack_cutoff.current(), f64::from(max_cut));
-    assert_eq!(voice.rack_cutoff_target_hz, f64::from(max_cut));
-    assert!(!voice.rack_svf_was_active);
-
-    // Below-range finite cutoff clamps to RackParam::Cutoff lower bound (30 Hz).
+    assert!(voice.rack_filter.is_open());
     voice.snap_rack_bus(1.0, 0.0, 5.0, 0.0, 48_000.0);
-    assert_eq!(voice.rack_cutoff.current(), f64::from(min_cut));
-    assert_eq!(voice.rack_cutoff_target_hz, f64::from(min_cut));
-    assert!(voice.rack_svf_was_active);
-
-    // NaN cutoff on continuous retarget also defaults to wide-open 20 kHz.
+    assert!(!voice.rack_filter.is_open());
     voice.set_rack_bus_targets(1.0, 0.0, f32::NAN, 0.0);
-    assert_eq!(voice.rack_cutoff_target_hz, f64::from(max_cut));
-    assert!((voice.rack_cutoff.target() - f64::from(max_cut)).abs() < 1e-6);
-
-    // Below-range finite cutoff on continuous retarget clamps to 30 Hz.
-    voice.set_rack_bus_targets(1.0, 0.0, 1.0, 0.0);
-    assert_eq!(voice.rack_cutoff_target_hz, f64::from(min_cut));
-    assert!((voice.rack_cutoff.target() - f64::from(min_cut)).abs() < 1e-6);
+    for _ in 0..9600 {
+        voice.rack_filter.process([0.0; 2]);
+    }
+    assert!(voice.rack_filter.is_open());
 }
 
 #[test]
@@ -6464,4 +6446,5 @@ fn replay_matches_live_playback_with_sub_steps_metered_modulation_and_a_tempo_ch
 
 mod automation;
 mod layers;
+mod rack_filter;
 mod render_latency;

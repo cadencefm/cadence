@@ -17,11 +17,10 @@ use crate::mixer::{EffectParam, FilterPatch};
 use crate::rack::FilterMode;
 use std::f64::consts::{LN_2, PI};
 
-/// Cutoff threshold (Hz) above which a flat (`resonance <= SVF_BYPASS_RESONANCE_EPS`)
-/// low-pass voice/bus filter is considered transparently bypassed.
-pub const SVF_BYPASS_CUTOFF_HZ: f32 = 19_900.0;
-/// Resonance threshold at or below which a wide-open low-pass filter can bypass cleanly.
-pub const SVF_BYPASS_RESONANCE_EPS: f32 = 0.001;
+#[inline]
+pub(super) fn svf_damping(resonance: f32) -> f64 {
+    2.0 - 1.98 * sanitize_clamp_f64(f64::from(resonance), 0.0, 0.95, 0.0)
+}
 
 /// Unified Acid Ladder resonance feedback constant (`k = 3.85 * resonance`).
 pub const ACID_LADDER_K_SCALE: f64 = 3.85;
@@ -144,12 +143,7 @@ pub struct SvfCoeffs {
 impl SvfCoeffs {
     #[inline]
     pub fn new(sample_rate: f64, cutoff_hz: f64, resonance: f32) -> Self {
-        let res = f64::from(if resonance.is_finite() {
-            resonance.clamp(0.0, 0.95)
-        } else {
-            0.0
-        });
-        Self::with_damping(sample_rate, cutoff_hz, 2.0 - 1.98 * res)
+        Self::with_damping(sample_rate, cutoff_hz, svf_damping(resonance))
     }
 
     /// Construct 2-pole TPT/ZDF State Variable Filter coefficients directly from a
@@ -351,8 +345,7 @@ pub fn svf_transfer(
     sample_rate: f64,
 ) -> (f64, f64) {
     let u = prewarped_freq_ratio(f64::from(cutoff_hz), freq_hz, 20.0, 1_000.0, sample_rate);
-    let res = sanitize_clamp_f64(f64::from(resonance), 0.0, 0.95, 0.0);
-    let k = 2.0 - 1.98 * res;
+    let k = svf_damping(resonance);
     let d_re = 1.0 - u * u;
     let d_im = k * u;
     let denom_sq = (d_re * d_re + d_im * d_im).max(1e-24);
