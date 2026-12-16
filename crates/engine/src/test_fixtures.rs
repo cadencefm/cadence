@@ -28,6 +28,42 @@ use std::f64::consts::TAU;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// Attach a two-point cyclic curve to a synthetic mixer graph.
+pub(crate) fn automate(
+    score: &mut ScoreWindow,
+    target: impl Into<cadence_core::mixer::CompiledMixerTarget>,
+    mode: ValueMode,
+    start: f32,
+    at: u32,
+    end: f32,
+) {
+    use cadence_core::material::eval_value_points;
+    use cadence_core::mixer::MixerAutomation;
+    use cadence_core::score::AutomationStep;
+    let period = score.arrangement_steps() as u32;
+    let points = [
+        ValuePoint {
+            step: 0,
+            value: start,
+        },
+        ValuePoint {
+            step: at,
+            value: end,
+        },
+    ];
+    let value = |step| eval_value_points(period, mode, &points, f64::from(step)).unwrap();
+    let steps = (0..period)
+        .map(|step| match mode {
+            ValueMode::Ramp => AutomationStep::ramp(value(step), value(step + 1)),
+            ValueMode::Hold => AutomationStep::hold(value(step)),
+        })
+        .collect();
+    score
+        .mixer
+        .automations
+        .push(MixerAutomation::new(target.into(), steps));
+}
+
 /// Complete synthetic kitchen-sink fixture ready for engine/mixer/render tests.
 pub(crate) struct KitchenSinkFixture {
     pub project: Project,

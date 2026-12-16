@@ -1,8 +1,8 @@
 use super::*;
 use cadence_core::material::Project;
 use cadence_core::mixer::{
-    ChorusPatch, DelayPatch, DrivePatch, Duck, EffectDevice, EffectKind, EqPatch, MixerAutomation,
-    MixerBreakpoint, OutParam, Rack, RackRef, RackSend, ReverbPatch,
+    ChorusPatch, DelayPatch, DrivePatch, Duck, EffectDevice, EffectKind, EqPatch, OutParam, Rack,
+    RackRef, RackSend, ReverbPatch,
 };
 use cadence_core::params::ValueMode;
 use cadence_core::rack::RackPatch;
@@ -202,24 +202,17 @@ fn mixer_automation_ramps_rack_gain_and_device_parameters() {
         ..DelayPatch::default()
     });
     score.rack_mut(1).unwrap().chain.push(delay);
-    score.mixer.automations.push(MixerAutomation {
-        target: MixerParamTarget::Out {
+    crate::test_fixtures::automate(
+        &mut score,
+        MixerParamTarget::Out {
             rack: RackRef::Rack(1),
             param: OutParam::Gain,
-        }
-        .into(),
-        mode: ValueMode::Ramp,
-        points: vec![
-            MixerBreakpoint {
-                step: 0,
-                value: 0.0,
-            },
-            MixerBreakpoint {
-                step: 4,
-                value: 1.0,
-            },
-        ],
-    });
+        },
+        ValueMode::Ramp,
+        0.0,
+        4,
+        1.0,
+    );
     let mut mix = MixerEngine::new(&score, RATE);
     mix.update_controls(&score, 2.0, 2.0, score.bpm);
     let mut sources = [[0.0; 2]; MAX_RACKS];
@@ -322,24 +315,17 @@ fn filter_and_compressor_chains_process_with_zero_allocations() {
     });
     score.rack_mut(1).unwrap().chain = vec![flt];
     score.master.chain = vec![cmp];
-    score.mixer.automations.push(MixerAutomation {
-        target: MixerParamTarget::Device {
+    crate::test_fixtures::automate(
+        &mut score,
+        MixerParamTarget::Device {
             device_id: 21,
             param: cadence_core::mixer::EffectParam::Cutoff,
-        }
-        .into(),
-        mode: ValueMode::Ramp,
-        points: vec![
-            MixerBreakpoint {
-                step: 0,
-                value: 0.15,
-            },
-            MixerBreakpoint {
-                step: 4,
-                value: 0.85,
-            },
-        ],
-    });
+        },
+        ValueMode::Ramp,
+        0.15,
+        4,
+        0.85,
+    );
 
     let mut mix = MixerEngine::new(&score, RATE);
     let mut peak = 0.0_f32;
@@ -872,24 +858,17 @@ fn drive_automation_returns_to_the_current_frame_after_smoothing() {
         .unwrap()
         .chain
         .push(EffectDevice::drive(10));
-    score.mixer.automations.push(MixerAutomation {
-        target: MixerParamTarget::Device {
+    crate::test_fixtures::automate(
+        &mut score,
+        MixerParamTarget::Device {
             device_id: 10,
             param: cadence_core::mixer::EffectParam::Drive,
-        }
-        .into(),
-        mode: ValueMode::Hold,
-        points: vec![
-            MixerBreakpoint {
-                step: 0,
-                value: 0.8,
-            },
-            MixerBreakpoint {
-                step: 1,
-                value: 0.0,
-            },
-        ],
-    });
+        },
+        ValueMode::Hold,
+        0.8,
+        1,
+        0.0,
+    );
     let mut mixer = MixerEngine::new(&score, RATE);
     let hit = [[0.75, -0.25]];
     mixer.update_controls(&score, 0.0, 0.0, score.bpm);
@@ -924,42 +903,28 @@ fn delay_stereo_and_drive_modes_process_and_automate_with_zero_rt_allocations() 
         mix: 1.0,
     });
     score.rack_mut(1).unwrap().chain = vec![drive, delay];
-    score.mixer.automations.push(MixerAutomation {
-        target: MixerParamTarget::Device {
+    crate::test_fixtures::automate(
+        &mut score,
+        MixerParamTarget::Device {
             device_id: 201,
             param: EffectParam::DelayMode,
-        }
-        .into(),
-        mode: ValueMode::Hold,
-        points: vec![
-            MixerBreakpoint {
-                step: 0,
-                value: 1.0, // Stereo
-            },
-            MixerBreakpoint {
-                step: 2,
-                value: 0.0, // PingPong
-            },
-        ],
-    });
-    score.mixer.automations.push(MixerAutomation {
-        target: MixerParamTarget::Device {
+        },
+        ValueMode::Hold,
+        1.0,
+        2,
+        0.0,
+    );
+    crate::test_fixtures::automate(
+        &mut score,
+        MixerParamTarget::Device {
             device_id: 202,
             param: EffectParam::DriveMode,
-        }
-        .into(),
-        mode: ValueMode::Hold,
-        points: vec![
-            MixerBreakpoint {
-                step: 0,
-                value: 0.5, // HardClip
-            },
-            MixerBreakpoint {
-                step: 2,
-                value: 1.0, // Fold
-            },
-        ],
-    });
+        },
+        ValueMode::Hold,
+        0.5,
+        2,
+        1.0,
+    );
 
     let mut mix = MixerEngine::new(&score, RATE);
     let mut sources = [[0.0; 2]; MAX_RACKS];
@@ -1029,22 +994,16 @@ fn fader_headroom_boost_out_gain_scale_and_automated_macro_sweep() {
     let mut scaled_score = stereo_score();
     let boost_3db = db_to_lin(3.0);
     scaled_score.rack_mut(1).unwrap().out.gain = boost_3db;
-    scaled_score.mixer.automations.push(MixerAutomation {
-        target: CompiledMixerTarget::OutGainScale {
+    crate::test_fixtures::automate(
+        &mut scaled_score,
+        CompiledMixerTarget::OutGainScale {
             rack: RackRef::Rack(1),
         },
-        mode: ValueMode::Hold,
-        points: vec![
-            MixerBreakpoint {
-                step: 0,
-                value: 0.9,
-            },
-            MixerBreakpoint {
-                step: 4,
-                value: 0.5,
-            },
-        ],
-    });
+        ValueMode::Hold,
+        0.9,
+        4,
+        0.5,
+    );
     let mut scaled_mix = MixerEngine::new(&scaled_score, RATE);
     sources[0] = [1.0, 1.0];
     scaled_mix.update_controls(&scaled_score, 0.0, 0.0, scaled_score.bpm);
@@ -2349,7 +2308,7 @@ fn rack_level_lfo_autopan_and_env_filter_pump_run_zero_alloc_and_respect_bypass(
 
     // Verify strictly zero RT heap allocations during trigger, control update, and block render.
     assert_no_heap_operations(|| {
-        mix.trigger_rack_modulators(Some(0), Some(99), 1024);
+        mix.trigger_rack_modulators(&score, 0.0, Some(0), Some(99), 1024);
         mix.update_controls(&score, 0.0, 0.0, score.bpm);
         mix.process_block(&blk, 1, &[], &[], &mut out);
     });
@@ -2397,7 +2356,7 @@ fn rack_level_lfo_autopan_and_env_filter_pump_run_zero_alloc_and_respect_bypass(
 
     // Trigger Env on lane 99 (and verify a non-matching lane 77 does NOT open the filter) while
     // advancing half a cycle (250 ms -> Sine hits -1.0, panning hard Left!).
-    mix.trigger_rack_modulators(Some(0), Some(99), 2048);
+    mix.trigger_rack_modulators(&score, 0.0, Some(0), Some(99), 2048);
     let mut bright_energy = 0.0_f64;
     let half_blocks = blocks_for(250.0);
     let mut left_peak_lr = [0.0_f64; 2];
@@ -2565,11 +2524,11 @@ fn rack_meter_reports_retriggered_phase_and_lane_gated_envelope_without_allocati
         assert_eq!(start.modulator_output(4), None);
         assert_eq!(meter(&mix, RackRef::Rack(2)).modulator_output(42), None);
         mix.advance_rack_modulators(RATE as usize / 4);
-        mix.trigger_rack_modulators(Some(0), Some(21), 1024);
+        mix.trigger_rack_modulators(&score, 0.0, Some(0), Some(21), 1024);
         let before = meter(&mix, rack);
         close(before.modulator_output(42).unwrap(), 1.);
         close(before.modulator_output(7).unwrap(), 0.);
-        mix.trigger_rack_modulators(Some(0), lane, 1024);
+        mix.trigger_rack_modulators(&score, 0.0, Some(0), lane, 1024);
         let hit = meter(&mix, rack);
         close(hit.modulator_output(42).unwrap(), 0.);
         close(hit.modulator_output(7).unwrap(), 1.);

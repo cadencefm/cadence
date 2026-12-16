@@ -1606,7 +1606,9 @@ mod tests {
     fn cutoff_lane(app: &App) -> Vec<f32> {
         let lanes = &app.session.audio_score().mod_lanes;
         assert_eq!(lanes.len(), 1, "only the Saw's cutoff is driven");
-        lanes[0].values.clone()
+        (0..app.session.audio_score().arrangement_steps())
+            .map(|step| lanes[0].evaluate(step as f64))
+            .collect()
     }
 
     fn macro_slot(app: &App, slot: usize) -> crate::view::MacroSlotView {

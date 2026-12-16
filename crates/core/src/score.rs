@@ -7,7 +7,7 @@ use crate::mixer::{
     MixerParamTarget, MixerState, OutParam, Rack, RackRef, RackRole, MAX_RACKS,
 };
 use crate::music::{EndRule, TimeSignature, MAX_CHORD_TONES};
-use crate::params::{InstrumentParam, ValueMode};
+use crate::params::InstrumentParam;
 use crate::rack::{compile_zone_graph, CompiledZoneGraph, ModuleParam, RackPatch};
 use anyhow::{ensure, Context, Result};
 use std::sync::Arc;
@@ -154,11 +154,11 @@ impl ScoreEvent {
 /// A sampler marker may follow a normalized source, an absolute section pin,
 /// or the module's authored window. Only the trigger knows the decoded bounds.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub enum FrameValue {
+pub enum FrameValue<T = f32> {
     #[default]
     Written,
     Native(usize),
-    Normalized(f32),
+    Normalized(T),
 }
 
 /// All four markers are sampled before moving either edge of a region.
@@ -198,73 +198,87 @@ impl FromIterator<(ModuleParam, FrameValue)> for FrameControls {
     }
 }
 
-/// One modulation lane targeting a Voice Rack parameter.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ModLane<T = f32> {
-    /// Dense index into [`ScoreWindow::racks`] (always targeting a Voice Rack).
-    pub rack_idx: u8,
-    pub target: InstrumentParam,
-    pub mode: ValueMode,
-    pub values: Vec<T>,
+/// The value at a step and the limit approached from within **that same**
+/// step. Neither endpoint depends on the next step's selected source.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AutomationStep {
+    start: f32,
+    end: f32,
 }
 
-impl<T: Copy> ModLane<T> {
+impl AutomationStep {
+    pub const fn hold(value: f32) -> Self {
+        Self::ramp(value, value)
+    }
+
+    pub const fn ramp(start: f32, end: f32) -> Self {
+        Self { start, end }
+    }
+
+    pub(crate) fn map(self, f: impl Fn(f32) -> f32) -> Self {
+        Self::ramp(f(self.start), f(self.end))
+    }
+
+    pub(crate) fn start(self) -> f32 {
+        self.start
+    }
+
+    pub(crate) fn is_normalized(self) -> bool {
+        (0.0..=1.0).contains(&self.start) && (0.0..=1.0).contains(&self.end)
+    }
+
     #[inline]
-    fn sample(&self, pos: f64, ramp: impl FnOnce(T, T, f32) -> T) -> Option<T> {
-        let len = self.values.len();
-        if len == 0 || !pos.is_finite() {
-            return self.values.first().copied();
-        }
-        let wrapped = pos.rem_euclid(len as f64);
-        let cur = (wrapped.floor() as usize) % len;
-        let first = self.values[cur];
-        if self.mode == ValueMode::Hold || len == 1 {
-            return Some(first);
-        }
-        let frac = ((wrapped - wrapped.floor()) as f32).clamp(0.0, 1.0);
-        Some(ramp(first, self.values[(cur + 1) % len], frac))
+    pub(crate) fn sample(self, fraction: f32) -> f32 {
+        self.start + (self.end - self.start) * fraction
     }
 }
 
+/// Dense score lanes share one clock, including across a rotated live ring.
 #[inline]
-fn normalized(value: f32) -> f32 {
-    if value.is_finite() {
-        value.clamp(0.0, 1.0)
+pub(crate) fn automation_at<T: Copy>(steps: &[T], pos: f64) -> Option<(T, f32)> {
+    if steps.is_empty() {
+        return None;
+    }
+    let wrapped = if pos.is_finite() {
+        pos.rem_euclid(steps.len() as f64)
     } else {
         0.0
+    };
+    let index = (wrapped as usize) % steps.len();
+    Some((steps[index], wrapped.fract() as f32))
+}
+
+pub(crate) type FrameStep = FrameValue<AutomationStep>;
+
+impl FrameStep {
+    pub(crate) fn sample(self, fraction: f32) -> FrameValue {
+        match self {
+            Self::Written => FrameValue::Written,
+            Self::Native(frame) => FrameValue::Native(frame),
+            Self::Normalized(curve) => FrameValue::Normalized(curve.sample(fraction)),
+        }
     }
 }
 
-#[inline]
-fn interpolate(a: f32, b: f32, frac: f32) -> f32 {
-    let a = normalized(a);
-    (a + (normalized(b) - a) * frac).clamp(0.0, 1.0)
+/// One modulation lane targeting a Voice Rack parameter.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModLane<T = AutomationStep> {
+    pub rack_idx: u8,
+    pub target: InstrumentParam,
+    pub(crate) steps: Box<[T]>,
 }
 
 impl ModLane {
-    /// Evaluate a normalized control at a fractional step position.
     #[inline]
     pub fn evaluate(&self, pos: f64) -> f32 {
-        normalized(self.sample(pos, interpolate).unwrap_or_default())
+        automation_at(&self.steps, pos).map_or(0.0, |(step, f)| step.sample(f))
     }
 }
 
-impl FrameValue {
-    /// Pins and gaps change at boundaries, even beside a ramped Macro.
-    #[inline]
-    pub(crate) fn interpolate(self, next: Self, frac: f32) -> Self {
-        match (self, next) {
-            (Self::Normalized(a), Self::Normalized(b)) => Self::Normalized(interpolate(a, b, frac)),
-            _ => self,
-        }
-    }
-}
-
-impl ModLane<FrameValue> {
+impl ModLane<FrameStep> {
     #[inline]
     pub fn trigger_value(&self, pos: f64) -> FrameValue {
-        self.sample(pos, FrameValue::interpolate)
-            .unwrap_or_default()
+        automation_at(&self.steps, pos).map_or(FrameValue::Written, |(step, f)| step.sample(f))
     }
 
     pub(crate) fn sampler(&self) -> Option<(u8, u16, u16)> {
@@ -351,7 +365,7 @@ pub struct ScoreWindow {
     /// Active continuous/step voice modulations (Value Rule: unmodulated params absent).
     pub mod_lanes: Vec<ModLane>,
     /// Grouped by rack, zone and sampler. Read at note-on only.
-    pub frame_lanes: Vec<ModLane<FrameValue>>,
+    pub frame_lanes: Vec<ModLane<FrameStep>>,
 }
 
 impl ScoreWindow {
@@ -582,9 +596,7 @@ impl ScoreWindow {
             .automations
             .iter()
             .find(|lane| lane.target == target)
-            .map_or(base, |lane| {
-                crate::mixer::resolve_automation(lane, song_step, self.arrangement_steps() as u32)
-            })
+            .map_or(base, |lane| lane.evaluate(song_step))
     }
 
     /// Whether a specific mixer parameter has an active automation lane (Value Rule guard).
@@ -787,10 +799,11 @@ impl ScoreWindow {
                 .context("Sampler lane rack missing")?;
             rack.rack.validate_voice_param(lane.target)?;
             ensure!(
-                !lane.values.is_empty()
-                    && lane.values.iter().all(
-                        |v| !matches!(v, FrameValue::Normalized(n) if !(0.0..=1.0).contains(n))
-                    ),
+                (lane.steps.len() == 1 || lane.steps.len() == self.arrangement_steps())
+                    && lane
+                        .steps
+                        .iter()
+                        .all(|v| !matches!(v, FrameStep::Normalized(n) if !n.is_normalized())),
                 "Invalid sampler automation"
             );
         }
@@ -816,13 +829,11 @@ impl ScoreWindow {
                 rack.rack.name
             );
             ensure!(
-                !lane.values.is_empty(),
-                "Score mod_lane values must not be empty"
+                lane.steps.len() == self.arrangement_steps(),
+                "Voice automation must cover the score"
             );
             ensure!(
-                lane.values
-                    .iter()
-                    .all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+                lane.steps.iter().all(|step| step.is_normalized()),
                 "Score mod_lane values must be finite in [0.0, 1.0]"
             );
         }
@@ -949,13 +960,14 @@ mod tests {
             target: InstrumentParam::Rack {
                 param: crate::rack::RackParam::Cutoff,
             },
-            mode: ValueMode::Ramp,
-            values: vec![0.25, 0.75],
+            steps: vec![AutomationStep::ramp(0.25, 0.75); score.arrangement_steps()]
+                .into_boxed_slice(),
         };
         assert!(lane.evaluate(f64::NAN).is_finite());
         let mut bad_lane = score.clone();
         bad_lane.mod_lanes.push(ModLane {
-            values: vec![f32::NAN],
+            steps: vec![AutomationStep::ramp(0.5, f32::NAN); score.arrangement_steps()]
+                .into_boxed_slice(),
             ..lane.clone()
         });
         assert!(bad_lane.validate().is_err());

@@ -899,6 +899,21 @@ impl RackModBank {
         }
     }
 
+    /// Both the audible send and trigger reachability use this source.
+    fn send_level(&self, score: &ScoreWindow, position: f64, index: usize, send: &SendPlan) -> f32 {
+        let Some(rack) = self.rack else {
+            return send.target_amount;
+        };
+        let target = send.target_rack_id;
+        let address = MixerParamTarget::Send { rack, target };
+        let base = if score.has_mixer_automation(address) {
+            score.resolve_mixer_param(address, position)
+        } else {
+            self.base_sends[index]
+        };
+        (base + self.sum_delta(RackModTarget::Send { target })).clamp(0.0, 1.0)
+    }
+
     fn outputs(&self) -> [Option<RackModOutput>; MAX_RACK_MODULATORS] {
         let mut outputs = [None; MAX_RACK_MODULATORS];
         for (output, slot) in outputs
@@ -1772,13 +1787,7 @@ impl MixerEngine {
         }
     }
 
-    pub(crate) fn update_controls(
-        &mut self,
-        score: &ScoreWindow,
-        auto_pos: f64,
-        clock_pos: f64,
-        bpm: f64,
-    ) {
+    fn refresh_generators(&mut self, score: &ScoreWindow, auto_pos: f64) {
         // 1. Refresh rack-level modulator params/links (applying any RackMod/RackModLink automation).
         let mod_slots = self.active_mod_slots;
         for &slot in &mod_slots[..self.active_mod_slot_count] {
@@ -1821,6 +1830,16 @@ impl MixerEngine {
                 }
             }
         }
+    }
+
+    pub(crate) fn update_controls(
+        &mut self,
+        score: &ScoreWindow,
+        auto_pos: f64,
+        clock_pos: f64,
+        bpm: f64,
+    ) {
+        self.refresh_generators(score, auto_pos);
 
         // 2. Apply Out strip & Send automation + rack-level modulation offsets.
         let auto_slots = self.automated_rack_slots;
@@ -1879,24 +1898,7 @@ impl MixerEngine {
                 if send.target.is_none() {
                     break;
                 }
-                let send_target = MixerParamTarget::Send {
-                    rack,
-                    target: send.target_rack_id,
-                };
-                let send_delta = if has_mod {
-                    bank.sum_delta(RackModTarget::Send {
-                        target: send.target_rack_id,
-                    })
-                } else {
-                    0.0
-                };
-                if score.has_mixer_automation(send_target) {
-                    send.target_amount = (score.resolve_mixer_param(send_target, auto_pos)
-                        + send_delta)
-                        .clamp(0.0, 1.0);
-                } else if has_mod {
-                    send.target_amount = (bank.base_sends[s_idx] + send_delta).clamp(0.0, 1.0);
-                }
+                send.target_amount = bank.send_level(score, auto_pos, s_idx, send);
             }
         }
 
@@ -2291,12 +2293,19 @@ impl MixerEngine {
     /// a note event on `source_rack_slot` (and optional `lane`). Strictly zero-alloc.
     pub(crate) fn trigger_rack_modulators(
         &mut self,
+        score: &ScoreWindow,
+        position: f64,
         source_rack_slot: Option<usize>,
         lane: Option<u64>,
         gate_frames: u32,
     ) {
         if self.active_mod_slot_count == 0 {
             return;
+        }
+        // Notes can arrive between control ticks. Read the exact attack
+        // parameters before latching an envelope or following a send.
+        if !score.mixer.automations.is_empty() {
+            self.refresh_generators(score, position);
         }
         let mut reachable = [false; MAX_RACK_SLOTS];
         if let Some(start) = source_rack_slot.filter(|&s| s < MAX_RACKS) {
@@ -2310,11 +2319,13 @@ impl MixerEngine {
                 }
                 reachable[slot] = true;
                 if slot < MAX_RACKS {
-                    for send in &self.racks[slot].sends {
+                    for (index, send) in self.racks[slot].sends.iter().enumerate() {
                         let Some(ret_slot) = send.target.map(usize::from) else {
                             break;
                         };
-                        if ret_slot < MAX_RACKS && send.target_amount > 0.0 {
+                        if ret_slot < MAX_RACKS
+                            && self.rack_mods[slot].send_level(score, position, index, send) > 0.0
+                        {
                             reachable[ret_slot] = true;
                         }
                     }

@@ -495,11 +495,12 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
                 }
         })
         .expect("static macro drives SampleStart at trigger time");
-    assert!(!frame_lane.values.is_empty());
-    assert!(frame_lane
-        .values
-        .iter()
-        .all(|&value| value == cadence_core::score::FrameValue::Normalized(0.55)));
+    for position in [0.0, 8.5, 15.99] {
+        assert_eq!(
+            frame_lane.trigger_value(position),
+            cadence_core::score::FrameValue::Normalized(0.55)
+        );
+    }
     let (_, frame_macro_audio) =
         render_schedule_f32(&[(0, &frame_macro_score)], 0, 16, bank.clone(), 48_000).unwrap();
     let (base_smp_l, _) = rms_stereo(&base_audio[smp_first_half.clone()]);

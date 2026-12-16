@@ -443,6 +443,7 @@ fn mono_live_reattack_moves_between_layers_and_restores_other_held_keys() {
         sample_rate: 48_000.0,
         bpm: score.bpm,
         rendered_frames: 0,
+        position: 0.,
     };
     let mut pool = VoicePool::new(ctx.sample_rate);
     let press = |midi, velocity| LiveNote {
@@ -1205,27 +1206,17 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
     p_cont.lanes[0].placements[0].length_steps = 16;
     p_cont.end = EndRule::Continue;
     let mut s_cont = p_cont.compile().unwrap();
-    s_cont
-        .mixer
-        .automations
-        .push(cadence_core::mixer::MixerAutomation {
-            target: cadence_core::mixer::MixerParamTarget::Out {
-                rack: RackRef::Rack(1),
-                param: OutParam::Gain,
-            }
-            .into(),
-            mode: ValueMode::Ramp,
-            points: vec![
-                cadence_core::mixer::MixerBreakpoint {
-                    step: 0,
-                    value: 0.0,
-                },
-                cadence_core::mixer::MixerBreakpoint {
-                    step: 15,
-                    value: 1.0,
-                },
-            ],
-        });
+    crate::test_fixtures::automate(
+        &mut s_cont,
+        cadence_core::mixer::MixerParamTarget::Out {
+            rack: RackRef::Rack(1),
+            param: OutParam::Gain,
+        },
+        ValueMode::Ramp,
+        0.0,
+        15,
+        1.0,
+    );
     // Render steps 14..20 so notes from step 15 ring cleanly past arrangement end (step 16).
     let (_, pcm_past) = render_schedule_pcm(&[(0, &s_cont)], 14, 6, Vec::new(), sr).unwrap();
     // Inspect steps 17..19 (frames 6000..10000): automation holds end gain rather than wrapping to 0.
@@ -4067,6 +4058,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
         sample_rate: sr_f,
         bpm: score.bpm,
         rendered_frames: 0,
+        position: 0.,
     };
 
     // Trigger one sustained voice on track 0 and advance 64 frames so it is oldest with loud last_output.
@@ -6470,4 +6462,5 @@ fn replay_matches_live_playback_with_sub_steps_metered_modulation_and_a_tempo_ch
     }
 }
 
+mod automation;
 mod render_latency;

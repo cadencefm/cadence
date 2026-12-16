@@ -14,6 +14,7 @@ use crate::params::{
     ConductorSlotParam, EntityRef, InstrumentParam, NodeParam, ParamContext, ParamRef, ParamSpec,
     ValueMode, VoiceSlotParam,
 };
+use crate::score::AutomationStep;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 
@@ -107,10 +108,72 @@ pub fn eval_value_points(
     Some(a.value + (b.value - a.value) * (elapsed / span).clamp(0.0, 1.0) as f32)
 }
 
+mod automation;
+
+/// The source coordinate and its direction of travel. Point queries and
+/// interval compilation must choose the same child at a reversed join.
 #[derive(Clone, Copy)]
-enum DynamicValue {
-    Normalized(f32),
-    Native(f32),
+struct ValueClock {
+    time: f64,
+    rate: f64,
+    read_end: bool,
+}
+
+impl ValueClock {
+    fn interval(time: f64) -> Self {
+        Self {
+            time,
+            rate: 1.0,
+            read_end: true,
+        }
+    }
+
+    fn point(time: f64) -> Self {
+        Self {
+            read_end: false,
+            ..Self::interval(time)
+        }
+    }
+
+    /// Discrete sources own the cell being entered. Continuous curves
+    /// still sample the exact boundary coordinate.
+    fn entry(self) -> f64 {
+        if self.rate < 0.0 && self.time.fract() == 0.0 {
+            self.time - 1.0
+        } else {
+            self.time
+        }
+    }
+
+    fn shift(self, steps: f64) -> Self {
+        Self {
+            time: self.time + steps,
+            ..self
+        }
+    }
+
+    fn scale(self, num: u16, den: u16) -> Self {
+        Self {
+            time: timescale_time_f64(self.time, num, den),
+            rate: timescale_time_f64(self.rate, num, den),
+            ..self
+        }
+    }
+
+    fn reverse(self, period: u64, ramp: bool) -> Self {
+        if ramp {
+            Self {
+                time: reverse_time_f64(self.time, period, true),
+                rate: -self.rate,
+                ..self
+            }
+        } else {
+            // A discrete reverse moves the whole cell, retaining both the
+            // offset within it and the direction of its incoming clock.
+            let entry = self.entry();
+            self.shift(reverse_time_f64(entry, period, false) - entry)
+        }
+    }
 }
 
 impl Project {
@@ -569,94 +632,14 @@ impl Project {
         feel.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end())
     }
 
-    /// Resolve dynamic overrides (`live value -> direct modulation -> section value -> macro
-    /// fan-out`) for one address without reading its written constant.
-    /// Resolve the fader-trim layer (`section value -> macro fan-out -> written fader`)
-    /// in linear gain (`0.0..=MAX_CHANNEL_GAIN`) for a Rack Out gain parameter, excluding
-    /// direct `OutGainScale` modulation and live rides on that scale.
-    pub(super) fn resolve_out_fader_trim_native_at(
-        &self,
-        address: ParamRef,
-        song_step: Option<u64>,
-        live_values: &[(ParamRef, f32)],
-    ) -> Option<f32> {
-        if let Some(step) = song_step {
-            if let Some(native) = self.section_value_at(address, step) {
-                return Some(native.clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN));
-            }
-        }
-        if let Some(norm) = self.macro_fanout_at(address, song_step, live_values) {
-            return Some(OutParam::Gain.denormalize(norm));
-        }
-        self.read_param_native(address)
-            .map(|g| g.clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN))
-    }
-
     fn resolve_dynamic_native_at(
         &self,
         address: ParamRef,
         song_step: Option<u64>,
         live_values: &[(ParamRef, f32)],
     ) -> Option<f32> {
-        if address.is_out_gain() && self.driver(address).is_some() {
-            let scale = lookup_live_value(live_values, address).or_else(|| {
-                song_step.and_then(|step| self.direct_mod_at(address, step, live_values))
-            });
-            let has_section = song_step
-                .and_then(|step| self.section_value_at(address, step))
-                .is_some();
-            let has_macro = self
-                .macro_fanout_at(address, song_step, live_values)
-                .is_some();
-            if scale.is_some() || has_section || has_macro {
-                let trim =
-                    self.resolve_out_fader_trim_native_at(address, song_step, live_values)?;
-                return Some(
-                    (trim * scale.unwrap_or(1.0)).clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN),
-                );
-            }
-            return None;
-        }
-        match self.dynamic_value_at(address, song_step, live_values)? {
-            DynamicValue::Normalized(norm) => self.denormalize_param(address, norm),
-            DynamicValue::Native(native) => Some(native),
-        }
-    }
-
-    /// Keep native pins in their own units until a consumer knows its bounds.
-    fn dynamic_value_at(
-        &self,
-        address: ParamRef,
-        song_step: Option<u64>,
-        live_values: &[(ParamRef, f32)],
-    ) -> Option<DynamicValue> {
-        if let Some(norm) = lookup_live_value(live_values, address) {
-            return Some(DynamicValue::Normalized(norm));
-        }
-        if let Some(step) = song_step {
-            if let Some(norm) = self.direct_mod_at(address, step, live_values) {
-                return Some(DynamicValue::Normalized(norm));
-            }
-            if let Some(native) = self.section_value_at(address, step) {
-                return Some(DynamicValue::Native(native));
-            }
-        }
-        self.macro_fanout_at(address, song_step, live_values)
-            .map(DynamicValue::Normalized)
-    }
-
-    pub(super) fn frame_value_at(
-        &self,
-        address: ParamRef,
-        step: Option<u64>,
-        live: &[(ParamRef, f32)],
-    ) -> crate::score::FrameValue {
-        use crate::score::FrameValue;
-        match self.dynamic_value_at(address, step, live) {
-            Some(DynamicValue::Normalized(value)) => FrameValue::Normalized(value),
-            Some(DynamicValue::Native(frame)) => FrameValue::Native(frame.round() as usize),
-            None => FrameValue::Written,
-        }
+        self.reading(song_step, live_values)
+            .native_override(address)
     }
 
     /// The same controls and interpolation used at trigger time, before per-note locks.
@@ -685,13 +668,11 @@ impl Project {
                 module,
                 param,
             };
-            let value = self.frame_value_at(address, Some(step), live);
-            let value = if frac > 0.0 && self.sound_lane_mode(address) == ValueMode::Ramp {
-                let next = (step.saturating_add(1)) % self.arrangement_steps().max(1) as u64;
-                value.interpolate(self.frame_value_at(address, Some(next), live), frac)
-            } else {
-                value
-            };
+            let value = self
+                .reading(Some(step), live)
+                .marker(address)
+                .unwrap_or_default()
+                .sample(frac);
             (param, value)
         })
         .collect()
@@ -1421,15 +1402,6 @@ impl Project {
         self.param_spec(address)?.denormalize(norm, total_frames)
     }
 
-    fn direct_mod_at(
-        &self,
-        address: ParamRef,
-        song_step: u64,
-        live_values: &[(ParamRef, f32)],
-    ) -> Option<f32> {
-        self.direct_mod_at_depth(address, song_step, live_values, 0)
-    }
-
     /// Sample a direct modulation on the same song clock as score compilation,
     /// retaining sub-step resolution for continuous curves.
     pub fn modulation_at(
@@ -1441,36 +1413,19 @@ impl Project {
         if !time.is_finite() || time < 0.0 {
             return None;
         }
-        self.modulation_at_depth(address, time, time.floor() as u64, live_values, 0)
-    }
-
-    fn direct_mod_at_depth(
-        &self,
-        address: ParamRef,
-        song_step: u64,
-        live_values: &[(ParamRef, f32)],
-        depth: usize,
-    ) -> Option<f32> {
-        self.modulation_at_depth(address, song_step as f64, song_step, live_values, depth)
-    }
-
-    fn modulation_at_depth(
-        &self,
-        address: ParamRef,
-        time: f64,
-        song_step: u64,
-        live_values: &[(ParamRef, f32)],
-        depth: usize,
-    ) -> Option<f32> {
-        if depth >= MAX_DEPTH {
-            return None;
-        }
-        let m = self.driver(address)?;
-        let scope = self.override_scope_at(song_step);
-        self.value_inner_depth(m.node, time, Some(song_step), scope, live_values, depth + 1)
-            .ok()
-            .filter(|v| v.is_finite())
-            .map(|v| v.clamp(0.0, 1.0))
+        let step = time.floor() as u64;
+        let node = self.driver(address)?.node;
+        self.value_inner_depth(
+            node,
+            time,
+            Some(step),
+            self.override_scope_at(step),
+            live_values,
+            0,
+        )
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0., 1.))
     }
 
     /// The last binding in macro application order determines this address.
@@ -1493,18 +1448,6 @@ impl Project {
             .max_by_key(|(control, _)| control.index)
     }
 
-    fn macro_fanout_at(
-        &self,
-        address: ParamRef,
-        song_step: Option<u64>,
-        live_values: &[(ParamRef, f32)],
-    ) -> Option<f32> {
-        let (mac, binding) = self.controlling_macro(address)?;
-        let x =
-            self.resolve_param_at(ParamRef::Macro { index: mac.index }, song_step, live_values)?;
-        Some(binding.evaluate(x))
-    }
-
     /// Unified normalized (`0.0..=1.0`) parameter resolution SPOT:
     /// `live value -> direct modulation -> section value -> macro fan-out -> written constant`
     /// (composing multiplicative `OutGainScale` `0..=1` with fader trim `0..=2` when a
@@ -1515,22 +1458,10 @@ impl Project {
         song_step: Option<u64>,
         live_values: &[(ParamRef, f32)],
     ) -> Option<f32> {
-        if address.is_out_gain() && self.driver(address).is_some() {
-            let trim = self.resolve_out_fader_trim_native_at(address, song_step, live_values)?;
-            let scale = lookup_live_value(live_values, address)
-                .or_else(|| {
-                    song_step.and_then(|step| self.direct_mod_at(address, step, live_values))
-                })
-                .unwrap_or(1.0);
-            let effective = (trim * scale).clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN);
-            return Some(OutParam::Gain.normalize(effective));
-        }
-        if let Some(value) = self.dynamic_value_at(address, song_step, live_values) {
-            return match value {
-                DynamicValue::Normalized(norm) => Some(norm),
-                DynamicValue::Native(native) => self.normalize_param_native(address, native),
-            };
-        }
+        self.reading(song_step, live_values).normalized(address)
+    }
+
+    fn written_normalized(&self, address: ParamRef) -> Option<f32> {
         if let Some((rack_id, param)) = address.as_voice() {
             return self
                 .voice_rack(rack_id)?
@@ -1576,30 +1507,9 @@ impl Project {
         written: f32,
         depth: usize,
     ) -> f32 {
-        let addr = ParamRef::Node { node, param };
-        if !live_values.is_empty() {
-            if let Some(norm) = lookup_live_value(live_values, addr) {
-                return param.denormalize(norm);
-            }
-        }
-        if let Some(step) = song_step {
-            if !self.modulations.is_empty() {
-                if let Some(norm) = self.direct_mod_at_depth(addr, step, live_values, depth) {
-                    return param.denormalize(norm);
-                }
-            }
-            if !self.instances.is_empty() {
-                if let Some(native) = self.section_value_at(addr, step) {
-                    return native;
-                }
-            }
-        }
-        if !self.macros.is_empty() && depth < MAX_DEPTH {
-            if let Some(norm) = self.macro_fanout_at(addr, song_step, live_values) {
-                return param.denormalize(norm);
-            }
-        }
-        written
+        self.reading(song_step, live_values)
+            .node(node, param, written, depth)
+            .unwrap_or(written)
     }
 
     pub(super) fn cached_signature(
@@ -1848,17 +1758,6 @@ impl Project {
         self.value_inner_depth(id, time, None, None, &[], 0)
     }
 
-    pub(crate) fn value_inner_at(
-        &self,
-        id: Id,
-        time: f64,
-        song_step: Option<u64>,
-        live_values: &[(ParamRef, f32)],
-    ) -> Result<f32> {
-        let scope = song_step.and_then(|s| self.override_scope_at(s));
-        self.value_inner_depth(id, time, song_step, scope, live_values, 0)
-    }
-
     pub(crate) fn value_inner_in(
         &self,
         id: Id,
@@ -1879,6 +1778,28 @@ impl Project {
         live_values: &[(ParamRef, f32)],
         depth: usize,
     ) -> Result<f32> {
+        self.value_span_depth(
+            id,
+            ValueClock::point(time),
+            song_step,
+            scope,
+            live_values,
+            depth,
+        )
+        .map(AutomationStep::start)
+    }
+
+    /// Follow the same branch and transform both clocks together, even when
+    /// the next step switches Concat children or Every alternatives.
+    fn value_span_depth(
+        &self,
+        id: Id,
+        clock: ValueClock,
+        song_step: Option<u64>,
+        scope: Option<NodeOverrideScope>,
+        live_values: &[(ParamRef, f32)],
+        depth: usize,
+    ) -> Result<AutomationStep> {
         ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
         let (id, _) = self.resolve_node_override(scope, id);
         let node = self.node(id).context("Value source is missing")?;
@@ -1888,7 +1809,19 @@ impl Project {
                 mode,
                 points,
                 ..
-            } => eval_value_points(*period, *mode, points, time).context("Value node is empty"),
+            } => {
+                let at = |time| {
+                    eval_value_points(*period, *mode, points, time).context("Value node is empty")
+                };
+                match mode {
+                    ValueMode::Hold => Ok(AutomationStep::hold(at(clock.entry())?)),
+                    ValueMode::Ramp if clock.read_end => Ok(AutomationStep::ramp(
+                        at(clock.time)?,
+                        at(clock.time + clock.rate)?,
+                    )),
+                    ValueMode::Ramp => Ok(AutomationStep::hold(at(clock.time)?)),
+                }
+            }
             NodeBody::SeededValues {
                 unit,
                 period,
@@ -1897,16 +1830,16 @@ impl Project {
                 max,
             } => {
                 ensure!(*period > 0, "Seed period is zero");
-                let index = time.floor().rem_euclid(f64::from(*period)) as u64;
+                let index = clock.entry().floor().rem_euclid(f64::from(*period)) as u64;
                 let v = crate::evaluate::splitmix64(
                     seed.wrapping_add(index.wrapping_mul(crate::evaluate::GOLDEN_RATIO_64)),
                 );
                 let value = *min + (*max - *min) * ((v >> 40) as f32 / 16_777_215.0);
-                Ok(if *unit == ValueUnit::Degrees {
+                Ok(AutomationStep::hold(if *unit == ValueUnit::Degrees {
                     value.round()
                 } else {
                     value
-                })
+                }))
             }
             NodeBody::Apply {
                 op,
@@ -1915,9 +1848,9 @@ impl Project {
                 side,
             } => {
                 if *bypassed && op.can_bypass() {
-                    return self.value_inner_depth(
+                    return self.value_span_depth(
                         *main,
-                        time,
+                        clock,
                         song_step,
                         scope,
                         live_values,
@@ -1927,27 +1860,21 @@ impl Project {
                 match op {
                     TransformOp::Shift { steps } => {
                         let effective_steps = self
-                            .effective_node_param_at(
-                                song_step,
-                                live_values,
-                                id,
-                                NodeParam::ShiftSteps,
-                                *steps as f32,
-                                depth + 1,
-                            )
+                            .reading(song_step, live_values)
+                            .node(id, NodeParam::ShiftSteps, *steps as f32, depth + 1)?
                             .round();
-                        self.value_inner_depth(
+                        self.value_span_depth(
                             *main,
-                            time - f64::from(effective_steps),
+                            clock.shift(-f64::from(effective_steps)),
                             song_step,
                             scope,
                             live_values,
                             depth + 1,
                         )
                     }
-                    TransformOp::TimeScale { num, den } => self.value_inner_depth(
+                    TransformOp::TimeScale { num, den } => self.value_span_depth(
                         *main,
-                        timescale_time_f64(time, *num, *den),
+                        clock.scale(*num, *den),
                         song_step,
                         scope,
                         live_values,
@@ -1956,9 +1883,9 @@ impl Project {
                     TransformOp::Reverse => {
                         let period = self.node_period_in(*main, scope)?;
                         let is_ramp = self.value_mode_in(*main, scope)? == ValueMode::Ramp;
-                        self.value_inner_depth(
+                        self.value_span_depth(
                             *main,
-                            reverse_time_f64(time, period, is_ramp),
+                            clock.reverse(period, is_ramp),
                             song_step,
                             scope,
                             live_values,
@@ -1974,11 +1901,11 @@ impl Project {
                             *interval,
                             *main,
                             alt,
-                            time.floor() as i64,
+                            clock.entry().floor() as i64,
                         )?;
-                        self.value_inner_depth(
+                        self.value_span_depth(
                             target,
-                            time,
+                            clock,
                             song_step,
                             scope,
                             live_values,
@@ -1986,11 +1913,14 @@ impl Project {
                         )
                     }
                     TransformOp::Concat => {
+                        // A descending interval belongs to the child to the left of
+                        // the join. Preserve its direction through the cycle seam.
+                        let entry = clock.entry();
                         let (chosen, rem) =
-                            self.resolve_concat_time_in(scope, *main, side, time)?;
-                        self.value_inner_depth(
+                            self.resolve_concat_time_in(scope, *main, side, entry)?;
+                        self.value_span_depth(
                             chosen,
-                            rem,
+                            clock.shift(rem - entry),
                             song_step,
                             scope,
                             live_values,
