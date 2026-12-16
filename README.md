@@ -20,7 +20,7 @@ Let a pad hold a chord while an arp picks out its notes. Edit the chord and both
 
 ## Quick Start
 
-> **Upgrading?** Cadence v0.3.1 uses project format 3. Keep a backup and the original build for older projects and takes, including files from experimental builds. See [project compatibility](docs/guide/01-quick-tour.md#project-compatibility).
+> **Upgrading?** Cadence v0.3.2 uses project format 3. Keep a backup and the original build for older projects and takes, including files from experimental builds. See [project compatibility](docs/guide/01-quick-tour.md#project-compatibility).
 
 Install stable Rust, Git and [Git LFS](https://git-lfs.com/). Linux also needs Vulkan and ALSA development headers (`libasound2-dev` and `pkg-config` on Debian or Ubuntu). macOS uses Metal, Core Audio and Core MIDI.
 
