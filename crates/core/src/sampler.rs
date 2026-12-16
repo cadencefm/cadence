@@ -2,7 +2,11 @@
 //! AIFF, and pure-Rust WavPack `.wv`), RIFF `smpl`/`inst`/`cue `/`LIST(adtl)`
 //! loop & slice metadata codec, shared `ParamDescriptor`, and fast fuzzy `SampleLibrary` index.
 
+mod pcm;
+
 use anyhow::{ensure, Context, Result};
+use pcm::DecodedPcm;
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Cursor;
@@ -761,28 +765,30 @@ pub fn load_sample_file(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Sample".into());
     let label = path_label.unwrap_or_else(|| resolved.to_string_lossy().into_owned());
-    decode_sample_owned(bytes, name, label, resolved)
+    decode_sample(Cow::Owned(bytes), name, label, resolved)
 }
 
+/// Decode media without normalizing its level. Floating-point peaks can exceed
+/// unity. Non-finite samples become silence and out-of-range amplitudes fail import.
 pub fn decode_sample_bytes(
     bytes: &[u8],
     name: String,
     path_label: String,
     resolved_path: PathBuf,
 ) -> Result<Arc<SampleData>> {
-    ensure!(!bytes.is_empty(), "Sample file is empty");
-    if bytes.len() >= 32 && &bytes[0..4] == b"wvpk" {
-        return decode_wavpack(bytes, name, path_label, resolved_path);
-    }
-    decode_sample_owned(bytes.to_vec(), name, path_label, resolved_path)
+    decode_sample(Cow::Borrowed(bytes), name, path_label, resolved_path)
 }
 
-fn decode_sample_owned(
-    mut bytes: Vec<u8>,
+fn decode_sample(
+    bytes: Cow<'_, [u8]>,
     name: String,
     path_label: String,
     resolved_path: PathBuf,
 ) -> Result<Arc<SampleData>> {
+    ensure!(
+        bytes.len() as u64 <= MAX_SAMPLE_FILE_BYTES,
+        "Sample file exceeds 128 MiB limit"
+    );
     ensure!(!bytes.is_empty(), "Sample file is empty");
 
     // 1. WavPack (.wv) lossless container (`wvpk` magic)
@@ -790,9 +796,11 @@ fn decode_sample_owned(
         return decode_wavpack(&bytes, name, path_label, resolved_path);
     }
 
+    let mut bytes = bytes.into_owned();
+
     // 2. RIFF WAVE (either standard PCM/Float OR FL Studio Ogg-in-RIFF `0x674f`/`0x6750`/`0x6771`)
     if let Some(riff) = parse_riff_wave(&bytes) {
-        let mut meta = riff.meta;
+        let meta = riff.meta;
         let is_ogg_in_riff = matches!(riff.fmt_tag, Some(0x674f | 0x6750 | 0x6771))
             || riff.data_range.as_ref().is_some_and(|r| {
                 bytes
@@ -800,7 +808,7 @@ fn decode_sample_owned(
                     .is_some_and(|d| d.len() >= 4 && &d[0..4] == b"OggS")
             });
 
-        let (sample_rate, left, right) = if is_ogg_in_riff {
+        let pcm = if is_ogg_in_riff {
             let range = riff.data_range.context("Missing Ogg data chunk in RIFF")?;
             let len = range.end.saturating_sub(range.start);
             bytes.copy_within(range, 0);
@@ -809,15 +817,7 @@ fn decode_sample_owned(
         } else {
             decode_with_symphonia_owned(bytes, Some("wav"), MAX_DECODED_SAMPLES)?
         };
-        return finish_sample(
-            name,
-            path_label,
-            resolved_path,
-            sample_rate,
-            left,
-            right,
-            &mut meta,
-        );
+        return pcm.finish(name, path_label, resolved_path, meta);
     }
 
     // 3. FLAC / Ogg / MP3 / AIFF via Symphonia format probe
@@ -825,17 +825,11 @@ fn decode_sample_owned(
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
-    let mut meta = SampleMetadata::default();
-    let (sample_rate, left, right) =
-        decode_with_symphonia_owned(bytes, ext.as_deref(), MAX_DECODED_SAMPLES)?;
-    finish_sample(
+    decode_with_symphonia_owned(bytes, ext.as_deref(), MAX_DECODED_SAMPLES)?.finish(
         name,
         path_label,
         resolved_path,
-        sample_rate,
-        left,
-        right,
-        &mut meta,
+        SampleMetadata::default(),
     )
 }
 
@@ -849,6 +843,7 @@ fn decode_wavpack(
     let mut end = 0usize;
     let mut riff_blob = Vec::new();
     let mut output_samples = 0usize;
+    let mut output_channels = None;
     while end + 32 <= bytes.len() && &bytes[end..end + 4] == b"wvpk" {
         let Some(ck_size) = read_le_u32(bytes, end + 4).map(|v| v as usize) else {
             break;
@@ -859,6 +854,12 @@ fn decode_wavpack(
         }
         if let Ok(header) = wavicle::BlockHeader::parse(&bytes[end..block_end]) {
             let channels = header.flags.output_channels() as usize;
+            if header.block_samples != 0 {
+                ensure!(
+                    *output_channels.get_or_insert(channels) == channels,
+                    "WavPack stream changes channel count"
+                );
+            }
             // The decoder expands every block into a whole-stream buffer. Check
             // actual block totals before it allocates, even with unknown length.
             output_samples = checked_sample_count(
@@ -888,63 +889,26 @@ fn decode_wavpack(
     }
     ensure!(end >= 32, "Malformed WavPack stream");
 
+    // decode_stream interprets every block using the first block's PCM format.
+    // The codec's scan verifies continuity, precision, sample rate and float mode.
+    wavicle::StreamInfo::scan(&bytes[..end])
+        .map_err(|e| anyhow::anyhow!("Invalid WavPack stream: {e:?}"))?;
     let decoded = wavicle::decode_stream(&bytes[..end])
         .map_err(|e| anyhow::anyhow!("WavPack decode error: {e:?}"))?;
-    let ch = decoded.channels as usize;
-    ensure!(
-        ch >= 1,
-        "Unsupported WavPack channel count {}",
-        decoded.channels
-    );
-
-    let scale = if decoded.is_float {
-        1.0_f32
+    let mut pcm = DecodedPcm::new(decoded.sample_rate, decoded.channels as usize)?;
+    if decoded.is_float {
+        pcm.append(&decoded.samples, |raw| {
+            f64::from(f32::from_bits(raw as u32))
+        })?;
     } else {
         let shift = decoded.bits_per_sample.clamp(8, 32) - 1;
-        1.0 / ((1_u64 << shift) as f32)
-    };
-    let convert = |raw: i32| -> f32 {
-        if decoded.is_float {
-            crate::dsp::math::sanitize_sample(f32::from_bits(raw as u32)).clamp(-1.0, 1.0)
-        } else {
-            (raw as f32 * scale).clamp(-1.0, 1.0)
-        }
-    };
-
-    let (left, right) = if ch == 1 {
-        let l: Vec<f32> = decoded.samples.into_iter().map(convert).collect();
-        (l, None)
-    } else {
-        let frames = decoded.samples.len() / ch;
-        let mut l = Vec::with_capacity(frames);
-        let mut r = Vec::with_capacity(frames);
-        for frame in decoded.samples.chunks_exact(ch) {
-            l.push(convert(frame[0]));
-            r.push(convert(frame[1]));
-        }
-        (l, Some(r))
-    };
-
-    let mut meta = parse_riff_wave(&riff_blob)
+        let scale = 1.0 / ((1_u64 << shift) as f64);
+        pcm.append(&decoded.samples, |raw| f64::from(raw) * scale)?;
+    }
+    let meta = parse_riff_wave(&riff_blob)
         .map(|r| r.meta)
         .unwrap_or_default();
-    finish_sample(
-        name,
-        path_label,
-        resolved_path,
-        decoded.sample_rate,
-        left,
-        right,
-        &mut meta,
-    )
-}
-
-#[cfg(test)]
-fn decode_with_symphonia(
-    bytes: &[u8],
-    ext_hint: Option<&str>,
-) -> Result<(u32, Vec<f32>, Option<Vec<f32>>)> {
-    decode_with_symphonia_limit(bytes, ext_hint, MAX_DECODED_SAMPLES)
+    pcm.finish(name, path_label, resolved_path, meta)
 }
 
 fn checked_sample_count(
@@ -960,20 +924,11 @@ fn checked_sample_count(
         .context("Decoded sample exceeds 128 MiB PCM limit")
 }
 
-#[cfg(test)]
-fn decode_with_symphonia_limit(
-    bytes: &[u8],
-    ext_hint: Option<&str>,
-    max_samples: usize,
-) -> Result<(u32, Vec<f32>, Option<Vec<f32>>)> {
-    decode_with_symphonia_owned(bytes.to_vec(), ext_hint, max_samples)
-}
-
 fn decode_with_symphonia_owned(
     bytes: Vec<u8>,
     ext_hint: Option<&str>,
     max_samples: usize,
-) -> Result<(u32, Vec<f32>, Option<Vec<f32>>)> {
+) -> Result<DecodedPcm> {
     let cursor = Cursor::new(bytes);
     let mss = MediaSourceStream::new(Box::new(cursor), MediaSourceStreamOptions::default());
     let mut hint = Hint::new();
@@ -997,15 +952,15 @@ fn decode_with_symphonia_owned(
     let Some(CodecParameters::Audio(audio_params)) = track.codec_params.clone() else {
         anyhow::bail!("Selected track does not contain audio codec parameters");
     };
-    let mut sample_rate = audio_params.sample_rate.unwrap_or(44_100);
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
         .context("Unsupported audio codec")?;
 
-    let mut left = Vec::new();
-    let mut right: Option<Vec<f32>> = None;
-    let mut interleaved: Vec<f32> = Vec::new();
-    let mut layout = None;
+    let mut pcm: Option<DecodedPcm> = None;
+    // Keep native precision through validation, including float64 WAV. Limit
+    // scratch space independently of the codec's packet length.
+    const SCRATCH_SAMPLES: usize = 4096;
+    let mut interleaved = Vec::<f64>::with_capacity(SCRATCH_SAMPLES);
 
     loop {
         let packet = match format.next_packet() {
@@ -1035,84 +990,24 @@ fn decode_with_symphonia_owned(
             Err(err) => return Err(anyhow::anyhow!("Audio decode failed: {err}")),
         };
 
-        let spec = decoded.spec().clone();
-        sample_rate = spec.rate();
-        let channels = spec.channels().count().max(1);
-        let current_layout = (sample_rate, channels);
-        ensure!(
-            layout.is_none_or(|first| first == current_layout),
-            "Sample changes channel count or sample rate within its stream"
-        );
-        layout = Some(current_layout);
-        checked_sample_count(
-            left.len().saturating_mul(channels),
-            decoded.frames(),
-            channels,
-            max_samples,
-        )?;
-        interleaved.clear();
-        decoded.copy_to_vec_interleaved(&mut interleaved);
-
-        if channels == 1 {
-            left.extend(
-                interleaved
-                    .iter()
-                    .map(|&s| crate::dsp::math::sanitize_sample(s).clamp(-1.0, 1.0)),
-            );
-        } else {
-            let r_vec = right.get_or_insert_with(|| Vec::with_capacity(left.len()));
-            for frame in interleaved.chunks_exact(channels) {
-                left.push(crate::dsp::math::sanitize_sample(frame[0]).clamp(-1.0, 1.0));
-                r_vec.push(crate::dsp::math::sanitize_sample(frame[1]).clamp(-1.0, 1.0));
-            }
+        let spec = decoded.spec();
+        let channels = spec.channels().count();
+        let output = match &mut pcm {
+            Some(output) => output,
+            None => pcm.insert(DecodedPcm::new(spec.rate(), channels)?),
+        };
+        output.check_packet(spec.rate(), channels, decoded.frames(), max_samples)?;
+        let chunk_frames = (SCRATCH_SAMPLES / channels).max(1);
+        for start in (0..decoded.frames()).step_by(chunk_frames) {
+            let end = (start + chunk_frames).min(decoded.frames());
+            interleaved.clear();
+            decoded
+                .slice(start..end)
+                .copy_to_vec_interleaved(&mut interleaved);
+            output.append(&interleaved, std::convert::identity)?;
         }
     }
-
-    ensure!(
-        !left.is_empty(),
-        "Decoded audio sample contains zero frames"
-    );
-    Ok((sample_rate, left, right))
-}
-
-fn finish_sample(
-    name: String,
-    path_label: String,
-    resolved_path: PathBuf,
-    sample_rate: u32,
-    left: Vec<f32>,
-    right: Option<Vec<f32>>,
-    meta: &mut SampleMetadata,
-) -> Result<Arc<SampleData>> {
-    ensure!(
-        (4_000..=384_000).contains(&sample_rate),
-        "Unsupported sample rate {sample_rate} Hz"
-    );
-    let frames = left.len();
-    ensure!(frames > 0, "Sample contains zero frames");
-    if meta.loop_mode != SampleLoopMode::Off {
-        meta.loop_end = meta.loop_end.min(frames);
-        meta.loop_start = meta.loop_start.min(meta.loop_end.saturating_sub(1));
-        if meta.loop_end <= meta.loop_start {
-            meta.loop_mode = SampleLoopMode::Off;
-        }
-    }
-    normalize_slices(&mut meta.slices, Some(frames));
-    let peaks =
-        crate::dsp::compute_waveform_peaks_window(&left, right.as_deref(), 0, frames, PEAK_BINS);
-    let channels = if right.is_some() { 2 } else { 1 };
-    Ok(Arc::new(SampleData {
-        path_label,
-        resolved_path,
-        name,
-        sample_rate,
-        channels,
-        frames,
-        left: left.into_boxed_slice(),
-        right: right.map(Vec::into_boxed_slice),
-        peaks: peaks.into_boxed_slice(),
-        meta: meta.clone(),
-    }))
+    pcm.context("Decoded audio sample contains zero frames")
 }
 
 #[derive(Clone, Debug)]
@@ -1986,51 +1881,128 @@ mod tests;
 mod decode_and_metadata_tests {
     use super::*;
 
-    #[test]
-    fn float_wav_decoder_sanitizes_nan_and_inf_samples() {
-        let mut cursor = Cursor::new(Vec::<u8>::new());
+    fn float_media(channels: u16, samples: &[f32]) -> [(&'static str, Vec<u8>); 2] {
+        let mut wav = Cursor::new(Vec::new());
         let spec = hound::WavSpec {
-            channels: 2,
+            channels,
             sample_rate: 48_000,
             bits_per_sample: 32,
             sample_format: hound::SampleFormat::Float,
         };
-        {
-            let mut writer = hound::WavWriter::new(&mut cursor, spec).unwrap();
-            let samples = [
-                0.25_f32,
-                -0.25,
-                f32::NAN,
-                f32::INFINITY,
-                f32::NEG_INFINITY,
-                2.5,
-                -3.0,
-                0.5,
-            ];
-            for s in samples {
-                writer.write_sample(s).unwrap();
-            }
-            writer.finalize().unwrap();
+        let mut writer = hound::WavWriter::new(&mut wav, spec).unwrap();
+        for &sample in samples {
+            writer.write_sample(sample).unwrap();
         }
-        let bytes = cursor.into_inner();
-        let data = decode_sample_bytes(
-            &bytes,
-            "nan_test".into(),
-            "nan_test.wav".into(),
-            PathBuf::from("nan_test.wav"),
-        )
-        .unwrap();
-        assert_eq!(data.frames, 4);
-        assert!(data
-            .left
-            .iter()
-            .all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
-        let right = data.right.as_ref().unwrap();
-        assert!(right
-            .iter()
-            .all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
-        assert_eq!(&*data.left, &[0.25, 0.0, 0.0, -1.0]);
-        assert_eq!(&**right, &[-0.25, 0.0, 1.0, 0.5]);
+        writer.finalize().unwrap();
+        let wv = wavicle::encode_float(channels.into(), spec.sample_rate, samples).unwrap();
+        [("hit.wav", wav.into_inner()), ("hit.wv", wv)]
+    }
+
+    #[test]
+    fn float_import_preserves_headroom_and_silences_only_non_finite_values() {
+        let input = [
+            1.25,
+            -2.5,
+            0.5,
+            -0.25,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.75,
+        ];
+        let expected = [1.25, -2.5, 0.5, -0.25, 0.0, 0.0, 0.0, 0.75];
+        for channels in [1, 2] {
+            for (path, bytes) in float_media(channels, &input) {
+                let data =
+                    decode_sample_bytes(&bytes, "hit".into(), path.into(), path.into()).unwrap();
+                assert_eq!(data.frames, input.len() / usize::from(channels));
+                assert_eq!(u16::from(data.channels), channels);
+                for (i, frame) in expected.chunks_exact(usize::from(channels)).enumerate() {
+                    assert_eq!(
+                        data.frame_stereo(i),
+                        [frame[0], frame[frame.len() - 1]],
+                        "{path} frame {i}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn float_import_rejects_extreme_finite_peaks_before_waveform_analysis() {
+        for peak in [1_000_001.0, -1_000_001.0, f32::MAX, f32::MIN] {
+            for (path, bytes) in float_media(2, &[0.0, peak]) {
+                let error = decode_sample_bytes(&bytes, "hit".into(), path.into(), path.into())
+                    .unwrap_err();
+                assert!(error.to_string().contains("amplitude"), "{path}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn float_import_validates_double_precision_before_narrowing() {
+        fn decode(peak: f64) -> Result<Arc<SampleData>> {
+            // One stereo IEEE float64 frame at 48 kHz.
+            let mut bytes = b"RIFF\x34\0\0\0WAVEfmt \x10\0\0\0".to_vec();
+            bytes.extend_from_slice(&[3, 0, 2, 0]);
+            bytes.extend_from_slice(&48_000_u32.to_le_bytes());
+            bytes.extend_from_slice(&(48_000_u32 * 16).to_le_bytes());
+            bytes.extend_from_slice(&[16, 0, 64, 0]);
+            bytes.extend_from_slice(b"data\x10\0\0\0");
+            bytes.extend_from_slice(&1.25_f64.to_le_bytes());
+            bytes.extend_from_slice(&peak.to_le_bytes());
+            decode_sample_bytes(&bytes, "hit".into(), "hit.wav".into(), "hit.wav".into())
+        }
+        assert_eq!(decode(f64::INFINITY).unwrap().frame_stereo(0), [1.25, 0.0]);
+        assert_eq!(
+            decode(-1_000_000.0).unwrap().frame_stereo(0),
+            [1.25, -1_000_000.0]
+        );
+        for peak in [1_000_000.001, -1e100] {
+            assert!(decode(peak).unwrap_err().to_string().contains("amplitude"));
+        }
+    }
+
+    #[test]
+    fn wavpack_blocks_share_one_sample_format() {
+        let mut bytes = wavicle::encode_float(1, 48_000, &[1.5, -0.5]).unwrap();
+        let params = wavicle::EncodeParams {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 32,
+        };
+        let mut second = wavicle::encode_int(params, &[1, -1]).unwrap();
+        // Adjacent blocks in one four-frame stream.
+        bytes[12..16].copy_from_slice(&4_u32.to_le_bytes());
+        second[16..20].copy_from_slice(&2_u32.to_le_bytes());
+        bytes.extend(second);
+        let err = decode_sample_bytes(&bytes, "hit".into(), "hit.wv".into(), "hit.wv".into())
+            .unwrap_err();
+        assert!(err.to_string().contains("FormatChanged"), "{err}");
+
+        let input = vec![1.25; 100_000];
+        let bytes = wavicle::encode_float(1, 48_000, &input).unwrap();
+        assert!(wavicle::StreamInfo::scan(&bytes).unwrap().block_count > 1);
+        let data =
+            decode_sample_bytes(&bytes, "hit".into(), "hit.wv".into(), "hit.wv".into()).unwrap();
+        assert_eq!(&*data.left, &input);
+    }
+
+    #[test]
+    fn integer_wavpack_normalizes_signed_pcm() {
+        for bits in [16, 24, 32] {
+            let params = wavicle::EncodeParams {
+                channels: 2,
+                sample_rate: 48_000,
+                bits_per_sample: bits,
+            };
+            let half = 1_i32 << (bits - 2);
+            let bytes = wavicle::encode_int(params, &[-half, half, 0, half / 2]).unwrap();
+            let data = decode_sample_bytes(&bytes, "hit".into(), "hit.wv".into(), "hit.wv".into())
+                .unwrap();
+            assert_eq!(data.frame_stereo(0), [-0.5, 0.5]);
+            assert_eq!(data.frame_stereo(1), [0.0, 0.25]);
+        }
     }
 
     fn build_wav_with_chunks(

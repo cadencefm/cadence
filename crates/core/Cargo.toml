@@ -13,3 +13,4 @@ wavicle.workspace = true
 [dev-dependencies]
 hound.workspace = true
 tempfile.workspace = true
+wavicle = { workspace = true, features = ["encode"] }

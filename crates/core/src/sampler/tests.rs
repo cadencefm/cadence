@@ -46,9 +46,9 @@ fn library_scan_and_cache_have_independent_bounds() {
 #[test]
 fn decoded_pcm_limit_rejects_before_accumulating_the_whole_asset() {
     let bytes = fs::read(demo_sample("cyber-hat.wav")).unwrap();
-    let error = decode_with_symphonia_limit(&bytes, Some("wav"), 8).unwrap_err();
+    let error = decode_with_symphonia_owned(bytes.clone(), Some("wav"), 8).unwrap_err();
     assert!(error.to_string().contains("PCM limit"));
-    assert!(decode_with_symphonia(&bytes, Some("wav")).is_ok());
+    assert!(decode_with_symphonia_owned(bytes, Some("wav"), MAX_DECODED_SAMPLES).is_ok());
     // A tiny WavPack header can declare huge output: reject before decoding.
     let mut header = [0u8; 32];
     header[..4].copy_from_slice(b"wvpk");

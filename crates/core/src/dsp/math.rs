@@ -15,6 +15,10 @@ pub const DB_CEILING_F64: f64 = 300.0;
 pub const LIN_FLOOR_F32: f32 = 1e-6;
 pub const LIN_FLOOR_F64: f64 = 1e-6;
 
+/// Largest amplitude admitted by sample import and accumulated by the meters
+/// (+120 dBFS). This leaves headroom for sums and squared signal levels.
+pub(crate) const MAX_SAMPLE_MAGNITUDE: f32 = 1.0e6;
+
 /// Subnormal flush threshold (`< 1e-24 => 0.0`).
 pub const DENORMAL_FLOOR_F32: f32 = 1e-24;
 pub const DENORMAL_FLOOR_F64: f64 = 1e-24;
